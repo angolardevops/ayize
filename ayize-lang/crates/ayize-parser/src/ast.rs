@@ -1,6 +1,7 @@
 //! A árvore de sintaxe abstracta (AST) da Ayize.
 
 use ayize_lexer::Span;
+use std::sync::Arc;
 
 /// Um nó com a sua **linha de origem** (1-indexada) no ficheiro fonte. Usado para
 /// statements, de modo a que um erro de runtime saiba em que linha aconteceu — a
@@ -765,6 +766,9 @@ pub struct Function {
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
-    pub body: Block,
+    /// Partilhado (`Arc`): cada tarefa `spawn` constrói o seu env a partir do mesmo
+    /// `Program`, e as closures das funções de topo apontam todas para este corpo, em vez
+    /// de cada tarefa copiar a árvore (AEP-0029).
+    pub body: Arc<Block>,
     pub doc: Option<String>,
 }

@@ -834,6 +834,20 @@ listas, strings, conjuntos e mapas (<code>sort</code>, <code>join</code>, <code>
   dados (uma fila, uma tarefa, um servidor, …).</li>
 </ul>
 <p>O resultado nunca muda; muda só o quanto as outras tarefas avançam durante a operação.</p>
+<p class="note"><strong>Muitas tarefas vivas: <code>AYIZE_SCHED=green</code>.</strong> Por omissão
+cada tarefa <code>spawn</code> é uma OS-thread, e o sistema limita quantas pode haver por processo
+(no macOS ~6 000): acima disso o <code>spawn</code> falha com <code>E0575</code>. Com
+<code>AYIZE_SCHED=green</code> cada tarefa é uma corrotina leve, e 100 000 tarefas vivas cabem.
+Criar e trocar de tarefa fica também muito mais barato: 100 000 <code>spawn</code> seguidos de
+tarefas curtas levam ~0,1 s (com OS-threads, ~3 s). O output, a ordem de execução e os erros
+são os mesmos nos dois modos. Cada tarefa reserva 128 MiB de memória <em>virtual</em> para a stack
+(só a que usa conta como memória real): uns 11 KiB de memória real por tarefa parada em Linux, 19 KiB
+em macOS arm64 (páginas de 16 KiB). Se o espaço de
+endereços acabar, o <code>spawn</code> falha com <code>E0575</code>. Em Linux cada tarefa gasta também
+dois mapeamentos de memória, e o kernel limita-os por processo (<code>vm.max_map_count</code>: 65 530
+por omissão no kernel, ~32 000 tarefas vivas; algumas distribuições recentes já trazem 1 048 576). O <code>E0575</code> diz quando é esse o limite; sobe-se
+com <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
+<pre><code class="shell">AYIZE_SCHED=green ayize run servidor.az</code></pre>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }
@@ -1097,6 +1111,27 @@ fn test_dobro() {
   ok   test_dobro
 
 1 test(s): 1 passed, 0 failed</code></pre>
+<p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
+<code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
+tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>). Uma tarefa
+que falha conta como falha (<code>E0583</code>), e um erro da própria <code>main</code> também
+aparece no relatório, como <code>main()</code>. Os testes de uma tarefa que ainda não correu quando
+a <code>main</code> termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
+<pre><code>import test
+
+fn verifica(done) {
+    test.it("na tarefa", fn() { test.expect(2 + 2).to_equal(4) })
+    done &lt;- 1
+}
+
+fn main() {
+    test.describe("concorrência", fn() {
+        let done = chan(1)
+        spawn verifica(done)
+        let _ok = &lt;- done             // espera que a tarefa acabe
+        test.it("na main", fn() { test.expect(1).to_equal(1) })
+    })
+}</code></pre>
 <p>Com <code>ayize test --leaks</code>, um teste que passa mas deixa contentores em ciclos de
 referências (inalcançáveis; ver <a href="#runtime"><code>runtime</code></a>) falha com
 <code>E0584</code>. Conta também uma closure guardada com <code>let</code> no escopo que captura.</p>

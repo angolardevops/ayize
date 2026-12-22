@@ -20,6 +20,42 @@ pub struct ExecCtx {
     pub ctx: Ctx,
     pub program: Arc<Program>,
     pub base: Option<PathBuf>,
+    /// A sessão de `ayize test` desta corrida, partilhada com as tarefas `spawn`
+    /// (`None` fora de `ayize test`: os resultados de `test.it` não têm quem os leia).
+    pub test: Option<Arc<ayize_stdlib::testkit::TestSession>>,
+    /// Os módulos `.az` desta corrida já lidos, partilhados com as tarefas `spawn`.
+    pub modules: Arc<ModuleCache>,
+}
+
+/// Os módulos `.az` de uma corrida, lidos e analisados uma só vez.
+///
+/// PORQUÊ: cada tarefa `spawn` constrói o seu env, e com ele o de cada módulo `.az` que o
+/// programa importa. Sem esta cache, isso era procurar o ficheiro, lê-lo do disco e
+/// analisá-lo outra vez a cada `spawn` (~24 µs por tarefa com um módulo pequeno). A cache
+/// vive na corrida (a `main` e as tarefas que ela cria), e não no processo: o REPL e quem
+/// corre vários programas no mesmo processo continuam a ver o ficheiro como está.
+/// Chave: (pasta de quem importa, nome do módulo); valor: o caminho canónico e o programa.
+#[derive(Default)]
+pub struct ModuleCache(std::sync::Mutex<std::collections::HashMap<ModuleKey, (PathBuf, Arc<Program>)>>);
+
+/// (pasta de quem importa, nome do módulo).
+type ModuleKey = (PathBuf, String);
+
+impl ModuleCache {
+    pub(crate) fn get(&self, base: &Path, name: &str) -> Option<(PathBuf, Arc<Program>)> {
+        let m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.get(&(base.to_path_buf(), name.to_string())).cloned()
+    }
+
+    pub(crate) fn insert(&self, base: &Path, name: &str, canon: PathBuf, prog: Arc<Program>) {
+        let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.insert((base.to_path_buf(), name.to_string()), (canon, prog));
+    }
+}
+
+/// A cache de módulos `.az` da corrida corrente (`None` fora do escalonador: o REPL).
+pub(crate) fn module_cache() -> Option<Arc<ModuleCache>> {
+    current_exec().map(|e| e.modules.clone())
 }
 
 // O `ExecCtx` da tarefa corrente vive no `TaskCtx` (AEP-0029 F1), não num thread-local.
@@ -35,6 +71,11 @@ fn clear_exec() {
 /// DENTRO do `borrow`, e o `task_ctx::take` do escalonador não podia guardar o estado.
 fn current_exec() -> Option<Rc<ExecCtx>> {
     task_ctx::with(|t| t.exec.borrow().clone())
+}
+
+/// A sessão de `ayize test` da tarefa corrente, se houver.
+pub(crate) fn current_test_session() -> Option<Arc<ayize_stdlib::testkit::TestSession>> {
+    current_exec().and_then(|e| e.test.clone())
 }
 
 fn outside_token() -> bool {
@@ -658,6 +699,8 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        let (test, test_path) = inherited_test(e);
+        let modules = e.modules.clone();
         // Resolve o nome AGORA, no pai: `spawn engano(c)` falha de imediato e com a
         // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
         // num deadlock genérico (que mascararia o nome errado).
@@ -667,10 +710,11 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
+            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
-            let env = build_env(&program, base.as_deref());
+            let env = build_env(&program, base.as_deref(), crate::env::Origin::Task);
             if let Ok(env) = &env {
                 run_task(&sched, env, &name, owned);
                 teardown_env(env, &program);
@@ -724,13 +768,16 @@ where
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        let (test, test_path) = inherited_test(e);
+        let modules = e.modules.clone();
         if !program.functions.iter().any(|f| f.name == name) {
             return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
-            match build_env(&program, base.as_deref()) {
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
+            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
+            match build_env(&program, base.as_deref(), crate::env::Origin::Task) {
                 Ok(env) => {
                     match crate::lookup(&env, &name) {
                         Some(f) => body(f),
@@ -825,28 +872,64 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
 // ── arranque ──
 
 /// Mensagem de saída quando `main` terminou bem mas `n` tarefas `spawn` falharam.
-fn failed_tasks_msg(n: usize) -> String {
+pub(crate) fn failed_tasks_msg(n: usize) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{n} spawned task{s} failed (see the error{s} above)")
 }
 
-fn build_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
-    let g = crate::global();
-    crate::define_builtins(&g);
+fn build_env(program: &Arc<Program>, base: Option<&Path>, origin: crate::env::Origin) -> Result<Env, String> {
+    let g = crate::env::global_lazy(program.clone(), origin);
     let mut visited = HashSet::new();
     crate::define_program_into(program, &g, base, &mut visited)?;
     Ok(g)
 }
 
+/// O que uma tarefa `spawn` herda de `ayize test`: a sessão e o caminho dos `describe`
+/// activos de quem a cria (um `it` na tarefa nova fica sob o mesmo `describe`).
+fn inherited_test(e: &ExecCtx) -> (Option<Arc<ayize_stdlib::testkit::TestSession>>, Vec<String>) {
+    match &e.test {
+        Some(s) => (Some(s.clone()), task_ctx::with(|t| t.test_path.borrow().clone())),
+        None => (None, Vec::new()),
+    }
+}
+
+/// Corre `body` como `main` de um programa dentro do escalonador, com a sessão de
+/// testes `test` (para `ayize test`: um `spawn` num teste funciona como no `ayize run`,
+/// e os resultados das tarefas chegam à mesma sessão). Devolve o valor de `body` e o
+/// número de tarefas `spawn` que falharam; `Err` se a própria `main` ficou em deadlock.
+pub fn run_with_test_session<R>(
+    program: Arc<Program>,
+    base: Option<PathBuf>,
+    test: Arc<ayize_stdlib::testkit::TestSession>,
+    body: impl FnOnce() -> R,
+) -> Result<(R, usize), String> {
+    Scheduler::run_checked(move |ctx| {
+        set_exec(ExecCtx { ctx, program, base, test: Some(test), modules: Arc::default() });
+        task_ctx::with(|t| t.test_path.borrow_mut().clear());
+        let r = body();
+        clear_exec();
+        r
+    })
+}
+
 /// Corre um programa (fonte) dentro do escalonador cooperativo — `main` é a tarefa
 /// 0, na thread atual. Devolve o valor de `main`, ou erro (parse/exec/deadlock).
 pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
+    run_program_with(crate::sched::Backend::from_env(), src, base)
+}
+
+/// `run_program` num backend escolhido (os testes correm o mesmo programa nos dois).
+pub(crate) fn run_program_with(
+    backend: crate::sched::Backend,
+    src: &str,
+    base: Option<&Path>,
+) -> Result<Value, String> {
     let program = Arc::new(crate::parse_src(src)?);
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
-    match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
-        let r = build_env(&prog, base_buf.as_deref()).and_then(crate::run_loaded);
+    match Scheduler::run_checked_with(backend, move |ctx| {
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
+        let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main).and_then(crate::run_loaded);
         clear_exec();
         r
     }) {
@@ -866,8 +949,8 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
-        let r = build_env(&prog, base_buf.as_deref())
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
+        let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main)
             .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
             .and_then(crate::run_loaded_diag);
         clear_exec();
@@ -894,8 +977,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ayize-teardown-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("helper.az"), "fn dobro(x) { return x * 2 }\nfn tri(x) { return dobro(x) + x }\n").unwrap();
-        let prog = crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap();
-        let env = super::build_env(&prog, Some(&dir)).unwrap();
+        let prog = std::sync::Arc::new(crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap());
+        let env = super::build_env(&prog, Some(&dir), crate::env::Origin::Task).unwrap();
         let menv = match crate::lookup(&env, "helper") {
             Some(Value::Module { items, .. }) => match items.get("tri") {
                 Some(Value::Closure { env, .. }) => std::rc::Rc::downgrade(env),
@@ -909,6 +992,151 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(genv.upgrade().is_none(), "o env global da tarefa ficou vivo (ciclo Rc)");
         assert!(menv.upgrade().is_none(), "o env do módulo importado ficou vivo (ciclo Rc)");
+    }
+
+    #[test]
+    fn imports_da_stdlib_numa_tarefa_constroem_se_no_primeiro_uso() {
+        // AEP-0029: o env de uma tarefa não constrói os módulos da stdlib que não usa.
+        let prog = std::sync::Arc::new(crate::parse_src("import time\nimport math\nfn main() { }").unwrap());
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        let modulos = |env: &crate::Env| {
+            let vals = env.borrow_mut().clear();
+            vals.iter().filter(|v| matches!(v, crate::value::Value::Module { .. })).count()
+        };
+        assert_eq!(modulos(&env), 0, "o env já tinha os módulos construídos");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(matches!(crate::lookup(&env, "time"), Some(crate::value::Value::Module { .. })));
+        assert_eq!(modulos(&env), 1, "o lookup devia ter definido só o `time`");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(crate::lookup(&env, "nao_importado").is_none());
+        // O que o programa vê não muda: alias com nome de builtin, atribuição sem `let`
+        // a um import ainda por construir, e o módulo usado dentro das tarefas.
+        let src = "import math\nimport math as len\nimport time\n\
+            fn w(c) { c <- len.sqrt(16.0) }\n\
+            fn z(c) { math = 5\n c <- math }\n\
+            fn u(c) { c <- str(time.Duration.from_millis(3)) }\n\
+            fn main() { let c = chan(3)\n spawn w(c)\n spawn z(c)\n spawn u(c)\n \
+            return [<- c, <- c, <- c, math.sqrt(9.0)] }";
+        let v = super::run_program(src, None).unwrap();
+        assert_eq!(crate::value::display(&v), "[4.0, 5, <Duration>, 3.0]");
+    }
+
+    #[test]
+    fn env_da_tarefa_constroi_funcoes_metodos_e_tipos_no_primeiro_uso() {
+        // AEP-0029: construir o env de uma tarefa custava uma closure (e as anotações
+        // resolvidas) por função e por método, e um registo por tipo, do programa todo.
+        use crate::value::Value;
+        let prog = std::sync::Arc::new(
+            crate::parse_src(
+                "struct P { x: int }\nimpl P { fn m(self) { return self.x } }\n\
+                 fn f(p: P) -> int { return p.m() }\nfn g() { }\nfn main() { }",
+            )
+            .unwrap(),
+        );
+        let closures = |env: &crate::Env| {
+            let vals = env.borrow_mut().clear();
+            vals.iter().filter(|v| matches!(v, Value::Closure { .. })).count()
+        };
+        let registado = || crate::task_ctx::with(|t| t.types.borrow().contains_key("P"));
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert_eq!(closures(&env), 0, "o env já tinha as funções construídas");
+        assert!(!registado(), "o tipo `P` já estava registado");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(matches!(crate::lookup(&env, "f"), Some(Value::Closure { .. })));
+        assert!(matches!(crate::lookup(&env, "P#m"), Some(Value::Closure { .. })));
+        assert!(crate::typing::type_info("P").is_some());
+        assert!(registado());
+        assert_eq!(closures(&env), 2, "o lookup devia ter definido só `f` e `P#m`");
+    }
+
+    #[test]
+    fn nomes_iguais_resolvem_igual_na_main_e_numa_tarefa() {
+        // Construído no primeiro uso, cada nome tem de valer o mesmo que na construção
+        // imediata da `main`, em que o último a ser definido ganha: uma variante de enum
+        // redefine a função homónima, e um `struct` declarado depois redefine a variante.
+        let src = "struct Ponto { x: int }\n\
+            impl Ponto {\n fn dobro(self) { return self.x * 2 }\n \
+            @property\n fn y(self) { return self.x + 1 }\n \
+            @setter\n fn y(self, v) { self.x = v - 1 }\n}\n\
+            type Caixa {\n v: int\n fn get(self) { return self.v }\n}\n\
+            enum Forma { Circulo, Quadrado }\n\
+            fn Quadrado() { return 99 }\n\
+            struct Circulo { r: int }\n\
+            fn conta(p: Ponto) -> int { let q: Ponto = p\n q.y = 10\n return q.dobro() + q.y }\n\
+            fn tudo() { return [conta(Ponto { x: 3 }), Caixa { v: 7 }.get(), str(Quadrado), \
+                str(Circulo { r: 1 }), reflect(Ponto).properties] }\n\
+            fn w(c) { c <- tudo() }\n\
+            fn main() { let c = chan(1)\n spawn w(c)\n return [tudo(), <- c] }";
+        let v = super::run_program(src, None).unwrap();
+        let um = "[28, 7, Quadrado, Circulo { r: 1 }, [y]]";
+        assert_eq!(crate::value::display(&v), format!("[{um}, {um}]"));
+    }
+
+    #[test]
+    fn corrida_nova_na_mesma_thread_nao_ve_os_tipos_da_anterior() {
+        // Os tipos registam-se no primeiro pedido e ficam no registo da thread: o `U` de
+        // uma corrida anterior não pode responder pelo `U` (com outros campos) desta.
+        let a = super::run_program("struct U { age: int }\nfn main() { return U { age: 30 }.age }", None);
+        assert_eq!(crate::value::display(&a.unwrap()), "30");
+        let b = super::run_program(
+            "struct U { name: string\n age: int }\nfn main() { return U { name: \"Ana\", age: 30 }.name }",
+            None,
+        );
+        assert_eq!(crate::value::display(&b.unwrap()), "Ana");
+    }
+
+    #[test]
+    fn tipos_de_um_modulo_numa_tarefa_ficam_qualificados() {
+        // As anotações de uma função de módulo construída no primeiro uso resolvem-se no
+        // contexto do módulo (`lib.P`), não no de quem a chama: o `struct P` homónimo da
+        // `main` continua a ser recusado.
+        let dir = std::env::temp_dir().join(format!("ayize-lazymod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lib.az"),
+            "struct P { x: int }\nimpl P { fn dobro(self) { return self.x * 2 } }\n\
+             fn mk(x: int) -> P { return P { x: x } }\n\
+             fn usa(p: P) -> int { let q: P = p\n return q.dobro() }\n",
+        )
+        .unwrap();
+        let ok = "import lib\nstruct P { x: int }\n\
+            fn w(c) { c <- [lib.usa(lib.mk(2)), reflect(lib.mk(1)).name] }\n\
+            fn main() { let c = chan(1)\n spawn w(c)\n return <- c }";
+        let v = super::run_program(ok, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[4, lib.P]");
+        // Na `main` (o env do módulo também é preguiçoso) e numa tarefa.
+        let erro = "import lib\nstruct P { x: int }\nfn main() { return lib.usa(P { x: 2 }) }";
+        let e = super::run_program(erro, Some(&dir)).unwrap_err();
+        assert!(e.contains("E0554") && e.contains("expects lib.P, got struct P"), "veio: {e}");
+        let erro = "import lib\nstruct P { x: int }\n\
+            fn w() { let _n = lib.usa(P { x: 2 }) }\nfn ok(c) { c <- 1 }\n\
+            fn main() { let c = chan()\n spawn w()\n spawn ok(c)\n <- c }";
+        let e = super::run_program(erro, Some(&dir)).unwrap_err();
+        assert!(e.contains("E0583"), "veio: {e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn modulo_az_lido_uma_vez_por_corrida() {
+        // As tarefas usam o módulo que a `main` leu, sem voltar ao disco: apagar o
+        // ficheiro depois do import não as afecta. Uma corrida nova volta a lê-lo.
+        let dir = std::env::temp_dir().join(format!("ayize-modcache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("helper.az");
+        std::fs::write(&file, "fn v() { return 1 }\n").unwrap();
+        let src = format!(
+            "import fs\nimport helper\nfn w(c) {{ c <- helper.v() }}\n\
+             fn main() {{ fs.remove_file(\"{}\")?\n let c = chan(2)\n spawn w(c)\n spawn w(c)\n \
+             return [<- c, <- c] }}",
+            file.display()
+        );
+        let v = super::run_program(&src, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[1, 1]");
+        assert!(!file.exists());
+        std::fs::write(&file, "fn v() { return 2 }\n").unwrap();
+        let v = super::run_program(&src, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[2, 2]", "a corrida nova tem de ler o ficheiro outra vez");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1171,6 +1399,8 @@ mod tests {
             ctx,
             program: std::sync::Arc::new(ayize_parser::ast::Program::default()),
             base: None,
+            test: None,
+            modules: std::sync::Arc::default(),
         });
     }
 
@@ -1348,6 +1578,29 @@ mod tests {
                      select { case _ = <- c: { return 1 } case _ = <- time.after(0.01): { return 2 } } }";
         for _ in 0..20 {
             assert_eq!(run_int(src), 2);
+        }
+    }
+
+    /// Uma TAREFA à espera de um temporizador (`time.after`, prazo de um contexto) acorda nos
+    /// dois backends. O temporizador entrega o token de fora de uma tarefa; no `green`, a
+    /// corrotina que o recebe não dorme num `Condvar` e precisa que um driver a retome (sem
+    /// isso, o programa ficava parado para sempre).
+    #[test]
+    fn temporizador_acorda_uma_tarefa_nos_dois_backends() {
+        let src = "import time \n import context \n\
+            fn espera(out) { out <- <- time.after(0.01) > 0.0 }\n\
+            fn prazo(out) { let c = context.with_timeout(0.01)\n let _v = <- c.done()\n out <- c.err() }\n\
+            fn main() { let out = chan(2)\n spawn espera(out)\n spawn prazo(out)\n return [<- out, <- out] }";
+        for backend in [crate::sched::Backend::Threads, crate::sched::Backend::Green] {
+            for _ in 0..10 {
+                let v = super::run_program_with(backend, src, None).unwrap();
+                let mut got = match v {
+                    Value::List(l) => l.borrow().iter().map(crate::value::display).collect::<Vec<_>>(),
+                    v => panic!("expected list, got {v:?}"),
+                };
+                got.sort();
+                assert_eq!(got, ["context deadline exceeded", "true"], "{backend:?}");
+            }
         }
     }
 

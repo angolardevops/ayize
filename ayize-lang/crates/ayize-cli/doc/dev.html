@@ -414,6 +414,9 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <code>tracks</code> é uma leitura de um atómico. Além dos contentores do <code>Value</code>, vê os
   objectos <code>Deque</code>/<code>Heap</code> do <code>ds.rs</code> (os ganchos estão no despacho de
   <code>call_method_inner</code>).</li>
+  <li><strong>Por tarefa:</strong> os candidatos e as estatísticas vivem no <code>TaskCtx</code>, não na
+  thread. Os contadores dos valores não são atómicos, e no backend <code>green</code> várias tarefas
+  partilham uma thread: cada uma recolhe só os seus ciclos.</li>
   <li><strong>Segurança:</strong> uma aresta que o colector não vê só pode reter de mais. Nunca se
   explora o escopo global nem um <code>RefCell</code> emprestado, e só se esvazia com
   <code>try_borrow_mut</code>. Os nós imutáveis (tuplo, <code>Result</code>, payload de enum) contam mas
@@ -469,6 +472,114 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   uma passagem do token falha os testes. O teste <code>thread_locals_sao_decididos</code> obriga a
   que cada <code>thread_local!</code> do workspace tenha uma decisão escrita: entra no
   <code>TaskCtx</code>, ou fica em <code>THREAD_LOCAL_ALLOWLIST</code> com a razão.
+</p>
+<p>
+  <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029 F2,
+  opt-in com <code>AYIZE_SCHED=green</code>). Cada tarefa <code>spawn</code> é uma corrotina
+  (crate <code>corosensei</code>) com stack própria, em vez de uma OS-thread. O token, o
+  <code>pick_next</code> e o detector de deadlock são os mesmos: só muda quem espera. Em
+  <code>Scheduler::park</code>, uma corrotina não dorme no <code>Condvar</code>; suspende-se e
+  volta ao seu <em>driver</em> (uma OS-thread), que retoma logo a corrotina que tem o token.
+  Passar o token entre duas tarefas fica assim sem syscall. A <code>main</code> continua presa à
+  sua thread, e passar-lhe o token ainda custa um acordar do SO. Uma corrotina que entra numa
+  espera externa (<code>sleep</code>, I/O) fica com o driver; <code>wake_driver_for_current</code>
+  acorda ou cria outro driver para quem recebeu o token. O ponteiro do <code>Yielder</code> viaja
+  no <code>TaskCtx</code>, e <code>task_ctx::current()</code> é <code>#[inline(never)]</code>. Uma
+  corrotina pode retomar noutra thread, e o LLVM não pode reaproveitar o endereço de um
+  thread-local calculado antes da suspensão.
+  Os testes <code>green_*</code> de <code>sched.rs</code> exigem a mesma intercalação que o backend
+  <code>threads</code>, e a suite de conformance corre os casos concorrentes nos dois backends.
+  Medido (release, macOS):
+</p>
+<ul>
+  <li>100 000 tarefas vivas: 1,75 s e 1,8 GiB de RSS (o <code>threads</code> pára no E0575 às
+  ~6 000, o tecto <code>kern.num_taskthreads</code>). Por tarefa parada: uma página de stack de
+  16 KiB (usa 7,7 KiB), ~2,5 KiB de heap e, fora do RSS, uma tabela de páginas do kernel de 16 KiB,
+  porque cada stack reserva 128 MiB num sítio próprio. Só a stack põe um piso de 1,6 GB em macOS
+  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 10,8 KiB de RSS por tarefa
+  (stack de 8 KiB, duas páginas; heap ~2,7 KiB), mais 4,5 KiB de tabelas de páginas. Parada num
+  <code>recv</code> dentro de um <code>if</code>/<code>while</code>/<code>for</code>: 10,9–11,3 KiB;</li>
+  <li>ping-pong de 100 000 idas-e-voltas entre duas tarefas: 0,51 s → 0,06 s;</li>
+  <li>criar tarefas: 100 000 <code>spawn</code> seguidos de tarefas curtas, 2,24 s → 0,14 s em
+  macOS e 0,61 s → 0,11 s em Linux arm64 (~1,1–1,4 µs por tarefa, porque a partir da segunda fatia
+  as stacks vêm do pool; o <code>threads</code> leva 3,4 s em Linux). Com as 100 000 vivas ao mesmo
+  tempo, cada uma precisa de uma stack nova: ~5 µs por tarefa (macOS: 15 → 4,8 µs; Linux: 6,1 → 5,2
+  µs), quase tudo o <code>mmap</code> e as duas faltas de página da stack (~3,5 µs em macOS). Esse custo já
+  não cresce com o programa: com 200 funções, 36 → 5,2 µs em macOS; com 50 <code>struct</code> de 4
+  métodos, 115 → 6–7 µs. Em Linux, numa VM de 6 GiB, esses dois programas com 100 000 tarefas vivas
+  eram mortos por falta de memória, e agora correm (5,8 e 5,3 µs por tarefa);</li>
+  <li>ping-pong entre <code>main</code> e uma tarefa: igual (0,26 s), porque a <code>main</code> não é
+  corrotina;</li>
+  <li>código sem <code>spawn</code>: sem diferença mensurável (fib −0,7%).</li>
+</ul>
+<p>
+  Uma tarefa parada num <code>recv</code> toca 4,9–6,7 KiB de stack (do corpo da função a um
+  <code>for</code>), por isso cabe em duas páginas de 4 KiB. Para isso, os ramos pesados do avaliador
+  ficam fora do caminho de quem espera: o <code>eval_expr</code> só resolve folhas e <code>&lt;-</code>
+  (frame de ~128 B) e manda o resto para o <code>eval_expr_rest</code>; o <code>exec_stmt</code> resolve
+  <code>let</code>/expressão/<code>return</code> e despacha cada bloco (<code>if</code>, <code>while</code>,
+  <code>for</code>, …) para a sua função; o <code>park</code> tem um ramo por backend, e troca o estado da
+  tarefa no lugar. Todos são <code>#[inline(never)]</code>: sem isso, o frame de um <code>match</code> é o
+  do seu ramo mais pesado (~1,5–2 KiB), e pagava-se em cada nível. As páginas que uma tarefa já
+  tocou continuam residentes: uma tarefa que correu código mais fundo antes de esperar fica com mais.
+  Cada stack reserva 128 MiB de memória virtual (1 GiB em debug, como <code>EVAL_STACK</code>), com
+  uma página de guarda por baixo (<code>green::TaskStack</code>: um <code>mmap</code> já gravável e um
+  <code>mprotect</code> só da guarda; a <code>DefaultStack</code> da corosensei fazia
+  <code>mprotect</code> dos 128 MiB, mais de metade do custo de um <code>spawn</code>). As stacks de
+  tarefas terminadas voltam a um pool de 1024, que cobre uma fatia inteira de <code>spawn</code> em
+  ciclo (a <code>main</code> cede o token de <code>YIELD_EVERY</code> em <code>YIELD_EVERY</code> passos).
+  Só voltam as de tarefas que não passaram de 8 chamadas aninhadas
+  (<code>POOL_MAX_DEPTH</code>): as páginas de uma stack no pool ficam residentes, e devolvê-las ao
+  kernel custa mais do que reservar uma nova (~34 µs com <code>MADV_FREE_REUSABLE</code> em macOS).
+  Uma função nativa que use muita stack numa tarefa rasa não conta como profundidade, e essas
+  páginas ficam residentes enquanto a stack estiver no pool. A stack nova, a corrotina e o
+  <code>munmap</code> fazem-se fora do mutex do escalonador. Para o heap
+  por tarefa ficar pequeno, o corpo de cada função é um <code>Arc&lt;Block&gt;</code> partilhado:
+  antes, cada tarefa copiava a AST de todas as funções do programa ao construir o seu env. Os
+  builtins (<code>print</code>, <code>len</code>, …) vêm de uma tabela estática
+  (<code>crate::builtin</code>), consultada depois do env global, e não de entradas no env de cada
+  tarefa. O env global de uma tarefa, da <code>main</code> e de cada módulo <code>.az</code> é
+  preguiçoso (<code>env::global_lazy</code>, com a origem em <code>env::Origin</code>): os imports da
+  stdlib, as funções de topo, os métodos (<code>Tipo#metodo</code>), o valor com o nome de cada tipo
+  e o registo do <code>reflect</code> só se constroem no primeiro uso, e o registo de cada tipo
+  (<code>typing::type_info</code>) no primeiro pedido. Antes, cada <code>spawn</code> construía tudo:
+  uma closure e as anotações resolvidas por função e por método, e um registo por tipo, e o custo
+  crescia com o programa (~0,1 µs por função; 100 000 tarefas vivas num programa com 50
+  <code>struct</code> de 4 métodos: ~115 µs por tarefa). Só o <code>import time</code> custava
+  ~3,7 KiB por tarefa. Os nomes de tipo do programa (<code>typing::NameCtx</code>) só se calculam
+  para uma função com anotações. Um nome construído mais tarde vale o mesmo que na construção
+  imediata, em que o último a ser definido ganha: um nome que outro definido antes tem de
+  sombrear (um builtin, um import, uma variante de <code>enum</code> por baixo de um
+  <code>struct</code>) fica imediato. As anotações de uma função de módulo resolvem-se no contexto
+  do módulo (<code>lib.P</code>), e o programa principal de uma corrida recomeça o registo de tipos
+  da thread. Numa tarefa, a validação das propriedades (E0611) não se repete: a <code>main</code> já
+  a fez. Os módulos <code>.az</code> do utilizador são lidos e
+  analisados uma vez por corrida (<code>conc::ModuleCache</code>, partilhada pela <code>main</code> e
+  pelas tarefas que ela cria): antes, cada <code>spawn</code> procurava, lia e analisava o ficheiro
+  outra vez (100 000 <code>spawn</code> com um módulo pequeno: 7,7 s → 4,1 s), e uma tarefa criada
+  depois de o ficheiro mudar via outro código, ou falhava com E0426. A cache é da corrida e não do
+  processo: o REPL vê o ficheiro como está. Em Linux, cada stack leva <code>madvise(MADV_NOHUGEPAGE)</code>: com o THP em
+  <code>always</code>, o kernel promovia a huge pages de 2 MiB stacks que usam 12 KiB (~2 KiB por
+  tarefa em média, com 100 000). Cada stack gasta dois mapeamentos (stack e página de guarda);
+  quando o <code>mmap</code> falha perto do <code>vm.max_map_count</code>, o E0575 nomeia esse limite
+  (<code>green::stack_refused_msg</code>), porque o <code>ENOMEM</code> é o mesmo da falta de espaço de
+  endereços. A guarda é uma página de verdade, de propósito (AEP-0029, questão 2): uma guarda por
+  software não protege o código nativo, e um overflow aí escreveria na stack de outra tarefa sem
+  erro; o <code>MAP_GROWSDOWN</code> gasta um só mapeamento, mas com o <code>vm.max_map_count</code> do
+  kernel (65 530) continua abaixo das 100 000 tarefas, e com <code>ulimit -s unlimited</code> um
+  overflow deixa de dar falta. Um pânico
+  dentro de uma corrotina é apanhado pelo driver e contado (E0583). Quando a <code>main</code>
+  termina, as corrotinas suspensas são largadas numa thread à parte.
+</p>
+<p>
+  <strong>Testes com tarefas</strong> (<code>ayize-interp/src/testrun.rs</code>). O
+  <code>ayize test</code> corre o ficheiro dentro do escalonador
+  (<code>conc::run_with_test_session</code>), como o <code>ayize run</code>. Os resultados vão para uma
+  <code>testkit::TestSession</code> da corrida, que viaja no <code>ExecCtx</code> e é herdada pelas
+  tarefas <code>spawn</code>. O caminho dos <code>describe</code> activos é por tarefa
+  (<code>TaskCtx::test_path</code>), e uma tarefa nova começa com o de quem a cria. Antes era um
+  <code>thread_local!</code> da stdlib: os resultados de uma tarefa perdiam-se, e no backend
+  <code>green</code> uma tarefa pode mudar de thread a meio de um <code>describe</code>.
 </p>
 
 <div class="dual">

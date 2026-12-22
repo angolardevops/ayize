@@ -416,7 +416,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                 let c = Value::Closure {
                     name: Rc::from(k.as_str()),
                     params: def.params.clone(),
-                    body: Rc::new((*def.body).clone()),
+                    body: std::sync::Arc::new((*def.body).clone()),
                     env: scope.clone(),
                 };
                 scope.borrow_mut().define(k, c);
@@ -424,7 +424,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             Value::Closure {
                 name: Rc::from(name.as_str()),
                 params: params.clone(),
-                body: Rc::new((**body).clone()),
+                body: std::sync::Arc::new((**body).clone()),
                 env: scope.clone(),
             }
         }

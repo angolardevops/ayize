@@ -111,7 +111,7 @@ impl Parser {
             type_params,
             params,
             ret,
-            body,
+            body: std::sync::Arc::new(body),
             doc,
         })
     }
@@ -574,7 +574,7 @@ impl Parser {
                 ret: None,
                 // Corpo de topo (modo script), sem chavetas: `close_line = 0`. Os
                 // comentários finais são despejados ao nível de topo pelo flush final.
-                body: script_stmts.into(),
+                body: std::sync::Arc::new(script_stmts.into()),
                 doc: None,
             });
             // Não entra em `item_order`: o formatter reimprime o seu corpo ao nível de

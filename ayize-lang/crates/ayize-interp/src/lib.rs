@@ -8,6 +8,7 @@ pub mod env;
 pub mod gc;
 pub mod mem;
 pub mod eval;
+mod green;
 pub(crate) mod fp;
 pub(crate) mod http_serve;
 pub mod modules;
@@ -15,6 +16,7 @@ pub mod parallel;
 pub mod queue;
 pub mod sched;
 pub mod task_ctx;
+mod testrun;
 pub(crate) mod typing;
 pub mod value;
 pub mod debug;
@@ -82,39 +84,50 @@ pub(crate) fn is_token_bound_builtin(f: NativeFnPtr) -> bool {
     bound.iter().any(|b| std::ptr::fn_addr_eq(*b, f))
 }
 
-pub(crate) fn define_builtins(g: &Env) {
-    let mut b = g.borrow_mut();
-    b.define("print", Value::Native(ayize_print));
-    b.define("Ok", Value::Native(ayize_ok));
-    b.define("Err", Value::Native(ayize_err));
-    b.define("is_ok", Value::Native(ayize_is_ok));
-    b.define("is_err", Value::Native(ayize_is_err));
-    b.define("unwrap_or", Value::NativeFn(ayize_unwrap_or));
-    b.define("assert", Value::NativeFn(ayize_assert)); // falha o teste/programa se falso
-    b.define("len", Value::NativeFn(ayize_len)); // tamanho de lista/string/tuplo/mapa
-    b.define("str", Value::NativeFn(ayize_str)); // qualquer valor → a sua string de display
-    b.define("bytes", Value::NativeFn(ayize_bytes)); // string → lista de bytes UTF-8
-    b.define("from_bytes", Value::NativeFn(ayize_from_bytes)); // lista de bytes UTF-8 → string (Result)
-    b.define("close", Value::NativeFn(ayize_close)); // fecha um canal de concorrência
-    b.define("recv_ok", Value::NativeFn(ayize_recv_ok)); // recv honesto: (valor, ok)
-    // Reflexão: registada aqui (e não em define_program_into) para que a sema
-    // a conheça via BUILTINS e `ayize check` não reporte E0426 para reflect(T).
-    // Este é o FALLBACK sem programa registado (env nu): devolve um TypeInfo com
-    // listas vazias — honesto (não há tipos declarados neste contexto). Quando um
-    // programa corre, define_program_into sobrepõe com a versão que conhece os
-    // types/structs/impl reais.
-    fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
-        let type_name = match args.first() {
-            Some(Value::Str(s)) => s.as_ref().clone(),
-            Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
-            Some(other) => crate::value::type_name(other).to_string(),
-            None => return Err(crate::codes::err(crate::codes::Code::E0533,
-                "reflect: expects a type or value")),
-        };
-        Ok(type_info_value(&type_name, Vec::new(), Vec::new(), Vec::new()))
-    }
-    b.define("reflect",    Value::NativeFn(reflect_builtin));
-    b.define("__reflect__", Value::NativeFn(reflect_builtin));
+/// Os builtins (`print`, `Ok`, `len`, …): o último escopo de todos os `lookup`.
+///
+/// PORQUÊ uma tabela e não entradas no env global: cada tarefa `spawn` constrói o seu
+/// env, e ~16 entradas de `HashMap` (com a `String` de cada nome) eram ~2,8 KiB por
+/// tarefa viva (AEP-0029: 100 000 tarefas). Os valores são ponteiros para funções
+/// nativas, por isso servi-los daqui não aloca nada. Um nome definido no programa
+/// (um `fn print`, ou o `reflect` que `define_program_into` regista) sombreia-os como
+/// antes, porque o env é sempre consultado primeiro.
+pub(crate) fn builtin(name: &str) -> Option<Value> {
+    Some(match name {
+        "print" => Value::Native(ayize_print),
+        "Ok" => Value::Native(ayize_ok),
+        "Err" => Value::Native(ayize_err),
+        "is_ok" => Value::Native(ayize_is_ok),
+        "is_err" => Value::Native(ayize_is_err),
+        "unwrap_or" => Value::NativeFn(ayize_unwrap_or),
+        "assert" => Value::NativeFn(ayize_assert), // falha o teste/programa se falso
+        "len" => Value::NativeFn(ayize_len), // tamanho de lista/string/tuplo/mapa
+        "str" => Value::NativeFn(ayize_str), // qualquer valor → a sua string de display
+        "bytes" => Value::NativeFn(ayize_bytes), // string → lista de bytes UTF-8
+        "from_bytes" => Value::NativeFn(ayize_from_bytes), // lista de bytes UTF-8 → string (Result)
+        "close" => Value::NativeFn(ayize_close), // fecha um canal de concorrência
+        "recv_ok" => Value::NativeFn(ayize_recv_ok), // recv honesto: (valor, ok)
+        "reflect" => Value::NativeFn(reflect_builtin),
+        "__reflect__" => Value::NativeFn(reflect_builtin),
+        _ => return None,
+    })
+}
+
+// Reflexão: servida pela tabela de builtins (e não por define_program_into) para que a sema
+// a conheça via BUILTINS e `ayize check` não reporte E0426 para reflect(T).
+// Este é o FALLBACK sem programa registado (env nu): devolve um TypeInfo com
+// listas vazias — honesto (não há tipos declarados neste contexto). Quando um
+// programa corre, define_program_into sobrepõe com a versão que conhece os
+// types/structs/impl reais.
+fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
+    let type_name = match args.first() {
+        Some(Value::Str(s)) => s.as_ref().clone(),
+        Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
+        Some(other) => crate::value::type_name(other).to_string(),
+        None => return Err(crate::codes::err(crate::codes::Code::E0533,
+            "reflect: expects a type or value")),
+    };
+    Ok(type_info_value(&type_name, Vec::new(), Vec::new(), Vec::new()))
 }
 
 /// O valor `TypeInfo { name, fields, methods }` devolvido por `reflect(T)` —
@@ -139,10 +152,38 @@ fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>, proper
     }
 }
 
+/// Os `impl` de cada tipo, pela ordem de fonte (os tipos pela ordem do 1.º `impl`).
+///
+/// PORQUÊ: procurar os `impl` de um tipo percorrendo todos era quadrático no número de
+/// tipos, e corria em cada `spawn` (cada tarefa constrói o seu env): com 50 `struct` e os
+/// seus `impl`, ~2500 comparações de nomes por tarefa.
+struct ImplIndex<'a> {
+    order: Vec<&'a str>,
+    by_type: std::collections::HashMap<&'a str, Vec<&'a ayize_parser::ast::ImplBlock>>,
+}
+
+impl<'a> ImplIndex<'a> {
+    fn new(prog: &'a ayize_parser::ast::Program) -> Self {
+        let mut idx = ImplIndex { order: Vec::new(), by_type: std::collections::HashMap::new() };
+        for b in &prog.impl_blocks {
+            let blocks = idx.by_type.entry(b.for_type.as_str()).or_default();
+            if blocks.is_empty() {
+                idx.order.push(&b.for_type);
+            }
+            blocks.push(b);
+        }
+        idx
+    }
+
+    fn of(&self, ty: &str) -> &[&'a ayize_parser::ast::ImplBlock] {
+        self.by_type.get(ty).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
 /// Os nomes das propriedades (`@property`) de `ty`, pela ordem de declaração.
-fn property_names(prog: &ayize_parser::ast::Program, ty: &str) -> Vec<String> {
+fn property_names(impls: &ImplIndex, ty: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for blk in prog.impl_blocks.iter().filter(|b| b.for_type == ty) {
+    for blk in impls.of(ty) {
         for (i, m) in blk.methods.iter().enumerate() {
             if blk.kind(i) == ayize_parser::ast::MethodKind::Getter && !out.contains(&m.name) {
                 out.push(m.name.clone());
@@ -155,20 +196,15 @@ fn property_names(prog: &ayize_parser::ast::Program, ty: &str) -> Vec<String> {
 /// Valida as propriedades de cada tipo (E0611): um getter por nome, no máximo um
 /// setter e só com getter, e nenhum campo ou método normal com o mesmo nome (o acesso
 /// `x.nome` tem de ter um único significado).
-fn check_properties(prog: &ayize_parser::ast::Program) -> Result<(), String> {
+fn check_properties(prog: &ayize_parser::ast::Program, impls: &ImplIndex) -> Result<(), String> {
     use ayize_parser::ast::MethodKind;
     let e = |msg: String| Err(err(Code::E0611, msg));
-    let mut types: Vec<&str> = Vec::new();
-    for b in &prog.impl_blocks {
-        if !types.contains(&b.for_type.as_str()) {
-            types.push(&b.for_type); // ordem de fonte: o 1.º erro é sempre o mesmo
-        }
-    }
-    for ty in types {
+    // Ordem de fonte: o 1.º erro é sempre o mesmo.
+    for &ty in &impls.order {
         let mut getters: Vec<&str> = Vec::new();
         let mut setters: Vec<&str> = Vec::new();
         let mut plain: Vec<&str> = Vec::new();
-        for blk in prog.impl_blocks.iter().filter(|b| b.for_type == ty) {
+        for blk in impls.of(ty) {
             for (i, m) in blk.methods.iter().enumerate() {
                 let (list, what) = match blk.kind(i) {
                     MethodKind::Getter => (&mut getters, "@property"),
@@ -343,14 +379,198 @@ pub(crate) fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String>
 /// Define os `import`s, funções e métodos de um `prog` num environment. `base`, se
 /// presente, é a directoria para resolver imports de **ficheiros `.az` do utilizador**
 /// (não-stdlib); `visited` deteta importações circulares.
+/// Corre `f` no contexto em que o programa de `lz` foi carregado (o módulo e o ficheiro):
+/// o que construir um nome no primeiro uso precisa para dar o mesmo que a construção
+/// imediata. Os nomes de tipo (`lz.names()`) só se calculam dentro deste contexto.
+fn with_lazy_ctx<T>(lz: &env::LazyGlobal, f: impl FnOnce(&env::LazyGlobal) -> T) -> T {
+    let run = || f(lz);
+    let run = || match &lz.module {
+        Some(m) => typing::with_module(m, run),
+        None => run(),
+    };
+    match &lz.file {
+        Some(p) => debug::with_loading_file(p, run),
+        None => run(),
+    }
+}
+
+/// A função de topo `f`, construída no primeiro uso (ver [`env::defers_fn`]).
+pub(crate) fn lazy_fn(lz: &env::LazyGlobal, env: &Env, f: &ayize_parser::ast::Function) -> Value {
+    with_lazy_ctx(lz, |lz| fn_closure(f, env, || lz.names().with_type_params_rc(&f.type_params)))
+}
+
+/// O método `ty#key` (`key` = o nome, ou `@get:`/`@set:` + o nome de uma propriedade),
+/// construído no primeiro uso. Procura-se pela ordem inversa da construção imediata, que
+/// define os métodos de cada `type` e depois os dos `impl`, e em que o último ganha.
+pub(crate) fn lazy_method(lz: &env::LazyGlobal, env: &Env, ty: &str, key: &str) -> Option<Value> {
+    let prog = &lz.prog;
+    for blk in prog.impl_blocks.iter().rev().filter(|b| b.for_type == ty) {
+        if let Some((_, m)) = blk.methods.iter().enumerate().rev().find(|(i, m)| method_key(blk, *i, m) == key) {
+            return Some(with_lazy_ctx(lz, |lz| {
+                let ctx = || lz.names().with_type_params_rc(&impl_type_params(prog, blk)).with_type_params_rc(&m.type_params);
+                fn_closure_named(&format!("{}.{}", blk.for_type, m.name), m, env, ctx)
+            }));
+        }
+    }
+    let t = prog.types.iter().rev().find(|t| t.name == ty)?;
+    let m = t.methods.iter().rfind(|m| m.name == key)?;
+    Some(with_lazy_ctx(lz, |lz| fn_closure_named(&format!("{}.{}", t.name, m.name), m, env, || lz.names())))
+}
+
+/// A chave de env do método `i` de `blk` (sem o `Tipo#`): o nome; ou, numa propriedade,
+/// `@get:` / `@set:` + o nome (o acesso a campos só os procura quando o campo falta).
+fn method_key(blk: &ayize_parser::ast::ImplBlock, i: usize, m: &ayize_parser::ast::Function) -> String {
+    match blk.kind(i) {
+        ayize_parser::ast::MethodKind::Plain => m.name.clone(),
+        ayize_parser::ast::MethodKind::Getter => format!("@get:{}", m.name),
+        ayize_parser::ast::MethodKind::Setter => format!("@set:{}", m.name),
+    }
+}
+
+/// Os parâmetros de tipo de `impl Caixa<T>`: os `T` herdam os bounds declarados no
+/// `struct Caixa<T: ..>`.
+fn impl_type_params(prog: &ayize_parser::ast::Program, blk: &ayize_parser::ast::ImplBlock) -> Vec<ayize_parser::ast::TypeParam> {
+    let decl_tps = prog.structs.iter().find(|s| s.name == blk.for_type).map(|s| &s.type_params);
+    blk.type_params
+        .iter()
+        .map(|tp| match decl_tps.and_then(|d| d.iter().find(|d| d.name == tp.name)) {
+            Some(d) if tp.bounds.is_empty() => d.clone(),
+            _ => tp.clone(),
+        })
+        .collect()
+}
+
+/// A closure da função de topo `f` sobre o env global `env`, com as anotações
+/// registadas no contexto de nomes que `ctx` dá (já com os parâmetros de tipo de `f`;
+/// só se pede se `f` tiver anotações).
+fn fn_closure<C: std::ops::Deref<Target = typing::NameCtx>>(
+    f: &ayize_parser::ast::Function,
+    env: &Env,
+    ctx: impl Fn() -> C,
+) -> Value {
+    fn_closure_named(&f.name, f, env, ctx)
+}
+
+/// O mesmo para um método, com o nome `Tipo.metodo` (o das mensagens de erro).
+fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
+    name: &str,
+    f: &ayize_parser::ast::Function,
+    env: &Env,
+    ctx: impl Fn() -> C,
+) -> Value {
+    let params = f.params.iter().map(|p| p.name.clone()).collect();
+    let body = f.body.clone();
+    debug::register_body(&body);
+    typing::register_sig(name, &f.params, f.ret.as_ref(), &body, &ctx);
+    typing::register_lets(&body, &ctx);
+    Value::Closure { name: Rc::from(name), params, body, env: env.clone() }
+}
+
+/// Um `type` ou um `struct` declarado.
+#[derive(Clone, Copy)]
+enum Decl<'a> {
+    Type(&'a ayize_parser::ast::TypeDecl),
+    Struct(&'a ayize_parser::ast::StructDecl),
+}
+
+/// O registo de um tipo declarado: os campos com a verificação do tipo de cada um, os
+/// métodos normais (os do `type` e os dos `impl`), as propriedades e o env do módulo.
+fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env) -> typing::TypeInfo {
+    let (name, fields, tps, inline): (&str, _, &[ayize_parser::ast::TypeParam], &[ayize_parser::ast::Function]) = match d {
+        Decl::Type(t) => (&t.name, &t.fields, &[], &t.methods),
+        Decl::Struct(s) => (&s.name, &s.fields, &s.type_params, &[]),
+    };
+    let ctx = tctx.with_type_params(tps);
+    let fields = fields
+        .iter()
+        .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
+        .collect();
+    let mut methods: std::collections::HashSet<String> = inline.iter().map(|m| m.name.clone()).collect();
+    for blk in impls.of(name) {
+        methods.extend(blk.plain_methods().map(|m| m.name.clone()));
+    }
+    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name) }
+}
+
+/// O tipo `qualified` (`P`, ou `lib.P` no módulo `lib`) do programa de `lz`, registado
+/// no primeiro pedido (ver `typing::type_info`). Um `struct` ganha a um `type` homónimo,
+/// como na construção imediata (que regista os `struct` depois).
+pub(crate) fn lazy_type_info(lz: &env::LazyGlobal, env: &Env, qualified: &str) -> Option<typing::TypeInfo> {
+    let bare = match &lz.module {
+        Some(m) => qualified.strip_prefix(m.as_str())?.strip_prefix('.')?,
+        None => qualified,
+    };
+    let prog = &lz.prog;
+    let decl = match prog.structs.iter().rfind(|s| s.name == bare) {
+        Some(s) => Decl::Struct(s),
+        None => Decl::Type(prog.types.iter().rfind(|t| t.name == bare)?),
+    };
+    Some(with_lazy_ctx(lz, |lz| decl_type_info(decl, &ImplIndex::new(prog), &lz.names(), env)))
+}
+
+/// O valor com o nome de um tipo declarado (`P`), que permite `P.metodo(...)`: um
+/// struct vazio com a identidade qualificada do tipo.
+fn type_proxy(name: &str) -> Value {
+    Value::Struct {
+        type_name: Rc::new(typing::qualify(name)),
+        fields: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+    }
+}
+
+/// O mesmo, construído no primeiro uso (ver [`env::defers_type`]).
+pub(crate) fn lazy_type_proxy(lz: &env::LazyGlobal, name: &str) -> Option<Value> {
+    let prog = &lz.prog;
+    if !prog.structs.iter().any(|s| s.name == name) && !prog.types.iter().any(|t| t.name == name) {
+        return None;
+    }
+    Some(with_lazy_ctx(lz, |_| type_proxy(name)))
+}
+
+/// Por tipo: os campos, os métodos normais e as propriedades (o que `reflect` mostra).
+type ReflectRegistry = std::collections::HashMap<String, (Vec<String>, Vec<String>, Vec<String>)>;
+
+fn reflect_registry(prog: &ayize_parser::ast::Program, impls: &ImplIndex) -> ReflectRegistry {
+    let mut registry = ReflectRegistry::new();
+    for t in &prog.types {
+        let e = registry.entry(t.name.clone()).or_default();
+        e.0 = t.fields.iter().map(|f| f.name.clone()).collect();
+        e.1.extend(t.methods.iter().map(|m| m.name.clone()));
+    }
+    for s in &prog.structs {
+        let e = registry.entry(s.name.clone()).or_default();
+        e.0 = s.fields.iter().map(|f| f.name.clone()).collect();
+    }
+    for blk in &prog.impl_blocks {
+        let e = registry.entry(blk.for_type.clone()).or_default();
+        for m in blk.plain_methods() {
+            if !e.1.contains(&m.name) {
+                e.1.push(m.name.clone());
+            }
+        }
+        if e.2.is_empty() {
+            e.2 = property_names(impls, &blk.for_type);
+        }
+    }
+    registry
+}
+
 pub(crate) fn define_program_into(
     prog: &ayize_parser::ast::Program,
     env: &Env,
     base: Option<&Path>,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
+    // Num env preguiçoso, os tipos registam-se no primeiro pedido. O registo faz-se antes
+    // dos imports: o do programa principal recomeça o registo da thread, e os dos seus
+    // módulos vêm depois.
+    if let Some(lz) = env::lazy_of(env) {
+        typing::register_lazy_types(lz, env.clone());
+    }
     for imp in &prog.imports {
         let (module, binding) = (&imp.module, &imp.binding);
+        if env::defers_import(env, module, binding) {
+            continue; // construído no primeiro uso (ver `env::global_lazy`)
+        }
         if let Some(m) = modules::load_module(module) {
             env.borrow_mut().define(binding, m); // módulo da stdlib (ligado a `binding`)
         } else if let Some(feature) = modules::feature_gated_module(module) {
@@ -370,20 +590,22 @@ pub(crate) fn define_program_into(
     }
     // Contexto de nomes de tipo DESTE módulo (structs/types/contratos/enums), para
     // resolver as anotações uma só vez (ver `typing`).
-    let tctx = typing::NameCtx::from_program(prog);
+    // Num env preguiçoso, só se calcula se algum nome for construído já (e fica no env,
+    // para os construídos no primeiro uso).
+    let lazy = env::lazy_of(env);
+    let tctx_cell = std::cell::OnceCell::new();
+    let tctx = || -> &typing::NameCtx {
+        tctx_cell.get_or_init(|| match &lazy {
+            Some(lz) => lz.names(),
+            None => Rc::new(typing::NameCtx::from_program(prog)),
+        })
+    };
     for f in &prog.functions {
-        let params = f.params.iter().map(|p| p.name.clone()).collect();
-        let body = Rc::new(f.body.clone());
-        debug::register_body(&body);
-        let fctx = tctx.with_type_params(&f.type_params);
-        typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &fctx);
-        typing::register_lets(&body, &fctx);
-        let cl = Value::Closure {
-            name: Rc::from(f.name.as_str()),
-            params,
-            body,
-            env: env.clone(),
-        };
+        if env::defers_fn(env, &f.name) {
+            continue; // construída no primeiro uso (ver `env::defers_fn`)
+        }
+        let fctx = tctx().with_type_params(&f.type_params);
+        let cl = fn_closure(f, env, || &*fctx);
         env.borrow_mut().define(&f.name, cl);
     }
     // Métodos de cada `type` ficam no env sob a chave "Tipo#metodo" (ver o despacho
@@ -391,26 +613,15 @@ pub(crate) fn define_program_into(
     // O tipo em si é registado como um struct vazio (`Type { }`) para permitir
     // chamadas estáticas `Tipo.metodo(args)` — o recv é o proxy, 1º param = self.
     for t in &prog.types {
-        let proxy = Value::Struct {
-            type_name: Rc::new(typing::qualify(&t.name)),
-            fields: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
-        };
-        env.borrow_mut().define(&t.name, proxy);
+        if !env::defers_type(env, &t.name, false) {
+            env.borrow_mut().define(&t.name, type_proxy(&t.name));
+        }
+        if env::is_lazy(env) {
+            continue; // os métodos constroem-se no primeiro uso (ver `lazy_method`)
+        }
         for m in &t.methods {
-            let params = m.params.iter().map(|p| p.name.clone()).collect();
-            let mname = format!("{}.{}", t.name, m.name);
-            let body = Rc::new(m.body.clone());
-            debug::register_body(&body);
-            typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
-            typing::register_lets(&body, &tctx);
-            let cl = Value::Closure {
-                name: Rc::from(mname.as_str()),
-                params,
-                body,
-                env: env.clone(),
-            };
-            env.borrow_mut()
-                .define(&format!("{}#{}", t.name, m.name), cl);
+            let cl = fn_closure_named(&format!("{}.{}", t.name, m.name), m, env, tctx);
+            env.borrow_mut().define(&format!("{}#{}", t.name, m.name), cl);
         }
     }
     // Variantes de cada `enum`: nulárias → o valor directamente; com campos → um
@@ -436,100 +647,48 @@ pub(crate) fn define_program_into(
     // `Nome.metodo(args)` — sem isto, structs ficavam sem paridade com os types
     // (o proxy só existia para `type`).
     for s in &prog.structs {
-        let proxy = Value::Struct {
-            type_name: Rc::new(typing::qualify(&s.name)),
-            fields: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
-        };
-        env.borrow_mut().define(&s.name, proxy);
+        if !env::defers_type(env, &s.name, true) {
+            env.borrow_mut().define(&s.name, type_proxy(&s.name));
+        }
     }
 
     // Propriedades (`@property`/`@setter`): valida ANTES de registar, com a vista de
     // TODOS os impl blocks do tipo (o getter e o setter podem estar em blocos diferentes).
-    check_properties(prog)?;
+    // Numa tarefa, a `main` já validou o programa.
+    let impls = (!lazy.as_ref().is_some_and(|l| l.checked)).then(|| ImplIndex::new(prog));
+    if let Some(impls) = &impls {
+        check_properties(prog, impls)?;
+    }
 
     // `impl [Contract for] Type { fn method() {} }` — regista métodos como `Type#method`.
     // Um getter regista-se como `Type#@get:nome` e um setter como `Type#@set:nome`: não
     // são métodos chamáveis com `x.nome()`, e o acesso a campos só os procura quando o
     // campo NÃO existe (o caminho rápido de uma struct sem propriedades não muda).
-    for blk in &prog.impl_blocks {
-        // Os `T` de `impl Caixa<T>` herdam os bounds declarados no `struct Caixa<T: ..>`.
-        let decl_tps = prog.structs.iter().find(|s| s.name == blk.for_type).map(|s| &s.type_params);
-        let blk_tps: Vec<ayize_parser::ast::TypeParam> = blk
-            .type_params
-            .iter()
-            .map(|tp| match decl_tps.and_then(|d| d.iter().find(|d| d.name == tp.name)) {
-                Some(d) if tp.bounds.is_empty() => d.clone(),
-                _ => tp.clone(),
-            })
-            .collect();
-        let bctx = tctx.with_type_params(&blk_tps);
+    for blk in prog.impl_blocks.iter().filter(|_| !env::is_lazy(env)) {
+        let bctx = tctx().with_type_params(&impl_type_params(prog, blk));
         for (i, m) in blk.methods.iter().enumerate() {
-            let key = match blk.kind(i) {
-                ayize_parser::ast::MethodKind::Plain => m.name.clone(),
-                ayize_parser::ast::MethodKind::Getter => format!("@get:{}", m.name),
-                ayize_parser::ast::MethodKind::Setter => format!("@set:{}", m.name),
-            };
-            let params = m.params.iter().map(|p| p.name.clone()).collect();
-            let mname = format!("{}.{}", blk.for_type, m.name);
-            let body = Rc::new(m.body.clone());
-            debug::register_body(&body);
             let mctx = bctx.with_type_params(&m.type_params);
-            typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &mctx);
-            typing::register_lets(&body, &mctx);
-            let cl = Value::Closure {
-                name: Rc::from(mname.as_str()),
-                params,
-                body,
-                env: env.clone(),
-            };
-            env.borrow_mut().define(&format!("{}#{}", blk.for_type, key), cl);
+            let cl = fn_closure_named(&format!("{}.{}", blk.for_type, m.name), m, env, || &*mctx);
+            env.borrow_mut().define(&format!("{}#{}", blk.for_type, method_key(blk, i, m)), cl);
         }
     }
 
     // Registo dos structs/types declarados: campos tipados + métodos + o env DESTE
     // módulo. O despacho `v.metodo()` e a validação de literais usam-no pela
     // identidade QUALIFICADA do valor (`lib.P`), por isso um `struct P` homónimo do
-    // chamador não pode sequestrar os métodos de um P importado.
-    {
-        let field_checks = |fields: &[ayize_parser::ast::Field],
-                            tps: &[ayize_parser::ast::TypeParam]|
-         -> Vec<(String, typing::Check)> {
-            let ctx = tctx.with_type_params(tps);
-            fields
-                .iter()
-                .map(|f| {
-                    let c = f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any);
-                    (f.name.clone(), c)
-                })
-                .collect()
-        };
-        let methods_of = |name: &str, inline: &[ayize_parser::ast::Function]| {
-            let mut ms: std::collections::HashSet<String> =
-                inline.iter().map(|m| m.name.clone()).collect();
-            for blk in prog.impl_blocks.iter().filter(|b| b.for_type == name) {
-                ms.extend(blk.plain_methods().map(|m| m.name.clone()));
+    // chamador não pode sequestrar os métodos de um P importado. Num env preguiçoso,
+    // cada tipo regista-se quando alguém o pede (ver `typing::type_info`).
+    match (&lazy, &impls) {
+        (Some(_), _) => {} // registado no início (ver `typing::register_lazy_types`)
+        (None, Some(impls)) => {
+            for t in &prog.types {
+                typing::register_type(typing::qualify(&t.name), decl_type_info(Decl::Type(t), impls, tctx(), env));
             }
-            ms
-        };
-        let props_of = |name: &str| property_names(prog, name);
-        for t in &prog.types {
-            typing::register_type(typing::qualify(&t.name), typing::TypeInfo {
-                bare: t.name.clone(),
-                env: env.clone(),
-                fields: field_checks(&t.fields, &[]),
-                methods: methods_of(&t.name, &t.methods),
-                properties: props_of(&t.name),
-            });
+            for st in &prog.structs {
+                typing::register_type(typing::qualify(&st.name), decl_type_info(Decl::Struct(st), impls, tctx(), env));
+            }
         }
-        for st in &prog.structs {
-            typing::register_type(typing::qualify(&st.name), typing::TypeInfo {
-                bare: st.name.clone(),
-                env: env.clone(),
-                fields: field_checks(&st.fields, &st.type_params),
-                methods: methods_of(&st.name, &[]),
-                properties: props_of(&st.name),
-            });
-        }
+        (None, None) => {} // `impls` só falta num env preguiçoso
     }
 
     // `model Nome { campo: val, ... }` — cria um struct com a configuração do modelo
@@ -605,32 +764,16 @@ pub(crate) fn define_program_into(
     // string-placebo `<reflect(Nome)>` — um overclaim vs a doc ("reflexão em tempo
     // de execução"). Aceita um type-proxy (Struct), um nome (string) ou qualquer
     // valor (dá o nome do tipo nativo, com listas vazias).
-    #[allow(clippy::type_complexity)]
-    let mut registry: std::collections::HashMap<String, (Vec<String>, Vec<String>, Vec<String>)> =
-        std::collections::HashMap::new();
-    for t in &prog.types {
-        let e = registry.entry(t.name.clone()).or_default();
-        e.0 = t.fields.iter().map(|f| f.name.clone()).collect();
-        e.1.extend(t.methods.iter().map(|m| m.name.clone()));
+    // Num env preguiçoso, o registo só se calcula na primeira chamada.
+    let registry: std::cell::OnceCell<ReflectRegistry> = std::cell::OnceCell::new();
+    if let (None, Some(impls)) = (&lazy, &impls) {
+        let _ = registry.set(reflect_registry(prog, impls));
     }
-    for s in &prog.structs {
-        let e = registry.entry(s.name.clone()).or_default();
-        e.0 = s.fields.iter().map(|f| f.name.clone()).collect();
-    }
-    for blk in &prog.impl_blocks {
-        let e = registry.entry(blk.for_type.clone()).or_default();
-        for m in blk.plain_methods() {
-            if !e.1.contains(&m.name) {
-                e.1.push(m.name.clone());
-            }
-        }
-        if e.2.is_empty() {
-            e.2 = property_names(prog, &blk.for_type);
-        }
-    }
-    let registry = Rc::new(registry);
-    let reg = registry.clone();
     let reflect_impl = move |args: &[Value]| -> Result<Value, String> {
+        let reg = registry.get_or_init(|| match &lazy {
+            Some(lz) => reflect_registry(&lz.prog, &ImplIndex::new(&lz.prog)),
+            None => ReflectRegistry::new(),
+        });
         let name = match args.first() {
             Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
             Some(Value::Str(s)) => s.as_ref().clone(),
@@ -735,29 +878,30 @@ fn load_user_module(
     base: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<Value, String> {
-    let path = resolve_module_file(name, base).ok_or_else(|| {
-        format!(
-            "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
-             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
-            Code::E0426.as_str()
-        )
-    })?;
-    let canon = path.canonicalize().map_err(|_| {
-        format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
-            path.display()
-        )
-    })?;
-    if !visited.insert(canon.clone()) {
-        return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
-    }
-    let src = std::fs::read_to_string(&canon)
-        .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
-    let prog = parse_src(&src)?;
+    // Já lido nesta corrida (a `main`, ou outra tarefa): nem se procura nem se lê o ficheiro.
+    let cache = conc::module_cache();
+    let cached = cache.as_ref().and_then(|c| c.get(base, name));
+    let (canon, prog) = match cached {
+        Some((canon, prog)) => {
+            if !visited.insert(canon.clone()) {
+                return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
+            }
+            (canon, prog)
+        }
+        None => {
+            let (canon, prog) = read_user_module(name, base, visited)?;
+            let prog = std::sync::Arc::new(prog);
+            if let Some(c) = &cache {
+                c.insert(base, name, canon.clone(), prog.clone());
+            }
+            (canon, prog)
+        }
+    };
     let fn_names: Vec<String> = prog.functions.iter().map(|f| f.name.clone()).collect();
 
-    // environment próprio do módulo (builtins + as suas funções/imports).
-    let menv = global();
-    define_builtins(&menv);
+    // environment próprio do módulo (builtins + as suas funções/imports); os imports da
+    // stdlib do módulo também só se constroem no primeiro uso (ver `env::global_lazy`).
+    let menv = env::global_lazy(prog.clone(), env::Origin::Module(name, &canon));
     let mod_base = canon.parent().map(|p| p.to_path_buf());
     // Os tipos declarados no módulo ficam com identidade qualificada (`name.P`).
     debug::with_loading_file(&canon, || {
@@ -781,12 +925,38 @@ fn load_user_module(
     })
 }
 
+/// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
+fn read_user_module(
+    name: &str,
+    base: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(PathBuf, ayize_parser::ast::Program), String> {
+    let path = resolve_module_file(name, base).ok_or_else(|| {
+        format!(
+            "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
+             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
+            Code::E0426.as_str()
+        )
+    })?;
+    let canon = path.canonicalize().map_err(|_| {
+        format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
+            path.display()
+        )
+    })?;
+    if !visited.insert(canon.clone()) {
+        return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
+    }
+    let src = std::fs::read_to_string(&canon)
+        .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
+    let prog = parse_src(&src)?;
+    Ok((canon, prog))
+}
+
 /// Carrega um programa num environment global (com nativos + imports). `base`, se
 /// presente, permite `import` de ficheiros `.az` locais.
 fn try_load_base(src: &str, base: Option<&Path>) -> Result<Env, String> {
     let prog = parse_src(src)?;
     let g = global();
-    define_builtins(&g); // print, Ok, Err, is_ok, is_err, unwrap_or
     let mut visited = HashSet::new();
     define_program_into(&prog, &g, base, &mut visited)?;
     Ok(g)
@@ -847,11 +1017,9 @@ pub fn try_run_file_diag(path: &Path) -> Result<Value, RunError> {
     conc::run_program_diag(&src, Some(base))
 }
 
-/// Constrói o environment do REPL: global com os nativos (sem correr `main`).
+/// Constrói o environment do REPL (sem correr `main`); os builtins vêm de [`builtin`].
 pub fn repl_env() -> Env {
-    let g = global();
-    define_builtins(&g);
-    g
+    global()
 }
 
 /// `true` se o buffer ainda tem chavetas/parênteses/parênteses rectos por fechar
@@ -959,7 +1127,8 @@ pub type TestOutcome = (String, Result<(), String>);
 /// Suporta dois estilos em simultâneo:
 /// - **Clássico**: `fn test_*()` descobertos pelo nome
 /// - **Moderno** (Ayize Test Suite 2.0): `test.describe(...)` / `test.it(...)`
-///   chamados como top-level statements que populam o `TestState` thread-local.
+///   chamados como top-level statements, ou dentro de `main()`/tarefas `spawn`; todos
+///   registam na mesma sessão da corrida.
 pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
     let results = try_run_tests_v2(path)?;
     Ok(results.into_iter().map(|r| {
@@ -976,44 +1145,74 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let prog = parse_src(&src)?;
 
-    // Iniciar TestState (limpa resultados de sessões anteriores)
-    ayize_stdlib::testkit::TestState::begin();
+    // Uma sessão por corrida, partilhada pela `main` e pelas tarefas `spawn` (que herdam
+    // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
+    // `ayize run`: um `spawn` num teste funciona, e as tarefas registam na mesma sessão.
+    let session = std::sync::Arc::new(ayize_stdlib::testkit::TestSession::default());
+    let fail = |name: &str, error: String| ayize_stdlib::testkit::TestResult {
+        path: vec![name.to_string()],
+        passed: false,
+        error: Some(error),
+        duration_ms: 0,
+        kind: "unit",
+        fuzz_cases: None,
+    };
+    let src_owned = src.clone();
+    let base_buf = base.to_path_buf();
+    let run = conc::run_with_test_session(
+        std::sync::Arc::new(prog.clone()),
+        Some(base.to_path_buf()),
+        session.clone(),
+        move || -> Result<(), String> {
+            let base = base_buf.as_path();
+            let g = try_load_base(&src_owned, Some(base))?;
 
-    let g = try_load_base(&src, Some(base))?;
+            // 1. Correr o ficheiro completo em modo script — executa describe/it/fuzz/e2e
+            //    que estejam ao nível de topo (fora de fn test_*). Depois `main()`, se
+            //    existir. Um erro da `main` é uma falha visível (antes era descartado, e
+            //    os testes que ela ainda não tinha corrido sumiam sem aviso).
+            if prog.functions.iter().any(|f| f.name == "main") {
+                if let Err(e) = repl_eval(&g, "main()", Some(base)) {
+                    testrun::TestState::record("main()".to_string(), false, Some(e), 0, "unit");
+                }
+            }
 
-    // 1. Correr o ficheiro completo em modo script — executa describe/it/fuzz/e2e
-    //    que estejam ao nível de topo (fora de fn test_*).
-    let has_main = prog.functions.iter().any(|f| f.name == "main");
-    // Executar main() se existir (os statements de topo já correram via try_load_base)
-    if has_main {
-        let _ = repl_eval(&g, "main()", Some(base));
-    }
+            // 2. Descobrir e correr funções `fn test_*()` (estilo clássico)
+            let test_fns: Vec<String> = prog.functions.iter()
+                .map(|f| f.name.clone())
+                .filter(|n| n.starts_with("test_"))
+                .collect();
 
-    // 2. Descobrir e correr funções `fn test_*()` (estilo clássico)
-    let test_fns: Vec<String> = prog.functions.iter()
-        .map(|f| f.name.clone())
-        .filter(|n| n.starts_with("test_"))
-        .collect();
-
-    for name in test_fns {
-        let start = std::time::Instant::now();
-        let run = || match lookup(&g, &name) {
-            Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
-            None => Err("test function vanished".to_string()),
-        };
-        let result = with_leak_check(run);
-        let ms = start.elapsed().as_millis() as u64;
-        let (passed, error) = match result {
-            Ok(()) => (true, None),
-            Err(e) => (false, Some(e)),
-        };
-        ayize_stdlib::testkit::TestState::record(
-            name.clone(), passed, error, ms, "unit"
-        );
+            for name in test_fns {
+                let start = std::time::Instant::now();
+                let run = || match lookup(&g, &name) {
+                    Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
+                    None => Err("test function vanished".to_string()),
+                };
+                let result = with_leak_check(run);
+                let ms = start.elapsed().as_millis() as u64;
+                let (passed, error) = match result {
+                    Ok(()) => (true, None),
+                    Err(e) => (false, Some(e)),
+                };
+                testrun::TestState::record(name.clone(), passed, error, ms, "unit");
+            }
+            Ok(())
+        },
+    );
+    match run {
+        Ok((Ok(()), 0)) => {}
+        Ok((Ok(()), n)) => session.record(fail(
+            "spawn",
+            codes::err(Code::E0583, conc::failed_tasks_msg(n)),
+        )),
+        // O ficheiro nem carregou (erro de tipos, de topo, …): é o erro do comando.
+        Ok((Err(e), _)) => return Err(e),
+        Err(deadlock) => session.record(fail("main()", deadlock)),
     }
 
     // 3. Drenar todos os resultados (describe/it + fn test_*)
-    let raw = ayize_stdlib::testkit::TestState::drain();
+    let raw = session.drain();
     Ok(raw.into_iter().map(|r| TestOutcomeV2 {
         path: r.path,
         passed: r.passed,
