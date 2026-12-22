@@ -2288,6 +2288,23 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             let iterable = eval_expr(iter, env)?;
             let is_stream = matches!(&iterable, Value::Channel(_))
                 || matches!(&iterable, Value::Object { type_name, .. } if type_name.as_str() == "Queue");
+            // Caso 2b — `Iter` preguiçoso: puxa UM elemento por volta (pode ser infinito;
+            // o `break` pára de puxar).
+            if let Value::Object { type_name: tn, data } = &iterable {
+                if tn.as_str() == "Iter" {
+                    while let Some(v) = crate::fp::for_next(data).map_err(native_err)? {
+                        crate::conc::maybe_yield().map_err(native_err)?;
+                        let scope = child(env);
+                        bind_vars(&scope, vars, v)?;
+                        match exec_block(body, &scope)? {
+                            Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
+                            Flow::Break => break,
+                            Flow::Continue | Flow::Normal => {}
+                        }
+                    }
+                    return Ok(None);
+                }
+            }
             if is_stream {
                 while let Some(v) = crate::conc::recv_opt(&iterable).map_err(native_err)? {
                     let scope = child(env);
@@ -2316,9 +2333,16 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     })
                     .collect(),
                 Value::Set(s) => s.borrow().to_vec(),
+                // Deque: snapshot da frente para trás (mutá-la no corpo não afecta a volta).
+                Value::Object { ref type_name, ref data } if type_name.as_str() == "Deque" => {
+                    match data.downcast_ref::<crate::ds::DequeCell>() {
+                        Some(d) => crate::ds::deque_items(d),
+                        None => return Err(rt(Code::E0504, "bad Deque")),
+                    }
+                }
                 other => {
                     return Err(rt(Code::E0504,
-                        format!("`for` only iterates over lists, maps and sets, but this is {}", type_name(&other)),
+                        format!("`for` only iterates over lists, maps, sets, deques and iterators, but this is {}", type_name(&other)),
                     ))
                 }
             };

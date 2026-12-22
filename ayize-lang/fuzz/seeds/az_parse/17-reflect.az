@@ -1,0 +1,17 @@
+// reflect(T) → TypeInfo { name, fields, methods } — reflexão REAL sobre o programa
+// (Track E.1): a união de métodos inclui os blocos impl; um valor primitivo devolve
+// o nome do tipo nativo com listas vazias. `reflect` e `dict` já não são keywords.
+contract Stringer { fn to_string(self) -> string }
+struct User { name: string  age: int }
+impl Stringer for User { fn to_string(self) -> string { return self.name } }
+impl User { fn greet(self) -> string { return "ola" } }
+
+fn main() {
+    let dict = reflect(User)   // `dict` é um identificador legal agora
+    print(dict.name)
+    print(dict.fields)
+    print(dict.methods)
+    let prim = reflect(42)
+    print(prim.name)
+    print(len(prim.fields))
+}

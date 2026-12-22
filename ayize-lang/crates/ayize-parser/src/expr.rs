@@ -484,19 +484,31 @@ impl Parser {
     /// simples; caso contrário, parte-se em fragmentos de texto + sub-expressões
     /// (cada uma re-lexada e parseada aqui), produzindo um `Expr::Interp`.
     pub(crate) fn parse_string(&mut self, raw: &str) -> Result<Expr, ParseError> {
-        use ayize_lexer::{split_interpolation, StrPart};
-        let raw_parts = split_interpolation(raw);
+        use ayize_lexer::{split_interpolation_spanned, StrPart};
+        let raw_parts = split_interpolation_spanned(raw);
         // Caminho rápido: nenhuma interpolação → string literal pura.
-        if !raw_parts.iter().any(|p| matches!(p, StrPart::Expr(_))) {
+        if !raw_parts.iter().any(|(p, _)| matches!(p, StrPart::Expr(_))) {
             return Ok(Expr::Str(unquote(raw)));
         }
+        // Início do `Token::Str` na fonte: os dois chamadores acabaram de o consumir, por isso
+        // é o `prev_span`. `0..0` (AST sintética) mantém o comportamento antigo (relativo).
+        let str_start = self.prev_span().start;
         let mut parts = Vec::with_capacity(raw_parts.len());
-        for part in raw_parts {
+        for (part, offset) in raw_parts {
             match part {
                 StrPart::Text(t) => parts.push(InterpPart::Text(unescape(&t))),
                 StrPart::Expr(code) => {
-                    let toks = ayize_lexer::tokenize(&code)
+                    let mut toks = ayize_lexer::tokenize(&code)
                         .map_err(|e| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?;
+                    // O trecho foi lexado à parte: os spans saem relativos ao `${`. Desloca-os
+                    // para a posição REAL na fonte, para que um diagnóstico sobre um nome dentro
+                    // de `"${...}"` aponte à linha/coluna certas (antes: linha 1, coluna 0) e o
+                    // LSP (referências/rename) veja o sítio certo. Uma string aninhada
+                    // (`"${ f("${x}") }"`) herda o deslocamento: o sub-parser usa estes spans.
+                    let shift = str_start + offset;
+                    for (_, sp) in toks.iter_mut() {
+                        *sp = (sp.start + shift)..(sp.end + shift);
+                    }
                     let mut sub = Parser::new(toks);
                     // A sub-expressão herda a profundidade (senão `"${ "${ … }" }"`
                     // contornaria o limite) e devolve a sua altura ao pai.

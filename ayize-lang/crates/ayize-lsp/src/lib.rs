@@ -465,6 +465,24 @@ pub fn code_actions(src: &str) -> Vec<CodeAction> {
         }
     }
 
+    // ── re-atribuição sem `mut` (E0434) ─────────────────────────────────
+    // O diagnóstico já aponta ao nome na DECLARAÇÃO: inserir `mut ` mesmo antes
+    // dele é a correcção exacta (e a única: a re-atribuição é intencional).
+    for d in &resolver.diags {
+        if d.code != "E0434" {
+            continue;
+        }
+        let (Some(name), Some(start)) = (between_backticks(&d.msg), d.span_start) else {
+            continue;
+        };
+        let pos = offset_to_pos(src, start);
+        actions.push(CodeAction {
+            title: format!("Declare `{name}` as `let mut {name}`"),
+            kind: "quickfix",
+            edits: vec![TextEdit { range: LspRange { start: pos, end: pos }, new_text: "mut ".into() }],
+        });
+    }
+
     actions
 }
 
@@ -770,6 +788,23 @@ mod tests {
         assert_eq!(e.range.start, e.range.end); // inserção
         assert_eq!(e.new_text, "_");
         assert_eq!(pf[0].kind, "quickfix");
+    }
+
+    #[test]
+    fn code_action_mut_em_reatribuicao_sem_mut() {
+        let src = "fn main() {\n  let total = 0\n  total = total + 1\n  return total\n}";
+        let acts = code_actions(src);
+        let m: Vec<_> = acts.iter().filter(|a| a.title.contains("let mut total")).collect();
+        assert_eq!(m.len(), 1, "esperava 1 quickfix `mut`, veio {acts:?}");
+        let e = &m[0].edits[0];
+        // `total` está na linha 2 (0-based 1), depois de "  let " (6 chars)
+        assert_eq!(e.range.start, LspPos { line: 1, character: 6 });
+        assert_eq!(e.range.start, e.range.end);
+        assert_eq!(e.new_text, "mut ");
+        assert_eq!(m[0].kind, "quickfix");
+        // Com `mut` já não há acção.
+        let ok = code_actions("fn main() {\n  let mut total = 0\n  total = 1\n  return total\n}");
+        assert!(!ok.iter().any(|a| a.title.contains("let mut")), "{ok:?}");
     }
 
     #[test]

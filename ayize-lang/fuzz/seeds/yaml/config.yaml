@@ -1,0 +1,17 @@
+# comentário
+name: ayize
+version: 0.3
+enabled: true
+nothing: null
+list:
+  - 1
+  - "two"
+  - [3, 4]
+map: {a: 1, b: two}
+nested:
+  deep:
+    key: |
+      bloco
+      literal
+    other: >
+      dobrado

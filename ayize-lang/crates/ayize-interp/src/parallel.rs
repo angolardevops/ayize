@@ -95,10 +95,10 @@ const _: fn() = || {
 pub fn par_map(args: &[Value]) -> Result<Value, String> {
     let xs = match args.first() {
         Some(Value::List(xs)) => xs,
-        Some(other) => return Err(err(format!("parallel.map: o 1.º argumento tem de ser uma lista, não {}", crate::value::type_name(other)))),
-        None => return Err(err("parallel.map: faltam argumentos (xs, f)".into())),
+        Some(other) => return Err(err(format!("parallel.map: the 1st argument must be a list, not {}", crate::value::type_name(other)))),
+        None => return Err(err("parallel.map: missing arguments (xs, f)".into())),
     };
-    let f = args.get(1).ok_or_else(|| err("parallel.map: falta a função (2.º argumento)".into()))?;
+    let f = args.get(1).ok_or_else(|| err("parallel.map: missing the function (2nd argument)".into()))?;
 
     // `f` tem de ser uma função de 1 argumento (closure), uma função nativa, ou um callback NATIVO
     // (trampolim do backend compilado — AEP-0022). `map` chama sempre com 1 arg, por isso um callback
@@ -108,9 +108,9 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
         Value::Closure { params, .. } if params.len() == 1 => {}
         Value::Native(_) | Value::NativeFn(_) | Value::EnumCtor { arity: 1, .. } => {}
         Value::NativeClosure(nc) if nc.arity < 0 || nc.arity == 1 => {}
-        Value::NativeClosure(nc) => return Err(err(format!("parallel.map: a função tem de receber 1 argumento, recebe {}", nc.arity))),
-        Value::Closure { params, .. } => return Err(err(format!("parallel.map: a função tem de receber 1 argumento, recebe {}", params.len()))),
-        other => return Err(err(format!("parallel.map: o 2.º argumento tem de ser uma função, não {}", crate::value::type_name(other)))),
+        Value::NativeClosure(nc) => return Err(err(format!("parallel.map: the function must take 1 argument, it takes {}", nc.arity))),
+        Value::Closure { params, .. } => return Err(err(format!("parallel.map: the function must take 1 argument, it takes {}", params.len()))),
+        other => return Err(err(format!("parallel.map: the 2nd argument must be a function, not {}", crate::value::type_name(other)))),
     }
 
     // Snapshot Send da função (uma vez) e dos elementos. Se a função/elementos NÃO forem
@@ -118,11 +118,11 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // erro — evita abortar o AOT e dá o MESMO resultado (a ordem é preservada). Closures nativas
     // SNAPSHOTÁVEIS (puras / capturas-`Send`) e .az correm em paralelo como antes.
     let snapshot = (|| -> Result<(SendValue, Vec<SendValue>), String> {
-        let sf = to_send(f).map_err(|e| with_ctx("parallel.map: a função ", e))?;
+        let sf = to_send(f).map_err(|e| with_ctx("parallel.map: the function ", e))?;
         let borrow = xs.borrow();
         let mut v = Vec::with_capacity(borrow.len());
         for (i, e) in borrow.iter().enumerate() {
-            v.push(to_send(e).map_err(|m| format!("parallel.map: elemento {i} {m}"))?);
+            v.push(to_send(e).map_err(|m| with_ctx(&format!("parallel.map: element {i} "), m))?);
         }
         Ok((sf, v))
     })();
@@ -154,19 +154,34 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // Os dados das workers são `SendValue` — nada do env da tarefa é partilhado.
     let results: Vec<Result<SendValue, String>> = crate::conc::blocking(|| std::thread::scope(|scope| {
         let mut handles = Vec::new();
+        // O SO pode recusar a thread (tecto de threads, memória): erro-valor com a
+        // causa, não um `.expect` que se apresentava como pânico do interpretador.
+        // As workers já criadas terminam normalmente (o `scope` junta-as).
+        let mut refused = None;
         for chunk in elems.chunks(per) {
-            let h = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .stack_size(crate::eval::EVAL_STACK)
                 .spawn_scoped(scope, move || run_chunk(sf, chunk))
-                .expect("spawn parallel.map worker");
-            handles.push(h);
+            {
+                Ok(h) => handles.push(h),
+                Err(e) => {
+                    refused = Some(format!(
+                        "parallel.map: cannot create a worker thread: {}",
+                        crate::sched::thread_spawn_failure(&e)
+                    ));
+                    break;
+                }
+            }
         }
         let mut out = Vec::with_capacity(n);
+        if let Some(msg) = refused {
+            out.push(Err(msg));
+        }
         for h in handles {
             // Um panic do worker vira erro explícito (não fica silencioso).
             match h.join() {
                 Ok(part) => out.extend(part),
-                Err(_) => out.push(Err("parallel.map: um worker entrou em pânico".to_string())),
+                Err(_) => out.push(Err("parallel.map: a worker thread panicked".to_string())),
             }
         }
         out
@@ -190,7 +205,7 @@ fn run_chunk(sf: &SendValue, chunk: &[SendValue]) -> Vec<Result<SendValue, Strin
         match eval::call(f, vec![arg]) {
             Ok(v) => match to_send(&v) {
                 Ok(sv) => out.push(Ok(sv)),
-                Err(m) => out.push(Err(format!("o resultado {m}"))),
+                Err(m) => out.push(Err(with_ctx("the result ", m))),
             },
             Err(c) => out.push(Err(c.into_message())),
         }
@@ -247,7 +262,9 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         Value::Map(m) => {
             let mut out = Vec::with_capacity(m.borrow().len());
             for (k, val) in m.borrow().iter() {
-                out.push((k.clone(), to_send_guard(val, visiting)?));
+                let sv = to_send_guard(val, visiting)
+                    .map_err(|e| with_ctx(&format!("contains key `{k}` whose value "), e))?;
+                out.push((k.clone(), sv));
             }
             SendValue::Map(out)
         }
@@ -266,7 +283,7 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         // honesto (pilar "nunca falhar em silêncio").
         Value::NativeClosure(nc) => {
             if nc.fn_ptr == 0 {
-                return Err("é um callback nativo não-transferível (sem fn_ptr)".to_string());
+                return Err("is a native callback that cannot be transferred to a parallel worker (no fn_ptr)".to_string());
             }
             let mut caps = Vec::with_capacity(nc.captures.len());
             for c in &nc.captures {
@@ -292,23 +309,36 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
             payload: vec_to_send(payload, visiting)?,
         },
         Value::Closure { name, params, body, env } => snapshot_closure(name, params, body, env)?,
-        Value::Struct { .. } => return Err("é um struct (não suportado em paralelo)".to_string()),
+        Value::Struct { .. } => return Err("is a struct: structs cannot cross into a parallel worker yet (pass its fields, or a map)".to_string()),
         // Uma fila (`queue`) atravessa por id (handle partilhado), como um canal.
         Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
             match data.downcast_ref::<usize>() {
                 Some(id) => SendValue::Queue(*id),
-                None => return Err("handle de fila corrompido".to_string()),
+                None => return Err("is a corrupted queue handle".to_string()),
             }
         }
         // Sockets (TcpStream/Listener/UdpSocket) também são handles por id.
         Value::Object { type_name, data } if is_handle_tag(type_name) => {
             match data.downcast_ref::<usize>() {
                 Some(id) => SendValue::Handle((**type_name).clone(), *id),
-                None => return Err(format!("handle `{type_name}` corrompido")),
+                None => return Err(format!("is a corrupted `{type_name}` handle")),
             }
         }
-        Value::Object { type_name, .. } => return Err(format!("é um objeto `{type_name}` não-`Send` (não suportado em paralelo)")),
-        Value::Channel(_) => return Err("é um canal (não suportado em paralelo)".to_string()),
+        // Uma `Task` não atravessa (o handle vive no registo da thread que a lançou), mas o
+        // seu RESULTADO sim: a dica aponta o caminho em vez de só recusar.
+        Value::Object { type_name, .. } if type_name.as_str() == "Task" => {
+            return Err("is a `Task`: tasks cannot cross into a parallel worker \
+                        (wait for it first and pass the result: `t.wait()`)"
+                .to_string())
+        }
+        Value::Object { type_name, .. } => {
+            return Err(format!("is a `{type_name}` object: objects cannot cross into a parallel worker"))
+        }
+        Value::Channel(_) => {
+            return Err("is a channel: channels cannot cross into a parallel worker \
+                        (channels connect cooperative `spawn` tasks; with `spawn go`, use a `queue`)"
+                .to_string())
+        }
         Value::Result(ok, inner) => {
             // Result<subconjunto seguro> é Send.
             let sv = to_send_guard(inner, visiting)?;
@@ -323,8 +353,11 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
 
 fn vec_to_send(xs: &[Value], visiting: &mut Vec<usize>) -> Result<Vec<SendValue>, String> {
     let mut out = Vec::with_capacity(xs.len());
-    for x in xs {
-        out.push(to_send_guard(x, visiting)?);
+    for (i, x) in xs.iter().enumerate() {
+        out.push(
+            to_send_guard(x, visiting)
+                .map_err(|e| with_ctx(&format!("contains an element [{i}] that "), e))?,
+        );
     }
     Ok(out)
 }
@@ -448,9 +481,9 @@ fn snapshot_closure(name: &str, params: &[String], body: &Block, env: &crate::en
             let mut names: Vec<_> = bad.into_iter().collect();
             names.sort();
             return Err(format!(
-                "{}: muta a(s) variável(eis) capturada(s) {{{}}} — a mutação perder-se-ia no worker \
-                 (corre numa cópia). Devolve o resultado (o valor de retorno da tarefa / do `map`) \
-                 ou envia-o por uma `queue`",
+                "{}: mutates captured variable(s) {{{}}}; the mutation would be lost (the worker \
+                 runs on a copy). Return the result instead (the task's / `map`'s return value) \
+                 or send it through a `queue`",
                 crate::codes::Code::E0558.as_str(),
                 names.join(", ")
             ));
@@ -469,7 +502,10 @@ fn snapshot_closure(name: &str, params: &[String], body: &Block, env: &crate::en
                 }
                 Some(other) => {
                     data_seen.insert(nm.clone());
-                    data.push((nm, to_send(&other)?));
+                    // Nomear o valor: antes o erro subia como "a função é um canal" — errado
+                    // (a função não é um canal; usa um) e sem dizer QUAL variável.
+                    let sv = to_send(&other).map_err(|e| with_ctx(&format!("uses `{nm}`, which "), e))?;
+                    data.push((nm, sv));
                 }
                 None => {} // builtin global ausente → o worker erra ao usar (nunca silêncio)
             }
@@ -530,20 +566,20 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
     match f {
         Value::Closure { params, .. } if params.is_empty() => {}
         Value::Native(_) | Value::NativeFn(_) => {}
-        Value::Closure { params, .. } => return Err(format!("go: a função tem de ter 0 argumentos, tem {}", params.len())),
-        other => return Err(format!("go: o argumento tem de ser uma função, não {}", crate::value::type_name(other))),
+        Value::Closure { params, .. } => return Err(format!("go: the function must take 0 arguments, it takes {}", params.len())),
+        other => return Err(format!("go: the argument must be a function, not {}", crate::value::type_name(other))),
     }
-    let sf = to_send(f).map_err(|e| with_ctx("go: a função ", e))?;
+    let sf = to_send(f).map_err(|e| with_ctx("go: the task ", e))?;
     let handle = std::thread::Builder::new()
         .stack_size(crate::eval::EVAL_STACK)
         .spawn(move || -> Result<SendValue, String> {
             let func = from_send(&sf);
             match crate::eval::call(func, vec![]) {
-                Ok(v) => to_send(&v).map_err(|m| format!("go: o resultado {m}")),
+                Ok(v) => to_send(&v).map_err(|m| with_ctx("go: the task's result ", m)),
                 Err(c) => Err(c.into_message()),
             }
         })
-        .map_err(|e| format!("go: falha ao criar a thread da tarefa: {e}"))?;
+        .map_err(|e| format!("go: cannot create the task's thread: {}", crate::sched::thread_spawn_failure(&e)))?;
     let mut t = tlock();
     let id = t.next_id;
     t.next_id += 1;
@@ -564,9 +600,9 @@ pub(crate) fn wait(id: usize) -> Result<Value, String> {
         Some(h) => match crate::conc::blocking(|| h.join()) {
             Ok(Ok(sv)) => Ok(from_send(&sv)),
             Ok(Err(e)) => Err(e),
-            Err(_) => Err("go: a tarefa entrou em pânico".to_string()),
+            Err(_) => Err("go: the task panicked".to_string()),
         },
-        None => Err("go: tarefa inválida ou já esperada".to_string()),
+        None => Err("go: invalid task, or already waited for".to_string()),
     }
 }
 
@@ -1011,11 +1047,11 @@ mod tests {
         let r = par_map(&[ilist(&[1, 2, 3]), fake_native_closure(2)]);
         assert!(r.is_err(), "callback nativo de aridade 2 tem de ser recusado por parallel.map");
         let msg = r.unwrap_err();
-        assert!(msg.contains("1 argumento"), "a mensagem deve apontar a aridade, foi: {msg}");
+        assert!(msg.contains("1 argument"), "a mensagem deve apontar a aridade, foi: {msg}");
         // Uma closure de aridade DECLARADA 1 passa o guarda de entrada (a falha posterior, se houver,
         // seria só por o despacho nativo não estar registado num teste unitário — não é a aridade).
         let ok_guard = par_map(&[ilist(&[1, 2, 3]), fake_native_closure(1)]);
-        let rejected_by_arity = ok_guard.as_ref().is_err_and(|e| e.contains("1 argumento"));
+        let rejected_by_arity = ok_guard.as_ref().is_err_and(|e| e.contains("1 argument"));
         assert!(!rejected_by_arity, "aridade 1 não pode ser recusada pelo guarda de aridade");
     }
 

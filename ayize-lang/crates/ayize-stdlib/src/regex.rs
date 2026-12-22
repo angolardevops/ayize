@@ -14,7 +14,13 @@
 //!   mais à esquerda possível e, aí, ganha a alternativa preferida (`a|ab` em "ab" → "a";
 //!   quantificadores gulosos);
 //! - o programa compilado tem um teto de tamanho (`MAX_PROG`): `((a{100}){100}){100}`
-//!   é um `Err` de compilação, não gigabytes de memória.
+//!   é um `Err` de compilação, não gigabytes de memória;
+//! - cada operação tem um **orçamento global de passos** (`Budget`), proporcional a
+//!   `(len(texto)+1) × len(programa)`. Uma única passagem da VM nunca o esgota; o que ele
+//!   trava é o custo *quadrático* das operações que repetem a procura (`find_all`,
+//!   `replace_all`, `split`): com `.*b|a` sobre `"aaaa…"` cada procura varre o texto até
+//!   ao fim antes de devolver um `"a"` de um carácter. Esgotado, a operação devolve
+//!   `Err(E0588)` — nunca um resultado truncado em silêncio.
 
 use crate::codes::{err, Code};
 
@@ -55,6 +61,46 @@ enum Inst {
 /// por carácter é proporcional a este número). Acima disto `Regex::new` é `Err`.
 const MAX_PROG: usize = 100_000;
 
+/// Fator do orçamento de passos: uma operação pode gastar até `BUDGET_FACTOR` passagens
+/// completas da VM sobre o texto. Uma passagem custa no máximo ~3 passos por instrução e
+/// por posição (fecho-ε com `Split` + passo consumidor), por isso `find`/`is_match`/
+/// `captures` nunca chegam perto; só a repetição de procuras que re-varrem o texto
+/// (custo O(n²·m)) o esgota.
+const BUDGET_FACTOR: u64 = 16;
+
+/// Piso do orçamento (passos): abaixo disto o trabalho é sempre barato (~décimas de
+/// segundo), por isso nem padrões patológicos sobre textos curtos dão erro.
+const BUDGET_FLOOR: u64 = 10_000_000;
+
+/// Orçamento de passos de UMA operação (partilhado pelas várias procuras de `find_all`,
+/// `replace_all` e `split`).
+struct Budget {
+    left: u64,
+}
+
+impl Budget {
+    fn for_input(text_chars: usize, prog_len: usize) -> Budget {
+        let prop = BUDGET_FACTOR
+            .saturating_mul(text_chars as u64 + 1)
+            .saturating_mul(prog_len.max(1) as u64);
+        Budget { left: prop.max(BUDGET_FLOOR) }
+    }
+
+    /// Gasta um passo; `Err(E0588)` quando o orçamento acabou.
+    #[inline]
+    fn step(&mut self) -> Result<(), String> {
+        if self.left == 0 {
+            return Err(err(
+                Code::E0588,
+                "regex: match step budget exhausted (this pattern re-scans the text quadratically; \
+                 simplify the pattern or split the text)",
+            ));
+        }
+        self.left -= 1;
+        Ok(())
+    }
+}
+
 /// Um padrão compilado, reutilizável em vários textos.
 #[derive(Debug, Clone)]
 pub struct Regex {
@@ -79,28 +125,31 @@ impl Regex {
     }
 
     /// `true` se o padrão corresponder a alguma subcadeia de `text` (sem âncoras),
-    /// ou à posição ancorada (com `^`/`$`).
-    pub fn is_match(&self, text: &str) -> bool {
+    /// ou à posição ancorada (com `^`/`$`). `Err(E0588)` se o orçamento de passos esgotar.
+    pub fn is_match(&self, text: &str) -> Result<bool, String> {
         let chars: Vec<char> = text.chars().collect();
-        self.search(&chars, 0, 2).is_some()
+        let mut budget = Budget::for_input(chars.len(), self.prog.len());
+        Ok(self.search(&chars, 0, 2, &mut budget)?.is_some())
     }
 
     /// Devolve a primeira correspondência (leftmost-first) como subcadeia, ou `None`.
-    pub fn find<'t>(&self, text: &'t str) -> Option<&'t str> {
+    pub fn find<'t>(&self, text: &'t str) -> Result<Option<&'t str>, String> {
         let chars: Vec<char> = text.chars().collect();
         let byte_at = byte_offsets(text, chars.len());
-        self.search(&chars, 0, 2).map(|(s, e, _)| &text[byte_at[s]..byte_at[e]])
+        let mut budget = Budget::for_input(chars.len(), self.prog.len());
+        Ok(self.search(&chars, 0, 2, &mut budget)?.map(|(s, e, _)| &text[byte_at[s]..byte_at[e]]))
     }
 
     /// Substitui todas as correspondências (não sobrepostas, da esquerda para a
     /// direita) por `replacement`. Correspondências vazias avançam um carácter
     /// para garantir terminação (como o `re.sub` do Python).
-    pub fn replace_all(&self, text: &str, replacement: &str) -> String {
+    pub fn replace_all(&self, text: &str, replacement: &str) -> Result<String, String> {
         let chars: Vec<char> = text.chars().collect();
+        let mut budget = Budget::for_input(chars.len(), self.prog.len());
         let mut out = String::new();
         let mut s = 0;
         while s <= chars.len() {
-            let Some((ms, me, _)) = self.search(&chars, s, 2) else {
+            let Some((ms, me, _)) = self.search(&chars, s, 2, &mut budget)? else {
                 out.extend(&chars[s..]);
                 break;
             };
@@ -115,15 +164,18 @@ impl Regex {
                 s = ms + 1;
             }
         }
-        out
+        Ok(out)
     }
 
     /// Captura: textos dos grupos da primeira correspondência (a MESMA que `find`).
     /// Índice 0 = a correspondência inteira; 1..n = os grupos `(...)`. Um grupo
-    /// não-correspondido é `None`. `None` se o padrão não casar.
-    pub fn captures(&self, text: &str) -> Option<Vec<Option<String>>> {
+    /// não-correspondido é `None`. `Ok(None)` se o padrão não casar.
+    pub fn captures(&self, text: &str) -> Result<Option<Vec<Option<String>>>, String> {
         let chars: Vec<char> = text.chars().collect();
-        let (_, _, slots) = self.search(&chars, 0, 2 * (self.ngroups + 1))?;
+        let mut budget = Budget::for_input(chars.len(), self.prog.len());
+        let Some((_, _, slots)) = self.search(&chars, 0, 2 * (self.ngroups + 1), &mut budget)? else {
+            return Ok(None);
+        };
         let mut out = Vec::with_capacity(self.ngroups + 1);
         for g in 0..=self.ngroups {
             out.push(match (slots[2 * g], slots[2 * g + 1]) {
@@ -131,17 +183,18 @@ impl Regex {
                 _ => None,
             });
         }
-        Some(out)
+        Ok(Some(out))
     }
 
     /// Todas as correspondências não-vazias (não sobrepostas, da esquerda para a direita).
-    pub fn find_all<'t>(&self, text: &'t str) -> Vec<&'t str> {
+    pub fn find_all<'t>(&self, text: &'t str) -> Result<Vec<&'t str>, String> {
         let chars: Vec<char> = text.chars().collect();
         let byte_at = byte_offsets(text, chars.len());
+        let mut budget = Budget::for_input(chars.len(), self.prog.len());
         let mut out = Vec::new();
         let mut s = 0;
         while s <= chars.len() {
-            match self.search(&chars, s, 2) {
+            match self.search(&chars, s, 2, &mut budget)? {
                 Some((ms, me, _)) if me > ms => {
                     out.push(&text[byte_at[ms]..byte_at[me]]);
                     s = me;
@@ -150,18 +203,19 @@ impl Regex {
                 None => break,
             }
         }
-        out
+        Ok(out)
     }
 
     /// Divide o texto pelas correspondências não-vazias do padrão (como `re.split`).
-    pub fn split<'t>(&self, text: &'t str) -> Vec<&'t str> {
+    pub fn split<'t>(&self, text: &'t str) -> Result<Vec<&'t str>, String> {
         let chars: Vec<char> = text.chars().collect();
         let byte_at = byte_offsets(text, chars.len());
+        let mut budget = Budget::for_input(chars.len(), self.prog.len());
         let mut out = Vec::new();
         let mut last = 0usize;
         let mut s = 0usize;
         while s <= chars.len() {
-            match self.search(&chars, s, 2) {
+            match self.search(&chars, s, 2, &mut budget)? {
                 Some((ms, me, _)) if me > ms => {
                     out.push(&text[byte_at[last]..byte_at[ms]]);
                     last = me;
@@ -172,13 +226,21 @@ impl Regex {
             }
         }
         out.push(&text[byte_at[last]..]);
-        out
+        Ok(out)
     }
 
     /// Pike VM: procura a primeira correspondência (leftmost-first) que começa em
     /// `from` ou depois. `nslots` = ranhuras de captura a seguir (2 = só a
-    /// correspondência inteira). Devolve `(início, fim, ranhuras)`.
-    fn search(&self, chars: &[char], from: usize, nslots: usize) -> Option<(usize, usize, Vec<Option<usize>>)> {
+    /// correspondência inteira). Devolve `(início, fim, ranhuras)`. Cada thread
+    /// processada (fecho-ε e passo consumidor) gasta um passo de `budget`.
+    #[allow(clippy::type_complexity)]
+    fn search(
+        &self,
+        chars: &[char],
+        from: usize,
+        nslots: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<(usize, usize, Vec<Option<usize>>)>, String> {
         let n = chars.len();
         let mut clist: Vec<(usize, Vec<Option<usize>>)> = Vec::new();
         let mut nlist: Vec<(usize, Vec<Option<usize>>)> = Vec::new();
@@ -194,12 +256,13 @@ impl Regex {
             if matched.is_none() {
                 let mut caps = vec![None; nslots];
                 caps[0] = Some(pos);
-                self.add_thread(&mut clist, &mut seen, &mut stack, 0, caps, pos, n);
+                self.add_thread(&mut clist, &mut seen, &mut stack, 0, caps, pos, n, budget)?;
             }
             if clist.is_empty() {
                 break;
             }
             for (pc, caps) in clist.drain(..) {
+                budget.step()?;
                 match &self.prog[pc] {
                     Inst::Match => {
                         let mut c = caps;
@@ -210,7 +273,7 @@ impl Regex {
                     }
                     inst => {
                         if pos < n && step_ok(inst, chars[pos]) {
-                            self.add_thread(&mut nlist, &mut seen, &mut stack, pc + 1, caps, pos + 1, n);
+                            self.add_thread(&mut nlist, &mut seen, &mut stack, pc + 1, caps, pos + 1, n, budget)?;
                         }
                     }
                 }
@@ -222,7 +285,7 @@ impl Regex {
             }
             pos += 1;
         }
-        matched.map(|c| (c[0].unwrap_or(0), c[1].unwrap_or(0), c))
+        Ok(matched.map(|c| (c[0].unwrap_or(0), c[1].unwrap_or(0), c)))
     }
 
     /// Fecho-ε a partir de `pc` na posição `pos`, com pilha explícita (sem recursão:
@@ -238,9 +301,11 @@ impl Regex {
         caps: Vec<Option<usize>>,
         pos: usize,
         n: usize,
-    ) {
+        budget: &mut Budget,
+    ) -> Result<(), String> {
         stack.push((pc, caps));
         while let Some((pc, mut caps)) = stack.pop() {
+            budget.step()?;
             if seen[pc] == pos {
                 continue;
             }
@@ -270,6 +335,7 @@ impl Regex {
                 _ => list.push((pc, caps)),
             }
         }
+        Ok(())
     }
 }
 
@@ -361,9 +427,10 @@ fn node_size(node: &Node) -> usize {
     }
 }
 
-/// Conveniência: compila e testa de uma vez. `Err` se o padrão for inválido.
+/// Conveniência: compila e testa de uma vez. `Err` se o padrão for inválido ou o
+/// orçamento de passos esgotar.
 pub fn is_match(pattern: &str, text: &str) -> Result<bool, String> {
-    Ok(Regex::new(pattern)?.is_match(text))
+    Regex::new(pattern)?.is_match(text)
 }
 
 /// Offsets em bytes de cada índice de carácter (0..=n), para fatiar `&str`.
@@ -660,7 +727,7 @@ mod tests {
     use super::*;
 
     fn m(pat: &str, text: &str) -> bool {
-        Regex::new(pat).unwrap().is_match(text)
+        Regex::new(pat).unwrap().is_match(text).unwrap()
     }
 
     #[test]
@@ -697,7 +764,7 @@ mod tests {
         assert!(m(r"[\d]+", "abc123"));
         assert!(!m(r"^[\d]+$", "abcd")); // não casa letras
         assert!(m(r"[\d]", "5"));
-        assert!(!Regex::new(r"[\d]").unwrap().is_match("d")); // NÃO casa o literal 'd'
+        assert!(!Regex::new(r"[\d]").unwrap().is_match("d").unwrap()); // NÃO casa o literal 'd'
         assert!(m(r"[\w]+", "abc_1"));
         assert!(m(r"[\s]", " "));
         assert!(m(r"[a\d]+", "a1a1")); // mistura literal + atalho
@@ -748,26 +815,26 @@ mod tests {
 
     #[test]
     fn repeticao_limitada() {
-        assert!(Regex::new(r"a{2,3}").unwrap().is_match("aa"));
-        assert!(!Regex::new(r"^a{2,3}$").unwrap().is_match("a"));
-        assert!(!Regex::new(r"^a{2,3}$").unwrap().is_match("aaaa"));
-        assert_eq!(Regex::new(r"\d{4}").unwrap().find("y2026z"), Some("2026"));
+        assert!(Regex::new(r"a{2,3}").unwrap().is_match("aa").unwrap());
+        assert!(!Regex::new(r"^a{2,3}$").unwrap().is_match("a").unwrap());
+        assert!(!Regex::new(r"^a{2,3}$").unwrap().is_match("aaaa").unwrap());
+        assert_eq!(Regex::new(r"\d{4}").unwrap().find("y2026z").unwrap(), Some("2026"));
     }
 
     #[test]
     fn captura_de_grupos() {
         let re = Regex::new(r"(\d{4})-(\d{2})-(\d{2})").unwrap();
-        let caps = re.captures("d: 2026-06-20!").unwrap();
+        let caps = re.captures("d: 2026-06-20!").unwrap().unwrap();
         assert_eq!(caps[0].as_deref(), Some("2026-06-20"));
         assert_eq!(caps[1].as_deref(), Some("2026"));
         assert_eq!(caps[2].as_deref(), Some("06"));
         assert_eq!(caps[3].as_deref(), Some("20"));
-        assert!(re.captures("sem data").is_none());
+        assert!(re.captures("sem data").unwrap().is_none());
         // grupo opcional não-correspondido → None
         let opt = Regex::new(r"a(b)?c").unwrap();
-        assert_eq!(opt.captures("ac").unwrap()[1], None);
+        assert_eq!(opt.captures("ac").unwrap().unwrap()[1], None);
         // grupo não-capturante (?:...) não conta
-        let nc = Regex::new(r"(?:ab)(c)").unwrap().captures("abc").unwrap();
+        let nc = Regex::new(r"(?:ab)(c)").unwrap().captures("abc").unwrap().unwrap();
         assert_eq!(nc.len(), 2); // [match, grupo1]
         assert_eq!(nc[1].as_deref(), Some("c"));
     }
@@ -775,32 +842,32 @@ mod tests {
     #[test]
     fn find_all_e_split() {
         let re = Regex::new(r"\d+").unwrap();
-        assert_eq!(re.find_all("a1b22c333"), vec!["1", "22", "333"]);
+        assert_eq!(re.find_all("a1b22c333").unwrap(), vec!["1", "22", "333"]);
         let comma = Regex::new(r"\s*,\s*").unwrap();
-        assert_eq!(comma.split("a, b ,c"), vec!["a", "b", "c"]);
+        assert_eq!(comma.split("a, b ,c").unwrap(), vec!["a", "b", "c"]);
     }
 
     #[test]
     fn find_devolve_a_subcadeia() {
         let re = Regex::new("[0-9]+").unwrap();
-        assert_eq!(re.find("abc123def45"), Some("123")); // mais à esquerda, mais longa
-        assert_eq!(re.find("nada"), None);
+        assert_eq!(re.find("abc123def45").unwrap(), Some("123")); // mais à esquerda, mais longa
+        assert_eq!(re.find("nada").unwrap(), None);
     }
 
     #[test]
     fn replace_all_substitui() {
         let re = Regex::new("[0-9]+").unwrap();
-        assert_eq!(re.replace_all("a1b22c333", "#"), "a#b#c#");
+        assert_eq!(re.replace_all("a1b22c333", "#").unwrap(), "a#b#c#");
         // correspondência vazia avança (não entra em loop)
         let star = Regex::new("x*").unwrap();
-        assert_eq!(star.replace_all("ab", "-"), "-a-b-");
+        assert_eq!(star.replace_all("ab", "-").unwrap(), "-a-b-");
     }
 
     #[test]
     fn sem_backtracking_catastrofico() {
         // O padrão que paralisa motores de backtracking corre instantaneamente.
         let re = Regex::new("(a+)+$").unwrap();
-        assert!(!re.is_match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"));
+        assert!(!re.is_match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!").unwrap());
     }
 
     #[test]
@@ -809,12 +876,12 @@ mod tests {
         let re = Regex::new("a*b").unwrap();
         let text = "a".repeat(100_000);
         let t = std::time::Instant::now();
-        assert!(!re.is_match(&text));
-        assert_eq!(re.find(&text), None);
-        assert!(re.captures(&text).is_none());
+        assert!(!re.is_match(&text).unwrap());
+        assert_eq!(re.find(&text).unwrap(), None);
+        assert!(re.captures(&text).unwrap().is_none());
         assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
         let ok = format!("{text}b");
-        assert_eq!(re.find(&ok).map(str::len), Some(100_001));
+        assert_eq!(re.find(&ok).unwrap().map(str::len), Some(100_001));
     }
 
     #[test]
@@ -832,26 +899,26 @@ mod tests {
     fn audit_find_e_captures_concordam_leftmost_first() {
         // leftmost-first (Go/Rust/Python/Perl): a alternativa preferida ganha.
         let re = Regex::new("a|ab").unwrap();
-        assert_eq!(re.find("ab"), Some("a"));
-        assert_eq!(re.captures("ab").unwrap()[0].as_deref(), Some("a"));
+        assert_eq!(re.find("ab").unwrap(), Some("a"));
+        assert_eq!(re.captures("ab").unwrap().unwrap()[0].as_deref(), Some("a"));
         // antes: find = 60 a's + y; captures = 26 a's + y (orçamento esgotado).
         let re = Regex::new("(?:(a|aa)*c|(a+)y)").unwrap();
         let text = format!("{}y", "a".repeat(60));
-        let caps = re.captures(&text).unwrap();
-        assert_eq!(re.find(&text), Some(text.as_str()));
+        let caps = re.captures(&text).unwrap().unwrap();
+        assert_eq!(re.find(&text).unwrap(), Some(text.as_str()));
         assert_eq!(caps[0].as_deref(), Some(text.as_str()));
         assert_eq!(caps[1], None);
         assert_eq!(caps[2].as_deref(), Some(&text[..60]));
         // grupo dentro de repetição: fica a última iteração (como Go/Rust/Python)
-        let caps = Regex::new("(a|b)+").unwrap().captures("abab").unwrap();
+        let caps = Regex::new("(a|b)+").unwrap().captures("abab").unwrap().unwrap();
         assert_eq!(caps[1].as_deref(), Some("b"));
         // ancoras com o motor novo
-        assert_eq!(Regex::new("^b").unwrap().find("ab"), None);
-        assert_eq!(Regex::new("b$").unwrap().find("abb"), Some("b"));
-        assert_eq!(Regex::new("(x*)*y").unwrap().find("xxy"), Some("xxy"));
+        assert_eq!(Regex::new("^b").unwrap().find("ab").unwrap(), None);
+        assert_eq!(Regex::new("b$").unwrap().find("abb").unwrap(), Some("b"));
+        assert_eq!(Regex::new("(x*)*y").unwrap().find("xxy").unwrap(), Some("xxy"));
         // muitas capturas num texto longo continuam lineares
         let re = Regex::new("(a)(a)(a)(a)(a)(a)(a)(a)b").unwrap();
-        assert!(re.captures(&"a".repeat(20_000)).is_none());
+        assert!(re.captures(&"a".repeat(20_000)).unwrap().is_none());
     }
 
     #[test]
@@ -872,7 +939,52 @@ mod tests {
         assert!(Regex::new("a{0,2000000000}").unwrap_err().contains("E0595"));
         // aninhamento e repetição moderados continuam a compilar e a casar.
         assert!(Regex::new(&("(".repeat(50) + "a" + &")".repeat(50))).is_ok());
-        assert!(Regex::new("a{3,5}").unwrap().is_match("aaaa"));
+        assert!(Regex::new("a{3,5}").unwrap().is_match("aaaa").unwrap());
+    }
+
+    #[test]
+    fn orcamento_trava_o_caso_quadratico() {
+        // `.*b|a` sobre "aaaa…": cada procura de `find_all` varre o texto até ao fim (o
+        // ramo `.*b`, preferido, nunca morre antes) e só depois devolve o "a" de um
+        // carácter ⇒ O(n²·m) passos. Antes: ~10¹¹ passos para n = 200 000 (horas).
+        let re = Regex::new(".*b|a").unwrap();
+        let text = "a".repeat(200_000);
+        let t = std::time::Instant::now();
+        let e = re.find_all(&text).unwrap_err();
+        assert!(e.starts_with("E0588") && e.contains("budget"), "{e}");
+        assert!(re.replace_all(&text, "#").unwrap_err().starts_with("E0588"));
+        assert!(re.split(&text).unwrap_err().starts_with("E0588"));
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        // a MESMA procura feita uma só vez é linear e cabe à vontade no orçamento.
+        assert_eq!(re.find(&text).unwrap(), Some("a"));
+        assert!(re.is_match(&text).unwrap());
+        assert_eq!(re.captures(&text).unwrap().unwrap()[0].as_deref(), Some("a"));
+        // abaixo do piso o trabalho é barato: o padrão patológico num texto curto passa.
+        assert_eq!(re.find_all(&"a".repeat(500)).unwrap().len(), 500);
+    }
+
+    #[test]
+    fn orcamento_nao_parte_usos_normais_grandes() {
+        // ~260 KiB de texto com padrões típicos de limpeza/extração: resultado inalterado
+        // (o orçamento é proporcional, por isso o tamanho não muda a conclusão; o texto
+        // é moderado só para o `cargo test` em debug ficar rápido).
+        let line = "2026-12-21 GET /api/v1/items?id=12345 200 12ms user=ana@kaeso.co\n";
+        let n = 4_000;
+        let text = line.repeat(n);
+        assert_eq!(Regex::new(r"\d+").unwrap().find_all(&text).unwrap().len(), 7 * n);
+        assert_eq!(Regex::new(r"[a-z]+@[a-z]+\.[a-z]+").unwrap().find_all(&text).unwrap().len(), n);
+        assert_eq!(Regex::new(r"\s+").unwrap().split(&text).unwrap().len(), 6 * n + 1);
+        let masked = Regex::new(r"\d{4}-\d{2}-\d{2}").unwrap().replace_all(&text, "D").unwrap();
+        assert_eq!(masked.matches('D').count(), n);
+        // `x*` casa vazio em cada posição: n+1 procuras curtas, linear.
+        let star = Regex::new("x*").unwrap().replace_all(&text, "").unwrap();
+        assert_eq!(star.len(), text.len());
+        // alternância grande (muitas instruções) sobre texto grande.
+        let words: Vec<String> = (0..60).map(|i| format!("palavra{i}")).collect();
+        let big = Regex::new(&words.join("|")).unwrap();
+        assert!(big.find_all(&text).unwrap().is_empty());
+        // âncoras: uma passagem, sem rescans.
+        assert!(!Regex::new("^(a|b)*c$").unwrap().is_match(&"ab".repeat(200_000)).unwrap());
     }
 
     /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.
@@ -895,10 +1007,9 @@ mod tests {
         // Compila padrões aleatórios e, se compilarem, corre TODOS os métodos públicos
         // contra textos pequenos → ZERO pânicos. Inputs deliberadamente CURTOS: o
         // catch_unwind NÃO apanha hangs, por isso mantemos padrão e texto pequenos.
-        // O motor de `is_match`/`find`/`split`/`find_all`/`replace_all` é baseado em
-        // conjuntos (sem backtracking ⇒ sem explosão); `captures` tem orçamento (anti-
-        // ReDoS) e devolve None em vez de bloquear. Os caps de profundidade/repetição
-        // (testados acima) impedem stack-overflow/OOM na compilação.
+        // Todos os métodos partilham a Pike VM (sem backtracking ⇒ sem explosão) e o
+        // orçamento global de passos (E0588 em vez de bloquear). Os caps de
+        // profundidade/repetição (testados acima) impedem stack-overflow/OOM na compilação.
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
         let mut panics: Vec<String> = Vec::new();
@@ -916,12 +1027,12 @@ mod tests {
             let res = std::panic::catch_unwind(move || {
                 if let Ok(re) = Regex::new(&pat2) {
                     for t in texts {
-                        let _ = re.is_match(t);
-                        let _ = re.find(t);
-                        let _ = re.find_all(t);
-                        let _ = re.split(t);
-                        let _ = re.captures(t);
-                        let _ = re.replace_all(t, "#");
+                        let _ = re.is_match(t).unwrap();
+                        let _ = re.find(t).unwrap();
+                        let _ = re.find_all(t).unwrap();
+                        let _ = re.split(t).unwrap();
+                        let _ = re.captures(t).unwrap();
+                        let _ = re.replace_all(t, "#").unwrap();
                     }
                 }
             });

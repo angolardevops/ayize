@@ -1,0 +1,14 @@
+enum Forma {
+    Circulo(float)
+    Rect(float, float)
+}
+fn area(f: Forma) -> float {
+    return match f {
+        Circulo(r) => 3.14 * r * r
+        Rect(w, h) => w * h
+    }
+}
+fn main() {
+    print(area(Circulo(2.0)))
+    print(area(Rect(3.0, 4.0)))
+}
