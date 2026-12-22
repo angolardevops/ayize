@@ -155,6 +155,11 @@ impl Parser {
         ParseError { msg: msg.to_string(), span: self.prev_span() }
     }
 
+    /// Erro apontado a um span guardado antes (ex.: o `@` de uma anotação).
+    fn error_at(&self, span: &Span, msg: &str) -> ParseError {
+        ParseError { msg: msg.to_string(), span: span.clone() }
+    }
+
     fn error(&self, msg: &str) -> ParseError {
         let span = self
             .toks

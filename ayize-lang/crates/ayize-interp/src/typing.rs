@@ -373,7 +373,10 @@ pub(crate) struct TypeInfo {
     pub env: Env,
     /// Campos declarados (por ordem), com a verificação do tipo de cada um.
     pub fields: Vec<(String, Check)>,
+    /// Só os métodos normais (sem os getters/setters de propriedades).
     pub methods: HashSet<String>,
+    /// Os nomes das propriedades (`@property`), pela ordem de declaração.
+    pub properties: Vec<String>,
 }
 
 /// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `LETS`).

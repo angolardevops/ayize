@@ -665,8 +665,16 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     }
     for blk in &prog.impl_blocks {
         let self_ty = struct_idx.get(&blk.for_type).copied();
-        for m in &blk.methods {
-            let name = format!("{}.{}", blk.for_type, m.name);
+        for (i, m) in blk.methods.iter().enumerate() {
+            // Getters/setters de propriedades (`@property`/`@setter`) ainda não têm
+            // caminho nativo: o `x.prop` seria baixado como um acesso a campo. Ganham um
+            // nome próprio e a assinatura envenenada abaixo → o programa inteiro cai no
+            // interpretador (a verdade), em vez de compilar algo errado.
+            let name = match blk.kind(i) {
+                ayize_parser::ast::MethodKind::Plain => format!("{}.{}", blk.for_type, m.name),
+                ayize_parser::ast::MethodKind::Getter => format!("{}.@get:{}", blk.for_type, m.name),
+                ayize_parser::ast::MethodKind::Setter => format!("{}.@set:{}", blk.for_type, m.name),
+            };
             if !blk.type_params.is_empty() {
                 generic_methods.insert(name.clone());
             }
@@ -682,7 +690,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     for (name, m, self_ty) in &methods {
         let idx = out.func_idx.len() as u32;
         out.func_idx.insert(name.clone(), idx);
-        sigs.push(if generic_methods.contains(name) {
+        sigs.push(if name.contains(".@") || generic_methods.contains(name) {
             (vec![Ty::Unsupported], Ty::Unsupported)
         } else {
             fn_signature(&struct_idx, m, *self_ty)

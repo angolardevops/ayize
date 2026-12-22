@@ -527,6 +527,48 @@ fn main() {
     print(Circulo { r: 2.0 }.area())    // 12.566...
 }</code></pre>
 
+<h3 id="property">Propriedades: <code>@property</code> e <code>@setter</code></h3>
+<p>Uma <strong>propriedade</strong> lê-se e escreve-se como um campo, mas é calculada por um método do
+<code>impl</code>. <code>@property fn nome(self)</code> é o getter (<code>x.nome</code>);
+<code>@setter fn nome(self, valor)</code> é o setter opcional (<code>x.nome = v</code>, e também
+<code>x.nome += v</code>, que lê pelo getter e escreve pelo setter). Sem setter, a propriedade é só de leitura.
+É o caso de uso mais comum dos <em>descriptors</em> do Python (valores derivados e validação), sem o
+protocolo geral <code>__get__</code>/<code>__set__</code>.</p>
+<ul>
+  <li>Uma propriedade <strong>não é um campo</strong>: não entra no literal (<code>T { nome: … }</code> dá
+    <code>E0556</code>), nem no <code>print</code>. Também <strong>não é um método</strong>: <code>x.nome()</code>
+    dá <code>E0612</code>, e não satisfaz um método de um <code>contract</code>. <code>reflect(T).properties</code>
+    lista-as à parte de <code>fields</code> e <code>methods</code>.</li>
+  <li>Declarações inválidas dão <code>E0611</code> ao carregar o programa: um getter com parâmetros além de
+    <code>self</code>, um setter sem getter ou sem o parâmetro do valor, dois getters com o mesmo nome, ou um
+    campo ou método com o mesmo nome. Só <code>@property</code> e <code>@setter</code> são aceites num método.</li>
+  <li>Atribuir uma propriedade só de leitura dá <code>E0612</code>. Se o setter devolve <code>Err(…)</code> (por
+    exemplo, ao validar), a atribuição <strong>falha</strong> com <code>E0612</code> e nomeia o erro: não há onde
+    devolver o valor, por isso nunca é ignorado. Quando quem chama deve tratar o erro, usa um método normal
+    (<code>x.set_nome(v)?</code>).</li>
+  <li>Os campos continuam a ser lidos directamente; a propriedade só é procurada quando o nome não é um campo.
+    O compilador ainda não as suporta: com <code>--jit</code>, um programa com propriedades cai inteiro no
+    interpretador; <code>build --native</code> recusa-o com o erro habitual de "fora do subset compilado".</li>
+</ul>
+<pre><code>struct Temperatura { celsius: float }
+
+impl Temperatura {
+    @property
+    fn fahrenheit(self) { return self.celsius * 9.0 / 5.0 + 32.0 }
+
+    @setter
+    fn fahrenheit(self, f) { self.celsius = (f - 32.0) * 5.0 / 9.0 }
+}
+
+fn main() {
+    let t = Temperatura { celsius: 25.0 }
+    print(t.fahrenheit)                      // 77.0
+    t.fahrenheit = 212.0
+    print(t.celsius)                         // 100.0
+    print(t)                                 // Temperatura { celsius: 100.0 }
+    print(reflect(Temperatura).properties)   // [fahrenheit]
+}</code></pre>
+
 <h2 id="enums">Tour · Enums e pattern matching</h2>
 <p>Um <code>enum</code> é um tipo cujo valor é <strong>uma de várias variantes</strong>, cada uma com
 (ou sem) campos. As variantes constroem-se pelo nome e destruturam-se com <code>match</code>.</p>
@@ -2685,7 +2727,7 @@ fn main() {
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
   <tr><td><code>assert(cond, msg?)</code></td><td>falha se <code>cond</code> for falso</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concorrência</td></tr>
-  <tr><td><code>reflect(T)</code></td><td>devolve <code>TypeInfo { name, fields, methods }</code> do tipo/valor — os métodos incluem a união dos blocos <code>impl</code></td></tr>
+  <tr><td><code>reflect(T)</code></td><td>devolve <code>TypeInfo { name, fields, methods, properties }</code> do tipo/valor — os métodos incluem a união dos blocos <code>impl</code>; as propriedades (<code>@property</code>) vêm à parte</td></tr>
 </table>
 <h3 id="keywords-removed">Keywords removidas em v0.3</h3>
 <p>As seguintes palavras que estavam reservadas foram <strong>removidas do léxico</strong> — passam a
@@ -2752,6 +2794,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
+  <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
