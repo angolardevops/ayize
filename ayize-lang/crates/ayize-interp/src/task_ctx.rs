@@ -94,6 +94,10 @@ pub(crate) struct TaskCtx {
     pub(crate) debug_loading_file: RefCell<Option<Rc<str>>>,
     pub(crate) debug_body_file: RefCell<FixedMap<usize, Rc<str>>>,
     pub(crate) debug_in_eval: Cell<bool>,
+    /// O colector de ciclos (`gc`): os candidatos são `Weak` de valores DESTA tarefa.
+    /// `None` até ao primeiro candidato, e numa `Box`, para uma tarefa parada não pagar
+    /// o registo na sua stack.
+    pub(crate) gc: RefCell<Option<Box<crate::gc::GcState>>>,
 }
 
 impl TaskCtx {
@@ -117,6 +121,7 @@ impl TaskCtx {
             debug_loading_file: RefCell::new(None),
             debug_body_file: RefCell::new(fixed_map()),
             debug_in_eval: Cell::new(false),
+            gc: RefCell::new(None),
         }
     }
 }
@@ -183,6 +188,7 @@ pub struct TaskState {
     debug_loading_file: Option<Rc<str>>,
     debug_body_file: FixedMap<usize, Rc<str>>,
     debug_in_eval: bool,
+    gc: Option<Box<crate::gc::GcState>>,
     /// Campos que não foi possível trocar, porque alguém segurava um `borrow`. Ficaram
     /// na thread: [`install`] não os toca. Ver [`take`].
     held: Vec<&'static str>,
@@ -229,6 +235,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(debug_frames);
     refcell!(debug_loading_file);
     refcell!(debug_body_file);
+    refcell!(gc);
     s.debug_in_eval = t.debug_in_eval.replace(s.debug_in_eval);
     s.outside_token = t.outside_token.replace(s.outside_token);
     s.yield_ticks = t.yield_ticks.replace(s.yield_ticks);
@@ -437,6 +444,22 @@ mod tests {
             stale.is_empty(),
             "entradas obsoletas em THREAD_LOCAL_ALLOWLIST: {stale:?}"
         );
+    }
+
+    /// Os candidatos do colector são da tarefa: outra tarefa na mesma thread não os vê, e
+    /// voltam com a tarefa (no `green`, com um registo por thread, uma tarefa recolhia
+    /// contentores de outra).
+    #[test]
+    fn candidatos_do_colector_viajam_com_a_tarefa() {
+        crate::gc::collect();
+        let antes = crate::gc::stats().candidates;
+        let xs = crate::value::Value::List(Rc::new(RefCell::new(Vec::new())));
+        crate::gc::note_container(&xs);
+        assert_eq!(crate::gc::stats().candidates, antes + 1);
+        let a = take();
+        assert_eq!(crate::gc::stats().candidates, 0, "a outra tarefa começa sem candidatos");
+        install(a);
+        assert_eq!(crate::gc::stats().candidates, antes + 1);
     }
 
     /// `take` deixa a thread com o estado de uma tarefa nova e `install` repõe tudo,

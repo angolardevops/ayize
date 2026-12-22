@@ -414,6 +414,9 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <code>tracks</code> é uma leitura de um atómico. Além dos contentores do <code>Value</code>, vê os
   objectos <code>Deque</code>/<code>Heap</code> do <code>ds.rs</code> (os ganchos estão no despacho de
   <code>call_method_inner</code>).</li>
+  <li><strong>Por tarefa:</strong> os candidatos e as estatísticas vivem no <code>TaskCtx</code>, não na
+  thread. Os contadores dos valores não são atómicos, e no backend <code>green</code> várias tarefas
+  partilham uma thread: cada uma recolhe só os seus ciclos.</li>
   <li><strong>Segurança:</strong> uma aresta que o colector não vê só pode reter de mais. Nunca se
   explora o escopo global nem um <code>RefCell</code> emprestado, e só se esvazia com
   <code>try_borrow_mut</code>. Os nós imutáveis (tuplo, <code>Result</code>, payload de enum) contam mas

@@ -2134,7 +2134,11 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
     match stmt {
         Stmt::Let { name, value, ty: None, .. } => {
             let v = eval_expr(value, env)?;
+            let track = crate::gc::tracks(&v); // `let f = fn…` liga o escopo à closure
             env.borrow_mut().define(name, v);
+            if track {
+                crate::gc::note_env(env);
+            }
             Ok(None)
         }
         Stmt::Expr(e) => {
