@@ -40,7 +40,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [26](AEP-0026.md) | Argumentos nomeados | Standards Track | Accepted |
 | [27](AEP-0027.md) | Expressões AI-Native (train, finetune, infer, embed) | Standards Track | Accepted |
 | [28](AEP-0028.md) | Evolução da linguagem — v0.3 e roadmap até v1.0 | Standards Track | Accepted |
-| 29 | Green threads para `spawn` (em revisão no PR #489) | Standards Track | Draft |
+| [29](AEP-0029.md) | Green threads para `spawn` (corrotinas, um token, carriers M) | Standards Track | Accepted (F0, F1 e F2 na `main`; `green` opt-in) |
 | [30](AEP-0030.md) | Concorrência estruturada: handle de `spawn`, `task.scope`, cancelamento, timers | Standards Track | Draft |
 | [31](AEP-0031.md) | Paralelismo de `spawn` (P > 1), condicionado a protótipo | Standards Track | Draft |
 | [32](AEP-0032.md) | Memória previsível: colector de ciclos, fecho de handles, `AYIZE_MEMLIMIT` | Standards Track | Draft |
