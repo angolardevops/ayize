@@ -256,6 +256,19 @@ pub fn run_benches(path: &str, iters: u32) -> Result<Vec<ayize_interp::BenchOutc
 mod tests {
     use super::*;
 
+    /// LE-006 (B6): um pânico interno no pipeline vira `Err` com `[E0500]` (o CLI imprime-o e
+    /// sai com 1), sem abortar o processo nem vazar `crates/...:linha`.
+    #[test]
+    fn panico_interno_vira_e0500() {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {})); // como o `main` do CLI
+        let r: Result<(), String> = on_big_stack("interpreter", || panic!("bug simulado"));
+        std::panic::set_hook(prev);
+        let e = r.expect_err("um pânico tem de virar Err");
+        assert!(e.starts_with("[E0500] internal interpreter error"), "veio: {e}");
+        assert!(!e.contains("bug simulado"), "vazou o detalhe interno: {e}");
+    }
+
     #[test]
     fn assert_e_ayize_test() {
         // assert: ok se true, erro E0550 se false.

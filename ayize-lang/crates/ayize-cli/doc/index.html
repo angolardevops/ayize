@@ -303,6 +303,9 @@ numa edição nova, por isso um projecto fica com o comportamento que tinha até
 Sem campo, vale a edição mais antiga suportada; num ficheiro solto, a mais recente; com
 <code>--edition</code> escolhes à mão (<code>ayize run --edition 2026 main.az</code>). Uma edição
 desconhecida é um erro. Hoje só existe a <code>2026</code>.</p>
+<p><strong>Workspaces ainda não existem.</strong> Uma secção <code>[workspace]</code> no
+<code>Ayize.toml</code> dá o aviso <a href="#errors"><code>W0023</code></a> e não faz nada (antes
+era ignorada em silêncio). Na release seguinte passa a erro, até a funcionalidade existir.</p>
 
 <h2 id="repl">REPL interativo</h2>
 <p>O comando <code>ayize repl</code> abre um <em>read-eval-print loop</em>: escreves uma linha,

@@ -178,10 +178,12 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
             out.push(Err(msg));
         }
         for h in handles {
-            // Um panic do worker vira erro explícito (não fica silencioso).
+            // Um pânico do worker (bug do interpretador) vira erro com código (LE-006).
             match h.join() {
                 Ok(part) => out.extend(part),
-                Err(_) => out.push(Err("parallel.map: a worker thread panicked".to_string())),
+                Err(_) => out.push(Err(
+                    "[E0500] internal error in a parallel.map worker (this is a bug; please report)".to_string(),
+                )),
             }
         }
         out

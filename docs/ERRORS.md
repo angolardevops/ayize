@@ -177,6 +177,11 @@ error running 'recursion.az': [E0522] recursion limit exceeded (10000); possible
     ... (repetido até ao limite)
 ```
 
+Num binário de `ayize build --native`, a mesma recursão dá `runtime error [E0522]: recursion too
+deep: the native stack limit was reached` e exit 1. O limite é a pilha real da thread principal
+(`ulimit -s`), e não 10000 chamadas; o binário não mostra traceback, por isso corre o ficheiro com
+`ayize run` para o ver.
+
 ### `E0547` — match não-exaustivo
 
 Causa: nenhum braço do `match` casou e não há `_`. Remediação: acrescenta um braço
@@ -268,7 +273,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0420` | nome não definido em runtime | declara-o antes de usar |
 | `E0426` | módulo desconhecido, ou atribuição a nome não declarado | usa `let`; confirma o nome do módulo |
 | `E0427` | import circular de um módulo | quebra o ciclo de imports |
-| `E0500` | erro interno do interpretador | é um **bug** — reporta com o exemplo |
+| `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |
 | `E0501` | divisão ou resto por zero | valida o divisor |
 | `E0502` | índice fora do alcance (lista/tuplo/string) | testa o índice / usa `.get(i)` |
 | `E0503` | índice de mapa não é uma string | usa uma chave string |
@@ -373,6 +378,7 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0024` | um `let mut` com tipo conhecido (propagado do valor, AEP-0039 F1, ou anotado) é reatribuído com um valor de **outro** tipo conhecido (`let mut x = 0` e depois `x = "s"`). `int` ↔ `float` não conta (o runtime alarga). Depois do aviso a variável é `dyn`. É aviso na edição 2026; passa a erro na edição seguinte (AEP-0038) | usa uma ligação nova (`let s = "s"`), ou declara `let mut x: dyn = 0` se a mudança de tipo é de propósito |
 | `W0021` | **`type` de registo deprecado** — um `type N { campos … métodos }` (com campos e/ou métodos inline). O `struct`+`impl` atingiu paridade total (contratos, proxy estático, JIT/AOT, LSP); **em v0.5 o `type` de registo passa a erro** | `ayize fix <ficheiro>` reescreve `type` em `struct N { campos }` + `impl N { métodos }` (+ um `impl C for N {}` por contrato) automaticamente |
 | `W0022` | **keyword AI inerte deprecada** — `graph`/`dataset`/`checkpoint` avaliam para structs `__kind__`-tagged sem semântica real (o `graph` até descarta os args dos nós); **removidas em v0.5**. (O `model` **não** é demovido — mantém-se como struct de configuração.) | compõe pipelines com `\|>`; usa `data.dataset(...)` e `checkpoint.save(model, path)`/`checkpoint.load(...)` da stdlib |
+| `W0023` | **`[workspace]` ignorado** — o `Ayize.toml` tem uma secção `[workspace]`, mas os workspaces **ainda não estão implementados**: os membros não são compilados, resolvidos nem trancados em conjunto. Antes era lida e ignorada em silêncio (LE-011); **na release seguinte passa a erro** até a funcionalidade existir | remove a secção `[workspace]` e compila cada membro a partir do seu directório |
 
 ### Lints estilo `go vet`
 

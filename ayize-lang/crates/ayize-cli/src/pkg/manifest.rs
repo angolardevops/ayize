@@ -19,7 +19,7 @@
 //! c = { path = "../local" }
 //!
 //! [workspace]
-//! members = ["pkgA", "pkgB"]   # opcional
+//! members = ["pkgA", "pkgB"]   # ainda NÃO implementado: emite W0023 (LE-011)
 //! ```
 
 use ayize_stdlib::json::Json;
@@ -75,7 +75,18 @@ pub struct Manifest {
     /// `[workspace] members` (vazio se não houver workspace).
     #[allow(dead_code)]
     pub workspace_members: Vec<String>,
+    /// `true` se o manifesto tem uma secção `[workspace]`. Os workspaces ainda NÃO estão
+    /// implementados: a secção é lida e não faz nada, por isso emite-se W0023 (LE-011).
+    pub has_workspace: bool,
 }
+
+/// W0023 (LE-011, ponto 4): `[workspace]` é lido e ignorado. Era uma promessa silenciosa;
+/// pela política do LE-015 passa a aviso nesta release e a erro na seguinte, até os
+/// workspaces existirem.
+pub const W0023_WORKSPACE: &str = "[W0023] warning: `[workspace]` in Ayize.toml is ignored: \
+workspaces are not implemented yet (members are not built, resolved or locked together)\n  \
+hint: remove the `[workspace]` section and build each member from its own directory; \
+this warning becomes an error in the next release";
 
 impl Manifest {
     /// Parseia o conteúdo de um `Ayize.toml`. Erro legível (inglês) se mal-formado.
@@ -120,6 +131,7 @@ impl Manifest {
             _ => Vec::new(),
         };
 
+        let has_workspace = root.get("workspace").is_some();
         let workspace_members = match root.get("workspace").and_then(|w| w.get("members")) {
             Some(Json::Array(items)) => items
                 .iter()
@@ -142,14 +154,41 @@ impl Manifest {
             lib,
             dependencies,
             workspace_members,
+            has_workspace,
         })
+    }
+
+    /// Avisos do manifesto, já formatados como os diagnósticos da CLI.
+    pub fn warnings(&self) -> Vec<&'static str> {
+        let mut w = Vec::new();
+        if self.has_workspace {
+            w.push(W0023_WORKSPACE);
+        }
+        w
     }
 
     /// Lê o manifesto de um ficheiro no disco.
     pub fn load(path: &std::path::Path) -> Result<Manifest, String> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        Manifest::parse(&content)
+        let m = Manifest::parse(&content)?;
+        // O mesmo manifesto é lido várias vezes por comando (resolução, build, run): avisa
+        // uma só vez por ficheiro e por processo.
+        static WARNED: std::sync::Mutex<Vec<std::path::PathBuf>> =
+            std::sync::Mutex::new(Vec::new());
+        let ws = m.warnings();
+        if !ws.is_empty() {
+            let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            if let Ok(mut seen) = WARNED.lock() {
+                if !seen.contains(&key) {
+                    seen.push(key);
+                    for w in ws {
+                        eprintln!("{}: {w}", path.display());
+                    }
+                }
+            }
+        }
+        Ok(m)
     }
 
     /// O ficheiro de entrada do pacote (entry para binário, lib para biblioteca).
@@ -309,5 +348,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.workspace_members, vec!["a", "b"]);
+        // LE-011: a secção é lida mas não implementada — tem de avisar, nunca calar.
+        assert!(m.has_workspace);
+        assert_eq!(m.warnings(), vec![W0023_WORKSPACE]);
+        assert!(W0023_WORKSPACE.starts_with("[W0023] warning:"));
+    }
+
+    #[test]
+    fn sem_workspace_sem_aviso() {
+        let m = Manifest::parse("[package]\nname = \"x\"\nentry = \"m.az\"\n").unwrap();
+        assert!(!m.has_workspace);
+        assert!(m.warnings().is_empty());
+    }
+
+    #[test]
+    fn workspace_vazio_tambem_avisa() {
+        let m = Manifest::parse("[package]\nname = \"x\"\nentry = \"m.az\"\n\n[workspace]\n").unwrap();
+        assert!(m.has_workspace);
+        assert_eq!(m.warnings().len(), 1);
     }
 }
