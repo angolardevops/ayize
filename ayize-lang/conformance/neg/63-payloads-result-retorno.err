@@ -1,0 +1,1 @@
+[E0510] error: return type mismatch: the function is declared to return Result<int, string>, but this returns int

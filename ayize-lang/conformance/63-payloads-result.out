@@ -1,0 +1,4 @@
+2 0.0 0.0
+Algum(texto) Algum(42) Nenhum
+Ok(2) Err(ímpar: 3) Err(ímpar: 3)
+5 3

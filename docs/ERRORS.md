@@ -352,7 +352,7 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | `E0576` | deadlock: todas as tarefas bloqueadas | revê quem fecha/envia |
 | `E0577` | `close` espera um canal | passa um canal a `close` |
 | `E0578` | um caso de envio do `select` não tem valor | dá um valor ao envio |
-| `E0579` | aridade errada num construtor de enum | usa o nº certo de campos |
+| `E0579` | aridade errada num construtor de enum. Quando a variante é conhecida, o `ayize check` já o dá antes de correr (AEP-0039 F3) | usa o nº certo de campos |
 | `E0580` | `return`/`break`/`continue` num ramo de `if`/`match` usado como expressão | usa `if`/`match` como statement |
 | `E0582` | `recv_ok` espera um canal | passa um canal |
 
@@ -377,6 +377,8 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0014` | `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`) | tira o corpo do `else` (segue direto a seguir ao `if`) |
 | `W0015` | operando booleano literal redundante (`x && true`, `x || false`, `!true`) | simplifica (`x`, ou o literal) |
 | `W0016` | chave duplicada num literal de mapa, ou elemento duplicado em `set{...}` | remove o duplicado (o último valor ganha / o elemento é ignorado) |
+| `W0026` | o interior de um enum ou de um `Result` contradiz a declaração, com tipos conhecidos: um campo de construtor (`Circulo("s")` para `Circulo(float)`), um `Ok(..)`/`Err(..)` numa função `-> Result<T, E>` (`return Ok("x")` em `-> Result<int, string>`), ou um conflito tirado do `T` de um `?` sobre uma chamada `-> Result<T, E>`. O runtime não verifica o interior de enums nem de `Result`, por isso o programa corre: aviso na edição 2026, erro na seguinte (AEP-0039 F3). Um `int` serve um `float`; um campo genérico (`Algum(T)`) aceita tudo | corrige o valor, ou a anotação |
+| `W0027` | `nil` atribuído a uma variável `let mut` de tipo conhecido não-opcional (`let mut a = 1` e depois `a = nil`). Só um `?T` (ou `dyn`) deve guardar `nil` (GAP R11, AEP-0039 F3); aviso na edição 2026, erro na seguinte | declara `let mut a: ?int = 1`, ou usa outro valor |
 | `W0025` | `match` sobre um enum de tipo conhecido sem cobrir todas as variantes, nem `_` nem uma ligação; a mensagem lista as que faltam (um braço com payload refutável, `Circulo(0)`, cobre só em parte). O programa corre enquanto essas variantes não chegarem ao `match` (aí é `E0547`); aviso na edição 2026, erro na seguinte (AEP-0038, AEP-0039 F2) | acrescenta os braços em falta, ou `_ =>` |
 | `W0024` | um `let mut` com tipo conhecido (propagado do valor, AEP-0039 F1, ou anotado) é reatribuído com um valor de **outro** tipo conhecido (`let mut x = 0` e depois `x = "s"`). `int` ↔ `float` não conta (o runtime alarga). Depois do aviso a variável é `dyn`. É aviso na edição 2026; passa a erro na edição seguinte (AEP-0038) | usa uma ligação nova (`let s = "s"`), ou declara `let mut x: dyn = 0` se a mudança de tipo é de propósito |
 | `W0021` | **`type` de registo deprecado** — um `type N { campos … métodos }` (com campos e/ou métodos inline). O `struct`+`impl` atingiu paridade total (contratos, proxy estático, JIT/AOT, LSP); **em v0.5 o `type` de registo passa a erro** | `ayize fix <ficheiro>` reescreve `type` em `struct N { campos }` + `impl N { métodos }` (+ um `impl C for N {}` por contrato) automaticamente |

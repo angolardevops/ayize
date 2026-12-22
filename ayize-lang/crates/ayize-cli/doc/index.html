@@ -712,6 +712,48 @@ fn main() {
 <code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> é estrito: se
 <code>r</code> não for um <code>Result</code> dá <code>E0531</code> (não devolve <code>d</code> em
 silêncio), e sem o valor por omissão dá <code>E0533</code>.</p>
+<h3 id="payloads-result">Payloads, <code>Result</code> e <code>nil</code> verificados antes de correr</h3>
+<p>O <code>ayize check</code> verifica o que está <em>dentro</em> dos enums e dos
+<code>Result</code> quando os tipos são conhecidos. O que falha sempre em runtime é erro; o que
+o runtime deixa passar (não verifica o interior) é aviso nesta edição, e passa a erro na
+seguinte:</p>
+<ul>
+  <li>aridade de um construtor de enum (<code>Circulo(1.0, 2.0)</code> para <code>Circulo(float)</code>):
+  erro <a href="#errors"><code>E0579</code></a>, o mesmo que o runtime daria;</li>
+  <li>um campo com um tipo conhecido diferente do declarado (<code>Circulo("grande")</code>): aviso
+  <a href="#errors"><code>W0026</code></a> (num enum genérico, <code>Algum(T)</code>, o campo aceita
+  tudo);</li>
+  <li>numa função <code>-&gt; Result&lt;T, E&gt;</code>: devolver algo que não é um
+  <code>Result</code> (<code>return 8080</code>) é erro E0510 (o runtime dá E0555); um
+  <code>Ok(..)</code>/<code>Err(..)</code> com o tipo errado é o aviso W0026;</li>
+  <li>o <code>?</code> sobre uma chamada <code>-&gt; Result&lt;T, E&gt;</code> dá o <code>T</code> ao
+  resto da expressão. Como o runtime não verifica esse <code>T</code> (a função pode ter devolvido
+  <code>Ok("três")</code>), o que se apanha com ele é aviso W0026, nunca erro;</li>
+  <li><code>nil</code> numa variável de tipo conhecido não-opcional (<code>let mut a = 1</code> e depois
+  <code>a = nil</code>): aviso <a href="#errors"><code>W0027</code></a>. Só um <code>?T</code> (ou um
+  <code>dyn</code>) guarda <code>nil</code>.</li>
+</ul>
+<pre><code>enum Forma {
+    Circulo(float),
+    Vazio
+}
+
+fn metade(n: int) -&gt; Result&lt;int, string&gt; {
+    if n % 2 != 0 { return Err("ímpar") }
+    return Ok(n / 2)                  // Ok(int): bate com Result&lt;int, string&gt;
+}
+
+fn quarto(n: int) -&gt; Result&lt;int, string&gt; {
+    let m = metade(n)?                // m: int (vem da anotação de `metade`)
+    return metade(m)
+}
+
+fn main() {
+    print(Circulo(2), quarto(8))      // Circulo(2) Ok(2): um int serve um float
+    let mut talvez: ?int = nil        // nil só num opcional
+    talvez = 5
+    print(talvez)
+}</code></pre>
 
 <h2 id="conc">Tour · Concorrência</h2>
 <p>A Ayize tem concorrência <strong>CSP</strong> (estilo Go) com um escalonador
@@ -3131,6 +3173,9 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
   <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
   <tr><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um enum conhecido sem todas as variantes, nem <code>_</code> (lista as que faltam)</td></tr>
+  <tr><td><code>E0579</code></td><td>construtor de enum com o número de campos errado (em runtime e, quando a variante é conhecida, já no <code>check</code>)</td></tr>
+  <tr><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
+  <tr><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
   <tr><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>
