@@ -432,6 +432,27 @@ const CORPUS: &[(&str, &str)] = &[
         "lista dinâmica: pop() encadeado após map",
         "fn main() { let mut xs = [1, 2, 3].map(fn(x) => x * 10)  print(xs.pop())  print(xs.len()) }\n",
     ),
+    // `bytes` (AEP-0041 F4).
+    (
+        "bytes: índice, fatia, len e for",
+        "fn main() -> int { let b = b\"abc\\xff\"  let mut t = b[-1] + b[1..=2].len()  for x in b[0..2] { t = t + x }  return t }\n",
+    ),
+    (
+        "bytes: concatenação e fatia da cópia",
+        "fn f(b: bytes) -> bytes { return b[1..3] + b.copy() }\nfn main() { return f(b\"abc\") }\n",
+    ),
+    (
+        "bytes: ==, ordem e in",
+        "fn main() -> bool { let b = b\"ab\"  return b == b\"ab\" && b != \"ab\" && b < b\"b\" && 97 in b && b\"ab\" in b }\n",
+    ),
+    (
+        "bytes: to_bytes, hex e to_str",
+        "fn main() { let b = \"olá\".to_bytes()  print(b.hex())  return b.to_str() }\n",
+    ),
+    (
+        "bytes: elementos dinâmicos de uma lista",
+        "fn main() -> bool { let mut n = 0  for x in [b\"a\", b\"bc\"] { n = n + x.len() }  return n == 3 && [b\"a\"].contains(b\"a\") }\n",
+    ),
 ];
 
 #[test]
@@ -545,6 +566,9 @@ fn runtime_errors_match() {
             "atribuição indexada fora de limites (E0502)",
             "fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }\n",
         ),
+        ("bytes: índice fora de limites (E0502)", "fn main() -> int { return b\"ab\"[2] }\n"),
+        ("bytes: fatia fora de limites (E0502)", "fn main() { return b\"ab\"[1..3] }\n"),
+        ("bytes: ordem com uma string (E0510)", "fn main() { for x in [b\"a\"] { print(x < \"a\") } }\n"),
         (
             // campo inexistente num struct capturado (base Dynamic → DynField → E0541).
             "campo inexistente num struct dinâmico (E0541)",

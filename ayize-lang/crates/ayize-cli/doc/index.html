@@ -2628,8 +2628,10 @@ blobs SQL…) usa <code>bytes.from(lista)</code>.
 <code>s.bytes()</code>, <code>bytes(s)</code> e <code>io.read_bytes</code> dão o aviso
 <a href="#errors"><code>W0028</code></a>, e serão erro numa edição futura. <code>ayize fix</code> reescreve as duas
 primeiras sem mudar o resultado: <code>s.to_bytes()</code> onde quem recebe aceita <code>bytes</code>,
-<code>s.to_bytes().to_list()</code> no resto. <strong>Se compilas com <code>ayize build --native</code>, não migres
-ainda</strong>: o compilador nativo aceita as listas, mas não o tipo <code>bytes</code>.
+<code>s.to_bytes().to_list()</code> no resto.
+<code>ayize run --jit</code> e <code>ayize build --native</code> compilam <code>bytes</code>: o literal, as operações
+da tabela, parâmetros, retornos e campos anotados com <code>bytes</code>, e <code>bytes.from</code>, <code>read</code> e
+<code>builder</code>.
 Com <code>import bytes</code>, o nome passa a ser o módulo e a função <code>bytes(s)</code> deixa de estar acessível
 nesse ficheiro. <code>bytes</code> atravessa canais e workers sem copiar o buffer, e não se serializa em JSON
 (<code>E0535</code>: escolhe <code>hex</code>, <code>base64</code> ou <code>to_str</code>).</p>

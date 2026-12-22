@@ -131,7 +131,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
         d.hint = Some(if f.edits.is_empty() {
             format!("write it as `{}`, with `.to_list()` where a list is needed (`ayize fix` leaves this one to you)", f.to)
         } else {
-            "`ayize fix <file>` rewrites it; `ayize build --native` does not compile `bytes` yet".into()
+            "`ayize fix <file>` rewrites it".into()
         });
         diags.push(d);
     }

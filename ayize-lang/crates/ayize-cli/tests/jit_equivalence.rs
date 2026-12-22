@@ -319,6 +319,19 @@ const CORPUS: &[Case] = &[
     // ── AEP-0022 efeitos de SO (Fase 4) AINDA caem em fallback (mesma saída) ──
     // io (efeito de SO) → fallback honesto.
     fb("import io\nfn main() { let r = io.read_to_string(\"/etc/hostname\")  print(r.is_ok()) }\n"),
+    // ── `bytes` (AEP-0041 F4): o programa de conformance inteiro e as fronteiras de tipo ──
+    c(include_str!("../../../conformance/67-bytes-nativo.az")),
+    // closures que capturam `bytes`, também em worker threads.
+    c("import parallel\nfn main() { let k = b\"-\"  let xs = [b\"a\", b\"b\"]  print(xs.map(fn(x) => k + x))  print(parallel.map(xs, fn(x) => x + k)) }\n"),
+    // `[bytes]` como parâmetro; payload de enum; `match` que dá `bytes`.
+    c("fn total(xs: [bytes]) -> int { let mut t = 0  for x in xs { t = t + x.len() }  return t }\nfn main() { let mut xs = [b\"a\"]  xs.push(b\"bcd\")  print(total(xs))  print(xs) }\n"),
+    c("enum M { D(bytes), F }\nfn v(m) -> bytes { return match m { D(_b) => b\"d\", F => b\"f\" } }\nfn main() { print(v(D(b\"x\")))  print(D(b\"x\") == D(b\"x\"))  print(D(b\"\\xff\")) }\n"),
+    // `slice`/`reverse` sobre um receptor dinâmico devolvem o tipo dele, não uma string.
+    c("fn main() { for x in [[\"a\", \"b\"], [\"c\"]] { print(x.reverse())  print(x.slice(0, 1)) } }\n"),
+    // os operadores sobre outros objectos seguem o interpretador (tensor + tensor; `==` é falso).
+    c("import linalg\nfn main() { let a = linalg.ones([2])  print(a + a)  print(a == a) }\n"),
+    // um método do programa com o nome de um de `bytes`: o receptor pode ser o struct.
+    fb("struct P { n: string }\nimpl P { fn hex(self) -> string { return \"p\" } }\nfn f(x) { print(x.hex()) }\nfn main() { f(P { n: \"a\" }) }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

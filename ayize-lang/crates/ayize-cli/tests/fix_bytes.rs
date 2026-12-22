@@ -60,7 +60,7 @@ fn o_programa_reescrito_faz_o_mesmo() {
 
     let o = ayize(&d, &["fix", "x.az"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("1 record `type`") && text(&o).contains("--native"), "{}", text(&o));
+    assert!(text(&o).contains("1 record `type`"), "{}", text(&o));
     let new = std::fs::read_to_string(&f).unwrap();
     assert!(new.starts_with("// comentário que fica\n") && new.contains("struct Par"), "{new}");
     assert!(new.contains("hash.sha256_hex(s.to_bytes())"), "{new}");
