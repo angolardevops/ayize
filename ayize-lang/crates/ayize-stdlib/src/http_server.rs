@@ -102,16 +102,115 @@ pub enum Next {
     Closed,
 }
 
-/// Lê pedidos sucessivos de uma ligação, guardando os bytes que sobram de um pedido para o
-/// seguinte (pipelining: um cliente pode mandar dois pedidos no mesmo segmento TCP).
-pub struct ConnReader {
+/// O analisador de pedidos INCREMENTAL: recebe os bytes à medida que chegam ([`feed`]) e diz se
+/// já há um pedido completo ([`next`]), sem nunca ler de um socket.
+///
+/// PORQUÊ separado do [`ConnReader`]: um event loop (o reactor do `http.serve`, LE-019) lê de
+/// sockets não-bloqueantes e não pode ficar à espera dentro do analisador. O estado que o
+/// `ConnReader` guardava em variáveis locais (o cabeçalho já analisado, o início do pedido)
+/// vive aqui entre chamadas. O `ConnReader` passa a usá-lo por baixo: há uma só lógica de
+/// protocolo para os dois servidores.
+///
+/// [`feed`]: RequestParser::feed
+/// [`next`]: RequestParser::next
+pub struct RequestParser {
     buf: Vec<u8>,
     limits: ServerLimits,
+    /// O cabeçalho do pedido em curso, já validado: (pedido, fim do head, tamanho do corpo).
+    head: Option<(ServerRequest, usize, usize)>,
+    /// Quando chegou o primeiro byte do pedido em curso (para o prazo anti slow-loris).
+    started: Option<Instant>,
+    /// O cliente pediu `Expect: 100-continue` e ainda não lhe respondemos.
+    continue_pending: bool,
+}
+
+impl RequestParser {
+    pub fn new(limits: ServerLimits) -> Self {
+        RequestParser { buf: Vec::new(), limits, head: None, started: None, continue_pending: false }
+    }
+
+    /// Junta bytes recebidos. O primeiro byte de um pedido marca o início do seu prazo.
+    pub fn feed(&mut self, data: &[u8], now: Instant) {
+        if data.is_empty() {
+            return;
+        }
+        if self.buf.is_empty() && self.head.is_none() {
+            self.started = Some(now);
+        }
+        self.buf.extend_from_slice(data);
+    }
+
+    /// Sem bytes pendentes: a ligação está ENTRE pedidos (fechar aqui é o fim normal).
+    pub fn is_idle(&self) -> bool {
+        self.buf.is_empty() && self.head.is_none()
+    }
+
+    /// O prazo do pedido em curso, se houver um.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.started.map(|t| t + self.limits.request_deadline)
+    }
+
+    /// `true` uma só vez, quando é altura de escrever `HTTP/1.1 100 Continue` (o cliente espera
+    /// por ele antes de mandar o corpo; o `curl` fá-lo para corpos > 1 MiB).
+    pub fn take_continue(&mut self) -> bool {
+        std::mem::take(&mut self.continue_pending)
+    }
+
+    /// O próximo pedido completo, `Ok(None)` se ainda faltam bytes, ou a recusa. Depois de uma
+    /// recusa, a ligação deve fechar: o estado do analisador já não é fiável.
+    pub fn next(&mut self, now: Instant) -> Result<Option<ServerRequest>, Reject> {
+        if self.started.is_none() && !self.buf.is_empty() {
+            self.started = Some(now);
+        }
+        if self.head.is_none() {
+            if let Some(end) = find_head_end(&self.buf) {
+                if end > self.limits.max_head_bytes {
+                    return Err(reject(431, "request header fields too large"));
+                }
+                let req = parse_head(&self.buf[..end])?;
+                let len = body_len(&req, &self.limits)?;
+                let continue_wanted =
+                    req.header("expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
+                if continue_wanted && req.version == "HTTP/1.1" && len > 0 && self.buf.len() < end + 4 + len {
+                    self.continue_pending = true;
+                }
+                self.head = Some((req, end, len));
+            } else if self.buf.len() > self.limits.max_head_bytes {
+                return Err(reject(431, "request header fields too large"));
+            }
+        }
+        if let Some((_, end, len)) = &self.head {
+            let total = end + 4 + len;
+            if self.buf.len() >= total {
+                let (mut req, end, _) = self.head.take().unwrap_or_else(|| unreachable!("head is Some"));
+                req.body = self.buf[end + 4..total].to_vec();
+                self.buf.drain(..total);
+                self.continue_pending = false;
+                // Bytes de um pedido seguinte (pipelining): o prazo dele começa na PRÓXIMA chamada,
+                // não agora, para o tempo do handler não contar contra o pedido seguinte.
+                self.started = None;
+                return Ok(Some(req));
+            }
+        }
+        if let Some(d) = self.deadline() {
+            if now > d {
+                return Err(reject(408, "request timeout"));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Lê pedidos sucessivos de uma ligação BLOQUEANTE, guardando os bytes que sobram de um pedido
+/// para o seguinte (pipelining: um cliente pode mandar dois pedidos no mesmo segmento TCP).
+/// É o [`RequestParser`] mais o ciclo de leitura do socket.
+pub struct ConnReader {
+    parser: RequestParser,
 }
 
 impl ConnReader {
     pub fn new(limits: ServerLimits) -> Self {
-        ConnReader { buf: Vec::new(), limits }
+        ConnReader { parser: RequestParser::new(limits) }
     }
 
     /// Lê o próximo pedido. O stream deve ter um read timeout: um timeout com o buffer vazio
@@ -119,54 +218,27 @@ impl ConnReader {
     /// Escreve `100 Continue` quando o cliente o pede (o `curl` fá-lo para corpos > 1 MiB e
     /// esperaria 1 s em vão).
     pub fn next<S: Read + Write>(&mut self, stream: &mut S) -> Result<Next, Reject> {
-        let mut started: Option<Instant> = if self.buf.is_empty() { None } else { Some(Instant::now()) };
-        let mut head: Option<(ServerRequest, usize, usize)> = None; // (pedido, fim do head, tam. corpo)
         let mut chunk = [0u8; 16 * 1024];
         loop {
-            if head.is_none() {
-                if let Some(end) = find_head_end(&self.buf) {
-                    if end > self.limits.max_head_bytes {
-                        return Err(reject(431, "request header fields too large"));
-                    }
-                    let req = parse_head(&self.buf[..end])?;
-                    let len = body_len(&req, &self.limits)?;
-                    let continue_wanted = req
-                        .header("expect")
-                        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
-                    if continue_wanted && req.version == "HTTP/1.1" && len > 0 && self.buf.len() < end + 4 + len {
-                        stream
-                            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
-                            .map_err(|e| reject(400, format!("write failed: {e}")))?;
-                    }
-                    head = Some((req, end, len));
-                } else if self.buf.len() > self.limits.max_head_bytes {
-                    return Err(reject(431, "request header fields too large"));
-                }
+            if let Some(req) = self.parser.next(Instant::now())? {
+                return Ok(Next::Request(req));
             }
-            if let Some((req, end, len)) = &head {
-                let total = end + 4 + len;
-                if self.buf.len() >= total {
-                    let mut req = req.clone();
-                    req.body = self.buf[end + 4..total].to_vec();
-                    self.buf.drain(..total);
-                    return Ok(Next::Request(req));
-                }
-            }
-            if let Some(t0) = started {
-                if t0.elapsed() > self.limits.request_deadline {
-                    return Err(reject(408, "request timeout"));
-                }
+            if self.parser.take_continue() {
+                stream
+                    .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                    .map_err(|e| reject(400, format!("write failed: {e}")))?;
             }
             match stream.read(&mut chunk) {
                 Ok(0) => {
-                    return if self.buf.is_empty() { Ok(Next::Closed) } else { Err(reject(400, "connection closed mid-request")) };
+                    return if self.parser.is_idle() {
+                        Ok(Next::Closed)
+                    } else {
+                        Err(reject(400, "connection closed mid-request"))
+                    };
                 }
-                Ok(n) => {
-                    started.get_or_insert_with(Instant::now);
-                    self.buf.extend_from_slice(&chunk[..n]);
-                }
+                Ok(n) => self.parser.feed(&chunk[..n], Instant::now()),
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                    return if self.buf.is_empty() { Ok(Next::Closed) } else { Err(reject(408, "request timeout")) };
+                    return if self.parser.is_idle() { Ok(Next::Closed) } else { Err(reject(408, "request timeout")) };
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return Ok(Next::Closed), // reset pelo cliente: nada a quem responder
@@ -543,4 +615,78 @@ mod tests {
         let nc = String::from_utf8(encode_response(204, &[], b"x", false, true, 0)).unwrap();
         assert!(!nc.contains("Content-Length") && nc.ends_with("\r\n\r\n"));
     }
+
+    fn limites() -> ServerLimits {
+        ServerLimits { max_head_bytes: 1024, max_body_bytes: 64, request_deadline: Duration::from_secs(5) }
+    }
+
+    #[test]
+    fn analisador_byte_a_byte() {
+        let raw = b"POST /x?a=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabc";
+        let mut p = RequestParser::new(limites());
+        let t = Instant::now();
+        for (k, b) in raw.iter().enumerate() {
+            assert_eq!(p.next(t).unwrap(), None, "pedido completo cedo de mais, no byte {k}");
+            p.feed(&[*b], t);
+        }
+        let r = p.next(t).unwrap().expect("pedido completo");
+        assert_eq!((r.method.as_str(), r.path.as_str(), r.query.as_str(), r.body.as_slice()), ("POST", "/x", "a=1", &b"abc"[..]));
+        assert!(p.is_idle() && p.deadline().is_none());
+    }
+
+    #[test]
+    fn analisador_pipelining() {
+        let mut p = RequestParser::new(limites());
+        let t = Instant::now();
+        p.feed(b"GET /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\n\r\nGET /c", t);
+        assert_eq!(p.next(t).unwrap().unwrap().path, "/a");
+        assert_eq!(p.next(t).unwrap().unwrap().path, "/b");
+        assert_eq!(p.next(t).unwrap(), None);
+        assert!(!p.is_idle());
+        p.feed(b" HTTP/1.1\r\n\r\n", t);
+        assert_eq!(p.next(t).unwrap().unwrap().path, "/c");
+    }
+
+    #[test]
+    fn analisador_prazo_conta_do_primeiro_byte() {
+        let mut p = RequestParser::new(limites());
+        let t0 = Instant::now();
+        p.feed(b"GET / HTTP/1.1\r\n", t0);
+        assert_eq!(p.next(t0 + Duration::from_secs(4)).unwrap(), None);
+        assert_eq!(p.next(t0 + Duration::from_secs(6)).unwrap_err().status, 408);
+        // Um pedido em pipelining não herda o tempo do anterior: o prazo começa no next().
+        let mut p = RequestParser::new(limites());
+        p.feed(b"GET /a HTTP/1.1\r\n\r\nGET /b", t0);
+        assert!(p.next(t0).unwrap().is_some());
+        let tarde = t0 + Duration::from_secs(60); // o handler demorou
+        assert_eq!(p.next(tarde).unwrap(), None);
+        assert_eq!(p.deadline(), Some(tarde + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn analisador_100_continue_uma_vez() {
+        let mut p = RequestParser::new(limites());
+        let t = Instant::now();
+        p.feed(b"PUT /u HTTP/1.1\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n", t);
+        assert_eq!(p.next(t).unwrap(), None);
+        assert!(p.take_continue());
+        assert!(!p.take_continue());
+        p.feed(b"dado", t);
+        assert_eq!(p.next(t).unwrap().unwrap().body, b"dado");
+    }
+
+    #[test]
+    fn analisador_recusas() {
+        let t = Instant::now();
+        let mut p = RequestParser::new(limites());
+        p.feed(&vec![b'a'; 2000], t);
+        assert_eq!(p.next(t).unwrap_err().status, 431);
+        let mut p = RequestParser::new(limites());
+        p.feed(b"POST / HTTP/1.1\r\nContent-Length: 999\r\n\r\n", t);
+        assert_eq!(p.next(t).unwrap_err().status, 413);
+        let mut p = RequestParser::new(limites());
+        p.feed(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", t);
+        assert_eq!(p.next(t).unwrap_err().status, 501);
+    }
+
 }

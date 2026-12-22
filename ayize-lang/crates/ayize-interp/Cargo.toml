@@ -23,6 +23,7 @@ mpi = ["ayize-stdlib/mpi"]
 ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
 ayize-stdlib = { path = "../ayize-stdlib" }
+mio = { version = "1.2.6", features = ["os-poll", "net"] }
 
 # criterion é dev-only (benchmarks); fora do build/runtime distribuído.
 [dev-dependencies]

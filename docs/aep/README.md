@@ -51,6 +51,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Draft |
 | [38](AEP-0038.md) | Editions efectivas e a promessa de compatibilidade | Standards Track | Draft |
 | [39](AEP-0039.md) | Tipos estáticos onde a informação existe: propagação local, exaustividade, payloads | Standards Track | Draft |
+| [40](AEP-0040.md) | `http.serve` multi-núcleo: `opts.workers`, handlers isolados sobre um reactor | Standards Track | Draft |
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
 > que liga cada um à ADR LE que o decide e ao trabalho em curso.

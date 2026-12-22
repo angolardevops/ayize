@@ -730,6 +730,25 @@ fn failed_tasks_msg(n: usize) -> String {
     format!("{n} spawned task{s} failed (see the error{s} above)")
 }
 
+/// O programa da tarefa que corre nesta thread e o directório base dos seus imports. `None`
+/// fora do escalonador (REPL, workers do `parallel.map`).
+pub(crate) fn current_program() -> Option<(Arc<Program>, Option<PathBuf>)> {
+    EXEC.with(|e| e.borrow().as_ref().map(|x| (x.program.clone(), x.base.clone())))
+}
+
+/// Um interpretador ISOLADO numa thread fora do escalonador: o env completo do programa,
+/// construído uma vez. É o que cada worker do reactor do `http.serve` usa (LE-019, AEP-0040).
+/// Não tem token: canais e `spawn` dão E0570 nesse env, como nos workers do `parallel.map`.
+/// Quem o cria desmonta-o com [`teardown_isolated`].
+pub(crate) fn isolated_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
+    build_env(program, base)
+}
+
+/// Parte os ciclos `Rc` de um env criado com [`isolated_env`] (ver [`teardown_env`]).
+pub(crate) fn teardown_isolated(env: &Env, program: &Program) {
+    teardown_env(env, program)
+}
+
 fn build_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
     let g = crate::global();
     crate::define_builtins(&g);

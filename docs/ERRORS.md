@@ -341,7 +341,7 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 
 | Código | Causa | Remediação |
 |---|---|---|
-| `E0570` | uma op de concorrência precisa de um programa a correr | usa `ayize run` (não o REPL) |
+| `E0570` | uma op de concorrência precisa de um programa a correr; também dentro de um handler de `http.serve` com `opts.workers`, que corre isolado fora do escalonador | usa `ayize run` (não o REPL); num handler com `workers`, partilha estado por uma `queue` em vez de canais |
 | `E0571` | valor não atravessa um canal (não transferível) | envia só dados (não closures/structs) |
 | `E0572` | envio num canal já fechado | não envies depois de `close` |
 | `E0573` | esperava-se um canal | passa um canal |

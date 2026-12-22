@@ -226,6 +226,53 @@ Investigada a 2026-12-22, com rondas isoladas e o `wait4` do servidor:
 - **O que fica:** a troca na leitura, que só desaparece com um reactor (opção C do LE-019). Por
   isso, com c=256, o débito continua variável e sensível à carga da máquina.
 
+### 8.3 O reactor: `http.serve` com `opts.workers` (AEP-0040)
+
+O mesmo `hello` no modo multi-núcleo (`{"workers": 4}`): N event loops em Rust e o handler em N
+interpretadores isolados ([AEP-0040](../aep/AEP-0040.md), opção C do LE-019). Medido a 2026-12-22,
+10 rondas × 5 s, com a mesma metodologia do §8.1, na mesma corrida que um novo `http-hello`. O
+binário mediu a árvore da PR antes do commit (base `aa5f606b`, por isso `dirty: true`). A carga de
+fundo da máquina foi **alta**: load average de 10 a 36 durante a corrida. Dados:
+[`results/2026-12-22-m5pro-net-reactor.json`](benchmarks/results/2026-12-22-m5pro-net-reactor.json).
+
+| | Ayize, `workers: 4` | Ayize, por omissão | Go `net/http` | Rust std |
+|---|---:|---:|---:|---:|
+| keep-alive, c=32: req/s (mediana [IC 95 %]) | 154 034 [151 635–155 717] | 22 314 [18 283–33 548] | 111 254 [109 975–113 040] | 143 626 [137 186–145 936] |
+| keep-alive, c=32: p99 | 0,43 ms | 3,1 ms | 0,71 ms | 0,42 ms |
+| keep-alive, c=256: req/s (mediana [IC 95 %]) | 121 893 [100 049–157 561] | 82 809 [49 001–89 322] | 142 444 [121 998–151 191] | 142 466 [125 894–149 178] |
+| keep-alive, c=256: p99 | 17,8 ms | 4,4 ms | 5,0 ms | 7,9 ms |
+| RSS do servidor (c=256) | 18,5 MiB | 28,0 MiB | 30,4 MiB | 8,2 MiB |
+
+As colunas "por omissão" e Go/Rust de c=32 e c=256 vêm de corridas diferentes da mesma sessão (cada
+workload corre as suas três implementações); a coluna "por omissão" ficou muito abaixo do §8.1 por
+causa da carga da máquina, o que mostra a sensibilidade descrita no §8.2.
+
+- **c=32:** o reactor é **melhor do que o Go (1,39×) e do que o Rust std (1,07×)** em débito, e o p99
+  é menor do que o do Go, sem sobreposição dos IC. É uma corrida só, numa máquina carregada.
+- **c=256:** **empate** com o Go e o Rust std (0,86×, IC sobrepostos). O p99 mediano é pior (17,8 ms
+  contra 5,0 ms), com IC sobrepostos: as rondas variaram muito com a carga de fundo.
+- **Ainda não há afirmações novas** no `claims.toml`: esperam por uma medição sem `dirty` e com a
+  máquina em silêncio.
+
+**Memória com 10 000 ligações keep-alive inactivas.** Cada ligação faz um pedido e fica aberta;
+mede-se o pico de RSS do servidor (`ru_maxrss` via `wait4`). O cliente fecha com RST
+(`SO_LINGER=0`) para não esgotar as portas efémeras com `TIME_WAIT`. A Ayize corre com
+`idle_ms: 600000`, porque o Go não tem prazo de inactividade por omissão. 3 rondas; script:
+[`net/idle_rss.py`](benchmarks/net/idle_rss.py), servidor [`net/idle_hello.az`](benchmarks/net/idle_hello.az).
+
+| 10 000 ligações inactivas | ligações abertas | pico de RSS (3 rondas) |
+|---|---:|---:|
+| Ayize, `workers: 4` | 10 000 | 26,3 / 26,4 / 27,0 MiB |
+| Go `net/http` | 10 000 | 199,8 / 199,9 / 200,4 MiB |
+| Rust std (thread por ligação) | morre a 6 143 | — |
+| Ayize, por omissão (tarefa por ligação) | ≈ 6 100 ao fim de 10 min | ≈ 137 MiB nesse ponto (parcial) |
+
+- O reactor usa **≈ 7,5× menos memória do que o Go** com 10 000 ligações inactivas. É o critério de
+  memória do LE-019 (< Go), cumprido nesta máquina.
+- O Rust std e o modo por omissão da Ayize batem no limite de threads por processo do macOS
+  (`kern.num_taskthreads` = 6144): uma thread por ligação não chega às 10 000. A medição do modo por
+  omissão foi interrompida, por isso a linha dele é parcial.
+
 ## 6. Reprodução
 
 ```console

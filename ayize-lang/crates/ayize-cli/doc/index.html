@@ -2108,11 +2108,30 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>max_body</code></td><td>8 MiB</td><td>tecto do corpo (<code>413</code>)</td></tr>
   <tr><td><code>args</code></td><td><code>[]</code></td><td>valores extra passados ao handler depois do pedido (ex.: canais)</td></tr>
   <tr><td><code>tls</code></td><td>—</td><td><code>{"cert": "cadeia.pem", "key": "chave.pem"}</code>: serve HTTPS (ver abaixo)</td></tr>
+  <tr><td><code>workers</code></td><td>—</td><td>1 a 256: o modo multi-núcleo, com o handler isolado em N interpretadores (ver abaixo)</td></tr>
 </table>
 <p>Recusados pelo servidor, com a ligação fechada: cabeçalhos acima de 64 KiB (<code>431</code>), dois
 <code>Content-Length</code> diferentes, linhas de cabeçalho dobradas ou malformadas (<code>400</code>),
 <code>Transfer-Encoding</code> no pedido (<code>501</code>: envia <code>Content-Length</code>), versões que
 não sejam HTTP/1.0 ou 1.1 (<code>505</code>). <code>Expect: 100-continue</code> é respondido.</p>
+<h4 id="http-serve-workers">Vários núcleos: <code>opts.workers</code></h4>
+<p>Com <code>{"workers": N}</code>, as ligações deixam de ser tarefas: N event loops em Rust (kqueue no
+macOS, epoll no Linux) gerem-nas, e o handler corre em N interpretadores <strong>isolados</strong>, em
+paralelo, um por núcleo (AEP-0040, em <em>Draft</em>). Sem a opção, nada muda.</p>
+<p>O preço do isolamento: dentro do handler não há canais, <code>spawn</code> nem <code>select</code>
+(dão <code>E0570</code>, que vira <code>500</code>), e <code>opts.args</code> não pode levar canais
+(<code>E0534</code> à partida). Partilha estado entre pedidos por uma <code>queue</code> ou pela stdlib.
+Com <code>workers: 1</code> há um só interpretador e os pedidos são servidos um de cada vez. Neste modo
+<code>max_conns</code> vale 10 000 por omissão. Ainda não aceita <code>opts.tls</code>.</p>
+<pre><code>import http
+
+fn app(req) {
+    return "olá de ${req["path"]}"
+}
+
+fn main() {
+    http.serve("127.0.0.1:8080", app, {"workers": 4})?   // serve até Ctrl-C
+}</code></pre>
 <h4 id="http-serve-tls">HTTPS: <code>opts.tls</code></h4>
 <p>Com <code>{"tls": {"cert": …, "key": …}}</code> o <code>http.serve</code> fala TLS 1.2/1.3 (rustls, o
 mesmo de <code>http.get</code>), anunciando <code>http/1.1</code> por ALPN. <code>cert</code> é um ficheiro PEM
