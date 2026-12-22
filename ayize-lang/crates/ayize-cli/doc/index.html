@@ -659,6 +659,36 @@ fn area(s) {
 }</code></pre>
 <p>Convenção: variantes são <strong>PascalCase</strong>; um nome snake_case num padrão é uma ligação.
 Sem braço a casar (e sem <code>_</code>) é erro E0547 — nunca um resultado errado em silêncio.</p>
+<h3 id="match-exaustivo">Exaustividade verificada antes de correr</h3>
+<p>Quando o alvo do <code>match</code> tem um tipo <code>enum</code> conhecido (um parâmetro anotado
+<code>s: Shape</code>, uma variável com <a href="#tipos-locais">tipo propagado</a>, um construtor), o
+<code>ayize check</code> verifica os braços. Um braço com uma variante que o enum não tem
+(<code>Circel(r)</code>), ou com o número de campos errado (<code>Rect(w)</code>), nunca casa: é o
+erro <a href="#errors"><code>E0515</code></a>, com a lista das variantes. Faltar uma variante sem
+<code>_</code> nem ligação é o aviso <a href="#errors"><code>W0025</code></a>, com as que faltam: o
+programa corre enquanto elas não chegarem ao <code>match</code>, por isso não é erro nesta edição.
+Um braço como <code>Circle(0.0)</code> cobre a variante só em parte. Com o alvo <code>dyn</code>
+(parâmetro sem anotação, como o <code>area(s)</code> acima) fica tudo para o runtime, como antes.</p>
+<pre><code>enum Shape {
+    Circle(float),
+    Rect(float, float),
+    Empty
+}
+
+fn area(s: Shape) -&gt; float {          // alvo conhecido: braços verificados
+    return match s {
+        Circle(r)  =&gt; 3.14159 * r * r
+        Rect(w, h) =&gt; w * h
+        Empty      =&gt; 0.0
+    }
+}
+
+fn main() {
+    print(area(Rect(2.0, 3.0)))       // 6.0
+}</code></pre>
+<p>Sem o braço <code>Empty</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
+<pre><code class="shell">$ ayize check shape.az
+[W0025] warning: non-exhaustive match on enum `Shape`: not covered: Empty (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)</code></pre>
 
 <h2 id="errors">Tour · Erros como valores</h2>
 <p>Não há excepções. Um <code>Result</code> é <code>Ok(v)</code> ou <code>Err(e)</code>. O operador
@@ -2964,6 +2994,8 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
+  <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
+  <tr><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um enum conhecido sem todas as variantes, nem <code>_</code> (lista as que faltam)</td></tr>
   <tr><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>
