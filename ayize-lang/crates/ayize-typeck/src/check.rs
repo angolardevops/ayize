@@ -51,6 +51,9 @@ pub struct TypeEnv {
     ctors: HashMap<String, (String, usize)>,
     /// `let mut` com tipo conhecido → esse tipo (alimenta o W0024).
     mut_decl: HashMap<String, Ty>,
+    /// Enums declarados → as suas variantes `(nome, nº de campos)`, pela ordem da
+    /// declaração (exaustividade de `match`, AEP-0039 F2).
+    enums: HashMap<String, Vec<(String, usize)>>,
 }
 
 /// Assinatura anotada de uma função de topo. Em `params`/`ret`, um parâmetro de tipo
@@ -172,6 +175,18 @@ impl TypeEnv {
     /// Regista uma variante de enum (`arity` = nº de campos).
     pub fn define_ctor(&mut self, variant: &str, enum_name: &str, arity: usize) {
         self.ctors.insert(variant.into(), (enum_name.into(), arity));
+    }
+    /// Regista um enum declarado e as suas variantes (exaustividade de `match`).
+    pub fn define_enum(&mut self, name: &str, variants: Vec<(String, usize)>) {
+        self.nominal.insert(name.into());
+        self.enums.insert(name.into(), variants);
+    }
+    /// Se `t` é um enum declarado: o seu nome e as variantes `(nome, nº de campos)`.
+    pub fn enum_of(&self, t: &Ty) -> Option<(&str, &[(String, usize)])> {
+        match t {
+            Ty::Named(n) => self.enums.get_key_value(n).map(|(k, v)| (k.as_str(), v.as_slice())),
+            _ => None,
+        }
     }
     /// `true` se `t` é um struct/enum declarado (um tipo que o runtime verifica).
     pub fn is_nominal(&self, t: &Ty) -> bool {

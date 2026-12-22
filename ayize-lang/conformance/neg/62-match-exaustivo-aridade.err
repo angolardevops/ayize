@@ -1,0 +1,2 @@
+[E0515] error: variant `Rect` of enum `Forma` has 2 field(s), but the pattern has 1, so this arm never matches (use `Rect(_, _)`)
+[W0025] warning: non-exhaustive match on enum `Forma`: not covered: Rect(_, _) (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)

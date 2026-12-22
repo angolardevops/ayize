@@ -1,0 +1,1 @@
+[W0025] warning: non-exhaustive match on enum `Cor`: not covered: Azul (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)
