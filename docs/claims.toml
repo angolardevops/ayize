@@ -1,0 +1,153 @@
+# Afirmações públicas de desempenho (LE-020). Cada uma cita o JSON de `ayize bench compare` que a
+# sustenta. `ayize bench claims` verifica-as; a CI corre-o e falha se alguma deixar de se verificar.
+#
+# Regras:
+# - só entram afirmações que os dados sustentam hoje; uma que falhe tem de ser re-medida, corrigida
+#   ou retirada daqui E de todas as páginas que a afirmam;
+# - por plataforma: até haver runners dedicados, só macOS ARM64 (ajuste aceite no LE-020);
+# - antes de cada release: re-medir com `ayize bench compare --suite all --out <novo>.json` numa
+#   máquina parada, com a árvore limpa, e actualizar `results` abaixo.
+#
+# Relações: better (IC 95 % todo abaixo do da referência), not_worse (sem pior significativo),
+# ratio_le (mediana Ayize ÷ mediana referência ≤ ratio). Em tempo e RSS, menos é melhor.
+#
+# Fora de propósito: nenhuma afirmação sobre o interpretador (está 80–500× atrás em CPU) nem sobre
+# o `tensor` (comparação assimétrica: kernel nativo contra laços ingénuos).
+
+[[claim]]
+id = "aot-fib-rss-vs-go"
+text = "O binário AOT de `fib` usa menos memória (pico de RSS) do que o equivalente em Go."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "fib"
+impl = "ayize-aot"
+against = "go"
+metric = "rss"
+relation = "better"
+
+[[claim]]
+id = "aot-fib-rss-vs-rust"
+text = "O pico de RSS do binário AOT de `fib` fica até 1,2× o do equivalente em Rust."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "fib"
+impl = "ayize-aot"
+against = "rust"
+metric = "rss"
+relation = "ratio_le"
+ratio = 1.2
+
+[[claim]]
+id = "aot-fib-time-vs-rust"
+text = "O binário AOT de `fib` fica até 1,3× o tempo do equivalente em Rust (alvo do LE-007)."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "fib"
+impl = "ayize-aot"
+against = "rust"
+metric = "time"
+relation = "ratio_le"
+ratio = 1.3
+
+[[claim]]
+id = "aot-fib-time-vs-go"
+text = "O binário AOT de `fib` não é significativamente mais lento do que o equivalente em Go."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "fib"
+impl = "ayize-aot"
+against = "go"
+metric = "time"
+relation = "not_worse"
+
+[[claim]]
+id = "aot-loop-rss-vs-go"
+text = "O binário AOT de `loop` usa menos memória (pico de RSS) do que o equivalente em Go."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "loop"
+impl = "ayize-aot"
+against = "go"
+metric = "rss"
+relation = "better"
+
+[[claim]]
+id = "aot-loop-rss-vs-rust"
+text = "O pico de RSS do binário AOT de `loop` fica até 1,2× o do equivalente em Rust."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "loop"
+impl = "ayize-aot"
+against = "rust"
+metric = "rss"
+relation = "ratio_le"
+ratio = 1.2
+
+[[claim]]
+id = "aot-loop-time-vs-rust"
+text = "O binário AOT de `loop` fica até 1,3× o tempo do equivalente em Rust (alvo do LE-007)."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "loop"
+impl = "ayize-aot"
+against = "rust"
+metric = "time"
+relation = "ratio_le"
+ratio = 1.3
+
+[[claim]]
+id = "aot-loop-time-vs-go"
+text = "O binário AOT de `loop` não é significativamente mais lento do que o equivalente em Go."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "loop"
+impl = "ayize-aot"
+against = "go"
+metric = "time"
+relation = "not_worse"
+
+[[claim]]
+id = "aot-floats-rss-vs-go"
+text = "O binário AOT de `floats` usa menos memória (pico de RSS) do que o equivalente em Go."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "floats"
+impl = "ayize-aot"
+against = "go"
+metric = "rss"
+relation = "better"
+
+[[claim]]
+id = "aot-floats-rss-vs-rust"
+text = "O pico de RSS do binário AOT de `floats` fica até 1,2× o do equivalente em Rust."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "floats"
+impl = "ayize-aot"
+against = "rust"
+metric = "rss"
+relation = "ratio_le"
+ratio = 1.2
+
+[[claim]]
+id = "aot-floats-time-vs-rust"
+text = "O binário AOT de `floats` fica até 1,3× o tempo do equivalente em Rust (alvo do LE-007)."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "floats"
+impl = "ayize-aot"
+against = "rust"
+metric = "time"
+relation = "ratio_le"
+ratio = 1.3
+
+[[claim]]
+id = "aot-floats-time-vs-go"
+text = "O binário AOT de `floats` não é significativamente mais lento do que o equivalente em Go."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-compare.json"
+workload = "floats"
+impl = "ayize-aot"
+against = "go"
+metric = "time"
+relation = "not_worse"

@@ -86,6 +86,18 @@ que é o que dá valor a uma afirmação verdadeira.
 - Má configuração dos concorrentes. Mitigação: código das referências revisto por quem conhece
   Go e Rust; flags documentadas na metodologia.
 
+## Implementação
+
+- `ayize bench compare` e `ayize bench claims` (`ayize-cli/src/bench_compare.rs`), a suite em
+  `benchmarks/suite.toml` e o job `claims` na CI.
+- Primeira corrida e 12 afirmações verificadas: [resultados §8](../AYIZE_BENCHMARK_RESULTS.md).
+- Ainda falta:
+  - a suite `net` (o `run_net.sh` existe, mas não está no runner);
+  - a suite `io`;
+  - o tecto do Rust (tokio/hyper) nos workloads de rede;
+  - o painel público (ponto 5);
+  - a reprodução em ±10 % numa segunda máquina.
+
 ## Estratégia de validação
 
 - `bench compare` reproduz em ±10 % numa segunda máquina do mesmo modelo.

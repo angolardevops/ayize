@@ -110,6 +110,63 @@ Reprodução: `benchmarks/net/run_net.sh` + `summarize.py`.
 Não há tokio/hyper nesta linha de base (dependências externas); entram no
 [LE-020](adr/LE-020-provas-publicas-de-desempenho.md) como tecto do Rust.
 
+## 8. `ayize bench compare` (2026-12-22)
+
+Primeira corrida do runner do [LE-020](adr/LE-020-provas-publicas-de-desempenho.md):
+10 rondas, ordem rotativa, aquecimento, mediana com IC de 95 % por bootstrap. M5 Pro, macOS,
+rustc 1.100.1 (20ddd0171 2026-11-25), go version go1.27.5 darwin/arm64, ayize 0.51.0 (build release com
+`--features jit`), commit `e32f37bf`, árvore limpa. A máquina não estava dedicada.
+Dados brutos: [`results/2026-12-22-m5pro-compare.json`](benchmarks/results/2026-12-22-m5pro-compare.json).
+Reprodução: `ayize bench compare --suite all --out resultado.json`.
+
+**Tempo** (ms, mediana [IC 95 %], processo inteiro):
+
+| Workload | Rust | Go | Ayize interp | Ayize AOT |
+|---|---:|---:|---:|---:|
+| hello | 1.4 [1.3–1.6] | 1.7 [1.6–2.1] | 10.2 [10.1–12.1] | — |
+| fib | 2.9 [2.6–3.0] | 3.7 [3.6–4.0] | 816.0 [803.9–819.8] | 3.7 [3.6–3.9] |
+| loop | 26.7 [25.7–27.8] | 28.0 [26.4–28.1] | 2341.4 [2318.8–2376.4] | 26.2 [26.0–27.9] |
+| floats | 2.2 [2.1–2.5] | 2.7 [2.6–2.8] | 450.6 [442.3–453.9] | 2.6 [2.3–3.1] |
+| matmul | 2.0 [1.6–2.1] | 2.4 [2.3–2.8] | 1015.2 [1000.0–1028.1] | — |
+| tensor | 17.2 [17.0–17.3] | 39.3 [39.2–39.7] | 15.9 [15.5–16.0] | — |
+| collections | 28.8 [28.1–29.1] | 32.8 [32.7–33.4] | 235.4 [229.1–238.7] | — |
+| strings | 4.7 [4.7–4.8] | 6.1 [5.9–6.3] | 53.5 [51.9–54.7] | — |
+| chan | 142.1 [138.7–144.9] | 10.7 [10.7–11.0] | 524.9 [511.1–531.2] | — |
+| spawn | 296.3 [289.5–310.8] | 5.5 [5.3–6.1] | 377.4 [364.7–392.7] | — |
+
+**Pico de RSS** (MiB, mediana):
+
+| Workload | Rust | Go | Ayize interp¹ | Ayize AOT |
+|---|---:|---:|---:|---:|
+| hello | 1.6 | 4.1 | 69.7 | — |
+| fib | 1.6 | 4.2 | 69.8 | 1.5 |
+| loop | 1.6 | 4.2 | 69.8 | 1.6 |
+| floats | 1.6 | 4.1 | 69.9 | 1.6 |
+| matmul | 2.2 | 5.3 | 73.7 | — |
+| tensor | 7.7 | 10.9 | 90.2 | — |
+| collections | 24.5 | 23.6 | 148.6 | — |
+| strings | 7.1 | 11.5 | 98.9 | — |
+| chan | 1.7 | 4.2 | 69.9 | — |
+| spawn | 160.6 | 8.8 | 88.2 | — |
+
+¹ O RSS do interpretador vem do binário com `--features jit`, que carrega o LLVM (≈ 70 MiB). O
+binário instalado sem jit fica em ≈ 18 MiB ([§2](#2-memória-pico-de-rss-do-processo)). Por isso
+não há afirmações de memória sobre o interpretador.
+
+**O que mudou desde a ronda de 2026-12-21:** o `spawn` interpretado desceu de 10 907 ms para
+377 ms, por causa do acordar dirigido no escalonador, com um `Condvar` por tarefa
+([#495](https://github.com/angolardevops/ayize/pull/495), ponto 1 do LE-006). A Ayize fica agora a 1,27× das
+OS-threads do Rust, mas continua 68× atrás das goroutines do Go.
+
+**Afirmações verificadas** ([`docs/claims.toml`](../claims.toml), `ayize bench claims`): 12, todas
+sobre o binário AOT de `fib`, `loop` e `floats`:
+- pico de RSS menor do que o do Go (≈ 0,37×);
+- pico de RSS até 1,2× o do Rust (0,96–0,98×);
+- tempo até 1,3× o do Rust (0,98–1,26×), que é o alvo do LE-007;
+- tempo não pior do que o do Go (0,94–1,01×, empates).
+
+Não há afirmações sobre o interpretador nem sobre o `tensor`, que é uma comparação assimétrica.
+
 ## 6. Reprodução
 
 ```console
