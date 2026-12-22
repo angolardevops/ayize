@@ -567,6 +567,24 @@ select {
   deadlocked). Ver <code>conc::queue_recv</code> + <code>conformance/12-queue-coop.az</code>.
 </div>
 
+<div class="note">
+  <strong>Temporizadores — <code>time.after</code> e <code>ctx.done()</code>:</strong> os
+  temporizadores vivem no próprio <code>Sched</code> (<code>timers: BTreeMap&lt;(Instant, seq), Timer&gt;</code>),
+  sob o mesmo lock, para o detector de deadlock os ver. Uma thread <code>ayize-timers</code> por
+  escalonador (lançada no primeiro <code>add_timer</code>) dorme num <code>Condvar</code> até ao prazo
+  mais próximo, aplica os que venceram por ordem (prazo, criação) — depositar os segundos que passaram ou
+  fechar o canal — e chama <code>kick</code>: se o token estava livre (<code>NOBODY</code>), entrega-o à
+  executável de menor id; se nenhuma ficou executável e nada externo resta, é deadlock.
+  <code>external_exists()</code> conta um temporizador só enquanto alguém além dele refere o canal
+  (<code>Arc::strong_count &gt; 1</code>): um <code>time.after</code> esquecido não esconde um deadlock.
+  O <code>cancel()</code> de um contexto fecha o canal de <code>done()</code> por um hook
+  (<code>Context::on_cancel</code>, com um <code>Weak&lt;Scheduler&gt;</code>) que chama
+  <code>close_from_outside</code>. O <code>Context</code> atravessa tarefas como
+  <code>OwnedValue::Ctx</code> (o <code>Arc</code> partilhado). No I/O, <code>net::with_ctx</code> lê em
+  fatias de 50 ms de timeout do socket e volta a olhar para o contexto entre fatias — igual em TCP, UDP
+  e TLS — e repõe no fim o timeout que o socket tinha. Ver <code>conformance/61-time-after-ctx.az</code>.
+</div>
+
 <!-- ══════════════════════════════════════════════════════ MIR ══ -->
 <h2 id="mir">MIR — IR tipada de nível médio <span style="font-size:.8rem;color:var(--rs)">ayize-compiler/src/mir.rs</span></h2>
 <p>

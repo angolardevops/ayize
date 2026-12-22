@@ -112,6 +112,9 @@ pub enum OwnedValue {
     /// Um recurso por handle (fila `Queue`, sockets `TcpStream`/`TcpListener`/`UdpSocket`):
     /// `(tag, id)`. O registo é global, por isso o id continua válido na tarefa de destino.
     Handle(String, usize),
+    /// Um `Context`: atravessa como uma CÓPIA que partilha o estado (`Arc`) — cancelar do
+    /// lado de quem o passou é visto pela tarefa que o recebeu, como no Go.
+    Ctx(ayize_stdlib::context::Context),
 }
 
 /// Em que é que uma tarefa está bloqueada (para decidir se já é executável).
@@ -163,6 +166,28 @@ pub enum SelResult {
     SendClosed(usize),
     /// O escalonador abortou (deadlock).
     Aborted,
+}
+
+/// O que um temporizador faz ao canal quando o prazo chega.
+pub enum TimerAction {
+    /// `time.after`: deposita os segundos que passaram desde `start` (um `float`).
+    Elapsed(std::time::Instant),
+    /// `ctx.done()` com prazo: fecha o canal (quem espera recebe `nil`).
+    Close,
+}
+
+/// Um temporizador pendente. Guarda o handle do canal: o canal vive até o prazo chegar.
+struct Timer {
+    ch: ChanRef,
+    action: TimerAction,
+}
+
+impl Timer {
+    /// Alguém além do próprio temporizador ainda refere o canal? Se não, ninguém pode
+    /// receber dele: o temporizador não acorda ninguém e não impede a detecção de deadlock.
+    fn observed(&self) -> bool {
+        Arc::strong_count(&self.ch.0) > 1
+    }
 }
 
 struct Channel {
@@ -243,6 +268,15 @@ struct Sched {
     /// `main` já terminou: o processo vai sair (como no Go), as tarefas restantes
     /// são abandonadas — os seus erros de "abortada" não são falhas a reportar.
     main_exited: bool,
+    /// Temporizadores pendentes (`time.after`, prazo de `ctx.done()`), por prazo e depois
+    /// por ordem de criação. Ficam AQUI, sob o mesmo lock, para o detector de deadlock os ver:
+    /// uma tarefa à espera de um temporizador que ainda vai disparar não está em deadlock.
+    timers: BTreeMap<(std::time::Instant, u64), Timer>,
+    timer_seq: u64,
+    /// Onde a thread dos temporizadores dorme (com `wait_timeout` até ao próximo prazo).
+    timer_cv: Arc<Condvar>,
+    /// A thread dos temporizadores já arrancou (uma por escalonador, só se houver algum).
+    timer_thread: bool,
 }
 
 impl Sched {
@@ -291,6 +325,50 @@ impl Sched {
         for cv in self.cvs.values() {
             cv.notify_all();
         }
+        self.timer_cv.notify_all(); // a thread dos temporizadores vê `shutdown` e sai
+    }
+
+    /// Com o token livre (`NOBODY`) e uma mudança vinda de FORA de uma tarefa (um
+    /// temporizador disparou, um contexto foi cancelado de fora): entrega o token à primeira
+    /// tarefa executável (menor id — determinista). Sem nenhuma, e sem nada externo que ainda
+    /// possa acordar alguém, é deadlock. Com o token na mão de uma tarefa, não faz nada: o
+    /// round-robin vê a mudança na próxima troca.
+    fn kick(&mut self) {
+        if self.shutdown || self.current != NOBODY {
+            return;
+        }
+        let next = self.tasks.iter().find(|(_, w)| Scheduler::runnable(self, w)).map(|(t, _)| *t);
+        match next {
+            Some(n) => self.give_token(n),
+            None => {
+                if !self.tasks.is_empty() && !self.external_exists() {
+                    self.shut_down();
+                }
+            }
+        }
+    }
+
+    /// Aplica um temporizador que disparou.
+    fn fire(&mut self, t: Timer) {
+        let ch = t.ch.id();
+        let Some(c) = self.chans.get_mut(ch) else { return };
+        if c.closed {
+            return; // o programa fechou o canal: nada a entregar
+        }
+        match t.action {
+            TimerAction::Elapsed(start) => {
+                if c.buf.len() < c.accept_cap() {
+                    c.buf.push_back(OwnedValue::Float(start.elapsed().as_secs_f64()));
+                }
+            }
+            TimerAction::Close => {
+                c.closed = true;
+                if c.buf.is_empty() {
+                    c.buf = VecDeque::new();
+                }
+            }
+        }
+        // `t.ch` é largado aqui, com `inner` trancado: permitido (ordem `inner` → `freed`).
     }
 
     fn account(&mut self, w: &Wait, add: bool) {
@@ -321,8 +399,10 @@ impl Sched {
         }
     }
 
+    /// Há algo FORA do round-robin que ainda pode acordar uma tarefa? Uma espera externa
+    /// (I/O, `queue`, sleep) ou um temporizador cujo canal alguém ainda refere.
     fn external_exists(&self) -> bool {
-        self.externals > 0
+        self.externals > 0 || self.timers.values().any(Timer::observed)
     }
 }
 
@@ -492,6 +572,10 @@ impl Scheduler {
                 cvs,
                 returning: BTreeSet::new(),
                 main_exited: false,
+                timers: BTreeMap::new(),
+                timer_seq: 0,
+                timer_cv: Arc::new(Condvar::new()),
+                timer_thread: false,
             }),
             freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
@@ -558,6 +642,71 @@ impl Scheduler {
         // ids à `freed` (reciclados no próximo `new_chan`).
         drop(garbage);
         ChanRef(Arc::new(ChanSlot { id, freed: Arc::downgrade(&self.freed) }))
+    }
+
+    /// Regista um temporizador: daqui a `after`, aplica `action` ao canal `ch`. Arranca a
+    /// thread dos temporizadores na primeira vez. `Err` (com a causa) se o SO a recusar.
+    pub fn add_timer(self: &Arc<Self>, after: std::time::Duration, ch: ChanRef, action: TimerAction) -> Result<(), String> {
+        let mut g = self.lock();
+        if !g.timer_thread {
+            let s = self.clone();
+            std::thread::Builder::new()
+                .name("ayize-timers".into())
+                .spawn(move || s.timer_loop())
+                .map_err(|e| format!("{}: cannot start the timer thread: {}", crate::codes::Code::E0575.as_str(), thread_spawn_failure(&e)))?;
+            g.timer_thread = true;
+        }
+        let when = std::time::Instant::now() + after;
+        let seq = g.timer_seq;
+        g.timer_seq += 1;
+        g.timers.insert((when, seq), Timer { ch, action });
+        g.timer_cv.notify_all(); // o próximo prazo pode ter mudado
+        Ok(())
+    }
+
+    /// A thread dos temporizadores: dorme até ao prazo mais próximo, dispara os que
+    /// venceram (por prazo e ordem de criação — determinista entre si) e, se o token
+    /// estava livre, entrega-o. Sai quando o escalonador pára.
+    fn timer_loop(self: Arc<Self>) {
+        let mut g = self.lock();
+        let cv = g.timer_cv.clone();
+        loop {
+            if g.shutdown {
+                return;
+            }
+            let now = std::time::Instant::now();
+            let mut fired = false;
+            while let Some(entry) = g.timers.first_entry() {
+                if entry.key().0 > now {
+                    break;
+                }
+                let t = entry.remove();
+                g.fire(t);
+                fired = true;
+            }
+            if fired {
+                g.kick();
+                continue;
+            }
+            g = match g.timers.keys().next().map(|(when, _)| *when) {
+                Some(when) => cv.wait_timeout(g, when.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
+                None => cv.wait(g).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+    }
+
+    /// Fecha o canal `ch` a partir de fora de uma tarefa (o `cancel()` de um contexto chama
+    /// isto pelo `on_cancel`): quem espera nele recebe `nil`. Idempotente.
+    pub fn close_from_outside(&self, ch: usize) {
+        let mut g = self.lock();
+        let Some(c) = g.chans.get_mut(ch) else { return };
+        if !c.closed {
+            c.closed = true;
+            if c.buf.is_empty() {
+                c.buf = VecDeque::new();
+            }
+        }
+        g.kick();
     }
 
     /// Nº de slots do registo de canais (vivos + livres) — para os testes de regressão

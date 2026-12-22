@@ -18,6 +18,9 @@ pub struct Limits {
     /// Hosts que podem resolver para um endereço interno (a excepção EXPLÍCITA à guarda
     /// SSRF), validados por [`parse_allow_host`]. Vazio por omissão: nada interno passa.
     pub allow_hosts: Vec<AllowHost>,
+    /// Contexto do pedido: o prazo limita a ligação e cada leitura, e um `cancel()` pára-o
+    /// (ver `net::with_ctx`). `None` por omissão.
+    pub ctx: Option<crate::context::Context>,
 }
 
 /// Uma entrada de `allow_hosts`: um host (nome ou IP literal, em minúsculas e sem
@@ -94,6 +97,7 @@ impl Default for Limits {
             read_timeout_ms: 30_000,    // 30 s
             max_body_bytes: 8 * 1024 * 1024, // 8 MiB
             allow_hosts: Vec::new(),
+            ctx: None,
         }
     }
 }
@@ -187,6 +191,13 @@ pub fn dial_guarded(addr: &str, limits: &Limits) -> std::io::Result<TcpStream> {
         Some((h, p)) => p.parse::<u16>().is_ok_and(|p| limits.allows(h, p)),
         None => false,
     };
+    let ctx = limits.ctx.as_ref();
+    if let Some(c) = ctx.filter(|c| c.is_done()) {
+        return Err(crate::net::ctx_error(c));
+    }
+    // O prazo do contexto encurta os timeouts (nunca os alonga).
+    let left = ctx.and_then(|c| c.deadline()).map(|d| d.saturating_duration_since(std::time::Instant::now()).max(Duration::from_millis(1)));
+    let cap = |ms: u64| left.map_or(Duration::from_millis(ms), |l| l.min(Duration::from_millis(ms)));
     let mut last_err = std::io::Error::other("no address resolved");
     for sa in addr.to_socket_addrs()? {
         if !allowed && is_blocked_ip(sa.ip()) {
@@ -199,10 +210,13 @@ pub fn dial_guarded(addr: &str, limits: &Limits) -> std::io::Result<TcpStream> {
                 ),
             ));
         }
-        match TcpStream::connect_timeout(&sa, Duration::from_millis(limits.connect_timeout_ms)) {
+        if let Some(c) = ctx.filter(|c| c.is_done()) {
+            return Err(crate::net::ctx_error(c));
+        }
+        match TcpStream::connect_timeout(&sa, cap(limits.connect_timeout_ms)) {
             Ok(s) => {
                 s.set_read_timeout(Some(Duration::from_millis(limits.read_timeout_ms)))?;
-                s.set_write_timeout(Some(Duration::from_millis(limits.read_timeout_ms)))?;
+                s.set_write_timeout(Some(cap(limits.read_timeout_ms)))?;
                 return Ok(s);
             }
             Err(e) => last_err = e,

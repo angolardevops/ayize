@@ -237,13 +237,32 @@ fn request(
     Ok((status, b))
 }
 
-/// Liga-se ao `url` (SSRF-guard + timeouts + TLS validado p/ https) e devolve o stream
-/// pronto a escrever, com o host e o caminho.
-fn connect(url: &str, limits: &crate::netsec::Limits) -> Result<(Box<dyn ReadWrite>, String, String), String> {
+/// Uma ligação do cliente: o stream (em claro ou TLS) e um clone do socket TCP por baixo,
+/// para mexer nos timeouts (que são do socket, e valem para os dois).
+struct Conn {
+    stream: Box<dyn ReadWrite>,
+    tcp: std::net::TcpStream,
+}
+
+impl Conn {
+    /// Uma leitura, a respeitar o `ctx` dos `limits` (prazo e cancelamento) e o timeout de
+    /// leitura de sempre.
+    fn read(&mut self, buf: &mut [u8], limits: &crate::netsec::Limits) -> Result<usize, String> {
+        let base = Some(std::time::Duration::from_millis(limits.read_timeout_ms));
+        let tcp = &self.tcp;
+        let stream = &mut self.stream;
+        crate::net::with_ctx(limits.ctx.as_ref(), base, &|t| tcp.set_read_timeout(t), || stream.read(buf)).map_err(|e| e.to_string())
+    }
+}
+
+/// Liga-se ao `url` (SSRF-guard + timeouts + TLS validado p/ https) e devolve a ligação
+/// pronta a escrever, com o host e o caminho.
+fn connect(url: &str, limits: &crate::netsec::Limits) -> Result<(Conn, String, String), String> {
     let (tls, host, port, path) = parse_url(url)?;
     let tcp = crate::netsec::dial_guarded(&format!("{host}:{port}"), limits).map_err(|e| e.to_string())?;
+    let probe = tcp.try_clone().map_err(|e| e.to_string())?;
     let stream: Box<dyn ReadWrite> = if tls { Box::new(tls_wrap(tcp, &host)?) } else { Box::new(tcp) };
-    Ok((stream, host, path))
+    Ok((Conn { stream, tcp: probe }, host, path))
 }
 
 /// Constrói o texto do pedido. Cabeçalhos por omissão (`Host`/`Connection`/`User-Agent`)
@@ -344,13 +363,13 @@ pub fn request_full(
     limits: &crate::netsec::Limits,
 ) -> Result<FullResponse, String> {
     validate_request_parts(method, headers)?;
-    let (mut stream, host, path) = connect(url, limits)?;
+    let (mut conn, host, path) = connect(url, limits)?;
     let req = build_request(method, &host, &path, headers, body)?;
-    stream.write_all(&req).map_err(|e| e.to_string())?;
+    conn.stream.write_all(&req).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        let n = conn.read(&mut chunk, limits)?;
         if n == 0 {
             break;
         }
@@ -374,13 +393,13 @@ pub fn stream_sse(
     limits: &crate::netsec::Limits,
     on_event: &mut dyn FnMut(&str) -> Result<bool, String>,
 ) -> Result<u16, String> {
-    let (mut stream, host, path) = connect(url, limits)?;
+    let (mut conn, host, path) = connect(url, limits)?;
     // pede SSE explicitamente, salvo se o utilizador já o fez.
     let mut hdrs = headers.to_vec();
     if !hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")) {
         hdrs.push(("Accept".to_string(), "text/event-stream".to_string()));
     }
-    stream.write_all(&build_request(method, &host, &path, &hdrs, body)?).map_err(|e| e.to_string())?;
+    conn.stream.write_all(&build_request(method, &host, &path, &hdrs, body)?).map_err(|e| e.to_string())?;
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -389,7 +408,7 @@ pub fn stream_sse(
     let mut chunked = false;
     let mut emitted = 0usize; // nº de eventos já entregues (re-parse incremental)
     loop {
-        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        let n = conn.read(&mut chunk, limits)?;
         if n == 0 {
             break;
         }

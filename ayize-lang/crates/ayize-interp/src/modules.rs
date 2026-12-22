@@ -1238,6 +1238,7 @@ fn time_module() -> Value {
     items.insert("unix_secs".to_string(), Value::NativeFn(time_unix_secs));
     items.insert("unix_millis".to_string(), Value::NativeFn(time_unix_millis));
     items.insert("sleep".to_string(), Value::NativeFn(time_sleep));
+    items.insert("after".to_string(), Value::NativeFn(time_after));
     items.insert("civil".to_string(), Value::NativeFn(time_civil));
     items.insert("timestamp".to_string(), Value::NativeFn(time_timestamp));
     items.insert("iso8601".to_string(), Value::NativeFn(time_iso8601));
@@ -1269,6 +1270,23 @@ fn time_sleep(args: &[Value]) -> Result<Value, String> {
     // `blocking`: liberta o token do scheduler — as outras tarefas correm durante o sono.
     crate::conc::blocking(|| ayize_stdlib::time::sleep(secs))?;
     Ok(Value::Nil)
+}
+/// `time.after(secs)` → canal que recebe, uma vez, os segundos que passaram (ver
+/// [`crate::conc::time_after`]). `secs` é um número >= 0 (como no `time.sleep`) ou um `Duration`.
+fn time_after(args: &[Value]) -> Result<Value, String> {
+    let after = match args.first() {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Duration" => {
+            data.downcast_ref::<ayize_stdlib::time::Duration>().map(|d| d.as_std()).ok_or_else(|| crate::codes::err(Code::E0531, "time.after: corrupt Duration"))?
+        }
+        _ => {
+            let secs = as_float(args, 0, "after")?;
+            if !secs.is_finite() || secs < 0.0 {
+                return Err(crate::codes::err(Code::E0534, format!("time.after: seconds must be a finite number >= 0, got {secs}")));
+            }
+            std::time::Duration::from_secs_f64(secs.min(1e9))
+        }
+    };
+    crate::conc::time_after(after)
 }
 fn time_civil(args: &[Value]) -> Result<Value, String> {
     let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "civil expects a unix timestamp"))?, "civil")?;
@@ -1638,7 +1656,8 @@ fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String>
         }
         "is_done" => Ok(Value::Bool(c.is_done())),
         "err" => Ok(c.err().map(|s| Value::Str(Rc::new(s.to_string()))).unwrap_or(Value::Nil)),
-        other => Err(crate::codes::err(Code::E0542, format!("Context has no method `{other}` (try cancel/is_done/err)"))),
+        "done" => crate::conc::ctx_done(c),
+        other => Err(crate::codes::err(Code::E0542, format!("Context has no method `{other}` (try cancel/is_done/err/done)"))),
     }
 }
 
@@ -1648,9 +1667,27 @@ fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String>
 fn bytes_list(b: Vec<u8>) -> Value {
     Value::List(Rc::new(std::cell::RefCell::new(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
 }
+/// Um argumento opcional `ctx`: `nil`/ausente → `None`; um `Context` → `Some`. Outra coisa é
+/// um erro (um número no lugar do contexto não pode ser ignorado em silêncio).
+fn ctx_arg(v: Option<&Value>, what: &str) -> Result<Option<AzCtx>, String> {
+    match v {
+        None | Some(Value::Nil) => Ok(None),
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Context" => data
+            .downcast_ref::<AzCtx>()
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| crate::codes::err(Code::E0531, format!("{what}: corrupt Context"))),
+        Some(other) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: expected a Context (from `context.background()`/`with_timeout`), got {}", crate::value::type_name(other)),
+        )),
+    }
+}
+
 fn net_dial(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "dial")?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::net::dial(&addr)) {
+    let ctx = ctx_arg(args.get(1), "net.dial")?;
+    Ok(match crate::conc::blocking(|| ayize_stdlib::net::dial_ctx(&addr, ctx.as_ref())) {
         Ok(id) => ok(obj("TcpStream", id)),
         Err(e) => err(format!("dial: {e}")),
     })
@@ -1680,7 +1717,8 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
         }
         "recv" => {
             let max = req_count(args, 0, "max")?;
-            Ok(match crate::conc::blocking(|| ayize_stdlib::net::recv(id, max)) {
+            let ctx = ctx_arg(args.get(1), "TcpStream.recv")?;
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::recv_ctx(id, max, ctx.as_ref())) {
                 Ok(b) => ok(bytes_list(b)),
                 Err(e) => err(format!("recv: {e}")),
             })
@@ -1744,7 +1782,8 @@ fn udp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
         }
         "recv" => {
             let max = req_count(args, 0, "max")?;
-            Ok(match crate::conc::blocking(|| ayize_stdlib::net::udp_recv(id, max)) {
+            let ctx = ctx_arg(args.get(1), "UdpSocket.recv")?;
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::udp_recv_ctx(id, max, ctx.as_ref())) {
                 Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![bytes_list(b), Value::Str(Rc::new(from))]))),
                 Err(e) => err(format!("recv: {e}")),
             })
@@ -2939,7 +2978,7 @@ struct HttpOpts {
     limits: ayize_stdlib::netsec::Limits,
 }
 
-const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts";
+const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts, ctx";
 
 /// Lê o mapa `opts` do cliente: `{headers: map, body: string, bytes: [int],
 /// timeout_ms: int, allow_hosts: [string]}`, todos opcionais. Estrito: uma chave
@@ -3011,6 +3050,7 @@ fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
                     return Err(cerr(Code::E0531, format!("http.{fname}: opts.allow_hosts must be a list, got {}", crate::value::type_name(other))))
                 }
             },
+            "ctx" => o.limits.ctx = ctx_arg(Some(v), &format!("http.{fname}: opts.ctx"))?,
             other => return Err(cerr(Code::E0534, format!("http.{fname}: unknown option `{other}` (valid: {HTTP_OPT_KEYS})"))),
         }
     }
