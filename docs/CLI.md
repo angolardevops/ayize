@@ -33,6 +33,7 @@ Commands:
   update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
+  doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
   lint         Linter estático: avisos de imports/variáveis não usados, código morto, shadowing
@@ -40,9 +41,24 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help     Print help
-  -V, --version  Print version
+      --edition <EDITION>  Edição da linguagem (AEP-0038). Omissa: a do `Ayize.toml` do projecto (sem campo, a mais antiga suportada) ou, fora de um projecto, a mais recente
+  -h, --help               Print help
+  -V, --version            Print version
 ```
+
+**Edição** (`--edition`, [AEP-0038](aep/AEP-0038.md)). A flag é global (vale em qualquer
+subcomando, antes ou depois dele). Sem ela, um projecto usa o `edition` do seu
+`Ayize.toml` e, sem esse campo, a edição **mais antiga** suportada: actualizar a
+*toolchain* nunca muda o comportamento de um projecto. Um ficheiro solto, fora de um
+projecto, usa a **mais recente**. Uma edição desconhecida é um erro:
+
+```console
+$ ayize run --edition 2099 main.az
+ayize: unknown edition `2099` (supported: 2026)
+```
+
+Hoje só existe a edição `2026`; a flag e o campo preparam as quebras futuras, que só
+entram numa edição nova, com um aviso numa release anterior.
 
 **Descoberta do *entrypoint*.** Os comandos que aceitam um `[FICHEIRO]` opcional
 (`run`, `check`, `fmt`, `test`, `bench`, `lint`) descobrem o ficheiro a partir do
@@ -60,7 +76,7 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 - **Projecto:** [`new`](#new)
 - **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
 - **Dependências:** [`add`](#add) · [`update`](#update) · [`tree`](#tree)
-- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish)
+- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`doctor`](#doctor)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
 
 ---
@@ -248,8 +264,14 @@ Corre as funções `fn test_*()` do ficheiro (usa o builtin `assert`). Reporta
 cada teste e o sumário; sai com código ≠ 0 se algum falhar.
 
 ```
-Usage: ayize test [FICHEIRO]
+Usage: ayize test [OPTIONS] [FICHEIRO]
+
+Options:
+      --leaks  Falha um teste que deixe contentores vivos em ciclos (E0584)
 ```
+
+`--leaks` recolhe os ciclos antes e depois de cada teste e falha o que deixou contentores
+inalcançáveis (ver [TESTING.md](TESTING.md#fugas-de-memória-ayize-test---leaks)).
 
 ```console
 $ ayize test calc.az
@@ -320,6 +342,61 @@ Fontes ou GPUs presentes mas não medíveis aparecem em `energy.unavailable` com
 `joules_per_token` são `null` e `energy_note` diz porquê — nunca uma estimativa. Os contadores
 cobrem o pacote, o SoC ou a placa inteiros, por isso incluem outros processos. Resultados de
 referência: [BENCHMARKS.md](BENCHMARKS.md).
+
+### `bench compare`
+
+Corre a suite de [`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
+na Ayize e nas referências Rust e Go, compiladas a partir das fontes do repositório
+([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)). É a prova que qualquer
+pessoa reproduz na sua máquina.
+
+```
+Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go] [--workloads a,b] [--rounds N] [--dir D] [--out F]
+```
+
+| Flag | Efeito |
+|---|---|
+| `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn), `net` (servidor HTTP `hello`) ou `all`; por omissão todas |
+| `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas |
+| `--workloads` | só estes workloads |
+| `--rounds N` | rondas por implementação (por omissão 10; mínimo 3) |
+| `--dir D` | directório da suite (por omissão encontra `docs/language-engineering/benchmarks` a subir a partir do directório actual) |
+| `--out F` | grava o JSON em `F` (sem ele, o JSON vai para o stdout) |
+
+Regras: uma corrida de aquecimento por implementação; em cada ronda a ordem das implementações
+roda; o tempo é o do processo inteiro e o RSS é o pico do processo filho; mediana com intervalo de
+confiança de 95 % por bootstrap (seed fixa). Uma comparação só diz `better` ou `worse` quando os
+dois intervalos não se sobrepõem; o resto é `tie`. As saídas têm de ser iguais entre implementações:
+se não forem, ou se um programa sair com erro, a medição é marcada inválida e o comando falha.
+
+A variante `ayize-aot` só existe num build com `--features jit`; sem ela, o relatório diz que a
+saltou e porquê. Falta `rustc` ou `go`: o comando diz o que instalar ou que referência retirar.
+
+**Suite `net`.** Em cada ronda, cada servidor arranca de novo numa porta livre e tem de responder
+`200 hello` antes de receber carga. Depois leva 1 s de aquecimento e os segundos definidos na
+`suite.toml` de carga medida, em cada modo `keepalive:<ligações>`. O gerador de carga é o mesmo
+para todos: Go, só com a biblioteca padrão, na mesma máquina. Mede pedidos por segundo (mais é
+melhor), p50 e p99 de latência e o pico de RSS do servidor. Uma ronda com erros (ligação, timeout
+ou estado ≠ 200) torna a medição inválida. A referência Rust é só a std, com uma thread por
+ligação, e não o tecto do Rust (tokio/hyper).
+
+### `bench claims`
+
+Verifica as afirmações de desempenho de [`docs/claims.toml`](claims.toml) contra os JSON de
+`bench compare` que cada uma cita. Uma afirmação falha se os resultados forem de outra plataforma
+ou de outra versão do `ayize`, se tiverem sido medidos com a árvore suja, se a medição for inválida
+ou se o limiar não se verificar. A CI corre este comando: uma afirmação que deixa de ser verdade
+faz a CI falhar até ser re-medida ou retirada da documentação.
+
+```console
+$ ayize bench claims
+PASS aot-fib-rss-vs-go — better: rss ayize-aot … vs go …
+```
+
+Relações: `better` (o IC da Ayize fica todo abaixo do da referência), `not_worse` (os IC
+sobrepõem-se ou a Ayize é melhor), `ratio_le` e `ratio_ge` (mediana da Ayize ÷ mediana da
+referência ≤ ou ≥ `ratio`). Métricas: `time` e `rss` (CPU), e `rps`, `p50_us`, `p99_us` e `rss`
+(rede). Em `rps` mais é melhor; nas outras, menos.
 
 ### `repl`
 
@@ -463,6 +540,39 @@ app
 
 ## Distribuir
 
+### `doctor`
+
+Verifica o que esta instalação consegue fazer e, para o que falta, mostra o comando que o
+resolve. Não muda nada. Verifica:
+
+- a versão, o alvo e as features com que o `ayize` foi compilado;
+- se o backend nativo (LLVM) está no binário;
+- onde estão as staticlibs do runtime e se têm o carimbo de ABI certo;
+- o linker C (`$CC` ou `cc`);
+- o `git`, para as dependências git;
+- se o próprio `ayize` só liga bibliotecas do sistema, ou se depende de dylibs de
+  `/opt/homebrew`, `/usr/local` ou de outro sítio que não existe numa máquina limpa.
+
+```
+Usage: ayize doctor
+```
+
+```console
+$ ayize doctor
+✓ ayize 0.52.0 (aarch64-apple-darwin) — features: jit, sql
+✓ native backend: LLVM 18 linked into this binary
+✓ runtime libayize_rt.a: /Users/me/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
+✓ runtime libayize_rt_std.a: /Users/me/.ayize/lib/aarch64-apple-darwin/libayize_rt_std.a
+✓ C linker: cc (Apple clang version 21.0.0 (clang-2100.1.1.101))
+✓ git: git version 2.56.1 (git dependencies in Ayize.toml)
+✓ self-contained: ~/.ayize/bin/ayize links only system libraries
+```
+
+`✓` está bem, `!` é um aviso e `✗` é uma peça em falta para uma funcionalidade compilada.
+Só um `✗` faz o `doctor` sair com erro (exit 1). Um `!` funciona nesta máquina, mas não
+noutra, ou é uma funcionalidade opcional que falta. Por baixo de cada `!` e `✗` vem uma linha
+`fix:` com o comando a correr.
+
 ### `build`
 
 Constrói um executável **self-contained** em `./build/<name>`: embebe o programa,
@@ -539,7 +649,32 @@ $ ayize build --native uses_a_list.az
 ayize build --native: native build: this program uses features outside the compiled subset …
 ```
 
-Requer um build com a feature `jit` (LLVM 18). Sem ela, `--native` recusa de forma limpa.
+**Erros no binário nativo.** Uma verificação de runtime que falha (overflow, divisão por zero,
+índice fora de limites, erro de tipo dinâmico) pára o programa nesse ponto com o código
+`E05xx` e exit 1, como o interpretador. Há mais dois casos:
+
+- **Recursão demasiado funda:** o binário sai com `[E0522]` e exit 1, em vez de *stack
+  overflow* (SIGSEGV). O limite é a pilha real da thread principal (`ulimit -s`, 8 MiB por
+  omissão, menos 1 MiB de folga), por isso a profundidade máxima depende do tamanho das
+  frames. Uma função escalar simples passa largamente os 10 000 níveis em que o interpretador
+  pára. A verificação custa uma comparação por chamada e não tem custo mensurável no `fib`.
+- **Erro interno do runtime** (um bug nosso): o binário sai com `[E0500]` e exit 1, em vez de
+  abortar com SIGABRT.
+
+Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
+
+**Numa máquina sem o checkout.** O `--native` precisa de duas coisas fora do programa: um
+`ayize` com o backend LLVM (feature `jit`) e as staticlibs do runtime (`libayize_rt.a`,
+`libayize_rt_std.a`). A instalação feita por `tools/release/install-native.sh` traz as duas:
+o LLVM fica ligado estaticamente ao binário e as staticlibs ficam em
+`~/.ayize/lib/<triple>/` (ou `$AYIZE_HOME/lib/<triple>/`), onde o `ayize` as procura primeiro.
+Na máquina que **constrói** só é preciso um linker C (`cc`: as Command Line Tools em macOS,
+`build-essential` em Linux); o binário produzido não precisa de nada na máquina que o **corre**.
+Só se liga uma staticlib com o carimbo de ABI do compilador que a usa: uma de outra versão é
+saltada, e a procura continua no `target/` do checkout. Se o `--native` falhar, o
+[`ayize doctor`](#doctor) diz qual das peças falta.
+
+Um `ayize` sem a feature `jit` recusa o `--native` de forma limpa.
 
 ### `install`
 

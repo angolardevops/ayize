@@ -68,6 +68,22 @@ pedidos por ligação.
 - **Antes do merge da branch:** medi-la com `benchmarks/net/run_net.sh` (keep-alive com c=32 e
   c=256, e RSS do servidor) e registar o resultado aqui. Fica assim conhecido até onde a opção A
   chega e a base contra a qual a C se compara.
+
+**Medição (2026-12-22, depois do merge da #494).** Medido com `ayize bench compare --suite net`,
+o runner do LE-020, que substitui o `run_net.sh`: 10 rondas e IC de 95 %, com a 0.52.0.
+- **Débito:** com keep-alive, ≈ 62 000 req/s com c=32 e ≈ 58 000 req/s com c=256, contra
+  ≈ 27 000 req/s antes, sem keep-alive. Com a máquina calma, chegou a ≈ 72 700 com c=32.
+- **Contra as referências:** ≈ 0,4–0,6× do Go `net/http`, e ≈ 0,4× do Rust std.
+- **Memória do servidor:** ≈ 18 MiB e ≈ 28 MiB, contra ≈ 25 MiB e ≈ 32 MiB no Go.
+- **Variabilidade:** o IC com c=256 é largo. A causa são as duas trocas de token por pedido,
+  sensíveis à carga da máquina; escrever sem largar o token deu +32–35 % numa experiência.
+
+**Depois da #509** (escrever a resposta sem largar o token), com c=32: ≈ 96 000 req/s (0,87× do
+Go), e um p99 menor do que o do Go. Com c=256: ≈ 69 000 req/s (0,47× do Go), ainda variável. A troca
+de token na leitura é o que resta; só a opção C a remove.
+
+É este o ponto onde a opção A fica e a base contra a qual a C se mede. Detalhe em
+[resultados §8.1](../AYIZE_BENCHMARK_RESULTS.md).
 - **Limite conhecido de A:** uma OS-thread por ligação, o que dá centenas de ligações e não
   10k+. Os critérios de validação deste ADR (RSS com 10k ligações inactivas < Go) aplicam-se só
   à opção C.

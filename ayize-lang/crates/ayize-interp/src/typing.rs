@@ -29,9 +29,9 @@
 //! (`spawn`) reconstrói o seu env (e portanto os seus registos) na sua thread.
 
 use crate::env::Env;
+use crate::task_ctx;
 use crate::value::{type_name, Value};
 use ayize_parser::ast::{Block, CallArg, Expr, InterpPart, Program, SelectOp, Stmt, Type};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -43,6 +43,7 @@ pub(crate) enum Check {
     /// `float` aceita também `int` (alargamento numérico sem perda de sentido).
     Float,
     Str,
+    Bytes,
     /// `char`: uma string de exactamente 1 carácter.
     Char,
     Bool,
@@ -83,6 +84,7 @@ impl Check {
             Check::Int => "int".into(),
             Check::Float => "float".into(),
             Check::Str => "string".into(),
+            Check::Bytes => "bytes".into(),
             Check::Char => "char".into(),
             Check::Bool => "bool".into(),
             Check::Nil => "nil".into(),
@@ -111,6 +113,7 @@ impl Check {
             Check::Int => matches!(v, Value::Int(_)),
             Check::Float => matches!(v, Value::Float(_) | Value::Int(_)),
             Check::Str => matches!(v, Value::Str(_)),
+            Check::Bytes => matches!(v, Value::Bytes(_)),
             Check::Char => matches!(v, Value::Str(s) if s.chars().count() == 1),
             Check::Bool => matches!(v, Value::Bool(_)),
             Check::Nil => matches!(v, Value::Nil),
@@ -207,7 +210,7 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
 /// declarado no módulo tem precedência (é resolvido primeiro). O teste
 /// `stdlib_objects_cobre_os_kinds_da_ponte` garante que a lista não fica para trás.
 pub(crate) const STDLIB_OBJECTS: &[&str] = &[
-    "Adam", "Agent", "AgentTool", "Args", "Bpe", "CharTokenizer", "ChatSession", "Classifier",
+    "Adam", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "CharTokenizer", "ChatSession", "Classifier",
     "Column", "Complex", "Context", "Dataset", "DlCapsule", "Duration", "Error", "Expectation",
     "Frame", "Gen", "Gpt", "HfBpe", "Image", "Instant", "KnowledgeBase", "KvAttention", "Lazy",
     "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
@@ -280,6 +283,7 @@ impl NameCtx {
                 "Result" => Check::Result,
                 other => match self.names.get(other) {
                     Some(c) => c.clone(),
+                    None if other == "bytes" => Check::Bytes,
                     None if STDLIB_OBJECTS.contains(&other) => Check::Object(Rc::from(other)),
                     None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Rc::from(other)),
                     None => Check::Any,
@@ -338,6 +342,15 @@ impl NameCtx {
         std::borrow::Cow::Owned(ctx)
     }
 
+    /// [`with_type_params`](Self::with_type_params) sobre um `Rc`, sem empréstimo: o
+    /// mesmo `Rc` quando não há parâmetros de tipo.
+    pub(crate) fn with_type_params_rc(self: Rc<Self>, tps: &[ayize_parser::ast::TypeParam]) -> Rc<NameCtx> {
+        if tps.is_empty() {
+            return self;
+        }
+        Rc::new(self.with_type_params(tps).into_owned())
+    }
+
     /// Sem nomes declarados (só primitivos, contentores e tipos da stdlib) — para os
     /// `let` anotados que não foram pré-resolvidos (corpos de lambda, que são clonados
     /// em cada avaliação): aí os nomes de tipos do UTILIZADOR ficam graduais.
@@ -362,7 +375,7 @@ pub(crate) struct Sig {
     pub ret: Option<Check>,
     /// Mantém o corpo vivo: a chave do registo é o endereço do `Block`, que assim não
     /// pode ser reutilizado por outro bloco enquanto a assinatura existir.
-    _body: Rc<Block>,
+    _body: std::sync::Arc<Block>,
 }
 
 /// Informação de um struct/type declarado.
@@ -379,23 +392,21 @@ pub(crate) struct TypeInfo {
     pub properties: Vec<String>,
 }
 
-/// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `LETS`).
-type LetEntry = (Rc<Check>, Rc<Block>);
+/// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `TaskCtx::lets`).
+pub(crate) type LetEntry = (Rc<Check>, std::sync::Arc<Block>);
 
-thread_local! {
-    /// `let x: T = …` anotados, pré-resolvidos por endereço do `Stmt` (dentro de um corpo
-    /// registado, que o `Rc<Block>` guardado mantém vivo — o endereço não é reutilizado).
-    static LETS: RefCell<HashMap<usize, LetEntry>> = RefCell::new(HashMap::new());
-    static SIGS: RefCell<HashMap<usize, Rc<Sig>>> = RefCell::new(HashMap::new());
-    static TYPES: RefCell<HashMap<String, Rc<TypeInfo>>> = RefCell::new(HashMap::new());
-    /// Pilha de módulos em carregamento (`import lib` → "lib"): qualifica os tipos.
-    static MODULE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
+// Os registos da tipagem são estado DA TAREFA e vivem no `TaskCtx` (AEP-0029 F1):
+// - `lets`: os `let x: T = …` anotados, pré-resolvidos por endereço do `Stmt` (dentro de
+//   um corpo registado, que o `std::sync::Arc<Block>` guardado mantém vivo: o endereço não é
+//   reutilizado);
+// - `sigs`, `types`: assinaturas e tipos declarados;
+// - `module`: a pilha de módulos em carregamento (`import lib` → "lib"), que qualifica
+//   os tipos.
 
 /// Nome qualificado de um tipo declarado no módulo em carregamento: `P` no programa
 /// principal, `lib.P` dentro do módulo `lib`.
 pub(crate) fn qualify(bare: &str) -> String {
-    MODULE.with(|m| match m.borrow().last() {
+    task_ctx::with(|t| match t.module.borrow().last() {
         Some(module) => format!("{module}.{bare}"),
         None => bare.to_string(),
     })
@@ -403,12 +414,12 @@ pub(crate) fn qualify(bare: &str) -> String {
 
 /// Corre `f` com `module` como módulo corrente (para a qualificação dos tipos).
 pub(crate) fn with_module<T>(module: &str, f: impl FnOnce() -> T) -> T {
-    MODULE.with(|m| m.borrow_mut().push(module.to_string()));
+    task_ctx::with(|t| t.module.borrow_mut().push(module.to_string()));
     struct Pop;
     impl Drop for Pop {
         fn drop(&mut self) {
-            MODULE.with(|m| {
-                m.borrow_mut().pop();
+            task_ctx::with(|t| {
+                t.module.borrow_mut().pop();
             });
         }
     }
@@ -417,13 +428,20 @@ pub(crate) fn with_module<T>(module: &str, f: impl FnOnce() -> T) -> T {
 }
 
 /// Regista a assinatura de `body` se tiver alguma anotação verificável.
-pub(crate) fn register_sig(
+///
+/// `ctx` dá os nomes de tipo do módulo; só se pede se houver alguma anotação (num env
+/// preguiçoso, calculá-los custa uma entrada por tipo do programa).
+pub(crate) fn register_sig<C: std::ops::Deref<Target = NameCtx>>(
     fn_name: &str,
     params: &[ayize_parser::ast::Param],
     ret: Option<&Type>,
-    body: &Rc<Block>,
-    ctx: &NameCtx,
+    body: &std::sync::Arc<Block>,
+    ctx: impl FnOnce() -> C,
 ) {
+    if ret.is_none() && params.iter().all(|p| p.ty.is_none()) {
+        return;
+    }
+    let ctx = ctx();
     let checks: Vec<(String, Check)> = params
         .iter()
         .filter_map(|p| ctx.resolve_opt(p.ty.as_ref()).map(|c| (p.name.clone(), c)))
@@ -433,21 +451,32 @@ pub(crate) fn register_sig(
         return;
     }
     let sig = Sig { fn_name: Rc::from(fn_name), params: checks, ret, _body: body.clone() };
-    SIGS.with(|s| s.borrow_mut().insert(Rc::as_ptr(body) as usize, Rc::new(sig)));
+    task_ctx::with(|t| t.sigs.borrow_mut().insert(std::sync::Arc::as_ptr(body) as usize, Rc::new(sig)));
 }
 
 /// Pré-resolve as anotações dos `let` de um corpo de função/método (incl. blocos
 /// aninhados, `if`/`match` em expressão, `select`). Os corpos de lambda ficam de fora:
 /// são clonados a cada avaliação (endereços novos) e resolvem-se no momento (ver
 /// [`let_check`]).
-pub(crate) fn register_lets(body: &Rc<Block>, ctx: &NameCtx) {
-    let mut found: Vec<(usize, Check)> = Vec::new();
-    walk_block(body, ctx, &mut found);
+///
+/// `ctx` como em [`register_sig`]: só se pede se o corpo tiver algum `let` anotado.
+pub(crate) fn register_lets<C: std::ops::Deref<Target = NameCtx>>(
+    body: &std::sync::Arc<Block>,
+    ctx: impl FnOnce() -> C,
+) {
+    let mut annotated: Vec<(usize, &Type)> = Vec::new();
+    walk_block(body, &mut annotated);
+    if annotated.is_empty() {
+        return;
+    }
+    let ctx = ctx();
+    let found: Vec<(usize, Check)> =
+        annotated.into_iter().filter_map(|(k, t)| ctx.resolve_opt(Some(t)).map(|c| (k, c))).collect();
     if found.is_empty() {
         return;
     }
-    LETS.with(|l| {
-        let mut l = l.borrow_mut();
+    task_ctx::with(|t| {
+        let mut l = t.lets.borrow_mut();
         for (k, c) in found {
             l.insert(k, (Rc::new(c), body.clone()));
         }
@@ -459,8 +488,8 @@ pub(crate) fn register_lets(body: &Rc<Block>, ctx: &NameCtx) {
 /// verificar (`any`, nome desconhecido).
 pub(crate) fn let_check(stmt: &Stmt, ty: &Type) -> Option<Rc<Check>> {
     let key = stmt as *const Stmt as usize;
-    let pre = LETS.with(|l| {
-        let l = l.borrow();
+    let pre = task_ctx::with(|t| {
+        let l = t.lets.borrow();
         if l.is_empty() {
             None
         } else {
@@ -473,86 +502,86 @@ pub(crate) fn let_check(stmt: &Stmt, ty: &Type) -> Option<Rc<Check>> {
     }
 }
 
-fn walk_block(b: &Block, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
+fn walk_block<'a>(b: &'a Block, out: &mut Vec<(usize, &'a Type)>) {
     for st in b.iter() {
-        walk_stmt(&st.node, ctx, out);
+        walk_stmt(&st.node, out);
     }
 }
 
-fn walk_stmt(st: &Stmt, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
+fn walk_stmt<'a>(st: &'a Stmt, out: &mut Vec<(usize, &'a Type)>) {
     match st {
         Stmt::Let { ty, value, .. } => {
-            if let Some(c) = ctx.resolve_opt(ty.as_ref()) {
-                out.push((st as *const Stmt as usize, c));
+            if let Some(t) = ty {
+                out.push((st as *const Stmt as usize, t));
             }
-            walk_expr(value, ctx, out);
+            walk_expr(value, out);
         }
-        Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => walk_expr(value, ctx, out),
+        Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => walk_expr(value, out),
         Stmt::CompoundAssign { target, value, .. } => {
-            walk_expr(target, ctx, out);
-            walk_expr(value, ctx, out);
+            walk_expr(target, out);
+            walk_expr(value, out);
         }
         Stmt::SetField { object, value, .. } => {
-            walk_expr(object, ctx, out);
-            walk_expr(value, ctx, out);
+            walk_expr(object, out);
+            walk_expr(value, out);
         }
         Stmt::SetIndex { base, index, value } => {
-            walk_expr(base, ctx, out);
-            walk_expr(index, ctx, out);
-            walk_expr(value, ctx, out);
+            walk_expr(base, out);
+            walk_expr(index, out);
+            walk_expr(value, out);
         }
         Stmt::Return(e) => {
             if let Some(e) = e {
-                walk_expr(e, ctx, out);
+                walk_expr(e, out);
             }
         }
         Stmt::If { cond, then_block, else_block } => {
-            walk_expr(cond, ctx, out);
-            walk_block(then_block, ctx, out);
+            walk_expr(cond, out);
+            walk_block(then_block, out);
             if let Some(b) = else_block {
-                walk_block(b, ctx, out);
+                walk_block(b, out);
             }
         }
         Stmt::IfLet { expr, then_block, else_block, .. } => {
-            walk_expr(expr, ctx, out);
-            walk_block(then_block, ctx, out);
+            walk_expr(expr, out);
+            walk_block(then_block, out);
             if let Some(b) = else_block {
-                walk_block(b, ctx, out);
+                walk_block(b, out);
             }
         }
         Stmt::For { iter, body, .. } => {
-            walk_expr(iter, ctx, out);
-            walk_block(body, ctx, out);
+            walk_expr(iter, out);
+            walk_block(body, out);
         }
         Stmt::While { cond, body } => {
-            walk_expr(cond, ctx, out);
-            walk_block(body, ctx, out);
+            walk_expr(cond, out);
+            walk_block(body, out);
         }
-        Stmt::Loop { body } => walk_block(body, ctx, out),
+        Stmt::Loop { body } => walk_block(body, out),
         Stmt::Match { scrutinee, arms } => {
-            walk_expr(scrutinee, ctx, out);
+            walk_expr(scrutinee, out);
             for a in arms {
-                walk_block(&a.body, ctx, out);
+                walk_block(&a.body, out);
             }
         }
-        Stmt::Defer(e) | Stmt::Spawn(e) | Stmt::Expr(e) => walk_expr(e, ctx, out),
+        Stmt::Defer(e) | Stmt::Spawn(e) | Stmt::Expr(e) => walk_expr(e, out),
         Stmt::Send { chan, value } => {
-            walk_expr(chan, ctx, out);
-            walk_expr(value, ctx, out);
+            walk_expr(chan, out);
+            walk_expr(value, out);
         }
         Stmt::Select { cases, default } => {
             for c in cases {
                 match &c.op {
-                    SelectOp::Recv { chan, .. } => walk_expr(chan, ctx, out),
+                    SelectOp::Recv { chan, .. } => walk_expr(chan, out),
                     SelectOp::Send { chan, value } => {
-                        walk_expr(chan, ctx, out);
-                        walk_expr(value, ctx, out);
+                        walk_expr(chan, out);
+                        walk_expr(value, out);
                     }
                 }
-                walk_block(&c.body, ctx, out);
+                walk_block(&c.body, out);
             }
             if let Some(b) = default {
-                walk_block(b, ctx, out);
+                walk_block(b, out);
             }
         }
         Stmt::Break | Stmt::Continue => {}
@@ -560,10 +589,10 @@ fn walk_stmt(st: &Stmt, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
 }
 
 /// Só interessa chegar aos BLOCOS dentro de expressões (`if`/`match` em expressão).
-fn walk_expr(e: &Expr, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
-    let mut w = |x: &Expr| walk_expr(x, ctx, out);
+fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
+    let mut w = |x: &'a Expr| walk_expr(x, out);
     match e {
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
         // clonado em cada avaliação: resolvido no momento (ver `let_check`).
         Expr::Lambda { .. } => {}
         Expr::Range { start, end, .. } => {
@@ -617,16 +646,16 @@ fn walk_expr(e: &Expr, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
         }
         Expr::Recv(x) | Expr::Go(x) => w(x),
         Expr::If { cond, then_block, else_block } => {
-            walk_expr(cond, ctx, out);
-            walk_block(then_block, ctx, out);
+            walk_expr(cond, out);
+            walk_block(then_block, out);
             if let Some(b) = else_block {
-                walk_block(b, ctx, out);
+                walk_block(b, out);
             }
         }
         Expr::Match { scrutinee, arms } => {
-            walk_expr(scrutinee, ctx, out);
+            walk_expr(scrutinee, out);
             for a in arms {
-                walk_block(&a.body, ctx, out);
+                walk_block(&a.body, out);
             }
         }
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
@@ -640,21 +669,56 @@ fn walk_expr(e: &Expr, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
     }
 }
 
-pub(crate) fn sig_of(body: &Rc<Block>) -> Option<Rc<Sig>> {
-    SIGS.with(|s| {
-        let s = s.borrow();
+pub(crate) fn sig_of(body: &std::sync::Arc<Block>) -> Option<Rc<Sig>> {
+    task_ctx::with(|t| {
+        let s = t.sigs.borrow();
         if s.is_empty() {
             None
         } else {
-            s.get(&(Rc::as_ptr(body) as usize)).cloned()
+            s.get(&(std::sync::Arc::as_ptr(body) as usize)).cloned()
         }
     })
 }
 
 pub(crate) fn register_type(qualified: String, info: TypeInfo) {
-    TYPES.with(|t| t.borrow_mut().insert(qualified, Rc::new(info)));
+    task_ctx::with(|t| t.types.borrow_mut().insert(qualified, Some(Rc::new(info))));
+}
+
+/// Regista um programa carregado no env preguiçoso `env`: os seus tipos registam-se
+/// quando [`type_info`] os pedir.
+///
+/// O programa principal (`lz.module` = `None`: a `main` de uma corrida, ou o env de uma
+/// tarefa) regista-se antes dos seus módulos e começa um registo novo: os tipos de uma
+/// corrida anterior na mesma thread (testes, `ayize test`) não podem responder por um
+/// homónimo desta (o registo imediato reescrevia-os; o preguiçoso só os procura se
+/// faltarem).
+pub(crate) fn register_lazy_types(lz: Rc<crate::env::LazyGlobal>, env: Env) {
+    task_ctx::with(|t| {
+        let mut types = t.types.borrow_mut();
+        let mut lazy = t.lazy_types.borrow_mut();
+        if lz.module.is_none() {
+            types.clear();
+            lazy.clear();
+        } else {
+            // Um tipo que faltava pode ser deste programa: esquece as ausências.
+            types.retain(|_, info| info.is_some());
+        }
+        lazy.push((lz, Rc::downgrade(&env)));
+    });
 }
 
 pub(crate) fn type_info(qualified: &str) -> Option<Rc<TypeInfo>> {
-    TYPES.with(|t| t.borrow().get(qualified).cloned())
+    if let Some(known) = task_ctx::with(|t| t.types.borrow().get(qualified).cloned()) {
+        return known;
+    }
+    // O último programa carregado primeiro: na construção imediata, um módulo carregado
+    // duas vezes registava os tipos outra vez, e o último ganhava.
+    let pending = task_ctx::with(|t| t.lazy_types.borrow().iter().rev().cloned().collect::<Vec<_>>());
+    // Um env que já foi largado (o programa acabou) não regista mais nada.
+    let found = pending
+        .iter()
+        .find_map(|(lz, env)| crate::lazy_type_info(lz, &env.upgrade()?, qualified))
+        .map(Rc::new);
+    task_ctx::with(|t| t.types.borrow_mut().insert(qualified.to_string(), found.clone()));
+    found
 }

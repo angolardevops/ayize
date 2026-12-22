@@ -346,7 +346,7 @@ impl Resolver {
             // params: não-uso é só aviso (Go); o W0001 aponta ao nome do parâmetro.
             self.declare_kind(&p.name, SymKind::Param, p.name_span.clone());
         }
-        for s in &f.body {
+        for s in &*f.body {
             self.resolve_stmt(s);
         }
         self.end();
@@ -683,7 +683,7 @@ impl Resolver {
                 }
             }
             // literais: nada a resolver
-            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         }
     }
 }
@@ -736,6 +736,7 @@ fn is_effect_free(e: &Expr) -> bool {
         Expr::Int(_)
         | Expr::Float(_)
         | Expr::Str(_)
+        | Expr::Bytes(_)
         | Expr::Bool(_)
         | Expr::Nil
         | Expr::Ident(..)

@@ -23,6 +23,15 @@ mpi = ["ayize-stdlib/mpi"]
 ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
 ayize-stdlib = { path = "../ayize-stdlib" }
+# Troca de stack das green threads (AEP-0029 F2, `AYIZE_SCHED=green`): corrotinas com
+# stack própria (mmap + página de guarda) e propagação de pânicos. Compilada no binário:
+# o utilizador final não instala nada (invariante 7).
+corosensei = "0.3"
+
+# `mmap`/`mprotect` das stacks das corrotinas, e `madvise(MADV_NOHUGEPAGE)` em Linux
+# (green.rs). Já vem no binário pelo corosensei; não é dependência nova para o utilizador.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # criterion é dev-only (benchmarks); fora do build/runtime distribuído.
 [dev-dependencies]

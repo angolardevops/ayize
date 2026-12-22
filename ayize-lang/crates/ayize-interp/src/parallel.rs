@@ -32,6 +32,7 @@ pub(crate) enum SendValue {
     Float(f64),
     Bool(bool),
     Str(String),
+    Bytes(crate::bytes::Bytes),
     Nil,
     List(Vec<SendValue>),
     Set(Vec<SendValue>),
@@ -66,9 +67,9 @@ pub(crate) enum SendValue {
     /// Handle de uma fila (`queue`): o id no registo global. Atravessa threads/workers
     /// por valor (é só um índice), tal como um canal.
     Queue(usize),
-    /// Handle genérico de um recurso por id (sockets `TcpStream`/`TcpListener`/`UdpSocket`):
-    /// `(tag, id)`. Atravessa threads/workers por valor.
-    Handle(String, usize),
+    /// Um socket (`TcpStream`/`TcpListener`/`UdpSocket`): um clone do seu dono, que o fecha
+    /// quando o último clone morre (AEP-0032 F3). Atravessa threads/workers.
+    Handle(std::sync::Arc<ayize_stdlib::net::Sock>),
 }
 
 /// Definição de uma função nomeada (params + corpo AST) na tabela `defs` de um bundle.
@@ -78,8 +79,8 @@ pub(crate) struct ClosureDef {
     body: Box<Block>,
 }
 
-/// Tags de `Object` que são apenas handles (um `usize`) num registo global, logo
-/// atravessam a fronteira de threads por valor.
+/// Tags de `Object` que são sockets (um [`ayize_stdlib::net::Sock`] partilhado), logo
+/// atravessam a fronteira de threads.
 fn is_handle_tag(tag: &str) -> bool {
     matches!(tag, "TcpStream" | "TcpListener" | "UdpSocket")
 }
@@ -178,10 +179,12 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
             out.push(Err(msg));
         }
         for h in handles {
-            // Um panic do worker vira erro explícito (não fica silencioso).
+            // Um pânico do worker (bug do interpretador) vira erro com código (LE-006).
             match h.join() {
                 Ok(part) => out.extend(part),
-                Err(_) => out.push(Err("parallel.map: a worker thread panicked".to_string())),
+                Err(_) => out.push(Err(
+                    "[E0500] internal error in a parallel.map worker (this is a bug; please report)".to_string(),
+                )),
             }
         }
         out
@@ -255,6 +258,7 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         Value::Float(f) => SendValue::Float(*f),
         Value::Bool(b) => SendValue::Bool(*b),
         Value::Str(s) => SendValue::Str((**s).clone()),
+        Value::Bytes(b) => SendValue::Bytes(b.clone()),
         Value::Nil => SendValue::Nil,
         Value::List(xs) => SendValue::List(vec_to_send(&xs.borrow(), visiting)?),
         Value::Set(xs) => SendValue::Set(vec_to_send(xs.borrow().as_slice(), visiting)?),
@@ -319,8 +323,8 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         }
         // Sockets (TcpStream/Listener/UdpSocket) também são handles por id.
         Value::Object { type_name, data } if is_handle_tag(type_name) => {
-            match data.downcast_ref::<usize>() {
-                Some(id) => SendValue::Handle((**type_name).clone(), *id),
+            match data.downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>() {
+                Some(s) => SendValue::Handle(s.clone()),
                 None => return Err(format!("is a corrupted `{type_name}` handle")),
             }
         }
@@ -367,11 +371,15 @@ fn vec_to_send(xs: &[Value], visiting: &mut Vec<usize>) -> Result<Vec<SendValue>
 pub(crate) fn from_send(sv: &SendValue) -> Value {
     match sv {
         SendValue::Queue(id) => Value::Object { type_name: Rc::new("Queue".to_string()), data: Rc::new(*id) },
-        SendValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag.clone()), data: Rc::new(*id) },
+        SendValue::Handle(s) => Value::Object {
+            type_name: Rc::new(s.kind().type_name().to_string()),
+            data: Rc::new(s.clone()),
+        },
         SendValue::Int(n) => Value::Int(*n),
         SendValue::Float(f) => Value::Float(*f),
         SendValue::Bool(b) => Value::Bool(*b),
         SendValue::Str(s) => Value::Str(Rc::new(s.clone())),
+        SendValue::Bytes(b) => Value::Bytes(b.clone()),
         SendValue::Nil => Value::Nil,
         SendValue::List(xs) => Value::List(rc_cell(xs.iter().map(from_send).collect())),
         SendValue::Set(xs) => Value::Set(Rc::new(std::cell::RefCell::new(xs.iter().map(from_send).collect()))),
@@ -411,7 +419,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                 let c = Value::Closure {
                     name: Rc::from(k.as_str()),
                     params: def.params.clone(),
-                    body: Rc::new((*def.body).clone()),
+                    body: std::sync::Arc::new((*def.body).clone()),
                     env: scope.clone(),
                 };
                 scope.borrow_mut().define(k, c);
@@ -419,7 +427,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             Value::Closure {
                 name: Rc::from(name.as_str()),
                 params: params.clone(),
-                body: Rc::new((**body).clone()),
+                body: std::sync::Arc::new((**body).clone()),
                 env: scope.clone(),
             }
         }
@@ -801,7 +809,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
 
 fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
     match e {
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Range { start, end, .. } => {
             walk_expr(start, bound, fa);
             walk_expr(end, bound, fa);

@@ -52,6 +52,8 @@ enum Node {
     Enumerate { up: IterRef, i: i64 },
     Zip { a: IterRef, b: IterRef },
     Chain { a: IterRef, b: IterRef },
+    /// Uma fonte nativa (ex.: os lotes de `data.scan_*`): cada `next` chama `pull`.
+    Source { pull: Box<dyn FnMut() -> Result<Option<Value>, String>> },
 }
 
 fn call(f: &Value, args: Vec<Value>) -> Result<Value, String> {
@@ -188,6 +190,7 @@ impl IterObj {
                 Some(x) => Ok(Some(x)),
                 None => b.next(),
             },
+            Node::Source { pull } => pull(),
         }
     }
 }
@@ -228,6 +231,16 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
             .chars()
             .map(|c| Value::Str(Rc::new(c.to_string())))
             .collect(),
+        // Um byte de cada vez: um snapshot em `Value`s gastava 50× o buffer.
+        Value::Bytes(b) => {
+            let (b, mut i) = (b.clone(), 0);
+            let next = move || {
+                let v = b.get(i).map(|x| Value::Int(*x as i64));
+                i += 1;
+                Ok(v)
+            };
+            return Ok(IterObj::new(Node::Source { pull: Box::new(next) }, false));
+        }
         Value::Object { type_name, data } if type_name.as_str() == "Deque" => {
             match data.downcast_ref::<crate::ds::DequeCell>() {
                 Some(d) => crate::ds::deque_items(d),
@@ -238,7 +251,7 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
             return Err(err(
                 Code::E0531,
                 format!(
-                    "{what} expects a list, tuple, set, map, str, deque or Iter, got {}",
+                    "{what} expects a list, tuple, set, map, str, bytes, deque or Iter, got {}",
                     type_name(other)
                 ),
             ))
@@ -289,6 +302,27 @@ fn count_arg(args: &[Value], i: usize, what: &str) -> Result<u64, String> {
 }
 
 // Construtores do módulo `iter`.
+
+/// Um `Iter` (finito) cujos elementos vêm de `pull`, chamado só quando um terminal os pede.
+pub(crate) fn iter_source(pull: impl FnMut() -> Result<Option<Value>, String> + 'static) -> Value {
+    wrap(IterObj::new(Node::Source { pull: Box::new(pull) }, false))
+}
+
+/// Consome `v` (um `Iter` ou um contentor) elemento a elemento, para quem o escreve algures
+/// (`data.sink_*`). Um iterador infinito é recusado (E0546), como no `collect`.
+pub(crate) fn drain(
+    v: &Value,
+    what: &str,
+    mut each: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let it = to_iter(v, what)?;
+    refuse_infinite(&it, what)?;
+    while let Some(x) = it.next()? {
+        crate::conc::maybe_yield()?;
+        each(x)?;
+    }
+    Ok(())
+}
 
 /// `iter.from(xs)` — iterador sobre um contentor (snapshot) ou o próprio `Iter`.
 pub(crate) fn iter_from(args: &[Value]) -> Result<Value, String> {

@@ -3,8 +3,11 @@
 //! PORQUÊ: o servidor antigo atendia uma ligação de cada vez — um cliente lento (ou um
 //! atacante com uma só ligação aberta) parava todos os outros até ao timeout. Agora o
 //! `accept` corre na tarefa que chamou `http.serve` e cada ligação ganha a SUA tarefa (como um
-//! `spawn`): lê pedidos com keep-alive, chama o handler, escreve as respostas. Toda a I/O corre
-//! fora do token ([`conc::blocking`]); o handler corre com o token, como qualquer código `.az`.
+//! `spawn`): lê pedidos com keep-alive, chama o handler, escreve as respostas. Toda a I/O que
+//! pode bloquear corre fora do token ([`conc::blocking`]); o handler corre com o token, como
+//! qualquer código `.az`. Excepção medida: a escrita de uma resposta em HTTP simples tenta
+//! primeiro sem bloquear e com o token ([`try_write_now`]), e só o que não couber no socket vai
+//! para fora do token.
 //!
 //! O handler é uma função de TOPO: a tarefa nova reconstrói o env do programa e resolve-a pelo
 //! nome (é o mesmo contrato do `spawn` — closures `Rc` não atravessam threads). Por isso cada
@@ -29,7 +32,8 @@ use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use ayize_stdlib::context::Context as AzCtx;
 
 /// Pedidos servidos numa ligação antes de a fechar (limita quanto tempo um cliente a segura).
 const MAX_REQUESTS_PER_CONN: usize = 1000;
@@ -50,9 +54,15 @@ struct Opts {
     tls_paths: Option<(String, String)>,
     /// A configuração TLS já carregada (em [`serve`], antes do bind): `Some` → HTTPS.
     tls: Option<hs::TlsServer>,
+    /// `opts.ctx`: quando termina, o servidor pára com limpeza (ver [`serve_concurrent`]).
+    ctx: Option<AzCtx>,
+    /// `opts.drain_ms`: quanto esperar, depois de o `ctx` terminar, pelas ligações a meio.
+    drain: Duration,
+    /// `opts.raw`: o corpo do pedido vem em `req["raw"]`, do tipo `bytes`.
+    raw: bool,
 }
 
-const OPT_KEYS: &str = "max_conns, idle_ms, request_ms, max_body, args, tls";
+const OPT_KEYS: &str = "max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms, raw";
 
 fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
     let mut o = Opts {
@@ -63,6 +73,9 @@ fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
         extra: Vec::new(),
         tls_paths: None,
         tls: None,
+        ctx: None,
+        drain: Duration::from_secs(10),
+        raw: false,
     };
     let m = match v {
         None | Some(Value::Nil) => return Ok(o),
@@ -94,6 +107,9 @@ fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
                 }
             },
             "tls" => o.tls_paths = Some(parse_tls(v)?),
+            "ctx" => o.ctx = crate::modules::ctx_arg(Some(v), "http.serve: opts.ctx")?,
+            "raw" => o.raw = crate::modules::raw_opt(v, "http.serve")?,
+            "drain_ms" => o.drain = Duration::from_millis(pos(k, v)?),
             other => return Err(err(Code::E0534, format!("http.serve: unknown option `{other}` (valid: {OPT_KEYS})"))),
         }
     }
@@ -135,8 +151,9 @@ fn err_val(msg: String) -> Value {
     Value::Result(false, Rc::new(Value::Str(Rc::new(msg))))
 }
 
-/// `http.serve(addr | listener, handler, opts?)`. Só volta em caso de erro (`Err` se o bind
-/// falhar); de resto serve para sempre — corre-o numa tarefa (`spawn`) para fazer outra coisa.
+/// `http.serve(addr | listener, handler, opts?)`. Volta com `Err` se o bind falhar, e com
+/// `Ok(nil)` depois de uma paragem limpa (`opts.ctx` terminou); sem `opts.ctx`, serve para
+/// sempre — corre-o numa tarefa (`spawn`) para fazer outra coisa.
 pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     const USAGE: &str = "http.serve expects (addr or TcpListener, handler, opts?)";
     let listener: Arc<TcpListener> = match args.first() {
@@ -145,7 +162,10 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
             Err(e) => return Ok(err_val(format!("http.serve: bind {addr} failed: {e}"))),
         },
         Some(Value::Object { type_name, data }) if type_name.as_str() == "TcpListener" => {
-            let id = data.downcast_ref::<usize>().copied().ok_or_else(|| err(Code::E0531, USAGE))?;
+            let id = data
+                .downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>()
+                .map(|s| s.id())
+                .ok_or_else(|| err(Code::E0531, USAGE))?;
             match ayize_stdlib::net::listener(id) {
                 Ok(l) => l,
                 Err(e) => return Ok(err_val(format!("http.serve: {e}"))),
@@ -199,13 +219,28 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     Ok(ok_nil())
 }
 
-/// Accept-loop concorrente: cada ligação numa tarefa nova. Nunca volta.
+/// O `accept` do servidor: `Ok(None)` quando o `opts.ctx` terminou (parar de aceitar).
+fn accept(listener: &TcpListener, opts: &Opts) -> Result<Option<(TcpStream, std::net::SocketAddr)>, std::io::Error> {
+    match conc::blocking(|| ayize_stdlib::net::accept_ctx(listener, opts.ctx.as_ref())) {
+        Ok(x) => Ok(Some(x)),
+        Err(_) if opts.ctx.as_ref().is_some_and(AzCtx::is_done) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Accept-loop concorrente: cada ligação numa tarefa nova. Sem `opts.ctx`, nunca volta.
+///
+/// Paragem limpa (`opts.ctx` terminou), como o `Server.Shutdown` do Go: deixa de aceitar; as
+/// ligações paradas entre pedidos fecham já ([`Watched`]); um pedido a meio acaba e a resposta
+/// leva `Connection: close`; espera até `opts.drain_ms` que as tarefas das ligações acabem e
+/// devolve `Ok(nil)`. As que ainda estiverem a meio ficam (são abandonadas quando `main` sair).
 fn serve_concurrent(listener: &Arc<TcpListener>, handler: &str, opts: Opts) -> Value {
     let active = Arc::new(AtomicUsize::new(0));
     let mut accept_err_logged = false;
     loop {
-        let (stream, peer) = match conc::blocking(|| listener.accept()) {
-            Ok(x) => x,
+        let (stream, peer) = match accept(listener, &opts) {
+            Ok(Some(x)) => x,
+            Ok(None) => return drain(&active, opts.drain),
             Err(e) => {
                 // EMFILE e afins: não girar a 100% de CPU; avisar uma vez (sem inundar o stderr).
                 if !accept_err_logged {
@@ -239,11 +274,26 @@ fn serve_concurrent(listener: &Arc<TcpListener>, handler: &str, opts: Opts) -> V
     }
 }
 
-/// Modo de uma ligação de cada vez (REPL, handler nativo): sem keep-alive. Nunca volta.
+/// Espera (fora do token) que não haja ligações activas, até `max`. Avisa se ficou alguma.
+fn drain(active: &AtomicUsize, max: Duration) -> Value {
+    let end = Instant::now() + max;
+    while active.load(Ordering::SeqCst) > 0 && Instant::now() < end {
+        conc::blocking(|| std::thread::sleep(Duration::from_millis(10)));
+    }
+    let left = active.load(Ordering::SeqCst);
+    if left > 0 {
+        eprintln!("http.serve: stopped with {left} connection(s) still in progress after drain_ms");
+    }
+    ok_nil()
+}
+
+/// Modo de uma ligação de cada vez (REPL, handler nativo): sem keep-alive. Sem `opts.ctx`,
+/// nunca volta; com ele, volta quando o contexto termina (a ligação em curso acaba primeiro).
 fn serve_sequential(listener: &TcpListener, handler: &Value, opts: &Opts) {
     loop {
-        match conc::blocking(|| listener.accept()) {
-            Ok((stream, peer)) => serve_conn(stream, &peer.to_string(), handler, opts, false),
+        match accept(listener, opts) {
+            Ok(Some((stream, peer))) => serve_conn(stream, &peer.to_string(), handler, opts, false),
+            Ok(None) => return,
             Err(_) => conc::blocking(|| std::thread::sleep(Duration::from_millis(20))),
         }
     }
@@ -351,6 +401,46 @@ fn close_gracefully(s: TcpStream) {
     }
 }
 
+/// A ligação vista pelo leitor de pedidos ENTRE pedidos: enquanto nenhum byte do próximo
+/// pedido chegou (`idle`), um `opts.ctx` que termina fecha-a como se o cliente a tivesse
+/// fechado (`Ok(0)` → `Next::Closed`). Assim que o pedido começa a chegar, lê como sempre: um
+/// pedido a meio não se perde. O prazo de inactividade (`opts.idle_ms`) continua a valer.
+struct Watched<'a> {
+    conn: &'a mut Conn,
+    tcp: &'a TcpStream,
+    ctx: Option<&'a AzCtx>,
+    idle_timeout: Duration,
+    idle: bool,
+}
+
+impl std::io::Read for Watched<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let ctx = match self.ctx {
+            Some(c) if self.idle => c,
+            _ => return self.conn.read(buf),
+        };
+        let (conn, tcp) = (&mut *self.conn, self.tcp);
+        let r = ayize_stdlib::net::with_ctx(Some(ctx), Some(self.idle_timeout), &|t| tcp.set_read_timeout(t), || conn.read(buf));
+        match r {
+            Ok(n) => {
+                self.idle = n == 0;
+                Ok(n)
+            }
+            Err(_) if ctx.is_done() => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Write for Watched<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.conn.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.conn.flush()
+    }
+}
+
 /// Uma ligação do servidor: em claro ou TLS (depois do handshake).
 enum Conn {
     Plain(TcpStream),
@@ -391,12 +481,46 @@ impl Conn {
     }
 }
 
+/// Escreve o que conseguir SEM bloquear e SEM largar o token; devolve os bytes escritos.
+///
+/// PORQUÊ: largar e readquirir o token custa duas passagens pelo escalonador e acordar uma
+/// thread, ≈ 10 µs de CPU de sistema no macOS. Uma resposta pequena cabe quase sempre no buffer
+/// do socket, e a escrita volta logo. Só o resto (socket cheio, cliente lento) vai para o caminho
+/// fora do token. No TLS a escrita cifra e pode precisar de várias syscalls, por isso fica no
+/// caminho normal.
+fn try_write_now(s: &mut Conn, out: &[u8]) -> usize {
+    let Conn::Plain(t) = s else { return 0 };
+    if t.set_nonblocking(true).is_err() {
+        return 0;
+    }
+    let mut n = 0;
+    while n < out.len() {
+        match t.write(&out[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            // WouldBlock (socket cheio) ou um erro real: o caminho bloqueante trata do resto e
+            // reporta o erro, se houver.
+            Err(_) => break,
+        }
+    }
+    let _ = t.set_nonblocking(false);
+    n
+}
+
 /// Serve uma ligação: pedidos seguidos (keep-alive) até o cliente fechar, ficar inactivo,
 /// mandar `Connection: close`, ou um pedido ser recusado.
 fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_alive_ok: bool) {
     let _ = tcp.set_read_timeout(Some(opts.idle));
     let _ = tcp.set_write_timeout(Some(opts.request));
     let _ = tcp.set_nodelay(true);
+    // Um clone do socket para mexer nos timeouts por baixo do TLS (só com `opts.ctx`).
+    let probe = match &opts.ctx {
+        Some(_) => match tcp.try_clone() {
+            Ok(p) => Some(p),
+            Err(_) => return,
+        },
+        None => None,
+    };
     let mut s = match &opts.tls {
         None => Conn::Plain(tcp),
         // Handshake fora do token, com o prazo de um pedido. Um handshake falhado (HTTP em
@@ -414,7 +538,14 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
     let mut rd = ConnReader::new(limits(opts));
     let mut served = 0usize;
     loop {
-        let req = match conc::blocking(|| rd.next(&mut s)) {
+        let next = conc::blocking(|| match &probe {
+            Some(tcp) => {
+                let mut w = Watched { conn: &mut s, tcp, ctx: opts.ctx.as_ref(), idle_timeout: opts.idle, idle: true };
+                rd.next(&mut w)
+            }
+            None => rd.next(&mut s),
+        });
+        let mut req = match next {
             Ok(Next::Request(r)) => r,
             Ok(Next::Closed) => return,
             Err(rej) => {
@@ -427,7 +558,7 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
         };
         served += 1;
         let keep = keep_alive_ok && req.keep_alive() && served < MAX_REQUESTS_PER_CONN;
-        let mut args = vec![request_value(&req, peer, tls)];
+        let mut args = vec![request_value(&mut req, peer, tls, opts.raw)];
         args.extend(opts.extra.iter().cloned().map(conc::from_owned));
         let outcome = crate::eval::call(handler.clone(), args).map_err(|c| c.into_message()).and_then(|v| response_parts(&v));
         let (status, headers, body) = match outcome {
@@ -442,8 +573,11 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
                 (500, h, b"internal server error".to_vec())
             }
         };
+        // O `ctx` pode ter terminado durante o handler: a resposta já diz ao cliente para fechar.
+        let keep = keep && !opts.ctx.as_ref().is_some_and(AzCtx::is_done);
         let out = hs::encode_response(status, &headers, &body, req.method == "HEAD", keep, now());
-        if conc::blocking(|| s.write_all(&out)).is_err() {
+        let sent = try_write_now(&mut s, &out);
+        if sent < out.len() && conc::blocking(|| s.write_all(&out[sent..])).is_err() {
             return;
         }
         if !keep {
@@ -467,8 +601,9 @@ fn map(pairs: Vec<(String, Value)>) -> Value {
 /// O pedido como mapa `.az`: `method, path, query, params, headers, body, bytes, version, remote,
 /// tls` (`true` numa ligação HTTPS).
 /// `body` é a string do corpo quando é UTF-8 válido (`bytes` é `nil`); um corpo binário vem em
-/// `bytes` (lista de inteiros 0..=255) e `body` é `nil` — nunca uma conversão com perdas.
-fn request_value(r: &ServerRequest, peer: &str, tls: bool) -> Value {
+/// `bytes` (lista de inteiros 0..=255) e `body` é `nil` — nunca uma conversão com perdas. Com
+/// `opts.raw` vem em `raw` (`bytes`). O corpo sai do pedido, sem ser copiado.
+fn request_value(r: &mut ServerRequest, peer: &str, tls: bool, raw: bool) -> Value {
     let mut headers: Vec<(String, Value)> = Vec::new();
     for (k, _) in &r.headers {
         if !headers.iter().any(|(h, _)| h == k) {
@@ -476,25 +611,20 @@ fn request_value(r: &ServerRequest, peer: &str, tls: bool) -> Value {
         }
     }
     let params: Vec<(String, Value)> = r.query_pairs().into_iter().map(|(k, v)| (k, s(v))).collect();
-    let (body, bytes) = match std::str::from_utf8(&r.body) {
-        Ok(t) => (s(t), Value::Nil),
-        Err(_) => (
-            Value::Nil,
-            Value::List(Rc::new(RefCell::new(r.body.iter().map(|b| Value::Int(*b as i64)).collect()))),
-        ),
-    };
-    map(vec![
+    let mut m = vec![
         ("method".into(), s(r.method.clone())),
         ("path".into(), s(r.path.clone())),
         ("query".into(), s(r.query.clone())),
         ("params".into(), map(params)),
         ("headers".into(), map(headers)),
-        ("body".into(), body),
-        ("bytes".into(), bytes),
+    ];
+    m.extend(crate::modules::body_entries(std::mem::take(&mut r.body), raw));
+    m.extend([
         ("version".into(), s(r.version.clone())),
         ("remote".into(), s(peer)),
         ("tls".into(), Value::Bool(tls)),
-    ])
+    ]);
+    map(m)
 }
 
 type Parts = (u16, Vec<(String, String)>, Vec<u8>);
@@ -540,6 +670,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
             "body" => match val {
                 Value::Nil => {}
                 Value::Str(t) => body = Some((t.as_bytes().to_vec(), "text/plain; charset=utf-8")),
+                Value::Bytes(b) => body = Some((b.to_vec(), "application/octet-stream")),
                 other => {
                     let j = crate::modules::value_to_json(other)?;
                     body = Some((ayize_stdlib::json::to_string(&j).into_bytes(), "application/json"));
@@ -547,6 +678,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
             },
             "bytes" => match val {
                 Value::Nil => {}
+                Value::Bytes(b) => bytes = Some(b.to_vec()),
                 Value::List(xs) => {
                     let mut out = Vec::with_capacity(xs.borrow().len());
                     for b in xs.borrow().iter() {
@@ -557,7 +689,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                     }
                     bytes = Some(out);
                 }
-                other => return Err(format!("response bytes must be a list of integers, got {}", type_name(other))),
+                other => return Err(format!("response bytes must be bytes or a list of integers, got {}", type_name(other))),
             },
             other => {
                 return Err(format!(
@@ -619,6 +751,40 @@ mod tests {
     fn tls_fixture(name: &str) -> String {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ayize-stdlib/testdata/tls").join(name);
         p.to_string_lossy().into_owned()
+    }
+
+    /// Uma resposta muito maior do que o buffer do socket, com um cliente que só começa a ler
+    /// depois de o buffer encher: a escrita imediata (`try_write_now`) escreve uma parte e o
+    /// resto segue pelo caminho bloqueante fora do token. A resposta tem de chegar inteira, e a
+    /// ligação tem de continuar a servir (o socket volta a modo bloqueante).
+    #[test]
+    fn resposta_maior_que_o_buffer_chega_inteira() {
+        let addr = porta_livre();
+        let src = format!(
+            "import http\n\
+             fn app(req) {{ if req[\"path\"] == \"/grande\" {{ return \"x\".repeat(8388608) }}  return \"ok\" }}\n\
+             fn main() {{ http.serve(\"{addr}\", app, {{\"max_body\": 16}})? }}"
+        );
+        std::thread::spawn(move || {
+            let _ = crate::conc::run_program(&src, None);
+        });
+        let mut c = loop {
+            match TcpStream::connect(addr) {
+                Ok(c) => break c,
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        c.write_all(b"GET /grande HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(300)); // deixa o buffer do socket encher
+        let r = ler_resposta(&mut c);
+        assert!(r.starts_with("HTTP/1.1 200 OK\r\n"), "{}", &r[..r.len().min(200)]);
+        let body = &r[r.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(body.len(), 8_388_608);
+        assert!(body.bytes().all(|b| b == b'x'));
+        c.write_all(b"GET /pequeno HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        let r2 = ler_resposta(&mut c);
+        assert!(r2.starts_with("HTTP/1.1 200 OK\r\n") && r2.ends_with("\r\n\r\nok"), "{r2}");
     }
 
     fn porta_livre() -> std::net::SocketAddr {

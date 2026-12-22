@@ -1,0 +1,6 @@
+tcp: b"\x00ol\xc3\xa1\xff"
+udp: b"dg\x01" true
+raw: b"\x00abc\xff" nil nil
+texto: 4 nil nil
+lista: [97, 255] false
+sem raw: false olá

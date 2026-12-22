@@ -1,0 +1,66 @@
+// Payloads de enum, `Result` e `nil` (AEP-0039 F3). O `ayize check` verifica:
+// - a aridade de um construtor de enum (`C(1.0, 2.0)` para `C(float)`): erro E0579, o
+//   mesmo que o runtime daria;
+// - um campo de construtor com um tipo conhecido diferente do declarado: aviso W0026
+//   (o runtime não verifica os campos de um enum);
+// - numa função `-> Result<T, E>`: devolver algo que não é um `Result` é erro (E0510;
+//   o runtime dá E0555), e um `Ok(..)`/`Err(..)` com o tipo errado é o aviso W0026
+//   (o runtime não verifica o interior de um `Result`);
+// - o `?` sobre uma chamada `-> Result<T, E>` dá o `T` ao resto da expressão, mas como
+//   esse `T` não é verificado em runtime, o que se apanha com ele é aviso (W0026);
+// - `nil` numa variável de tipo conhecido não-opcional: aviso W0027.
+// Este ficheiro mostra o que passa sem diagnósticos; os rejeitados estão em
+// `conformance/neg/63-payloads-result-*.az`.
+
+enum Forma {
+    Circulo(float)
+    Rect(float, float)
+    Vazio
+}
+
+enum Opcao<T> {
+    Algum(T)
+    Nenhum
+}
+
+fn metade(n: int) -> Result<int, string> {
+    if n % 2 != 0 {
+        return Err("ímpar: " + str(n))
+    }
+    return Ok(n / 2)
+}
+
+fn quarto(n: int) -> Result<int, string> {
+    let m = metade(n)?
+    let q = metade(m)?
+    return Ok(q + 0)
+}
+
+fn raio(f: Forma) -> float {
+    return match f {
+        Circulo(r) => r
+        _ => 0.0
+    }
+}
+
+fn main() {
+    // Campos com o tipo declarado (um `int` serve um `float`, como no runtime).
+    let c = Circulo(2)
+    let r = Rect(1.0, 3.0)
+    print(raio(c), raio(r), raio(Vazio))
+
+    // Um enum genérico aceita qualquer tipo no campo (o `T` é apagado).
+    let a = Algum("texto")
+    let b = Algum(42)
+    print(a, b, Nenhum)
+
+    // `Result` e `?`: o `T` (`int`) segue para o resto da expressão.
+    print(quarto(8), quarto(6), metade(3))
+
+    // `nil` só numa variável opcional (ou `dyn`).
+    let mut talvez: ?int = nil
+    talvez = 5
+    let mut melhor = nil
+    melhor = 3
+    print(talvez, melhor)
+}

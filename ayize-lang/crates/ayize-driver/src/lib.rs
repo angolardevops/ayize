@@ -3,6 +3,8 @@
 //! É o "runner" que o bootstrap (stage1) usa: lexer → parser → análise semântica
 //! → interpretador. Junta todos os crates reais das Partes 4–8 numa só porta.
 
+pub mod list_forms;
+
 use ayize_parser::Parser;
 use ayize_sema::{check_function, Diagnostic, Resolver};
 
@@ -62,7 +64,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
         DriverError::Lex(format!("{ctx}\nLexError: caractere inesperado {:?}", e.text))
     })?;
-    let prog = Parser::new(toks)
+    let prog = Parser::new(toks.clone())
         .parse_script()
         .map_err(|e| {
             // Erro de parse: token inesperado — mostra contexto + mensagem melhorada
@@ -106,11 +108,32 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
     // `error_span` degrada honestamente para "sem posição" se não houver span real.
-    for td in ayize_typeck::check_program(&prog) {
-        diags.push(match &td.span {
-            Some(sp) => Diagnostic::error_span(td.code, td.msg, sp),
-            None => Diagnostic::error(td.code, td.msg),
+    // Os `W…` do typeck (W0024, AEP-0039 F1) são avisos: não bloqueiam o `run`.
+    let (type_diags, strs) = ayize_typeck::check_program_with_receivers(&prog);
+    for td in type_diags {
+        diags.push(match (&td.span, td.is_warning()) {
+            (Some(sp), false) => Diagnostic::error_span(td.code, td.msg, sp),
+            (Some(sp), true) => Diagnostic::warn_span(td.code, td.msg, sp),
+            (None, false) => Diagnostic::error(td.code, td.msg),
+            (None, true) => Diagnostic::warn(td.code, td.msg),
         });
+    }
+    // W0028 (AEP-0041 F3): formas que devolvem uma lista de bytes e têm par em `bytes`.
+    for f in list_forms::find(&toks, &prog, &strs) {
+        let mut d = Diagnostic::warn_span(
+            "W0028",
+            format!(
+                "`{}` returns a list with one int per byte (about 50x the memory); use `{}`, which returns `bytes` (this becomes an error in a later edition)",
+                f.from, f.to
+            ),
+            &f.span,
+        );
+        d.hint = Some(if f.edits.is_empty() {
+            format!("write it as `{}`, with `.to_list()` where a list is needed (`ayize fix` leaves this one to you)", f.to)
+        } else {
+            "`ayize fix <file>` rewrites it; `ayize build --native` does not compile `bytes` yet".into()
+        });
+        diags.push(d);
     }
     Ok(diags)
 }
@@ -252,6 +275,19 @@ pub fn run_benches(path: &str, iters: u32) -> Result<Vec<ayize_interp::BenchOutc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LE-006 (B6): um pânico interno no pipeline vira `Err` com `[E0500]` (o CLI imprime-o e
+    /// sai com 1), sem abortar o processo nem vazar `crates/...:linha`.
+    #[test]
+    fn panico_interno_vira_e0500() {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {})); // como o `main` do CLI
+        let r: Result<(), String> = on_big_stack("interpreter", || panic!("bug simulado"));
+        std::panic::set_hook(prev);
+        let e = r.expect_err("um pânico tem de virar Err");
+        assert!(e.starts_with("[E0500] internal interpreter error"), "veio: {e}");
+        assert!(!e.contains("bug simulado"), "vazou o detalhe interno: {e}");
+    }
 
     #[test]
     fn assert_e_ayize_test() {

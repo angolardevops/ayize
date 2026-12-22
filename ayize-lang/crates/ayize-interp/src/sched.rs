@@ -61,7 +61,19 @@ impl Drop for ChanSlot {
     }
 }
 
+/// Um `ChanRef` fraco: não mantém o canal vivo (para quem só o alimenta de fora).
+pub struct WeakChan(Weak<ChanSlot>);
+
+impl WeakChan {
+    pub fn upgrade(&self) -> Option<ChanRef> {
+        self.0.upgrade().map(ChanRef)
+    }
+}
+
 impl ChanRef {
+    pub fn downgrade(&self) -> WeakChan {
+        WeakChan(Arc::downgrade(&self.0))
+    }
     /// O id (índice no registo) — estável enquanto este handle existir.
     pub fn id(&self) -> usize {
         self.0.id
@@ -102,6 +114,7 @@ pub enum OwnedValue {
     Float(f64),
     Bool(bool),
     Str(String),
+    Bytes(crate::bytes::Bytes),
     List(Vec<OwnedValue>),
     Tuple(Vec<OwnedValue>),
     Map(Vec<(String, OwnedValue)>),
@@ -109,9 +122,16 @@ pub enum OwnedValue {
     /// partilhado por todas as tarefas, por isso o id continua válido na tarefa de
     /// destino, e a mensagem em voo mantém o canal vivo (não reciclável).
     Chan(ChanRef),
-    /// Um recurso por handle (fila `Queue`, sockets `TcpStream`/`TcpListener`/`UdpSocket`):
-    /// `(tag, id)`. O registo é global, por isso o id continua válido na tarefa de destino.
+    /// Um recurso por handle (fila `Queue`): `(tag, id)`. O registo é global, por isso o id
+    /// continua válido na tarefa de destino.
     Handle(String, usize),
+    /// Um socket (`TcpStream`/`TcpListener`/`UdpSocket`): viaja como um clone do seu dono
+    /// ([`ayize_stdlib::net::Sock`]), para que o socket só feche quando a ÚLTIMA tarefa que o
+    /// tem o largar (AEP-0032 F3).
+    Sock(std::sync::Arc<ayize_stdlib::net::Sock>),
+    /// Um `Context`: atravessa como uma CÓPIA que partilha o estado (`Arc`) — cancelar do
+    /// lado de quem o passou é visto pela tarefa que o recebeu, como no Go.
+    Ctx(ayize_stdlib::context::Context),
 }
 
 /// Em que é que uma tarefa está bloqueada (para decidir se já é executável).
@@ -165,6 +185,28 @@ pub enum SelResult {
     Aborted,
 }
 
+/// O que um temporizador faz ao canal quando o prazo chega.
+pub enum TimerAction {
+    /// `time.after`: deposita os segundos que passaram desde `start` (um `float`).
+    Elapsed(std::time::Instant),
+    /// `ctx.done()` com prazo: fecha o canal (quem espera recebe `nil`).
+    Close,
+}
+
+/// Um temporizador pendente. Guarda o handle do canal: o canal vive até o prazo chegar.
+struct Timer {
+    ch: ChanRef,
+    action: TimerAction,
+}
+
+impl Timer {
+    /// Alguém além do próprio temporizador ainda refere o canal? Se não, ninguém pode
+    /// receber dele: o temporizador não acorda ninguém e não impede a detecção de deadlock.
+    fn observed(&self) -> bool {
+        Arc::strong_count(&self.ch.0) > 1
+    }
+}
+
 struct Channel {
     buf: VecDeque<OwnedValue>,
     cap: usize, // capacidade do buffer; 0 = unbuffered (rendezvous)
@@ -210,8 +252,8 @@ impl Channel {
     }
 }
 
-struct Sched {
-    current: usize, // id da tarefa que detém o token
+pub(crate) struct Sched {
+    pub(crate) current: usize, // id da tarefa que detém o token
     /// Tarefas VIVAS (não terminadas) → em que estão bloqueadas. Ordenado por id (=
     /// ordem de criação) para o round-robin determinista. Uma tarefa que termina SAI
     /// do mapa: o custo de `pick_next` é O(tarefas vivas), não O(todas as que já
@@ -227,7 +269,7 @@ struct Sched {
     /// reutilização é determinista (as mortes de handles acontecem em pontos
     /// deterministas do programa: só uma tarefa corre de cada vez).
     free_slots: BTreeSet<usize>,
-    shutdown: bool,      // aborta tudo (ex.: deadlock, ou `main` terminou)
+    pub(crate) shutdown: bool, // aborta tudo (ex.: deadlock, ou `main` terminou)
     /// O `Condvar` de cada tarefa viva — onde ela dorme à espera do token.
     ///
     /// PORQUÊ um por tarefa: antes havia UM `Condvar` partilhado e cada passagem do token
@@ -243,6 +285,23 @@ struct Sched {
     /// `main` já terminou: o processo vai sair (como no Go), as tarefas restantes
     /// são abandonadas — os seus erros de "abortada" não são falhas a reportar.
     main_exited: bool,
+    /// Backend `green` (AEP-0029 F2): corrotinas suspensas, drivers e stacks.
+    pub(crate) green: crate::green::GreenPool,
+    /// Onde os drivers `green` parados esperam por trabalho.
+    pub(crate) driver_cv: Arc<Condvar>,
+    /// Temporizadores pendentes (`time.after`, prazo de `ctx.done()`), por prazo e depois
+    /// por ordem de criação. Ficam AQUI, sob o mesmo lock, para o detector de deadlock os ver:
+    /// uma tarefa à espera de um temporizador que ainda vai disparar não está em deadlock.
+    timers: BTreeMap<(std::time::Instant, u64), Timer>,
+    timer_seq: u64,
+    /// Onde a thread dos temporizadores dorme (com `wait_timeout` até ao próximo prazo).
+    timer_cv: Arc<Condvar>,
+    /// A thread dos temporizadores já arrancou (uma por escalonador, só se houver algum).
+    timer_thread: bool,
+    /// Canais que algo FORA do programa ainda pode alimentar ou fechar: `os.signal` (com a
+    /// máscara dos sinais) e o `done()` de um contexto de sinais (máscara 0: só fecha). Contam
+    /// como espera externa enquanto alguém além deste registo os referir e estiverem abertos.
+    sources: Vec<(ChanRef, u32)>,
 }
 
 impl Sched {
@@ -284,13 +343,58 @@ impl Sched {
         }
     }
 
-    /// Aborta o escalonador e acorda TODAS as tarefas (cada uma vê `shutdown` e desiste).
-    /// É o único caso em que se acorda toda a gente — raro: deadlock, ou `main` terminou.
-    fn shut_down(&mut self) {
+    /// Aborta o escalonador e acorda TODAS as tarefas (cada uma vê `shutdown` e sai), e
+    /// os drivers `green` (que terminam).
+    pub(crate) fn shut_down(&mut self) {
         self.shutdown = true;
         for cv in self.cvs.values() {
             cv.notify_all();
         }
+        self.driver_cv.notify_all();
+        self.timer_cv.notify_all(); // a thread dos temporizadores vê `shutdown` e sai
+    }
+
+    /// Com o token livre (`NOBODY`) e uma mudança vinda de FORA de uma tarefa (um
+    /// temporizador disparou, um contexto foi cancelado de fora): entrega o token à primeira
+    /// tarefa executável (menor id — determinista). Sem nenhuma, e sem nada externo que ainda
+    /// possa acordar alguém, é deadlock. Com o token na mão de uma tarefa, não faz nada: o
+    /// round-robin vê a mudança na próxima troca.
+    fn kick(&mut self) {
+        if self.shutdown || self.current != NOBODY {
+            return;
+        }
+        let next = self.tasks.iter().find(|(_, w)| Scheduler::runnable(self, w)).map(|(t, _)| *t);
+        match next {
+            Some(n) => self.give_token(n),
+            None => {
+                if !self.tasks.is_empty() && !self.external_exists() {
+                    self.shut_down();
+                }
+            }
+        }
+    }
+
+    /// Aplica um temporizador que disparou.
+    fn fire(&mut self, t: Timer) {
+        let ch = t.ch.id();
+        let Some(c) = self.chans.get_mut(ch) else { return };
+        if c.closed {
+            return; // o programa fechou o canal: nada a entregar
+        }
+        match t.action {
+            TimerAction::Elapsed(start) => {
+                if c.buf.len() < c.accept_cap() {
+                    c.buf.push_back(OwnedValue::Float(start.elapsed().as_secs_f64()));
+                }
+            }
+            TimerAction::Close => {
+                c.closed = true;
+                if c.buf.is_empty() {
+                    c.buf = VecDeque::new();
+                }
+            }
+        }
+        // `t.ch` é largado aqui, com `inner` trancado: permitido (ordem `inner` → `freed`).
     }
 
     fn account(&mut self, w: &Wait, add: bool) {
@@ -321,14 +425,49 @@ impl Sched {
         }
     }
 
+    /// Há algo FORA do round-robin que ainda pode acordar uma tarefa? Uma espera externa
+    /// (I/O, `queue`, sleep) ou um temporizador cujo canal alguém ainda refere.
     fn external_exists(&self) -> bool {
         self.externals > 0
+            || self.timers.values().any(Timer::observed)
+            || self.sources.iter().any(|(ch, _)| Arc::strong_count(&ch.0) > 1 && self.chans.get(ch.id()).is_some_and(|c| !c.closed))
+    }
+}
+
+/// Como correm as tarefas `spawn` (AEP-0029). A semântica observável é a mesma nos dois:
+/// mesma ordem, mesmos erros, mesmo output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// Uma OS-thread por tarefa (por omissão).
+    Threads,
+    /// Uma corrotina com stack própria por tarefa (`AYIZE_SCHED=green`): sem o tecto de
+    /// threads por processo, e passagens do token entre tarefas sem syscall.
+    Green,
+}
+
+impl Backend {
+    /// O backend escolhido em `AYIZE_SCHED` (`threads` ou `green`; por omissão
+    /// `threads`). Um valor desconhecido avisa uma vez e usa `threads`.
+    pub fn from_env() -> Backend {
+        static CHOSEN: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
+        *CHOSEN.get_or_init(|| match std::env::var("AYIZE_SCHED").as_deref() {
+            Ok("green") => Backend::Green,
+            Ok("threads") | Ok("") | Err(_) => Backend::Threads,
+            Ok(other) => {
+                eprintln!("warning: AYIZE_SCHED={other:?} is not `threads` or `green`; using `threads`");
+                Backend::Threads
+            }
+        })
     }
 }
 
 /// O escalonador partilhado (via `Arc`) por todas as tarefas.
 pub struct Scheduler {
     inner: Mutex<Sched>,
+    backend: Backend,
+    /// O próprio `Arc` (fraco): o backend `green` precisa dele para criar drivers a partir
+    /// de métodos que só têm `&self`.
+    me: Weak<Scheduler>,
     /// Ids devolvidos pelos `ChanRef` que morreram (ver [`FreeList`]).
     freed: Arc<FreeList>,
     /// Nº de tarefas filhas que terminaram em erro ou pânico. Antes um pânico numa
@@ -342,9 +481,14 @@ pub struct Scheduler {
 /// token: as threads das tarefas não são `join`-adas (ficam *detached* — os recursos
 /// da thread, incl. a stack, libertam-se mal ela termina; antes ficavam retidos até
 /// ao fim do programa: 60k `spawn` = 1,4 GB).
-struct FinishGuard {
+pub(crate) struct FinishGuard {
     sched: Arc<Scheduler>,
     id: usize,
+}
+impl FinishGuard {
+    pub(crate) fn new(sched: Arc<Scheduler>, id: usize) -> Self {
+        FinishGuard { sched, id }
+    }
 }
 impl Drop for FinishGuard {
     fn drop(&mut self) {
@@ -476,11 +620,29 @@ impl Scheduler {
     where
         F: FnOnce(Ctx) -> R,
     {
+        Self::run_checked_with(Backend::from_env(), main)
+    }
+
+    /// Como [`run`], com um backend escolhido (para os testes correrem os dois).
+    pub fn run_with<F, R>(backend: Backend, main: F) -> Result<R, String>
+    where
+        F: FnOnce(Ctx) -> R,
+    {
+        Self::run_checked_with(backend, main).map(|(r, _)| r)
+    }
+
+    /// Como [`run_checked`], com um backend escolhido.
+    pub fn run_checked_with<F, R>(backend: Backend, main: F) -> Result<(R, usize), String>
+    where
+        F: FnOnce(Ctx) -> R,
+    {
         let mut tasks = BTreeMap::new();
         tasks.insert(0, Wait::None);
         let mut cvs = BTreeMap::new();
         cvs.insert(0, Arc::new(Condvar::new()));
-        let sched = Arc::new(Scheduler {
+        let sched = Arc::new_cyclic(|me| Scheduler {
+            backend,
+            me: me.clone(),
             inner: Mutex::new(Sched {
                 current: 0,
                 tasks,
@@ -492,6 +654,13 @@ impl Scheduler {
                 cvs,
                 returning: BTreeSet::new(),
                 main_exited: false,
+                green: crate::green::GreenPool::default(),
+                driver_cv: Arc::new(Condvar::new()),
+                timers: BTreeMap::new(),
+                timer_seq: 0,
+                timer_cv: Arc::new(Condvar::new()),
+                timer_thread: false,
+                sources: Vec::new(),
             }),
             freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
@@ -507,6 +676,9 @@ impl Scheduler {
             g.remove(0);
             g.current = NOBODY;
             g.shut_down();
+            // As corrotinas que ficaram suspensas são abandonadas (como as threads no
+            // backend `threads`); a memória delas larga-se noutra thread.
+            crate::green::reap(std::mem::take(&mut g.green.parked));
             dl
         };
 
@@ -533,7 +705,7 @@ impl Scheduler {
     /// Adquire o lock do estado, **recuperando** se estiver envenenado por um pânico
     /// de outra tarefa. Uma tarefa em pânico não deve abortar o processo inteiro: o
     /// cleanup (`FinishGuard`) tem de conseguir libertar o token na mesma.
-    fn lock(&self) -> MutexGuard<'_, Sched> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Sched> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -560,6 +732,104 @@ impl Scheduler {
         ChanRef(Arc::new(ChanSlot { id, freed: Arc::downgrade(&self.freed) }))
     }
 
+    /// Regista um temporizador: daqui a `after`, aplica `action` ao canal `ch`. Arranca a
+    /// thread dos temporizadores na primeira vez. `Err` (com a causa) se o SO a recusar.
+    pub fn add_timer(self: &Arc<Self>, after: std::time::Duration, ch: ChanRef, action: TimerAction) -> Result<(), String> {
+        let mut g = self.lock();
+        if !g.timer_thread {
+            let s = self.clone();
+            std::thread::Builder::new()
+                .name("ayize-timers".into())
+                .spawn(move || s.timer_loop())
+                .map_err(|e| format!("{}: cannot start the timer thread: {}", crate::codes::Code::E0575.as_str(), thread_spawn_failure(&e)))?;
+            g.timer_thread = true;
+        }
+        let when = std::time::Instant::now() + after;
+        let seq = g.timer_seq;
+        g.timer_seq += 1;
+        g.timers.insert((when, seq), Timer { ch, action });
+        g.timer_cv.notify_all(); // o próximo prazo pode ter mudado
+        Ok(())
+    }
+
+    /// A thread dos temporizadores: dorme até ao prazo mais próximo, dispara os que
+    /// venceram (por prazo e ordem de criação — determinista entre si) e, se o token
+    /// estava livre, entrega-o. Sai quando o escalonador pára.
+    fn timer_loop(self: Arc<Self>) {
+        let mut g = self.lock();
+        let cv = g.timer_cv.clone();
+        loop {
+            if g.shutdown {
+                return;
+            }
+            let now = std::time::Instant::now();
+            let mut fired = false;
+            while let Some(entry) = g.timers.first_entry() {
+                if entry.key().0 > now {
+                    break;
+                }
+                let t = entry.remove();
+                g.fire(t);
+                fired = true;
+            }
+            if fired {
+                self.kick(&mut g);
+                continue;
+            }
+            g = match g.timers.keys().next().map(|(when, _)| *when) {
+                Some(when) => cv.wait_timeout(g, when.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
+                None => cv.wait(g).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+    }
+
+    /// Regista um canal que algo fora do programa alimenta (`os.signal`, máscara dos sinais)
+    /// ou fecha (o `done()` de um contexto de sinais, máscara 0) — ver `Sched::sources`.
+    pub fn add_source(&self, ch: ChanRef, mask: u32) {
+        let mut g = self.lock();
+        g.sources.retain(|(c, _)| Arc::strong_count(&c.0) > 1);
+        g.sources.push((ch, mask));
+    }
+
+    /// Um sinal chegou para o canal `ch` (de um `os.signal`): deposita `name` sem bloquear
+    /// (com o buffer cheio, junta-se aos que lá estão, como no Go). Devolve `false` se o canal
+    /// já não interessa a ninguém (fechado, ou só referido por este registo e por `ch`) — o
+    /// subscritor sai, e um sinal sem subscritores faz o que faria sem nós.
+    pub fn deliver_to(&self, ch: &ChanRef, name: &str) -> bool {
+        let mut g = self.lock();
+        if g.shutdown {
+            return false;
+        }
+        let id = ch.id();
+        let ours = 1 + g.sources.iter().filter(|(c, _)| c.id() == id).count();
+        if Arc::strong_count(&ch.0) <= ours {
+            return false;
+        }
+        let Some(c) = g.chans.get_mut(id) else { return false };
+        if c.closed {
+            return false;
+        }
+        if c.buf.len() < c.accept_cap() {
+            c.buf.push_back(OwnedValue::Str(name.to_string()));
+        }
+        self.kick(&mut g);
+        true
+    }
+
+    /// Fecha o canal `ch` a partir de fora de uma tarefa (o `cancel()` de um contexto chama
+    /// isto pelo `on_cancel`): quem espera nele recebe `nil`. Idempotente.
+    pub fn close_from_outside(&self, ch: usize) {
+        let mut g = self.lock();
+        let Some(c) = g.chans.get_mut(ch) else { return };
+        if !c.closed {
+            c.closed = true;
+            if c.buf.is_empty() {
+                c.buf = VecDeque::new();
+            }
+        }
+        self.kick(&mut g);
+    }
+
     /// Nº de slots do registo de canais (vivos + livres) — para os testes de regressão
     /// que verificam que o registo fica limitado pelo pico de canais vivos.
     pub fn chan_slots(&self) -> usize {
@@ -578,9 +848,16 @@ impl Scheduler {
             g.tasks.insert(id, Wait::None);
             // O `Condvar` existe ANTES da thread: um `give_token(id)` que venha antes de ela
             // chegar a dormir não se perde (ela verifica `current` sob o lock antes de esperar).
-            g.cvs.insert(id, Arc::new(Condvar::new()));
+            // Uma corrotina `green` não dorme num `Condvar` (suspende-se), salvo numa chamada
+            // bloqueante, e aí o `cv_of` cria-o sob o mesmo lock antes de ela esperar.
+            if sched.backend != Backend::Green {
+                g.cvs.insert(id, Arc::new(Condvar::new()));
+            }
             id
         };
+        if sched.backend == Backend::Green {
+            return Self::spawn_green(sched, id, Box::new(f));
+        }
         let s = sched.clone();
         // Stack GRANDE (como as workers do parallel.rs): a tarefa corre o avaliador
         // completo, e o MAX_CALL_DEPTH (10.000) está calibrado para uma stack larga —
@@ -618,11 +895,63 @@ impl Scheduler {
                 // escalonador esperaria para sempre por uma tarefa que não existe)
                 // SEM mexer no token, que continua com quem chamou `spawn`.
                 sched.lock().remove(id);
+                // Só para o `spawn` (não `parallel.map`/`spawn go`): o backend `green` não
+                // usa uma thread por tarefa, por isso o tecto de threads deixa de existir.
+                let green_hint = if e.kind() == std::io::ErrorKind::WouldBlock {
+                    "; or run with `AYIZE_SCHED=green`, where tasks are not OS threads"
+                } else {
+                    ""
+                };
                 Err(format!(
-                    "{}: cannot create the `spawn` task: {}",
+                    "{}: cannot create the `spawn` task: {}{green_hint}",
                     crate::codes::Code::E0575.as_str(),
                     thread_spawn_failure(&e)
                 ))
+            }
+        }
+    }
+
+    /// `spawn` no backend `green`: a tarefa é uma corrotina, que começa a correr quando um
+    /// driver a retomar (quando o token lhe chegar). Não há thread nem tecto de threads; só
+    /// falha se não houver memória virtual para a stack.
+    fn spawn_green(sched: &Arc<Scheduler>, id: usize, f: Box<dyn FnOnce(Ctx) + Send>) -> Result<(), String> {
+        // A stack nova e a corrotina (um `mmap`, e a primeira escrita na stack, que é uma
+        // falta de página) fazem-se FORA do mutex: com ele, os drivers que largam
+        // corrotinas terminadas esperavam por isto. Ninguém pode retomar a tarefa antes
+        // de ela estar em `parked`: quem a cria tem o token até lá.
+        let pooled = sched.lock().green.pooled_stack();
+        match pooled.map_or_else(crate::green::new_stack, Ok) {
+            Ok(stack) => {
+                let co = crate::green::new_task(stack, sched.clone(), id, f);
+                sched.lock().green.parked.insert(id, co);
+                Ok(())
+            }
+            Err(e) => {
+                sched.lock().remove(id);
+                Err(format!(
+                    "{}: cannot create the `spawn` task: {}",
+                    crate::codes::Code::E0575.as_str(),
+                    crate::green::stack_refused_msg(&e)
+                ))
+            }
+        }
+    }
+
+    /// `Sched::kick` vindo de fora de uma tarefa (temporizadores, sinais, `cancel()`): no
+    /// backend `green`, a tarefa que recebe o token pode ser uma corrotina suspensa, que não
+    /// dorme num `Condvar`, por isso é preciso um driver que a retome.
+    fn kick(&self, g: &mut Sched) {
+        g.kick();
+        self.wake_driver_for_current(g);
+    }
+
+    /// No backend `green`, se o token acabou de ir para uma corrotina suspensa e quem o
+    /// passou não vai voltar a um driver (`main`, ou uma tarefa que entra numa chamada
+    /// bloqueante), garante que algum driver a retoma.
+    fn wake_driver_for_current(&self, g: &mut Sched) {
+        if self.backend == Backend::Green && g.green.parked.contains_key(&g.current) {
+            if let Some(me) = self.me.upgrade() {
+                crate::green::ensure_driver(&me, g);
             }
         }
     }
@@ -775,10 +1104,7 @@ impl Scheduler {
                 }
             }
         }
-        let cv = g.cv_of(me);
-        while g.current != me && !g.shutdown {
-            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
+        g = self.park(g, me);
         g.set_wait(me, Wait::None);
         if g.shutdown {
             return (g, false);
@@ -803,10 +1129,7 @@ impl Scheduler {
             return true;
         };
         g.give_token(n);
-        let cv = g.cv_of(me);
-        while g.current != me && !g.shutdown {
-            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
+        g = self.park(g, me);
         !g.shutdown
     }
 
@@ -824,6 +1147,9 @@ impl Scheduler {
         g.set_wait(me, Wait::External);
         let next = Self::pick_next(&g, me).unwrap_or(NOBODY);
         g.give_token(next);
+        // A tarefa vai bloquear nesta thread (seja uma corrotina ou `main`): não volta a
+        // um driver, por isso outro tem de retomar quem recebeu o token.
+        self.wake_driver_for_current(&mut g);
         ExternalWaitOutcome::Proceed
     }
 
@@ -838,6 +1164,9 @@ impl Scheduler {
         g.set_wait(me, Wait::None);
         let cv = g.cv_of(me);
         g.returning.insert(me);
+        // A tarefa não corre enquanto espera pela vez: o seu estado sai da thread (ver
+        // `park`) e volta quando a retoma.
+        let saved = crate::task_ctx::take();
         let out = loop {
             if g.shutdown {
                 break ExternalWaitOutcome::Shutdown;
@@ -852,7 +1181,70 @@ impl Scheduler {
             g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
         };
         g.returning.remove(&me);
+        drop(g);
+        drop(crate::task_ctx::install(saved));
         out
+    }
+
+    /// Espera até a tarefa `me` voltar a ter o token (ou haver `shutdown`).
+    ///
+    /// Enquanto espera, o seu estado de avaliador (`TaskCtx`) sai da thread e volta no
+    /// fim (AEP-0029 F1): é a troca de contexto que as green threads (F2) vão fazer, já
+    /// exercitada em cada passagem do token. Sobre OS-threads a tarefa volta à mesma
+    /// thread, por isso o resultado é o mesmo; o ganho é provar desde já que nenhum
+    /// `borrow` desse estado atravessa uma passagem do token (`task_ctx::take`).
+    ///
+    /// No backend `green`, uma corrotina não dorme na OS-thread: suspende-se e volta ao
+    /// seu driver, que retoma logo quem tem o token. `main` dorme como no backend
+    /// `threads`, mas antes acorda um driver se o token foi para uma corrotina.
+    fn park<'a>(&'a self, g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
+        // O `Yielder` lê-se ANTES de o estado sair da thread (viaja nele).
+        let yielder = crate::task_ctx::yielder();
+        if yielder != 0 {
+            self.park_green(g, me, yielder)
+        } else {
+            self.park_thread(g, me)
+        }
+    }
+
+    /// `park` de uma corrotina (backend `green`).
+    ///
+    /// PORQUÊ fora do `park`: este frame fica na stack da corrotina durante toda a
+    /// suspensão, e o `park` com os dois ramos inlinados tinha ~1 KiB (AEP-0029).
+    #[inline(never)]
+    fn park_green<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize, yielder: usize) -> MutexGuard<'a, Sched> {
+        let mut saved = crate::task_ctx::TaskState::default();
+        crate::task_ctx::take_into(&mut saved);
+        while g.current != me && !g.shutdown {
+            // O driver devolve esta corrotina a `parked` depois de ela se suspender,
+            // e retoma-a (ele ou outro) quando `current == me`.
+            drop(g);
+            crate::green::suspend(yielder);
+            g = self.lock();
+        }
+        // O estado que a thread tinha enquanto a tarefa esperou é o de outra tarefa que
+        // já se suspendeu ou terminou, ou o de uma tarefa nova: descartá-lo é largar
+        // valores vazios.
+        crate::task_ctx::install_from(&mut saved);
+        drop(saved);
+        g
+    }
+
+    /// `park` de uma tarefa com OS-thread própria (backend `threads`, e a `main`). Fora
+    /// do `park` pela mesma razão do [`Self::park_green`]: inlinado, o frame dele ficava na
+    /// stack das corrotinas.
+    #[inline(never)]
+    fn park_thread<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
+        let saved = crate::task_ctx::take();
+        self.wake_driver_for_current(&mut g);
+        let cv = g.cv_of(me);
+        while g.current != me && !g.shutdown {
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        // O estado que a thread tinha enquanto a tarefa esperou é o de uma tarefa nova
+        // (nada corre nesta thread entretanto): descartá-lo é largar valores vazios.
+        drop(crate::task_ctx::install(saved));
+        g
     }
 
     /// Próxima tarefa executável depois de `me` (round-robin determinista por ordem
@@ -982,6 +1374,178 @@ mod tests {
 
         let other = thread_spawn_failure(&std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         assert!(!other.contains("ulimit"), "sem causa conhecida não se inventa remédio: {other}");
+    }
+
+    // ── backend `green` (AEP-0029 F2) ──
+
+    /// Intercalação de 6 tarefas que cedem o token e trocam mensagens: a sequência que
+    /// cada uma observa, num backend escolhido.
+    fn intercalacao(backend: Backend) -> Vec<i64> {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let o = out.clone();
+        Scheduler::run_with(backend, move |ctx| {
+            let ch = ctx.chan(0).leak();
+            let done = ctx.chan(6).leak();
+            for p in 0..6i64 {
+                let o2 = o.clone();
+                ctx.spawn(move |k| {
+                    for i in 0..4 {
+                        o2.lock().unwrap().push(p * 100 + i);
+                        if p % 2 == 0 {
+                            k.send(ch, OwnedValue::Int(p));
+                        } else if let Some(OwnedValue::Int(v)) = k.recv(ch) {
+                            o2.lock().unwrap().push(1000 + v);
+                        }
+                        k.yield_now();
+                    }
+                    k.send(done, OwnedValue::Nil);
+                })
+                .expect("spawn de teste");
+            }
+            for _ in 0..6 {
+                ctx.recv(done);
+            }
+        })
+        .unwrap();
+        let v = out.lock().unwrap().clone();
+        v
+    }
+
+    /// Invariante 2: a ordem de execução é decidida pelo `pick_next`, não pelo backend.
+    /// O `green` tem de produzir exactamente a mesma intercalação que o `threads`, e sempre
+    /// a mesma.
+    #[test]
+    fn green_intercala_exactamente_como_threads() {
+        let threads = intercalacao(Backend::Threads);
+        assert_eq!(threads.len(), 6 * 4 + 3 * 4);
+        for _ in 0..30 {
+            assert_eq!(intercalacao(Backend::Green), threads);
+        }
+    }
+
+    /// O backend `threads` falha acima do tecto de threads por processo (no macOS 6 144);
+    /// o `green` não usa uma thread por tarefa.
+    #[test]
+    fn green_aguenta_milhares_de_tarefas_vivas() {
+        const N: i64 = 8_000;
+        let soma = Scheduler::run_with(Backend::Green, |ctx| {
+            let go = ctx.chan(N as usize).leak();
+            let out = ctx.chan(N as usize).leak();
+            for i in 0..N {
+                ctx.spawn(move |k| {
+                    // todas ficam vivas, bloqueadas aqui, até `main` as soltar
+                    let _ = k.recv(go);
+                    k.send(out, OwnedValue::Int(i));
+                })
+                .expect("spawn de teste");
+            }
+            for _ in 0..N {
+                ctx.send(go, OwnedValue::Nil);
+            }
+            let mut s = 0;
+            for _ in 0..N {
+                if let Some(OwnedValue::Int(v)) = ctx.recv(out) {
+                    s += v;
+                }
+            }
+            s
+        })
+        .unwrap();
+        assert_eq!(soma, N * (N - 1) / 2);
+    }
+
+    /// Uma corrotina presa numa espera externa fica com o seu driver; outro driver
+    /// continua o round-robin. Sem tempos: a tarefa fica presa até `main` a soltar, o que
+    /// só acontece DEPOIS de 200 trocas com outra tarefa. Se a espera externa parasse as
+    /// outras, o ping-pong nunca acabava e a espera dava timeout.
+    #[test]
+    fn green_espera_externa_nao_para_as_outras() {
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let r = Scheduler::run_with(Backend::Green, move |ctx| {
+            let ping = ctx.chan(0).leak();
+            let pong = ctx.chan(0).leak();
+            let done = ctx.chan(1).leak();
+            ctx.spawn(move |k| {
+                assert_eq!(k.begin_external_wait(), ExternalWaitOutcome::Proceed);
+                let freed = blocked.recv_timeout(std::time::Duration::from_secs(30));
+                assert_eq!(k.end_external_wait(), ExternalWaitOutcome::Proceed);
+                k.send(done, OwnedValue::Bool(freed.is_ok()));
+            })
+            .expect("spawn de teste");
+            ctx.spawn(move |k| {
+                while let Some(OwnedValue::Int(v)) = k.recv(ping) {
+                    k.send(pong, OwnedValue::Int(v + 1));
+                }
+            })
+            .expect("spawn de teste");
+            let mut x = 0;
+            for _ in 0..200 {
+                ctx.send(ping, OwnedValue::Int(x));
+                if let Some(OwnedValue::Int(v)) = ctx.recv(pong) {
+                    x = v;
+                }
+            }
+            release.send(()).expect("a tarefa presa ainda espera");
+            ctx.close(ping);
+            let freed = matches!(ctx.recv(done), Some(OwnedValue::Bool(true)));
+            (x, freed)
+        })
+        .unwrap();
+        assert_eq!(r, (200, true));
+    }
+
+    /// Um pânico dentro de uma corrotina (um bug) é contado (E0583) e não mata o driver:
+    /// as outras tarefas continuam.
+    #[test]
+    fn green_panico_e_contado_e_o_driver_sobrevive() {
+        let r = Scheduler::run_checked_with(Backend::Green, |ctx| {
+            let done = ctx.chan(2).leak();
+            ctx.spawn(|_k| panic!("bug simulado")).expect("spawn de teste");
+            for _ in 0..2 {
+                ctx.spawn(move |k| {
+                    k.yield_now();
+                    k.send(done, OwnedValue::Nil);
+                })
+                .expect("spawn de teste");
+            }
+            ctx.recv(done);
+            ctx.recv(done);
+        });
+        assert_eq!(r.map(|(_, n)| n), Ok(1));
+    }
+
+    /// `main` termina com corrotinas suspensas: o programa termina já (como no backend
+    /// `threads`), e as corrotinas são largadas noutra thread.
+    #[test]
+    fn green_main_termina_com_corrotinas_suspensas() {
+        let t0 = std::time::Instant::now();
+        let r = Scheduler::run_with(Backend::Green, |ctx| {
+            let never = ctx.chan(0).leak();
+            for _ in 0..50 {
+                ctx.spawn(move |k| {
+                    let _ = k.recv(never);
+                })
+                .expect("spawn de teste");
+            }
+            ctx.yield_now();
+            7
+        });
+        assert_eq!(r, Ok(7));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// Deadlock entre corrotinas: o detector é o mesmo (E0576 na `main`).
+    #[test]
+    fn green_deadlock_e_detectado() {
+        let r = Scheduler::run_with(Backend::Green, |ctx| {
+            let c = ctx.chan(0).leak();
+            ctx.spawn(move |k| {
+                let _ = k.recv(c);
+            })
+            .expect("spawn de teste");
+            ctx.recv(c)
+        });
+        assert!(r.is_err(), "esperava deadlock, veio {:?}", r.map(|_| ()));
     }
 
     /// producer→consumer: 1000 inteiros por um canal, ordem FIFO.

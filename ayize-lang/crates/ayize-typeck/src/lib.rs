@@ -6,7 +6,7 @@ pub mod check;
 pub mod program;
 pub mod shape;
 
-pub use program::{check_program, TypeDiag};
+pub use program::{check_program, check_program_with_receivers, str_bytes_receivers, TypeDiag};
 
 pub use check::TypeEnv;
 pub use infer::{Infer, TypeError};

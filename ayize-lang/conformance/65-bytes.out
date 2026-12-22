@@ -1,0 +1,18 @@
+b"GET /\r\n\x00\xff"
+9 9 71 255 true
+b"GET" b"/" b"" b"/"
+b"\r\n\x00\xff" b"GET"
+true false b"a\n" true
+[b"", b"ab", b"b"]
+true
+b"ol\xc3\xa1" olá Err(not valid UTF-8: invalid byte at position 2)
+474554202f0d0a00ff R0VUIC8NCgD/ [111, 108, 195, 161]
+5 8 -1 true
+true true false
+294 [98, 99, 100] [97, 98]
+7 b"\x01ab\xc3\xa7\t\x08" 0
+b"\x01\x02\x03" b"x" true
+true
+AP8= ok
+b"GET"
+[2, 3]

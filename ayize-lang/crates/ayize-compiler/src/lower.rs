@@ -254,7 +254,7 @@ fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
     match e {
         Expr::Ident(n, _) => record_free(n, bound, out),
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Unary { expr, .. } => free_in_expr(expr, bound, out),
         Expr::Binary { left, right, .. } => {
             free_in_expr(left, bound, out);
@@ -484,7 +484,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
 
 fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
     match e {
-        Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_)
+        Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
         | Expr::Nil => {}
         Expr::Unary { expr, .. } => assigned_names_in_expr(expr, out),
         Expr::Binary { left, right, .. } => {

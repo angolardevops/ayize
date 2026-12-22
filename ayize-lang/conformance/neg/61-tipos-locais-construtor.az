@@ -1,0 +1,12 @@
+// Um construtor de struct dá o tipo nominal; passá-lo a um parâmetro `int` falharia
+// em runtime (E0554).
+struct Ponto { x: int, y: int }
+
+fn dobro(n: int) -> int {
+    return n * 2
+}
+
+fn main() {
+    let p = Ponto { x: 1, y: 2 }
+    print(dobro(p))
+}

@@ -1,0 +1,75 @@
+// `bytes` na rede (AEP-0041 F2): formas novas que devolvem o tipo `bytes`, ao lado das que
+// devolvem listas de inteiros (essas não mudaram).
+//
+// - `recv_bytes(max, ctx?)` em `TcpStream` e `UdpSocket`.
+// - `opts.raw = true` no `http.serve` e no cliente `http`: o corpo vem em `raw`, sempre `bytes`
+//   (texto ou binário), e `body`/`bytes` ficam a `nil`. Sem a opção não há chave `raw`.
+import http
+import net
+import bytes
+
+fn eco_tcp(l) {
+    let (c, _par) = l.accept()?
+    c.send(c.recv_bytes(64)?)?
+    c.close()
+}
+
+fn app(req) {
+    if req["path"] == "/tipo" {
+        return "${req["raw"].len()} ${req["body"]} ${req["bytes"]}"
+    }
+    return {"bytes": req["raw"] + b"\xff"}
+}
+
+fn sem_raw(req) {
+    return "${req.contains("raw")} ${req["body"]}"
+}
+
+fn serve(l, h) {
+    if h == "raw" {
+        http.serve(l, app, {"raw": true})?
+    } else {
+        http.serve(l, sem_raw)?
+    }
+}
+
+fn main() {
+    // TCP: junta os pedaços com o builder até o outro lado fechar
+    let l = net.listen("127.0.0.1:0")?
+    spawn eco_tcp(l)
+    let c = net.dial(l.local_addr()?)?
+    c.set_timeout(5000)?
+    c.send(b"\x00ol\xc3\xa1\xff")?
+    let w = bytes.builder()
+    let mut parte = c.recv_bytes(3)?
+    while !parte.is_empty() {
+        w.extend(parte)
+        parte = c.recv_bytes(3)?
+    }
+    print("tcp:", w.build())
+
+    // UDP
+    let a = net.udp_bind("127.0.0.1:0")?
+    let b = net.udp_bind("127.0.0.1:0")?
+    b.set_timeout(5000)?
+    a.send_to(b"dg\x01", b.local_addr()?)?
+    let (dados, de) = b.recv_bytes(100)?
+    print("udp:", dados, de == a.local_addr()?)
+
+    // HTTP
+    let s = net.listen("127.0.0.1:0")?
+    let base = "http://${s.local_addr()?}"
+    spawn serve(s, "raw")
+    let o = {"allow_hosts": ["127.0.0.1"]}
+    let r = http.post(base + "/eco", b"\x00abc", {"allow_hosts": ["127.0.0.1"], "raw": true})?
+    print("raw:", r["raw"], r["body"], r["bytes"])
+    let t = http.post(base + "/tipo", "olá", {"allow_hosts": ["127.0.0.1"], "raw": true})?
+    print("texto:", t["raw"].to_str()?)
+    // sem `raw` no cliente, o binário continua a vir como lista
+    let q = http.post(base + "/eco", b"a", o)?
+    print("lista:", q["bytes"], q.contains("raw"))
+
+    let s2 = net.listen("127.0.0.1:0")?
+    spawn serve(s2, "texto")
+    print("sem raw:", http.post("http://${s2.local_addr()?}/", "olá", o)?["body"])
+}

@@ -5,6 +5,7 @@
 use crate::codes::{err, Code};
 
 use crate::sched::{Ctx, OwnedValue, Scheduler, SelOp, SelResult};
+use crate::task_ctx;
 use crate::value::{type_name, Value};
 use crate::Env;
 use ayize_parser::ast::Program;
@@ -19,17 +20,66 @@ pub struct ExecCtx {
     pub ctx: Ctx,
     pub program: Arc<Program>,
     pub base: Option<PathBuf>,
+    /// A sessão de `ayize test` desta corrida, partilhada com as tarefas `spawn`
+    /// (`None` fora de `ayize test`: os resultados de `test.it` não têm quem os leia).
+    pub test: Option<Arc<ayize_stdlib::testkit::TestSession>>,
+    /// Os módulos `.az` desta corrida já lidos, partilhados com as tarefas `spawn`.
+    pub modules: Arc<ModuleCache>,
 }
 
-thread_local! {
-    static EXEC: RefCell<Option<ExecCtx>> = const { RefCell::new(None) };
+/// Os módulos `.az` de uma corrida, lidos e analisados uma só vez.
+///
+/// PORQUÊ: cada tarefa `spawn` constrói o seu env, e com ele o de cada módulo `.az` que o
+/// programa importa. Sem esta cache, isso era procurar o ficheiro, lê-lo do disco e
+/// analisá-lo outra vez a cada `spawn` (~24 µs por tarefa com um módulo pequeno). A cache
+/// vive na corrida (a `main` e as tarefas que ela cria), e não no processo: o REPL e quem
+/// corre vários programas no mesmo processo continuam a ver o ficheiro como está.
+/// Chave: (pasta de quem importa, nome do módulo); valor: o caminho canónico e o programa.
+#[derive(Default)]
+pub struct ModuleCache(std::sync::Mutex<std::collections::HashMap<ModuleKey, (PathBuf, Arc<Program>)>>);
+
+/// (pasta de quem importa, nome do módulo).
+type ModuleKey = (PathBuf, String);
+
+impl ModuleCache {
+    pub(crate) fn get(&self, base: &Path, name: &str) -> Option<(PathBuf, Arc<Program>)> {
+        let m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.get(&(base.to_path_buf(), name.to_string())).cloned()
+    }
+
+    pub(crate) fn insert(&self, base: &Path, name: &str, canon: PathBuf, prog: Arc<Program>) {
+        let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.insert((base.to_path_buf(), name.to_string()), (canon, prog));
+    }
 }
 
+/// A cache de módulos `.az` da corrida corrente (`None` fora do escalonador: o REPL).
+pub(crate) fn module_cache() -> Option<Arc<ModuleCache>> {
+    current_exec().map(|e| e.modules.clone())
+}
+
+// O `ExecCtx` da tarefa corrente vive no `TaskCtx` (AEP-0029 F1), não num thread-local.
 fn set_exec(e: ExecCtx) {
-    EXEC.with(|c| *c.borrow_mut() = Some(e));
+    task_ctx::with(|t| *t.exec.borrow_mut() = Some(Rc::new(e)));
 }
 fn clear_exec() {
-    EXEC.with(|c| *c.borrow_mut() = None);
+    task_ctx::with(|t| *t.exec.borrow_mut() = None);
+}
+
+/// O `ExecCtx` da tarefa corrente, SEM segurar o `borrow` (é um `Rc`): quem o usa pode
+/// fazer uma operação que passa o token. Antes, `with_ctx` corria a operação de canal
+/// DENTRO do `borrow`, e o `task_ctx::take` do escalonador não podia guardar o estado.
+fn current_exec() -> Option<Rc<ExecCtx>> {
+    task_ctx::with(|t| t.exec.borrow().clone())
+}
+
+/// A sessão de `ayize test` da tarefa corrente, se houver.
+pub(crate) fn current_test_session() -> Option<Arc<ayize_stdlib::testkit::TestSession>> {
+    current_exec().and_then(|e| e.test.clone())
+}
+
+fn outside_token() -> bool {
+    task_ctx::with(|t| t.outside_token.get())
 }
 
 fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
@@ -37,14 +87,13 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
     // fila) a partir de código que corre FORA do token ([`blocking`]) partia o protocolo — a
     // tarefa não tem o token que a operação pressupõe. As regras de [`native`] nunca deixam isso
     // acontecer; se algum dia acontecer, é um erro explícito, nunca um hang ou corrupção.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return Err("E0500: internal error: a channel/spawn/select operation ran outside the scheduler token (this is a bug; please report)".to_string());
     }
-    EXEC.with(|e| {
-        e.borrow().as_ref().map(f).ok_or_else(|| {
-            err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)")
-        })
-    })
+    current_exec()
+        .as_deref()
+        .map(f)
+        .ok_or_else(|| err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)"))
 }
 
 // ── chamadas bloqueantes e preempção ──
@@ -70,11 +119,11 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     // REENTRANTE: uma chamada aninhada (p.ex. um método pesado que use outro) já corre fora do
     // token — liberta-lo outra vez desfazia o protocolo do escalonador (a tarefa ficava marcada
     // como em espera externa sem ter o token). Corre `f` directamente.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return f();
     }
-    // Clona o `Ctx` (um `Arc`): não segura o `RefCell` do EXEC durante `f`.
-    let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
+    // Clona o `Ctx` (um `Arc`): não segura o `borrow` do `TaskCtx` durante `f`.
+    let ctx = current_exec().map(|x| x.ctx.clone());
     let Some(ctx) = ctx else {
         return f();
     };
@@ -83,10 +132,10 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            OUTSIDE_TOKEN.with(|o| o.set(false));
+            task_ctx::with(|t| t.outside_token.set(false));
         }
     }
-    OUTSIDE_TOKEN.with(|o| o.set(true));
+    task_ctx::with(|t| t.outside_token.set(true));
     let r = {
         let _reset = Reset;
         f()
@@ -97,10 +146,6 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
-thread_local! {
-    /// `true` enquanto esta thread corre uma secção de [`blocking`] (fora do token).
-    static OUTSIDE_TOKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
 
 
 /// Limiar de trabalho (em multiplicações-acumulações, MACs) a partir do qual uma
@@ -149,6 +194,7 @@ pub fn value_work(v: &Value) -> usize {
         Value::Map(m) => m.borrow().len(),
         Value::Set(s) => s.borrow().len(),
         Value::Str(s) => s.len(),
+        Value::Bytes(b) => b.len(),
         Value::Object { data, .. } => {
             if let Some(t) = data.downcast_ref::<Tensor>() {
                 t.data.len()
@@ -249,9 +295,6 @@ pub fn native<T>(inputs: &[&Value], f: impl FnOnce() -> T) -> T {
 pub const YIELD_EVERY: u32 = 1024;
 const _: () = assert!(YIELD_EVERY.is_power_of_two());
 
-thread_local! {
-    static YIELD_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
 
 /// Ponto de preempção barato para os *back-edges* dos laços do avaliador (`while`,
 /// `loop`, `for`) e para a entrada de chamadas de função: de [`YIELD_EVERY`] em
@@ -263,9 +306,9 @@ thread_local! {
 /// abandonada) — a tarefa deve parar (`?`). Fora do escalonador, sempre `Ok`.
 #[inline]
 pub fn maybe_yield() -> Result<(), String> {
-    let tick = YIELD_TICKS.with(|c| {
-        let n = c.get().wrapping_add(1);
-        c.set(n);
+    let tick = task_ctx::with(|t| {
+        let n = t.yield_ticks.get().wrapping_add(1);
+        t.yield_ticks.set(n);
         n
     });
     // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
@@ -278,10 +321,10 @@ pub fn maybe_yield() -> Result<(), String> {
 /// Cede o token já (ver [`maybe_yield`]). No-op fora do escalonador.
 pub fn yield_now() -> Result<(), String> {
     // Fora do token ([`blocking`]) não há nada para ceder: as outras tarefas já correm.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return Ok(());
     }
-    let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
+    let ctx = current_exec().map(|x| x.ctx.clone());
     match ctx {
         None => Ok(()),
         Some(ctx) if ctx.yield_now() => Ok(()),
@@ -317,6 +360,7 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
         Value::Float(x) => OwnedValue::Float(*x),
         Value::Bool(b) => OwnedValue::Bool(*b),
         Value::Str(s) => OwnedValue::Str((**s).clone()),
+        Value::Bytes(b) => OwnedValue::Bytes(b.clone()), // sem cópia: o buffer é imutável
         Value::List(xs) => {
             let ptr = Rc::as_ptr(xs) as *const ();
             if seen.contains(&ptr) {
@@ -345,18 +389,31 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
             OwnedValue::Map(r?)
         }
         Value::Channel(c) => OwnedValue::Chan(c.clone()),
-        // Handles por id (fila/sockets): atravessam por valor (registo global).
-        Value::Object { type_name, data }
-            if matches!(type_name.as_str(), "Queue" | "TcpStream" | "TcpListener" | "UdpSocket") =>
-        {
+        // Uma fila atravessa por id (registo global).
+        Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
             match data.downcast_ref::<usize>() {
                 Some(id) => OwnedValue::Handle((**type_name).clone(), *id),
                 None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
             }
         }
+        // Um socket atravessa como um clone do seu dono: fecha quando a última tarefa o larga.
+        Value::Object { type_name, data }
+            if matches!(type_name.as_str(), "TcpStream" | "TcpListener" | "UdpSocket") =>
+        {
+            match data.downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>() {
+                Some(s) => OwnedValue::Sock(s.clone()),
+                None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
+            }
+        }
+        Value::Object { type_name, data } if type_name.as_str() == "Context" => {
+            match data.downcast_ref::<ayize_stdlib::context::Context>() {
+                Some(c) => OwnedValue::Ctx(c.clone()),
+                None => return Err(format!("{}: handle `Context` corrompido", Code::E0571.as_str())),
+            }
+        }
         other => {
             return Err(format!("{}: a value of type {} cannot cross a channel \
-                 (only int/float/bool/string/nil/list/tuple/map/channel/queue/socket)", Code::E0571.as_str(),
+                 (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
                 type_name(other)
             ))
         }
@@ -371,6 +428,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
         OwnedValue::Float(x) => Value::Float(x),
         OwnedValue::Bool(b) => Value::Bool(b),
         OwnedValue::Str(s) => Value::Str(Rc::new(s)),
+        OwnedValue::Bytes(b) => Value::Bytes(b),
         OwnedValue::List(xs) => {
             Value::List(Rc::new(RefCell::new(xs.into_iter().map(from_owned).collect())))
         }
@@ -380,6 +438,11 @@ pub fn from_owned(o: OwnedValue) -> Value {
         ))),
         OwnedValue::Chan(c) => Value::Channel(c),
         OwnedValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag), data: Rc::new(id) },
+        OwnedValue::Sock(s) => Value::Object {
+            type_name: Rc::new(s.kind().type_name().to_string()),
+            data: Rc::new(s),
+        },
+        OwnedValue::Ctx(c) => Value::Object { type_name: Rc::new("Context".to_string()), data: Rc::new(c) },
     }
 }
 
@@ -407,6 +470,87 @@ fn queue_id(v: &Value) -> Option<usize> {
 
 pub fn make_chan(cap: usize) -> Result<Value, String> {
     with_ctx(|e| Value::Channel(e.ctx.chan(cap)))
+}
+
+/// `time.after(secs)`: um canal (capacidade 1) que recebe UMA vez, daqui a `secs`, os
+/// segundos que de facto passaram. É o temporizador do `select`:
+/// `select { case v = <- c: … case _ = <- time.after(1.0): … }`.
+pub fn time_after(after: std::time::Duration) -> Result<Value, String> {
+    let (sched, ch) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(1)))?;
+    sched.add_timer(after, ch.clone(), crate::sched::TimerAction::Elapsed(std::time::Instant::now()))?;
+    Ok(Value::Channel(ch))
+}
+
+/// `ctx.done()`: um canal que FECHA quando o contexto termina — por `cancel()` (de qualquer
+/// cópia, em qualquer tarefa) ou pelo prazo. É sempre o mesmo canal para o mesmo contexto,
+/// como no Go: um `select` num ciclo não cria (nem acumula) um canal por volta.
+pub fn ctx_done(c: &ayize_stdlib::context::Context) -> Result<Value, String> {
+    let (sched, fresh) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(0)))?;
+    let mut created = false;
+    let ch = c.done_slot(|| {
+        created = true;
+        Arc::new(fresh)
+    });
+    if created {
+        let id = ch.id();
+        if c.is_external() {
+            // Um sinal ainda o pode fechar: quem espera nele não está em deadlock.
+            sched.add_source((*ch).clone(), 0);
+        }
+        if c.is_done() {
+            sched.close_from_outside(id);
+        } else {
+            // O cancelamento fecha o canal. `Weak`: o contexto não segura o escalonador.
+            let w = Arc::downgrade(&sched);
+            c.on_cancel(move || {
+                if let Some(s) = w.upgrade() {
+                    s.close_from_outside(id);
+                }
+            });
+            if let Some(deadline) = c.deadline() {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                sched.add_timer(left, (*ch).clone(), crate::sched::TimerAction::Close)?;
+            }
+        }
+    }
+    Ok(Value::Channel((*ch).clone()))
+}
+
+/// `os.signal(names)`: um canal (buffer 8) que recebe o nome de cada sinal pedido que chega
+/// (`"INT"`, `"TERM"`, `"HUP"`). Enquanto alguém referir o canal, esses sinais deixam de
+/// terminar o processo; quando ninguém o referir, voltam a fazê-lo.
+pub fn os_signal(names: &[String]) -> Result<Value, String> {
+    use ayize_stdlib::signal::{self, Handled};
+    let mask = signal::mask_of(names).map_err(|e| crate::codes::err(Code::E0534, format!("os.signal: {e}")))?;
+    let (sched, ch) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(8)))?;
+    sched.add_source(ch.clone(), mask);
+    let (ws, wc) = (Arc::downgrade(&sched), ch.downgrade());
+    signal::subscribe(mask, move |sig| match (ws.upgrade(), wc.upgrade()) {
+        (Some(s), Some(c)) if s.deliver_to(&c, signal::name(sig)) => Handled::Keep,
+        _ => Handled::Gone,
+    })
+    .map_err(|e| crate::codes::err(Code::E0534, format!("os.signal: {e}")))?;
+    Ok(Value::Channel(ch))
+}
+
+/// `context.with_signal(names)`: um contexto que se cancela no primeiro dos sinais pedidos
+/// (como o `signal.NotifyContext` do Go). Depois disso, o próximo sinal volta a terminar o
+/// processo — um servidor preso a drenar ainda pára com um segundo Ctrl-C.
+pub fn context_with_signal(names: &[String]) -> Result<ayize_stdlib::context::Context, String> {
+    use ayize_stdlib::signal::{self, Handled};
+    let mask = signal::mask_of(names).map_err(|e| crate::codes::err(Code::E0534, format!("context.with_signal: {e}")))?;
+    let ctx = ayize_stdlib::context::Context::background();
+    ctx.mark_external();
+    let c = ctx.clone();
+    signal::subscribe(mask, move |_| {
+        if c.is_done() {
+            return Handled::Gone; // já cancelado por outra via: não consome este sinal
+        }
+        c.cancel();
+        Handled::Done
+    })
+    .map_err(|e| crate::codes::err(Code::E0534, format!("context.with_signal: {e}")))?;
+    Ok(ctx)
 }
 
 pub fn close(chan: &Value) -> Result<(), String> {
@@ -456,7 +600,7 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
 pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
     use crate::queue::PopStatus;
     use crate::sched::ExternalWaitOutcome;
-    let in_sched = EXEC.with(|e| e.borrow().is_some());
+    let in_sched = current_exec().is_some();
     if !in_sched {
         return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
     }
@@ -558,6 +702,8 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        let (test, test_path) = inherited_test(e);
+        let modules = e.modules.clone();
         // Resolve o nome AGORA, no pai: `spawn engano(c)` falha de imediato e com a
         // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
         // num deadlock genérico (que mascararia o nome errado).
@@ -567,10 +713,11 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
+            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
-            let env = build_env(&program, base.as_deref());
+            let env = build_env(&program, base.as_deref(), crate::env::Origin::Task);
             if let Ok(env) = &env {
                 run_task(&sched, env, &name, owned);
                 teardown_env(env, &program);
@@ -587,25 +734,25 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
 
 /// O id da tarefa que corre nesta thread (0 = `main`, e fora do escalonador).
 pub fn current_task_id() -> usize {
-    EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.id).unwrap_or(0))
+    current_exec().map(|x| x.ctx.id).unwrap_or(0)
 }
 
 /// `true` se o código corre DENTRO do escalonador (com o token): é aí que [`spawn_native`] pode
 /// criar tarefas. Fora dele (REPL, workers `parallel.*`, dentro de [`blocking`]) é `false`.
 pub fn in_scheduler() -> bool {
-    !OUTSIDE_TOKEN.with(|o| o.get()) && EXEC.with(|e| e.borrow().is_some())
+    !outside_token() && current_exec().is_some()
 }
 
 /// `true` se `name` é uma função de TOPO do programa em execução — a única coisa que uma
 /// tarefa nova consegue resolver (constrói o seu próprio env a partir do programa).
 pub fn is_top_level_fn(name: &str) -> bool {
-    EXEC.with(|e| e.borrow().as_ref().is_some_and(|x| x.program.functions.iter().any(|f| f.name == name)))
+    current_exec().is_some_and(|x| x.program.functions.iter().any(|f| f.name == name))
 }
 
 /// `true` quando a `main` já terminou: o processo está a sair e as tarefas que restam são
 /// abandonadas (como goroutines) — um erro que venha daí não é para mostrar.
 pub fn main_exited() -> bool {
-    EXEC.with(|e| e.borrow().as_ref().is_some_and(|x| x.ctx.main_exited()))
+    current_exec().is_some_and(|x| x.ctx.main_exited())
 }
 
 /// O `spawn` para código NATIVO que chama de volta uma função `.az`: corre `body` numa tarefa
@@ -624,13 +771,16 @@ where
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        let (test, test_path) = inherited_test(e);
+        let modules = e.modules.clone();
         if !program.functions.iter().any(|f| f.name == name) {
             return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
-            match build_env(&program, base.as_deref()) {
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
+            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
+            match build_env(&program, base.as_deref(), crate::env::Origin::Task) {
                 Ok(env) => {
                     match crate::lookup(&env, &name) {
                         Some(f) => body(f),
@@ -725,28 +875,64 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
 // ── arranque ──
 
 /// Mensagem de saída quando `main` terminou bem mas `n` tarefas `spawn` falharam.
-fn failed_tasks_msg(n: usize) -> String {
+pub(crate) fn failed_tasks_msg(n: usize) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{n} spawned task{s} failed (see the error{s} above)")
 }
 
-fn build_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
-    let g = crate::global();
-    crate::define_builtins(&g);
+fn build_env(program: &Arc<Program>, base: Option<&Path>, origin: crate::env::Origin) -> Result<Env, String> {
+    let g = crate::env::global_lazy(program.clone(), origin);
     let mut visited = HashSet::new();
     crate::define_program_into(program, &g, base, &mut visited)?;
     Ok(g)
 }
 
+/// O que uma tarefa `spawn` herda de `ayize test`: a sessão e o caminho dos `describe`
+/// activos de quem a cria (um `it` na tarefa nova fica sob o mesmo `describe`).
+fn inherited_test(e: &ExecCtx) -> (Option<Arc<ayize_stdlib::testkit::TestSession>>, Vec<String>) {
+    match &e.test {
+        Some(s) => (Some(s.clone()), task_ctx::with(|t| t.test_path.borrow().clone())),
+        None => (None, Vec::new()),
+    }
+}
+
+/// Corre `body` como `main` de um programa dentro do escalonador, com a sessão de
+/// testes `test` (para `ayize test`: um `spawn` num teste funciona como no `ayize run`,
+/// e os resultados das tarefas chegam à mesma sessão). Devolve o valor de `body` e o
+/// número de tarefas `spawn` que falharam; `Err` se a própria `main` ficou em deadlock.
+pub fn run_with_test_session<R>(
+    program: Arc<Program>,
+    base: Option<PathBuf>,
+    test: Arc<ayize_stdlib::testkit::TestSession>,
+    body: impl FnOnce() -> R,
+) -> Result<(R, usize), String> {
+    Scheduler::run_checked(move |ctx| {
+        set_exec(ExecCtx { ctx, program, base, test: Some(test), modules: Arc::default() });
+        task_ctx::with(|t| t.test_path.borrow_mut().clear());
+        let r = body();
+        clear_exec();
+        r
+    })
+}
+
 /// Corre um programa (fonte) dentro do escalonador cooperativo — `main` é a tarefa
 /// 0, na thread atual. Devolve o valor de `main`, ou erro (parse/exec/deadlock).
 pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
+    run_program_with(crate::sched::Backend::from_env(), src, base)
+}
+
+/// `run_program` num backend escolhido (os testes correm o mesmo programa nos dois).
+pub(crate) fn run_program_with(
+    backend: crate::sched::Backend,
+    src: &str,
+    base: Option<&Path>,
+) -> Result<Value, String> {
     let program = Arc::new(crate::parse_src(src)?);
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
-    match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
-        let r = build_env(&prog, base_buf.as_deref()).and_then(crate::run_loaded);
+    match Scheduler::run_checked_with(backend, move |ctx| {
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
+        let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main).and_then(crate::run_loaded);
         clear_exec();
         r
     }) {
@@ -766,8 +952,8 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
-        let r = build_env(&prog, base_buf.as_deref())
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
+        let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main)
             .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
             .and_then(crate::run_loaded_diag);
         clear_exec();
@@ -794,8 +980,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ayize-teardown-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("helper.az"), "fn dobro(x) { return x * 2 }\nfn tri(x) { return dobro(x) + x }\n").unwrap();
-        let prog = crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap();
-        let env = super::build_env(&prog, Some(&dir)).unwrap();
+        let prog = std::sync::Arc::new(crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap());
+        let env = super::build_env(&prog, Some(&dir), crate::env::Origin::Task).unwrap();
         let menv = match crate::lookup(&env, "helper") {
             Some(Value::Module { items, .. }) => match items.get("tri") {
                 Some(Value::Closure { env, .. }) => std::rc::Rc::downgrade(env),
@@ -809,6 +995,151 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(genv.upgrade().is_none(), "o env global da tarefa ficou vivo (ciclo Rc)");
         assert!(menv.upgrade().is_none(), "o env do módulo importado ficou vivo (ciclo Rc)");
+    }
+
+    #[test]
+    fn imports_da_stdlib_numa_tarefa_constroem_se_no_primeiro_uso() {
+        // AEP-0029: o env de uma tarefa não constrói os módulos da stdlib que não usa.
+        let prog = std::sync::Arc::new(crate::parse_src("import time\nimport math\nfn main() { }").unwrap());
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        let modulos = |env: &crate::Env| {
+            let vals = env.borrow_mut().clear();
+            vals.iter().filter(|v| matches!(v, crate::value::Value::Module { .. })).count()
+        };
+        assert_eq!(modulos(&env), 0, "o env já tinha os módulos construídos");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(matches!(crate::lookup(&env, "time"), Some(crate::value::Value::Module { .. })));
+        assert_eq!(modulos(&env), 1, "o lookup devia ter definido só o `time`");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(crate::lookup(&env, "nao_importado").is_none());
+        // O que o programa vê não muda: alias com nome de builtin, atribuição sem `let`
+        // a um import ainda por construir, e o módulo usado dentro das tarefas.
+        let src = "import math\nimport math as len\nimport time\n\
+            fn w(c) { c <- len.sqrt(16.0) }\n\
+            fn z(c) { math = 5\n c <- math }\n\
+            fn u(c) { c <- str(time.Duration.from_millis(3)) }\n\
+            fn main() { let c = chan(3)\n spawn w(c)\n spawn z(c)\n spawn u(c)\n \
+            return [<- c, <- c, <- c, math.sqrt(9.0)] }";
+        let v = super::run_program(src, None).unwrap();
+        assert_eq!(crate::value::display(&v), "[4.0, 5, <Duration>, 3.0]");
+    }
+
+    #[test]
+    fn env_da_tarefa_constroi_funcoes_metodos_e_tipos_no_primeiro_uso() {
+        // AEP-0029: construir o env de uma tarefa custava uma closure (e as anotações
+        // resolvidas) por função e por método, e um registo por tipo, do programa todo.
+        use crate::value::Value;
+        let prog = std::sync::Arc::new(
+            crate::parse_src(
+                "struct P { x: int }\nimpl P { fn m(self) { return self.x } }\n\
+                 fn f(p: P) -> int { return p.m() }\nfn g() { }\nfn main() { }",
+            )
+            .unwrap(),
+        );
+        let closures = |env: &crate::Env| {
+            let vals = env.borrow_mut().clear();
+            vals.iter().filter(|v| matches!(v, Value::Closure { .. })).count()
+        };
+        let registado = || crate::task_ctx::with(|t| t.types.borrow().contains_key("P"));
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert_eq!(closures(&env), 0, "o env já tinha as funções construídas");
+        assert!(!registado(), "o tipo `P` já estava registado");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(matches!(crate::lookup(&env, "f"), Some(Value::Closure { .. })));
+        assert!(matches!(crate::lookup(&env, "P#m"), Some(Value::Closure { .. })));
+        assert!(crate::typing::type_info("P").is_some());
+        assert!(registado());
+        assert_eq!(closures(&env), 2, "o lookup devia ter definido só `f` e `P#m`");
+    }
+
+    #[test]
+    fn nomes_iguais_resolvem_igual_na_main_e_numa_tarefa() {
+        // Construído no primeiro uso, cada nome tem de valer o mesmo que na construção
+        // imediata da `main`, em que o último a ser definido ganha: uma variante de enum
+        // redefine a função homónima, e um `struct` declarado depois redefine a variante.
+        let src = "struct Ponto { x: int }\n\
+            impl Ponto {\n fn dobro(self) { return self.x * 2 }\n \
+            @property\n fn y(self) { return self.x + 1 }\n \
+            @setter\n fn y(self, v) { self.x = v - 1 }\n}\n\
+            type Caixa {\n v: int\n fn get(self) { return self.v }\n}\n\
+            enum Forma { Circulo, Quadrado }\n\
+            fn Quadrado() { return 99 }\n\
+            struct Circulo { r: int }\n\
+            fn conta(p: Ponto) -> int { let q: Ponto = p\n q.y = 10\n return q.dobro() + q.y }\n\
+            fn tudo() { return [conta(Ponto { x: 3 }), Caixa { v: 7 }.get(), str(Quadrado), \
+                str(Circulo { r: 1 }), reflect(Ponto).properties] }\n\
+            fn w(c) { c <- tudo() }\n\
+            fn main() { let c = chan(1)\n spawn w(c)\n return [tudo(), <- c] }";
+        let v = super::run_program(src, None).unwrap();
+        let um = "[28, 7, Quadrado, Circulo { r: 1 }, [y]]";
+        assert_eq!(crate::value::display(&v), format!("[{um}, {um}]"));
+    }
+
+    #[test]
+    fn corrida_nova_na_mesma_thread_nao_ve_os_tipos_da_anterior() {
+        // Os tipos registam-se no primeiro pedido e ficam no registo da thread: o `U` de
+        // uma corrida anterior não pode responder pelo `U` (com outros campos) desta.
+        let a = super::run_program("struct U { age: int }\nfn main() { return U { age: 30 }.age }", None);
+        assert_eq!(crate::value::display(&a.unwrap()), "30");
+        let b = super::run_program(
+            "struct U { name: string\n age: int }\nfn main() { return U { name: \"Ana\", age: 30 }.name }",
+            None,
+        );
+        assert_eq!(crate::value::display(&b.unwrap()), "Ana");
+    }
+
+    #[test]
+    fn tipos_de_um_modulo_numa_tarefa_ficam_qualificados() {
+        // As anotações de uma função de módulo construída no primeiro uso resolvem-se no
+        // contexto do módulo (`lib.P`), não no de quem a chama: o `struct P` homónimo da
+        // `main` continua a ser recusado.
+        let dir = std::env::temp_dir().join(format!("ayize-lazymod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lib.az"),
+            "struct P { x: int }\nimpl P { fn dobro(self) { return self.x * 2 } }\n\
+             fn mk(x: int) -> P { return P { x: x } }\n\
+             fn usa(p: P) -> int { let q: P = p\n return q.dobro() }\n",
+        )
+        .unwrap();
+        let ok = "import lib\nstruct P { x: int }\n\
+            fn w(c) { c <- [lib.usa(lib.mk(2)), reflect(lib.mk(1)).name] }\n\
+            fn main() { let c = chan(1)\n spawn w(c)\n return <- c }";
+        let v = super::run_program(ok, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[4, lib.P]");
+        // Na `main` (o env do módulo também é preguiçoso) e numa tarefa.
+        let erro = "import lib\nstruct P { x: int }\nfn main() { return lib.usa(P { x: 2 }) }";
+        let e = super::run_program(erro, Some(&dir)).unwrap_err();
+        assert!(e.contains("E0554") && e.contains("expects lib.P, got struct P"), "veio: {e}");
+        let erro = "import lib\nstruct P { x: int }\n\
+            fn w() { let _n = lib.usa(P { x: 2 }) }\nfn ok(c) { c <- 1 }\n\
+            fn main() { let c = chan()\n spawn w()\n spawn ok(c)\n <- c }";
+        let e = super::run_program(erro, Some(&dir)).unwrap_err();
+        assert!(e.contains("E0583"), "veio: {e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn modulo_az_lido_uma_vez_por_corrida() {
+        // As tarefas usam o módulo que a `main` leu, sem voltar ao disco: apagar o
+        // ficheiro depois do import não as afecta. Uma corrida nova volta a lê-lo.
+        let dir = std::env::temp_dir().join(format!("ayize-modcache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("helper.az");
+        std::fs::write(&file, "fn v() { return 1 }\n").unwrap();
+        let src = format!(
+            "import fs\nimport helper\nfn w(c) {{ c <- helper.v() }}\n\
+             fn main() {{ fs.remove_file(\"{}\")?\n let c = chan(2)\n spawn w(c)\n spawn w(c)\n \
+             return [<- c, <- c] }}",
+            file.display()
+        );
+        let v = super::run_program(&src, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[1, 1]");
+        assert!(!file.exists());
+        std::fs::write(&file, "fn v() { return 2 }\n").unwrap();
+        let v = super::run_program(&src, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[2, 2]", "a corrida nova tem de ler o ficheiro outra vez");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1071,6 +1402,8 @@ mod tests {
             ctx,
             program: std::sync::Arc::new(ayize_parser::ast::Program::default()),
             base: None,
+            test: None,
+            modules: std::sync::Arc::default(),
         });
     }
 
@@ -1121,10 +1454,10 @@ mod tests {
             ctx.spawn(move |k| {
                 with_exec(k.clone());
                 let v = super::blocking(|| {
-                    assert!(super::OUTSIDE_TOKEN.with(|o| o.get()), "dentro de blocking");
+                    assert!(super::outside_token(), "dentro de blocking");
                     super::blocking(|| 41) + 1
                 });
-                assert!(!super::OUTSIDE_TOKEN.with(|o| o.get()), "flag reposto");
+                assert!(!super::outside_token(), "flag reposto");
                 k.send(c, OwnedValue::Int(v));
                 super::clear_exec();
             })
@@ -1235,5 +1568,139 @@ mod tests {
                    fn idle(c){ <- c } \
                    fn main(){ let c = chan()  spawn idle(c)  let d = chan(1)  d <- 1  <- d  spawn spin()  return 7 }";
         assert_eq!(run_int(src), 7);
+    }
+
+    // ── time.after e ctx.done() ──
+
+    /// Um temporizador acorda um `select` e NÃO é deadlock (a main só espera por ele). O
+    /// caso do canal que nunca recebe nada perde; repetido para apanhar corridas.
+    #[test]
+    fn time_after_acorda_um_select_sem_deadlock() {
+        let src = "import time \
+                   fn main(){ let c = chan() \
+                     select { case _ = <- c: { return 1 } case _ = <- time.after(0.01): { return 2 } } }";
+        for _ in 0..20 {
+            assert_eq!(run_int(src), 2);
+        }
+    }
+
+    /// Uma TAREFA à espera de um temporizador (`time.after`, prazo de um contexto) acorda nos
+    /// dois backends. O temporizador entrega o token de fora de uma tarefa; no `green`, a
+    /// corrotina que o recebe não dorme num `Condvar` e precisa que um driver a retome (sem
+    /// isso, o programa ficava parado para sempre).
+    #[test]
+    fn temporizador_acorda_uma_tarefa_nos_dois_backends() {
+        let src = "import time \n import context \n\
+            fn espera(out) { out <- <- time.after(0.01) > 0.0 }\n\
+            fn prazo(out) { let c = context.with_timeout(0.01)\n let _v = <- c.done()\n out <- c.err() }\n\
+            fn main() { let out = chan(2)\n spawn espera(out)\n spawn prazo(out)\n return [<- out, <- out] }";
+        for backend in [crate::sched::Backend::Threads, crate::sched::Backend::Green] {
+            for _ in 0..10 {
+                let v = super::run_program_with(backend, src, None).unwrap();
+                let mut got = match v {
+                    Value::List(l) => l.borrow().iter().map(crate::value::display).collect::<Vec<_>>(),
+                    v => panic!("expected list, got {v:?}"),
+                };
+                got.sort();
+                assert_eq!(got, ["context deadline exceeded", "true"], "{backend:?}");
+            }
+        }
+    }
+
+    /// O valor recebido são os segundos que passaram (>= o pedido).
+    #[test]
+    fn time_after_entrega_os_segundos_que_passaram() {
+        let v = crate::try_run("import time \n fn main(){ return <- time.after(0.02) }").unwrap();
+        match v {
+            Value::Float(x) => assert!((0.02..2.0).contains(&x), "{x}"),
+            v => panic!("expected float, got {v:?}"),
+        }
+    }
+
+    /// Um temporizador cujo canal já ninguém refere não esconde um deadlock: é detectado
+    /// logo, não daqui a 60 s.
+    #[test]
+    fn temporizador_sem_ninguem_nao_esconde_deadlock() {
+        let t0 = std::time::Instant::now();
+        let e = crate::try_run("import time \n fn main(){ time.after(60.0) \n let c = chan() \n return <- c }").unwrap_err();
+        assert!(e.contains("E0576"), "{e}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{:?}", t0.elapsed());
+    }
+
+    /// `ctx.done()`: fecha pelo prazo; fecha pelo `cancel()` noutra tarefa (o contexto
+    /// atravessa o `spawn` a partilhar o estado); e é sempre o mesmo canal.
+    #[test]
+    fn ctx_done_prazo_cancel_e_mesmo_canal() {
+        let prazo = "import context \
+                     fn main(){ let c = context.with_timeout(0.02)  let v = <- c.done()  return [v, c.err()] }";
+        let v = crate::try_run(prazo).unwrap();
+        assert_eq!(crate::value::display(&v), "[nil, context deadline exceeded]");
+        let cancel = "import context \
+                      fn w(ctx, out){ let _v = <- ctx.done()  out <- ctx.err() } \
+                      fn main(){ let ctx = context.background()  let out = chan(1) \
+                        spawn w(ctx, out)  ctx.cancel()  return <- out }";
+        for _ in 0..20 {
+            assert_eq!(crate::value::display(&crate::try_run(cancel).unwrap()), "context cancelled");
+        }
+        // Um contexto também atravessa um canal.
+        let por_canal = "import context \
+                         fn w(ch){ let ctx = <- ch  ctx.cancel() } \
+                         fn main(){ let ctx = context.background()  let ch = chan(1) \
+                           spawn w(ch)  ch <- ctx  let _v = <- ctx.done()  return ctx.err() }";
+        assert_eq!(crate::value::display(&crate::try_run(por_canal).unwrap()), "context cancelled");
+    }
+
+    /// Um contexto cancelado sem ninguém à espera e uma main bloqueada para sempre: é
+    /// deadlock (o `ctx.done()` não conta como fonte externa — só um temporizador conta).
+    #[test]
+    fn ctx_done_sem_prazo_nao_esconde_deadlock() {
+        let e = crate::try_run("import context \n fn main(){ let c = context.background()  let _v = <- c.done()  return 0 }").unwrap_err();
+        assert!(e.contains("E0576"), "{e}");
+    }
+
+    // ── sinais ──
+
+    /// `os.signal`: um sinal levantado no processo chega ao canal; esperar por ele não é
+    /// deadlock. HUP (não INT): um Ctrl-C a meio dos testes continua a parar o `cargo test`.
+    #[test]
+    #[cfg(unix)]
+    fn os_signal_entrega_o_nome_e_nao_e_deadlock() {
+        // Um subscritor permanente primeiro: um HUP que chegue antes de o programa subscrever
+        // não pode terminar o processo de testes.
+        ayize_stdlib::signal::subscribe(1 << 1, |_| ayize_stdlib::signal::Handled::Keep).unwrap();
+        let fim = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let f = fim.clone();
+        let raiser = std::thread::spawn(move || {
+            extern "C" {
+                fn raise(sig: i32) -> i32;
+            }
+            while !f.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                // SAFETY: há um handler do SIGHUP instalado (acima): o sinal não termina o processo.
+                unsafe {
+                    raise(1);
+                }
+            }
+        });
+        let r = crate::try_run("import os \n fn main(){ let s = os.signal(\"HUP\")  return <- s }");
+        fim.store(true, std::sync::atomic::Ordering::SeqCst);
+        raiser.join().unwrap();
+        assert_eq!(crate::value::display(&r.unwrap()), "HUP");
+    }
+
+    /// Esperar no `done()` de um contexto de sinais não é deadlock (o sinal ainda pode vir);
+    /// e os nomes inválidos são um erro com os válidos.
+    #[test]
+    fn with_signal_e_nomes_invalidos() {
+        let v = crate::try_run(
+            "import context \n fn main(){ let c = context.with_signal(\"TERM\") \
+             select { case _ = <- c.done(): { return 1 } default: { return [c.is_done(), c.err()] } } }",
+        )
+        .unwrap();
+        assert_eq!(crate::value::display(&v), "[false, nil]");
+        let e = crate::try_run("import os \n fn main(){ os.signal(\"KILL\") }").unwrap_err();
+        assert!(e.contains("unknown signal `KILL`") && e.contains("INT, TERM, HUP"), "{e}");
+        let e = crate::try_run("import os \n fn main(){ os.signal() }").unwrap_err();
+        assert!(e.contains("at least one signal"), "{e}");
     }
 }

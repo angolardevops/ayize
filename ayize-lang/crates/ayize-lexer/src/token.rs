@@ -60,6 +60,24 @@ fn lex_string(lex: &mut Lexer<Token>) -> Option<String> {
     None // string não terminada
 }
 
+/// Lê um literal de bytes `b"..."` a partir da aspa de abertura (já consumida). Sem interpolação:
+/// `${` são dois bytes. Os escapes são resolvidos no parser, que sabe dizer qual está mal.
+fn lex_bytes(lex: &mut Lexer<Token>) -> Option<String> {
+    let rest = lex.remainder().as_bytes();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            b'\\' => i += 2,
+            b'"' => {
+                lex.bump(i + 1);
+                return Some(lex.slice().to_string());
+            }
+            _ => i += 1,
+        }
+    }
+    None // literal não terminado
+}
+
 /// Todos os tokens (o vocabulário léxico) da Ayize. Gerado num DFA pelo `logos`.
 #[derive(Logos, Debug, Clone, PartialEq)]
 // Entre tokens, ignora espaços em branco (não geram token).
@@ -169,6 +187,9 @@ pub enum Token {
     // balanceia as chavetas de `${...}` e ignora aspas dentro de strings aninhadas.
     #[token("\"", lex_string)]
     Str(String),
+    /// `b"..."`, com o `b` e as aspas.
+    #[token("b\"", lex_bytes)]
+    Bytes(String),
     // Identificador: vem DEPOIS das keywords; em empate de comprimento o `#[token]` ganha.
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
     Ident(String),
