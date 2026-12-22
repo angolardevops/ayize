@@ -90,7 +90,9 @@ que é o que dá valor a uma afirmação verdadeira.
 
 - `ayize bench compare` e `ayize bench claims` (`ayize-cli/src/bench_compare.rs`), a suite em
   `benchmarks/suite.toml` e o job `claims` na CI.
-- Primeira corrida e 12 afirmações verificadas: [resultados §8](../AYIZE_BENCHMARK_RESULTS.md).
+- Primeira corrida com 12 afirmações de CPU. Na re-medição com a 0.52.0 ficaram 11: o tempo do
+  `fib` contra o Rust deu 1,33× e foi retirado, como manda o ponto 3. Ver
+  [resultados §8](../AYIZE_BENCHMARK_RESULTS.md).
 - Suite `net` (servidor HTTP `hello`, keep-alive com c=32 e c=256) e 4 afirmações de rede:
   [resultados §8.1](../AYIZE_BENCHMARK_RESULTS.md).
 - Ainda falta:

@@ -70,13 +70,13 @@ pedidos por ligação.
   chega e a base contra a qual a C se compara.
 
 **Medição (2026-12-22, depois do merge da #494).** Medido com `ayize bench compare --suite net`,
-o runner do LE-020, que substitui o `run_net.sh`: 10 rondas e IC de 95 %.
-- **Débito:** com keep-alive, ≈ 58 000 req/s com c=32 e ≈ 54 000 req/s com c=256, contra
-  ≈ 27 000 req/s antes, sem keep-alive.
-- **Contra as referências:** 0,53× e 0,37× do Go `net/http`, e 0,38–0,42× do Rust std.
-- **Latência:** com c=256, o p99 é 8,2 ms, contra 4,5 ms no Go.
-- **Memória do servidor:** 17,5 MiB e 27,5 MiB, contra 25 MiB e 31,6 MiB no Go.
-- **Variabilidade:** o IC com c=256 é largo (35 000–58 000 req/s).
+o runner do LE-020, que substitui o `run_net.sh`: 10 rondas e IC de 95 %, com a 0.52.0.
+- **Débito:** com keep-alive, ≈ 62 000 req/s com c=32 e ≈ 58 000 req/s com c=256, contra
+  ≈ 27 000 req/s antes, sem keep-alive. Com a máquina calma, chegou a ≈ 72 700 com c=32.
+- **Contra as referências:** ≈ 0,4–0,6× do Go `net/http`, e ≈ 0,4× do Rust std.
+- **Memória do servidor:** ≈ 18 MiB e ≈ 28 MiB, contra ≈ 25 MiB e ≈ 32 MiB no Go.
+- **Variabilidade:** o IC com c=256 é largo. A causa são as duas trocas de token por pedido,
+  sensíveis à carga da máquina; escrever sem largar o token deu +32–35 % numa experiência.
 
 É este o ponto onde a opção A fica e a base contra a qual a C se mede. Detalhe em
 [resultados §8.1](../AYIZE_BENCHMARK_RESULTS.md).
