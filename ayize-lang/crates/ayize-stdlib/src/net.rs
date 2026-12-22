@@ -167,15 +167,103 @@ pub fn listener(id: usize) -> io::Result<Arc<TcpListener>> {
 
 /// Aceita uma ligação → `(handle do novo stream, endereço do par)`. Bloqueante.
 pub fn accept(listener_id: usize) -> io::Result<(usize, String)> {
-    let (stream, peer) = get_listener(listener_id)?.accept()?;
+    accept_handle_ctx(listener_id, None)
+}
+
+/// Como [`accept`], a respeitar um contexto.
+pub fn accept_handle_ctx(listener_id: usize, ctx: Option<&Context>) -> io::Result<(usize, String)> {
+    let (stream, peer) = accept_ctx(&*get_listener(listener_id)?, ctx)?;
     let id = put(streams(), Arc::new(stream));
     Ok((id, peer.to_string()))
 }
 
+/// Espera até `slice` que o listener tenha uma ligação pendente. `Ok(false)` = expirou.
+#[cfg(unix)]
+fn wait_acceptable(l: &TcpListener, slice: Duration) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    extern "C" {
+        // `nfds_t` é `unsigned long` em Linux e `unsigned int` em macOS: com um só fd, passar
+        // `usize` dá o mesmo valor nos dois ABIs de 64 bits (o registo leva o 1 inteiro).
+        fn poll(fds: *mut PollFd, nfds: usize, timeout_ms: i32) -> i32;
+    }
+    const POLLIN: i16 = 0x1;
+    let mut p = PollFd { fd: l.as_raw_fd(), events: POLLIN, revents: 0 };
+    let ms = i32::try_from(slice.as_millis().max(1)).unwrap_or(i32::MAX);
+    // SAFETY: `p` é um único `pollfd` válido durante a chamada; o fd é do listener vivo.
+    let r = unsafe { poll(&mut p, 1, ms) };
+    if r < 0 {
+        let e = io::Error::last_os_error();
+        return if e.kind() == io::ErrorKind::Interrupted { Ok(false) } else { Err(e) };
+    }
+    Ok(r > 0)
+}
+
+#[cfg(not(unix))]
+fn wait_acceptable(_l: &TcpListener, slice: Duration) -> io::Result<bool> {
+    std::thread::sleep(slice.min(Duration::from_millis(5)));
+    Ok(true)
+}
+
+/// `accept` a respeitar `ctx`: pára com [`ctx_error`] quando o contexto termina, olhando para
+/// ele em fatias de [`CTX_SLICE`]. O `accept` em si corre em modo não-bloqueante (outro
+/// `accept` no mesmo listener pode levar a ligação entre o `poll` e o `accept`), e o stream
+/// aceite fica bloqueante como qualquer outro. Sem `ctx`, é o `accept` de sempre.
+pub fn accept_ctx(l: &TcpListener, ctx: Option<&Context>) -> io::Result<(TcpStream, std::net::SocketAddr)> {
+    let Some(ctx) = ctx else { return l.accept() };
+    loop {
+        if ctx.is_done() {
+            return Err(ctx_error(ctx));
+        }
+        let mut slice = CTX_SLICE;
+        if let Some(d) = ctx.deadline() {
+            slice = slice.min(d.saturating_duration_since(Instant::now()));
+        }
+        if !wait_acceptable(l, slice)? {
+            continue;
+        }
+        l.set_nonblocking(true)?;
+        let r = l.accept();
+        let _ = l.set_nonblocking(false);
+        match r {
+            Ok((s, peer)) => {
+                // Em macOS/BSD o stream herda o O_NONBLOCK do listener: repor.
+                s.set_nonblocking(false)?;
+                return Ok((s, peer));
+            }
+            Err(e) if is_wait_timeout(&e) || e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Envia TODOS os bytes (lida com escritas parciais).
 pub fn send(id: usize, data: &[u8]) -> io::Result<()> {
+    send_ctx(id, data, None)
+}
+
+/// Como [`send`], a respeitar um contexto: um par que não lê (buffer cheio) não prende a
+/// tarefa para além do contexto. Os bytes já escritos ficam escritos.
+pub fn send_ctx(id: usize, data: &[u8], ctx: Option<&Context>) -> io::Result<()> {
     let s = get_stream(id)?;
-    (&*s).write_all(data)
+    if ctx.is_none() {
+        return (&*s).write_all(data);
+    }
+    let base = s.write_timeout()?;
+    let mut off = 0;
+    while off < data.len() {
+        let n = with_ctx(ctx, base, &|t| s.set_write_timeout(t), || (&*s).write(&data[off..]))?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "send: the connection accepts no more bytes"));
+        }
+        off += n;
+    }
+    Ok(())
 }
 
 /// Lê até `max` bytes. Vetor vazio = ligação fechada.
@@ -436,5 +524,55 @@ mod tests {
         morto.cancel();
         let e = dial_ctx("127.0.0.1:9", Some(&morto)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn accept_ctx_prazo_e_ligacao_real() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ctx = Context::with_timeout(crate::time::Duration::from_millis(80));
+        let t0 = Instant::now();
+        assert_eq!(accept_ctx(&l, Some(&ctx)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        // com uma ligação pendente, aceita — e o stream aceite é bloqueante (macOS herda o
+        // O_NONBLOCK do listener: um recv a seguir não pode dar WouldBlock).
+        let addr = l.local_addr().unwrap();
+        let c = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            s.write_all(b"oi").unwrap();
+        });
+        let ctx = Context::with_timeout(crate::time::Duration::from_secs(5));
+        let (mut s, _) = accept_ctx(&l, Some(&ctx)).unwrap();
+        let mut b = [0u8; 2];
+        s.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"oi");
+        c.join().unwrap();
+    }
+
+    #[test]
+    fn accept_ctx_cancelado_de_outra_thread() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ctx = Context::background();
+        let outro = ctx.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            outro.cancel();
+        });
+        assert_eq!(accept_ctx(&l, Some(&ctx)).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        t.join().unwrap();
+    }
+
+    /// Um par que não lê enche o buffer do socket: sem contexto o `send` ficava preso para
+    /// sempre; com ele, pára no prazo e repõe o timeout de escrita.
+    #[test]
+    fn send_ctx_para_um_par_que_nao_le() {
+        let (c, _s) = par();
+        let muito = vec![0u8; 64 * 1024 * 1024];
+        let ctx = Context::with_timeout(crate::time::Duration::from_millis(150));
+        let t0 = Instant::now();
+        let e = send_ctx(c, &muito, Some(&ctx)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        assert_eq!(get_stream(c).unwrap().write_timeout().unwrap(), None);
     }
 }
