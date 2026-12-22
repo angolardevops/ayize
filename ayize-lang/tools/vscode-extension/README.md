@@ -1,7 +1,16 @@
 # Ayize para VSCode
 
 Suporte para a linguagem **Ayize** (`.az`): syntax highlighting (TextMate),
-language server (diagnósticos, autocomplete, code actions) e snippets.
+language server (diagnósticos, autocomplete, code actions), depurador e snippets.
+
+## Depurar (F5)
+
+Abre um `.az` e carrega F5: a extensão lança `ayize debug --dap` (o binário de
+`ayize.binary.path`) e depura o ficheiro actual. Tens breakpoints de linha, step
+in/over/out, a pilha, as variáveis e as tarefas `spawn` como threads. Para fixar o
+programa, usa um `launch.json` com `"type": "ayize"` e `"program"`. Os limites (só
+macOS/Linux, o programa lê um stdin vazio, …) estão na doc: `ayize serve doc`, secção
+*Depurador*.
 
 ## Organize imports ao gravar (estilo Go)
 

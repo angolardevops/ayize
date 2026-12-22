@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::checksum;
 use super::git;
 use super::lock::{LockedDep, Lockfile};
 use super::manifest::{DepSource, Dependency, GitRef, Manifest};
@@ -62,6 +63,7 @@ pub fn resolve_project(
     project_dir: &Path,
     manifest: &Manifest,
     use_lock: bool,
+    allow_vendor: bool,
 ) -> Result<Resolution, String> {
     let existing_lock = if use_lock {
         Lockfile::load(project_dir)?.unwrap_or_default()
@@ -72,11 +74,15 @@ pub fn resolve_project(
     let mut deps: BTreeMap<String, ResolvedDep> = BTreeMap::new();
     // pilha de resolução para detecção de ciclos.
     let mut stack: Vec<String> = Vec::new();
+    // `vendor/` do PROJECTO (as deps transitivas também lá estão, achatadas por nome).
+    // Só vale com o lock: é ele que diz que cópia é a certa (rev + checksum).
+    let vendor = project_dir.join(VENDOR_DIR);
+    let vendor = (use_lock && allow_vendor && vendor.join(VENDOR_MARKER).is_file()).then_some(vendor);
 
     let direct: Vec<String> = manifest.dependencies.iter().map(|d| d.name.clone()).collect();
 
     for dep in &manifest.dependencies {
-        resolve_one(project_dir, dep, &existing_lock, &mut deps, &mut stack)?;
+        resolve_one(project_dir, dep, &existing_lock, vendor.as_deref(), &mut deps, &mut stack)?;
     }
 
     Ok(Resolution { root_name: manifest.name.clone(), deps, direct })
@@ -87,6 +93,7 @@ fn resolve_one(
     base_dir: &Path,
     dep: &Dependency,
     lock: &Lockfile,
+    vendor: Option<&Path>,
     deps: &mut BTreeMap<String, ResolvedDep>,
     stack: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -127,10 +134,27 @@ fn resolve_one(
                 source: format!("path+{p}"),
                 tag: None,
                 rev: None,
+                checksum: None,
             };
             (root, locked)
         }
         DepSource::Git { url, reference } => {
+            let pinned = lock.get(&dep.name).filter(|l| l.source == format!("git+{url}"));
+            // `vendor/<nome>` com o lock a fixar rev + checksum: usa a cópia, sem `git`.
+            if let (Some(v), Some(l)) = (vendor, pinned) {
+                let copy = v.join(&dep.name);
+                if let (Some(rev), Some(sum), true) = (&l.rev, &l.checksum, copy.join("Ayize.toml").is_file()) {
+                    verify(&dep.name, &copy, sum, "vendor/ copy")?;
+                    let locked = LockedDep {
+                        name: dep.name.clone(),
+                        source: l.source.clone(),
+                        tag: l.tag.clone(),
+                        rev: Some(rev.clone()),
+                        checksum: Some(sum.clone()),
+                    };
+                    return finish(copy, locked, dep, lock, vendor, deps, stack);
+                }
+            }
             // reprodutível: se o lock tem um rev para esta dep, usa-o tal-e-qual.
             let resolved = if let Some(l) = lock.get(&dep.name) {
                 if let Some(rev) = &l.rev {
@@ -151,15 +175,59 @@ fn resolve_one(
                     GitRef::Tag(t) => Some(t.clone()),
                     _ => None,
                 });
+            // O conteúdo tem de ser o que o lock fixou (mesmo commit → mesmos bytes).
+            let checksum = checksum::dir_hash(&resolved.path)?;
+            if let Some(l) = pinned {
+                if let (Some(rev), Some(sum)) = (&l.rev, &l.checksum) {
+                    if *rev == resolved.sha && *sum != checksum {
+                        return Err(mismatch(&dep.name, &resolved.path, sum, &checksum, "cached checkout"));
+                    }
+                }
+            }
             let locked = LockedDep {
                 name: dep.name.clone(),
                 source: format!("git+{url}"),
                 tag,
                 rev: Some(resolved.sha.clone()),
+                checksum: Some(checksum),
             };
             (resolved.path, locked)
         }
     };
+    finish(root, locked, dep, lock, vendor, deps, stack)
+}
+
+/// Pasta das cópias (`ayize vendor`) e o marcador que diz que é gerida pelo ayize.
+pub const VENDOR_DIR: &str = "vendor";
+pub const VENDOR_MARKER: &str = "modules.txt";
+
+fn mismatch(name: &str, path: &Path, want: &str, got: &str, what: &str) -> String {
+    format!(
+        "checksum mismatch for dependency `{name}`: Ayize.lock pins {want}, but the {what} at {} hashes to {got}. \
+         The files changed after the lock was written (a modified cache or vendor/ copy). \
+         Restore them (delete the cache entry, or re-run `ayize vendor`), or run `ayize update` if the new content is intended",
+        path.display()
+    )
+}
+
+fn verify(name: &str, path: &Path, want: &str, what: &str) -> Result<(), String> {
+    let got = checksum::dir_hash(path)?;
+    if got != want {
+        return Err(mismatch(name, path, want, &got, what));
+    }
+    Ok(())
+}
+
+/// Regista a dep resolvida e desce às SUAS dependências.
+fn finish(
+    root: PathBuf,
+    locked: LockedDep,
+    dep: &Dependency,
+    lock: &Lockfile,
+    vendor: Option<&Path>,
+    deps: &mut BTreeMap<String, ResolvedDep>,
+    stack: &mut Vec<String>,
+) -> Result<(), String> {
 
     // carrega o manifesto da dep para descobrir as SUAS deps (transitividade).
     let child_manifest = Manifest::load(&root.join("Ayize.toml"))?;
@@ -173,7 +241,7 @@ fn resolve_one(
 
     stack.push(dep.name.clone());
     for child in &child_manifest.dependencies {
-        resolve_one(&root, child, lock, deps, stack)?;
+        resolve_one(&root, child, lock, vendor, deps, stack)?;
     }
     stack.pop();
 
