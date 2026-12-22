@@ -1582,7 +1582,7 @@ perdem zeros à esquerda nem dígitos.</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>Frame a partir de colunas (construção colunar)</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
   <tr><td><code>data.scan_csv</code></td><td><code>(path, columns:, batch_rows:, + opções do read_csv) → Iter</code></td><td>lê CSV em lotes: um <code>Iter</code> preguiçoso de Frames com no máximo <code>batch_rows</code> linhas (por omissão 65 536)</td></tr>
-  <tr><td><code>data.scan_parquet</code> · <code>data.scan_ipc</code></td><td><code>(path, columns:, batch_rows:) → Iter</code></td><td>o mesmo para Parquet e Arrow IPC (feature <code>parquet</code>); só lê as colunas pedidas</td></tr>
+  <tr><td><code>data.scan_parquet</code> · <code>data.scan_ipc</code></td><td><code>(path, columns:, where:, batch_rows:) → Iter</code></td><td>o mesmo para Parquet e Arrow IPC (feature <code>parquet</code>); só lê as colunas pedidas. <code>where:</code> (só Parquet) salta os row groups em que nenhuma linha pode casar</td></tr>
   <tr><td><code>data.sink_csv</code> · <code>data.sink_parquet</code></td><td><code>(it, path[, row_group_rows:]) → int</code></td><td>escreve um iterador (ou lista) de Frames à medida que chegam; devolve as linhas escritas</td></tr>
 </table>
 <h4 class="sub">Tabelas maiores do que a memória: <code>scan_*</code> e <code>sink_*</code></h4>
@@ -1616,8 +1616,37 @@ do primeiro lote; um lote seguinte pode trazer <code>int</code> numa coluna <cod
 lote</strong>: se uma coluna pode ter lotes só com números e outros com texto, fixa-a com
 <code>dtype:</code>. Um erro de leitura (ficheiro corrompido, linha mal formada) pára o terminal com
 o código e a linha ou o lote onde aconteceu, como o <code>read_parquet</code>.
-<code>where:</code> (saltar row groups pelas estatísticas) e <code>s3://</code> ainda não existem
-(AEP-0035 F3/F4).</p>
+<code>s3://</code> ainda não existe (AEP-0035 F4).</p>
+<p><strong><code>where:</code> no <code>scan_parquet</code>.</strong> Um Parquet guarda o mínimo e o
+máximo de cada coluna em cada <em>row group</em> (um bloco de linhas; o <code>sink_parquet</code>
+faz um a cada <code>row_group_rows</code>, por omissão 1 048 576). Com
+<code>where: {"col": [op, valor]}</code>, ou vários termos <code>{"col": [["&gt;=", a], ["&lt;", b]]}</code>,
+os row groups em que nenhuma linha pode satisfazer todos os termos <strong>não são lidos</strong>
+do disco. <code>op</code> é <code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</code>,
+<code>&lt;=</code>, <code>==</code> ou <code>!=</code>; o valor é int, float, string ou bool. O
+<code>where</code> <strong>não filtra linhas</strong>: um row group lido vem inteiro, e o
+<code>df.filter</code> fica com o programa. Só poupa trabalho quando os dados estão arrumados pela
+coluna do filtro (por data, por id…); num ficheiro baralhado quase nunca salta nada. Uma coluna que
+não existe é <code>E0533</code>, e uma comparação que nunca pode valer (texto com int) é
+<code>E0562</code>; um row group sem estatísticas é sempre lido.</p>
+<pre><code class="language-ayize">import data
+import iter
+
+fn parte(i: int) {
+    let ids = iter.range(i * 1000, i * 1000 + 1000).collect()
+    return data.from_cols({"id": ids})
+}
+
+fn main() {
+    data.sink_parquet(iter.range(0, 10).map(parte), "/tmp/ids.parquet", row_group_rows: 1000)
+    let lotes = data.scan_parquet("/tmp/ids.parquet", where: {"id": [[">=", 4000], ["&lt;", 6000]]},
+                                  batch_rows: 1000)
+    print(lotes.map(fn(df) =&gt; df.col("id").min()).collect())   // [4000.0, 5000.0] — 2 de 10 row groups
+    let n = data.scan_parquet("/tmp/ids.parquet", where: {"id": ["==", 4321]})
+        .map(fn(df) =&gt; df.filter(df.col("id").eq(4321)).nrows())
+        .reduce(fn(a, b) =&gt; a + b, 0)
+    print(n)                                                    // 1 — o where leu 1000 linhas, o filter guardou 1
+}</code></pre>
 <h4 class="sub">Métodos de <code>Dataset</code></h4>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>

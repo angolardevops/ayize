@@ -305,28 +305,171 @@ fn column_indices(schema: &Schema, columns: &[String], path: &Path) -> Result<Ve
 }
 
 /// Abre um Parquet para ler em lotes. Só as `columns` pedidas são descodificadas (projecção nas
-/// colunas do ficheiro), e cada lote tem no máximo `batch_rows` linhas.
+/// colunas do ficheiro), e cada lote tem no máximo `batch_rows` linhas. Os row groups cujas
+/// estatísticas min/max mostram que nenhuma linha satisfaz `preds` (o `where:`) não são lidos;
+/// as linhas dos que se lêem não são filtradas.
 pub fn open_parquet_scan(
     path: &Path,
     columns: Option<Vec<String>>,
     batch_rows: usize,
+    preds: &[crate::scan::Pred],
 ) -> Result<ArrowScan, String> {
     let file = File::open(path).map_err(|e| io_err(format!("scan_parquet: '{}': {e}", path.display())))?;
-    let mut builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| map_err(format!("scan_parquet: '{}': {e}", path.display())))?;
+    parquet_scan_from(file, &path.display().to_string(), columns, batch_rows, preds).map(|(s, _)| s)
+}
+
+/// Quantos row groups um `scan_parquet` lê, de quantos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowGroups {
+    pub read: usize,
+    pub total: usize,
+}
+
+/// [`open_parquet_scan`] sobre qualquer fonte de bytes do Parquet (um `File`, ou nos testes um
+/// leitor que conta os bytes pedidos).
+pub fn parquet_scan_from<R: parquet::file::reader::ChunkReader + 'static>(
+    reader: R,
+    label: &str,
+    columns: Option<Vec<String>>,
+    batch_rows: usize,
+    preds: &[crate::scan::Pred],
+) -> Result<(ArrowScan, RowGroups), String> {
+    let mut builder = ParquetRecordBatchReaderBuilder::try_new(reader)
+        .map_err(|e| map_err(format!("scan_parquet: '{label}': {e}")))?;
+    let path = Path::new(label);
     if let Some(cols) = &columns {
         let idx = column_indices(builder.schema(), cols, path)?;
         let mask = parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), idx);
         builder = builder.with_projection(mask);
     }
+    let total = builder.metadata().num_row_groups();
+    let mut read = total;
+    if !preds.is_empty() {
+        let leaves = pred_leaves(builder.schema(), builder.parquet_schema(), preds, label)?;
+        let keep: Vec<usize> = builder
+            .metadata()
+            .row_groups()
+            .iter()
+            .enumerate()
+            .filter(|(_, rg)| {
+                leaves.iter().all(|(leaf, p)| match rg.column(*leaf).statistics() {
+                    Some(st) => match min_max(st) {
+                        Some((lo, hi)) => crate::scan::may_match(&lo, &hi, p.op, &p.value),
+                        None => true,
+                    },
+                    None => true,
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        read = keep.len();
+        builder = builder.with_row_groups(keep);
+    }
     let reader = builder.with_batch_size(batch_rows).build().map_err(map_err)?;
-    Ok(ArrowScan {
-        reader: Box::new(reader),
-        pending: None,
-        batch_rows,
-        columns,
-        path: path.display().to_string(),
-        batch: 0,
+    Ok((
+        ArrowScan {
+            reader: Box::new(reader),
+            pending: None,
+            batch_rows,
+            columns,
+            path: label.to_string(),
+            batch: 0,
+        },
+        RowGroups { read, total },
+    ))
+}
+
+/// A folha do esquema Parquet de cada termo do `where:`, depois de verificar que a coluna existe e
+/// que o tipo dela se compara com o valor (um `where` sobre um nome errado ou com um tipo que nunca
+/// casa é um engano do programa, não um filtro que não salta nada).
+fn pred_leaves<'a>(
+    schema: &Schema,
+    pq: &parquet::schema::types::SchemaDescriptor,
+    preds: &'a [crate::scan::Pred],
+    label: &str,
+) -> Result<Vec<(usize, &'a crate::scan::Pred)>, String> {
+    use crate::scan::Bound;
+    let mut out = Vec::with_capacity(preds.len());
+    for p in preds {
+        let field = schema.field_with_name(&p.column).map_err(|_| {
+            let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+            err(
+                Code::E0533,
+                format!("scan_parquet where: no column `{}` in '{label}' (columns: {})", p.column, names.join(", ")),
+            )
+        })?;
+        let dt = field.data_type();
+        let numeric = matches!(
+            dt,
+            DataType::Int8
+                | DataType::Int16
+                | DataType::Int32
+                | DataType::Int64
+                | DataType::UInt8
+                | DataType::UInt16
+                | DataType::Float32
+                | DataType::Float64
+        );
+        let text = matches!(dt, DataType::Utf8 | DataType::LargeUtf8);
+        let ok = match &p.value {
+            Bound::Int(_) | Bound::Float(_) => numeric,
+            Bound::Str(_) => text,
+            Bound::Bool(_) => matches!(dt, DataType::Boolean),
+        };
+        if !ok {
+            let what = match &p.value {
+                Bound::Int(_) => "an int",
+                Bound::Float(_) => "a float",
+                Bound::Str(_) => "a string",
+                Bound::Bool(_) => "a bool",
+            };
+            return Err(err(
+                Code::E0562,
+                format!(
+                    "scan_parquet where: column `{}` is {dt}, it cannot be compared with {what} ({} {})",
+                    p.column,
+                    p.op.as_str(),
+                    bound_text(&p.value)
+                ),
+            ));
+        }
+        let leaf = pq
+            .columns()
+            .iter()
+            .position(|c| c.path().parts() == [p.column.as_str()])
+            .ok_or_else(|| err(Code::E0562, format!("scan_parquet where: column `{}` is nested", p.column)))?;
+        out.push((leaf, p));
+    }
+    Ok(out)
+}
+
+fn bound_text(b: &crate::scan::Bound) -> String {
+    use crate::scan::Bound;
+    match b {
+        Bound::Int(i) => i.to_string(),
+        Bound::Float(f) => f.to_string(),
+        Bound::Str(s) => format!("{s:?}"),
+        Bound::Bool(b) => b.to_string(),
+    }
+}
+
+/// O mínimo e o máximo de uma estatística, se existem e se a ordem é conhecida.
+fn min_max(st: &parquet::file::statistics::Statistics) -> Option<(crate::scan::Stat, crate::scan::Stat)> {
+    use crate::scan::Stat;
+    use parquet::file::statistics::Statistics as S;
+    // Estatísticas no formato antigo podem ter sido ordenadas com sinal (texto, inteiros sem
+    // sinal): sem a certeza da ordem, não se salta.
+    if st.is_min_max_deprecated() {
+        return None;
+    }
+    Some(match st {
+        S::Boolean(v) => (Stat::Bool(*v.min_opt()?), Stat::Bool(*v.max_opt()?)),
+        S::Int32(v) => (Stat::Int(*v.min_opt()? as i64), Stat::Int(*v.max_opt()? as i64)),
+        S::Int64(v) => (Stat::Int(*v.min_opt()?), Stat::Int(*v.max_opt()?)),
+        S::Float(v) => (Stat::Float(*v.min_opt()? as f64), Stat::Float(*v.max_opt()? as f64)),
+        S::Double(v) => (Stat::Float(*v.min_opt()?), Stat::Float(*v.max_opt()?)),
+        S::ByteArray(v) => (Stat::Bytes(v.min_opt()?.data().to_vec()), Stat::Bytes(v.max_opt()?.data().to_vec())),
+        _ => return None,
     })
 }
 
@@ -538,7 +681,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("a.parquet");
         write_parquet(&grande(10), p.to_str().unwrap()).unwrap();
-        let mut s = open_parquet_scan(&p, Some(vec!["v".into()]), 4).unwrap();
+        let mut s = open_parquet_scan(&p, Some(vec!["v".into()]), 4, &[]).unwrap();
         let mut sizes = Vec::new();
         let mut sum = 0.0;
         while let Some(f) = s.next_frame().unwrap() {
@@ -548,7 +691,7 @@ mod tests {
         }
         assert_eq!(sizes, vec![4, 4, 2]);
         assert_eq!(sum, 22.5);
-        let e = open_parquet_scan(&p, Some(vec!["x".into()]), 4).err().unwrap();
+        let e = open_parquet_scan(&p, Some(vec!["x".into()]), 4, &[]).err().unwrap();
         assert!(e.contains("no column `x`") && e.contains("id, v"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -601,5 +744,104 @@ mod tests {
         drop(sink);
         assert!(!q.exists(), "a failed sink leaves no file");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Um `ChunkReader` que conta os bytes que o leitor de Parquet lhe pede.
+    struct Contador {
+        file: File,
+        lidos: Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    struct Leitura<R> {
+        inner: R,
+        lidos: Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl<R: std::io::Read> std::io::Read for Leitura<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.lidos.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+            Ok(n)
+        }
+    }
+
+    impl parquet::file::reader::Length for Contador {
+        fn len(&self) -> u64 {
+            self.file.len()
+        }
+    }
+
+    impl parquet::file::reader::ChunkReader for Contador {
+        type T = Leitura<std::io::BufReader<File>>;
+        fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
+            Ok(Leitura { inner: self.file.get_read(start)?, lidos: self.lidos.clone() })
+        }
+        fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<bytes::Bytes> {
+            let b = self.file.get_bytes(start, length)?;
+            self.lidos.fetch_add(b.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            Ok(b)
+        }
+    }
+
+    #[test]
+    fn where_que_exclui_90_por_cento_le_no_maximo_15_por_cento_dos_bytes() {
+        use crate::scan::{Bound, Op, Pred};
+        let p = std::env::temp_dir().join(format!("ayize_where_bytes_{}.parquet", std::process::id()));
+        // 10 row groups de 1000 linhas; `id` cresce, por isso cada row group tem um intervalo próprio.
+        let mut sink = ParquetSink::create(p.to_str().unwrap(), 1000).unwrap();
+        for g in 0..10i64 {
+            let ids: Vec<Cell> = (g * 1000..(g + 1) * 1000).map(Cell::Int).collect();
+            let txt: Vec<Cell> = (g * 1000..(g + 1) * 1000).map(|i| Cell::Str(format!("linha {i:08} {}", i * 7919 % 10007))).collect();
+            let f = Frame::from_cols(vec![("id".into(), ids), ("t".into(), txt)]).unwrap();
+            sink.write(&f).unwrap();
+        }
+        sink.finish().unwrap();
+        let tamanho = std::fs::metadata(&p).unwrap().len();
+
+        let ler = |preds: &[Pred]| {
+            let lidos = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let c = Contador { file: File::open(&p).unwrap(), lidos: lidos.clone() };
+            let (mut s, rg) = parquet_scan_from(c, "t.parquet", None, 4096, preds).unwrap();
+            let mut linhas = 0;
+            let mut menor = i64::MAX;
+            while let Some(f) = s.next_frame().unwrap() {
+                linhas += f.nrows();
+                if let Some(Cell::Int(i)) = f.column("id").unwrap().first() {
+                    menor = menor.min(*i);
+                }
+            }
+            (linhas, menor, rg, lidos.load(std::sync::atomic::Ordering::Relaxed))
+        };
+
+        let (linhas, _, rg, todos) = ler(&[]);
+        assert_eq!((linhas, rg.read, rg.total), (10_000, 10, 10));
+        assert!(todos >= tamanho * 9 / 10, "sem where lê o ficheiro: {todos} de {tamanho}");
+
+        let w = [Pred { column: "id".into(), op: Op::Ge, value: Bound::Int(9000) }];
+        let (linhas, menor, rg, bytes) = ler(&w);
+        assert_eq!((linhas, menor, rg.read), (1000, 9000, 1));
+        assert!(bytes * 100 <= tamanho * 15, "where leu {bytes} de {tamanho} bytes");
+        eprintln!("where id >= 9000: {bytes} de {tamanho} bytes ({:.1} %); sem where: {todos}", bytes as f64 * 100.0 / tamanho as f64);
+
+        // dois termos são um E; um Float compara-se com uma coluna int.
+        let w = [
+            Pred { column: "id".into(), op: Op::Gt, value: Bound::Float(2999.5) },
+            Pred { column: "id".into(), op: Op::Lt, value: Bound::Int(5000) },
+        ];
+        assert_eq!(ler(&w).2.read, 2);
+        // == e != ; texto
+        assert_eq!(ler(&[Pred { column: "id".into(), op: Op::Eq, value: Bound::Int(4321) }]).2.read, 1);
+        assert_eq!(ler(&[Pred { column: "id".into(), op: Op::Ne, value: Bound::Int(4321) }]).2.read, 10);
+        assert_eq!(ler(&[Pred { column: "t".into(), op: Op::Lt, value: Bound::Str("linha 00002000".into()) }]).2.read, 2);
+
+        let erro = |w: Pred| {
+            let c = Contador { file: File::open(&p).unwrap(), lidos: Arc::new(0.into()) };
+            parquet_scan_from(c, "t.parquet", None, 10, &[w]).err().unwrap()
+        };
+        let e = erro(Pred { column: "nada".into(), op: Op::Gt, value: Bound::Int(0) });
+        assert!(e.contains("no column `nada`") && e.contains("id, t"), "{e}");
+        let e = erro(Pred { column: "t".into(), op: Op::Gt, value: Bound::Int(0) });
+        assert!(e.contains("column `t` is Utf8, it cannot be compared with an int (> 0)"), "{e}");
+        let _ = std::fs::remove_file(&p);
     }
 }

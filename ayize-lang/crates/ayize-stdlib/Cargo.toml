@@ -43,3 +43,7 @@ ayize-hal = { path = "../ayize-hal", optional = true }
 # Interop colunar (feature `parquet`). default-features=false p/ evitar arrastar tudo.
 arrow = { version = "60", optional = true, default-features = false, features = ["ipc"] }
 parquet = { version = "60", optional = true, default-features = false, features = ["arrow", "snap"] }
+
+[dev-dependencies]
+# Só para os testes do arrow_io: o tipo de retorno de ChunkReader::get_bytes (já no Cargo.lock via parquet).
+bytes = "1"

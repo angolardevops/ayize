@@ -368,6 +368,123 @@ fn io(e: std::io::Error) -> String {
     err(Code::E0536, format!("sink: write error: {e}"))
 }
 
+// ── where: (AEP-0035 F3) ────────────────────────────────────────────────────────────────────────
+
+/// Uma comparação de um termo de `where:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Eq,
+    Ne,
+}
+
+impl Op {
+    /// `">"`, `">="`, `"<"`, `"<="`, `"=="`, `"!="`.
+    pub fn parse(s: &str) -> Option<Op> {
+        Some(match s {
+            ">" => Op::Gt,
+            ">=" => Op::Ge,
+            "<" => Op::Lt,
+            "<=" => Op::Le,
+            "==" => Op::Eq,
+            "!=" => Op::Ne,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Op::Gt => ">",
+            Op::Ge => ">=",
+            Op::Lt => "<",
+            Op::Le => "<=",
+            Op::Eq => "==",
+            Op::Ne => "!=",
+        }
+    }
+}
+
+/// O valor com que uma coluna se compara.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Bound {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+}
+
+/// Um termo de `where:`: `column op value`. Vários termos são um E.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pred {
+    pub column: String,
+    pub op: Op,
+    pub value: Bound,
+}
+
+/// Compara um `i64` com um `f64` sem perder precisão (`i as f64` arredonda acima de 2⁵³, e um
+/// arredondamento aqui saltaria um row group que tem linhas que casam). `None` se `f` é NaN.
+pub fn cmp_int_float(i: i64, f: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering::*;
+    if f.is_nan() {
+        return None;
+    }
+    // 2⁶³ é exacto em f64; i64 está em [-2⁶³, 2⁶³).
+    if f >= 9_223_372_036_854_775_808.0 {
+        return Some(Less);
+    }
+    if f < -9_223_372_036_854_775_808.0 {
+        return Some(Greater);
+    }
+    let t = f.trunc();
+    let ti = t as i64; // exacto: |t| < 2⁶³ e t é inteiro
+    Some(match i.cmp(&ti) {
+        Equal => 0.0f64.partial_cmp(&(f - t)).unwrap_or(Equal),
+        o => o,
+    })
+}
+
+/// O mínimo e o máximo de uma coluna num row group, como a estatística os guarda.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stat {
+    Int(i64),
+    Float(f64),
+    Bytes(Vec<u8>),
+    Bool(bool),
+}
+
+fn cmp_stat(s: &Stat, b: &Bound) -> Option<std::cmp::Ordering> {
+    match (s, b) {
+        (Stat::Int(a), Bound::Int(b)) => Some(a.cmp(b)),
+        (Stat::Int(a), Bound::Float(b)) => cmp_int_float(*a, *b),
+        (Stat::Float(a), Bound::Int(b)) => cmp_int_float(*b, *a).map(|o| o.reverse()),
+        (Stat::Float(a), Bound::Float(b)) => a.partial_cmp(b),
+        // A ordem do Parquet para UTF-8 é a dos bytes, a mesma do `str` do Rust.
+        (Stat::Bytes(a), Bound::Str(b)) => Some(a.as_slice().cmp(b.as_bytes())),
+        (Stat::Bool(a), Bound::Bool(b)) => Some(a.cmp(b)),
+        _ => None,
+    }
+}
+
+/// Pode alguma linha com valores em `[min, max]` satisfazer `op value`? `true` na dúvida
+/// (comparação impossível, NaN): saltar só quando é certo que nenhuma linha casa.
+pub fn may_match(min: &Stat, max: &Stat, op: Op, value: &Bound) -> bool {
+    use std::cmp::Ordering::*;
+    let (Some(lo), Some(hi)) = (cmp_stat(min, value), cmp_stat(max, value)) else {
+        return true;
+    };
+    match op {
+        Op::Gt => hi == Greater,
+        Op::Ge => hi != Less,
+        Op::Lt => lo == Less,
+        Op::Le => lo != Greater,
+        Op::Eq => lo != Greater && hi != Less,
+        Op::Ne => !(lo == Equal && hi == Equal),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,5 +566,31 @@ mod tests {
         assert_eq!(f.names, vec!["c", "a"]);
         let e = CsvScan::open(&src, CsvOptions::default(), Some(vec!["z".into()]), 10).err().unwrap();
         assert!(e.contains("no column `z`") && e.contains("a, b, c"), "{e}");
+    }
+
+    #[test]
+    fn where_salta_so_quando_e_certo() {
+        use std::cmp::Ordering::*;
+        let (i, f) = (Stat::Int(10), Stat::Int(20));
+        assert!(!may_match(&i, &f, Op::Gt, &Bound::Int(20)));
+        assert!(may_match(&i, &f, Op::Ge, &Bound::Int(20)));
+        assert!(!may_match(&i, &f, Op::Lt, &Bound::Int(10)));
+        assert!(may_match(&i, &f, Op::Le, &Bound::Int(10)));
+        assert!(!may_match(&i, &f, Op::Eq, &Bound::Float(9.5)));
+        assert!(may_match(&i, &f, Op::Eq, &Bound::Float(10.5)));
+        assert!(!may_match(&Stat::Int(3), &Stat::Int(3), Op::Ne, &Bound::Int(3)));
+        assert!(may_match(&Stat::Float(f64::NAN), &f, Op::Gt, &Bound::Int(100)));
+        assert!(!may_match(&Stat::Bytes(b"ana".to_vec()), &Stat::Bytes(b"bia".to_vec()), Op::Eq, &Bound::Str("carla".into())));
+        // um tipo que não se compara nunca salta
+        assert!(may_match(&i, &f, Op::Gt, &Bound::Str("x".into())));
+        // acima de 2^53: i as f64 arredondaria 2^53 + 1 para 2^53 e saltaria por engano
+        let big = (1i64 << 53) + 1;
+        assert_eq!(cmp_int_float(big, (1u64 << 53) as f64), Some(Greater));
+        assert!(may_match(&Stat::Int(0), &Stat::Int(big), Op::Gt, &Bound::Float((1u64 << 53) as f64)));
+        assert_eq!(cmp_int_float(3, 3.5), Some(Less));
+        assert_eq!(cmp_int_float(-3, -3.5), Some(Greater));
+        assert_eq!(cmp_int_float(i64::MAX, 9.3e18), Some(Less));
+        assert_eq!(Op::parse(">="), Some(Op::Ge));
+        assert_eq!(Op::parse("=>"), None);
     }
 }

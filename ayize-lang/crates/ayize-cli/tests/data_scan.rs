@@ -33,7 +33,7 @@ fn erros_claros_nos_argumentos_e_nos_ficheiros() {
     std::fs::write(d.join("a.csv"), "x,y\n1,2\n").unwrap();
     let cases = [
         ("data.scan_csv(\"a.csv\", columns: [\"z\"])", "no column `z`"),
-        ("data.scan_csv(\"a.csv\", where: {\"x\": [\">\", 0]})", "`where:`"),
+        ("data.scan_csv(\"a.csv\", where: {\"x\": [\">\", 0]})", "`where:` only works in scan_parquet"),
         ("data.scan_csv(\"a.csv\", batch_rows: 0)", "`batch_rows` must be > 0"),
         ("data.scan_csv(\"a.csv\", colums: [\"x\"])", "has no parameter `colums`"),
         ("data.scan_csv(\"nada/*.csv\")", "E0536"),
@@ -100,4 +100,41 @@ fn main() {
     assert_eq!(lines[1], "[[[v], 3000], [[v], 3000], [[v], 3000], [[v], 1000]]");
     assert_eq!(lines[2], "49995000.0");
     assert_eq!(lines[3], "10000");
+}
+
+#[cfg(feature = "parquet")]
+#[test]
+fn where_salta_row_groups_e_recusa_enganos() {
+    let d = scratch("where");
+    let (ok, out, err) = run(
+        &d,
+        r#"import data
+import iter
+fn parte(i: int) {
+    let ids = iter.range(i * 1000, i * 1000 + 1000).collect()
+    return data.from_cols({"id": ids, "nome": ids.map(fn(x) => "n${x}")})
+}
+fn main() {
+    print(data.sink_parquet(iter.range(0, 10).map(parte), "a.parquet", row_group_rows: 1000))
+    print(data.scan_parquet("a.parquet", where: {"id": [">=", 9000]}).map(fn(df) => df.nrows()).collect())
+    print(data.scan_parquet("a.parquet", where: {"id": [[">", 2999.5], ["<", 5000]]}, batch_rows: 1000)
+        .map(fn(df) => df.col("id").min()).collect())
+    print(data.scan_parquet("a.parquet", where: {"id": ["<", 1000], "nome": ["==", "n7"]}).count())
+    print(data.scan_parquet("a.parquet", where: {"id": ["<", 0]}).count())
+}
+"#,
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "10000\n[1000]\n[3000.0, 4000.0]\n1\n0\n");
+    for (w, want) in [
+        (r#"{"id": ["=>", 1]}"#, "use >, >=, <, <=, == or !="),
+        (r#"{"idd": [">", 1]}"#, "no column `idd`"),
+        (r#"{"nome": [">", 1]}"#, "column `nome` is Utf8, it cannot be compared with an int"),
+        (r#"{"id": [">", nil]}"#, "use an int, float, string or bool"),
+        (r#"["id"]"#, "expected a map"),
+    ] {
+        let (ok, _, err) = run(&d, &format!("import data\nfn main() {{ print(data.scan_parquet(\"a.parquet\", where: {w}).count()) }}\n"));
+        assert!(!ok, "{w} should fail");
+        assert!(err.contains(want), "{w}: expected `{want}` in:\n{err}");
+    }
 }
