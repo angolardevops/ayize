@@ -750,8 +750,8 @@ são os mesmos nos dois modos. Cada tarefa reserva 128 MiB de memória <em>virtu
 (só a que usa conta como memória real): uns 11 KiB de memória real por tarefa parada em Linux, 19 KiB
 em macOS arm64 (páginas de 16 KiB). Se o espaço de
 endereços acabar, o <code>spawn</code> falha com <code>E0575</code>. Em Linux cada tarefa gasta também
-dois mapeamentos de memória, e o kernel limita-os por processo (<code>vm.max_map_count</code>, 65 530 em
-várias distribuições, ~32 000 tarefas vivas). O <code>E0575</code> diz quando é esse o limite; sobe-se
+dois mapeamentos de memória, e o kernel limita-os por processo (<code>vm.max_map_count</code>: 65 530
+por omissão no kernel, ~32 000 tarefas vivas; algumas distribuições recentes já trazem 1 048 576). O <code>E0575</code> diz quando é esse o limite; sobe-se
 com <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
 <pre><code class="shell">AYIZE_SCHED=green ayize run servidor.az</code></pre>
 <pre><code>import time

@@ -516,7 +516,11 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   tarefa em média, com 100 000). Cada stack gasta dois mapeamentos (stack e página de guarda);
   quando o <code>mmap</code> falha perto do <code>vm.max_map_count</code>, o E0575 nomeia esse limite
   (<code>green::stack_refused_msg</code>), porque o <code>ENOMEM</code> é o mesmo da falta de espaço de
-  endereços. Um pânico
+  endereços. A guarda é uma página de verdade, de propósito (AEP-0029, questão 2): uma guarda por
+  software não protege o código nativo, e um overflow aí escreveria na stack de outra tarefa sem
+  erro; o <code>MAP_GROWSDOWN</code> gasta um só mapeamento, mas com o <code>vm.max_map_count</code> do
+  kernel (65 530) continua abaixo das 100 000 tarefas, e com <code>ulimit -s unlimited</code> um
+  overflow deixa de dar falta. Um pânico
   dentro de uma corrotina é apanhado pelo driver e contado (E0583). Quando a <code>main</code>
   termina, as corrotinas suspensas são largadas numa thread à parte.
 </p>
