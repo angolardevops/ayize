@@ -250,7 +250,7 @@ Estimativas em semanas-pessoa (sp), ordem de grandeza.
 | Ordem | Trilho | Conteúdo | sp | Prova associada |
 |---|---|---|---|---|
 | 1 | P1 | Runner de provas (`bench compare` + rondas + IC) e validação do `claims.toml` na CI; hardware dedicado adiado (LE-020) | 2–3 | todas |
-| 2 | M0 | B1/B3/B5/B6 (Fase 0.5): guarda de pilha AOT, `catch_unwind`, fecho de sockets | 2–3 | A1 |
+| 2 | M0 | B1/B3/B5/B6 (Fase 0.5): guarda de pilha AOT, fronteira de pânico no AOT, fecho de sockets | 2–3 | A1 |
 | 3 | M1 | Tipo `bytes` ([LE-021](adr/LE-021-tipo-bytes.md)) + `Rc<str>` + medição de `size_of::<Value>()` | 2–4 | A2, A7 |
 | 4 | M2 | Colector de ciclos (P-MEM-1) + RAII de handles | 4–8 | A1 |
 | 5 | IO1–IO2 | Handles de ficheiro em streaming | 2–3 | A7 |

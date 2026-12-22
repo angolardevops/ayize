@@ -90,7 +90,7 @@ Go como matrizes de referência, não como alvos a copiar.
 | `spawn go` / `parallel.map` | Paralelismo real 1:1 (sem pool) e `thread::scope` | `parallel.rs:149-178, 529-574` |
 | Concorrência no AOT | MISSING (`lower.rs:1443-1446` → `poison`) | — |
 | I/O reactor / timers | MISSING. A I/O bloqueante larga o token (`conc::blocking`) | `conc.rs:68-98` |
-| Captura de pânicos | MISSING fora dos testes de fuzz | `grep catch_unwind` |
+| Captura de pânicos | Interpretador IMPLEMENTED (`thread::join` → `[E0500]`: `ayize-driver` `on_big_stack`, `FinishGuard` em `sched.rs`, workers do `parallel.map`); AOT MISSING (SIGABRT) (corrigido a 2026-12-22: a evidência original só procurou `catch_unwind` e não viu a fronteira por `thread::join`) | `ayize-driver/src/lib.rs:23-44`, `sched.rs:300-318` |
 | Guarda de recursão | Interpretador: E0522 aos 10 000 níveis. AOT: **SIGSEGV** | `eval.rs:1579`; sonda `no5.az` |
 | Limites / estatísticas de memória | MISSING | — |
 
@@ -135,7 +135,7 @@ fase, conforme as restrições do pedido.
 | B3 | Alta | AOT: recursão infinita dá SIGSEGV ou pendura | sonda `no5.az` |
 | B4 | Alta | Instruções de topo descartadas em silêncio quando há `fn main` | `stmt.rs:491-532` |
 | B5 | Média | Sockets sem fecho automático (fuga de fds) | `net.rs:15-29` |
-| B6 | Média | Pânico Rust aborta o processo em vez de virar erro | sem `catch_unwind` |
+| B6 | Média | **Só no AOT:** um pânico do runtime aborta o binário nativo com SIGABRT. No interpretador já é convertido em `[E0500]` (corrigido a 2026-12-22: a evidência original só procurou `catch_unwind` e não viu a fronteira por `thread::join`) | funções `extern "C"` do `ayize-rt` sem fronteira |
 | B7 | Média | Erro numa filha `spawn` perde-se se a main sair primeiro (exit 0) | sonda `childerr.az` |
 | B8 | Média | `import a.b` liga o nome errado | `ast.rs:631` |
 | B9 | Média | Exaustividade de `match` só verificada em runtime; variante inexistente aceite | E0547 |

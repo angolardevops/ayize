@@ -18,7 +18,7 @@ Há **dois runtimes** que têm de ter a mesma semântica (AEP-5):
 | Timers | `sleep` apenas | — |
 | Sinais | não auditado (UNKNOWN) | — |
 | Pilhas | `EVAL_STACK` 1 GiB virtual por tarefa (`eval.rs:23`); limite de recursão 10 000 (E0522) | pilha do SO, **sem guarda** (SIGSEGV, B3) |
-| Pânicos | não capturados: o processo aborta (B6) | flag de erro thread-local; não há unwind através de FFI |
+| Pânicos | interpretador: convertidos em `[E0500]` por `thread::join`; AOT: o binário aborta com SIGABRT (B6) | flag de erro thread-local; não há unwind através de FFI |
 | Rastreio de recursos | sockets num registo global, sem fecho automático (B5) | contador `LIVE` para testes |
 | Telemetria / profiling | nada (só `bench train` mede energia e RSS) | nada |
 | Abstracção de plataforma | `cfg(target_os)` dispersos; `/dev/urandom` fixo | `native_link.rs` por SO |
@@ -35,7 +35,7 @@ Há **dois runtimes** que têm de ter a mesma semântica (AEP-5):
 | Timers | sim (o `select` com timeout depende deles) | roda de timers no scheduler |
 | Signal handling | sim, mínimo | SIGINT/SIGTERM → cancelar o scope raiz → `defer`s correm → exit com código; SIGPIPE ignorado |
 | Stack management | sim | ver §3 |
-| Panic handling | sim | `catch_unwind` na fronteira driver ↔ interpretador e em cada worker: pânico Rust → erro E05xx com "bug interno, por favor reporte" |
+| Panic handling | sim | interpretador: `thread::join` no driver, nas tarefas e nos workers (já existe); AOT: hook de pânico no `ayize-rt` → `[E0500]`, exit 1 ([#499](https://github.com/angolardevops/ayize/pull/499)) |
 | Resource tracking | sim | handles com `Drop`; `mem.stats()` |
 | Telemetry / profiling | sim (G17/G18) | amostragem de pilha `.az` + traço de eventos do scheduler, desligados por defeito |
 | Platform abstraction | sim | um módulo `ayize-stdlib::sys` único para RNG, fs, net e processo (hoje disperso) |
@@ -83,12 +83,12 @@ contrato de equivalência do AEP-5.
 | Shutdown | main sai e abandona tarefas | scope raiz cancelado, `defer`s corridos, exit em < 100 ms | teste novo |
 | Memória limitada | não | `AYIZE_MEMLIMIT` → erro controlado | teste de stress |
 | Cancelamento por sinal | não | SIGTERM → cancelamento ordenado | teste novo |
-| Erros internos | abort | erro com código + relatório | fuzz com `catch_unwind` |
+| Erros internos | abort no AOT (o interpretador já converte) | erro com código + relatório | fuzz com `catch_unwind` + teste de pânico em processo filho |
 | Observabilidade | nada | `--profile`, `--trace`, `mem.stats()` | — |
 
 ## 6. Sequência
 
-1. `catch_unwind` + guarda de pilha AOT. Baixo custo, fecha B3 e B6.
+1. Fronteira de pânico + guarda de pilha no AOT. Baixo custo, fecha B3 e B6.
 2. Acordar dirigido (correcção O(n²)).
 3. Handles com `Drop` (B5) + colector de ciclos (P-MEM-1).
 4. Timers + sinais.

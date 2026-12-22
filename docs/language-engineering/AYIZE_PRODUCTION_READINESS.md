@@ -30,7 +30,7 @@ Legenda: ✅ cumprido com evidência · ⚠️ parcial · ❌ não cumprido · �
 |---|---|---|
 | Sem UB em código seguro | ✅ | sem ponteiros no `.az`; bounds, overflow e div0 verificados |
 | Sem falha silenciosa | ❌ | B4 (instruções descartadas), B7 (erro de filha), B11 (anotações), workspaces e `edition` ignorados |
-| Sem abort do processo em erro | ❌ | B6 (pânico), B3 (SIGSEGV no AOT) |
+| Sem abort do processo em erro | ⚠️ interpretador sim; AOT não | B6 (pânico no AOT), B3 (SIGSEGV no AOT) |
 | Sem fugas em código seguro | ❌ | B1 (ciclos), B5 (fds) |
 | Garantias estáticas do tipo | ⚠️ | só entre literais e anotações |
 | Testes negativos sistemáticos | ❌ | só sondas ad hoc nesta auditoria |
@@ -78,8 +78,8 @@ Todos têm de estar verdes com evidência ligada:
 2. Colector de ciclos e RAII de handles: sondas de fuga com RSS constante.
 3. Escalonador M:N: 100k tarefas vivas em menos de 10× o Go no mesmo hardware; sem crescimento
    quadrático (medido em 1k, 10k e 100k).
-4. Nenhum pânico Rust escapa ao utilizador: fuzz de 24 h por parser; `catch_unwind` na
-   fronteira.
+4. Nenhum pânico Rust escapa ao utilizador: fuzz de 24 h por parser; fronteira de pânico nos
+   dois tiers (o interpretador já a tem; o AOT em [#499](https://github.com/angolardevops/ayize/pull/499)).
 5. CI bloqueante em Linux x86_64, Linux ARM64 e macOS ARM64; Windows como Tier 2.
 6. AOT distribuível e reprodutível.
 7. Política de compatibilidade publicada; edition efectiva; spec v0.3 normativa com gramática

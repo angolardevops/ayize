@@ -19,7 +19,9 @@ tem guarda de recursão.
 - Manada: cada troca de token acorda todas as threads (1000 tarefas: 85 s de sys).
 - Pilha virtual de 1 GiB por tarefa (`eval.rs:23`).
 - Sem reactor de I/O nem timers.
-- Um pânico Rust aborta o processo: não há `catch_unwind` fora dos testes de fuzz.
+- Um pânico Rust aborta o **binário AOT** (SIGABRT). *Correcção de 2026-12-22:* no interpretador já
+  é convertido em `[E0500]` por `thread::join` (driver, tarefas, `parallel.map`); a versão inicial
+  deste ADR dizia que abortava em todo o lado.
 - No AOT, a recursão infinita dá SIGSEGV (exit 139) ou pendura.
 - Sem limite de memória.
 - O pedido de referência sugere seis perfis de runtime (Native, Managed, Systems, Embedded,
@@ -62,6 +64,10 @@ tem guarda de recursão.
    com código (E05xx), traceback e exit ≠ 0.
 4. **Guarda de recursão no AOT:** contador de profundidade gerado nas chamadas não-folha → E0522,
    como no interpretador.
+   *Nota de implementação ([#499](https://github.com/angolardevops/ayize/pull/499)):* em vez do contador,
+   o prólogo compara o endereço da frame com um limite tirado do `RLIMIT_STACK`, como no Go. Uma
+   `load` e uma comparação por chamada, sem custo mensurável no `fib(38)`, e protege a pilha real.
+   O pânico do AOT (ponto 3) é tratado por um hook no `ayize-rt` que dá `[E0500]` e exit 1.
 5. **Limite de memória:** `AYIZE_MEMLIMIT` com erro controlado em vez de OOM; `mem.stats()`.
 6. **REJECT dos perfis múltiplos:** uma semântica, dois tiers (interpretador normativo e AOT).
    WASM é um alvo de compilação do interpretador ([LE-014](LE-014-portabilidade.md)), não um
