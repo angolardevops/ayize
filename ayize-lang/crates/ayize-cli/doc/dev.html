@@ -203,7 +203,7 @@
   <tr><td><code>ayize-cli</code></td><td>Toolchain: todos os subcomandos (<code>run</code>, <code>repl</code>, <code>serve</code>, …)</td><td><code>main.rs</code>, <code>fmt.rs</code>, <code>dap.rs</code> (adaptador DAP do <code>ayize debug --dap</code>), <code>pkg/</code></td></tr>
   <tr><td><code>ayize-lsp</code></td><td>Language Server Protocol (plugin VSCode)</td><td><code>lib.rs</code>, <code>main.rs</code></td></tr>
   <tr><td><code>ayize-rt</code> / <code>ayize-rt-std</code></td><td>Runtime nativo (AOT): ABI C entre .az e stdlib</td><td><code>lib.rs</code>, <code>tests.rs</code></td></tr>
-  <tr><td><code>ayize-driver</code></td><td>Orquestra os passes (lex → parse → sema → interp/compile)</td><td><code>lib.rs</code></td></tr>
+  <tr><td><code>ayize-driver</code></td><td>Orquestra os passes (lex → parse → sema → interp/compile); <code>list_forms.rs</code> decide o W0028 e a reescrita do <code>ayize fix</code></td><td><code>lib.rs</code></td></tr>
 </table>
 
 <!-- ══════════════════════════════════════════════════════ COMPILAR ══ -->

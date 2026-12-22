@@ -582,7 +582,8 @@ pede ao compilador para <strong>verificar</strong> a conformância (E0560 se fal
 (<code>type N { campos … métodos }</code>) está deprecado — dá o aviso <a href="#errors"><code>W0021</code></a>.
 O <code>struct</code>+<code>impl</code> atingiu paridade total (contratos, chamadas estáticas,
 JIT/AOT, LSP). Corrige um ficheiro inteiro com <code>ayize fix &lt;ficheiro&gt;</code>
-(reescrita textual, preserva a formatação); <code>ayize fix --check</code> mostra só o diff.</div>
+(reescrita textual, preserva a formatação); <code>ayize fix --check</code> mostra só o diff. O mesmo comando migra também as listas de bytes
+(<a href="#bytes"><code>W0028</code></a>).</div>
 <pre><code>struct Conta {
     dono: string
     saldo: int
@@ -2624,6 +2625,11 @@ forma que devolve <code>bytes</code>: <code>s.to_bytes()</code> (em vez de <code
 (<code>io.read_bytes</code>), <code>recv_bytes</code> (<code>recv</code>), <code>opts.raw</code> no <a href="#http">http</a>
 (<code>r["bytes"]</code>) e <code>objstore.get</code>. Para o resto (<code>hash.sha256</code>, <code>base64_decode</code>,
 blobs SQL…) usa <code>bytes.from(lista)</code>.
+<code>s.bytes()</code>, <code>bytes(s)</code> e <code>io.read_bytes</code> dão o aviso
+<a href="#errors"><code>W0028</code></a>, e serão erro numa edição futura. <code>ayize fix</code> reescreve as duas
+primeiras sem mudar o resultado: <code>s.to_bytes()</code> onde quem recebe aceita <code>bytes</code>,
+<code>s.to_bytes().to_list()</code> no resto. <strong>Se compilas com <code>ayize build --native</code>, não migres
+ainda</strong>: o compilador nativo aceita as listas, mas não o tipo <code>bytes</code>.
 Com <code>import bytes</code>, o nome passa a ser o módulo e a função <code>bytes(s)</code> deixa de estar acessível
 nesse ficheiro. <code>bytes</code> atravessa canais e workers sem copiar o buffer, e não se serializa em JSON
 (<code>E0535</code>: escolhe <code>hex</code>, <code>base64</code> ou <code>to_str</code>).</p>
@@ -2809,8 +2815,8 @@ fn main() {
 </table>
 <pre><code>import hash
 fn main() {
-    print(hash.sha256_hex(bytes("ayize")))               // resumo hex
-    print(hash.hmac_sha256_hex(bytes("chave"), bytes("msg")))   // MAC autenticado
+    print(hash.sha256_hex("ayize".to_bytes()))           // resumo hex
+    print(hash.hmac_sha256_hex(b"chave", b"msg"))               // MAC autenticado
 }</code></pre>
 
 <!-- ───── runtime ───── -->
@@ -3093,7 +3099,7 @@ fn main() {
 import encoding
 fn main() {
     print(crypto.token_hex(8)?)                       // token seguro
-    let b = bytes("Ayize")
+    let b = b"Ayize"
     let e = encoding.base64_encode(b)                 // "QXlpemU="
     print(from_bytes(encoding.base64_decode(e)?)?)    // "Ayize"
 }</code></pre>
@@ -3124,7 +3130,7 @@ termina.</p>
 <pre><code>import net
 fn main() {
     let s = net.dial("example.com:80")?
-    s.send(bytes("GET / HTTP/1.0\r\n\r\n"))?
+    s.send(b"GET / HTTP/1.0\r\n\r\n")?
     print(from_bytes(s.recv(64)?)?)
     s.close()
 }</code></pre>
@@ -3327,7 +3333,7 @@ fn main() {
 <table>
   <tr><th>Builtin</th><th>Descrição</th></tr>
   <tr><td><code>print(...)</code></td><td>imprime no stdout</td></tr>
-  <tr><td><code>len(x)</code> · <code>str(x)</code> · <code>bytes(s)</code> · <code>from_bytes(list)</code></td><td>tamanho / conversões</td></tr>
+  <tr><td><code>len(x)</code> · <code>str(x)</code> · <code>from_bytes(b)</code></td><td>tamanho / conversões (<code>bytes(s)</code> dá uma lista e avisa, <code>W0028</code>: usa <code>s.to_bytes()</code>)</td></tr>
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
   <tr><td><code>assert(cond, msg?)</code></td><td>falha se <code>cond</code> for falso</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concorrência</td></tr>
@@ -3404,6 +3410,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0579</code></td><td>construtor de enum com o número de campos errado (em runtime e, quando a variante é conhecida, já no <code>check</code>)</td></tr>
   <tr><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
   <tr><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
+  <tr><td><code>W0028</code></td><td>aviso: <code>s.bytes()</code> (com <code>s</code> comprovadamente string), <code>bytes(s)</code> ou <code>io.read_bytes(p)</code> devolvem uma lista de inteiros; usa <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
   <tr><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>

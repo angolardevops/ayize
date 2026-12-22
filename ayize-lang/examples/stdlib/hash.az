@@ -6,13 +6,13 @@ import hash
 
 fn main() {
     // checksum de uma mensagem (string → bytes → digest hex)
-    let h = hash.sha256_hex("abc".bytes())
+    let h = hash.sha256_hex("abc".to_bytes())
     print("sha256(\"abc\") = ${h}")
 
     // verificação de integridade: o mesmo conteúdo dá o mesmo digest
     let conteudo = "pesos-do-modelo-v1"
-    let esperado = hash.sha256_hex(conteudo.bytes())
-    let atual = hash.sha256_hex(conteudo.bytes())
+    let esperado = hash.sha256_hex(conteudo.to_bytes())
+    let atual = hash.sha256_hex(conteudo.to_bytes())
     if atual == esperado {
         print("checkpoint íntegro ✓")
     } else {
