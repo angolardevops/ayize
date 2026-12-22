@@ -29,6 +29,8 @@
 //!   - **Mutação de campo** (`obj.f = v`): a MIR baixa-a para `StructSet`, mantendo a
 //!     cobertura que o JIT baseado na AST tinha. Structs têm semântica de referência.
 
+use std::collections::HashMap;
+
 use ayize_parser::Parser;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
@@ -42,6 +44,7 @@ use inkwell::types::{BasicType, BasicTypeEnum, StructType};
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 
+use crate::liveness::CrossBlock;
 use crate::mir::{
     BinOp, CmpOp, Inst, MirFunction, MirProgram, Terminator, Ty, UnOp, ValueId,
 };
@@ -466,6 +469,20 @@ impl<'ctx> Codegen<'ctx> {
                 }
             }
         }
+        // Um valor refcontado usado num bloco DEPOIS daquele onde nasce (há um `?`, `&&`/`||`,
+        // `unwrap_or` ou `match` a meio da expressão) não pode ser libertado no fim do seu bloco.
+        // Detém a sua +1 num slot próprio, largada onde o valor morre (ver `liveness`). O slot é
+        // nulo sempre que não detém nada, para o release ser um no-op nesses caminhos.
+        let cross = CrossBlock::analyse(f, |v| is_ref_ty(self.mir, f.type_of(v)));
+        let mut cross_slots: HashMap<ValueId, PointerValue> = HashMap::new();
+        for &v in &cross.values {
+            let ty = f.type_of(v);
+            let storage = local_storage_ty(self.ctx, &self.struct_tys, ty)?;
+            let slot = self.builder.build_alloca(storage, "xblk").ok()?;
+            self.builder.build_store(slot, self.empty_ref(ty)).ok()?;
+            cross_slots.insert(v, slot);
+        }
+
         // o parâmetro-env (só nas funções içadas) é o LLVM-param 0; os args da lambda seguem-se.
         // Numa função normal os args começam no LLVM-param 0.
         let llvm_arg_base = u32::from(f.lifted_captures.is_some());
@@ -497,22 +514,35 @@ impl<'ctx> Codegen<'ctx> {
 
         for (bi, block) in f.blocks.iter().enumerate() {
             self.builder.position_at_end(blocks[bi]);
+            for v in &cross.at_entry[bi] {
+                self.release_cross(f, *v, &cross_slots)?;
+            }
             // Temporários DONOS de string criados neste bloco (StrConst/StrConcat/retorno
             // de Call com `ret_ty == Str`), cada um com +1. São libertados no fim do bloco
             // (antes do terminador) — equilibrando o +1 da sua criação. `Load` de um local
-            // NÃO entra aqui (é um *borrow*: alias do ponteiro do slot, sem refcount).
+            // NÃO entra aqui (é um *borrow*: alias do ponteiro do slot, sem refcount). Os que
+            // ainda são usados noutro bloco também não: vivem no seu slot (ver `cross_slots`).
             let mut owned_tmps: Vec<(BasicValueEnum, Ty)> = Vec::new();
             for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
                 let produced = self.gen_inst(f, inst, &mut values, &local_ptrs, env_ptr)?;
                 self.trap_if_error(error_site(inst, self.trap_on_error), checked_error_code(inst))?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
-                    if inst_owns_ref(self.mir, inst) {
+                    let owns = inst_owns_ref(self.mir, inst);
+                    if let Some(slot) = cross_slots.get(&id) {
+                        // um *borrow* só é seguro até ao fim do bloco: quem o empresta pode largar
+                        // o objecto nos blocos seguintes (`h(s, match e { A => { s = "x" … } })`).
+                        if !owns {
+                            self.retain_ty(f.type_of(id), v)?;
+                        }
+                        self.builder.build_store(*slot, v).ok()?;
+                    } else if owns {
                         owned_tmps.push((v, f.type_of(id).clone()));
                     }
                 }
             }
-            self.gen_block_exit(f, &block.term, &values, &blocks, &local_ptrs, &owned_tmps)?;
+            let dying = &cross.at_exit[bi];
+            self.gen_block_exit(f, &block.term, &values, &blocks, &local_ptrs, &owned_tmps, dying, &cross_slots)?;
         }
         Some(())
     }
@@ -523,12 +553,14 @@ impl<'ctx> Codegen<'ctx> {
     /// 1. num `Ret` de valor string, `retain` do valor devolvido (o chamador passa a
     ///    deter +1) — feito ANTES dos releases seguintes;
     /// 2. num `Ret`, `release` do valor de cada slot de local `Str` (o slot detinha +1);
-    /// 3. em QUALQUER saída do bloco, `release` de cada temporário-dono criado no bloco;
+    /// 3. em QUALQUER saída do bloco, `release` de cada temporário-dono criado no bloco e de
+    ///    cada valor de outro bloco cujo último uso foi neste (`dying`);
     /// 4. o terminador (`br`/`cond_br`/`switch`/`ret`).
     ///
     /// `break`/`continue` baixam para `Br` (passos 1–2 não se aplicam: nenhum local sai de
     /// scope no MIR — o alloca persiste e a próxima iteração liberta o valor antigo no
     /// `Store`); só os temporários-donos do bloco são libertados (passo 3).
+    #[allow(clippy::too_many_arguments)]
     fn gen_block_exit(
         &self,
         f: &MirFunction,
@@ -537,6 +569,8 @@ impl<'ctx> Codegen<'ctx> {
         blocks: &[BasicBlock<'ctx>],
         local_ptrs: &[PointerValue<'ctx>],
         owned_tmps: &[(BasicValueEnum<'ctx>, Ty)],
+        dying: &[ValueId],
+        cross_slots: &HashMap<ValueId, PointerValue<'ctx>>,
     ) -> Option<()> {
         // (1) retain do valor devolvido + (2) release dos slots refcontados — só num `Ret`.
         if let Terminator::Ret(ret) = term {
@@ -568,8 +602,37 @@ impl<'ctx> Codegen<'ctx> {
         for (t, ty) in owned_tmps {
             self.release_ty(ty, *t)?;
         }
+        for v in dying {
+            self.release_cross(f, *v, cross_slots)?;
+        }
         // (4) o terminador.
         self.gen_terminator(term, values, blocks)
+    }
+
+    /// O valor "vazio" de um tipo refcontado: libertá-lo é um no-op.
+    fn empty_ref(&self, ty: &Ty) -> BasicValueEnum<'ctx> {
+        if matches!(ty, Ty::Dynamic) {
+            self.ayval_const_nil()
+        } else {
+            self.ctx.ptr_type(AddressSpace::default()).const_null().into()
+        }
+    }
+
+    /// Larga a +1 que o slot de um valor entre blocos detém e esvazia-o, para que outro ponto de
+    /// release no mesmo caminho não a largue outra vez.
+    fn release_cross(
+        &self,
+        f: &MirFunction,
+        v: ValueId,
+        cross_slots: &HashMap<ValueId, PointerValue<'ctx>>,
+    ) -> Option<()> {
+        let ty = f.type_of(v);
+        let slot = *cross_slots.get(&v)?;
+        let storage = local_storage_ty(self.ctx, &self.struct_tys, ty)?;
+        let held = self.builder.build_load(storage, slot, "xblkld").ok()?;
+        self.release_ty(ty, held)?;
+        self.builder.build_store(slot, self.empty_ref(ty)).ok()?;
+        Some(())
     }
 
     /// Lê o valor LLVM de um `ValueId` (tem de já ter sido produzido).
@@ -3547,8 +3610,8 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
-/// um `release` a casar no fim do bloco. São as que ALOCAM um objecto novo (StrConst,
-/// StrConcat, ToStr, ListNew) ou recebem a posse de um (Call cujo `ret_ty` é refcontado — o
+/// um `release` a casar no fim do bloco (ou onde morre, se for usado noutro: ver `liveness`).
+/// São as que ALOCAM um objecto novo (StrConst, StrConcat, ToStr, ListNew) ou recebem a posse de um (Call cujo `ret_ty` é refcontado — o
 /// callee fez `retain` no seu `Ret`). `Load` de um local NÃO é dono (é um *borrow*: alias do
 /// ponteiro do slot, sem refcount próprio), por isso não conta — libertá-lo seria
 /// double-free. `ListGet`/`ListLen` produzem ESCALARES (sem refcount).
@@ -4138,6 +4201,22 @@ mod tests {
             }
         }
         best
+    }
+
+    #[test]
+    fn leakfree_temporarios_entre_blocos() {
+        // cada construção que abre blocos a meio de uma expressão, nos ramos de sucesso e de erro:
+        // nem fuga (delta > 0) nem double-free (delta < 0).
+        let src = include_str!("../../../conformance/68-temporarios-entre-blocos.az");
+        assert_eq!(live_delta(src), 0);
+        // num laço, uma fuga por volta seria visível mesmo que a de uma só chamada não o fosse.
+        let src = "fn g(n: int) { if n > 1 { return Err(\"e\") } return Ok(n) } \
+                   fn h(a: string, n: int) -> string { return \"${a} ${n}\" } \
+                   fn t(n: int) { let q = \"z\" return Ok(h(\"ab\" + q, g(n)?)) } \
+                   fn main() -> int { let mut i = 0 let mut k = 0 \
+                   while i < 500 { if is_ok(t(i % 3)) { k = k + 1 } i = i + 1 } return k }";
+        assert_eq!(live_delta(src), 0);
+        assert_eq!(int(src), Some(334));
     }
 
     #[test]

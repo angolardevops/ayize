@@ -320,6 +320,9 @@ const CORPUS: &[Case] = &[
     // io (efeito de SO) → fallback honesto.
     fb("import io\nfn main() { let r = io.read_to_string(\"/etc/hostname\")  print(r.is_ok()) }\n"),
     // ── `bytes` (AEP-0041 F4): o programa de conformance inteiro e as fronteiras de tipo ──
+    // temporários refcontados vivos através dos blocos que `?`, `&&`/`||`, `unwrap_or` e `match`
+    // abrem a meio da expressão, também na saída antecipada do `?`.
+    c(include_str!("../../../conformance/68-temporarios-entre-blocos.az")),
     c(include_str!("../../../conformance/67-bytes-nativo.az")),
     // closures que capturam `bytes`, também em worker threads.
     c("import parallel\nfn main() { let k = b\"-\"  let xs = [b\"a\", b\"b\"]  print(xs.map(fn(x) => k + x))  print(parallel.map(xs, fn(x) => x + k)) }\n"),
