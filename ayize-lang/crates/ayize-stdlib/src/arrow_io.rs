@@ -239,6 +239,241 @@ pub fn read_parquet(path: &str) -> Result<Frame, String> {
     Ok(Frame::new(names, cols))
 }
 
+// ── Em lotes (AEP-0035): `data.scan_parquet`/`scan_ipc` e `data.sink_parquet` ──────────────────
+
+use crate::scan::{project, FrameSource, TempTarget};
+use std::path::Path;
+
+/// A fonte de lotes de um ficheiro Parquet ou Arrow IPC: puxa um `RecordBatch` de cada vez e
+/// corta-o em lotes de no máximo `batch_rows` linhas.
+pub struct ArrowScan {
+    reader: Box<dyn Iterator<Item = Result<RecordBatch, arrow::error::ArrowError>>>,
+    pending: Option<(RecordBatch, usize)>,
+    batch_rows: usize,
+    columns: Option<Vec<String>>,
+    path: String,
+    batch: usize,
+}
+
+impl FrameSource for ArrowScan {
+    fn next_frame(&mut self) -> Result<Option<Frame>, String> {
+        loop {
+            if let Some((b, off)) = self.pending.take() {
+                if off < b.num_rows() {
+                    let len = (b.num_rows() - off).min(self.batch_rows);
+                    let part = b.slice(off, len);
+                    if off + len < b.num_rows() {
+                        self.pending = Some((b, off + len));
+                    }
+                    self.batch += 1;
+                    let f = batch_to_frame(&part)?;
+                    return project(f, self.columns.as_deref()).map(Some);
+                }
+            }
+            match self.reader.next() {
+                None => return Ok(None),
+                Some(Ok(b)) => self.pending = Some((b, 0)),
+                Some(Err(e)) => {
+                    return Err(err(
+                        Code::E0610,
+                        format!("scan: '{}' failed after batch {}: {e}", self.path, self.batch),
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// As posições de `columns` no esquema, ou um erro com as colunas que existem.
+fn column_indices(schema: &Schema, columns: &[String], path: &Path) -> Result<Vec<usize>, String> {
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    let mut idx = Vec::with_capacity(columns.len());
+    for c in columns {
+        match names.iter().position(|n| n == c) {
+            Some(i) => idx.push(i),
+            None => {
+                return Err(err(
+                    Code::E0533,
+                    format!("scan: no column `{c}` in '{}' (columns: {})", path.display(), names.join(", ")),
+                ))
+            }
+        }
+    }
+    idx.sort_unstable();
+    idx.dedup();
+    Ok(idx)
+}
+
+/// Abre um Parquet para ler em lotes. Só as `columns` pedidas são descodificadas (projecção nas
+/// colunas do ficheiro), e cada lote tem no máximo `batch_rows` linhas.
+pub fn open_parquet_scan(
+    path: &Path,
+    columns: Option<Vec<String>>,
+    batch_rows: usize,
+) -> Result<ArrowScan, String> {
+    let file = File::open(path).map_err(|e| io_err(format!("scan_parquet: '{}': {e}", path.display())))?;
+    let mut builder = ParquetRecordBatchReaderBuilder::try_new(file)
+        .map_err(|e| map_err(format!("scan_parquet: '{}': {e}", path.display())))?;
+    if let Some(cols) = &columns {
+        let idx = column_indices(builder.schema(), cols, path)?;
+        let mask = parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), idx);
+        builder = builder.with_projection(mask);
+    }
+    let reader = builder.with_batch_size(batch_rows).build().map_err(map_err)?;
+    Ok(ArrowScan {
+        reader: Box::new(reader),
+        pending: None,
+        batch_rows,
+        columns,
+        path: path.display().to_string(),
+        batch: 0,
+    })
+}
+
+/// Abre um ficheiro Arrow IPC (formato *file*, o `.arrow`/`.feather` v2) para ler em lotes.
+pub fn open_ipc_scan(
+    path: &Path,
+    columns: Option<Vec<String>>,
+    batch_rows: usize,
+) -> Result<ArrowScan, String> {
+    let file = File::open(path).map_err(|e| io_err(format!("scan_ipc: '{}': {e}", path.display())))?;
+    let probe = arrow::ipc::reader::FileReader::try_new_buffered(file, None)
+        .map_err(|e| map_err(format!("scan_ipc: '{}': {e}", path.display())))?;
+    let projection = match &columns {
+        Some(cols) => Some(column_indices(&probe.schema(), cols, path)?),
+        None => None,
+    };
+    drop(probe);
+    let file = File::open(path).map_err(|e| io_err(format!("scan_ipc: '{}': {e}", path.display())))?;
+    let reader = arrow::ipc::reader::FileReader::try_new_buffered(file, projection)
+        .map_err(|e| map_err(format!("scan_ipc: '{}': {e}", path.display())))?;
+    Ok(ArrowScan {
+        reader: Box::new(reader),
+        pending: None,
+        batch_rows,
+        columns,
+        path: path.display().to_string(),
+        batch: 0,
+    })
+}
+
+/// Escreve um `Frame` num ficheiro Arrow IPC (formato *file*). Usado nos testes e na doc.
+pub fn write_ipc(f: &Frame, path: &str) -> Result<(), String> {
+    let batch = frame_to_batch(f)?;
+    let file = File::create(path).map_err(io_err)?;
+    let mut w = arrow::ipc::writer::FileWriter::try_new(file, &batch.schema()).map_err(map_err)?;
+    w.write(&batch).map_err(map_err)?;
+    w.finish().map_err(map_err)?;
+    Ok(())
+}
+
+/// Um lote cabe na coluna do esquema `target` sem perder dados? Os casos aceites: o mesmo tipo,
+/// uma coluna só com nulls, int numa coluna float (como o `read_parquet` promove), e qualquer coisa
+/// numa coluna de texto (escrita como texto, sem perda).
+fn fits(target: &DataType, col: &[Cell]) -> bool {
+    let own = arrow_type(col);
+    own == *target
+        || col.iter().all(|c| matches!(c, Cell::Null))
+        || (*target == DataType::Float64 && own == DataType::Int64)
+        || *target == DataType::Utf8
+}
+
+/// `data.sink_parquet`: escreve lotes com o mesmo esquema num Parquet, à medida que chegam. O
+/// esquema vem do primeiro lote.
+pub struct ParquetSink {
+    target: Option<TempTarget>,
+    file: Option<File>,
+    writer: Option<ArrowWriter<File>>,
+    schema: Option<Arc<Schema>>,
+    row_group_rows: usize,
+    batch: usize,
+    rows: u64,
+}
+
+impl ParquetSink {
+    pub fn create(path: &str, row_group_rows: usize) -> Result<ParquetSink, String> {
+        let (target, file) = TempTarget::create(path)?;
+        Ok(ParquetSink {
+            target: Some(target),
+            file: Some(file),
+            writer: None,
+            schema: None,
+            row_group_rows,
+            batch: 0,
+            rows: 0,
+        })
+    }
+
+    pub fn write(&mut self, f: &Frame) -> Result<(), String> {
+        self.batch += 1;
+        let batch = match &self.schema {
+            None => {
+                let b = frame_to_batch(f)?;
+                let props = parquet::file::properties::WriterProperties::builder()
+                    .set_max_row_group_row_count(Some(self.row_group_rows))
+                    .build();
+                let file = self.file.take().ok_or_else(|| map_err("sink_parquet: already closed"))?;
+                self.writer = Some(ArrowWriter::try_new(file, b.schema(), Some(props)).map_err(map_err)?);
+                self.schema = Some(b.schema());
+                b
+            }
+            Some(schema) => {
+                let names: Vec<&String> = schema.fields().iter().map(|x| x.name()).collect();
+                if names.len() != f.names.len() || names.iter().zip(&f.names).any(|(a, b)| *a != b) {
+                    return Err(err(
+                        Code::E0562,
+                        format!(
+                            "sink_parquet: batch {} has columns [{}], the first batch had [{}]",
+                            self.batch,
+                            f.names.join(", "),
+                            names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+                        ),
+                    ));
+                }
+                let mut cols = Vec::with_capacity(f.ncols());
+                for (field, col) in schema.fields().iter().zip(&f.cols) {
+                    if !fits(field.data_type(), col) {
+                        return Err(err(
+                            Code::E0562,
+                            format!(
+                                "sink_parquet: in batch {}, column `{}` is {:?} but the first batch made it {:?} \
+                                 — fix its type for every batch (e.g. scan_csv(..., dtype: {{\"{}\": \"float\"}}))",
+                                self.batch,
+                                field.name(),
+                                arrow_type(col),
+                                field.data_type(),
+                                field.name()
+                            ),
+                        ));
+                    }
+                    cols.push(to_array(col, field.data_type()));
+                }
+                RecordBatch::try_new(schema.clone(), cols).map_err(map_err)?
+            }
+        };
+        self.writer
+            .as_mut()
+            .ok_or_else(|| map_err("sink_parquet: already closed"))?
+            .write(&batch)
+            .map_err(map_err)?;
+        self.rows += f.nrows() as u64;
+        Ok(())
+    }
+
+    /// Fecha e publica o ficheiro. Devolve o número de linhas escritas. Sem nenhum lote não há
+    /// esquema para escrever: erro, e o destino fica como estava.
+    pub fn finish(mut self) -> Result<u64, String> {
+        let w = self.writer.take().ok_or_else(|| {
+            err(Code::E0546, "sink_parquet: the iterator produced no batches, so there is no schema to write")
+        })?;
+        w.close().map_err(map_err)?;
+        if let Some(t) = self.target.take() {
+            t.commit()?;
+        }
+        Ok(self.rows)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +523,83 @@ mod tests {
         assert_eq!(g.names, vec!["a", "b"]);
         assert_eq!(g.nrows(), 0);
         let _ = std::fs::remove_file(p);
+    }
+
+    fn grande(n: i64) -> Frame {
+        Frame::new(
+            vec!["id".into(), "v".into()],
+            vec![(0..n).map(Cell::Int).collect(), (0..n).map(|i| Cell::Float(i as f64 / 2.0)).collect()],
+        )
+    }
+
+    #[test]
+    fn scan_parquet_em_lotes_com_colunas() {
+        let d = std::env::temp_dir().join(format!("ayize_scanpq_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.parquet");
+        write_parquet(&grande(10), p.to_str().unwrap()).unwrap();
+        let mut s = open_parquet_scan(&p, Some(vec!["v".into()]), 4).unwrap();
+        let mut sizes = Vec::new();
+        let mut sum = 0.0;
+        while let Some(f) = s.next_frame().unwrap() {
+            assert_eq!(f.names, vec!["v"]);
+            sizes.push(f.nrows());
+            sum += f.cols[0].iter().filter_map(Cell::as_f64).sum::<f64>();
+        }
+        assert_eq!(sizes, vec![4, 4, 2]);
+        assert_eq!(sum, 22.5);
+        let e = open_parquet_scan(&p, Some(vec!["x".into()]), 4).err().unwrap();
+        assert!(e.contains("no column `x`") && e.contains("id, v"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn scan_ipc_corta_os_lotes() {
+        let d = std::env::temp_dir().join(format!("ayize_scanipc_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.arrow");
+        write_ipc(&grande(7), p.to_str().unwrap()).unwrap();
+        let mut s = open_ipc_scan(&p, Some(vec!["id".into()]), 3).unwrap();
+        let mut got = Vec::new();
+        while let Some(f) = s.next_frame().unwrap() {
+            got.push(f.nrows());
+            assert_eq!(f.names, vec!["id"]);
+        }
+        assert_eq!(got, vec![3, 3, 1]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sink_parquet_ida_e_volta_e_tipos_que_divergem() {
+        let d = std::env::temp_dir().join(format!("ayize_sinkpq_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("o.parquet");
+        let mut sink = ParquetSink::create(p.to_str().unwrap(), 3).unwrap();
+        sink.write(&grande(5)).unwrap();
+        // int numa coluna float é aceite; a coluna `id` só com nulls também.
+        sink.write(&Frame::new(
+            vec!["id".into(), "v".into()],
+            vec![vec![Cell::Null], vec![Cell::Int(7)]],
+        ))
+        .unwrap();
+        assert_eq!(sink.finish().unwrap(), 6);
+        // row_group_rows = 3: 6 linhas → 2 row groups.
+        let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&p).unwrap()).unwrap();
+        assert_eq!(meta.metadata().num_row_groups(), 2);
+        let g = read_parquet(p.to_str().unwrap()).unwrap();
+        assert_eq!(g.nrows(), 6);
+        assert_eq!(g.column("v").unwrap()[5], Cell::Float(7.0));
+        assert_eq!(g.column("id").unwrap()[5], Cell::Null);
+
+        let q = d.join("bad.parquet");
+        let mut sink = ParquetSink::create(q.to_str().unwrap(), 3).unwrap();
+        sink.write(&grande(2)).unwrap();
+        let e = sink
+            .write(&Frame::new(vec!["id".into(), "v".into()], vec![vec![Cell::Float(1.5)], vec![Cell::Float(1.0)]]))
+            .unwrap_err();
+        assert!(e.contains("column `id` is Float64") && e.contains("Int64"), "{e}");
+        drop(sink);
+        assert!(!q.exists(), "a failed sink leaves no file");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

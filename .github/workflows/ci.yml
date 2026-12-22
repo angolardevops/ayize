@@ -49,6 +49,8 @@ jobs:
             flags: ""
           - label: sql
             flags: "--features sql"
+          - label: parquet
+            flags: "--features parquet"
           - label: gpu-wgpu
             # ayize-hal owns the wgpu backend; lint it directly (no system GPU needed
             # to type-check the kernels).
@@ -102,6 +104,8 @@ jobs:
             flags: ""
           - label: sql
             flags: "--features sql"
+          - label: parquet
+            flags: "--features parquet"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

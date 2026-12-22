@@ -1,0 +1,33 @@
+// AEP-0035: data.scan_csv / data.sink_csv — tabelas em lotes.
+import data
+import iter
+
+fn parte(i: int) {
+    let ids = iter.range(i * 5, i * 5 + 5).collect()
+    return data.from_cols({"id": ids, "nome": ids.map(fn(x) => "n${x}")})
+}
+
+fn main() {
+    // sink_csv: escreve os lotes à medida que chegam; devolve as linhas escritas.
+    print(data.sink_csv(iter.range(0, 4).map(parte), "/tmp/ayize_conf_64_a.csv"))
+    print(data.sink_csv([parte(10)], "/tmp/ayize_conf_64_b.csv"))
+
+    // scan_csv: um Iter de Frames com no máximo batch_rows linhas.
+    let tamanhos = data.scan_csv("/tmp/ayize_conf_64_a.csv", batch_rows: 6)
+        .map(fn(df) => df.nrows())
+        .collect()
+    print(tamanhos)
+
+    // columns: só essas colunas, por essa ordem.
+    let primeiro = data.scan_csv("/tmp/ayize_conf_64_a.csv", columns: ["nome"], batch_rows: 3).first()
+    print(primeiro.columns(), primeiro.nrows())
+
+    // um glob no nome do ficheiro lê os ficheiros por ordem alfabética.
+    let total = data.scan_csv("/tmp/ayize_conf_64_?.csv")
+        .map(fn(df) => df.col("id").sum())
+        .reduce(fn(a, b) => a + b)
+    print(total)
+
+    // preguiçoso: take(1) só lê o primeiro lote.
+    print(data.scan_csv("/tmp/ayize_conf_64_a.csv", batch_rows: 2).take(1).count())
+}

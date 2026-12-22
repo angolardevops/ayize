@@ -1581,7 +1581,43 @@ perdem zeros à esquerda nem dígitos.</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>Frame a partir de colunas (construção colunar)</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
+  <tr><td><code>data.scan_csv</code></td><td><code>(path, columns:, batch_rows:, + opções do read_csv) → Iter</code></td><td>lê CSV em lotes: um <code>Iter</code> preguiçoso de Frames com no máximo <code>batch_rows</code> linhas (por omissão 65 536)</td></tr>
+  <tr><td><code>data.scan_parquet</code> · <code>data.scan_ipc</code></td><td><code>(path, columns:, batch_rows:) → Iter</code></td><td>o mesmo para Parquet e Arrow IPC (feature <code>parquet</code>); só lê as colunas pedidas</td></tr>
+  <tr><td><code>data.sink_csv</code> · <code>data.sink_parquet</code></td><td><code>(it, path[, row_group_rows:]) → int</code></td><td>escreve um iterador (ou lista) de Frames à medida que chegam; devolve as linhas escritas</td></tr>
 </table>
+<h4 class="sub">Tabelas maiores do que a memória: <code>scan_*</code> e <code>sink_*</code></h4>
+<p>Os <code>scan_*</code> não lêem o ficheiro de uma vez: devolvem um <code>Iter</code> de
+<code>Frame</code>s, e cada lote só é lido quando o terminal (<code>collect</code>,
+<code>reduce</code>, <code>count</code>, um <code>sink_*</code>…) o pede. O <code>path</code> aceita
+um ficheiro ou um <em>glob</em> no nome (<code>dados/*.parquet</code>), lido por ordem alfabética;
+um glob sem ficheiros é um erro <code>E0536</code>. <code>columns:</code> lê só essas colunas, por
+essa ordem (uma coluna que não existe é <code>E0533</code> logo ao abrir).</p>
+<pre><code class="language-ayize">import data
+import iter
+
+fn parte(i: int) {
+    let ids = iter.range(i * 5, i * 5 + 5).collect()
+    return data.from_cols({"id": ids, "nome": ids.map(fn(x) =&gt; "n${x}")})
+}
+
+fn main() {
+    print(data.sink_csv(iter.range(0, 4).map(parte), "/tmp/partes.csv"))   // 20
+    let lotes = data.scan_csv("/tmp/partes.csv", batch_rows: 6)
+    print(lotes.map(fn(df) =&gt; df.nrows()).collect())                      // [6, 6, 6, 2]
+    print(data.scan_csv("/tmp/partes.csv", columns: ["id"])
+        .map(fn(df) =&gt; df.col("id").sum())
+        .reduce(fn(a, b) =&gt; a + b))                                        // 190.0
+}</code></pre>
+<p>Os <code>sink_*</code> pedem lotes com as mesmas colunas: um lote que diverge é um erro
+<code>E0562</code> que nomeia o lote, e o ficheiro de destino fica como estava (escreve-se num
+temporário ao lado, que só substitui o destino no fim). No <code>sink_parquet</code> o esquema é o
+do primeiro lote; um lote seguinte pode trazer <code>int</code> numa coluna <code>float</code> ou
+<code>nil</code>s, mas não outro tipo. No <code>scan_csv</code> os tipos inferem-se <strong>por
+lote</strong>: se uma coluna pode ter lotes só com números e outros com texto, fixa-a com
+<code>dtype:</code>. Um erro de leitura (ficheiro corrompido, linha mal formada) pára o terminal com
+o código e a linha ou o lote onde aconteceu, como o <code>read_parquet</code>.
+<code>where:</code> (saltar row groups pelas estatísticas) e <code>s3://</code> ainda não existem
+(AEP-0035 F3/F4).</p>
 <h4 class="sub">Métodos de <code>Dataset</code></h4>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>

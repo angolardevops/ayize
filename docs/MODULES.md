@@ -819,6 +819,9 @@ Mini-*DataFrame* colunar (`Frame`) + análise. `read_csv`/`from_csv` devolvem
 | `data.frame() -> Frame` | Frame vazio (zero colunas, zero linhas) |
 | `data.column(values: list) -> Column` | série tipada a partir de uma lista (mesmo tipo de `frame.col(...)`) |
 | `data.read_parquet(path) -> Result<Frame>` | lê Parquet (*feature* `parquet`) |
+| `data.scan_csv(path, columns:, batch_rows:, mode:, infer:, dtype:, na:) -> Iter` | lê CSV em lotes: um `Iter` preguiçoso de `Frame`s com no máximo `batch_rows` linhas (por omissão 65 536). `path` aceita um *glob* no nome do ficheiro. Os tipos inferem-se por lote (`dtype:` fixa-os) |
+| `data.scan_parquet(path, columns:, batch_rows:) -> Iter` · `data.scan_ipc(...)` | o mesmo para Parquet e Arrow IPC (*feature* `parquet`); só lê as colunas pedidas |
+| `data.sink_csv(it, path) -> int` · `data.sink_parquet(it, path, row_group_rows:) -> int` | escreve um iterador (ou lista) de `Frame`s com as mesmas colunas à medida que chegam; devolve as linhas escritas. Um lote que diverge é `E0562` e o destino fica como estava |
 
 **`Frame`** — `shape() -> [nrows, ncols]`, `nrows()`, `ncols()`,
 `columns() -> list[string]`, `schema() -> map`, `head(n?: int = 5)`,
