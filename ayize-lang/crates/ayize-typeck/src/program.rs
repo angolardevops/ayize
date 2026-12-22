@@ -23,7 +23,7 @@ use crate::check::{propagable, TypeEnv};
 use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, Ty};
 use ayize_lexer::Span;
-use ayize_parser::ast::{Block, Expr, Function, Program, SelectOp, Stmt};
+use ayize_parser::ast::{Block, Expr, Function, MatchArm, Pattern, Program, SelectOp, Stmt};
 use std::collections::{HashMap, HashSet};
 
 /// Um diagnóstico de tipo com código (estático), mensagem e o span (bytes) do
@@ -152,7 +152,7 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
         if !nominal_ok(&e.name) || taken.contains(e.name.as_str()) {
             continue;
         }
-        env.define_nominal(&e.name);
+        env.define_enum(&e.name, e.variants.iter().map(|v| (v.name.clone(), v.fields.len())).collect());
         for v in &e.variants {
             if variant_count.get(v.name.as_str()) == Some(&1) && !taken.contains(v.name.as_str()) {
                 env.define_ctor(&v.name, &e.name, v.fields.len());
@@ -511,6 +511,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
         match &s.node {
             // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
             Stmt::Let { name, ty, value, mutable, .. } => {
+                scan_matches(value, &scope, sp, out);
                 let mut inf = Infer::new();
                 let r = inf.check_let(ty.as_ref(), value, &scope);
                 let found = r.as_ref().ok().map(|t| inf.resolve(t));
@@ -549,6 +550,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 }
             }
             Stmt::Assign { name, value } => {
+                scan_matches(value, &scope, sp, out);
                 let mut inf = Infer::new();
                 let r = inf.check_expr(value, &scope);
                 if let (Ok(t), Some(decl)) = (&r, scope.mut_type(name)) {
@@ -580,7 +582,12 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 check_one(target, sp, &scope, out);
                 check_one(value, sp, &scope, out);
             }
-            Stmt::Return(e) => record(check_return(e.as_ref(), ret, &scope), sp, out),
+            Stmt::Return(e) => {
+                if let Some(e) = e {
+                    scan_matches(e, &scope, sp, out);
+                }
+                record(check_return(e.as_ref(), ret, &scope), sp, out)
+            }
             Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => check_one(e, sp, &scope, out),
             Stmt::Send { chan, value } => {
                 check_one(chan, sp, &scope, out);
@@ -641,6 +648,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
             Stmt::Loop { body } => check_block(body, &scope, ret, ctx, out),
             Stmt::Match { scrutinee, arms } => {
                 check_one(scrutinee, sp, &scope, out);
+                check_match(scrutinee, arms, &scope, sp, out);
                 for arm in arms {
                     let mut bound = HashSet::new();
                     collect_pattern_names(&arm.pattern, &mut bound);
@@ -826,8 +834,132 @@ fn span_of(sp: &Span) -> Option<Span> {
 }
 
 fn check_one(e: &Expr, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
+    scan_matches(e, env, sp, out);
     let mut inf = Infer::new();
     record(inf.check_expr(e, env), sp, out);
+}
+
+/// Procura `match` em expressão dentro de `e` e verifica-os com o escopo do statement.
+/// Não entra em blocos (closures, `if`/`match` em expressão): aí o escopo é outro, e
+/// este passe não o segue — sem diagnóstico em vez de um diagnóstico errado.
+fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
+    match e {
+        Expr::Match { scrutinee, arms } => {
+            scan_matches(scrutinee, env, sp, out);
+            check_match(scrutinee, arms, env, sp, out);
+        }
+        Expr::If { cond, .. } => scan_matches(cond, env, sp, out),
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+            scan_matches(expr, env, sp, out)
+        }
+        Expr::Binary { left, right, .. } => {
+            scan_matches(left, env, sp, out);
+            scan_matches(right, env, sp, out);
+        }
+        Expr::Call { callee, args } => {
+            scan_matches(callee, env, sp, out);
+            for a in args {
+                scan_matches(a.expr(), env, sp, out);
+            }
+        }
+        Expr::Index { base, index } => {
+            scan_matches(base, env, sp, out);
+            scan_matches(index, env, sp, out);
+        }
+        Expr::Field { base, .. } => scan_matches(base, env, sp, out),
+        Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
+            for it in items {
+                scan_matches(it, env, sp, out);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                scan_matches(k, env, sp, out);
+                scan_matches(v, env, sp, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                scan_matches(v, env, sp, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Exaustividade de um `match` sobre um enum conhecido (AEP-0039 F2). Alvo `Dyn`: nada
+/// (o runtime dá E0547 se nenhum braço casar).
+/// - um braço com uma variante que o enum não tem, ou com o nº de campos errado, nunca
+///   casa: erro E0515;
+/// - sem `_` nem ligação, variantes por cobrir: aviso W0025 (o programa corre enquanto
+///   essas variantes não chegarem ao `match`; a regra gradual não o deixa ser erro).
+fn check_match(scrutinee: &Expr, arms: &[MatchArm], env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
+    let mut inf = Infer::new();
+    let Ok(t) = inf.check_expr(scrutinee, env) else { return };
+    let t = inf.resolve(&t);
+    let Some((ename, variants)) = env.enum_of(&t) else { return };
+    let irrefutable = |p: &Pattern| matches!(p, Pattern::Wildcard | Pattern::Binding(_));
+    let mut catch_all = false;
+    let mut full: HashSet<&str> = HashSet::new();
+    let mut partial: HashSet<&str> = HashSet::new();
+    for arm in arms {
+        match &arm.pattern {
+            Pattern::Wildcard | Pattern::Binding(_) => catch_all = true,
+            Pattern::Ctor(n, args) => match variants.iter().find(|(v, _)| v == n) {
+                None => out.push(TypeDiag {
+                    code: "E0515",
+                    msg: format!(
+                        "`{n}` is not a variant of enum `{ename}`, so this arm never matches (variants: {})",
+                        variants.iter().map(|(v, a)| show_variant(v, *a)).collect::<Vec<_>>().join(", ")
+                    ),
+                    span: span_of(sp),
+                }),
+                Some((_, arity)) if *arity != args.len() => out.push(TypeDiag {
+                    code: "E0515",
+                    msg: format!(
+                        "variant `{n}` of enum `{ename}` has {arity} field(s), but the pattern has {}, so this arm never matches (use `{}`)",
+                        args.len(),
+                        show_variant(n, *arity)
+                    ),
+                    span: span_of(sp),
+                }),
+                Some(_) if args.iter().all(irrefutable) => {
+                    full.insert(n);
+                }
+                Some(_) => {
+                    partial.insert(n);
+                }
+            },
+            // Literais sobre um enum nunca casam, mas isso é da F3 (padrões tipados).
+            Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) => {}
+        }
+    }
+    if catch_all {
+        return;
+    }
+    let missing: Vec<String> = variants
+        .iter()
+        .filter(|(v, _)| !full.contains(v.as_str()))
+        .map(|(v, a)| {
+            let shown = show_variant(v, *a);
+            if partial.contains(v.as_str()) { format!("{shown} (only some payloads)") } else { shown }
+        })
+        .collect();
+    if !missing.is_empty() {
+        out.push(TypeDiag {
+            code: "W0025",
+            msg: format!(
+                "non-exhaustive match on enum `{ename}`: not covered: {} (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)",
+                missing.join(", ")
+            ),
+            span: span_of(sp),
+        });
+    }
+}
+
+/// `Vazio`, `Circulo(_)`, `Rect(_, _)`.
+fn show_variant(name: &str, arity: usize) -> String {
+    if arity == 0 { name.to_string() } else { format!("{name}({})", vec!["_"; arity].join(", ")) }
 }
 
 /// Converte um erro de tipo num diagnóstico ancorado ao span do statement corrente
@@ -1049,5 +1181,69 @@ mod tests {
         // `let x = nil` seguido de uma atribuição é o idioma "ainda sem valor".
         let src = "fn main() { let mut best = nil best = 3 return best + 1 }";
         assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    // ── AEP-0039 F2: exaustividade de `match` sobre enum ─────────────────────────
+
+    const COR: &str = "enum Cor { Vermelho, Verde, Azul } ";
+
+    #[test]
+    fn match_nao_exaustivo_e_aviso_com_as_variantes() {
+        let src = format!("{COR}fn f(c: Cor) -> int {{ return match c {{ Vermelho => 1 Verde => 2 }} }}");
+        let d = diags(&src);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code, "W0025");
+        assert!(d[0].is_warning());
+        assert!(d[0].msg.contains("not covered: Azul"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn match_exaustivo_ou_com_curinga_nao_avisa() {
+        let todas = format!("{COR}fn f(c: Cor) -> int {{ return match c {{ Vermelho => 1 Verde => 2 Azul => 3 }} }}");
+        let curinga = format!("{COR}fn f(c: Cor) -> int {{ return match c {{ Vermelho => 1 _ => 2 }} }}");
+        let ligacao = format!("{COR}fn f(c: Cor) -> int {{ match c {{ Vermelho => print(1) outra => print(outra) }} return 0 }}");
+        for src in [todas, curinga, ligacao] {
+            assert!(codes(&src).is_empty(), "{:?}", diags(&src));
+        }
+    }
+
+    #[test]
+    fn variante_inexistente_e_erro_e0515() {
+        let src = format!("{COR}fn main() {{ let c = Verde match c {{ Roxo => print(1) _ => print(2) }} }}");
+        let d = diags(&src);
+        assert_eq!(codes(&src), ["E0515"], "{d:?}");
+        assert!(d[0].msg.contains("`Roxo` is not a variant of enum `Cor`"), "{}", d[0].msg);
+        assert!(d[0].msg.contains("Vermelho, Verde, Azul"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn aridade_errada_no_padrao_e_erro_e0515() {
+        let src = "enum F { R(int, int), V } fn f(x: F) -> int { return match x { R(w) => w V => 0 } }";
+        let d = diags(src);
+        assert!(d.iter().any(|x| x.code == "E0515" && x.msg.contains("use `R(_, _)`")), "{d:?}");
+    }
+
+    #[test]
+    fn payload_refutavel_cobre_so_em_parte() {
+        let src = "enum F { L(int), V } fn f(x: F) -> int { return match x { L(0) => 0 V => 1 } }";
+        let d = diags(src);
+        assert_eq!(codes(src), ["W0025"], "{d:?}");
+        assert!(d[0].msg.contains("L(_) (only some payloads)"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn alvo_dinamico_fica_para_o_runtime() {
+        // `c` sem anotação é `Dyn`: como antes, E0547 em runtime se nenhum braço casar.
+        let src = format!("{COR}fn g(c) {{ match c {{ Vermelho => print(1) }} }}");
+        assert!(codes(&src).is_empty(), "{:?}", diags(&src));
+    }
+
+    #[test]
+    fn match_dentro_de_closure_nao_usa_o_escopo_de_fora() {
+        // O `c` da closure é o parâmetro dela (`Dyn`), não o `c` de fora (`Cor`).
+        let src = format!(
+            "{COR}fn main() {{ let c = Verde let f = fn(c) {{ return match c {{ Vermelho => 1 }} }} print(f(c)) }}"
+        );
+        assert!(codes(&src).is_empty(), "{:?}", diags(&src));
     }
 }

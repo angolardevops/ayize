@@ -1,0 +1,15 @@
+// `match` sobre um enum conhecido sem uma das variantes: AVISO W0025 com a lista (o
+// programa corre enquanto `Azul` não chegar ao `match`; a regra gradual do AEP-0039 não
+// deixa que vire erro na edição 2026).
+enum Cor { Vermelho, Verde, Azul }
+
+fn nome(c: Cor) -> string {
+    return match c {
+        Vermelho => "vermelho"
+        Verde => "verde"
+    }
+}
+
+fn main() {
+    print(nome(Verde))
+}

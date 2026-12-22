@@ -413,10 +413,10 @@ fn process(c: &mut Conn, handler: &Value, cfg: &Config, now: Instant) {
                 c.served += 1;
                 let keep = req.keep_alive() && c.served < MAX_REQUESTS_PER_CONN;
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    hsv::respond(handler, &req, &c.peer, false, &cfg.extra, keep)
+                    hsv::respond(handler, &req, &c.peer, false, &cfg.extra, &|| keep)
                 }));
                 match out {
-                    Ok(Some(bytes)) => c.out.extend_from_slice(&bytes),
+                    Ok(Some((bytes, _))) => c.out.extend_from_slice(&bytes),
                     Ok(None) => {
                         c.close_after_flush = true;
                         return;
@@ -796,6 +796,11 @@ mod tests {
              fn main() { http.serve(\"{addr}\", app, {\"workers\": 2, \"tls\": {\"cert\": \"a\", \"key\": \"b\"}})? }",
         );
         assert!(e.contains("does not support opts.tls"), "{e}");
+        let e = erro_ao_arrancar(
+            "import http\nimport context\nfn app(req) { return \"ok\" }\n\
+             fn main() { let c = context.background()  http.serve(\"{addr}\", app, {\"workers\": 2, \"ctx\": c})? }",
+        );
+        assert!(e.contains("does not support opts.ctx"), "{e}");
         let e = erro_ao_arrancar(
             "import http\nfn app(req) { return \"ok\" }\n\
              fn main() { http.serve(\"{addr}\", app, {\"workers\": 999})? }",

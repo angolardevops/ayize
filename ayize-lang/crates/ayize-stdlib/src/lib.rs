@@ -15,6 +15,7 @@ pub mod arrow_io;
 pub mod codes;
 pub mod complex;
 pub mod context;
+pub mod signal;
 pub mod crypto;
 pub mod csv;
 pub mod deque;

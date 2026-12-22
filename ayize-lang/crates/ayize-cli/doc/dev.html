@@ -396,6 +396,32 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   </div>
 </div>
 
+<h3 id="gc">Colector de ciclos <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/gc.rs</span></h3>
+<p>
+  Protótipo P-MEM-1 do AEP-0032 (fase F1), atrás de <code>AYIZE_GC=1</code>. É <em>trial deletion</em>
+  à CPython: a partir dos candidatos, descobre o subgrafo de contentores alcançável e calcula, para
+  cada nó, <code>strong_count − arestas internas</code>. Um nó com sobra tem um dono fora do subgrafo (a
+  stack de Rust, outra tarefa, um <code>Object</code> opaco) e está vivo; tudo o que ele alcança também.
+  O resto é lixo: os contentores mutáveis são esvaziados e o <code>Rc</code> liberta os ciclos.
+</p>
+<ul>
+  <li><strong>Candidatos:</strong> o alvo de uma mutação que guarda um valor não escalar
+  (<code>push</code>, <code>insert</code>, <code>extend</code>, <code>merge</code>, <code>set.add</code>,
+  <code>x[i] = v</code>, <code>s.f = v</code>, as formas <code>op=</code>, <code>let</code>/<code>=</code> num
+  escopo). Um contentor novo só aponta para valores mais velhos, por isso só uma mutação fecha um
+  ciclo. Os ganchos são <code>gc::tracks(&amp;v)</code> antes da mutação e
+  <code>gc::note_container</code>/<code>note_env</code> depois, sem empréstimos activos; sem a flag,
+  <code>tracks</code> é uma leitura de um atómico.</li>
+  <li><strong>Segurança:</strong> uma aresta que o colector não vê só pode reter de mais. Nunca se
+  explora o escopo global nem um <code>RefCell</code> emprestado, e só se esvazia com
+  <code>try_borrow_mut</code>. Os nós imutáveis (tuplo, <code>Result</code>, payload de enum) contam mas
+  nunca são tocados.</li>
+  <li><strong>Registo por thread do SO</strong> (o <code>Rc</code> não atravessa threads). As tarefas
+  na mesma thread seguram os seus valores pela stack: contam como externos.</li>
+  <li>Testes: <code>gc::tests</code> (stress de grafos aleatórios) e
+  <code>ayize-interp/tests/gc_cycles.rs</code> (bytes vivos por iteração, com um alocador contador).</li>
+</ul>
+
 <!-- ══════════════════════════════════════════════════════ SCHEDULER ══ -->
 <h2 id="sched">Scheduler M:N — concorrência CSP <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/sched.rs</span></h2>
 <p>
@@ -539,6 +565,54 @@ select {
   <code>Wait::External</code> viva não há shutdown em <code>pick_next() == None</code> — um push de
   fora pode reanimar o sistema (tarefas à espera de filas externas não contam como
   deadlocked). Ver <code>conc::queue_recv</code> + <code>conformance/12-queue-coop.az</code>.
+</div>
+
+<div class="note">
+  <strong>Temporizadores — <code>time.after</code> e <code>ctx.done()</code>:</strong> os
+  temporizadores vivem no próprio <code>Sched</code> (<code>timers: BTreeMap&lt;(Instant, seq), Timer&gt;</code>),
+  sob o mesmo lock, para o detector de deadlock os ver. Uma thread <code>ayize-timers</code> por
+  escalonador (lançada no primeiro <code>add_timer</code>) dorme num <code>Condvar</code> até ao prazo
+  mais próximo, aplica os que venceram por ordem (prazo, criação) — depositar os segundos que passaram ou
+  fechar o canal — e chama <code>kick</code>: se o token estava livre (<code>NOBODY</code>), entrega-o à
+  executável de menor id; se nenhuma ficou executável e nada externo resta, é deadlock.
+  <code>external_exists()</code> conta um temporizador só enquanto alguém além dele refere o canal
+  (<code>Arc::strong_count &gt; 1</code>): um <code>time.after</code> esquecido não esconde um deadlock.
+  O <code>cancel()</code> de um contexto fecha o canal de <code>done()</code> por um hook
+  (<code>Context::on_cancel</code>, com um <code>Weak&lt;Scheduler&gt;</code>) que chama
+  <code>close_from_outside</code>. O <code>Context</code> atravessa tarefas como
+  <code>OwnedValue::Ctx</code> (o <code>Arc</code> partilhado). No I/O, <code>net::with_ctx</code> lê em
+  fatias de 50 ms de timeout do socket e volta a olhar para o contexto entre fatias — igual em TCP, UDP
+  e TLS — e repõe no fim o timeout que o socket tinha. Ver <code>conformance/61-time-after-ctx.az</code>.
+</div>
+
+<div class="note">
+  <strong>Sinais e paragem limpa:</strong> <code>ayize_stdlib::signal</code> usa o "self-pipe trick": o
+  handler (instalado com <code>signal()</code>, semântica BSD) só faz <code>write</code> do número num pipe;
+  a thread <code>ayize-signals</code> lê-o e chama os subscritores. Um sinal sem subscritores vivos repõe
+  <code>SIG_DFL</code> e é levantado outra vez — por isso o segundo Ctrl-C depois de um
+  <code>context.with_signal</code> mata o processo. <code>os.signal</code> regista o canal em
+  <code>Sched::sources</code> (conta como espera externa enquanto alguém além do registo o referir e
+  estiver aberto) e um subscritor com <code>Weak</code> do escalonador e do canal que chama
+  <code>deliver_to</code>; o <code>done()</code> de um contexto de sinais entra nas <code>sources</code> com
+  máscara 0. No <code>http.serve</code>, o <code>accept</code> com contexto espera com <code>poll</code> em
+  fatias de 50 ms; <code>Watched</code> fecha uma ligação parada entre pedidos quando o contexto termina, sem
+  cortar um pedido a meio; <code>drain</code> espera pelas tarefas até <code>drain_ms</code>. Ver
+  <code>conformance/62-graceful-shutdown.az</code>.
+</div>
+
+<div class="note">
+  <strong>Cliente HTTP — pool e fim de resposta:</strong> <code>ayize_stdlib::http::request_full</code> já
+  não lê até o servidor fechar: <code>Framing</code> acompanha a resposta aos poucos
+  (<code>Content-Length</code>, <code>chunked</code> com trailers, sem corpo em <code>HEAD</code>/1xx/204/304)
+  e pára no fim. Uma resposta HTTP/1.1 com fim marcado e sem <code>Connection: close</code> devolve a
+  ligação ao pool global (<code>(tls, host, porta)</code> → até 4, 30 s, 64 destinos). Ao tirar uma do pool:
+  a regra do SSRF volta a correr sobre o IP guardado, e um <code>peek</code> não-bloqueante deita fora as
+  que o servidor fechou. A corrida que sobra (o servidor fecha no instante do pedido) aparece como
+  "nenhum byte de resposta" e repete-se uma vez numa ligação nova, só para métodos idempotentes. O
+  <code>ClientConfig</code> do rustls (o trust store do SO, ≈ 80–170 ms a carregar no macOS) fica num
+  <code>OnceLock</code>; as ligações do cliente ligam o <code>TCP_NODELAY</code> (≈ 110 ms a menos por
+  handshake TLS). Ver <code>pool_tests</code> em <code>http.rs</code> e
+  <code>conformance/63-http-client-pool.az</code>.
 </div>
 
 <!-- ══════════════════════════════════════════════════════ MIR ══ -->

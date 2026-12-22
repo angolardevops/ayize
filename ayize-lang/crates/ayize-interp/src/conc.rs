@@ -354,9 +354,15 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
                 None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
             }
         }
+        Value::Object { type_name, data } if type_name.as_str() == "Context" => {
+            match data.downcast_ref::<ayize_stdlib::context::Context>() {
+                Some(c) => OwnedValue::Ctx(c.clone()),
+                None => return Err(format!("{}: handle `Context` corrompido", Code::E0571.as_str())),
+            }
+        }
         other => {
             return Err(format!("{}: a value of type {} cannot cross a channel \
-                 (only int/float/bool/string/nil/list/tuple/map/channel/queue/socket)", Code::E0571.as_str(),
+                 (only int/float/bool/string/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
                 type_name(other)
             ))
         }
@@ -380,6 +386,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
         ))),
         OwnedValue::Chan(c) => Value::Channel(c),
         OwnedValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag), data: Rc::new(id) },
+        OwnedValue::Ctx(c) => Value::Object { type_name: Rc::new("Context".to_string()), data: Rc::new(c) },
     }
 }
 
@@ -407,6 +414,87 @@ fn queue_id(v: &Value) -> Option<usize> {
 
 pub fn make_chan(cap: usize) -> Result<Value, String> {
     with_ctx(|e| Value::Channel(e.ctx.chan(cap)))
+}
+
+/// `time.after(secs)`: um canal (capacidade 1) que recebe UMA vez, daqui a `secs`, os
+/// segundos que de facto passaram. É o temporizador do `select`:
+/// `select { case v = <- c: … case _ = <- time.after(1.0): … }`.
+pub fn time_after(after: std::time::Duration) -> Result<Value, String> {
+    let (sched, ch) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(1)))?;
+    sched.add_timer(after, ch.clone(), crate::sched::TimerAction::Elapsed(std::time::Instant::now()))?;
+    Ok(Value::Channel(ch))
+}
+
+/// `ctx.done()`: um canal que FECHA quando o contexto termina — por `cancel()` (de qualquer
+/// cópia, em qualquer tarefa) ou pelo prazo. É sempre o mesmo canal para o mesmo contexto,
+/// como no Go: um `select` num ciclo não cria (nem acumula) um canal por volta.
+pub fn ctx_done(c: &ayize_stdlib::context::Context) -> Result<Value, String> {
+    let (sched, fresh) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(0)))?;
+    let mut created = false;
+    let ch = c.done_slot(|| {
+        created = true;
+        Arc::new(fresh)
+    });
+    if created {
+        let id = ch.id();
+        if c.is_external() {
+            // Um sinal ainda o pode fechar: quem espera nele não está em deadlock.
+            sched.add_source((*ch).clone(), 0);
+        }
+        if c.is_done() {
+            sched.close_from_outside(id);
+        } else {
+            // O cancelamento fecha o canal. `Weak`: o contexto não segura o escalonador.
+            let w = Arc::downgrade(&sched);
+            c.on_cancel(move || {
+                if let Some(s) = w.upgrade() {
+                    s.close_from_outside(id);
+                }
+            });
+            if let Some(deadline) = c.deadline() {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                sched.add_timer(left, (*ch).clone(), crate::sched::TimerAction::Close)?;
+            }
+        }
+    }
+    Ok(Value::Channel((*ch).clone()))
+}
+
+/// `os.signal(names)`: um canal (buffer 8) que recebe o nome de cada sinal pedido que chega
+/// (`"INT"`, `"TERM"`, `"HUP"`). Enquanto alguém referir o canal, esses sinais deixam de
+/// terminar o processo; quando ninguém o referir, voltam a fazê-lo.
+pub fn os_signal(names: &[String]) -> Result<Value, String> {
+    use ayize_stdlib::signal::{self, Handled};
+    let mask = signal::mask_of(names).map_err(|e| crate::codes::err(Code::E0534, format!("os.signal: {e}")))?;
+    let (sched, ch) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(8)))?;
+    sched.add_source(ch.clone(), mask);
+    let (ws, wc) = (Arc::downgrade(&sched), ch.downgrade());
+    signal::subscribe(mask, move |sig| match (ws.upgrade(), wc.upgrade()) {
+        (Some(s), Some(c)) if s.deliver_to(&c, signal::name(sig)) => Handled::Keep,
+        _ => Handled::Gone,
+    })
+    .map_err(|e| crate::codes::err(Code::E0534, format!("os.signal: {e}")))?;
+    Ok(Value::Channel(ch))
+}
+
+/// `context.with_signal(names)`: um contexto que se cancela no primeiro dos sinais pedidos
+/// (como o `signal.NotifyContext` do Go). Depois disso, o próximo sinal volta a terminar o
+/// processo — um servidor preso a drenar ainda pára com um segundo Ctrl-C.
+pub fn context_with_signal(names: &[String]) -> Result<ayize_stdlib::context::Context, String> {
+    use ayize_stdlib::signal::{self, Handled};
+    let mask = signal::mask_of(names).map_err(|e| crate::codes::err(Code::E0534, format!("context.with_signal: {e}")))?;
+    let ctx = ayize_stdlib::context::Context::background();
+    ctx.mark_external();
+    let c = ctx.clone();
+    signal::subscribe(mask, move |_| {
+        if c.is_done() {
+            return Handled::Gone; // já cancelado por outra via: não consome este sinal
+        }
+        c.cancel();
+        Handled::Done
+    })
+    .map_err(|e| crate::codes::err(Code::E0534, format!("context.with_signal: {e}")))?;
+    Ok(ctx)
 }
 
 pub fn close(chan: &Value) -> Result<(), String> {
@@ -1254,5 +1342,116 @@ mod tests {
                    fn idle(c){ <- c } \
                    fn main(){ let c = chan()  spawn idle(c)  let d = chan(1)  d <- 1  <- d  spawn spin()  return 7 }";
         assert_eq!(run_int(src), 7);
+    }
+
+    // ── time.after e ctx.done() ──
+
+    /// Um temporizador acorda um `select` e NÃO é deadlock (a main só espera por ele). O
+    /// caso do canal que nunca recebe nada perde; repetido para apanhar corridas.
+    #[test]
+    fn time_after_acorda_um_select_sem_deadlock() {
+        let src = "import time \
+                   fn main(){ let c = chan() \
+                     select { case _ = <- c: { return 1 } case _ = <- time.after(0.01): { return 2 } } }";
+        for _ in 0..20 {
+            assert_eq!(run_int(src), 2);
+        }
+    }
+
+    /// O valor recebido são os segundos que passaram (>= o pedido).
+    #[test]
+    fn time_after_entrega_os_segundos_que_passaram() {
+        let v = crate::try_run("import time \n fn main(){ return <- time.after(0.02) }").unwrap();
+        match v {
+            Value::Float(x) => assert!((0.02..2.0).contains(&x), "{x}"),
+            v => panic!("expected float, got {v:?}"),
+        }
+    }
+
+    /// Um temporizador cujo canal já ninguém refere não esconde um deadlock: é detectado
+    /// logo, não daqui a 60 s.
+    #[test]
+    fn temporizador_sem_ninguem_nao_esconde_deadlock() {
+        let t0 = std::time::Instant::now();
+        let e = crate::try_run("import time \n fn main(){ time.after(60.0) \n let c = chan() \n return <- c }").unwrap_err();
+        assert!(e.contains("E0576"), "{e}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{:?}", t0.elapsed());
+    }
+
+    /// `ctx.done()`: fecha pelo prazo; fecha pelo `cancel()` noutra tarefa (o contexto
+    /// atravessa o `spawn` a partilhar o estado); e é sempre o mesmo canal.
+    #[test]
+    fn ctx_done_prazo_cancel_e_mesmo_canal() {
+        let prazo = "import context \
+                     fn main(){ let c = context.with_timeout(0.02)  let v = <- c.done()  return [v, c.err()] }";
+        let v = crate::try_run(prazo).unwrap();
+        assert_eq!(crate::value::display(&v), "[nil, context deadline exceeded]");
+        let cancel = "import context \
+                      fn w(ctx, out){ let _v = <- ctx.done()  out <- ctx.err() } \
+                      fn main(){ let ctx = context.background()  let out = chan(1) \
+                        spawn w(ctx, out)  ctx.cancel()  return <- out }";
+        for _ in 0..20 {
+            assert_eq!(crate::value::display(&crate::try_run(cancel).unwrap()), "context cancelled");
+        }
+        // Um contexto também atravessa um canal.
+        let por_canal = "import context \
+                         fn w(ch){ let ctx = <- ch  ctx.cancel() } \
+                         fn main(){ let ctx = context.background()  let ch = chan(1) \
+                           spawn w(ch)  ch <- ctx  let _v = <- ctx.done()  return ctx.err() }";
+        assert_eq!(crate::value::display(&crate::try_run(por_canal).unwrap()), "context cancelled");
+    }
+
+    /// Um contexto cancelado sem ninguém à espera e uma main bloqueada para sempre: é
+    /// deadlock (o `ctx.done()` não conta como fonte externa — só um temporizador conta).
+    #[test]
+    fn ctx_done_sem_prazo_nao_esconde_deadlock() {
+        let e = crate::try_run("import context \n fn main(){ let c = context.background()  let _v = <- c.done()  return 0 }").unwrap_err();
+        assert!(e.contains("E0576"), "{e}");
+    }
+
+    // ── sinais ──
+
+    /// `os.signal`: um sinal levantado no processo chega ao canal; esperar por ele não é
+    /// deadlock. HUP (não INT): um Ctrl-C a meio dos testes continua a parar o `cargo test`.
+    #[test]
+    #[cfg(unix)]
+    fn os_signal_entrega_o_nome_e_nao_e_deadlock() {
+        // Um subscritor permanente primeiro: um HUP que chegue antes de o programa subscrever
+        // não pode terminar o processo de testes.
+        ayize_stdlib::signal::subscribe(1 << 1, |_| ayize_stdlib::signal::Handled::Keep).unwrap();
+        let fim = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let f = fim.clone();
+        let raiser = std::thread::spawn(move || {
+            extern "C" {
+                fn raise(sig: i32) -> i32;
+            }
+            while !f.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                // SAFETY: há um handler do SIGHUP instalado (acima): o sinal não termina o processo.
+                unsafe {
+                    raise(1);
+                }
+            }
+        });
+        let r = crate::try_run("import os \n fn main(){ let s = os.signal(\"HUP\")  return <- s }");
+        fim.store(true, std::sync::atomic::Ordering::SeqCst);
+        raiser.join().unwrap();
+        assert_eq!(crate::value::display(&r.unwrap()), "HUP");
+    }
+
+    /// Esperar no `done()` de um contexto de sinais não é deadlock (o sinal ainda pode vir);
+    /// e os nomes inválidos são um erro com os válidos.
+    #[test]
+    fn with_signal_e_nomes_invalidos() {
+        let v = crate::try_run(
+            "import context \n fn main(){ let c = context.with_signal(\"TERM\") \
+             select { case _ = <- c.done(): { return 1 } default: { return [c.is_done(), c.err()] } } }",
+        )
+        .unwrap();
+        assert_eq!(crate::value::display(&v), "[false, nil]");
+        let e = crate::try_run("import os \n fn main(){ os.signal(\"KILL\") }").unwrap_err();
+        assert!(e.contains("unknown signal `KILL`") && e.contains("INT, TERM, HUP"), "{e}");
+        let e = crate::try_run("import os \n fn main(){ os.signal() }").unwrap_err();
+        assert!(e.contains("at least one signal"), "{e}");
     }
 }

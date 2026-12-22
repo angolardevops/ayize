@@ -434,6 +434,7 @@ Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
 |---|---|
 | `time.unix_secs() -> int` · `time.unix_millis() -> int` | tempo UNIX (segundos / milissegundos) |
 | `time.sleep(secs: number) -> nil` | suspende a execução |
+| `time.after(secs: number \| Duration) -> chan` | canal que recebe uma vez, ao fim de `secs`, os segundos que passaram (o timeout de um `select`) |
 | `time.civil(unix: int) -> map` | decompõe em `{year, month, day, hour, minute, second, weekday}` (UTC) |
 | `time.timestamp(y, mo, d, [h, mi, s]) -> int` | compõe um timestamp UNIX (UTC) |
 | `time.iso8601(unix: int) -> string` | formata como `YYYY-MM-DDTHH:MM:SSZ` |
@@ -580,6 +581,7 @@ Variáveis de ambiente, argumentos, directoria actual e subprocessos.
 | `os.cwd() -> Result<string>` | directoria de trabalho actual |
 | `os.exec(cmd: string, args?: list[string], timeout?: float) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}`; com `timeout` (segundos) mata o processo e devolve erro se exceder |
 | `os.exit(code?: int) -> nunca` | termina o processo (0 = sucesso) |
+| `os.signal(names...: string) -> chan` | canal que recebe o nome de cada sinal pedido (`"INT"`, `"TERM"`, `"HUP"`; só Unix); enquanto alguém guardar o canal, esses sinais não terminam o processo |
 
 ### `flags`
 Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
@@ -658,7 +660,15 @@ Contextos com cancelamento e prazo; cópias partilham o estado (cancelar um canc
 | `context.with_timeout(secs: number) -> Context` | fica "done" após `secs` segundos |
 
 **`Context`** — `cancel() -> nil`, `is_done() -> bool`,
-`err() -> string?` (`"context cancelled"`/`"context deadline exceeded"`, ou `nil`).
+`err() -> string?` (`"context cancelled"`/`"context deadline exceeded"`, ou `nil`),
+`done() -> chan` (fecha quando o contexto termina; é sempre o mesmo canal, para um `select`).
+Um contexto atravessa `spawn` e canais a partilhar o estado. O I/O de rede aceita-o:
+`net.dial(addr, ctx)`, `TcpListener.accept(ctx)`, `TcpStream.recv(max, ctx)`,
+`TcpStream.send(bytes, ctx)`, `UdpSocket.recv(max, ctx)`, `http.*` com `opts.ctx` e o
+`http.serve` com `opts.ctx` (paragem limpa). Um contexto que termina pára a espera com `Err` (o
+cancelamento chega em até 50 ms); a ligação continua utilizável.
+`context.with_signal(names...)` dá um contexto que se cancela no primeiro desses sinais (só Unix);
+depois disso, um segundo sinal termina o processo.
 
 Exemplo: [`examples/stdlib/errors_context.az`](../ayize-lang/examples/stdlib/errors_context.az).
 
@@ -670,7 +680,7 @@ Sockets TCP/UDP — a camada primitiva sob o `http`. **Segurança:** sockets cru
 
 | Função | Descrição |
 |---|---|
-| `net.dial(addr: string) -> Result<TcpStream>` | liga-se a um endereço TCP (cliente) |
+| `net.dial(addr: string, ctx?: Context) -> Result<TcpStream>` | liga-se a um endereço TCP (cliente) |
 | `net.listen(addr: string) -> Result<TcpListener>` | escuta TCP (`addr:0` = porta efémera) |
 | `net.udp_bind(addr: string) -> Result<UdpSocket>` | cria um socket UDP |
 
@@ -678,18 +688,18 @@ Os sockets são **handles** (id num registo global) — atravessam goroutines (`
 filas (`queue`) e workers `parallel.map` por valor, para construir servidores e sistemas
 de rede.
 
-**`TcpStream`** — `send(bytes) -> Result<nil>`, `recv(max) -> Result<list[int]>` (vazio =
+**`TcpStream`** — `send(bytes) -> Result<nil>`, `recv(max, ctx?) -> Result<list[int]>` (vazio =
 fechado), `local_addr()`/`peer_addr() -> Result<string>`, `set_nodelay(on?: bool)`
 (TCP_NODELAY, latência), `set_timeout(ms: int)` (0 = sem timeout), `close()`.
 **`TcpListener`** — `accept() -> Result<(TcpStream, string)>` (stream + endereço do par;
 bloqueante), `local_addr() -> Result<string>` (resolve a porta efémera de `:0`), `close()`.
-**`UdpSocket`** — `send_to(bytes, addr) -> Result<int>`, `recv(max) -> Result<(list[int],
+**`UdpSocket`** — `send_to(bytes, addr) -> Result<int>`, `recv(max, ctx?) -> Result<(list[int],
 string)>` (dados, origem), `local_addr()`, `set_timeout(ms)`, `close()`.
 
-> **Nota (concorrência cooperativa):** uma chamada **bloqueante** (`accept`/`recv`) numa
-> goroutine bloqueia o escalonador (modelo cooperativo). Um servidor com cliente no
-> **mesmo** processo deve usar `set_timeout` (sondagem) ou correr cliente/servidor em
-> processos separados; entre processos, o accept-loop funciona normalmente.
+> **Nota (concorrência cooperativa):** uma chamada **bloqueante** (`accept`/`recv`/`dial`)
+> liberta o escalonador enquanto espera: as outras tarefas continuam a correr, por isso um
+> servidor e o seu cliente podem viver no mesmo processo. Para limitar a espera, usa
+> `set_timeout` ou um `Context` (`recv(max, ctx)`).
 
 ### `http`
 Cliente HTTP e servidor mínimo, seguros por defeito.
@@ -698,11 +708,17 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 |---|---|
 | `http.get(url, opts?) -> Result<map>` | GET → `{status, headers, body, bytes, ok}` |
 | `http.post(url, body: string \| bytes, opts?) -> Result<map>` | POST (string → `application/json`, bytes → `application/octet-stream`) |
-| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string]}` (estrito: chave desconhecida = erro) |
+| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string], ctx: Context}` (estrito: chave desconhecida = erro) |
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
+
+> **Ligações reutilizadas:** o cliente guarda as ligações paradas (até 4 por esquema+host+porta,
+> 30 s) e usa-as nos pedidos seguintes ao mesmo destino — num pedido HTTPS a um site público
+> (RTT ≈ 90 ms), ≈ 100 ms em vez de ≈ 500 ms. A configuração TLS (o trust store do SO) carrega
+> uma vez por processo. Uma ligação reutilizada volta a passar pela defesa SSRF; um pedido
+> idempotente repete-se uma vez se o servidor a tinha fechado, um `POST` não.
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
 | `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
-| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls}`, com `tls = {cert, key}` (PEM) para HTTPS |
+| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms}`, com `tls = {cert, key}` (PEM) para HTTPS; com `ctx`, quando o contexto termina deixa de aceitar, fecha as ligações paradas, deixa acabar os pedidos a meio (até `drain_ms`, 10 s) e devolve `Ok(nil)` |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
 e tecto de corpo. A excepção à SSRF é explícita e por host: `opts.allow_hosts` (`"svc.internal"`,
