@@ -189,7 +189,7 @@ pub(crate) fn method(b: &Bytes, name: &str, args: &[Value]) -> Result<Value, Str
 }
 
 /// `b[a..c]`/`b[a..=c]`: estrito.
-pub(crate) fn index_range(b: &Bytes, a: i64, end: i64, inclusive: bool) -> Result<Value, String> {
+pub fn index_range(b: &Bytes, a: i64, end: i64, inclusive: bool) -> Result<Value, String> {
     let to = if inclusive { end.checked_add(1) } else { Some(end) };
     let r = match (usize::try_from(a), to.map(usize::try_from)) {
         (Ok(x), Some(Ok(y))) => b.slice(x, y),

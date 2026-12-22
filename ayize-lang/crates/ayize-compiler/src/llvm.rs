@@ -260,6 +260,8 @@ fn error_site(inst: &Inst, aot: bool) -> ErrorSite {
         | Inst::TupleMake { .. }
         | Inst::TupleExtract { .. }
         | Inst::StrConst(_)
+        | Inst::BytesConst(_)
+        | Inst::BytesLen { .. }
         | Inst::StrConcat { .. }
         | Inst::StrEq { .. }
         | Inst::ToStr { .. }
@@ -855,6 +857,27 @@ impl<'ctx> Codegen<'ctx> {
                     .left()?;
                 some(s)
             }
+            Inst::BytesConst(data) => {
+                let ptr = self.global_bytes(data, "byteslit")?;
+                let len = self.ctx.i64_type().const_int(data.len() as u64, false);
+                some(self.call_rt("ayize_rt_bytes_from", &[ptr.into(), len.into()])?)
+            }
+            Inst::BytesLen { bytes } => {
+                let b = self.val(values, *bytes)?;
+                some(self.call_rt("ayize_rt_bytes_len", &[b.into()])?)
+            }
+            Inst::BytesGet { bytes, index } => {
+                let b = self.val(values, *bytes)?;
+                let i = self.val(values, *index)?;
+                some(self.call_rt("ayize_rt_bytes_get", &[b.into(), i.into()])?)
+            }
+            Inst::BytesSlice { bytes, start, end, inclusive } => {
+                let b = self.val(values, *bytes)?;
+                let from = self.val(values, *start)?;
+                let to = self.val(values, *end)?;
+                let incl = self.ctx.i8_type().const_int(u64::from(*inclusive), false);
+                some(self.call_rt("ayize_rt_bytes_slice", &[b.into(), from.into(), to.into(), incl.into()])?)
+            }
             Inst::StrConcat { lhs, rhs } => {
                 let a = self.val(values, *lhs)?;
                 let b = self.val(values, *rhs)?;
@@ -1068,6 +1091,7 @@ impl<'ctx> Codegen<'ctx> {
                     Ty::F64 => "ayize_rt_box_float",
                     Ty::Bool => "ayize_rt_box_bool",
                     Ty::Str => "ayize_rt_box_str",
+                    Ty::Bytes => "ayize_rt_box_object",
                     Ty::List(_) => "ayize_rt_box_list",
                     _ => return None,
                 };
@@ -1107,6 +1131,7 @@ impl<'ctx> Codegen<'ctx> {
                     Ty::F64 => "ayize_rt_unbox_float",
                     Ty::Bool => "ayize_rt_unbox_bool",
                     Ty::Str => "ayize_rt_unbox_str",
+                    Ty::Bytes => "ayize_rt_unbox_bytes",
                     Ty::List(_) => "ayize_rt_unbox_list",
                     _ => return None,
                 };
@@ -2077,6 +2102,16 @@ impl<'ctx> Codegen<'ctx> {
             .ok()?
             .into_struct_value();
         Some(agg.into())
+    }
+
+    /// Chama uma função do runtime que devolve um valor.
+    fn call_rt(
+        &self,
+        name: &str,
+        args: &[inkwell::values::BasicMetadataValueEnum<'ctx>],
+    ) -> Option<BasicValueEnum<'ctx>> {
+        let f = self.module.get_function(name)?;
+        self.builder.build_call(f, args, "rt").ok()?.try_as_basic_value().left()
     }
 
     /// Emite uma chamada a `ayize_rt_retain(obj)` (incrementa a contagem de referências).
@@ -3126,14 +3161,26 @@ impl<'ctx> Codegen<'ctx> {
     }
 }
 
-/// `true` se a MIR contém alguma chamada à stdlib pela ponte (`StdCall`/`StdMethod`, AEP-0022) —
+/// `true` se a MIR contém alguma chamada à stdlib pela ponte (`StdCall`/`StdMethod`, AEP-0022) ou cria,
+/// lê ou desembrulha um `bytes`, que vive na ponte —
 /// o que decide se o AOT liga `libayize_rt_std.a` (grande) em vez de `libayize_rt.a` (pequena).
 fn mir_uses_stdlib(mir: &MirProgram) -> bool {
     mir.functions.iter().any(|f| {
         f.blocks.iter().any(|b| {
             b.insts
                 .iter()
-                .any(|i| matches!(i, Inst::StdCall { .. } | Inst::StdMethod { .. }))
+                .any(|i| {
+                    matches!(
+                        i,
+                        Inst::StdCall { .. }
+                            | Inst::StdMethod { .. }
+                            | Inst::BytesConst(_)
+                            | Inst::BytesLen { .. }
+                            | Inst::BytesGet { .. }
+                            | Inst::BytesSlice { .. }
+                            | Inst::Unbox { to_ty: Ty::Bytes, .. }
+                    )
+                })
         })
     })
 }
@@ -3264,6 +3311,12 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_call", ayize_rt_std::ayize_rt_call as *const () as usize),
         ("ayize_rt_method", ayize_rt_std::ayize_rt_method as *const () as usize),
         ("ayize_rt_std_init", ayize_rt_std::ayize_rt_std_init as *const () as usize),
+        ("ayize_rt_box_object", ayize_rt::ayize_rt_box_object as *const () as usize),
+        ("ayize_rt_bytes_from", ayize_rt_std::ayize_rt_bytes_from as *const () as usize),
+        ("ayize_rt_unbox_bytes", ayize_rt_std::ayize_rt_unbox_bytes as *const () as usize),
+        ("ayize_rt_bytes_len", ayize_rt_std::ayize_rt_bytes_len as *const () as usize),
+        ("ayize_rt_bytes_get", ayize_rt_std::ayize_rt_bytes_get as *const () as usize),
+        ("ayize_rt_bytes_slice", ayize_rt_std::ayize_rt_bytes_slice as *const () as usize),
         ("ayize_rt_scalar_list_to_dyn", ayize_rt::ayize_rt_scalar_list_to_dyn as *const () as usize),
     ];
     for (name, addr) in table {
@@ -3484,6 +3537,13 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     // ── Ponte da stdlib (AEP-0022 Fase 2) ──
     // ayize_rt_std_init() — regista os callbacks da ponte (Display de Objects) no arranque.
     decl("ayize_rt_std_init", void.fn_type(&[], false));
+    // ── `bytes` (AEP-0041 F4): um `bytes` é o ponteiro da sua `AyObject` ──
+    decl("ayize_rt_box_object", ayv.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_bytes_from", ptr.fn_type(&[ptr.into(), i64t.into()], false));
+    decl("ayize_rt_unbox_bytes", ptr.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_bytes_len", i64t.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_bytes_get", i64t.fn_type(&[ptr.into(), i64t.into()], false));
+    decl("ayize_rt_bytes_slice", ptr.fn_type(&[ptr.into(), i64t.into(), i64t.into(), i8t.into()], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -3495,6 +3555,8 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
 fn inst_owns_ref(mir: &MirProgram, inst: &Inst) -> bool {
     match inst {
         Inst::StrConst(_)
+        | Inst::BytesConst(_)
+        | Inst::BytesSlice { .. }
         | Inst::StrConcat { .. }
         | Inst::ToStr { .. }
         | Inst::ListNew { .. }
@@ -3596,7 +3658,7 @@ fn llvm_ty<'ctx>(
         Ty::I64 | Ty::F64 | Ty::Bool => scalar_llvm_ty(ctx, t),
         // A `AyStr`/`AyList` é opaca para o codegen — só um ponteiro que se passa aos
         // `ayize_rt_*`. Structs/tuplos também circulam por ponteiro.
-        Ty::Str | Ty::List(_) | Ty::Struct(_) | Ty::Tuple(_) => {
+        Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Struct(_) | Ty::Tuple(_) => {
             Some(ctx.ptr_type(AddressSpace::default()).into())
         }
         // valor dinâmico → o agregado `AyValue` (passado/guardado por valor).
@@ -3614,7 +3676,7 @@ fn llvm_ty<'ctx>(
 /// refcontados (vivem numa `alloca` por valor).
 fn is_ref_ty(mir: &MirProgram, ty: &Ty) -> bool {
     match ty {
-        Ty::Str | Ty::List(_) | Ty::Dynamic => true,
+        Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Dynamic => true,
         Ty::Struct(idx) => mir.structs[*idx as usize].is_heap(),
         _ => false,
     }

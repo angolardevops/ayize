@@ -57,6 +57,7 @@ pub fn is_value_pure_fn(module: &str, func: &str) -> bool {
         "sample" => &[
             "argmax", "softmax", "top_k", "top_p", "multinomial", "repetition_penalty",
         ],
+        "bytes" => &["from"],
         _ => return false,
     };
     allowed.contains(&func)
@@ -125,6 +126,7 @@ pub fn is_effect_fn(module: &str, func: &str) -> bool {
             "append",
             "read_line",
         ],
+        "bytes" => &["read"],
         // ── fs: metadados/listagem/manipulação do sistema de ficheiros ────────────
         "fs" => &[
             "exists",
@@ -196,6 +198,8 @@ pub fn is_object_fn(module: &str, func: &str) -> bool {
         // `frame()`/`column(list)`. Os construtores por IO (`from_csv`/`read_parquet`) ficam de fora
         // (Fase 4 IO). Devolvem um Object nu (falha → erro de runtime, não Result). AEP-0023 f3.
         "data" => &["from_rows", "from_cols", "frame", "column"],
+        // o `BytesBuilder` (AEP-0041): push/extend/len/build.
+        "bytes" => &["builder"],
         _ => return false,
     };
     allowed.contains(&func)
@@ -218,6 +222,7 @@ pub fn fn_returns_object(module: &str, func: &str) -> bool {
             | ("complex", "new" | "i")
             // regex.new → Result<Regex>; random.Rng → Rng nu.
             | ("random", "Rng")
+            | ("bytes", "builder")
             // data: from_rows/from_cols/frame/column devolvem um Frame/Column nu (falha → erro de
             // runtime, não Result) → marca Object p/ encadear `.group_by(...)`/`.select(...)`. AEP-0023 f3.
             | ("data", "from_rows" | "from_cols" | "frame" | "column")
@@ -281,8 +286,23 @@ pub fn str_method_ret(method: &str) -> Option<&'static str> {
         "contains" | "starts_with" | "ends_with" | "is_empty" => "bool",
         // → list (elementos dinâmicos: strings/ints)
         "bytes" | "split" | "chars" | "lines" => "list",
+        "to_bytes" => "bytes",
         // → Result (mantém-se Dynamic; o `?`/`unwrap`/`is_ok` trata-o)
         "to_int" | "to_float" => "dynamic",
+        _ => return None,
+    })
+}
+
+/// O tipo de retorno de um método de `bytes` (AEP-0041), com os nomes de [`str_method_ret`]. `None` = não
+/// é um método de `bytes`. O `len` tem uma instrução própria (`BytesLen`).
+pub fn bytes_method_ret(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "slice" | "copy" => "bytes",
+        "contains" | "starts_with" | "ends_with" | "is_empty" => "bool",
+        "index_of" => "int",
+        "to_list" => "list",
+        "hex" | "base64" => "str",
+        "to_str" => "dynamic", // Result<string>
         _ => return None,
     })
 }

@@ -2910,6 +2910,12 @@ fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
     }
 }
 
+/// O `apply_binop` para a ponte do backend nativo: um operador sobre valores que o runtime nativo só
+/// conhece como objectos opacos (`bytes`, tensores) é o MESMO do interpretador.
+pub fn dispatch_binop(op: &BinOp, l: Value, r: Value) -> Result<Value, String> {
+    apply_binop(op, l, r).map_err(|c| c.into_message())
+}
+
 fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
     use Value::*;
     match (&l, &r) {

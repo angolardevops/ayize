@@ -408,6 +408,7 @@ name = "ayize-rt-std"
 version = "0.43.0"
 dependencies = [
  "ayize-interp",
+ "ayize-parser",
  "ayize-rt",
  "ayize-stdlib",
 ]
