@@ -353,6 +353,7 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | `E0579` | aridade errada num construtor de enum | usa o nº certo de campos |
 | `E0580` | `return`/`break`/`continue` num ramo de `if`/`match` usado como expressão | usa `if`/`match` como statement |
 | `E0582` | `recv_ok` espera um canal | passa um canal |
+| `E0584` | `ayize test --leaks`: o teste passou mas deixou contentores em ciclos (inalcançáveis; só o colector os liberta) | parte o ciclo (p.ex. `n.next = nil` no fim) ou guarda a closure fora do escopo que ela captura |
 
 ## Avisos
 

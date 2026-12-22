@@ -20,7 +20,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "onnx", "os", "parallel", "path", "quant",
-    "queue", "rag", "random", "regex", "retry", "sample", "sci", "serve", "spm", "sql",
+    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
     "agent",
     // Test framework
@@ -46,9 +46,9 @@ pub fn module_catalog() -> Vec<(String, Vec<String>)> {
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
-        // AEP-0032 F1 (protótipo P-MEM-1): só existe com `AYIZE_GC=1`. Fora de `MODULE_NAMES`
-        // de propósito — é experimental, e sem a flag `import runtime` continua a ser E0426.
-        "runtime" if crate::gc::enabled() => Some(module("runtime", &[("gc", runtime_gc)])),
+        // AEP-0032 F2: o colector de ciclos e as estatísticas de memória. O AEP-0033 junta a
+        // `runtime.stats()` as chaves das tarefas.
+        "runtime" => Some(module("runtime", &[("gc", runtime_gc), ("stats", runtime_stats)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "context" => Some(module(
             "context",
@@ -533,6 +533,13 @@ const NATIVE_DATA_TYPES: &[&str] = &[
 /// sempre fora do token (como `gpt.train`), excepto se os argumentos puderem chamar `.az`.
 const MODEL_HEAVY_METHODS: &[&str] = &["generate", "generate_text", "chat", "features"];
 
+/// Colector de ciclos (AEP-0032): um `deque`/`heap` acabou de guardar um contentor.
+fn gc_note_object(track: bool, type_name: &str, data: &Rc<dyn std::any::Any>) {
+    if track {
+        crate::gc::note_container(&Value::Object { type_name: Rc::new(type_name.to_string()), data: data.clone() });
+    }
+}
+
 pub fn call_method(
     type_name: &str,
     method: &str,
@@ -575,9 +582,9 @@ fn call_method_inner(
         }
         "Error" => data.downcast_ref::<ayize_stdlib::error::Error>().map(|e| error_method(e, method, args)),
         "Context" => data.downcast_ref::<ayize_stdlib::context::Context>().map(|c| ctx_method(c, method, args)),
-        "TcpStream" => data.downcast_ref::<usize>().map(|id| tcp_method(*id, method, args)),
-        "TcpListener" => data.downcast_ref::<usize>().map(|id| tcp_listener_method(*id, method, args)),
-        "UdpSocket" => data.downcast_ref::<usize>().map(|id| udp_method(*id, method, args)),
+        "TcpStream" => sock_ref(data).map(|s| tcp_method(s.id(), method, args)),
+        "TcpListener" => sock_ref(data).map(|s| tcp_listener_method(s.id(), method, args)),
+        "UdpSocket" => sock_ref(data).map(|s| udp_method(s.id(), method, args)),
         "QTensor" => data
             .downcast_ref::<ayize_stdlib::quant::QTensor>()
             .map(|q| match method {
@@ -630,8 +637,19 @@ fn call_method_inner(
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
-        "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| crate::ds::deque_method(d, method, args)),
-        "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| crate::ds::heap_method(h, method, args)),
+        "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {
+            let track = (method.starts_with("push") || method.starts_with("extend"))
+                && args.iter().any(|a| crate::gc::tracks_in(data, a));
+            let r = crate::ds::deque_method(d, method, args);
+            gc_note_object(track, type_name, data);
+            r
+        }),
+        "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| {
+            let track = method == "push" && args.iter().any(|a| crate::gc::tracks_in(data, a));
+            let r = crate::ds::heap_method(h, method, args);
+            gc_note_object(track, type_name, data);
+            r
+        }),
         "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
         #[cfg(feature = "sql")]
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
@@ -863,12 +881,29 @@ fn obj<T: std::any::Any>(type_name: &str, value: T) -> Value {
 
 /// Constrói um `Value::Module` a partir de pares (nome, função nativa falível).
 /// `runtime.gc()` — recolhe agora os ciclos inalcançáveis desta tarefa; devolve quantos
-/// contentores libertou (AEP-0032 F1, atrás de `AYIZE_GC=1`).
+/// contentores libertou (AEP-0032). Com `AYIZE_GC=0` não há candidatos e devolve 0.
 fn runtime_gc(args: &[Value]) -> Result<Value, String> {
     if !args.is_empty() {
         return Err(crate::codes::err(Code::E0546, "`runtime.gc` takes no arguments"));
     }
     Ok(Value::Int(crate::gc::collect() as i64))
+}
+
+/// `runtime.stats()` — mapa com as chaves de memória do AEP-0032: `live_bytes` e `peak_bytes`
+/// (o processo inteiro; `nil` se o binário não conta bytes), `gc_runs` e `gc_freed` (as
+/// recolhas desta tarefa e os contentores que libertaram).
+fn runtime_stats(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0546, "`runtime.stats` takes no arguments"));
+    }
+    let n = |x: Option<u64>| x.map_or(Value::Nil, |b| Value::Int(b.min(i64::MAX as u64) as i64));
+    let g = crate::gc::stats();
+    let mut m = crate::value::OrderedMap::new();
+    m.insert("live_bytes".to_string(), n(crate::mem::live_bytes()));
+    m.insert("peak_bytes".to_string(), n(crate::mem::peak_bytes()));
+    m.insert("gc_runs".to_string(), n(Some(g.runs)));
+    m.insert("gc_freed".to_string(), n(Some(g.freed)));
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(m))))
 }
 
 fn module(name: &str, items: &[(&str, NativeFnPtr)]) -> Value {
@@ -1684,25 +1719,38 @@ fn ctx_arg(v: Option<&Value>, what: &str) -> Result<Option<AzCtx>, String> {
     }
 }
 
+use ayize_stdlib::net::{Sock, SockKind};
+
+/// Um socket do registo como `Value`: o objecto é dono dele e fecha-o no `Drop` do último clone
+/// (AEP-0032 F3), também quando o clone foi para outra tarefa.
+fn sock_obj(kind: SockKind, id: usize) -> Value {
+    obj(kind.type_name(), Sock::own(kind, id))
+}
+
+/// O dono por trás de um objecto socket.
+fn sock_ref(data: &Rc<dyn std::any::Any>) -> Option<&std::sync::Arc<Sock>> {
+    data.downcast_ref::<std::sync::Arc<Sock>>()
+}
+
 fn net_dial(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "dial")?;
     let ctx = ctx_arg(args.get(1), "net.dial")?;
     Ok(match crate::conc::blocking(|| ayize_stdlib::net::dial_ctx(&addr, ctx.as_ref())) {
-        Ok(id) => ok(obj("TcpStream", id)),
+        Ok(id) => ok(sock_obj(SockKind::Stream, id)),
         Err(e) => err(format!("dial: {e}")),
     })
 }
 fn net_listen(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "listen")?;
     Ok(match ayize_stdlib::net::listen(&addr) {
-        Ok(id) => ok(obj("TcpListener", id)),
+        Ok(id) => ok(sock_obj(SockKind::Listener, id)),
         Err(e) => err(format!("listen: {e}")),
     })
 }
 fn net_udp_bind(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "udp_bind")?;
     Ok(match ayize_stdlib::net::udp_bind(&addr) {
-        Ok(id) => ok(obj("UdpSocket", id)),
+        Ok(id) => ok(sock_obj(SockKind::Udp, id)),
         Err(e) => err(format!("udp_bind: {e}")),
     })
 }
@@ -1756,7 +1804,7 @@ fn tcp_listener_method(id: usize, method: &str, _args: &[Value]) -> Result<Value
     match method {
         // accept → (stream, endereço_do_par)
         "accept" => Ok(match crate::conc::blocking(|| ayize_stdlib::net::accept(id)) {
-            Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![obj("TcpStream", sid), Value::Str(Rc::new(peer))]))),
+            Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![sock_obj(SockKind::Stream, sid), Value::Str(Rc::new(peer))]))),
             Err(e) => err(format!("accept: {e}")),
         }),
         "local_addr" => Ok(match ayize_stdlib::net::listener_local_addr(id) {
@@ -7784,7 +7832,9 @@ fn test_it(args: &[Value]) -> Result<Value, String> {
     use ayize_stdlib::testkit::{TestState, timed};
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
-    let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));
+    let (result, ms) = timed(|| {
+        crate::with_leak_check(|| crate::eval::call(cb, vec![]).map(|_| ()).map_err(|e| e.into_message()))
+    });
     match result {
         Ok(_) => TestState::record(name, true, None, ms, "unit"),
         Err(e) => TestState::record(name.clone(), false, Some(e.clone()), ms, "unit"),

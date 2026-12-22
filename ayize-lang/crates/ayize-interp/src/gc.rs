@@ -8,8 +8,8 @@
 //! deduz que um grupo de contentores é lixo quando *todas* as referências fortes que eles têm são
 //! explicadas por arestas entre eles próprios.
 //!
-//! Está atrás de `AYIZE_GC=1`. Sem a flag, os ganchos são uma leitura de um atómico e mais nada,
-//! e o módulo `runtime` não existe.
+//! Ligado por omissão desde a F2. `AYIZE_GC=0` desliga-o (a saída de emergência): os ganchos
+//! passam a ser uma leitura de um atómico e mais nada, e `runtime.gc()` não liberta nada.
 //!
 //! ## Candidatos
 //!
@@ -74,7 +74,7 @@ const MAX_NODES: usize = 1 << 20;
 /// 0 = por ler `AYIZE_GC`; 1 = desligado; 2 = ligado.
 static STATE: AtomicU8 = AtomicU8::new(0);
 
-/// O colector está ligado (`AYIZE_GC=1`)? Uma leitura de um atómico no caso comum.
+/// O colector está ligado (a omissão; `AYIZE_GC=0` desliga)? Uma leitura de um atómico.
 #[inline]
 pub fn enabled() -> bool {
     match STATE.load(Ordering::Relaxed) {
@@ -86,7 +86,8 @@ pub fn enabled() -> bool {
 
 #[cold]
 fn init_state() -> bool {
-    let on = std::env::var("AYIZE_GC").map(|v| v == "1").unwrap_or(false);
+    // Por omissão ligado (F2); só `AYIZE_GC=0` o desliga.
+    let on = std::env::var("AYIZE_GC").map(|v| v.trim() != "0").unwrap_or(true);
     STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
     on
 }
@@ -95,6 +96,49 @@ fn init_state() -> bool {
 /// ferramentas que medem com e sem colector no mesmo processo).
 pub fn set_enabled(on: bool) {
     STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+// ───────────────────────────── `ayize test --leaks` ─────────────────────────────
+
+static LEAK_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Liga a verificação de fugas por teste (`ayize test --leaks`). Liga também o colector: sem
+/// ele não há candidatos, e a verificação dava sempre verde.
+pub fn set_leak_check(on: bool) {
+    LEAK_CHECK.store(on, Ordering::Relaxed);
+    if on {
+        set_enabled(true);
+    }
+}
+
+/// A verificação de fugas por teste está ligada?
+pub fn leak_check() -> bool {
+    LEAK_CHECK.load(Ordering::Relaxed)
+}
+
+/// Corre um teste e conta os contentores que ele deixou em ciclos: recolhe antes (o lixo de
+/// antes não conta), corre `f`, recolhe depois. Tudo o que o colector libertou entretanto,
+/// incluindo as recolhas por limiar a meio do teste, eram contentores inalcançáveis que a
+/// contagem de referências sozinha nunca libertaria. `f` deve devolver só o resultado do teste
+/// (sem o valor de retorno), para que este não segure nada durante a contagem.
+pub fn count_leaks<R>(f: impl FnOnce() -> R) -> (R, u64) {
+    collect();
+    let before = STATS.with(Cell::get).freed;
+    let r = f();
+    collect();
+    let after = STATS.with(Cell::get).freed;
+    (r, after - before)
+}
+
+/// A mensagem de falha de um teste com fugas (E0584).
+pub fn leak_message(n: u64) -> String {
+    ayize_stdlib::codes::err(
+        ayize_stdlib::codes::Code::E0584,
+        format!(
+            "leak: {n} container(s) were left in reference cycles when the test ended \
+             (unreachable; only the cycle collector frees them)"
+        ),
+    )
 }
 
 // ───────────────────────────── nós ─────────────────────────────
@@ -113,6 +157,9 @@ enum Node {
     Res(Rc<Value>),
     Kw(Rc<Vec<(String, Value)>>),
     Items(Rc<HashMap<String, Value>>),
+    // Objectos da stdlib que guardam `Value`s (`deque`, `heap`): contentores mutáveis.
+    Deque(Rc<crate::ds::DequeCell>),
+    Heap(Rc<crate::ds::HeapCell>),
 }
 
 /// Um candidato no registo: só os contentores mutáveis (os alvos de mutações).
@@ -122,6 +169,8 @@ enum WeakNode {
     Map(Weak<RefCell<OrderedMap<Value>>>),
     Fields(Weak<RefCell<HashMap<String, Value>>>),
     Scope(Weak<RefCell<crate::env::Scope>>),
+    Deque(Weak<crate::ds::DequeCell>),
+    Heap(Weak<crate::ds::HeapCell>),
 }
 
 impl WeakNode {
@@ -132,6 +181,8 @@ impl WeakNode {
             WeakNode::Map(w) => Node::Map(w.upgrade()?),
             WeakNode::Fields(w) => Node::Fields(w.upgrade()?),
             WeakNode::Scope(w) => Node::Scope(w.upgrade()?),
+            WeakNode::Deque(w) => Node::Deque(w.upgrade()?),
+            WeakNode::Heap(w) => Node::Heap(w.upgrade()?),
         })
     }
 }
@@ -152,6 +203,8 @@ impl Node {
             Node::Res(r) => addr(r),
             Node::Kw(r) => addr(r),
             Node::Items(r) => addr(r),
+            Node::Deque(r) => addr(r),
+            Node::Heap(r) => addr(r),
         }
     }
 
@@ -166,6 +219,8 @@ impl Node {
             Node::Res(r) => Rc::strong_count(r),
             Node::Kw(r) => Rc::strong_count(r),
             Node::Items(r) => Rc::strong_count(r),
+            Node::Deque(r) => Rc::strong_count(r),
+            Node::Heap(r) => Rc::strong_count(r),
         }
     }
 
@@ -176,6 +231,8 @@ impl Node {
             Node::Map(r) => WeakNode::Map(Rc::downgrade(r)),
             Node::Fields(r) => WeakNode::Fields(Rc::downgrade(r)),
             Node::Scope(r) => WeakNode::Scope(Rc::downgrade(r)),
+            Node::Deque(r) => WeakNode::Deque(Rc::downgrade(r)),
+            Node::Heap(r) => WeakNode::Heap(Rc::downgrade(r)),
             _ => return None,
         })
     }
@@ -221,6 +278,14 @@ impl Node {
             Node::Res(r) => f(r),
             Node::Kw(r) => r.iter().for_each(|(_, v)| f(v)),
             Node::Items(r) => r.values().for_each(&mut *f),
+            Node::Deque(r) => match r.try_borrow() {
+                Ok(b) => b.iter().for_each(&mut *f),
+                Err(_) => return false,
+            },
+            Node::Heap(r) => match r.try_borrow() {
+                Ok(b) => crate::ds::heap_gc_visit(&b, f),
+                Err(_) => return false,
+            },
         }
         true
     }
@@ -233,6 +298,8 @@ impl Node {
             Node::Map(r) => Box::new(std::mem::replace(&mut *r.try_borrow_mut().ok()?, OrderedMap::new())),
             Node::Fields(r) => Box::new(std::mem::take(&mut *r.try_borrow_mut().ok()?)),
             Node::Scope(r) => Box::new(r.try_borrow_mut().ok()?.gc_take()),
+            Node::Deque(r) => Box::new(std::mem::take(&mut *r.try_borrow_mut().ok()?)),
+            Node::Heap(r) => Box::new(crate::ds::heap_gc_take(&mut r.try_borrow_mut().ok()?)),
             _ => return None,
         })
     }
@@ -272,6 +339,11 @@ fn node_of(v: &Value) -> Option<Node> {
         Value::Result(_, r) => Node::Res(r.clone()),
         Value::KwArgs(r) => Node::Kw(r.clone()),
         Value::Module { items, .. } => Node::Items(items.clone()),
+        Value::Object { type_name, data } => match type_name.as_str() {
+            "Deque" => Node::Deque(Rc::downcast::<crate::ds::DequeCell>(data.clone()).ok()?),
+            "Heap" => Node::Heap(Rc::downcast::<crate::ds::HeapCell>(data.clone()).ok()?),
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -289,6 +361,8 @@ fn key_of(v: &Value) -> Option<usize> {
         Value::Result(_, r) => addr(r),
         Value::KwArgs(r) => addr(r),
         Value::Module { items, .. } => addr(items),
+        // Só os objectos que guardam `Value`s; o resto é folha (opaco) e fica retido.
+        Value::Object { type_name, data } if is_container_object(type_name, data) => addr(data),
         _ => return None,
     })
 }
@@ -304,6 +378,16 @@ fn all_leaves<'a>(it: impl Iterator<Item = &'a Value>) -> bool {
         }
     }
     true
+}
+
+/// Um `Value::Object` que é um contentor que o colector sabe ler (`deque`, `heap`)? Confirma o
+/// tipo Rust, não só o nome, para que a chave e o nó (`node_of`) concordem sempre.
+fn is_container_object(type_name: &str, data: &Rc<dyn std::any::Any>) -> bool {
+    match type_name {
+        "Deque" => data.is::<crate::ds::DequeCell>(),
+        "Heap" => data.is::<crate::ds::HeapCell>(),
+        _ => false,
+    }
 }
 
 /// `v` pode fechar um ciclo se for guardado num contentor? Os escalares e as strings não; um
@@ -587,6 +671,8 @@ pub fn collect() -> usize {
                 WeakNode::Map(x) => x.as_ptr() as *const () as usize,
                 WeakNode::Fields(x) => x.as_ptr() as *const () as usize,
                 WeakNode::Scope(x) => x.as_ptr() as *const () as usize,
+                WeakNode::Deque(x) => x.as_ptr() as *const () as usize,
+                WeakNode::Heap(x) => x.as_ptr() as *const () as usize,
             };
             if r.index.insert(k) {
                 r.entries.push(w);

@@ -229,6 +229,84 @@ pub fn close_listener(id: usize) {
     }
 }
 
+// ── handles com dono (AEP-0032 F3) ─────────────────────────────────────────
+
+/// A espécie de socket por trás de um [`Sock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SockKind {
+    Stream,
+    Listener,
+    Udp,
+}
+
+impl SockKind {
+    /// O nome do tipo `.az` (`TcpStream`, `TcpListener`, `UdpSocket`).
+    pub fn type_name(self) -> &'static str {
+        match self {
+            SockKind::Stream => "TcpStream",
+            SockKind::Listener => "TcpListener",
+            SockKind::Udp => "UdpSocket",
+        }
+    }
+
+    /// A espécie de um nome de tipo `.az`.
+    pub fn from_type_name(t: &str) -> Option<SockKind> {
+        match t {
+            "TcpStream" => Some(SockKind::Stream),
+            "TcpListener" => Some(SockKind::Listener),
+            "UdpSocket" => Some(SockKind::Udp),
+            _ => None,
+        }
+    }
+}
+
+/// O dono de um socket do registo. Os slots não são reutilizados (um `close()` explícito
+/// esvazia o slot enquanto o `Sock` ainda existe; reutilizá-lo daria a um handle fechado um
+/// socket novo de outra pessoa), por isso o registo cresce 8 bytes por socket alguma vez aberto.
+/// PORQUÊ: o registo é global e indexado por id, por isso um
+/// socket que o programa larga sem `close()` ficava aberto até ao fim do processo (B5 da
+/// auditoria: 300 `net.listen` sem `close` esgotavam os descritores). O valor `.az` guarda um
+/// `Arc<Sock>`; quando o último clone morre (em qualquer tarefa ou worker: o `Arc` atravessa
+/// `spawn` e `parallel.*`), o `Drop` fecha o slot. Fechar duas vezes é inofensivo: o slot já
+/// está vazio, e usar um handle fechado dá o erro de sempre ("handle inválido").
+#[derive(Debug, PartialEq, Eq)]
+pub struct Sock {
+    kind: SockKind,
+    id: usize,
+}
+
+impl Sock {
+    /// Toma posse do socket `id` do registo de `kind`.
+    pub fn own(kind: SockKind, id: usize) -> Arc<Sock> {
+        Arc::new(Sock { kind, id })
+    }
+    pub fn id(&self) -> usize {
+        self.id
+    }
+    pub fn kind(&self) -> SockKind {
+        self.kind
+    }
+}
+
+impl Drop for Sock {
+    fn drop(&mut self) {
+        match self.kind {
+            SockKind::Stream => close_stream(self.id),
+            SockKind::Listener => close_listener(self.id),
+            SockKind::Udp => close_udp(self.id),
+        }
+    }
+}
+
+/// Quantos sockets estão abertos no registo agora (TCP, listeners, UDP). Para os testes de
+/// fecho no `Drop` e para diagnóstico.
+pub fn open_count() -> usize {
+    fn open<T>(v: &[Option<T>]) -> usize {
+        v.iter().filter(|o| o.is_some()).count()
+    }
+    open(&lock(streams())) + open(&lock(listeners())) + open(&lock(udps()))
+}
+
 // ── UDP ──────────────────────────────────────────────────────────────────
 
 /// Cria um socket UDP → handle. `addr:0` = porta efémera.
