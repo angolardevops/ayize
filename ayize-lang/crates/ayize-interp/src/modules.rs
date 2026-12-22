@@ -46,6 +46,9 @@ pub fn module_catalog() -> Vec<(String, Vec<String>)> {
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
+        // AEP-0032 F1 (protótipo P-MEM-1): só existe com `AYIZE_GC=1`. Fora de `MODULE_NAMES`
+        // de propósito — é experimental, e sem a flag `import runtime` continua a ser E0426.
+        "runtime" if crate::gc::enabled() => Some(module("runtime", &[("gc", runtime_gc)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "context" => Some(module(
             "context",
@@ -859,6 +862,15 @@ fn obj<T: std::any::Any>(type_name: &str, value: T) -> Value {
 }
 
 /// Constrói um `Value::Module` a partir de pares (nome, função nativa falível).
+/// `runtime.gc()` — recolhe agora os ciclos inalcançáveis desta tarefa; devolve quantos
+/// contentores libertou (AEP-0032 F1, atrás de `AYIZE_GC=1`).
+fn runtime_gc(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0546, "`runtime.gc` takes no arguments"));
+    }
+    Ok(Value::Int(crate::gc::collect() as i64))
+}
+
 fn module(name: &str, items: &[(&str, NativeFnPtr)]) -> Value {
     let map: HashMap<String, Value> =
         items.iter().map(|(k, f)| (k.to_string(), Value::NativeFn(*f))).collect();

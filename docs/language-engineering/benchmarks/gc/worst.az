@@ -1,0 +1,17 @@
+// Pior caso ACÍCLICO para o colector: cada iteração faz mutações que guardam contentores
+// (3 candidatos), e 1 em 100 sobrevive num `keep` que cresce (a recolha percorre-o).
+struct P { a: any  b: any }
+fn main() {
+    let keep = []
+    let mut i = 0
+    while i < 300000 {
+        let xs = [i]
+        let p = P { a: nil, b: i }
+        p.a = xs
+        let m = {}
+        m["p"] = p
+        if i % 100 == 0 { keep.push(m) }
+        i = i + 1
+    }
+    print(len(keep))
+}

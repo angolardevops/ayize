@@ -1,0 +1,757 @@
+//! Colector de ciclos síncrono por *trial deletion* (AEP-0032 F1, protótipo P-MEM-1).
+//!
+//! PORQUÊ: os valores do interpretador são `Rc<RefCell<…>>`. A contagem de referências liberta
+//! tudo o que é acíclico no instante em que deixa de ser usado, mas um ciclo (`xs.push(xs)`,
+//! `n.next = n`, ou o `let f = fn(x) => x + i` que liga o escopo à closure que o captura) nunca
+//! chega a zero e fica para sempre (B1 da auditoria). Este módulo encontra esses ciclos sem
+//! precisar de saber quais são as raízes: é o algoritmo do CPython (e o de Bacon–Rajan), que
+//! deduz que um grupo de contentores é lixo quando *todas* as referências fortes que eles têm são
+//! explicadas por arestas entre eles próprios.
+//!
+//! Está atrás de `AYIZE_GC=1`. Sem a flag, os ganchos são uma leitura de um atómico e mais nada,
+//! e o módulo `runtime` não existe.
+//!
+//! ## Candidatos
+//!
+//! O Bacon–Rajan regista um contentor quando o seu contador desce sem chegar a zero. O `Rc` da
+//! std não deixa interceptar os decrementos sem trocar o tipo de todos os contentores do `Value`
+//! (e isso colide com o trabalho das green threads, AEP-0029). Usamos uma regra equivalente para
+//! o que interessa: **um ciclo só se fecha por uma mutação**. Um contentor acabado de construir só
+//! aponta para valores mais antigos do que ele, por isso construir nunca cria um ciclo; é preciso
+//! guardar uma referência num contentor que já existe (`push`, `x[i] = v`, `s.f = v`, `let`/`=`
+//! num escopo). Esse contentor (o alvo da mutação) passa a candidato. Assim, todo o ciclo tem
+//! pelo menos um nó no registo. Os candidatos que sobrevivem a uma recolha ficam no registo (um
+//! ciclo vivo pode morrer mais tarde sem nova mutação), e saem quando morrem ou são recolhidos.
+//!
+//! ## Recolha
+//!
+//! 1. A partir dos candidatos vivos, descobre o subgrafo alcançável pelas arestas fortes
+//!    conhecidas. Não entra no escopo global (está vivo por definição) nem num contentor
+//!    emprestado neste momento (`RefCell` ocupado): esses ficam vivos "por decreto".
+//! 2. Para cada nó, `refs = strong_count − 1 (o nosso clone) − arestas internas`. Um nó com
+//!    `refs > 0` tem uma referência de fora do subgrafo (a stack de Rust, outra tarefa, um valor
+//!    opaco): está vivo.
+//! 3. Tudo o que é alcançável a partir de um nó vivo está vivo. O resto é lixo.
+//! 4. Esvazia os contentores mutáveis do lixo: os ciclos partem-se e o `Rc` liberta o resto.
+//!
+//! Porque é seguro: uma aresta que não vemos (um `Value` dentro de um `Object` opaco, uma
+//! referência na stack de Rust) só pode **aumentar** as `refs` de um nó, logo só pode fazer o
+//! colector reter de mais, nunca libertar de mais. A memória fica protegida pelo `RefCell`: só se
+//! esvazia um contentor com `try_borrow_mut`, e qualquer `&Value` vivo em Rust ou vem de um
+//! empréstimo activo (que faz falhar o `try_borrow_mut`) ou de um `Rc` dono (que conta nas
+//! `refs`). Os nós imutáveis (tuplo, `Result`, payload de enum, itens de módulo) entram na
+//! contagem mas nunca são tocados: todo o ciclo passa por um contentor mutável, e esvaziá-lo
+//! chega.
+//!
+//! ## Tarefas
+//!
+//! O registo é por thread do SO (o `Rc` não atravessa threads; os valores atravessam `spawn` e
+//! canais por cópia). Com várias tarefas na mesma thread, os valores das outras tarefas são
+//! referenciados pelas suas stacks e contam como externos: ficam vivos.
+
+use crate::env::Env;
+use crate::value::{OrderedMap, OrderedSet, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+type ListRc = Rc<RefCell<Vec<Value>>>;
+type SetRc = Rc<RefCell<OrderedSet>>;
+type MapRc = Rc<RefCell<OrderedMap<Value>>>;
+type FieldsRc = Rc<RefCell<HashMap<String, Value>>>;
+
+/// Limiar base de disparo: novos candidatos desde a última recolha. O mesmo valor de ordem de
+/// grandeza do `gen0` do CPython (700). Sobe com o trabalho da última recolha (ver `collect`).
+pub const BASE_THRESHOLD: usize = 1000;
+
+/// Teto de nós por recolha. Acima disto, os nós que faltam ficam por explorar (conservador:
+/// retém de mais, nunca liberta de mais) e a pausa fica limitada.
+const MAX_NODES: usize = 1 << 20;
+
+// ───────────────────────────── activação ─────────────────────────────
+
+/// 0 = por ler `AYIZE_GC`; 1 = desligado; 2 = ligado.
+static STATE: AtomicU8 = AtomicU8::new(0);
+
+/// O colector está ligado (`AYIZE_GC=1`)? Uma leitura de um atómico no caso comum.
+#[inline]
+pub fn enabled() -> bool {
+    match STATE.load(Ordering::Relaxed) {
+        2 => true,
+        1 => false,
+        _ => init_state(),
+    }
+}
+
+#[cold]
+fn init_state() -> bool {
+    let on = std::env::var("AYIZE_GC").map(|v| v == "1").unwrap_or(false);
+    STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    on
+}
+
+/// Liga ou desliga o colector neste processo, ignorando `AYIZE_GC` (para os testes e para as
+/// ferramentas que medem com e sem colector no mesmo processo).
+pub fn set_enabled(on: bool) {
+    STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+// ───────────────────────────── nós ─────────────────────────────
+
+/// Um contentor no grafo de referências, com uma referência forte.
+#[derive(Clone)]
+enum Node {
+    List(ListRc),
+    Set(SetRc),
+    Map(MapRc),
+    Fields(FieldsRc),
+    Scope(Env),
+    // Imutáveis: contam para as `refs`, mas nunca são esvaziados.
+    Tuple(Rc<Vec<Value>>),
+    Payload(Rc<Vec<Value>>),
+    Res(Rc<Value>),
+    Kw(Rc<Vec<(String, Value)>>),
+    Items(Rc<HashMap<String, Value>>),
+}
+
+/// Um candidato no registo: só os contentores mutáveis (os alvos de mutações).
+enum WeakNode {
+    List(Weak<RefCell<Vec<Value>>>),
+    Set(Weak<RefCell<OrderedSet>>),
+    Map(Weak<RefCell<OrderedMap<Value>>>),
+    Fields(Weak<RefCell<HashMap<String, Value>>>),
+    Scope(Weak<RefCell<crate::env::Scope>>),
+}
+
+impl WeakNode {
+    fn upgrade(&self) -> Option<Node> {
+        Some(match self {
+            WeakNode::List(w) => Node::List(w.upgrade()?),
+            WeakNode::Set(w) => Node::Set(w.upgrade()?),
+            WeakNode::Map(w) => Node::Map(w.upgrade()?),
+            WeakNode::Fields(w) => Node::Fields(w.upgrade()?),
+            WeakNode::Scope(w) => Node::Scope(w.upgrade()?),
+        })
+    }
+}
+
+fn addr<T: ?Sized>(rc: &Rc<T>) -> usize {
+    Rc::as_ptr(rc) as *const () as usize
+}
+
+impl Node {
+    fn key(&self) -> usize {
+        match self {
+            Node::List(r) => addr(r),
+            Node::Set(r) => addr(r),
+            Node::Map(r) => addr(r),
+            Node::Fields(r) => addr(r),
+            Node::Scope(r) => addr(r),
+            Node::Tuple(r) | Node::Payload(r) => addr(r),
+            Node::Res(r) => addr(r),
+            Node::Kw(r) => addr(r),
+            Node::Items(r) => addr(r),
+        }
+    }
+
+    fn strong(&self) -> usize {
+        match self {
+            Node::List(r) => Rc::strong_count(r),
+            Node::Set(r) => Rc::strong_count(r),
+            Node::Map(r) => Rc::strong_count(r),
+            Node::Fields(r) => Rc::strong_count(r),
+            Node::Scope(r) => Rc::strong_count(r),
+            Node::Tuple(r) | Node::Payload(r) => Rc::strong_count(r),
+            Node::Res(r) => Rc::strong_count(r),
+            Node::Kw(r) => Rc::strong_count(r),
+            Node::Items(r) => Rc::strong_count(r),
+        }
+    }
+
+    fn downgrade(&self) -> Option<WeakNode> {
+        Some(match self {
+            Node::List(r) => WeakNode::List(Rc::downgrade(r)),
+            Node::Set(r) => WeakNode::Set(Rc::downgrade(r)),
+            Node::Map(r) => WeakNode::Map(Rc::downgrade(r)),
+            Node::Fields(r) => WeakNode::Fields(Rc::downgrade(r)),
+            Node::Scope(r) => WeakNode::Scope(Rc::downgrade(r)),
+            _ => return None,
+        })
+    }
+
+    /// Visita as arestas fortes deste nó. Devolve `false` se o nó não pode ser lido agora
+    /// (`RefCell` emprestado para escrita) ou não deve ser explorado (o escopo global): o
+    /// chamador trata-o como vivo.
+    fn visit(&self, g: &mut dyn FnMut(Edge<'_>)) -> bool {
+        let f = &mut |v: &Value| g(Edge::Val(v));
+        match self {
+            Node::List(r) => match r.try_borrow() {
+                Ok(b) => b.iter().for_each(&mut *f),
+                Err(_) => return false,
+            },
+            Node::Set(r) => match r.try_borrow() {
+                Ok(b) => b.iter().for_each(&mut *f),
+                Err(_) => return false,
+            },
+            Node::Map(r) => match r.try_borrow() {
+                Ok(b) => b.values().for_each(&mut *f),
+                Err(_) => return false,
+            },
+            Node::Fields(r) => match r.try_borrow() {
+                Ok(b) => b.values().for_each(&mut *f),
+                Err(_) => return false,
+            },
+            Node::Scope(r) => match r.try_borrow() {
+                Ok(s) => {
+                    // Um só `FnMut` para as duas espécies de aresta (o `g` é único).
+                    let mut parent: Option<Env> = None;
+                    if !s.gc_visit(f, &mut |e| parent = Some(e.clone())) {
+                        return false;
+                    }
+                    drop(s);
+                    if let Some(p) = parent {
+                        g(Edge::Env(&p));
+                    }
+                    return true;
+                }
+                Err(_) => return false,
+            },
+            Node::Tuple(r) | Node::Payload(r) => r.iter().for_each(&mut *f),
+            Node::Res(r) => f(r),
+            Node::Kw(r) => r.iter().for_each(|(_, v)| f(v)),
+            Node::Items(r) => r.values().for_each(&mut *f),
+        }
+        true
+    }
+
+    /// Esvazia um contentor mutável e devolve o que tirou (largado depois, fora do empréstimo).
+    fn take(&self) -> Option<Box<dyn std::any::Any>> {
+        Some(match self {
+            Node::List(r) => Box::new(std::mem::take(&mut *r.try_borrow_mut().ok()?)),
+            Node::Set(r) => Box::new(std::mem::take(&mut *r.try_borrow_mut().ok()?)),
+            Node::Map(r) => Box::new(std::mem::replace(&mut *r.try_borrow_mut().ok()?, OrderedMap::new())),
+            Node::Fields(r) => Box::new(std::mem::take(&mut *r.try_borrow_mut().ok()?)),
+            Node::Scope(r) => Box::new(r.try_borrow_mut().ok()?.gc_take()),
+            _ => return None,
+        })
+    }
+}
+
+/// Uma aresta forte: um `Value` guardado num contentor, ou o pai de um escopo.
+enum Edge<'a> {
+    Val(&'a Value),
+    Env(&'a Env),
+}
+
+impl Edge<'_> {
+    fn key(&self) -> Option<usize> {
+        match self {
+            Edge::Val(v) => key_of(v),
+            Edge::Env(e) => Some(addr(e)),
+        }
+    }
+    fn node(&self) -> Option<Node> {
+        match self {
+            Edge::Val(v) => node_of(v),
+            Edge::Env(e) => Some(Node::Scope((*e).clone())),
+        }
+    }
+}
+
+/// O nó para o qual um `Value` aponta (se aponta para um contentor).
+fn node_of(v: &Value) -> Option<Node> {
+    Some(match v {
+        Value::List(r) => Node::List(r.clone()),
+        Value::Set(r) => Node::Set(r.clone()),
+        Value::Map(r) => Node::Map(r.clone()),
+        Value::Struct { fields, .. } => Node::Fields(fields.clone()),
+        Value::Closure { env, .. } => Node::Scope(env.clone()),
+        Value::Tuple(r) => Node::Tuple(r.clone()),
+        Value::Enum { payload, .. } => Node::Payload(payload.clone()),
+        Value::Result(_, r) => Node::Res(r.clone()),
+        Value::KwArgs(r) => Node::Kw(r.clone()),
+        Value::Module { items, .. } => Node::Items(items.clone()),
+        _ => return None,
+    })
+}
+
+/// A chave (endereço) do nó para o qual `v` aponta, sem clonar.
+fn key_of(v: &Value) -> Option<usize> {
+    Some(match v {
+        Value::List(r) => addr(r),
+        Value::Set(r) => addr(r),
+        Value::Map(r) => addr(r),
+        Value::Struct { fields, .. } => addr(fields),
+        Value::Closure { env, .. } => addr(env),
+        Value::Tuple(r) => addr(r),
+        Value::Enum { payload, .. } => addr(payload),
+        Value::Result(_, r) => addr(r),
+        Value::KwArgs(r) => addr(r),
+        Value::Module { items, .. } => addr(items),
+        _ => return None,
+    })
+}
+
+/// Até quantos elementos se olha para decidir que um contentor só tem escalares.
+const SHALLOW_SCAN: usize = 16;
+
+/// Os primeiros elementos são todos escalares (e não há mais do que `SHALLOW_SCAN`)?
+fn all_leaves<'a>(it: impl Iterator<Item = &'a Value>) -> bool {
+    for (n, x) in it.enumerate() {
+        if n >= SHALLOW_SCAN || key_of(x).is_some() {
+            return false;
+        }
+    }
+    true
+}
+
+/// `v` pode fechar um ciclo se for guardado num contentor? Os escalares e as strings não; um
+/// contentor cujos elementos são todos escalares também não (não alcança nada, logo não há
+/// caminho de volta). Se mais tarde receber um contentor, essa mutação regista-o. Um contentor
+/// emprestado agora, ou com mais de `SHALLOW_SCAN` elementos, conta como "pode" (conservador).
+pub fn may_cycle(v: &Value) -> bool {
+    match v {
+        Value::List(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.iter())),
+        Value::Set(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.iter())),
+        Value::Map(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.values())),
+        Value::Struct { fields, .. } => fields.try_borrow().map_or(true, |b| !all_leaves(b.values())),
+        Value::Tuple(r) | Value::Enum { payload: r, .. } => !all_leaves(r.iter()),
+        Value::Result(_, r) => key_of(r).is_some(),
+        _ => key_of(v).is_some(),
+    }
+}
+
+/// Hasher para as chaves de nó (endereços): o SipHash da std é caro e aqui não há entrada
+/// hostil (os endereços vêm do alocador).
+#[derive(Default)]
+struct PtrHasher(u64);
+
+impl std::hash::Hasher for PtrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_usize(&mut self, x: usize) {
+        // Os endereços são múltiplos de 8: mistura os bits altos para baixo.
+        let h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = h ^ (h >> 32);
+    }
+}
+
+type PtrBuild = std::hash::BuildHasherDefault<PtrHasher>;
+
+// ───────────────────────────── registo ─────────────────────────────
+
+struct Registry {
+    entries: Vec<WeakNode>,
+    index: HashSet<usize, PtrBuild>,
+    since: usize,
+    threshold: usize,
+}
+
+/// Estatísticas acumuladas desta thread (para `runtime.gc_stats()` e para os testes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GcStats {
+    /// Recolhas feitas.
+    pub runs: u64,
+    /// Contentores libertados por todas as recolhas.
+    pub freed: u64,
+    /// Candidatos no registo agora.
+    pub candidates: u64,
+    /// Nós explorados na última recolha.
+    pub last_nodes: u64,
+    /// Duração da última recolha, em nanossegundos.
+    pub last_ns: u64,
+    /// Duração da recolha mais longa, em nanossegundos.
+    pub max_ns: u64,
+}
+
+thread_local! {
+    static REG: RefCell<Registry> = RefCell::new(Registry {
+        entries: Vec::new(),
+        index: HashSet::default(),
+        since: 0,
+        threshold: BASE_THRESHOLD,
+    });
+    static STATS: Cell<GcStats> = const { Cell::new(GcStats {
+        runs: 0, freed: 0, candidates: 0, last_nodes: 0, last_ns: 0, max_ns: 0,
+    }) };
+    static COLLECTING: Cell<bool> = const { Cell::new(false) };
+    static PAUSES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Quantas pausas se guardam para [`take_pauses`] (as mais antigas ficam; o resto conta só nas
+/// estatísticas).
+const MAX_PAUSES: usize = 1 << 16;
+
+/// As durações (ns) das recolhas desta thread desde a última chamada — para medir o p99 da
+/// pausa (critério do LE-003). Esvazia a lista.
+pub fn take_pauses() -> Vec<u64> {
+    PAUSES.with(|p| std::mem::take(&mut *p.borrow_mut()))
+}
+
+/// Regista `node` como candidato e recolhe se o limiar foi passado. Chamado depois da mutação,
+/// já sem empréstimos da célula alvo.
+fn note(node: Node) {
+    let Some(w) = node.downgrade() else { return };
+    let key = node.key();
+    drop(node);
+    let due = REG.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.index.insert(key) {
+            r.entries.push(w);
+            r.since += 1;
+        }
+        r.since >= r.threshold
+    });
+    if due {
+        collect();
+    }
+}
+
+/// Gancho, parte 1 (escopos): guardar `v` num escopo pode fechar um ciclo? Lê-se ANTES da
+/// mutação (o `v` costuma ser movido). Com o colector desligado é uma leitura de um atómico.
+/// Um escopo nunca é ele próprio um `Value`, por isso basta olhar para `v`.
+#[inline]
+pub fn tracks(v: &Value) -> bool {
+    enabled() && may_cycle(v)
+}
+
+/// Gancho, parte 1 (contentores): guardar `v` no contentor cujo `Rc` é `c` pode fechar um
+/// ciclo? Além de [`may_cycle`], o caso `xs.push(xs)` / `n.next = n`: antes da mutação o `v`
+/// só tem escalares, mas é o próprio contentor.
+#[inline]
+pub fn tracks_in<T: ?Sized>(c: &Rc<T>, v: &Value) -> bool {
+    enabled() && would_track(c, v)
+}
+
+/// A regra de [`tracks_in`] sem olhar para a flag (os testes usam-na sem ligar o colector no
+/// processo inteiro).
+fn would_track<T: ?Sized>(c: &Rc<T>, v: &Value) -> bool {
+    key_of(v) == Some(addr(c)) || may_cycle(v)
+}
+
+/// Gancho, parte 2: `container` recebeu um valor para o qual `tracks` deu `true` (push,
+/// `x[i] = v`, `s.f = v`, `set.add(v)`). Chamado DEPOIS da mutação, sem empréstimos activos da
+/// célula: pode disparar uma recolha.
+#[cold]
+#[inline(never)]
+pub fn note_container(container: &Value) {
+    if let Some(n) = node_of(container) {
+        note(n);
+    }
+}
+
+/// Como [`note_container`], para um escopo que recebeu um valor (`let`, `=`).
+#[cold]
+#[inline(never)]
+pub fn note_env(env: &Env) {
+    note(Node::Scope(env.clone()));
+}
+
+/// As estatísticas desta thread.
+pub fn stats() -> GcStats {
+    let mut s = STATS.with(Cell::get);
+    s.candidates = REG.with(|r| r.borrow().entries.len() as u64);
+    s
+}
+
+// ───────────────────────────── recolha ─────────────────────────────
+
+/// Recolhe os ciclos inalcançáveis a partir dos candidatos desta thread. Devolve o número de
+/// contentores libertados. Síncrono; seguro em qualquer ponto em que o interpretador não tenha
+/// um `RefCell` de valor emprestado à espera de ser escrito (esses ficam vivos e são revistos na
+/// próxima recolha).
+pub fn collect() -> usize {
+    if COLLECTING.with(|c| c.replace(true)) {
+        return 0; // reentrada (um `Drop` que corre código): a recolha de fora trata disso
+    }
+    let t0 = std::time::Instant::now();
+    let entries = REG.with(|r| {
+        let mut r = r.borrow_mut();
+        r.index.clear();
+        r.since = 0;
+        std::mem::take(&mut r.entries)
+    });
+
+    // 1. Candidatos vivos (os mortos saem do registo e o seu `RcBox` é libertado aqui).
+    let mut nodes: Vec<Node> = Vec::with_capacity(entries.len());
+    let mut index: HashMap<usize, usize, PtrBuild> =
+        HashMap::with_capacity_and_hasher(entries.len(), PtrBuild::default());
+    for w in &entries {
+        if let Some(n) = w.upgrade() {
+            index.entry(n.key()).or_insert_with(|| {
+                nodes.push(n);
+                nodes.len() - 1
+            });
+        }
+    }
+    drop(entries);
+    let n_candidates = nodes.len();
+
+    // Descobre o subgrafo. `explored[i]` = as arestas de `i` foram vistas (e serão contadas).
+    let mut explored: Vec<bool> = Vec::with_capacity(nodes.len());
+    let mut i = 0;
+    let mut work = 0usize;
+    while i < nodes.len() {
+        let node = nodes[i].clone();
+        let mut found: Vec<Node> = Vec::new();
+        let ok = node.visit(&mut |e| {
+            work += 1;
+            if let Some(k) = e.key() {
+                if !index.contains_key(&k) && nodes.len() + found.len() < MAX_NODES {
+                    if let Some(n) = e.node() {
+                        index.insert(k, nodes.len() + found.len());
+                        found.push(n);
+                    }
+                }
+            }
+        });
+        drop(node);
+        explored.push(ok);
+        nodes.extend(found);
+        i += 1;
+    }
+
+    // 2. `refs`: referências que não vêm de arestas internas exploradas.
+    let mut refs: Vec<isize> = nodes.iter().map(|n| n.strong() as isize - 1).collect();
+    for (i, node) in nodes.iter().enumerate() {
+        if !explored[i] {
+            continue;
+        }
+        node.visit(&mut |e| {
+            if let Some(j) = e.key().and_then(|k| index.get(&k)) {
+                refs[*j] -= 1;
+            }
+        });
+    }
+
+    // 3. Vivos: com `refs > 0`, não explorados, e o que deles se alcança.
+    let mut live = vec![false; nodes.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for i in 0..nodes.len() {
+        if refs[i] > 0 || !explored[i] {
+            live[i] = true;
+            stack.push(i);
+        }
+    }
+    while let Some(i) = stack.pop() {
+        if !explored[i] {
+            continue;
+        }
+        nodes[i].visit(&mut |e| {
+            if let Some(&j) = e.key().and_then(|k| index.get(&k)) {
+                if !live[j] {
+                    live[j] = true;
+                    stack.push(j);
+                }
+            }
+        });
+    }
+
+    // 4. Esvazia o lixo; os candidatos vivos voltam ao registo.
+    let mut trash: Vec<Box<dyn std::any::Any>> = Vec::new();
+    let mut freed = 0usize;
+    let mut survivors: Vec<WeakNode> = Vec::new();
+    for (i, node) in nodes.iter().enumerate() {
+        if live[i] {
+            if i < n_candidates {
+                if let Some(w) = node.downgrade() {
+                    survivors.push(w);
+                }
+            }
+        } else {
+            freed += 1;
+            if let Some(t) = node.take() {
+                trash.push(t);
+            }
+        }
+    }
+    let n_nodes = nodes.len();
+    drop(live);
+    drop(refs);
+    drop(index);
+    // Largar o conteúdo primeiro (ainda seguramos cada nó), depois os nós: os `Drop` correm
+    // com o registo já consistente e sem nenhum empréstimo nosso activo.
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        for w in survivors {
+            let k = match &w {
+                WeakNode::List(x) => x.as_ptr() as *const () as usize,
+                WeakNode::Set(x) => x.as_ptr() as *const () as usize,
+                WeakNode::Map(x) => x.as_ptr() as *const () as usize,
+                WeakNode::Fields(x) => x.as_ptr() as *const () as usize,
+                WeakNode::Scope(x) => x.as_ptr() as *const () as usize,
+            };
+            if r.index.insert(k) {
+                r.entries.push(w);
+            }
+        }
+        // Limiar adaptativo: pelo menos tantas mutações novas como os sobreviventes e como uma
+        // fracção do trabalho desta recolha, para que o custo amortizado por mutação seja O(1).
+        r.threshold = BASE_THRESHOLD.max(r.entries.len()).max(work / 8);
+    });
+    drop(trash);
+    drop(nodes);
+
+    let ns = t0.elapsed().as_nanos() as u64;
+    PAUSES.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() < MAX_PAUSES {
+            p.push(ns);
+        }
+    });
+    STATS.with(|s| {
+        let mut st = s.get();
+        st.runs += 1;
+        st.freed += freed as u64;
+        st.last_nodes = n_nodes as u64;
+        st.last_ns = ns;
+        st.max_ns = st.max_ns.max(ns);
+        s.set(st);
+    });
+    COLLECTING.with(|c| c.set(false));
+    freed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(items: Vec<Value>) -> Value {
+        Value::List(Rc::new(RefCell::new(items)))
+    }
+
+    #[test]
+    fn self_referencing_list_is_freed() {
+        collect();
+        let xs = list(vec![Value::Int(1)]);
+        let Value::List(rc) = &xs else { unreachable!() };
+        let weak = Rc::downgrade(rc);
+        rc.borrow_mut().push(xs.clone());
+        note_container(&xs);
+        drop(xs);
+        assert!(weak.upgrade().is_some(), "o ciclo mantém-se vivo sem recolha");
+        assert_eq!(collect(), 1);
+        assert!(weak.upgrade().is_none(), "a recolha liberta o ciclo");
+    }
+
+    #[test]
+    fn externally_held_cycle_survives_and_dies_later() {
+        collect();
+        let a = list(vec![]);
+        let b = list(vec![a.clone()]);
+        let Value::List(ra) = &a else { unreachable!() };
+        ra.borrow_mut().push(b.clone());
+        note_container(&a);
+        let weak = Rc::downgrade(ra);
+        drop(b);
+        assert_eq!(collect(), 0, "`a` ainda tem um dono na stack");
+        assert!(weak.upgrade().is_some());
+        drop(a);
+        // Sem mutação nova: o sobrevivente ficou no registo e é recolhido agora.
+        assert_eq!(collect(), 2);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn acyclic_values_are_untouched() {
+        collect();
+        let inner = list(vec![Value::Int(7)]);
+        let outer = list(vec![]);
+        let Value::List(ro) = &outer else { unreachable!() };
+        ro.borrow_mut().push(inner.clone());
+        note_container(&outer);
+        assert_eq!(collect(), 0);
+        assert_eq!(crate::value::display(&outer), "[[7]]");
+    }
+
+    /// Teste de stress (LE-003, "correcção"): grafos aleatórios de listas, mapas e structs com
+    /// ciclos, algumas raízes seguradas por fora. Depois de recolher, tudo o que é alcançável a
+    /// partir das raízes está intacto e tudo o resto foi libertado.
+    #[test]
+    fn random_cycles_stress() {
+        for seed in 1..=200u64 {
+            collect();
+            let mut st = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut rnd = |n: usize| {
+                st ^= st << 13;
+                st ^= st >> 7;
+                st ^= st << 17;
+                (st % n as u64) as usize
+            };
+            let k = 20 + rnd(60);
+            let nodes: Vec<Value> = (0..k)
+                .map(|i| match i % 3 {
+                    0 => list(vec![Value::Int(i as i64)]),
+                    1 => Value::Map(Rc::new(RefCell::new(OrderedMap::new()))),
+                    _ => Value::Struct {
+                        type_name: Rc::new("N".into()),
+                        fields: Rc::new(RefCell::new(HashMap::new())),
+                    },
+                })
+                .collect();
+            let mut edges: Vec<Vec<usize>> = vec![Vec::new(); k];
+            for e in 0..k * 2 {
+                let (a, b) = (rnd(k), rnd(k));
+                edges[a].push(b);
+                let v = nodes[b].clone();
+                // A mesma regra dos ganchos do interpretador: decide ANTES de guardar.
+                let track = match &nodes[a] {
+                    Value::List(r) => would_track(r, &v),
+                    Value::Map(r) => would_track(r, &v),
+                    Value::Struct { fields, .. } => would_track(fields, &v),
+                    _ => unreachable!(),
+                };
+                match &nodes[a] {
+                    Value::List(r) => r.borrow_mut().push(v),
+                    Value::Map(r) => {
+                        r.borrow_mut().insert(format!("e{e}"), v);
+                    }
+                    Value::Struct { fields, .. } => {
+                        fields.borrow_mut().insert(format!("e{e}"), v);
+                    }
+                    _ => unreachable!(),
+                }
+                if track {
+                    note_container(&nodes[a]);
+                }
+                if rnd(10) == 0 {
+                    collect(); // recolhas a meio, com tudo ainda seguro por fora
+                }
+            }
+            let roots: Vec<usize> = (0..k).filter(|_| rnd(5) == 0).collect();
+            // Alcançáveis a partir das raízes (no grafo que construímos).
+            let mut reach = vec![false; k];
+            let mut stack = roots.clone();
+            while let Some(i) = stack.pop() {
+                if !std::mem::replace(&mut reach[i], true) {
+                    stack.extend(edges[i].iter().copied());
+                }
+            }
+            let weak: Vec<WeakNode> = nodes.iter().map(|v| node_of(v).unwrap().downgrade().unwrap()).collect();
+            let held: Vec<Value> = roots.iter().map(|&i| nodes[i].clone()).collect();
+            drop(nodes);
+            collect();
+            for i in 0..k {
+                let alive = weak[i].upgrade();
+                assert_eq!(alive.is_some(), reach[i], "seed {seed}: nó {i} (alcançável = {})", reach[i]);
+                if let Some(n) = alive {
+                    // Intacto: o número de arestas guardadas não mudou.
+                    let mut out = 0;
+                    n.visit(&mut |_| out += 1);
+                    let own = if i % 3 == 0 { 1 } else { 0 }; // o `Int` inicial da lista
+                    assert_eq!(out, edges[i].len() + own, "seed {seed}: nó {i} foi esvaziado");
+                }
+            }
+            drop(held);
+            collect();
+            assert!(weak.iter().all(|w| w.upgrade().is_none()), "seed {seed}: sobrou lixo");
+        }
+    }
+}

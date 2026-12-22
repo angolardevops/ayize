@@ -396,6 +396,32 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   </div>
 </div>
 
+<h3 id="gc">Colector de ciclos <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/gc.rs</span></h3>
+<p>
+  Protótipo P-MEM-1 do AEP-0032 (fase F1), atrás de <code>AYIZE_GC=1</code>. É <em>trial deletion</em>
+  à CPython: a partir dos candidatos, descobre o subgrafo de contentores alcançável e calcula, para
+  cada nó, <code>strong_count − arestas internas</code>. Um nó com sobra tem um dono fora do subgrafo (a
+  stack de Rust, outra tarefa, um <code>Object</code> opaco) e está vivo; tudo o que ele alcança também.
+  O resto é lixo: os contentores mutáveis são esvaziados e o <code>Rc</code> liberta os ciclos.
+</p>
+<ul>
+  <li><strong>Candidatos:</strong> o alvo de uma mutação que guarda um valor não escalar
+  (<code>push</code>, <code>insert</code>, <code>extend</code>, <code>merge</code>, <code>set.add</code>,
+  <code>x[i] = v</code>, <code>s.f = v</code>, as formas <code>op=</code>, <code>let</code>/<code>=</code> num
+  escopo). Um contentor novo só aponta para valores mais velhos, por isso só uma mutação fecha um
+  ciclo. Os ganchos são <code>gc::tracks(&amp;v)</code> antes da mutação e
+  <code>gc::note_container</code>/<code>note_env</code> depois, sem empréstimos activos; sem a flag,
+  <code>tracks</code> é uma leitura de um atómico.</li>
+  <li><strong>Segurança:</strong> uma aresta que o colector não vê só pode reter de mais. Nunca se
+  explora o escopo global nem um <code>RefCell</code> emprestado, e só se esvazia com
+  <code>try_borrow_mut</code>. Os nós imutáveis (tuplo, <code>Result</code>, payload de enum) contam mas
+  nunca são tocados.</li>
+  <li><strong>Registo por thread do SO</strong> (o <code>Rc</code> não atravessa threads). As tarefas
+  na mesma thread seguram os seus valores pela stack: contam como externos.</li>
+  <li>Testes: <code>gc::tests</code> (stress de grafos aleatórios) e
+  <code>ayize-interp/tests/gc_cycles.rs</code> (bytes vivos por iteração, com um alocador contador).</li>
+</ul>
+
 <!-- ══════════════════════════════════════════════════════ SCHEDULER ══ -->
 <h2 id="sched">Scheduler M:N — concorrência CSP <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/sched.rs</span></h2>
 <p>
