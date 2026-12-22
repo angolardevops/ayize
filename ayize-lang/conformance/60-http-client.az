@@ -1,0 +1,70 @@
+// Cliente HTTP contra um `http.serve` no loopback, numa porta efémera.
+//
+// Cobre as duas regras do cliente:
+// 1. A guarda SSRF recusa destinos internos por omissão, e `opts.allow_hosts` é a excepção
+//    explícita: só o host (e, se dada, a porta) listado passa.
+// 2. O corpo chega intacto. Uma resposta que não é UTF-8 válido vem em `bytes` (e `body` é
+//    `nil`); antes passava por uma conversão com perdas e chegava estragada, sem erro.
+import net
+import http
+
+fn app(req) {
+    let p = req["path"]
+    if p == "/bin" {
+        // 0xff e 0xfe nunca aparecem em UTF-8 válido.
+        return {"bytes": [137, 80, 78, 71, 255, 254, 0, 10], "headers": {"Content-Type": "image/png"}}
+    }
+    if p == "/eco" {
+        let corpo = req["body"]
+        let bytes = req["bytes"]
+        let tipo = req["headers"]["content-type"]
+        if bytes == nil {
+            return {"body": {"metodo": req["method"], "tipo": tipo, "texto": corpo}}
+        }
+        return {"body": {"metodo": req["method"], "tipo": tipo, "n_bytes": len(bytes), "ultimo": bytes[len(bytes) - 1]}}
+    }
+    return {"status": 404, "body": "sem ${p}"}
+}
+
+fn servidor(l) {
+    http.serve(l, app)?
+}
+
+fn main() {
+    let l = net.listen("127.0.0.1:0")?
+    let addr = l.local_addr()?
+    let porta = addr.split(":")[1]
+    spawn servidor(l)
+    let base = "http://${addr}"
+
+    // 1. Sem excepção: bloqueado antes de ligar.
+    let r1 = http.get("${base}/bin")
+    print("sem allow_hosts:", r1.is_err())
+
+    // Com o host listado (qualquer porta) e com host:porta.
+    let deixa = {"allow_hosts": ["127.0.0.1"]}
+    let r2 = http.get("${base}/bin", deixa)?
+    print("com allow_hosts:", r2["status"], r2["headers"]["Content-Type"])
+    let r3 = http.get("${base}/x", {"allow_hosts": ["127.0.0.1:${porta}"]})?
+    print("host:porta:", r3["status"], r3["body"])
+
+    // Uma porta diferente da listada continua bloqueada; um host listado não abre outro.
+    let r4 = http.get("${base}/x", {"allow_hosts": ["127.0.0.1:1"]})
+    print("porta errada:", r4.is_err())
+    let r5 = http.get("${base}/x", {"allow_hosts": ["10.0.0.5"]})
+    print("outro host:", r5.is_err())
+
+    // 2. Resposta binária: em `bytes`, byte a byte, e `body` é nil.
+    print("binário:", r2["bytes"], r2["body"])
+    print("texto:", r3["bytes"] == nil)
+
+    // Pedido binário (opts.bytes) e de texto (opts.body); post com bytes.
+    let e1 = http.request("PUT", "${base}/eco", {"allow_hosts": ["127.0.0.1"], "bytes": [1, 2, 255], "headers": {"Content-Type": "application/x-demo"}})?
+    print("PUT bytes:", e1["body"])
+    let e2 = http.request("PATCH", "${base}/eco", {"allow_hosts": ["127.0.0.1"], "body": "olá", "headers": {"Content-Type": "text/plain"}})?
+    print("PATCH texto:", e2["body"])
+    let e3 = http.post("${base}/eco", [0, 200, 7], deixa)?
+    print("post bytes:", e3["body"])
+    let e4 = http.post("${base}/eco", "{\"a\": 1}", deixa)?
+    print("post texto:", e4["body"])
+}

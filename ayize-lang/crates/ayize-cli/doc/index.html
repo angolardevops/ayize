@@ -1974,7 +1974,11 @@ servidor).</p>
   de metadata da cloud), CGNAT <code>100.64.0.0/10</code>, multicast e reservados — também quando o
   IPv4 vem embutido num IPv6 (<code>[::ffff:127.0.0.1]</code>, NAT64 <code>64:ff9b::/96</code>,
   6to4 <code>2002::/16</code>). Os sockets crus de <code>net</code> e os drivers SQL não passam por
-  esta guarda.</li>
+  esta guarda. Para chamar um serviço interno <strong>de propósito</strong>, lista o host em
+  <code>opts.allow_hosts</code> (ver abaixo).</li>
+  <li><strong>Corpos em bytes, sem perdas</strong>: uma resposta UTF-8 vem em <code>body</code> (e
+  <code>bytes</code> é <code>nil</code>); uma binária (imagem, protobuf, gzip) vem em <code>bytes</code>,
+  lista 0–255, e <code>body</code> é <code>nil</code>, como no pedido do <code>http.serve</code>.</li>
   <li><strong>Sem injecção de cabeçalhos</strong>: um método, nome ou valor de cabeçalho com CR/LF/NUL,
   ou um URL com espaços/caracteres de controlo, devolve <code>Err</code> (<code>E0564</code>) antes de
   qualquer ligação — codifica-os com <code>encoding.url_encode</code>.</li>
@@ -1983,17 +1987,38 @@ servidor).</p>
 </ul>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>http.get(url) -&gt; Result&lt;map&gt;</code></td><td>GET → {status, body, ok}</td></tr>
-  <tr><td><code>http.post(url, body) -&gt; Result&lt;map&gt;</code></td><td>POST de um corpo JSON</td></tr>
-  <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>método arbitrário com headers/body/timeout</td></tr>
+  <tr><td><code>http.get(url, opts?) -&gt; Result&lt;map&gt;</code></td><td>GET</td></tr>
+  <tr><td><code>http.post(url, body, opts?) -&gt; Result&lt;map&gt;</code></td><td>POST; <code>body</code> string (JSON por omissão) ou bytes (<code>application/octet-stream</code>)</td></tr>
+  <tr><td><code>http.put(url, body, opts?)</code> · <code>http.delete(url, opts?)</code></td><td>como o <code>post</code> / o <code>get</code></td></tr>
+  <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>método arbitrário; o corpo vem em <code>opts.body</code> ou <code>opts.bytes</code></td></tr>
   <tr><td><code>http.serve(addr | listener, handler, opts?) -&gt; Result&lt;nil&gt;</code></td><td>servidor HTTP/1.1 concorrente (ver abaixo)</td></tr>
   <tr><td><code>http.dispatch(handler, req)</code></td><td>corre um handler sobre um mapa de pedido, sem sockets (testes)</td></tr>
 </table>
+<p>Todos devolvem <code>{status, headers, body, bytes, ok}</code>. As <code>opts</code>:</p>
+<table>
+  <tr><th><code>opts</code></th><th>Significado</th></tr>
+  <tr><td><code>headers</code></td><td>mapa de cabeçalhos (strings)</td></tr>
+  <tr><td><code>body</code> · <code>bytes</code></td><td>corpo do pedido em texto ou em bytes (um ou outro; só no <code>request</code>)</td></tr>
+  <tr><td><code>timeout_ms</code></td><td>prazo de ligação e de cada leitura (por omissão 10 s e 30 s)</td></tr>
+  <tr><td><code>allow_hosts</code></td><td>hosts que <strong>podem</strong> ser internos: <code>"users.internal"</code>,
+  <code>"users.internal:8080"</code> (só essa porta), <code>"127.0.0.1"</code>, <code>"[::1]:9000"</code></td></tr>
+</table>
+<p>Uma chave desconhecida ou um tipo errado (<code>"timout_ms"</code>, <code>"timeout_ms": "5"</code>) é um
+erro com a causa, em vez de ser ignorado. O <code>allow_hosts</code> compara o host do URL, não o IP para
+onde resolve: só o host listado passa, e um URL vindo de fora com outro destino interno continua
+recusado. Não aceita URLs, caminhos nem wildcards (<code>*.internal</code>): lista cada host.</p>
 <pre><code>import http
 
 fn main() {
     let r = http.get("https://example.com")?
     print(r["status"])                          // 200
+
+    print(r["bytes"])                           // nil: o corpo é texto, está em r["body"]
+
+    // Um serviço na rede interna tem de ser listado; sem a lista, o resultado é
+    // Err("... blocked host (SSRF guard) ...") e nada chega a ligar.
+    let saude = http.get("http://127.0.0.1:8080/health", {"allow_hosts": ["127.0.0.1:8080"], "timeout_ms": 2000})
+    print(saude.is_ok())                        // true se houver lá um serviço a responder
 }</code></pre>
 
 <h4 id="http-serve">Servidor: <code>http.serve</code></h4>
@@ -2071,8 +2096,11 @@ fn main() {
 <p><strong>Limites honestos.</strong> Não há autenticação de clientes por certificado (mTLS), nem HTTP/2, e
 trocar o certificado exige reiniciar o servidor: põe um proxy à frente se precisares disso. Para
 redireccionar <code>http://</code> para <code>https://</code>, corre um segundo <code>http.serve</code> em claro
-que responda <code>301</code> com <code>Location</code>. Cada ligação ocupa uma thread do SO, por isso o número de ligações abertas fica na casa das
-centenas, não dos milhares. Num handler nativo
+que responda <code>301</code> com <code>Location</code>. Cada ligação ocupa uma thread do SO, por isso o número de
+ligações abertas fica na casa dos milhares, não das dezenas de milhares: num Mac (Apple M5 Pro) 4000 ligações
+abertas ao mesmo tempo foram todas servidas, com cerca de 170 MB de memória, e o macOS limita cada processo a
+6144 threads (<code>kern.num_taskthreads</code>). No Linux o tecto depende de <code>ulimit -u</code>, de
+<code>threads-max</code> e da memória. Num handler nativo
 (código compilado) ou fora de <code>ayize run</code> (REPL), não há onde criar tarefas: o servidor atende
 uma ligação de cada vez e fecha-a depois de cada resposta.</p>
 <pre><code>import http
