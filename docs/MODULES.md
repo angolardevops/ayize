@@ -688,7 +688,7 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
 | `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
-| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args}`. Sem TLS no servidor |
+| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls}`, com `tls = {cert, key}` (PEM) para HTTPS |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
 e tecto de corpo. O `request`/`put`/`delete`/`stream` aceitam cabeçalhos personalizados.

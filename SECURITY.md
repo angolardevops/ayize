@@ -57,7 +57,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   timeouts de inactividade e por pedido (anti slow-loris), tectos de cabeçalho (64 KiB) e corpo
   (8 MiB), `Content-Length` contraditório e `Transfer-Encoding` no pedido recusados (anti
   request smuggling), cabeçalhos de resposta validados contra CR/LF, e os erros do handler
-  vão para o stderr — nunca para o cliente. Não tem TLS: em público, põe um proxy à frente.
+  vão para o stderr — nunca para o cliente. Com `opts.tls`, serve HTTPS (rustls, TLS 1.2/1.3):
+  o certificado e a chave são validados antes de abrir a porta (incluindo que a chave corresponde
+  ao certificado), e o handshake tem prazo (anti slow-loris). Sem mTLS nem rotação a quente.
 - **Dependências git:** URLs e refs (incluindo de dependências transitivas e tags do remoto)
   são validados antes de chegar ao `git` (nada começado por `-`, sem `..`, só esquemas
   conhecidos), com `--` antes do URL e os transportes `ext::`/`fd::` desligados.

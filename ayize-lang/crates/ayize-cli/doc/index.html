@@ -1776,7 +1776,8 @@ fn main() {
 
 <!-- ───── http ───── -->
 <h3 id="http" class="mod-h">http <span class="badge util">util</span></h3>
-<p>Cliente e servidor HTTP, seguros por defeito (defesa SSRF, timeouts, TLS validado).</p>
+<p>Cliente e servidor HTTP, seguros por defeito (defesa SSRF, timeouts, TLS validado no cliente, HTTPS no
+servidor).</p>
 <ul>
   <li><strong>Defesa SSRF</strong> (cliente): recusa loopback, redes privadas, link-local (incl. o IP
   de metadata da cloud), CGNAT <code>100.64.0.0/10</code>, multicast e reservados — também quando o
@@ -1821,6 +1822,7 @@ partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handl
   <tr><td><code>headers</code></td><td>mapa com nomes em minúsculas (repetidos juntam-se com <code>", "</code>)</td></tr>
   <tr><td><code>body</code> · <code>bytes</code></td><td>corpo UTF-8 em <code>body</code> (e <code>bytes</code> é <code>nil</code>); um corpo binário vem em <code>bytes</code> (lista 0–255) e <code>body</code> é <code>nil</code></td></tr>
   <tr><td><code>version</code>, <code>remote</code></td><td><code>"HTTP/1.1"</code>/<code>"HTTP/1.0"</code>; endereço do cliente</td></tr>
+  <tr><td><code>tls</code></td><td><code>true</code> numa ligação HTTPS (ver <code>opts.tls</code>)</td></tr>
 </table>
 <table>
   <tr><th>Resposta (o que o handler devolve)</th><th>Efeito</th></tr>
@@ -1843,13 +1845,42 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>request_ms</code></td><td>30000</td><td>prazo total para receber um pedido (anti slow-loris, <code>408</code>) e para escrever a resposta</td></tr>
   <tr><td><code>max_body</code></td><td>8 MiB</td><td>tecto do corpo (<code>413</code>)</td></tr>
   <tr><td><code>args</code></td><td><code>[]</code></td><td>valores extra passados ao handler depois do pedido (ex.: canais)</td></tr>
+  <tr><td><code>tls</code></td><td>—</td><td><code>{"cert": "cadeia.pem", "key": "chave.pem"}</code>: serve HTTPS (ver abaixo)</td></tr>
 </table>
 <p>Recusados pelo servidor, com a ligação fechada: cabeçalhos acima de 64 KiB (<code>431</code>), dois
 <code>Content-Length</code> diferentes, linhas de cabeçalho dobradas ou malformadas (<code>400</code>),
 <code>Transfer-Encoding</code> no pedido (<code>501</code>: envia <code>Content-Length</code>), versões que
 não sejam HTTP/1.0 ou 1.1 (<code>505</code>). <code>Expect: 100-continue</code> é respondido.</p>
-<p><strong>Limites honestos.</strong> Não há TLS do lado do servidor: para HTTPS, põe um proxy (nginx, Caddy)
-à frente. Cada ligação ocupa uma thread do SO, por isso o número de ligações abertas fica na casa das
+<h4 id="http-serve-tls">HTTPS: <code>opts.tls</code></h4>
+<p>Com <code>{"tls": {"cert": …, "key": …}}</code> o <code>http.serve</code> fala TLS 1.2/1.3 (rustls, o
+mesmo de <code>http.get</code>), anunciando <code>http/1.1</code> por ALPN. <code>cert</code> é um ficheiro PEM
+com a cadeia, o certificado do servidor primeiro (o <code>fullchain.pem</code> do Let's Encrypt serve tal
+como está); <code>key</code> é a chave privada em PEM (PKCS#8, PKCS#1/RSA ou SEC1/EC). Os dois carregam-se
+antes de abrir a porta: um ficheiro em falta, um PEM sem certificado ou uma chave que não corresponde ao
+certificado devolvem <code>Err</code> com a causa, e o servidor não arranca.</p>
+<p>O handshake tem o prazo de <code>request_ms</code>, por isso um cliente que mande um byte de cada vez não
+segura a ligação. Um handshake falhado (HTTP em claro na porta TLS, um certificado que o cliente recusa)
+fecha a ligação sem escrever nada no stderr, porque na internet isso é tráfego normal. Acima de
+<code>max_conns</code>, numa porta TLS a ligação fecha sem <code>503</code>: responder exigiria um handshake,
+justamente o recurso que falta.</p>
+<pre><code>import http
+
+fn app(req) {
+    return {"body": {"seguro": req["tls"]}}
+}
+
+fn main() {
+    let tls = {"cert": "/etc/letsencrypt/live/exemplo.pt/fullchain.pem",
+               "key": "/etc/letsencrypt/live/exemplo.pt/privkey.pem"}
+    http.serve("0.0.0.0:8443", app, {"tls": tls})?
+}</code></pre>
+<p>Para experimentar sem um domínio, há certificados de teste no repositório
+(<code>crates/ayize-stdlib/testdata/tls/</code>; não confiar neles para mais nada):
+<code>curl --cacert ca.pem https://localhost:8443/</code>.</p>
+<p><strong>Limites honestos.</strong> Não há autenticação de clientes por certificado (mTLS), nem HTTP/2, e
+trocar o certificado exige reiniciar o servidor: põe um proxy à frente se precisares disso. Para
+redireccionar <code>http://</code> para <code>https://</code>, corre um segundo <code>http.serve</code> em claro
+que responda <code>301</code> com <code>Location</code>. Cada ligação ocupa uma thread do SO, por isso o número de ligações abertas fica na casa das
 centenas, não dos milhares. Num handler nativo
 (código compilado) ou fora de <code>ayize run</code> (REPL), não há onde criar tarefas: o servidor atende
 uma ligação de cada vez e fecha-a depois de cada resposta.</p>
