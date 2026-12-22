@@ -321,6 +321,61 @@ Fontes ou GPUs presentes mas não medíveis aparecem em `energy.unavailable` com
 cobrem o pacote, o SoC ou a placa inteiros, por isso incluem outros processos. Resultados de
 referência: [BENCHMARKS.md](BENCHMARKS.md).
 
+### `bench compare`
+
+Corre a suite de [`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
+na Ayize e nas referências Rust e Go, compiladas a partir das fontes do repositório
+([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)). É a prova que qualquer
+pessoa reproduz na sua máquina.
+
+```
+Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go] [--workloads a,b] [--rounds N] [--dir D] [--out F]
+```
+
+| Flag | Efeito |
+|---|---|
+| `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn), `net` (servidor HTTP `hello`) ou `all`; por omissão todas |
+| `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas |
+| `--workloads` | só estes workloads |
+| `--rounds N` | rondas por implementação (por omissão 10; mínimo 3) |
+| `--dir D` | directório da suite (por omissão encontra `docs/language-engineering/benchmarks` a subir a partir do directório actual) |
+| `--out F` | grava o JSON em `F` (sem ele, o JSON vai para o stdout) |
+
+Regras: uma corrida de aquecimento por implementação; em cada ronda a ordem das implementações
+roda; o tempo é o do processo inteiro e o RSS é o pico do processo filho; mediana com intervalo de
+confiança de 95 % por bootstrap (seed fixa). Uma comparação só diz `better` ou `worse` quando os
+dois intervalos não se sobrepõem; o resto é `tie`. As saídas têm de ser iguais entre implementações:
+se não forem, ou se um programa sair com erro, a medição é marcada inválida e o comando falha.
+
+A variante `ayize-aot` só existe num build com `--features jit`; sem ela, o relatório diz que a
+saltou e porquê. Falta `rustc` ou `go`: o comando diz o que instalar ou que referência retirar.
+
+**Suite `net`.** Em cada ronda, cada servidor arranca de novo numa porta livre e tem de responder
+`200 hello` antes de receber carga. Depois leva 1 s de aquecimento e os segundos definidos na
+`suite.toml` de carga medida, em cada modo `keepalive:<ligações>`. O gerador de carga é o mesmo
+para todos: Go, só com a biblioteca padrão, na mesma máquina. Mede pedidos por segundo (mais é
+melhor), p50 e p99 de latência e o pico de RSS do servidor. Uma ronda com erros (ligação, timeout
+ou estado ≠ 200) torna a medição inválida. A referência Rust é só a std, com uma thread por
+ligação, e não o tecto do Rust (tokio/hyper).
+
+### `bench claims`
+
+Verifica as afirmações de desempenho de [`docs/claims.toml`](claims.toml) contra os JSON de
+`bench compare` que cada uma cita. Uma afirmação falha se os resultados forem de outra plataforma
+ou de outra versão do `ayize`, se tiverem sido medidos com a árvore suja, se a medição for inválida
+ou se o limiar não se verificar. A CI corre este comando: uma afirmação que deixa de ser verdade
+faz a CI falhar até ser re-medida ou retirada da documentação.
+
+```console
+$ ayize bench claims
+PASS aot-fib-rss-vs-go — better: rss ayize-aot … vs go …
+```
+
+Relações: `better` (o IC da Ayize fica todo abaixo do da referência), `not_worse` (os IC
+sobrepõem-se ou a Ayize é melhor), `ratio_le` e `ratio_ge` (mediana da Ayize ÷ mediana da
+referência ≤ ou ≥ `ratio`). Métricas: `time` e `rss` (CPU), e `rps`, `p50_us`, `p99_us` e `rss`
+(rede). Em `rps` mais é melhor; nas outras, menos.
+
 ### `repl`
 
 REPL interativo (read-eval-print) com estado persistente entre linhas

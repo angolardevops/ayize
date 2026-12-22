@@ -125,6 +125,24 @@ jobs:
       - name: cargo test conformance
         run: cargo test -p ayize-cli --test conformance
 
+  # --- Performance claims (LE-020) -------------------------------------------
+  # The CI does NOT measure (shared runners are too noisy; dedicated runners are
+  # deferred, see the accepted adjustment in LE-020). It checks every claim in
+  # docs/claims.toml against the versioned JSON from `ayize bench compare`, run by
+  # hand on fixed hardware before each release: platform, ayize version, clean
+  # tree, valid measurement and threshold. A claim that no longer holds fails here.
+  claims:
+    name: claims
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: ayize bench claims
+        run: cargo run -q -p ayize-cli -- bench claims --file ../docs/claims.toml
+
   # --- JIT equivalence (AEP-5): compiled === interpreted ----------------------
   # Requires LLVM 18 to exercise the JIT for real; without --features jit the test
   # no-ops (passes), so we install LLVM. BLOCKING (audit 2026-12) — see clippy-jit.

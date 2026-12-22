@@ -34,7 +34,9 @@ func main() {
 				io.Copy(io.Discard, resp.Body); resp.Body.Close()
 				if resp.StatusCode != 200 { le++ }
 				local = append(local, time.Since(t0))
-				if *mode == "close" { c.Close(); c = nil }
+				// O servidor pode pedir para fechar (ex.: o http.serve fecha ao fim de 1000 pedidos por
+				// ligação): reconecta sem contar erro, como faria um cliente HTTP real.
+				if *mode == "close" || resp.Close { c.Close(); c = nil }
 			}
 			if c != nil { c.Close() }
 			mu.Lock(); lats = append(lats, local...); errs += le; mu.Unlock()

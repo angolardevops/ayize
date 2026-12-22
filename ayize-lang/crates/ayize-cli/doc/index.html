@@ -2963,6 +2963,13 @@ pico de memória e <strong>joules por token</strong> (IOReport em macOS; RAPL e 
 o campo é <code>null</code> com a razão). Linha de base actual, CPU <code>f64</code> num Apple
 M5 Pro: ~810 tokens/s e ~40–44 mJ/token para um GPT de 12 M parâmetros — o ponto de partida contra
 o qual as melhorias do núcleo numérico se vão medir (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
+<p class="note"><strong>Comparações com Rust e Go reproduzíveis.</strong>
+<code>ayize bench compare</code> compila as referências Rust e Go a partir das fontes do repositório e
+corre-as ao lado da Ayize (CPU, concorrência e um servidor HTTP com <code>http.serve</code>):
+10 rondas com ordem rotativa, mediana com intervalo de confiança de 95 %,
+e "melhor" só quando os intervalos não se sobrepõem. <code>ayize bench claims</code> verifica cada
+afirmação de desempenho publicada (<code>docs/claims.toml</code>) contra esses resultados; a CI falha
+se uma deixar de ser verdade (LE-020, <code>docs/CLI.md</code>).</p>
 
 <h2 id="recursos">Recursos &amp; próximos passos</h2>
 <ul>

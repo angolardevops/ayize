@@ -1,0 +1,518 @@
+{
+ "meta": {
+  "tool": "ayize bench compare",
+  "schema": 1,
+  "ayize_version": "0.52.0",
+  "commit": "480a6344041ee5124106eb5baf1dc0326664562d",
+  "dirty": false,
+  "unix_time": 1797938862,
+  "platform": "macos-aarch64",
+  "cpu": "Apple M5 Pro",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "go": "go version go1.27.5 darwin/arm64",
+  "rounds": 10,
+  "bootstrap_resamples": 2000,
+  "rules": "warm-up 1 run per impl (net: 1 s of load on each fresh server); rotating order per round; median + 95% bootstrap CI; better/worse only without CI overlap",
+  "skipped": []
+ },
+ "results": [
+  {
+   "workload": "http-hello@keepalive:32",
+   "suite": "net",
+   "impl": "rust",
+   "ok": true,
+   "mode": "keepalive",
+   "conns": 32,
+   "seconds": 5,
+   "requests": 6972330,
+   "errors": 0,
+   "rps": {
+    "median": 140902.1,
+    "ci95": [
+     136098.5,
+     143295.2
+    ]
+   },
+   "p50_us": {
+    "median": 220.0,
+    "ci95": [
+     215.0,
+     225.0
+    ]
+   },
+   "p99_us": {
+    "median": 434.5,
+    "ci95": [
+     415.0,
+     449.5
+    ]
+   },
+   "rss_kib": {
+    "median": 2784.0,
+    "ci95": [
+     2728.0,
+     2800.0
+    ]
+   },
+   "samples_rps": [
+    139428.4,
+    129303.6,
+    142873.4,
+    143683.8,
+    132768.6,
+    143295.2,
+    136636.6,
+    142375.8,
+    145179.2,
+    138921.4
+   ],
+   "samples_p99_us": [
+    423.0,
+    669.0,
+    430.0,
+    406.0,
+    460.0,
+    448.0,
+    441.0,
+    415.0,
+    414.0,
+    439.0
+   ],
+   "samples_rss_kib": [
+    2720,
+    2800,
+    2816,
+    2784,
+    2720,
+    2800,
+    2736,
+    2784,
+    2736,
+    2800
+   ],
+   "note": "Rust é a std (thread por ligação), não tokio/hyper"
+  },
+  {
+   "workload": "http-hello@keepalive:32",
+   "suite": "net",
+   "impl": "go",
+   "ok": true,
+   "mode": "keepalive",
+   "conns": 32,
+   "seconds": 5,
+   "requests": 5278714,
+   "errors": 0,
+   "rps": {
+    "median": 109219.5,
+    "ci95": [
+     98455.9,
+     110986.0
+    ]
+   },
+   "p50_us": {
+    "median": 269.0,
+    "ci95": [
+     267.5,
+     279.0
+    ]
+   },
+   "p99_us": {
+    "median": 743.5,
+    "ci95": [
+     716.0,
+     1099.5
+    ]
+   },
+   "rss_kib": {
+    "median": 25520.0,
+    "ci95": [
+     25104.0,
+     25792.0
+    ]
+   },
+   "samples_rps": [
+    113040.6,
+    88671.4,
+    110986.0,
+    110237.6,
+    110841.0,
+    108201.4,
+    111667.8,
+    88710.4,
+    107294.0,
+    106092.6
+   ],
+   "samples_p99_us": [
+    699.0,
+    1745.0,
+    711.0,
+    730.0,
+    719.0,
+    757.0,
+    716.0,
+    1442.0,
+    823.0,
+    790.0
+   ],
+   "samples_rss_kib": [
+    25984,
+    25776,
+    25392,
+    25792,
+    25344,
+    25104,
+    25648,
+    25040,
+    24144,
+    25808
+   ],
+   "note": "Rust é a std (thread por ligação), não tokio/hyper"
+  },
+  {
+   "workload": "http-hello@keepalive:32",
+   "suite": "net",
+   "impl": "ayize-interp",
+   "ok": true,
+   "mode": "keepalive",
+   "conns": 32,
+   "seconds": 5,
+   "requests": 3020260,
+   "errors": 0,
+   "rps": {
+    "median": 62142.0,
+    "ci95": [
+     49705.1,
+     71794.6
+    ]
+   },
+   "p50_us": {
+    "median": 464.0,
+    "ci95": [
+     435.5,
+     617.0
+    ]
+   },
+   "p99_us": {
+    "median": 871.5,
+    "ci95": [
+     627.0,
+     1206.5
+    ]
+   },
+   "rss_kib": {
+    "median": 18328.0,
+    "ci95": [
+     18272.0,
+     18368.0
+    ]
+   },
+   "samples_rps": [
+    72898.6,
+    42914.0,
+    65397.4,
+    71889.0,
+    58886.6,
+    52835.8,
+    71794.6,
+    71220.2,
+    56496.2,
+    39719.6
+   ],
+   "samples_p99_us": [
+    650.0,
+    1672.0,
+    1013.0,
+    604.0,
+    898.0,
+    845.0,
+    602.0,
+    639.0,
+    977.0,
+    1436.0
+   ],
+   "samples_rss_kib": [
+    18352,
+    18304,
+    18432,
+    18336,
+    18368,
+    18368,
+    18320,
+    18272,
+    18256,
+    18256
+   ],
+   "note": "Rust é a std (thread por ligação), não tokio/hyper"
+  },
+  {
+   "workload": "http-hello@keepalive:256",
+   "suite": "net",
+   "impl": "rust",
+   "ok": true,
+   "mode": "keepalive",
+   "conns": 256,
+   "seconds": 5,
+   "requests": 6782807,
+   "errors": 0,
+   "rps": {
+    "median": 136614.6,
+    "ci95": [
+     123058.8,
+     150125.6
+    ]
+   },
+   "p50_us": {
+    "median": 1769.5,
+    "ci95": [
+     1687.0,
+     2056.5
+    ]
+   },
+   "p99_us": {
+    "median": 3057.5,
+    "ci95": [
+     2704.0,
+     4931.0
+    ]
+   },
+   "rss_kib": {
+    "median": 8384.0,
+    "ci95": [
+     8368.0,
+     8440.0
+    ]
+   },
+   "samples_rps": [
+    133684.8,
+    148724.4,
+    109758.2,
+    114234.2,
+    138126.4,
+    152269.2,
+    153620.6,
+    123058.8,
+    135102.8,
+    147982.0
+   ],
+   "samples_p99_us": [
+    3165.0,
+    2704.0,
+    3515.0,
+    3308.0,
+    2950.0,
+    2669.0,
+    2641.0,
+    6554.0,
+    8667.0,
+    2815.0
+   ],
+   "samples_rss_kib": [
+    8384,
+    8384,
+    8384,
+    8384,
+    8384,
+    8496,
+    8368,
+    8352,
+    8512,
+    8368
+   ],
+   "note": "Rust é a std (thread por ligação), não tokio/hyper"
+  },
+  {
+   "workload": "http-hello@keepalive:256",
+   "suite": "net",
+   "impl": "go",
+   "ok": true,
+   "mode": "keepalive",
+   "conns": 256,
+   "seconds": 5,
+   "requests": 6835229,
+   "errors": 0,
+   "rps": {
+    "median": 139708.6,
+    "ci95": [
+     127100.7,
+     145069.0
+    ]
+   },
+   "p50_us": {
+    "median": 1752.5,
+    "ci95": [
+     1700.0,
+     1941.0
+    ]
+   },
+   "p99_us": {
+    "median": 4095.0,
+    "ci95": [
+     3863.0,
+     4800.0
+    ]
+   },
+   "rss_kib": {
+    "median": 32680.0,
+    "ci95": [
+     32208.0,
+     33040.0
+    ]
+   },
+   "samples_rps": [
+    139474.6,
+    139942.6,
+    116413.2,
+    116641.0,
+    137560.4,
+    145691.0,
+    145492.8,
+    136116.2,
+    144645.0,
+    145069.0
+   ],
+   "samples_p99_us": [
+    4069.0,
+    3979.0,
+    5006.0,
+    4800.0,
+    4596.0,
+    3747.0,
+    3711.0,
+    4121.0,
+    5238.0,
+    3938.0
+   ],
+   "samples_rss_kib": [
+    32976,
+    33056,
+    32592,
+    32368,
+    32208,
+    32192,
+    33152,
+    32768,
+    32192,
+    33040
+   ],
+   "note": "Rust é a std (thread por ligação), não tokio/hyper"
+  },
+  {
+   "workload": "http-hello@keepalive:256",
+   "suite": "net",
+   "impl": "ayize-interp",
+   "ok": true,
+   "mode": "keepalive",
+   "conns": 256,
+   "seconds": 5,
+   "requests": 2657553,
+   "errors": 0,
+   "rps": {
+    "median": 58364.9,
+    "ci95": [
+     44390.4,
+     60303.9
+    ]
+   },
+   "p50_us": {
+    "median": 4214.0,
+    "ci95": [
+     4028.5,
+     5889.0
+    ]
+   },
+   "p99_us": {
+    "median": 6867.0,
+    "ci95": [
+     5279.0,
+     9166.0
+    ]
+   },
+   "rss_kib": {
+    "median": 28608.0,
+    "ci95": [
+     28544.0,
+     28640.0
+    ]
+   },
+   "samples_rps": [
+    57649.6,
+    59182.6,
+    59103.2,
+    32379.4,
+    59080.2,
+    61527.6,
+    62799.0,
+    56367.2,
+    27020.4,
+    56401.4
+   ],
+   "samples_p99_us": [
+    5251.0,
+    5127.0,
+    7173.0,
+    10426.0,
+    7906.0,
+    5684.0,
+    5279.0,
+    6561.0,
+    11706.0,
+    8220.0
+   ],
+   "samples_rss_kib": [
+    28672,
+    28496,
+    28608,
+    28544,
+    28608,
+    28624,
+    28592,
+    28608,
+    28512,
+    28720
+   ],
+   "note": "Rust é a std (thread por ligação), não tokio/hyper"
+  }
+ ],
+ "comparisons": [
+  {
+   "workload": "http-hello@keepalive:32",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "rps": "worse",
+   "rps_ratio": 0.441,
+   "p99": "worse",
+   "rss": "worse"
+  },
+  {
+   "workload": "http-hello@keepalive:32",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "rps": "worse",
+   "rps_ratio": 0.569,
+   "p99": "tie",
+   "rss": "better"
+  },
+  {
+   "workload": "http-hello@keepalive:256",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "rps": "worse",
+   "rps_ratio": 0.427,
+   "p99": "worse",
+   "rss": "worse"
+  },
+  {
+   "workload": "http-hello@keepalive:256",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "rps": "worse",
+   "rps_ratio": 0.418,
+   "p99": "worse",
+   "rss": "better"
+  }
+ ]
+}
