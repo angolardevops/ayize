@@ -14,6 +14,9 @@
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
+/// O TLS do lado servidor (configuração e ligações) — vive em `tls.rs`, o ponto único do rustls.
+pub use crate::tls::{TlsServer, TlsStream};
+
 /// Limites de uma ligação do servidor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerLimits {

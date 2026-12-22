@@ -46,9 +46,13 @@ struct Opts {
     max_body: usize,
     /// Argumentos extra passados ao handler depois do pedido (ex.: um canal para estado).
     extra: Vec<OwnedValue>,
+    /// `opts.tls = {cert, key}`: os caminhos dos PEM, tal como vieram.
+    tls_paths: Option<(String, String)>,
+    /// A configuração TLS já carregada (em [`serve`], antes do bind): `Some` → HTTPS.
+    tls: Option<hs::TlsServer>,
 }
 
-const OPT_KEYS: &str = "max_conns, idle_ms, request_ms, max_body, args";
+const OPT_KEYS: &str = "max_conns, idle_ms, request_ms, max_body, args, tls";
 
 fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
     let mut o = Opts {
@@ -57,6 +61,8 @@ fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
         request: Duration::from_secs(30),
         max_body: 8 * 1024 * 1024,
         extra: Vec::new(),
+        tls_paths: None,
+        tls: None,
     };
     let m = match v {
         None | Some(Value::Nil) => return Ok(o),
@@ -87,10 +93,35 @@ fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
                     return Err(err(Code::E0531, format!("http.serve: opts.args must be a list, got {}", type_name(other))))
                 }
             },
+            "tls" => o.tls_paths = Some(parse_tls(v)?),
             other => return Err(err(Code::E0534, format!("http.serve: unknown option `{other}` (valid: {OPT_KEYS})"))),
         }
     }
     Ok(o)
+}
+
+/// `opts.tls = {"cert": "cadeia.pem", "key": "chave.pem"}` → os dois caminhos.
+fn parse_tls(v: &Value) -> Result<(String, String), String> {
+    const SHAPE: &str = "http.serve: opts.tls must be a map {\"cert\": path, \"key\": path} (PEM files)";
+    let Value::Map(m) = v else {
+        return Err(err(Code::E0531, format!("{SHAPE}, got {}", type_name(v))));
+    };
+    let (mut cert, mut key) = (None, None);
+    for (k, val) in m.borrow().iter() {
+        let slot = match k.as_str() {
+            "cert" => &mut cert,
+            "key" => &mut key,
+            other => return Err(err(Code::E0534, format!("http.serve: unknown opts.tls key `{other}` (valid: cert, key)"))),
+        };
+        match val {
+            Value::Str(p) => *slot = Some((**p).clone()),
+            other => return Err(err(Code::E0531, format!("http.serve: opts.tls.{k} must be a path string, got {}", type_name(other)))),
+        }
+    }
+    match (cert, key) {
+        (Some(c), Some(k)) => Ok((c, k)),
+        _ => Err(err(Code::E0533, format!("{SHAPE}: both `cert` and `key` are required"))),
+    }
 }
 
 fn limits(o: &Opts) -> ServerLimits {
@@ -126,7 +157,15 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
         None => return Err(err(Code::E0533, USAGE)),
     };
     let handler = args.get(1).ok_or_else(|| err(Code::E0533, USAGE))?.clone();
-    let opts = parse_opts(args.get(2))?;
+    let mut opts = parse_opts(args.get(2))?;
+    // O certificado e a chave carregam-se AGORA: um ficheiro em falta ou uma chave trocada é um
+    // `Err` com a causa à partida, não um handshake falhado a cada cliente.
+    if let Some((cert, key)) = &opts.tls_paths {
+        match hs::TlsServer::from_pem_files(cert, key) {
+            Ok(t) => opts.tls = Some(t),
+            Err(e) => return Ok(err_val(format!("http.serve: {e}"))),
+        }
+    }
     let want = 1 + opts.extra.len();
     match &handler {
         Value::Closure { name, params, .. } => {
@@ -178,7 +217,10 @@ fn serve_concurrent(listener: &Arc<TcpListener>, handler: &str, opts: Opts) -> V
             }
         };
         if active.load(Ordering::SeqCst) >= opts.max_conns {
-            conc::blocking(|| busy(stream, "too many connections"));
+            // Numa porta TLS não há como dizer `503` sem um handshake — que custaria o que
+            // falta (tempo no accept-loop): fecha-se a ligação, sem resposta.
+            let tls = opts.tls.is_some();
+            conc::blocking(|| if tls { linger(stream) } else { busy(stream, "too many connections") });
             continue;
         }
         active.fetch_add(1, Ordering::SeqCst);
@@ -309,12 +351,66 @@ fn close_gracefully(s: TcpStream) {
     }
 }
 
+/// Uma ligação do servidor: em claro ou TLS (depois do handshake).
+enum Conn {
+    Plain(TcpStream),
+    Tls(Box<hs::TlsStream>),
+}
+
+impl std::io::Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Plain(t) => t.read(buf),
+            Conn::Tls(t) => t.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Plain(t) => t.write(buf),
+            Conn::Tls(t) => t.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Conn::Plain(t) => t.flush(),
+            Conn::Tls(t) => t.flush(),
+        }
+    }
+}
+
+impl Conn {
+    /// Fecha sem RST; no TLS, primeiro o `close_notify`.
+    fn close(self) {
+        match self {
+            Conn::Plain(t) => close_gracefully(t),
+            Conn::Tls(t) => close_gracefully(t.close()),
+        }
+    }
+}
+
 /// Serve uma ligação: pedidos seguidos (keep-alive) até o cliente fechar, ficar inactivo,
 /// mandar `Connection: close`, ou um pedido ser recusado.
-fn serve_conn(mut s: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_alive_ok: bool) {
-    let _ = s.set_read_timeout(Some(opts.idle));
-    let _ = s.set_write_timeout(Some(opts.request));
-    let _ = s.set_nodelay(true);
+fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_alive_ok: bool) {
+    let _ = tcp.set_read_timeout(Some(opts.idle));
+    let _ = tcp.set_write_timeout(Some(opts.request));
+    let _ = tcp.set_nodelay(true);
+    let mut s = match &opts.tls {
+        None => Conn::Plain(tcp),
+        // Handshake fora do token, com o prazo de um pedido. Um handshake falhado (HTTP em
+        // claro numa porta TLS, um scanner, um certificado que o cliente recusa) não tem a
+        // quem responder em HTTP: fecha-se, sem ruído no stderr — é tráfego normal da internet.
+        Some(t) => match conc::blocking(|| t.accept(tcp, opts.request)) {
+            Ok(st) => Conn::Tls(Box::new(st)),
+            Err((tcp, _why)) => {
+                conc::blocking(|| close_gracefully(tcp));
+                return;
+            }
+        },
+    };
+    let tls = matches!(s, Conn::Tls(_));
     let mut rd = ConnReader::new(limits(opts));
     let mut served = 0usize;
     loop {
@@ -324,14 +420,14 @@ fn serve_conn(mut s: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_a
             Err(rej) => {
                 conc::blocking(|| {
                     let _ = s.write_all(&hs::encode_reject(&rej, now()));
-                    close_gracefully(s);
+                    s.close();
                 });
                 return;
             }
         };
         served += 1;
         let keep = keep_alive_ok && req.keep_alive() && served < MAX_REQUESTS_PER_CONN;
-        let mut args = vec![request_value(&req, peer)];
+        let mut args = vec![request_value(&req, peer, tls)];
         args.extend(opts.extra.iter().cloned().map(conc::from_owned));
         let outcome = crate::eval::call(handler.clone(), args).map_err(|c| c.into_message()).and_then(|v| response_parts(&v));
         let (status, headers, body) = match outcome {
@@ -351,7 +447,7 @@ fn serve_conn(mut s: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_a
             return;
         }
         if !keep {
-            conc::blocking(|| close_gracefully(s));
+            conc::blocking(|| s.close());
             return;
         }
     }
@@ -368,10 +464,11 @@ fn map(pairs: Vec<(String, Value)>) -> Value {
     Value::Map(Rc::new(RefCell::new(m)))
 }
 
-/// O pedido como mapa `.az`: `method, path, query, params, headers, body, bytes, version, remote`.
+/// O pedido como mapa `.az`: `method, path, query, params, headers, body, bytes, version, remote,
+/// tls` (`true` numa ligação HTTPS).
 /// `body` é a string do corpo quando é UTF-8 válido (`bytes` é `nil`); um corpo binário vem em
 /// `bytes` (lista de inteiros 0..=255) e `body` é `nil` — nunca uma conversão com perdas.
-fn request_value(r: &ServerRequest, peer: &str) -> Value {
+fn request_value(r: &ServerRequest, peer: &str, tls: bool) -> Value {
     let mut headers: Vec<(String, Value)> = Vec::new();
     for (k, _) in &r.headers {
         if !headers.iter().any(|(h, _)| h == k) {
@@ -396,6 +493,7 @@ fn request_value(r: &ServerRequest, peer: &str) -> Value {
         ("bytes".into(), bytes),
         ("version".into(), s(r.version.clone())),
         ("remote".into(), s(peer)),
+        ("tls".into(), Value::Bool(tls)),
     ])
 }
 
@@ -516,6 +614,117 @@ mod tests {
         c.read_to_string(&mut out).unwrap(); // só acaba porque o servidor fecha
         assert!(out.starts_with("HTTP/1.1 202 Accepted\r\n"), "{out}");
         assert!(out.contains("Connection: close\r\n") && out.ends_with("nativo"), "{out}");
+    }
+
+    fn tls_fixture(name: &str) -> String {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ayize-stdlib/testdata/tls").join(name);
+        p.to_string_lossy().into_owned()
+    }
+
+    fn porta_livre() -> std::net::SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    }
+
+    /// Cliente rustls que só confia na CA de teste, para `localhost`.
+    #[allow(deprecated)] // o `ring` sem pós-quântico: a mesma escolha consciente do `ayize-stdlib/src/tls.rs`.
+    fn cliente_tls(addr: std::net::SocketAddr) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+        use rustls::pki_types::pem::PemObject;
+        let mut roots = rustls::RootCertStore::empty();
+        let ca = std::fs::read(tls_fixture("ca.pem")).unwrap();
+        for c in rustls::pki_types::CertificateDer::pem_slice_iter(&ca) {
+            roots.add(c.unwrap()).unwrap();
+        }
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let cfg = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name).unwrap();
+        let mut tcp = None;
+        for _ in 0..200 {
+            if let Ok(t) = TcpStream::connect(addr) {
+                tcp = Some(t);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let tcp = tcp.expect("o servidor TLS não arrancou");
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        rustls::StreamOwned::new(conn, tcp)
+    }
+
+    /// Lê uma resposta inteira (cabeçalhos + Content-Length) de um stream.
+    fn ler_resposta(s: &mut impl Read) -> String {
+        let mut acc = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            if let Some(end) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&acc[..end]).to_string();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
+                    .unwrap_or(0);
+                if acc.len() >= end + 4 + len {
+                    return String::from_utf8_lossy(&acc[..end + 4 + len]).to_string();
+                }
+            }
+            let n = s.read(&mut buf).unwrap();
+            assert!(n > 0, "a ligação fechou a meio: {}", String::from_utf8_lossy(&acc));
+            acc.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    /// Um programa `.az` real a servir HTTPS no escalonador (modo concorrente): dois pedidos na
+    /// MESMA ligação TLS (keep-alive), e o handler vê `req["tls"] == true`.
+    #[test]
+    fn https_concorrente_com_keep_alive() {
+        let addr = porta_livre();
+        let src = format!(
+            "import http\n\
+             fn app(req) {{ return {{\"body\": {{\"tls\": req[\"tls\"], \"p\": req[\"path\"]}}}} }}\n\
+             fn main() {{ http.serve(\"{addr}\", app, {{\"tls\": {{\"cert\": \"{}\", \"key\": \"{}\"}}}})? }}",
+            tls_fixture("server-chain.pem"),
+            tls_fixture("server.key"),
+        );
+        std::thread::spawn(move || {
+            let _ = crate::conc::run_program(&src, None);
+        });
+        let mut c = cliente_tls(addr);
+        c.write_all(b"GET /um HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let r1 = ler_resposta(&mut c);
+        c.write_all(b"GET /dois HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        let r2 = ler_resposta(&mut c);
+        assert!(r1.starts_with("HTTP/1.1 200 OK\r\n") && r1.contains("Connection: keep-alive"), "{r1}");
+        assert!(r1.ends_with(r#"{"tls":true,"p":"/um"}"#), "{r1}");
+        assert!(r2.contains("Connection: close") && r2.ends_with(r#"{"tls":true,"p":"/dois"}"#), "{r2}");
+    }
+
+    /// Erros de configuração TLS: um `Err` com a causa ANTES de servir (o `serve` volta).
+    #[test]
+    fn tls_mal_configurado_e_err_com_causa() {
+        let corre = |tls: &str| -> String {
+            let src = format!(
+                "import http\nfn app(req) {{ return \"x\" }}\nfn main() {{ return http.serve(\"127.0.0.1:0\", app, {{\"tls\": {tls}}}) }}"
+            );
+            match crate::conc::run_program(&src, None) {
+                Ok(v) => crate::value::display(&v),
+                Err(e) => e,
+            }
+        };
+        let cert = tls_fixture("server.pem");
+        let key = tls_fixture("server.key");
+        let outra = tls_fixture("other.key");
+        let e = corre(&format!("{{\"cert\": \"{cert}\", \"key\": \"{outra}\"}}"));
+        assert!(e.contains("does not match the certificate"), "{e}");
+        let e = corre(&format!("{{\"cert\": \"/nao/existe.pem\", \"key\": \"{key}\"}}"));
+        assert!(e.contains("cannot read TLS certificate `/nao/existe.pem`"), "{e}");
+        let e = corre(&format!("{{\"cert\": \"{cert}\"}}"));
+        assert!(e.contains("both `cert` and `key` are required"), "{e}");
+        let e = corre(&format!("{{\"cert\": \"{cert}\", \"key\": \"{key}\", \"senha\": \"x\"}}"));
+        assert!(e.contains("unknown opts.tls key `senha`"), "{e}");
     }
 
     #[test]
