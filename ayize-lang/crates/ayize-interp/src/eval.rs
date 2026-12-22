@@ -54,6 +54,14 @@ impl Drop for FrameGuard {
     }
 }
 
+/// Par do `push_frame` do depurador: desempilha sempre ao sair (mesmo em erro/return).
+struct DebugFrameGuard;
+impl Drop for DebugFrameGuard {
+    fn drop(&mut self) {
+        crate::debug::pop_frame();
+    }
+}
+
 /// Regista a linha **e o span** do statement que o frame no topo está a executar
 /// (chamado por `exec_block` antes de cada statement). Linha `0` ("desconhecida")
 /// não sobrescreve. Custo no caminho quente: duas escritas de palavra num
@@ -1683,6 +1691,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             if let Some(s) = &sig {
                 check_args(s, &local)?;
             }
+            let _dbg = (crate::debug::enabled() && crate::debug::push_frame(&name, &body)).then_some(DebugFrameGuard);
             FRAMES.with(|f| f.borrow_mut().push((name, 0, 0..0)));
             let _frame = FrameGuard;
             let out = match exec_block(&body, &local) {
@@ -2466,6 +2475,9 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
 
     for sp in block {
         set_current_pos(sp.line, &sp.span); // linha+span no frame actual (traceback)
+        if crate::debug::enabled() {
+            crate::debug::on_stmt(sp.line, env); // breakpoints/steps (`ayize debug`)
+        }
         let stmt = &sp.node;
         if let Stmt::Defer(e) = stmt {
             deferred.push(e); // empilha (LIFO); corre no fim

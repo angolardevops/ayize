@@ -14,6 +14,7 @@ pub mod queue;
 pub mod sched;
 pub(crate) mod typing;
 pub mod value;
+pub mod debug;
 
 pub use env::{assign, child, global, lookup, Env};
 pub use eval::{call, eval_expr, exec_block, Control, Flow, RunError, RuntimeError};
@@ -370,6 +371,7 @@ pub(crate) fn define_program_into(
     for f in &prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let body = Rc::new(f.body.clone());
+        debug::register_body(&body);
         let fctx = tctx.with_type_params(&f.type_params);
         typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &fctx);
         typing::register_lets(&body, &fctx);
@@ -395,6 +397,7 @@ pub(crate) fn define_program_into(
             let params = m.params.iter().map(|p| p.name.clone()).collect();
             let mname = format!("{}.{}", t.name, m.name);
             let body = Rc::new(m.body.clone());
+            debug::register_body(&body);
             typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
             typing::register_lets(&body, &tctx);
             let cl = Value::Closure {
@@ -466,6 +469,7 @@ pub(crate) fn define_program_into(
             let params = m.params.iter().map(|p| p.name.clone()).collect();
             let mname = format!("{}.{}", blk.for_type, m.name);
             let body = Rc::new(m.body.clone());
+            debug::register_body(&body);
             let mctx = bctx.with_type_params(&m.type_params);
             typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &mctx);
             typing::register_lets(&body, &mctx);
@@ -753,7 +757,9 @@ fn load_user_module(
     define_builtins(&menv);
     let mod_base = canon.parent().map(|p| p.to_path_buf());
     // Os tipos declarados no módulo ficam com identidade qualificada (`name.P`).
-    typing::with_module(name, || define_program_into(&prog, &menv, mod_base.as_deref(), visited))?;
+    debug::with_loading_file(&canon, || {
+        typing::with_module(name, || define_program_into(&prog, &menv, mod_base.as_deref(), visited))
+    })?;
     visited.remove(&canon); // permite diamantes (mesmo módulo via dois caminhos)
 
     // expõe as funções de topo como itens do módulo.
