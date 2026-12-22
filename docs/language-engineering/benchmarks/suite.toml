@@ -85,3 +85,21 @@ rust = "rs/spawn.rs"
 go = "go/spawn"
 interp = "az/spawn.az"
 note = "10k tarefas vivas; Rust usa OS-threads, Go goroutines"
+
+# ── Rede ──────────────────────────────────────────────────────────────────────
+# Cada servidor arranca numa porta livre, é verificado com um pedido real (o corpo tem de ser
+# `hello`) e recebe carga do mesmo gerador (Go, só stdlib) em cada modo `keepalive:<ligações>`.
+# `{addr}` é substituído pela morada; o servidor `.az` recebe-a em AYIZE_BENCH_ADDR.
+#   rust    = servidor só com a std do Rust (uma OS-thread por ligação; NÃO é o tecto: tokio/hyper)
+#   go      = `net/http` da biblioteca padrão
+#   interp  = `http.serve` (uma tarefa por ligação, keep-alive)
+#   loadgen = gerador de carga (directório com main.go)
+[[net]]
+name = "http-hello"
+rust = "net/rs_server.rs"
+go = "net/go_server"
+interp = "net/hello.az"
+loadgen = "net/loadgen"
+modes = ["keepalive:32", "keepalive:256"]
+seconds = 5
+note = "Rust é a std (thread por ligação), não tokio/hyper"

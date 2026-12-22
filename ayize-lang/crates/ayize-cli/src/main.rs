@@ -136,7 +136,7 @@ enum Cmd {
     Bench {
         /// Ficheiro `.az`, ou `train`, `compare` ou `claims`.
         ficheiro: Option<String>,
-        /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc` ou `all`.
+        /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc`, `net` ou `all`.
         #[arg(long, value_delimiter = ',')]
         suite: Vec<String>,
         /// [compare] referências: `rust`, `go` (por omissão as duas).

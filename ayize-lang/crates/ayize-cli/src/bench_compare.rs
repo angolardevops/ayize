@@ -265,6 +265,29 @@ fn tool_version(prog: &str, args: &[&str]) -> Option<String> {
     s.lines().next().map(|l| l.trim().to_string())
 }
 
+/// `rustc -C opt-level=3` de um ficheiro; devolve o caminho do executável.
+fn build_rust(dir: &Path, src: &str, out: &Path) -> Result<String, String> {
+    build_step(
+        &format!("rustc {src}"),
+        Command::new("rustc").args(["-C", "opt-level=3", "-o"]).arg(out).arg(dir.join(src)),
+    )?;
+    Ok(out.to_string_lossy().into())
+}
+
+/// `go build` do `main.go` de um directório, sem módulos (só a biblioteca padrão).
+fn build_go(dir: &Path, src: &str, out: &Path) -> Result<String, String> {
+    build_step(
+        &format!("go build {src}"),
+        Command::new("go")
+            .args(["build", "-o"])
+            .arg(out)
+            .arg("main.go")
+            .current_dir(dir.join(src))
+            .env("GO111MODULE", "off"),
+    )?;
+    Ok(out.to_string_lossy().into())
+}
+
 /// Compila as referências e devolve as implementações de cada workload. As que não se
 /// conseguem preparar ficam de fora, com o motivo em `skipped`.
 fn prepare(
@@ -287,27 +310,14 @@ fn prepare(
     for w in ws {
         let mut vs = Vec::new();
         if let (true, Some(src)) = (want("rust"), &w.rust) {
-            let out = bin.join(format!("rs_{}", w.name));
-            match build_step(
-                &format!("rustc {src}"),
-                Command::new("rustc").args(["-C", "opt-level=3", "-o"]).arg(&out).arg(dir.join(src)),
-            ) {
-                Ok(()) => vs.push(Variant { imp: "rust".into(), argv: vec![out.to_string_lossy().into()] }),
+            match build_rust(dir, src, &bin.join(format!("rs_{}", w.name))) {
+                Ok(exe) => vs.push(Variant { imp: "rust".into(), argv: vec![exe] }),
                 Err(e) => skipped.push((format!("{}/rust", w.name), e)),
             }
         }
         if let (true, Some(src)) = (want("go"), &w.go) {
-            let out = bin.join(format!("go_{}", w.name));
-            match build_step(
-                &format!("go build {src}"),
-                Command::new("go")
-                    .args(["build", "-o"])
-                    .arg(&out)
-                    .arg("main.go")
-                    .current_dir(dir.join(src))
-                    .env("GO111MODULE", "off"),
-            ) {
-                Ok(()) => vs.push(Variant { imp: "go".into(), argv: vec![out.to_string_lossy().into()] }),
+            match build_go(dir, src, &bin.join(format!("go_{}", w.name))) {
+                Ok(exe) => vs.push(Variant { imp: "go".into(), argv: vec![exe] }),
                 Err(e) => skipped.push((format!("{}/go", w.name), e)),
             }
         }
@@ -381,6 +391,308 @@ fn jstat(s: Stat) -> Json {
     Json::Object(vec![("median".into(), jnum(s.median)), ("ci95".into(), Json::Array(vec![jnum(s.lo), jnum(s.hi)]))])
 }
 
+
+// ───────────────────────────── rede ─────────────────────────────
+
+/// Um workload de rede da `suite.toml` (`[[net]]`).
+struct NetWorkload {
+    name: String,
+    rust: Option<String>,
+    go: Option<String>,
+    interp: Option<String>,
+    loadgen: String,
+    /// `keepalive:<ligações>` ou `close:<ligações>`.
+    modes: Vec<(String, usize)>,
+    seconds: u64,
+    note: Option<String>,
+}
+
+/// Uma ronda de carga contra um servidor fresco.
+struct NetSample {
+    rps: f64,
+    p50_us: f64,
+    p99_us: f64,
+    requests: i64,
+    errors: i64,
+    rss_kib: Option<u64>,
+}
+
+/// Métricas em que mais é melhor (as restantes: menos é melhor).
+fn higher_is_better(metric: &str) -> bool {
+    metric == "rps"
+}
+
+fn load_net(dir: &Path) -> Result<Vec<NetWorkload>, String> {
+    let p = dir.join("suite.toml");
+    let src = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let root = ayize_stdlib::toml::parse(&src).map_err(|e| format!("{}: {e}", p.display()))?;
+    let Some(Json::Array(items)) = root.get("net") else {
+        return Ok(Vec::new());
+    };
+    items
+        .iter()
+        .map(|w| {
+            let name = str_of(w, "name").ok_or("[[net]] without `name`")?;
+            let modes = match w.get("modes") {
+                Some(Json::Array(ms)) => ms
+                    .iter()
+                    .map(|m| {
+                        let s = match m {
+                            Json::Str(s) => s.clone(),
+                            _ => return Err(format!("{name}: `modes` must be strings")),
+                        };
+                        let (mode, c) = s.split_once(':').ok_or(format!("{name}: mode `{s}` is not `<mode>:<conns>`"))?;
+                        if mode != "keepalive" && mode != "close" {
+                            return Err(format!("{name}: mode `{mode}` must be `keepalive` or `close`"));
+                        }
+                        let c: usize = c.parse().map_err(|_| format!("{name}: `{c}` is not a connection count"))?;
+                        Ok((mode.to_string(), c))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                _ => vec![("keepalive".into(), 32)],
+            };
+            let seconds = match w.get("seconds") {
+                Some(Json::Int(n)) if *n > 0 => *n as u64,
+                Some(Json::Num(x)) if *x >= 1.0 => *x as u64,
+                None => 5,
+                _ => return Err(format!("{name}: `seconds` must be a positive number")),
+            };
+            Ok(NetWorkload {
+                loadgen: str_of(w, "loadgen").ok_or(format!("{name}: [[net]] without `loadgen`"))?,
+                rust: str_of(w, "rust"),
+                go: str_of(w, "go"),
+                interp: str_of(w, "interp"),
+                note: str_of(w, "note"),
+                modes,
+                seconds,
+                name,
+            })
+        })
+        .collect()
+}
+
+/// Uma porta TCP livre em 127.0.0.1 (o SO escolhe; fecha-se logo para o servidor a usar).
+fn free_addr() -> Result<String, String> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("cannot pick a port: {e}"))?;
+    let a = l.local_addr().map_err(|e| e.to_string())?;
+    Ok(a.to_string())
+}
+
+/// Um pedido real ao servidor: devolve `true` se respondeu `200` com o corpo `hello`.
+fn probe_once(addr: &str) -> bool {
+    use std::io::{Read, Write};
+    let Ok(sa) = addr.parse() else { return false };
+    let Ok(mut c) = std::net::TcpStream::connect_timeout(&sa, std::time::Duration::from_millis(500)) else {
+        return false;
+    };
+    let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    if c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        match c.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let r = String::from_utf8_lossy(&buf);
+    r.starts_with("HTTP/1.1 200") && r.ends_with("\r\n\r\nhello")
+}
+
+/// Arranca um servidor numa morada livre e espera até responder `hello` (até 20 s).
+fn start_server(v: &Variant, stderr_log: &Path) -> Result<(std::process::Child, String), String> {
+    let addr = free_addr()?;
+    let mut cmd = Command::new(&v.argv[0]);
+    cmd.args(&v.argv[1..]);
+    if v.imp != "ayize-interp" {
+        cmd.arg(&addr); // Rust e Go recebem a morada como argumento; o `.az` por AYIZE_BENCH_ADDR
+    }
+    let log = std::fs::File::create(stderr_log).map_err(|e| format!("{}: {e}", stderr_log.display()))?;
+    let mut child = cmd
+        .env("AYIZE_BENCH_ADDR", &addr)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", v.argv[0]))?;
+    let deadline = Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if probe_once(&addr) {
+            return Ok((child, addr));
+        }
+        let exited = child.try_wait().ok().flatten().is_some();
+        if exited || Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let err = std::fs::read_to_string(stderr_log).unwrap_or_default();
+            let why = if exited { "exited before answering" } else { "did not answer `hello` within 20 s" };
+            return Err(format!("{} server {why}: {}", v.imp, err.trim()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Corre o gerador de carga e lê o JSON que imprime.
+fn load(loadgen: &str, addr: &str, mode: &str, conc: usize, secs: u64) -> Result<Json, String> {
+    let out = Command::new(loadgen)
+        .args(["-addr", addr, "-mode", mode, "-c", &conc.to_string(), "-d", &format!("{secs}s")])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run the load generator: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    json::parse(text.trim()).map_err(|e| format!("load generator printed no JSON ({e}): {}", text.trim()))
+}
+
+fn jget(j: &Json, k: &str) -> f64 {
+    match j.get(k) {
+        Some(Json::Num(x)) => *x,
+        Some(Json::Int(x)) => *x as f64,
+        _ => 0.0,
+    }
+}
+
+/// Uma ronda: servidor fresco, 1 s de aquecimento, `secs` de carga medida, pico de RSS do
+/// servidor no fim (`wait4` depois de o matar).
+fn net_round(v: &Variant, loadgen: &str, mode: &str, conc: usize, secs: u64, log: &Path) -> Result<NetSample, String> {
+    let (mut child, addr) = start_server(v, log)?;
+    let run = (|| {
+        load(loadgen, &addr, mode, conc, 1)?; // aquecimento: descartado
+        load(loadgen, &addr, mode, conc, secs)
+    })();
+    let _ = child.kill();
+    let (_, rss_kib) = wait_with_rss(&mut child)?;
+    let j = run?;
+    Ok(NetSample {
+        rps: jget(&j, "rps"),
+        p50_us: jget(&j, "p50_us"),
+        p99_us: jget(&j, "p99_us"),
+        requests: jget(&j, "requests") as i64,
+        errors: jget(&j, "errors") as i64,
+        rss_kib,
+    })
+}
+
+/// A suite `net`: para cada workload e modo, `rounds` rondas por implementação, em ordem
+/// rotativa. Uma medição é inválida se houver erros (ligação, timeout ou estado ≠ 200).
+/// Devolve o número de medições inválidas.
+fn run_net(
+    dir: &Path,
+    bin: &Path,
+    nets: &[NetWorkload],
+    o: &CompareOpts,
+    skipped: &mut Vec<(String, String)>,
+    results: &mut Vec<Json>,
+    comparisons: &mut Vec<Json>,
+) -> Result<usize, String> {
+    let ayize = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    let want = |x: &str| o.against.iter().any(|a| a == x);
+    std::fs::create_dir_all(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let log = bin.join("server-stderr.log");
+    let mut invalid = 0;
+    for w in nets {
+        let loadgen = build_go(dir, &w.loadgen, &bin.join(format!("loadgen_{}", w.name)))
+            .map_err(|e| format!("{}: the load generator does not build: {e}", w.name))?;
+        let mut vs = Vec::new();
+        if let (true, Some(src)) = (want("rust"), &w.rust) {
+            match build_rust(dir, src, &bin.join(format!("rs_{}", w.name))) {
+                Ok(exe) => vs.push(Variant { imp: "rust".into(), argv: vec![exe] }),
+                Err(e) => skipped.push((format!("{}/rust", w.name), e)),
+            }
+        }
+        if let (true, Some(src)) = (want("go"), &w.go) {
+            match build_go(dir, src, &bin.join(format!("go_{}", w.name))) {
+                Ok(exe) => vs.push(Variant { imp: "go".into(), argv: vec![exe] }),
+                Err(e) => skipped.push((format!("{}/go", w.name), e)),
+            }
+        }
+        if let Some(src) = &w.interp {
+            vs.push(Variant {
+                imp: "ayize-interp".into(),
+                argv: vec![ayize.clone(), "run".into(), dir.join(src).to_string_lossy().into()],
+            });
+        }
+        for (mode, conc) in &w.modes {
+            let id = format!("{}@{mode}:{conc}", w.name);
+            eprintln!("{id} ({} rounds × {} servers × {} s) …", o.rounds, vs.len(), w.seconds);
+            let mut samples: Vec<Vec<NetSample>> = vs.iter().map(|_| Vec::new()).collect();
+            for r in 0..o.rounds {
+                for k in 0..vs.len() {
+                    let i = (k + r) % vs.len();
+                    samples[i].push(net_round(&vs[i], &loadgen, mode, *conc, w.seconds, &log)?);
+                }
+            }
+            let mut stats = Vec::new();
+            for (v, ss) in vs.iter().zip(&samples) {
+                let col = |f: fn(&NetSample) -> f64| ss.iter().map(f).collect::<Vec<f64>>();
+                let rps = col(|s| s.rps);
+                let p50 = col(|s| s.p50_us);
+                let p99 = col(|s| s.p99_us);
+                let rss: Vec<f64> = ss.iter().filter_map(|s| s.rss_kib.map(|k| k as f64)).collect();
+                let errors: i64 = ss.iter().map(|s| s.errors).sum();
+                let requests: i64 = ss.iter().map(|s| s.requests).sum();
+                let ok = errors == 0 && requests > 0;
+                if !ok {
+                    invalid += 1;
+                }
+                let (t_rps, t_p50, t_p99) = (stat(&rps), stat(&p50), stat(&p99));
+                let m = if rss.is_empty() { None } else { Some(stat(&rss)) };
+                eprintln!(
+                    "  {:13} {:>9.0} req/s [{:.0}–{:.0}]  p50 {:>6.0} µs  p99 {:>7.0} µs  rss {}{}",
+                    v.imp,
+                    t_rps.median,
+                    t_rps.lo,
+                    t_rps.hi,
+                    t_p50.median,
+                    t_p99.median,
+                    m.map(|m| format!("{:.1} MiB", m.median / 1024.0)).unwrap_or_else(|| "n/a".into()),
+                    if ok { String::new() } else { format!("  INVALID ({errors} errors)") }
+                );
+                results.push(Json::Object(vec![
+                    ("workload".into(), jstr(&id)),
+                    ("suite".into(), jstr("net")),
+                    ("impl".into(), jstr(&v.imp)),
+                    ("ok".into(), Json::Bool(ok)),
+                    ("mode".into(), jstr(mode)),
+                    ("conns".into(), Json::Int(*conc as i64)),
+                    ("seconds".into(), Json::Int(w.seconds as i64)),
+                    ("requests".into(), Json::Int(requests)),
+                    ("errors".into(), Json::Int(errors)),
+                    ("rps".into(), jstat(t_rps)),
+                    ("p50_us".into(), jstat(t_p50)),
+                    ("p99_us".into(), jstat(t_p99)),
+                    ("rss_kib".into(), m.map(jstat).unwrap_or(Json::Null)),
+                    ("samples_rps".into(), Json::Array(rps.iter().map(|x| jnum(*x)).collect())),
+                    ("samples_p99_us".into(), Json::Array(p99.iter().map(|x| jnum(*x)).collect())),
+                    ("samples_rss_kib".into(), Json::Array(rss.iter().map(|x| Json::Int(*x as i64)).collect())),
+                    ("note".into(), jopt(w.note.clone())),
+                ]));
+                stats.push((v.imp.clone(), t_rps, t_p99, m, ok));
+            }
+            for (a, ra, pa, ma, oka) in stats.iter().filter(|s| s.0.starts_with("ayize")) {
+                for (b, rb, pb, mb, okb) in stats.iter().filter(|s| !s.0.starts_with("ayize")) {
+                    let rss = match (ma, mb) {
+                        (Some(x), Some(y)) => jstr(verdict(*x, *y)),
+                        _ => Json::Null,
+                    };
+                    comparisons.push(Json::Object(vec![
+                        ("workload".into(), jstr(&id)),
+                        ("impl".into(), jstr(a)),
+                        ("against".into(), jstr(b)),
+                        ("valid".into(), Json::Bool(*oka && *okb)),
+                        ("rps".into(), jstr(verdict(*rb, *ra))), // mais é melhor
+                        ("rps_ratio".into(), jnum(ra.median / rb.median)),
+                        ("p99".into(), jstr(verdict(*pa, *pb))),
+                        ("rss".into(), rss),
+                    ]));
+                }
+            }
+        }
+    }
+    Ok(invalid)
+}
+
 // ───────────────────────────── compare ─────────────────────────────
 
 /// `ayize bench compare`.
@@ -402,7 +714,16 @@ fn compare(o: CompareOpts) -> Result<(), String> {
         .filter(|w| o.suites.is_empty() || o.suites.iter().any(|s| s == &w.suite || s == "all"))
         .filter(|w| o.workloads.is_empty() || o.workloads.contains(&w.name))
         .collect();
-    if ws.is_empty() {
+    let wants_net = o.suites.is_empty() || o.suites.iter().any(|s| s == "net" || s == "all");
+    let nets: Vec<NetWorkload> = if wants_net {
+        load_net(&dir)?
+            .into_iter()
+            .filter(|w| o.workloads.is_empty() || o.workloads.contains(&w.name))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if ws.is_empty() && nets.is_empty() {
         return Err("no workload matches --suite/--workloads".into());
     }
     if o.rounds < 3 {
@@ -489,6 +810,9 @@ fn compare(o: CompareOpts) -> Result<(), String> {
             }
         }
     }
+    if !nets.is_empty() {
+        invalid += run_net(&dir, &bin, &nets, &o, &mut skipped, &mut results, &mut comparisons)?;
+    }
     let _ = std::fs::remove_dir_all(&bin);
 
     let (commit, dirty) = git_commit(&dir);
@@ -515,7 +839,7 @@ fn compare(o: CompareOpts) -> Result<(), String> {
         ("bootstrap_resamples".into(), Json::Int(BOOTSTRAP_RESAMPLES as i64)),
         (
             "rules".into(),
-            jstr("warm-up 1 run per impl; rotating order per round; median + 95% bootstrap CI; better/worse only without CI overlap"),
+            jstr("warm-up 1 run per impl (net: 1 s of load on each fresh server); rotating order per round; median + 95% bootstrap CI; better/worse only without CI overlap"),
         ),
         (
             "skipped".into(),
@@ -536,6 +860,19 @@ fn compare(o: CompareOpts) -> Result<(), String> {
             Some(Json::Num(x)) => format!("{x:.2}×"),
             _ => "-".into(),
         };
+        if c.get("rps").is_some() {
+            eprintln!(
+                "  {:24} {:13} vs {:5}  rps {:6} ({})  p99 {:6}  rss {}",
+                g("workload"),
+                g("impl"),
+                g("against"),
+                g("rps"),
+                g("rps_ratio"),
+                g("p99"),
+                g("rss")
+            );
+            continue;
+        }
         eprintln!(
             "  {:12} {:13} vs {:5}  time {:6} ({})  rss {}",
             g("workload"),
@@ -577,7 +914,11 @@ fn find_stat(res: &Json, workload: &str, imp: &str, metric: &str) -> Result<(Sta
         .iter()
         .find(|r| str_of(r, "workload").as_deref() == Some(workload) && str_of(r, "impl").as_deref() == Some(imp))
         .ok_or_else(|| format!("no result for {workload}/{imp}"))?;
-    let key = if metric == "rss" { "rss_kib" } else { "time_ms" };
+    let key = match metric {
+        "rss" => "rss_kib",
+        "time" => "time_ms",
+        other => other, // rede: rps, p50_us, p99_us
+    };
     let s = r.get(key).ok_or_else(|| format!("{workload}/{imp}: no `{key}`"))?;
     let num = |j: Option<&Json>| match j {
         Some(Json::Num(x)) => Some(*x),
@@ -642,15 +983,22 @@ pub fn check_claim(c: &Json, res: &Json, version: &str) -> ClaimCheck {
         "{metric} {imp} {:.1} [{:.1}–{:.1}] vs {against} {:.1} [{:.1}–{:.1}], ratio {ratio:.2}",
         a.median, a.lo, a.hi, b.median, b.lo, b.hi
     );
+    // Em `rps` mais é melhor; nas outras métricas (tempo, RSS, latência) menos é melhor.
+    let v = if higher_is_better(&metric) { verdict(b, a) } else { verdict(a, b) };
+    let want_ratio = match c.get("ratio") {
+        Some(Json::Num(r)) => Some(*r),
+        Some(Json::Int(r)) => Some(*r as f64),
+        _ => None,
+    };
     let pass = match relation.as_str() {
-        "better" => verdict(a, b) == "better",
-        "not_worse" => verdict(a, b) != "worse",
-        "ratio_le" => match c.get("ratio") {
-            Some(Json::Num(r)) => ratio <= *r,
-            Some(Json::Int(r)) => ratio <= *r as f64,
-            _ => return fail("relation `ratio_le` needs a numeric `ratio`".into()),
+        "better" => v == "better",
+        "not_worse" => v != "worse",
+        "ratio_le" | "ratio_ge" => match want_ratio {
+            Some(r) if relation == "ratio_le" => ratio <= r,
+            Some(r) => ratio >= r,
+            None => return fail(format!("relation `{relation}` needs a numeric `ratio`")),
         },
-        other => return fail(format!("unknown relation `{other}` (better | not_worse | ratio_le)")),
+        other => return fail(format!("unknown relation `{other}` (better | not_worse | ratio_le | ratio_ge)")),
     };
     ClaimCheck { id, pass, detail: format!("{relation}: {summary}") }
 }
@@ -740,6 +1088,33 @@ mod tests {
         let a = stat(&xs);
         assert_eq!(a, stat(&xs), "seed fixa: o mesmo IC em todas as corridas");
         assert!(a.lo <= a.median && a.median <= a.hi);
+    }
+
+    #[test]
+    fn rps_mais_e_melhor() {
+        assert!(higher_is_better("rps"));
+        assert!(!higher_is_better("p99_us") && !higher_is_better("rss") && !higher_is_better("time"));
+        // o fixture com `time_ms` renomeado para `rps`: a ayize tem 9× mais pedidos/s do que o go
+        let text = json::to_string(&results("macos-aarch64", "9.9.9", 900.0, 100.0)).replace("time_ms", "rps");
+        let r = json::parse(&text).unwrap();
+        let claim = |rel: &str, ratio: Option<f64>| {
+            let mut kv = vec![
+                ("id".into(), jstr("c")),
+                ("platform".into(), jstr("macos-aarch64")),
+                ("workload".into(), jstr("fib")),
+                ("impl".into(), jstr("ayize-aot")),
+                ("against".into(), jstr("go")),
+                ("metric".into(), jstr("rps")),
+                ("relation".into(), jstr(rel)),
+            ];
+            if let Some(x) = ratio {
+                kv.push(("ratio".into(), Json::Num(x)));
+            }
+            Json::Object(kv)
+        };
+        assert!(check_claim(&claim("better", None), &r, "9.9.9").pass);
+        assert!(check_claim(&claim("ratio_ge", Some(5.0)), &r, "9.9.9").pass);
+        assert!(!check_claim(&claim("ratio_ge", Some(10.0)), &r, "9.9.9").pass);
     }
 
     #[test]
