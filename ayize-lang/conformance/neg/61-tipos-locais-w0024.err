@@ -1,0 +1,1 @@
+[W0024] warning: `estado` is declared as int, but is reassigned a value of type string; a variable keeps one type (use a new `let`, or declare it `let mut estado: dyn`)

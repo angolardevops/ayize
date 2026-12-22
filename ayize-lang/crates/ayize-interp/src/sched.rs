@@ -61,7 +61,19 @@ impl Drop for ChanSlot {
     }
 }
 
+/// Um `ChanRef` fraco: não mantém o canal vivo (para quem só o alimenta de fora).
+pub struct WeakChan(Weak<ChanSlot>);
+
+impl WeakChan {
+    pub fn upgrade(&self) -> Option<ChanRef> {
+        self.0.upgrade().map(ChanRef)
+    }
+}
+
 impl ChanRef {
+    pub fn downgrade(&self) -> WeakChan {
+        WeakChan(Arc::downgrade(&self.0))
+    }
     /// O id (índice no registo) — estável enquanto este handle existir.
     pub fn id(&self) -> usize {
         self.0.id
@@ -109,9 +121,16 @@ pub enum OwnedValue {
     /// partilhado por todas as tarefas, por isso o id continua válido na tarefa de
     /// destino, e a mensagem em voo mantém o canal vivo (não reciclável).
     Chan(ChanRef),
-    /// Um recurso por handle (fila `Queue`, sockets `TcpStream`/`TcpListener`/`UdpSocket`):
-    /// `(tag, id)`. O registo é global, por isso o id continua válido na tarefa de destino.
+    /// Um recurso por handle (fila `Queue`): `(tag, id)`. O registo é global, por isso o id
+    /// continua válido na tarefa de destino.
     Handle(String, usize),
+    /// Um socket (`TcpStream`/`TcpListener`/`UdpSocket`): viaja como um clone do seu dono
+    /// ([`ayize_stdlib::net::Sock`]), para que o socket só feche quando a ÚLTIMA tarefa que o
+    /// tem o largar (AEP-0032 F3).
+    Sock(std::sync::Arc<ayize_stdlib::net::Sock>),
+    /// Um `Context`: atravessa como uma CÓPIA que partilha o estado (`Arc`) — cancelar do
+    /// lado de quem o passou é visto pela tarefa que o recebeu, como no Go.
+    Ctx(ayize_stdlib::context::Context),
 }
 
 /// Em que é que uma tarefa está bloqueada (para decidir se já é executável).
@@ -163,6 +182,28 @@ pub enum SelResult {
     SendClosed(usize),
     /// O escalonador abortou (deadlock).
     Aborted,
+}
+
+/// O que um temporizador faz ao canal quando o prazo chega.
+pub enum TimerAction {
+    /// `time.after`: deposita os segundos que passaram desde `start` (um `float`).
+    Elapsed(std::time::Instant),
+    /// `ctx.done()` com prazo: fecha o canal (quem espera recebe `nil`).
+    Close,
+}
+
+/// Um temporizador pendente. Guarda o handle do canal: o canal vive até o prazo chegar.
+struct Timer {
+    ch: ChanRef,
+    action: TimerAction,
+}
+
+impl Timer {
+    /// Alguém além do próprio temporizador ainda refere o canal? Se não, ninguém pode
+    /// receber dele: o temporizador não acorda ninguém e não impede a detecção de deadlock.
+    fn observed(&self) -> bool {
+        Arc::strong_count(&self.ch.0) > 1
+    }
 }
 
 struct Channel {
@@ -247,6 +288,19 @@ pub(crate) struct Sched {
     pub(crate) green: crate::green::GreenPool,
     /// Onde os drivers `green` parados esperam por trabalho.
     pub(crate) driver_cv: Arc<Condvar>,
+    /// Temporizadores pendentes (`time.after`, prazo de `ctx.done()`), por prazo e depois
+    /// por ordem de criação. Ficam AQUI, sob o mesmo lock, para o detector de deadlock os ver:
+    /// uma tarefa à espera de um temporizador que ainda vai disparar não está em deadlock.
+    timers: BTreeMap<(std::time::Instant, u64), Timer>,
+    timer_seq: u64,
+    /// Onde a thread dos temporizadores dorme (com `wait_timeout` até ao próximo prazo).
+    timer_cv: Arc<Condvar>,
+    /// A thread dos temporizadores já arrancou (uma por escalonador, só se houver algum).
+    timer_thread: bool,
+    /// Canais que algo FORA do programa ainda pode alimentar ou fechar: `os.signal` (com a
+    /// máscara dos sinais) e o `done()` de um contexto de sinais (máscara 0: só fecha). Contam
+    /// como espera externa enquanto alguém além deste registo os referir e estiverem abertos.
+    sources: Vec<(ChanRef, u32)>,
 }
 
 impl Sched {
@@ -296,6 +350,50 @@ impl Sched {
             cv.notify_all();
         }
         self.driver_cv.notify_all();
+        self.timer_cv.notify_all(); // a thread dos temporizadores vê `shutdown` e sai
+    }
+
+    /// Com o token livre (`NOBODY`) e uma mudança vinda de FORA de uma tarefa (um
+    /// temporizador disparou, um contexto foi cancelado de fora): entrega o token à primeira
+    /// tarefa executável (menor id — determinista). Sem nenhuma, e sem nada externo que ainda
+    /// possa acordar alguém, é deadlock. Com o token na mão de uma tarefa, não faz nada: o
+    /// round-robin vê a mudança na próxima troca.
+    fn kick(&mut self) {
+        if self.shutdown || self.current != NOBODY {
+            return;
+        }
+        let next = self.tasks.iter().find(|(_, w)| Scheduler::runnable(self, w)).map(|(t, _)| *t);
+        match next {
+            Some(n) => self.give_token(n),
+            None => {
+                if !self.tasks.is_empty() && !self.external_exists() {
+                    self.shut_down();
+                }
+            }
+        }
+    }
+
+    /// Aplica um temporizador que disparou.
+    fn fire(&mut self, t: Timer) {
+        let ch = t.ch.id();
+        let Some(c) = self.chans.get_mut(ch) else { return };
+        if c.closed {
+            return; // o programa fechou o canal: nada a entregar
+        }
+        match t.action {
+            TimerAction::Elapsed(start) => {
+                if c.buf.len() < c.accept_cap() {
+                    c.buf.push_back(OwnedValue::Float(start.elapsed().as_secs_f64()));
+                }
+            }
+            TimerAction::Close => {
+                c.closed = true;
+                if c.buf.is_empty() {
+                    c.buf = VecDeque::new();
+                }
+            }
+        }
+        // `t.ch` é largado aqui, com `inner` trancado: permitido (ordem `inner` → `freed`).
     }
 
     fn account(&mut self, w: &Wait, add: bool) {
@@ -326,8 +424,12 @@ impl Sched {
         }
     }
 
+    /// Há algo FORA do round-robin que ainda pode acordar uma tarefa? Uma espera externa
+    /// (I/O, `queue`, sleep) ou um temporizador cujo canal alguém ainda refere.
     fn external_exists(&self) -> bool {
         self.externals > 0
+            || self.timers.values().any(Timer::observed)
+            || self.sources.iter().any(|(ch, _)| Arc::strong_count(&ch.0) > 1 && self.chans.get(ch.id()).is_some_and(|c| !c.closed))
     }
 }
 
@@ -553,6 +655,11 @@ impl Scheduler {
                 main_exited: false,
                 green: crate::green::GreenPool::default(),
                 driver_cv: Arc::new(Condvar::new()),
+                timers: BTreeMap::new(),
+                timer_seq: 0,
+                timer_cv: Arc::new(Condvar::new()),
+                timer_thread: false,
+                sources: Vec::new(),
             }),
             freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
@@ -622,6 +729,104 @@ impl Scheduler {
         // ids à `freed` (reciclados no próximo `new_chan`).
         drop(garbage);
         ChanRef(Arc::new(ChanSlot { id, freed: Arc::downgrade(&self.freed) }))
+    }
+
+    /// Regista um temporizador: daqui a `after`, aplica `action` ao canal `ch`. Arranca a
+    /// thread dos temporizadores na primeira vez. `Err` (com a causa) se o SO a recusar.
+    pub fn add_timer(self: &Arc<Self>, after: std::time::Duration, ch: ChanRef, action: TimerAction) -> Result<(), String> {
+        let mut g = self.lock();
+        if !g.timer_thread {
+            let s = self.clone();
+            std::thread::Builder::new()
+                .name("ayize-timers".into())
+                .spawn(move || s.timer_loop())
+                .map_err(|e| format!("{}: cannot start the timer thread: {}", crate::codes::Code::E0575.as_str(), thread_spawn_failure(&e)))?;
+            g.timer_thread = true;
+        }
+        let when = std::time::Instant::now() + after;
+        let seq = g.timer_seq;
+        g.timer_seq += 1;
+        g.timers.insert((when, seq), Timer { ch, action });
+        g.timer_cv.notify_all(); // o próximo prazo pode ter mudado
+        Ok(())
+    }
+
+    /// A thread dos temporizadores: dorme até ao prazo mais próximo, dispara os que
+    /// venceram (por prazo e ordem de criação — determinista entre si) e, se o token
+    /// estava livre, entrega-o. Sai quando o escalonador pára.
+    fn timer_loop(self: Arc<Self>) {
+        let mut g = self.lock();
+        let cv = g.timer_cv.clone();
+        loop {
+            if g.shutdown {
+                return;
+            }
+            let now = std::time::Instant::now();
+            let mut fired = false;
+            while let Some(entry) = g.timers.first_entry() {
+                if entry.key().0 > now {
+                    break;
+                }
+                let t = entry.remove();
+                g.fire(t);
+                fired = true;
+            }
+            if fired {
+                self.kick(&mut g);
+                continue;
+            }
+            g = match g.timers.keys().next().map(|(when, _)| *when) {
+                Some(when) => cv.wait_timeout(g, when.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
+                None => cv.wait(g).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+    }
+
+    /// Regista um canal que algo fora do programa alimenta (`os.signal`, máscara dos sinais)
+    /// ou fecha (o `done()` de um contexto de sinais, máscara 0) — ver `Sched::sources`.
+    pub fn add_source(&self, ch: ChanRef, mask: u32) {
+        let mut g = self.lock();
+        g.sources.retain(|(c, _)| Arc::strong_count(&c.0) > 1);
+        g.sources.push((ch, mask));
+    }
+
+    /// Um sinal chegou para o canal `ch` (de um `os.signal`): deposita `name` sem bloquear
+    /// (com o buffer cheio, junta-se aos que lá estão, como no Go). Devolve `false` se o canal
+    /// já não interessa a ninguém (fechado, ou só referido por este registo e por `ch`) — o
+    /// subscritor sai, e um sinal sem subscritores faz o que faria sem nós.
+    pub fn deliver_to(&self, ch: &ChanRef, name: &str) -> bool {
+        let mut g = self.lock();
+        if g.shutdown {
+            return false;
+        }
+        let id = ch.id();
+        let ours = 1 + g.sources.iter().filter(|(c, _)| c.id() == id).count();
+        if Arc::strong_count(&ch.0) <= ours {
+            return false;
+        }
+        let Some(c) = g.chans.get_mut(id) else { return false };
+        if c.closed {
+            return false;
+        }
+        if c.buf.len() < c.accept_cap() {
+            c.buf.push_back(OwnedValue::Str(name.to_string()));
+        }
+        self.kick(&mut g);
+        true
+    }
+
+    /// Fecha o canal `ch` a partir de fora de uma tarefa (o `cancel()` de um contexto chama
+    /// isto pelo `on_cancel`): quem espera nele recebe `nil`. Idempotente.
+    pub fn close_from_outside(&self, ch: usize) {
+        let mut g = self.lock();
+        let Some(c) = g.chans.get_mut(ch) else { return };
+        if !c.closed {
+            c.closed = true;
+            if c.buf.is_empty() {
+                c.buf = VecDeque::new();
+            }
+        }
+        self.kick(&mut g);
     }
 
     /// Nº de slots do registo de canais (vivos + livres) — para os testes de regressão
@@ -729,6 +934,14 @@ impl Scheduler {
                 ))
             }
         }
+    }
+
+    /// `Sched::kick` vindo de fora de uma tarefa (temporizadores, sinais, `cancel()`): no
+    /// backend `green`, a tarefa que recebe o token pode ser uma corrotina suspensa, que não
+    /// dorme num `Condvar`, por isso é preciso um driver que a retome.
+    fn kick(&self, g: &mut Sched) {
+        g.kick();
+        self.wake_driver_for_current(g);
     }
 
     /// No backend `green`, se o token acabou de ir para uma corrotina suspensa e quem o

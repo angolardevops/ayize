@@ -1,0 +1,35 @@
+// O cliente HTTP reutiliza ligações (keep-alive) para o mesmo destino.
+//
+// O servidor responde com `req["remote"]` (o IP e a porta do cliente): numa ligação
+// reutilizada a porta do cliente é a mesma. Um pedido com `Connection: close` ainda usa a
+// ligação parada do pool, mas fecha-a depois: o pedido seguinte abre outra. Uma resposta `HEAD` acaba logo, sem corpo, mesmo
+// com `Content-Length`.
+import http
+import net
+
+fn quem(req) {
+    return req["remote"]
+}
+
+fn servidor(l) {
+    http.serve(l, quem)?
+}
+
+fn main() {
+    let l = net.listen("127.0.0.1:0")?
+    let addr = l.local_addr()?
+    spawn servidor(l)
+    let opts = {"allow_hosts": ["127.0.0.1"]}
+    let url = "http://${addr}/"
+    let a = http.request("GET", url, opts)?
+    let b = http.request("GET", url, opts)?
+    let c = http.request("POST", url, {"allow_hosts": ["127.0.0.1"], "body": "x"})?
+    print("mesma ligação nos 3 pedidos:", a["body"] == b["body"] && b["body"] == c["body"])
+    let fecha = {"allow_hosts": ["127.0.0.1"], "headers": {"Connection": "close"}}
+    let d = http.request("GET", url, fecha)?
+    print("Connection: close usa a ligação parada:", d["body"] == a["body"])
+    let e = http.request("GET", url, opts)?
+    print("e fecha-a — o seguinte abre outra:", e["body"] != a["body"])
+    let h = http.request("HEAD", url, opts)?
+    print("HEAD:", h["status"], h["body"] == "", h["headers"]["Content-Length"] != nil)
+}

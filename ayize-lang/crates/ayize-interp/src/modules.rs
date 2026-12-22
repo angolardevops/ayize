@@ -20,7 +20,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "onnx", "os", "parallel", "path", "quant",
-    "queue", "rag", "random", "regex", "retry", "sample", "sci", "serve", "spm", "sql",
+    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
     "agent",
     // Test framework
@@ -62,10 +62,13 @@ pub(crate) fn is_stdlib_module(name: &str) -> bool {
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
+        // AEP-0032 F2: o colector de ciclos e as estatísticas de memória. O AEP-0033 junta a
+        // `runtime.stats()` as chaves das tarefas.
+        "runtime" => Some(module("runtime", &[("gc", runtime_gc), ("stats", runtime_stats)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "context" => Some(module(
             "context",
-            &[("background", ctx_background), ("with_timeout", ctx_with_timeout)],
+            &[("background", ctx_background), ("with_timeout", ctx_with_timeout), ("with_signal", ctx_with_signal)],
         )),
         "net" => Some(module(
             "net",
@@ -221,6 +224,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("cwd", os_cwd),
                 ("exec", os_exec),
                 ("exit", os_exit),
+                ("signal", os_signal),
             ],
         )),
         "linalg" => Some(module(
@@ -249,6 +253,11 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("frame", data_frame),
                 ("column", data_column),
                 ("read_parquet", data_read_parquet),
+                ("scan_parquet", data_scan_parquet),
+                ("scan_ipc",     data_scan_ipc),
+                ("scan_csv",     data_scan_csv),
+                ("sink_parquet", data_sink_parquet),
+                ("sink_csv",     data_sink_csv),
                 ("json",       data_json),
                 ("csv",        data_csv_shortcut),
                 ("parquet",    data_parquet_shortcut),
@@ -546,6 +555,13 @@ const NATIVE_DATA_TYPES: &[&str] = &[
 /// sempre fora do token (como `gpt.train`), excepto se os argumentos puderem chamar `.az`.
 const MODEL_HEAVY_METHODS: &[&str] = &["generate", "generate_text", "chat", "features"];
 
+/// Colector de ciclos (AEP-0032): um `deque`/`heap` acabou de guardar um contentor.
+fn gc_note_object(track: bool, type_name: &str, data: &Rc<dyn std::any::Any>) {
+    if track {
+        crate::gc::note_container(&Value::Object { type_name: Rc::new(type_name.to_string()), data: data.clone() });
+    }
+}
+
 pub fn call_method(
     type_name: &str,
     method: &str,
@@ -588,9 +604,9 @@ fn call_method_inner(
         }
         "Error" => data.downcast_ref::<ayize_stdlib::error::Error>().map(|e| error_method(e, method, args)),
         "Context" => data.downcast_ref::<ayize_stdlib::context::Context>().map(|c| ctx_method(c, method, args)),
-        "TcpStream" => data.downcast_ref::<usize>().map(|id| tcp_method(*id, method, args)),
-        "TcpListener" => data.downcast_ref::<usize>().map(|id| tcp_listener_method(*id, method, args)),
-        "UdpSocket" => data.downcast_ref::<usize>().map(|id| udp_method(*id, method, args)),
+        "TcpStream" => sock_ref(data).map(|s| tcp_method(s.id(), method, args)),
+        "TcpListener" => sock_ref(data).map(|s| tcp_listener_method(s.id(), method, args)),
+        "UdpSocket" => sock_ref(data).map(|s| udp_method(s.id(), method, args)),
         "QTensor" => data
             .downcast_ref::<ayize_stdlib::quant::QTensor>()
             .map(|q| match method {
@@ -643,8 +659,19 @@ fn call_method_inner(
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
-        "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| crate::ds::deque_method(d, method, args)),
-        "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| crate::ds::heap_method(h, method, args)),
+        "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {
+            let track = (method.starts_with("push") || method.starts_with("extend"))
+                && args.iter().any(|a| crate::gc::tracks_in(data, a));
+            let r = crate::ds::deque_method(d, method, args);
+            gc_note_object(track, type_name, data);
+            r
+        }),
+        "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| {
+            let track = method == "push" && args.iter().any(|a| crate::gc::tracks_in(data, a));
+            let r = crate::ds::heap_method(h, method, args);
+            gc_note_object(track, type_name, data);
+            r
+        }),
         "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
         #[cfg(feature = "sql")]
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
@@ -875,6 +902,32 @@ fn obj<T: std::any::Any>(type_name: &str, value: T) -> Value {
 }
 
 /// Constrói um `Value::Module` a partir de pares (nome, função nativa falível).
+/// `runtime.gc()` — recolhe agora os ciclos inalcançáveis desta tarefa; devolve quantos
+/// contentores libertou (AEP-0032). Com `AYIZE_GC=0` não há candidatos e devolve 0.
+fn runtime_gc(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0546, "`runtime.gc` takes no arguments"));
+    }
+    Ok(Value::Int(crate::gc::collect() as i64))
+}
+
+/// `runtime.stats()` — mapa com as chaves de memória do AEP-0032: `live_bytes` e `peak_bytes`
+/// (o processo inteiro; `nil` se o binário não conta bytes), `gc_runs` e `gc_freed` (as
+/// recolhas desta tarefa e os contentores que libertaram).
+fn runtime_stats(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0546, "`runtime.stats` takes no arguments"));
+    }
+    let n = |x: Option<u64>| x.map_or(Value::Nil, |b| Value::Int(b.min(i64::MAX as u64) as i64));
+    let g = crate::gc::stats();
+    let mut m = crate::value::OrderedMap::new();
+    m.insert("live_bytes".to_string(), n(crate::mem::live_bytes()));
+    m.insert("peak_bytes".to_string(), n(crate::mem::peak_bytes()));
+    m.insert("gc_runs".to_string(), n(Some(g.runs)));
+    m.insert("gc_freed".to_string(), n(Some(g.freed)));
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(m))))
+}
+
 fn module(name: &str, items: &[(&str, NativeFnPtr)]) -> Value {
     let map: HashMap<String, Value> =
         items.iter().map(|(k, f)| (k.to_string(), Value::NativeFn(*f))).collect();
@@ -1242,6 +1295,7 @@ fn time_module() -> Value {
     items.insert("unix_secs".to_string(), Value::NativeFn(time_unix_secs));
     items.insert("unix_millis".to_string(), Value::NativeFn(time_unix_millis));
     items.insert("sleep".to_string(), Value::NativeFn(time_sleep));
+    items.insert("after".to_string(), Value::NativeFn(time_after));
     items.insert("civil".to_string(), Value::NativeFn(time_civil));
     items.insert("timestamp".to_string(), Value::NativeFn(time_timestamp));
     items.insert("iso8601".to_string(), Value::NativeFn(time_iso8601));
@@ -1273,6 +1327,23 @@ fn time_sleep(args: &[Value]) -> Result<Value, String> {
     // `blocking`: liberta o token do scheduler — as outras tarefas correm durante o sono.
     crate::conc::blocking(|| ayize_stdlib::time::sleep(secs))?;
     Ok(Value::Nil)
+}
+/// `time.after(secs)` → canal que recebe, uma vez, os segundos que passaram (ver
+/// [`crate::conc::time_after`]). `secs` é um número >= 0 (como no `time.sleep`) ou um `Duration`.
+fn time_after(args: &[Value]) -> Result<Value, String> {
+    let after = match args.first() {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Duration" => {
+            data.downcast_ref::<ayize_stdlib::time::Duration>().map(|d| d.as_std()).ok_or_else(|| crate::codes::err(Code::E0531, "time.after: corrupt Duration"))?
+        }
+        _ => {
+            let secs = as_float(args, 0, "after")?;
+            if !secs.is_finite() || secs < 0.0 {
+                return Err(crate::codes::err(Code::E0534, format!("time.after: seconds must be a finite number >= 0, got {secs}")));
+            }
+            std::time::Duration::from_secs_f64(secs.min(1e9))
+        }
+    };
+    crate::conc::time_after(after)
 }
 fn time_civil(args: &[Value]) -> Result<Value, String> {
     let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "civil expects a unix timestamp"))?, "civil")?;
@@ -1634,6 +1705,30 @@ fn ctx_with_timeout(args: &[Value]) -> Result<Value, String> {
     let dur = ayize_stdlib::time::Duration::from_millis((secs * 1000.0) as u64);
     Ok(obj("Context", AzCtx::with_timeout(dur)))
 }
+/// Os nomes de sinais de `os.signal`/`context.with_signal`: strings soltas (`"INT", "TERM"`)
+/// ou uma lista delas. Outra coisa é um erro com o que se esperava.
+fn signal_names(args: &[Value], what: &str) -> Result<Vec<String>, String> {
+    let items: Vec<Value> = match args {
+        [Value::List(l)] => l.borrow().clone(),
+        _ => args.to_vec(),
+    };
+    items
+        .iter()
+        .map(|v| match v {
+            Value::Str(s) => Ok(s.to_string()),
+            other => Err(crate::codes::err(
+                Code::E0531,
+                format!("{what}: signal names are strings (\"INT\", \"TERM\", \"HUP\"), got {}", crate::value::type_name(other)),
+            )),
+        })
+        .collect()
+}
+fn os_signal(args: &[Value]) -> Result<Value, String> {
+    crate::conc::os_signal(&signal_names(args, "os.signal")?)
+}
+fn ctx_with_signal(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Context", crate::conc::context_with_signal(&signal_names(args, "context.with_signal")?)?))
+}
 fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         "cancel" => {
@@ -1642,7 +1737,8 @@ fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String>
         }
         "is_done" => Ok(Value::Bool(c.is_done())),
         "err" => Ok(c.err().map(|s| Value::Str(Rc::new(s.to_string()))).unwrap_or(Value::Nil)),
-        other => Err(crate::codes::err(Code::E0542, format!("Context has no method `{other}` (try cancel/is_done/err)"))),
+        "done" => crate::conc::ctx_done(c),
+        other => Err(crate::codes::err(Code::E0542, format!("Context has no method `{other}` (try cancel/is_done/err/done)"))),
     }
 }
 
@@ -1652,24 +1748,55 @@ fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String>
 fn bytes_list(b: Vec<u8>) -> Value {
     Value::List(Rc::new(std::cell::RefCell::new(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
 }
+/// Um argumento opcional `ctx`: `nil`/ausente → `None`; um `Context` → `Some`. Outra coisa é
+/// um erro (um número no lugar do contexto não pode ser ignorado em silêncio).
+pub(crate) fn ctx_arg(v: Option<&Value>, what: &str) -> Result<Option<AzCtx>, String> {
+    match v {
+        None | Some(Value::Nil) => Ok(None),
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Context" => data
+            .downcast_ref::<AzCtx>()
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| crate::codes::err(Code::E0531, format!("{what}: corrupt Context"))),
+        Some(other) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: expected a Context (from `context.background()`/`with_timeout`), got {}", crate::value::type_name(other)),
+        )),
+    }
+}
+
+use ayize_stdlib::net::{Sock, SockKind};
+
+/// Um socket do registo como `Value`: o objecto é dono dele e fecha-o no `Drop` do último clone
+/// (AEP-0032 F3), também quando o clone foi para outra tarefa.
+fn sock_obj(kind: SockKind, id: usize) -> Value {
+    obj(kind.type_name(), Sock::own(kind, id))
+}
+
+/// O dono por trás de um objecto socket.
+fn sock_ref(data: &Rc<dyn std::any::Any>) -> Option<&std::sync::Arc<Sock>> {
+    data.downcast_ref::<std::sync::Arc<Sock>>()
+}
+
 fn net_dial(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "dial")?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::net::dial(&addr)) {
-        Ok(id) => ok(obj("TcpStream", id)),
+    let ctx = ctx_arg(args.get(1), "net.dial")?;
+    Ok(match crate::conc::blocking(|| ayize_stdlib::net::dial_ctx(&addr, ctx.as_ref())) {
+        Ok(id) => ok(sock_obj(SockKind::Stream, id)),
         Err(e) => err(format!("dial: {e}")),
     })
 }
 fn net_listen(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "listen")?;
     Ok(match ayize_stdlib::net::listen(&addr) {
-        Ok(id) => ok(obj("TcpListener", id)),
+        Ok(id) => ok(sock_obj(SockKind::Listener, id)),
         Err(e) => err(format!("listen: {e}")),
     })
 }
 fn net_udp_bind(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "udp_bind")?;
     Ok(match ayize_stdlib::net::udp_bind(&addr) {
-        Ok(id) => ok(obj("UdpSocket", id)),
+        Ok(id) => ok(sock_obj(SockKind::Udp, id)),
         Err(e) => err(format!("udp_bind: {e}")),
     })
 }
@@ -1677,14 +1804,16 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
     match method {
         "send" => {
             let data = as_bytes(args.first())?;
-            Ok(match crate::conc::blocking(|| ayize_stdlib::net::send(id, &data)) {
+            let ctx = ctx_arg(args.get(1), "TcpStream.send")?;
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::send_ctx(id, &data, ctx.as_ref())) {
                 Ok(()) => ok(Value::Nil),
                 Err(e) => err(format!("send: {e}")),
             })
         }
         "recv" => {
             let max = req_count(args, 0, "max")?;
-            Ok(match crate::conc::blocking(|| ayize_stdlib::net::recv(id, max)) {
+            let ctx = ctx_arg(args.get(1), "TcpStream.recv")?;
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::recv_ctx(id, max, ctx.as_ref())) {
                 Ok(b) => ok(bytes_list(b)),
                 Err(e) => err(format!("recv: {e}")),
             })
@@ -1718,13 +1847,16 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
         other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv/local_addr/peer_addr/set_nodelay/set_timeout/close)"))),
     }
 }
-fn tcp_listener_method(id: usize, method: &str, _args: &[Value]) -> Result<Value, String> {
+fn tcp_listener_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         // accept → (stream, endereço_do_par)
-        "accept" => Ok(match crate::conc::blocking(|| ayize_stdlib::net::accept(id)) {
-            Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![obj("TcpStream", sid), Value::Str(Rc::new(peer))]))),
+        "accept" => {
+            let ctx = ctx_arg(args.first(), "TcpListener.accept")?;
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::accept_handle_ctx(id, ctx.as_ref())) {
+            Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![sock_obj(SockKind::Stream, sid), Value::Str(Rc::new(peer))]))),
             Err(e) => err(format!("accept: {e}")),
-        }),
+        })
+        }
         "local_addr" => Ok(match ayize_stdlib::net::listener_local_addr(id) {
             Ok(a) => ok(Value::Str(Rc::new(a))),
             Err(e) => err(format!("local_addr: {e}")),
@@ -1748,7 +1880,8 @@ fn udp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
         }
         "recv" => {
             let max = req_count(args, 0, "max")?;
-            Ok(match crate::conc::blocking(|| ayize_stdlib::net::udp_recv(id, max)) {
+            let ctx = ctx_arg(args.get(1), "UdpSocket.recv")?;
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::udp_recv_ctx(id, max, ctx.as_ref())) {
                 Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![bytes_list(b), Value::Str(Rc::new(from))]))),
                 Err(e) => err(format!("recv: {e}")),
             })
@@ -2935,115 +3068,203 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
 
 // ── http (cliente seguro por omissão — anti-SSRF + timeouts + limites) ───────
 
-/// Resposta HTTP → mapa `{status, body, ok}`.
-fn http_response_value(status: u16, body: String) -> Value {
-    let map = vec![
-        ("status".to_string(), Value::Int(status as i64)),
-        ("body".to_string(), Value::Str(Rc::new(body))),
-        ("ok".to_string(), Value::Bool((200..300).contains(&status))),
-    ];
-    Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
+/// Opções de um pedido do cliente HTTP.
+struct HttpOpts {
+    headers: Vec<(String, String)>,
+    /// `body` (texto) ou `bytes` (lista 0–255): os dois chegam ao fio como bytes.
+    body: Option<Vec<u8>>,
+    limits: ayize_stdlib::netsec::Limits,
 }
 
-fn http_get(args: &[Value]) -> Result<Value, String> {
-    let url = arg_str(args, 0, "get")?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::get(&url, &ayize_stdlib::netsec::Limits::default())) {
-        Ok((status, body)) => ok(http_response_value(status, body)),
-        Err(e) => err(format!("http.get failed: {e}")),
-    })
-}
+const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts, ctx";
 
-fn http_post(args: &[Value]) -> Result<Value, String> {
-    let url = arg_str(args, 0, "post")?;
-    let body = arg_str(args, 1, "post")?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::post(&url, "application/json", &body, &ayize_stdlib::netsec::Limits::default())) {
-        Ok((status, body)) => ok(http_response_value(status, body)),
-        Err(e) => err(format!("http.post failed: {e}")),
-    })
-}
-
-/// Extrai `(headers, body, limits)` de um mapa de opções `.az`:
-/// `{headers: map, body: string, timeout_ms: int}` (todos opcionais).
-#[allow(clippy::type_complexity)]
-fn http_opts(opt: Option<&Value>) -> Result<(Vec<(String, String)>, Option<String>, ayize_stdlib::netsec::Limits), String> {
-    let mut limits = ayize_stdlib::netsec::Limits::default();
-    let mut headers = Vec::new();
-    let mut body = None;
-    if let Some(Value::Map(m)) = opt {
-        for (k, v) in m.borrow().iter() {
-            match k.as_str() {
-                "headers" => {
-                    if let Value::Map(h) = v {
-                        for (hk, hv) in h.borrow().iter() {
-                            headers.push((hk.clone(), as_str(hv, "header value")?.to_string()));
+/// Lê o mapa `opts` do cliente: `{headers: map, body: string, bytes: [int],
+/// timeout_ms: int, allow_hosts: [string]}`, todos opcionais. Estrito: uma chave
+/// desconhecida (`"timout_ms"`) ou um tipo errado é um erro com a causa — antes eram
+/// ignorados em silêncio, e um timeout mal escrito simplesmente não se aplicava.
+fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
+    use crate::codes::err as cerr;
+    let mut o = HttpOpts { headers: Vec::new(), body: None, limits: ayize_stdlib::netsec::Limits::default() };
+    let m = match opt {
+        None | Some(Value::Nil) => return Ok(o),
+        Some(Value::Map(m)) => m.borrow(),
+        Some(other) => {
+            return Err(cerr(Code::E0531, format!("http.{fname}: opts must be a map ({HTTP_OPT_KEYS}), got {}", crate::value::type_name(other))))
+        }
+    };
+    let mut text_body = false;
+    for (k, v) in m.iter() {
+        match k.as_str() {
+            "headers" => match v {
+                Value::Map(h) => {
+                    for (hk, hv) in h.borrow().iter() {
+                        match hv {
+                            Value::Str(s) => o.headers.push((hk.clone(), (**s).clone())),
+                            other => {
+                                return Err(cerr(
+                                    Code::E0531,
+                                    format!("http.{fname}: opts.headers.{hk} must be a string, got {}", crate::value::type_name(other)),
+                                ))
+                            }
                         }
                     }
                 }
-                "body" => body = Some(as_str(v, "body")?.to_string()),
-                "timeout_ms" => {
-                    if let Value::Int(ms) = v {
-                        limits.connect_timeout_ms = *ms as u64;
-                        limits.read_timeout_ms = *ms as u64;
+                other => return Err(cerr(Code::E0531, format!("http.{fname}: opts.headers must be a map, got {}", crate::value::type_name(other)))),
+            },
+            "body" => match v {
+                Value::Str(b) => {
+                    o.body = Some(b.as_bytes().to_vec());
+                    text_body = true;
+                }
+                other => {
+                    return Err(cerr(
+                        Code::E0531,
+                        format!("http.{fname}: opts.body must be a string (use opts.bytes for binary), got {}", crate::value::type_name(other)),
+                    ))
+                }
+            },
+            "bytes" => o.body = Some(as_bytes(Some(v)).map_err(|e| format!("http.{fname}: opts.bytes: {e}"))?),
+            "timeout_ms" => match v {
+                Value::Int(ms) if *ms >= 1 => {
+                    o.limits.connect_timeout_ms = *ms as u64;
+                    o.limits.read_timeout_ms = *ms as u64;
+                }
+                _ => return Err(cerr(Code::E0534, format!("http.{fname}: opts.timeout_ms must be an integer >= 1"))),
+            },
+            "allow_hosts" => match v {
+                Value::List(xs) => {
+                    for x in xs.borrow().iter() {
+                        let Value::Str(e) = x else {
+                            return Err(cerr(
+                                Code::E0531,
+                                format!("http.{fname}: opts.allow_hosts must be a list of host strings, got a {}", crate::value::type_name(x)),
+                            ));
+                        };
+                        let h = ayize_stdlib::netsec::parse_allow_host(e).map_err(|m| cerr(Code::E0534, format!("http.{fname}: {m}")))?;
+                        o.limits.allow_hosts.push(h);
                     }
                 }
-                _ => {}
-            }
+                other => {
+                    return Err(cerr(Code::E0531, format!("http.{fname}: opts.allow_hosts must be a list, got {}", crate::value::type_name(other))))
+                }
+            },
+            "ctx" => o.limits.ctx = ctx_arg(Some(v), &format!("http.{fname}: opts.ctx"))?,
+            other => return Err(cerr(Code::E0534, format!("http.{fname}: unknown option `{other}` (valid: {HTTP_OPT_KEYS})"))),
         }
     }
-    Ok((headers, body, limits))
+    if text_body && m.contains_key("bytes") {
+        return Err(cerr(Code::E0534, format!("http.{fname}: give opts.body (text) or opts.bytes (binary), not both")));
+    }
+    Ok(o)
 }
 
-/// Resposta completa `{status, headers: map, body, ok}`.
-fn http_response_full(status: u16, headers: Vec<(String, String)>, body: String) -> Value {
+/// Resposta → `{status, headers, body, bytes, ok}`. Como no pedido do `http.serve`: um
+/// corpo UTF-8 vem em `body` (e `bytes` é `nil`); um corpo binário vem em `bytes` (lista
+/// 0–255) e `body` é `nil` — nunca uma conversão com perdas.
+fn http_response_full(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Value {
     let hmap: Vec<(String, Value)> = headers.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
+    let (text, raw) = match String::from_utf8(body) {
+        Ok(t) => (Value::Str(Rc::new(t)), Value::Nil),
+        Err(e) => (Value::Nil, bytes_list(e.into_bytes())),
+    };
     let map = vec![
         ("status".to_string(), Value::Int(status as i64)),
         ("headers".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(hmap.into())))),
-        ("body".to_string(), Value::Str(Rc::new(body))),
+        ("body".to_string(), text),
+        ("bytes".to_string(), raw),
         ("ok".to_string(), Value::Bool((200..300).contains(&status))),
     ];
     Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
 }
 
-/// `http.request(method, url, opts?)` → `{status, headers, body, ok}`. Método arbitrário,
-/// cabeçalhos personalizados, corpo e timeout via `opts`.
+/// O caminho comum de todos os pedidos do cliente: fora do token, com SSRF-guard.
+fn http_send(fname: &str, method: &str, url: &str, o: &HttpOpts) -> Value {
+    match crate::conc::blocking(|| ayize_stdlib::http::request_full(method, url, &o.headers, o.body.as_deref(), &o.limits)) {
+        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
+        Err(e) => err(format!("http.{fname} failed: {e}")),
+    }
+}
+
+/// Recusa `opts.body`/`opts.bytes` onde o corpo é um argumento (`post`, `put`) ou não
+/// existe (`get`): antes um deles era ignorado sem aviso.
+fn http_no_opts_body(o: &HttpOpts, fname: &str, why: &str) -> Result<(), String> {
+    if o.body.is_some() {
+        return Err(crate::codes::err(Code::E0534, format!("http.{fname}: {why}")));
+    }
+    Ok(())
+}
+
+fn with_content_type(o: &mut HttpOpts, ct: &str) {
+    if !o.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+        o.headers.push(("Content-Type".to_string(), ct.to_string()));
+    }
+}
+
+/// `http.get(url, opts?)` → `{status, headers, body, bytes, ok}`.
+fn http_get(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "get")?;
+    let o = http_opts(args.get(1), "get")?;
+    http_no_opts_body(&o, "get", "a GET has no body (use http.request to send one)")?;
+    Ok(http_send("get", "GET", &url, &o))
+}
+
+/// `http.post(url, body, opts?)`: `body` é texto (JSON por omissão) ou bytes.
+fn http_post(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "post")?;
+    let mut o = http_opts(args.get(2), "post")?;
+    http_no_opts_body(&o, "post", "the body is post's 2nd argument, not opts.body/opts.bytes")?;
+    match args.get(1) {
+        Some(Value::Str(b)) => {
+            o.body = Some(b.as_bytes().to_vec());
+            with_content_type(&mut o, "application/json");
+        }
+        Some(Value::List(_)) => {
+            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.post: {e}"))?);
+            with_content_type(&mut o, "application/octet-stream");
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "http.post expects (url, body: string or bytes, opts?)")),
+    }
+    Ok(http_send("post", "POST", &url, &o))
+}
+
+/// `http.request(method, url, opts?)` → `{status, headers, body, bytes, ok}`. Método
+/// arbitrário, cabeçalhos personalizados, corpo, timeout e `allow_hosts` via `opts`.
 fn http_request(args: &[Value]) -> Result<Value, String> {
     let method = arg_str(args, 0, "request")?;
     let url = arg_str(args, 1, "request")?;
-    let (headers, body, limits) = http_opts(args.get(2))?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full(&method, &url, &headers, body.as_deref(), &limits)) {
-        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
-        Err(e) => err(format!("http.request failed: {e}")),
-    })
+    let o = http_opts(args.get(2), "request")?;
+    Ok(http_send("request", &method, &url, &o))
 }
 
 fn http_put(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "put")?;
-    let (mut headers, _b, limits) = http_opts(args.get(2))?;
-    let body = arg_str(args, 1, "put")?;
-    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
-        headers.push(("Content-Type".to_string(), "application/json".to_string()));
+    let mut o = http_opts(args.get(2), "put")?;
+    http_no_opts_body(&o, "put", "the body is put's 2nd argument, not opts.body/opts.bytes")?;
+    match args.get(1) {
+        Some(Value::Str(b)) => {
+            o.body = Some(b.as_bytes().to_vec());
+            with_content_type(&mut o, "application/json");
+        }
+        Some(Value::List(_)) => {
+            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.put: {e}"))?);
+            with_content_type(&mut o, "application/octet-stream");
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "http.put expects (url, body: string or bytes, opts?)")),
     }
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full("PUT", &url, &headers, Some(&body), &limits)) {
-        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
-        Err(e) => err(format!("http.put failed: {e}")),
-    })
+    Ok(http_send("put", "PUT", &url, &o))
 }
 
 fn http_delete(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "delete")?;
-    let (headers, body, limits) = http_opts(args.get(1))?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full("DELETE", &url, &headers, body.as_deref(), &limits)) {
-        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
-        Err(e) => err(format!("http.delete failed: {e}")),
-    })
+    let o = http_opts(args.get(1), "delete")?;
+    Ok(http_send("delete", "DELETE", &url, &o))
 }
 
 /// `http.stream(url, opts, callback)` → streaming SSE: chama `callback(evento)` por cada
 /// evento. Se o callback devolver `false`, pára. Devolve o status (Result).
 fn http_stream(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "stream")?;
-    let (headers, body, limits) = http_opts(args.get(1))?;
+    let HttpOpts { headers, body, limits } = http_opts(args.get(1), "stream")?;
     let callback = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "stream expects a callback"))?;
     if !matches!(callback, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
         return Err(crate::codes::err(Code::E0531, "stream callback must be a function"));
@@ -3873,6 +4094,236 @@ fn data_column(args: &[Value]) -> Result<Value, String> {
         }
         _ => Err(crate::codes::err(Code::E0533, "column expects a list of values")),
     }
+}
+
+// ── data.scan_* / data.sink_* (AEP-0035): tabelas em lotes ─────────────────────────────────────
+
+/// Os argumentos comuns dos `scan_*`: o caminho (ficheiro ou glob), `columns:` e `batch_rows:`.
+/// `where:` só existe no `scan_parquet` (os outros formatos não guardam estatísticas por bloco):
+/// nos outros é um erro que o diz, em vez de ser ignorado.
+fn scan_common(
+    args: &[Value],
+    what: &str,
+    extra: &[&str],
+) -> Result<(String, Option<Vec<String>>, usize), String> {
+    let (pos, kw) = extract_kwargs(args);
+    if kw.contains_key("where") && !extra.contains(&"where") {
+        return Err(crate::codes::err(
+            Code::E0534,
+            format!("{what}: `where:` only works in scan_parquet (it skips row groups by their min/max statistics, which CSV and IPC files do not have) — filter each batch with df.filter"),
+        ));
+    }
+    let mut allowed = vec!["columns", "batch_rows"];
+    allowed.extend_from_slice(extra);
+    kw_check(&kw, &allowed, what)?;
+    let path = arg_str(pos, 0, what)?;
+    let columns = match kw.get("columns") {
+        None => None,
+        Some(v) => Some(arg_str_list(std::slice::from_ref(v), 0, &format!("{what} columns:"))?),
+    };
+    let batch_rows = if kw.contains_key("batch_rows") {
+        kw_int(&kw, "batch_rows", pos, usize::MAX, what)?
+    } else {
+        ayize_stdlib::scan::DEFAULT_BATCH_ROWS
+    };
+    Ok((path, columns, batch_rows))
+}
+
+/// Um `Iter` de `Frame`s sobre uma fonte de lotes. O ficheiro só é lido quando um terminal pede
+/// o próximo lote.
+fn frames_iter(mut src: impl ayize_stdlib::scan::FrameSource + 'static) -> Value {
+    crate::fp::iter_source(move || Ok(src.next_frame()?.map(|f| obj("Frame", f))))
+}
+
+/// O `where:` do `scan_parquet`: `{"col": [op, valor]}` ou `{"col": [[op, valor], …]}`, com
+/// `op` em `>`, `>=`, `<`, `<=`, `==`, `!=`. Todos os termos têm de valer (um E).
+fn scan_where(v: Option<&Value>) -> Result<Vec<ayize_stdlib::scan::Pred>, String> {
+    use ayize_stdlib::scan::{Bound, Op, Pred};
+    let shape = "scan_parquet where: expected a map like {\"col\": [\">\", 0]} or {\"col\": [[\">=\", 0], [\"<\", 10]]}";
+    let bad = |m: String| crate::codes::err(Code::E0562, m);
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let Value::Map(m) = v else { return Err(bad(shape.to_string())) };
+    let term = |col: &str, t: &Value| -> Result<Pred, String> {
+        let Value::List(xs) = t else { return Err(bad(format!("{shape}; `{col}` has {}", crate::value::type_name(t)))) };
+        let xs = xs.borrow();
+        let (Some(Value::Str(op)), Some(val), 2) = (xs.first(), xs.get(1), xs.len()) else {
+            return Err(bad(format!("{shape}; `{col}` is not [op, value]")));
+        };
+        let op = Op::parse(op).ok_or_else(|| {
+            bad(format!("scan_parquet where: `{col}` has the operator {op:?}; use >, >=, <, <=, == or !="))
+        })?;
+        let value = match val {
+            Value::Int(i) => Bound::Int(*i),
+            Value::Float(f) if f.is_nan() => return Err(bad(format!("scan_parquet where: `{col}` is compared with NaN, which matches nothing"))),
+            Value::Float(f) => Bound::Float(*f),
+            Value::Str(s) => Bound::Str((**s).clone()),
+            Value::Bool(b) => Bound::Bool(*b),
+            other => {
+                return Err(bad(format!(
+                    "scan_parquet where: `{col}` is compared with {}; use an int, float, string or bool",
+                    crate::value::type_name(other)
+                )))
+            }
+        };
+        Ok(Pred { column: col.to_string(), op, value })
+    };
+    let mut out = Vec::new();
+    for (col, t) in m.borrow().iter() {
+        let nested = matches!(t, Value::List(xs) if matches!(xs.borrow().first(), Some(Value::List(_))));
+        if nested {
+            let Value::List(xs) = t else { unreachable!() };
+            for x in xs.borrow().iter() {
+                out.push(term(col, x)?);
+            }
+        } else {
+            out.push(term(col, t)?);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "parquet")]
+fn arrow_scan(
+    args: &[Value],
+    what: &'static str,
+    extra: &[&str],
+    open: impl Fn(&std::path::Path, Option<Vec<String>>, usize) -> Result<ayize_stdlib::arrow_io::ArrowScan, String>
+        + 'static,
+) -> Result<Value, String> {
+    let (path, columns, batch_rows) = scan_common(args, what, extra)?;
+    let src = ayize_stdlib::scan::MultiFile::new(
+        &path,
+        Box::new(move |p| Ok(Box::new(open(p, columns.clone(), batch_rows)?) as Box<dyn ayize_stdlib::scan::FrameSource>)),
+    )?;
+    Ok(frames_iter(src))
+}
+
+#[cfg(not(feature = "parquet"))]
+fn no_parquet(what: &str) -> Result<Value, String> {
+    Err(crate::codes::err(
+        Code::E0610,
+        format!("{what}: parquet/arrow not compiled in (rebuild with `--features parquet`)"),
+    ))
+}
+
+/// `data.scan_parquet(path, columns:, where:, batch_rows:)` → `Iter` de `Frame`s com no máximo
+/// `batch_rows` linhas (por omissão 65 536). `path` aceita um glob no nome (`dir/*.parquet`).
+/// `where:` salta os row groups em que nenhuma linha pode casar; não filtra linhas.
+fn data_scan_parquet(args: &[Value]) -> Result<Value, String> {
+    let preds = scan_where(extract_kwargs(args).1.get("where"))?;
+    #[cfg(feature = "parquet")]
+    {
+        arrow_scan(args, "scan_parquet", &["where"], move |p, cols, n| {
+            ayize_stdlib::arrow_io::open_parquet_scan(p, cols, n, &preds)
+        })
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = preds;
+        scan_common(args, "scan_parquet", &["where"])?;
+        no_parquet("scan_parquet")
+    }
+}
+
+/// `data.scan_ipc(path, columns:, batch_rows:)` → `Iter` de `Frame`s de um Arrow IPC (*file*).
+fn data_scan_ipc(args: &[Value]) -> Result<Value, String> {
+    #[cfg(feature = "parquet")]
+    {
+        arrow_scan(args, "scan_ipc", &[], ayize_stdlib::arrow_io::open_ipc_scan)
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        scan_common(args, "scan_ipc", &[])?;
+        no_parquet("scan_ipc")
+    }
+}
+
+/// `data.scan_csv(path, columns:, batch_rows:, mode:, infer:, dtype:, na:)` → `Iter` de `Frame`s.
+/// As opções de CSV são as do `read_csv`; os tipos inferem-se por lote (usa `dtype:` para os
+/// fixar).
+fn data_scan_csv(args: &[Value]) -> Result<Value, String> {
+    let (path, columns, batch_rows) = scan_common(args, "scan_csv", &["mode", "infer", "dtype", "na"])?;
+    // `csv_opts` só conhece as opções de CSV: passa-lhe os kwargs sem os do scan.
+    let (pos, kw) = extract_kwargs(args);
+    let csv_kw: Vec<(String, Value)> = kw
+        .into_iter()
+        .filter(|(k, _)| k != "columns" && k != "batch_rows")
+        .collect();
+    let mut csv_args: Vec<Value> = pos.iter().take(1).cloned().collect();
+    csv_args.push(Value::KwArgs(Rc::new(csv_kw)));
+    let opts = csv_opts(&csv_args, "scan_csv")?;
+    let src = ayize_stdlib::scan::MultiFile::new(
+        &path,
+        Box::new(move |p| {
+            Ok(Box::new(ayize_stdlib::scan::CsvScan::open(p, opts.clone(), columns.clone(), batch_rows)?)
+                as Box<dyn ayize_stdlib::scan::FrameSource>)
+        }),
+    )?;
+    Ok(frames_iter(src))
+}
+
+/// O `Frame` de um elemento de um iterador a escrever, ou um erro que diz o que veio.
+fn sink_frame(v: &Value, what: &str, n: usize) -> Result<Rc<dyn std::any::Any>, String> {
+    match v {
+        Value::Object { type_name, data } if type_name.as_str() == "Frame" => Ok(data.clone()),
+        other => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: element {n} is {}, expected a Frame", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// `data.sink_parquet(it, path, row_group_rows:)` → int (linhas escritas). Consome um iterador
+/// (ou uma lista) de `Frame`s com as mesmas colunas e escreve-os à medida que chegam. O ficheiro
+/// só aparece no fim; um erro a meio deixa o destino como estava.
+fn data_sink_parquet(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["row_group_rows"], "sink_parquet")?;
+    let src = pos
+        .first()
+        .ok_or_else(|| crate::codes::err(Code::E0533, "sink_parquet is missing the iterator of frames"))?;
+    let path = arg_str(pos, 1, "sink_parquet")?;
+    let rg = if kw.contains_key("row_group_rows") {
+        kw_int(&kw, "row_group_rows", pos, usize::MAX, "sink_parquet")?
+    } else {
+        1 << 20
+    };
+    #[cfg(feature = "parquet")]
+    {
+        let mut sink = ayize_stdlib::arrow_io::ParquetSink::create(&path, rg)?;
+        let mut n = 0;
+        crate::fp::drain(src, "sink_parquet", |v| {
+            n += 1;
+            let data = sink_frame(&v, "sink_parquet", n)?;
+            let f = data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
+            sink.write(f)
+        })?;
+        Ok(Value::Int(sink.finish()? as i64))
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = (src, path, rg);
+        no_parquet("sink_parquet")
+    }
+}
+
+/// `data.sink_csv(it, path)` → int (linhas escritas). Como o `sink_parquet`, em CSV.
+fn data_sink_csv(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &[], "sink_csv")?;
+    let src = pos
+        .first()
+        .ok_or_else(|| crate::codes::err(Code::E0533, "sink_csv is missing the iterator of frames"))?;
+    let path = arg_str(pos, 1, "sink_csv")?;
+    let mut sink = ayize_stdlib::scan::CsvSink::create(&path)?;
+    let mut n = 0;
+    crate::fp::drain(src, "sink_csv", |v| {
+        n += 1;
+        let data = sink_frame(&v, "sink_csv", n)?;
+        let f = data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
+        sink.write(f)
+    })?;
+    Ok(Value::Int(sink.finish()? as i64))
 }
 
 /// `data.read_parquet(path)` → Frame. Requer a feature `parquet` (Arrow); sem ela,
@@ -7662,7 +8113,9 @@ fn test_it(args: &[Value]) -> Result<Value, String> {
     use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
-    let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));
+    let (result, ms) = timed(|| {
+        crate::with_leak_check(|| crate::eval::call(cb, vec![]).map(|_| ()).map_err(|e| e.into_message()))
+    });
     match result {
         Ok(_) => TestState::record(name, true, None, ms, "unit"),
         Err(e) => TestState::record(name.clone(), false, Some(e.clone()), ms, "unit"),
@@ -8257,5 +8710,54 @@ fn adam_method(
             Ok(Value::Nil)
         }
         _ => Err(format!("Adam has no method `{method}`")),
+    }
+}
+
+#[cfg(test)]
+mod http_client_tests {
+    /// Corre `main` com uma chamada ao cliente HTTP e devolve o erro (as opções inválidas
+    /// são erros de programação: abortam com a causa antes de qualquer ligação).
+    fn erro(chamada: &str) -> String {
+        let src = format!("import http\nfn main() {{\n    {chamada}\n}}\n");
+        match crate::conc::run_program(&src, None) {
+            Ok(v) => panic!("devia falhar: {chamada} → {}", crate::value::display(&v)),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn opcoes_invalidas_dao_erro_com_causa() {
+        let u = "\"http://8.8.8.8/\"";
+        for (chamada, esperado) in [
+            (format!("http.get({u}, {{\"timout_ms\": 5}})"), "unknown option `timout_ms`"),
+            (format!("http.get({u}, {{\"alow_hosts\": [\"x\"]}})"), "unknown option `alow_hosts`"),
+            (format!("http.get({u}, {{\"timeout_ms\": \"5\"}})"), "timeout_ms must be an integer >= 1"),
+            (format!("http.get({u}, {{\"timeout_ms\": 0}})"), "timeout_ms must be an integer >= 1"),
+            (format!("http.get({u}, {{\"headers\": [1]}})"), "opts.headers must be a map"),
+            (format!("http.get({u}, {{\"headers\": {{\"X-N\": 1}}}})"), "opts.headers.X-N must be a string"),
+            (format!("http.get({u}, [1])"), "opts must be a map"),
+            (format!("http.request(\"PUT\", {u}, {{\"body\": \"a\", \"bytes\": [1]}})"), "not both"),
+            (format!("http.request(\"PUT\", {u}, {{\"bytes\": [256]}})"), "byte out of range"),
+            (format!("http.request(\"PUT\", {u}, {{\"body\": [1]}})"), "use opts.bytes for binary"),
+            (format!("http.get({u}, {{\"allow_hosts\": \"127.0.0.1\"}})"), "allow_hosts must be a list"),
+            (format!("http.get({u}, {{\"allow_hosts\": [1]}})"), "list of host strings"),
+            (format!("http.get({u}, {{\"allow_hosts\": [\"http://svc\"]}})"), "not a URL"),
+            (format!("http.get({u}, {{\"allow_hosts\": [\"*.internal\"]}})"), "wildcards are not allowed"),
+            (format!("http.get({u}, {{\"body\": \"x\"}})"), "a GET has no body"),
+            (format!("http.post({u}, \"x\", {{\"body\": \"y\"}})"), "the body is post's 2nd argument"),
+            (format!("http.post({u}, 3)"), "body: string or bytes"),
+        ] {
+            let e = erro(&chamada);
+            assert!(e.contains(esperado), "{chamada}\n  esperava `{esperado}`\n  veio: {e}");
+        }
+    }
+
+    /// Sem `allow_hosts`, a guarda recusa e a mensagem diz como abrir a excepção.
+    #[test]
+    fn ssrf_bloqueado_aponta_a_excepcao() {
+        let src = "import http\nfn main() { return http.get(\"http://127.0.0.1:9/\") }\n";
+        let v = crate::conc::run_program(src, None).unwrap();
+        let s = crate::value::display(&v);
+        assert!(s.starts_with("Err(") && s.contains("opts.allow_hosts"), "{s}");
     }
 }

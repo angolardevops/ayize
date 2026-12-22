@@ -35,6 +35,21 @@ pub(crate) struct HeapObj {
 }
 pub(crate) type HeapCell = RefCell<HeapObj>;
 
+/// Para o colector de ciclos (`gc`): visita os `Value`s que um heap segura (os itens e a função
+/// de chave). As chaves já validadas (`HeapKey`) não têm `Value`s.
+pub(crate) fn heap_gc_visit(h: &HeapObj, f: &mut dyn FnMut(&Value)) {
+    h.heap.items().for_each(&mut *f);
+    if let Some(k) = &h.key_fn {
+        f(k);
+    }
+}
+
+/// Para o colector de ciclos: esvazia um heap de um ciclo recolhido e devolve o que tirou.
+pub(crate) fn heap_gc_take(h: &mut HeapObj) -> (Heap<HeapKey, Value>, Option<Value>) {
+    let empty = if h.heap.is_max() { Heap::max() } else { Heap::min() };
+    (std::mem::replace(&mut h.heap, empty), h.key_fn.take())
+}
+
 // ── Chaves da heap ────────────────────────────────────────────────────────────
 
 /// Uma chave de heap já validada: número (sem `NaN`), string, ou tuplo de chaves

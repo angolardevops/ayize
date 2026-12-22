@@ -1,0 +1,8 @@
+// Um `let mut` reatribuído com outro tipo conhecido: AVISO W0024 (o programa corre;
+// a regra gradual do AEP-0039 não deixa que vire erro na edição 2026). Depois disto,
+// `estado` é `dyn`.
+fn main() {
+    let mut estado = 0
+    estado = "pronto"
+    print(estado)
+}

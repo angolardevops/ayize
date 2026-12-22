@@ -1,0 +1,12 @@
+timeout: true true
+chegou antes do prazo: já
+só um temporizador, sem deadlock: true
+aceita um Duration: true
+prazo: nil context deadline exceeded
+cancel noutra tarefa: context cancelled
+o mesmo canal: true
+recv com prazo: Err(recv: context deadline exceeded) true
+a ligação continua boa: tarde
+udp com prazo: Err(recv: context deadline exceeded)
+http com prazo: Err(http.get failed: context deadline exceeded) true
+dial com contexto cancelado: Err(dial: context cancelled)

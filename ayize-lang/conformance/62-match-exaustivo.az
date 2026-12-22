@@ -1,0 +1,56 @@
+// Exaustividade de `match` sobre enum (AEP-0039 F2). Quando o alvo de um `match` tem um
+// tipo `enum` conhecido (parâmetro anotado, variável com tipo propagado, construtor),
+// o `ayize check` verifica os braços:
+// - um braço com uma variante que o enum não tem, ou com o nº de campos errado, nunca
+//   casa: erro E0515;
+// - variantes por cobrir (sem `_` nem ligação): aviso W0025 com a lista.
+// Este ficheiro mostra o que passa sem diagnósticos; os rejeitados estão em
+// `conformance/neg/62-match-exaustivo-*.az`. Um alvo `dyn` fica como antes (E0547 em
+// runtime se nenhum braço casar).
+
+enum Forma {
+    Circulo(float)
+    Rect(float, float)
+    Vazio
+}
+
+enum Sinal { Verde, Amarelo, Vermelho }
+
+// Todas as variantes cobertas: sem aviso.
+fn area(f: Forma) -> float {
+    return match f {
+        Circulo(r) => 3.0 * r * r
+        Rect(w, h) => w * h
+        Vazio => 0.0
+    }
+}
+
+// `_` cobre o resto.
+fn pode_andar(s: Sinal) -> bool {
+    return match s {
+        Verde => true
+        _ => false
+    }
+}
+
+// Uma ligação também cobre o resto (e dá acesso ao valor).
+fn descreve(s: Sinal) -> string {
+    return match s {
+        Vermelho => "pára"
+        outro => "segue com cuidado (" + str(outro == Amarelo) + ")"
+    }
+}
+
+fn main() {
+    print(area(Circulo(1.0)), area(Rect(2.0, 3.0)), area(Vazio))
+    print(pode_andar(Verde), pode_andar(Vermelho))
+    print(descreve(Vermelho), descreve(Amarelo))
+
+    // O alvo é uma variável com tipo propagado (construtor): também é verificado.
+    let s = Amarelo
+    match s {
+        Verde => print("verde")
+        Amarelo => print("amarelo")
+        Vermelho => print("vermelho")
+    }
+}

@@ -1,0 +1,1 @@
+[E0515] error: `Roxo` is not a variant of enum `Cor`, so this arm never matches (variants: Vermelho, Verde, Azul)

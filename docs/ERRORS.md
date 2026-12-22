@@ -38,7 +38,8 @@ execução.
 | `E0433` | valor de uma expressão calculado e nunca usado (ex.: `fn(x) { x * 2 }` devolvia `nil`) — estilo Go | `return <expr>`, a forma `fn(x) => <expr>`, ou `let` |
 | `E0434` | re-atribuição (`x = ..`, `x += ..`) de uma ligação `let` declarada **sem** `mut` (até à v0.4 era o aviso `W0017`); inclui uma closure que re-atribui uma variável de fora. Sai uma vez por ligação, com o caret na declaração. Corre na análise estática (`run`/`check`/`lint`/`build --native`/LSP), ainda não no REPL, em `ayize test` nem em módulos importados | declara a ligação com `let mut x` (o LSP tem a correcção); mutar *através* da ligação (`xs.push(..)`, `p.x = ..`) não precisa de `mut` |
 | `E0451` | `break`/`continue` fora de um ciclo | só dentro de `for`/`while`/`loop` |
-| `E0510` | operação inválida entre tipos (ex.: `1 + "x"`), ou `let t: int = nil` | corrige os tipos dos operandos |
+| `E0515` | braço de `match` que nunca casa: a variante não existe no enum do alvo, ou o padrão tem o número de campos errado (`Rect(w)` para `Rect(float, float)`). Só quando o tipo do alvo é conhecido (parâmetro anotado, variável com tipo propagado, construtor); a mensagem lista as variantes (AEP-0039 F2) | corrige o nome da variante, ou o número de campos (`Rect(_, _)`) |
+| `E0510` | operação inválida entre tipos (ex.: `1 + "x"`, ou `a + "x"` depois de `let a = 1`: o tipo de uma variável inicializada com um tipo conhecido propaga-se, AEP-0039 F1), ou `let t: int = nil` | corrige os tipos dos operandos |
 | `E0513` | *shape mismatch* de tensores (formas incompatíveis em `@`, detetado em compile time) | anota/ajusta as dimensões |
 | `E0514` | tipo infinito / recursivo não resolúvel | quebra a recursão de tipos |
 | `E0530` | valor anotado como não chamável é chamado | confirma que é uma função |
@@ -177,10 +178,16 @@ error running 'recursion.az': [E0522] recursion limit exceeded (10000); possible
     ... (repetido até ao limite)
 ```
 
+Num binário de `ayize build --native`, a mesma recursão dá `runtime error [E0522]: recursion too
+deep: the native stack limit was reached` e exit 1. O limite é a pilha real da thread principal
+(`ulimit -s`), e não 10000 chamadas; o binário não mostra traceback, por isso corre o ficheiro com
+`ayize run` para o ver.
+
 ### `E0547` — match não-exaustivo
 
 Causa: nenhum braço do `match` casou e não há `_`. Remediação: acrescenta um braço
-`_` (ou cobre todas as variantes).
+`_` (ou cobre todas as variantes). Quando o alvo é um enum de tipo conhecido, o
+`ayize check` já avisa antes de correr (`W0025`, com as variantes em falta).
 
 ```ayize
 fn main() {
@@ -268,7 +275,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0420` | nome não definido em runtime | declara-o antes de usar |
 | `E0426` | módulo desconhecido, ou atribuição a nome não declarado | usa `let`; confirma o nome do módulo |
 | `E0427` | import circular de um módulo | quebra o ciclo de imports |
-| `E0500` | erro interno do interpretador | é um **bug** — reporta com o exemplo |
+| `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |
 | `E0501` | divisão ou resto por zero | valida o divisor |
 | `E0502` | índice fora do alcance (lista/tuplo/string) | testa o índice / usa `.get(i)` |
 | `E0503` | índice de mapa não é uma string | usa uma chave string |
@@ -345,9 +352,10 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | `E0576` | deadlock: todas as tarefas bloqueadas | revê quem fecha/envia |
 | `E0577` | `close` espera um canal | passa um canal a `close` |
 | `E0578` | um caso de envio do `select` não tem valor | dá um valor ao envio |
-| `E0579` | aridade errada num construtor de enum | usa o nº certo de campos |
+| `E0579` | aridade errada num construtor de enum. Quando a variante é conhecida, o `ayize check` já o dá antes de correr (AEP-0039 F3) | usa o nº certo de campos |
 | `E0580` | `return`/`break`/`continue` num ramo de `if`/`match` usado como expressão | usa `if`/`match` como statement |
 | `E0582` | `recv_ok` espera um canal | passa um canal |
+| `E0584` | `ayize test --leaks`: o teste passou mas deixou contentores em ciclos (inalcançáveis; só o colector os liberta) | parte o ciclo (p.ex. `n.next = nil` no fim) ou guarda a closure fora do escopo que ela captura |
 
 ## Avisos
 
@@ -370,8 +378,13 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0014` | `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`) | tira o corpo do `else` (segue direto a seguir ao `if`) |
 | `W0015` | operando booleano literal redundante (`x && true`, `x || false`, `!true`) | simplifica (`x`, ou o literal) |
 | `W0016` | chave duplicada num literal de mapa, ou elemento duplicado em `set{...}` | remove o duplicado (o último valor ganha / o elemento é ignorado) |
+| `W0026` | o interior de um enum ou de um `Result` contradiz a declaração, com tipos conhecidos: um campo de construtor (`Circulo("s")` para `Circulo(float)`), um `Ok(..)`/`Err(..)` numa função `-> Result<T, E>` (`return Ok("x")` em `-> Result<int, string>`), ou um conflito tirado do `T` de um `?` sobre uma chamada `-> Result<T, E>`. O runtime não verifica o interior de enums nem de `Result`, por isso o programa corre: aviso na edição 2026, erro na seguinte (AEP-0039 F3). Um `int` serve um `float`; um campo genérico (`Algum(T)`) aceita tudo | corrige o valor, ou a anotação |
+| `W0027` | `nil` atribuído a uma variável `let mut` de tipo conhecido não-opcional (`let mut a = 1` e depois `a = nil`). Só um `?T` (ou `dyn`) deve guardar `nil` (GAP R11, AEP-0039 F3); aviso na edição 2026, erro na seguinte | declara `let mut a: ?int = 1`, ou usa outro valor |
+| `W0025` | `match` sobre um enum de tipo conhecido sem cobrir todas as variantes, nem `_` nem uma ligação; a mensagem lista as que faltam (um braço com payload refutável, `Circulo(0)`, cobre só em parte). O programa corre enquanto essas variantes não chegarem ao `match` (aí é `E0547`); aviso na edição 2026, erro na seguinte (AEP-0038, AEP-0039 F2) | acrescenta os braços em falta, ou `_ =>` |
+| `W0024` | um `let mut` com tipo conhecido (propagado do valor, AEP-0039 F1, ou anotado) é reatribuído com um valor de **outro** tipo conhecido (`let mut x = 0` e depois `x = "s"`). `int` ↔ `float` não conta (o runtime alarga). Depois do aviso a variável é `dyn`. É aviso na edição 2026; passa a erro na edição seguinte (AEP-0038) | usa uma ligação nova (`let s = "s"`), ou declara `let mut x: dyn = 0` se a mudança de tipo é de propósito |
 | `W0021` | **`type` de registo deprecado** — um `type N { campos … métodos }` (com campos e/ou métodos inline). O `struct`+`impl` atingiu paridade total (contratos, proxy estático, JIT/AOT, LSP); **em v0.5 o `type` de registo passa a erro** | `ayize fix <ficheiro>` reescreve `type` em `struct N { campos }` + `impl N { métodos }` (+ um `impl C for N {}` por contrato) automaticamente |
 | `W0022` | **keyword AI inerte deprecada** — `graph`/`dataset`/`checkpoint` avaliam para structs `__kind__`-tagged sem semântica real (o `graph` até descarta os args dos nós); **removidas em v0.5**. (O `model` **não** é demovido — mantém-se como struct de configuração.) | compõe pipelines com `\|>`; usa `data.dataset(...)` e `checkpoint.save(model, path)`/`checkpoint.load(...)` da stdlib |
+| `W0023` | **`[workspace]` ignorado** — o `Ayize.toml` tem uma secção `[workspace]`, mas os workspaces **ainda não estão implementados**: os membros não são compilados, resolvidos nem trancados em conjunto. Antes era lida e ignorada em silêncio (LE-011); **na release seguinte passa a erro** até a funcionalidade existir | remove a secção `[workspace]` e compila cada membro a partir do seu directório |
 
 ### Lints estilo `go vet`
 

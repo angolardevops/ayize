@@ -1,0 +1,16 @@
+// Um padrão com o nº de campos errado nunca casa (o runtime compara a aridade): E0515.
+enum Forma {
+    Circulo(float)
+    Rect(float, float)
+}
+
+fn area(f: Forma) -> float {
+    return match f {
+        Circulo(r) => 3.0 * r * r
+        Rect(w) => w
+    }
+}
+
+fn main() {
+    print(area(Circulo(1.0)))
+}

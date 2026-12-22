@@ -52,6 +52,8 @@ enum Node {
     Enumerate { up: IterRef, i: i64 },
     Zip { a: IterRef, b: IterRef },
     Chain { a: IterRef, b: IterRef },
+    /// Uma fonte nativa (ex.: os lotes de `data.scan_*`): cada `next` chama `pull`.
+    Source { pull: Box<dyn FnMut() -> Result<Option<Value>, String>> },
 }
 
 fn call(f: &Value, args: Vec<Value>) -> Result<Value, String> {
@@ -188,6 +190,7 @@ impl IterObj {
                 Some(x) => Ok(Some(x)),
                 None => b.next(),
             },
+            Node::Source { pull } => pull(),
         }
     }
 }
@@ -289,6 +292,27 @@ fn count_arg(args: &[Value], i: usize, what: &str) -> Result<u64, String> {
 }
 
 // Construtores do módulo `iter`.
+
+/// Um `Iter` (finito) cujos elementos vêm de `pull`, chamado só quando um terminal os pede.
+pub(crate) fn iter_source(pull: impl FnMut() -> Result<Option<Value>, String> + 'static) -> Value {
+    wrap(IterObj::new(Node::Source { pull: Box::new(pull) }, false))
+}
+
+/// Consome `v` (um `Iter` ou um contentor) elemento a elemento, para quem o escreve algures
+/// (`data.sink_*`). Um iterador infinito é recusado (E0546), como no `collect`.
+pub(crate) fn drain(
+    v: &Value,
+    what: &str,
+    mut each: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let it = to_iter(v, what)?;
+    refuse_infinite(&it, what)?;
+    while let Some(x) = it.next()? {
+        crate::conc::maybe_yield()?;
+        each(x)?;
+    }
+    Ok(())
+}
 
 /// `iter.from(xs)` — iterador sobre um contentor (snapshot) ou o próprio `Iter`.
 pub(crate) fn iter_from(args: &[Value]) -> Result<Value, String> {

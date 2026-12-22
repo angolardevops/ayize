@@ -15,12 +15,18 @@ pub enum TypeError {
     /// Um literal/valor de tipo primitivo CONHECIDO contradiz uma anotação de função
     /// (argumento ou retorno). `msg` já nomeia a função e o parâmetro.
     Annotated { msg: String },
+    /// Um erro com código próprio (ex.: E0579, a aridade de um construtor de enum — o
+    /// mesmo código que o runtime daria).
+    Coded { code: &'static str, msg: String },
 }
 
 /// Estado da inferência: a tabela de substituições das variáveis de tipo.
 #[derive(Default)]
 pub struct Infer {
     subst: Vec<Option<Ty>>,
+    /// Avisos `(código, mensagem)` encontrados durante a inferência (ex.: W0026, um
+    /// campo de construtor com o tipo errado): não interrompem a verificação.
+    pub warns: Vec<(&'static str, String)>,
 }
 
 impl Infer {

@@ -3,7 +3,8 @@
 use crate::infer::{Infer, TypeError};
 use crate::ty::Ty;
 use ayize_parser::ast::{BinOp, CallArg, Expr, Type, UnOp};
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 /// Converte uma anotação de tipo da sintaxe (`ast::Type`) no tipo interno (`Ty`).
 /// Os nomes primitivos conhecidos viram tipos concretos; o resto fica `Named`.
@@ -37,6 +38,29 @@ pub struct TypeEnv {
     /// Só alimentam a verificação CONSERVADORA de primitivos em chamadas diretas
     /// `f(args)` (ver [`prim_conflict`]); um nome local que sombreia a função sai daqui.
     fns: HashMap<String, FnSig>,
+    /// Propagação local (AEP-0039 F1): os `let` cujo tipo veio do valor (não de uma
+    /// anotação). Os diagnósticos que o runtime NÃO garante como falha (`==` entre
+    /// tipos diferentes dá `false`) não se apoiam nestes tipos.
+    propagated: HashSet<String>,
+    /// Nomes ligados dentro da função corrente (parâmetros, `let`, `for`, padrões…):
+    /// sombreiam os construtores de enum homónimos.
+    locals: HashSet<String>,
+    /// Structs/types/enums declarados no programa: o runtime verifica estas anotações
+    /// (E0554/E0555/E0556), por isso um `Named` destes é um tipo fiável.
+    nominal: HashSet<String>,
+    /// Variante de enum → (enum, tipos declarados dos campos). Só variantes sem
+    /// ambiguidade. Os tipos dos campos não são verificados pelo runtime (W0026).
+    ctors: HashMap<String, (String, Vec<Ty>)>,
+    /// `let mut` com tipo conhecido → esse tipo (alimenta o W0024).
+    mut_decl: HashMap<String, Ty>,
+    /// Enums declarados → as suas variantes `(nome, nº de campos)`, pela ordem da
+    /// declaração (exaustividade de `match`, AEP-0039 F2).
+    enums: HashMap<String, Vec<(String, usize)>>,
+    /// Modo "soft" (AEP-0039 F3): o `T` de um `Result<T, E>` anotado e as variáveis
+    /// ligadas a ele (`let x = f()?`) só existem neste modo. O runtime não verifica o
+    /// interior de um `Result`, por isso um diagnóstico que dependa deles é aviso (W0026).
+    soft: Cell<bool>,
+    soft_vars: HashMap<String, Ty>,
 }
 
 /// Assinatura anotada de uma função de topo. Em `params`/`ret`, um parâmetro de tipo
@@ -47,6 +71,8 @@ pub struct FnSig {
     pub ret: Option<Ty>,
     /// `(nome, tem bounds?)` dos parâmetros de tipo (`fn f<T: Show, U>` → T com, U sem).
     pub generics: Vec<(String, bool)>,
+    /// `-> Result<T, E>`: os tipos `T` e `E` anotados (não verificados pelo runtime).
+    pub ret_result: Option<(Ty, Ty)>,
 }
 
 /// Troca os parâmetros de tipo `tps` por `Dyn` (o corpo de uma função genérica vê `T`
@@ -134,11 +160,65 @@ impl TypeEnv {
         self.vars.insert(name.into(), ty);
     }
     pub fn lookup(&self, name: &str) -> Option<Ty> {
+        if self.soft.get() {
+            if let Some(t) = self.soft_vars.get(name) {
+                return Some(t.clone());
+            }
+        }
         self.vars.get(name).cloned()
+    }
+    /// Corre `f` com este ambiente em modo "soft" (ver `soft`), sem o copiar: o
+    /// ambiente leva todos os nomes do programa, e uma cópia por statement com `?`
+    /// custava 4× no `check` de um ficheiro grande.
+    pub fn in_soft<R>(&self, f: impl FnOnce(&TypeEnv) -> R) -> R {
+        let prev = self.soft.replace(true);
+        let r = f(self);
+        self.soft.set(prev);
+        r
+    }
+    /// `true` em modo "soft".
+    pub fn is_soft(&self) -> bool {
+        self.soft.get()
+    }
+    /// Liga `name` a um tipo que só vale em modo "soft" (`let x = f()?`).
+    pub fn bind_soft(&mut self, name: &str, ty: Ty) {
+        self.bind_dyn(name);
+        self.soft_vars.insert(name.into(), ty);
+    }
+    /// `true` se `t` é o `Result` embutido (e não um struct do utilizador com esse nome).
+    pub fn is_result(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Named(n) if n == "Result" && !self.nominal.contains(n))
+    }
+    /// A assinatura de `e`, se for uma chamada directa a uma função com `-> Result<T, E>`.
+    fn result_call(&self, e: &Expr) -> Option<&FnSig> {
+        let Expr::Call { callee, .. } = e else { return None };
+        let Expr::Ident(n, _) = callee.as_ref() else { return None };
+        self.fn_sig(n).filter(|s| s.ret_result.is_some() && s.generics.is_empty())
+    }
+    /// `true` se `e` usa informação que só o modo "soft" tem: um `?` sobre uma chamada
+    /// com `-> Result<T, E>`, ou uma variável ligada a um (não entra em blocos).
+    pub fn has_soft(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(n, _) => self.soft_vars.contains_key(n),
+            Expr::Try { expr } => self.result_call(expr).is_some() || self.has_soft(expr),
+            Expr::Unary { expr, .. } | Expr::Field { base: expr, .. } => self.has_soft(expr),
+            Expr::Binary { left, right, .. } | Expr::Index { base: left, index: right } => {
+                self.has_soft(left) || self.has_soft(right)
+            }
+            Expr::Call { callee, args } => self.has_soft(callee) || args.iter().any(|a| self.has_soft(a.expr())),
+            Expr::List(xs) | Expr::Tuple(xs) => xs.iter().any(|x| self.has_soft(x)),
+            _ => false,
+        }
     }
     /// Regista a assinatura anotada de uma função de topo.
     pub fn define_fn(&mut self, name: &str, params: Vec<Option<Ty>>, ret: Option<Ty>) {
-        self.fns.insert(name.into(), FnSig { params, ret, generics: Vec::new() });
+        self.fns.insert(name.into(), FnSig { params, ret, generics: Vec::new(), ret_result: None });
+    }
+    /// Regista os `T`/`E` de um `-> Result<T, E>` de uma função de topo.
+    pub fn set_ret_result(&mut self, name: &str, ok: Ty, err: Ty) {
+        if let Some(sig) = self.fns.get_mut(name) {
+            sig.ret_result = Some((ok, err));
+        }
     }
     /// Regista a assinatura de uma função GENÉRICA (`generics` = os seus `T`).
     pub fn define_generic_fn(&mut self, name: &str, sig: FnSig) {
@@ -150,6 +230,162 @@ impl TypeEnv {
     }
     pub fn fn_sig(&self, name: &str) -> Option<&FnSig> {
         self.fns.get(name)
+    }
+    /// Regista um tipo nominal declarado (struct, `type` ou enum).
+    pub fn define_nominal(&mut self, name: &str) {
+        self.nominal.insert(name.into());
+    }
+    /// Regista uma variante de enum com os tipos declarados dos seus campos.
+    pub fn define_ctor(&mut self, variant: &str, enum_name: &str, fields: Vec<Ty>) {
+        self.ctors.insert(variant.into(), (enum_name.into(), fields));
+    }
+    /// Regista um enum declarado e as suas variantes (exaustividade de `match`).
+    pub fn define_enum(&mut self, name: &str, variants: Vec<(String, usize)>) {
+        self.nominal.insert(name.into());
+        self.enums.insert(name.into(), variants);
+    }
+    /// Se `t` é um enum declarado: o seu nome e as variantes `(nome, nº de campos)`.
+    pub fn enum_of(&self, t: &Ty) -> Option<(&str, &[(String, usize)])> {
+        match t {
+            Ty::Named(n) => self.enums.get_key_value(n).map(|(k, v)| (k.as_str(), v.as_slice())),
+            _ => None,
+        }
+    }
+    /// `true` se `t` é um struct/enum declarado (um tipo que o runtime verifica).
+    pub fn is_nominal(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Named(n) if self.nominal.contains(n))
+    }
+    /// O enum da variante `name`, se é um construtor (não sombreado por um local) com
+    /// `arity` campos.
+    fn ctor(&self, name: &str, arity: usize) -> Option<&str> {
+        if self.locals.contains(name) {
+            return None;
+        }
+        match self.ctors.get(name) {
+            Some((e, f)) if f.len() == arity => Some(e),
+            _ => None,
+        }
+    }
+    /// O enum e os tipos dos campos da variante `name` (qualquer aridade), se é um
+    /// construtor não sombreado por um local.
+    fn ctor_fields(&self, name: &str) -> Option<(&str, &[Ty])> {
+        if self.locals.contains(name) {
+            return None;
+        }
+        self.ctors.get(name).map(|(e, f)| (e.as_str(), f.as_slice()))
+    }
+    /// Uma ligação local sem tipo conhecido (`Dyn`): sombreia o que houver por fora.
+    pub fn bind_dyn(&mut self, name: &str) {
+        self.shadow_fn(name);
+        self.locals.insert(name.into());
+        self.propagated.remove(name);
+        self.mut_decl.remove(name);
+        self.soft_vars.remove(name);
+        self.vars.insert(name.into(), Ty::Dyn);
+    }
+    /// Uma ligação local com o tipo `ty` de uma anotação (não propagado).
+    pub fn bind_annotated(&mut self, name: &str, ty: Ty) {
+        self.bind_dyn(name);
+        self.vars.insert(name.into(), ty);
+    }
+    /// Uma ligação local com o tipo `ty` propagado do valor (AEP-0039 F1).
+    pub fn bind_propagated(&mut self, name: &str, ty: Ty) {
+        self.bind_dyn(name);
+        self.vars.insert(name.into(), ty);
+        self.propagated.insert(name.into());
+    }
+    /// Regista o tipo conhecido de um `let mut` (para o W0024).
+    pub fn declare_mut(&mut self, name: &str, ty: Ty) {
+        self.mut_decl.insert(name.into(), ty);
+    }
+    /// O tipo conhecido do `let mut` `name`, se houver.
+    pub fn mut_type(&self, name: &str) -> Option<&Ty> {
+        self.mut_decl.get(name)
+    }
+    /// `true` se `e` usa informação que só a propagação local dá (um `let` propagado,
+    /// um construtor, uma string interpolada, uma chamada com retorno nominal). Os
+    /// diagnósticos que o runtime não garante como falha não disparam sobre isto.
+    pub fn uses_new_info(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(n, _) => {
+                self.propagated.contains(n) || self.ctor(n, 0).is_some()
+            }
+            Expr::StructLit { name, .. } => self.nominal.contains(name),
+            Expr::Interp(_) => true,
+            Expr::Call { callee, args } => {
+                if let Expr::Ident(n, _) = callee.as_ref() {
+                    if self.fn_sig(n).is_none() && self.ctor(n, args.len()).is_some() {
+                        return true;
+                    }
+                    if let Some(FnSig { ret: Some(r), .. }) = self.fn_sig(n) {
+                        return self.is_nominal(r) || self.is_result(r);
+                    }
+                }
+                false
+            }
+            Expr::Unary { expr, .. } | Expr::Try { expr } => self.uses_new_info(expr),
+            Expr::Binary { left, right, .. } => self.uses_new_info(left) || self.uses_new_info(right),
+            _ => false,
+        }
+    }
+    /// `true` se o tipo de `e` é conhecido no sentido do AEP-0039 F1: um literal, uma
+    /// chamada a uma função com retorno anotado (genérica incluída), um construtor de
+    /// struct ou enum, um `let` já propagado, ou um operador sobre operandos conhecidos.
+    pub fn is_known_expr(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Interp(_) => true,
+            Expr::Ident(n, _) => {
+                self.propagated.contains(n)
+                    || self.ctor(n, 0).is_some()
+                    || (self.soft.get() && self.soft_vars.contains_key(n))
+            }
+            // `f()?` com `-> Result<T, E>`: o `T`, só em modo "soft".
+            Expr::Try { expr } => self.soft.get() && self.result_call(expr).is_some(),
+            Expr::StructLit { name, .. } => self.nominal.contains(name),
+            Expr::Call { callee, args } => match callee.as_ref() {
+                Expr::Ident(n, _) => match self.fn_sig(n) {
+                    Some(sig) => sig.ret.is_some(),
+                    None => self.ctor(n, args.len()).is_some(),
+                },
+                _ => false,
+            },
+            Expr::Unary { expr, .. } => self.is_known_expr(expr),
+            Expr::Binary { op, left, right } => {
+                !matches!(op, BinOp::Pipe | BinOp::In)
+                    && self.is_known_expr(left)
+                    && self.is_known_expr(right)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Um tipo que a propagação local (AEP-0039 F1) aceita dar a uma variável: um
+/// primitivo ou um struct/enum declarado. Tensores, contentores e opcionais ficam
+/// `Dyn` nesta fase (as suas anotações não são todas verificadas em runtime).
+pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
+    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str) || env.is_nominal(t)
+}
+
+/// `true` se `found` (conhecido) contradiz `expected` porque um é primitivo e o outro
+/// um struct/enum declarado, ou são dois nominais diferentes. O runtime verifica
+/// ambas as anotações, por isso o conflito é demonstrável (E0554/E0555).
+pub fn nominal_conflict(expected: &Ty, found: &Ty, env: &TypeEnv) -> bool {
+    let prim = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str);
+    match (expected, found) {
+        (e, f) if prim(e) && env.is_nominal(f) => true,
+        (e, f) if env.is_nominal(e) && prim(f) => true,
+        (Ty::Named(a), Ty::Named(b)) => env.is_nominal(expected) && env.is_nominal(found) && a != b,
+        _ => false,
+    }
+}
+
+/// `int` e `float` misturam-se como no runtime (`apply_binop` alarga `int` para
+/// `float`): o resultado é `float`. `None` se o par não é numérico misto.
+fn numeric_widen(a: &Ty, b: &Ty) -> Option<Ty> {
+    match (a, b) {
+        (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => Some(Ty::Float),
+        _ => None,
     }
 }
 
@@ -186,6 +422,16 @@ impl Infer {
         match annotation {
             Some(a) => {
                 let t_ann = ty_of_annotation(a);
+                // Valor cujo tipo só a propagação local conhece (AEP-0039 F1): só os
+                // conflitos que o runtime garante (E0554) — `int` serve um `float`, e um
+                // struct serve uma anotação de contrato.
+                if env.uses_new_info(value) {
+                    let found = self.resolve(&t_val);
+                    if prim_conflict(&t_ann, &found) || nominal_conflict(&t_ann, &found, env) {
+                        return Err(TypeError::Mismatch { expected: t_ann, found });
+                    }
+                    return Ok(t_ann);
+                }
                 self.unify(&t_ann, &t_val)?;
                 Ok(self.resolve(&t_ann))
             }
@@ -205,7 +451,16 @@ impl Infer {
             // o "erro de mil milhões" apanhado em compile time. Um valor só pode ser
             // `nil` se o seu tipo for `?T`.
             Expr::Nil => Ok(Ty::Optional(Box::new(self.fresh()))),
-            Expr::Ident(n, _) => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.clone())),
+            // Uma string interpolada é uma string (o valor das partes não importa).
+            Expr::Interp(_) => Ok(Ty::Str),
+            // Uma variante sem campos de um enum declarado (`Vazio`) tem o tipo do enum.
+            Expr::Ident(n, _) => match env.ctor(n, 0) {
+                Some(e) => Ok(Ty::Named(e.to_string())),
+                None => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.clone())),
+            },
+            // Literal de um struct/type declarado: o tipo nominal (o runtime verifica os
+            // campos, E0556).
+            Expr::StructLit { name, .. } if env.nominal.contains(name) => Ok(Ty::Named(name.clone())),
 
             Expr::Unary { op, expr } => {
                 let t = self.check_expr(expr, env)?;
@@ -265,6 +520,7 @@ impl Infer {
                             }
                             (Ty::Tensor(..), Ty::Int | Ty::Float | Ty::Dyn) => Ok(lr),
                             (Ty::Int | Ty::Float | Ty::Dyn, Ty::Tensor(..)) => Ok(rr),
+                            (a, b) if numeric_widen(a, b).is_some() => Ok(Ty::Float),
                             _ => {
                                 self.unify(&lt, &rt)?;
                                 let r = self.resolve(&lt);
@@ -292,6 +548,9 @@ impl Infer {
                         if matches!(rr, Ty::Tensor(..)) {
                             return Err(TypeError::Mismatch { expected: Ty::Int, found: rr });
                         }
+                        if let Some(w) = numeric_widen(&lr, &rr) {
+                            return Ok(w);
+                        }
                         self.unify(&lt, &rt)?;
                         let r = self.resolve(&lt);
                         if matches!(r, Ty::Bool | Ty::Str) {
@@ -310,6 +569,14 @@ impl Infer {
                             self.unify(le, re)?;
                             return Ok(Ty::Bool);
                         }
+                        if numeric_widen(&lr, &rr).is_some() {
+                            return Ok(Ty::Bool);
+                        }
+                        // `==` entre tipos diferentes dá `false` em runtime (não falha):
+                        // sobre tipos que só a propagação conhece, não há diagnóstico.
+                        if env.uses_new_info(left) || env.uses_new_info(right) {
+                            return Ok(Ty::Bool);
+                        }
                         self.unify(&lt, &rt)?;
                         Ok(Ty::Bool)
                     }
@@ -320,6 +587,9 @@ impl Infer {
                         }
                         if matches!(rr, Ty::Tensor(..)) {
                             return Err(TypeError::Mismatch { expected: Ty::Int, found: rr });
+                        }
+                        if numeric_widen(&lr, &rr).is_some() {
+                            return Ok(Ty::Bool);
                         }
                         self.unify(&lt, &rt)?;
                         Ok(Ty::Bool)
@@ -355,7 +625,7 @@ impl Infer {
                     Expr::Ident(fname, _) => env.fn_sig(fname).cloned().map(|s| (fname.clone(), s)),
                     _ => None,
                 };
-                let Some((fname, FnSig { params, ret, generics })) = sig else {
+                let Some((fname, FnSig { params, ret, generics, ret_result })) = sig else {
                     // Chamada sem assinatura conhecida (`print(...)`, métodos, closures):
                     // continua dinâmica, mas os ARGUMENTOS são visitados para apanhar
                     // chamadas anotadas aninhadas (`print(add("x", 1))`). Só os erros de
@@ -364,6 +634,46 @@ impl Infer {
                         let (CallArg::Positional(e) | CallArg::Named(_, e)) = arg;
                         if let Err(err @ TypeError::Annotated { .. }) = self.check_expr(e, env) {
                             return Err(err);
+                        }
+                    }
+                    // Construtor de uma variante de enum declarado (`Circulo(2.0)`): a
+                    // aridade errada falha sempre em runtime (E0579), por isso é erro;
+                    // um campo de tipo conhecido diferente do declarado corre (o runtime
+                    // não o verifica), por isso é o aviso W0026 (AEP-0039 F3).
+                    if let Expr::Ident(n, _) = callee.as_ref() {
+                        if let Some((ename, fields)) = env.ctor_fields(n) {
+                            if fields.len() != args.len() {
+                                return Err(TypeError::Coded {
+                                    code: "E0579",
+                                    msg: format!(
+                                        "enum constructor `{n}` (of `{ename}`) expects {} field(s), got {}",
+                                        fields.len(),
+                                        args.len()
+                                    ),
+                                });
+                            }
+                            for (i, (arg, decl)) in args.iter().zip(fields).enumerate() {
+                                let CallArg::Positional(e) = arg else { continue };
+                                if !env.is_known_expr(e) {
+                                    continue;
+                                }
+                                let Ok(found) = self.check_expr(e, env) else { continue };
+                                let found = self.resolve(&found);
+                                if propagable(&found, env)
+                                    && (prim_conflict(decl, &found) || nominal_conflict(decl, &found, env))
+                                {
+                                    self.warns.push((
+                                        "W0026",
+                                        format!(
+                                            "field {} of `{n}` (enum `{ename}`) is declared {}, but this is {} (the runtime does not check enum fields; this becomes an error in a later edition)",
+                                            i + 1,
+                                            crate::ty::display_ty(decl),
+                                            crate::ty::display_ty(&found)
+                                        ),
+                                    ));
+                                }
+                            }
+                            return Ok(Ty::Named(ename.to_string()));
                         }
                     }
                     return Ok(Ty::Dyn);
@@ -407,7 +717,7 @@ impl Infer {
                         continue;
                     }
                     if let Some(Some(expected)) = params.get(i) {
-                        if prim_conflict(expected, &found) {
+                        if prim_conflict(expected, &found) || nominal_conflict(expected, &found, env) {
                             return Err(TypeError::Annotated {
                                 msg: format!(
                                     "argument {} of `{fname}` expects {}, found {}",
@@ -423,8 +733,16 @@ impl Infer {
                     (Some(r), false) => Some(instantiate(r, &bound)),
                     _ => ret,
                 };
+                // Um retorno struct/enum declarado também é garantido pelo runtime (E0555).
+                // `-> Result<T, E>`: o runtime garante que é um `Result` (E0555), mas não o
+                // que está dentro — o `T`/`E` só existem em modo "soft".
                 Ok(match ret {
                     Some(t @ (Ty::Int | Ty::Float | Ty::Bool | Ty::Str)) => t,
+                    Some(t) if env.is_nominal(&t) => t,
+                    Some(t) if env.is_result(&t) => match (&ret_result, env.is_soft()) {
+                        (Some((ok, err)), true) => Ty::Result(Box::new(ok.clone()), Box::new(err.clone())),
+                        _ => Ty::Result(Box::new(Ty::Dyn), Box::new(Ty::Dyn)),
+                    },
                     _ => Ty::Dyn,
                 })
             }

@@ -6,13 +6,25 @@
 //! unificação reportar só conflitos entre tipos **concretos** — ex.: `1 + "x"`,
 //! `let t: int = nil`, `"a" - "b"`. Chamadas, campos e structs são `Dyn` (não se
 //! inferem aqui), por isso código dinâmico legítimo passa sem ruído.
+//!
+//! **Propagação local (AEP-0039 F1).** Um `let x = e` sem anotação fica com o tipo de
+//! `e` quando esse tipo é *conhecido*: um literal, uma chamada a uma função com retorno
+//! anotado (genérica incluída, já instanciada), um construtor de struct/enum, ou um
+//! operador sobre operandos conhecidos — e só se for um primitivo ou um struct/enum
+//! declarado (tipos que o runtime verifica). O resto continua `Dyn`. Um nome que é
+//! reatribuído em algum ponto do programa só mantém o tipo se TODAS as atribuições
+//! tiverem esse mesmo tipo conhecido; caso contrário fica `Dyn` desde o `let`, e um
+//! `let mut` reatribuído com outro tipo conhecido dá o aviso W0024 (nunca erro: a
+//! regra gradual do AEP-0039). Os tipos propagados só alimentam diagnósticos de
+//! operações que o runtime garantidamente recusa; `==` entre tipos diferentes (que
+//! em runtime dá `false`) não dispara sobre eles.
 
-use crate::check::TypeEnv;
+use crate::check::{propagable, TypeEnv};
 use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, Ty};
 use ayize_lexer::Span;
-use ayize_parser::ast::{Block, Expr, Function, Program, SelectOp, Stmt};
-use std::collections::HashSet;
+use ayize_parser::ast::{Block, Expr, Function, MatchArm, Pattern, Program, SelectOp, Stmt};
+use std::collections::{HashMap, HashSet};
 
 /// Um diagnóstico de tipo com código (estático), mensagem e o span (bytes) do
 /// **statement** onde o mismatch foi provado. `None` = AST sintética (span `0..0`)
@@ -22,6 +34,49 @@ pub struct TypeDiag {
     pub code: &'static str,
     pub msg: String,
     pub span: Option<Span>,
+}
+
+impl TypeDiag {
+    /// `true` para um aviso (`W…`): não bloqueia o `run`.
+    pub fn is_warning(&self) -> bool {
+        self.code.starts_with('W')
+    }
+}
+
+/// As reatribuições do programa, por nome: os valores de `x = e` e os nomes alvo de
+/// uma atribuição composta (`x += e`, cujo tipo não se conhece aqui).
+#[derive(Default)]
+struct Assigns<'a> {
+    values: HashMap<String, Vec<&'a Expr>>,
+    compound: HashSet<String>,
+}
+
+/// Contexto partilhado pelos blocos de uma verificação: o ambiente global (sem locais,
+/// para tipar as reatribuições) e as reatribuições do programa.
+struct Ctx<'a> {
+    global: TypeEnv,
+    assigns: Assigns<'a>,
+}
+
+impl Ctx<'_> {
+    /// `true` se um `let` de `name` com o tipo `t` o mantém: cada reatribuição de
+    /// `name` (em qualquer ponto do programa) tem esse mesmo tipo conhecido.
+    fn keeps_type(&self, name: &str, t: &Ty) -> bool {
+        if self.assigns.compound.contains(name) {
+            return false;
+        }
+        let Some(vals) = self.assigns.values.get(name) else { return true };
+        vals.iter().all(|v| {
+            if !self.global.is_known_expr(v) {
+                return false;
+            }
+            let mut inf = Infer::new();
+            match inf.check_expr(v, &self.global) {
+                Ok(found) => inf.resolve(&found) == *t,
+                Err(_) => false,
+            }
+        })
+    }
 }
 
 /// Verifica um programa inteiro e devolve os mismatches demonstráveis.
@@ -67,17 +122,68 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
     for n in &names {
         env.define(n, Ty::Dyn);
     }
+    // Tipos nominais que o runtime verifica (structs, `type` e enums declarados) e as
+    // variantes de enum sem ambiguidade (um nome que é também função, tipo ou variante
+    // de outro enum fica de fora: o construtor não se distingue).
+    let mut taken: HashSet<&str> = prog.functions.iter().map(|f| f.name.as_str()).collect();
+    for s in &prog.structs {
+        taken.insert(&s.name);
+    }
+    for t in &prog.types {
+        taken.insert(&t.name);
+    }
+    for c in &prog.contracts {
+        taken.insert(&c.name);
+    }
+    // `Tensor`/`Var` são objectos da stdlib com aritmética própria: nunca nominais.
+    let nominal_ok = |n: &str| !matches!(n, "Tensor" | "Var") && !prog.contracts.iter().any(|c| c.name == n);
+    for n in prog.structs.iter().map(|s| &s.name).chain(prog.types.iter().map(|t| &t.name)) {
+        if nominal_ok(n) {
+            env.define_nominal(n);
+        }
+    }
+    let mut variant_count: HashMap<&str, usize> = HashMap::new();
+    for e in &prog.enums {
+        for v in &e.variants {
+            *variant_count.entry(v.name.as_str()).or_default() += 1;
+        }
+    }
+    for e in &prog.enums {
+        if !nominal_ok(&e.name) || taken.contains(e.name.as_str()) {
+            continue;
+        }
+        env.define_enum(&e.name, e.variants.iter().map(|v| (v.name.clone(), v.fields.len())).collect());
+        let tps: Vec<String> = e.type_params.iter().map(|t| t.name.clone()).collect();
+        for v in &e.variants {
+            if variant_count.get(v.name.as_str()) == Some(&1) && !taken.contains(v.name.as_str()) {
+                let fields = v
+                    .fields
+                    .iter()
+                    .map(|t| crate::check::erase_generics(&crate::check::ty_of_annotation(t), &tps))
+                    .collect();
+                env.define_ctor(&v.name, &e.name, fields);
+            }
+        }
+    }
     // Assinaturas anotadas das funções de topo (verificação conservadora de
     // primitivos nas chamadas diretas — ver `check::prim_conflict`).
     for f in &prog.functions {
         let ps = f.params.iter().map(|p| p.ty.as_ref().map(crate::check::ty_of_annotation)).collect();
         if f.type_params.is_empty() {
             env.define_fn(&f.name, ps, ret_of(f.ret.as_ref(), &[]));
+            if let Some((ok, err)) = result_args(f.ret.as_ref(), &[]) {
+                env.set_ret_result(&f.name, ok, err);
+            }
         } else {
             let generics = f.type_params.iter().map(|tp| (tp.name.clone(), !tp.bounds.is_empty())).collect();
             env.define_generic_fn(
                 &f.name,
-                crate::check::FnSig { params: ps, ret: f.ret.as_ref().map(crate::check::ty_of_annotation), generics },
+                crate::check::FnSig {
+                    params: ps,
+                    ret: f.ret.as_ref().map(crate::check::ty_of_annotation),
+                    generics,
+                    ret_result: None,
+                },
             );
         }
     }
@@ -86,17 +192,32 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
     //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
     //    `a @ b` com formas anotadas incompatíveis falha em compile time.
     let mut out = Vec::new();
+    let mut assigns = Assigns::default();
+    for f in &prog.functions {
+        collect_assigns(&f.body, &mut assigns);
+    }
+    for t in &prog.types {
+        for m in &t.methods {
+            collect_assigns(&m.body, &mut assigns);
+        }
+    }
+    for blk in &prog.impl_blocks {
+        for m in &blk.methods {
+            collect_assigns(&m.body, &mut assigns);
+        }
+    }
+    let ctx = Ctx { global: env.clone(), assigns };
     // Os parâmetros de tipo em escopo (da função e, nos métodos, do `impl Caixa<T>`)
     // ficam `Dyn` dentro do corpo: genéricos apagados.
     let names = |tps: &[ayize_parser::ast::TypeParam]| tps.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
     for f in &prog.functions {
         let tps = names(&f.type_params);
-        check_block(&f.body, &fn_env(&env, &f.params, &tps), ret_of(f.ret.as_ref(), &tps).as_ref(), &mut out);
+        check_block(&f.body, &fn_env(&env, &f.params, &tps), body_ret(f.ret.as_ref(), &tps, &env).as_ref(), &ctx, &mut out);
     }
     for t in &prog.types {
         for m in &t.methods {
             let tps = names(&m.type_params);
-            check_block(&m.body, &fn_env(&env, &m.params, &tps), ret_of(m.ret.as_ref(), &tps).as_ref(), &mut out);
+            check_block(&m.body, &fn_env(&env, &m.params, &tps), body_ret(m.ret.as_ref(), &tps, &env).as_ref(), &ctx, &mut out);
         }
     }
     // v0.3: impl block methods
@@ -104,7 +225,7 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
         for m in &blk.methods {
             let mut tps = names(&blk.type_params);
             tps.extend(names(&m.type_params));
-            check_block(&m.body, &fn_env(&env, &m.params, &tps), ret_of(m.ret.as_ref(), &tps).as_ref(), &mut out);
+            check_block(&m.body, &fn_env(&env, &m.params, &tps), body_ret(m.ret.as_ref(), &tps, &env).as_ref(), &ctx, &mut out);
         }
     }
     out
@@ -115,9 +236,9 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
 fn fn_env(global: &TypeEnv, params: &[ayize_parser::ast::Param], tps: &[String]) -> TypeEnv {
     let mut env = global.clone();
     for p in params {
-        env.shadow_fn(&p.name);
-        if let Some(t) = &p.ty {
-            env.define(&p.name, crate::check::erase_generics(&crate::check::ty_of_annotation(t), tps));
+        match &p.ty {
+            Some(t) => env.bind_annotated(&p.name, crate::check::erase_generics(&crate::check::ty_of_annotation(t), tps)),
+            None => env.bind_dyn(&p.name),
         }
     }
     env
@@ -128,10 +249,67 @@ fn ret_of(t: Option<&ayize_parser::ast::Type>, tps: &[String]) -> Option<Ty> {
     t.map(|t| crate::check::erase_generics(&crate::check::ty_of_annotation(t), tps))
 }
 
+/// Os `T` e `E` de uma anotação `Result<T, E>` (com os parâmetros de tipo apagados).
+fn result_args(t: Option<&ayize_parser::ast::Type>, tps: &[String]) -> Option<(Ty, Ty)> {
+    match t {
+        Some(ayize_parser::ast::Type::Applied(n, args)) if n == "Result" && args.len() == 2 => {
+            let ty = |a| crate::check::erase_generics(&crate::check::ty_of_annotation(a), tps);
+            Some((ty(&args[0]), ty(&args[1])))
+        }
+        _ => None,
+    }
+}
+
+/// O retorno que o corpo de uma função vê: o anotado, e `Result<T, E>` com os seus
+/// argumentos quando é o `Result` embutido (F3: `return Ok(..)`/`Err(..)` verificados).
+fn body_ret(t: Option<&ayize_parser::ast::Type>, tps: &[String], env: &TypeEnv) -> Option<Ty> {
+    let r = ret_of(t, tps)?;
+    if env.is_result(&r) {
+        let (ok, err) = result_args(t, tps).unwrap_or((Ty::Dyn, Ty::Dyn));
+        return Some(Ty::Result(Box::new(ok), Box::new(err)));
+    }
+    Some(r)
+}
+
+/// A nota dos avisos W0026 que vêm de um `?` sobre um `Result<T, E>` anotado.
+const SOFT_NOTE: &str = "the type comes from a `Result<T, E>` annotation, which the runtime does not check; this becomes an error in a later edition";
+
+/// Corre a verificação `f` sobre `env`, regista os erros e os avisos e devolve o tipo.
+/// Se não houve erro e `e` usa informação que só o modo "soft" tem (o `T` de um
+/// `Result<T, E>` anotado), corre de novo nesse modo: um erro aí sai como aviso W0026.
+fn checked(
+    e: Option<&Expr>,
+    env: &TypeEnv,
+    sp: &Span,
+    out: &mut Vec<TypeDiag>,
+    f: impl Fn(&mut Infer, &TypeEnv) -> Result<Ty, TypeError>,
+) -> Option<Ty> {
+    let mut inf = Infer::new();
+    let r = f(&mut inf, env);
+    let t = r.as_ref().ok().map(|t| inf.resolve(t));
+    for (code, msg) in &inf.warns {
+        out.push(TypeDiag { code, msg: msg.clone(), span: span_of(sp) });
+    }
+    let failed = r.is_err();
+    record(r, sp, out);
+    if !failed && e.is_some_and(|e| env.has_soft(e)) {
+        let mut inf2 = Infer::new();
+        let r2 = env.in_soft(|soft| f(&mut inf2, soft));
+        for (code, msg) in inf2.warns.iter().filter(|w| !inf.warns.contains(w)) {
+            out.push(TypeDiag { code, msg: msg.clone(), span: span_of(sp) });
+        }
+        if let Err(err) = r2 {
+            if let Some((_, msg)) = diag_of(err) {
+                out.push(TypeDiag { code: "W0026", msg: format!("{msg} ({SOFT_NOTE})"), span: span_of(sp) });
+            }
+        }
+    }
+    t
+}
+
 /// `return e` numa função com retorno primitivo anotado: um `e` de primitivo
 /// CONHECIDO diferente (ou `nil`) é um erro demonstrável — o runtime falharia (E0555).
-fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv) -> Result<Ty, TypeError> {
-    let mut inf = Infer::new();
+fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv, inf: &mut Infer) -> Result<Ty, TypeError> {
     let found = match e {
         Some(e) => {
             let t = inf.check_expr(e, env)?;
@@ -139,14 +317,60 @@ fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv) -> Result<Ty,
         }
         None => Ty::Optional(Box::new(Ty::Dyn)), // `return` sem valor devolve nil
     };
+    // `-> Result<T, E>` (F3): um valor de tipo conhecido que não é um `Result` falha
+    // sempre em runtime (E0555), por isso é erro; o interior de `Ok(..)`/`Err(..)` não é
+    // verificado pelo runtime, por isso um conflito com `T`/`E` é o aviso W0026.
+    if let Some(Ty::Result(ok, err)) = ret {
+        if propagable(&found, env) && e.is_some_and(|e| env.is_known_expr(e)) {
+            return Err(TypeError::Annotated {
+                msg: format!(
+                    "return type mismatch: the function is declared to return {}, but this returns {}",
+                    display_ty(&Ty::Result(ok.clone(), err.clone())),
+                    display_ty(&found)
+                ),
+            });
+        }
+        if let Some(Expr::Call { callee, args }) = e {
+            if let (Expr::Ident(c, _), [ayize_parser::ast::CallArg::Positional(v)]) = (callee.as_ref(), args.as_slice()) {
+                let decl = match c.as_str() {
+                    "Ok" => Some(ok.as_ref()),
+                    "Err" => Some(err.as_ref()),
+                    _ => None,
+                };
+                if let Some(decl) = decl.filter(|_| env.fn_sig(c).is_none() && env.is_known_expr(v)) {
+                    if let Ok(t) = inf.check_expr(v, env) {
+                        let t = inf.resolve(&t);
+                        if propagable(&t, env)
+                            && (crate::check::prim_conflict(decl, &t) || crate::check::nominal_conflict(decl, &t, env))
+                        {
+                            inf.warns.push((
+                                "W0026",
+                                format!(
+                                    "the function is declared to return {}, but this `{c}` holds {} (the runtime does not check what is inside a Result; this becomes an error in a later edition)",
+                                    display_ty(&Ty::Result(ok.clone(), err.clone())),
+                                    display_ty(&t)
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(found);
+    }
     match ret {
-        Some(expected) if crate::check::prim_conflict(expected, &found) => Err(TypeError::Annotated {
+        Some(expected)
+            if crate::check::prim_conflict(expected, &found)
+                || crate::check::nominal_conflict(expected, &found, env) =>
+        {
+            Err(TypeError::Annotated {
             msg: format!(
                 "return type mismatch: the function is declared to return {}, but this returns {}",
                 display_ty(expected),
                 if e.is_none() { "nothing (nil)".to_string() } else { display_ty(&found) }
             ),
-        }),
+            })
+        }
         _ => Ok(found),
     }
 }
@@ -379,36 +603,108 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
     }
 }
 
-fn check_block(b: &Block, env: &TypeEnv, ret: Option<&Ty>, out: &mut Vec<TypeDiag>) {
+fn check_block(b: &Block, env: &TypeEnv, ret: Option<&Ty>, ctx: &Ctx, out: &mut Vec<TypeDiag>) {
+    check_block_with(b, env, &[], ret, ctx, out)
+}
+
+/// `check_block` com ligadores do bloco (`for x`, `if let x`, padrões de `match`, `select`):
+/// ficam `Dyn` no escopo do bloco, sombreando o que houver por fora.
+fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>, ctx: &Ctx, out: &mut Vec<TypeDiag>) {
     // Escopo próprio do bloco: os `let` deste bloco ficam visíveis aos statements
     // SEGUINTES (o tipo flui entre linhas), sem vazar para o bloco exterior.
     let mut scope = env.clone();
+    for n in binders {
+        scope.bind_dyn(n);
+    }
     for s in b {
         // O span do STATEMENT corrente (precisão de statement, fase 3 dos spans):
         // todo o diagnóstico provado dentro deste `s` ancora aqui.
         let sp = &s.span;
         match &s.node {
             // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
-            Stmt::Let { name, ty, value, .. } => {
-                scope.shadow_fn(name);
-                let mut inf = Infer::new();
-                record(inf.check_let(ty.as_ref(), value, &scope), sp, out);
-                // Propaga o tipo para os statements seguintes. Conservador (sem falsos
-                // positivos no modo gradual): só anotações EXPLÍCITas — `let s: string = t`
-                // depois de `let t: int = 5` passa a ser apanhado (E0510).
-                if let Some(a) = ty {
-                    scope.define(name, crate::check::ty_of_annotation(a));
+            Stmt::Let { name, ty, value, mutable, .. } => {
+                scan_matches(value, &scope, sp, out);
+                let found = checked(Some(value), &scope, sp, out, |inf, env| inf.check_let(ty.as_ref(), value, env));
+                // Avaliado ANTES de ligar `name`: em `let v = v + 1` o `v` é o de fora.
+                let known = scope.is_known_expr(value);
+                // `let x = f()?` com `-> Result<T, E>`: `x` fica com `T`, mas só em modo
+                // "soft" (o runtime não verifica o `T`): os diagnósticos sobre ele são avisos.
+                let soft_t = if ty.is_none() && !known && scope.has_soft(value) {
+                    scope.in_soft(|soft| {
+                        let mut inf = Infer::new();
+                        inf.check_expr(value, soft)
+                            .ok()
+                            .map(|t| inf.resolve(&t))
+                            .filter(|t| soft.is_known_expr(value) && propagable(t, soft) && ctx.keeps_type(name, t))
+                    })
+                } else {
+                    None
+                };
+                match (ty, found) {
+                    // Anotação explícita: o tipo anotado (como antes do AEP-0039).
+                    (Some(a), _) => {
+                        let t = crate::check::ty_of_annotation(a);
+                        scope.bind_annotated(name, t.clone());
+                        if *mutable && propagable(&t, &scope) {
+                            scope.declare_mut(name, t);
+                        }
+                    }
+                    // Propagação local: o tipo do valor, se conhecido e estável.
+                    (None, Some(t)) if known && propagable(&t, &scope) => {
+                        if ctx.keeps_type(name, &t) {
+                            scope.bind_propagated(name, t.clone());
+                        } else {
+                            scope.bind_dyn(name);
+                        }
+                        if *mutable {
+                            scope.declare_mut(name, t);
+                        }
+                    }
+                    (None, _) => match soft_t {
+                        Some(t) => scope.bind_soft(name, t),
+                        None => scope.bind_dyn(name),
+                    },
                 }
             }
             // O valor de um destructuring é dinâmico (tuplo/lista) — sem anotação, só
             // se verifica a expressão (a aridade é validada em runtime).
             Stmt::LetTuple { names, value } => {
+                check_one(value, sp, &scope, out);
                 for n in names {
-                    scope.shadow_fn(n);
+                    scope.bind_dyn(n);
                 }
-                check_one(value, sp, &scope, out)
             }
-            Stmt::Assign { value, .. } => check_one(value, sp, &scope, out),
+            Stmt::Assign { name, value } => {
+                scan_matches(value, &scope, sp, out);
+                let found = checked(Some(value), &scope, sp, out, |inf, env| inf.check_expr(value, env));
+                // `nil` numa variável de tipo conhecido não-opcional (GAP R11): corre, mas
+                // só um `?T` deve guardar `nil` — aviso W0027 (AEP-0039 F3).
+                if let (Expr::Nil, Some(decl)) = (value, scope.mut_type(name)) {
+                    out.push(TypeDiag {
+                        code: "W0027",
+                        msg: format!(
+                            "`{name}` is declared as {}, but is assigned nil; only an optional (`?{}`) holds nil (declare it `let mut {name}: ?{}`; this becomes an error in a later edition)",
+                            display_ty(decl),
+                            display_ty(decl),
+                            display_ty(decl)
+                        ),
+                        span: span_of(sp),
+                    });
+                }
+                if let (Some(t), Some(decl)) = (found, scope.mut_type(name)) {
+                    if scope.is_known_expr(value) && propagable(&t, &scope) && retyped(decl, &t) {
+                        out.push(TypeDiag {
+                            code: "W0024",
+                            msg: format!(
+                                "`{name}` is declared as {}, but is reassigned a value of type {}; a variable keeps one type (use a new `let`, or declare it `let mut {name}: dyn`)",
+                                display_ty(decl),
+                                display_ty(&t)
+                            ),
+                            span: span_of(sp),
+                        });
+                    }
+                }
+            }
             Stmt::SetField { object, value, .. } => {
                 check_one(object, sp, &scope, out);
                 check_one(value, sp, &scope, out);
@@ -422,7 +718,12 @@ fn check_block(b: &Block, env: &TypeEnv, ret: Option<&Ty>, out: &mut Vec<TypeDia
                 check_one(target, sp, &scope, out);
                 check_one(value, sp, &scope, out);
             }
-            Stmt::Return(e) => record(check_return(e.as_ref(), ret, &scope), sp, out),
+            Stmt::Return(e) => {
+                if let Some(e) = e {
+                    scan_matches(e, &scope, sp, out);
+                }
+                checked(e.as_ref(), &scope, sp, out, |inf, env| check_return(e.as_ref(), ret, env, inf));
+            }
             Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => check_one(e, sp, &scope, out),
             Stmt::Send { chan, value } => {
                 check_one(chan, sp, &scope, out);
@@ -430,17 +731,21 @@ fn check_block(b: &Block, env: &TypeEnv, ret: Option<&Ty>, out: &mut Vec<TypeDia
             }
             Stmt::Select { cases, default } => {
                 for c in cases {
+                    let mut binders = Vec::new();
                     match &c.op {
-                        SelectOp::Recv { chan, .. } => check_one(chan, sp, &scope, out),
+                        SelectOp::Recv { chan, var } => {
+                            check_one(chan, sp, &scope, out);
+                            binders.extend(var.as_deref());
+                        }
                         SelectOp::Send { chan, value } => {
                             check_one(chan, sp, &scope, out);
                             check_one(value, sp, &scope, out);
                         }
                     }
-                    check_block(&c.body, &scope, ret, out);
+                    check_block_with(&c.body, &scope, &binders, ret, ctx, out);
                 }
                 if let Some(b) = default {
-                    check_block(b, &scope, ret, out);
+                    check_block(b, &scope, ret, ctx, out);
                 }
             }
             Stmt::Break | Stmt::Continue => {}
@@ -450,75 +755,374 @@ fn check_block(b: &Block, env: &TypeEnv, ret: Option<&Ty>, out: &mut Vec<TypeDia
                 else_block,
             } => {
                 check_one(cond, sp, &scope, out);
-                check_block(then_block, &scope, ret, out);
+                check_block(then_block, &scope, ret, ctx, out);
                 if let Some(eb) = else_block {
-                    check_block(eb, &scope, ret, out);
+                    check_block(eb, &scope, ret, ctx, out);
                 }
             }
             Stmt::IfLet {
+                name,
                 expr,
                 then_block,
                 else_block,
-                ..
             } => {
                 check_one(expr, sp, &scope, out);
-                check_block(then_block, &scope, ret, out);
+                check_block_with(then_block, &scope, &[name.as_str()], ret, ctx, out);
                 if let Some(eb) = else_block {
-                    check_block(eb, &scope, ret, out);
+                    check_block(eb, &scope, ret, ctx, out);
                 }
             }
-            Stmt::For { iter, body, .. } => {
+            Stmt::For { vars, iter, body } => {
                 check_one(iter, sp, &scope, out);
-                check_block(body, &scope, ret, out);
+                let binders: Vec<&str> = vars.iter().map(String::as_str).collect();
+                check_block_with(body, &scope, &binders, ret, ctx, out);
             }
             Stmt::While { cond, body } => {
                 check_one(cond, sp, &scope, out);
-                check_block(body, &scope, ret, out);
+                check_block(body, &scope, ret, ctx, out);
             }
-            Stmt::Loop { body } => check_block(body, &scope, ret, out),
+            Stmt::Loop { body } => check_block(body, &scope, ret, ctx, out),
             Stmt::Match { scrutinee, arms } => {
                 check_one(scrutinee, sp, &scope, out);
+                check_match(scrutinee, arms, &scope, sp, out);
                 for arm in arms {
-                    check_block(&arm.body, &scope, ret, out);
+                    let mut bound = HashSet::new();
+                    collect_pattern_names(&arm.pattern, &mut bound);
+                    let binders: Vec<&str> = bound.iter().map(String::as_str).collect();
+                    check_block_with(&arm.body, &scope, &binders, ret, ctx, out);
                 }
             }
         }
     }
 }
 
+/// `true` se reatribuir um valor de tipo `now` a um `let mut` de tipo `decl` muda o
+/// tipo da variável. `int` ↔ `float` não conta: o runtime alarga sem perda de sentido.
+fn retyped(decl: &Ty, now: &Ty) -> bool {
+    decl != now && !matches!((decl, now), (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int))
+}
+
+/// Recolhe as reatribuições de um bloco, incluindo as que estão dentro de closures e
+/// de expressões `if`/`match` (uma closure pode reatribuir uma variável de fora).
+fn collect_assigns<'a>(b: &'a Block, acc: &mut Assigns<'a>) {
+    for s in b {
+        match &s.node {
+            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => assigns_expr(value, acc),
+            Stmt::Assign { name, value } => {
+                acc.values.entry(name.clone()).or_default().push(value);
+                assigns_expr(value, acc);
+            }
+            Stmt::CompoundAssign { target, value, .. } => {
+                if let Expr::Ident(n, _) = target {
+                    acc.compound.insert(n.clone());
+                }
+                assigns_expr(target, acc);
+                assigns_expr(value, acc);
+            }
+            Stmt::SetField { object, value, .. } => {
+                assigns_expr(object, acc);
+                assigns_expr(value, acc);
+            }
+            Stmt::SetIndex { base, index, value } => {
+                assigns_expr(base, acc);
+                assigns_expr(index, acc);
+                assigns_expr(value, acc);
+            }
+            Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => assigns_expr(e, acc),
+            Stmt::Send { chan, value } => {
+                assigns_expr(chan, acc);
+                assigns_expr(value, acc);
+            }
+            Stmt::Select { cases, default } => {
+                for c in cases {
+                    match &c.op {
+                        SelectOp::Recv { chan, .. } => assigns_expr(chan, acc),
+                        SelectOp::Send { chan, value } => {
+                            assigns_expr(chan, acc);
+                            assigns_expr(value, acc);
+                        }
+                    }
+                    collect_assigns(&c.body, acc);
+                }
+                if let Some(b) = default {
+                    collect_assigns(b, acc);
+                }
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::If { cond, then_block, else_block } => {
+                assigns_expr(cond, acc);
+                collect_assigns(then_block, acc);
+                if let Some(eb) = else_block {
+                    collect_assigns(eb, acc);
+                }
+            }
+            Stmt::IfLet { expr, then_block, else_block, .. } => {
+                assigns_expr(expr, acc);
+                collect_assigns(then_block, acc);
+                if let Some(eb) = else_block {
+                    collect_assigns(eb, acc);
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                assigns_expr(iter, acc);
+                collect_assigns(body, acc);
+            }
+            Stmt::While { cond, body } => {
+                assigns_expr(cond, acc);
+                collect_assigns(body, acc);
+            }
+            Stmt::Loop { body } => collect_assigns(body, acc),
+            Stmt::Match { scrutinee, arms } => {
+                assigns_expr(scrutinee, acc);
+                for arm in arms {
+                    collect_assigns(&arm.body, acc);
+                }
+            }
+        }
+    }
+}
+
+/// Desce às sub-expressões à procura de blocos (closures, `if`/`match` em expressão).
+fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
+    match e {
+        Expr::Lambda { body, .. } => collect_assigns(body, acc),
+        Expr::If { cond, then_block, else_block } => {
+            assigns_expr(cond, acc);
+            collect_assigns(then_block, acc);
+            if let Some(eb) = else_block {
+                collect_assigns(eb, acc);
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            assigns_expr(scrutinee, acc);
+            for arm in arms {
+                collect_assigns(&arm.body, acc);
+            }
+        }
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            assigns_expr(model, acc);
+            for (_, e) in config {
+                assigns_expr(e, acc);
+            }
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            assigns_expr(model, acc);
+            assigns_expr(input, acc);
+        }
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => assigns_expr(expr, acc),
+        Expr::MakeChan(Some(c)) => assigns_expr(c, acc),
+        Expr::Binary { left, right, .. } => {
+            assigns_expr(left, acc);
+            assigns_expr(right, acc);
+        }
+        Expr::Range { start, end, .. } => {
+            assigns_expr(start, acc);
+            assigns_expr(end, acc);
+        }
+        Expr::Call { callee, args } => {
+            assigns_expr(callee, acc);
+            for a in args {
+                assigns_expr(a.expr(), acc);
+            }
+        }
+        Expr::Index { base, index } => {
+            assigns_expr(base, acc);
+            assigns_expr(index, acc);
+        }
+        Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
+            for it in items {
+                assigns_expr(it, acc);
+            }
+        }
+        Expr::ListComp { expr, iter, cond, .. } => {
+            assigns_expr(iter, acc);
+            if let Some(c) = cond {
+                assigns_expr(c, acc);
+            }
+            assigns_expr(expr, acc);
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                assigns_expr(k, acc);
+                assigns_expr(v, acc);
+            }
+        }
+        Expr::Interp(parts) => {
+            for p in parts {
+                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                    assigns_expr(e, acc);
+                }
+            }
+        }
+        Expr::Field { base, .. } => assigns_expr(base, acc),
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                assigns_expr(v, acc);
+            }
+        }
+        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+    }
+}
+
+/// Um span vazio (`0..0`, AST sintética) degrada para `None`.
+fn span_of(sp: &Span) -> Option<Span> {
+    if sp.end > sp.start { Some(sp.clone()) } else { None }
+}
+
 fn check_one(e: &Expr, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
+    scan_matches(e, env, sp, out);
+    checked(Some(e), env, sp, out, |inf, env| inf.check_expr(e, env));
+}
+
+/// Procura `match` em expressão dentro de `e` e verifica-os com o escopo do statement.
+/// Não entra em blocos (closures, `if`/`match` em expressão): aí o escopo é outro, e
+/// este passe não o segue — sem diagnóstico em vez de um diagnóstico errado.
+fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
+    match e {
+        Expr::Match { scrutinee, arms } => {
+            scan_matches(scrutinee, env, sp, out);
+            check_match(scrutinee, arms, env, sp, out);
+        }
+        Expr::If { cond, .. } => scan_matches(cond, env, sp, out),
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+            scan_matches(expr, env, sp, out)
+        }
+        Expr::Binary { left, right, .. } => {
+            scan_matches(left, env, sp, out);
+            scan_matches(right, env, sp, out);
+        }
+        Expr::Call { callee, args } => {
+            scan_matches(callee, env, sp, out);
+            for a in args {
+                scan_matches(a.expr(), env, sp, out);
+            }
+        }
+        Expr::Index { base, index } => {
+            scan_matches(base, env, sp, out);
+            scan_matches(index, env, sp, out);
+        }
+        Expr::Field { base, .. } => scan_matches(base, env, sp, out),
+        Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
+            for it in items {
+                scan_matches(it, env, sp, out);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                scan_matches(k, env, sp, out);
+                scan_matches(v, env, sp, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                scan_matches(v, env, sp, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Exaustividade de um `match` sobre um enum conhecido (AEP-0039 F2). Alvo `Dyn`: nada
+/// (o runtime dá E0547 se nenhum braço casar).
+/// - um braço com uma variante que o enum não tem, ou com o nº de campos errado, nunca
+///   casa: erro E0515;
+/// - sem `_` nem ligação, variantes por cobrir: aviso W0025 (o programa corre enquanto
+///   essas variantes não chegarem ao `match`; a regra gradual não o deixa ser erro).
+fn check_match(scrutinee: &Expr, arms: &[MatchArm], env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
     let mut inf = Infer::new();
-    record(inf.check_expr(e, env), sp, out);
+    let Ok(t) = inf.check_expr(scrutinee, env) else { return };
+    let t = inf.resolve(&t);
+    let Some((ename, variants)) = env.enum_of(&t) else { return };
+    let irrefutable = |p: &Pattern| matches!(p, Pattern::Wildcard | Pattern::Binding(_));
+    let mut catch_all = false;
+    let mut full: HashSet<&str> = HashSet::new();
+    let mut partial: HashSet<&str> = HashSet::new();
+    for arm in arms {
+        match &arm.pattern {
+            Pattern::Wildcard | Pattern::Binding(_) => catch_all = true,
+            Pattern::Ctor(n, args) => match variants.iter().find(|(v, _)| v == n) {
+                None => out.push(TypeDiag {
+                    code: "E0515",
+                    msg: format!(
+                        "`{n}` is not a variant of enum `{ename}`, so this arm never matches (variants: {})",
+                        variants.iter().map(|(v, a)| show_variant(v, *a)).collect::<Vec<_>>().join(", ")
+                    ),
+                    span: span_of(sp),
+                }),
+                Some((_, arity)) if *arity != args.len() => out.push(TypeDiag {
+                    code: "E0515",
+                    msg: format!(
+                        "variant `{n}` of enum `{ename}` has {arity} field(s), but the pattern has {}, so this arm never matches (use `{}`)",
+                        args.len(),
+                        show_variant(n, *arity)
+                    ),
+                    span: span_of(sp),
+                }),
+                Some(_) if args.iter().all(irrefutable) => {
+                    full.insert(n);
+                }
+                Some(_) => {
+                    partial.insert(n);
+                }
+            },
+            // Literais sobre um enum nunca casam, mas isso é da F3 (padrões tipados).
+            Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) => {}
+        }
+    }
+    if catch_all {
+        return;
+    }
+    let missing: Vec<String> = variants
+        .iter()
+        .filter(|(v, _)| !full.contains(v.as_str()))
+        .map(|(v, a)| {
+            let shown = show_variant(v, *a);
+            if partial.contains(v.as_str()) { format!("{shown} (only some payloads)") } else { shown }
+        })
+        .collect();
+    if !missing.is_empty() {
+        out.push(TypeDiag {
+            code: "W0025",
+            msg: format!(
+                "non-exhaustive match on enum `{ename}`: not covered: {} (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)",
+                missing.join(", ")
+            ),
+            span: span_of(sp),
+        });
+    }
+}
+
+/// `Vazio`, `Circulo(_)`, `Rect(_, _)`.
+fn show_variant(name: &str, arity: usize) -> String {
+    if arity == 0 { name.to_string() } else { format!("{name}({})", vec!["_"; arity].join(", ")) }
 }
 
 /// Converte um erro de tipo num diagnóstico ancorado ao span do statement corrente
 /// — ignorando `Unknown` (no modo gradual não deve acontecer, e seria um falso
 /// positivo de nome). Um span vazio (`0..0`, AST sintética) degrada para `None`.
 fn record(r: Result<Ty, TypeError>, sp: &Span, out: &mut Vec<TypeDiag>) {
-    let span = if sp.end > sp.start { Some(sp.clone()) } else { None };
-    match r {
-        Ok(_) => {}
-        Err(TypeError::Mismatch { expected, found }) => out.push(TypeDiag {
-            code: "E0510",
-            msg: format!(
-                "type mismatch: expected {}, found {}",
-                display_ty(&expected),
-                display_ty(&found)
-            ),
-            span,
-        }),
-        Err(TypeError::ShapeMismatch { msg }) => out.push(TypeDiag { code: "E0513", msg, span }),
-        Err(TypeError::Infinite { msg }) => out.push(TypeDiag { code: "E0514", msg, span }),
-        Err(TypeError::Annotated { msg }) => out.push(TypeDiag { code: "E0510", msg, span }),
-        Err(TypeError::NotCallable(t)) => out.push(TypeDiag {
-            code: "E0530",
-            msg: format!("value of type {} is not callable", display_ty(&t)),
-            span,
-        }),
-        // Unknown: nome não está no env — no modo gradual mapeamos tudo para Dyn,
-        // por isso isto não acontece; se acontecer, é ruído e ignora-se.
-        Err(TypeError::Unknown(_)) => {}
+    if let Err(err) = r {
+        if let Some((code, msg)) = diag_of(err) {
+            out.push(TypeDiag { code, msg, span: span_of(sp) });
+        }
     }
+}
+
+/// O código e a mensagem de um erro de tipo. `Unknown` (nome fora do env) não dá
+/// diagnóstico: no modo gradual tudo está no env como `Dyn`, por isso seria ruído.
+fn diag_of(err: TypeError) -> Option<(&'static str, String)> {
+    Some(match err {
+        TypeError::Mismatch { expected, found } => (
+            "E0510",
+            format!("type mismatch: expected {}, found {}", display_ty(&expected), display_ty(&found)),
+        ),
+        TypeError::ShapeMismatch { msg } => ("E0513", msg),
+        TypeError::Infinite { msg } => ("E0514", msg),
+        TypeError::Annotated { msg } => ("E0510", msg),
+        TypeError::Coded { code, msg } => (code, msg),
+        TypeError::NotCallable(t) => ("E0530", format!("value of type {} is not callable", display_ty(&t))),
+        TypeError::Unknown(_) => return None,
+    })
 }
 
 #[cfg(test)]
@@ -574,5 +1178,291 @@ mod tests {
              fn main() { let p = P { x: 1 } return p.get() + 5 }",
         );
         assert!(d.is_empty(), "falsos positivos: {}", d.len());
+    }
+
+    // ── AEP-0039 F1: propagação local ─────────────────────────────────────────────
+
+    fn codes(src: &str) -> Vec<&'static str> {
+        diags(src).iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn literal_propaga_para_o_uso() {
+        // Sonda da auditoria do front-end: passava o check e falhava em runtime.
+        assert_eq!(codes(r#"fn main() { let a = 1 return a + "x" }"#), ["E0510"]);
+    }
+
+    #[test]
+    fn chamada_anotada_propaga_e_alimenta_prim_conflict() {
+        let src = r#"fn add(a: int, b: int) -> int { return a + b }
+            fn main() { let s = "x" let n = add(1, 2) return add(s, n) }"#;
+        let d = diags(src);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].msg.contains("argument 1 of `add` expects int, found string"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn construtores_de_struct_e_enum_propagam() {
+        let src = "struct P { x: int } enum F { C(float), V } fn f(n: int) -> int { return n }
+            fn main() { let p = P { x: 1 } let c = C(2.0) let v = V let a = f(p) let b = f(c) return f(v) }";
+        assert_eq!(codes(src), ["E0510", "E0510", "E0510"]);
+    }
+
+    #[test]
+    fn generico_instanciado_propaga() {
+        let src = r#"fn id<T>(x: T) -> T { return x } fn main() { let a = id(3) return a + "x" }"#;
+        assert_eq!(codes(src), ["E0510"]);
+    }
+
+    #[test]
+    fn operador_sobre_conhecidos_propaga() {
+        assert_eq!(codes(r#"fn main() { let a = 1 let b = a * 2 return b - "x" }"#), ["E0510"]);
+    }
+
+    #[test]
+    fn operando_dinamico_nao_propaga() {
+        // `t` pode ser um tensor: `1 + t` não tem tipo conhecido.
+        assert!(codes(r#"fn f(t) { let a = 1 + t let b: string = a return b }"#).is_empty());
+    }
+
+    #[test]
+    fn int_e_float_misturam_se_como_no_runtime() {
+        let src = "fn main() { let a = 1 let b: float = a let c = a * 2.5 let d = a < 2.5 return c }";
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn igualdade_entre_tipos_diferentes_nao_e_erro() {
+        // `==` dá `false` em runtime, não falha: sem diagnóstico sobre tipos propagados.
+        let src = r#"struct P { x: int } fn main() { let a = 1 let p = P { x: 1 } let r = a == "x" let s = p == nil return r && s }"#;
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn struct_serve_uma_anotacao_de_contrato() {
+        let src = r#"contract Show { fn show(self) -> string }
+            struct P { x: int }
+            impl Show for P { fn show(self) -> string { return "p" } }
+            fn main() { let p = P { x: 1 } let s: Show = p return s }"#;
+        assert!(!codes(src).contains(&"E0510"), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn ligadores_sombreiam_com_dyn() {
+        let src = r#"fn main() {
+            let x = 1
+            for x in ["a"] { print(x + "b") }
+            if let x = nil { let y = x + "c" }
+            match 3 { x => { let z = x + "d" } }
+            return x
+        }"#;
+        assert!(!codes(src).contains(&"E0510"), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn let_mut_reatribuido_com_outro_tipo_e_aviso_w0024() {
+        let src = r#"fn main() { let mut x = 1 x = "s" return x + "y" }"#;
+        let d = diags(src);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code, "W0024");
+        assert!(d[0].is_warning());
+        // Depois da reatribuição o `x` é `Dyn`: o `x + "y"` não é erro.
+    }
+
+    #[test]
+    fn reatribuicao_num_bloco_interior_ou_closure_tira_o_tipo() {
+        let src = r#"fn main() {
+            let mut x = 1
+            if true { x = "s" }
+            let mut y = 1
+            let f = fn() { y = "t" }
+            f()
+            let a = x + "u"
+            return y + "v"
+        }"#;
+        let c = codes(src);
+        assert!(!c.contains(&"E0510"), "{:?}", diags(src));
+        assert_eq!(c, ["W0024"], "a closure não é visitada; o `if` sim");
+    }
+
+    #[test]
+    fn let_mut_com_o_mesmo_tipo_mantem_o_tipo() {
+        let src = r#"fn main() { let mut n = 1 n = 2 return n + "x" }"#;
+        assert_eq!(codes(src), ["E0510"]);
+    }
+
+    #[test]
+    fn atribuicao_composta_tira_o_tipo_sem_aviso() {
+        let src = r#"fn main() { let mut n = 1 n += 1 n = n * 2 return n }"#;
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn int_para_float_nao_e_mudanca_de_tipo() {
+        let src = "fn main() { let mut x = 0 x = 2.5 return x }";
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn let_mut_dyn_nao_avisa() {
+        let src = r#"fn main() { let mut x: dyn = 1 x = "s" return x }"#;
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn nil_nao_propaga() {
+        // `let x = nil` seguido de uma atribuição é o idioma "ainda sem valor".
+        let src = "fn main() { let mut best = nil best = 3 return best + 1 }";
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    // ── AEP-0039 F2: exaustividade de `match` sobre enum ─────────────────────────
+
+    const COR: &str = "enum Cor { Vermelho, Verde, Azul } ";
+
+    #[test]
+    fn match_nao_exaustivo_e_aviso_com_as_variantes() {
+        let src = format!("{COR}fn f(c: Cor) -> int {{ return match c {{ Vermelho => 1 Verde => 2 }} }}");
+        let d = diags(&src);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code, "W0025");
+        assert!(d[0].is_warning());
+        assert!(d[0].msg.contains("not covered: Azul"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn match_exaustivo_ou_com_curinga_nao_avisa() {
+        let todas = format!("{COR}fn f(c: Cor) -> int {{ return match c {{ Vermelho => 1 Verde => 2 Azul => 3 }} }}");
+        let curinga = format!("{COR}fn f(c: Cor) -> int {{ return match c {{ Vermelho => 1 _ => 2 }} }}");
+        let ligacao = format!("{COR}fn f(c: Cor) -> int {{ match c {{ Vermelho => print(1) outra => print(outra) }} return 0 }}");
+        for src in [todas, curinga, ligacao] {
+            assert!(codes(&src).is_empty(), "{:?}", diags(&src));
+        }
+    }
+
+    #[test]
+    fn variante_inexistente_e_erro_e0515() {
+        let src = format!("{COR}fn main() {{ let c = Verde match c {{ Roxo => print(1) _ => print(2) }} }}");
+        let d = diags(&src);
+        assert_eq!(codes(&src), ["E0515"], "{d:?}");
+        assert!(d[0].msg.contains("`Roxo` is not a variant of enum `Cor`"), "{}", d[0].msg);
+        assert!(d[0].msg.contains("Vermelho, Verde, Azul"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn aridade_errada_no_padrao_e_erro_e0515() {
+        let src = "enum F { R(int, int), V } fn f(x: F) -> int { return match x { R(w) => w V => 0 } }";
+        let d = diags(src);
+        assert!(d.iter().any(|x| x.code == "E0515" && x.msg.contains("use `R(_, _)`")), "{d:?}");
+    }
+
+    #[test]
+    fn payload_refutavel_cobre_so_em_parte() {
+        let src = "enum F { L(int), V } fn f(x: F) -> int { return match x { L(0) => 0 V => 1 } }";
+        let d = diags(src);
+        assert_eq!(codes(src), ["W0025"], "{d:?}");
+        assert!(d[0].msg.contains("L(_) (only some payloads)"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn alvo_dinamico_fica_para_o_runtime() {
+        // `c` sem anotação é `Dyn`: como antes, E0547 em runtime se nenhum braço casar.
+        let src = format!("{COR}fn g(c) {{ match c {{ Vermelho => print(1) }} }}");
+        assert!(codes(&src).is_empty(), "{:?}", diags(&src));
+    }
+
+    #[test]
+    fn match_dentro_de_closure_nao_usa_o_escopo_de_fora() {
+        // O `c` da closure é o parâmetro dela (`Dyn`), não o `c` de fora (`Cor`).
+        let src = format!(
+            "{COR}fn main() {{ let c = Verde let f = fn(c) {{ return match c {{ Vermelho => 1 }} }} print(f(c)) }}"
+        );
+        assert!(codes(&src).is_empty(), "{:?}", diags(&src));
+    }
+
+    // ── AEP-0039 F3: payloads, `Result` e `nil` ──────────────────────────────────
+
+    #[test]
+    fn construtor_com_aridade_errada_e_erro_e0579() {
+        let src = "enum F { C(float), V } fn main() { let x = C(1.0, 2.0) return x }";
+        let d = diags(src);
+        assert_eq!(codes(src), ["E0579"], "{d:?}");
+        assert!(d[0].msg.contains("expects 1 field(s), got 2"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn campo_de_construtor_com_tipo_errado_e_aviso_w0026() {
+        let src = r#"enum F { C(float), V } fn main() { let x = C("s") let y = C(1) return x }"#;
+        let d = diags(src);
+        // `C(1)`: int serve um float (o runtime alarga); só o `C("s")` avisa.
+        assert_eq!(codes(src), ["W0026"], "{d:?}");
+        assert!(d[0].is_warning());
+        assert!(d[0].msg.contains("declared float, but this is string"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn campo_generico_nao_avisa() {
+        let src = r#"enum Opcao<T> { Algum(T), Nenhum } fn main() { let a = Algum("s") let b = Algum(1) return a }"#;
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn ok_com_tipo_errado_e_aviso_w0026() {
+        let src = r#"fn f() -> Result<int, string> { if 1 > 2 { return Err(3) } return Ok("x") }"#;
+        assert_eq!(codes(src), ["W0026", "W0026"], "{:?}", diags(src));
+    }
+
+    #[test]
+    fn retorno_que_nao_e_result_e_erro() {
+        // O runtime verifica a forma exterior (E0555): `return 5` falha sempre.
+        let src = "fn f() -> Result<int, string> { return 5 }";
+        let d = diags(src);
+        assert_eq!(codes(src), ["E0510"], "{d:?}");
+        assert!(d[0].msg.contains("declared to return Result<int, string>, but this returns int"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn result_correcto_nao_avisa() {
+        let src = r#"fn f(n: int) -> Result<int, string> { if n < 0 { return Err("negativo") } return Ok(n * 2) }
+            fn g() -> Result<float, string> { return Ok(1) }"#;
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn interrogacao_da_t_so_para_avisos() {
+        let src = r#"fn f() -> Result<int, string> { return Ok(1) }
+            fn g() -> Result<int, string> { let x = f()? let s = x + "a" let t = f()? + "b" return Ok(x) }"#;
+        let d = diags(src);
+        assert_eq!(codes(src), ["W0026", "W0026"], "{d:?}");
+        assert!(d.iter().all(|x| x.msg.contains("which the runtime does not check")), "{d:?}");
+    }
+
+    #[test]
+    fn interrogacao_bem_usado_nao_avisa() {
+        let src = r#"fn f() -> Result<int, string> { return Ok(1) }
+            fn g() -> Result<int, string> { let x = f()? let y = f()? + 1 let r = f() let z = r == nil return Ok(x + y) }"#;
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn erro_real_sobre_result_continua_erro() {
+        // O que já era erro (literais) não passa a aviso por haver um `?` por perto.
+        let src = r#"fn f() -> Result<int, string> { return Ok(1) }
+            fn g() -> Result<int, string> { let x = f()? + (1 - "a") return Ok(x) }"#;
+        assert_eq!(codes(src), ["E0510"], "{:?}", diags(src));
+    }
+
+    #[test]
+    fn nil_numa_variavel_de_tipo_conhecido_e_aviso_w0027() {
+        let src = "fn main() { let mut a = 1 a = nil return a }";
+        let d = diags(src);
+        assert_eq!(codes(src), ["W0027"], "{d:?}");
+        assert!(d[0].msg.contains("only an optional (`?int`) holds nil"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn nil_numa_variavel_dinamica_nao_avisa() {
+        let src = "fn main() { let mut best = nil best = 3 best = nil let mut d: dyn = 1 d = nil return best }";
+        assert!(codes(src).is_empty(), "{:?}", diags(src));
     }
 }

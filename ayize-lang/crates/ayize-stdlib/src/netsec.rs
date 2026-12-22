@@ -10,11 +10,84 @@ use std::time::Duration;
 
 /// Limites de recurso por omissão — segurança e simplicidade juntas. Conservadores
 /// para evitar exaustão de recursos com input não-confiável.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
     pub max_body_bytes: usize,
+    /// Hosts que podem resolver para um endereço interno (a excepção EXPLÍCITA à guarda
+    /// SSRF), validados por [`parse_allow_host`]. Vazio por omissão: nada interno passa.
+    pub allow_hosts: Vec<AllowHost>,
+    /// Contexto do pedido: o prazo limita a ligação e cada leitura, e um `cancel()` pára-o
+    /// (ver `net::with_ctx`). `None` por omissão.
+    pub ctx: Option<crate::context::Context>,
+}
+
+/// Uma entrada de `allow_hosts`: um host (nome ou IP literal, em minúsculas e sem
+/// parênteses rectos) e, opcionalmente, a única porta permitida.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowHost {
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+/// Lê uma entrada de `allow_hosts`: `"users.internal"`, `"users.internal:8080"`,
+/// `"127.0.0.1"`, `"[::1]:8080"` ou `"::1"`. Recusa (com a causa) o que não é um host:
+/// um URL (`http://…`), um caminho, um wildcard ou uma porta inválida — uma entrada mal
+/// escrita nunca abre mais do que diz.
+pub fn parse_allow_host(entry: &str) -> Result<AllowHost, String> {
+    let e = entry.trim();
+    let bad = |why: &str| Err(format!("invalid allow_hosts entry `{}`: {why}", entry.escape_debug()));
+    if e.is_empty() {
+        return bad("empty");
+    }
+    if e.contains("://") || e.contains('/') {
+        return bad("give a host or host:port, not a URL");
+    }
+    if e.contains('*') {
+        return bad("wildcards are not allowed; list each host");
+    }
+    if e.contains('@') || e.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return bad("not a host name");
+    }
+    let (host, port) = if let Some(rest) = e.strip_prefix('[') {
+        let Some((h, after)) = rest.split_once(']') else { return bad("missing `]`") };
+        match after {
+            "" => (h, None),
+            _ => match after.strip_prefix(':') {
+                Some(p) => (h, Some(p)),
+                None => return bad("expected `:port` after `]`"),
+            },
+        }
+    } else {
+        match e.matches(':').count() {
+            0 => (e, None),
+            1 => {
+                let (h, p) = e.split_once(':').unwrap_or((e, ""));
+                (h, Some(p))
+            }
+            _ => (e, None), // IPv6 sem parênteses rectos: sem porta
+        }
+    };
+    if host.is_empty() {
+        return bad("empty host");
+    }
+    let port = match port {
+        None => None,
+        Some(p) => match p.parse::<u16>() {
+            Ok(n) if n > 0 => Some(n),
+            _ => return bad("invalid port"),
+        },
+    };
+    Ok(AllowHost { host: host.to_ascii_lowercase(), port })
+}
+
+impl Limits {
+    /// `true` se `host:port` (tal como vem no URL) está em `allow_hosts`.
+    pub fn allows(&self, host: &str, port: u16) -> bool {
+        let h = host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+        self.allow_hosts.iter().any(|a| a.host == h && a.port.is_none_or(|p| p == port))
+    }
 }
 
 impl Default for Limits {
@@ -23,6 +96,8 @@ impl Default for Limits {
             connect_timeout_ms: 10_000, // 10 s
             read_timeout_ms: 30_000,    // 30 s
             max_body_bytes: 8 * 1024 * 1024, // 8 MiB
+            allow_hosts: Vec::new(),
+            ctx: None,
         }
     }
 }
@@ -109,20 +184,39 @@ pub fn is_blocked_host(host: &str) -> bool {
 }
 
 /// Liga a `addr` (`host:port`) com defesa SSRF **e** timeout — o caminho seguro por
-/// omissão. Resolve o nome e recusa se o destino for interno (`E: blocked host`).
+/// omissão. Resolve o nome e recusa se o destino for interno (`E: blocked host`), salvo
+/// se o host (o do URL, não o IP resolvido) estiver em `limits.allow_hosts`.
 pub fn dial_guarded(addr: &str, limits: &Limits) -> std::io::Result<TcpStream> {
+    let allowed = match addr.rsplit_once(':') {
+        Some((h, p)) => p.parse::<u16>().is_ok_and(|p| limits.allows(h, p)),
+        None => false,
+    };
+    let ctx = limits.ctx.as_ref();
+    if let Some(c) = ctx.filter(|c| c.is_done()) {
+        return Err(crate::net::ctx_error(c));
+    }
+    // O prazo do contexto encurta os timeouts (nunca os alonga).
+    let left = ctx.and_then(|c| c.deadline()).map(|d| d.saturating_duration_since(std::time::Instant::now()).max(Duration::from_millis(1)));
+    let cap = |ms: u64| left.map_or(Duration::from_millis(ms), |l| l.min(Duration::from_millis(ms)));
     let mut last_err = std::io::Error::other("no address resolved");
     for sa in addr.to_socket_addrs()? {
-        if is_blocked_ip(sa.ip()) {
+        if !allowed && is_blocked_ip(sa.ip()) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                format!("blocked host (SSRF guard): {} resolves to internal address {}", addr, sa.ip()),
+                format!(
+                    "blocked host (SSRF guard): {} resolves to internal address {} (to call an internal service on purpose, list its host in opts.allow_hosts)",
+                    addr,
+                    sa.ip()
+                ),
             ));
         }
-        match TcpStream::connect_timeout(&sa, Duration::from_millis(limits.connect_timeout_ms)) {
+        if let Some(c) = ctx.filter(|c| c.is_done()) {
+            return Err(crate::net::ctx_error(c));
+        }
+        match TcpStream::connect_timeout(&sa, cap(limits.connect_timeout_ms)) {
             Ok(s) => {
                 s.set_read_timeout(Some(Duration::from_millis(limits.read_timeout_ms)))?;
-                s.set_write_timeout(Some(Duration::from_millis(limits.read_timeout_ms)))?;
+                s.set_write_timeout(Some(cap(limits.read_timeout_ms)))?;
                 return Ok(s);
             }
             Err(e) => last_err = e,
@@ -214,5 +308,66 @@ mod tests {
         let l = Limits::default();
         assert_eq!(l.connect_timeout_ms, 10_000);
         assert_eq!(l.max_body_bytes, 8 * 1024 * 1024);
+    }
+
+    fn allow(entries: &[&str]) -> Limits {
+        Limits { allow_hosts: entries.iter().map(|e| parse_allow_host(e).unwrap()).collect(), ..Limits::default() }
+    }
+
+    #[test]
+    fn allow_hosts_parse() {
+        let a = |e: &str| parse_allow_host(e).map(|h| (h.host, h.port));
+        assert_eq!(a("Users.Internal"), Ok(("users.internal".into(), None)));
+        assert_eq!(a("users.internal:8080"), Ok(("users.internal".into(), Some(8080))));
+        assert_eq!(a("127.0.0.1"), Ok(("127.0.0.1".into(), None)));
+        assert_eq!(a("[::1]:8080"), Ok(("::1".into(), Some(8080))));
+        assert_eq!(a("[::1]"), Ok(("::1".into(), None)));
+        assert_eq!(a("fd00::5"), Ok(("fd00::5".into(), None)));
+        for (bad, why) in [
+            ("", "empty"),
+            ("http://users.internal", "not a URL"),
+            ("users.internal/admin", "not a URL"),
+            ("*.internal", "wildcards"),
+            ("users.internal:0", "invalid port"),
+            ("users.internal:http", "invalid port"),
+            ("users.internal:99999", "invalid port"),
+            ("user@host", "not a host"),
+            ("[::1", "missing `]`"),
+            (":8080", "empty host"),
+        ] {
+            let e = parse_allow_host(bad).unwrap_err();
+            assert!(e.contains(why), "`{bad}`: {e}");
+        }
+    }
+
+    #[test]
+    fn allows_compara_host_e_porta() {
+        let l = allow(&["svc.internal:8080", "127.0.0.1", "[::1]:9000"]);
+        assert!(l.allows("svc.internal", 8080));
+        assert!(l.allows("SVC.internal", 8080));
+        assert!(!l.allows("svc.internal", 8081), "a porta listada é a única permitida");
+        assert!(l.allows("127.0.0.1", 1), "sem porta: qualquer porta");
+        assert!(l.allows("[::1]", 9000));
+        assert!(!l.allows("::1", 9001));
+        assert!(!l.allows("10.0.0.1", 80));
+        assert!(!Limits::default().allows("127.0.0.1", 80));
+    }
+
+    #[test]
+    fn dial_guarded_so_deixa_passar_o_host_listado() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let addr = format!("127.0.0.1:{port}");
+        let e = dial_guarded(&addr, &Limits::default()).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().contains("opts.allow_hosts"), "{e}");
+        assert!(dial_guarded(&addr, &allow(&["127.0.0.1"])).is_ok());
+        assert!(dial_guarded(&addr, &allow(&[&format!("127.0.0.1:{port}")])).is_ok());
+        let outra = if port == 65535 { 1 } else { port + 1 };
+        let e = dial_guarded(&addr, &allow(&[&format!("127.0.0.1:{outra}")])).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "porta errada continua bloqueada");
+        // Um host listado não abre os outros: `localhost` não é `127.0.0.1`.
+        let e = dial_guarded(&format!("localhost:{port}"), &allow(&["127.0.0.1"])).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }

@@ -129,6 +129,7 @@
     <a href="#http">http</a>
     <a href="#log">log</a>
     <a href="#time">time</a>
+    <a href="#context">context</a>
     <a href="#regex">regex</a>
     <a href="#text">text</a>
     <a href="#collections">collections</a>
@@ -263,9 +264,21 @@ fn main() {
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
-  <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code></td></tr>
+  <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584)</td></tr>
+  <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
+  <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
+<p>O <code>ayize build --native</code> precisa de um <code>ayize</code> com o backend LLVM e das
+staticlibs do runtime, que a instalação nativa (<code>tools/release/install-native.sh</code>) põe em
+<code>~/.ayize/lib/&lt;triple&gt;/</code>. O LLVM fica dentro do binário, por isso a máquina que
+compila só precisa de um linker C (<code>cc</code>), e a que corre o binário produzido não precisa de
+nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a resolver:</p>
+<pre><code class="shell">ayize doctor
+# ✓ native backend: LLVM 18 linked into this binary
+# ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
+# ✓ C linker: cc (Apple clang version 21.0.0)
+ayize build --native fib.az -o fib && ./fib</code></pre>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre
@@ -298,6 +311,14 @@ name = "pomar"
 version = "0.1.0"
 edition = "2026"
 entry = "src/main.az"</code></pre>
+<p>O campo <code>edition</code> escolhe as regras da linguagem para o projecto. Uma quebra só chega
+numa edição nova, por isso um projecto fica com o comportamento que tinha até mudares este campo.
+Sem campo, vale a edição mais antiga suportada; num ficheiro solto, a mais recente; com
+<code>--edition</code> escolhes à mão (<code>ayize run --edition 2026 main.az</code>). Uma edição
+desconhecida é um erro. Hoje só existe a <code>2026</code>.</p>
+<p><strong>Workspaces ainda não existem.</strong> Uma secção <code>[workspace]</code> no
+<code>Ayize.toml</code> dá o aviso <a href="#errors"><code>W0023</code></a> e não faz nada (antes
+era ignorada em silêncio). Na release seguinte passa a erro, até a funcionalidade existir.</p>
 
 <h2 id="repl">REPL interativo</h2>
 <p>O comando <code>ayize repl</code> abre um <em>read-eval-print loop</em>: escreves uma linha,
@@ -651,6 +672,36 @@ fn area(s) {
 }</code></pre>
 <p>Convenção: variantes são <strong>PascalCase</strong>; um nome snake_case num padrão é uma ligação.
 Sem braço a casar (e sem <code>_</code>) é erro E0547 — nunca um resultado errado em silêncio.</p>
+<h3 id="match-exaustivo">Exaustividade verificada antes de correr</h3>
+<p>Quando o alvo do <code>match</code> tem um tipo <code>enum</code> conhecido (um parâmetro anotado
+<code>s: Shape</code>, uma variável com <a href="#tipos-locais">tipo propagado</a>, um construtor), o
+<code>ayize check</code> verifica os braços. Um braço com uma variante que o enum não tem
+(<code>Circel(r)</code>), ou com o número de campos errado (<code>Rect(w)</code>), nunca casa: é o
+erro <a href="#errors"><code>E0515</code></a>, com a lista das variantes. Faltar uma variante sem
+<code>_</code> nem ligação é o aviso <a href="#errors"><code>W0025</code></a>, com as que faltam: o
+programa corre enquanto elas não chegarem ao <code>match</code>, por isso não é erro nesta edição.
+Um braço como <code>Circle(0.0)</code> cobre a variante só em parte. Com o alvo <code>dyn</code>
+(parâmetro sem anotação, como o <code>area(s)</code> acima) fica tudo para o runtime, como antes.</p>
+<pre><code>enum Shape {
+    Circle(float),
+    Rect(float, float),
+    Empty
+}
+
+fn area(s: Shape) -&gt; float {          // alvo conhecido: braços verificados
+    return match s {
+        Circle(r)  =&gt; 3.14159 * r * r
+        Rect(w, h) =&gt; w * h
+        Empty      =&gt; 0.0
+    }
+}
+
+fn main() {
+    print(area(Rect(2.0, 3.0)))       // 6.0
+}</code></pre>
+<p>Sem o braço <code>Empty</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
+<pre><code class="shell">$ ayize check shape.az
+[W0025] warning: non-exhaustive match on enum `Shape`: not covered: Empty (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)</code></pre>
 
 <h2 id="errors">Tour · Erros como valores</h2>
 <p>Não há excepções. Um <code>Result</code> é <code>Ok(v)</code> ou <code>Err(e)</code>. O operador
@@ -673,6 +724,48 @@ fn main() {
 <code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> é estrito: se
 <code>r</code> não for um <code>Result</code> dá <code>E0531</code> (não devolve <code>d</code> em
 silêncio), e sem o valor por omissão dá <code>E0533</code>.</p>
+<h3 id="payloads-result">Payloads, <code>Result</code> e <code>nil</code> verificados antes de correr</h3>
+<p>O <code>ayize check</code> verifica o que está <em>dentro</em> dos enums e dos
+<code>Result</code> quando os tipos são conhecidos. O que falha sempre em runtime é erro; o que
+o runtime deixa passar (não verifica o interior) é aviso nesta edição, e passa a erro na
+seguinte:</p>
+<ul>
+  <li>aridade de um construtor de enum (<code>Circulo(1.0, 2.0)</code> para <code>Circulo(float)</code>):
+  erro <a href="#errors"><code>E0579</code></a>, o mesmo que o runtime daria;</li>
+  <li>um campo com um tipo conhecido diferente do declarado (<code>Circulo("grande")</code>): aviso
+  <a href="#errors"><code>W0026</code></a> (num enum genérico, <code>Algum(T)</code>, o campo aceita
+  tudo);</li>
+  <li>numa função <code>-&gt; Result&lt;T, E&gt;</code>: devolver algo que não é um
+  <code>Result</code> (<code>return 8080</code>) é erro E0510 (o runtime dá E0555); um
+  <code>Ok(..)</code>/<code>Err(..)</code> com o tipo errado é o aviso W0026;</li>
+  <li>o <code>?</code> sobre uma chamada <code>-&gt; Result&lt;T, E&gt;</code> dá o <code>T</code> ao
+  resto da expressão. Como o runtime não verifica esse <code>T</code> (a função pode ter devolvido
+  <code>Ok("três")</code>), o que se apanha com ele é aviso W0026, nunca erro;</li>
+  <li><code>nil</code> numa variável de tipo conhecido não-opcional (<code>let mut a = 1</code> e depois
+  <code>a = nil</code>): aviso <a href="#errors"><code>W0027</code></a>. Só um <code>?T</code> (ou um
+  <code>dyn</code>) guarda <code>nil</code>.</li>
+</ul>
+<pre><code>enum Forma {
+    Circulo(float),
+    Vazio
+}
+
+fn metade(n: int) -&gt; Result&lt;int, string&gt; {
+    if n % 2 != 0 { return Err("ímpar") }
+    return Ok(n / 2)                  // Ok(int): bate com Result&lt;int, string&gt;
+}
+
+fn quarto(n: int) -&gt; Result&lt;int, string&gt; {
+    let m = metade(n)?                // m: int (vem da anotação de `metade`)
+    return metade(m)
+}
+
+fn main() {
+    print(Circulo(2), quarto(8))      // Circulo(2) Ok(2): um int serve um float
+    let mut talvez: ?int = nil        // nil só num opcional
+    talvez = 5
+    print(talvez)
+}</code></pre>
 
 <h2 id="conc">Tour · Concorrência</h2>
 <p>A Ayize tem concorrência <strong>CSP</strong> (estilo Go) com um escalonador
@@ -777,6 +870,27 @@ ordem dos casos); com <code>default</code> não bloqueia (sondagem):</p>
 <p class="note">Como no Go, um envio para um canal <strong>sem buffer</strong> (<code>chan()</code>)
 só está pronto se houver uma tarefa à espera de receber. Com <code>default</code> o
 <code>select</code> segue para o <code>default</code> em vez de ficar em deadlock.</p>
+<p id="time-after"><strong>Timeouts no <code>select</code>:</strong> <code>time.after(secs)</code> devolve um canal
+que recebe <em>uma</em> vez, daqui a <code>secs</code>, os segundos que de facto passaram (um
+<code>float</code>). Num <code>select</code>, é o caso que ganha se mais nada ficar pronto a tempo. Uma
+tarefa à espera só de um temporizador não está em deadlock; um temporizador cujo canal já ninguém
+guarda não impede a detecção de um deadlock verdadeiro. Para cancelar uma espera de fora, usa
+<a href="#context"><code>ctx.done()</code></a>.</p>
+<pre><code>import time
+
+fn lento(c) {
+    time.sleep(2.0)
+    c &lt;- "resposta"
+}
+
+fn main() {
+    let c = chan(1)
+    spawn lento(c)
+    select {
+        case v = &lt;- c:                { print(v) }
+        case _ = &lt;- time.after(0.1): { print("desisti ao fim de 0.1 s") }   // é este
+    }
+}</code></pre>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
 devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. A comunicação faz-se por
@@ -858,10 +972,11 @@ mesmo módulo (senão <code>E0561</code>); um parâmetro não pode sombrear um t
 let (a, b, c) = [10, 20, 30]
 for (k, v) in { "a": 1, "b": 2 } { print("${k}=${v}") }</code></pre>
 <h3>Tipagem gradual</h3>
-<p>As anotações são opcionais. O verificador é <strong>gradual</strong>: mapeia nomes sem anotação para
-<code>dyn</code> e só reporta conflitos entre tipos <strong>concretos</strong> demonstráveis
-(ex.: <code>1 + "x"</code> → E0510). Anotar parâmetros ativa verificações mais fortes (ex.: shape-check
-de tensores).</p>
+<p>As anotações são opcionais. O verificador é <strong>gradual</strong>: um nome cujo tipo não se
+conhece é <code>dyn</code>, e só se reportam conflitos entre tipos <strong>concretos</strong>
+demonstráveis (ex.: <code>1 + "x"</code> → E0510). Uma variável inicializada com um tipo conhecido
+fica com esse tipo (ver <a href="#tipos-locais">propagação local</a>). Anotar parâmetros ativa
+verificações mais fortes (ex.: shape-check de tensores).</p>
 <pre><code>fn dobro(n) { return n * 2 }          // dinâmico — sem ruído
 fn area(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3, 5]) -&gt; tensor&lt;f32&gt;[2, 5] {
     return a @ b                       // shape verificado em compile-time
@@ -880,6 +995,43 @@ continua <strong>exacta</strong> — o broadcasting é regra dos operadores, nã
 <pre><code>fn sub_bias(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3]) -&gt; tensor&lt;f32&gt;[2, 3] {
     return a - b + 1                   // broadcast [2,3] ⊗ [3] + promoção escalar — ok
 }</code></pre>
+<h3 id="tipos-locais">Propagação local de tipos</h3>
+<p>Um <code>let x = e</code> (ou <code>let mut</code>) sem anotação fica com o tipo de <code>e</code>
+quando esse tipo é conhecido: um literal, uma chamada a uma função com retorno anotado (genérica
+incluída, com o <code>T</code> já ligado), um construtor de <code>struct</code> ou de <code>enum</code>,
+ou um operador sobre operandos conhecidos. Nesta fase propagam-se os primitivos
+(<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>) e os
+<code>struct</code>/<code>enum</code> declarados no módulo; tudo o resto (tensores, listas, mapas,
+<code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
+diagnósticos que já existiam: <code>let a = 1</code> seguido de <code>a + "x"</code> é E0510 em
+<code>ayize check</code>, e <code>add(s, 2)</code> com <code>let s = "x"</code> e
+<code>fn add(a: int, b: int)</code> também.</p>
+<p>Sem falsos positivos: o verificador só usa estes tipos onde o runtime falharia de certeza.
+<code>int</code> e <code>float</code> misturam-se como no runtime (<code>a * 0.5</code> é
+<code>float</code>), <code>==</code> entre tipos diferentes dá <code>false</code> e não é erro, um
+<code>struct</code> serve uma anotação de contrato, e os ligadores (<code>for</code>,
+<code>match</code>, <code>if let</code>) sombreiam com <code>dyn</code>. Uma variável reatribuída
+algures no programa só mantém o tipo se todas as atribuições tiverem esse tipo; uma atribuição
+composta (<code>n += 1</code>) torna-a <code>dyn</code>. Um <code>let mut</code> reatribuído com
+outro tipo conhecido dá o aviso <a href="#errors"><code>W0024</code></a>, que não bloqueia
+<code>run</code>; para mudar de tipo de propósito, declara <code>let mut x: dyn</code>.</p>
+<pre><code>struct Ponto { x: int, y: int }
+
+fn dobro(n: int) -&gt; int { return n * 2 }
+
+fn main() {
+    let a = 1                  // int
+    let p = Ponto { x: 3, y: 4 }
+    let d = dobro(a)           // int: retorno anotado
+    let custo = a * 0.5        // float: int ⊗ float alarga
+    print(d, custo, p.x, a == "1")
+    let mut estado: dyn = 0    // muda de tipo de propósito: dyn, sem aviso
+    estado = "pronto"
+    print(estado)
+}</code></pre>
+<p>Sem o <code>: dyn</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
+<pre><code class="shell">$ ayize check estado.az
+[W0024] warning: `estado` is declared as int, but is reassigned a value of type string; a variable keeps one type (use a new `let`, or declare it `let mut estado: dyn`)</code></pre>
 <h3>Anotações verificadas</h3>
 <p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
 conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
@@ -979,6 +1131,9 @@ fn main() {
         test.it("na main", fn() { test.expect(1).to_equal(1) })
     })
 }</code></pre>
+<p>Com <code>ayize test --leaks</code>, um teste que passa mas deixa contentores em ciclos de
+referências (inalcançáveis; ver <a href="#runtime"><code>runtime</code></a>) falha com
+<code>E0584</code>. Conta também uma closure guardada com <code>let</code> no escopo que captura.</p>
 
 <!-- ═══════════════════════ SECÇÃO 3 · MODO SCRIPT ═══════════════════════ -->
 <h2 id="script-mode" class="ai">Modo Script <span class="pill ai">NOVO v0.2.0</span></h2>
@@ -1461,7 +1616,72 @@ perdem zeros à esquerda nem dígitos.</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>Frame a partir de colunas (construção colunar)</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
+  <tr><td><code>data.scan_csv</code></td><td><code>(path, columns:, batch_rows:, + opções do read_csv) → Iter</code></td><td>lê CSV em lotes: um <code>Iter</code> preguiçoso de Frames com no máximo <code>batch_rows</code> linhas (por omissão 65 536)</td></tr>
+  <tr><td><code>data.scan_parquet</code> · <code>data.scan_ipc</code></td><td><code>(path, columns:, where:, batch_rows:) → Iter</code></td><td>o mesmo para Parquet e Arrow IPC (feature <code>parquet</code>); só lê as colunas pedidas. <code>where:</code> (só Parquet) salta os row groups em que nenhuma linha pode casar</td></tr>
+  <tr><td><code>data.sink_csv</code> · <code>data.sink_parquet</code></td><td><code>(it, path[, row_group_rows:]) → int</code></td><td>escreve um iterador (ou lista) de Frames à medida que chegam; devolve as linhas escritas</td></tr>
 </table>
+<h4 class="sub">Tabelas maiores do que a memória: <code>scan_*</code> e <code>sink_*</code></h4>
+<p>Os <code>scan_*</code> não lêem o ficheiro de uma vez: devolvem um <code>Iter</code> de
+<code>Frame</code>s, e cada lote só é lido quando o terminal (<code>collect</code>,
+<code>reduce</code>, <code>count</code>, um <code>sink_*</code>…) o pede. O <code>path</code> aceita
+um ficheiro ou um <em>glob</em> no nome (<code>dados/*.parquet</code>), lido por ordem alfabética;
+um glob sem ficheiros é um erro <code>E0536</code>. <code>columns:</code> lê só essas colunas, por
+essa ordem (uma coluna que não existe é <code>E0533</code> logo ao abrir).</p>
+<pre><code class="language-ayize">import data
+import iter
+
+fn parte(i: int) {
+    let ids = iter.range(i * 5, i * 5 + 5).collect()
+    return data.from_cols({"id": ids, "nome": ids.map(fn(x) =&gt; "n${x}")})
+}
+
+fn main() {
+    print(data.sink_csv(iter.range(0, 4).map(parte), "/tmp/partes.csv"))   // 20
+    let lotes = data.scan_csv("/tmp/partes.csv", batch_rows: 6)
+    print(lotes.map(fn(df) =&gt; df.nrows()).collect())                      // [6, 6, 6, 2]
+    print(data.scan_csv("/tmp/partes.csv", columns: ["id"])
+        .map(fn(df) =&gt; df.col("id").sum())
+        .reduce(fn(a, b) =&gt; a + b))                                        // 190.0
+}</code></pre>
+<p>Os <code>sink_*</code> pedem lotes com as mesmas colunas: um lote que diverge é um erro
+<code>E0562</code> que nomeia o lote, e o ficheiro de destino fica como estava (escreve-se num
+temporário ao lado, que só substitui o destino no fim). No <code>sink_parquet</code> o esquema é o
+do primeiro lote; um lote seguinte pode trazer <code>int</code> numa coluna <code>float</code> ou
+<code>nil</code>s, mas não outro tipo. No <code>scan_csv</code> os tipos inferem-se <strong>por
+lote</strong>: se uma coluna pode ter lotes só com números e outros com texto, fixa-a com
+<code>dtype:</code>. Um erro de leitura (ficheiro corrompido, linha mal formada) pára o terminal com
+o código e a linha ou o lote onde aconteceu, como o <code>read_parquet</code>.
+<code>s3://</code> ainda não existe (AEP-0035 F4).</p>
+<p><strong><code>where:</code> no <code>scan_parquet</code>.</strong> Um Parquet guarda o mínimo e o
+máximo de cada coluna em cada <em>row group</em> (um bloco de linhas; o <code>sink_parquet</code>
+faz um a cada <code>row_group_rows</code>, por omissão 1 048 576). Com
+<code>where: {"col": [op, valor]}</code>, ou vários termos <code>{"col": [["&gt;=", a], ["&lt;", b]]}</code>,
+os row groups em que nenhuma linha pode satisfazer todos os termos <strong>não são lidos</strong>
+do disco. <code>op</code> é <code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</code>,
+<code>&lt;=</code>, <code>==</code> ou <code>!=</code>; o valor é int, float, string ou bool. O
+<code>where</code> <strong>não filtra linhas</strong>: um row group lido vem inteiro, e o
+<code>df.filter</code> fica com o programa. Só poupa trabalho quando os dados estão arrumados pela
+coluna do filtro (por data, por id…); num ficheiro baralhado quase nunca salta nada. Uma coluna que
+não existe é <code>E0533</code>, e uma comparação que nunca pode valer (texto com int) é
+<code>E0562</code>; um row group sem estatísticas é sempre lido.</p>
+<pre><code class="language-ayize">import data
+import iter
+
+fn parte(i: int) {
+    let ids = iter.range(i * 1000, i * 1000 + 1000).collect()
+    return data.from_cols({"id": ids})
+}
+
+fn main() {
+    data.sink_parquet(iter.range(0, 10).map(parte), "/tmp/ids.parquet", row_group_rows: 1000)
+    let lotes = data.scan_parquet("/tmp/ids.parquet", where: {"id": [[">=", 4000], ["&lt;", 6000]]},
+                                  batch_rows: 1000)
+    print(lotes.map(fn(df) =&gt; df.col("id").min()).collect())   // [4000.0, 5000.0] — 2 de 10 row groups
+    let n = data.scan_parquet("/tmp/ids.parquet", where: {"id": ["==", 4321]})
+        .map(fn(df) =&gt; df.filter(df.col("id").eq(4321)).nrows())
+        .reduce(fn(a, b) =&gt; a + b, 0)
+    print(n)                                                    // 1 — o where leu 1000 linhas, o filter guardou 1
+}</code></pre>
 <h4 class="sub">Métodos de <code>Dataset</code></h4>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
@@ -1989,6 +2209,9 @@ fn main() {
   <tr><td><code>os.cwd() -&gt; Result&lt;string&gt;</code></td><td>directoria de trabalho</td></tr>
   <tr><td><code>os.exec(cmd, args?, timeout?) -&gt; Result&lt;map&gt;</code></td><td>subprocesso → {code, stdout, stderr, ok}</td></tr>
   <tr><td><code>os.exit(code?: int)</code></td><td>termina o processo</td></tr>
+  <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>canal que recebe o nome de cada sinal pedido
+  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; só Unix). Enquanto alguém guardar o canal, esses
+  sinais já não terminam o processo; esperar por ele não é deadlock</td></tr>
 </table>
 <pre><code>import os
 fn main() {
@@ -2009,26 +2232,63 @@ servidor).</p>
   de metadata da cloud), CGNAT <code>100.64.0.0/10</code>, multicast e reservados — também quando o
   IPv4 vem embutido num IPv6 (<code>[::ffff:127.0.0.1]</code>, NAT64 <code>64:ff9b::/96</code>,
   6to4 <code>2002::/16</code>). Os sockets crus de <code>net</code> e os drivers SQL não passam por
-  esta guarda.</li>
+  esta guarda. Para chamar um serviço interno <strong>de propósito</strong>, lista o host em
+  <code>opts.allow_hosts</code> (ver abaixo).</li>
+  <li><strong>Corpos em bytes, sem perdas</strong>: uma resposta UTF-8 vem em <code>body</code> (e
+  <code>bytes</code> é <code>nil</code>); uma binária (imagem, protobuf, gzip) vem em <code>bytes</code>,
+  lista 0–255, e <code>body</code> é <code>nil</code>, como no pedido do <code>http.serve</code>.</li>
   <li><strong>Sem injecção de cabeçalhos</strong>: um método, nome ou valor de cabeçalho com CR/LF/NUL,
   ou um URL com espaços/caracteres de controlo, devolve <code>Err</code> (<code>E0564</code>) antes de
   qualquer ligação — codifica-os com <code>encoding.url_encode</code>.</li>
   <li><strong>Sem corpos truncados</strong>: se a ligação fecha antes dos bytes prometidos pelo
   <code>Content-Length</code>, o resultado é <code>Err</code> — nunca um <code>Ok</code> com dados a meio.</li>
+  <li><strong>Ligações reutilizadas</strong> (keep-alive): um pedido ao mesmo esquema, host e porta usa
+  uma ligação parada de um pedido anterior, em vez de voltar a fazer TCP e TLS. Ficam até 4 por destino,
+  no máximo 30 s paradas. Medido num pedido HTTPS a um site público (RTT ≈ 90 ms): o primeiro do processo
+  leva ≈ 500 ms (inclui ler o trust store do SO, uma vez por processo) e os seguintes ≈ 100 ms. Uma ligação
+  reutilizada volta a passar pela defesa SSRF: uma ligação interna aberta com <code>allow_hosts</code> não
+  serve um pedido sem essa excepção. Se o servidor fechou a ligação entretanto, um pedido idempotente
+  (<code>GET</code>, <code>HEAD</code>, <code>PUT</code>, <code>DELETE</code>, <code>OPTIONS</code>) é repetido
+  uma vez numa ligação nova; um <code>POST</code> não se repete às cegas e devolve <code>Err</code>. Com o
+  cabeçalho <code>Connection: close</code>, a ligação fecha depois do pedido. O <code>http.stream</code>
+  (SSE) usa sempre uma ligação só sua.</li>
 </ul>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>http.get(url) -&gt; Result&lt;map&gt;</code></td><td>GET → {status, body, ok}</td></tr>
-  <tr><td><code>http.post(url, body) -&gt; Result&lt;map&gt;</code></td><td>POST de um corpo JSON</td></tr>
-  <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>método arbitrário com headers/body/timeout</td></tr>
+  <tr><td><code>http.get(url, opts?) -&gt; Result&lt;map&gt;</code></td><td>GET</td></tr>
+  <tr><td><code>http.post(url, body, opts?) -&gt; Result&lt;map&gt;</code></td><td>POST; <code>body</code> string (JSON por omissão) ou bytes (<code>application/octet-stream</code>)</td></tr>
+  <tr><td><code>http.put(url, body, opts?)</code> · <code>http.delete(url, opts?)</code></td><td>como o <code>post</code> / o <code>get</code></td></tr>
+  <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>método arbitrário; o corpo vem em <code>opts.body</code> ou <code>opts.bytes</code></td></tr>
   <tr><td><code>http.serve(addr | listener, handler, opts?) -&gt; Result&lt;nil&gt;</code></td><td>servidor HTTP/1.1 concorrente (ver abaixo)</td></tr>
   <tr><td><code>http.dispatch(handler, req)</code></td><td>corre um handler sobre um mapa de pedido, sem sockets (testes)</td></tr>
 </table>
+<p>Todos devolvem <code>{status, headers, body, bytes, ok}</code>. As <code>opts</code>:</p>
+<table>
+  <tr><th><code>opts</code></th><th>Significado</th></tr>
+  <tr><td><code>headers</code></td><td>mapa de cabeçalhos (strings)</td></tr>
+  <tr><td><code>body</code> · <code>bytes</code></td><td>corpo do pedido em texto ou em bytes (um ou outro; só no <code>request</code>)</td></tr>
+  <tr><td><code>timeout_ms</code></td><td>prazo de ligação e de cada leitura (por omissão 10 s e 30 s)</td></tr>
+  <tr><td><code>allow_hosts</code></td><td>hosts que <strong>podem</strong> ser internos: <code>"users.internal"</code>,
+  <code>"users.internal:8080"</code> (só essa porta), <code>"127.0.0.1"</code>, <code>"[::1]:9000"</code></td></tr>
+  <tr><td><code>ctx</code></td><td>um <a href="#context"><code>Context</code></a>: o prazo encurta a ligação e as
+  leituras, e um <code>cancel()</code> pára o pedido a meio (até 50 ms depois)</td></tr>
+</table>
+<p>Uma chave desconhecida ou um tipo errado (<code>"timout_ms"</code>, <code>"timeout_ms": "5"</code>) é um
+erro com a causa, em vez de ser ignorado. O <code>allow_hosts</code> compara o host do URL, não o IP para
+onde resolve: só o host listado passa, e um URL vindo de fora com outro destino interno continua
+recusado. Não aceita URLs, caminhos nem wildcards (<code>*.internal</code>): lista cada host.</p>
 <pre><code>import http
 
 fn main() {
     let r = http.get("https://example.com")?
     print(r["status"])                          // 200
+
+    print(r["bytes"])                           // nil: o corpo é texto, está em r["body"]
+
+    // Um serviço na rede interna tem de ser listado; sem a lista, o resultado é
+    // Err("... blocked host (SSRF guard) ...") e nada chega a ligar.
+    let saude = http.get("http://127.0.0.1:8080/health", {"allow_hosts": ["127.0.0.1:8080"], "timeout_ms": 2000})
+    print(saude.is_ok())                        // true se houver lá um serviço a responder
 }</code></pre>
 
 <h4 id="http-serve">Servidor: <code>http.serve</code></h4>
@@ -2036,8 +2296,9 @@ fn main() {
 <code>net.listen</code> — útil para uma porta efémera <code>:0</code>) e <strong>cada ligação corre na sua
 própria tarefa</strong>, como um <code>spawn</code>: um cliente lento não atrasa os outros. As ligações
 HTTP/1.1 ficam abertas entre pedidos (keep-alive), até 1000 pedidos ou <code>idle_ms</code> sem actividade.
-Só volta se o bind falhar (<code>Err</code>); para fazer outra coisa ao mesmo tempo, chama-o dentro de um
-<code>spawn</code>.</p>
+Volta com <code>Err</code> se o bind falhar e com <code>Ok(nil)</code> depois de uma
+<a href="#http-shutdown">paragem limpa</a> (<code>opts.ctx</code>); sem <code>opts.ctx</code> serve para sempre.
+Para fazer outra coisa ao mesmo tempo, chama-o dentro de um <code>spawn</code>.</p>
 <p>O <strong>handler</strong> é uma função de topo (<code>fn</code>), porque cada tarefa reconstrói o programa
 e encontra-a pelo nome — como no <code>spawn</code>. Por isso cada ligação tem o seu próprio env: estado
 partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handler em <code>opts.args</code>.</p>
@@ -2072,7 +2333,30 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>max_body</code></td><td>8 MiB</td><td>tecto do corpo (<code>413</code>)</td></tr>
   <tr><td><code>args</code></td><td><code>[]</code></td><td>valores extra passados ao handler depois do pedido (ex.: canais)</td></tr>
   <tr><td><code>tls</code></td><td>—</td><td><code>{"cert": "cadeia.pem", "key": "chave.pem"}</code>: serve HTTPS (ver abaixo)</td></tr>
+  <tr><td><code>ctx</code></td><td>—</td><td>um <a href="#context"><code>Context</code></a>: quando termina, o servidor pára com limpeza (ver abaixo)</td></tr>
+  <tr><td><code>drain_ms</code></td><td>10000</td><td>quanto esperar, depois de o <code>ctx</code> terminar, pelos pedidos a meio</td></tr>
 </table>
+<h4 id="http-shutdown">Paragem limpa: <code>opts.ctx</code></h4>
+<p>Quando o <code>opts.ctx</code> termina, o <code>http.serve</code> deixa de aceitar ligações; as ligações
+paradas entre pedidos fecham logo; um pedido a meio acaba, e a resposta leva <code>Connection: close</code>.
+O servidor espera até <code>drain_ms</code> que as ligações acabem e devolve <code>Ok(nil)</code>; as que
+ainda estiverem a meio ficam no stderr e são abandonadas quando <code>main</code> terminar. Com
+<code>context.with_signal("INT", "TERM")</code>, Ctrl-C ou o <code>SIGTERM</code> de um orquestrador param o
+servidor assim; um segundo Ctrl-C termina o processo de imediato. Para o handler ver o mesmo contexto
+(e parar trabalho longo), passa-o em <code>opts.args</code>.</p>
+<pre><code>import http
+import context
+
+fn ola(_req) {
+    return "olá"
+}
+
+fn main() {
+    let ctx = context.with_signal("INT", "TERM")
+    print("a servir em http://127.0.0.1:8080 (Ctrl-C para parar)")
+    let r = http.serve("127.0.0.1:8080", ola, {"ctx": ctx})
+    print("parado:", r)                 // parado: Ok(nil)
+}</code></pre>
 <p>Recusados pelo servidor, com a ligação fechada: cabeçalhos acima de 64 KiB (<code>431</code>), dois
 <code>Content-Length</code> diferentes, linhas de cabeçalho dobradas ou malformadas (<code>400</code>),
 <code>Transfer-Encoding</code> no pedido (<code>501</code>: envia <code>Content-Length</code>), versões que
@@ -2106,8 +2390,11 @@ fn main() {
 <p><strong>Limites honestos.</strong> Não há autenticação de clientes por certificado (mTLS), nem HTTP/2, e
 trocar o certificado exige reiniciar o servidor: põe um proxy à frente se precisares disso. Para
 redireccionar <code>http://</code> para <code>https://</code>, corre um segundo <code>http.serve</code> em claro
-que responda <code>301</code> com <code>Location</code>. Cada ligação ocupa uma thread do SO, por isso o número de ligações abertas fica na casa das
-centenas, não dos milhares. Num handler nativo
+que responda <code>301</code> com <code>Location</code>. Cada ligação ocupa uma thread do SO, por isso o número de
+ligações abertas fica na casa dos milhares, não das dezenas de milhares: num Mac (Apple M5 Pro) 4000 ligações
+abertas ao mesmo tempo foram todas servidas, com cerca de 170 MB de memória, e o macOS limita cada processo a
+6144 threads (<code>kern.num_taskthreads</code>). No Linux o tecto depende de <code>ulimit -u</code>, de
+<code>threads-max</code> e da memória. Num handler nativo
 (código compilado) ou fora de <code>ayize run</code> (REPL), não há onde criar tarefas: o servidor atende
 uma ligação de cada vez e fecha-a depois de cada resposta.</p>
 <pre><code>import http
@@ -2167,6 +2454,8 @@ fn main() {
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>time.unix_secs() -&gt; int · time.unix_millis() -&gt; int</code></td><td>tempo UNIX (now)</td></tr>
   <tr><td><code>time.sleep(secs: number)</code></td><td>suspende a execução</td></tr>
+  <tr><td><code>time.after(secs: number | Duration) -&gt; chan</code></td><td>canal que recebe uma vez, ao fim de
+  <code>secs</code>, os segundos que passaram — o timeout de um <a href="#time-after"><code>select</code></a></td></tr>
   <tr><td><code>time.iso8601(unix: int) -&gt; string</code></td><td>formata como YYYY-MM-DDTHH:MM:SSZ</td></tr>
   <tr><td><code>time.civil(unix: int) -&gt; map</code></td><td>{year, month, day, hour, minute, second, weekday}</td></tr>
 </table>
@@ -2178,6 +2467,54 @@ fn main() {
     let sw = time.Stopwatch.start()
     time.sleep(0.01)
     print(sw.elapsed().millis())          // ≈ 10
+}</code></pre>
+
+<!-- ───── context ───── -->
+<h3 id="context" class="mod-h">context <span class="badge util">util</span></h3>
+<p>Um <code>Context</code> leva um <strong>prazo</strong> e um <strong>cancelamento</strong> a quem está à
+espera, como no Go. <code>context.background()</code> nunca expira por si; <code>context.with_timeout(secs)</code>
+termina ao fim de <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> cancela-se no primeiro
+desses sinais (só Unix), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
+<code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> ou
+<code>"context cancelled"</code>) e <code>done() -&gt; chan</code>, um canal que <strong>fecha</strong> quando o
+contexto termina (quem recebe dele recebe <code>nil</code>). É sempre o mesmo canal, por isso pode ficar
+num <code>select</code> dentro de um ciclo. Um contexto atravessa <code>spawn</code> e canais: as cópias partilham o
+estado, e um <code>cancel()</code> numa tarefa acorda as que esperam noutra.</p>
+<p>O I/O de rede aceita um contexto como último argumento: <code>net.dial(addr, ctx)</code>,
+<code>TcpListener.accept(ctx)</code>, <code>TcpStream.recv(max, ctx)</code>, <code>TcpStream.send(bytes, ctx)</code>,
+<code>UdpSocket.recv(max, ctx)</code>, o cliente <code>http</code> com <code>opts.ctx</code> e o
+<a href="#http-shutdown"><code>http.serve</code></a> com <code>opts.ctx</code>. Se o contexto já terminou, a operação nem começa; se termina a meio, a espera pára com
+<code>Err</code> e a mensagem do contexto. A ligação continua utilizável depois, e o timeout do próprio
+socket (<code>set_timeout</code>) continua a valer. A espera olha para o contexto em fatias de
+<strong>50 ms</strong>: é esse o atraso máximo com que um <code>cancel()</code> chega a uma espera parada.
+Num <code>send</code> interrompido, os bytes já escritos ficam escritos.</p>
+<pre><code>import context
+import net
+import time
+
+fn vigia(ctx, out) {
+    select {
+        case _ = &lt;- ctx.done():       { out &lt;- "parou: ${ctx.err()}" }
+        case _ = &lt;- time.after(5.0): { out &lt;- "continua" }
+    }
+}
+
+fn cala(l) {
+    let (_s, _p) = l.accept()?
+    time.sleep(1.0)                    // aceita mas não diz nada
+}
+
+fn main() {
+    let ctx = context.background()
+    let out = chan(1)
+    spawn vigia(ctx, out)
+    ctx.cancel()                       // de outra tarefa: acorda o vigia
+    print(&lt;- out)                     // parou: context cancelled
+
+    let l = net.listen("127.0.0.1:0")?
+    spawn cala(l)
+    let s = net.dial(l.local_addr()?)?
+    print(s.recv(64, context.with_timeout(0.1)))   // Err(recv: context deadline exceeded)
 }</code></pre>
 
 <!-- ───── regex ───── -->
@@ -2379,6 +2716,42 @@ fn main() {
 fn main() {
     print(hash.sha256_hex(bytes("ayize")))               // resumo hex
     print(hash.hmac_sha256_hex(bytes("chave"), bytes("msg")))   // MAC autenticado
+}</code></pre>
+
+<!-- ───── runtime ───── -->
+<h3 id="runtime" class="mod-h">runtime <span class="badge util">util</span></h3>
+<p>A memória da Ayize é libertada por contagem de referências: um valor acíclico desaparece no
+instante em que deixa de ser usado. Um <strong>ciclo</strong> (uma lista que se contém, dois nós que
+se apontam, uma closure guardada com <code>let</code> no escopo que captura) nunca chega a zero; o
+<strong>colector de ciclos</strong> do <a href="#aeps">AEP-0032</a> encontra-os e liberta-os. Está
+ligado por omissão; <code>AYIZE_GC=0</code> desliga-o (a saída de emergência: os ciclos voltam a ficar
+até ao fim do processo).</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>runtime.gc() -&gt; int</code></td><td>recolhe agora os ciclos inalcançáveis da tarefa actual; devolve quantos contentores (listas, mapas, conjuntos, structs, escopos, <code>deque</code>, <code>heap</code>) libertou. Com <code>AYIZE_GC=0</code> devolve 0</td></tr>
+  <tr><td><code>runtime.stats() -&gt; map</code></td><td><code>live_bytes</code> e <code>peak_bytes</code>: os bytes vivos agora e o máximo desde o arranque, no processo inteiro (<code>nil</code> se o binário não conta bytes, p.ex. a Ayize embebida noutro programa Rust); <code>gc_runs</code> e <code>gc_freed</code>: as recolhas desta tarefa e os contentores que libertaram</td></tr>
+</table>
+<p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
+contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha
+teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua imediata e
+na mesma ordem. Dentro de um ciclo recolhido, a ordem em que os valores são largados não é
+especificada. Um ciclo que passa por um objecto opaco da stdlib (que não seja <code>deque</code> ou
+<code>heap</code>) não é visto e fica vivo. Para encontrar fugas nos testes:
+<a href="#extras"><code>ayize test --leaks</code></a>.</p>
+<pre><code>import runtime
+struct Node { next: any  v: int }
+fn main() {
+    let mut i = 0
+    while i &lt; 1000 {
+        let n = Node { next: nil, v: i }
+        n.next = n                 // ciclo: n → n
+        let f = fn(x) =&gt; x + i     // ciclo: escopo → f → escopo
+        f(1)
+        i = i + 1
+    }
+    print(runtime.gc() &gt;= 0)       // true; a memória do laço já foi devolvida
+    let s = runtime.stats()
+    print(s["peak_bytes"] &gt;= s["live_bytes"])   // true
 }</code></pre>
 
 <!-- ───── stats ───── -->
@@ -2634,19 +3007,25 @@ fn main() {
 <p>Sockets TCP/UDP — a camada primitiva sob o <code>http</code>.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>net.dial(addr) -&gt; Result&lt;TcpStream&gt;</code></td><td>liga-se a um endereço TCP (cliente)</td></tr>
+  <tr><td><code>net.dial(addr, ctx?) -&gt; Result&lt;TcpStream&gt;</code></td><td>liga-se a um endereço TCP (cliente);
+  com um <a href="#context"><code>Context</code></a>, o prazo dele limita a ligação</td></tr>
   <tr><td><code>net.listen(addr) -&gt; Result&lt;TcpListener&gt;</code></td><td>escuta TCP (<code>addr:0</code> = porta efémera)</td></tr>
   <tr><td><code>net.udp_bind(addr) -&gt; Result&lt;UdpSocket&gt;</code></td><td>cria um socket UDP</td></tr>
 </table>
-<p><code>TcpStream</code>: <code>send(bytes)</code>, <code>recv(max)</code>, <code>local_addr()</code>,
+<p><code>TcpStream</code>: <code>send(bytes, ctx?)</code>, <code>recv(max, ctx?)</code>, <code>local_addr()</code>,
 <code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>set_nodelay(bool)</code>, <code>close()</code>.
-<code>TcpListener</code>: <code>accept() -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
+<code>TcpListener</code>: <code>accept(ctx?) -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
 (lê a porta efémera atribuída quando ligaste com <code>:0</code>), <code>close()</code>; também se passa
 ao <a href="#http-serve"><code>http.serve</code></a>. <code>UdpSocket</code>: <code>send_to(bytes, addr)</code>,
-<code>recv(max) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,
+<code>recv(max, ctx?) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,
 <code>set_timeout(ms)</code>, <code>close()</code>. Os sockets atravessam <code>spawn</code> e canais: um
-servidor é um <code>accept()</code> em ciclo com um <code>spawn</code> por ligação. Um <code>recv</code> que
-expira é <code>Err</code>.</p>
+servidor é um <code>accept()</code> em ciclo com um <code>spawn</code> por ligação. Um socket <strong>fecha
+sozinho</strong> quando o último valor que o referencia deixa de existir, em qualquer tarefa
+(AEP-0032): esquecer o <code>close()</code> já não deixa o descritor aberto. O <code>close()</code> (ou um
+<code>defer s.close()</code>) continua a ser a forma recomendada, porque fecha <em>já</em>; fechar duas
+vezes é inofensivo, e usar um socket fechado dá <code>Err</code>. Um <code>recv</code> que
+expira é <code>Err</code>; com um <a href="#context"><code>Context</code></a>, também pára quando o contexto
+termina.</p>
 <pre><code>import net
 fn main() {
     let s = net.dial("example.com:80")?
@@ -2905,7 +3284,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
   <tr><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
   <tr><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
-  <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>)</td></tr>
+  <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>, ou <code>a + "x"</code> depois de <code>let a = 1</code>)</td></tr>
   <tr><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
   <tr><td><code>E0554</code></td><td>argumento não corresponde ao tipo anotado do parâmetro (runtime)</td></tr>
@@ -2925,6 +3304,12 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
+  <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
+  <tr><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um enum conhecido sem todas as variantes, nem <code>_</code> (lista as que faltam)</td></tr>
+  <tr><td><code>E0579</code></td><td>construtor de enum com o número de campos errado (em runtime e, quando a variante é conhecida, já no <code>check</code>)</td></tr>
+  <tr><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
+  <tr><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
+  <tr><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
@@ -2998,6 +3383,13 @@ pico de memória e <strong>joules por token</strong> (IOReport em macOS; RAPL e 
 o campo é <code>null</code> com a razão). Linha de base actual, CPU <code>f64</code> num Apple
 M5 Pro: ~810 tokens/s e ~40–44 mJ/token para um GPT de 12 M parâmetros — o ponto de partida contra
 o qual as melhorias do núcleo numérico se vão medir (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
+<p class="note"><strong>Comparações com Rust e Go reproduzíveis.</strong>
+<code>ayize bench compare</code> compila as referências Rust e Go a partir das fontes do repositório e
+corre-as ao lado da Ayize (CPU, concorrência e um servidor HTTP com <code>http.serve</code>):
+10 rondas com ordem rotativa, mediana com intervalo de confiança de 95 %,
+e "melhor" só quando os intervalos não se sobrepõem. <code>ayize bench claims</code> verifica cada
+afirmação de desempenho publicada (<code>docs/claims.toml</code>) contra esses resultados; a CI falha
+se uma deixar de ser verdade (LE-020, <code>docs/CLI.md</code>).</p>
 
 <h2 id="recursos">Recursos &amp; próximos passos</h2>
 <ul>

@@ -944,7 +944,12 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
         }
         // Métodos de conjunto (add/contains/remove/union/inter/diff — ver modules::set_method).
         if let Value::Set(s) = recv {
-            return Some(crate::modules::set_method(s, name, args).map_err(native_err));
+            let track = name == "add" && args.first().is_some_and(|v| crate::gc::tracks_in(s, v));
+            let r = crate::modules::set_method(s, name, args).map_err(native_err);
+            if track {
+                crate::gc::note_container(recv);
+            }
+            return Some(r);
         }
         // Métodos de string.
         if let Value::Str(s) = recv {
@@ -1070,7 +1075,11 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 .first()
                 .cloned()
                 .ok_or_else(|| rt(Code::E0546, "`push` is missing an argument"))?;
+            let track = crate::gc::tracks_in(xs, &v);
             xs.borrow_mut().push(v);
+            if track {
+                crate::gc::note_container(&Value::List(xs.clone()));
+            }
             Ok(Value::Nil)
         }
         // remove e devolve o último elemento; `nil` se a lista estiver vazia.
@@ -1361,11 +1370,17 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 _ => return Err(rt(Code::E0546, "`insert` expects (index, value)")),
             };
             let v = args.get(1).cloned().ok_or_else(|| rt(Code::E0546, "`insert` expects (index, value)"))?;
-            let mut b = xs.borrow_mut();
-            if i > b.len() {
-                return Err(rt(Code::E0546, format!("`insert` index {i} out of bounds (len {})", b.len())));
+            let track = crate::gc::tracks_in(xs, &v);
+            {
+                let mut b = xs.borrow_mut();
+                if i > b.len() {
+                    return Err(rt(Code::E0546, format!("`insert` index {i} out of bounds (len {})", b.len())));
+                }
+                b.insert(i, v);
             }
-            b.insert(i, v);
+            if track {
+                crate::gc::note_container(&Value::List(xs.clone()));
+            }
             Ok(Value::Nil)
         }
         "remove_at" => {
@@ -1384,7 +1399,11 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 Some(Value::List(o)) => o.borrow().clone(),
                 _ => return Err(rt(Code::E0546, "`extend` expects a list")),
             };
+            let track = other.iter().any(|v| crate::gc::tracks_in(xs, v));
             xs.borrow_mut().extend(other);
+            if track {
+                crate::gc::note_container(&Value::List(xs.clone()));
+            }
             Ok(Value::Nil)
         }
         "clear" => {
@@ -1442,9 +1461,15 @@ fn map_method(
                 Some(Value::Map(o)) => o.borrow().clone(),
                 _ => return Err(rt(Code::E0546, "`merge` expects a map")),
             };
-            let mut b = m.borrow_mut();
-            for (k, v) in other {
-                b.insert(k, v);
+            let track = other.values().any(|v| crate::gc::tracks_in(m, v));
+            {
+                let mut b = m.borrow_mut();
+                for (k, v) in other {
+                    b.insert(k, v);
+                }
+            }
+            if track {
+                crate::gc::note_container(&Value::Map(m.clone()));
             }
             Ok(Value::Nil)
         }
@@ -1990,7 +2015,11 @@ fn exec_compound_assign(
                     let rhs = eval_expr(value, env)?;
                     let new = apply_binop(op, cur, rhs)?;
                     check_field_assign(tn, field, &new)?;
+                    let track = crate::gc::tracks_in(fields, &new);
                     fields.borrow_mut().insert(field.clone(), new);
+                    if track {
+                        crate::gc::note_container(&obj);
+                    }
                     Ok(None)
                 }
                 other => Err(rt(Code::E0540,
@@ -2011,18 +2040,24 @@ fn exec_compound_assign(
                     let cur = xs.borrow()[pos].clone();
                     let rhs = eval_expr(value, env)?;
                     let new = apply_binop(op, cur, rhs)?;
+                    let track = crate::gc::tracks_in(xs, &new);
                     // O RHS pode ter encolhido a lista (`xs[0] += xs.pop()`): re-verifica o
                     // índice ANTES de escrever — antes era um pânico de índice (E0500).
-                    let mut b = xs.borrow_mut();
-                    let now = b.len();
-                    match b.get_mut(pos) {
-                        Some(slot) => *slot = new,
-                        None => {
-                            return Err(rt(Code::E0502, format!(
-                                "index {idx} out of range: the list shrank to {now} elements \
-                                 while evaluating the right-hand side of the compound assignment"
-                            )))
+                    {
+                        let mut b = xs.borrow_mut();
+                        let now = b.len();
+                        match b.get_mut(pos) {
+                            Some(slot) => *slot = new,
+                            None => {
+                                return Err(rt(Code::E0502, format!(
+                                    "index {idx} out of range: the list shrank to {now} elements \
+                                     while evaluating the right-hand side of the compound assignment"
+                                )))
+                            }
                         }
+                    }
+                    if track {
+                        crate::gc::note_container(&b);
                     }
                     Ok(None)
                 }
@@ -2034,10 +2069,14 @@ fn exec_compound_assign(
                         .ok_or_else(|| rt(Code::E0553, format!("key `{key}` not found")))?;
                     let rhs = eval_expr(value, env)?;
                     let new = apply_binop(op, cur, rhs)?;
+                    let track = crate::gc::tracks_in(m, &new);
                     // O RHS pode ter removido a chave (`m["a"] += m.remove("a")`): a escrita
                     // NÃO pode desaparecer em silêncio. Semântica de `m[k] = v` (e do Python):
                     // re-insere a chave no fim, com o valor calculado.
                     m.borrow_mut().insert((**key).clone(), new);
+                    if track {
+                        crate::gc::note_container(&b);
+                    }
                     Ok(None)
                 }
                 (b, i) => Err(rt(Code::E0540,
@@ -2128,7 +2167,11 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             if let Some(t) = ty {
                 check_let(stmt, t, name, &v)?;
             }
+            let track = crate::gc::tracks(&v); // `let f = fn…` liga o escopo à closure
             env.borrow_mut().define(name, v);
+            if track {
+                crate::gc::note_env(env);
+            }
             Ok(None)
         }
         Stmt::LetTuple { names, value } => {
@@ -2155,8 +2198,13 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     ),
                 ));
             }
+            let mut track = false;
             for (n, item) in names.iter().zip(items) {
+                track |= crate::gc::tracks(&item);
                 env.borrow_mut().define(n, item);
+            }
+            if track {
+                crate::gc::note_env(env);
             }
             Ok(None)
         }
@@ -2194,7 +2242,11 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                         return Err(rt(Code::E0541, format!("struct `{tn}` has no field `{field}`")));
                     }
                     check_field_assign(tn, field, &v)?;
+                    let track = crate::gc::tracks_in(fields, &v);
                     fields.borrow_mut().insert(field.clone(), v);
+                    if track {
+                        crate::gc::note_container(&obj);
+                    }
                     Ok(None)
                 }
                 other => Err(rt(Code::E0540,
@@ -2208,12 +2260,20 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             let b = eval_expr(base, env)?;
             let i = eval_expr(index, env)?;
             let v = eval_expr(value, env)?;
+            let track = match &b {
+                Value::List(r) => crate::gc::tracks_in(r, &v),
+                Value::Map(r) => crate::gc::tracks_in(r, &v),
+                _ => false,
+            };
             match (b, i) {
                 (Value::List(xs), Value::Int(idx)) => {
                     let len = xs.borrow().len();
                     match norm_index(idx, len) {
                         Some(i) => {
                             xs.borrow_mut()[i] = v;
+                            if track {
+                                crate::gc::note_container(&Value::List(xs));
+                            }
                             Ok(None)
                         }
                         None => Err(rt(Code::E0502,
@@ -2223,6 +2283,9 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
                 (Value::Map(m), Value::Str(key)) => {
                     m.borrow_mut().insert((*key).clone(), v);
+                    if track {
+                        crate::gc::note_container(&Value::Map(m));
+                    }
                     Ok(None)
                 }
                 (b, i) => Err(rt(Code::E0540,

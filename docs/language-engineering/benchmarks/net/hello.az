@@ -1,5 +1,17 @@
-// Servidor HTTP "hello" — o http.serve actual (uma ligação de cada vez, sem keep-alive).
+// Servidor HTTP "hello" para `ayize bench compare --suite net`: o `http.serve` actual (uma tarefa
+// por ligação, keep-alive). A morada vem de AYIZE_BENCH_ADDR. `max_conns` sobe de 128 para 1024
+// para que c=256 não receba 503 (o Go e o Rust std não têm limite).
 import http
+import os
+
+fn hello(_req) {
+    return "hello"
+}
+
 fn main() {
-    http.serve("127.0.0.1:18081", fn(req) => "hello")
+    let mut addr = os.env("AYIZE_BENCH_ADDR")
+    if addr == nil {
+        addr = "127.0.0.1:18081"
+    }
+    http.serve(addr, hello, {"max_conns": 1024})?
 }

@@ -15,7 +15,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 ## Mitigações em vigor
 
 - **`unsafe` confinado:** o interpretador não tem `unsafe`; na stdlib só há FFI deliberada e
-  isolada (`dlpack`, `mpi_transport`, uma chamada em `os`). O **backend nativo** (`ayize-rt`,
+  isolada (`dlpack`, `mpi_transport`, uma chamada em `os`; em `signal`, o handler de sinais,
+  que só faz `write` num pipe — async-signal-safe; em `net`, um `poll` para o `accept` com
+  contexto). Os testes do interpretador levantam sinais com `raise` (só código de teste). O **backend nativo** (`ayize-rt`,
   `ayize-rt-std`, JIT/AOT LLVM) e o backend CUDA são `unsafe` por natureza: aí a segurança de
   memória depende de verificações explícitas (limites de listas no runtime, etc.), não do
   compilador Rust. O caminho por omissão (`ayize run`, interpretador) não usa esse código.
@@ -50,7 +52,12 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 - **Defesa SSRF:** o cliente `http` recusa, por omissão, alvos internos (loopback, redes
   privadas, link-local incl. o IP de metadata da cloud, CGNAT `100.64.0.0/10`, multicast,
   reservados), também quando o IPv4 vem embutido num IPv6 (`::ffff:`, NAT64, 6to4). Os
-  sockets crus (`net`) e os drivers SQL **não** passam por esta guarda.
+  sockets crus (`net`) e os drivers SQL **não** passam por esta guarda. A única excepção é
+  explícita, por pedido e por host: `opts.allow_hosts`. Compara o host do URL (com a porta, se
+  dada), não o IP resolvido, e recusa URLs, caminhos e wildcards — uma entrada nunca abre mais
+  do que o host que nomeia. As ligações reutilizadas (keep-alive) guardam o IP do par e voltam a
+  passar por esta regra a cada pedido: uma ligação interna aberta com `allow_hosts` não serve um
+  pedido sem essa excepção.
 - **HTTP sem injecção nem truncagem:** CR/LF/NUL em método, cabeçalhos ou URL são recusados
   antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` dá uma
   tarefa a cada ligação (um cliente lento não pára os outros), com tecto de ligações (`503`),

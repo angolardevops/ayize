@@ -15,6 +15,7 @@ pub mod arrow_io;
 pub mod codes;
 pub mod complex;
 pub mod context;
+pub mod signal;
 pub mod crypto;
 pub mod csv;
 pub mod deque;
@@ -55,6 +56,7 @@ pub mod quant;
 pub mod random;
 pub mod regex;
 pub mod safetensors;
+pub mod scan;
 pub mod sample;
 pub mod sci;
 #[cfg(feature = "sql")]

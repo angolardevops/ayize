@@ -1,0 +1,11 @@
+sem allow_hosts: true
+com allow_hosts: 200 image/png
+host:porta: 404 sem /x
+porta errada: true
+outro host: true
+binário: [137, 80, 78, 71, 255, 254, 0, 10] nil
+texto: true
+PUT bytes: {"metodo":"PUT","tipo":"application/x-demo","n_bytes":3,"ultimo":255}
+PATCH texto: {"metodo":"PATCH","tipo":"text/plain","texto":"olá"}
+post bytes: {"metodo":"POST","tipo":"application/octet-stream","n_bytes":3,"ultimo":7}
+post texto: {"metodo":"POST","tipo":"application/json","texto":"{\"a\": 1}"}
