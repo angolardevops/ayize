@@ -45,6 +45,10 @@ const fn fixed_map<K, V>() -> FixedMap<K, V> {
     HashMap::with_hasher(BuildHasherDefault::new())
 }
 
+/// Um programa carregado num env preguiçoso e esse env (fraco), cujos tipos se registam
+/// no primeiro pedido (ver `typing::type_info`).
+pub(crate) type LazyTypes = (Rc<crate::env::LazyGlobal>, std::rc::Weak<RefCell<crate::env::Scope>>);
+
 /// O estado da tarefa que está a correr nesta thread.
 pub(crate) struct TaskCtx {
     /// Contexto de concorrência (escalonador, id, programa). `Rc`, para quem o usa
@@ -57,6 +61,9 @@ pub(crate) struct TaskCtx {
     pub(crate) yield_ticks: Cell<u32>,
     /// Profundidade de chamadas (o `MAX_CALL_DEPTH`, E0522).
     pub(crate) call_depth: Cell<usize>,
+    /// A maior profundidade que a tarefa atingiu (decide se a stack dela volta ao pool:
+    /// ver `green::recycle`).
+    pub(crate) max_call_depth: Cell<usize>,
     /// Pilha de frames activos, para o traceback.
     pub(crate) frames: RefCell<Vec<Frame>>,
     /// Cache de uma entrada do índice de caracteres (`s[i]`). Guarda um `Rc<String>`
@@ -67,7 +74,12 @@ pub(crate) struct TaskCtx {
     /// quando a tarefa constrói o seu env a partir do programa.
     pub(crate) lets: RefCell<FixedMap<usize, LetEntry>>,
     pub(crate) sigs: RefCell<FixedMap<usize, Rc<Sig>>>,
-    pub(crate) types: RefCell<FixedMap<String, Rc<TypeInfo>>>,
+    /// `None` = procurado e não declarado (não volta a procurar-se: ver `lazy_types`).
+    pub(crate) types: RefCell<FixedMap<String, Option<Rc<TypeInfo>>>>,
+    /// Os programas carregados num env preguiçoso, cujos tipos só se registam quando
+    /// alguém os pede (ver `typing::type_info`). O env é fraco: o registo não pode
+    /// segurar o env de uma tarefa (ou da `main` de uma corrida) depois do `teardown`.
+    pub(crate) lazy_types: RefCell<Vec<LazyTypes>>,
     /// Pilha de módulos em carregamento (qualifica os nomes dos tipos).
     pub(crate) module: RefCell<Vec<String>>,
     /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
@@ -91,11 +103,13 @@ impl TaskCtx {
             outside_token: Cell::new(false),
             yield_ticks: Cell::new(0),
             call_depth: Cell::new(0),
+            max_call_depth: Cell::new(0),
             frames: RefCell::new(Vec::new()),
             str_index: RefCell::new(None),
             lets: RefCell::new(fixed_map()),
             sigs: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
+            lazy_types: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
             yielder: Cell::new(0),
@@ -155,11 +169,13 @@ pub struct TaskState {
     outside_token: bool,
     yield_ticks: u32,
     call_depth: usize,
+    max_call_depth: usize,
     frames: Vec<Frame>,
     str_index: Option<StrIndex>,
     lets: FixedMap<usize, LetEntry>,
     sigs: FixedMap<usize, Rc<Sig>>,
-    types: FixedMap<String, Rc<TypeInfo>>,
+    types: FixedMap<String, Option<Rc<TypeInfo>>>,
+    lazy_types: Vec<LazyTypes>,
     module: Vec<String>,
     test_path: Vec<String>,
     yielder: usize,
@@ -207,6 +223,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(lets);
     refcell!(sigs);
     refcell!(types);
+    refcell!(lazy_types);
     refcell!(module);
     refcell!(test_path);
     refcell!(debug_frames);
@@ -216,6 +233,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     s.outside_token = t.outside_token.replace(s.outside_token);
     s.yield_ticks = t.yield_ticks.replace(s.yield_ticks);
     s.call_depth = t.call_depth.replace(s.call_depth);
+    s.max_call_depth = t.max_call_depth.replace(s.max_call_depth);
     s.yielder = t.yielder.replace(s.yielder);
     s.held = if restoring {
         now_held

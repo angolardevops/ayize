@@ -642,7 +642,11 @@ impl Scheduler {
             g.tasks.insert(id, Wait::None);
             // O `Condvar` existe ANTES da thread: um `give_token(id)` que venha antes de ela
             // chegar a dormir não se perde (ela verifica `current` sob o lock antes de esperar).
-            g.cvs.insert(id, Arc::new(Condvar::new()));
+            // Uma corrotina `green` não dorme num `Condvar` (suspende-se), salvo numa chamada
+            // bloqueante, e aí o `cv_of` cria-o sob o mesmo lock antes de ela esperar.
+            if sched.backend != Backend::Green {
+                g.cvs.insert(id, Arc::new(Condvar::new()));
+            }
             id
         };
         if sched.backend == Backend::Green {
@@ -705,15 +709,19 @@ impl Scheduler {
     /// driver a retomar (quando o token lhe chegar). Não há thread nem tecto de threads; só
     /// falha se não houver memória virtual para a stack.
     fn spawn_green(sched: &Arc<Scheduler>, id: usize, f: Box<dyn FnOnce(Ctx) + Send>) -> Result<(), String> {
-        let mut g = sched.lock();
-        match g.green.stack() {
+        // A stack nova e a corrotina (um `mmap`, e a primeira escrita na stack, que é uma
+        // falta de página) fazem-se FORA do mutex: com ele, os drivers que largam
+        // corrotinas terminadas esperavam por isto. Ninguém pode retomar a tarefa antes
+        // de ela estar em `parked`: quem a cria tem o token até lá.
+        let pooled = sched.lock().green.pooled_stack();
+        match pooled.map_or_else(crate::green::new_stack, Ok) {
             Ok(stack) => {
                 let co = crate::green::new_task(stack, sched.clone(), id, f);
-                g.green.parked.insert(id, co);
+                sched.lock().green.parked.insert(id, co);
                 Ok(())
             }
             Err(e) => {
-                g.remove(id);
+                sched.lock().remove(id);
                 Err(format!(
                     "{}: cannot create the `spawn` task: {}",
                     crate::codes::Code::E0575.as_str(),

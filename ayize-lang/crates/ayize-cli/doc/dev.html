@@ -453,6 +453,14 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   (stack de 8 KiB, duas páginas; heap ~2,7 KiB), mais 4,5 KiB de tabelas de páginas. Parada num
   <code>recv</code> dentro de um <code>if</code>/<code>while</code>/<code>for</code>: 10,9–11,3 KiB;</li>
   <li>ping-pong de 100 000 idas-e-voltas entre duas tarefas: 0,51 s → 0,06 s;</li>
+  <li>criar tarefas: 100 000 <code>spawn</code> seguidos de tarefas curtas, 2,24 s → 0,14 s em
+  macOS e 0,61 s → 0,11 s em Linux arm64 (~1,1–1,4 µs por tarefa, porque a partir da segunda fatia
+  as stacks vêm do pool; o <code>threads</code> leva 3,4 s em Linux). Com as 100 000 vivas ao mesmo
+  tempo, cada uma precisa de uma stack nova: ~5 µs por tarefa (macOS: 15 → 4,8 µs; Linux: 6,1 → 5,2
+  µs), quase tudo o <code>mmap</code> e as duas faltas de página da stack (~3,5 µs em macOS). Esse custo já
+  não cresce com o programa: com 200 funções, 36 → 5,2 µs em macOS; com 50 <code>struct</code> de 4
+  métodos, 115 → 6–7 µs. Em Linux, numa VM de 6 GiB, esses dois programas com 100 000 tarefas vivas
+  eram mortos por falta de memória, e agora correm (5,8 e 5,3 µs por tarefa);</li>
   <li>ping-pong entre <code>main</code> e uma tarefa: igual (0,26 s), porque a <code>main</code> não é
   corrotina;</li>
   <li>código sem <code>spawn</code>: sem diferença mensurável (fib −0,7%).</li>
@@ -468,16 +476,37 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   do seu ramo mais pesado (~1,5–2 KiB), e pagava-se em cada nível. As páginas que uma tarefa já
   tocou continuam residentes: uma tarefa que correu código mais fundo antes de esperar fica com mais.
   Cada stack reserva 128 MiB de memória virtual (1 GiB em debug, como <code>EVAL_STACK</code>), com
-  uma página de guarda. As stacks de tarefas terminadas são reutilizadas (até 64). Para o heap
+  uma página de guarda por baixo (<code>green::TaskStack</code>: um <code>mmap</code> já gravável e um
+  <code>mprotect</code> só da guarda; a <code>DefaultStack</code> da corosensei fazia
+  <code>mprotect</code> dos 128 MiB, mais de metade do custo de um <code>spawn</code>). As stacks de
+  tarefas terminadas voltam a um pool de 1024, que cobre uma fatia inteira de <code>spawn</code> em
+  ciclo (a <code>main</code> cede o token de <code>YIELD_EVERY</code> em <code>YIELD_EVERY</code> passos).
+  Só voltam as de tarefas que não passaram de 8 chamadas aninhadas
+  (<code>POOL_MAX_DEPTH</code>): as páginas de uma stack no pool ficam residentes, e devolvê-las ao
+  kernel custa mais do que reservar uma nova (~34 µs com <code>MADV_FREE_REUSABLE</code> em macOS).
+  Uma função nativa que use muita stack numa tarefa rasa não conta como profundidade, e essas
+  páginas ficam residentes enquanto a stack estiver no pool. A stack nova, a corrotina e o
+  <code>munmap</code> fazem-se fora do mutex do escalonador. Para o heap
   por tarefa ficar pequeno, o corpo de cada função é um <code>Arc&lt;Block&gt;</code> partilhado:
   antes, cada tarefa copiava a AST de todas as funções do programa ao construir o seu env. Os
   builtins (<code>print</code>, <code>len</code>, …) vêm de uma tabela estática
   (<code>crate::builtin</code>), consultada depois do env global, e não de entradas no env de cada
-  tarefa. Os imports da stdlib do env de uma tarefa só se constroem no primeiro uso
-  (<code>env::global_lazy</code>): construir um módulo é um <code>HashMap</code> com uma
-  <code>String</code> por função, e só o <code>import time</code> custava ~3,7 KiB por tarefa, mesmo
-  a uma tarefa que não o usava. Os módulos da stdlib não têm estado, por isso construí-los mais
-  tarde não muda o que o programa vê. Os módulos <code>.az</code> do utilizador são lidos e
+  tarefa. O env global de uma tarefa, da <code>main</code> e de cada módulo <code>.az</code> é
+  preguiçoso (<code>env::global_lazy</code>, com a origem em <code>env::Origin</code>): os imports da
+  stdlib, as funções de topo, os métodos (<code>Tipo#metodo</code>), o valor com o nome de cada tipo
+  e o registo do <code>reflect</code> só se constroem no primeiro uso, e o registo de cada tipo
+  (<code>typing::type_info</code>) no primeiro pedido. Antes, cada <code>spawn</code> construía tudo:
+  uma closure e as anotações resolvidas por função e por método, e um registo por tipo, e o custo
+  crescia com o programa (~0,1 µs por função; 100 000 tarefas vivas num programa com 50
+  <code>struct</code> de 4 métodos: ~115 µs por tarefa). Só o <code>import time</code> custava
+  ~3,7 KiB por tarefa. Os nomes de tipo do programa (<code>typing::NameCtx</code>) só se calculam
+  para uma função com anotações. Um nome construído mais tarde vale o mesmo que na construção
+  imediata, em que o último a ser definido ganha: um nome que outro definido antes tem de
+  sombrear (um builtin, um import, uma variante de <code>enum</code> por baixo de um
+  <code>struct</code>) fica imediato. As anotações de uma função de módulo resolvem-se no contexto
+  do módulo (<code>lib.P</code>), e o programa principal de uma corrida recomeça o registo de tipos
+  da thread. Numa tarefa, a validação das propriedades (E0611) não se repete: a <code>main</code> já
+  a fez. Os módulos <code>.az</code> do utilizador são lidos e
   analisados uma vez por corrida (<code>conc::ModuleCache</code>, partilhada pela <code>main</code> e
   pelas tarefas que ela cria): antes, cada <code>spawn</code> procurava, lia e analisava o ficheiro
   outra vez (100 000 <code>spawn</code> com um módulo pequeno: 7,7 s → 4,1 s), e uma tarefa criada

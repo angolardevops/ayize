@@ -25,13 +25,13 @@
 //! muda de OS-thread. Ver a justificação lá.
 
 use crate::sched::{Ctx, Sched, Scheduler};
-use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A corrotina de uma tarefa: não recebe nem produz valores, só se suspende e termina.
-type TaskCoroutine = Coroutine<(), (), (), DefaultStack>;
+/// Devolve, ao terminar, a maior profundidade de chamadas que a tarefa atingiu.
+type TaskCoroutine = Coroutine<(), (), usize, TaskStack>;
 
 /// Uma corrotina que pode ser retomada por outra OS-thread.
 ///
@@ -59,16 +59,32 @@ pub(crate) struct SendCoroutine(TaskCoroutine);
 unsafe impl Send for SendCoroutine {}
 
 /// Uma stack reciclada de uma tarefa terminada.
-pub(crate) struct PooledStack(DefaultStack);
+pub(crate) struct PooledStack(TaskStack);
 
-// SAFETY: uma `DefaultStack` é uma região de memória `mmap` sem dono partilhado; só é
+// SAFETY: uma `TaskStack` é uma região de memória `mmap` sem dono partilhado; só é
 // movida entre threads quando nenhuma corrotina a está a usar (a sua tarefa terminou).
 unsafe impl Send for PooledStack {}
 
-/// Quantas stacks de tarefas terminadas se guardam para reutilizar: `spawn` em ciclo não
-/// faz `mmap`/`munmap` a cada tarefa. As páginas já tocadas de uma stack reciclada
-/// continuam residentes (não se devolvem ao kernel), por isso o pool é pequeno.
-const STACK_POOL: usize = 64;
+/// Quantas stacks de tarefas terminadas se guardam para reutilizar. Uma stack nova custa
+/// um `mmap` e uma falta de página por página tocada (em macOS arm64, ~3,5 µs para as
+/// duas de uma tarefa típica), e largá-la um `munmap` (µs, com páginas tocadas). O pool
+/// cobre uma fatia inteira de `spawn` em ciclo (a `main` cede o token de
+/// `conc::YIELD_EVERY` em `YIELD_EVERY` passos), para que, a partir da segunda, as
+/// tarefas usem stacks recicladas.
+///
+/// As páginas tocadas de uma stack no pool continuam residentes (devolvê-las ao kernel
+/// custa mais do que reservar uma stack nova: ~34 µs com `MADV_FREE_REUSABLE` em
+/// macOS). Por isso só voltam ao pool as stacks de tarefas rasas (ver
+/// [`POOL_MAX_DEPTH`]): ~8 KiB cada em Linux e ~32 KiB em macOS arm64, e o pool cheio
+/// fica com uns 8 / 32 MiB.
+const STACK_POOL: usize = 1024;
+
+/// A profundidade de chamadas Ayize até à qual a stack de uma tarefa terminada volta ao
+/// pool. Uma tarefa que desceu mais tocou mais páginas, que ficariam residentes no pool:
+/// a sua stack larga-se. Uma função nativa que use muita stack numa tarefa rasa (não
+/// conta como profundidade) fica com essas páginas residentes enquanto a stack estiver
+/// no pool.
+const POOL_MAX_DEPTH: usize = 8;
 
 /// Tamanho reservado (virtual) da stack de cada corrotina. Tem de caber o
 /// `MAX_CALL_DEPTH` (10 000 níveis) para manter a paridade de recursão com `main`:
@@ -98,43 +114,121 @@ pub(crate) struct GreenPool {
 }
 
 impl GreenPool {
-    /// Uma stack para uma tarefa nova: do pool, ou reservada agora.
-    pub(crate) fn stack(&mut self) -> std::io::Result<DefaultStack> {
-        match self.stacks.pop() {
-            Some(PooledStack(s)) => Ok(s),
-            None => new_stack(),
-        }
+    /// Uma stack reciclada para uma tarefa nova, se o pool tiver alguma (senão, quem
+    /// chama reserva uma com [`new_stack`], fora do mutex).
+    pub(crate) fn pooled_stack(&mut self) -> Option<TaskStack> {
+        self.stacks.pop().map(|PooledStack(s)| s)
     }
 
-    fn recycle(&mut self, s: DefaultStack) {
-        if self.stacks.len() < STACK_POOL {
+    /// Guarda a stack de uma tarefa terminada, que chegou a `depth` chamadas aninhadas.
+    /// Com o pool cheio, ou se a tarefa desceu fundo, devolve-a, para quem chama a largar
+    /// (o `munmap`) depois de soltar o mutex.
+    #[must_use]
+    fn recycle(&mut self, s: TaskStack, depth: usize) -> Option<TaskStack> {
+        if depth <= POOL_MAX_DEPTH && self.stacks.len() < STACK_POOL {
             self.stacks.push(PooledStack(s));
+            return None;
         }
+        Some(s)
     }
 }
 
 /// Reserva a stack de uma tarefa nova.
+pub(crate) fn new_stack() -> std::io::Result<TaskStack> {
+    TaskStack::new(STACK_SIZE)
+}
+
+#[cfg(not(unix))]
+pub(crate) use corosensei::stack::DefaultStack as TaskStack;
+
+/// A stack de uma corrotina (unix): um `mmap` com `STACK_SIZE` legível e gravável, mais
+/// uma página de guarda por baixo.
 ///
-/// Em Linux, com o THP em `always` (o valor por omissão de muitas distribuições), o kernel
-/// promove a *huge pages* de 2 MiB stacks que só usam alguns KiB: com 100 000 tarefas, ~100
-/// stacks ficavam com 2 MiB residentes cada (~2 KiB por tarefa em média). `MADV_NOHUGEPAGE`
-/// mantém cada stack nas páginas que toca. Falhar o `madvise` não é erro: só se perde a
-/// poupança.
-fn new_stack() -> std::io::Result<DefaultStack> {
-    let stack = DefaultStack::new(STACK_SIZE)?;
-    #[cfg(target_os = "linux")]
-    {
-        use corosensei::stack::Stack;
-        let start = stack.limit().get();
-        let len = stack.base().get() - start;
-        // SAFETY: `[start, start + len)` é exactamente o `mmap` desta `DefaultStack` (o
-        // `limit` inclui a página de guarda), que ainda não tem nenhuma corrotina; o
-        // `madvise` só muda a política de huge pages, não o conteúdo nem as permissões.
+/// PORQUÊ não a `DefaultStack` da corosensei: ela reserva a região sem permissões e depois
+/// faz `mprotect` de toda a stack para leitura/escrita, e esse `mprotect` de 128 MiB era
+/// mais de metade do custo de um `spawn` (perfil de 400 000 `spawn` em macOS: ~55% do
+/// tempo da `main` em `__mprotect`). Aqui o `mmap` já é gravável e o `mprotect` é só o da
+/// página de guarda. Como na `DefaultStack`, nenhuma página é tocada: o kernel só dá
+/// memória real às que a tarefa usar.
+///
+/// Em Linux:
+/// - `MAP_NORESERVE`: a reserva não conta para o limite de memória comprometida (no modo
+///   heurístico do kernel); só as páginas tocadas contam;
+/// - `MADV_NOHUGEPAGE`: com o THP em `always` (o valor por omissão de muitas
+///   distribuições), o kernel promovia a *huge pages* de 2 MiB stacks que usam alguns
+///   KiB (~2 KiB por tarefa em média com 100 000). Falhar o `madvise` não é erro: só se
+///   perde a poupança.
+#[cfg(unix)]
+pub(crate) struct TaskStack {
+    /// O endereço mais baixo do `mmap` (o início da página de guarda).
+    start: usize,
+    len: usize,
+}
+
+#[cfg(unix)]
+impl TaskStack {
+    fn new(size: usize) -> std::io::Result<Self> {
+        // SAFETY: `sysconf` não tem pré-condições.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page = usize::try_from(page).ok().filter(|p| p.is_power_of_two()).ok_or_else(|| {
+            std::io::Error::other("the system page size is not a power of two")
+        })?;
+        let len = size
+            .checked_add(2 * page - 1)
+            .map(|l| l & !(page - 1))
+            .ok_or_else(|| std::io::Error::other("stack size overflow"))?;
+        #[cfg(target_os = "linux")]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+        // SAFETY: um `mmap` anónimo novo, sem endereço pedido: não toca em memória que
+        // alguém já use. O resultado só se usa depois de verificado.
+        let ptr = unsafe {
+            libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0)
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        // A partir daqui o `Drop` faz o `munmap`, também se o `mprotect` falhar.
+        let stack = TaskStack { start: ptr as usize, len };
+        // SAFETY: a primeira página do `mmap` acabado de criar, que ninguém usa.
+        if unsafe { libc::mprotect(ptr, page, libc::PROT_NONE) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        #[cfg(target_os = "linux")]
+        // SAFETY: o `mmap` desta stack, ainda sem corrotina; o `madvise` só muda a
+        // política de huge pages, não o conteúdo nem as permissões.
         unsafe {
-            libc::madvise(start as *mut libc::c_void, len, libc::MADV_NOHUGEPAGE);
+            libc::madvise(ptr, len, libc::MADV_NOHUGEPAGE);
+        }
+        Ok(stack)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TaskStack {
+    fn drop(&mut self) {
+        // SAFETY: `[start, start + len)` é o `mmap` desta stack, e a corrotina que a usava
+        // já terminou ou foi largada (a corrotina é dona da stack).
+        unsafe {
+            libc::munmap(self.start as *mut libc::c_void, self.len);
         }
     }
-    Ok(stack)
+}
+
+// SAFETY: `base` e `limit` delimitam um `mmap` desta stack, vivo enquanto ela viver;
+// `limit` inclui a página de guarda, como o contrato da `Stack` pede. Ambos estão
+// alinhados à página, que é múltipla do `STACK_ALIGNMENT`.
+#[cfg(unix)]
+unsafe impl corosensei::stack::Stack for TaskStack {
+    fn base(&self) -> corosensei::stack::StackPointer {
+        // `start` vem de um `mmap` bem-sucedido, nunca é 0.
+        corosensei::stack::StackPointer::new(self.start + self.len).unwrap_or(corosensei::stack::StackPointer::MIN)
+    }
+
+    fn limit(&self) -> corosensei::stack::StackPointer {
+        corosensei::stack::StackPointer::new(self.start).unwrap_or(corosensei::stack::StackPointer::MIN)
+    }
 }
 
 /// Explica porque é que o sistema recusou a stack de uma tarefa `green`.
@@ -179,7 +273,7 @@ fn max_map_count_msg(e: &std::io::Error) -> Option<String> {
 /// Cria a corrotina da tarefa `id`. Só começa a correr quando um driver a retomar, o
 /// que acontece quando o token lhe chegar (`current == id`).
 pub(crate) fn new_task(
-    stack: DefaultStack,
+    stack: TaskStack,
     sched: Arc<Scheduler>,
     id: usize,
     f: Box<dyn FnOnce(Ctx) + Send>,
@@ -191,8 +285,10 @@ pub(crate) fn new_task(
             let _fin = crate::sched::FinishGuard::new(sched.clone(), id);
             f(Ctx { sched, id });
         }
+        let depth = crate::task_ctx::with(|t| t.max_call_depth.get());
         // O estado da tarefa larga-se aqui, na stack dela, e não no driver.
         drop(crate::task_ctx::take());
+        depth
     });
     SendCoroutine(co)
 }
@@ -260,9 +356,12 @@ fn drive(sched: Arc<Scheduler>) {
             Ok(CoroutineResult::Yield(())) => {
                 sched.lock().green.parked.insert(id, co);
             }
-            Ok(CoroutineResult::Return(())) => {
+            Ok(CoroutineResult::Return(depth)) => {
                 let stack = co.0.into_stack();
-                sched.lock().green.recycle(stack);
+                // O `munmap` (pool cheio, ou stack funda) fora do mutex: com páginas
+                // tocadas, custa µs.
+                let excess = sched.lock().green.recycle(stack, depth);
+                drop(excess);
             }
             Err(_) => {
                 // A corrotina terminou em pânico: o estado dela ficou na thread do
@@ -331,5 +430,44 @@ mod tests {
             }
         }
         assert!(seen, "stack não encontrada em /proc/self/smaps");
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn stack_de_tarefa_funda_nao_volta_ao_pool() {
+        // As páginas de uma stack no pool ficam residentes: a de uma tarefa que desceu
+        // fundo larga-se, e com o pool cheio a stack volta a quem a largou (fora do mutex).
+        let mut pool = GreenPool::default();
+        assert!(pool.recycle(new_stack().expect("stack"), POOL_MAX_DEPTH + 1).is_some());
+        assert!(pool.pooled_stack().is_none());
+        assert!(pool.recycle(new_stack().expect("stack"), POOL_MAX_DEPTH).is_none());
+        assert!(pool.pooled_stack().is_some());
+        for _ in 0..STACK_POOL {
+            assert!(pool.recycle(new_stack().expect("stack"), 1).is_none());
+        }
+        assert!(pool.recycle(new_stack().expect("stack"), 1).is_some(), "pool cheio");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stack_de_tarefa_tem_a_guarda_por_baixo_e_o_resto_gravavel() {
+        use corosensei::stack::{Stack, STACK_ALIGNMENT};
+        let s = new_stack().expect("stack");
+        let (base, limit) = (s.base().get(), s.limit().get());
+        assert_eq!(base % STACK_ALIGNMENT, 0);
+        assert_eq!(limit % STACK_ALIGNMENT, 0);
+        // SAFETY: `sysconf` não tem pré-condições.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("page");
+        assert!(base - limit >= STACK_SIZE + page);
+        // A última palavra da stack e a primeira acima da guarda são graváveis.
+        // SAFETY: ambos os endereços estão dentro do `mmap` desta stack, fora da guarda.
+        unsafe {
+            std::ptr::write_volatile((base - 8) as *mut u64, 7);
+            std::ptr::write_volatile((limit + page) as *mut u64, 7);
+        }
     }
 }

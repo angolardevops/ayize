@@ -744,7 +744,8 @@ listas, strings, conjuntos e mapas (<code>sort</code>, <code>join</code>, <code>
 cada tarefa <code>spawn</code> é uma OS-thread, e o sistema limita quantas pode haver por processo
 (no macOS ~6 000): acima disso o <code>spawn</code> falha com <code>E0575</code>. Com
 <code>AYIZE_SCHED=green</code> cada tarefa é uma corrotina leve, e 100 000 tarefas vivas cabem.
-Trocar entre duas tarefas fica também muito mais barato. O output, a ordem de execução e os erros
+Criar e trocar de tarefa fica também muito mais barato: 100 000 <code>spawn</code> seguidos de
+tarefas curtas levam ~0,1 s (com OS-threads, ~3 s). O output, a ordem de execução e os erros
 são os mesmos nos dois modos. Cada tarefa reserva 128 MiB de memória <em>virtual</em> para a stack
 (só a que usa conta como memória real): uns 11 KiB de memória real por tarefa parada em Linux, 19 KiB
 em macOS arm64 (páginas de 16 KiB). Se o espaço de

@@ -28,9 +28,9 @@ ayize-stdlib = { path = "../ayize-stdlib" }
 # o utilizador final não instala nada (invariante 7).
 corosensei = "0.3"
 
-# `madvise(MADV_NOHUGEPAGE)` nas stacks das corrotinas em Linux (green.rs). Já vem no
-# binário pelo corosensei; não é dependência nova para o utilizador.
-[target.'cfg(target_os = "linux")'.dependencies]
+# `mmap`/`mprotect` das stacks das corrotinas, e `madvise(MADV_NOHUGEPAGE)` em Linux
+# (green.rs). Já vem no binário pelo corosensei; não é dependência nova para o utilizador.
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # criterion é dev-only (benchmarks); fora do build/runtime distribuído.

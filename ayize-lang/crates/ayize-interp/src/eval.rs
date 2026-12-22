@@ -1644,6 +1644,9 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     let depth = task_ctx::with(|t| {
         let n = t.call_depth.get() + 1;
         t.call_depth.set(n);
+        if n > t.max_call_depth.get() {
+            t.max_call_depth.set(n);
+        }
         n
     });
     let _guard = DepthGuard;

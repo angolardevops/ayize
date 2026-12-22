@@ -615,7 +615,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
-            let env = build_env(&program, base.as_deref());
+            let env = build_env(&program, base.as_deref(), crate::env::Origin::Task);
             if let Ok(env) = &env {
                 run_task(&sched, env, &name, owned);
                 teardown_env(env, &program);
@@ -678,7 +678,7 @@ where
             let sched = child.sched.clone();
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
-            match build_env(&program, base.as_deref()) {
+            match build_env(&program, base.as_deref(), crate::env::Origin::Task) {
                 Ok(env) => {
                     match crate::lookup(&env, &name) {
                         Some(f) => body(f),
@@ -778,8 +778,8 @@ pub(crate) fn failed_tasks_msg(n: usize) -> String {
     format!("{n} spawned task{s} failed (see the error{s} above)")
 }
 
-fn build_env(program: &Arc<Program>, base: Option<&Path>) -> Result<Env, String> {
-    let g = crate::env::global_lazy(program.clone());
+fn build_env(program: &Arc<Program>, base: Option<&Path>, origin: crate::env::Origin) -> Result<Env, String> {
+    let g = crate::env::global_lazy(program.clone(), origin);
     let mut visited = HashSet::new();
     crate::define_program_into(program, &g, base, &mut visited)?;
     Ok(g)
@@ -821,7 +821,7 @@ pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
         set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
-        let r = build_env(&prog, base_buf.as_deref()).and_then(crate::run_loaded);
+        let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main).and_then(crate::run_loaded);
         clear_exec();
         r
     }) {
@@ -842,7 +842,7 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
         set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
-        let r = build_env(&prog, base_buf.as_deref())
+        let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main)
             .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
             .and_then(crate::run_loaded_diag);
         clear_exec();
@@ -870,7 +870,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("helper.az"), "fn dobro(x) { return x * 2 }\nfn tri(x) { return dobro(x) + x }\n").unwrap();
         let prog = std::sync::Arc::new(crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap());
-        let env = super::build_env(&prog, Some(&dir)).unwrap();
+        let env = super::build_env(&prog, Some(&dir), crate::env::Origin::Task).unwrap();
         let menv = match crate::lookup(&env, "helper") {
             Some(Value::Module { items, .. }) => match items.get("tri") {
                 Some(Value::Closure { env, .. }) => std::rc::Rc::downgrade(env),
@@ -890,16 +890,16 @@ mod tests {
     fn imports_da_stdlib_numa_tarefa_constroem_se_no_primeiro_uso() {
         // AEP-0029: o env de uma tarefa não constrói os módulos da stdlib que não usa.
         let prog = std::sync::Arc::new(crate::parse_src("import time\nimport math\nfn main() { }").unwrap());
-        let env = super::build_env(&prog, None).unwrap();
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
         let modulos = |env: &crate::Env| {
             let vals = env.borrow_mut().clear();
             vals.iter().filter(|v| matches!(v, crate::value::Value::Module { .. })).count()
         };
         assert_eq!(modulos(&env), 0, "o env já tinha os módulos construídos");
-        let env = super::build_env(&prog, None).unwrap();
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
         assert!(matches!(crate::lookup(&env, "time"), Some(crate::value::Value::Module { .. })));
         assert_eq!(modulos(&env), 1, "o lookup devia ter definido só o `time`");
-        let env = super::build_env(&prog, None).unwrap();
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
         assert!(crate::lookup(&env, "nao_importado").is_none());
         // O que o programa vê não muda: alias com nome de builtin, atribuição sem `let`
         // a um import ainda por construir, e o módulo usado dentro das tarefas.
@@ -911,6 +911,101 @@ mod tests {
             return [<- c, <- c, <- c, math.sqrt(9.0)] }";
         let v = super::run_program(src, None).unwrap();
         assert_eq!(crate::value::display(&v), "[4.0, 5, <Duration>, 3.0]");
+    }
+
+    #[test]
+    fn env_da_tarefa_constroi_funcoes_metodos_e_tipos_no_primeiro_uso() {
+        // AEP-0029: construir o env de uma tarefa custava uma closure (e as anotações
+        // resolvidas) por função e por método, e um registo por tipo, do programa todo.
+        use crate::value::Value;
+        let prog = std::sync::Arc::new(
+            crate::parse_src(
+                "struct P { x: int }\nimpl P { fn m(self) { return self.x } }\n\
+                 fn f(p: P) -> int { return p.m() }\nfn g() { }\nfn main() { }",
+            )
+            .unwrap(),
+        );
+        let closures = |env: &crate::Env| {
+            let vals = env.borrow_mut().clear();
+            vals.iter().filter(|v| matches!(v, Value::Closure { .. })).count()
+        };
+        let registado = || crate::task_ctx::with(|t| t.types.borrow().contains_key("P"));
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert_eq!(closures(&env), 0, "o env já tinha as funções construídas");
+        assert!(!registado(), "o tipo `P` já estava registado");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(matches!(crate::lookup(&env, "f"), Some(Value::Closure { .. })));
+        assert!(matches!(crate::lookup(&env, "P#m"), Some(Value::Closure { .. })));
+        assert!(crate::typing::type_info("P").is_some());
+        assert!(registado());
+        assert_eq!(closures(&env), 2, "o lookup devia ter definido só `f` e `P#m`");
+    }
+
+    #[test]
+    fn nomes_iguais_resolvem_igual_na_main_e_numa_tarefa() {
+        // Construído no primeiro uso, cada nome tem de valer o mesmo que na construção
+        // imediata da `main`, em que o último a ser definido ganha: uma variante de enum
+        // redefine a função homónima, e um `struct` declarado depois redefine a variante.
+        let src = "struct Ponto { x: int }\n\
+            impl Ponto {\n fn dobro(self) { return self.x * 2 }\n \
+            @property\n fn y(self) { return self.x + 1 }\n \
+            @setter\n fn y(self, v) { self.x = v - 1 }\n}\n\
+            type Caixa {\n v: int\n fn get(self) { return self.v }\n}\n\
+            enum Forma { Circulo, Quadrado }\n\
+            fn Quadrado() { return 99 }\n\
+            struct Circulo { r: int }\n\
+            fn conta(p: Ponto) -> int { let q: Ponto = p\n q.y = 10\n return q.dobro() + q.y }\n\
+            fn tudo() { return [conta(Ponto { x: 3 }), Caixa { v: 7 }.get(), str(Quadrado), \
+                str(Circulo { r: 1 }), reflect(Ponto).properties] }\n\
+            fn w(c) { c <- tudo() }\n\
+            fn main() { let c = chan(1)\n spawn w(c)\n return [tudo(), <- c] }";
+        let v = super::run_program(src, None).unwrap();
+        let um = "[28, 7, Quadrado, Circulo { r: 1 }, [y]]";
+        assert_eq!(crate::value::display(&v), format!("[{um}, {um}]"));
+    }
+
+    #[test]
+    fn corrida_nova_na_mesma_thread_nao_ve_os_tipos_da_anterior() {
+        // Os tipos registam-se no primeiro pedido e ficam no registo da thread: o `U` de
+        // uma corrida anterior não pode responder pelo `U` (com outros campos) desta.
+        let a = super::run_program("struct U { age: int }\nfn main() { return U { age: 30 }.age }", None);
+        assert_eq!(crate::value::display(&a.unwrap()), "30");
+        let b = super::run_program(
+            "struct U { name: string\n age: int }\nfn main() { return U { name: \"Ana\", age: 30 }.name }",
+            None,
+        );
+        assert_eq!(crate::value::display(&b.unwrap()), "Ana");
+    }
+
+    #[test]
+    fn tipos_de_um_modulo_numa_tarefa_ficam_qualificados() {
+        // As anotações de uma função de módulo construída no primeiro uso resolvem-se no
+        // contexto do módulo (`lib.P`), não no de quem a chama: o `struct P` homónimo da
+        // `main` continua a ser recusado.
+        let dir = std::env::temp_dir().join(format!("ayize-lazymod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lib.az"),
+            "struct P { x: int }\nimpl P { fn dobro(self) { return self.x * 2 } }\n\
+             fn mk(x: int) -> P { return P { x: x } }\n\
+             fn usa(p: P) -> int { let q: P = p\n return q.dobro() }\n",
+        )
+        .unwrap();
+        let ok = "import lib\nstruct P { x: int }\n\
+            fn w(c) { c <- [lib.usa(lib.mk(2)), reflect(lib.mk(1)).name] }\n\
+            fn main() { let c = chan(1)\n spawn w(c)\n return <- c }";
+        let v = super::run_program(ok, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[4, lib.P]");
+        // Na `main` (o env do módulo também é preguiçoso) e numa tarefa.
+        let erro = "import lib\nstruct P { x: int }\nfn main() { return lib.usa(P { x: 2 }) }";
+        let e = super::run_program(erro, Some(&dir)).unwrap_err();
+        assert!(e.contains("E0554") && e.contains("expects lib.P, got struct P"), "veio: {e}");
+        let erro = "import lib\nstruct P { x: int }\n\
+            fn w() { let _n = lib.usa(P { x: 2 }) }\nfn ok(c) { c <- 1 }\n\
+            fn main() { let c = chan()\n spawn w()\n spawn ok(c)\n <- c }";
+        let e = super::run_program(erro, Some(&dir)).unwrap_err();
+        assert!(e.contains("E0583"), "veio: {e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
