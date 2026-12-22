@@ -57,7 +57,7 @@ entry = "src/main.az"
 |---|---|
 | `[package] name` | nome do pacote (e do binário produzido por `build`/`install`) |
 | `[package] version` | versão **semver** (`vX.Y.Z` é a tag que `publish` cria) |
-| `[package] edition` | edição da linguagem (`"2026"`) |
+| `[package] edition` | edição da linguagem (`"2026"`, a única hoje). Sem campo: a mais antiga suportada. Uma edição desconhecida é erro ([AEP-0038](aep/AEP-0038.md)) |
 | `[package] entry` | *entrypoint* do binário (default `src/main.az`) |
 | `[package] lib` | ficheiro da API pública, se for biblioteca (`src/<nome>.az`) |
 | `[dependencies]` | uma linha por dependência (ver formas abaixo) |
