@@ -2274,6 +2274,8 @@ servidor).</p>
   <code>"users.internal:8080"</code> (só essa porta), <code>"127.0.0.1"</code>, <code>"[::1]:9000"</code></td></tr>
   <tr><td><code>ctx</code></td><td>um <a href="#context"><code>Context</code></a>: o prazo encurta a ligação e as
   leituras, e um <code>cancel()</code> pára o pedido a meio (até 50 ms depois)</td></tr>
+  <tr><td><code>raw</code></td><td><code>true</code>: o corpo da resposta vem em <code>r["raw"]</code>, sempre do tipo
+  <a href="#bytes"><code>bytes</code></a>, e <code>body</code>/<code>bytes</code> ficam a <code>nil</code> (não existe no <code>http.stream</code>)</td></tr>
 </table>
 <p>Uma chave desconhecida ou um tipo errado (<code>"timout_ms"</code>, <code>"timeout_ms": "5"</code>) é um
 erro com a causa, em vez de ser ignorado. O <code>allow_hosts</code> compara o host do URL, não o IP para
@@ -2310,6 +2312,7 @@ partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handl
   <tr><td><code>params</code></td><td>mapa da query descodificada (<code>%XX</code>, <code>+</code> → espaço)</td></tr>
   <tr><td><code>headers</code></td><td>mapa com nomes em minúsculas (repetidos juntam-se com <code>", "</code>)</td></tr>
   <tr><td><code>body</code> · <code>bytes</code></td><td>corpo UTF-8 em <code>body</code> (e <code>bytes</code> é <code>nil</code>); um corpo binário vem em <code>bytes</code> (lista 0–255) e <code>body</code> é <code>nil</code></td></tr>
+  <tr><td><code>raw</code></td><td>só com <code>opts.raw</code>: o corpo como <a href="#bytes"><code>bytes</code></a>, texto ou binário (<code>req["raw"].to_str()?</code>); <code>body</code> e <code>bytes</code> ficam a <code>nil</code></td></tr>
   <tr><td><code>version</code>, <code>remote</code></td><td><code>"HTTP/1.1"</code>/<code>"HTTP/1.0"</code>; endereço do cliente</td></tr>
   <tr><td><code>tls</code></td><td><code>true</code> numa ligação HTTPS (ver <code>opts.tls</code>)</td></tr>
 </table>
@@ -2337,6 +2340,7 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>tls</code></td><td>—</td><td><code>{"cert": "cadeia.pem", "key": "chave.pem"}</code>: serve HTTPS (ver abaixo)</td></tr>
   <tr><td><code>ctx</code></td><td>—</td><td>um <a href="#context"><code>Context</code></a>: quando termina, o servidor pára com limpeza (ver abaixo)</td></tr>
   <tr><td><code>drain_ms</code></td><td>10000</td><td>quanto esperar, depois de o <code>ctx</code> terminar, pelos pedidos a meio</td></tr>
+  <tr><td><code>raw</code></td><td><code>false</code></td><td>entrega o corpo do pedido em <code>req["raw"]</code>, do tipo <code>bytes</code>. Usa-o para corpos binários grandes: a lista gasta ≈ 54 B por byte</td></tr>
 </table>
 <h4 id="http-shutdown">Paragem limpa: <code>opts.ctx</code></h4>
 <p>Quando o <code>opts.ctx</code> termina, o <code>http.serve</code> deixa de aceitar ligações; as ligações
@@ -2615,8 +2619,11 @@ um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>,
 </table>
 <p>As funções da stdlib que recebem bytes (<code>hash</code>, <code>encoding</code>, <code>io.write_bytes</code>,
 <code>net</code>, <code>http</code>, parâmetros SQL) aceitam <code>bytes</code> ou uma lista de inteiros.
-<strong>As que devolvem bytes ainda devolvem uma lista</strong> (<code>s.bytes()</code>, <code>bytes(s)</code>,
-<code>io.read_bytes</code>, <code>recv</code>, <code>r["bytes"]</code>…): usa <code>bytes.from(lista)</code> para converter.
+<strong>As que já devolviam uma lista continuam a devolvê-la</strong>, e onde os dados podem ser grandes há uma
+forma que devolve <code>bytes</code>: <code>s.to_bytes()</code> (em vez de <code>s.bytes()</code>), <code>bytes.read</code>
+(<code>io.read_bytes</code>), <code>recv_bytes</code> (<code>recv</code>), <code>opts.raw</code> no <a href="#http">http</a>
+(<code>r["bytes"]</code>) e <code>objstore.get</code>. Para o resto (<code>hash.sha256</code>, <code>base64_decode</code>,
+blobs SQL…) usa <code>bytes.from(lista)</code>.
 Com <code>import bytes</code>, o nome passa a ser o módulo e a função <code>bytes(s)</code> deixa de estar acessível
 nesse ficheiro. <code>bytes</code> atravessa canais e workers sem copiar o buffer, e não se serializa em JSON
 (<code>E0535</code>: escolhe <code>hex</code>, <code>base64</code> ou <code>to_str</code>).</p>
@@ -2642,10 +2649,12 @@ fn main() {
 <p>Armazenamento de objectos compatível com S3. Os <code>data.scan_*</code> e
 <code>data.sink_*</code> aceitam <code>s3://bucket/chave</code> no lugar do caminho (com
 <code>*</code>/<code>?</code> no último componente, nos <code>scan_*</code>), e o
-<code>objstore</code> lista e copia objectos.</p>
+<code>objstore</code> lista, lê, escreve e copia objectos.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; list[map]</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
+  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; bytes</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
+  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; int</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
   <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; int</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
   <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; int</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
 </table>
@@ -2669,6 +2678,8 @@ fn main() {
     // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY e AWS_REGION no ambiente
     let n = data.sink_csv([data.from_cols({"id": [1, 2, 3]})], "s3://meu-bucket/ids/a.csv")
     print(n)                                                    // 3
+    objstore.put("s3://meu-bucket/nota.txt", "olá")
+    print(objstore.get("s3://meu-bucket/nota.txt").to_str()?)    // olá
     print(objstore.list("s3://meu-bucket/ids/").map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
     print(data.scan_csv("s3://meu-bucket/ids/*.csv")
         .map(fn(df) =&gt; df.col("id").sum())
@@ -3096,12 +3107,12 @@ fn main() {
   <tr><td><code>net.listen(addr) -&gt; Result&lt;TcpListener&gt;</code></td><td>escuta TCP (<code>addr:0</code> = porta efémera)</td></tr>
   <tr><td><code>net.udp_bind(addr) -&gt; Result&lt;UdpSocket&gt;</code></td><td>cria um socket UDP</td></tr>
 </table>
-<p><code>TcpStream</code>: <code>send(bytes, ctx?)</code>, <code>recv(max, ctx?)</code>, <code>local_addr()</code>,
+<p><code>TcpStream</code>: <code>send(bytes, ctx?)</code>, <code>recv(max, ctx?)</code>, <code>recv_bytes(max, ctx?)</code> (o mesmo, mas devolve <a href="#bytes"><code>bytes</code></a> em vez de uma lista), <code>local_addr()</code>,
 <code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>set_nodelay(bool)</code>, <code>close()</code>.
 <code>TcpListener</code>: <code>accept(ctx?) -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
 (lê a porta efémera atribuída quando ligaste com <code>:0</code>), <code>close()</code>; também se passa
 ao <a href="#http-serve"><code>http.serve</code></a>. <code>UdpSocket</code>: <code>send_to(bytes, addr)</code>,
-<code>recv(max, ctx?) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,
+<code>recv(max, ctx?) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>recv_bytes</code>, <code>local_addr()</code>,
 <code>set_timeout(ms)</code>, <code>close()</code>. Os sockets atravessam <code>spawn</code> e canais: um
 servidor é um <code>accept()</code> em ciclo com um <code>spawn</code> por ligação. Um socket <strong>fecha
 sozinho</strong> quando o último valor que o referencia deixa de existir, em qualquer tarefa

@@ -422,7 +422,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
         "objstore" => Some(module(
             "objstore",
-            &[("list", objstore_list), ("download", objstore_download), ("upload", objstore_upload)],
+            &[("list", objstore_list), ("get", objstore_get), ("put", objstore_put), ("download", objstore_download), ("upload", objstore_upload)],
         )),
         "iter" => Some(module(
             "iter",
@@ -1812,6 +1812,14 @@ fn net_udp_bind(args: &[Value]) -> Result<Value, String> {
         Err(e) => err(format!("udp_bind: {e}")),
     })
 }
+/// O que chegou, na forma que o método promete.
+fn received(method: &str, b: Vec<u8>) -> Value {
+    if method == "recv_bytes" {
+        crate::bytes::value(b)
+    } else {
+        bytes_list(b)
+    }
+}
 fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "send" => {
@@ -1822,12 +1830,13 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
                 Err(e) => err(format!("send: {e}")),
             })
         }
-        "recv" => {
+        // `recv` devolve uma lista de inteiros; `recv_bytes`, o tipo `bytes` (AEP-0041 F2).
+        "recv" | "recv_bytes" => {
             let max = req_count(args, 0, "max")?;
-            let ctx = ctx_arg(args.get(1), "TcpStream.recv")?;
+            let ctx = ctx_arg(args.get(1), &format!("TcpStream.{method}"))?;
             Ok(match crate::conc::blocking(|| ayize_stdlib::net::recv_ctx(id, max, ctx.as_ref())) {
-                Ok(b) => ok(bytes_list(b)),
-                Err(e) => err(format!("recv: {e}")),
+                Ok(b) => ok(received(method, b)),
+                Err(e) => err(format!("{method}: {e}")),
             })
         }
         "local_addr" => Ok(match ayize_stdlib::net::stream_local_addr(id) {
@@ -1856,7 +1865,7 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
             ayize_stdlib::net::close_stream(id);
             Ok(Value::Nil)
         }
-        other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv/local_addr/peer_addr/set_nodelay/set_timeout/close)"))),
+        other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv/recv_bytes/local_addr/peer_addr/set_nodelay/set_timeout/close)"))),
     }
 }
 fn tcp_listener_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -1890,12 +1899,12 @@ fn udp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
                 Err(e) => err(format!("send_to: {e}")),
             })
         }
-        "recv" => {
+        "recv" | "recv_bytes" => {
             let max = req_count(args, 0, "max")?;
-            let ctx = ctx_arg(args.get(1), "UdpSocket.recv")?;
+            let ctx = ctx_arg(args.get(1), &format!("UdpSocket.{method}"))?;
             Ok(match crate::conc::blocking(|| ayize_stdlib::net::udp_recv_ctx(id, max, ctx.as_ref())) {
-                Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![bytes_list(b), Value::Str(Rc::new(from))]))),
-                Err(e) => err(format!("recv: {e}")),
+                Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![received(method, b), Value::Str(Rc::new(from))]))),
+                Err(e) => err(format!("{method}: {e}")),
             })
         }
         "local_addr" => Ok(match ayize_stdlib::net::udp_local_addr(id) {
@@ -1913,7 +1922,7 @@ fn udp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
             ayize_stdlib::net::close_udp(id);
             Ok(Value::Nil)
         }
-        other => Err(crate::codes::err(Code::E0542, format!("UdpSocket has no method `{other}` (try send_to/recv/local_addr/set_timeout/close)"))),
+        other => Err(crate::codes::err(Code::E0542, format!("UdpSocket has no method `{other}` (try send_to/recv/recv_bytes/local_addr/set_timeout/close)"))),
     }
 }
 
@@ -3092,9 +3101,11 @@ struct HttpOpts {
     /// `body` (texto) ou `bytes` (lista 0–255): os dois chegam ao fio como bytes.
     body: Option<Vec<u8>>,
     limits: ayize_stdlib::netsec::Limits,
+    /// `raw: true`: o corpo da resposta vem em `raw`, do tipo `bytes`.
+    raw: bool,
 }
 
-const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts, ctx";
+const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts, ctx, raw";
 
 /// Lê o mapa `opts` do cliente: `{headers: map, body: string, bytes: [int],
 /// timeout_ms: int, allow_hosts: [string]}`, todos opcionais. Estrito: uma chave
@@ -3102,7 +3113,7 @@ const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts, ctx"
 /// ignorados em silêncio, e um timeout mal escrito simplesmente não se aplicava.
 fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
     use crate::codes::err as cerr;
-    let mut o = HttpOpts { headers: Vec::new(), body: None, limits: ayize_stdlib::netsec::Limits::default() };
+    let mut o = HttpOpts { headers: Vec::new(), body: None, limits: ayize_stdlib::netsec::Limits::default(), raw: false };
     let m = match opt {
         None | Some(Value::Nil) => return Ok(o),
         Some(Value::Map(m)) => m.borrow(),
@@ -3166,6 +3177,7 @@ fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
                     return Err(cerr(Code::E0531, format!("http.{fname}: opts.allow_hosts must be a list, got {}", crate::value::type_name(other))))
                 }
             },
+            "raw" => o.raw = raw_opt(v, &format!("http.{fname}"))?,
             "ctx" => o.limits.ctx = ctx_arg(Some(v), &format!("http.{fname}: opts.ctx"))?,
             other => return Err(cerr(Code::E0534, format!("http.{fname}: unknown option `{other}` (valid: {HTTP_OPT_KEYS})"))),
         }
@@ -3176,29 +3188,51 @@ fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
     Ok(o)
 }
 
+/// `opts.raw` (cliente e servidor): um booleano.
+pub(crate) fn raw_opt(v: &Value, what: &str) -> Result<bool, String> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        other => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: opts.raw must be a bool, got {}", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// As entradas `body` e `bytes` de um pedido ou resposta HTTP, e `raw` se foi pedida. Com `raw` só
+/// essa vem preenchida: as outras duas eram uma segunda cópia do corpo (≈ 54 B por byte, na lista).
+pub(crate) fn body_entries(body: Vec<u8>, raw: bool) -> Vec<(String, Value)> {
+    let (text, list, raw) = if raw {
+        (Value::Nil, Value::Nil, Some(crate::bytes::value(body)))
+    } else {
+        match String::from_utf8(body) {
+            Ok(t) => (Value::Str(Rc::new(t)), Value::Nil, None),
+            Err(e) => (Value::Nil, bytes_list(e.into_bytes()), None),
+        }
+    };
+    let mut out = vec![("body".to_string(), text), ("bytes".to_string(), list)];
+    out.extend(raw.map(|r| ("raw".to_string(), r)));
+    out
+}
+
 /// Resposta → `{status, headers, body, bytes, ok}`. Como no pedido do `http.serve`: um
 /// corpo UTF-8 vem em `body` (e `bytes` é `nil`); um corpo binário vem em `bytes` (lista
-/// 0–255) e `body` é `nil` — nunca uma conversão com perdas.
-fn http_response_full(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Value {
+/// 0–255) e `body` é `nil` — nunca uma conversão com perdas. Com `opts.raw` vem em `raw`.
+fn http_response_full(status: u16, headers: Vec<(String, String)>, body: Vec<u8>, raw: bool) -> Value {
     let hmap: Vec<(String, Value)> = headers.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
-    let (text, raw) = match String::from_utf8(body) {
-        Ok(t) => (Value::Str(Rc::new(t)), Value::Nil),
-        Err(e) => (Value::Nil, bytes_list(e.into_bytes())),
-    };
-    let map = vec![
+    let mut map = vec![
         ("status".to_string(), Value::Int(status as i64)),
         ("headers".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(hmap.into())))),
-        ("body".to_string(), text),
-        ("bytes".to_string(), raw),
-        ("ok".to_string(), Value::Bool((200..300).contains(&status))),
     ];
+    map.extend(body_entries(body, raw));
+    map.push(("ok".to_string(), Value::Bool((200..300).contains(&status))));
     Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
 }
 
 /// O caminho comum de todos os pedidos do cliente: fora do token, com SSRF-guard.
 fn http_send(fname: &str, method: &str, url: &str, o: &HttpOpts) -> Value {
     match crate::conc::blocking(|| ayize_stdlib::http::request_full(method, url, &o.headers, o.body.as_deref(), &o.limits)) {
-        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
+        Ok((s, h, b)) => ok(http_response_full(s, h, b, o.raw)),
         Err(e) => err(format!("http.{fname} failed: {e}")),
     }
 }
@@ -3282,7 +3316,10 @@ fn http_delete(args: &[Value]) -> Result<Value, String> {
 /// evento. Se o callback devolver `false`, pára. Devolve o status (Result).
 fn http_stream(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "stream")?;
-    let HttpOpts { headers, body, limits } = http_opts(args.get(1), "stream")?;
+    let HttpOpts { headers, body, limits, raw } = http_opts(args.get(1), "stream")?;
+    if raw {
+        return Err(crate::codes::err(Code::E0534, "http.stream: opts.raw does not apply (events are text)"));
+    }
     let callback = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "stream expects a callback"))?;
     if !matches!(callback, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
         return Err(crate::codes::err(Code::E0531, "stream callback must be a function"));
@@ -4377,6 +4414,23 @@ fn objstore_list(args: &[Value]) -> Result<Value, String> {
         })
         .collect();
     Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
+}
+
+/// `objstore.get("s3://bucket/chave")` → `bytes`, o objecto inteiro.
+fn objstore_get(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 1, "objstore.get")?;
+    let u = s3_arg(args, 0, "objstore.get")?;
+    crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.get(&u)).map(crate::bytes::value)
+}
+
+/// `objstore.put("s3://bucket/chave", dados)` → bytes enviados. `dados`: `bytes`, uma string (UTF-8)
+/// ou uma lista de inteiros 0..=255.
+fn objstore_put(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 2, "objstore.put")?;
+    let u = s3_arg(args, 0, "objstore.put")?;
+    let data = crate::bytes::from_value(&args[1], "objstore.put")?;
+    crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.put(&u, &data))?;
+    Ok(Value::Int(data.len() as i64))
 }
 
 /// `objstore.download("s3://bucket/chave", caminho)` → bytes escritos (aos pedaços; o destino só

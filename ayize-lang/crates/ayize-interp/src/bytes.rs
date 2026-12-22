@@ -78,7 +78,7 @@ pub(crate) fn value(v: Vec<u8>) -> Value {
 }
 
 /// Os bytes de um `bytes`, uma `string` (UTF-8) ou uma lista de inteiros 0..=255.
-fn from_value(v: &Value, what: &str) -> Result<Bytes, String> {
+pub(crate) fn from_value(v: &Value, what: &str) -> Result<Bytes, String> {
     match v {
         Value::Bytes(b) => Ok(b.clone()),
         Value::Str(s) => Ok(Bytes::new(s.as_bytes().to_vec())),

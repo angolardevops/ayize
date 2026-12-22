@@ -240,6 +240,46 @@ fn main() {
     no_leftovers(&d);
 }
 
+#[test]
+fn get_e_put_com_bytes() {
+    let (d, s) = (scratch("getput"), Server::start());
+    s.put("g.bin", (0..9 * 1024 * 1024).map(|i| (i % 251) as u8).collect::<Vec<u8>>()); // dois pedidos
+    s.put("vazio", "");
+    let (ok, out, err) = run(
+        &d,
+        &s,
+        &[],
+        r#"import objstore
+fn main() {
+    print(objstore.put("s3://balde/x", b"\x00\xffa"), objstore.get("s3://balde/x"))
+    print(objstore.put("s3://balde/t", "olá"), objstore.get("s3://balde/t").to_str()?)
+    print(objstore.get("s3://balde/vazio"), objstore.put("s3://balde/v2", b""))
+    let g = objstore.get("s3://balde/g.bin")
+    print(g.len(), g[250..253])
+    objstore.put("s3://balde/copia", g)
+}
+"#,
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "3 b\"\\x00\\xffa\"\n4 olá\nb\"\" 0\n9437184 b\"\\xfa\\x00\\x01\"\n");
+    assert_eq!(s.get("x").unwrap(), [0, 255, b'a']);
+    assert!(s.get("copia") == s.get("g.bin"));
+    // Um objecto que muda entre os dois pedaços é um erro, e um que não existe também.
+    s.take_log();
+    s.state.lock().unwrap().change_after = Some(1);
+    let main = |e: &str| format!("import objstore\nfn main() {{ print({e}) }}\n");
+    let (ok, _, err) = run(&d, &s, &[], &main("objstore.get(\"s3://balde/g.bin\").len()"));
+    assert!(!ok && err.contains("changed while it was being read"), "{err}");
+    for (e, want) in [
+        ("objstore.get(\"s3://balde/nao\")", "no such object"),
+        ("objstore.put(\"s3://balde/n\", 3)", "E0531"),
+        ("objstore.put(\"s3://balde/\", b\"a\")", "not an object"),
+    ] {
+        let (ok, _, err) = run(&d, &s, &[], &main(e));
+        assert!(!ok && err.contains(want), "{e}: {err}");
+    }
+}
+
 /// `(expressão, ambiente a mais, o que o erro tem de dizer)`.
 type Case = (&'static str, &'static [(&'static str, &'static str)], &'static str);
 
