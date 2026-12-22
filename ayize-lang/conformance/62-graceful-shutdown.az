@@ -1,0 +1,83 @@
+// Paragem limpa: `http.serve` com `opts.ctx`, `accept`/`send` com contexto e sinais.
+//
+// - Quando o `opts.ctx` termina, o servidor deixa de aceitar, fecha as ligações paradas entre
+//   pedidos, deixa acabar os pedidos a meio (a resposta leva `Connection: close`) e devolve
+//   `Ok(nil)`. Num programa real o contexto vem de `context.with_signal("INT", "TERM")`; aqui
+//   cancela-se à mão, para o teste não depender de sinais.
+// - `l.accept(ctx)` e `s.send(bytes, ctx)` param quando o contexto termina.
+// - `os.signal(...)` dá um canal; esperar por um sinal não é deadlock.
+//
+// As margens de tempo são largas (o handler dorme 0.5 s, o limite é 3 s), para o resultado
+// não depender da carga da máquina.
+import http
+import net
+import os
+import time
+import context
+
+fn lento(_req) {
+    time.sleep(0.5)
+    return "fim"
+}
+
+fn servidor(l, ctx, out) {
+    let r = http.serve(l, lento, {"ctx": ctx, "drain_ms": 5000})
+    out <- "serve voltou: ${r}"
+}
+
+fn cliente(addr, out) {
+    let r = http.get("http://${addr}/", {"allow_hosts": ["127.0.0.1"]})?
+    let h = r["headers"]
+    out <- "pedido a meio acabou: ${r["body"]}, connection: ${h["Connection"]}"
+}
+
+fn parado(addr, out) {
+    let s = net.dial(addr)?
+    let r = s.recv(64)?
+    out <- "ligação parada fechada pelo servidor: ${len(r) == 0}"
+}
+
+fn ms(t0) {
+    return time.unix_millis() - t0
+}
+
+fn main() {
+    // ── http.serve com opts.ctx ──
+    let l = net.listen("127.0.0.1:0")?
+    let addr = l.local_addr()?
+    let ctx = context.background()
+    let out = chan(4)
+    spawn servidor(l, ctx, out)
+    spawn parado(addr, out)
+    spawn cliente(addr, out)
+    time.sleep(0.15)
+    let t0 = time.unix_millis()
+    ctx.cancel()
+    let linhas = []
+    for _i in 0..3 {
+        linhas.push(<- out)
+    }
+    for x in linhas.sort() {
+        print(x)
+    }
+    print("parou a tempo:", ms(t0) < 3000)
+
+    // ── accept e send com contexto ──
+    let l2 = net.listen("127.0.0.1:0")?
+    let t1 = time.unix_millis()
+    print("accept com prazo:", l2.accept(context.with_timeout(0.1)), ms(t1) < 2000)
+    let morto = context.background()
+    morto.cancel()
+    let s = net.dial(l2.local_addr()?)?
+    print("send com contexto cancelado:", s.send(bytes("oi"), morto))
+    print("send sem contexto:", s.send(bytes("oi")))
+
+    // ── sinais ──
+    let sinais = os.signal("INT", "TERM")
+    select {
+        case v = <- sinais: { print("sinal inesperado:", v) }
+        default: { print("os.signal: canal pronto, nenhum sinal") }
+    }
+    let sctx = context.with_signal(["INT", "TERM"])
+    print("with_signal:", sctx.is_done(), sctx.err())
+}

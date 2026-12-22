@@ -660,6 +660,36 @@ fn area(s) {
 }</code></pre>
 <p>Convenção: variantes são <strong>PascalCase</strong>; um nome snake_case num padrão é uma ligação.
 Sem braço a casar (e sem <code>_</code>) é erro E0547 — nunca um resultado errado em silêncio.</p>
+<h3 id="match-exaustivo">Exaustividade verificada antes de correr</h3>
+<p>Quando o alvo do <code>match</code> tem um tipo <code>enum</code> conhecido (um parâmetro anotado
+<code>s: Shape</code>, uma variável com <a href="#tipos-locais">tipo propagado</a>, um construtor), o
+<code>ayize check</code> verifica os braços. Um braço com uma variante que o enum não tem
+(<code>Circel(r)</code>), ou com o número de campos errado (<code>Rect(w)</code>), nunca casa: é o
+erro <a href="#errors"><code>E0515</code></a>, com a lista das variantes. Faltar uma variante sem
+<code>_</code> nem ligação é o aviso <a href="#errors"><code>W0025</code></a>, com as que faltam: o
+programa corre enquanto elas não chegarem ao <code>match</code>, por isso não é erro nesta edição.
+Um braço como <code>Circle(0.0)</code> cobre a variante só em parte. Com o alvo <code>dyn</code>
+(parâmetro sem anotação, como o <code>area(s)</code> acima) fica tudo para o runtime, como antes.</p>
+<pre><code>enum Shape {
+    Circle(float),
+    Rect(float, float),
+    Empty
+}
+
+fn area(s: Shape) -&gt; float {          // alvo conhecido: braços verificados
+    return match s {
+        Circle(r)  =&gt; 3.14159 * r * r
+        Rect(w, h) =&gt; w * h
+        Empty      =&gt; 0.0
+    }
+}
+
+fn main() {
+    print(area(Rect(2.0, 3.0)))       // 6.0
+}</code></pre>
+<p>Sem o braço <code>Empty</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
+<pre><code class="shell">$ ayize check shape.az
+[W0025] warning: non-exhaustive match on enum `Shape`: not covered: Empty (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)</code></pre>
 
 <h2 id="errors">Tour · Erros como valores</h2>
 <p>Não há excepções. Um <code>Result</code> é <code>Ok(v)</code> ou <code>Err(e)</code>. O operador
@@ -2025,6 +2055,9 @@ fn main() {
   <tr><td><code>os.cwd() -&gt; Result&lt;string&gt;</code></td><td>directoria de trabalho</td></tr>
   <tr><td><code>os.exec(cmd, args?, timeout?) -&gt; Result&lt;map&gt;</code></td><td>subprocesso → {code, stdout, stderr, ok}</td></tr>
   <tr><td><code>os.exit(code?: int)</code></td><td>termina o processo</td></tr>
+  <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>canal que recebe o nome de cada sinal pedido
+  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; só Unix). Enquanto alguém guardar o canal, esses
+  sinais já não terminam o processo; esperar por ele não é deadlock</td></tr>
 </table>
 <pre><code>import os
 fn main() {
@@ -2055,6 +2088,16 @@ servidor).</p>
   qualquer ligação — codifica-os com <code>encoding.url_encode</code>.</li>
   <li><strong>Sem corpos truncados</strong>: se a ligação fecha antes dos bytes prometidos pelo
   <code>Content-Length</code>, o resultado é <code>Err</code> — nunca um <code>Ok</code> com dados a meio.</li>
+  <li><strong>Ligações reutilizadas</strong> (keep-alive): um pedido ao mesmo esquema, host e porta usa
+  uma ligação parada de um pedido anterior, em vez de voltar a fazer TCP e TLS. Ficam até 4 por destino,
+  no máximo 30 s paradas. Medido num pedido HTTPS a um site público (RTT ≈ 90 ms): o primeiro do processo
+  leva ≈ 500 ms (inclui ler o trust store do SO, uma vez por processo) e os seguintes ≈ 100 ms. Uma ligação
+  reutilizada volta a passar pela defesa SSRF: uma ligação interna aberta com <code>allow_hosts</code> não
+  serve um pedido sem essa excepção. Se o servidor fechou a ligação entretanto, um pedido idempotente
+  (<code>GET</code>, <code>HEAD</code>, <code>PUT</code>, <code>DELETE</code>, <code>OPTIONS</code>) é repetido
+  uma vez numa ligação nova; um <code>POST</code> não se repete às cegas e devolve <code>Err</code>. Com o
+  cabeçalho <code>Connection: close</code>, a ligação fecha depois do pedido. O <code>http.stream</code>
+  (SSE) usa sempre uma ligação só sua.</li>
 </ul>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
@@ -2099,8 +2142,9 @@ fn main() {
 <code>net.listen</code> — útil para uma porta efémera <code>:0</code>) e <strong>cada ligação corre na sua
 própria tarefa</strong>, como um <code>spawn</code>: um cliente lento não atrasa os outros. As ligações
 HTTP/1.1 ficam abertas entre pedidos (keep-alive), até 1000 pedidos ou <code>idle_ms</code> sem actividade.
-Só volta se o bind falhar (<code>Err</code>); para fazer outra coisa ao mesmo tempo, chama-o dentro de um
-<code>spawn</code>.</p>
+Volta com <code>Err</code> se o bind falhar e com <code>Ok(nil)</code> depois de uma
+<a href="#http-shutdown">paragem limpa</a> (<code>opts.ctx</code>); sem <code>opts.ctx</code> serve para sempre.
+Para fazer outra coisa ao mesmo tempo, chama-o dentro de um <code>spawn</code>.</p>
 <p>O <strong>handler</strong> é uma função de topo (<code>fn</code>), porque cada tarefa reconstrói o programa
 e encontra-a pelo nome — como no <code>spawn</code>. Por isso cada ligação tem o seu próprio env: estado
 partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handler em <code>opts.args</code>.</p>
@@ -2135,7 +2179,30 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>max_body</code></td><td>8 MiB</td><td>tecto do corpo (<code>413</code>)</td></tr>
   <tr><td><code>args</code></td><td><code>[]</code></td><td>valores extra passados ao handler depois do pedido (ex.: canais)</td></tr>
   <tr><td><code>tls</code></td><td>—</td><td><code>{"cert": "cadeia.pem", "key": "chave.pem"}</code>: serve HTTPS (ver abaixo)</td></tr>
+  <tr><td><code>ctx</code></td><td>—</td><td>um <a href="#context"><code>Context</code></a>: quando termina, o servidor pára com limpeza (ver abaixo)</td></tr>
+  <tr><td><code>drain_ms</code></td><td>10000</td><td>quanto esperar, depois de o <code>ctx</code> terminar, pelos pedidos a meio</td></tr>
 </table>
+<h4 id="http-shutdown">Paragem limpa: <code>opts.ctx</code></h4>
+<p>Quando o <code>opts.ctx</code> termina, o <code>http.serve</code> deixa de aceitar ligações; as ligações
+paradas entre pedidos fecham logo; um pedido a meio acaba, e a resposta leva <code>Connection: close</code>.
+O servidor espera até <code>drain_ms</code> que as ligações acabem e devolve <code>Ok(nil)</code>; as que
+ainda estiverem a meio ficam no stderr e são abandonadas quando <code>main</code> terminar. Com
+<code>context.with_signal("INT", "TERM")</code>, Ctrl-C ou o <code>SIGTERM</code> de um orquestrador param o
+servidor assim; um segundo Ctrl-C termina o processo de imediato. Para o handler ver o mesmo contexto
+(e parar trabalho longo), passa-o em <code>opts.args</code>.</p>
+<pre><code>import http
+import context
+
+fn ola(_req) {
+    return "olá"
+}
+
+fn main() {
+    let ctx = context.with_signal("INT", "TERM")
+    print("a servir em http://127.0.0.1:8080 (Ctrl-C para parar)")
+    let r = http.serve("127.0.0.1:8080", ola, {"ctx": ctx})
+    print("parado:", r)                 // parado: Ok(nil)
+}</code></pre>
 <p>Recusados pelo servidor, com a ligação fechada: cabeçalhos acima de 64 KiB (<code>431</code>), dois
 <code>Content-Length</code> diferentes, linhas de cabeçalho dobradas ou malformadas (<code>400</code>),
 <code>Transfer-Encoding</code> no pedido (<code>501</code>: envia <code>Content-Length</code>), versões que
@@ -2252,19 +2319,21 @@ fn main() {
 <h3 id="context" class="mod-h">context <span class="badge util">util</span></h3>
 <p>Um <code>Context</code> leva um <strong>prazo</strong> e um <strong>cancelamento</strong> a quem está à
 espera, como no Go. <code>context.background()</code> nunca expira por si; <code>context.with_timeout(secs)</code>
-termina ao fim de <code>secs</code>. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
+termina ao fim de <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> cancela-se no primeiro
+desses sinais (só Unix), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
 <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> ou
 <code>"context cancelled"</code>) e <code>done() -&gt; chan</code>, um canal que <strong>fecha</strong> quando o
 contexto termina (quem recebe dele recebe <code>nil</code>). É sempre o mesmo canal, por isso pode ficar
 num <code>select</code> dentro de um ciclo. Um contexto atravessa <code>spawn</code> e canais: as cópias partilham o
 estado, e um <code>cancel()</code> numa tarefa acorda as que esperam noutra.</p>
 <p>O I/O de rede aceita um contexto como último argumento: <code>net.dial(addr, ctx)</code>,
-<code>TcpStream.recv(max, ctx)</code>, <code>UdpSocket.recv(max, ctx)</code>, e o cliente <code>http</code> com
-<code>opts.ctx</code>. Se o contexto já terminou, a operação nem começa; se termina a meio, a espera pára com
+<code>TcpListener.accept(ctx)</code>, <code>TcpStream.recv(max, ctx)</code>, <code>TcpStream.send(bytes, ctx)</code>,
+<code>UdpSocket.recv(max, ctx)</code>, o cliente <code>http</code> com <code>opts.ctx</code> e o
+<a href="#http-shutdown"><code>http.serve</code></a> com <code>opts.ctx</code>. Se o contexto já terminou, a operação nem começa; se termina a meio, a espera pára com
 <code>Err</code> e a mensagem do contexto. A ligação continua utilizável depois, e o timeout do próprio
 socket (<code>set_timeout</code>) continua a valer. A espera olha para o contexto em fatias de
-<strong>50 ms</strong>: é esse o atraso máximo com que um <code>cancel()</code> chega a uma leitura parada. O
-<code>accept()</code> e o <code>send</code> ainda não aceitam contexto.</p>
+<strong>50 ms</strong>: é esse o atraso máximo com que um <code>cancel()</code> chega a uma espera parada.
+Num <code>send</code> interrompido, os bytes já escritos ficam escritos.</p>
 <pre><code>import context
 import net
 import time
@@ -2789,9 +2858,9 @@ fn main() {
   <tr><td><code>net.listen(addr) -&gt; Result&lt;TcpListener&gt;</code></td><td>escuta TCP (<code>addr:0</code> = porta efémera)</td></tr>
   <tr><td><code>net.udp_bind(addr) -&gt; Result&lt;UdpSocket&gt;</code></td><td>cria um socket UDP</td></tr>
 </table>
-<p><code>TcpStream</code>: <code>send(bytes)</code>, <code>recv(max, ctx?)</code>, <code>local_addr()</code>,
+<p><code>TcpStream</code>: <code>send(bytes, ctx?)</code>, <code>recv(max, ctx?)</code>, <code>local_addr()</code>,
 <code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>set_nodelay(bool)</code>, <code>close()</code>.
-<code>TcpListener</code>: <code>accept() -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
+<code>TcpListener</code>: <code>accept(ctx?) -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
 (lê a porta efémera atribuída quando ligaste com <code>:0</code>), <code>close()</code>; também se passa
 ao <a href="#http-serve"><code>http.serve</code></a>. <code>UdpSocket</code>: <code>send_to(bytes, addr)</code>,
 <code>recv(max, ctx?) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,
@@ -3081,6 +3150,8 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
+  <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
+  <tr><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um enum conhecido sem todas as variantes, nem <code>_</code> (lista as que faltam)</td></tr>
   <tr><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>

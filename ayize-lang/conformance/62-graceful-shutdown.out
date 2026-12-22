@@ -1,0 +1,9 @@
+ligação parada fechada pelo servidor: true
+pedido a meio acabou: fim, connection: close
+serve voltou: Ok(nil)
+parou a tempo: true
+accept com prazo: Err(accept: context deadline exceeded) true
+send com contexto cancelado: Err(send: context cancelled)
+send sem contexto: Ok(nil)
+os.signal: canal pronto, nenhum sinal
+with_signal: false nil

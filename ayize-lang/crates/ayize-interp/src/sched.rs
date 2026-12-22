@@ -61,7 +61,19 @@ impl Drop for ChanSlot {
     }
 }
 
+/// Um `ChanRef` fraco: não mantém o canal vivo (para quem só o alimenta de fora).
+pub struct WeakChan(Weak<ChanSlot>);
+
+impl WeakChan {
+    pub fn upgrade(&self) -> Option<ChanRef> {
+        self.0.upgrade().map(ChanRef)
+    }
+}
+
 impl ChanRef {
+    pub fn downgrade(&self) -> WeakChan {
+        WeakChan(Arc::downgrade(&self.0))
+    }
     /// O id (índice no registo) — estável enquanto este handle existir.
     pub fn id(&self) -> usize {
         self.0.id
@@ -281,6 +293,10 @@ struct Sched {
     timer_cv: Arc<Condvar>,
     /// A thread dos temporizadores já arrancou (uma por escalonador, só se houver algum).
     timer_thread: bool,
+    /// Canais que algo FORA do programa ainda pode alimentar ou fechar: `os.signal` (com a
+    /// máscara dos sinais) e o `done()` de um contexto de sinais (máscara 0: só fecha). Contam
+    /// como espera externa enquanto alguém além deste registo os referir e estiverem abertos.
+    sources: Vec<(ChanRef, u32)>,
 }
 
 impl Sched {
@@ -406,7 +422,9 @@ impl Sched {
     /// Há algo FORA do round-robin que ainda pode acordar uma tarefa? Uma espera externa
     /// (I/O, `queue`, sleep) ou um temporizador cujo canal alguém ainda refere.
     fn external_exists(&self) -> bool {
-        self.externals > 0 || self.timers.values().any(Timer::observed)
+        self.externals > 0
+            || self.timers.values().any(Timer::observed)
+            || self.sources.iter().any(|(ch, _)| Arc::strong_count(&ch.0) > 1 && self.chans.get(ch.id()).is_some_and(|c| !c.closed))
     }
 }
 
@@ -580,6 +598,7 @@ impl Scheduler {
                 timer_seq: 0,
                 timer_cv: Arc::new(Condvar::new()),
                 timer_thread: false,
+                sources: Vec::new(),
             }),
             freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
@@ -697,6 +716,39 @@ impl Scheduler {
                 None => cv.wait(g).unwrap_or_else(|e| e.into_inner()),
             };
         }
+    }
+
+    /// Regista um canal que algo fora do programa alimenta (`os.signal`, máscara dos sinais)
+    /// ou fecha (o `done()` de um contexto de sinais, máscara 0) — ver `Sched::sources`.
+    pub fn add_source(&self, ch: ChanRef, mask: u32) {
+        let mut g = self.lock();
+        g.sources.retain(|(c, _)| Arc::strong_count(&c.0) > 1);
+        g.sources.push((ch, mask));
+    }
+
+    /// Um sinal chegou para o canal `ch` (de um `os.signal`): deposita `name` sem bloquear
+    /// (com o buffer cheio, junta-se aos que lá estão, como no Go). Devolve `false` se o canal
+    /// já não interessa a ninguém (fechado, ou só referido por este registo e por `ch`) — o
+    /// subscritor sai, e um sinal sem subscritores faz o que faria sem nós.
+    pub fn deliver_to(&self, ch: &ChanRef, name: &str) -> bool {
+        let mut g = self.lock();
+        if g.shutdown {
+            return false;
+        }
+        let id = ch.id();
+        let ours = 1 + g.sources.iter().filter(|(c, _)| c.id() == id).count();
+        if Arc::strong_count(&ch.0) <= ours {
+            return false;
+        }
+        let Some(c) = g.chans.get_mut(id) else { return false };
+        if c.closed {
+            return false;
+        }
+        if c.buf.len() < c.accept_cap() {
+            c.buf.push_back(OwnedValue::Str(name.to_string()));
+        }
+        g.kick();
+        true
     }
 
     /// Fecha o canal `ch` a partir de fora de uma tarefa (o `cancel()` de um contexto chama

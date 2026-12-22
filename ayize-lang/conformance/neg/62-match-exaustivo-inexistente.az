@@ -1,0 +1,12 @@
+// Sonda da auditoria do front-end (2026-12-21): um braço com uma variante que o enum
+// não tem era aceite em silêncio e nunca casava. Agora é o erro E0515.
+enum Cor { Vermelho, Verde, Azul }
+
+fn main() {
+    let c = Verde
+    match c {
+        Vermelho => print("vermelho")
+        Roxo => print("roxo")
+        _ => print("outra")
+    }
+}

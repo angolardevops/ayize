@@ -581,6 +581,7 @@ Variáveis de ambiente, argumentos, directoria actual e subprocessos.
 | `os.cwd() -> Result<string>` | directoria de trabalho actual |
 | `os.exec(cmd: string, args?: list[string], timeout?: float) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}`; com `timeout` (segundos) mata o processo e devolve erro se exceder |
 | `os.exit(code?: int) -> nunca` | termina o processo (0 = sucesso) |
+| `os.signal(names...: string) -> chan` | canal que recebe o nome de cada sinal pedido (`"INT"`, `"TERM"`, `"HUP"`; só Unix); enquanto alguém guardar o canal, esses sinais não terminam o processo |
 
 ### `flags`
 Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
@@ -662,9 +663,12 @@ Contextos com cancelamento e prazo; cópias partilham o estado (cancelar um canc
 `err() -> string?` (`"context cancelled"`/`"context deadline exceeded"`, ou `nil`),
 `done() -> chan` (fecha quando o contexto termina; é sempre o mesmo canal, para um `select`).
 Um contexto atravessa `spawn` e canais a partilhar o estado. O I/O de rede aceita-o:
-`net.dial(addr, ctx)`, `TcpStream.recv(max, ctx)`, `UdpSocket.recv(max, ctx)`, `http.*` com
-`opts.ctx`. Um contexto que termina pára a espera com `Err` (o cancelamento chega em até 50 ms);
-a ligação continua utilizável. `accept` e `send` ainda não aceitam contexto.
+`net.dial(addr, ctx)`, `TcpListener.accept(ctx)`, `TcpStream.recv(max, ctx)`,
+`TcpStream.send(bytes, ctx)`, `UdpSocket.recv(max, ctx)`, `http.*` com `opts.ctx` e o
+`http.serve` com `opts.ctx` (paragem limpa). Um contexto que termina pára a espera com `Err` (o
+cancelamento chega em até 50 ms); a ligação continua utilizável.
+`context.with_signal(names...)` dá um contexto que se cancela no primeiro desses sinais (só Unix);
+depois disso, um segundo sinal termina o processo.
 
 Exemplo: [`examples/stdlib/errors_context.az`](../ayize-lang/examples/stdlib/errors_context.az).
 
@@ -706,9 +710,15 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 | `http.post(url, body: string \| bytes, opts?) -> Result<map>` | POST (string → `application/json`, bytes → `application/octet-stream`) |
 | `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string], ctx: Context}` (estrito: chave desconhecida = erro) |
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
+
+> **Ligações reutilizadas:** o cliente guarda as ligações paradas (até 4 por esquema+host+porta,
+> 30 s) e usa-as nos pedidos seguintes ao mesmo destino — num pedido HTTPS a um site público
+> (RTT ≈ 90 ms), ≈ 100 ms em vez de ≈ 500 ms. A configuração TLS (o trust store do SO) carrega
+> uma vez por processo. Uma ligação reutilizada volta a passar pela defesa SSRF; um pedido
+> idempotente repete-se uma vez se o servidor a tinha fechado, um `POST` não.
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
 | `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
-| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls}`, com `tls = {cert, key}` (PEM) para HTTPS |
+| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms}`, com `tls = {cert, key}` (PEM) para HTTPS; com `ctx`, quando o contexto termina deixa de aceitar, fecha as ligações paradas, deixa acabar os pedidos a meio (até `drain_ms`, 10 s) e devolve `Ok(nil)` |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
 e tecto de corpo. A excepção à SSRF é explícita e por host: `opts.allow_hosts` (`"svc.internal"`,

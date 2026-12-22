@@ -25,6 +25,9 @@ struct Shared {
     /// devolvam o MESMO canal, como no Go: um `select` num ciclo não cria um canal por volta.
     /// É `Any` porque o tipo do canal vive no interpretador.
     done: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
+    /// Pode ser cancelado por algo FORA do programa (um sinal do SO). Quem espera no
+    /// `done()` de um contexto assim não está em deadlock: o sinal pode ainda chegar.
+    external: AtomicBool,
 }
 
 /// Um contexto com cancelamento e prazo opcionais. Cópias partilham o estado.
@@ -51,7 +54,7 @@ impl Eq for Context {}
 
 impl Context {
     fn new(timeout: Option<Duration>) -> Self {
-        let shared = Shared { cancelled: AtomicBool::new(false), hooks: Mutex::new(Vec::new()), done: Mutex::new(None) };
+        let shared = Shared { cancelled: AtomicBool::new(false), hooks: Mutex::new(Vec::new()), done: Mutex::new(None), external: AtomicBool::new(false) };
         Context { shared: Arc::new(shared), start: time::now(), timeout }
     }
 
@@ -86,6 +89,16 @@ impl Context {
         } else {
             hooks.push(Box::new(f));
         }
+    }
+
+    /// Marca o contexto como cancelável de fora do programa (ver `Shared::external`).
+    pub fn mark_external(&self) {
+        self.shared.external.store(true, Ordering::SeqCst);
+    }
+
+    /// `true` se algo fora do programa (um sinal) ainda o pode cancelar.
+    pub fn is_external(&self) -> bool {
+        self.shared.external.load(Ordering::SeqCst) && !self.cancelled()
     }
 
     /// O instante em que o prazo acaba (`None` sem prazo).
