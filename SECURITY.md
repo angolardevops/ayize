@@ -55,7 +55,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   sockets crus (`net`) e os drivers SQL **não** passam por esta guarda. A única excepção é
   explícita, por pedido e por host: `opts.allow_hosts`. Compara o host do URL (com a porta, se
   dada), não o IP resolvido, e recusa URLs, caminhos e wildcards — uma entrada nunca abre mais
-  do que o host que nomeia.
+  do que o host que nomeia. As ligações reutilizadas (keep-alive) guardam o IP do par e voltam a
+  passar por esta regra a cada pedido: uma ligação interna aberta com `allow_hosts` não serve um
+  pedido sem essa excepção.
 - **HTTP sem injecção nem truncagem:** CR/LF/NUL em método, cabeçalhos ou URL são recusados
   antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` dá uma
   tarefa a cada ligação (um cliente lento não pára os outros), com tecto de ligações (`503`),

@@ -5,6 +5,8 @@
 //! a OpenAI (ver `serve.rs`).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use crate::codes::{err, Code};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -143,6 +145,13 @@ pub type FullResponse = (u16, Vec<(String, String)>, Vec<u8>);
 /// Como `parse_response`, mas devolve também os **cabeçalhos** da resposta
 /// `(status, headers, corpo)`. Nomes de cabeçalho preservados como vêm.
 pub fn parse_response_full(raw: &[u8]) -> Result<FullResponse, String> {
+    parse_response_full_for(raw, false)
+}
+
+/// [`parse_response_full`] sabendo se a resposta não pode ter corpo pelo método (`HEAD`):
+/// aí, e nos status 1xx/204/304, o `Content-Length` descreve o corpo que um `GET` teria e não
+/// é um corpo em falta (RFC 9110 §6.4.1).
+fn parse_response_full_for(raw: &[u8], no_body_method: bool) -> Result<FullResponse, String> {
     let sep = raw.windows(4).position(|w| w == b"\r\n\r\n");
     let (head_b, body_b): (&[u8], &[u8]) = match sep {
         Some(p) => (&raw[..p], &raw[p + 4..]),
@@ -155,7 +164,9 @@ pub fn parse_response_full(raw: &[u8]) -> Result<FullResponse, String> {
     let headers: Vec<(String, String)> =
         lines.filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect();
     let chunked = headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked"));
-    let body = if chunked {
+    let body = if no_body_method || (100..200).contains(&code) || code == 204 || code == 304 {
+        Vec::new()
+    } else if chunked {
         decode_chunked(body_b)?
     } else {
         body_b[..check_content_length(&head, body_b)?].to_vec()
@@ -203,23 +214,34 @@ pub fn post(url: &str, content_type: &str, body: &[u8], limits: &crate::netsec::
 trait ReadWrite: Read + Write {}
 impl<T: Read + Write> ReadWrite for T {}
 
+/// A configuração TLS do cliente, com as raízes do trust store do SO. Carregada UMA vez por
+/// processo: ler o trust store custa ≈ 80–100 ms (medido no macOS), e fazê-lo a cada pedido
+/// dobrava o tempo de um `http.get` HTTPS. Um certificado instalado no SO com o programa já a
+/// correr só conta a partir do próximo arranque.
+fn client_config() -> Result<Arc<rustls::ClientConfig>, String> {
+    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            // Garante um provider de cripto instalado (idempotente).
+            let _ = crate::tls::provider().install_default();
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in rustls_native_certs::load_native_certs().certs {
+                let _ = roots.add(cert);
+            }
+            Ok(Arc::new(crate::tls::client_builder()?.with_root_certificates(roots).with_no_client_auth()))
+        })
+        .clone()
+}
+
 /// Estabelece o túnel TLS sobre um TCP já ligado, validando o certificado do
 /// servidor contra o trust store do SO (rustls — a única dep de terceiros).
 fn tls_wrap(
     tcp: std::net::TcpStream,
     host: &str,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
-    // Garante um provider de cripto instalado (idempotente).
-    let _ = crate::tls::provider().install_default();
-    let mut roots = rustls::RootCertStore::empty();
-    for cert in rustls_native_certs::load_native_certs().certs {
-        let _ = roots.add(cert);
-    }
-    let config = crate::tls::client_builder()?.with_root_certificates(roots).with_no_client_auth();
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("invalid TLS server name: {host}"))?;
-    let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), server_name)
-        .map_err(|e| format!("TLS setup failed: {e}"))?;
+    let conn = rustls::ClientConnection::new(client_config()?, server_name).map_err(|e| format!("TLS setup failed: {e}"))?;
     Ok(rustls::StreamOwned::new(conn, tcp))
 }
 
@@ -238,10 +260,12 @@ fn request(
 }
 
 /// Uma ligação do cliente: o stream (em claro ou TLS) e um clone do socket TCP por baixo,
-/// para mexer nos timeouts (que são do socket, e valem para os dois).
+/// para mexer nos timeouts (que são do socket, e valem para os dois). `peer` é o IP onde
+/// ligou: o pool volta a passá-lo pela regra do SSRF antes de cada reutilização.
 struct Conn {
-    stream: Box<dyn ReadWrite>,
+    stream: Box<dyn ReadWrite + Send>,
     tcp: std::net::TcpStream,
+    peer: Option<std::net::IpAddr>,
 }
 
 impl Conn {
@@ -259,11 +283,99 @@ impl Conn {
 /// pronta a escrever, com o host e o caminho.
 fn connect(url: &str, limits: &crate::netsec::Limits) -> Result<(Conn, String, String), String> {
     let (tls, host, port, path) = parse_url(url)?;
-    let tcp = crate::netsec::dial_guarded(&format!("{host}:{port}"), limits).map_err(|e| e.to_string())?;
-    let probe = tcp.try_clone().map_err(|e| e.to_string())?;
-    let stream: Box<dyn ReadWrite> = if tls { Box::new(tls_wrap(tcp, &host)?) } else { Box::new(tcp) };
-    Ok((Conn { stream, tcp: probe }, host, path))
+    Ok((dial(tls, &host, port, limits)?, host, path))
 }
+
+/// Uma ligação nova a `host:port` (SSRF-guard + timeouts + TLS validado se `tls`).
+fn dial(tls: bool, host: &str, port: u16, limits: &crate::netsec::Limits) -> Result<Conn, String> {
+    let tcp = crate::netsec::dial_guarded(&format!("{host}:{port}"), limits).map_err(|e| e.to_string())?;
+    // Sem Nagle: no fim do handshake TLS o cliente escreve duas coisas pequenas seguidas (o
+    // `Finished` e o pedido), e com Nagle a segunda esperava pelo ACK da primeira — medido:
+    // ≈ 110 ms a mais por ligação HTTPS nova (como no Go, um cliente HTTP liga-o sempre).
+    let _ = tcp.set_nodelay(true);
+    let probe = tcp.try_clone().map_err(|e| e.to_string())?;
+    let peer = tcp.peer_addr().ok().map(|a| a.ip());
+    let stream: Box<dyn ReadWrite + Send> = if tls { Box::new(tls_wrap(tcp, host)?) } else { Box::new(tcp) };
+    Ok(Conn { stream, tcp: probe, peer })
+}
+
+// ── pool de ligações keep-alive ──────────────────────────────────────────────
+//
+// PORQUÊ: sem reutilização, cada pedido HTTPS paga um TCP + um handshake TLS (≈ 2–3 RTT); um
+// cliente que fala muitas vezes com a mesma API passava a maior parte do tempo a ligar-se. As
+// ligações ficam num pool global, por (esquema, host, porta), e voltam a ser usadas por pedidos
+// seguintes ao mesmo destino — como o `http.Transport` do Go.
+
+/// Ligações paradas guardadas por destino.
+const POOL_PER_HOST: usize = 4;
+/// Uma ligação parada há mais do que isto é fechada (os servidores costumam fechar antes).
+const POOL_IDLE: Duration = Duration::from_secs(30);
+/// Destinos distintos no pool (um cliente que fala com muitos hosts não cresce sem limite).
+const POOL_HOSTS: usize = 64;
+
+type PoolKey = (bool, String, u16);
+
+struct Idle {
+    conn: Conn,
+    since: Instant,
+}
+
+fn pool() -> &'static Mutex<HashMap<PoolKey, Vec<Idle>>> {
+    static P: OnceLock<Mutex<HashMap<PoolKey, Vec<Idle>>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pool_lock() -> std::sync::MutexGuard<'static, HashMap<PoolKey, Vec<Idle>>> {
+    pool().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A ligação parada ainda está boa? Uma espreitadela sem bloquear: nada para ler = viva; EOF
+/// (o servidor fechou) ou bytes inesperados (um `close_notify`, lixo) = deita-se fora.
+fn still_open(c: &Conn) -> bool {
+    if c.tcp.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut b = [0u8; 1];
+    let alive = matches!(c.tcp.peek(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+    c.tcp.set_nonblocking(false).is_ok() && alive
+}
+
+/// Tira do pool uma ligação para `key` que estes `limits` podem usar: viva, não expirada e
+/// permitida pela regra do SSRF (uma ligação a um IP interno, aberta com `allow_hosts`, não
+/// serve um pedido sem essa excepção). As expiradas e as mortas fecham-se aqui.
+fn pool_take(key: &PoolKey, limits: &crate::netsec::Limits) -> Option<Conn> {
+    let mut g = pool_lock();
+    let list = g.get_mut(key)?;
+    list.retain(|i| i.since.elapsed() < POOL_IDLE);
+    let allowed = |c: &Conn| c.peer.is_some_and(|ip| !crate::netsec::is_blocked_ip(ip) || limits.allows(&key.1, key.2));
+    while let Some(pos) = list.iter().rposition(|i| allowed(&i.conn)) {
+        let idle = list.remove(pos);
+        if still_open(&idle.conn) {
+            return Some(idle.conn);
+        }
+    }
+    None
+}
+
+/// Devolve uma ligação ao pool (se houver lugar).
+fn pool_put(key: PoolKey, conn: Conn) {
+    let mut g = pool_lock();
+    if !g.contains_key(&key) && g.len() >= POOL_HOSTS {
+        g.retain(|_, l| {
+            l.retain(|i| i.since.elapsed() < POOL_IDLE);
+            !l.is_empty()
+        });
+        if g.len() >= POOL_HOSTS {
+            return;
+        }
+    }
+    let list = g.entry(key).or_default();
+    if list.len() < POOL_PER_HOST {
+        list.push(Idle { conn, since: Instant::now() });
+    }
+}
+
+
 
 /// Constrói o texto do pedido. Cabeçalhos por omissão (`Host`/`Connection`/`User-Agent`)
 /// podem ser sobrepostos pelos do utilizador (comparação *case-insensitive*); o
@@ -274,6 +386,7 @@ fn build_request(
     path: &str,
     headers: &[(String, String)],
     body: Option<&[u8]>,
+    keep_alive: bool,
 ) -> Result<Vec<u8>, String> {
     validate_request_parts(method, headers)?;
     let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
@@ -281,7 +394,8 @@ fn build_request(
     if !has("host") {
         req.push_str(&format!("Host: {host}\r\n"));
     }
-    if !has("connection") {
+    // HTTP/1.1 é keep-alive por omissão: só se diz quando a ligação NÃO fica.
+    if !has("connection") && !keep_alive {
         req.push_str("Connection: close\r\n");
     }
     if !has("user-agent") {
@@ -355,6 +469,12 @@ fn check_content_length(head: &str, body: &[u8]) -> Result<usize, String> {
 /// Pedido HTTP geral: método arbitrário, cabeçalhos personalizados, corpo opcional.
 /// Devolve `(status, cabeçalhos da resposta, corpo)`. Mantém a defesa SSRF, timeouts,
 /// TLS validado e tecto de corpo.
+///
+/// A ligação vem do pool quando há uma ao mesmo destino, e volta para lá quando a resposta
+/// tem fim marcado (`Content-Length` ou `chunked`) e nenhum dos lados pediu
+/// `Connection: close`. Uma ligação reutilizada que o servidor fechou entretanto sem o
+/// sabermos é repetida UMA vez numa ligação nova — só se nada da resposta chegou e o método é
+/// idempotente (como no Go: um `POST` não se repete às cegas).
 pub fn request_full(
     method: &str,
     url: &str,
@@ -363,22 +483,193 @@ pub fn request_full(
     limits: &crate::netsec::Limits,
 ) -> Result<FullResponse, String> {
     validate_request_parts(method, headers)?;
-    let (mut conn, host, path) = connect(url, limits)?;
-    let req = build_request(method, &host, &path, headers, body)?;
-    conn.stream.write_all(&req).map_err(|e| e.to_string())?;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
+    let (tls, host, port, path) = parse_url(url)?;
+    let key: PoolKey = (tls, host.to_ascii_lowercase(), port);
+    let user_close = headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("connection") && v.eq_ignore_ascii_case("close"));
+    let idempotent = matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "PUT" | "DELETE" | "OPTIONS" | "TRACE");
+    let req = build_request(method, &host, &path, headers, body, !user_close)?;
+    if let Some(c) = limits.ctx.as_ref().filter(|c| c.is_done()) {
+        return Err(crate::net::ctx_error(c).to_string());
+    }
+    let mut reused = pool_take(&key, limits);
     loop {
-        let n = conn.read(&mut chunk, limits)?;
+        let was_reused = reused.is_some();
+        let mut conn = match reused.take() {
+            Some(c) => {
+                let _ = c.tcp.set_write_timeout(Some(Duration::from_millis(limits.read_timeout_ms)));
+                c
+            }
+            None => dial(tls, &host, port, limits)?,
+        };
+        if let Err(e) = conn.stream.write_all(&req).and_then(|()| conn.stream.flush()) {
+            if was_reused {
+                continue; // nada chegou ao servidor por esta ligação: tenta numa nova
+            }
+            return Err(e.to_string());
+        }
+        match read_response(&mut conn, method, limits) {
+            Ok((resp, reusable)) => {
+                if reusable && !user_close {
+                    pool_put(key, conn);
+                }
+                return Ok(resp);
+            }
+            Err(ReadFail::Nothing(_)) if was_reused && idempotent => continue,
+            Err(ReadFail::Nothing(e) | ReadFail::Other(e)) => return Err(e),
+        }
+    }
+}
+
+/// Uma leitura de resposta que falhou: `Nothing` se não chegou nenhum byte (numa ligação
+/// reutilizada, é o sinal de que o servidor já a tinha fechado).
+enum ReadFail {
+    Nothing(String),
+    Other(String),
+}
+
+/// Lê UMA resposta da ligação e pára assim que ela acaba (em vez de esperar que o servidor
+/// feche): `(resposta, a ligação pode voltar ao pool)`.
+fn read_response(conn: &mut Conn, method: &str, limits: &crate::netsec::Limits) -> Result<(FullResponse, bool), ReadFail> {
+    let no_body_method = method.eq_ignore_ascii_case("HEAD");
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 16384];
+    let mut frame = Framing::default();
+    loop {
+        let n = match conn.read(&mut chunk, limits) {
+            Ok(n) => n,
+            Err(e) if buf.is_empty() => return Err(ReadFail::Nothing(e)),
+            Err(e) => return Err(ReadFail::Other(e)),
+        };
         if n == 0 {
-            break;
+            if buf.is_empty() {
+                return Err(ReadFail::Nothing("the server closed the connection without a response".into()));
+            }
+            // Fim pela ligação fechada (resposta sem tamanho, ou cortada): o parse decide.
+            let resp = parse_response_full_for(&buf, no_body_method).map_err(ReadFail::Other)?;
+            return Ok((resp, false));
         }
         buf.extend_from_slice(&chunk[..n]);
         if buf.len() > limits.max_body_bytes {
-            return Err(format!("{}: response exceeds max body size ({} bytes)", Code::E0564.as_str(), limits.max_body_bytes));
+            return Err(ReadFail::Other(format!(
+                "{}: response exceeds max body size ({} bytes)",
+                Code::E0564.as_str(),
+                limits.max_body_bytes
+            )));
+        }
+        if let Some((end, reusable)) = frame.advance(&buf, no_body_method).map_err(ReadFail::Other)? {
+            let resp = parse_response_full_for(&buf[..end], no_body_method).map_err(ReadFail::Other)?;
+            // Bytes a mais depois do fim (o servidor mandou algo que não pedimos): não reutilizar.
+            return Ok((resp, reusable && end == buf.len()));
         }
     }
-    parse_response_full(&buf)
+}
+
+/// Onde acaba a resposta que está a chegar, calculado aos poucos (sem voltar a percorrer o
+/// que já se viu a cada leitura — um corpo grande em `chunked` era quadrático).
+#[derive(Default)]
+struct Framing {
+    /// Fim dos cabeçalhos (a seguir ao `\r\n\r\n`), quando já se encontrou.
+    body_start: Option<usize>,
+    /// Até onde já se procurou o fim dos cabeçalhos.
+    scanned: usize,
+    kind: Option<BodyKind>,
+    /// A ligação pode ficar aberta depois desta resposta (HTTP/1.1 sem `Connection: close`).
+    keep: bool,
+}
+
+enum BodyKind {
+    /// Sem corpo (`HEAD`, 1xx, 204, 304).
+    Empty,
+    Length(usize),
+    /// `chunked`: o próximo chunk começa em `next`.
+    Chunked { next: usize },
+    /// Sem tamanho: acaba quando o servidor fechar.
+    UntilClose,
+}
+
+impl Framing {
+    /// `Some((fim, reutilizável))` quando a resposta está completa em `buf`; `None` se falta.
+    fn advance(&mut self, buf: &[u8], no_body_method: bool) -> Result<Option<(usize, bool)>, String> {
+        let start = match self.body_start {
+            Some(s) => s,
+            None => {
+                let from = self.scanned.saturating_sub(3);
+                let Some(p) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") else {
+                    self.scanned = buf.len();
+                    return Ok(None);
+                };
+                let s = from + p + 4;
+                self.body_start = Some(s);
+                self.head(&buf[..s], no_body_method)?;
+                s
+            }
+        };
+        let keep = self.keep;
+        match self.kind.as_mut() {
+            Some(BodyKind::Empty) => Ok(Some((start, keep))),
+            Some(BodyKind::Length(n)) => Ok((buf.len() >= start + *n).then_some((start + *n, keep))),
+            Some(BodyKind::UntilClose) | None => Ok(None),
+            Some(BodyKind::Chunked { next }) => loop {
+                let rest = &buf[*next..];
+                let Some(nl) = rest.windows(2).position(|w| w == b"\r\n") else { return Ok(None) };
+                let line = std::str::from_utf8(&rest[..nl]).map_err(|_| "chunked: bad size line")?;
+                let hex = line.split(';').next().unwrap_or("").trim();
+                let size = usize::from_str_radix(hex, 16).map_err(|_| format!("chunked: bad size `{hex}`"))?;
+                let data = *next + nl + 2;
+                if size == 0 {
+                    // trailers opcionais e uma linha vazia
+                    let tail = &buf[data..];
+                    if tail.starts_with(b"\r\n") {
+                        return Ok(Some((data + 2, keep)));
+                    }
+                    return Ok(tail.windows(4).position(|w| w == b"\r\n\r\n").map(|p| (data + p + 4, keep)));
+                }
+                let after = data + size + 2; // dados + CRLF
+                if buf.len() < after {
+                    return Ok(None);
+                }
+                *next = after;
+            },
+        }
+    }
+
+    /// Lê dos cabeçalhos como a resposta acaba e se a ligação fica.
+    fn head(&mut self, head: &[u8], no_body_method: bool) -> Result<(), String> {
+        let text = String::from_utf8_lossy(head);
+        let mut lines = text.lines();
+        let status_line = lines.next().unwrap_or("");
+        let code: u16 = status_line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let mut keep = status_line.starts_with("HTTP/1.1");
+        let mut length = None;
+        let mut chunked = false;
+        for l in lines {
+            let Some((k, v)) = l.split_once(':') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            if k.eq_ignore_ascii_case("connection") && v.to_ascii_lowercase().split(',').any(|t| t.trim() == "close") {
+                keep = false;
+            } else if k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            } else if k.eq_ignore_ascii_case("content-length") {
+                let n: usize = v.parse().map_err(|_| format!("{}: invalid Content-Length", Code::E0564.as_str()))?;
+                if length.is_some_and(|d| d != n) {
+                    return Err(format!("{}: conflicting Content-Length headers", Code::E0564.as_str()));
+                }
+                length = Some(n);
+            }
+        }
+        self.kind = Some(if no_body_method || (100..200).contains(&code) || code == 204 || code == 304 {
+            BodyKind::Empty
+        } else if chunked {
+            BodyKind::Chunked { next: self.body_start.unwrap_or(head.len()) }
+        } else if let Some(n) = length {
+            BodyKind::Length(n)
+        } else {
+            keep = false;
+            BodyKind::UntilClose
+        });
+        self.keep = keep;
+        Ok(())
+    }
 }
 
 /// Faz **streaming SSE** (Server-Sent Events) de uma resposta: chama `on_event` por cada
@@ -399,7 +690,7 @@ pub fn stream_sse(
     if !hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")) {
         hdrs.push(("Accept".to_string(), "text/event-stream".to_string()));
     }
-    conn.stream.write_all(&build_request(method, &host, &path, &hdrs, body)?).map_err(|e| e.to_string())?;
+    conn.stream.write_all(&build_request(method, &host, &path, &hdrs, body, false)?).map_err(|e| e.to_string())?;
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -604,7 +895,7 @@ mod tests {
         raw.extend_from_slice(&binario);
         assert_eq!(parse_response(&raw).unwrap().1, binario);
         assert_eq!(parse_response_full(&raw).unwrap().2, binario);
-        let pedido = build_request("POST", "h", "/up", &[], Some(&binario)).unwrap();
+        let pedido = build_request("POST", "h", "/up", &[], Some(&binario), false).unwrap();
         assert!(pedido.ends_with(&binario), "o corpo do pedido também vai em bytes");
         let cabecalho = String::from_utf8_lossy(&pedido[..pedido.len() - binario.len()]).to_string();
         assert!(cabecalho.contains(&format!("Content-Length: {}\r\n", binario.len())), "{cabecalho}");
@@ -613,14 +904,14 @@ mod tests {
     #[test]
     fn build_request_sobrepoe_e_default() {
         // sem cabeçalhos → defaults (Host/Connection/User-Agent); com corpo → Content-Length.
-        let r = build_request("POST", "h", "/x", &[("Content-Type".into(), "application/json".into())], Some(b"ab")).unwrap();
+        let r = build_request("POST", "h", "/x", &[("Content-Type".into(), "application/json".into())], Some(b"ab"), false).unwrap();
         let r = String::from_utf8(r).unwrap();
         assert!(r.starts_with("POST /x HTTP/1.1\r\n"));
         assert!(r.contains("Host: h\r\n") && r.contains("User-Agent: ayize\r\n"));
         assert!(r.contains("Content-Length: 2\r\n") && r.contains("Content-Type: application/json\r\n"));
         assert!(r.ends_with("\r\nab"));
         // User-Agent personalizado SUBSTITUI o default (não duplica).
-        let r2 = String::from_utf8(build_request("GET", "h", "/", &[("User-Agent".into(), "meu/1".into())], None).unwrap()).unwrap();
+        let r2 = String::from_utf8(build_request("GET", "h", "/", &[("User-Agent".into(), "meu/1".into())], None, false).unwrap()).unwrap();
         assert!(r2.contains("User-Agent: meu/1\r\n") && !r2.contains("User-Agent: ayize"));
     }
 
@@ -628,10 +919,10 @@ mod tests {
     fn recusa_injecao_crlf() {
         // regressão (auditoria 2026-12): cabeçalhos/URL com CRLF injectavam linhas no pedido.
         let inj = vec![("X-A".to_string(), "1\r\nX-Injetado: sim".to_string())];
-        assert!(build_request("GET", "h", "/", &inj, None).is_err());
+        assert!(build_request("GET", "h", "/", &inj, None, false).is_err());
         let bad_name = vec![("X A:".to_string(), "1".to_string())];
-        assert!(build_request("GET", "h", "/", &bad_name, None).is_err());
-        assert!(build_request("GET /x HTTP/1.1\r\n", "h", "/", &[], None).is_err());
+        assert!(build_request("GET", "h", "/", &bad_name, None, false).is_err());
+        assert!(build_request("GET /x HTTP/1.1\r\n", "h", "/", &[], None, false).is_err());
         assert!(parse_url("http://h/a b HTTP/1.1\r\nX: 1\r\n").is_err());
         assert!(parse_url("http://h\r\nX: 1/").is_err());
         let err = request_full("GET", "http://8.8.8.8/", &inj, None, &crate::netsec::Limits::default()).unwrap_err();
@@ -738,3 +1029,190 @@ mod tests {
         assert_eq!(s.handle(&nope).status, 404);
     }
 }
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Um servidor HTTP mínimo no loopback que conta as ligações aceites. `respond(n)` dá a
+    /// resposta crua ao n-ésimo pedido (contado no total); `close_after` fecha a ligação
+    /// depois de cada resposta sem o dizer (como um servidor que fecha uma ligação parada).
+    fn servidor(respond: fn(usize, &str) -> Vec<u8>, close_after: bool) -> (u16, Arc<AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let conns = Arc::new(AtomicUsize::new(0));
+        let c = conns.clone();
+        let pedidos = Arc::new(AtomicUsize::new(0));
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(s) = s else { return };
+                c.fetch_add(1, Ordering::SeqCst);
+                let p = pedidos.clone();
+                std::thread::spawn(move || {
+                    let mut w = s.try_clone().unwrap();
+                    let mut r = std::io::BufReader::new(s);
+                    loop {
+                        let mut first = String::new();
+                        if r.read_line(&mut first).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let method = first.split_whitespace().next().unwrap_or("").to_string();
+                        let mut len = 0usize;
+                        loop {
+                            let mut h = String::new();
+                            if r.read_line(&mut h).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if h == "\r\n" {
+                                break;
+                            }
+                            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                                len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        let mut body = vec![0u8; len];
+                        let _ = std::io::Read::read_exact(&mut r, &mut body);
+                        let n = p.fetch_add(1, Ordering::SeqCst);
+                        let out = respond(n, &method);
+                        if out.is_empty() || w.write_all(&out).is_err() {
+                            return; // resposta vazia = fechar sem responder
+                        }
+                        if close_after {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, conns)
+    }
+
+    fn local() -> crate::netsec::Limits {
+        crate::netsec::Limits {
+            allow_hosts: vec![crate::netsec::parse_allow_host("127.0.0.1").unwrap()],
+            ..Default::default()
+        }
+    }
+
+    fn ok(n: usize, _m: &str) -> Vec<u8> {
+        let b = format!("r{n}");
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes()
+    }
+
+    #[test]
+    fn pedidos_seguidos_reutilizam_a_ligacao() {
+        let (port, conns) = servidor(ok, false);
+        let url = format!("http://127.0.0.1:{port}/");
+        for i in 0..3 {
+            let (st, _, b) = request_full("GET", &url, &[], None, &local()).unwrap();
+            assert_eq!((st, b), (200, format!("r{i}").into_bytes()));
+        }
+        assert_eq!(conns.load(Ordering::SeqCst), 1, "os 3 pedidos foram pela mesma ligação");
+    }
+
+    #[test]
+    fn chunked_e_head_acabam_sem_esperar_pelo_fecho() {
+        fn resp(_n: usize, m: &str) -> Vec<u8> {
+            if m == "HEAD" {
+                // Content-Length do corpo que um GET teria — não há corpo a seguir
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".to_vec()
+            } else {
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\nX-T: 1\r\n\r\n".to_vec()
+            }
+        }
+        let (port, conns) = servidor(resp, false);
+        let url = format!("http://127.0.0.1:{port}/");
+        let t0 = Instant::now();
+        assert_eq!(request_full("GET", &url, &[], None, &local()).unwrap().2, b"abcde");
+        assert_eq!(request_full("HEAD", &url, &[], None, &local()).unwrap().2, b"");
+        assert_eq!(request_full("GET", &url, &[], None, &local()).unwrap().2, b"abcde");
+        assert!(t0.elapsed() < Duration::from_secs(5), "não esperou pelo timeout de leitura: {:?}", t0.elapsed());
+        assert_eq!(conns.load(Ordering::SeqCst), 1);
+    }
+
+    /// O servidor fecha cada ligação depois de responder, sem `Connection: close`: o pedido
+    /// seguinte não pode falhar — a ligação morta é detectada (ou repetida) e abre-se outra.
+    #[test]
+    fn ligacao_fechada_pelo_servidor_nao_falha_o_pedido() {
+        let (port, conns) = servidor(ok, true);
+        let url = format!("http://127.0.0.1:{port}/");
+        for _ in 0..3 {
+            assert_eq!(request_full("GET", &url, &[], None, &local()).unwrap().0, 200);
+            std::thread::sleep(Duration::from_millis(20)); // deixa o FIN chegar
+        }
+        assert_eq!(conns.load(Ordering::SeqCst), 3);
+    }
+
+    /// O servidor lê o 2.º pedido e fecha sem responder (a corrida em que fecha a ligação
+    /// parada no instante em que o pedido chega): um GET repete numa ligação nova; um POST
+    /// não se repete às cegas e dá erro.
+    #[test]
+    fn repete_so_os_idempotentes_quando_a_ligacao_reutilizada_morre() {
+        fn resp(n: usize, m: &str) -> Vec<u8> {
+            if n == 1 {
+                return Vec::new();
+            }
+            ok(n, m)
+        }
+        let (port, conns) = servidor(resp, false);
+        let url = format!("http://127.0.0.1:{port}/");
+        request_full("GET", &url, &[], None, &local()).unwrap();
+        assert_eq!(request_full("GET", &url, &[], None, &local()).unwrap().2, b"r2");
+        assert_eq!(conns.load(Ordering::SeqCst), 2);
+
+        fn resp_post(n: usize, m: &str) -> Vec<u8> {
+            if n == 1 {
+                return Vec::new();
+            }
+            ok(n, m)
+        }
+        let (port, conns) = servidor(resp_post, false);
+        let url = format!("http://127.0.0.1:{port}/");
+        request_full("POST", &url, &[], Some(b"a"), &local()).unwrap();
+        assert!(request_full("POST", &url, &[], Some(b"b"), &local()).is_err(), "um POST não se repete");
+        assert_eq!(conns.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn connection_close_nao_volta_ao_pool() {
+        fn resp(n: usize, _m: &str) -> Vec<u8> {
+            format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nr{n}").into_bytes()
+        }
+        let (port, conns) = servidor(resp, false);
+        let url = format!("http://127.0.0.1:{port}/");
+        request_full("GET", &url, &[], None, &local()).unwrap();
+        request_full("GET", &url, &[], None, &local()).unwrap();
+        assert_eq!(conns.load(Ordering::SeqCst), 2);
+        // e o cliente que pede `Connection: close` também não reutiliza
+        let (port, conns) = servidor(ok, false);
+        let url = format!("http://127.0.0.1:{port}/");
+        let close = [("Connection".to_string(), "close".to_string())];
+        request_full("GET", &url, &close, None, &local()).unwrap();
+        request_full("GET", &url, &close, None, &local()).unwrap();
+        assert_eq!(conns.load(Ordering::SeqCst), 2);
+    }
+
+    /// Uma ligação a um IP interno, aberta COM `allow_hosts`, não serve um pedido SEM essa
+    /// excepção: o pool não é uma porta das traseiras para o SSRF.
+    #[test]
+    fn pool_respeita_a_regra_do_ssrf() {
+        let (port, conns) = servidor(ok, false);
+        let url = format!("http://127.0.0.1:{port}/");
+        request_full("GET", &url, &[], None, &local()).unwrap();
+        let e = request_full("GET", &url, &[], None, &crate::netsec::Limits::default()).unwrap_err();
+        assert!(e.contains("blocked") || e.contains("allow_hosts"), "{e}");
+        // com a excepção, a ligação parada continua lá e serve
+        request_full("GET", &url, &[], None, &local()).unwrap();
+        assert_eq!(conns.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn configuracao_tls_e_carregada_uma_vez() {
+        let a = client_config().unwrap();
+        let b = client_config().unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+    }
+}
+
