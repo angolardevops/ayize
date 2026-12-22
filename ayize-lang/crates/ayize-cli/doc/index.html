@@ -134,6 +134,7 @@
     <a href="#text">text</a>
     <a href="#collections">collections</a>
     <a href="#deque">deque / heap</a>
+    <a href="#objstore">objstore / s3://</a>
     <a href="#iter">iter / func</a>
     <a href="#hash">hash</a>
     <a href="#stats">stats</a>
@@ -1616,7 +1617,7 @@ do primeiro lote; um lote seguinte pode trazer <code>int</code> numa coluna <cod
 lote</strong>: se uma coluna pode ter lotes só com números e outros com texto, fixa-a com
 <code>dtype:</code>. Um erro de leitura (ficheiro corrompido, linha mal formada) pára o terminal com
 o código e a linha ou o lote onde aconteceu, como o <code>read_parquet</code>.
-<code>s3://</code> ainda não existe (AEP-0035 F4).</p>
+O <code>path</code> também pode ser <code>s3://</code> (ver <a href="#objstore">objstore</a>).</p>
 <p><strong><code>where:</code> no <code>scan_parquet</code>.</strong> Um Parquet guarda o mínimo e o
 máximo de cada coluna em cada <em>row group</em> (um bloco de linhas; o <code>sink_parquet</code>
 faz um a cada <code>row_group_rows</code>, por omissão 1 048 576). Com
@@ -2555,6 +2556,43 @@ fn main() {
     print(collections.most_common(["a", "b", "a"], 1)) // [("a", 2)]
 }</code></pre>
 
+<!-- ───── objstore ───── -->
+<h3 id="objstore" class="mod-h">objstore / s3:// <span class="badge util">util</span></h3>
+<p>Armazenamento de objectos compatível com S3. Os <code>data.scan_*</code> e
+<code>data.sink_*</code> aceitam <code>s3://bucket/chave</code> no lugar do caminho (com
+<code>*</code>/<code>?</code> no último componente, nos <code>scan_*</code>), e o
+<code>objstore</code> lista e copia objectos.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; list[map]</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
+  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; int</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
+  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; int</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
+</table>
+<p><strong>Configuração:</strong> só pelo ambiente. <code>AWS_ACCESS_KEY_ID</code> e
+<code>AWS_SECRET_ACCESS_KEY</code> são obrigatórias; <code>AWS_SESSION_TOKEN</code> é opcional;
+<code>AWS_REGION</code> (ou <code>AWS_DEFAULT_REGION</code>) é <code>us-east-1</code> por omissão.
+<code>AWS_ENDPOINT_URL</code> aponta para outro servidor (MinIO, R2…), com o bucket no caminho, e
+esse host fica autorizado mesmo que seja interno. Não há IAM, STS nem perfis de
+<code>~/.aws</code>.</p>
+<p><strong>O que se lê.</strong> Tudo é lido por intervalos: um <code>scan_parquet</code> pede o
+<em>footer</em> e depois só as colunas de <code>columns:</code> e os row groups que o
+<code>where:</code> não exclui. Um objecto que muda enquanto se lê é um erro, em vez de uma mistura
+de duas versões. <strong>O que se escreve:</strong> um <code>sink_*</code> escreve primeiro num
+temporário local e envia-o no fim, por isso precisa de espaço em disco e, durante o envio, de
+memória para o ficheiro inteiro; se falhar a meio, não envia nada. Os erros do servidor são
+<code>E0536</code>, com o código e a mensagem do S3.</p>
+<pre><code class="language-ayize">import data
+import objstore
+
+fn main() {
+    // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY e AWS_REGION no ambiente
+    let n = data.sink_csv([data.from_cols({"id": [1, 2, 3]})], "s3://meu-bucket/ids/a.csv")
+    print(n)                                                    // 3
+    print(objstore.list("s3://meu-bucket/ids/").map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
+    print(data.scan_csv("s3://meu-bucket/ids/*.csv")
+        .map(fn(df) =&gt; df.col("id").sum())
+        .reduce(fn(a, b) =&gt; a + b))                             // 6.0
+}</code></pre>
 <!-- ───── deque / heap ───── -->
 <h3 id="deque" class="mod-h">deque / heap <span class="badge util">util</span></h3>
 <p><code>deque</code> é uma fila de duas pontas: <code>push</code>/<code>pop</code> em O(1) na frente e atrás
