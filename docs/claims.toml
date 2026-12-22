@@ -11,7 +11,7 @@
 # Relações: better (IC 95 % todo abaixo do da referência), not_worse (sem pior significativo),
 # ratio_le (mediana Ayize ÷ mediana referência ≤ ratio). Em tempo e RSS, menos é melhor.
 #
-# Fora de propósito: nenhuma afirmação sobre o interpretador (está 80–500× atrás em CPU) nem sobre
+# Fora de propósito: nenhuma afirmação de CPU sobre o interpretador (está 80–500× atrás) nem sobre
 # o `tensor` (comparação assimétrica: kernel nativo contra laços ingénuos).
 
 [[claim]]
@@ -151,3 +151,54 @@ impl = "ayize-aot"
 against = "go"
 metric = "time"
 relation = "not_worse"
+
+# ── Rede: `http.serve` (interpretador) contra Go `net/http` ──────────────────
+# Servidor HTTP "hello" com keep-alive, gerador de carga na mesma máquina.
+# O RSS é o do servidor. O débito da Ayize está ABAIXO do Go (0,37–0,53×); a afirmação de débito
+# é um chão contra regressões, não uma vantagem.
+
+[[claim]]
+id = "net-hello-c32-rss-vs-go"
+text = "Com 32 ligações keep-alive, o servidor `http.serve` usa menos memória (pico de RSS) do que o `net/http` do Go."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-net.json"
+workload = "http-hello@keepalive:32"
+impl = "ayize-interp"
+against = "go"
+metric = "rss"
+relation = "better"
+
+[[claim]]
+id = "net-hello-c256-rss-vs-go"
+text = "Com 256 ligações keep-alive, o servidor `http.serve` usa menos memória (pico de RSS) do que o `net/http` do Go."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-net.json"
+workload = "http-hello@keepalive:256"
+impl = "ayize-interp"
+against = "go"
+metric = "rss"
+relation = "better"
+
+[[claim]]
+id = "net-hello-c32-rps-floor-vs-go"
+text = "Com 32 ligações keep-alive, o `http.serve` serve pelo menos 0,3× os pedidos por segundo do `net/http` do Go (chão contra regressões)."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-net.json"
+workload = "http-hello@keepalive:32"
+impl = "ayize-interp"
+against = "go"
+metric = "rps"
+relation = "ratio_ge"
+ratio = 0.3
+
+[[claim]]
+id = "net-hello-c256-rps-floor-vs-go"
+text = "Com 256 ligações keep-alive, o `http.serve` serve pelo menos 0,3× os pedidos por segundo do `net/http` do Go (chão contra regressões)."
+platform = "macos-aarch64"
+results = "docs/language-engineering/benchmarks/results/2026-12-22-m5pro-net.json"
+workload = "http-hello@keepalive:256"
+impl = "ayize-interp"
+against = "go"
+metric = "rps"
+relation = "ratio_ge"
+ratio = 0.3

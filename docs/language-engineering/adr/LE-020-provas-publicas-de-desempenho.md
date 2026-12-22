@@ -91,9 +91,11 @@ que é o que dá valor a uma afirmação verdadeira.
 - `ayize bench compare` e `ayize bench claims` (`ayize-cli/src/bench_compare.rs`), a suite em
   `benchmarks/suite.toml` e o job `claims` na CI.
 - Primeira corrida e 12 afirmações verificadas: [resultados §8](../AYIZE_BENCHMARK_RESULTS.md).
+- Suite `net` (servidor HTTP `hello`, keep-alive com c=32 e c=256) e 4 afirmações de rede:
+  [resultados §8.1](../AYIZE_BENCHMARK_RESULTS.md).
 - Ainda falta:
-  - a suite `net` (o `run_net.sh` existe, mas não está no runner);
   - a suite `io`;
+  - mais workloads de rede (corpo grande, cliente lento, TLS);
   - o tecto do Rust (tokio/hyper) nos workloads de rede;
   - o painel público (ponto 5);
   - a reprodução em ±10 % numa segunda máquina.

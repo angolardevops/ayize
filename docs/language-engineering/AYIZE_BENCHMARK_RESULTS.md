@@ -107,6 +107,7 @@ Reprodução: `benchmarks/net/run_net.sh` + `summarize.py`.
 | keep-alive, c=256 (p99) | 69 ms | 5,3 ms | 4,2 ms |
 | RSS do servidor | 18,5 MiB | até 32,5 MiB | até 8,2 MiB |
 
+Esta ronda é anterior ao keep-alive do `http.serve`; a medição depois dele está no [§8.1](#81-rede---suite-net).
 Não há tokio/hyper nesta linha de base (dependências externas); entram no
 [LE-020](adr/LE-020-provas-publicas-de-desempenho.md) como tecto do Rust.
 
@@ -166,6 +167,35 @@ sobre o binário AOT de `fib`, `loop` e `floats`:
 - tempo não pior do que o do Go (0,94–1,01×, empates).
 
 Não há afirmações sobre o interpretador nem sobre o `tensor`, que é uma comparação assimétrica.
+
+### 8.1 Rede (`--suite net`)
+
+10 rondas × 5 s por servidor e modo, com um servidor fresco em cada ronda e 1 s de aquecimento.
+O gerador de carga é Go e corre na mesma máquina. Zero erros em todas as medições. O binário
+`ayize` é o release sem jit. Dados:
+[`results/2026-12-22-m5pro-net.json`](benchmarks/results/2026-12-22-m5pro-net.json).
+
+| | Ayize `http.serve` | Go `net/http` | Rust std |
+|---|---:|---:|---:|
+| keep-alive, c=32: req/s (mediana [IC 95 %]) | 58 039 [48 964–65 812] | 109 050 [101 066–111 496] | 137 676 [133 119–144 218] |
+| keep-alive, c=32: p99 | 1,0 ms | 0,8 ms | 0,4 ms |
+| keep-alive, c=32: RSS do servidor | 17,5 MiB | 25,0 MiB | 2,7 MiB |
+| keep-alive, c=256: req/s (mediana [IC 95 %]) | 54 483 [35 145–57 837] | 148 559 [144 753–152 062] | 144 893 [142 424–148 104] |
+| keep-alive, c=256: p99 | 8,2 ms | 4,5 ms | 3,1 ms |
+| keep-alive, c=256: RSS do servidor | 27,5 MiB | 31,6 MiB | 8,2 MiB |
+
+- **Keep-alive duplicou o débito.** Depois da [#494](https://github.com/angolardevops/ayize/pull/494),
+  o `http.serve` passou de ≈ 27 000 req/s sem keep-alive ([§7](#7-rede-http-hello)) para ≈ 54 000 a
+  58 000 req/s.
+- **Continua atrás.** Fica a 0,53× do Go com c=32 e a 0,37× com c=256, e a 0,38–0,42× do Rust std.
+  O p99 com c=256 é 1,8× o do Go.
+- **O IC da Ayize com c=256 é largo** (35 000 a 58 000 req/s). Algumas rondas caem muito, o que
+  merece investigação: provavelmente é o escalonador com 256 OS-threads em espera.
+- **Memória.** O servidor usa menos memória do que o Go (0,70× com c=32 e 0,87× com c=256), mas
+  muito mais do que o Rust std (≈ 3,4–6,5×).
+
+**Afirmações verificadas:** 4. O RSS é menor do que o do Go nos dois modos, e o débito é pelo menos
+0,3× o do Go. Esta segunda é um chão contra regressões, não uma vantagem.
 
 ## 6. Reprodução
 

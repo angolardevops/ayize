@@ -327,12 +327,12 @@ na Ayize e nas referências Rust e Go, compiladas a partir das fontes do reposit
 pessoa reproduz na sua máquina.
 
 ```
-Usage: ayize bench compare [--suite cpu,conc|all] [--against rust,go] [--workloads a,b] [--rounds N] [--dir D] [--out F]
+Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go] [--workloads a,b] [--rounds N] [--dir D] [--out F]
 ```
 
 | Flag | Efeito |
 |---|---|
-| `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn) ou `all`; por omissão todas |
+| `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn), `net` (servidor HTTP `hello`) ou `all`; por omissão todas |
 | `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas |
 | `--workloads` | só estes workloads |
 | `--rounds N` | rondas por implementação (por omissão 10; mínimo 3) |
@@ -348,6 +348,14 @@ se não forem, ou se um programa sair com erro, a medição é marcada inválida
 A variante `ayize-aot` só existe num build com `--features jit`; sem ela, o relatório diz que a
 saltou e porquê. Falta `rustc` ou `go`: o comando diz o que instalar ou que referência retirar.
 
+**Suite `net`.** Em cada ronda, cada servidor arranca de novo numa porta livre e tem de responder
+`200 hello` antes de receber carga. Depois leva 1 s de aquecimento e os segundos definidos na
+`suite.toml` de carga medida, em cada modo `keepalive:<ligações>`. O gerador de carga é o mesmo
+para todos: Go, só com a biblioteca padrão, na mesma máquina. Mede pedidos por segundo (mais é
+melhor), p50 e p99 de latência e o pico de RSS do servidor. Uma ronda com erros (ligação, timeout
+ou estado ≠ 200) torna a medição inválida. A referência Rust é só a std, com uma thread por
+ligação, e não o tecto do Rust (tokio/hyper).
+
 ### `bench claims`
 
 Verifica as afirmações de desempenho de [`docs/claims.toml`](claims.toml) contra os JSON de
@@ -358,11 +366,13 @@ faz a CI falhar até ser re-medida ou retirada da documentação.
 
 ```console
 $ ayize bench claims
-PASS A2-aot-fib-rss-vs-go — better: rss ayize-aot … vs go …
+PASS aot-fib-rss-vs-go — better: rss ayize-aot … vs go …
 ```
 
 Relações: `better` (o IC da Ayize fica todo abaixo do da referência), `not_worse` (os IC
-sobrepõem-se ou a Ayize é melhor) e `ratio_le` (mediana da Ayize ÷ mediana da referência ≤ `ratio`).
+sobrepõem-se ou a Ayize é melhor), `ratio_le` e `ratio_ge` (mediana da Ayize ÷ mediana da
+referência ≤ ou ≥ `ratio`). Métricas: `time` e `rss` (CPU), e `rps`, `p50_us`, `p99_us` e `rss`
+(rede). Em `rps` mais é melhor; nas outras, menos.
 
 ### `repl`
 
