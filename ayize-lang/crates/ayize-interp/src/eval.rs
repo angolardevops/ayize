@@ -2108,11 +2108,7 @@ fn exec_compound_assign(
     }
 }
 
-/// `a in b` ≡ `b.contains(a)` — reproduz o despacho EXACTO de método (listas/strings/
-/// mapas/sets, objectos opacos com `contains`, e métodos `contains` de `type`). Avalia
-/// ambos os lados UMA vez e despacha directamente pelo tipo do contentor — sem reconstruir
-/// um `Expr::Call` sintético a cada avaliação (o nó `BinOp::In` fica só para o round-trip
-/// do formatter). `#[inline(never)]` para não engordar o frame de `eval_expr`.
+/// `b[a..c]` sobre `bytes`. `#[inline(never)]` para não engordar o frame de `eval_expr`.
 #[inline(never)]
 fn index_bytes_range(
     b: &crate::bytes::Bytes,
@@ -2129,6 +2125,11 @@ fn index_bytes_range(
     crate::bytes::index_range(b, a, z, inclusive).map_err(native_err)
 }
 
+/// `a in b` ≡ `b.contains(a)` — reproduz o despacho EXACTO de método (listas/strings/
+/// mapas/sets, objectos opacos com `contains`, e métodos `contains` de `type`). Avalia
+/// ambos os lados UMA vez e despacha directamente pelo tipo do contentor — sem reconstruir
+/// um `Expr::Call` sintético a cada avaliação (o nó `BinOp::In` fica só para o round-trip
+/// do formatter). `#[inline(never)]` para não engordar o frame de `eval_expr`.
 #[inline(never)]
 fn eval_in(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
     // Ordem de avaliação idêntica a `right.contains(left)`: primeiro o receptor, depois o

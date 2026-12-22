@@ -859,6 +859,18 @@ agregações `sum/mean/min/max/count() -> Result`.
 `sort(by, desc?)`, `head(n?)`, `dropna()`, `fillna(value)`, `rename(from, to)`,
 `with_column(name, left, op, right)`, e `collect() -> Result<Frame>` (executa).
 
+### `objstore`
+Objectos em armazenamento compatível com S3. Os `data.scan_*`/`data.sink_*` aceitam os mesmos URLs
+`s3://bucket/chave` no lugar do caminho. Configura-se pelo ambiente: `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` (omissão `us-east-1`) e
+`AWS_ENDPOINT_URL` (MinIO, R2…). Sem IAM/STS nem multipart.
+
+| Função | Descrição |
+|---|---|
+| `objstore.list("s3://bucket/prefixo") -> list[map]` | `{url, key, size}` de cada objecto, por ordem de chave |
+| `objstore.download("s3://bucket/chave", caminho) -> int` | copia para um ficheiro, 8 MiB de cada vez; devolve os bytes |
+| `objstore.upload(caminho, "s3://bucket/chave") -> int` | envia num só `PUT` (até 5 GB, lido para memória); devolve os bytes |
+
 ### `dataset`
 Carrega dados de treino de ficheiros. Todas devolvem **`Result`**.
 

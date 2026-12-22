@@ -5,21 +5,24 @@
 //! `batch_rows` linhas), e um *sink* escreve-os à medida que chegam, por isso a memória fica
 //! limitada pelo lote e não pelo ficheiro.
 //!
-//! Este módulo tem o que não depende do Arrow: a expansão de um *glob* local, o CSV e a fonte que
+//! Este módulo tem o que não depende do Arrow: a expansão de um *glob* (local ou `s3://`), o CSV e a fonte que
 //! encadeia vários ficheiros. O Parquet e o Arrow IPC estão no `arrow_io` (feature `parquet`).
 //!
 //! Escolhas:
 //! - **CSV: tipos por lote.** Cada lote infere os tipos das colunas como um `read_csv` desse
 //!   pedaço. Para tipos estáveis entre lotes, passa `dtype:` (ou `infer: false`).
 //! - **Escrita atómica.** Um sink escreve num ficheiro temporário ao lado do destino e só o renomeia
-//!   no fim. Um erro a meio deixa o destino como estava, nunca meio escrito.
+//!   no fim. Um erro a meio deixa o destino como estava, nunca meio escrito. Num destino `s3://` o
+//!   temporário é local e envia-se no fim.
 
 use crate::codes::{err, Code};
 use crate::frame::{CsvOptions, Frame};
+use crate::s3;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Linhas por lote quando o programa não diz.
 pub const DEFAULT_BATCH_ROWS: usize = 65_536;
@@ -76,6 +79,74 @@ pub fn expand_glob(path: &str) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+/// Onde está um ficheiro de um scan.
+#[derive(Clone, Debug)]
+pub enum Loc {
+    Local(PathBuf),
+    S3(Arc<s3::Client>, s3::S3Url),
+}
+
+impl std::fmt::Display for Loc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Loc::Local(p) => write!(f, "{}", p.display()),
+            Loc::S3(_, u) => write!(f, "{u}"),
+        }
+    }
+}
+
+impl From<&PathBuf> for Loc {
+    fn from(p: &PathBuf) -> Loc {
+        Loc::Local(p.clone())
+    }
+}
+
+impl From<&Loc> for Loc {
+    fn from(l: &Loc) -> Loc {
+        l.clone()
+    }
+}
+
+/// Os ficheiros de `path`, local ([`expand_glob`]) ou `s3://` (as mesmas regras: curingas só no
+/// último componente da chave, ordem alfabética, nenhum objecto é erro).
+pub fn expand(path: &str) -> Result<Vec<Loc>, String> {
+    if !s3::is_s3(path) {
+        return Ok(expand_glob(path)?.into_iter().map(Loc::Local).collect());
+    }
+    let url = s3::parse_url(path)?;
+    let client = Arc::new(s3::Client::from_env()?);
+    let (dir, name) = match url.key.rfind('/') {
+        Some(i) => url.key.split_at(i + 1),
+        None => ("", url.key.as_str()),
+    };
+    if dir.contains(['*', '?']) {
+        return Err(err(
+            Code::E0534,
+            format!("scan: wildcards are only supported in the file name, not in directories: `{path}`"),
+        ));
+    }
+    let Some(w) = name.find(['*', '?']) else {
+        return Ok(vec![Loc::S3(client, url)]);
+    };
+    let pat: Vec<char> = name.chars().collect();
+    let prefix = s3::S3Url { bucket: url.bucket.clone(), key: format!("{dir}{}", &name[..w]) };
+    let out: Vec<Loc> = client
+        .list(&prefix)?
+        .into_iter()
+        .filter(|o| {
+            o.key.strip_prefix(dir).is_some_and(|n| {
+                // Um `/` no resto é um "subdirectório": o `*` não o atravessa, como num glob local.
+                !n.is_empty() && !n.contains('/') && wildcard_match(&pat, &n.chars().collect::<Vec<_>>())
+            })
+        })
+        .map(|o| Loc::S3(client.clone(), s3::S3Url { bucket: url.bucket.clone(), key: o.key }))
+        .collect();
+    if out.is_empty() {
+        return Err(err(Code::E0536, format!("scan: no files match `{path}`")));
+    }
+    Ok(out)
+}
+
 // ── fontes de lotes ──────────────────────────────────────────────────────────
 
 /// Uma fonte de lotes: `Ok(None)` quando acabou.
@@ -83,18 +154,18 @@ pub trait FrameSource {
     fn next_frame(&mut self) -> Result<Option<Frame>, String>;
 }
 
-type Opener = Box<dyn FnMut(&Path) -> Result<Box<dyn FrameSource>, String>>;
+type Opener = Box<dyn FnMut(&Loc) -> Result<Box<dyn FrameSource>, String>>;
 
 /// Encadeia os ficheiros de um glob: abre cada um só quando o anterior acaba.
 pub struct MultiFile {
-    paths: VecDeque<PathBuf>,
+    paths: VecDeque<Loc>,
     cur: Option<Box<dyn FrameSource>>,
     open: Opener,
 }
 
 impl MultiFile {
     pub fn new(path: &str, open: Opener) -> Result<MultiFile, String> {
-        let paths: VecDeque<PathBuf> = expand_glob(path)?.into();
+        let paths: VecDeque<Loc> = expand(path)?.into();
         let mut m = MultiFile { paths, cur: None, open };
         // O primeiro ficheiro abre já: um erro de abertura (ficheiro corrompido, coluna que não
         // existe) aparece na chamada a `scan_*`, não no primeiro lote.
@@ -197,7 +268,7 @@ impl<R: BufRead> CsvRecords<R> {
 
 /// `data.scan_csv`: lotes de no máximo `batch_rows` registos de um ficheiro CSV com cabeçalho.
 pub struct CsvScan {
-    records: CsvRecords<BufReader<File>>,
+    records: CsvRecords<BufReader<Box<dyn Read>>>,
     header: Vec<String>,
     opts: CsvOptions,
     columns: Option<Vec<String>>,
@@ -207,24 +278,29 @@ pub struct CsvScan {
 
 impl CsvScan {
     pub fn open(
-        path: &Path,
+        loc: impl Into<Loc>,
         opts: CsvOptions,
         columns: Option<Vec<String>>,
         batch_rows: usize,
     ) -> Result<CsvScan, String> {
-        let f = File::open(path)
-            .map_err(|e| err(Code::E0536, format!("scan_csv: could not open '{}': {e}", path.display())))?;
+        let loc = loc.into();
+        let f: Box<dyn Read> = match &loc {
+            Loc::Local(p) => Box::new(
+                File::open(p).map_err(|e| err(Code::E0536, format!("scan_csv: could not open '{loc}': {e}")))?,
+            ),
+            Loc::S3(c, u) => Box::new(s3::S3Object::open(c.clone(), u.clone())?.reader(0)),
+        };
         let mut records = CsvRecords::new(BufReader::with_capacity(1 << 16, f));
         let header = match records.next_record()? {
             Some((_, h)) => h,
-            None => return Err(err(Code::E0563, format!("scan_csv: '{}' is empty (no header row)", path.display()))),
+            None => return Err(err(Code::E0563, format!("scan_csv: '{loc}' is empty (no header row)"))),
         };
         if let Some(cols) = &columns {
             for c in cols {
                 if !header.contains(c) {
                     return Err(err(
                         Code::E0533,
-                        format!("scan_csv: no column `{c}` in '{}' (columns: {})", path.display(), header.join(", ")),
+                        format!("scan_csv: no column `{c}` in '{loc}' (columns: {})", header.join(", ")),
                     ));
                 }
             }
@@ -272,20 +348,53 @@ impl FrameSource for CsvScan {
 pub struct TempTarget {
     tmp: PathBuf,
     dest: PathBuf,
+    /// Um destino `s3://`: o temporário é local, e o `commit` envia-o.
+    remote: Option<(s3::Client, s3::S3Url)>,
     done: bool,
 }
 
 impl TempTarget {
     pub fn create(dest: &str) -> Result<(TempTarget, File), String> {
+        if s3::is_s3(dest) {
+            return TempTarget::create_remote(dest);
+        }
         let dest = PathBuf::from(dest);
         let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = dest.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
         let f = File::create(&tmp)
             .map_err(|e| err(Code::E0536, format!("sink: could not create '{}': {e}", dest.display())))?;
-        Ok((TempTarget { tmp, dest, done: false }, f))
+        Ok((TempTarget { tmp, dest, remote: None, done: false }, f))
+    }
+
+    fn create_remote(dest: &str) -> Result<(TempTarget, File), String> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let url = s3::parse_url(dest)?;
+        s3::need_key(&url)?;
+        // As credenciais verificam-se já, não depois de escrever tudo.
+        let client = s3::Client::from_env()?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = std::env::temp_dir().join(format!("ayize-sink-{}-{nanos}-{n}", std::process::id()));
+        // O directório temporário é partilhado: `create_new` recusa um ficheiro (ou link) já lá posto,
+        // e só o dono lê os dados.
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let f = o
+            .open(&tmp)
+            .map_err(|e| err(Code::E0536, format!("sink: could not create '{}' for '{dest}': {e}", tmp.display())))?;
+        Ok((TempTarget { tmp, dest: PathBuf::from(dest), remote: Some((client, url)), done: false }, f))
     }
 
     pub fn commit(mut self) -> Result<(), String> {
+        if let Some((client, url)) = &self.remote {
+            client.upload(&self.tmp, url)?;
+            return Ok(()); // o `Drop` apaga o temporário
+        }
         std::fs::rename(&self.tmp, &self.dest)
             .map_err(|e| err(Code::E0536, format!("sink: could not write '{}': {e}", self.dest.display())))?;
         self.done = true;
