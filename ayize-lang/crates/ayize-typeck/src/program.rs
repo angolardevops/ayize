@@ -599,7 +599,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(v, names);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -960,7 +960,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
                 assigns_expr(v, acc);
             }
         }
-        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 

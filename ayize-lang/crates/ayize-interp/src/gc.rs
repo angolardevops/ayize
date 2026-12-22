@@ -398,7 +398,7 @@ fn is_container_object(type_name: &str, data: &Rc<dyn std::any::Any>) -> bool {
 pub fn may_cycle(v: &Value) -> bool {
     match v {
         // O caso quente (`i = i + 1`): resolvido sem descer ao `key_of`.
-        Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Nil => false,
+        Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Bytes(_) | Value::Nil => false,
         Value::List(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.iter())),
         Value::Set(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.iter())),
         Value::Map(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.values())),

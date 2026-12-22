@@ -2,6 +2,7 @@
 use crate::codes::{err, Code};
 
 pub mod codes;
+pub mod bytes;
 pub mod conc;
 pub(crate) mod ds;
 pub mod env;
@@ -305,7 +306,8 @@ fn ayize_bytes(args: &[Value]) -> Result<Value, String> {
 fn ayize_from_bytes(args: &[Value]) -> Result<Value, String> {
     let xs = match args.first() {
         Some(Value::List(xs)) => xs,
-        Some(other) => return Err(format!("{}: from_bytes expects a byte list, got {}", Code::E0545.as_str(), value::type_name(other))),
+        Some(Value::Bytes(b)) => return bytes::method(b, "to_str", &[]),
+        Some(other) => return Err(format!("{}: from_bytes expects bytes or a byte list, got {}", Code::E0545.as_str(), value::type_name(other))),
         None => return Err(err(Code::E0545, "from_bytes is missing an argument")),
     };
     let mut bytes = Vec::with_capacity(xs.borrow().len());
@@ -326,9 +328,10 @@ fn ayize_len(args: &[Value]) -> Result<Value, String> {
         Some(Value::List(xs)) => Ok(Value::Int(xs.borrow().len() as i64)),
         Some(Value::Tuple(xs)) => Ok(Value::Int(xs.len() as i64)),
         Some(Value::Str(s)) => Ok(Value::Int(s.chars().count() as i64)),
+        Some(Value::Bytes(b)) => Ok(Value::Int(b.len() as i64)),
         Some(Value::Map(m)) => Ok(Value::Int(m.borrow().len() as i64)),
         Some(Value::Set(s)) => Ok(Value::Int(s.borrow().len() as i64)),
-        Some(other) => Err(format!("{}: len expects a list, string, tuple, map or set, got {}", Code::E0545.as_str(),
+        Some(other) => Err(format!("{}: len expects a list, string, bytes, tuple, map or set, got {}", Code::E0545.as_str(),
             value::type_name(other)
         )),
         None => Err(err(Code::E0545, "len is missing an argument")),

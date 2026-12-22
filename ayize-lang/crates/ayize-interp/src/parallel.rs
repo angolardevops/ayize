@@ -32,6 +32,7 @@ pub(crate) enum SendValue {
     Float(f64),
     Bool(bool),
     Str(String),
+    Bytes(crate::bytes::Bytes),
     Nil,
     List(Vec<SendValue>),
     Set(Vec<SendValue>),
@@ -257,6 +258,7 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         Value::Float(f) => SendValue::Float(*f),
         Value::Bool(b) => SendValue::Bool(*b),
         Value::Str(s) => SendValue::Str((**s).clone()),
+        Value::Bytes(b) => SendValue::Bytes(b.clone()),
         Value::Nil => SendValue::Nil,
         Value::List(xs) => SendValue::List(vec_to_send(&xs.borrow(), visiting)?),
         Value::Set(xs) => SendValue::Set(vec_to_send(xs.borrow().as_slice(), visiting)?),
@@ -377,6 +379,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
         SendValue::Float(f) => Value::Float(*f),
         SendValue::Bool(b) => Value::Bool(*b),
         SendValue::Str(s) => Value::Str(Rc::new(s.clone())),
+        SendValue::Bytes(b) => Value::Bytes(b.clone()),
         SendValue::Nil => Value::Nil,
         SendValue::List(xs) => Value::List(rc_cell(xs.iter().map(from_send).collect())),
         SendValue::Set(xs) => Value::Set(Rc::new(std::cell::RefCell::new(xs.iter().map(from_send).collect()))),
@@ -806,7 +809,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
 
 fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
     match e {
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Range { start, end, .. } => {
             walk_expr(start, bound, fa);
             walk_expr(end, bound, fa);

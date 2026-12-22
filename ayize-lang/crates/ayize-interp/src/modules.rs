@@ -16,7 +16,7 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Os nomes de todos os módulos *builtin* da stdlib (a base de `ayize doc`).
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
-    "bpe", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
+    "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
     "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
@@ -415,6 +415,10 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
+        "bytes" => Some(module(
+            "bytes",
+            &[("from", crate::bytes::bytes_from), ("read", crate::bytes::bytes_read), ("builder", crate::bytes::bytes_builder)],
+        )),
         "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
         "objstore" => Some(module(
             "objstore",
@@ -662,6 +666,9 @@ fn call_method_inner(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "BytesBuilder" => {
+            data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
+        }
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
         "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {
             let track = (method.starts_with("push") || method.starts_with("extend"))
@@ -1181,9 +1188,10 @@ fn crypto_token_hex(args: &[Value]) -> Result<Value, String> {
 
 // ── hash (SHA-256) ───────────────────────────────────────────────────────────
 
-/// Converte um argumento de bytes (lista de inteiros `0..=255`) num `Vec<u8>`.
-fn as_bytes(v: Option<&Value>) -> Result<Vec<u8>, String> {
+/// Um argumento de bytes: `bytes` (emprestado, sem cópia) ou uma lista de inteiros `0..=255`.
+pub(crate) fn as_bytes(v: Option<&Value>) -> Result<std::borrow::Cow<'_, [u8]>, String> {
     match v {
+        Some(Value::Bytes(b)) => Ok(std::borrow::Cow::Borrowed(b)),
         Some(Value::List(xs)) => {
             let mut out = Vec::with_capacity(xs.borrow().len());
             for item in xs.borrow().iter() {
@@ -1193,10 +1201,10 @@ fn as_bytes(v: Option<&Value>) -> Result<Vec<u8>, String> {
                 }
                 out.push(n as u8);
             }
-            Ok(out)
+            Ok(out.into())
         }
-        Some(other) => Err(format!("{}: expected a byte list, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
-        None => Err(crate::codes::err(Code::E0531, "expected a byte list argument")),
+        Some(other) => Err(format!("{}: expected bytes or a list of ints 0..=255, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
+        None => Err(crate::codes::err(Code::E0531, "expected a bytes argument")),
     }
 }
 
@@ -2258,6 +2266,12 @@ pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
         Value::Map(m) => Json::Object(
             m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
         ),
+        Value::Bytes(_) => {
+            return Err(crate::codes::err(
+                Code::E0535,
+                "bytes cannot be serialized to JSON (convert them first: b.base64(), b.hex() or b.to_str()?)",
+            ))
+        }
         other => return Err(format!("{}: {} cannot be serialized to JSON", Code::E0535.as_str(), crate::value::type_name(other))),
     })
 }
@@ -3127,7 +3141,7 @@ fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
                     ))
                 }
             },
-            "bytes" => o.body = Some(as_bytes(Some(v)).map_err(|e| format!("http.{fname}: opts.bytes: {e}"))?),
+            "bytes" => o.body = Some(as_bytes(Some(v)).map_err(|e| format!("http.{fname}: opts.bytes: {e}"))?.into_owned()),
             "timeout_ms" => match v {
                 Value::Int(ms) if *ms >= 1 => {
                     o.limits.connect_timeout_ms = *ms as u64;
@@ -3222,8 +3236,8 @@ fn http_post(args: &[Value]) -> Result<Value, String> {
             o.body = Some(b.as_bytes().to_vec());
             with_content_type(&mut o, "application/json");
         }
-        Some(Value::List(_)) => {
-            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.post: {e}"))?);
+        Some(Value::List(_) | Value::Bytes(_)) => {
+            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.post: {e}"))?.into_owned());
             with_content_type(&mut o, "application/octet-stream");
         }
         _ => return Err(crate::codes::err(Code::E0531, "http.post expects (url, body: string or bytes, opts?)")),
@@ -3249,8 +3263,8 @@ fn http_put(args: &[Value]) -> Result<Value, String> {
             o.body = Some(b.as_bytes().to_vec());
             with_content_type(&mut o, "application/json");
         }
-        Some(Value::List(_)) => {
-            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.put: {e}"))?);
+        Some(Value::List(_) | Value::Bytes(_)) => {
+            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.put: {e}"))?.into_owned());
             with_content_type(&mut o, "application/octet-stream");
         }
         _ => return Err(crate::codes::err(Code::E0531, "http.put expects (url, body: string or bytes, opts?)")),
@@ -5323,6 +5337,7 @@ pub(super) fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Ce
         Value::Int(n) => Cell::Int(*n),
         Value::Float(f) => Cell::Float(*f),
         Value::Str(s) => Cell::Text((**s).clone()),
+        Value::Bytes(b) => Cell::Blob(b.to_vec()),
         Value::List(xs) => {
             let mut bytes = Vec::new();
             for item in xs.borrow().iter() {
@@ -5340,7 +5355,7 @@ pub(super) fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Ce
         }
         other => {
             return Err(format!(
-                "{}: sqlite bind parameter must be a scalar (int/float/bool/string/nil) or a byte list, got {}",
+                "{}: sqlite bind parameter must be a scalar (int/float/bool/string/nil), bytes or a byte list, got {}",
                 Code::E0531.as_str(),
                 crate::value::type_name(other)
             ))
@@ -5762,6 +5777,7 @@ pub(super) fn pg_value_to_cell(v: &Value) -> Result<ayize_stdlib::sql_wire::Cell
         Value::Int(n) => Cell::Int(*n),
         Value::Float(f) => Cell::Float(*f),
         Value::Str(s) => Cell::Text((**s).clone()),
+        Value::Bytes(b) => Cell::Bytes(b.to_vec()),
         Value::List(xs) => {
             let mut bytes = Vec::with_capacity(xs.borrow().len());
             for item in xs.borrow().iter() {

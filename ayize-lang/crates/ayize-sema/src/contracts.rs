@@ -110,7 +110,7 @@ pub fn check_contracts(prog: &Program) -> Vec<Diagnostic> {
 /// Nomes de tipo embutidos que um parâmetro de tipo não pode sombrear (`fn f<int>`
 /// tornaria `x: int` num genérico — ilegível, e quase sempre um engano).
 const BUILTIN_TYPES: &[&str] = &[
-    "int", "float", "string", "str", "char", "bool", "nil", "list", "map", "dict", "set", "tuple", "fn",
+    "int", "float", "string", "str", "bytes", "char", "bool", "nil", "list", "map", "dict", "set", "tuple", "fn",
     "function", "Result", "tensor", "chan",
 ];
 

@@ -277,7 +277,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0427` | import circular de um módulo | quebra o ciclo de imports |
 | `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |
 | `E0501` | divisão ou resto por zero | valida o divisor |
-| `E0502` | índice fora do alcance (lista/tuplo/string) | testa o índice / usa `.get(i)` |
+| `E0502` | índice fora do alcance (lista/tuplo/string/bytes) | testa o índice / usa `.get(i)` |
 | `E0503` | índice de mapa não é uma string | usa uma chave string |
 | `E0504` | não dá para desempacotar nesse nº de nomes | iguala a aridade do destructuring |
 | `E0505` | a condição (de `if`/`while`) não é um booleano | usa uma expressão `bool` |

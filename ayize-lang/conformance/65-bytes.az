@@ -1,0 +1,71 @@
+// O tipo `bytes` (LE-021, AEP-0041): bytes imutáveis e compactos, com fatias sem cópia.
+//
+// - Literal `b"..."`, só ASCII e escapes (`\xNN` para o resto); sem interpolação.
+// - `b[i]` é um inteiro; `b[a..c]` é uma fatia, estrita (E0502 fora dos limites).
+//   `b.slice(a, c)` satura, como nas listas e nas strings.
+// - `to_str()` é um `Result`: UTF-8 estrito, sem substituir bytes inválidos.
+// - A stdlib aceita `bytes` onde aceita uma lista de inteiros 0..=255.
+// - Atravessa canais e workers sem copiar o buffer.
+import bytes
+import encoding
+import hash
+import iter
+import parallel
+
+fn soma(b: bytes) -> int {
+    let mut t = 0
+    for x in b {
+        t = t + x
+    }
+    return t
+}
+
+fn envia(c, b) {
+    c <- b
+}
+
+fn main() {
+    let b = b"GET /\r\n\x00\xff"
+    print(b)
+    print(b.len(), len(b), b[0], b[-1], b"".is_empty())
+
+    // fatias
+    print(b[0..3], b[4..=4], b[9..9], b[0..5][4..5])
+    print(b.slice(5, 100), b.slice(0, 3).copy())
+
+    // comparar, concatenar, ordenar
+    print(b[0..3] == b"GET", b"GET" == "GET", b"a" + b"\n", b"a" < b"b")
+    print([b"b", b"", b"ab"].sort())
+    print(set{b"a", b"b"}.contains(b"ab"[0..1]))
+
+    // texto
+    let ola = "olá".to_bytes()
+    print(ola, ola.to_str()?, ola[0..3].to_str())
+    print(b.hex(), b.base64(), ola.to_list())
+
+    // procurar
+    print(b.index_of(b"\r\n"), b.index_of(255), b.index_of(b"zz"), b.contains(b"T /"))
+    print(71 in b, b.starts_with(b"GET"), b.ends_with(b"GET"))
+
+    // iterar
+    print(soma(b"abc"), [x + 1 for x in b"abc"], iter.from(b"abc").take(2).collect())
+
+    // construir
+    let w = bytes.builder()
+    w.push(1)
+    w.extend(b"ab")
+    w.extend("ç")
+    w.extend([9, 8])
+    print(w.len(), w.build(), w.len())
+    print(bytes.from([1, 2, 3]), bytes.from("x"), bytes.read("/nao/existe").is_err())
+
+    // stdlib: o mesmo resultado que com a lista
+    print(hash.sha256_hex(b"abc") == hash.sha256_hex("abc".bytes()))
+    print(encoding.base64_encode(b"\x00\xff"), from_bytes(b"ok")?)
+
+    // canais e workers
+    let c = chan(1)
+    spawn envia(c, b[0..3])
+    print(<-c)
+    print(parallel.map([b"ab", b"abc"], fn(x) { return x.len() }))
+}

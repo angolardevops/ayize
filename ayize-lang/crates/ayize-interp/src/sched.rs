@@ -114,6 +114,7 @@ pub enum OwnedValue {
     Float(f64),
     Bool(bool),
     Str(String),
+    Bytes(crate::bytes::Bytes),
     List(Vec<OwnedValue>),
     Tuple(Vec<OwnedValue>),
     Map(Vec<(String, OwnedValue)>),

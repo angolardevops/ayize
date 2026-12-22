@@ -313,6 +313,7 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Int(n) => Ok(Value::Int(*n)),
         Expr::Float(f) => Ok(Value::Float(*f)),
         Expr::Str(s) => Ok(Value::Str(Rc::new(s.clone()))),
+        Expr::Bytes(b) => Ok(crate::bytes::value(b.clone())),
         Expr::Interp(parts) => {
             use ayize_parser::ast::InterpPart;
             let mut out = String::new();
@@ -498,6 +499,9 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
         }
         Expr::Index { base, index } => {
             let b = eval_expr(base, env)?;
+            if let (Value::Bytes(bs), Expr::Range { start, end, inclusive }) = (&b, index.as_ref()) {
+                return index_bytes_range(bs, start, end, *inclusive, env);
+            }
             let i = eval_expr(index, env)?;
             match (&b, &i) {
                 (Value::List(xs), Value::Int(idx)) => {
@@ -526,6 +530,12 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
                         )),
                     }
                 }
+                (Value::Bytes(bs), Value::Int(idx)) => match norm_index(*idx, bs.len()) {
+                    Some(i) => Ok(Value::Int(bs[i] as i64)),
+                    None => Err(rt(Code::E0502,
+                        format!("index {idx} out of range: the bytes have {} elements", bs.len()),
+                    )),
+                },
                 (Value::Map(m), Value::Str(key)) => {
                     let map = m.borrow();
                     match map.get(key.as_str()) {
@@ -542,12 +552,12 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
                         type_name(other)
                     ),
                 )),
-                (Value::List(_) | Value::Tuple(_), other) => Err(rt(Code::E0503,
+                (Value::List(_) | Value::Tuple(_) | Value::Bytes(_), other) => Err(rt(Code::E0503,
                     format!("index must be an integer, but it is {}", type_name(other)),
                 )),
                 (other, _) => Err(rt(Code::E0503,
                     format!(
-                        "only a list, tuple, map or string can be indexed, but this is {}",
+                        "only a list, tuple, map, string or bytes can be indexed, but this is {}",
                         type_name(other)
                     ),
                 )),
@@ -922,6 +932,7 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
             Value::Tuple(xs) => Some(Ok(Value::Int(xs.len() as i64))),
             Value::Str(s) => Some(Ok(Value::Int(s.chars().count() as i64))),
             Value::Map(m) => Some(Ok(Value::Int(m.borrow().len() as i64))),
+            Value::Bytes(b) => Some(Ok(Value::Int(b.len() as i64))),
             _ => None,
         };
     }
@@ -935,6 +946,7 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
         Value::Set(_) => SET_HEAVY.contains(&name),
         Value::Str(_) => STR_HEAVY.contains(&name),
         Value::Map(_) => MAP_HEAVY.contains(&name),
+        Value::Bytes(_) => crate::bytes::HEAVY.contains(&name),
         _ => false,
     };
     let run = || -> Option<EvalResult<Value>> {
@@ -959,9 +971,12 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
         if let Value::Map(m) = recv {
             return Some(map_method(m, name, args));
         }
+        if let Value::Bytes(b) = recv {
+            return Some(crate::bytes::method(b, name, args).map_err(native_err));
+        }
         None
     };
-    if matches!(recv, Value::List(_) | Value::Set(_) | Value::Str(_) | Value::Map(_)) {
+    if matches!(recv, Value::List(_) | Value::Set(_) | Value::Str(_) | Value::Map(_) | Value::Bytes(_)) {
         if heavy {
             let mut inputs: Vec<&Value> = vec![recv];
             inputs.extend(args.iter());
@@ -997,6 +1012,7 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
         (Value::Int(x), Value::Float(y)) => (*x as f64).partial_cmp(y),
         (Value::Float(x), Value::Int(y)) => x.partial_cmp(&(*y as f64)),
         (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
+        (Value::Bytes(x), Value::Bytes(y)) => Some(x[..].cmp(&y[..])),
         _ => None,
     }
 }
@@ -1108,13 +1124,14 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             items.reverse();
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
-        // `sort()` → nova lista ordenada (lista toda de números OU toda de strings).
+        // `sort()` → nova lista ordenada (lista toda de números, de strings ou de bytes).
         "sort" => {
             let mut items: Vec<Value> = xs.borrow().clone();
             let all_num = items.iter().all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
             let all_str = items.iter().all(|v| matches!(v, Value::Str(_)));
-            if !all_num && !all_str {
-                return Err(rt(Code::E0546, "`sort` needs a list of all-numbers or all-strings"));
+            let all_bytes = items.iter().all(|v| matches!(v, Value::Bytes(_)));
+            if !all_num && !all_str && !all_bytes {
+                return Err(rt(Code::E0546, "`sort` needs a list of all-numbers, all-strings or all-bytes"));
             }
             items.sort_by(|a, b| sort_cmp(a, b, false));
             Ok(Value::List(Rc::new(RefCell::new(items))))
@@ -1503,6 +1520,7 @@ fn str_arg(args: &[Value], i: usize, method: &str) -> EvalResult<String> {
 fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
     let s_val = |x: String| Ok(Value::Str(Rc::new(x)));
     match name {
+        "to_bytes" => Ok(crate::bytes::value(s.as_bytes().to_vec())),
         "bytes" => Ok(Value::List(Rc::new(RefCell::new(
             s.bytes().map(|b| Value::Int(b as i64)).collect(),
         )))),
@@ -2090,6 +2108,23 @@ fn exec_compound_assign(
     }
 }
 
+/// `b[a..c]` sobre `bytes`. `#[inline(never)]` para não engordar o frame de `eval_expr`.
+#[inline(never)]
+fn index_bytes_range(
+    b: &crate::bytes::Bytes,
+    start: &Expr,
+    end: &Expr,
+    inclusive: bool,
+    env: &Env,
+) -> EvalResult<Value> {
+    let int = |e: &Expr| match eval_expr(e, env)? {
+        Value::Int(n) => Ok(n),
+        other => Err(rt(Code::E0503, format!("slice bounds must be integers, got {}", type_name(&other)))),
+    };
+    let (a, z) = (int(start)?, int(end)?);
+    crate::bytes::index_range(b, a, z, inclusive).map_err(native_err)
+}
+
 /// `a in b` ≡ `b.contains(a)` — reproduz o despacho EXACTO de método (listas/strings/
 /// mapas/sets, objectos opacos com `contains`, e métodos `contains` de `type`). Avalia
 /// ambos os lados UMA vez e despacha directamente pelo tipo do contentor — sem reconstruir
@@ -2533,6 +2568,20 @@ fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult
         }
         return Ok(None);
     }
+    // Caso 2c — `bytes`: um inteiro por volta, sem materializar a lista.
+    if let Value::Bytes(b) = &iterable {
+        for x in b.iter() {
+            crate::conc::maybe_yield().map_err(native_err)?;
+            let scope = child(env);
+            bind_vars(&scope, vars, Value::Int(*x as i64))?;
+            match exec_block(body, &scope)? {
+                Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
+                Flow::Break => break,
+                Flow::Continue | Flow::Normal => {}
+            }
+        }
+        return Ok(None);
+    }
     // Caso 3 — lista → elementos; mapa → a chave (1 var) ou o par `(chave, valor)`.
     let items: Vec<Value> = match iterable {
         Value::List(xs) => xs.borrow().clone(),
@@ -2558,7 +2607,7 @@ fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult
         }
         other => {
             return Err(rt(Code::E0504,
-                format!("`for` only iterates over lists, maps, sets, deques and iterators, but this is {}", type_name(&other)),
+                format!("`for` only iterates over lists, maps, sets, bytes, deques and iterators, but this is {}", type_name(&other)),
             ))
         }
     };
@@ -2784,9 +2833,10 @@ fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
         Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect()),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect()),
         Value::Set(s) => Ok(s.borrow().to_vec()),
+        Value::Bytes(b) => Ok(b.iter().map(|x| Value::Int(*x as i64)).collect()),
         other => Err(rt(
             Code::E0504,
-            format!("comprehension iterates lists, maps, strings, sets or ranges, not {}", type_name(&other)),
+            format!("comprehension iterates lists, maps, strings, bytes, sets or ranges, not {}", type_name(&other)),
         )),
     }
 }
@@ -2870,6 +2920,15 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         (Float(a), Int(b)) => float_binop(op, *a, *b as f64),
         (Bool(a), Bool(b)) => bool_binop(op, *a, *b),
         (Str(a), Str(b)) => str_binop(op, a, b),
+        (Bytes(a), Bytes(b)) if matches!(op, BinOp::Add | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) => {
+            Ok(match op {
+                BinOp::Add => crate::bytes::value([&a[..], &b[..]].concat()),
+                BinOp::Lt => Bool(a[..] < b[..]),
+                BinOp::Gt => Bool(a[..] > b[..]),
+                BinOp::Le => Bool(a[..] <= b[..]),
+                _ => Bool(a[..] >= b[..]),
+            })
+        }
         // Tensores e Vars: `@` (matmul) e `+`/`-`/`*`/`/` (elemento-a-elemento com
         // broadcasting) despacham para tensor_binop. Var → autograd (diferenciável);
         // Tensor → linalg. Antes só @ e + existiam (accept-but-crash no resto).

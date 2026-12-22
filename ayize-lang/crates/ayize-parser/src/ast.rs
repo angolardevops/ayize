@@ -138,6 +138,8 @@ pub enum Expr {
     Int(i64),
     Float(f64),
     Str(String),
+    /// `b"..."`: um literal de `bytes`, já com os escapes resolvidos.
+    Bytes(Vec<u8>),
     Bool(bool),
     /// O literal `nil` — o valor de um opcional ausente. O seu tipo é `?T`
     /// (Optional de uma variável fresca); nunca unifica com um tipo concreto não-opcional.
@@ -771,4 +773,21 @@ pub struct Function {
     /// de cada tarefa copiar a árvore (AEP-0029).
     pub body: Arc<Block>,
     pub doc: Option<String>,
+}
+
+/// O interior de um literal `b"..."` que dá estes bytes (o inverso do parser).
+pub fn escape_bytes(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len());
+    for &c in b {
+        match c {
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            b'\r' => out.push_str("\\r"),
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            0x20..=0x7e => out.push(c as char),
+            _ => out.push_str(&format!("\\x{c:02x}")),
+        }
+    }
+    out
 }
