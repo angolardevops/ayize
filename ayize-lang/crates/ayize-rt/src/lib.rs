@@ -84,7 +84,7 @@
 
 use std::alloc::{alloc, dealloc, Layout};
 use std::io::Write;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 /// Carimbo de ABI deste build do runtime (auditoria M2): versão + hash das fontes (`build.rs`).
 /// O compilador AOT, ligado ao rlib do MESMO build, só aceita ligar uma `libayize_rt.a` que contenha
@@ -3258,6 +3258,110 @@ pub extern "C" fn ayize_rt_print_bool(b: i8) {
 /// aridade/tipo/rede surgia como "overflow"). Para evitar deriva do catálogo (que vive no
 /// `ayize-stdlib`, fora deste crate sem dependências), NÃO se duplica a mensagem aqui: aponta-se ao
 /// `ayize run` e a `docs/ERRORS.md` para o texto autoritativo. Ver AEP-0019 §erros.
+/// Mensagem do pânico interno no AOT (LE-006, B6). Igual em espírito ao E0500 do driver.
+pub const PANIC_MSG: &str =
+    "runtime error [E0500]: internal runtime error (this is a bug; please report). \
+     Run with `ayize run` to see whether the interpreter reports it as a regular error.";
+
+/// Fronteira de pânico do executável AOT (LE-006, ponto 3). Chamada pela `main` C gerada,
+/// antes de qualquer código `.az`.
+///
+/// PORQUÊ: as ~135 funções `extern "C"` do runtime são chamadas a partir de código LLVM. Um
+/// pânico de Rust não pode desenrolar através dessa fronteira: o processo abortava com SIGABRT
+/// (exit 134) e a mensagem interna do Rust. O hook corre ANTES do desenrolar, imprime um erro
+/// com código e sai com 1, como o interpretador (`[E0500] internal … error`). `catch_unwind`
+/// em cada função seria mais caro no caminho quente e não acrescenta nada: o AOT é
+/// single-threaded e não há nada a recuperar depois de um bug do runtime.
+#[no_mangle]
+pub extern "C" fn ayize_rt_init() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|_| {
+            eprintln!("{PANIC_MSG}");
+            std::process::exit(1);
+        }));
+        // Endereço de um local desta frame: a `main` C chama-nos logo no início, por isso
+        // está a poucos bytes da base da pilha da thread principal.
+        let marker = 0u8;
+        let base = std::ptr::addr_of!(marker) as u64;
+        AYIZE_RT_STACK_FLOOR.store(stack_floor(base), Ordering::Relaxed);
+    });
+}
+
+/// Fim (endereço mais baixo) da pilha da thread principal, para a guarda de recursão do AOT
+/// (LE-006, B3). O prólogo de cada função gerada calcula `frameaddress(0) - FLOOR` e chama
+/// [`ayize_rt_stack_overflow`] se o resultado (sem sinal) for menor do que
+/// [`STACK_GUARD_ZONE`]: a frame está no último MiB da pilha principal. Fica a 0 (guarda
+/// desligada) até `ayize_rt_init` correr: o JIT não o chama nem emite a verificação.
+///
+/// PORQUÊ uma ZONA e não um limite (`sp < limite`): o código compilado também corre noutras
+/// threads (as closures do `parallel.map` correm nos workers). As pilhas dessas threads estão
+/// noutra parte do espaço de endereços (em Linux, abaixo da principal), e um `sp < limite`
+/// disparava aí um E0522 falso. Só uma frame da pilha principal cai na zona.
+///
+/// PORQUÊ assim (e não um contador de profundidade): é o que o Go faz no prólogo, uma `load`, uma
+/// subtracção e uma comparação por chamada, sem incremento/decremento, e protege a pilha real.
+/// Limite conhecido: uma frame maior do que a zona (1 MiB) salta-a e chega ao fim da pilha; as
+/// frames do AOT são pequenas.
+#[no_mangle]
+pub static AYIZE_RT_STACK_FLOOR: AtomicU64 = AtomicU64::new(0);
+
+/// Tamanho da zona de guarda no fim da pilha principal. Também é a folga para o código que corre
+/// DEPOIS da última verificação (o runtime, a ponte da stdlib, o `eprintln!` do erro). O
+/// compilador usa esta constante na verificação que emite.
+pub const STACK_GUARD_ZONE: u64 = 1 << 20;
+
+/// Fim da pilha principal a partir da base e do `RLIMIT_STACK`; 0 (guarda desligada) se o
+/// tamanho for desconhecido ou pequeno de mais para a zona.
+fn stack_floor(base: u64) -> u64 {
+    let size = main_stack_size();
+    if size < 4 * STACK_GUARD_ZONE {
+        return 0;
+    }
+    base.saturating_sub(size)
+}
+
+/// Tamanho da pilha da thread principal (`RLIMIT_STACK`). Sem limite ou desconhecido: 8 MiB,
+/// o valor por omissão em Linux e macOS (conservador: a guarda dispara mais cedo, nunca tarde).
+#[cfg(unix)]
+fn main_stack_size() -> u64 {
+    #[repr(C)]
+    struct Rlimit {
+        cur: u64,
+        max: u64,
+    }
+    extern "C" {
+        fn getrlimit(resource: i32, rlim: *mut Rlimit) -> i32;
+    }
+    const RLIMIT_STACK: i32 = 3; // igual em Linux e macOS
+    const DEFAULT: u64 = 8 << 20;
+    let mut r = Rlimit { cur: 0, max: 0 };
+    // SAFETY: `getrlimit` só escreve na struct que lhe passamos, com o layout C de `rlimit`
+    // (dois `rlim_t` de 64 bits em Linux e macOS de 64 bits).
+    let ok = unsafe { getrlimit(RLIMIT_STACK, &mut r) } == 0;
+    if !ok || r.cur == 0 || r.cur == u64::MAX || r.cur > (1 << 40) {
+        DEFAULT
+    } else {
+        r.cur
+    }
+}
+
+#[cfg(not(unix))]
+fn main_stack_size() -> u64 {
+    0 // sem informação fiável: `stack_limit_below` dá 0 e a guarda fica desligada
+}
+
+/// Chamada pelo prólogo gerado quando a pilha passa o limite: o mesmo código que o
+/// interpretador (E0522), exit 1, em vez de SIGSEGV.
+#[no_mangle]
+pub extern "C" fn ayize_rt_stack_overflow() -> ! {
+    eprintln!(
+        "runtime error [E0522]: recursion too deep: the native stack limit was reached. \
+         Run with `ayize run` for the traceback (the interpreter stops at depth 10000)."
+    );
+    std::process::exit(1);
+}
+
 #[no_mangle]
 pub extern "C" fn ayize_rt_abort_error(code: i64) -> ! {
     if code > 0 {
@@ -3277,6 +3381,37 @@ pub extern "C" fn ayize_rt_abort_error(code: i64) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LE-006 (B6): um pânico depois de `ayize_rt_init` sai com `[E0500]` e exit 1, nunca
+    /// SIGABRT nem a mensagem interna do Rust. Corre num processo filho (o próprio binário de
+    /// testes, filtrado para `panic_boundary_child`), porque o hook termina o processo.
+    #[test]
+    fn panic_boundary_e0500_exit_1() {
+        let exe = std::env::current_exe().expect("test exe");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", "tests::panic_boundary_child", "--nocapture", "--test-threads=1"])
+            .env("AYIZE_RT_PANIC_CHILD", "1")
+            .output()
+            .expect("run child");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "exit (não SIGABRT): {:?}\n{stderr}", out.status);
+        assert!(stderr.contains("[E0500]"), "stderr: {stderr}");
+        assert!(!stderr.contains("panicked at"), "vazou a mensagem interna: {stderr}");
+    }
+
+    /// Filho de `panic_boundary_e0500_exit_1`; sem a variável de ambiente não faz nada.
+    #[test]
+    fn panic_boundary_child() {
+        if std::env::var_os("AYIZE_RT_PANIC_CHILD").is_none() {
+            return;
+        }
+        ayize_rt_init();
+        // Simula um bug do runtime atrás da fronteira `extern "C"`.
+        extern "C" fn bug() {
+            panic!("bug simulado no runtime");
+        }
+        bug();
+    }
 
     /// Mutex que SERIALIZA os testes de leak. O contador `LIVE` é global ao processo; os
     /// testes de leak lêem `base`/`after` à volta de um bloco que aloca/liberta. Como o

@@ -1,0 +1,83 @@
+// Propagação local de tipos (AEP-0039 F1): um `let x = e` sem anotação fica com o tipo
+// de `e` quando esse tipo é conhecido — um literal, uma chamada a uma função com
+// retorno anotado (genérica incluída), um construtor de struct ou enum, ou um operador
+// sobre operandos conhecidos. O resto continua `dyn`, como antes.
+//
+// Este ficheiro mostra o que CONTINUA a correr sem avisos: o typeck só usa os tipos
+// propagados onde o runtime falharia de certeza. Os casos rejeitados (`a + "x"` com
+// `let a = 1`, o aviso W0024) estão em `conformance/neg/61-tipos-locais-*.az`.
+
+struct Ponto { x: int, y: int }
+
+enum Forma {
+    Circulo(float)
+    Vazio
+}
+
+fn dobro(n: int) -> int {
+    return n * 2
+}
+
+fn id<T>(x: T) -> T {
+    return x
+}
+
+fn area(f: Forma) -> float {
+    return match f {
+        Circulo(r) => 3.0 * r * r
+        Vazio => 0.0
+    }
+}
+
+fn norma(p: Ponto) -> int {
+    return p.x * p.x + p.y * p.y
+}
+
+fn main() {
+    // Literais, chamadas anotadas, genéricos instanciados e operadores.
+    let a = 1
+    let nome = "ayize"
+    let d = dobro(a)
+    let i = id(41) + a
+    let s = nome + "-" + "lang"
+    print(a, d, i, s)
+
+    // `int` e `float` misturam-se como no runtime (o `int` alarga).
+    let taxa = 0.5
+    let custo = a * taxa
+    let limite: float = d
+    print(custo, limite, a < taxa)
+
+    // Construtores: o tipo nominal segue para as chamadas anotadas.
+    let p = Ponto { x: 3, y: 4 }
+    let c = Circulo(1.0)
+    let v = Vazio
+    print(norma(p), area(c), area(v))
+
+    // `==` entre tipos diferentes é `false` em runtime, não um erro.
+    print(a == "1", p == nil, nome != 3)
+
+    // `let mut` reatribuído com o MESMO tipo mantém-no; `int` → `float` também serve.
+    let mut total = 0
+    total = 10
+    let mut media = 0
+    media = 2.5
+    print(total + 1, media)
+
+    // Uma reatribuição composta (`+=`) torna a variável `dyn` (sem aviso).
+    let mut n = 1
+    n += 1
+    print(n)
+
+    // Os ligadores (`for`, `match`, `if let`) sombreiam com `dyn`.
+    let x = 1
+    for x in ["a", "b"] {
+        print(x + "!")
+    }
+    print(x)
+
+    // Para mudar de tipo de propósito: `let mut ... : dyn`.
+    let mut estado: dyn = 0
+    estado = "pronto"
+    print(estado)
+}

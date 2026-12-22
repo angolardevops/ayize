@@ -40,9 +40,24 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help     Print help
-  -V, --version  Print version
+      --edition <EDITION>  Edição da linguagem (AEP-0038). Omissa: a do `Ayize.toml` do projecto (sem campo, a mais antiga suportada) ou, fora de um projecto, a mais recente
+  -h, --help               Print help
+  -V, --version            Print version
 ```
+
+**Edição** (`--edition`, [AEP-0038](aep/AEP-0038.md)). A flag é global (vale em qualquer
+subcomando, antes ou depois dele). Sem ela, um projecto usa o `edition` do seu
+`Ayize.toml` e, sem esse campo, a edição **mais antiga** suportada: actualizar a
+*toolchain* nunca muda o comportamento de um projecto. Um ficheiro solto, fora de um
+projecto, usa a **mais recente**. Uma edição desconhecida é um erro:
+
+```console
+$ ayize run --edition 2099 main.az
+ayize: unknown edition `2099` (supported: 2026)
+```
+
+Hoje só existe a edição `2026`; a flag e o campo preparam as quebras futuras, que só
+entram numa edição nova, com um aviso numa release anterior.
 
 **Descoberta do *entrypoint*.** Os comandos que aceitam um `[FICHEIRO]` opcional
 (`run`, `check`, `fmt`, `test`, `bench`, `lint`) descobrem o ficheiro a partir do
@@ -593,6 +608,20 @@ silencioso):
 $ ayize build --native uses_a_list.az
 ayize build --native: native build: this program uses features outside the compiled subset …
 ```
+
+**Erros no binário nativo.** Uma verificação de runtime que falha (overflow, divisão por zero,
+índice fora de limites, erro de tipo dinâmico) pára o programa nesse ponto com o código
+`E05xx` e exit 1, como o interpretador. Há mais dois casos:
+
+- **Recursão demasiado funda:** o binário sai com `[E0522]` e exit 1, em vez de *stack
+  overflow* (SIGSEGV). O limite é a pilha real da thread principal (`ulimit -s`, 8 MiB por
+  omissão, menos 1 MiB de folga), por isso a profundidade máxima depende do tamanho das
+  frames. Uma função escalar simples passa largamente os 10 000 níveis em que o interpretador
+  pára. A verificação custa uma comparação por chamada e não tem custo mensurável no `fib`.
+- **Erro interno do runtime** (um bug nosso): o binário sai com `[E0500]` e exit 1, em vez de
+  abortar com SIGABRT.
+
+Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
 
 Requer um build com a feature `jit` (LLVM 18). Sem ela, `--native` recusa de forma limpa.
 

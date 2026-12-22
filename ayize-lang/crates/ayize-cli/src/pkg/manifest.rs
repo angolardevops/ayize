@@ -19,7 +19,7 @@
 //! c = { path = "../local" }
 //!
 //! [workspace]
-//! members = ["pkgA", "pkgB"]   # opcional
+//! members = ["pkgA", "pkgB"]   # ainda NÃO implementado: emite W0023 (LE-011)
 //! ```
 
 use ayize_stdlib::json::Json;
@@ -56,10 +56,11 @@ pub struct Dependency {
 pub struct Manifest {
     pub name: String,
     pub version: String,
+    /// `edition = "2026"` (AEP-0038): validada no parse; `None` = a mais antiga suportada.
+    #[allow(dead_code)] // lida por `read_edition`, que não precisa do manifesto inteiro.
+    pub edition: Option<String>,
     // Metadados do pacote: parseados e validados, mas ainda não consumidos por todos
     // os comandos (ex.: `doc`/`publish` usarão description/authors no futuro).
-    #[allow(dead_code)]
-    pub edition: Option<String>,
     #[allow(dead_code)]
     pub license: Option<String>,
     #[allow(dead_code)]
@@ -74,7 +75,18 @@ pub struct Manifest {
     /// `[workspace] members` (vazio se não houver workspace).
     #[allow(dead_code)]
     pub workspace_members: Vec<String>,
+    /// `true` se o manifesto tem uma secção `[workspace]`. Os workspaces ainda NÃO estão
+    /// implementados: a secção é lida e não faz nada, por isso emite-se W0023 (LE-011).
+    pub has_workspace: bool,
 }
+
+/// W0023 (LE-011, ponto 4): `[workspace]` é lido e ignorado. Era uma promessa silenciosa;
+/// pela política do LE-015 passa a aviso nesta release e a erro na seguinte, até os
+/// workspaces existirem.
+pub const W0023_WORKSPACE: &str = "[W0023] warning: `[workspace]` in Ayize.toml is ignored: \
+workspaces are not implemented yet (members are not built, resolved or locked together)\n  \
+hint: remove the `[workspace]` section and build each member from its own directory; \
+this warning becomes an error in the next release";
 
 impl Manifest {
     /// Parseia o conteúdo de um `Ayize.toml`. Erro legível (inglês) se mal-formado.
@@ -92,6 +104,10 @@ impl Manifest {
 
         let entry = str_field(pkg, "entry");
         let lib = str_field(pkg, "lib");
+        let edition = str_field(pkg, "edition");
+        if let Some(e) = &edition {
+            ayize_sema::edition::Edition::parse(e).map_err(|m| format!("invalid Ayize.toml: {m}"))?;
+        }
 
         let authors = match pkg.get("authors") {
             Some(Json::Array(items)) => items
@@ -115,6 +131,7 @@ impl Manifest {
             _ => Vec::new(),
         };
 
+        let has_workspace = root.get("workspace").is_some();
         let workspace_members = match root.get("workspace").and_then(|w| w.get("members")) {
             Some(Json::Array(items)) => items
                 .iter()
@@ -129,7 +146,7 @@ impl Manifest {
         Ok(Manifest {
             name,
             version,
-            edition: str_field(pkg, "edition"),
+            edition,
             license: str_field(pkg, "license"),
             description: str_field(pkg, "description"),
             authors,
@@ -137,14 +154,41 @@ impl Manifest {
             lib,
             dependencies,
             workspace_members,
+            has_workspace,
         })
+    }
+
+    /// Avisos do manifesto, já formatados como os diagnósticos da CLI.
+    pub fn warnings(&self) -> Vec<&'static str> {
+        let mut w = Vec::new();
+        if self.has_workspace {
+            w.push(W0023_WORKSPACE);
+        }
+        w
     }
 
     /// Lê o manifesto de um ficheiro no disco.
     pub fn load(path: &std::path::Path) -> Result<Manifest, String> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        Manifest::parse(&content)
+        let m = Manifest::parse(&content)?;
+        // O mesmo manifesto é lido várias vezes por comando (resolução, build, run): avisa
+        // uma só vez por ficheiro e por processo.
+        static WARNED: std::sync::Mutex<Vec<std::path::PathBuf>> =
+            std::sync::Mutex::new(Vec::new());
+        let ws = m.warnings();
+        if !ws.is_empty() {
+            let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            if let Ok(mut seen) = WARNED.lock() {
+                if !seen.contains(&key) {
+                    seen.push(key);
+                    for w in ws {
+                        eprintln!("{}: {w}", path.display());
+                    }
+                }
+            }
+        }
+        Ok(m)
     }
 
     /// O ficheiro de entrada do pacote (entry para binário, lib para biblioteca).
@@ -163,6 +207,20 @@ impl Manifest {
     #[allow(dead_code)] // usado em testes; útil para futuros comandos.
     pub fn is_lib(&self) -> bool {
         self.lib.is_some() && self.entry.is_none()
+    }
+}
+
+/// A edição declarada num `Ayize.toml` (AEP-0038), sem exigir o resto do manifesto.
+/// `Ok(None)`: sem campo, ou um manifesto ilegível — os outros comandos já reportam isso, e a
+/// edição não deve partir um `ayize run x.az` que antes corria. `Err`: uma edição desconhecida.
+pub fn read_edition(path: &std::path::Path) -> Result<Option<ayize_sema::edition::Edition>, String> {
+    let Ok(content) = std::fs::read_to_string(path) else { return Ok(None) };
+    let Ok(root) = ayize_stdlib::toml::parse(&content) else { return Ok(None) };
+    match root.get("package").and_then(|p| str_field(p, "edition")) {
+        None => Ok(None),
+        Some(e) => ayize_sema::edition::Edition::parse(&e)
+            .map(Some)
+            .map_err(|m| format!("{}: {m}", path.display())),
     }
 }
 
@@ -215,6 +273,15 @@ fn parse_dep(name: &str, val: &Json) -> Result<Dependency, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edition_desconhecida_e_erro() {
+        let base = "[package]\nname = \"x\"\n";
+        assert!(Manifest::parse(&format!("{base}edition = \"2026\"\n")).is_ok());
+        assert_eq!(Manifest::parse(base).unwrap().edition, None);
+        let e = Manifest::parse(&format!("{base}edition = \"2099\"\n")).unwrap_err();
+        assert!(e.contains("unknown edition `2099`") && e.contains("supported: 2026"), "{e}");
+    }
+
     use super::*;
 
     #[test]
@@ -281,5 +348,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.workspace_members, vec!["a", "b"]);
+        // LE-011: a secção é lida mas não implementada — tem de avisar, nunca calar.
+        assert!(m.has_workspace);
+        assert_eq!(m.warnings(), vec![W0023_WORKSPACE]);
+        assert!(W0023_WORKSPACE.starts_with("[W0023] warning:"));
+    }
+
+    #[test]
+    fn sem_workspace_sem_aviso() {
+        let m = Manifest::parse("[package]\nname = \"x\"\nentry = \"m.az\"\n").unwrap();
+        assert!(!m.has_workspace);
+        assert!(m.warnings().is_empty());
+    }
+
+    #[test]
+    fn workspace_vazio_tambem_avisa() {
+        let m = Manifest::parse("[package]\nname = \"x\"\nentry = \"m.az\"\n\n[workspace]\n").unwrap();
+        assert!(m.has_workspace);
+        assert_eq!(m.warnings().len(), 1);
     }
 }

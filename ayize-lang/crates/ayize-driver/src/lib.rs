@@ -106,10 +106,13 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
     // `error_span` degrada honestamente para "sem posição" se não houver span real.
+    // Os `W…` do typeck (W0024, AEP-0039 F1) são avisos: não bloqueiam o `run`.
     for td in ayize_typeck::check_program(&prog) {
-        diags.push(match &td.span {
-            Some(sp) => Diagnostic::error_span(td.code, td.msg, sp),
-            None => Diagnostic::error(td.code, td.msg),
+        diags.push(match (&td.span, td.is_warning()) {
+            (Some(sp), false) => Diagnostic::error_span(td.code, td.msg, sp),
+            (Some(sp), true) => Diagnostic::warn_span(td.code, td.msg, sp),
+            (None, false) => Diagnostic::error(td.code, td.msg),
+            (None, true) => Diagnostic::warn(td.code, td.msg),
         });
     }
     Ok(diags)
@@ -252,6 +255,19 @@ pub fn run_benches(path: &str, iters: u32) -> Result<Vec<ayize_interp::BenchOutc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LE-006 (B6): um pânico interno no pipeline vira `Err` com `[E0500]` (o CLI imprime-o e
+    /// sai com 1), sem abortar o processo nem vazar `crates/...:linha`.
+    #[test]
+    fn panico_interno_vira_e0500() {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {})); // como o `main` do CLI
+        let r: Result<(), String> = on_big_stack("interpreter", || panic!("bug simulado"));
+        std::panic::set_hook(prev);
+        let e = r.expect_err("um pânico tem de virar Err");
+        assert!(e.starts_with("[E0500] internal interpreter error"), "veio: {e}");
+        assert!(!e.contains("bug simulado"), "vazou o detalhe interno: {e}");
+    }
 
     #[test]
     fn assert_e_ayize_test() {
