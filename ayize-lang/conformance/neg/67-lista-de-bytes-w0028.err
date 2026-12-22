@@ -1,0 +1,3 @@
+[W0028] warning: `s.bytes()` returns a list with one int per byte (about 50x the memory); use `s.to_bytes()`, which returns `bytes` (this becomes an error in a later edition)
+[W0028] warning: `bytes(s)` returns a list with one int per byte (about 50x the memory); use `s.to_bytes()`, which returns `bytes` (this becomes an error in a later edition)
+[W0028] warning: `io.read_bytes(p)` returns a list with one int per byte (about 50x the memory); use `bytes.read(p)`, which returns `bytes` (this becomes an error in a later edition)

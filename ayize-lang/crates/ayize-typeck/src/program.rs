@@ -79,8 +79,28 @@ impl Ctx<'_> {
     }
 }
 
+/// Marca interna de `scan_matches`: `nome.bytes()` com `nome` provado `str`. Não é um
+/// diagnóstico: `check_program_with_receivers` separa-as dos restantes.
+const STR_BYTES: &str = "str.bytes";
+
 /// Verifica um programa inteiro e devolve os mismatches demonstráveis.
 pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
+    check_program_with_receivers(prog).0
+}
+
+/// Os spans dos nomes `x` em `x.bytes()` que são `str` (anotado ou propagado). Não olha
+/// para reatribuições: quem usa isto tem de excluir os nomes reatribuídos (AEP-0041 F3).
+pub fn str_bytes_receivers(prog: &Program) -> Vec<Span> {
+    check_program_with_receivers(prog).1
+}
+
+/// `check_program` e `str_bytes_receivers` numa só passagem.
+pub fn check_program_with_receivers(prog: &Program) -> (Vec<TypeDiag>, Vec<Span>) {
+    let (marks, diags): (Vec<_>, Vec<_>) = check_all(prog).into_iter().partition(|d| d.code == STR_BYTES);
+    (diags, marks.into_iter().filter_map(|d| d.span).collect())
+}
+
+fn check_all(prog: &Program) -> Vec<TypeDiag> {
     // 1) ambiente permissivo: todo o nome conhecido → Dyn (nunca "desconhecido").
     let mut names = HashSet::new();
     for f in &prog.functions {
@@ -992,6 +1012,19 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
             scan_matches(right, env, sp, out);
         }
         Expr::Call { callee, args } => {
+            if let Expr::Field { base, name } = callee.as_ref() {
+                if let (Expr::Ident(n, at), "bytes", true) = (base.as_ref(), name.as_str(), args.is_empty()) {
+                    // `str` é, para o runtime, o mesmo que `string`; aqui fica `Named`.
+                    let is_str = match env.lookup(n) {
+                        Some(Ty::Str) => true,
+                        Some(Ty::Named(t)) => t == "str",
+                        _ => false,
+                    };
+                    if is_str {
+                        out.push(TypeDiag { code: STR_BYTES, msg: String::new(), span: span_of(at) });
+                    }
+                }
+            }
             scan_matches(callee, env, sp, out);
             for a in args {
                 scan_matches(a.expr(), env, sp, out);

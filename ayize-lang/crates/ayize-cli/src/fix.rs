@@ -6,6 +6,9 @@
 //! campos ficam byte-a-byte iguais, com os comentários e a formatação
 //! preservados). Só a andaimaria (`struct`/`impl`/chavetas) é gerada.
 //!
+//! Migra também as formas que devolvem listas de bytes (W0028, AEP-0041 F3) para `bytes`;
+//! quais são, e como se escrevem, decide-o `ayize_driver::list_forms`.
+//!
 //! Garantia de segurança (Graydon): o resultado é re-tokenizado e re-*parseado*
 //! antes de ser escrito. Se não *parsear*, o `fix` ABORTA sem tocar no ficheiro
 //! e reporta o problema — nunca produz fonte partida em silêncio.
@@ -53,21 +56,40 @@ pub fn rewrite_source(src: &str) -> Result<(String, usize), String> {
         return Ok((src.to_string(), 0));
     }
 
-    // Aplica os edits da direita para a esquerda para não invalidar offsets.
+    Ok((apply(src, edits)?, n))
+}
+
+/// Reescreve as formas que devolvem listas de bytes. Devolve a fonte nova, quantas mudou e
+/// quantas ficam por fazer à mão. O programa resultante faz o mesmo que o original.
+pub fn rewrite_bytes(src: &str) -> Result<(String, usize, usize), String> {
+    let forms = ayize_driver::list_forms::list_forms(src)?;
+    let manual = forms.iter().filter(|f| f.edits.is_empty()).count();
+    let n = forms.len() - manual;
+    if n == 0 {
+        return Ok((src.to_string(), 0, manual));
+    }
+    let edits = forms
+        .into_iter()
+        .flat_map(|f| f.edits)
+        .map(|e| Edit { start: e.span.start, end: e.span.end, text: e.text })
+        .collect();
+    Ok((apply(src, edits)?, n, manual))
+}
+
+/// Aplica os edits (disjuntos) e exige que o resultado volte a parsear.
+fn apply(src: &str, mut edits: Vec<Edit>) -> Result<String, String> {
+    // Da direita para a esquerda, para não invalidar offsets.
     edits.sort_by_key(|e| std::cmp::Reverse(e.start));
     let mut out = src.to_string();
     for e in &edits {
         out.replace_range(e.start..e.end, &e.text);
     }
-
-    // Rede de segurança: o resultado TEM de voltar a parsear.
     let new_toks = tokenize(&out)
         .map_err(|e| format!("resultado não lexa (fix abortado, ficheiro intacto): {e:?}"))?;
     ayize_parser::Parser::new(new_toks)
         .parse_script()
         .map_err(|e| format!("resultado não parseia (fix abortado, ficheiro intacto): {e:?}"))?;
-
-    Ok((out, n))
+    Ok(out)
 }
 
 /// Planeia os edits para um `type` que começa no token `kw_idx` (`Token::Type`).

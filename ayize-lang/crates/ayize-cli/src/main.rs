@@ -73,7 +73,8 @@ enum Cmd {
         check: bool,
     },
     /// Migra `type` de registo (deprecado, W0021) para `struct` + `impl`, preservando
-    /// os spans (reescrita textual, não reimpressão). Com `--check`, só mostra o diff.
+    /// os spans (reescrita textual, não reimpressão), e as formas que devolvem listas de
+    /// bytes (W0028) para `bytes`. Com `--check`, só mostra o diff.
     Fix {
         ficheiro: Option<String>,
         /// Não escreve: mostra o diff do que seria reescrito (dry-run).
@@ -1150,9 +1151,10 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
 }
 
 /// `ayize fix <ficheiro> [--check]` — migra `type` de registo (W0021) para
-/// `struct` + `impl`. Reescrita TEXTUAL preservando spans (não passa pelo
-/// formatador). Com `--check`, mostra o diff sem escrever. O resultado é
-/// re-parseado antes de ser escrito (aborta sem tocar no ficheiro se partir).
+/// `struct` + `impl`, e as formas que devolvem listas de bytes (W0028) para `bytes`.
+/// Reescrita TEXTUAL preservando spans (não passa pelo formatador). Com `--check`, mostra
+/// o diff sem escrever. O resultado é re-parseado antes de ser escrito (aborta sem tocar
+/// no ficheiro se partir).
 fn cmd_fix(path: &str, check: bool) -> ExitCode {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -1161,29 +1163,44 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match fix::rewrite_source(&src) {
-        Ok((_, 0)) => {
-            println!("{path}: no record `type` to migrate");
-            ExitCode::SUCCESS
-        }
-        Ok((fixed, n)) if check => {
-            print!("{}", fix::diff_lines(&src, &fixed, path));
-            eprintln!("{path}: {n} record `type` declaration(s) would be migrated (run `ayize fix {path}`)");
-            ExitCode::FAILURE
-        }
-        Ok((fixed, n)) => {
-            if let Err(e) = std::fs::write(path, fixed) {
-                eprintln!("error writing '{path}': {e}");
-                return ExitCode::FAILURE;
-            }
-            println!("fixed: {path} ({n} record `type` → `struct` + `impl`)");
-            ExitCode::SUCCESS
-        }
+    let done = fix::rewrite_source(&src)
+        .and_then(|(s, types)| fix::rewrite_bytes(&s).map(|(s, bytes, manual)| (s, types, bytes, manual)));
+    let (fixed, types, bytes, manual) = match done {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{path}: {e}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+    };
+    if manual > 0 {
+        eprintln!("{path}: {manual} byte-list form(s) left for you to migrate by hand (see W0028 in `ayize check {path}`)");
     }
+    if types + bytes == 0 {
+        println!("{path}: nothing to migrate automatically");
+        return ExitCode::SUCCESS;
+    }
+    let mut what = Vec::new();
+    if types > 0 {
+        what.push(format!("{types} record `type` → `struct` + `impl`"));
+    }
+    if bytes > 0 {
+        what.push(format!("{bytes} byte list(s) → `bytes`"));
+    }
+    let what = what.join(", ");
+    if check {
+        print!("{}", fix::diff_lines(&src, &fixed, path));
+        eprintln!("{path}: would migrate {what} (run `ayize fix {path}`)");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = std::fs::write(path, fixed) {
+        eprintln!("error writing '{path}': {e}");
+        return ExitCode::FAILURE;
+    }
+    println!("fixed: {path} ({what})");
+    if bytes > 0 {
+        println!("note: `ayize build --native` does not compile `bytes` yet");
+    }
+    ExitCode::SUCCESS
 }
 
 /// `ayize new <nome> [--lib]` — cria a estrutura de um projecto/pacote:

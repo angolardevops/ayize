@@ -440,7 +440,7 @@ Base64, hexadecimal e percent-encoding (URL) — a base de trabalho web/API/auth
 | `encoding.hex_encode(bytes) -> string` · `encoding.hex_decode(s) -> Result<list[int]>` | hexadecimal |
 | `encoding.url_encode(s: string) -> string` · `encoding.url_decode(s) -> Result<string>` | percent-encoding |
 
-> Conversões string↔bytes: `bytes(s)` (string → bytes) e `from_bytes(list)` (bytes → `Result<string>`).
+> Conversões string↔bytes: `s.to_bytes()` (string → `bytes`) e `from_bytes(b)` (`bytes` ou lista → `Result<string>`). `bytes(s)` e `s.bytes()` dão uma lista de inteiros e o aviso `W0028`.
 
 ### `time`
 Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
@@ -558,7 +558,7 @@ Leitura/escrita de texto em ficheiros. Todas devolvem **`Result`**.
 | `io.read_to_string(path: string) -> Result<string>` | lê o ficheiro inteiro como texto |
 | `io.write(path: string, content: string) -> Result<nil>` | escreve texto |
 | `io.read_lines(path: string) -> Result<list[string]>` | lê como lista de linhas |
-| `io.read_bytes(path) -> Result<list[int]>` · `io.write_bytes(path, bytes) -> Result<nil>` | I/O binário |
+| `io.read_bytes(path) -> Result<list[int]>` (aviso `W0028`: usa `bytes.read`) · `io.write_bytes(path, bytes) -> Result<nil>` | I/O binário |
 | `io.append(path, content: string) -> Result<nil>` | acrescenta ao fim do ficheiro |
 | `io.read_line() -> Result<string?>` | lê uma linha do stdin (nil em EOF) |
 
