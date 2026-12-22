@@ -745,7 +745,6 @@ pub(crate) fn failed_tasks_msg(n: usize) -> String {
 
 fn build_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
     let g = crate::global();
-    crate::define_builtins(&g);
     let mut visited = HashSet::new();
     crate::define_program_into(program, &g, base, &mut visited)?;
     Ok(g)

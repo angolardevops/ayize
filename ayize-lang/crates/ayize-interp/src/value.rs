@@ -366,7 +366,7 @@ pub enum Value {
     Closure {
         name: Rc<str>,
         params: Vec<String>,
-        body: Rc<Block>,
+        body: std::sync::Arc<Block>,
         env: Env,
     },
     /// Função nativa (implementada em Rust): print, len, ...

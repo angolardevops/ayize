@@ -74,7 +74,8 @@ pub fn lookup(env: &Env, name: &str) -> Option<Value> {
     }
     match &scope.parent {
         Some(p) => lookup(p, name),
-        None => None,
+        // Depois do global: os builtins (ver `crate::builtin`).
+        None => crate::builtin(name),
     }
 }
 
@@ -88,6 +89,12 @@ pub fn assign(env: &Env, name: &str, v: Value) -> bool {
     let parent = env.borrow().parent.clone();
     match parent {
         Some(p) => assign(&p, name, v),
+        // `print = …` sem `let` substituía o builtin no global; continua a substituir
+        // (sombreia-o no global, que é onde ele estava).
+        None if crate::builtin(name).is_some() => {
+            env.borrow_mut().vars.insert(name.to_string(), v);
+            true
+        }
         None => false,
     }
 }

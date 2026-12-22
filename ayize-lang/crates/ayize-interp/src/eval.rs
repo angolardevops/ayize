@@ -295,7 +295,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Lambda { params, body } => Ok(Value::Closure {
             name: Rc::from("<lambda>"),
             params: params.clone(),
-            body: Rc::new(body.clone()),
+            body: std::sync::Arc::new(body.clone()),
             env: env.clone(),
         }),
         // `start..end` / `start..=end` → lista de inteiros (vazia se start >= end). O uso
@@ -2554,7 +2554,7 @@ fn eval_go(e: &Expr, env: &Env) -> EvalResult<Value> {
     let f = Value::Closure {
         name: Rc::from("<spawn go>"),
         params: vec![],
-        body: Rc::new(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))].into()),
+        body: std::sync::Arc::new(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))].into()),
         env: env.clone(),
     };
     let id = crate::parallel::go(&f).map_err(native_err)?;

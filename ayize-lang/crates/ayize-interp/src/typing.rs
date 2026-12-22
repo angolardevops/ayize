@@ -362,7 +362,7 @@ pub(crate) struct Sig {
     pub ret: Option<Check>,
     /// Mantém o corpo vivo: a chave do registo é o endereço do `Block`, que assim não
     /// pode ser reutilizado por outro bloco enquanto a assinatura existir.
-    _body: Rc<Block>,
+    _body: std::sync::Arc<Block>,
 }
 
 /// Informação de um struct/type declarado.
@@ -380,11 +380,11 @@ pub(crate) struct TypeInfo {
 }
 
 /// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `TaskCtx::lets`).
-pub(crate) type LetEntry = (Rc<Check>, Rc<Block>);
+pub(crate) type LetEntry = (Rc<Check>, std::sync::Arc<Block>);
 
 // Os registos da tipagem são estado DA TAREFA e vivem no `TaskCtx` (AEP-0029 F1):
 // - `lets`: os `let x: T = …` anotados, pré-resolvidos por endereço do `Stmt` (dentro de
-//   um corpo registado, que o `Rc<Block>` guardado mantém vivo: o endereço não é
+//   um corpo registado, que o `std::sync::Arc<Block>` guardado mantém vivo: o endereço não é
 //   reutilizado);
 // - `sigs`, `types`: assinaturas e tipos declarados;
 // - `module`: a pilha de módulos em carregamento (`import lib` → "lib"), que qualifica
@@ -419,7 +419,7 @@ pub(crate) fn register_sig(
     fn_name: &str,
     params: &[ayize_parser::ast::Param],
     ret: Option<&Type>,
-    body: &Rc<Block>,
+    body: &std::sync::Arc<Block>,
     ctx: &NameCtx,
 ) {
     let checks: Vec<(String, Check)> = params
@@ -431,14 +431,14 @@ pub(crate) fn register_sig(
         return;
     }
     let sig = Sig { fn_name: Rc::from(fn_name), params: checks, ret, _body: body.clone() };
-    task_ctx::with(|t| t.sigs.borrow_mut().insert(Rc::as_ptr(body) as usize, Rc::new(sig)));
+    task_ctx::with(|t| t.sigs.borrow_mut().insert(std::sync::Arc::as_ptr(body) as usize, Rc::new(sig)));
 }
 
 /// Pré-resolve as anotações dos `let` de um corpo de função/método (incl. blocos
 /// aninhados, `if`/`match` em expressão, `select`). Os corpos de lambda ficam de fora:
 /// são clonados a cada avaliação (endereços novos) e resolvem-se no momento (ver
 /// [`let_check`]).
-pub(crate) fn register_lets(body: &Rc<Block>, ctx: &NameCtx) {
+pub(crate) fn register_lets(body: &std::sync::Arc<Block>, ctx: &NameCtx) {
     let mut found: Vec<(usize, Check)> = Vec::new();
     walk_block(body, ctx, &mut found);
     if found.is_empty() {
@@ -638,13 +638,13 @@ fn walk_expr(e: &Expr, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
     }
 }
 
-pub(crate) fn sig_of(body: &Rc<Block>) -> Option<Rc<Sig>> {
+pub(crate) fn sig_of(body: &std::sync::Arc<Block>) -> Option<Rc<Sig>> {
     task_ctx::with(|t| {
         let s = t.sigs.borrow();
         if s.is_empty() {
             None
         } else {
-            s.get(&(Rc::as_ptr(body) as usize)).cloned()
+            s.get(&(std::sync::Arc::as_ptr(body) as usize)).cloned()
         }
     })
 }

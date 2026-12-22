@@ -82,39 +82,50 @@ pub(crate) fn is_token_bound_builtin(f: NativeFnPtr) -> bool {
     bound.iter().any(|b| std::ptr::fn_addr_eq(*b, f))
 }
 
-pub(crate) fn define_builtins(g: &Env) {
-    let mut b = g.borrow_mut();
-    b.define("print", Value::Native(ayize_print));
-    b.define("Ok", Value::Native(ayize_ok));
-    b.define("Err", Value::Native(ayize_err));
-    b.define("is_ok", Value::Native(ayize_is_ok));
-    b.define("is_err", Value::Native(ayize_is_err));
-    b.define("unwrap_or", Value::NativeFn(ayize_unwrap_or));
-    b.define("assert", Value::NativeFn(ayize_assert)); // falha o teste/programa se falso
-    b.define("len", Value::NativeFn(ayize_len)); // tamanho de lista/string/tuplo/mapa
-    b.define("str", Value::NativeFn(ayize_str)); // qualquer valor → a sua string de display
-    b.define("bytes", Value::NativeFn(ayize_bytes)); // string → lista de bytes UTF-8
-    b.define("from_bytes", Value::NativeFn(ayize_from_bytes)); // lista de bytes UTF-8 → string (Result)
-    b.define("close", Value::NativeFn(ayize_close)); // fecha um canal de concorrência
-    b.define("recv_ok", Value::NativeFn(ayize_recv_ok)); // recv honesto: (valor, ok)
-    // Reflexão: registada aqui (e não em define_program_into) para que a sema
-    // a conheça via BUILTINS e `ayize check` não reporte E0426 para reflect(T).
-    // Este é o FALLBACK sem programa registado (env nu): devolve um TypeInfo com
-    // listas vazias — honesto (não há tipos declarados neste contexto). Quando um
-    // programa corre, define_program_into sobrepõe com a versão que conhece os
-    // types/structs/impl reais.
-    fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
-        let type_name = match args.first() {
-            Some(Value::Str(s)) => s.as_ref().clone(),
-            Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
-            Some(other) => crate::value::type_name(other).to_string(),
-            None => return Err(crate::codes::err(crate::codes::Code::E0533,
-                "reflect: expects a type or value")),
-        };
-        Ok(type_info_value(&type_name, Vec::new(), Vec::new(), Vec::new()))
-    }
-    b.define("reflect",    Value::NativeFn(reflect_builtin));
-    b.define("__reflect__", Value::NativeFn(reflect_builtin));
+/// Os builtins (`print`, `Ok`, `len`, …): o último escopo de todos os `lookup`.
+///
+/// PORQUÊ uma tabela e não entradas no env global: cada tarefa `spawn` constrói o seu
+/// env, e ~16 entradas de `HashMap` (com a `String` de cada nome) eram ~2,8 KiB por
+/// tarefa viva (AEP-0029: 100 000 tarefas). Os valores são ponteiros para funções
+/// nativas, por isso servi-los daqui não aloca nada. Um nome definido no programa
+/// (um `fn print`, ou o `reflect` que `define_program_into` regista) sombreia-os como
+/// antes, porque o env é sempre consultado primeiro.
+pub(crate) fn builtin(name: &str) -> Option<Value> {
+    Some(match name {
+        "print" => Value::Native(ayize_print),
+        "Ok" => Value::Native(ayize_ok),
+        "Err" => Value::Native(ayize_err),
+        "is_ok" => Value::Native(ayize_is_ok),
+        "is_err" => Value::Native(ayize_is_err),
+        "unwrap_or" => Value::NativeFn(ayize_unwrap_or),
+        "assert" => Value::NativeFn(ayize_assert), // falha o teste/programa se falso
+        "len" => Value::NativeFn(ayize_len), // tamanho de lista/string/tuplo/mapa
+        "str" => Value::NativeFn(ayize_str), // qualquer valor → a sua string de display
+        "bytes" => Value::NativeFn(ayize_bytes), // string → lista de bytes UTF-8
+        "from_bytes" => Value::NativeFn(ayize_from_bytes), // lista de bytes UTF-8 → string (Result)
+        "close" => Value::NativeFn(ayize_close), // fecha um canal de concorrência
+        "recv_ok" => Value::NativeFn(ayize_recv_ok), // recv honesto: (valor, ok)
+        "reflect" => Value::NativeFn(reflect_builtin),
+        "__reflect__" => Value::NativeFn(reflect_builtin),
+        _ => return None,
+    })
+}
+
+// Reflexão: servida pela tabela de builtins (e não por define_program_into) para que a sema
+// a conheça via BUILTINS e `ayize check` não reporte E0426 para reflect(T).
+// Este é o FALLBACK sem programa registado (env nu): devolve um TypeInfo com
+// listas vazias — honesto (não há tipos declarados neste contexto). Quando um
+// programa corre, define_program_into sobrepõe com a versão que conhece os
+// types/structs/impl reais.
+fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
+    let type_name = match args.first() {
+        Some(Value::Str(s)) => s.as_ref().clone(),
+        Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
+        Some(other) => crate::value::type_name(other).to_string(),
+        None => return Err(crate::codes::err(crate::codes::Code::E0533,
+            "reflect: expects a type or value")),
+    };
+    Ok(type_info_value(&type_name, Vec::new(), Vec::new(), Vec::new()))
 }
 
 /// O valor `TypeInfo { name, fields, methods }` devolvido por `reflect(T)` —
@@ -373,7 +384,7 @@ pub(crate) fn define_program_into(
     let tctx = typing::NameCtx::from_program(prog);
     for f in &prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
-        let body = Rc::new(f.body.clone());
+        let body = f.body.clone();
         debug::register_body(&body);
         let fctx = tctx.with_type_params(&f.type_params);
         typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &fctx);
@@ -399,7 +410,7 @@ pub(crate) fn define_program_into(
         for m in &t.methods {
             let params = m.params.iter().map(|p| p.name.clone()).collect();
             let mname = format!("{}.{}", t.name, m.name);
-            let body = Rc::new(m.body.clone());
+            let body = m.body.clone();
             debug::register_body(&body);
             typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
             typing::register_lets(&body, &tctx);
@@ -471,7 +482,7 @@ pub(crate) fn define_program_into(
             };
             let params = m.params.iter().map(|p| p.name.clone()).collect();
             let mname = format!("{}.{}", blk.for_type, m.name);
-            let body = Rc::new(m.body.clone());
+            let body = m.body.clone();
             debug::register_body(&body);
             let mctx = bctx.with_type_params(&m.type_params);
             typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &mctx);
@@ -757,7 +768,6 @@ fn load_user_module(
 
     // environment próprio do módulo (builtins + as suas funções/imports).
     let menv = global();
-    define_builtins(&menv);
     let mod_base = canon.parent().map(|p| p.to_path_buf());
     // Os tipos declarados no módulo ficam com identidade qualificada (`name.P`).
     debug::with_loading_file(&canon, || {
@@ -786,7 +796,6 @@ fn load_user_module(
 fn try_load_base(src: &str, base: Option<&Path>) -> Result<Env, String> {
     let prog = parse_src(src)?;
     let g = global();
-    define_builtins(&g); // print, Ok, Err, is_ok, is_err, unwrap_or
     let mut visited = HashSet::new();
     define_program_into(&prog, &g, base, &mut visited)?;
     Ok(g)
@@ -847,11 +856,9 @@ pub fn try_run_file_diag(path: &Path) -> Result<Value, RunError> {
     conc::run_program_diag(&src, Some(base))
 }
 
-/// Constrói o environment do REPL: global com os nativos (sem correr `main`).
+/// Constrói o environment do REPL (sem correr `main`); os builtins vêm de [`builtin`].
 pub fn repl_env() -> Env {
-    let g = global();
-    define_builtins(&g);
-    g
+    global()
 }
 
 /// `true` se o buffer ainda tem chavetas/parênteses/parênteses rectos por fechar
