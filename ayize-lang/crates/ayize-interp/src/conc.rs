@@ -23,6 +23,39 @@ pub struct ExecCtx {
     /// A sessão de `ayize test` desta corrida, partilhada com as tarefas `spawn`
     /// (`None` fora de `ayize test`: os resultados de `test.it` não têm quem os leia).
     pub test: Option<Arc<ayize_stdlib::testkit::TestSession>>,
+    /// Os módulos `.az` desta corrida já lidos, partilhados com as tarefas `spawn`.
+    pub modules: Arc<ModuleCache>,
+}
+
+/// Os módulos `.az` de uma corrida, lidos e analisados uma só vez.
+///
+/// PORQUÊ: cada tarefa `spawn` constrói o seu env, e com ele o de cada módulo `.az` que o
+/// programa importa. Sem esta cache, isso era procurar o ficheiro, lê-lo do disco e
+/// analisá-lo outra vez a cada `spawn` (~24 µs por tarefa com um módulo pequeno). A cache
+/// vive na corrida (a `main` e as tarefas que ela cria), e não no processo: o REPL e quem
+/// corre vários programas no mesmo processo continuam a ver o ficheiro como está.
+/// Chave: (pasta de quem importa, nome do módulo); valor: o caminho canónico e o programa.
+#[derive(Default)]
+pub struct ModuleCache(std::sync::Mutex<std::collections::HashMap<ModuleKey, (PathBuf, Arc<Program>)>>);
+
+/// (pasta de quem importa, nome do módulo).
+type ModuleKey = (PathBuf, String);
+
+impl ModuleCache {
+    pub(crate) fn get(&self, base: &Path, name: &str) -> Option<(PathBuf, Arc<Program>)> {
+        let m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.get(&(base.to_path_buf(), name.to_string())).cloned()
+    }
+
+    pub(crate) fn insert(&self, base: &Path, name: &str, canon: PathBuf, prog: Arc<Program>) {
+        let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.insert((base.to_path_buf(), name.to_string()), (canon, prog));
+    }
+}
+
+/// A cache de módulos `.az` da corrida corrente (`None` fora do escalonador: o REPL).
+pub(crate) fn module_cache() -> Option<Arc<ModuleCache>> {
+    current_exec().map(|e| e.modules.clone())
 }
 
 // O `ExecCtx` da tarefa corrente vive no `TaskCtx` (AEP-0029 F1), não num thread-local.
@@ -568,6 +601,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
         let program = e.program.clone();
         let base = e.base.clone();
         let (test, test_path) = inherited_test(e);
+        let modules = e.modules.clone();
         // Resolve o nome AGORA, no pai: `spawn engano(c)` falha de imediato e com a
         // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
         // num deadlock genérico (que mascararia o nome errado).
@@ -577,7 +611,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test });
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
@@ -636,12 +670,13 @@ where
         let program = e.program.clone();
         let base = e.base.clone();
         let (test, test_path) = inherited_test(e);
+        let modules = e.modules.clone();
         if !program.functions.iter().any(|f| f.name == name) {
             return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test });
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             match build_env(&program, base.as_deref()) {
                 Ok(env) => {
@@ -770,7 +805,7 @@ pub fn run_with_test_session<R>(
     body: impl FnOnce() -> R,
 ) -> Result<(R, usize), String> {
     Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program, base, test: Some(test) });
+        set_exec(ExecCtx { ctx, program, base, test: Some(test), modules: Arc::default() });
         task_ctx::with(|t| t.test_path.borrow_mut().clear());
         let r = body();
         clear_exec();
@@ -785,7 +820,7 @@ pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None });
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
         let r = build_env(&prog, base_buf.as_deref()).and_then(crate::run_loaded);
         clear_exec();
         r
@@ -806,7 +841,7 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None });
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
         let r = build_env(&prog, base_buf.as_deref())
             .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
             .and_then(crate::run_loaded_diag);
@@ -876,6 +911,29 @@ mod tests {
             return [<- c, <- c, <- c, math.sqrt(9.0)] }";
         let v = super::run_program(src, None).unwrap();
         assert_eq!(crate::value::display(&v), "[4.0, 5, <Duration>, 3.0]");
+    }
+
+    #[test]
+    fn modulo_az_lido_uma_vez_por_corrida() {
+        // As tarefas usam o módulo que a `main` leu, sem voltar ao disco: apagar o
+        // ficheiro depois do import não as afecta. Uma corrida nova volta a lê-lo.
+        let dir = std::env::temp_dir().join(format!("ayize-modcache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("helper.az");
+        std::fs::write(&file, "fn v() { return 1 }\n").unwrap();
+        let src = format!(
+            "import fs\nimport helper\nfn w(c) {{ c <- helper.v() }}\n\
+             fn main() {{ fs.remove_file(\"{}\")?\n let c = chan(2)\n spawn w(c)\n spawn w(c)\n \
+             return [<- c, <- c] }}",
+            file.display()
+        );
+        let v = super::run_program(&src, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[1, 1]");
+        assert!(!file.exists());
+        std::fs::write(&file, "fn v() { return 2 }\n").unwrap();
+        let v = super::run_program(&src, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[2, 2]", "a corrida nova tem de ler o ficheiro outra vez");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1139,6 +1197,7 @@ mod tests {
             program: std::sync::Arc::new(ayize_parser::ast::Program::default()),
             base: None,
             test: None,
+            modules: std::sync::Arc::default(),
         });
     }
 

@@ -749,28 +749,30 @@ fn load_user_module(
     base: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<Value, String> {
-    let path = resolve_module_file(name, base).ok_or_else(|| {
-        format!(
-            "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
-             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
-            Code::E0426.as_str()
-        )
-    })?;
-    let canon = path.canonicalize().map_err(|_| {
-        format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
-            path.display()
-        )
-    })?;
-    if !visited.insert(canon.clone()) {
-        return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
-    }
-    let src = std::fs::read_to_string(&canon)
-        .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
-    let prog = parse_src(&src)?;
+    // Já lido nesta corrida (a `main`, ou outra tarefa): nem se procura nem se lê o ficheiro.
+    let cache = conc::module_cache();
+    let cached = cache.as_ref().and_then(|c| c.get(base, name));
+    let (canon, prog) = match cached {
+        Some((canon, prog)) => {
+            if !visited.insert(canon.clone()) {
+                return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
+            }
+            (canon, prog)
+        }
+        None => {
+            let (canon, prog) = read_user_module(name, base, visited)?;
+            let prog = std::sync::Arc::new(prog);
+            if let Some(c) = &cache {
+                c.insert(base, name, canon.clone(), prog.clone());
+            }
+            (canon, prog)
+        }
+    };
     let fn_names: Vec<String> = prog.functions.iter().map(|f| f.name.clone()).collect();
 
-    // environment próprio do módulo (builtins + as suas funções/imports).
-    let menv = global();
+    // environment próprio do módulo (builtins + as suas funções/imports); os imports da
+    // stdlib do módulo também só se constroem no primeiro uso (ver `env::global_lazy`).
+    let menv = env::global_lazy(prog.clone());
     let mod_base = canon.parent().map(|p| p.to_path_buf());
     // Os tipos declarados no módulo ficam com identidade qualificada (`name.P`).
     debug::with_loading_file(&canon, || {
@@ -792,6 +794,33 @@ fn load_user_module(
         name: Rc::new(name.to_string()),
         items: Rc::new(items),
     })
+}
+
+/// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
+fn read_user_module(
+    name: &str,
+    base: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(PathBuf, ayize_parser::ast::Program), String> {
+    let path = resolve_module_file(name, base).ok_or_else(|| {
+        format!(
+            "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
+             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
+            Code::E0426.as_str()
+        )
+    })?;
+    let canon = path.canonicalize().map_err(|_| {
+        format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
+            path.display()
+        )
+    })?;
+    if !visited.insert(canon.clone()) {
+        return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
+    }
+    let src = std::fs::read_to_string(&canon)
+        .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
+    let prog = parse_src(&src)?;
+    Ok((canon, prog))
 }
 
 /// Carrega um programa num environment global (com nativos + imports). `base`, se

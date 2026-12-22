@@ -467,7 +467,12 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   (<code>env::global_lazy</code>): construir um módulo é um <code>HashMap</code> com uma
   <code>String</code> por função, e só o <code>import time</code> custava ~3,7 KiB por tarefa, mesmo
   a uma tarefa que não o usava. Os módulos da stdlib não têm estado, por isso construí-los mais
-  tarde não muda o que o programa vê. Em Linux, cada stack leva <code>madvise(MADV_NOHUGEPAGE)</code>: com o THP em
+  tarde não muda o que o programa vê. Os módulos <code>.az</code> do utilizador são lidos e
+  analisados uma vez por corrida (<code>conc::ModuleCache</code>, partilhada pela <code>main</code> e
+  pelas tarefas que ela cria): antes, cada <code>spawn</code> procurava, lia e analisava o ficheiro
+  outra vez (100 000 <code>spawn</code> com um módulo pequeno: 7,7 s → 4,1 s), e uma tarefa criada
+  depois de o ficheiro mudar via outro código, ou falhava com E0426. A cache é da corrida e não do
+  processo: o REPL vê o ficheiro como está. Em Linux, cada stack leva <code>madvise(MADV_NOHUGEPAGE)</code>: com o THP em
   <code>always</code>, o kernel promovia a huge pages de 2 MiB stacks que usam 12 KiB (~2 KiB por
   tarefa em média, com 100 000). Cada stack gasta dois mapeamentos (stack e página de guarda);
   quando o <code>mmap</code> falha perto do <code>vm.max_map_count</code>, o E0575 nomeia esse limite
