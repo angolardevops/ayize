@@ -175,6 +175,11 @@ error running 'recursion.az': [E0522] recursion limit exceeded (10000); possible
     ... (repetido até ao limite)
 ```
 
+Num binário de `ayize build --native`, a mesma recursão dá `runtime error [E0522]: recursion too
+deep: the native stack limit was reached` e exit 1. O limite é a pilha real da thread principal
+(`ulimit -s`), e não 10000 chamadas; o binário não mostra traceback, por isso corre o ficheiro com
+`ayize run` para o ver.
+
 ### `E0547` — match não-exaustivo
 
 Causa: nenhum braço do `match` casou e não há `_`. Remediação: acrescenta um braço
@@ -266,7 +271,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0420` | nome não definido em runtime | declara-o antes de usar |
 | `E0426` | módulo desconhecido, ou atribuição a nome não declarado | usa `let`; confirma o nome do módulo |
 | `E0427` | import circular de um módulo | quebra o ciclo de imports |
-| `E0500` | erro interno do interpretador | é um **bug** — reporta com o exemplo |
+| `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |
 | `E0501` | divisão ou resto por zero | valida o divisor |
 | `E0502` | índice fora do alcance (lista/tuplo/string) | testa o índice / usa `.get(i)` |
 | `E0503` | índice de mapa não é uma string | usa uma chave string |

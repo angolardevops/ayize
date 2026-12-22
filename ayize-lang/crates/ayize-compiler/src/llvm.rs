@@ -373,6 +373,47 @@ impl<'ctx> Codegen<'ctx> {
         Some(cg)
     }
 
+    /// Emite, na posição actual, `if frameaddress(0) < AYIZE_RT_STACK_LIMIT { overflow() }` e
+    /// devolve o bloco de continuação (onde o builder fica posicionado). Uma `load` e uma
+    /// comparação por chamada; o ramo frio é `noreturn`. Com o limite a 0 nunca dispara.
+    fn emit_stack_check(&self, fv: FunctionValue<'ctx>) -> Option<BasicBlock<'ctx>> {
+        use inkwell::intrinsics::Intrinsic;
+        let i64t = self.ctx.i64_type();
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let frameaddr = Intrinsic::find("llvm.frameaddress")?.get_declaration(&self.module, &[ptr.into()])?;
+        let fa = self
+            .builder
+            .build_call(frameaddr, &[self.ctx.i32_type().const_zero().into()], "fa")
+            .ok()?
+            .try_as_basic_value()
+            .left()?
+            .into_pointer_value();
+        let sp = self.builder.build_ptr_to_int(fa, i64t, "sp").ok()?;
+        let limit_g = match self.module.get_global("AYIZE_RT_STACK_LIMIT") {
+            Some(g) => g,
+            None => {
+                let g = self.module.add_global(i64t, None, "AYIZE_RT_STACK_LIMIT");
+                g.set_linkage(inkwell::module::Linkage::External);
+                g
+            }
+        };
+        let limit = self
+            .builder
+            .build_load(i64t, limit_g.as_pointer_value(), "stklim")
+            .ok()?
+            .into_int_value();
+        let over = self.builder.build_int_compare(IntPredicate::ULT, sp, limit, "stkover").ok()?;
+        let over_bb = self.ctx.append_basic_block(fv, "stack_overflow");
+        let body_bb = self.ctx.append_basic_block(fv, "bb0.body");
+        self.builder.build_conditional_branch(over, over_bb, body_bb).ok()?;
+        self.builder.position_at_end(over_bb);
+        let ovf = self.module.get_function("ayize_rt_stack_overflow")?;
+        self.builder.build_call(ovf, &[], "").ok()?;
+        self.builder.build_unreachable().ok()?;
+        self.builder.position_at_end(body_bb);
+        Some(body_bb)
+    }
+
     /// O tipo LLVM de um struct (por índice).
     fn struct_ty(&self, idx: u32) -> StructType<'ctx> {
         self.struct_tys[idx as usize]
@@ -436,6 +477,15 @@ impl<'ctx> Codegen<'ctx> {
         } else {
             None
         };
+
+        // Guarda de recursão (AOT, LE-006/B3): no fim do prólogo (os `alloca` ficam no bloco de
+        // entrada, para o mem2reg), compara o endereço da frame com `AYIZE_RT_STACK_LIMIT` e
+        // salta para `ayize_rt_stack_overflow` (E0522) se a pilha passou o limite. O corpo do
+        // bloco 0 da MIR continua num bloco novo, que passa a ser o alvo de `blocks[0]`.
+        let mut blocks = blocks;
+        if self.trap_on_error {
+            blocks[0] = self.emit_stack_check(fv)?;
+        }
 
         // mapa ValueId → valor LLVM produzido.
         let mut values: Vec<Option<BasicValueEnum>> = vec![None; f.value_types.len()];
@@ -3274,6 +3324,8 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_abort_error", void.fn_type(&[i64t.into()], false));
     // ayize_rt_init() — fronteira de pânico do AOT (LE-006): instala o hook E0500. Só o AOT.
     decl("ayize_rt_init", void.fn_type(&[], false));
+    // ayize_rt_stack_overflow() -> ! — guarda de recursão do AOT (LE-006, B3): E0522 + exit 1.
+    decl("ayize_rt_stack_overflow", void.fn_type(&[], false));
 
     // ── Valores DINÂMICOS *tagged* `AyValue` (AEP-0019 Fase 4) ──
     // O `AyValue` é o agregado `{ i64, i64 }` passado/devolvido por valor.

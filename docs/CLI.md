@@ -490,6 +490,20 @@ $ ayize build --native uses_a_list.az
 ayize build --native: native build: this program uses features outside the compiled subset …
 ```
 
+**Erros no binário nativo.** Uma verificação de runtime que falha (overflow, divisão por zero,
+índice fora de limites, erro de tipo dinâmico) pára o programa nesse ponto com o código
+`E05xx` e exit 1, como o interpretador. Há mais dois casos:
+
+- **Recursão demasiado funda:** o binário sai com `[E0522]` e exit 1, em vez de *stack
+  overflow* (SIGSEGV). O limite é a pilha real da thread principal (`ulimit -s`, 8 MiB por
+  omissão, menos 1 MiB de folga), por isso a profundidade máxima depende do tamanho das
+  frames. Uma função escalar simples passa largamente os 10 000 níveis em que o interpretador
+  pára. A verificação custa uma comparação por chamada e não tem custo mensurável no `fib`.
+- **Erro interno do runtime** (um bug nosso): o binário sai com `[E0500]` e exit 1, em vez de
+  abortar com SIGABRT.
+
+Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
+
 Requer um build com a feature `jit` (LLVM 18). Sem ela, `--native` recusa de forma limpa.
 
 ### `install`

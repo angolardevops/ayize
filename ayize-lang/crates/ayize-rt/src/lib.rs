@@ -84,7 +84,7 @@
 
 use std::alloc::{alloc, dealloc, Layout};
 use std::io::Write;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 /// Carimbo de ABI deste build do runtime (auditoria M2): versão + hash das fontes (`build.rs`).
 /// O compilador AOT, ligado ao rlib do MESMO build, só aceita ligar uma `libayize_rt.a` que contenha
@@ -3280,7 +3280,78 @@ pub extern "C" fn ayize_rt_init() {
             eprintln!("{PANIC_MSG}");
             std::process::exit(1);
         }));
+        // Endereço de um local desta frame: a `main` C chama-nos logo no início, por isso
+        // está a poucos bytes da base da pilha da thread principal.
+        let marker = 0u8;
+        let base = std::ptr::addr_of!(marker) as u64;
+        AYIZE_RT_STACK_LIMIT.store(stack_limit_below(base), Ordering::Relaxed);
     });
+}
+
+/// Limite inferior da pilha para a guarda de recursão do AOT (LE-006, B3). O prólogo de cada
+/// função gerada compara o seu endereço de frame com este valor e chama
+/// [`ayize_rt_stack_overflow`] se estiver abaixo. Fica a 0 (guarda desligada) até
+/// `ayize_rt_init` correr: o JIT não o chama nem emite a verificação.
+///
+/// PORQUÊ assim (e não um contador de profundidade): é o que o Go faz no prólogo, uma `load` e
+/// uma comparação por chamada, sem incremento/decremento. E protege a pilha real: um contador
+/// fixo erra nos dois sentidos conforme o tamanho das frames.
+#[no_mangle]
+pub static AYIZE_RT_STACK_LIMIT: AtomicU64 = AtomicU64::new(0);
+
+/// Folga mantida acima do fim real da pilha, para o código que corre DEPOIS da última
+/// verificação (o próprio runtime, a ponte da stdlib, o `eprintln!` do erro).
+const STACK_MARGIN: u64 = 1 << 20;
+
+/// Calcula o limite a partir da base da pilha e do `RLIMIT_STACK` da thread principal.
+fn stack_limit_below(base: u64) -> u64 {
+    let size = main_stack_size();
+    if size == 0 {
+        return 0; // tamanho desconhecido: guarda desligada (nunca dispara em falso)
+    }
+    let margin = STACK_MARGIN.min(size / 4);
+    base.saturating_sub(size.saturating_sub(margin))
+}
+
+/// Tamanho da pilha da thread principal (`RLIMIT_STACK`). Sem limite ou desconhecido: 8 MiB,
+/// o valor por omissão em Linux e macOS (conservador: a guarda dispara mais cedo, nunca tarde).
+#[cfg(unix)]
+fn main_stack_size() -> u64 {
+    #[repr(C)]
+    struct Rlimit {
+        cur: u64,
+        max: u64,
+    }
+    extern "C" {
+        fn getrlimit(resource: i32, rlim: *mut Rlimit) -> i32;
+    }
+    const RLIMIT_STACK: i32 = 3; // igual em Linux e macOS
+    const DEFAULT: u64 = 8 << 20;
+    let mut r = Rlimit { cur: 0, max: 0 };
+    // SAFETY: `getrlimit` só escreve na struct que lhe passamos, com o layout C de `rlimit`
+    // (dois `rlim_t` de 64 bits em Linux e macOS de 64 bits).
+    let ok = unsafe { getrlimit(RLIMIT_STACK, &mut r) } == 0;
+    if !ok || r.cur == 0 || r.cur == u64::MAX || r.cur > (1 << 40) {
+        DEFAULT
+    } else {
+        r.cur
+    }
+}
+
+#[cfg(not(unix))]
+fn main_stack_size() -> u64 {
+    0 // sem informação fiável: `stack_limit_below` dá 0 e a guarda fica desligada
+}
+
+/// Chamada pelo prólogo gerado quando a pilha passa o limite: o mesmo código que o
+/// interpretador (E0522), exit 1, em vez de SIGSEGV.
+#[no_mangle]
+pub extern "C" fn ayize_rt_stack_overflow() -> ! {
+    eprintln!(
+        "runtime error [E0522]: recursion too deep: the native stack limit was reached. \
+         Run with `ayize run` for the traceback (the interpreter stops at depth 10000)."
+    );
+    std::process::exit(1);
 }
 
 #[no_mangle]

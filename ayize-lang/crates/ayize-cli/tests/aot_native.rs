@@ -585,3 +585,51 @@ fn native_stops_at_the_error_point() {
         let _ = std::fs::remove_file(&bin_path);
     }
 }
+
+/// LE-006 (B3): recursão sem fim no binário nativo dá `[E0522]` e exit 1, como o interpretador,
+/// em vez de SIGSEGV (exit 139). Uma recursão funda mas finita (9000, abaixo do limite de 10000
+/// do interpretador) continua a correr até ao fim.
+#[test]
+fn native_deep_recursion_is_e0522_not_sigsegv() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let cases = [
+        ("ayize_aot_rec_inf", "fn f(n) { return 1 + f(n + 1) }\nfn main() { print(f(0)) }\n", None),
+        (
+            "ayize_aot_rec_9k",
+            "fn d(n: int) -> int { if n == 0 { return 0 } return 1 + d(n - 1) }\nfn main() { print(d(9000)) }\n",
+            Some("9000"),
+        ),
+    ];
+    for (name, src, ok_out) in cases {
+        let src_path = dir.join(format!("{name}.az"));
+        let bin_path = dir.join(format!("{name}.bin"));
+        std::fs::write(&src_path, src).unwrap();
+        let build = Command::new(bin)
+            .args(["build", "--native"])
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .expect("failed to launch ayize build --native");
+        assert!(build.status.success(), "{name} must build:\n{}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&bin_path).output().expect("failed to run native binary");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        match ok_out {
+            None => {
+                assert_eq!(out.status.code(), Some(1), "{name}: exit 1, não um sinal: {:?}\n{stderr}", out.status);
+                assert!(stderr.contains("[E0522]"), "{name}: stderr: {stderr}");
+            }
+            Some(expected) => {
+                assert!(out.status.success(), "{name}: {:?}\n{stderr}", out.status);
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+            }
+        }
+        let _ = std::fs::remove_file(&src_path);
+        let _ = std::fs::remove_file(&bin_path);
+    }
+}
