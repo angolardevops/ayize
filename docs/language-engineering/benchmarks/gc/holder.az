@@ -1,0 +1,9 @@
+struct Node { next: any  v: int }
+fn main() {
+    let mut i = 0
+    while i < 400000 {
+        let h = Node { next: nil, v: i }
+        h.next = fn() => h.v
+        i = i + 1
+    }
+}

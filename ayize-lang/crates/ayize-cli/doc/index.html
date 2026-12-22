@@ -2420,6 +2420,38 @@ fn main() {
     print(hash.hmac_sha256_hex(bytes("chave"), bytes("msg")))   // MAC autenticado
 }</code></pre>
 
+<!-- ───── runtime (experimental) ───── -->
+<h3 id="runtime" class="mod-h">runtime <span class="badge util">experimental</span></h3>
+<p>A memória da Ayize é libertada por contagem de referências: um valor acíclico desaparece no
+instante em que deixa de ser usado. Um <strong>ciclo</strong> (uma lista que se contém, dois nós que
+se apontam, uma closure guardada com <code>let</code> no escopo que captura) nunca chega a zero e, sem
+mais nada, fica até ao fim do processo. O <strong>colector de ciclos</strong> do
+<a href="#aeps">AEP-0032</a> (fase F1, protótipo) encontra-os e liberta-os. Está desligado por
+omissão; liga-se com <code>AYIZE_GC=1</code>.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>runtime.gc() -&gt; int</code></td><td>recolhe agora os ciclos inalcançáveis da tarefa actual; devolve quantos contentores (listas, mapas, conjuntos, structs, escopos) libertou. Só existe com <code>AYIZE_GC=1</code>: sem a flag, <code>import runtime</code> dá o erro de módulo desconhecido (<code>E0426</code>), como hoje</td></tr>
+</table>
+<p>Com a flag, o colector também corre sozinho: cada mutação que guarda um contentor ou uma closure
+noutro contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última
+recolha teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua
+imediata e na mesma ordem. Dentro de um ciclo recolhido, a ordem em que os valores são largados não é
+especificada.</p>
+<pre><code>// AYIZE_GC=1 ayize run ciclos.az
+import runtime
+struct Node { next: any  v: int }
+fn main() {
+    let mut i = 0
+    while i &lt; 1000 {
+        let n = Node { next: nil, v: i }
+        n.next = n                 // ciclo: n → n
+        let f = fn(x) =&gt; x + i     // ciclo: escopo → f → escopo
+        f(1)
+        i = i + 1
+    }
+    print(runtime.gc() &gt;= 0)       // true; a memória do laço já foi devolvida
+}</code></pre>
+
 <!-- ───── stats ───── -->
 <h3 id="stats" class="mod-h">stats <span class="badge util">util</span></h3>
 <p>Estatística descritiva sobre listas numéricas (devolvem <code>nil</code> se vazia). Como no

@@ -5,6 +5,7 @@ pub mod codes;
 pub mod conc;
 pub(crate) mod ds;
 pub mod env;
+pub mod gc;
 pub mod eval;
 pub(crate) mod fp;
 pub(crate) mod http_serve;
