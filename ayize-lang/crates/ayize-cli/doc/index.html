@@ -265,8 +265,20 @@ fn main() {
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
   <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code></td></tr>
+  <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
+  <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
+<p>O <code>ayize build --native</code> precisa de um <code>ayize</code> com o backend LLVM e das
+staticlibs do runtime, que a instalação nativa (<code>tools/release/install-native.sh</code>) põe em
+<code>~/.ayize/lib/&lt;triple&gt;/</code>. O LLVM fica dentro do binário, por isso a máquina que
+compila só precisa de um linker C (<code>cc</code>), e a que corre o binário produzido não precisa de
+nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a resolver:</p>
+<pre><code class="shell">ayize doctor
+# ✓ native backend: LLVM 18 linked into this binary
+# ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
+# ✓ C linker: cc (Apple clang version 21.0.0)
+ayize build --native fib.az -o fib && ./fib</code></pre>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre

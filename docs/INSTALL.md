@@ -49,9 +49,23 @@ ayize --version
 ayize run examples/hello.az      # ou: echo 'fn main(){ print("olá") }' > /tmp/h.az && ayize run /tmp/h.az
 ```
 
-> **Backend JIT (opcional).** O `ayize run --jit` usa um caminho compilado (LLVM)
-> para o subconjunto numérico. Requer compilar com `--features jit` e LLVM
-> instalado; sem isso, `--jit` cai no interpretador.
+> **Backend nativo (`ayize build --native`, `ayize run --jit`).** Para ter o backend LLVM e o
+> runtime nativo instalados, usa o script da release em vez do `cargo build` acima:
+>
+> ```bash
+> tools/release/install-native.sh                  # instala em ~/.ayize/{bin,lib/<triple>}
+> AYIZE_HOME=/opt/ayize tools/release/install-native.sh
+> ```
+>
+> Precisa do LLVM 18 só para **compilar** a toolchain: `brew install llvm@18` em macOS, ou
+> `apt-get install llvm-18-dev libpolly-18-dev libzstd-dev libxml2-dev zlib1g-dev
+> libncurses-dev` em Debian/Ubuntu. O LLVM e as dependências dele ficam ligados
+> estaticamente, por isso o `ayize` resultante copia-se para outra máquina da mesma
+> arquitectura sem o LLVM. Lá, o `ayize build --native` só precisa de um linker C (`cc`).
+> No fim, o script corre o `ayize doctor`, que diz o que falta, se faltar alguma coisa.
+>
+> Um `cargo build --features jit` simples também funciona, mas só dentro do checkout: o
+> binário fica ligado às dylibs do LLVM do sistema e procura as staticlibs em `target/`.
 
 > **Drivers SQL (feature `sql`, no default).** Os clientes de fio SQLite/Postgres/MySQL
 > (~11k LOC) estão atrás da feature `sql`, que faz parte do *default* do CLI — o binário

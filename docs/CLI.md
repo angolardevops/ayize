@@ -33,6 +33,7 @@ Commands:
   update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
+  doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
   lint         Linter estático: avisos de imports/variáveis não usados, código morto, shadowing
@@ -75,7 +76,7 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 - **Projecto:** [`new`](#new)
 - **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
 - **Dependências:** [`add`](#add) · [`update`](#update) · [`tree`](#tree)
-- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish)
+- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`doctor`](#doctor)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
 
 ---
@@ -533,6 +534,39 @@ app
 
 ## Distribuir
 
+### `doctor`
+
+Verifica o que esta instalação consegue fazer e, para o que falta, mostra o comando que o
+resolve. Não muda nada. Verifica:
+
+- a versão, o alvo e as features com que o `ayize` foi compilado;
+- se o backend nativo (LLVM) está no binário;
+- onde estão as staticlibs do runtime e se têm o carimbo de ABI certo;
+- o linker C (`$CC` ou `cc`);
+- o `git`, para as dependências git;
+- se o próprio `ayize` só liga bibliotecas do sistema, ou se depende de dylibs de
+  `/opt/homebrew`, `/usr/local` ou de outro sítio que não existe numa máquina limpa.
+
+```
+Usage: ayize doctor
+```
+
+```console
+$ ayize doctor
+✓ ayize 0.52.0 (aarch64-apple-darwin) — features: jit, sql
+✓ native backend: LLVM 18 linked into this binary
+✓ runtime libayize_rt.a: /Users/me/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
+✓ runtime libayize_rt_std.a: /Users/me/.ayize/lib/aarch64-apple-darwin/libayize_rt_std.a
+✓ C linker: cc (Apple clang version 21.0.0 (clang-2100.1.1.101))
+✓ git: git version 2.56.1 (git dependencies in Ayize.toml)
+✓ self-contained: ~/.ayize/bin/ayize links only system libraries
+```
+
+`✓` está bem, `!` é um aviso e `✗` é uma peça em falta para uma funcionalidade compilada.
+Só um `✗` faz o `doctor` sair com erro (exit 1). Um `!` funciona nesta máquina, mas não
+noutra, ou é uma funcionalidade opcional que falta. Por baixo de cada `!` e `✗` vem uma linha
+`fix:` com o comando a correr.
+
 ### `build`
 
 Constrói um executável **self-contained** em `./build/<name>`: embebe o programa,
@@ -623,7 +657,18 @@ ayize build --native: native build: this program uses features outside the compi
 
 Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
 
-Requer um build com a feature `jit` (LLVM 18). Sem ela, `--native` recusa de forma limpa.
+**Numa máquina sem o checkout.** O `--native` precisa de duas coisas fora do programa: um
+`ayize` com o backend LLVM (feature `jit`) e as staticlibs do runtime (`libayize_rt.a`,
+`libayize_rt_std.a`). A instalação feita por `tools/release/install-native.sh` traz as duas:
+o LLVM fica ligado estaticamente ao binário e as staticlibs ficam em
+`~/.ayize/lib/<triple>/` (ou `$AYIZE_HOME/lib/<triple>/`), onde o `ayize` as procura primeiro.
+Na máquina que **constrói** só é preciso um linker C (`cc`: as Command Line Tools em macOS,
+`build-essential` em Linux); o binário produzido não precisa de nada na máquina que o **corre**.
+Só se liga uma staticlib com o carimbo de ABI do compilador que a usa: uma de outra versão é
+saltada, e a procura continua no `target/` do checkout. Se o `--native` falhar, o
+[`ayize doctor`](#doctor) diz qual das peças falta.
+
+Um `ayize` sem a feature `jit` recusa o `--native` de forma limpa.
 
 ### `install`
 

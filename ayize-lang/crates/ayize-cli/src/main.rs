@@ -5,6 +5,7 @@
 
 mod bench_compare;
 mod dap;
+mod doctor;
 mod fix;
 mod fmt;
 mod pkg;
@@ -135,6 +136,9 @@ enum Cmd {
     Vendor,
     /// Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`.
     Tree,
+    /// Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz
+    /// o comando para resolver o que falta (AEP-0034).
+    Doctor,
     /// "Publica" o pacote (modelo Go, sem registo central): valida build+testes+manifesto
     /// e cria uma tag git anotada `vX.Y.Z`. Com `--push`, empurra as tags.
     Publish {
@@ -248,6 +252,7 @@ fn main() -> ExitCode {
         Cmd::Update => cmd_update(),
         Cmd::Vendor => cmd_vendor(),
         Cmd::Tree => cmd_tree(),
+        Cmd::Doctor => doctor::cmd_doctor(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
         Cmd::Bench {
             ficheiro,
@@ -513,7 +518,7 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new add run repl debug check fmt fix test bench lint doc build install update vendor tree publish serve completions help"
+    local subs="new add run repl debug check fmt fix test bench lint doc build install update vendor tree doctor publish serve completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
@@ -538,7 +543,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -576,6 +581,7 @@ complete -c ayize -n __fish_use_subcommand -a build       -d 'executável self-c
 complete -c ayize -n __fish_use_subcommand -a install     -d 'instalar binário'
 complete -c ayize -n __fish_use_subcommand -a update      -d 're-resolver deps'
 complete -c ayize -n __fish_use_subcommand -a vendor      -d 'copiar deps para vendor/'
+complete -c ayize -n __fish_use_subcommand -a doctor      -d 'verificar a instalação'
 complete -c ayize -n __fish_use_subcommand -a tree        -d 'grafo de deps'
 complete -c ayize -n __fish_use_subcommand -a publish     -d 'criar tag git'
 complete -c ayize -n __fish_use_subcommand -a serve       -d 'servir doc'
