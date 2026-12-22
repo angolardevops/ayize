@@ -4083,17 +4083,18 @@ fn data_column(args: &[Value]) -> Result<Value, String> {
 // ── data.scan_* / data.sink_* (AEP-0035): tabelas em lotes ─────────────────────────────────────
 
 /// Os argumentos comuns dos `scan_*`: o caminho (ficheiro ou glob), `columns:` e `batch_rows:`.
-/// `where:` é a F3 do AEP-0035: por agora dá um erro que o diz, em vez de ser ignorado.
+/// `where:` só existe no `scan_parquet` (os outros formatos não guardam estatísticas por bloco):
+/// nos outros é um erro que o diz, em vez de ser ignorado.
 fn scan_common(
     args: &[Value],
     what: &str,
     extra: &[&str],
 ) -> Result<(String, Option<Vec<String>>, usize), String> {
     let (pos, kw) = extract_kwargs(args);
-    if kw.contains_key("where") {
+    if kw.contains_key("where") && !extra.contains(&"where") {
         return Err(crate::codes::err(
             Code::E0534,
-            format!("{what}: `where:` (skipping row groups by statistics) is not implemented yet — filter each batch with df.filter"),
+            format!("{what}: `where:` only works in scan_parquet (it skips row groups by their min/max statistics, which CSV and IPC files do not have) — filter each batch with df.filter"),
         ));
     }
     let mut allowed = vec!["columns", "batch_rows"];
@@ -4118,14 +4119,62 @@ fn frames_iter(mut src: impl ayize_stdlib::scan::FrameSource + 'static) -> Value
     crate::fp::iter_source(move || Ok(src.next_frame()?.map(|f| obj("Frame", f))))
 }
 
-/// Abre um ficheiro de um `scan_*` colunar: (caminho, colunas, linhas por lote).
-#[cfg(feature = "parquet")]
-type ArrowOpen =
-    fn(&std::path::Path, Option<Vec<String>>, usize) -> Result<ayize_stdlib::arrow_io::ArrowScan, String>;
+/// O `where:` do `scan_parquet`: `{"col": [op, valor]}` ou `{"col": [[op, valor], …]}`, com
+/// `op` em `>`, `>=`, `<`, `<=`, `==`, `!=`. Todos os termos têm de valer (um E).
+fn scan_where(v: Option<&Value>) -> Result<Vec<ayize_stdlib::scan::Pred>, String> {
+    use ayize_stdlib::scan::{Bound, Op, Pred};
+    let shape = "scan_parquet where: expected a map like {\"col\": [\">\", 0]} or {\"col\": [[\">=\", 0], [\"<\", 10]]}";
+    let bad = |m: String| crate::codes::err(Code::E0562, m);
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let Value::Map(m) = v else { return Err(bad(shape.to_string())) };
+    let term = |col: &str, t: &Value| -> Result<Pred, String> {
+        let Value::List(xs) = t else { return Err(bad(format!("{shape}; `{col}` has {}", crate::value::type_name(t)))) };
+        let xs = xs.borrow();
+        let (Some(Value::Str(op)), Some(val), 2) = (xs.first(), xs.get(1), xs.len()) else {
+            return Err(bad(format!("{shape}; `{col}` is not [op, value]")));
+        };
+        let op = Op::parse(op).ok_or_else(|| {
+            bad(format!("scan_parquet where: `{col}` has the operator {op:?}; use >, >=, <, <=, == or !="))
+        })?;
+        let value = match val {
+            Value::Int(i) => Bound::Int(*i),
+            Value::Float(f) if f.is_nan() => return Err(bad(format!("scan_parquet where: `{col}` is compared with NaN, which matches nothing"))),
+            Value::Float(f) => Bound::Float(*f),
+            Value::Str(s) => Bound::Str((**s).clone()),
+            Value::Bool(b) => Bound::Bool(*b),
+            other => {
+                return Err(bad(format!(
+                    "scan_parquet where: `{col}` is compared with {}; use an int, float, string or bool",
+                    crate::value::type_name(other)
+                )))
+            }
+        };
+        Ok(Pred { column: col.to_string(), op, value })
+    };
+    let mut out = Vec::new();
+    for (col, t) in m.borrow().iter() {
+        let nested = matches!(t, Value::List(xs) if matches!(xs.borrow().first(), Some(Value::List(_))));
+        if nested {
+            let Value::List(xs) = t else { unreachable!() };
+            for x in xs.borrow().iter() {
+                out.push(term(col, x)?);
+            }
+        } else {
+            out.push(term(col, t)?);
+        }
+    }
+    Ok(out)
+}
 
 #[cfg(feature = "parquet")]
-fn arrow_scan(args: &[Value], what: &'static str, open: ArrowOpen) -> Result<Value, String> {
-    let (path, columns, batch_rows) = scan_common(args, what, &[])?;
+fn arrow_scan(
+    args: &[Value],
+    what: &'static str,
+    extra: &[&str],
+    open: impl Fn(&std::path::Path, Option<Vec<String>>, usize) -> Result<ayize_stdlib::arrow_io::ArrowScan, String>
+        + 'static,
+) -> Result<Value, String> {
+    let (path, columns, batch_rows) = scan_common(args, what, extra)?;
     let src = ayize_stdlib::scan::MultiFile::new(
         &path,
         Box::new(move |p| Ok(Box::new(open(p, columns.clone(), batch_rows)?) as Box<dyn ayize_stdlib::scan::FrameSource>)),
@@ -4141,16 +4190,21 @@ fn no_parquet(what: &str) -> Result<Value, String> {
     ))
 }
 
-/// `data.scan_parquet(path, columns:, batch_rows:)` → `Iter` de `Frame`s com no máximo
+/// `data.scan_parquet(path, columns:, where:, batch_rows:)` → `Iter` de `Frame`s com no máximo
 /// `batch_rows` linhas (por omissão 65 536). `path` aceita um glob no nome (`dir/*.parquet`).
+/// `where:` salta os row groups em que nenhuma linha pode casar; não filtra linhas.
 fn data_scan_parquet(args: &[Value]) -> Result<Value, String> {
+    let preds = scan_where(extract_kwargs(args).1.get("where"))?;
     #[cfg(feature = "parquet")]
     {
-        arrow_scan(args, "scan_parquet", ayize_stdlib::arrow_io::open_parquet_scan)
+        arrow_scan(args, "scan_parquet", &["where"], move |p, cols, n| {
+            ayize_stdlib::arrow_io::open_parquet_scan(p, cols, n, &preds)
+        })
     }
     #[cfg(not(feature = "parquet"))]
     {
-        scan_common(args, "scan_parquet", &[])?;
+        let _ = preds;
+        scan_common(args, "scan_parquet", &["where"])?;
         no_parquet("scan_parquet")
     }
 }
@@ -4159,7 +4213,7 @@ fn data_scan_parquet(args: &[Value]) -> Result<Value, String> {
 fn data_scan_ipc(args: &[Value]) -> Result<Value, String> {
     #[cfg(feature = "parquet")]
     {
-        arrow_scan(args, "scan_ipc", ayize_stdlib::arrow_io::open_ipc_scan)
+        arrow_scan(args, "scan_ipc", &[], ayize_stdlib::arrow_io::open_ipc_scan)
     }
     #[cfg(not(feature = "parquet"))]
     {

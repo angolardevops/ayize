@@ -431,6 +431,7 @@ version = "0.43.0"
 dependencies = [
  "arrow",
  "ayize-hal",
+ "bytes",
  "parquet",
  "rustls",
  "rustls-native-certs",
