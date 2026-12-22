@@ -70,6 +70,9 @@ pub(crate) struct TaskCtx {
     pub(crate) types: RefCell<FixedMap<String, Rc<TypeInfo>>>,
     /// Pilha de módulos em carregamento (qualifica os nomes dos tipos).
     pub(crate) module: RefCell<Vec<String>>,
+    /// Endereço do `Yielder` da corrotina desta tarefa (backend `green`, AEP-0029 F2);
+    /// `0` se a tarefa não for uma corrotina (`main`, ou o backend `threads`).
+    pub(crate) yielder: Cell<usize>,
 }
 
 impl TaskCtx {
@@ -85,6 +88,7 @@ impl TaskCtx {
             sigs: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
             module: RefCell::new(Vec::new()),
+            yielder: Cell::new(0),
         }
     }
 }
@@ -93,10 +97,39 @@ thread_local! {
     static CURRENT: TaskCtx = const { TaskCtx::new() };
 }
 
+/// O endereço do `TaskCtx` desta thread, calculado de novo em cada chamada.
+///
+/// Com green threads (AEP-0029 F2), uma corrotina pode suspender-se numa OS-thread e ser
+/// retomada noutra. O LLVM trata o endereço de um thread-local como constante dentro de
+/// uma função, e podia reutilizar o que calculou antes de uma chamada que suspende: a
+/// tarefa escreveria depois no `TaskCtx` da thread antiga, que já é de outra tarefa. Por
+/// isso o endereço vem de uma função que não é inlined e que, por causa do `black_box`,
+/// o compilador não pode tratar como pura: cada acesso volta a perguntar à thread actual.
+#[inline(never)]
+fn current() -> *const TaskCtx {
+    CURRENT.with(|t| std::hint::black_box(t as *const TaskCtx))
+}
+
 /// Acesso ao estado da tarefa corrente.
+///
+/// Regra: `f` nunca passa o token nem se suspende (só lê ou escreve campos). Quem precisa
+/// de uma operação de escalonador tira primeiro o que precisa (ver `conc::current_exec`).
 #[inline]
 pub(crate) fn with<R>(f: impl FnOnce(&TaskCtx) -> R) -> R {
-    CURRENT.with(f)
+    // SAFETY: o thread-local vive enquanto a thread viver, e `f` corre já, nesta thread,
+    // sem se suspender (regra acima): a referência nunca é usada noutra thread nem depois
+    // de a thread terminar.
+    f(unsafe { &*current() })
+}
+
+/// O `Yielder` da corrotina corrente (`0` se a tarefa não for uma corrotina).
+pub(crate) fn yielder() -> usize {
+    with(|t| t.yielder.get())
+}
+
+/// Regista o `Yielder` da corrotina que começa a correr nesta thread.
+pub(crate) fn set_yielder(y: usize) {
+    with(|t| t.yielder.set(y));
 }
 
 /// O estado de uma tarefa parada, fora da thread: o que [`take`] devolve e
@@ -114,6 +147,7 @@ pub struct TaskState {
     sigs: FixedMap<usize, Rc<Sig>>,
     types: FixedMap<String, Rc<TypeInfo>>,
     module: Vec<String>,
+    yielder: usize,
     /// Campos que não foi possível trocar, porque alguém segurava um `borrow`. Ficaram
     /// na thread: [`install`] não os toca. Ver [`take`].
     held: Vec<&'static str>,
@@ -158,6 +192,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     s.outside_token = t.outside_token.replace(s.outside_token);
     s.yield_ticks = t.yield_ticks.replace(s.yield_ticks);
     s.call_depth = t.call_depth.replace(s.call_depth);
+    s.yielder = t.yielder.replace(s.yielder);
     s.held = if restoring {
         now_held
     } else {

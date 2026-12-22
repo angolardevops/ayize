@@ -77,7 +77,7 @@ define_codes! {
     (E0572, "send on a closed channel"),
     (E0573, "expected a channel"),
     (E0574, "invalid channel capacity"),
-    (E0575, "`spawn` failed: unknown function, or the OS refused the task's thread"),
+    (E0575, "`spawn` failed: unknown function, or the OS refused the task's thread or stack"),
     (E0576, "deadlock: every task is blocked"),
     (E0577, "`close` expects a channel argument"),
     (E0578, "a `select` send case has no value"),

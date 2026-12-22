@@ -426,6 +426,38 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   que cada <code>thread_local!</code> do workspace tenha uma decisão escrita: entra no
   <code>TaskCtx</code>, ou fica em <code>THREAD_LOCAL_ALLOWLIST</code> com a razão.
 </p>
+<p>
+  <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029 F2,
+  opt-in com <code>AYIZE_SCHED=green</code>). Cada tarefa <code>spawn</code> é uma corrotina
+  (crate <code>corosensei</code>) com stack própria, em vez de uma OS-thread. O token, o
+  <code>pick_next</code> e o detector de deadlock são os mesmos: só muda quem espera. Em
+  <code>Scheduler::park</code>, uma corrotina não dorme no <code>Condvar</code>; suspende-se e
+  volta ao seu <em>driver</em> (uma OS-thread), que retoma logo a corrotina que tem o token.
+  Passar o token entre duas tarefas fica assim sem syscall. A <code>main</code> continua presa à
+  sua thread, e passar-lhe o token ainda custa um acordar do SO. Uma corrotina que entra numa
+  espera externa (<code>sleep</code>, I/O) fica com o driver; <code>wake_driver_for_current</code>
+  acorda ou cria outro driver para quem recebeu o token. O ponteiro do <code>Yielder</code> viaja
+  no <code>TaskCtx</code>, e <code>task_ctx::current()</code> é <code>#[inline(never)]</code>. Uma
+  corrotina pode retomar noutra thread, e o LLVM não pode reaproveitar o endereço de um
+  thread-local calculado antes da suspensão.
+  Os testes <code>green_*</code> de <code>sched.rs</code> exigem a mesma intercalação que o backend
+  <code>threads</code>, e a suite de conformance corre os casos concorrentes nos dois backends.
+  Medido (release, macOS):
+</p>
+<ul>
+  <li>100 000 tarefas vivas: 2,5 s e 1,8 GiB de RSS (o <code>threads</code> pára no E0575 às
+  ~6 000, o tecto <code>kern.num_taskthreads</code>);</li>
+  <li>ping-pong de 100 000 idas-e-voltas entre duas tarefas: 0,51 s → 0,06 s;</li>
+  <li>ping-pong entre <code>main</code> e uma tarefa: igual (0,26 s), porque a <code>main</code> não é
+  corrotina;</li>
+  <li>código sem <code>spawn</code>: sem diferença mensurável (fib −0,7%).</li>
+</ul>
+<p>
+  Cada stack reserva 128 MiB de memória virtual (1 GiB em debug, como <code>EVAL_STACK</code>), com
+  uma página de guarda. As stacks de tarefas terminadas são reutilizadas (até 64). Um pânico
+  dentro de uma corrotina é apanhado pelo driver e contado (E0583). Quando a <code>main</code>
+  termina, as corrotinas suspensas são largadas numa thread à parte.
+</p>
 
 <div class="dual">
   <div class="pane-rs">

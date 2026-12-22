@@ -602,6 +602,15 @@ listas, strings, conjuntos e mapas (<code>sort</code>, <code>join</code>, <code>
   dados (uma fila, uma tarefa, um servidor, …).</li>
 </ul>
 <p>O resultado nunca muda; muda só o quanto as outras tarefas avançam durante a operação.</p>
+<p class="note"><strong>Muitas tarefas vivas: <code>AYIZE_SCHED=green</code>.</strong> Por omissão
+cada tarefa <code>spawn</code> é uma OS-thread, e o sistema limita quantas pode haver por processo
+(no macOS ~6 000): acima disso o <code>spawn</code> falha com <code>E0575</code>. Com
+<code>AYIZE_SCHED=green</code> cada tarefa é uma corrotina leve, e 100 000 tarefas vivas cabem.
+Trocar entre duas tarefas fica também muito mais barato. O output, a ordem de execução e os erros
+são os mesmos nos dois modos. Cada tarefa reserva 128 MiB de memória <em>virtual</em> para a stack
+(só a que usa conta como memória real). Se o espaço de endereços acabar, o <code>spawn</code> falha
+com <code>E0575</code>.</p>
+<pre><code class="shell">AYIZE_SCHED=green ayize run servidor.az</code></pre>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }

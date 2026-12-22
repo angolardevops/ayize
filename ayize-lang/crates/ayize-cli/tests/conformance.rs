@@ -2,6 +2,9 @@
 //! binário `ayize` e exige que o `stdout` seja byte-a-byte igual ao `.out` emparelhado.
 //! É o companheiro executável de `docs/SPEC.md` — falha o build se a implementação
 //! divergir da especificação.
+//!
+//! Os casos concorrentes (`spawn`, `http.serve`) correm DUAS vezes, uma por backend do escalonador
+//! (`AYIZE_SCHED=threads` e `green`, AEP-0029): os dois têm de dar o mesmo output.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -17,32 +20,57 @@ fn conformance_suite() {
         .filter(|p| p.extension().is_some_and(|x| x == "az"))
         .collect();
     cases.sort();
-    assert!(!cases.is_empty(), "no conformance cases in {}", dir.display());
+    assert!(
+        !cases.is_empty(),
+        "no conformance cases in {}",
+        dir.display()
+    );
 
     let mut failures = Vec::new();
+    let mut green_cases = 0;
     for az in &cases {
         let expected = std::fs::read_to_string(az.with_extension("out"))
             .unwrap_or_else(|e| panic!("missing .out for {}: {e}", az.display()));
-        let out = Command::new(bin)
-            .arg("run")
-            .arg(az)
-            // O limiar GPU do ambiente do utilizador não pode mudar o resultado da suite.
-            .env_remove("AYIZE_GPU_THRESHOLD")
-            .output()
-            .unwrap_or_else(|e| panic!("failed to launch {}: {e}", az.display()));
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() {
-            failures.push(format!(
-                "{}: exited with error\n{}",
-                az.display(),
-                String::from_utf8_lossy(&out.stderr)
-            ));
-        } else if stdout != expected {
-            failures.push(format!(
-                "{}: stdout mismatch\n--- expected ---\n{expected}--- got ---\n{stdout}",
+        let src = std::fs::read_to_string(az).unwrap_or_default();
+        // `http.serve` cria uma tarefa por ligação por dentro, sem `spawn` no programa.
+        let concurrent = src.contains("spawn") || src.contains("http.serve");
+        let backends: &[&str] = if concurrent {
+            &["threads", "green"]
+        } else {
+            &["threads"]
+        };
+        green_cases += usize::from(backends.len() == 2);
+        for backend in backends {
+            let out = Command::new(bin)
+                .arg("run")
+                .arg(az)
+                // O limiar GPU do ambiente do utilizador não pode mudar o resultado da suite.
+                .env_remove("AYIZE_GPU_THRESHOLD")
+                .env("AYIZE_SCHED", backend)
+                .output()
+                .unwrap_or_else(|e| panic!("failed to launch {}: {e}", az.display()));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if !out.status.success() {
+                failures.push(format!(
+                    "{} [AYIZE_SCHED={backend}]: exited with error\n{}",
+                    az.display(),
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            } else if stdout != expected {
+                failures.push(format!(
+                "{} [AYIZE_SCHED={backend}]: stdout mismatch\n--- expected ---\n{expected}--- got ---\n{stdout}",
                 az.display()
             ));
+            }
         }
     }
-    assert!(failures.is_empty(), "conformance failures:\n{}", failures.join("\n\n"));
+    assert!(
+        green_cases > 0,
+        "no conformance case uses `spawn`: the green backend went untested"
+    );
+    assert!(
+        failures.is_empty(),
+        "conformance failures:\n{}",
+        failures.join("\n\n")
+    );
 }
