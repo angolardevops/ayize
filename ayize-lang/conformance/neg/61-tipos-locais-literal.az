@@ -1,0 +1,7 @@
+// Sonda da auditoria do front-end (2026-12-21): passava o `check` e falhava em runtime
+// com E0510. Com a propagação local (AEP-0039 F1), `a` é `int` e o erro é estático.
+fn main() {
+    let a = 1
+    let r = a + "x"
+    print(r)
+}
