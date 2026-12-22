@@ -27,6 +27,7 @@ Commands:
   serve        Serve a documentação oficial num browser (`ayize serve doc`)
   completions  Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`)
   repl         Abre um REPL interativo (read-eval-print) com estado persistente
+  debug        Depurador nativo: `ayize debug --dap` fala DAP no stdio (lançado pelo editor)
   build        Constrói um executável self-contained em `./build/<name>` (ou, com --native, um binário nativo AOT)
   install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
   update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
@@ -56,7 +57,7 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 Índice:
 
 - **Projecto:** [`new`](#new)
-- **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl)
+- **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
 - **Dependências:** [`add`](#add) · [`update`](#update) · [`tree`](#tree)
 - **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
@@ -340,6 +341,30 @@ ayize> dobro(x)
 42
 ayize> :quit
 ```
+
+### `debug`
+
+Depurador nativo sobre o *Debug Adapter Protocol*. `ayize debug --dap` fala DAP no
+stdin/stdout. Quem o lança é o editor: a extensão VSCode/Antigravity regista o tipo
+`ayize`, e F5 num `.az` depura o ficheiro actual. Tens breakpoints de linha (também em
+módulos importados), step in/over/out, pause, a pilha, as variáveis locais expansíveis e a
+avaliação de expressões. Cada tarefa `spawn` aparece como uma thread. O modelo é all-stop.
+O stdout/stderr do programa chega à Debug Console.
+
+```
+Usage: ayize debug --dap
+```
+
+Configuração (`launch.json`):
+
+```json
+{ "type": "ayize", "request": "launch", "name": "Ayize: depurar", "program": "${file}", "stopOnEntry": false }
+```
+
+Limites: só macOS/Linux, e o programa lê um stdin vazio. Só pára em statements, por isso
+um breakpoint numa linha sem statement nunca dispara. Não há breakpoints condicionais nem
+paragem em excepções. As variáveis e a avaliação só existem na tarefa parada. Os workers
+de `parallel.*` e o `spawn go` nunca param. Corre sempre no interpretador.
 
 ---
 

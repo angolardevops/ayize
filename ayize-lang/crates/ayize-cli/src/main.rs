@@ -3,6 +3,7 @@
 //! Comandos reais: `run`, `check`, `fmt`, `test`, `new`, `add`, `repl`, `serve`,
 //! `completions`. Assenta no `ayize-driver`.
 
+mod dap;
 mod fix;
 mod fmt;
 mod pkg;
@@ -93,6 +94,14 @@ enum Cmd {
     Completions { shell: String },
     /// Abre um REPL interativo (read-eval-print) com estado persistente.
     Repl,
+    /// Depurador nativo. `ayize debug --dap` fala o Debug Adapter Protocol no
+    /// stdin/stdout (é o que o VSCode/Antigravity lança): breakpoints de linha,
+    /// step in/over/out, pilha, variáveis e as tarefas `spawn` como threads.
+    Debug {
+        /// Fala DAP no stdio (o único modo, por agora).
+        #[arg(long)]
+        dap: bool,
+    },
     /// Constrói um executável self-contained em `./build/<name>` (não precisa do
     /// código-fonte para correr — embebe o programa e as dependências resolvidas).
     /// Com `--native`, compila para um binário nativo (AOT, AEP-0019 Fase 3) via
@@ -184,6 +193,14 @@ fn main() -> ExitCode {
         Cmd::Serve { what, port, az } => cmd_serve(&what, port, az),
         Cmd::Completions { shell } => cmd_completions(&shell),
         Cmd::Repl => cmd_repl(),
+        Cmd::Debug { dap } => {
+            if dap {
+                dap::cmd_debug_dap(|p| cmd_run(p, false))
+            } else {
+                eprintln!("ayize debug: only the editor mode exists for now — run `ayize debug --dap` from a debugger (the VSCode extension does it)");
+                ExitCode::FAILURE
+            }
+        }
         Cmd::Build { native, ficheiro, output } => {
             if native {
                 cmd_build_native(ficheiro, output)
@@ -442,7 +459,7 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new add run repl check fmt fix test bench lint doc build install update tree publish serve completions help"
+    local subs="new add run repl debug check fmt fix test bench lint doc build install update tree publish serve completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
@@ -467,7 +484,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -493,6 +510,7 @@ complete -c ayize -n __fish_use_subcommand -a new         -d 'criar projecto'
 complete -c ayize -n __fish_use_subcommand -a add         -d 'adicionar dependência'
 complete -c ayize -n __fish_use_subcommand -a run         -d 'correr .az'
 complete -c ayize -n __fish_use_subcommand -a repl        -d 'REPL interativo'
+complete -c ayize -n __fish_use_subcommand -a debug       -d 'depurador (DAP)'
 complete -c ayize -n __fish_use_subcommand -a check       -d 'analisar'
 complete -c ayize -n __fish_use_subcommand -a fmt         -d 'formatar'
 complete -c ayize -n __fish_use_subcommand -a fix         -d 'migrar type→struct+impl'
