@@ -237,6 +237,11 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("frame", data_frame),
                 ("column", data_column),
                 ("read_parquet", data_read_parquet),
+                ("scan_parquet", data_scan_parquet),
+                ("scan_ipc",     data_scan_ipc),
+                ("scan_csv",     data_scan_csv),
+                ("sink_parquet", data_sink_parquet),
+                ("sink_csv",     data_sink_csv),
                 ("json",       data_json),
                 ("csv",        data_csv_shortcut),
                 ("parquet",    data_parquet_shortcut),
@@ -4073,6 +4078,182 @@ fn data_column(args: &[Value]) -> Result<Value, String> {
         }
         _ => Err(crate::codes::err(Code::E0533, "column expects a list of values")),
     }
+}
+
+// ── data.scan_* / data.sink_* (AEP-0035): tabelas em lotes ─────────────────────────────────────
+
+/// Os argumentos comuns dos `scan_*`: o caminho (ficheiro ou glob), `columns:` e `batch_rows:`.
+/// `where:` é a F3 do AEP-0035: por agora dá um erro que o diz, em vez de ser ignorado.
+fn scan_common(
+    args: &[Value],
+    what: &str,
+    extra: &[&str],
+) -> Result<(String, Option<Vec<String>>, usize), String> {
+    let (pos, kw) = extract_kwargs(args);
+    if kw.contains_key("where") {
+        return Err(crate::codes::err(
+            Code::E0534,
+            format!("{what}: `where:` (skipping row groups by statistics) is not implemented yet — filter each batch with df.filter"),
+        ));
+    }
+    let mut allowed = vec!["columns", "batch_rows"];
+    allowed.extend_from_slice(extra);
+    kw_check(&kw, &allowed, what)?;
+    let path = arg_str(pos, 0, what)?;
+    let columns = match kw.get("columns") {
+        None => None,
+        Some(v) => Some(arg_str_list(std::slice::from_ref(v), 0, &format!("{what} columns:"))?),
+    };
+    let batch_rows = if kw.contains_key("batch_rows") {
+        kw_int(&kw, "batch_rows", pos, usize::MAX, what)?
+    } else {
+        ayize_stdlib::scan::DEFAULT_BATCH_ROWS
+    };
+    Ok((path, columns, batch_rows))
+}
+
+/// Um `Iter` de `Frame`s sobre uma fonte de lotes. O ficheiro só é lido quando um terminal pede
+/// o próximo lote.
+fn frames_iter(mut src: impl ayize_stdlib::scan::FrameSource + 'static) -> Value {
+    crate::fp::iter_source(move || Ok(src.next_frame()?.map(|f| obj("Frame", f))))
+}
+
+/// Abre um ficheiro de um `scan_*` colunar: (caminho, colunas, linhas por lote).
+#[cfg(feature = "parquet")]
+type ArrowOpen =
+    fn(&std::path::Path, Option<Vec<String>>, usize) -> Result<ayize_stdlib::arrow_io::ArrowScan, String>;
+
+#[cfg(feature = "parquet")]
+fn arrow_scan(args: &[Value], what: &'static str, open: ArrowOpen) -> Result<Value, String> {
+    let (path, columns, batch_rows) = scan_common(args, what, &[])?;
+    let src = ayize_stdlib::scan::MultiFile::new(
+        &path,
+        Box::new(move |p| Ok(Box::new(open(p, columns.clone(), batch_rows)?) as Box<dyn ayize_stdlib::scan::FrameSource>)),
+    )?;
+    Ok(frames_iter(src))
+}
+
+#[cfg(not(feature = "parquet"))]
+fn no_parquet(what: &str) -> Result<Value, String> {
+    Err(crate::codes::err(
+        Code::E0610,
+        format!("{what}: parquet/arrow not compiled in (rebuild with `--features parquet`)"),
+    ))
+}
+
+/// `data.scan_parquet(path, columns:, batch_rows:)` → `Iter` de `Frame`s com no máximo
+/// `batch_rows` linhas (por omissão 65 536). `path` aceita um glob no nome (`dir/*.parquet`).
+fn data_scan_parquet(args: &[Value]) -> Result<Value, String> {
+    #[cfg(feature = "parquet")]
+    {
+        arrow_scan(args, "scan_parquet", ayize_stdlib::arrow_io::open_parquet_scan)
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        scan_common(args, "scan_parquet", &[])?;
+        no_parquet("scan_parquet")
+    }
+}
+
+/// `data.scan_ipc(path, columns:, batch_rows:)` → `Iter` de `Frame`s de um Arrow IPC (*file*).
+fn data_scan_ipc(args: &[Value]) -> Result<Value, String> {
+    #[cfg(feature = "parquet")]
+    {
+        arrow_scan(args, "scan_ipc", ayize_stdlib::arrow_io::open_ipc_scan)
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        scan_common(args, "scan_ipc", &[])?;
+        no_parquet("scan_ipc")
+    }
+}
+
+/// `data.scan_csv(path, columns:, batch_rows:, mode:, infer:, dtype:, na:)` → `Iter` de `Frame`s.
+/// As opções de CSV são as do `read_csv`; os tipos inferem-se por lote (usa `dtype:` para os
+/// fixar).
+fn data_scan_csv(args: &[Value]) -> Result<Value, String> {
+    let (path, columns, batch_rows) = scan_common(args, "scan_csv", &["mode", "infer", "dtype", "na"])?;
+    // `csv_opts` só conhece as opções de CSV: passa-lhe os kwargs sem os do scan.
+    let (pos, kw) = extract_kwargs(args);
+    let csv_kw: Vec<(String, Value)> = kw
+        .into_iter()
+        .filter(|(k, _)| k != "columns" && k != "batch_rows")
+        .collect();
+    let mut csv_args: Vec<Value> = pos.iter().take(1).cloned().collect();
+    csv_args.push(Value::KwArgs(Rc::new(csv_kw)));
+    let opts = csv_opts(&csv_args, "scan_csv")?;
+    let src = ayize_stdlib::scan::MultiFile::new(
+        &path,
+        Box::new(move |p| {
+            Ok(Box::new(ayize_stdlib::scan::CsvScan::open(p, opts.clone(), columns.clone(), batch_rows)?)
+                as Box<dyn ayize_stdlib::scan::FrameSource>)
+        }),
+    )?;
+    Ok(frames_iter(src))
+}
+
+/// O `Frame` de um elemento de um iterador a escrever, ou um erro que diz o que veio.
+fn sink_frame(v: &Value, what: &str, n: usize) -> Result<Rc<dyn std::any::Any>, String> {
+    match v {
+        Value::Object { type_name, data } if type_name.as_str() == "Frame" => Ok(data.clone()),
+        other => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: element {n} is {}, expected a Frame", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// `data.sink_parquet(it, path, row_group_rows:)` → int (linhas escritas). Consome um iterador
+/// (ou uma lista) de `Frame`s com as mesmas colunas e escreve-os à medida que chegam. O ficheiro
+/// só aparece no fim; um erro a meio deixa o destino como estava.
+fn data_sink_parquet(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["row_group_rows"], "sink_parquet")?;
+    let src = pos
+        .first()
+        .ok_or_else(|| crate::codes::err(Code::E0533, "sink_parquet is missing the iterator of frames"))?;
+    let path = arg_str(pos, 1, "sink_parquet")?;
+    let rg = if kw.contains_key("row_group_rows") {
+        kw_int(&kw, "row_group_rows", pos, usize::MAX, "sink_parquet")?
+    } else {
+        1 << 20
+    };
+    #[cfg(feature = "parquet")]
+    {
+        let mut sink = ayize_stdlib::arrow_io::ParquetSink::create(&path, rg)?;
+        let mut n = 0;
+        crate::fp::drain(src, "sink_parquet", |v| {
+            n += 1;
+            let data = sink_frame(&v, "sink_parquet", n)?;
+            let f = data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
+            sink.write(f)
+        })?;
+        Ok(Value::Int(sink.finish()? as i64))
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = (src, path, rg);
+        no_parquet("sink_parquet")
+    }
+}
+
+/// `data.sink_csv(it, path)` → int (linhas escritas). Como o `sink_parquet`, em CSV.
+fn data_sink_csv(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &[], "sink_csv")?;
+    let src = pos
+        .first()
+        .ok_or_else(|| crate::codes::err(Code::E0533, "sink_csv is missing the iterator of frames"))?;
+    let path = arg_str(pos, 1, "sink_csv")?;
+    let mut sink = ayize_stdlib::scan::CsvSink::create(&path)?;
+    let mut n = 0;
+    crate::fp::drain(src, "sink_csv", |v| {
+        n += 1;
+        let data = sink_frame(&v, "sink_csv", n)?;
+        let f = data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
+        sink.write(f)
+    })?;
+    Ok(Value::Int(sink.finish()? as i64))
 }
 
 /// `data.read_parquet(path)` → Frame. Requer a feature `parquet` (Arrow); sem ela,

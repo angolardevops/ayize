@@ -56,6 +56,7 @@ pub mod quant;
 pub mod random;
 pub mod regex;
 pub mod safetensors;
+pub mod scan;
 pub mod sample;
 pub mod sci;
 #[cfg(feature = "sql")]
