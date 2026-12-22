@@ -373,9 +373,10 @@ impl<'ctx> Codegen<'ctx> {
         Some(cg)
     }
 
-    /// Emite, na posição actual, `if frameaddress(0) < AYIZE_RT_STACK_LIMIT { overflow() }` e
-    /// devolve o bloco de continuação (onde o builder fica posicionado). Uma `load` e uma
-    /// comparação por chamada; o ramo frio é `noreturn`. Com o limite a 0 nunca dispara.
+    /// Emite, na posição actual, `if frameaddress(0) - AYIZE_RT_STACK_FLOOR <u ZONE { overflow() }`
+    /// e devolve o bloco de continuação (onde o builder fica posicionado). Uma `load`, uma
+    /// subtracção e uma comparação por chamada; o ramo frio é `noreturn`. Com o FLOOR a 0 nunca
+    /// dispara, e uma frame noutra thread nunca cai na zona (ver `ayize_rt::AYIZE_RT_STACK_FLOOR`).
     fn emit_stack_check(&self, fv: FunctionValue<'ctx>) -> Option<BasicBlock<'ctx>> {
         use inkwell::intrinsics::Intrinsic;
         let i64t = self.ctx.i64_type();
@@ -389,20 +390,22 @@ impl<'ctx> Codegen<'ctx> {
             .left()?
             .into_pointer_value();
         let sp = self.builder.build_ptr_to_int(fa, i64t, "sp").ok()?;
-        let limit_g = match self.module.get_global("AYIZE_RT_STACK_LIMIT") {
+        let floor_g = match self.module.get_global("AYIZE_RT_STACK_FLOOR") {
             Some(g) => g,
             None => {
-                let g = self.module.add_global(i64t, None, "AYIZE_RT_STACK_LIMIT");
+                let g = self.module.add_global(i64t, None, "AYIZE_RT_STACK_FLOOR");
                 g.set_linkage(inkwell::module::Linkage::External);
                 g
             }
         };
-        let limit = self
+        let floor = self
             .builder
-            .build_load(i64t, limit_g.as_pointer_value(), "stklim")
+            .build_load(i64t, floor_g.as_pointer_value(), "stkfloor")
             .ok()?
             .into_int_value();
-        let over = self.builder.build_int_compare(IntPredicate::ULT, sp, limit, "stkover").ok()?;
+        let dist = self.builder.build_int_sub(sp, floor, "stkdist").ok()?;
+        let zone = i64t.const_int(ayize_rt::STACK_GUARD_ZONE, false);
+        let over = self.builder.build_int_compare(IntPredicate::ULT, dist, zone, "stkover").ok()?;
         let over_bb = self.ctx.append_basic_block(fv, "stack_overflow");
         let body_bb = self.ctx.append_basic_block(fv, "bb0.body");
         self.builder.build_conditional_branch(over, over_bb, body_bb).ok()?;
@@ -479,7 +482,7 @@ impl<'ctx> Codegen<'ctx> {
         };
 
         // Guarda de recursão (AOT, LE-006/B3): no fim do prólogo (os `alloca` ficam no bloco de
-        // entrada, para o mem2reg), compara o endereço da frame com `AYIZE_RT_STACK_LIMIT` e
+        // entrada, para o mem2reg), verifica se a frame está na zona de guarda no fim da pilha principal e
         // salta para `ayize_rt_stack_overflow` (E0522) se a pilha passou o limite. O corpo do
         // bloco 0 da MIR continua num bloco novo, que passa a ser o alvo de `blocks[0]`.
         let mut blocks = blocks;

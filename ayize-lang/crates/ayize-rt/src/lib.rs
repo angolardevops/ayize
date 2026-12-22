@@ -3284,33 +3284,41 @@ pub extern "C" fn ayize_rt_init() {
         // está a poucos bytes da base da pilha da thread principal.
         let marker = 0u8;
         let base = std::ptr::addr_of!(marker) as u64;
-        AYIZE_RT_STACK_LIMIT.store(stack_limit_below(base), Ordering::Relaxed);
+        AYIZE_RT_STACK_FLOOR.store(stack_floor(base), Ordering::Relaxed);
     });
 }
 
-/// Limite inferior da pilha para a guarda de recursão do AOT (LE-006, B3). O prólogo de cada
-/// função gerada compara o seu endereço de frame com este valor e chama
-/// [`ayize_rt_stack_overflow`] se estiver abaixo. Fica a 0 (guarda desligada) até
-/// `ayize_rt_init` correr: o JIT não o chama nem emite a verificação.
+/// Fim (endereço mais baixo) da pilha da thread principal, para a guarda de recursão do AOT
+/// (LE-006, B3). O prólogo de cada função gerada calcula `frameaddress(0) - FLOOR` e chama
+/// [`ayize_rt_stack_overflow`] se o resultado (sem sinal) for menor do que
+/// [`STACK_GUARD_ZONE`]: a frame está no último MiB da pilha principal. Fica a 0 (guarda
+/// desligada) até `ayize_rt_init` correr: o JIT não o chama nem emite a verificação.
 ///
-/// PORQUÊ assim (e não um contador de profundidade): é o que o Go faz no prólogo, uma `load` e
-/// uma comparação por chamada, sem incremento/decremento. E protege a pilha real: um contador
-/// fixo erra nos dois sentidos conforme o tamanho das frames.
+/// PORQUÊ uma ZONA e não um limite (`sp < limite`): o código compilado também corre noutras
+/// threads (as closures do `parallel.map` correm nos workers). As pilhas dessas threads estão
+/// noutra parte do espaço de endereços (em Linux, abaixo da principal), e um `sp < limite`
+/// disparava aí um E0522 falso. Só uma frame da pilha principal cai na zona.
+///
+/// PORQUÊ assim (e não um contador de profundidade): é o que o Go faz no prólogo, uma `load`, uma
+/// subtracção e uma comparação por chamada, sem incremento/decremento, e protege a pilha real.
+/// Limite conhecido: uma frame maior do que a zona (1 MiB) salta-a e chega ao fim da pilha; as
+/// frames do AOT são pequenas.
 #[no_mangle]
-pub static AYIZE_RT_STACK_LIMIT: AtomicU64 = AtomicU64::new(0);
+pub static AYIZE_RT_STACK_FLOOR: AtomicU64 = AtomicU64::new(0);
 
-/// Folga mantida acima do fim real da pilha, para o código que corre DEPOIS da última
-/// verificação (o próprio runtime, a ponte da stdlib, o `eprintln!` do erro).
-const STACK_MARGIN: u64 = 1 << 20;
+/// Tamanho da zona de guarda no fim da pilha principal. Também é a folga para o código que corre
+/// DEPOIS da última verificação (o runtime, a ponte da stdlib, o `eprintln!` do erro). O
+/// compilador usa esta constante na verificação que emite.
+pub const STACK_GUARD_ZONE: u64 = 1 << 20;
 
-/// Calcula o limite a partir da base da pilha e do `RLIMIT_STACK` da thread principal.
-fn stack_limit_below(base: u64) -> u64 {
+/// Fim da pilha principal a partir da base e do `RLIMIT_STACK`; 0 (guarda desligada) se o
+/// tamanho for desconhecido ou pequeno de mais para a zona.
+fn stack_floor(base: u64) -> u64 {
     let size = main_stack_size();
-    if size == 0 {
-        return 0; // tamanho desconhecido: guarda desligada (nunca dispara em falso)
+    if size < 4 * STACK_GUARD_ZONE {
+        return 0;
     }
-    let margin = STACK_MARGIN.min(size / 4);
-    base.saturating_sub(size.saturating_sub(margin))
+    base.saturating_sub(size)
 }
 
 /// Tamanho da pilha da thread principal (`RLIMIT_STACK`). Sem limite ou desconhecido: 8 MiB,
