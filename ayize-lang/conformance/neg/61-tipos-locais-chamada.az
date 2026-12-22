@@ -1,0 +1,11 @@
+// Sonda da auditoria do front-end: `add(s, 2)` com `s` string passava o `check` e
+// falhava em runtime com E0554. O `prim_conflict` das chamadas directas vê agora o
+// tipo propagado de `s`.
+fn add(a: int, b: int) -> int {
+    return a + b
+}
+
+fn main() {
+    let s = "x"
+    print(add(s, 2))
+}

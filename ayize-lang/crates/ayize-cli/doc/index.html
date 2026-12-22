@@ -849,10 +849,11 @@ mesmo módulo (senão <code>E0561</code>); um parâmetro não pode sombrear um t
 let (a, b, c) = [10, 20, 30]
 for (k, v) in { "a": 1, "b": 2 } { print("${k}=${v}") }</code></pre>
 <h3>Tipagem gradual</h3>
-<p>As anotações são opcionais. O verificador é <strong>gradual</strong>: mapeia nomes sem anotação para
-<code>dyn</code> e só reporta conflitos entre tipos <strong>concretos</strong> demonstráveis
-(ex.: <code>1 + "x"</code> → E0510). Anotar parâmetros ativa verificações mais fortes (ex.: shape-check
-de tensores).</p>
+<p>As anotações são opcionais. O verificador é <strong>gradual</strong>: um nome cujo tipo não se
+conhece é <code>dyn</code>, e só se reportam conflitos entre tipos <strong>concretos</strong>
+demonstráveis (ex.: <code>1 + "x"</code> → E0510). Uma variável inicializada com um tipo conhecido
+fica com esse tipo (ver <a href="#tipos-locais">propagação local</a>). Anotar parâmetros ativa
+verificações mais fortes (ex.: shape-check de tensores).</p>
 <pre><code>fn dobro(n) { return n * 2 }          // dinâmico — sem ruído
 fn area(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3, 5]) -&gt; tensor&lt;f32&gt;[2, 5] {
     return a @ b                       // shape verificado em compile-time
@@ -871,6 +872,43 @@ continua <strong>exacta</strong> — o broadcasting é regra dos operadores, nã
 <pre><code>fn sub_bias(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3]) -&gt; tensor&lt;f32&gt;[2, 3] {
     return a - b + 1                   // broadcast [2,3] ⊗ [3] + promoção escalar — ok
 }</code></pre>
+<h3 id="tipos-locais">Propagação local de tipos</h3>
+<p>Um <code>let x = e</code> (ou <code>let mut</code>) sem anotação fica com o tipo de <code>e</code>
+quando esse tipo é conhecido: um literal, uma chamada a uma função com retorno anotado (genérica
+incluída, com o <code>T</code> já ligado), um construtor de <code>struct</code> ou de <code>enum</code>,
+ou um operador sobre operandos conhecidos. Nesta fase propagam-se os primitivos
+(<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>) e os
+<code>struct</code>/<code>enum</code> declarados no módulo; tudo o resto (tensores, listas, mapas,
+<code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
+diagnósticos que já existiam: <code>let a = 1</code> seguido de <code>a + "x"</code> é E0510 em
+<code>ayize check</code>, e <code>add(s, 2)</code> com <code>let s = "x"</code> e
+<code>fn add(a: int, b: int)</code> também.</p>
+<p>Sem falsos positivos: o verificador só usa estes tipos onde o runtime falharia de certeza.
+<code>int</code> e <code>float</code> misturam-se como no runtime (<code>a * 0.5</code> é
+<code>float</code>), <code>==</code> entre tipos diferentes dá <code>false</code> e não é erro, um
+<code>struct</code> serve uma anotação de contrato, e os ligadores (<code>for</code>,
+<code>match</code>, <code>if let</code>) sombreiam com <code>dyn</code>. Uma variável reatribuída
+algures no programa só mantém o tipo se todas as atribuições tiverem esse tipo; uma atribuição
+composta (<code>n += 1</code>) torna-a <code>dyn</code>. Um <code>let mut</code> reatribuído com
+outro tipo conhecido dá o aviso <a href="#errors"><code>W0024</code></a>, que não bloqueia
+<code>run</code>; para mudar de tipo de propósito, declara <code>let mut x: dyn</code>.</p>
+<pre><code>struct Ponto { x: int, y: int }
+
+fn dobro(n: int) -&gt; int { return n * 2 }
+
+fn main() {
+    let a = 1                  // int
+    let p = Ponto { x: 3, y: 4 }
+    let d = dobro(a)           // int: retorno anotado
+    let custo = a * 0.5        // float: int ⊗ float alarga
+    print(d, custo, p.x, a == "1")
+    let mut estado: dyn = 0    // muda de tipo de propósito: dyn, sem aviso
+    estado = "pronto"
+    print(estado)
+}</code></pre>
+<p>Sem o <code>: dyn</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
+<pre><code class="shell">$ ayize check estado.az
+[W0024] warning: `estado` is declared as int, but is reassigned a value of type string; a variable keeps one type (use a new `let`, or declare it `let mut estado: dyn`)</code></pre>
 <h3>Anotações verificadas</h3>
 <p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
 conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
@@ -2903,7 +2941,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
   <tr><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
   <tr><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
-  <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>)</td></tr>
+  <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>, ou <code>a + "x"</code> depois de <code>let a = 1</code>)</td></tr>
   <tr><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
   <tr><td><code>E0554</code></td><td>argumento não corresponde ao tipo anotado do parâmetro (runtime)</td></tr>
@@ -2923,6 +2961,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
+  <tr><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
