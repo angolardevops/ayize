@@ -1,0 +1,49 @@
+// Reatribuir uma ligação `let` sem `mut` é o erro E0434 da análise estática (era o
+// aviso W0017). Este ficheiro mostra o que CONTINUA a não precisar de `mut`; os casos
+// de erro estão nos testes do ayize-sema (o `ayize run` recusa-se a correr um ficheiro
+// com E0434, por isso não cabem num `.out`).
+struct Ponto { x: int, y: int }
+
+fn soma(xs) {
+    let mut total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+fn main() {
+    // Re-atribuição com `mut`, incluindo a composta.
+    let mut n = 1
+    n = n + 1
+    n *= 10
+    print(n)
+
+    // Uma closure que reatribui uma variável de fora: o `mut` é na declaração.
+    let mut contador = 0
+    let inc = fn() { contador = contador + 1 }
+    inc()
+    inc()
+    inc()
+    print(contador)
+
+    // Mutar ATRAVÉS da ligação não reatribui a ligação: sem `mut`.
+    let xs = [3, 1, 2]
+    xs.push(4)
+    xs[0] = 30
+    let m = {"a": 1}
+    m["b"] = 2
+    let p = Ponto { x: 1, y: 2 }
+    p.x = 10
+    let s = set{1}
+    s.add(2)
+    print(xs, m, p.x, len(s))
+
+    // Shadowing é uma ligação NOVA, não uma reatribuição.
+    let v = 1
+    let v = v + 1
+    print(v)
+
+    // Variáveis de `for` e parâmetros são frescos; o `mut` vive dentro da função.
+    print(soma([1, 2, 3, 4]))
+}

@@ -1,0 +1,86 @@
+// Programação funcional (F3): iteradores preguiçosos (`iter`) e combinadores (`func`).
+//
+// As listas continuam eager (`xs.map(f)` devolve uma lista). Um `Iter` só corre quando
+// um terminal pede (`collect`, `reduce`, `first`, `find`, `any`/`all`, `count`, `for`):
+// cada elemento atravessa o pipeline inteiro, um de cada vez. É de passagem única. Os
+// erros (iterador infinito em `collect`, reentrância, overflow) estão nos testes do
+// interpretador.
+import iter
+import func
+
+struct Linha { nivel: str, ms: int }
+
+fn main() {
+    // ── preguiça: contar quantas vezes a função corre ──
+    let mut chamadas = 0
+    let quadrado = fn(x) {
+        chamadas = chamadas + 1
+        return x * x
+    }
+    let pares = iter.from([1, 2, 3, 4, 5, 6, 7, 8]).map(quadrado).filter(fn(x) => x % 2 == 0)
+    print(chamadas)                    // 0: ainda nada correu
+    print(pares.first(), chamadas)     // 4 2: parou no primeiro par
+    print(pares.collect(), chamadas)   // o resto; cada elemento uma só vez
+    print(pares.collect())             // consumido: []
+
+    // ── fontes infinitas com limite ──
+    print(iter.count(1).map(fn(n) => n * n).take(5).collect())
+    print(iter.count().find(fn(n) => n * n > 200))
+    print(iter.count(0, 3).take_while(fn(n) => n < 20).collect())
+    print(iter.repeat("ab", 3).collect(), iter.range(10, 0, -4).collect())
+
+    // ── adaptadores ──
+    print(iter.from("ayize").enumerate().skip(1).take(2).collect())
+    print(iter.from(["a", "b", "c"]).zip(iter.count(10)).collect())
+    print(iter.range(3).chain([7, 8]).collect(), iter.from({"x": 1, "y": 2}).collect())
+
+    // ── terminais ──
+    print(iter.range(1, 6).reduce(fn(a, b) => a * b))
+    print(iter.range(5).reduce(fn(acc, x) => acc + x, 100), iter.range(0, 100, 7).count())
+    print(iter.count().any(fn(n) => n > 1000), iter.range(5).all(fn(n) => n < 5))
+
+    // ── `for` puxa um elemento por volta, mesmo de uma fonte infinita ──
+    let mut soma = 0
+    for n in iter.count(1) {
+        if n > 100 {
+            break
+        }
+        soma += n
+    }
+    print(soma)
+
+    // ── pipeline sobre registos: os 2 pedidos lentos de erro ──
+    let log = [
+        Linha { nivel: "info", ms: 12 },
+        Linha { nivel: "erro", ms: 340 },
+        Linha { nivel: "erro", ms: 15 },
+        Linha { nivel: "info", ms: 900 },
+        Linha { nivel: "erro", ms: 510 },
+        Linha { nivel: "erro", ms: 720 },
+    ]
+    let lentos = iter.from(log)
+        .filter(fn(l) => l.nivel == "erro" && l.ms > 100)
+        .map(fn(l) => l.ms)
+        .take(2)
+        .collect()
+    print(lentos)
+
+    // ── func.compose: ordem matemática, a última aplica-se primeiro ──
+    let inc = fn(x) => x + 1
+    let dobro = fn(x) => x * 2
+    let f = func.compose(inc, dobro)   // inc(dobro(x))
+    let g = func.compose(dobro, inc)   // dobro(inc(x))
+    print(f(5), g(5), 5 |> f)
+    let norm = func.compose(fn(s) => s.lower(), fn(s) => s.trim())
+    print(["  Ana ", "RUI"].map(norm))
+
+    // ── func.partial: fixa argumentos (posicionais e nomeados) ──
+    let mult = fn(a, b) => a * b
+    let vezes10 = func.partial(mult, 10)
+    print([1, 2, 3].map(vezes10))
+    let fmt = fn(valor, unidade, casas) => "${valor} ${unidade} (${casas})"
+    let kg = func.partial(fmt, unidade: "kg")
+    print(kg(3, casas: 1), kg(valor: 7, casas: 2))
+    let kg2 = func.partial(fmt, unidade: "kg", casas: 0)
+    print(kg2(9), kg2(9, casas: 3))
+}

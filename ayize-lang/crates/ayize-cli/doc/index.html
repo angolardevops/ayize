@@ -130,6 +130,7 @@
     <a href="#text">text</a>
     <a href="#collections">collections</a>
     <a href="#deque">deque / heap</a>
+    <a href="#iter">iter / func</a>
     <a href="#hash">hash</a>
     <a href="#stats">stats</a>
     <a href="#sci">sci</a>
@@ -328,14 +329,27 @@ açúcar de parser (<code>a[i] = a[i] + 1</code>) que avaliava o índice/recepto
 <code>xs[f()] += 1</code> a função <code>f()</code> corria duas vezes. Agora corre exactamente
 uma. (<code>+=</code> e <code>in</code> passaram a nós próprios da AST, também para o formatter
 os imprimir tal como foram escritos.)</p>
-<p><strong>Honestidade sobre o <code>mut</code> hoje:</strong> nesta versão o <code>mut</code> é
-<em>advisory</em> — reatribuir uma ligação declarada sem <code>mut</code> emite o aviso
-<code>W0017</code> (<em>assignment to immutable binding</em>), mas o programa corre na mesma.
-<strong>Em v0.5 isto passa a erro.</strong> O aviso não dispara para mutação <em>através</em> da
-ligação (<code>p.x = ..</code>, <code>xs[0] = ..</code> — os contentores mutam por
-<code>Rc&lt;RefCell&gt;</code> sem exigir <code>mut</code>), nem para re-<code>let</code>
-(shadowing é uma ligação nova), variáveis de <code>for</code> ou parâmetros. O aviso simétrico
-<code>W0009</code> apanha o <code>mut</code> desnecessário (declarado mas nunca reatribuído).</p>
+<p><strong>Reatribuir sem <code>mut</code> é erro (<code>E0434</code>):</strong> até à v0.4 era só o aviso
+<code>W0017</code> e o programa corria na mesma; agora <code>ayize run</code> recusa-se a correr. O erro aponta
+à <em>declaração</em> (onde falta o <code>mut</code>), sai uma vez por ligação, e o LSP oferece a correcção
+"Declare <code>x</code> as <code>let mut x</code>". Uma closure que reatribui uma variável de fora também
+precisa de <code>let mut</code> na declaração dela. <strong>Não</strong> é preciso <code>mut</code> para mutar
+<em>através</em> da ligação (<code>xs.push(..)</code>, <code>xs[0] = ..</code>, <code>p.x = ..</code>: os contentores
+são partilhados por referência), nem para re-<code>let</code> (shadowing é uma ligação nova), variáveis de
+<code>for</code> ou parâmetros. O aviso simétrico <code>W0009</code> apanha o <code>mut</code> desnecessário
+(declarado mas nunca reatribuído).</p>
+<p class="note"><strong>Alcance honesto:</strong> o <code>E0434</code> vem da análise estática, que corre em
+<code>ayize run</code>, <code>check</code>, <code>lint</code>, <code>build --native</code> e no LSP, sobre o
+ficheiro que se corre. Ainda <strong>não</strong> corre no REPL, em <code>ayize test</code> nem nos módulos
+<code>.az</code> importados: aí a atribuição continua a funcionar, como acontece com os outros erros da análise
+(<code>E0425</code>, <code>E0431</code>). O interpretador em si não guarda a mutabilidade das ligações.</p>
+<pre><code>let mut n = 0                  // sem `mut`: E0434 em `n`, apontado aqui
+let inc = fn() { n = n + 1 }   // a closure reatribui o `n` de fora
+inc()
+inc()
+let xs = []
+xs.push(n)                     // muta a lista: `xs` não precisa de `mut`
+print(xs)                      // [2]</code></pre>
 
 <h2 id="types">Tour · Tipos</h2>
 <p>O Ayize tem um conjunto pequeno de tipos; tudo o resto compõe-se a partir destes.</p>
@@ -452,6 +466,23 @@ print(r)
 fn vezes(n) { return fn(x) =&gt; x * n }
 let triplo = vezes(3)
 print(triplo(10))                      // 30</code></pre>
+<p>Os métodos de lista (<code>map</code>, <code>filter</code>, <code>reduce</code>…) são <em>eager</em>: cada um
+devolve uma lista nova. Quando a fonte é grande ou infinita, ou se quer parar cedo, há os iteradores
+<strong>preguiçosos</strong> do módulo <a href="#iter"><code>iter</code></a>. Para fabricar funções a partir de outras,
+há <a href="#iter"><code>func.compose</code> e <code>func.partial</code></a>.</p>
+<pre><code>import iter
+import func
+
+let primeiros = iter.count(1)            // 1, 2, 3, … sem fim
+    .map(fn(n) =&gt; n * n)
+    .filter(fn(n) =&gt; n % 3 == 1)
+    .take(4)
+    .collect()
+print(primeiros)                         // [1, 4, 16, 25]
+
+let dobro_mais_um = func.compose(fn(x) =&gt; x + 1, fn(x) =&gt; x * 2)
+print(dobro_mais_um(5))                  // 11
+print([1, 2, 3].map(func.partial(fn(a, b) =&gt; a * b, 10)))   // [10, 20, 30]</code></pre>
 
 <h2 id="structs">Tour · Structs e métodos</h2>
 <p>Um <code>struct</code> agrupa os campos (dados puros); os métodos chegam por um bloco
@@ -2093,6 +2124,64 @@ fn main() {
     print(t.pop_with_priority())               // (1, Task { name: docs, prio: 1 })
 }</code></pre>
 
+<!-- ───── iter / func ───── -->
+<h3 id="iter" class="mod-h">iter / func <span class="badge util">util</span></h3>
+<p><code>iter</code> dá iteradores <strong>preguiçosos</strong>: <code>map</code>/<code>filter</code>/… não correm nada,
+só montam o pipeline. Cada elemento atravessa-o inteiro quando um <em>terminal</em> o pede, um de cada vez.
+Isso permite fontes infinitas, parar cedo e não criar listas intermédias. As regras:</p>
+<ul>
+  <li><strong>Passagem única</strong>, como em Python e Rust: um <code>Iter</code> consumido fica vazio, e os
+    adaptadores puxam do iterador de onde vêm (consomem-no).</li>
+  <li><code>iter.from(xs)</code> copia os elementos no momento da criação: mutar <code>xs</code> depois não muda
+    o que o iterador produz.</li>
+  <li><code>collect</code>/<code>reduce</code>/<code>count</code> sobre um iterador que se sabe infinito
+    (<code>iter.count()</code> ou <code>iter.repeat(x)</code> sem <code>take</code>) dão <code>E0546</code> em vez de
+    pendurar o programa. <code>take_while</code> conta como "pode acabar". <code>first</code>, <code>find</code>,
+    <code>any</code>, <code>all</code> e <code>for</code> com <code>break</code> funcionam em fontes infinitas.</li>
+  <li>Uma função do pipeline que puxa do próprio iterador que a está a chamar dá <code>E0546</code>.
+    <code>iter.count</code> que ultrapasse <code>int</code> dá <code>E0521</code>.</li>
+  <li>Um <code>Iter</code> e as funções de <code>func</code> não atravessam <code>spawn go</code>/<code>parallel</code>.</li>
+</ul>
+<table>
+  <tr><th>Função / método</th><th>Descrição</th></tr>
+  <tr><td><code>iter.from(xs)</code></td><td>sobre lista, tuplo, set, mapa (as chaves), <code>str</code> (os caracteres), deque ou outro <code>Iter</code></td></tr>
+  <tr><td><code>iter.count(start = 0, step = 1)</code> · <code>iter.repeat(x, n?)</code></td><td>inteiros sem fim · <code>x</code> repetido (sem <code>n</code>: sem fim)</td></tr>
+  <tr><td><code>iter.range(end)</code> · <code>iter.range(start, end, step = 1)</code></td><td>como <code>range</code>, sem criar a lista; <code>step</code> pode ser negativo</td></tr>
+  <tr><td><code>it.map(f)</code> · <code>it.filter(p)</code> · <code>it.take(n)</code> · <code>it.skip(n)</code> · <code>it.take_while(p)</code></td><td>adaptadores: devolvem um <code>Iter</code> novo; os predicados têm de devolver <code>bool</code></td></tr>
+  <tr><td><code>it.enumerate()</code> · <code>it.zip(outro)</code> · <code>it.chain(outro)</code></td><td><code>(i, x)</code> · <code>(x, y)</code> até o mais curto acabar · um depois do outro</td></tr>
+  <tr><td><code>it.collect()</code> · <code>it.count()</code> · <code>it.reduce(f, init?)</code></td><td>terminais que consomem tudo; <code>reduce</code> sem <code>init</code> usa o 1.º elemento</td></tr>
+  <tr><td><code>it.next()</code> · <code>it.first()</code> · <code>it.find(p)</code> · <code>it.any(p)</code> · <code>it.all(p)</code> · <code>for x in it</code></td><td>param cedo; <code>nil</code> quando não há elemento</td></tr>
+  <tr><td><code>func.compose(f, g, …)</code></td><td><code>compose(f, g)(x) == f(g(x))</code>: a ordem da matemática, a última aplica-se primeiro. Da esquerda para a direita lê-se com <code>|&gt;</code></td></tr>
+  <tr><td><code>func.partial(f, args…, nome: v…)</code></td><td>fixa os primeiros argumentos (e argumentos nomeados); os nomeados da chamada final substituem os fixados</td></tr>
+</table>
+<pre><code>import iter
+import func
+
+struct Linha { nivel: str, ms: int }
+
+fn main() {
+    let log = [
+        Linha { nivel: "info", ms: 12 },
+        Linha { nivel: "erro", ms: 340 },
+        Linha { nivel: "erro", ms: 15 },
+        Linha { nivel: "erro", ms: 510 },
+        Linha { nivel: "erro", ms: 720 },
+    ]
+    let lentos = iter.from(log)
+        .filter(fn(l) =&gt; l.nivel == "erro" &amp;&amp; l.ms &gt; 100)
+        .map(fn(l) =&gt; l.ms)
+        .take(2)                                      // pára ao 2.º: o 720 nem é visto
+        .collect()
+    print(lentos)                                     // [340, 510]
+    print(iter.count().find(fn(n) =&gt; n * n &gt; 200))    // 15
+
+    let norm = func.compose(fn(s) =&gt; s.lower(), fn(s) =&gt; s.trim())
+    print(["  Ana ", "RUI"].map(norm))                // [ana, rui]
+    let fmt = fn(valor, unidade) =&gt; "${valor} ${unidade}"
+    let kg = func.partial(fmt, unidade: "kg")
+    print(kg(3))                                      // 3 kg
+}</code></pre>
+
 <!-- ───── hash ───── -->
 <h3 id="hash" class="mod-h">hash <span class="badge util">util</span></h3>
 <p>Resumos e MAC sobre listas de bytes (usa <code>bytes(s)</code> para converter uma string).</p>
@@ -2631,6 +2720,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0431</code></td><td>variável local nunca usada (usa o prefixo <code>_</code>)</td></tr>
   <tr><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
   <tr><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
+  <tr><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
   <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>)</td></tr>
   <tr><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
@@ -2653,7 +2743,7 @@ selecção dos mais comuns:</p>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
 da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio do <em>uso</em> para
-<code>E0425</code>, no da <em>declaração</em> para <code>E0431</code>/<code>W0001</code>/<code>W0009</code>/<code>W0017</code>,
+<code>E0425</code>, no da <em>declaração</em> para <code>E0431</code>/<code>E0434</code>/<code>W0001</code>/<code>W0009</code>,
 no <code>import</code> para <code>E0432</code> — em vez de ser adivinhado por busca textual no fonte.
 O <code>E0425</code> traz ainda uma sugestão <em>did-you-mean</em>
 (<code>hint: did you mean `contagem`?</code>), calculada por distância de Damerau-Levenshtein sobre os
