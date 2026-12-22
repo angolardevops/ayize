@@ -362,6 +362,9 @@ pub(crate) fn define_program_into(
 ) -> Result<(), String> {
     for imp in &prog.imports {
         let (module, binding) = (&imp.module, &imp.binding);
+        if env::defers_import(env, module, binding) {
+            continue; // construído no primeiro uso (ver `env::global_lazy`)
+        }
         if let Some(m) = modules::load_module(module) {
             env.borrow_mut().define(binding, m); // módulo da stdlib (ligado a `binding`)
         } else if let Some(feature) = modules::feature_gated_module(module) {

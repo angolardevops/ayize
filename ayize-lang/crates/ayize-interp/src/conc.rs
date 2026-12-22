@@ -743,8 +743,8 @@ pub(crate) fn failed_tasks_msg(n: usize) -> String {
     format!("{n} spawned task{s} failed (see the error{s} above)")
 }
 
-fn build_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
-    let g = crate::global();
+fn build_env(program: &Arc<Program>, base: Option<&Path>) -> Result<Env, String> {
+    let g = crate::env::global_lazy(program.clone());
     let mut visited = HashSet::new();
     crate::define_program_into(program, &g, base, &mut visited)?;
     Ok(g)
@@ -834,7 +834,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ayize-teardown-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("helper.az"), "fn dobro(x) { return x * 2 }\nfn tri(x) { return dobro(x) + x }\n").unwrap();
-        let prog = crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap();
+        let prog = std::sync::Arc::new(crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap());
         let env = super::build_env(&prog, Some(&dir)).unwrap();
         let menv = match crate::lookup(&env, "helper") {
             Some(Value::Module { items, .. }) => match items.get("tri") {
@@ -849,6 +849,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(genv.upgrade().is_none(), "o env global da tarefa ficou vivo (ciclo Rc)");
         assert!(menv.upgrade().is_none(), "o env do módulo importado ficou vivo (ciclo Rc)");
+    }
+
+    #[test]
+    fn imports_da_stdlib_numa_tarefa_constroem_se_no_primeiro_uso() {
+        // AEP-0029: o env de uma tarefa não constrói os módulos da stdlib que não usa.
+        let prog = std::sync::Arc::new(crate::parse_src("import time\nimport math\nfn main() { }").unwrap());
+        let env = super::build_env(&prog, None).unwrap();
+        let modulos = |env: &crate::Env| {
+            let vals = env.borrow_mut().clear();
+            vals.iter().filter(|v| matches!(v, crate::value::Value::Module { .. })).count()
+        };
+        assert_eq!(modulos(&env), 0, "o env já tinha os módulos construídos");
+        let env = super::build_env(&prog, None).unwrap();
+        assert!(matches!(crate::lookup(&env, "time"), Some(crate::value::Value::Module { .. })));
+        assert_eq!(modulos(&env), 1, "o lookup devia ter definido só o `time`");
+        let env = super::build_env(&prog, None).unwrap();
+        assert!(crate::lookup(&env, "nao_importado").is_none());
+        // O que o programa vê não muda: alias com nome de builtin, atribuição sem `let`
+        // a um import ainda por construir, e o módulo usado dentro das tarefas.
+        let src = "import math\nimport math as len\nimport time\n\
+            fn w(c) { c <- len.sqrt(16.0) }\n\
+            fn z(c) { math = 5\n c <- math }\n\
+            fn u(c) { c <- str(time.Duration.from_millis(3)) }\n\
+            fn main() { let c = chan(3)\n spawn w(c)\n spawn z(c)\n spawn u(c)\n \
+            return [<- c, <- c, <- c, math.sqrt(9.0)] }";
+        let v = super::run_program(src, None).unwrap();
+        assert_eq!(crate::value::display(&v), "[4.0, 5, <Duration>, 3.0]");
     }
 
     #[test]

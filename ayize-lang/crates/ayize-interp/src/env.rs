@@ -4,17 +4,58 @@ use crate::value::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub type Env = Rc<RefCell<Scope>>;
 
 pub struct Scope {
     vars: HashMap<String, Value>,
     parent: Option<Env>,
+    /// Só no env global de uma tarefa `spawn`: o programa cujos imports da stdlib ainda
+    /// não foram construídos (ver [`global_lazy`]).
+    lazy: Option<Arc<ayize_parser::ast::Program>>,
 }
 
 /// Cria o environment global (sem pai).
 pub fn global() -> Env {
-    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None }))
+    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None, lazy: None }))
+}
+
+/// O env global de uma tarefa `spawn`, com os imports da stdlib de `prog` preguiçosos:
+/// o módulo só é construído (e definido aqui) quando a tarefa lê o nome pela primeira vez.
+///
+/// PORQUÊ: cada tarefa constrói o seu env (os valores são `Rc`, não se partilham entre
+/// tarefas), e construir um módulo é um `HashMap` com uma `String` por função: só o
+/// `import time` custava ~3,7 KiB por tarefa, mesmo numa tarefa que não o usa (AEP-0029).
+/// Os módulos da stdlib não têm estado (`modules::load_module` só junta ponteiros para
+/// funções), por isso construí-lo mais tarde não muda o que o programa vê. A `main` já
+/// validou os imports (os erros E0426 saem lá).
+pub fn global_lazy(prog: Arc<ayize_parser::ast::Program>) -> Env {
+    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None, lazy: Some(prog) }))
+}
+
+/// Se `env` é um global preguiçoso, o módulo da stdlib importado como `name`, já
+/// construído e definido em `env`.
+fn lazy_import(env: &Env, name: &str) -> Option<Value> {
+    let module = {
+        let scope = env.borrow();
+        let prog = scope.lazy.as_ref()?;
+        let imp = prog.imports.iter().find(|i| i.binding == name)?;
+        if !crate::modules::is_stdlib_module(&imp.module) {
+            return None;
+        }
+        crate::modules::load_module(&imp.module)?
+    };
+    env.borrow_mut().vars.insert(name.to_string(), module.clone());
+    Some(module)
+}
+
+/// Se o import da stdlib ligado a `binding` pode esperar pelo primeiro uso em `env`.
+/// Um import com o nome de um builtin fica imediato: tem de o sombrear.
+pub(crate) fn defers_import(env: &Env, module: &str, binding: &str) -> bool {
+    env.borrow().lazy.is_some()
+        && crate::builtin(binding).is_none()
+        && crate::modules::is_stdlib_module(module)
 }
 
 /// Cria um environment filho (novo escopo).
@@ -22,6 +63,7 @@ pub fn child(parent: &Env) -> Env {
     Rc::new(RefCell::new(Scope {
         vars: HashMap::new(),
         parent: Some(parent.clone()),
+        lazy: None,
     }))
 }
 
@@ -74,8 +116,12 @@ pub fn lookup(env: &Env, name: &str) -> Option<Value> {
     }
     match &scope.parent {
         Some(p) => lookup(p, name),
-        // Depois do global: os builtins (ver `crate::builtin`).
-        None => crate::builtin(name),
+        // Depois do global: os builtins (ver `crate::builtin`) e, numa tarefa, os imports
+        // da stdlib ainda por construir (ver `global_lazy`).
+        None => {
+            drop(scope);
+            crate::builtin(name).or_else(|| lazy_import(env, name))
+        }
     }
 }
 
@@ -91,7 +137,8 @@ pub fn assign(env: &Env, name: &str, v: Value) -> bool {
         Some(p) => assign(&p, name, v),
         // `print = …` sem `let` substituía o builtin no global; continua a substituir
         // (sombreia-o no global, que é onde ele estava).
-        None if crate::builtin(name).is_some() => {
+        // O mesmo para um import ainda por construir: `time = …` substitui o módulo.
+        None if crate::builtin(name).is_some() || lazy_import(env, name).is_some() => {
             env.borrow_mut().vars.insert(name.to_string(), v);
             true
         }

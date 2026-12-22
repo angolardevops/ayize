@@ -447,10 +447,10 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 <ul>
   <li>100 000 tarefas vivas: 1,75 s e 1,8 GiB de RSS (o <code>threads</code> pára no E0575 às
   ~6 000, o tecto <code>kern.num_taskthreads</code>). Por tarefa parada: uma página de stack de
-  16 KiB (usa 7,7 KiB), ~4 KiB de heap e, fora do RSS, uma tabela de páginas do kernel de 16 KiB,
+  16 KiB (usa 7,7 KiB), ~2,5 KiB de heap e, fora do RSS, uma tabela de páginas do kernel de 16 KiB,
   porque cada stack reserva 128 MiB num sítio próprio. Só a stack põe um piso de 1,6 GB em macOS
-  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 1,0 s e 18,5 KiB de RSS
-  por tarefa (stack 12 KiB, heap ~6,4 KiB), mais 4,5 KiB de tabelas de páginas;</li>
+  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 0,76 s e 14,8 KiB de RSS
+  por tarefa (stack 12 KiB, heap ~2,7 KiB), mais 4,5 KiB de tabelas de páginas;</li>
   <li>ping-pong de 100 000 idas-e-voltas entre duas tarefas: 0,51 s → 0,06 s;</li>
   <li>ping-pong entre <code>main</code> e uma tarefa: igual (0,26 s), porque a <code>main</code> não é
   corrotina;</li>
@@ -463,7 +463,11 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   antes, cada tarefa copiava a AST de todas as funções do programa ao construir o seu env. Os
   builtins (<code>print</code>, <code>len</code>, …) vêm de uma tabela estática
   (<code>crate::builtin</code>), consultada depois do env global, e não de entradas no env de cada
-  tarefa. Em Linux, cada stack leva <code>madvise(MADV_NOHUGEPAGE)</code>: com o THP em
+  tarefa. Os imports da stdlib do env de uma tarefa só se constroem no primeiro uso
+  (<code>env::global_lazy</code>): construir um módulo é um <code>HashMap</code> com uma
+  <code>String</code> por função, e só o <code>import time</code> custava ~3,7 KiB por tarefa, mesmo
+  a uma tarefa que não o usava. Os módulos da stdlib não têm estado, por isso construí-los mais
+  tarde não muda o que o programa vê. Em Linux, cada stack leva <code>madvise(MADV_NOHUGEPAGE)</code>: com o THP em
   <code>always</code>, o kernel promovia a huge pages de 2 MiB stacks que usam 12 KiB (~2 KiB por
   tarefa em média, com 100 000). Cada stack gasta dois mapeamentos (stack e página de guarda);
   quando o <code>mmap</code> falha perto do <code>vm.max_map_count</code>, o E0575 nomeia esse limite

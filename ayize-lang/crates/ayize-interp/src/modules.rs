@@ -43,6 +43,22 @@ pub fn module_catalog() -> Vec<(String, Vec<String>)> {
 }
 
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
+/// Se `name` é um módulo da stdlib deste binário (o `load_module` devolve-o). A resposta
+/// fica guardada por nome: as tarefas `spawn` perguntam-no a cada import, e construir o
+/// módulo só para saber é o custo que o import preguiçoso evita (ver `env::global_lazy`).
+pub(crate) fn is_stdlib_module(name: &str) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut known = known.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(&b) = known.get(name) {
+        return b;
+    }
+    let b = load_module(name).is_some();
+    known.insert(name.to_string(), b);
+    b
+}
+
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
