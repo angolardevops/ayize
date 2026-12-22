@@ -21,8 +21,8 @@
 //! - W0022: keywords AI inertes DEPRECADAS — `graph`/`dataset`/`checkpoint` (removidas
 //!   na v0.5). Substituições: `|>`, `data.dataset(...)`, `checkpoint.save/load(...)`.
 //!
-//! O W0009 (`mut` desnecessário) e o W0017 (re-atribuição de ligação sem `mut`;
-//! erro planeado para a v0.5) vivem no resolver, que conhece as re-atribuições.
+//! O W0009 (`mut` desnecessário) e o E0434 (re-atribuição de ligação sem `mut`, ex-W0017)
+//! vivem no resolver, que conhece as re-atribuições.
 //!
 //! Todos são puramente sobre a AST (sem inferência de tipos completa), para
 //! serem fiáveis e sem ruído.
