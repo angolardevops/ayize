@@ -2,9 +2,10 @@
 
 use crate::codes::Code;
 use crate::env::{assign, child, lookup, Env};
+use crate::task_ctx;
 use crate::value::{display, type_name, Value};
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -22,25 +23,18 @@ pub const MAX_CALL_DEPTH: usize = 10_000;
 /// virtual (commit preguiçoso): o custo real é só o que a recursão usar.
 pub const EVAL_STACK: usize = 1024 * 1024 * 1024;
 
-thread_local! {
-    static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
-}
+// A profundidade de chamadas e a pilha de frames são estado DA TAREFA: vivem no
+// `TaskCtx` (AEP-0029 F1). A pilha de frames (`(função, última linha, span do último
+// statement)`) é fotografada na criação de um erro para formar o **traceback**: o
+// utilizador vê *onde* (linha:coluna) e *por que caminho* lá chegou.
 
 /// Incrementa a profundidade ao entrar numa chamada; decrementa sempre ao sair
 /// (mesmo em erro/return), via `Drop`.
 struct DepthGuard;
 impl Drop for DepthGuard {
     fn drop(&mut self) {
-        CALL_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        task_ctx::with(|t| t.call_depth.set(t.call_depth.get().saturating_sub(1)));
     }
-}
-
-thread_local! {
-    /// Pilha de frames de chamada activas: `(nome da função, última linha, span do
-    /// último statement)`. É fotografada na criação de um erro para formar o
-    /// **traceback** — o utilizador vê *onde* (linha:coluna, via o span de bytes) e
-    /// *por que caminho* lá chegou, em vez de só a causa.
-    static FRAMES: RefCell<Vec<(Rc<str>, u32, ayize_lexer::Span)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Empilha um frame ao entrar numa closure; desempilha sempre ao sair (mesmo em
@@ -48,8 +42,8 @@ thread_local! {
 struct FrameGuard;
 impl Drop for FrameGuard {
     fn drop(&mut self) {
-        FRAMES.with(|f| {
-            f.borrow_mut().pop();
+        task_ctx::with(|t| {
+            t.frames.borrow_mut().pop();
         });
     }
 }
@@ -70,8 +64,8 @@ fn set_current_pos(line: u32, span: &ayize_lexer::Span) {
     if line == 0 {
         return;
     }
-    FRAMES.with(|f| {
-        if let Some(top) = f.borrow_mut().last_mut() {
+    task_ctx::with(|t| {
+        if let Some(top) = t.frames.borrow_mut().last_mut() {
             top.1 = line;
             top.2 = span.clone();
         }
@@ -81,14 +75,15 @@ fn set_current_pos(line: u32, span: &ayize_lexer::Span) {
 /// O span do statement corrente no frame do topo (`0..0` se não houver frame ou
 /// span). Usado por `rt()` para ancorar o caret ao ponto exacto do erro.
 fn current_span() -> ayize_lexer::Span {
-    FRAMES.with(|f| f.borrow().last().map(|t| t.2.clone()).unwrap_or(0..0))
+    task_ctx::with(|t| t.frames.borrow().last().map(|f| f.2.clone()).unwrap_or(0..0))
 }
 
 /// Fotografa a pilha de chamadas actual (do mais externo ao mais interno —
 /// "most recent call last") para anexar a um erro: `(função, linha, span)`.
 fn snapshot_trace() -> Vec<(String, u32, ayize_lexer::Span)> {
-    FRAMES.with(|f| {
-        f.borrow()
+    task_ctx::with(|t| {
+        t.frames
+            .borrow()
             .iter()
             .map(|(n, l, s)| (n.to_string(), *l, s.clone()))
             .collect()
@@ -613,7 +608,7 @@ pub const MAX_STR_BYTES: usize = 1 << 30;
 pub const MAX_RANGE_LEN: usize = 1 << 25;
 
 /// Índice de caracteres de uma string grande, em cache (ver [`str_char_at`]).
-struct StrIndex {
+pub(crate) struct StrIndex {
     /// Mantém a string viva: o endereço do `Rc` é a chave, e assim não pode ser
     /// reutilizado por outra string enquanto a entrada existir.
     s: Rc<String>,
@@ -622,12 +617,9 @@ struct StrIndex {
     chars: usize,
 }
 
-thread_local! {
-    /// Cache de UMA entrada: o padrão quente é `for i in 0..n { s[i] }` sobre a mesma
-    /// string. As strings são imutáveis (`Rc<String>` sem `RefCell`), por isso o
-    /// índice nunca fica desactualizado.
-    static STR_INDEX: RefCell<Option<StrIndex>> = const { RefCell::new(None) };
-}
+// A cache é de UMA entrada (`TaskCtx::str_index`): o padrão quente é
+// `for i in 0..n { s[i] }` sobre a mesma string. As strings são imutáveis
+// (`Rc<String>` sem `RefCell`), por isso o índice nunca fica desactualizado.
 
 /// Strings abaixo deste tamanho (bytes) são indexadas directamente — mais barato
 /// que a cache.
@@ -642,8 +634,8 @@ fn str_char_at(s: &Rc<String>, idx: i64) -> (usize, Option<char>) {
         let n = s.chars().count();
         return (n, norm_index(idx, n).and_then(|i| s.chars().nth(i)));
     }
-    STR_INDEX.with(|cell| {
-        let mut slot = cell.borrow_mut();
+    task_ctx::with(|t| {
+        let mut slot = t.str_index.borrow_mut();
         let hit = matches!(&*slot, Some(e) if Rc::ptr_eq(&e.s, s));
         if !hit {
             let (offsets, chars) = if s.is_ascii() {
@@ -1639,9 +1631,9 @@ pub(crate) fn eval_call_args(args: &[CallArg], env: &Env) -> EvalResult<Vec<Valu
 pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     // Limite de profundidade (H2): apanha recursão infinita/patológica como erro
     // limpo, em vez de deixar a stack do SO transbordar e abortar o processo.
-    let depth = CALL_DEPTH.with(|d| {
-        let n = d.get() + 1;
-        d.set(n);
+    let depth = task_ctx::with(|t| {
+        let n = t.call_depth.get() + 1;
+        t.call_depth.set(n);
         n
     });
     let _guard = DepthGuard;
@@ -1717,7 +1709,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
                 check_args(s, &local)?;
             }
             let _dbg = (crate::debug::enabled() && crate::debug::push_frame(&name, &body)).then_some(DebugFrameGuard);
-            FRAMES.with(|f| f.borrow_mut().push((name, 0, 0..0)));
+            task_ctx::with(|t| t.frames.borrow_mut().push((name, 0, 0..0)));
             let _frame = FrameGuard;
             let out = match exec_block(&body, &local) {
                 Ok(Flow::Return(v)) => Ok(v),

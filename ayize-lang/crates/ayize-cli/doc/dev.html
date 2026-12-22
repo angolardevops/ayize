@@ -457,6 +457,19 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   todas; com o token livre (<code>NOBODY</code>) acorda-se uma das tarefas que voltam de uma espera
   externa, que o agarra.
 </p>
+<p>
+  <strong>Estado por tarefa: <code>TaskCtx</code></strong> (<code>ayize-interp/src/task_ctx.rs</code>,
+  AEP-0029 F1). O estado do avaliador que pertence a uma tarefa está todo no <code>TaskCtx</code> da
+  thread: o contexto de concorrência, o contador de preempção, a profundidade de chamadas, os frames
+  do traceback, a cache de <code>s[i]</code> e os registos da tipagem gradual. Antes estava em nove
+  <code>thread_local!</code> soltos. Em cada espera pelo token, <code>Scheduler::park</code> retira
+  esse estado da thread (<code>task_ctx::take</code>) e repõe-no quando a tarefa volta
+  (<code>task_ctx::install</code>). Sobre OS-threads o resultado é o mesmo; é a troca de contexto de
+  que as green threads vão precisar, já exercitada. Um <code>borrow</code> do estado que atravesse
+  uma passagem do token falha os testes. O teste <code>thread_locals_sao_decididos</code> obriga a
+  que cada <code>thread_local!</code> do workspace tenha uma decisão escrita: entra no
+  <code>TaskCtx</code>, ou fica em <code>THREAD_LOCAL_ALLOWLIST</code> com a razão.
+</p>
 
 <div class="dual">
   <div class="pane-rs">

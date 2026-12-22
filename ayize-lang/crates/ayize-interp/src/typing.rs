@@ -29,9 +29,9 @@
 //! (`spawn`) reconstrói o seu env (e portanto os seus registos) na sua thread.
 
 use crate::env::Env;
+use crate::task_ctx;
 use crate::value::{type_name, Value};
 use ayize_parser::ast::{Block, CallArg, Expr, InterpPart, Program, SelectOp, Stmt, Type};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -379,23 +379,21 @@ pub(crate) struct TypeInfo {
     pub properties: Vec<String>,
 }
 
-/// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `LETS`).
-type LetEntry = (Rc<Check>, Rc<Block>);
+/// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `TaskCtx::lets`).
+pub(crate) type LetEntry = (Rc<Check>, Rc<Block>);
 
-thread_local! {
-    /// `let x: T = …` anotados, pré-resolvidos por endereço do `Stmt` (dentro de um corpo
-    /// registado, que o `Rc<Block>` guardado mantém vivo — o endereço não é reutilizado).
-    static LETS: RefCell<HashMap<usize, LetEntry>> = RefCell::new(HashMap::new());
-    static SIGS: RefCell<HashMap<usize, Rc<Sig>>> = RefCell::new(HashMap::new());
-    static TYPES: RefCell<HashMap<String, Rc<TypeInfo>>> = RefCell::new(HashMap::new());
-    /// Pilha de módulos em carregamento (`import lib` → "lib"): qualifica os tipos.
-    static MODULE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
+// Os registos da tipagem são estado DA TAREFA e vivem no `TaskCtx` (AEP-0029 F1):
+// - `lets`: os `let x: T = …` anotados, pré-resolvidos por endereço do `Stmt` (dentro de
+//   um corpo registado, que o `Rc<Block>` guardado mantém vivo: o endereço não é
+//   reutilizado);
+// - `sigs`, `types`: assinaturas e tipos declarados;
+// - `module`: a pilha de módulos em carregamento (`import lib` → "lib"), que qualifica
+//   os tipos.
 
 /// Nome qualificado de um tipo declarado no módulo em carregamento: `P` no programa
 /// principal, `lib.P` dentro do módulo `lib`.
 pub(crate) fn qualify(bare: &str) -> String {
-    MODULE.with(|m| match m.borrow().last() {
+    task_ctx::with(|t| match t.module.borrow().last() {
         Some(module) => format!("{module}.{bare}"),
         None => bare.to_string(),
     })
@@ -403,12 +401,12 @@ pub(crate) fn qualify(bare: &str) -> String {
 
 /// Corre `f` com `module` como módulo corrente (para a qualificação dos tipos).
 pub(crate) fn with_module<T>(module: &str, f: impl FnOnce() -> T) -> T {
-    MODULE.with(|m| m.borrow_mut().push(module.to_string()));
+    task_ctx::with(|t| t.module.borrow_mut().push(module.to_string()));
     struct Pop;
     impl Drop for Pop {
         fn drop(&mut self) {
-            MODULE.with(|m| {
-                m.borrow_mut().pop();
+            task_ctx::with(|t| {
+                t.module.borrow_mut().pop();
             });
         }
     }
@@ -433,7 +431,7 @@ pub(crate) fn register_sig(
         return;
     }
     let sig = Sig { fn_name: Rc::from(fn_name), params: checks, ret, _body: body.clone() };
-    SIGS.with(|s| s.borrow_mut().insert(Rc::as_ptr(body) as usize, Rc::new(sig)));
+    task_ctx::with(|t| t.sigs.borrow_mut().insert(Rc::as_ptr(body) as usize, Rc::new(sig)));
 }
 
 /// Pré-resolve as anotações dos `let` de um corpo de função/método (incl. blocos
@@ -446,8 +444,8 @@ pub(crate) fn register_lets(body: &Rc<Block>, ctx: &NameCtx) {
     if found.is_empty() {
         return;
     }
-    LETS.with(|l| {
-        let mut l = l.borrow_mut();
+    task_ctx::with(|t| {
+        let mut l = t.lets.borrow_mut();
         for (k, c) in found {
             l.insert(k, (Rc::new(c), body.clone()));
         }
@@ -459,8 +457,8 @@ pub(crate) fn register_lets(body: &Rc<Block>, ctx: &NameCtx) {
 /// verificar (`any`, nome desconhecido).
 pub(crate) fn let_check(stmt: &Stmt, ty: &Type) -> Option<Rc<Check>> {
     let key = stmt as *const Stmt as usize;
-    let pre = LETS.with(|l| {
-        let l = l.borrow();
+    let pre = task_ctx::with(|t| {
+        let l = t.lets.borrow();
         if l.is_empty() {
             None
         } else {
@@ -641,8 +639,8 @@ fn walk_expr(e: &Expr, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
 }
 
 pub(crate) fn sig_of(body: &Rc<Block>) -> Option<Rc<Sig>> {
-    SIGS.with(|s| {
-        let s = s.borrow();
+    task_ctx::with(|t| {
+        let s = t.sigs.borrow();
         if s.is_empty() {
             None
         } else {
@@ -652,9 +650,9 @@ pub(crate) fn sig_of(body: &Rc<Block>) -> Option<Rc<Sig>> {
 }
 
 pub(crate) fn register_type(qualified: String, info: TypeInfo) {
-    TYPES.with(|t| t.borrow_mut().insert(qualified, Rc::new(info)));
+    task_ctx::with(|t| t.types.borrow_mut().insert(qualified, Rc::new(info)));
 }
 
 pub(crate) fn type_info(qualified: &str) -> Option<Rc<TypeInfo>> {
-    TYPES.with(|t| t.borrow().get(qualified).cloned())
+    task_ctx::with(|t| t.types.borrow().get(qualified).cloned())
 }
