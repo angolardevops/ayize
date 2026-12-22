@@ -45,21 +45,29 @@ fn main() {{
     )
 }
 
-fn check(n: usize) {
-    // Aquecimento: os registos e as threads do escalonador nascem na primeira corrida.
-    ayize_interp::try_run(&program(10)).expect("o programa corre");
-    let (fds0, socks0) = (open_fds(), ayize_stdlib::net::open_count());
-    let r = ayize_interp::try_run(&program(n)).expect("o programa corre");
-    assert!(matches!(r, ayize_interp::value::Value::Int(k) if k as usize == n), "devolveu {r:?}");
-    // As tarefas `spawn` podem acabar um instante depois da `main`: dá-lhes tempo.
+/// Espera (até 2 s) que o registo desça até `max` sockets: uma tarefa `spawn` pode acabar, e
+/// largar o seu, um instante depois da `main`.
+fn settle(max: usize) {
     let mut tries = 0;
-    while ayize_stdlib::net::open_count() > socks0 && tries < 200 {
+    while ayize_stdlib::net::open_count() > max && tries < 200 {
         std::thread::sleep(std::time::Duration::from_millis(10));
         tries += 1;
     }
+}
+
+fn check(n: usize) {
+    // Aquecimento: os registos e as threads do escalonador nascem na primeira corrida.
+    ayize_interp::try_run(&program(10)).expect("o programa corre");
+    // O aquecimento também faz `spawn`: sem esperar, o socket da tarefa ainda contava no valor
+    // de partida, e o teste falhava com 1 → 0.
+    settle(0);
+    let (fds0, socks0) = (open_fds(), ayize_stdlib::net::open_count());
+    let r = ayize_interp::try_run(&program(n)).expect("o programa corre");
+    assert!(matches!(r, ayize_interp::value::Value::Int(k) if k as usize == n), "devolveu {r:?}");
+    settle(socks0);
     let (fds1, socks1) = (open_fds(), ayize_stdlib::net::open_count());
     eprintln!("{n} ligações: fds {fds0} → {fds1}, sockets no registo {socks0} → {socks1}");
-    assert_eq!(socks1, socks0, "sockets que ficaram abertos no registo");
+    assert_eq!((socks0, socks1), (0, 0), "sockets que ficaram abertos no registo");
     assert!(fds1 <= fds0 + 2, "os descritores cresceram: {fds0} → {fds1}");
 }
 
