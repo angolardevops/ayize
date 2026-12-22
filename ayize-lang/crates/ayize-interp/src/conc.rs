@@ -345,12 +345,19 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
             OwnedValue::Map(r?)
         }
         Value::Channel(c) => OwnedValue::Chan(c.clone()),
-        // Handles por id (fila/sockets): atravessam por valor (registo global).
-        Value::Object { type_name, data }
-            if matches!(type_name.as_str(), "Queue" | "TcpStream" | "TcpListener" | "UdpSocket") =>
-        {
+        // Uma fila atravessa por id (registo global).
+        Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
             match data.downcast_ref::<usize>() {
                 Some(id) => OwnedValue::Handle((**type_name).clone(), *id),
+                None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
+            }
+        }
+        // Um socket atravessa como um clone do seu dono: fecha quando a última tarefa o larga.
+        Value::Object { type_name, data }
+            if matches!(type_name.as_str(), "TcpStream" | "TcpListener" | "UdpSocket") =>
+        {
+            match data.downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>() {
+                Some(s) => OwnedValue::Sock(s.clone()),
                 None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
             }
         }
@@ -386,6 +393,10 @@ pub fn from_owned(o: OwnedValue) -> Value {
         ))),
         OwnedValue::Chan(c) => Value::Channel(c),
         OwnedValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag), data: Rc::new(id) },
+        OwnedValue::Sock(s) => Value::Object {
+            type_name: Rc::new(s.kind().type_name().to_string()),
+            data: Rc::new(s),
+        },
         OwnedValue::Ctx(c) => Value::Object { type_name: Rc::new("Context".to_string()), data: Rc::new(c) },
     }
 }

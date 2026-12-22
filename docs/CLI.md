@@ -264,8 +264,14 @@ Corre as funções `fn test_*()` do ficheiro (usa o builtin `assert`). Reporta
 cada teste e o sumário; sai com código ≠ 0 se algum falhar.
 
 ```
-Usage: ayize test [FICHEIRO]
+Usage: ayize test [OPTIONS] [FICHEIRO]
+
+Options:
+      --leaks  Falha um teste que deixe contentores vivos em ciclos (E0584)
 ```
+
+`--leaks` recolhe os ciclos antes e depois de cada teste e falha o que deixou contentores
+inalcançáveis (ver [TESTING.md](TESTING.md#fugas-de-memória-ayize-test---leaks)).
 
 ```console
 $ ayize test calc.az

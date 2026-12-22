@@ -105,6 +105,12 @@ impl<K: Ord, T> Heap<K, T> {
         self.data.clear();
     }
 
+    /// Os itens por uma ordem qualquer (a do armazenamento), sem copiar — para quem tem de os
+    /// visitar todos (o colector de ciclos do interpretador).
+    pub fn items(&self) -> impl Iterator<Item = &T> {
+        self.data.iter().map(|e| &e.item)
+    }
+
     /// Todos os `(chave, item)` pela ordem em que `pop` os daria, sem alterar a heap.
     pub fn sorted(&self) -> Vec<(&K, &T)> {
         let mut refs: Vec<&Entry<K, T>> = self.data.iter().collect();

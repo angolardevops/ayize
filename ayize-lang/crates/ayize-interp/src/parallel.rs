@@ -66,9 +66,9 @@ pub(crate) enum SendValue {
     /// Handle de uma fila (`queue`): o id no registo global. Atravessa threads/workers
     /// por valor (é só um índice), tal como um canal.
     Queue(usize),
-    /// Handle genérico de um recurso por id (sockets `TcpStream`/`TcpListener`/`UdpSocket`):
-    /// `(tag, id)`. Atravessa threads/workers por valor.
-    Handle(String, usize),
+    /// Um socket (`TcpStream`/`TcpListener`/`UdpSocket`): um clone do seu dono, que o fecha
+    /// quando o último clone morre (AEP-0032 F3). Atravessa threads/workers.
+    Handle(std::sync::Arc<ayize_stdlib::net::Sock>),
 }
 
 /// Definição de uma função nomeada (params + corpo AST) na tabela `defs` de um bundle.
@@ -78,8 +78,8 @@ pub(crate) struct ClosureDef {
     body: Box<Block>,
 }
 
-/// Tags de `Object` que são apenas handles (um `usize`) num registo global, logo
-/// atravessam a fronteira de threads por valor.
+/// Tags de `Object` que são sockets (um [`ayize_stdlib::net::Sock`] partilhado), logo
+/// atravessam a fronteira de threads.
 fn is_handle_tag(tag: &str) -> bool {
     matches!(tag, "TcpStream" | "TcpListener" | "UdpSocket")
 }
@@ -321,8 +321,8 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         }
         // Sockets (TcpStream/Listener/UdpSocket) também são handles por id.
         Value::Object { type_name, data } if is_handle_tag(type_name) => {
-            match data.downcast_ref::<usize>() {
-                Some(id) => SendValue::Handle((**type_name).clone(), *id),
+            match data.downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>() {
+                Some(s) => SendValue::Handle(s.clone()),
                 None => return Err(format!("is a corrupted `{type_name}` handle")),
             }
         }
@@ -369,7 +369,10 @@ fn vec_to_send(xs: &[Value], visiting: &mut Vec<usize>) -> Result<Vec<SendValue>
 pub(crate) fn from_send(sv: &SendValue) -> Value {
     match sv {
         SendValue::Queue(id) => Value::Object { type_name: Rc::new("Queue".to_string()), data: Rc::new(*id) },
-        SendValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag.clone()), data: Rc::new(*id) },
+        SendValue::Handle(s) => Value::Object {
+            type_name: Rc::new(s.kind().type_name().to_string()),
+            data: Rc::new(s.clone()),
+        },
         SendValue::Int(n) => Value::Int(*n),
         SendValue::Float(f) => Value::Float(*f),
         SendValue::Bool(b) => Value::Bool(*b),

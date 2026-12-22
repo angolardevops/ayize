@@ -75,6 +75,29 @@ $ ayize test failing.az
 > A mensagem do `assert` deve dizer **o que** era esperado — é o que aparece no
 > relatório de falha. Prefere `"sum of empty list is 0"` a `"assertion"`.
 
+## Fugas de memória: `ayize test --leaks`
+
+A Ayize liberta a memória por contagem de referências, e um ciclo (um nó que se aponta, uma
+closure guardada no escopo que captura) só sai com o colector de ciclos
+([AEP-0032](aep/AEP-0032.md)). Com `--leaks`, cada teste recolhe os ciclos antes e depois de
+correr; um teste que passou mas deixou contentores em ciclos falha com **E0584**:
+
+```console
+$ ayize test --leaks grafo_test.az
+  ok   test_soma
+  FAIL test_lista_circular — [E0584] leak: 2 container(s) were left in reference cycles when the test ended (unreachable; only the cycle collector frees them)
+
+2 test(s): 1 passed, 1 failed
+```
+
+O colector liberta estes ciclos de qualquer forma; a flag serve para os encontrar em código que
+deve funcionar sem ele (o colector ainda não existe no AOT, [AEP-0032](aep/AEP-0032.md) F5) ou
+onde o custo das recolhas importa. Conta também os ciclos das closures: `let f = fn(x) => x + k`
+dentro de um teste fica num ciclo com o escopo do teste. Não vê os ciclos que passam por objectos
+opacos da stdlib (só `deque` e `heap` são percorridos), o escopo global, nem os ciclos criados
+dentro de tarefas `spawn` (cada tarefa tem o seu registo; só se conta a do teste). `--leaks` liga o
+colector mesmo com `AYIZE_GC=0`.
+
 ## Organizar testes e fixtures
 
 Não há um runner separado nem anotações: um teste é só uma função `test_*` no mesmo

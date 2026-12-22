@@ -174,7 +174,8 @@ jobs:
 
   # --- Native toolchain on a clean machine (AEP-0034 F1) ---------------------
   # Builds the distributable toolchain (LLVM linked statically, runtime staticlibs in
-  # $AYIZE_HOME/lib/<triple>/) and checks, in a plain ubuntu:24.04 container with only
+  # $AYIZE_HOME/lib/<triple>/) and checks, in a plain container of the runner's own Ubuntu
+  # release (a glibc-linked binary needs a glibc at least as new as the builder's) with only
   # build-essential (no LLVM, no Rust, no checkout), that `ayize build --native` produces
   # binaries with the same stdout as `ayize run`.
   native-dist:
