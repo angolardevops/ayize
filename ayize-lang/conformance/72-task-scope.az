@@ -1,0 +1,89 @@
+// `task.scope`: um grupo de tarefas que acaba junto, e `t.cancel()` (AEP-0030 F3).
+import queue
+import task
+import time
+
+fn dobro(x) { return x * 2 }
+
+fn falha(x) { return Err("falhou ${x}") }
+
+fn divide(a, b) { return a / b }
+
+fn eterna(c) { return <- c }
+
+fn dorme(secs) {
+    time.sleep(secs)
+    return "acordou"
+}
+
+fn da_fila(q) { return <- q }
+
+fn gira() {
+    let mut n = 0
+    while true { n = n + 1 }
+}
+
+fn envia(c, v) { c <- v }
+
+fn com_defer(c, fim) {
+    defer envia(fim, "arrumado")
+    return <- c
+}
+
+fn main() {
+    // O valor do corpo, depois de todas as filhas acabarem.
+    print(task.scope(fn(s) {
+        let a = s.spawn(dobro, 1)
+        let b = s.spawn(dobro, 2)
+        return a.wait()? + b.wait()?
+    }))
+    print(task.scope(fn(_s) => Err("do corpo")))
+
+    // A primeira falha manda parar o corpo e as outras, estejam onde estiverem.
+    let c = chan()
+    let q = queue.new()
+    let inicio = time.Instant.now()
+    print(task.scope(fn(s) {
+        s.spawn(eterna, c)
+        s.spawn(dorme, 30)
+        s.spawn(da_fila, q)
+        s.spawn(gira)
+        s.spawn(falha, 1)
+        return <- c
+    }))
+
+    // O prazo faz o mesmo.
+    print(task.scope(fn(s) {
+        s.spawn(dorme, 30)
+        return <- c
+    }, timeout: 0.02))
+    print(inicio.elapsed().secs_f64() < 10)
+
+    // Um scope dentro de outro: o de fora pára o de dentro.
+    print(task.scope(fn(_s) {
+        return task.scope(fn(t) {
+            t.spawn(dorme, 30)
+            return "nunca"
+        })
+    }, timeout: 0.02))
+
+    // Mil filhas, uma falha.
+    print(task.scope(fn(s) {
+        for i in 0..1000 {
+            if i == 500 { s.spawn(falha, i) } else { s.spawn(eterna, c) }
+        }
+    }))
+
+    // Um prazo que sobra não faz nada, e a tarefa continua depois do scope.
+    print(task.scope(fn(s) => s.spawn(dobro, 5).wait()?, timeout: 60))
+
+    // `cancel`: o `defer` corre, e o `wait` diz que a tarefa foi cancelada.
+    let fim = chan(1)
+    let t = spawn com_defer(c, fim)
+    time.sleep(0.005)
+    t.cancel()
+    print(t.wait())
+    print(<- fim)
+    t.cancel()
+    print(t.done())
+}
