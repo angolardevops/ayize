@@ -163,7 +163,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ayize-lang
-      - name: cargo test jit_equivalence + aot_native --features jit
+      - name: cargo test jit_equivalence + aot_native + ffi --features jit
         env:
           # o llvm-sys 180.x (inkwell llvm18-0) lê LLVM_SYS_180_PREFIX; o 181 fica para compatibilidade.
           LLVM_SYS_180_PREFIX: /usr/lib/llvm-18
@@ -173,7 +173,7 @@ jobs:
         # Em perfil dev o LTO não se aplica e a regressão passava despercebida.
         run: |
           cargo test --release -p ayize-cli --test jit_equivalence --features jit --no-fail-fast
-          cargo test -p ayize-cli --test jit_equivalence --test aot_native --features jit --no-fail-fast
+          cargo test -p ayize-cli --test jit_equivalence --test aot_native --test ffi --features jit --no-fail-fast
           cargo test -p ayize-compiler --features llvm --no-fail-fast
 
   # --- Native toolchain on a clean machine (AEP-0034 F1) ---------------------

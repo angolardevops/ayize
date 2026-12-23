@@ -42,6 +42,10 @@ pub fn check_entry(name: &str) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("a library name cannot be empty".to_string());
     }
+    // Nenhuma biblioteca se abre com um nome destes, e o executável nativo separa a lista por NUL.
+    if name.contains('\0') {
+        return Err("a library name cannot contain a NUL byte".to_string());
+    }
     if name.contains('*') {
         return Err(format!("`{name}`: wildcards are not supported, list each library by name"));
     }
@@ -163,7 +167,7 @@ mod tests {
     #[test]
     fn a_lista_nao_aceita_tudo() {
         assert!(check_entry("z").is_ok());
-        for n in ["*", "lib*", "", "  "] {
+        for n in ["*", "lib*", "", "  ", "a\0b"] {
             assert!(check_entry(n).is_err(), "{n:?}");
         }
     }

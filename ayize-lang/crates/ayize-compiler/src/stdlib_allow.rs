@@ -127,6 +127,8 @@ pub fn is_effect_fn(module: &str, func: &str) -> bool {
             "read_line",
         ],
         "bytes" => &["read"],
+        // ── ffi: `open` carrega uma biblioteca (AEP-0037); a autorização é verificada em runtime ──
+        "ffi" => &["open"],
         // ── fs: metadados/listagem/manipulação do sistema de ficheiros ────────────
         "fs" => &[
             "exists",
@@ -200,6 +202,8 @@ pub fn is_object_fn(module: &str, func: &str) -> bool {
         "data" => &["from_rows", "from_cols", "frame", "column"],
         // o `BytesBuilder` (AEP-0041): push/extend/len/build.
         "bytes" => &["builder"],
+        // memória que o C pode escrever (AEP-0037).
+        "ffi" => &["buffer"],
         _ => return false,
     };
     allowed.contains(&func)
@@ -244,6 +248,8 @@ pub fn fn_returns_result_object(module: &str, func: &str) -> bool {
         ("sql", "sqlite" | "postgres" | "mysql")
             // sockets: TcpStream/TcpListener/UdpSocket dentro de um Result.
             | ("net", "dial" | "listen" | "udp_bind")
+            // uma biblioteca nativa: Result<FfiLib>.
+            | ("ffi", "open")
             // regex compilado: Result<Regex>.
             | ("regex", "new")
             // matrizes densas falíveis: Result<Matrix>.
@@ -338,6 +344,19 @@ pub fn method_returns_object(method: &str) -> bool {
             // caminho gated-em-Object; aqui só chega quando o receptor é COMPROVADAMENTE um Frame.)
             | "filter"
     )
+}
+
+/// `true` se `method` (sobre um `Object`) devolve `Result<Object>`: só o `lib.handle` do `ffi`.
+pub fn method_returns_result_object(method: &str) -> bool {
+    method == "handle"
+}
+
+/// Os métodos do `ffi` que se despacham mesmo sem saber que o receptor é um `Object` (uma biblioteca
+/// devolvida por uma função, um ponteiro recebido num parâmetro). Nenhuma colecção os tem, por isso
+/// não há o risco de os chamar sobre a cópia de uma. Os do buffer (`get`, `set`, `len`, `bytes`) têm
+/// esse risco e ficam de fora.
+pub fn is_ffi_method(method: &str) -> bool {
+    matches!(method, "fn" | "handle" | "close")
 }
 
 /// `true` se `method` é uma função de ordem superior de LISTA que recebe um callback (uma closure)

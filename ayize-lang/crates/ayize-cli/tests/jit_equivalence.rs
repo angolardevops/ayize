@@ -44,6 +44,11 @@ const CORPUS: &[Case] = &[
     fb("fn f(a: int) -> int { return a }\nfn main() -> int { return f(b: 1) }\n"),
     // ── AEP-0039 F4: retornos sem anotação que a side-table do typeck prova (I64/F64/Str) ──
     c("fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n-1) }\nfn metade(x: int) { return x / 2.0 }\nfn main() -> float { return fact(10) + metade(5) }\n"),
+    // um `main` com `?`: acaba em nil, devolve um Result ou um valor dinâmico.
+    c("fn f(n) { if n > 2 { return Err(\"grande\") } return Ok(n) }\nfn main() { let a = f(1)?  print(a) }\n"),
+    c("fn f(n) { return Ok(n) }\nfn main() { let a = f(1)?  return Ok(a) }\n"),
+    c("fn main() { print(len(\"olá\"))  print(len([1, 2]))  print(len([\"a\"]))  print(len(b\"abc\")) }\n"),
+    c("fn eh(x) { return x }\nfn main() { print(eh(nil))  print(eh([])) }\n"),
     c("fn eco(s: string) { return s + \"!\" }\nfn main() { print(eco(\"ola\")) }\n"),
     // ── núcleo: aritmética, recursão, controlo de fluxo ──
     c("fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n"),

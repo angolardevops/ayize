@@ -11,6 +11,7 @@ pub mod mem;
 pub mod eval;
 mod green;
 mod ffi;
+pub use ffi::type_constant as ffi_type_name;
 pub(crate) mod fp;
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
