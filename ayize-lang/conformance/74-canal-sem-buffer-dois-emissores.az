@@ -1,0 +1,15 @@
+// Dois emissores no mesmo canal sem buffer: `b` volta a enchê-lo antes de `a` retomar, e `a` tem de
+// saber que a mensagem dele já foi recebida. Dava um deadlock falso (E0576).
+fn b(g, c, d) { let x = <- g  c <- x  d <- "b" }
+fn a(g, c, d) { g <- 1  c <- 2  d <- "a" }
+fn main() {
+    let g = chan(1)
+    let c = chan()
+    let d = chan(2)
+    spawn b(g, c, d)
+    spawn a(g, c, d)
+    print(<- c)
+    print(<- d)
+    print(<- c)
+    print(<- d)
+}
