@@ -282,6 +282,12 @@ nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a r
 # ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
 # ✓ C linker: cc (Apple clang version 21.0.0)
 ayize build --native fib.az -o fib && ./fib</code></pre>
+<p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
+macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
+<code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
+<pre><code class="shell">ayize build --native fib.az -o a
+ayize build --native fib.az -o b
+cmp a b    # sem saída: são iguais</code></pre>
 
 <h3 id="profile">Onde o programa gasta o tempo</h3>
 <p><code>ayize run --profile</code> corre o programa no interpretador e, no fim, escreve
