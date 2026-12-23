@@ -337,6 +337,7 @@ dependencies = [
  "ayize-parser",
  "ayize-rt",
  "ayize-rt-std",
+ "ayize-typeck",
  "inkwell",
 ]
 

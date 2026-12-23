@@ -34,6 +34,9 @@ const fn fb(src: &'static str) -> Case {
 }
 
 const CORPUS: &[Case] = &[
+    // ── AEP-0039 F4: retornos sem anotação que a side-table do typeck prova (I64/F64/Str) ──
+    c("fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n-1) }\nfn metade(x: int) { return x / 2.0 }\nfn main() -> float { return fact(10) + metade(5) }\n"),
+    c("fn eco(s: string) { return s + \"!\" }\nfn main() { print(eco(\"ola\")) }\n"),
     // ── núcleo: aritmética, recursão, controlo de fluxo ──
     c("fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n"),
     c("fn fact(n: int) -> int { if n <= 1 { return 1 } return n * fact(n-1) }\nfn main() -> int { return fact(10) }\n"),
