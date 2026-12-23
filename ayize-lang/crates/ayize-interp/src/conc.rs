@@ -411,6 +411,12 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
                 None => return Err(format!("{}: handle `Context` corrompido", Code::E0571.as_str())),
             }
         }
+        Value::Object { type_name, .. } if type_name.as_str() == "Task" => {
+            return Err(err(
+                Code::E0571,
+                "a `Task` cannot cross a channel or a `spawn` (wait for it and pass the result: `t.wait()?`)",
+            ))
+        }
         other => {
             return Err(format!("{}: a value of type {} cannot cross a channel \
                  (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
@@ -694,9 +700,118 @@ pub fn select(
     }
 }
 
-/// `spawn f(args)`: corre a função de topo `f` numa nova tarefa cooperativa, que
-/// reconstrói o seu próprio environment a partir do `Program` partilhado.
+/// O fim de uma tarefa `spawn` com handle, partilhado entre ela e o handle.
+struct TaskEnd {
+    name: String,
+    sched: Arc<Scheduler>,
+    /// Canal que a tarefa fecha ao acabar. Esperar por ela é recebê-lo: a espera passa a ser
+    /// um ponto de troca como outro qualquer, com o mesmo determinismo e detecção de deadlock.
+    ended: crate::sched::ChanRef,
+    /// `None` enquanto a tarefa corre (ou se ela entrou em pânico).
+    result: std::sync::Mutex<Option<TaskResult>>,
+    /// Alguém já recebeu o resultado com `wait`.
+    observed: std::sync::atomic::AtomicBool,
+}
+
+/// O que uma tarefa deixou: o `Ok(v)` ou o `Err(e)` que o `wait` devolve.
+#[derive(Clone)]
+struct TaskResult {
+    ok: bool,
+    value: OwnedValue,
+}
+
+impl TaskEnd {
+    fn result(&self) -> std::sync::MutexGuard<'_, Option<TaskResult>> {
+        self.result.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Um erro que ninguém recebeu com `wait` aparece quando o último dos dois (a tarefa e o handle)
+/// desaparece: guardar o handle não pode calar a falha que o `spawn` sem handle mostraria.
+impl Drop for TaskEnd {
+    fn drop(&mut self) {
+        if *self.observed.get_mut() {
+            return;
+        }
+        let failed = self.result.get_mut().unwrap_or_else(|p| p.into_inner()).take().filter(|r| !r.ok);
+        if let Some(r) = failed {
+            // A `main` já terminou: o programa está a sair (ver `run_task`).
+            if !self.sched.main_exited() {
+                eprintln!("error in spawned `{}`: {}", self.name, crate::value::display(&from_owned(r.value)));
+                self.sched.record_failure();
+            }
+        }
+    }
+}
+
+/// Fecha o canal de fim mesmo que a tarefa entre em pânico: quem espera não pode ficar preso.
+struct EndGuard {
+    ctx: Ctx,
+    end: Arc<TaskEnd>,
+}
+
+impl Drop for EndGuard {
+    fn drop(&mut self) {
+        self.ctx.close(self.end.ended.id());
+    }
+}
+
+/// O handle de `let t = spawn f(x)` (AEP-0030 F1).
+pub(crate) struct SpawnTask(Arc<TaskEnd>);
+
+impl SpawnTask {
+    pub(crate) fn method(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+        if matches!(method, "wait" | "done") && !args.is_empty() {
+            return Err(err(Code::E0581, format!("Task.{method} takes no arguments, got {}", args.len())));
+        }
+        match method {
+            "wait" => self.wait(),
+            "done" => Ok(Value::Bool(with_ctx(|e| e.ctx.is_closed(self.0.ended.id()))?)),
+            other => Err(err(Code::E0542, format!("Task has no method `{other}` (try wait/done)"))),
+        }
+    }
+
+    /// Espera pela tarefa e devolve `Ok(valor)` ou `Err(erro)`. Pode repetir-se: o resultado fica.
+    fn wait(&self) -> Result<Value, String> {
+        let id = self.0.ended.id();
+        with_ctx(|e| e.ctx.recv(id))?;
+        // O `recv` também volta quando o escalonador aborta; nesse caso a tarefa não acabou.
+        if !with_ctx(|e| e.ctx.is_closed(id))? {
+            return Err(deadlock());
+        }
+        self.0.observed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let r = self.0.result().clone();
+        Ok(match r {
+            Some(r) => Value::Result(r.ok, Rc::new(from_owned(r.value))),
+            // O pânico já foi impresso e contado (`FinishGuard`).
+            None => Value::Result(false, Rc::new(Value::Str(Rc::new(format!("spawned `{}` panicked", self.0.name))))),
+        })
+    }
+}
+
+/// `spawn f(args)` como instrução: ninguém fica com o handle.
 pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
+    launch(fn_name, args, None)
+}
+
+/// `spawn f(args)` como expressão: devolve a `Task`.
+pub fn spawn_task(fn_name: &str, args: &[Value]) -> Result<Value, String> {
+    let end = with_ctx(|e| {
+        Arc::new(TaskEnd {
+            name: fn_name.to_string(),
+            sched: e.ctx.sched.clone(),
+            ended: e.ctx.chan(1),
+            result: Default::default(),
+            observed: Default::default(),
+        })
+    })?;
+    launch(fn_name, args, Some(end.clone()))?;
+    Ok(Value::Object { type_name: Rc::new("Task".to_string()), data: Rc::new(SpawnTask(end)) })
+}
+
+/// Corre a função de topo `fn_name` numa nova tarefa cooperativa, que reconstrói o seu próprio
+/// environment a partir do `Program` partilhado.
+fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<(), String> {
     let owned: Vec<OwnedValue> = args.iter().map(to_owned).collect::<Result<_, _>>()?;
     let name = fn_name.to_string();
     with_ctx(|e| {
@@ -713,13 +828,14 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
+            let end = end.map(|end| EndGuard { ctx: child.clone(), end });
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
             let env = build_env(&program, base.as_deref(), crate::env::Origin::Task);
             if let Ok(env) = &env {
-                run_task(&sched, env, &name, owned);
+                run_task(&sched, env, &name, owned, end.as_ref().map(|g| &*g.end));
                 teardown_env(env, &program);
             }
             if let Err(e) = env {
@@ -836,8 +952,9 @@ fn teardown_env(env: &Env, _program: &Program) {
     }
 }
 
-/// Corre a função `name` de uma tarefa `spawn` e reporta (sem engolir) a falha.
-fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
+/// Corre a função `name` de uma tarefa `spawn` e reporta (sem engolir) a falha: a quem tem o
+/// handle, se houver (`end`), ou em stderr.
+fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, end: Option<&TaskEnd>) {
     let Some(f) = crate::lookup(env, name) else {
         eprintln!("error in spawned `{name}`: function not found at run");
         sched.record_failure();
@@ -849,6 +966,23 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
     // uma goroutine no Go) — o erro de "abortada" que a fez parar não é uma falha,
     // nem deve sujar o stderr.
     if sched.main_exited() {
+        return;
+    }
+    if let Some(end) = end {
+        let (ok, value) = match r {
+            Ok(Value::Result(ok, inner)) => (ok, to_owned(&inner)),
+            Ok(v) => (true, to_owned(&v)),
+            // Um deadlock derruba o programa inteiro, e é a `main` que o reporta.
+            Err(e) => match e.into_message() {
+                msg if msg.contains(Code::E0576.as_str()) => return,
+                msg => (false, Ok(OwnedValue::Str(msg))),
+            },
+        };
+        *end.result() = Some(match value {
+            Ok(value) => TaskResult { ok, value },
+            // O resultado atravessa por cópia, como uma mensagem; se não puder, é esse o erro.
+            Err(e) => TaskResult { ok: false, value: OwnedValue::Str(e) },
+        });
         return;
     }
     match r {
@@ -1292,6 +1426,33 @@ mod tests {
                    fn main(){ let q = queue.new()  q <- 10  q <- 20  close(q) \
                               let a = <- q  let b = <- q  return a + b }";
         assert_eq!(run_int(src), 30);
+    }
+
+    /// O erro de uma `Task` por que ninguém esperou conta como falha; o de uma esperada, não.
+    #[test]
+    fn unobserved_task_error_is_counted() {
+        use crate::sched::Backend;
+        let run = |backend, body: &str| {
+            let src = format!("fn f() {{ return 1 / 0 }} fn main() {{ let _t = spawn f()  {body}  return 7 }}");
+            super::run_program_with(backend, &src, None)
+        };
+        for b in [Backend::Threads, Backend::Green] {
+            // A tarefa corre enquanto a `main` espera por outra coisa, e acaba antes dela.
+            let lost = run(b, "let c = chan() select { case v = <- c: { print(v) } case _ = <- c: {} default: {} } let u = spawn f() let _r = u.wait()");
+            assert!(lost.as_ref().is_err_and(|e| e.contains("E0583")), "{b:?}: {lost:?}");
+            let seen = run(b, "let _r = _t.wait()");
+            assert!(matches!(seen, Ok(Value::Int(7))), "{b:?}: {seen:?}");
+        }
+    }
+
+    /// Esperar por uma tarefa presa é um deadlock, e não um `Err` que o programa possa ignorar.
+    #[test]
+    fn waiting_on_a_stuck_task_is_a_deadlock() {
+        let src = "fn f(c) { return <- c } fn main() { let c = chan()  let t = spawn f(c)  let _r = t.wait()  return 1 }";
+        for b in [crate::sched::Backend::Threads, crate::sched::Backend::Green] {
+            let r = super::run_program_with(b, src, None);
+            assert!(r.as_ref().is_err_and(|e| e.contains("E0576")), "{b:?}: {r:?}");
+        }
     }
 
     /// `for v in q` faz stream de uma fila até fechar, igual a `for v in canal`.

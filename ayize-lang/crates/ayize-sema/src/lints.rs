@@ -219,6 +219,7 @@ fn lint_block(
         lint_stmt(s, scopes, result_fns, out);
     }
     scopes.pop();
+    check_ignored_wait(block, out);
 }
 
 fn lint_stmt(
@@ -794,6 +795,35 @@ fn check_ignored_result(e: &Expr, result_fns: &HashSet<&str>, out: &mut Vec<Diag
     }
 }
 
+/// `t.wait()` como instrução, com `let t = spawn f()` no mesmo bloco: o `wait` devolve um `Result`,
+/// e largá-lo cala o erro da tarefa (sem o `wait`, ele aparecia em stderr). O `spawn go` fica de fora:
+/// o `wait` dele propaga o erro. Conservador: só vê o handle ligado no próprio bloco.
+fn check_ignored_wait(block: &Block, out: &mut Vec<Diagnostic>) {
+    let mut handles: HashSet<&str> = HashSet::new();
+    for s in block {
+        match &s.node {
+            Stmt::Let { name, value: Expr::Spawn(_), .. } => {
+                handles.insert(name);
+            }
+            Stmt::Let { name, .. } => {
+                handles.remove(name.as_str());
+            }
+            Stmt::Expr(Expr::Call { callee, .. }) => {
+                let Expr::Field { base, name: method } = callee.as_ref() else { continue };
+                let Expr::Ident(task, _) = base.as_ref() else { continue };
+                if method == "wait" && handles.contains(task.as_str()) {
+                    out.push(Diagnostic::warn_span(
+                        "W0008",
+                        format!("result of `{task}.wait()` is ignored — a failure of the task would go unnoticed; use `{task}.wait()?` or `match` it"),
+                        &s.span,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 // --- igualdade estrutural & efeitos colaterais ----------------------------
 
 /// `true` se a expressão NÃO tem efeitos colaterais observáveis: literais,
@@ -953,7 +983,7 @@ fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         Expr::Field { base, .. } => f(base),
         Expr::Try { expr } => f(expr),
-        Expr::Recv(sub) | Expr::Go(sub) => f(sub),
+        Expr::Recv(sub) | Expr::Go(sub) | Expr::Spawn(sub) => f(sub),
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             f(model);
             for (_, e) in config { f(e); }

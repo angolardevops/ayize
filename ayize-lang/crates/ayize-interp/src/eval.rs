@@ -600,6 +600,10 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
         // num helper `#[inline(never)]` para não engordar o frame de `eval_expr` (a
         // recursão profunda do interpretador depende de frames pequenos — ver H2).
         Expr::Go(e) => eval_go(e, env),
+        Expr::Spawn(e) => {
+            let (name, argv) = spawn_target(e, env)?;
+            crate::conc::spawn_task(&name, &argv).map_err(native_err)
+        }
         // `if`/`match` como expressões (produzem valor).
         Expr::If { cond, then_block, else_block } => {
             eval_if_value(cond, then_block, else_block, env)
@@ -2342,16 +2346,9 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         }
         Stmt::Spawn(e) => {
             // `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente.
-            if let Expr::Call { callee, args } = e {
-                if let Expr::Ident(name, _) = callee.as_ref() {
-                    let argv = eval_call_args(args, env)?;
-                    crate::conc::spawn(name, &argv).map_err(native_err)?;
-                    return Ok(None);
-                }
-            }
-            Err(rt(Code::E0575,
-                "spawn expects a call to a top-level function, e.g. `spawn worker(c)`",
-            ))
+            let (name, argv) = spawn_target(e, env)?;
+            crate::conc::spawn(&name, &argv).map_err(native_err)?;
+            Ok(None)
         }
         Stmt::Send { chan, value } => {
             let c = eval_expr(chan, env)?;
@@ -2776,6 +2773,23 @@ fn eval_go(e: &Expr, env: &Env) -> EvalResult<Value> {
         type_name: Rc::new("Task".to_string()),
         data: Rc::new(id),
     })
+}
+
+/// A função de topo e os argumentos já avaliados de um `spawn f(args)`.
+#[inline(never)]
+fn spawn_target(e: &Expr, env: &Env) -> EvalResult<(String, Vec<Value>)> {
+    if let Expr::Call { callee, args } = e {
+        if let Expr::Ident(name, _) = callee.as_ref() {
+            return Ok((name.to_string(), eval_call_args(args, env)?));
+        }
+        // `spawn f(x).wait()`: o `spawn` apanha a expressão toda.
+        if matches!(callee.as_ref(), Expr::Field { base, .. } if matches!(base.as_ref(), Expr::Call { .. })) {
+            return Err(rt(Code::E0575,
+                "spawn expects a call to a top-level function; to use the task, bind it first: `let t = spawn f(x)`, then `t.wait()`",
+            ));
+        }
+    }
+    Err(rt(Code::E0575, "spawn expects a call to a top-level function, e.g. `spawn worker(c)`"))
 }
 
 fn eval_if_value(

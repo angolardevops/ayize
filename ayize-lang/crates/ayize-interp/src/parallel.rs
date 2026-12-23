@@ -887,7 +887,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             }
         }
         Expr::Recv(e) => walk_expr(e, bound, fa),
-        Expr::Go(e) => walk_expr(e, bound, fa),
+        Expr::Go(e) | Expr::Spawn(e) => walk_expr(e, bound, fa),
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             walk_expr(model, bound, fa);
             for (_, e) in config { walk_expr(e, bound, fa); }

@@ -776,7 +776,8 @@ fn main() {
 partilhada — <em>"share by communicating"</em>.</p>
 <ul>
   <li><code>chan()</code> / <code>chan(n)</code> — cria um canal (opcionalmente com buffer).</li>
-  <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente.</li>
+  <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente. Guardado numa variável,
+  dá uma <code>Task</code> para <a href="#spawn-task">esperar pelo resultado</a>.</li>
   <li><code>c &lt;- v</code> — envia; <code>&lt;- c</code> — recebe; <code>close(c)</code> — fecha
   (fechar duas vezes é <code>E0565</code>, como o pânico do Go).</li>
   <li><code>for v in c</code> — itera o canal como um stream, até fechar.</li>
@@ -796,10 +797,32 @@ fn main() {
     for v in c { soma += v }       // stream até fechar
     print(soma)                     // 30
 }</code></pre>
+<p id="spawn-task"><strong>Esperar pelo resultado.</strong> <code>let t = spawn f(x)</code> guarda a tarefa.
+<code>t.wait()</code> espera que ela acabe e devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>;
+<code>t.done()</code> diz se já acabou, sem esperar. Se <code>f</code> já devolve um <code>Result</code>,
+<code>wait</code> dá esse mesmo:</p>
+<pre><code>fn busca(n) {
+    if n &lt; 0 { return Err("negativo: ${n}") }
+    return Ok(n * 10)
+}
+fn soma() {
+    let a = spawn busca(1)
+    let b = spawn busca(2)
+    return Ok(a.wait()? + b.wait()?)
+}
+fn main() {
+    print(soma())                   // Ok(30)
+    let t = spawn busca(-2)
+    print(t.wait())                 // Err(negativo: -2)
+}</code></pre>
+<p>O resultado é copiado, como uma mensagem num canal, e a <code>Task</code> não atravessa canais nem
+<code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa dá o aviso
+<code>W0008</code>, porque o erro da tarefa ficava por ver.</p>
 <p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
 termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
-<code>E0583</code>. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
+<code>E0583</code>. O mesmo acontece ao erro de uma <code>Task</code> por que ninguém esperou, quando ela
+deixa de ser usada. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
 simplesmente abandonada (como uma goroutine no Go) e não conta como falha.</p>
 <p class="note"><strong>Quando <code>main</code> termina, o programa termina</strong> — as tarefas
 ainda vivas são abandonadas, mesmo que estejam num laço infinito. O escalonador é cooperativo mas
@@ -896,7 +919,8 @@ fn main() {
 }</code></pre>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
-devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. A comunicação faz-se por
+devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. Este <code>wait</code>
+devolve o valor sem o <code>Ok</code>, e propaga o erro. A comunicação faz-se por
 <code>queue</code> (que aceita os mesmos operadores de um canal):</p>
 <pre><code>fn fib(n) {
     if n &lt; 2 { return n }

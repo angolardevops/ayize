@@ -524,6 +524,10 @@ impl Ctx {
     pub fn close(&self, ch: usize) -> bool {
         self.sched.close(ch)
     }
+    /// `true` se o canal já fechou (o fim de uma tarefa com handle). Não bloqueia nem cede.
+    pub fn is_closed(&self, ch: usize) -> bool {
+        self.sched.lock().chans.get(ch).is_some_and(|c| c.closed)
+    }
     /// `true` se o escalonador abortou (deadlock) — distingue um `send`/`recv` que
     /// falhou por deadlock de um que falhou por o canal estar fechado.
     pub fn is_shutdown(&self) -> bool {
