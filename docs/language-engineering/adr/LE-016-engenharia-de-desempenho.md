@@ -86,7 +86,7 @@ grande.
 | 1. Perfilar | feito (2026-12-23) |
 | 2. Slots resolvidos | feito, com outra forma (ver abaixo); **a meta do `fib` não foi atingida** |
 | 3. Protótipo B vs C | feito (2026-12-23); **escolhido: B, bytecode** |
-| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); desenho abaixo, fase 1 em curso |
+| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); desenho e resultado da fase 1 abaixo; faltam as fases 2 e 3 |
 
 **O perfil** (`sample`, macOS, antes do passo 2), em percentagem do tempo de CPU:
 
@@ -197,6 +197,43 @@ podem ser capturadas.
 
 **Gate de cada fase:** a conformance dá a mesma saída e os mesmos erros nos dois motores; nenhum benchmark piora mais
 de 5 %; mede-se a percentagem de funções da conformance que o motor compila.
+
+### Passo 4: resultado da fase 1
+
+O motor está em `ayize-interp/src/vm/`. Compila 192 das 258 funções da conformance (74 %). As outras correm no
+avaliador, por causa de `spawn` (28), closures (25), `select` (8), expressões de IA (2), `defer` (2) e
+compreensões (1); mede-se com `cargo run -p ayize-interp --example cobertura -- conformance/*.az`.
+
+Mediana do tempo de CPU, o mesmo binário nos dois motores, 9 amostras intercaladas
+([dados](../benchmarks/results/2026-12-23-m5pro-bytecode.json), [`motores.py`](../benchmarks/motores.py)):
+
+| | Avaliador | Com bytecode | Ganho | CPython 3.15 |
+|---|---:|---:|---:|---:|
+| `fib` | 335 ms | **115 ms** | 2,9× | 54 ms |
+| `loop` | 794 ms | **164 ms** | 4,8× | 661 ms |
+| `floats` | 169 ms | **54 ms** | 3,1× | — |
+| `matmul` | 330 ms | **91 ms** | 3,6× | — |
+| `resultados` (`Result`, `?`, `match`) | 108 ms | **51 ms** | 2,1× | — |
+| `palavras` (mapas) | 82 ms | **52 ms** | 1,6× | — |
+| `metodos` (campos e métodos) | 112 ms | **82 ms** | 1,4× | — |
+| `collections` | 152 ms | **111 ms** | 1,4× | — |
+| `strings` | 35 ms | **29 ms** | 1,2× | — |
+| `chan` | 612 ms | 618 ms | 1,0× | — |
+| `spawn` | 522 ms | 529 ms | 1,0× | — |
+
+Uma chamada em recursão ocupa 425 B, contra 3 490 B no avaliador.
+
+**O `fib` fica a 2,1× do CPython**, logo acima da meta de 2×, e mais lento do que o protótipo (77 ms). O protótipo não
+largava os valores no fim de cada bloco nem partilhava as operações com o avaliador. O `loop` já é 4× mais rápido
+do que o CPython. Canais e `spawn` não ganham: o tempo deles é do scheduler.
+
+**Como se garante a igualdade.** `AYIZE_ENGINE=tree` corre tudo no avaliador, e `AYIZE_ENGINE=bytecode` compila na
+primeira chamada. `ayize-cli/tests/engines.rs` corre a conformance e mais de cem casos difíceis nos dois, e compara
+saída, erros com posição e código de saída. `ayize-interp/src/vm/tests.rs` compara o momento em que cada valor morre.
+
+**Numa tarefa `spawn`**, também uma função com um ciclo só se compila ao fim de quatro chamadas: cada tarefa tem as suas
+closures, e uma tarefa curta não recuperaria o custo. Um ciclo longo escrito directamente no corpo de uma tarefa fica,
+por isso, no avaliador; dentro de uma função chamada várias vezes, não.
 
 ## Condições para revisão
 

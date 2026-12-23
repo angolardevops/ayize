@@ -118,7 +118,7 @@
   <h4>Pipeline de execução</h4>
   <a href="#value" class="rs">Value — tipos de runtime</a>
   <a href="#env" class="rs">Env — escopos</a>
-  <a href="#eval" class="rs">Eval — avaliador</a>
+  <a href="#eval" class="rs">Eval e bytecode — os dois motores</a>
   <h4>Concorrência (CSP)</h4>
   <a href="#sched" class="rs">Scheduler M:N</a>
   <a href="#conc" class="rs">Canais & select</a>
@@ -153,7 +153,7 @@
   <p>
     <span class="pill rs">Rust 2021</span>
     <span class="pill rs">workspace cargo</span>
-    <span class="pill rs">tree-walking interp</span>
+    <span class="pill rs">bytecode + tree-walking interp</span>
     <span class="pill rs">MIR + LLVM JIT</span>
     <span class="pill rs">CSP scheduler</span>
     <span class="pill rs">autograd f64</span>
@@ -170,7 +170,8 @@
 <!-- ══════════════════════════════════════════════════════ INTRO ══ -->
 <h2 id="intro">Visão geral</h2>
 <p>
-  A Ayize é um interpretador <em>tree-walking</em> escrito em Rust, com um backend JIT LLVM opcional e
+  A Ayize é um interpretador escrito em Rust (bytecode, e um avaliador <em>tree-walking</em> para o que o
+  bytecode ainda não cobre), com um backend JIT LLVM opcional e
   uma stdlib completa de IA. O código está organizado num workspace Cargo com 14 crates independentes:
   cada crate tem uma responsabilidade única e as dependências formam um DAG (sem ciclos).
 </p>
@@ -182,7 +183,7 @@
   └→ ayize-parser  (AST: Expr / Stmt / Block)
   └→ ayize-sema    (resolução de nomes, retornos, contratos, avisos)
   └→ ayize-typeck  (inferência gradual + shape-check de tensores)
-  └→ ayize-interp  (avaliador tree-walking + scheduler CSP)
+  └→ ayize-interp  (motor de bytecode + avaliador tree-walking + scheduler CSP)
          └── ayize-stdlib  (módulos de IA e utilitários em Rust)
          └── ayize-hal     (kernels CPU/GPU)
          └── ayize-ffi     (chamadas a bibliotecas C)
@@ -197,7 +198,7 @@
   <tr><td><code>ayize-parser</code></td><td>Parser Pratt + recursive descent → AST</td><td><code>ast.rs</code>, <code>expr.rs</code>, <code>stmt.rs</code></td></tr>
   <tr><td><code>ayize-sema</code></td><td>Análise semântica: resolução de nomes, retornos, contratos, dead code</td><td><code>resolver.rs</code>, <code>returns.rs</code>, <code>contracts.rs</code>, <code>deadcode.rs</code></td></tr>
   <tr><td><code>ayize-typeck</code></td><td>Type-checker gradual + shape-check de tensores</td><td><code>check.rs</code>, <code>infer.rs</code>, <code>shape.rs</code>, <code>ty.rs</code></td></tr>
-  <tr><td><code>ayize-interp</code></td><td>Avaliador tree-walking + CSP scheduler</td><td><code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
+  <tr><td><code>ayize-interp</code></td><td>Motor de bytecode, avaliador tree-walking e CSP scheduler</td><td><code>vm/</code>, <code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
   <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code></td></tr>
   <tr><td><code>ayize-hal</code></td><td>Hardware Abstraction Layer: trait <code>Device</code> + CPU/wgpu/CUDA</td><td><code>lib.rs</code>, <code>wgpu_device.rs</code>, <code>cuda_device.rs</code>, <code>detect.rs</code></td></tr>
   <tr><td><code>ayize-ffi</code></td><td>Chamadas a C (AEP-0037): autorização, <code>dlopen</code> e convenção de chamada. Todo o <code>unsafe</code> do FFI está em <code>unix.rs</code>: três formas de chamada servem qualquer mistura de até 6 argumentos, porque inteiros e decimais vão em registos separados. No código nativo, uma função C é uma <code>AyClosure</code> sem <code>fn_ptr</code>: o <code>ayize_rt_closure_target</code> devolve nulo e a chamada segue pela ponte, com os argumentos num array</td><td><code>lib.rs</code>, <code>policy.rs</code>, <code>unix.rs</code></td></tr>
@@ -398,6 +399,25 @@ let base = 999                  // nova ligação no mesmo frame
 print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pre>
   </div>
 </div>
+
+<h3 id="eval">Eval e bytecode — os dois motores <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/eval.rs, src/vm/</span></h3>
+<p>
+  Uma função corre em <strong>bytecode</strong> se o compilador (<code>vm/compile.rs</code>) a souber tratar por
+  inteiro. Senão, corre no avaliador de árvore (<code>eval.rs</code>). As que têm <code>spawn</code>,
+  <code>select</code>, <code>defer</code>, compreensões, expressões de IA, ou que criam closures, ficam por agora no
+  avaliador, e com o depurador ligado ficam todas.
+</p>
+<ul>
+  <li><strong>Registos.</strong> Cada variável local tem um lugar fixo. Uma chamada entre funções compiladas não usa a
+  pilha do Rust. O fim de um bloco limpa os registos dele, para um valor morrer quando morreria no avaliador.</li>
+  <li><strong>Uma operação, um só código.</strong> Indexar, ler um campo ou chamar um método são funções de
+  <code>eval.rs</code> que os dois motores usam. Em <code>vm/ops.rs</code> só estão os caminhos rápidos.</li>
+  <li><strong>Quando compila.</strong> Uma função com um ciclo, na primeira chamada; as outras, depois de quatro.
+  Numa tarefa <code>spawn</code>, todas depois de quatro.</li>
+  <li><strong><code>AYIZE_ENGINE</code></strong> escolhe o motor: <code>tree</code> corre tudo no avaliador,
+  <code>bytecode</code> compila logo na primeira chamada. Serve para comparar os dois ou isolar um bug; o resultado
+  do programa é o mesmo.</li>
+</ul>
 
 <h3 id="gc">Colector de ciclos <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/gc.rs</span></h3>
 <p>
@@ -1419,6 +1439,7 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
   <tr><th>Local</th><th>O que testa</th><th>Comando</th></tr>
   <tr><td><code>ayize-cli/tests/conformance.rs</code></td><td>Testes end-to-end: corre cada <code>conformance/*.az</code> e compara com <code>*.out</code></td><td><code>cargo test -p ayize-cli -- conformance</code></td></tr>
   <tr><td><code>ayize-cli/tests/examples_smoke.rs</code></td><td>Smoke dos exemplos: corre cada <code>examples/stdlib/*.az</code> marcado <code>CORRE: ayize run</code> e exige exit 0 (não compara stdout — guarda doc honesta sem output reproduzível)</td><td><code>cargo test -p ayize-cli --test examples_smoke</code></td></tr>
+  <tr><td><code>ayize-cli/tests/engines.rs</code></td><td>Bytecode ≡ avaliador de árvore: a conformance e casos difíceis, com a mesma saída, os mesmos erros e a mesma posição</td><td><code>cargo test -p ayize-cli --test engines</code></td></tr>
   <tr><td><code>ayize-cli/tests/jit_equivalence.rs</code></td><td>JIT ≡ interpretador (mesma saída para o subset numérico)</td><td><code>cargo test --features jit -p ayize-cli -- jit</code></td></tr>
   <tr><td><code>ayize-compiler/tests/mir_equivalence.rs</code></td><td>eval_mir ≡ interpretador (MIR semântica correcta)</td><td><code>cargo test -p ayize-compiler</code></td></tr>
   <tr><td><code>ayize-stdlib/src/autograd.rs</code> (inline)</td><td>Gradient checking numérico: gradientes analíticos vs diferenças finitas</td><td><code>cargo test -p ayize-stdlib -- gradient</code></td></tr>
