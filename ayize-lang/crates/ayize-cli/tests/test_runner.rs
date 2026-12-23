@@ -97,3 +97,44 @@ fn main() {
         assert!(stdout.contains("E0583"), "[{backend}] a tarefa que falhou sumiu:\n{stdout}");
     }
 }
+
+/// Um `?` que propaga um `Err` até ao topo do teste interrompe-o: é uma falha, não um `✓`.
+#[test]
+fn err_propagado_ate_ao_topo_faz_falhar_o_teste() {
+    // (nome do ficheiro, fonte, o `Err` esperado): um por ficheiro, para que cada
+    // caminho tenha de dar exit != 0 sozinho.
+    let casos = [
+        ("err_fn.az", r#"fn test_err() { let _x = Err("no-fn")?  assert(true) }"#, "no-fn"),
+        ("err_it.az", "import test\nfn main() { test.it(\"t\", fn() { let _x = Err(\"no-it\")? }) }", "no-it"),
+        ("err_e2e.az", "import e2e\nfn main() { e2e.it(\"t\", fn() { let _x = Err(\"no-e2e\")? }) }", "no-e2e"),
+        ("err_describe.az", "import test\nfn main() { test.describe(\"d\", fn() { let _x = Err(\"no-describe\")? }) }", "no-describe"),
+        ("err_before.az", "import test\nfn main() { test.before_each(fn() { let _x = Err(\"no-before\")? }) }", "no-before"),
+        ("err_after.az", "import test\nfn main() { test.after_each(fn() { let _x = Err(\"no-after\")? }) }", "no-after"),
+        ("err_fuzz.az", "import fuzz\nfn main() { fuzz.run(fuzz.int(0, 5), fn(_n) { let _x = Err(\"no-fuzz\")? }, runs: 3) }", "no-fuzz"),
+        ("err_main.az", r#"fn test_ok() { assert(true) } fn main() { let _x = Err("na-main")? }"#, "na-main"),
+    ];
+    for (file, src, err) in casos {
+        let out = ayize_test(&scratch(file, src), "threads");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "[{file}] esperava exit != 0:\n{text}");
+        assert!(text.contains(&format!("uncaught Err({err})")), "[{file}] falta o Err:\n{text}");
+        assert!(text.contains("1 failed"), "[{file}]\n{text}");
+    }
+}
+
+/// Um `Err` guardado sem `?` é um valor como outro: o teste continua e passa.
+#[test]
+fn err_tratado_nao_faz_falhar_o_teste() {
+    let p = scratch("err_tratado.az", r#"fn test_e() { let r = "abc".to_int()  assert(is_err(r), "abc") }"#);
+    let out = ayize_test(&p, "threads");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn err_propagado_faz_falhar_o_bench() {
+    let p = scratch("err_bench.az", r#"fn bench_err() { let _x = Err("no-bench")? }"#);
+    let out = Command::new(env!("CARGO_BIN_EXE_ayize")).arg("bench").arg(&p).output().expect("launch ayize");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "esperava exit != 0:\n{text}");
+    assert!(text.contains("uncaught Err(no-bench)"), "{text}");
+}

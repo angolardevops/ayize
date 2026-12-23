@@ -918,6 +918,8 @@ enum JitOutcome {
     /// (prints, ficheiros, `os.exec`, HTTP, SQL). Re-executar no interpretador duplicaria esses
     /// efeitos (auditoria H1) — reporta-se o erro e sai-se com falha. `code` é o E05xx, se conhecido.
     FailedAfterEffects(i64),
+    /// O JIT correu `main` até ao fim e ela devolveu um `Err` (E0524), com esta mensagem.
+    MainErr(String),
 }
 
 #[cfg(feature = "jit")]
@@ -931,6 +933,7 @@ fn try_jit(src: &str) -> JitOutcome {
         JitRun::RuntimeError { effects: false, .. } => {
             JitOutcome::Fallback("erro de runtime no código compilado, sem efeitos prévios".to_string())
         }
+        JitRun::Failed(m) => JitOutcome::MainErr(m),
         JitRun::RuntimeError { code, effects: true } => JitOutcome::FailedAfterEffects(code),
     }
 }
@@ -1006,6 +1009,11 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
             }
             JitOutcome::Fallback(reason) => {
                 eprintln!("[jit: {reason} — a interpretar]");
+            }
+            JitOutcome::MainErr(msg) => {
+                let e = ayize_interp::RunError { code: "E0524".to_string(), msg, span: (0, 0), trace: Vec::new() };
+                eprintln!("[compilado e executado via LLVM JIT]\n{}", fmt_runtime_error(path, &src, &e));
+                return ExitCode::FAILURE;
             }
             JitOutcome::FailedAfterEffects(code) => {
                 eprintln!("{}", jit_failed_msg(path, code));
@@ -1608,12 +1616,12 @@ fn cmd_build() -> ExitCode {
 /// Compila `src` para um binário nativo em `out`. Sem a feature `jit`, recusa de forma
 /// limpa (igual ao `--jit`), sem cair noutro caminho.
 #[cfg(feature = "jit")]
-fn try_compile_native(src: &str, out: &std::path::Path) -> Result<(), String> {
-    ayize_compiler::llvm::compile_to_native(src, out)
+fn try_compile_native(src: &str, out: &std::path::Path, ffi_allow: &[String]) -> Result<(), String> {
+    ayize_compiler::llvm::compile_to_native(src, out, ffi_allow)
 }
 
 #[cfg(not(feature = "jit"))]
-fn try_compile_native(_src: &str, _out: &std::path::Path) -> Result<(), String> {
+fn try_compile_native(_src: &str, _out: &std::path::Path, _ffi_allow: &[String]) -> Result<(), String> {
     Err(
         "native build requires the 'jit' feature (rebuild with --features jit; needs LLVM 18)"
             .to_string(),
@@ -1667,7 +1675,19 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>) -> ExitCod
             std::path::PathBuf::from(stem)
         }
     };
-    match try_compile_native(&src, &out) {
+    // As bibliotecas nativas que o projecto autoriza ficam gravadas no executável, como no `ayize build`.
+    let allow = match pkg::find_project_root() {
+        Some(root) => pkg::manifest::read_ffi_allow(&root.join("Ayize.toml")),
+        None => Ok(Vec::new()),
+    };
+    let allow = match allow {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("ayize build --native: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match try_compile_native(&src, &out, &allow) {
         Ok(()) => {
             println!("built native binary → {}", out.display());
             ExitCode::SUCCESS

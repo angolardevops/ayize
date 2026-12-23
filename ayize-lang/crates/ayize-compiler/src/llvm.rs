@@ -52,10 +52,12 @@ use crate::mir::{
 /// O resultado de correr `main()` por JIT — inteiro/float (retorno escalar) ou unidade
 /// (um `main` sem valor de retorno, ex.: `fn main() { print(...) }`, que já produziu a
 /// sua saída via `print` ao executar).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum JitValue {
     Int(i64),
     Float(f64),
+    /// Um valor dinâmico, já no texto que o `ayize run` mostra.
+    Text(String),
     /// `main` devolveu unidade: já correu (e os `print` escreveram no stdout); não há
     /// valor para o chamador imprimir.
     Unit,
@@ -69,16 +71,19 @@ impl JitValue {
         match self {
             JitValue::Int(n) => Some(display(&Value::Int(n))),
             JitValue::Float(x) => Some(display(&Value::Float(x))),
+            JitValue::Text(s) => Some(s),
             JitValue::Unit => None,
         }
     }
 }
 
 /// O resultado de tentar correr `main()` por JIT.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum JitRun {
     /// Compilou e correu até ao fim; `main` devolveu este valor.
     Ran(JitValue),
+    /// Compilou e correu até ao fim, e `main` devolveu um `Err` (E0524), com esta mensagem.
+    Failed(String),
     /// NÃO executou nada (fora do subset, parse/verify falhou, setup do JIT falhou): é seguro
     /// correr o programa no interpretador.
     NotCompiled,
@@ -105,7 +110,7 @@ pub fn jit_run(src: &str) -> JitRun {
 pub fn jit_main(src: &str) -> Option<JitValue> {
     match jit_run(src) {
         JitRun::Ran(v) => Some(v),
-        JitRun::NotCompiled | JitRun::RuntimeError { .. } => None,
+        JitRun::NotCompiled | JitRun::RuntimeError { .. } | JitRun::Failed(_) => None,
     }
 }
 
@@ -137,7 +142,10 @@ fn jit_prepare_mir(src: &str) -> Option<crate::mir::MirProgram> {
 /// C-ABI `int main()` que imprime o resultado de `main` pelas funções de `print` do runtime
 /// (o mesmo texto do `ayize run`) → ficheiro-objecto
 /// (`TargetMachine::write_to_file`) → linkagem com o `cc`/`clang`/`gcc` do sistema.
-pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), String> {
+///
+/// `ffi_allow` são as bibliotecas nativas que o executável poderá carregar (AEP-0037): ficam gravadas
+/// nele, e nada em runtime as muda.
+pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[String]) -> Result<(), String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lex error: {e:?}"))?;
     let prog = Parser::new(toks)
         .with_src(src)
@@ -156,7 +164,7 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
              calls (math/stats/json/encoding/hash/… — AEP-0022 Phase 1), object handles \
              (Tensor/Frame/Regex/… — Phase 2), synchronous stdlib callbacks (list map/filter/\
              reduce/…, retry, http dispatch/serve — Phase 3/4), and effectful modules \
-             (io/fs/os/net/http/sql — Phase 4) all compile to native; what stays in fallback: \
+             (io/fs/os/net/http/sql/ffi — Phase 4) all compile to native; what stays in fallback: \
              multi-thread parallel callbacks (parallel.map/go), and boundaries that need a Tuple \
              tag (TcpListener.accept/UdpSocket.recv, methods on SQL connection handles). AOT is \
              opt-in — run it with `ayize run` (interpreter) instead."
@@ -182,12 +190,12 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
         // `fn main() { print(...) }` — sem valor de retorno. O binário só corre `main`
         // (os `print` produzem a saída); não há nada a formatar/imprimir na entrada C.
         Ty::Unit => MainRet::Unit,
+        // um `main` com `?`: imprime o valor, ou falha com E0524 se for um `Err`.
+        Ty::Dynamic => MainRet::Dynamic,
         ref other => {
             return Err(format!(
                 "native build currently supports programs whose main returns \
-                 int/float/bool or nothing (unit); main returns {other:?}. \
-                 (Strings as a main RETURN value, lists, closures and Result/? are not yet \
-                 supported natively — that is the next slice.)"
+                 int/float/bool, a Result (`?`) or nothing; main returns {other:?}"
             ));
         }
     };
@@ -196,7 +204,7 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
     // AOT: aborta no ponto do erro (ver `Codegen::trap_on_error`).
     let cg = Codegen::new(&context, &mir, true)
         .ok_or_else(|| "native build: code generation failed".to_string())?;
-    cg.emit_native(out_path, main_ret)
+    cg.emit_native(out_path, main_ret, ffi_allow)
 }
 
 /// O tipo de retorno de `main` para a entrada C-ABI: escalar (formatado e impresso, como
@@ -207,6 +215,7 @@ enum MainRet {
     Float,
     Bool,
     Unit,
+    Dynamic,
 }
 
 struct Codegen<'ctx> {
@@ -1662,57 +1671,73 @@ impl<'ctx> Codegen<'ctx> {
                 some(r)
             }
             Inst::ClosureCall { callee, args } => {
-                // Chamada indirecta: carrega o `fn_ptr` da célula e chama `fn_ptr(env, args...)`.
-                // O `env` é o ponteiro da própria célula (o payload do AyValue Closure), que a função
-                // içada reembrulha num AyValue Closure para ler as capturas.
+                // Chamada indirecta: `fn_ptr(env, args...)`, com o `fn_ptr` da célula. O `env` é o
+                // ponteiro da própria célula (o payload do AyValue Closure), que a função içada
+                // reembrulha num AyValue Closure para ler as capturas. Se o runtime não dá um
+                // `fn_ptr` (não é uma função, é uma função C, ou a aridade não bate), a chamada passa
+                // por ele.
+                let bd = &self.builder;
                 let i64t = self.ctx.i64_type();
                 let ptr_ty = self.ctx.ptr_type(AddressSpace::default());
+                let ayv = ayval_ty(self.ctx);
                 let cv = self.val(values, *callee)?; // AyValue Closure
-                // fn_ptr = closure_fn(cv)
-                let fnf = self.module.get_function("ayize_rt_closure_fn")?;
-                let fn_ptr = self
-                    .builder
-                    .build_call(fnf, &[cv.into()], "closfn")
+                let nargs = i64t.const_int(args.len() as u64, false);
+                let targetf = self.module.get_function("ayize_rt_closure_target")?;
+                let fn_ptr = bd
+                    .build_call(targetf, &[cv.into(), nargs.into()], "closfn")
                     .ok()?
                     .try_as_basic_value()
                     .left()?
                     .into_pointer_value();
-                // env = (ptr) cv.payload  (o ponteiro da célula AyClosure)
-                let payload = self
-                    .builder
+                let func = bd.get_insert_block()?.get_parent()?;
+                let direct_bb = self.ctx.append_basic_block(func, "clos.direct");
+                let rt_bb = self.ctx.append_basic_block(func, "clos.rt");
+                let join_bb = self.ctx.append_basic_block(func, "clos.join");
+                let none = bd.build_is_null(fn_ptr, "closnone").ok()?;
+                bd.build_conditional_branch(none, rt_bb, direct_bb).ok()?;
+
+                bd.position_at_end(rt_bb);
+                let args_ptr = self.stack_args(values, args)?;
+                self.note_checked_flag()?;
+                let callf = self.module.get_function("ayize_rt_closure_call")?;
+                let slow = bd
+                    .build_call(callf, &[cv.into(), args_ptr.into(), nargs.into()], "closrt")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let rt_end = bd.get_insert_block()?;
+                bd.build_unconditional_branch(join_bb).ok()?;
+
+                bd.position_at_end(direct_bb);
+                let payload = bd
                     .build_extract_value(cv.into_struct_value(), 1, "clospay")
                     .ok()?
                     .into_int_value();
-                let env = self
-                    .builder
-                    .build_int_to_ptr(payload, ptr_ty, "closenv")
-                    .ok()?;
+                let env = bd.build_int_to_ptr(payload, ptr_ty, "closenv").ok()?;
                 // o tipo da função içada: (env: ptr, AyValue...) -> AyValue.
-                let ayv = ayval_ty(self.ctx);
-                let mut param_tys: Vec<inkwell::types::BasicMetadataTypeEnum> =
-                    Vec::with_capacity(args.len() + 1);
-                param_tys.push(ptr_ty.into());
-                for _ in args {
-                    param_tys.push(ayv.into());
-                }
+                let mut param_tys: Vec<inkwell::types::BasicMetadataTypeEnum> = vec![ptr_ty.into()];
+                param_tys.resize(args.len() + 1, ayv.into());
                 let fty = ayv.fn_type(&param_tys, false);
-                // argumentos: o env primeiro, depois cada AyValue (já boxado). Cada arg refcontado
-                // recebe a sua PRÓPRIA +1 (o callee guarda-a no slot do param e liberta no Ret).
-                let mut argv: Vec<inkwell::values::BasicMetadataValueEnum> =
-                    Vec::with_capacity(args.len() + 1);
-                argv.push(env.into());
+                // Cada arg refcontado recebe a sua PRÓPRIA +1 (o callee guarda-a no slot do param e
+                // liberta-a no Ret).
+                let mut argv: Vec<inkwell::values::BasicMetadataValueEnum> = vec![env.into()];
                 for a in args {
                     let av = self.val(values, *a)?;
                     self.retain_ty(&Ty::Dynamic, av)?;
                     argv.push(av.into());
                 }
-                let _ = i64t;
-                let call = self
-                    .builder
+                let fast = bd
                     .build_indirect_call(fty, fn_ptr, &argv, "closcall")
-                    .ok()?;
-                let r = call.try_as_basic_value().left()?;
-                some(r)
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let direct_end = bd.get_insert_block()?;
+                bd.build_unconditional_branch(join_bb).ok()?;
+
+                bd.position_at_end(join_bb);
+                let r = bd.build_phi(ayv, "closres").ok()?;
+                r.add_incoming(&[(&slow, rt_end), (&fast, direct_end)]);
+                some(r.as_basic_value())
             }
             // ── Chamadas à stdlib pela ponte de marshalling (AEP-0022 Fase 1) ────────────
             Inst::StdCall { module, func, args } => {
@@ -1720,43 +1745,9 @@ impl<'ctx> Codegen<'ctx> {
                 // Os args (já AyValue) vão num array na pilha; a ponte LÊ-os (não consome a posse),
                 // por isso não retemos aqui — os temporários-dono dos args libertam-se no fim do
                 // bloco como sempre. O resultado é um AyValue dono (libertado no fim do bloco).
-                let ayv = ayval_ty(self.ctx);
                 let i64t = self.ctx.i64_type();
                 let n = args.len() as u64;
-                let arr_ty = ayv.array_type(n as u32);
-                let arr = self.builder.build_alloca(arr_ty, "stdargs").ok()?;
-                for (i, a) in args.iter().enumerate() {
-                    let av = self.val(values, *a)?;
-                    let gep = unsafe {
-                        self.builder
-                            .build_in_bounds_gep(
-                                arr_ty,
-                                arr,
-                                &[
-                                    i64t.const_zero(),
-                                    i64t.const_int(i as u64, false),
-                                ],
-                                "stdarg",
-                            )
-                            .ok()?
-                    };
-                    self.builder.build_store(gep, av).ok()?;
-                }
-                // ponteiro para o 1º elemento (ou um ponteiro qualquer não-nulo se nargs == 0).
-                let args_ptr = if n == 0 {
-                    arr // array vazio: o ponteiro é válido, a ponte lê 0 elementos
-                } else {
-                    unsafe {
-                        self.builder
-                            .build_in_bounds_gep(
-                                arr_ty,
-                                arr,
-                                &[i64t.const_zero(), i64t.const_zero()],
-                                "stdargs0",
-                            )
-                            .ok()?
-                    }
-                };
+                let args_ptr = self.stack_args(values, args)?;
                 let mbytes = module.as_bytes();
                 let mptr = self.global_bytes(mbytes, "stdmod")?;
                 let mlen = i64t.const_int(mbytes.len() as u64, false);
@@ -1788,40 +1779,10 @@ impl<'ctx> Codegen<'ctx> {
             Inst::StdMethod { recv, name, args } => {
                 // ayize_rt_method(recv: AyValue, name_ptr, nlen, args_ptr, nargs) -> AyValue.
                 // Mesmo empacotamento dos args que `StdCall`; o receptor passa-se por valor.
-                let ayv = ayval_ty(self.ctx);
                 let i64t = self.ctx.i64_type();
                 let rv = self.val(values, *recv)?;
                 let n = args.len() as u64;
-                let arr_ty = ayv.array_type(n as u32);
-                let arr = self.builder.build_alloca(arr_ty, "stdmargs").ok()?;
-                for (i, a) in args.iter().enumerate() {
-                    let av = self.val(values, *a)?;
-                    let gep = unsafe {
-                        self.builder
-                            .build_in_bounds_gep(
-                                arr_ty,
-                                arr,
-                                &[i64t.const_zero(), i64t.const_int(i as u64, false)],
-                                "stdmarg",
-                            )
-                            .ok()?
-                    };
-                    self.builder.build_store(gep, av).ok()?;
-                }
-                let args_ptr = if n == 0 {
-                    arr
-                } else {
-                    unsafe {
-                        self.builder
-                            .build_in_bounds_gep(
-                                arr_ty,
-                                arr,
-                                &[i64t.const_zero(), i64t.const_zero()],
-                                "stdmargs0",
-                            )
-                            .ok()?
-                    }
-                };
+                let args_ptr = self.stack_args(values, args)?;
                 let nbytes = name.as_bytes();
                 let nptr = self.global_bytes(nbytes, "stdmname")?;
                 let nlen = i64t.const_int(nbytes.len() as u64, false);
@@ -2579,6 +2540,31 @@ impl<'ctx> Codegen<'ctx> {
         t.const_zero()
     }
 
+    /// Põe os argumentos num array na pilha e devolve o endereço do primeiro. O runtime lê-os e não
+    /// fica dono. O array é reservado no início da função: reservado aqui, uma chamada dentro de um
+    /// ciclo gastava mais pilha a cada volta, até rebentar.
+    fn stack_args(&self, values: &[Option<BasicValueEnum<'ctx>>], args: &[ValueId]) -> Option<PointerValue<'ctx>> {
+        let bd = &self.builder;
+        let i64t = self.ctx.i64_type();
+        let here = bd.get_insert_block()?;
+        let entry = here.get_parent()?.get_first_basic_block()?;
+        match entry.get_first_instruction() {
+            Some(i) => bd.position_before(&i),
+            None => bd.position_at_end(entry),
+        }
+        let arr_ty = ayval_ty(self.ctx).array_type(args.len() as u32);
+        let arr = bd.build_alloca(arr_ty, "args").ok()?;
+        bd.position_at_end(here);
+        for (i, a) in args.iter().enumerate() {
+            let av = self.val(values, *a)?;
+            let at = [i64t.const_zero(), i64t.const_int(i as u64, false)];
+            // SAFETY: `i < args.len()`, o tamanho do array.
+            let slot = unsafe { bd.build_in_bounds_gep(arr_ty, arr, &at, "arg").ok()? };
+            bd.build_store(slot, av).ok()?;
+        }
+        Some(arr)
+    }
+
     /// Copia o flag de operações verificadas deste módulo (`ayize_overflow`: overflow, div-por-zero,
     /// índice OOB) para o runtime (`ayize_rt_note_checked_flag`) ANTES de uma chamada à ponte da
     /// stdlib. A ponte (`ayize_rt_call`/`ayize_rt_method`) consulta `ayize_rt_error_pending` e recusa
@@ -2805,6 +2791,8 @@ impl<'ctx> Codegen<'ctx> {
     /// executar, um erro dá `RuntimeError` (nunca `NotCompiled` — o chamador não pode re-executar).
     fn run_main(&self) -> JitRun {
         let Some((engine, ret_unit, ret_float)) = self.jit_engine() else { return JitRun::NotCompiled };
+        let ret_dyn = self.mir.func_idx.get("main").is_some_and(|i| self.mir.functions[*i as usize].ret == Ty::Dynamic);
+        let mut dynamic = None;
         // SAFETY: a assinatura bate com a declarada, e o módulo foi verificado.
         let result = unsafe {
             if ret_unit {
@@ -2812,6 +2800,12 @@ impl<'ctx> Codegen<'ctx> {
                     return JitRun::NotCompiled;
                 };
                 f.call();
+                JitValue::Unit
+            } else if ret_dyn {
+                let Ok(f) = engine.get_function::<unsafe extern "C" fn() -> ayize_rt::AyValue>("main") else {
+                    return JitRun::NotCompiled;
+                };
+                dynamic = Some(f.call());
                 JitValue::Unit
             } else if ret_float {
                 let Ok(f) = engine.get_function::<unsafe extern "C" fn() -> f64>("main") else {
@@ -2841,6 +2835,19 @@ impl<'ctx> Codegen<'ctx> {
             ayize_rt::ayize_rt_dyn_error_clear();
             return JitRun::RuntimeError { code, effects };
         }
+        if let Some(v) = dynamic {
+            // SAFETY: `main` acabou sem erro, por isso `v` é um valor válido e nosso.
+            let out = unsafe {
+                let out = ayize_rt::main_outcome(v);
+                ayize_rt::ayize_rt_val_release(v);
+                out
+            };
+            return match out {
+                Ok(Some(s)) => JitRun::Ran(JitValue::Text(s)),
+                Ok(None) => JitRun::Ran(JitValue::Unit),
+                Err(m) => JitRun::Failed(m),
+            };
+        }
         JitRun::Ran(result)
     }
 
@@ -2854,10 +2861,10 @@ impl<'ctx> Codegen<'ctx> {
         }
         let ret_float = matches!(main_mir.ret, Ty::F64);
         let ret_unit = matches!(main_mir.ret, Ty::Unit);
-        // int/float são extraíveis como resultado; `Unit` (main que só faz `print`) é
+        // int/float/dinâmico são extraíveis como resultado; `Unit` (main que só faz `print`) é
         // executado pelos seus efeitos. O resto (struct/tuplo/bool/string) → fallback ao
         // interpretador (que formata esses valores).
-        if !matches!(main_mir.ret, Ty::I64 | Ty::F64 | Ty::Unit) {
+        if !matches!(main_mir.ret, Ty::I64 | Ty::F64 | Ty::Unit | Ty::Dynamic) {
             return None;
         }
         Target::initialize_native(&InitializationConfig::default()).ok()?;
@@ -2967,7 +2974,7 @@ impl<'ctx> Codegen<'ctx> {
 
     /// **AOT**: emite um ficheiro-objecto a partir do módulo (com uma entrada C-ABI
     /// `int main()`) e liga-o num binário nativo em `out_path` via o linker do sistema.
-    fn emit_native(self, out_path: &std::path::Path, main_ret: MainRet) -> Result<(), String> {
+    fn emit_native(self, out_path: &std::path::Path, main_ret: MainRet, ffi_allow: &[String]) -> Result<(), String> {
         // A função `main` da Ayize colide com a entrada C `main`. Renomeia-a para
         // `ayize_main` (os locais de chamada referenciam o `FunctionValue`, não o nome,
         // por isso a renomeação é segura).
@@ -2978,7 +2985,7 @@ impl<'ctx> Codegen<'ctx> {
         ayize_main.as_global_value().set_name("ayize_main");
 
         // Constrói a entrada C-ABI que chama `ayize_main`, formata e imprime o resultado.
-        self.build_c_entry(ayize_main, main_ret)
+        self.build_c_entry(ayize_main, main_ret, ffi_allow)
             .ok_or_else(|| "native build: failed to emit the C entry point".to_string())?;
 
         // TargetMachine para o host (objecto nativo; reloc PIC para um executável PIE).
@@ -3128,7 +3135,7 @@ impl<'ctx> Codegen<'ctx> {
         Some(())
     }
 
-    fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: MainRet) -> Option<()> {
+    fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: MainRet, ffi_allow: &[String]) -> Option<()> {
         let i32t = self.ctx.i32_type();
         // `int main()`.
         let main_fn = self.module.add_function("main", i32t.fn_type(&[], false), None);
@@ -3150,6 +3157,13 @@ impl<'ctx> Codegen<'ctx> {
         if mir_uses_stdlib(self.mir) {
             if let Some(init) = self.module.get_function("ayize_rt_std_init") {
                 self.builder.build_call(init, &[], "stdinit").ok()?;
+            }
+            if mir_uses_ffi(self.mir) {
+                let list = ffi_allow.join("\0");
+                let p = self.global_bytes(list.as_bytes(), "ffi_allow")?;
+                let n = self.ctx.i64_type().const_int(list.len() as u64, false);
+                let f = self.module.get_function("ayize_rt_std_ffi_allow")?;
+                self.builder.build_call(f, &[p.into(), n.into()], "ffiallow").ok()?;
             }
         }
 
@@ -3207,8 +3221,15 @@ impl<'ctx> Codegen<'ctx> {
             MainRet::Int => Some("ayize_rt_print_int"),
             MainRet::Float => Some("ayize_rt_print_float"),
             MainRet::Bool => Some("ayize_rt_print_bool"),
-            MainRet::Unit => None,
+            MainRet::Unit | MainRet::Dynamic => None,
         };
+        if matches!(main_ret, MainRet::Dynamic) {
+            let ret = call.try_as_basic_value().left()?;
+            let f = self.module.get_function("ayize_rt_main_result")?;
+            let status = self.builder.build_call(f, &[ret.into()], "status").ok()?.try_as_basic_value().left()?;
+            self.builder.build_return(Some(&status)).ok()?;
+            return Some(());
+        }
         if let Some(fname) = printer {
             let ret = call.try_as_basic_value().left()?;
             // bool chega como i1; o runtime espera i8 — estende.
@@ -3227,6 +3248,13 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.build_return(Some(&i32t.const_zero())).ok()?;
         Some(())
     }
+}
+
+/// `true` se o programa chama o módulo `ffi`.
+fn mir_uses_ffi(mir: &MirProgram) -> bool {
+    mir.functions.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.insts).any(|i| {
+        matches!(i, Inst::StdCall { module, .. } if module == "ffi")
+    })
 }
 
 /// `true` se a MIR contém alguma chamada à stdlib pela ponte (`StdCall`/`StdMethod`, AEP-0022) ou cria,
@@ -3365,7 +3393,8 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_closure_new", ayize_rt::ayize_rt_closure_new as *const () as usize),
         ("ayize_rt_closure_set_capture", ayize_rt::ayize_rt_closure_set_capture as *const () as usize),
         ("ayize_rt_closure_set_arity", ayize_rt::ayize_rt_closure_set_arity as *const () as usize),
-        ("ayize_rt_closure_fn", ayize_rt::ayize_rt_closure_fn as *const () as usize),
+        ("ayize_rt_closure_target", ayize_rt::ayize_rt_closure_target as *const () as usize),
+        ("ayize_rt_closure_call", ayize_rt::ayize_rt_closure_call as *const () as usize),
         ("ayize_rt_closure_capture", ayize_rt::ayize_rt_closure_capture as *const () as usize),
         ("ayize_rt_struct_new", ayize_rt::ayize_rt_struct_new as *const () as usize),
         ("ayize_rt_struct_set_field", ayize_rt::ayize_rt_struct_set_field as *const () as usize),
@@ -3560,11 +3589,12 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_match_fail", void.fn_type(&[], false));
     // ── Closures (AEP-0019 Fase 4) ──
     // closure_new(fn_ptr, n_captures)->AyValue; closure_set_capture(AyValue, AyValue);
-    // closure_fn(AyValue)->ptr (fn_ptr); closure_capture(AyValue, i64)->AyValue.
+    // closure_target(AyValue, nargs)->ptr (fn_ptr ou NULL); closure_capture(AyValue, i64)->AyValue.
     decl("ayize_rt_closure_new", ayv.fn_type(&[ptr.into(), i64t.into()], false));
     decl("ayize_rt_closure_set_capture", void.fn_type(&[ayvt.into(), ayvt.into()], false));
     decl("ayize_rt_closure_set_arity", void.fn_type(&[ayvt.into(), i64t.into()], false));
-    decl("ayize_rt_closure_fn", ptr.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_closure_target", ptr.fn_type(&[ayvt.into(), i64t.into()], false));
+    decl("ayize_rt_closure_call", ayv.fn_type(&[ayvt.into(), ptr.into(), i64t.into()], false));
     decl("ayize_rt_closure_capture", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
     // ── Structs com campos de heap/dinâmicos (AEP-0019 Fase 4) ──
     // struct_new(type_id, nfields)->AyValue; struct_set_field(AyValue, AyValue) [construção];
@@ -3605,6 +3635,8 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     // ── Ponte da stdlib (AEP-0022 Fase 2) ──
     // ayize_rt_std_init() — regista os callbacks da ponte (Display de Objects) no arranque.
     decl("ayize_rt_std_init", void.fn_type(&[], false));
+    decl("ayize_rt_std_ffi_allow", void.fn_type(&[ptr.into(), i64t.into()], false));
+    decl("ayize_rt_main_result", ctx.i32_type().fn_type(&[ayvt.into()], false));
     // ── `bytes` (AEP-0041 F4): um `bytes` é o ponteiro da sua `AyObject` ──
     decl("ayize_rt_box_object", ayv.fn_type(&[ptr.into()], false));
     decl("ayize_rt_bytes_from", ptr.fn_type(&[ptr.into(), i64t.into()], false));

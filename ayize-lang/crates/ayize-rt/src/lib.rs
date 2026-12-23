@@ -2686,6 +2686,104 @@ pub unsafe extern "C" fn ayize_rt_closure_fn(v: AyValue) -> *const () {
     (*c).fn_ptr
 }
 
+/// O callback que chama uma closure *estrangeira*, registado pela ponte (ver [`OBJECT_DISPLAY`]).
+static FOREIGN_CALL: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Recebe o `Object` guardado na closure e os argumentos (emprestados); devolve um `AyValue` dono.
+pub type ForeignCall = unsafe extern "C" fn(AyValue, *const AyValue, i64) -> AyValue;
+
+/// Regista o [`ForeignCall`].
+///
+/// # Safety
+/// `f` tem de cumprir o contrato de [`ForeignCall`].
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_foreign_call(f: ForeignCall) {
+    FOREIGN_CALL.store(f as *mut (), Ordering::Relaxed);
+}
+
+/// Uma closure cujo código não é do módulo compilado (uma função C do `ffi`): `fn_ptr` nulo e, na
+/// única captura, o `Object` que a ponte sabe chamar. RETÉM `obj`.
+///
+/// # Safety
+/// `obj` tem de ser um `AyValue` válido.
+pub unsafe fn closure_foreign_new(obj: AyValue) -> AyValue {
+    let c = ayize_rt_closure_new(std::ptr::null(), 1);
+    ayize_rt_closure_set_capture(c, obj);
+    c
+}
+
+/// O endereço a chamar directamente para `v(nargs argumentos)`, ou NULL se a chamada tem de passar por
+/// [`ayize_rt_closure_call`]: `v` não é uma função, é estrangeira, ou a aridade não bate. Chamar na
+/// mesma saltava para NULL, ou lia argumentos que ninguém passou.
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_target(v: AyValue, nargs: i64) -> *const () {
+    if v.tag != TAG_CLOSURE {
+        return std::ptr::null();
+    }
+    let c = v.as_ptr() as *const AyClosure;
+    if (*c).arity >= 0 && (*c).arity != nargs {
+        return std::ptr::null();
+    }
+    (*c).fn_ptr
+}
+
+/// A chamada que [`ayize_rt_closure_target`] recusou: chama a função estrangeira, ou acende o erro do
+/// interpretador (E0530 não é função, E0581 aridade). Os argumentos vêm por ponteiro porque o LLVM e o
+/// Rust não dividem um `AyValue` da mesma maneira quando os registos acabam a meio dele.
+///
+/// # Safety
+/// `args` aponta para `nargs` `AyValue` válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_call(v: AyValue, args: *const AyValue, nargs: i64) -> AyValue {
+    if v.tag != TAG_CLOSURE {
+        set_dyn_error(530);
+        return AyValue::nil();
+    }
+    let c = v.as_ptr() as *const AyClosure;
+    let hook = FOREIGN_CALL.load(Ordering::Relaxed);
+    if !(*c).fn_ptr.is_null() || hook.is_null() {
+        set_dyn_error(581);
+        return AyValue::nil();
+    }
+    // SAFETY: só `ayize_rt_set_foreign_call` escreve aqui, com este tipo.
+    let hook: ForeignCall = std::mem::transmute(hook);
+    hook(ayize_rt_closure_capture(v, 0), args, nargs)
+}
+
+/// O que o programa mostra quando `main` devolve `v`: `Err` se o programa falhou, `None` se não há nada
+/// a imprimir. As mesmas regras do `ayize run`.
+///
+/// # Safety
+/// `v` válido.
+pub unsafe fn main_outcome(v: AyValue) -> Result<Option<String>, String> {
+    if v.tag == TAG_RESULT && ayize_rt_result_is_ok(v) == 0 {
+        return Err(format!("the program exited with an error: {}", ay_display(ayize_rt_result_payload(v))));
+    }
+    let s = ay_display(v);
+    Ok((s != "nil").then_some(s))
+}
+
+/// Imprime o resultado de um `main` dinâmico e devolve o código de saída do processo (AOT).
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_main_result(v: AyValue) -> i32 {
+    match main_outcome(v) {
+        Ok(Some(s)) => println!("{s}"),
+        Ok(None) => {}
+        Err(m) => {
+            eprintln!("[E0524] {m}");
+            return 1;
+        }
+    }
+    0
+}
+
 /// A captura `i` do ambiente de uma closure como `AyValue` — *borrow* (NÃO retém; a célula mantém a
 /// sua +1, e a função içada não guarda a captura para lá da sua própria vida). Tag errado / OOB →
 /// E0510, Nil. Usada pela função içada para ler as variáveis livres.

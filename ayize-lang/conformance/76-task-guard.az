@@ -1,0 +1,80 @@
+// `task.guard`: conter um erro de execução sem perder a tarefa (AEP-0042).
+import task
+
+fn falha() -> Result<int, string> { return Err("esperado") }
+
+fn primeira_linha(r) {
+    return match r {
+        Ok(v) => "Ok(${v})"
+        Err(e) => "Err(${str(e).split("\n")[0]})"
+    }
+}
+
+fn avisa(texto) { print(texto) }
+
+fn com_defer(xs) {
+    defer avisa("defer de fora")
+    defer avisa("defer de dentro")
+    return xs[9]
+}
+
+fn recursiva(n) { return recursiva(n + 1) + 1 }
+
+// Dona do estado: uma mensagem má não o perde.
+fn dona(entrada, saida) {
+    let estado = {"n": 0}
+    for m in entrada {
+        saida <- primeira_linha(task.guard(fn() {
+            let n = estado["n"] + m
+            let r = 10 / (n - 3)
+            estado["n"] = n
+            return r
+        }))
+    }
+    saida <- "acabou com ${estado["n"]}"
+}
+
+fn main() {
+    // O resultado segue a regra do `t.wait()`.
+    print(task.guard(fn() => 1))
+    print(task.guard(fn() => Ok(2)))
+    print(task.guard(fn() => Err("meu")))
+    print(task.guard(fn() {
+        let v = falha()?
+        return v + 1
+    }))
+    print(task.guard(fn() { return nil }))
+
+    // Um erro de execução é um `Err`, com o mesmo texto que o `wait` dá.
+    let xs = [1]
+    print(task.guard(fn() => xs[9]))
+    print(primeira_linha(task.guard(fn() => 1 / 0)))
+    print(primeira_linha(task.guard(fn() => recursiva(0))))
+
+    // Os `defer` correm antes de o `guard` voltar.
+    print(primeira_linha(task.guard(fn() => com_defer(xs))))
+
+    // Nada é desfeito: o que mudou antes do erro fica mudado.
+    let conta = {"a": 0, "b": 0}
+    print(primeira_linha(task.guard(fn() {
+        conta["a"] = 1
+        conta["b"] = xs[9]
+    })))
+    print(conta)
+
+    // O mais interno contém; o de fora não vê erro nenhum.
+    print(task.guard(fn() {
+        let dentro = task.guard(fn() => xs[9])
+        return dentro.is_err()
+    }))
+
+    let entrada = chan(1)
+    let saida = chan(1)
+    spawn dona(entrada, saida)
+    for m in [1, 2, 4] {
+        entrada <- m
+        print(<- saida)
+    }
+    close(entrada)
+    print(<- saida)
+}

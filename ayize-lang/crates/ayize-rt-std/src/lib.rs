@@ -259,6 +259,37 @@ pub unsafe extern "C" fn ayize_rt_bytes_slice(o: *const AyObject, a: i64, c: i64
 pub unsafe extern "C" fn ayize_rt_std_init() {
     ayize_rt_set_object_display(object_display);
     ayize_rt_set_object_binop(object_binop);
+    ayize_rt::ayize_rt_set_foreign_call(foreign_call);
+}
+
+/// Fixa as bibliotecas nativas que este executável pode carregar (AEP-0037): as do projecto no momento
+/// do `ayize build --native`, separadas por NUL. Os caminhos relativos contam a partir da pasta do
+/// executável, como no `ayize build`. Quem não chamar isto fica sem nenhuma.
+///
+/// # Safety
+/// `ptr` aponta para `len` bytes (ou `len <= 0`).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_std_ffi_allow(ptr: *const u8, len: i64) {
+    let allow = read_c_str(ptr, len).split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    let base = std::env::current_exe().ok().and_then(|p| p.parent().map(Into::into)).unwrap_or_default();
+    ayize_ffi::policy::set(ayize_ffi::policy::Policy { base, allow, needs: Vec::new(), bundled: true });
+}
+
+/// Chama uma `Value::NativeClosure` que saiu da stdlib (uma função C de `lib.fn`). As regras são as de
+/// [`ayize_rt_method`]: nada corre depois de um erro, e conta como efeito.
+///
+/// # Safety
+/// `obj` é o `Object` criado em [`value_to_ayvalue`]; `args` aponta para `nargs` `AyValue` válidos.
+unsafe extern "C" fn foreign_call(obj: AyValue, args: *const AyValue, nargs: i64) -> AyValue {
+    if effects_blocked() {
+        return ayize_rt_box_nil();
+    }
+    ayize_rt::ayize_rt_note_effect();
+    let (Ok(Value::NativeClosure(f)), Ok(argv)) = (ayvalue_to_value(obj), marshal_args(args, nargs)) else {
+        ayize_rt_set_dyn_error(ERR_OBJECT_UNSUPPORTED);
+        return ayize_rt_box_nil();
+    };
+    finish((f.thunk)(&argv))
 }
 
 // ── O trampolim de closures (AyValue::Closure ↔ Value::NativeClosure) — AEP-0022 Fase 3 ─────
@@ -304,6 +335,10 @@ impl Drop for NativeClosureGuard {
 /// # Safety
 /// `clo` tem de ser um `AyValue` `TAG_CLOSURE` válido.
 unsafe fn ayvalue_to_native_closure(clo: AyValue) -> Value {
+    // Uma função que veio da stdlib volta a ser o valor que era.
+    if ayize_rt_closure_fn(clo).is_null() {
+        return ayvalue_to_value(ayize_rt_closure_capture(clo, 0)).unwrap_or(Value::Nil);
+    }
     // Garante o despachador nativo registado (para `from_send` reconstruir numa worker thread).
     set_native_dispatch(native_dispatch);
 
@@ -649,6 +684,14 @@ unsafe fn value_to_ayvalue(v: &Value) -> AyValue {
             let payload = Box::into_raw(boxed) as *mut ();
             ayize_rt_object_new(payload, object_drop)
         }
+        // Uma função que a stdlib devolve (`lib.fn` do `ffi`): uma closure nativa que a guarda numa
+        // célula `AyObject` e a chama por `foreign_call`.
+        Value::NativeClosure(_) => {
+            let obj = ayize_rt_object_new(Box::into_raw(Box::new(v.clone())) as *mut (), object_drop);
+            let c = ayize_rt::closure_foreign_new(obj);
+            ayize_rt_val_release(obj); // a closure ficou dona
+            c
+        }
         // Tuplo (AEP-0022 — TAG_TUPLE): constrói uma célula `AyTuple` elemento-a-elemento (recursivo).
         // `ayize_rt_tuple_new` devolve já o `AyValue` dono (refcount 1); cada `push` retém o elemento,
         // por isso libertamos o temporário a seguir (o tuplo fica dono) — disciplina igual à `List`.
@@ -845,8 +888,8 @@ pub unsafe extern "C" fn ayize_rt_method(
     if matches!(recv_val, Value::List(_) | Value::Set(_) | Value::Map(_) | Value::Str(_) | Value::Bytes(_)) {
         return finish(ayize_interp::eval::dispatch_builtin_method(&recv_val, _mname, &argv));
     }
-    // Receptor de valor sem método via os despachos acima → defensivo.
-    ayize_rt_set_dyn_error(ERR_OBJECT_UNSUPPORTED);
+    // Um valor sem métodos (um `Result` por desembrulhar, um número): o código do interpretador.
+    ayize_rt_set_dyn_error(543);
     ayize_rt_box_nil()
 }
 

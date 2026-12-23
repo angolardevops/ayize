@@ -336,7 +336,7 @@ função e a linha onde parou:</p>
 <p>Os instantes <code>task.spawn</code> e <code>task.end</code> marcam o início e o fim das tarefas, com o erro
 das que falharam. Para marcares partes do teu programa, usa <a href="#trace-mod"><code>trace.span</code></a>.
 O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de fora. Não se junta ao
-<code>--jit</code>.</p>
+<code>--jit</code>. Um <code>task.guard</code> marca um erro que conteve.</p>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre
@@ -920,6 +920,28 @@ esteja lá parada, e os <code>defer</code> correm. Um ciclo que não faz nada di
 meio é o resto do I/O (rede, ficheiros, <code>os.exec</code>) e uma computação nativa longa: a tarefa só pára
 depois de acabarem, e o scope espera por ela. Na rede, dá um prazo à operação com um
 <a href="#context"><code>Context</code></a>.</p>
+<p id="task-guard"><strong>Um erro que não acaba com a tarefa.</strong> Uma tarefa que guarda estado perde-o se
+tiver um erro de execução. <code>task.guard(fn() { … })</code> corre a função nessa mesma tarefa e devolve um
+<code>Err</code>:</p>
+<pre><code>import task
+
+fn main() {
+    let estado = {"n": 0}
+    for m in [1, 2, 4] {
+        let r = task.guard(fn() {
+            let n = estado["n"] + m
+            let r = 10 / (n - 3)
+            estado["n"] = n              // só muda depois de tudo ter corrido bem
+            return r
+        })
+        print(r.is_ok())                  // true, false (divisão por zero), true
+    }
+    print(estado["n"])                    // 5
+}</code></pre>
+<p>O resultado e o texto do erro são os do <code>t.wait()</code>. <strong>Nada é desfeito:</strong> o que a função
+mudou antes do erro fica mudado. Uma paragem (<code>t.cancel()</code>, ou o prazo de um
+<code>task.scope</code>) e um deadlock não são contidos. Serve para isolar um <em>bug</em>; para um erro que
+esperas, usa <code>Result</code> e <code>?</code>. Largar o resultado dá o aviso <code>W0008</code>.</p>
 <p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
 termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
@@ -1285,6 +1307,17 @@ fn test_dobro() {
   ok   test_dobro
 
 1 test(s): 1 passed, 0 failed</code></pre>
+<p>Um teste que termina com um <code>Err</code>, por um <code>?</code> que o propagou ou por
+<code>return Err(...)</code>, falha com <code>uncaught Err(...)</code>: as asserções a seguir ao
+<code>?</code> não chegaram a correr. Vale também para os callbacks de <code>test.it</code>,
+<code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>,
+<code>test.after_each</code> e <code>fuzz.run</code>, para a <code>main</code> do ficheiro de
+testes e para as funções <code>bench_*</code> do <code>ayize bench</code>. Para testar que uma
+função devolve um erro, guarda o resultado sem <code>?</code>:</p>
+<pre><code>fn test_entrada_invalida() {
+    let r = "abc".to_int()
+    assert(is_err(r), "abc não é um inteiro")
+}</code></pre>
 <p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
 <code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
 tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>). Uma tarefa
@@ -2716,6 +2749,8 @@ fn main() {
 <h3 id="task-mod" class="mod-h">task <span class="badge util">util</span></h3>
 <table>
   <tr><th>Função</th><th>O que faz</th></tr>
+  <tr><td><code>task.guard(f)</code></td><td>chama <code>f()</code> nesta tarefa; um erro de execução dá
+  <code>Err(mensagem)</code> em vez de a terminar (<a href="#task-guard">exemplo</a>)</td></tr>
   <tr><td><code>task.scope(f, timeout: secs?)</code></td><td>chama <code>f(s)</code> e espera pelas tarefas de
   <code>s.spawn(g, args…)</code>; devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>
   (<a href="#task-scope">exemplo</a>)</td></tr>
@@ -3229,9 +3264,9 @@ fn main() {
 
 <!-- ───── ffi ───── -->
 <h3 id="ffi" class="mod-h">ffi <span class="badge util">util</span></h3>
-<p>Chama funções de uma biblioteca C. Funciona em macOS e Linux, em x86-64 e arm64, no interpretador
-(<code>ayize run</code>, <code>ayize test</code> e os executáveis do <code>ayize build</code>). Um programa que
-usa <code>ffi</code> ainda não compila com <code>ayize build --native</code>.</p>
+<p>Chama funções de uma biblioteca C. Funciona em macOS e Linux, em x86-64 e arm64, com
+<code>ayize run</code>, <code>ayize test</code>, <code>ayize run --jit</code> e nos executáveis do
+<code>ayize build</code> e do <a href="#ffi-nativo"><code>ayize build --native</code></a>.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>ffi.open(nome, opções?) -&gt; Result&lt;FfiLib&gt;</code></td><td>abre uma biblioteca <a href="#ffi-permissao">autorizada</a>: um nome (<code>"z"</code>) ou um caminho com <code>/</code></td></tr>
@@ -3302,6 +3337,14 @@ pararem as outras tarefas, e por isso podiam coincidir; muitas bibliotecas C nã
 abre-a com <code>ffi.open("z", {"concurrent": true})</code>. O <code>parallel.map</code> com uma função C
 directamente corre em sequência; com uma função <code>.az</code> que abre a biblioteca, corre em paralelo.</p>
 
+<h4 id="ffi-nativo">Num executável nativo</h4>
+<p>Os três exemplos acima compilam com <code>ayize build --native</code> e dão o mesmo resultado. O que muda:</p>
+<ul>
+  <li><strong>Não compila</strong> o que o compilador nativo ainda não tem, com ou sem <code>ffi</code>: tarefas e canais, <code>assert</code>, <code>print</code> com vários argumentos. O <code>build</code> diz que o programa está fora do subset, e não cria o executável.</li>
+  <li><strong>Um buffer usa-se na função que o cria.</strong> Podes passá-lo a uma função C em qualquer lado, mas <code>get</code>, <code>set</code>, <code>bytes</code> e <code>len</code> não compilam sobre um buffer recebido num parâmetro. Uma biblioteca e um ponteiro não têm este limite.</li>
+  <li><strong>Um erro do programa</strong> (um argumento errado, por exemplo) termina o executável só com o código, sem correr os destrutores. O <code>ayize run</code> mostra a mensagem completa.</li>
+</ul>
+
 <h4 id="ffi-permissao">Autorizar uma biblioteca</h4>
 <p>Um programa só carrega as bibliotecas que quem o corre autorizou, uma a uma. Sem autorização,
 <code>ffi.open</code> devolve <code>Err</code> com o <code>E0614</code> e a linha a acrescentar, e a biblioteca
@@ -3314,7 +3357,7 @@ allow = ["z", "./native/libgeo.so"]</code></pre>
   <li><strong>Um caminho</strong> é relativo à pasta do <code>Ayize.toml</code>, mesmo quando é uma dependência a abri-lo. As bibliotecas do Homebrew em Apple Silicon abrem-se assim: <code>/opt/homebrew/lib/…</code>.</li>
   <li><strong>Uma dependência não autoriza nada.</strong> Declara o que precisa com <code>[ffi] needs = ["z"]</code>; o <code>ayize add</code> e o <code>ayize update</code> mostram o pedido, e és tu que o copias para <code>allow</code>.</li>
   <li><strong>O REPL e o depurador</strong> usam a lista do projecto onde estás.</li>
-  <li><strong><code>ayize build</code></strong> grava a lista no executável. Aí, um caminho relativo conta a partir da pasta do executável.</li>
+  <li><strong><code>ayize build</code></strong>, com ou sem <code>--native</code>, grava a lista no executável. Aí, um caminho relativo conta a partir da pasta do executável.</li>
 </ul>
 <p class="note"><strong>Não é uma <em>sandbox</em>.</strong> A autorização serve para código nativo não entrar sem
 dares por isso. Não contém código mal-intencionado: um programa <code>.az</code> já corre qualquer executável com

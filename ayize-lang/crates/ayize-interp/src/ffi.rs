@@ -29,6 +29,11 @@ pub(crate) fn module() -> Value {
     Value::Module { name: Rc::new("ffi".to_string()), items: Rc::new(items) }
 }
 
+/// O valor de `ffi.<name>` se for um tipo, para o compilador o tratar como constante.
+pub fn type_constant(name: &str) -> Option<&'static str> {
+    Ty::parse(name).map(Ty::name)
+}
+
 fn coded(e: Error) -> String {
     match e {
         Error::NotAllowed(m) => err(Code::E0614, format!("ffi: {m}")),

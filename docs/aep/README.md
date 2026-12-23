@@ -48,11 +48,12 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [34](AEP-0034.md) | Toolchain nativa distribuível: `build --native` numa máquina limpa, `--target`, `doctor` | Standards Track | Draft |
 | [35](AEP-0035.md) | I/O de dados em escala: `data.scan_*` em lotes, `data.sink_*`, `s3://` | Standards Track | Draft |
 | [36](AEP-0036.md) | Shuffle do Frame distribuído: `shuffle`, `group_by`/`join` distribuídos, `gather` | Standards Track | Draft |
-| [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Accepted (F1, F2 e F4: escalares, `str`, `bytes` e ponteiros, no interpretador; falta o AOT) |
+| [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Accepted (F1 a F4: escalares, `str`, `bytes` e ponteiros, no interpretador, JIT e AOT) |
 | [38](AEP-0038.md) | Editions efectivas e a promessa de compatibilidade | Standards Track | Draft |
 | [39](AEP-0039.md) | Tipos estáticos onde a informação existe: propagação local, exaustividade, payloads | Standards Track | Draft |
 | [40](AEP-0040.md) | `http.serve` multi-núcleo: `opts.workers`, handlers isolados sobre um reactor | Standards Track | Draft |
 | [41](AEP-0041.md) | O tipo `bytes`: buffers compactos com fatias sem cópia | Standards Track | Draft |
+| [42](AEP-0042.md) | `task.guard`: conter um erro de execução sem perder a tarefa | Standards Track | Accepted (F1 e F2: interpretador e `--trace`) |
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
 > que liga cada um à ADR LE que o decide e ao trabalho em curso.

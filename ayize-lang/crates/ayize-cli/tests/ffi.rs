@@ -1,4 +1,4 @@
-//! FFI para C de ponta a ponta (AEP-0037 F1), e cada regra da secção «Regra de segurança».
+//! FFI para C de ponta a ponta (AEP-0037), e cada regra da secção «Regra de segurança».
 //!
 //! A biblioteca de teste é compilada aqui com o `cc`, que já é preciso para ligar o próprio teste. O
 //! construtor dela escreve num ficheiro: é assim que se vê se foi carregada, e não só se foi chamada.
@@ -102,6 +102,12 @@ impl Proj {
         self.write("main.az", src);
         self.az(&["run"])
     }
+}
+
+/// Copia um executável para o correr a seguir. Num processo à parte: com `fs::copy`, um processo que outro
+/// teste lance a meio herda o ficheiro aberto para escrita, e o Linux recusa corrê-lo (`Text file busy`).
+fn copia_executavel(de: &Path, para: &Path) {
+    assert!(Command::new("cp").args([de, para]).status().unwrap().success());
 }
 
 const ABRE: &str = "import ffi\nfn main() {\n    match ffi.open(\"./native/libt.so\") {\n        Ok(_) => print(\"ABRIU\")\n        Err(e) => print(e)\n    }\n}\n";
@@ -268,7 +274,7 @@ fn o_executavel_leva_a_lista_e_nao_a_alarga() {
     assert!(ok, "{t}");
     // Noutra pasta, com um `Ayize.toml` que autoriza mais: não conta.
     let q = Proj::new("bundle-destino", "[ffi]\nallow = [\"z\"]");
-    std::fs::copy(p.dir.join("build/app"), q.dir.join("app")).unwrap();
+    copia_executavel(&p.dir.join("build/app"), &q.dir.join("app"));
     std::fs::copy(p.dir.join("native/libt.so"), q.dir.join("native/libt.so")).unwrap();
     let (ok, t) = q.cmd(&q.dir.join("app"), &[]);
     assert!(ok && t.starts_with("7\n") && t.contains("build again") && !t.contains("MAL") && t.ends_with("ABRIU\n"), "{t}");
@@ -365,11 +371,12 @@ fn um_buffer_recebe_parametros_de_saida_e_estruturas() {
 fn comprimir_e_descomprimir_com_a_zlib() {
     let p = Proj::new("zlib", "[ffi]\nallow = [\"z\", \"c\"]");
     let (ok, t) = p.run(ZLIB);
-    assert!(ok && t == "true true\n3421780262\nayize\n", "{t}");
+    assert!(ok && t == ZLIB_SAIDA, "{t}");
 }
 
 /// O `compress` da zlib (`dest`, `destLen` de entrada e saída, `source`, `sourceLen`), e ler texto que o
 /// C reservou.
+const ZLIB_SAIDA: &str = "0\n0\ntrue\ntrue\n3421780262\nayize\n";
 const ZLIB: &str = r#"
 import ffi
 fn main() {
@@ -380,12 +387,13 @@ fn main() {
     let dest = ffi.buffer(100)
     let n = ffi.buffer(8)
     n.set(ffi.u64, 0, dest.len())
-    assert(compress(dest, n, texto, len(texto)) == 0)
+    print(compress(dest, n, texto, len(texto)))
     let zip = dest.bytes(n.get(ffi.u64, 0))
     let volta = ffi.buffer(len(texto))
     n.set(ffi.u64, 0, volta.len())
-    assert(uncompress(volta, n, zip, len(zip)) == 0)
-    print(len(zip) < len(texto), volta.bytes() == texto)
+    print(uncompress(volta, n, zip, len(zip)))
+    print(len(zip) < len(texto))
+    print(volta.bytes() == texto)
     print(z.fn("crc32", [ffi.u64, ffi.bytes, ffi.u32], ffi.u64)?(0, b"123456789", 9))
 
     let c = ffi.open("c")?
@@ -401,4 +409,118 @@ fn ponteiros_e_buffers_nao_mudam_de_tarefa() {
     let p = Proj::new("canal", "");
     let (ok, t) = p.run("import ffi\nfn main() {\n    let c = chan(1)\n    c <- ffi.buffer(4)\n    print(<- c)\n}\n");
     assert!(!ok && t.contains("E0571"), "{t}");
+}
+
+/// AEP-0037 F3: os mesmos programas no interpretador, com `--jit` e num executável nativo.
+#[cfg(feature = "jit")]
+mod nativo {
+    use super::*;
+
+    const LISTA: &str = "[ffi]\nallow = [\"./native/libt.so\", \"c\", \"z\"]";
+
+    impl Proj {
+        fn compila(&self) -> PathBuf {
+            let (ok, t) = self.az(&["build", "--native", "-o", "app"]);
+            assert!(ok, "{t}");
+            self.dir.join("app")
+        }
+
+        /// Corre `src` dos três modos e exige o mesmo stdout e o mesmo sucesso. Devolve o que o
+        /// executável escreveu no stdout e no stderr. O JIT tem de compilar, e não cair no interpretador.
+        fn tres(&self, src: &str) -> (String, String) {
+            self.write("main.az", src);
+            let corre = |exe: &Path, args: &[&str]| {
+                let o = Command::new(exe).args(args).current_dir(&self.dir).env("AYIZE_HOME", self.dir.join("home")).output().unwrap();
+                let txt = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+                (o.status.code(), txt(&o.stdout), txt(&o.stderr))
+            };
+            let az = Path::new(env!("CARGO_BIN_EXE_ayize"));
+            let run = corre(az, &["run"]);
+            let jit = corre(az, &["run", "--jit"]);
+            assert!(!jit.2.contains("a interpretar"), "o JIT não compilou: {}", jit.2);
+            assert_eq!((run.0, &run.1), (jit.0, &jit.1), "run ≠ jit\n{}\n{}", run.2, jit.2);
+            let app = corre(&self.compila(), &[]);
+            assert_eq!((run.0, &run.1), (app.0, &app.1), "run ≠ nativo\n{}\n{}", run.2, app.2);
+            (app.1, app.2)
+        }
+    }
+
+    #[test]
+    fn os_mesmos_programas_dao_o_mesmo() {
+        let p = Proj::new("nat", LISTA).com_lib();
+        assert_eq!(p.tres(ZLIB).0, ZLIB_SAIDA);
+        // Seis argumentos de tipos misturados, zero argumentos, texto, nulos, e uma função que não existe.
+        let (t, _) = p.tres(
+            "import ffi\nfn main() {\n    let l = ffi.open(\"./native/libt.so\")?\n    let m = l.fn(\"misto\", [ffi.i32, ffi.f64, ffi.u32, ffi.f32, ffi.i64, ffi.bool], ffi.f64)?\n    print(m(-1, 2.0, 3, 4.0, 5, true))\n    print(l.fn(\"pico\", [], ffi.i32)?())\n    let ola = l.fn(\"ola\", [ffi.str], ffi.str)?\n    let a = ola(\"a\")\n    let b = ola(\"b\")\n    print(\"${a} ${b}\")\n    print(ffi.open(\"c\")?.fn(\"getenv\", [ffi.str], ffi.str)?(\"NAO_EXISTE_NADA\"))\n    print(l.fn(\"nada\", [], ffi.void))\n    print(m)\n}\n",
+        );
+        assert!(t.starts_with("1054319.0\n0\nola a ola b\nnil\nErr(E0615: ffi") && t.ends_with("<fn>\n"), "{t}");
+        // Uma função C é uma função: vai para um `map` e para dentro de uma closure.
+        let (t, _) = p.tres(
+            "import ffi\nfn main() {\n    let abs = ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print([-1, 2, -3].map(abs))\n    let g = fn(x) => abs(x) + 1\n    print([-1, 2, -3].map(g))\n}\n",
+        );
+        assert_eq!(t, "[1, 2, 3]\n[2, 3, 4]\n");
+    }
+
+    #[test]
+    fn handles_e_buffers() {
+        let p = Proj::new("nat-mem", LISTA).com_lib();
+        let (t, e) = p.tres(&format!(
+            "{CONTA}fn usa() {{\n    let c = nova(5)?\n    let outro = c\n    lib().fn(\"conta_junta\", [ffi.ptr, ffi.i32], ffi.void)?(outro, 2)\n    print(soma(c))\n    print(vivas())\n}}\nfn main() {{\n    usa()\n    print(vivas())\n    let c = nova(1)?\n    c.close()\n    c.close()\n    print(vivas())\n    match nova(-1) {{\n        Ok(_) => print(\"MAL\")\n        Err(e) => print(e)\n    }}\n    print(soma(nil))\n    print(soma(c))\n}}\n"
+        ));
+        assert!(t.starts_with("7\n1\n0\n0\nE0615: ffi: `handle` got a null pointer") && t.ends_with("-1\n"), "{t}");
+        assert!(e.contains("E0534"), "usar depois de fechar: {e}");
+        let (t, _) = p.tres(&format!(
+            "{CONTA}fn main() {{\n    let l = lib()\n    let out = ffi.buffer(8)\n    print(out.get(ffi.ptr, 0))\n    print(l.fn(\"conta_cria\", [ffi.ptr], ffi.i32)?(out))\n    let c = l.handle(out.get(ffi.ptr, 0), \"conta_fecha\")?\n    let copia = ffi.buffer(16)\n    l.fn(\"conta_le\", [ffi.ptr, ffi.ptr], ffi.void)?(c, copia)\n    print(copia.get(ffi.i32, 0))\n    print(copia.get(ffi.f64, 8))\n    copia.set(ffi.i32, 0, 9)\n    print(soma(copia))\n    c.close()\n    print(vivas())\n}}\n"
+        ));
+        assert_eq!(t, "nil\n0\n100\n0.5\n9\n0\n");
+        // Num ciclo longo: nem ficam contas por fechar, nem cada chamada gasta mais pilha.
+        let (t, _) = p.tres(&format!(
+            "{CONTA}fn uma(i) {{\n    let c = nova(i)?\n    return Ok(soma(c))\n}}\nfn main() {{\n    let mut i = 0\n    while i < 3000 {{\n        let _s = uma(i)?\n        i = i + 1\n    }}\n    print(vivas())\n    let abs = ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?\n    let b = ffi.buffer(8)\n    i = 0\n    while i < 200000 {{\n        b.set(ffi.i64, 0, abs(-i))\n        i = i + 1\n    }}\n    print(b.get(ffi.i64, 0))\n}}\n"
+        ));
+        assert_eq!(t, "0\n199999\n");
+    }
+
+    #[test]
+    fn os_mesmos_erros() {
+        let p = Proj::new("nat-err", LISTA);
+        for (chamada, codigo) in [
+            ("abs(3000000000)", "E0534"),
+            ("abs(1.5)", "E0531"),
+            ("abs()", "E0581"),
+            ("abs(1, 2)", "E0581"),
+            ("c.nada()", "E0542"),
+            ("ffi.open(\"c\", {\"x\": 1})", "E0534"),
+            ("ffi.buffer(8).get(ffi.i64, 1)", "E0534"),
+        ] {
+            let (t, e) = p.tres(&format!(
+                "import ffi\nfn main() {{\n    let c = ffi.open(\"c\")?\n    let abs = c.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(abs(-1))\n    print({chamada})\n}}\n"
+            ));
+            assert!(t == "1\n" && e.contains(codigo), "{chamada}: {t}{e}");
+        }
+    }
+
+    #[test]
+    fn o_executavel_nativo_leva_a_lista_e_nao_a_alarga() {
+        let prog = ABRE.replace("fn main() {", "fn main() {\n    match ffi.open(\"z\") {\n        Ok(_) => print(\"MAL\")\n        Err(e) => print(e)\n    }");
+        let p = Proj::new("nat-lista", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
+        p.write("main.az", &prog);
+        let app = p.compila();
+        assert!(!p.ctor().exists(), "compilar carregou a biblioteca");
+        // Noutra pasta, com um `Ayize.toml` que autoriza mais: não conta.
+        let q = Proj::new("nat-lista-destino", "[ffi]\nallow = [\"z\"]");
+        copia_executavel(&app, &q.dir.join("app"));
+        std::fs::copy(p.dir.join("native/libt.so"), q.dir.join("native/libt.so")).unwrap();
+        let (ok, t) = q.cmd(&q.dir.join("app"), &[]);
+        assert!(ok && t.contains("E0614") && t.contains("build again") && !t.contains("MAL") && t.ends_with("ABRIU\n"), "{t}");
+        // Compilado sem lista: recusa, e o construtor da biblioteca não corre.
+        let s = Proj::new("nat-sem", "").com_lib();
+        s.write("main.az", ABRE);
+        let (_, t) = s.cmd(&s.compila(), &[]);
+        recusado(&t);
+        assert!(!s.ctor().exists());
+        // Um `[ffi]` mal escrito não dá um executável sem lista: dá um erro.
+        s.write("Ayize.toml", "[package]\nname = \"app\"\nentry = \"main.az\"\n[ffi]\nalow = [\"c\"]\n");
+        let (ok, t) = s.az(&["build", "--native"]);
+        assert!(!ok && t.contains("unknown key `alow`"), "{t}");
+    }
 }
