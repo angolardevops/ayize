@@ -240,7 +240,7 @@ pub fn lookup(env: &Env, name: &str) -> Option<Value> {
 /// Devolve `false` se o nome não existir em lado nenhum.
 pub fn assign(env: &Env, name: &str, v: Value) -> bool {
     if env.borrow().vars.contains_key(name) {
-        let track = crate::gc::tracks(&v); // `x = <contentor>` pode fechar um ciclo
+        let track = crate::gc::tracks_env(env, &v); // `x = <contentor>` pode fechar um ciclo
         env.borrow_mut().vars.insert(name.to_string(), v);
         if track {
             crate::gc::note_env(env);
