@@ -3146,9 +3146,10 @@ programa acaba com o erro <code>E0585</code>, que diz onde estava:</p>
   uma operação nativa pode passar o limite na medida do ponto anterior: é para isso a folga em relação ao
   tecto do contentor.</li>
 </ul>
-<p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
-contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha
-teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua imediata e
+<p>O colector também corre sozinho: cada mutação que pode fechar um ciclo regista o contentor como
+candidato, e passados 1000 candidatos novos (ou mais, se a última recolha teve muito trabalho) faz uma
+recolha. As recolhas automáticas olham quase sempre só para os candidatos novos: o que sobreviveu a uma
+e só depois deixou de ser usado espera pela recolha completa, mais rara. <code>runtime.gc()</code> é sempre completa. Fora dos ciclos nada muda: a libertação continua imediata e
 na mesma ordem. Dentro de um ciclo recolhido, a ordem em que os valores são largados não é
 especificada. O colector vê também os ciclos que passam por <code>deque</code>, <code>heap</code>, iteradores,
 <code>func.compose</code>/<code>partial</code>, datasets e ferramentas de agente. Um ciclo que passa por
