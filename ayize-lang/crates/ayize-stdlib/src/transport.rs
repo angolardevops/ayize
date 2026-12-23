@@ -107,7 +107,12 @@ fn write_buf(s: &mut TcpStream, buf: &[f64]) -> Result<(), String> {
 
 fn read_exact(s: &mut TcpStream, n: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; n];
-    s.read_exact(&mut buf).map_err(|x| e(format!("transport read ({n} bytes): {x}")))?;
+    s.read_exact(&mut buf).map_err(|x| {
+        if matches!(x.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+            return e(format!("transport: no data from a peer for {} s (a rank is slower than that, or gone)", IO_TIMEOUT.as_secs()));
+        }
+        e(format!("transport read ({n} bytes): {x}"))
+    })?;
     Ok(buf)
 }
 
@@ -116,7 +121,7 @@ fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
     let n = u64::from_le_bytes(len_bytes[..8].try_into().expect("read_exact(8) yields 8 bytes")) as usize;
     // Teto anti-DoS: 256 Mi elementos (2 GiB) por mensagem.
     if n > 256 * 1024 * 1024 {
-        return Err(e(format!("transport: message too large ({n} elements)")));
+        return Err(e(format!("transport: message too large ({n} elements), or ranks called different operations")));
     }
     let body = read_exact(s, n * 8)?;
     let mut out = Vec::with_capacity(n);
@@ -128,17 +133,33 @@ fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
 
 // ── Protocolo de fio para blobs opacos (Arrow/Frame serializado) ─────────────────────────────
 // `write_bytes`: `[u64 LE n][n bytes]`. `write_blobs`: `[u64 LE count]` seguido de `count` blobs.
-// Mesmo teto anti-DoS por mensagem que `read_buf`.
+// Mesmo teto anti-DoS por mensagem que `read_buf`. Os 16 bits de cima de `n` e de `count` levam uma marca
+// ([`tagged`]): sem ela, um rank num `all_reduce` lia as partes de um `shuffle` como números.
 const MAX_MSG_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GiB
 
+const TAG_BYTES: u64 = 0xA71E;
+const TAG_BLOBS: u64 = 0xA71F;
+
+fn tagged(tag: u64, n: usize) -> [u8; 8] {
+    (tag << 48 | n as u64).to_le_bytes()
+}
+
+fn read_tagged(s: &mut TcpStream, tag: u64) -> Result<usize, String> {
+    let x = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)"));
+    if x >> 48 != tag {
+        return Err(e("transport: unexpected message (did ranks call different operations?)"));
+    }
+    Ok((x & ((1 << 48) - 1)) as usize)
+}
+
 fn write_bytes(s: &mut TcpStream, bytes: &[u8]) -> Result<(), String> {
-    s.write_all(&(bytes.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob len: {x}")))?;
+    s.write_all(&tagged(TAG_BYTES, bytes.len())).map_err(|x| e(format!("transport write blob len: {x}")))?;
     s.write_all(bytes).map_err(|x| e(format!("transport write blob: {x}")))?;
     s.flush().map_err(|x| e(format!("transport flush: {x}")))
 }
 
 fn read_bytes(s: &mut TcpStream) -> Result<Vec<u8>, String> {
-    let n = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
+    let n = read_tagged(s, TAG_BYTES)?;
     if n > MAX_MSG_BYTES {
         return Err(e(format!("transport: blob too large ({n} bytes)")));
     }
@@ -146,7 +167,7 @@ fn read_bytes(s: &mut TcpStream) -> Result<Vec<u8>, String> {
 }
 
 fn write_blobs(s: &mut TcpStream, blobs: &[Vec<u8>]) -> Result<(), String> {
-    s.write_all(&(blobs.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob count: {x}")))?;
+    s.write_all(&tagged(TAG_BLOBS, blobs.len())).map_err(|x| e(format!("transport write blob count: {x}")))?;
     for b in blobs {
         s.write_all(&(b.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob len: {x}")))?;
         s.write_all(b).map_err(|x| e(format!("transport write blob: {x}")))?;
@@ -154,8 +175,12 @@ fn write_blobs(s: &mut TcpStream, blobs: &[Vec<u8>]) -> Result<(), String> {
     s.flush().map_err(|x| e(format!("transport flush: {x}")))
 }
 
-fn read_blobs(s: &mut TcpStream) -> Result<Vec<Vec<u8>>, String> {
-    let count = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
+/// Lê `world` blobs. O número vem do outro lado: verifica-se antes de reservar memória para ele.
+fn read_blobs(s: &mut TcpStream, world: usize) -> Result<Vec<Vec<u8>>, String> {
+    let count = read_tagged(s, TAG_BLOBS)?;
+    if count != world {
+        return Err(e(format!("transport: expected {world} blobs, got {count}")));
+    }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let n = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
@@ -179,12 +204,6 @@ fn check_parts(parts: &[Vec<u8>], world: usize) -> Result<(), String> {
         Some(to) => Err(e(format!("all_to_all_bytes: the part for rank {to} is too large ({} bytes)", parts[to].len()))),
         None => Ok(()),
     }
-}
-
-fn read_parts(s: &mut TcpStream, world: usize) -> Result<Vec<Vec<u8>>, String> {
-    let parts = read_blobs(s)?;
-    check_parts(&parts, world)?;
-    Ok(parts)
 }
 
 // ── Estabelecimento de ligações: retry por RELÓGIO (não por contagem) ─────────────────────────
@@ -463,6 +482,13 @@ impl TcpTransport {
 }
 
 impl TcpTransport {
+    /// Fecha as ligações da estrela.
+    fn shutdown(&self) {
+        for s in self.conns.iter().flatten() {
+            s.shutdown(std::net::Shutdown::Both).ok();
+        }
+    }
+
     /// O lado do coordenador de `all_to_all_bytes`: recebe as partes de todos e reencaminha-as.
     ///
     /// Uma thread por ligação: em série, um rank ficava parado a escrever enquanto os dados dos
@@ -481,7 +507,7 @@ impl TcpTransport {
         // `sent[r][d]`: o que o rank `r` enviou ao rank `d`.
         let mut sent = vec![own];
         let received: Vec<_> = std::thread::scope(|sc| {
-            let hs: Vec<_> = conns.iter_mut().map(|s| sc.spawn(move || read_parts(s, world))).collect();
+            let hs: Vec<_> = conns.iter_mut().map(|s| sc.spawn(move || read_blobs(s, world))).collect();
             hs.into_iter().enumerate().map(|(i, h)| join(h, i + 1)).collect()
         });
         for parts in received {
@@ -603,7 +629,7 @@ impl Transport for TcpTransport {
         } else {
             let s = self.conns[0].as_mut().ok_or_else(|| e("transport: missing conn to coordinator"))?;
             write_bytes(s, local)?;
-            read_blobs(s)
+            read_blobs(s, self.world)
         }
     }
 
@@ -625,16 +651,14 @@ impl Transport for TcpTransport {
         } else {
             let world = self.world;
             match self.conns[0].as_mut() {
-                Some(s) => write_blobs(s, &parts).and_then(|()| read_parts(s, world)),
+                Some(s) => write_blobs(s, &parts).and_then(|()| read_blobs(s, world)),
                 None => Err(e("transport: missing conn to coordinator")),
             }
         };
         if out.is_err() {
             // Os outros ranks ficavam à espera até ao timeout de I/O: com as ligações fechadas,
             // falham já. A mensagem ficou a meio, por isso não se perde nada que servisse.
-            for s in self.conns.iter().flatten() {
-                s.shutdown(std::net::Shutdown::Both).ok();
-            }
+            self.shutdown();
         }
         out
     }
@@ -938,6 +962,69 @@ mod tests {
             assert!(c.contains("different schemas"), "{c}");
             assert!(ok);
         }
+    }
+
+    /// Os argumentos também têm de ser iguais, e um inválido num só rank é erro em todos.
+    #[test]
+    fn argumentos_diferentes_entre_ranks_sao_erro_em_todos() {
+        let got = run_ranks(2, 17838, |rank, t| {
+            let f = vendas(9);
+            let k = ["k".to_string()];
+            let agg = |op: &str| [("v".to_string(), op.to_string())];
+            [
+                f.join_dist(&f, "k", ["inner", "outer"][rank], t),
+                f.group_by_dist(&k, &agg(["sum", "mean"][rank]), t),
+                f.group_by_dist(&k, &agg(["sum", "nada"][rank]), t),
+                f.join_dist(&f, "k", ["inner", "nada"][rank], t),
+            ]
+            .map(|r| r.map(|f| f.nrows()))
+        });
+        for (rank, errs) in got.iter().enumerate() {
+            for (i, e) in errs.iter().enumerate() {
+                assert!(e.is_err(), "rank {rank}, caso {i}: {e:?}");
+            }
+        }
+    }
+
+    /// Um rank num `all_reduce` e outro num `shuffle`: erro nos dois, e não números sem sentido.
+    #[test]
+    fn um_shuffle_nao_se_le_como_um_all_reduce() {
+        for reducer in [0usize, 1] {
+            let got = run_ranks(2, 17839, move |rank, t| {
+                if rank == reducer {
+                    let r = t.all_reduce(&mut [1.0, 2.0], Op::Sum);
+                    t.shutdown();
+                    r
+                } else {
+                    vendas(9).shuffle(&["k".to_string()], t).map(drop)
+                }
+            });
+            assert!(got.iter().all(|r| r.is_err()), "{reducer}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn uma_contagem_forjada_nao_reserva_memoria() {
+        let got = run_ranks(2, 17840, |rank, t| {
+            if rank == 0 {
+                return t.all_to_all_bytes(vec![vec![]; 2]).map(drop);
+            }
+            let s = t.conns[0].as_mut().unwrap();
+            s.write_all(&tagged(TAG_BLOBS, 1 << 42)).map_err(|x| x.to_string())
+        });
+        assert!(got[0].as_ref().unwrap_err().contains("expected 2 blobs"), "{got:?}");
+    }
+
+    #[test]
+    fn all_gather_junta_os_tipos_e_recusa_os_que_nao_batem() {
+        use crate::frame::{Cell, Frame};
+        let one = |v: Cell| Frame::from_cols(vec![("v".into(), vec![v])]).unwrap();
+        let got = run_ranks(2, 17841, move |rank, t| {
+            let a = one([Cell::Null, Cell::Int(7)][rank].clone()).all_gather(t).unwrap();
+            let b = one([Cell::Int(1), Cell::Float(7.5)][rank].clone()).all_gather(t);
+            (a.schema()[0].1.clone(), b.is_err())
+        });
+        assert_eq!(got, vec![("int".to_string(), true); 2]);
     }
 
     #[test]

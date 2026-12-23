@@ -326,33 +326,42 @@ pub fn coerce_column(mut col: Vec<Cell>) -> Vec<Cell> {
     col
 }
 
-/// Troca `parts` (uma por rank) e junta o que chegou. `what` descreve a operação e tem de ser igual em
-/// todos os ranks.
+/// A mensagem de um rank numa troca: `[u8 estado][u32 n][n bytes de `what` ou do erro][Frame]`.
 ///
-/// Cada mensagem é `[u8 estado][u32 n][n bytes de `what` ou do erro][Frame]`. Um rank cujas partes
-/// falharam (`Err`) troca na mesma, a dizê-lo: se saísse sem comunicar, os outros esperavam por ele
-/// até ao timeout.
+/// Um rank que falhou (`Err`) troca na mesma, a dizê-lo: se saísse sem comunicar, os outros esperavam por
+/// ele até ao timeout.
+fn encode(what: &str, frame: Result<&Frame, &String>) -> Vec<u8> {
+    let (state, text, frame) = match frame {
+        Ok(f) => (0, what, f.to_bytes()),
+        Err(x) => (1, x.as_str(), Vec::new()),
+    };
+    let mut m = Vec::with_capacity(5 + text.len() + frame.len());
+    m.push(state);
+    m.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    m.extend_from_slice(text.as_bytes());
+    m.extend_from_slice(&frame);
+    m
+}
+
+/// Troca `parts` (uma por rank) e junta o que chegou. `what` descreve a operação, com os argumentos, e tem
+/// de ser igual em todos os ranks.
 fn exchange<T: crate::transport::Transport + ?Sized>(
     what: &str,
     parts: Result<Vec<Frame>, String>,
     t: &mut T,
 ) -> Result<Frame, String> {
-    let message = |state: u8, text: &str, frame: &[u8]| {
-        let mut m = Vec::with_capacity(5 + text.len() + frame.len());
-        m.push(state);
-        m.extend_from_slice(&(text.len() as u32).to_le_bytes());
-        m.extend_from_slice(text.as_bytes());
-        m.extend_from_slice(frame);
-        m
-    };
     let out = match &parts {
-        Ok(fs) => fs.iter().map(|f| message(0, what, &f.to_bytes())).collect(),
-        Err(x) => vec![message(1, x, &[]); t.world_size()],
+        Ok(fs) => fs.iter().map(|f| encode(what, Ok(f))).collect(),
+        Err(x) => vec![encode(what, Err(x)); t.world_size()],
     };
     let received = t.all_to_all_bytes(out)?;
     // O erro deste rank é o dele, com o código dele.
     parts?;
+    decode(what, &received)
+}
 
+/// Junta as mensagens de todos os ranks, por ordem.
+fn decode(what: &str, received: &[Vec<u8>]) -> Result<Frame, String> {
     let mut frames: Vec<Frame> = Vec::with_capacity(received.len());
     for (rank, m) in received.iter().enumerate() {
         let bad = || err(Code::E0537, format!("{what}: corrupt message from rank {rank}"));
@@ -614,6 +623,9 @@ impl Frame {
                 col.push(cell);
             }
             names.push(name);
+            if cols.first().is_some_and(|c: &Vec<Cell>| c.len() != col.len()) {
+                return Err(bad());
+            }
             cols.push(col);
             dtypes.push(dt);
         }
@@ -623,14 +635,10 @@ impl Frame {
     /// **all-gather distribuído** (AEP-0023 f2): cada rank serializa o SEU Frame (tipicamente um shard
     /// de `df.shard`), troca-os por `Transport::all_gather_bytes`, e reconstrói o Frame COMPLETO
     /// concatenando os shards por ORDEM DE RANK — o inverso EXATO de `shard`. Todos os ranks têm de
-    /// passar o MESMO esquema (nomes/ordem de colunas), senão E0562.
+    /// passar o MESMO esquema (nomes, ordem e tipos de colunas), senão E0537.
     pub fn all_gather<T: crate::transport::Transport>(&self, t: &mut T) -> Result<Frame, String> {
-        let blobs = t.all_gather_bytes(&self.to_bytes())?;
-        let frames = blobs
-            .iter()
-            .map(|b| Frame::from_bytes(b))
-            .collect::<Result<Vec<_>, _>>()?;
-        Frame::vconcat(&frames)
+        let what = "all_gather";
+        decode(what, &t.all_gather_bytes(&encode(what, Ok(self)))?)
     }
 
     /// **Shuffle** (AEP-0036): reparte as linhas pelos ranks de modo que todas as que têm a mesma chave
@@ -643,9 +651,19 @@ impl Frame {
     /// Todos os ranks têm de chamar com o mesmo `by` e o mesmo esquema. Um erro num deles é erro em
     /// todos.
     pub fn shuffle<T: crate::transport::Transport + ?Sized>(&self, by: &[String], t: &mut T) -> Result<Frame, String> {
-        let world = t.world_size();
-        let parts = self.partition_by(by, world);
-        exchange(&format!("shuffle by {by:?}"), parts, t)
+        self.shuffle_for(&format!("shuffle by {by:?}"), Ok(()), by, t)
+    }
+
+    /// O [`shuffle`](Self::shuffle) de uma operação `what`, cujos argumentos deram `checked` neste rank.
+    fn shuffle_for<T: crate::transport::Transport + ?Sized>(
+        &self,
+        what: &str,
+        checked: Result<(), String>,
+        by: &[String],
+        t: &mut T,
+    ) -> Result<Frame, String> {
+        let parts = checked.and_then(|()| self.partition_by(by, t.world_size()));
+        exchange(what, parts, t)
     }
 
     /// As linhas de cada rank, pela chave `by`.
@@ -690,7 +708,9 @@ impl Frame {
         aggs: &[(String, String)],
         t: &mut T,
     ) -> Result<Frame, String> {
-        self.shuffle(keys, t)?.group_by(keys, aggs)
+        // Sem linhas, a operação local só valida os argumentos: um erro tem de ser de todos os ranks.
+        let checked = self.head(0).group_by(keys, aggs).map(drop);
+        self.shuffle_for(&format!("group_by {keys:?} with {aggs:?}"), checked, keys, t)?.group_by(keys, aggs)
     }
 
     /// `join` sobre os dados de todos os ranks: shuffle dos dois lados por `on` e o `join` local.
@@ -702,8 +722,10 @@ impl Frame {
         t: &mut T,
     ) -> Result<Frame, String> {
         let by = [on.to_string()];
-        let left = self.shuffle(&by, t)?;
-        let right = other.shuffle(&by, t)?;
+        let what = format!("{how} join on `{on}`");
+        let checked = self.head(0).join(&other.head(0), on, how).map(drop);
+        let left = self.shuffle_for(&format!("{what} (left side)"), checked, &by, t)?;
+        let right = other.shuffle_for(&format!("{what} (right side)"), Ok(()), &by, t)?;
         left.join(&right, on, how)
     }
 
@@ -2179,6 +2201,15 @@ mod tests {
         // buffer truncado → erro explícito, não pânico nem frame parcial.
         let bytes = f.to_bytes();
         assert!(Frame::from_bytes(&bytes[..bytes.len() - 3]).is_err(), "truncado → Err");
+        // Colunas de comprimentos diferentes: aceites, rebentavam na operação seguinte.
+        let mut uneven = 2u32.to_le_bytes().to_vec();
+        for rows in [2u32, 0] {
+            uneven.extend_from_slice(&1u32.to_le_bytes());
+            uneven.extend_from_slice(&[b'a' + rows as u8, 0]);
+            uneven.extend_from_slice(&rows.to_le_bytes());
+            uneven.extend(vec![0u8; rows as usize]);
+        }
+        assert!(Frame::from_bytes(&uneven).is_err());
     }
 
     #[test]

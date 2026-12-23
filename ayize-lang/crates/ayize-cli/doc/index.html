@@ -2088,8 +2088,9 @@ fn main() {
   <tr><td><code>gather(root, transport)</code></td><td>junta tudo no rank <code>root</code>; os outros recebem <code>nil</code></td></tr>
   <tr><td><code>all_gather(transport)</code></td><td>junta tudo em todos os ranks</td></tr>
 </table>
-<p>Todos os ranks têm de fazer as mesmas chamadas, pela mesma ordem. Se um falhar, todos recebem
-<code>E0537</code>; não há nova tentativa.</p>
+<p>Todos os ranks têm de fazer as mesmas chamadas, com os mesmos argumentos e pela mesma ordem. Se um
+falhar, todos recebem um erro (<code>E0537</code> nos outros); não há nova tentativa. Um rank que chegue à
+operação mais de 60 s depois dos outros também a faz falhar.</p>
 <p class="note"><strong>Limites:</strong> os dados passam todos pela memória do rank 0, que tem de
 aguentar o conjunto inteiro; até 64 ranks e 2 GiB de um rank para outro. Todas as linhas de uma chave
 ficam num rank, por isso uma chave muito frequente desequilibra o trabalho. A ligação não tem
