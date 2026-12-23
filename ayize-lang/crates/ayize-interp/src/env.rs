@@ -80,6 +80,8 @@ pub struct Scope {
     /// Só num env global preguiçoso: o programa cujos nomes ainda não foram todos
     /// construídos (ver [`global_lazy`]).
     lazy: Option<Rc<LazyGlobal>>,
+    /// Muda sempre que uma variável do escopo muda de valor. Começa em 1 (ver [`Self::root_version`]).
+    version: u64,
 }
 
 /// O que um env global preguiçoso precisa para construir um nome no primeiro uso: o
@@ -108,7 +110,7 @@ impl LazyGlobal {
 
 /// Cria o environment global (sem pai).
 pub fn global() -> Env {
-    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: None }))
+    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: None, version: 1 }))
 }
 
 /// De quem é um env global preguiçoso (ver [`global_lazy`]).
@@ -144,7 +146,7 @@ pub(crate) fn global_lazy(prog: Arc<ayize_parser::ast::Program>, origin: Origin)
         checked: matches!(origin, Origin::Task),
         names: std::cell::OnceCell::new(),
     };
-    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: Some(Rc::new(lazy)) }))
+    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: Some(Rc::new(lazy)), version: 1 }))
 }
 
 /// Se `env` é um global preguiçoso (ver [`global_lazy`]).
@@ -208,6 +210,11 @@ pub(crate) fn defers_type(env: &Env, name: &str, is_struct: bool) -> bool {
     }
 }
 
+/// Se `env` é o global de uma tarefa `spawn`.
+pub(crate) fn in_task(env: &Env) -> bool {
+    env.borrow().lazy.as_ref().is_some_and(|l| l.checked)
+}
+
 /// O `LazyGlobal` de `env`, se for um global preguiçoso.
 pub(crate) fn lazy_of(env: &Env) -> Option<Rc<LazyGlobal>> {
     env.borrow().lazy.clone()
@@ -227,6 +234,7 @@ pub fn child(parent: &Env) -> Env {
         vars: Vars::Local(SmallVec::new()),
         parent: Some(parent.clone()),
         lazy: None,
+        version: 1,
     }))
 }
 
@@ -236,6 +244,7 @@ pub(crate) fn call_scope(parent: &Env, params: &[Name], args: Vec<Value>) -> Env
         vars: Vars::Local(params.iter().copied().zip(args).collect()),
         parent: Some(parent.clone()),
         lazy: None,
+        version: 1,
     }))
 }
 
@@ -246,7 +255,7 @@ pub(crate) fn call_scope_with<E>(parent: &Env, params: &[Name], mut arg: impl Fn
     for (i, p) in params.iter().enumerate() {
         vars.push((*p, arg(i)?));
     }
-    Ok(Rc::new(RefCell::new(Scope { vars: Vars::Local(vars), parent: Some(parent.clone()), lazy: None })))
+    Ok(Rc::new(RefCell::new(Scope { vars: Vars::Local(vars), parent: Some(parent.clone()), lazy: None, version: 1 })))
 }
 
 /// Deixa `scope` (um filho de `parent`) como novo para a volta seguinte de um ciclo.
@@ -266,7 +275,15 @@ pub(crate) fn recycle(scope: &mut Env, parent: &Env) {
 }
 
 impl Scope {
+    /// A versão do escopo global (`None` num local): enquanto não mudar, um nome que lá se procurou vale o
+    /// mesmo. É o que deixa o bytecode não voltar a procurar uma função em cada chamada (`vm::Global`).
+    #[inline]
+    pub(crate) fn root_version(&self) -> Option<u64> {
+        self.parent.is_none().then_some(self.version)
+    }
+
     pub fn define(&mut self, name: &str, v: Value) {
+        self.version += 1;
         match &mut self.vars {
             Vars::Local(_) => self.bind(Name::new(name), v),
             Vars::Map(m) => {
@@ -278,6 +295,7 @@ impl Scope {
     /// O [`define`](Self::define) do avaliador, que já tem o nome internado.
     #[inline]
     pub(crate) fn bind(&mut self, name: Name, v: Value) {
+        self.version += 1;
         if let Some(slot) = self.vars.get_mut(name) {
             *slot = v; // `let x` outra vez no mesmo bloco
             return;
@@ -303,6 +321,7 @@ impl Scope {
     /// que termina esvazia o seu env global — e o de cada módulo importado — para
     /// partir esses ciclos (auditoria 2026-12: cada `spawn` vazava o env inteiro).
     pub fn clear(&mut self) -> Vec<Value> {
+        self.version += 1;
         match &mut self.vars {
             Vars::Local(v) => v.drain(..).map(|(_, v)| v).collect(),
             Vars::Map(m) => m.drain().map(|(_, v)| v).collect(),
@@ -393,6 +412,7 @@ pub fn assign(env: &Env, name: Name, v: Value) -> bool {
     if let Some(slot) = scope.vars.get_mut(name) {
         let track = crate::gc::tracks_env(env, &v); // `x = <contentor>` pode fechar um ciclo
         let old = std::mem::replace(slot, v);
+        scope.version += 1;
         // Solta o empréstimo antes de largar o valor antigo: o fim dele pode correr código que lê o escopo.
         drop(scope);
         drop(old);

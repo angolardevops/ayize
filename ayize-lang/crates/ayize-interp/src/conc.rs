@@ -334,16 +334,20 @@ const _: () = assert!(YIELD_EVERY.is_power_of_two());
 /// abandonada) — a tarefa deve parar (`?`). Fora do escalonador, sempre `Ok`.
 #[inline]
 pub fn maybe_yield() -> Result<(), String> {
-    let tick = task_ctx::with(|t| {
-        let n = t.yield_ticks.get().wrapping_add(1);
-        t.yield_ticks.set(n);
-        n
-    });
-    // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
-    if tick & (YIELD_EVERY - 1) != 0 {
-        return Ok(());
+    if task_ctx::with(count_tick) {
+        yield_now()
+    } else {
+        Ok(())
     }
-    yield_now()
+}
+
+/// Conta um passo da tarefa; `true` se é altura de ceder a vez.
+#[inline]
+pub(crate) fn count_tick(t: &task_ctx::TaskCtx) -> bool {
+    let n = t.yield_ticks.get().wrapping_add(1);
+    t.yield_ticks.set(n);
+    // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
+    n & (YIELD_EVERY - 1) == 0
 }
 
 /// Cede o token já (ver [`maybe_yield`]). No-op fora do escalonador.
