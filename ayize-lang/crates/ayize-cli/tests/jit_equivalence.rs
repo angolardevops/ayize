@@ -34,6 +34,14 @@ const fn fb(src: &'static str) -> Case {
 }
 
 const CORPUS: &[Case] = &[
+    // ── argumentos nomeados: reordenados pelos parâmetros, como no interpretador ──
+    c("fn transfere(de: string, para: string, valor: int) { print(\"${de} -> ${para}: ${valor}\") }\nfn main() { transfere(valor: 5, de: \"Rui\", para: \"Ana\")  transfere(\"Ana\", valor: 30, para: \"Rui\") }\n"),
+    c("fn sub(a: int, b: int) -> int { return a - b }\nfn main() -> int { let x = 10  return sub(b: x * 2, a: 1) }\n"),
+    c("struct P { x: int }\nimpl P { fn mov(self, dx: int, dy: int) -> int { return self.x * 100 + dx * 10 + dy } }\nfn main() -> int { let p = P { x: 1 }  return p.mov(dy: 3, dx: 2) }\n"),
+    // dois argumentos com efeitos em ordem trocada: a ordem de avaliação da fonte manda → fallback.
+    fb("fn um() -> int { print(\"um\")  return 1 }\nfn dois() -> int { print(\"dois\")  return 2 }\nfn sub(a: int, b: int) -> int { return a - b }\nfn main() -> int { return sub(b: dois(), a: um()) }\n"),
+    // nome inexistente: o interpretador dá E0581 → fallback, mesma saída.
+    fb("fn f(a: int) -> int { return a }\nfn main() -> int { return f(b: 1) }\n"),
     // ── AEP-0039 F4: retornos sem anotação que a side-table do typeck prova (I64/F64/Str) ──
     c("fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n-1) }\nfn metade(x: int) { return x / 2.0 }\nfn main() -> float { return fact(10) + metade(5) }\n"),
     c("fn eco(s: string) { return s + \"!\" }\nfn main() { print(eco(\"ola\")) }\n"),

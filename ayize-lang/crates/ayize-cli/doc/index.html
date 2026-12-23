@@ -3274,7 +3274,7 @@ fn main() {
 }</code></pre>
 <p>Se o C guardar o endereço de um buffer ou de um texto para depois da chamada, tens de manter o buffer vivo; um
 <code>bytes</code> ou um texto não servem, porque a cópia desaparece no fim da chamada. Buffers e ponteiros não
-atravessam canais nem o <code>parallel</code> (<code>E0571</code>). Um programa que acaba com
+atravessam canais (<code>E0571</code>) nem o <code>parallel</code> (<code>E0531</code>). Um programa que acaba com
 <code>os.exit</code> não corre os destrutores.</p>
 <p><strong>Uma chamada de cada vez por biblioteca.</strong> As chamadas correm fora do escalonador, para não
 pararem as outras tarefas, e por isso podiam coincidir; muitas bibliotecas C não o suportam. Se a tua suporta,
