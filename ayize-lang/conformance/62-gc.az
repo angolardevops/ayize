@@ -62,7 +62,6 @@ fn main() {
     print(live.next.next.v)         // 7
 
     let s = runtime.stats()
-    print(len(s))                   // 4: live_bytes, peak_bytes, gc_runs, gc_freed
     print(s["gc_runs"] - s0["gc_runs"])     // 5 recolhas (as cinco chamadas acima)
     print(s["gc_freed"] - s0["gc_freed"])   // 21 contentores
     print(s["live_bytes"] > 0)

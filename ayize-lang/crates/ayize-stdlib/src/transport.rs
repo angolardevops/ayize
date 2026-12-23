@@ -39,6 +39,13 @@ pub trait Transport {
     fn all_gather_bytes(&mut self, _local: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         Err(e("all_gather_bytes: not supported by this transport backend"))
     }
+    /// **all-to-all de bytes**: envia `parts[j]` ao rank `j` e devolve o que cada rank enviou a este,
+    /// por ORDEM DE RANK de origem. `parts` tem um blob por rank. É o primitivo de `Frame::shuffle`.
+    ///
+    /// Se falhar, a ligação fica a meio de uma mensagem: o transporte não volta a servir.
+    fn all_to_all_bytes(&mut self, _parts: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> {
+        Err(e("all_to_all_bytes: not supported by this transport backend"))
+    }
     /// **broadcast** in-place: o `buf` do `root` passa a ser o de todos os ranks.
     fn broadcast(&mut self, buf: &mut [f64], root: usize) -> Result<(), String>;
     /// **barrier**: bloqueia até TODOS os ranks chegarem.
@@ -68,6 +75,10 @@ impl Transport for SingleRank {
     fn all_gather_bytes(&mut self, local: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         Ok(vec![local.to_vec()])
     }
+    fn all_to_all_bytes(&mut self, parts: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> {
+        check_parts(&parts, 1)?;
+        Ok(parts)
+    }
     fn broadcast(&mut self, _buf: &mut [f64], root: usize) -> Result<(), String> {
         if root != 0 {
             return Err(e(format!("broadcast root {root} out of range (world 1)")));
@@ -96,7 +107,12 @@ fn write_buf(s: &mut TcpStream, buf: &[f64]) -> Result<(), String> {
 
 fn read_exact(s: &mut TcpStream, n: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; n];
-    s.read_exact(&mut buf).map_err(|x| e(format!("transport read ({n} bytes): {x}")))?;
+    s.read_exact(&mut buf).map_err(|x| {
+        if matches!(x.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+            return e(format!("transport: no data from a peer for {} s (a rank is slower than that, or gone)", IO_TIMEOUT.as_secs()));
+        }
+        e(format!("transport read ({n} bytes): {x}"))
+    })?;
     Ok(buf)
 }
 
@@ -105,7 +121,7 @@ fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
     let n = u64::from_le_bytes(len_bytes[..8].try_into().expect("read_exact(8) yields 8 bytes")) as usize;
     // Teto anti-DoS: 256 Mi elementos (2 GiB) por mensagem.
     if n > 256 * 1024 * 1024 {
-        return Err(e(format!("transport: message too large ({n} elements)")));
+        return Err(e(format!("transport: message too large ({n} elements), or ranks called different operations")));
     }
     let body = read_exact(s, n * 8)?;
     let mut out = Vec::with_capacity(n);
@@ -117,17 +133,33 @@ fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
 
 // ── Protocolo de fio para blobs opacos (Arrow/Frame serializado) ─────────────────────────────
 // `write_bytes`: `[u64 LE n][n bytes]`. `write_blobs`: `[u64 LE count]` seguido de `count` blobs.
-// Mesmo teto anti-DoS por mensagem que `read_buf`.
+// Mesmo teto anti-DoS por mensagem que `read_buf`. Os 16 bits de cima de `n` e de `count` levam uma marca
+// ([`tagged`]): sem ela, um rank num `all_reduce` lia as partes de um `shuffle` como números.
 const MAX_MSG_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GiB
 
+const TAG_BYTES: u64 = 0xA71E;
+const TAG_BLOBS: u64 = 0xA71F;
+
+fn tagged(tag: u64, n: usize) -> [u8; 8] {
+    (tag << 48 | n as u64).to_le_bytes()
+}
+
+fn read_tagged(s: &mut TcpStream, tag: u64) -> Result<usize, String> {
+    let x = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)"));
+    if x >> 48 != tag {
+        return Err(e("transport: unexpected message (did ranks call different operations?)"));
+    }
+    Ok((x & ((1 << 48) - 1)) as usize)
+}
+
 fn write_bytes(s: &mut TcpStream, bytes: &[u8]) -> Result<(), String> {
-    s.write_all(&(bytes.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob len: {x}")))?;
+    s.write_all(&tagged(TAG_BYTES, bytes.len())).map_err(|x| e(format!("transport write blob len: {x}")))?;
     s.write_all(bytes).map_err(|x| e(format!("transport write blob: {x}")))?;
     s.flush().map_err(|x| e(format!("transport flush: {x}")))
 }
 
 fn read_bytes(s: &mut TcpStream) -> Result<Vec<u8>, String> {
-    let n = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
+    let n = read_tagged(s, TAG_BYTES)?;
     if n > MAX_MSG_BYTES {
         return Err(e(format!("transport: blob too large ({n} bytes)")));
     }
@@ -135,7 +167,7 @@ fn read_bytes(s: &mut TcpStream) -> Result<Vec<u8>, String> {
 }
 
 fn write_blobs(s: &mut TcpStream, blobs: &[Vec<u8>]) -> Result<(), String> {
-    s.write_all(&(blobs.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob count: {x}")))?;
+    s.write_all(&tagged(TAG_BLOBS, blobs.len())).map_err(|x| e(format!("transport write blob count: {x}")))?;
     for b in blobs {
         s.write_all(&(b.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob len: {x}")))?;
         s.write_all(b).map_err(|x| e(format!("transport write blob: {x}")))?;
@@ -143,8 +175,12 @@ fn write_blobs(s: &mut TcpStream, blobs: &[Vec<u8>]) -> Result<(), String> {
     s.flush().map_err(|x| e(format!("transport flush: {x}")))
 }
 
-fn read_blobs(s: &mut TcpStream) -> Result<Vec<Vec<u8>>, String> {
-    let count = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
+/// Lê `world` blobs. O número vem do outro lado: verifica-se antes de reservar memória para ele.
+fn read_blobs(s: &mut TcpStream, world: usize) -> Result<Vec<Vec<u8>>, String> {
+    let count = read_tagged(s, TAG_BLOBS)?;
+    if count != world {
+        return Err(e(format!("transport: expected {world} blobs, got {count}")));
+    }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let n = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
@@ -154,6 +190,20 @@ fn read_blobs(s: &mut TcpStream) -> Result<Vec<Vec<u8>>, String> {
         out.push(read_exact(s, n)?);
     }
     Ok(out)
+}
+
+/// O tecto de ranks de um `all_to_all_bytes` por TCP: em estrela, os dados de todos passam pela memória
+/// do coordenador.
+const MAX_ALL_TO_ALL_WORLD: usize = 64;
+
+fn check_parts(parts: &[Vec<u8>], world: usize) -> Result<(), String> {
+    if parts.len() != world {
+        return Err(e(format!("all_to_all_bytes: expected one part per rank ({world}), got {}", parts.len())));
+    }
+    match parts.iter().position(|p| p.len() > MAX_MSG_BYTES) {
+        Some(to) => Err(e(format!("all_to_all_bytes: the part for rank {to} is too large ({} bytes)", parts[to].len()))),
+        None => Ok(()),
+    }
 }
 
 // ── Estabelecimento de ligações: retry por RELÓGIO (não por contagem) ─────────────────────────
@@ -431,6 +481,59 @@ impl TcpTransport {
     }
 }
 
+impl TcpTransport {
+    /// Fecha as ligações da estrela.
+    fn shutdown(&self) {
+        for s in self.conns.iter().flatten() {
+            s.shutdown(std::net::Shutdown::Both).ok();
+        }
+    }
+
+    /// O lado do coordenador de `all_to_all_bytes`: recebe as partes de todos e reencaminha-as.
+    ///
+    /// Uma thread por ligação: em série, um rank ficava parado a escrever enquanto os dados dos
+    /// anteriores chegavam, e com muitos dados passava o timeout de I/O.
+    fn route_all_to_all(&mut self, own: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> {
+        let world = self.world;
+        let mut conns = Vec::with_capacity(world - 1);
+        for (r, c) in self.conns.iter_mut().enumerate().skip(1) {
+            conns.push(c.as_mut().ok_or_else(|| e(format!("transport: missing conn to rank {r}")))?);
+        }
+        let join = |h: std::thread::ScopedJoinHandle<'_, Result<Vec<Vec<u8>>, String>>, r: usize| {
+            h.join()
+                .unwrap_or_else(|_| Err(e("transport thread panicked")))
+                .map_err(|x| format!("{x} (all_to_all_bytes, rank {r})"))
+        };
+        // `sent[r][d]`: o que o rank `r` enviou ao rank `d`.
+        let mut sent = vec![own];
+        let received: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = conns.iter_mut().map(|s| sc.spawn(move || read_blobs(s, world))).collect();
+            hs.into_iter().enumerate().map(|(i, h)| join(h, i + 1)).collect()
+        });
+        for parts in received {
+            sent.push(parts?);
+        }
+        let mut for_rank: Vec<Vec<Vec<u8>>> = (0..world).map(|_| Vec::with_capacity(world)).collect();
+        for parts in sent {
+            for (d, p) in parts.into_iter().enumerate() {
+                for_rank[d].push(p);
+            }
+        }
+        let mut for_rank = for_rank.into_iter();
+        let own = for_rank.next().unwrap_or_default();
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = conns
+                .iter_mut()
+                .zip(for_rank)
+                .map(|(s, blobs)| sc.spawn(move || write_blobs(s, &blobs).map(|()| Vec::new())))
+                .collect();
+            let done: Vec<_> = hs.into_iter().enumerate().map(|(i, h)| join(h, i + 1)).collect();
+            done.into_iter().try_for_each(|r| r.map(drop))
+        })?;
+        Ok(own)
+    }
+}
+
 impl Transport for TcpTransport {
     fn rank(&self) -> usize {
         self.rank
@@ -526,8 +629,38 @@ impl Transport for TcpTransport {
         } else {
             let s = self.conns[0].as_mut().ok_or_else(|| e("transport: missing conn to coordinator"))?;
             write_bytes(s, local)?;
-            read_blobs(s)
+            read_blobs(s, self.world)
         }
+    }
+
+    fn all_to_all_bytes(&mut self, parts: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> {
+        if self.world > MAX_ALL_TO_ALL_WORLD {
+            return Err(e(format!(
+                "all_to_all_bytes: TCP supports up to {MAX_ALL_TO_ALL_WORLD} ranks, got {} (use MPI for more)",
+                self.world
+            )));
+        }
+        let checked = check_parts(&parts, self.world);
+        if self.world == 1 {
+            return checked.map(|()| parts);
+        }
+        let out = if checked.is_err() {
+            checked.map(|()| Vec::new())
+        } else if self.rank == 0 {
+            self.route_all_to_all(parts)
+        } else {
+            let world = self.world;
+            match self.conns[0].as_mut() {
+                Some(s) => write_blobs(s, &parts).and_then(|()| read_blobs(s, world)),
+                None => Err(e("transport: missing conn to coordinator")),
+            }
+        };
+        if out.is_err() {
+            // Os outros ranks ficavam à espera até ao timeout de I/O: com as ligações fechadas,
+            // falham já. A mensagem ficou a meio, por isso não se perde nada que servisse.
+            self.shutdown();
+        }
+        out
     }
 
     fn broadcast(&mut self, buf: &mut [f64], root: usize) -> Result<(), String> {
@@ -712,6 +845,199 @@ mod tests {
             assert_eq!(got.nrows(), 10, "rank {r} reconstrói 10 linhas");
             let a: Vec<i64> = got.cols[0].iter().map(|c| if let Cell::Int(n) = c { *n } else { -1 }).collect();
             assert_eq!(a, (0..10).collect::<Vec<_>>(), "rank {r}: coluna 'a' == 0..10 por ordem de rank");
+        }
+    }
+
+    #[test]
+    fn all_to_all_entrega_cada_parte_ao_seu_rank() {
+        // Partes grandes (mais do que os buffers dos sockets) e vazias.
+        let part = |from: usize, to: usize| vec![(from * 10 + to) as u8; if to == 1 { 0 } else { 3_000_000 + from }];
+        let results = run_ranks(4, 17831, move |rank, t| {
+            t.all_to_all_bytes((0..4).map(|to| part(rank, to)).collect()).unwrap()
+        });
+        for (to, got) in results.iter().enumerate() {
+            let want: Vec<_> = (0..4).map(|from| part(from, to)).collect();
+            assert!(*got == want, "rank {to}");
+        }
+    }
+
+    #[test]
+    fn all_to_all_com_um_rank_perdido_e_erro_em_todos_sem_esperar() {
+        let start = std::time::Instant::now();
+        let results = run_ranks(3, 17832, |rank, t| {
+            if rank == 2 {
+                return Ok(vec![]); // sai: a ligação fecha-se
+            }
+            t.all_to_all_bytes(vec![vec![1]; 3])
+        });
+        for r in &results[..2] {
+            assert!(r.as_ref().unwrap_err().starts_with("E0537"), "{r:?}");
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "esperou pelo timeout");
+    }
+
+    /// Um frame com chaves repetidas, nulas e com `1`/`1.0`, e valores cuja soma depende da ordem.
+    fn vendas(n: i64) -> crate::frame::Frame {
+        use crate::frame::{Cell, Frame};
+        let key = |i: i64| match i % 7 {
+            0 => Cell::Null,
+            1 => Cell::Int(1),
+            2 => Cell::Float(1.0),
+            k => Cell::Str(format!("u{}", k * (i % 11))),
+        };
+        Frame::from_cols(vec![
+            ("k".into(), (0..n).map(key).collect()),
+            ("v".into(), (0..n).map(|i| Cell::Float(0.1 * i as f64)).collect()),
+        ])
+        .unwrap()
+    }
+
+    /// As linhas de vários frames, sem ordem.
+    fn rows(frames: &[crate::frame::Frame]) -> Vec<String> {
+        let all = crate::frame::Frame::vconcat(frames).unwrap();
+        let mut rows: Vec<String> =
+            (0..all.nrows()).map(|r| all.cols.iter().map(|c| c[r].key() + "|").collect()).collect();
+        rows.sort();
+        rows
+    }
+
+    #[test]
+    fn group_by_distribuido_e_bit_igual_ao_local() {
+        let full = vendas(500);
+        let keys = ["k".to_string()];
+        let aggs = [("v".to_string(), "sum".to_string()), ("v".to_string(), "std".to_string())];
+        let want = rows(&[full.group_by(&keys, &aggs).unwrap()]);
+        for world in [1usize, 2, 4] {
+            let (full, keys, aggs) = (full.clone(), keys.clone(), aggs.clone());
+            let got = run_ranks(world, 17833, move |rank, t| {
+                full.shard(rank, world).unwrap().group_by_dist(&keys, &aggs, t).unwrap()
+            });
+            assert_eq!(rows(&got), want, "world {world}");
+        }
+    }
+
+    #[test]
+    fn join_distribuido_tem_as_linhas_do_local() {
+        use crate::frame::{Cell, Frame};
+        let left = vendas(120);
+        let right = Frame::from_cols(vec![
+            ("k".into(), ["u3", "u6", "u6", "nada"].iter().map(|s| Cell::Str(s.to_string())).chain([Cell::Int(1), Cell::Null]).collect()),
+            ("w".into(), (0..6).map(Cell::Int).collect()),
+        ])
+        .unwrap();
+        for how in ["inner", "left", "right", "outer"] {
+            let want = rows(&[left.join(&right, "k", how).unwrap()]);
+            let (l, r) = (left.clone(), right.clone());
+            let got = run_ranks(3, 17834, move |rank, t| {
+                l.shard(rank, 3).unwrap().join_dist(&r.shard(rank, 3).unwrap(), "k", how, t).unwrap()
+            });
+            assert_eq!(rows(&got), want, "{how}");
+        }
+    }
+
+    #[test]
+    fn gather_junta_por_ordem_so_no_root() {
+        let full = vendas(20);
+        let f = full.clone();
+        let got = run_ranks(3, 17835, move |rank, t| f.shard(rank, 3).unwrap().gather(1, t).unwrap());
+        assert!(got[0].is_none() && got[2].is_none());
+        assert_eq!(got[1].as_ref().unwrap().to_bytes(), full.to_bytes());
+    }
+
+    #[test]
+    fn um_erro_num_rank_e_erro_em_todos_e_o_transporte_continua_a_servir() {
+        let got = run_ranks(3, 17836, |rank, t| {
+            let f = vendas(9);
+            let by = |k: &str| [k.to_string()];
+            // Só o rank 1 pede uma coluna que não existe; depois, só o rank 2 pede outra chave.
+            let a = f.shuffle(&by(if rank == 1 { "zz" } else { "k" }), t).unwrap_err();
+            let b = f.shuffle(&by(if rank == 2 { "v" } else { "k" }), t).unwrap_err();
+            let other = f.rename("v", "x").unwrap();
+            let c = if rank == 0 { &other } else { &f }.shuffle(&by("k"), t).unwrap_err();
+            (a, b, c, f.shuffle(&by("k"), t).is_ok())
+        });
+        for (rank, (a, b, c, ok)) in got.iter().enumerate() {
+            assert!(a.contains(if rank == 1 { "zz" } else { "rank 1 failed" }), "{a}");
+            assert!(b.contains("same operation"), "{b}");
+            assert!(c.contains("different schemas"), "{c}");
+            assert!(ok);
+        }
+    }
+
+    /// Os argumentos também têm de ser iguais, e um inválido num só rank é erro em todos.
+    #[test]
+    fn argumentos_diferentes_entre_ranks_sao_erro_em_todos() {
+        let got = run_ranks(2, 17838, |rank, t| {
+            let f = vendas(9);
+            let k = ["k".to_string()];
+            let agg = |op: &str| [("v".to_string(), op.to_string())];
+            [
+                f.join_dist(&f, "k", ["inner", "outer"][rank], t),
+                f.group_by_dist(&k, &agg(["sum", "mean"][rank]), t),
+                f.group_by_dist(&k, &agg(["sum", "nada"][rank]), t),
+                f.join_dist(&f, "k", ["inner", "nada"][rank], t),
+            ]
+            .map(|r| r.map(|f| f.nrows()))
+        });
+        for (rank, errs) in got.iter().enumerate() {
+            for (i, e) in errs.iter().enumerate() {
+                assert!(e.is_err(), "rank {rank}, caso {i}: {e:?}");
+            }
+        }
+    }
+
+    /// Um rank num `all_reduce` e outro num `shuffle`: erro nos dois, e não números sem sentido.
+    #[test]
+    fn um_shuffle_nao_se_le_como_um_all_reduce() {
+        for reducer in [0usize, 1] {
+            let got = run_ranks(2, 17839, move |rank, t| {
+                if rank == reducer {
+                    let r = t.all_reduce(&mut [1.0, 2.0], Op::Sum);
+                    t.shutdown();
+                    r
+                } else {
+                    vendas(9).shuffle(&["k".to_string()], t).map(drop)
+                }
+            });
+            assert!(got.iter().all(|r| r.is_err()), "{reducer}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn uma_contagem_forjada_nao_reserva_memoria() {
+        let got = run_ranks(2, 17840, |rank, t| {
+            if rank == 0 {
+                return t.all_to_all_bytes(vec![vec![]; 2]).map(drop);
+            }
+            let s = t.conns[0].as_mut().unwrap();
+            s.write_all(&tagged(TAG_BLOBS, 1 << 42)).map_err(|x| x.to_string())
+        });
+        assert!(got[0].as_ref().unwrap_err().contains("expected 2 blobs"), "{got:?}");
+    }
+
+    #[test]
+    fn all_gather_junta_os_tipos_e_recusa_os_que_nao_batem() {
+        use crate::frame::{Cell, Frame};
+        let one = |v: Cell| Frame::from_cols(vec![("v".into(), vec![v])]).unwrap();
+        let got = run_ranks(2, 17841, move |rank, t| {
+            let a = one([Cell::Null, Cell::Int(7)][rank].clone()).all_gather(t).unwrap();
+            let b = one([Cell::Int(1), Cell::Float(7.5)][rank].clone()).all_gather(t);
+            (a.schema()[0].1.clone(), b.is_err())
+        });
+        assert_eq!(got, vec![("int".to_string(), true); 2]);
+    }
+
+    #[test]
+    fn um_shard_so_com_nulos_nao_diverge_no_esquema() {
+        use crate::frame::{Cell, Frame};
+        let got = run_ranks(2, 17837, |rank, t| {
+            let v = if rank == 0 { Cell::Null } else { Cell::Int(7) };
+            let f = Frame::from_cols(vec![("k".into(), vec![Cell::Int(1)]), ("v".into(), vec![v])]).unwrap();
+            f.shuffle(&["k".to_string()], t).unwrap()
+        });
+        assert_eq!(got.iter().map(|f| f.nrows()).sum::<usize>(), 2);
+        for f in &got {
+            assert_eq!(f.schema()[1].1, "int");
         }
     }
 
