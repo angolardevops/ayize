@@ -108,6 +108,8 @@ pub(crate) struct GreenPool {
     pub(crate) parked: HashMap<usize, SendCoroutine>,
     /// Drivers parados em `driver_cv`, disponíveis.
     pub(crate) idle: usize,
+    /// Dos parados, os que já foram acordados e ainda não chegaram ao mutex (só com `procs > 1`).
+    pub(crate) waking: usize,
     /// Drivers vivos.
     pub(crate) drivers: usize,
     stacks: Vec<PooledStack>,
@@ -308,9 +310,15 @@ pub(crate) fn suspend(y: usize) {
 /// quando quem o passou não vai voltar a um driver: `main`, ou uma tarefa que entra numa
 /// chamada bloqueante. Acorda um driver parado ou cria um.
 pub(crate) fn ensure_driver(sched: &Arc<Scheduler>, g: &mut Sched) {
-    if g.green.idle > 0 {
+    if g.green.idle > g.green.waking {
+        if g.procs > 1 {
+            g.green.waking += 1;
+        }
         g.driver_cv.notify_one();
         return;
+    }
+    if g.procs > 1 {
+        g.green.waking += 1; // conta como a caminho até entrar no ciclo
     }
     g.green.drivers += 1;
     let s = sched.clone();
@@ -320,6 +328,7 @@ pub(crate) fn ensure_driver(sched: &Arc<Scheduler>, g: &mut Sched) {
         .spawn(move || drive(s));
     if let Err(e) = spawned {
         g.green.drivers -= 1;
+        g.green.waking = g.green.waking.saturating_sub(1);
         // Sem driver, a corrotina com o token nunca corre: é preferível parar já, com a
         // causa, a deixar o programa parado para sempre.
         eprintln!("error: [E0575] cannot create a green-thread driver thread: {e}");
@@ -331,6 +340,10 @@ pub(crate) fn ensure_driver(sched: &Arc<Scheduler>, g: &mut Sched) {
 /// `driver_cv` quando o token está com alguém que não é uma corrotina suspensa (`main`,
 /// uma tarefa presa numa chamada bloqueante, ou ninguém); termina com o `shutdown`.
 fn drive(sched: Arc<Scheduler>) {
+    {
+        let mut g = sched.lock();
+        g.green.waking = g.green.waking.saturating_sub(1);
+    }
     loop {
         let (id, mut co) = {
             let mut g = sched.lock();
@@ -339,14 +352,23 @@ fn drive(sched: Arc<Scheduler>) {
                     g.green.drivers -= 1;
                     return;
                 }
-                let cur = g.current;
-                if let Some(co) = g.green.parked.remove(&cur) {
-                    break (cur, co);
+                let cur = if g.procs > 1 {
+                    g.running.iter().find(|t| g.green.parked.contains_key(t)).copied()
+                } else {
+                    Some(g.current)
+                };
+                if let Some((id, co)) = cur.and_then(|t| g.green.parked.remove(&t).map(|co| (t, co))) {
+                    if g.procs > 1 {
+                        // Uma corrotina que voltou a ter lugar antes de se suspender não tinha driver.
+                        sched.wake_drivers(&mut g, 0);
+                    }
+                    break (id, co);
                 }
                 g.green.idle += 1;
                 let cv = g.driver_cv.clone();
                 g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
                 g.green.idle -= 1;
+                g.green.waking = g.green.waking.saturating_sub(1);
             }
         };
         // Um pânico dentro da corrotina (um bug do interpretador) já foi contado pelo

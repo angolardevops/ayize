@@ -1,0 +1,8 @@
+fn espera(c) { print(<- c) }
+fn main() {
+    let c = chan()
+    let d = chan()
+    spawn espera(c)
+    spawn espera(c)
+    print(<- d)
+}

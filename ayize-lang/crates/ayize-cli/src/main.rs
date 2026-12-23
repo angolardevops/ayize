@@ -107,6 +107,10 @@ enum Cmd {
         /// (AEP-0032; erro E0584). Liga o colector de ciclos mesmo com `AYIZE_GC=0`.
         #[arg(long)]
         leaks: bool,
+        /// Corre até N tarefas `spawn` ao mesmo tempo, em vários núcleos (como o `AYIZE_PROCS`), para
+        /// apanhar testes que dependem da ordem das tarefas.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=1024))]
+        procs: Option<u16>,
     },
     /// Serve documentação no browser.
     /// `ayize serve doc`         — documentação da linguagem (referência + stdlib).
@@ -273,7 +277,10 @@ fn main() -> ExitCode {
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
-        Cmd::Test { ficheiro, leaks } => {
+        Cmd::Test { ficheiro, leaks, procs } => {
+            if let Some(n) = procs {
+                ayize_interp::sched::set_procs(n.into());
+            }
             ayize_interp::gc::set_leak_check(leaks);
             with_entry(ficheiro, cmd_test)
         }

@@ -1130,6 +1130,7 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             let _ = h.task.set(child);
             e.ctx.sched.adopt(child, h.scope.as_ref().map(|s| s.id));
         }
+        e.ctx.sched.publish(child);
         Ok(())
     })?
 }
@@ -1219,6 +1220,7 @@ where
             clear_exec();
         })?;
         crate::trace::spawned(e.ctx.id, child, fn_name);
+        e.ctx.sched.publish(child);
         Ok(())
     })?
 }
