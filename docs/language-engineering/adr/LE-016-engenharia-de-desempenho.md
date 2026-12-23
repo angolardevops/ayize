@@ -85,8 +85,8 @@ grande.
 |---|---|
 | 1. Perfilar | feito (2026-12-23) |
 | 2. Slots resolvidos | feito, com outra forma (ver abaixo); **a meta do `fib` não foi atingida** |
-| 3. Protótipo B vs C | feito (2026-12-23); **recomendação: B, bytecode** |
-| 4. Pôr o motor escolhido no lugar do avaliador | por fazer |
+| 3. Protótipo B vs C | feito (2026-12-23); **escolhido: B, bytecode** |
+| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); desenho abaixo, fase 1 em curso |
 
 **O perfil** (`sample`, macOS, antes do passo 2), em percentagem do tempo de CPU:
 
@@ -160,6 +160,43 @@ validação, mas ainda não a paridade do objectivo.
 2. A conformance corre nos dois, e tem de dar a mesma saída e os mesmos códigos de erro.
 3. A cobertura cresce por construção da linguagem, medida em funções da conformance que o motor compila.
 4. Com 100 %, o avaliador de árvore é apagado.
+
+### Passo 4: desenho
+
+**A mesma operação, um só código.** O avaliador mistura avaliar os operandos com aplicar a operação. Separam-se: a
+parte que recebe valores (indexar, ler e escrever campos, despachar um método, `match`, atribuição composta) passa a
+funções que os dois motores chamam. As mensagens e os códigos de erro ficam num sítio só. O bytecode tem código
+próprio apenas para os caminhos rápidos de `int`, `float` e listas.
+
+**Quando se compila.** Por closure, dentro da tarefa a que pertence: o código pode então guardar `Value`s e as
+verificações de tipo já resolvidas. Uma função com um ciclo compila-se na primeira chamada, as outras ao fim de
+algumas. Uma lambda criada e chamada uma vez por volta, ou o corpo de uma tarefa `spawn` curta, não paga a compilação.
+
+**O que corre no avaliador.** Uma função que o compilador não saiba tratar por inteiro corre como hoje. Com o
+depurador ligado, todas. A fronteira é a chamada, nos dois sentidos.
+
+**Nomes de fora.** As variáveis locais têm um registo fixo. As outras (funções de topo, módulos, capturas) procuram-se
+no ambiente da closure, como hoje. Uma função que cria closures fica no avaliador na fase 1, porque as locais dela
+podem ser capturadas.
+
+**O que não pode mudar, e como se garante:**
+
+| Obrigação | No bytecode |
+|---|---|
+| Um valor morre no fim do bloco (fecha um ficheiro, larga um canal) | o fim do bloco e cada volta limpam os registos do bloco; um temporário é movido, não copiado |
+| Colector de ciclos | os registos contam como donos de fora: retém de mais, nunca liberta de mais |
+| Traceback com linha e coluna | a posição escreve-se antes de qualquer operação que possa falhar ou sair do motor |
+| Ceder a vez, `AYIZE_MEMLIMIT`, perfil | em cada chamada e em cada volta; a memória também antes de sair do motor |
+| E0522 aos 10 000 níveis | o contador é o mesmo, também quando os motores se chamam um ao outro |
+
+**Fases:**
+
+1. Motor com variáveis, aritmética, ciclos, chamadas, listas, mapas, campos, métodos, `match`, `if let` e `?`.
+2. Closures que capturam locais, `defer`, `spawn`, `select` e compreensões.
+3. Depurador e expressões de IA. Com a conformance toda compilada, apaga-se o avaliador de árvore e o protótipo.
+
+**Gate de cada fase:** a conformance dá a mesma saída e os mesmos erros nos dois motores; nenhum benchmark piora mais
+de 5 %; mede-se a percentagem de funções da conformance que o motor compila.
 
 ## Condições para revisão
 
