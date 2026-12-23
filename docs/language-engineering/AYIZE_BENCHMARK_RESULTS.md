@@ -213,8 +213,11 @@ compilado com as mesmas opções e medido a seguir, na mesma máquina parada
 | c=256: p99 | 5236 µs | 5436 µs | +3.8 % |
 | c=256: RSS | 27,9 MiB | 27,0 MiB | −3.2 % |
 
-O débito do servidor desceu ≈ 7 % entre os dois commits. **A causa não foi investigada**, e o
-alocador que conta (#522), que já se sabe custar noutras cargas, é só um candidato.
+O débito do servidor desceu ≈ 7 % entre os dois commits. **Parte da causa é o alocador que conta**
+(#522): as ligações lêem e analisam os pedidos em várias threads, e todas somavam no mesmo contador.
+Com um contador por thread também no `http.serve`, o débito sobe **3,0 %** (c=32; mediana de 12
+rondas válidas, subiu em 11; uma ronda só conta se o binário de controlo, medido antes e depois,
+passar de 86 000 req/s). O p99 não mudou. O resto da perda não está explicado.
 
 **Corridas rejeitadas.** Uma primeira série usou binários com `LTO=off`, que não são os do release, e
 não conta. Nela, a primeira corrida falhou a afirmação do p99 (793 µs contra 752 µs do Go), com

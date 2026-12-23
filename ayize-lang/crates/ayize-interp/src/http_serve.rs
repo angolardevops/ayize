@@ -235,6 +235,8 @@ fn accept(listener: &TcpListener, opts: &Opts) -> Result<Option<(TcpStream, std:
 /// leva `Connection: close`; espera até `opts.drain_ms` que as tarefas das ligações acabem e
 /// devolve `Ok(nil)`. As que ainda estiverem a meio ficam (são abandonadas quando `main` sair).
 fn serve_concurrent(listener: &Arc<TcpListener>, handler: &str, opts: Opts) -> Value {
+    // As ligações lêem e analisam os pedidos fora do token, em várias threads ao mesmo tempo.
+    crate::mem::going_parallel();
     let active = Arc::new(AtomicUsize::new(0));
     let mut accept_err_logged = false;
     loop {

@@ -239,7 +239,7 @@ jobs:
   # --- Training benchmark (ADR-0010, gate G0): run + schema check -------------
   # Runs `ayize bench train --preset tiny` on a release build, checks the JSON
   # contract and uploads it as an artifact (one data point per commit). NOT a
-  # performance gate: shared runners are too noisy for thresholds. Energy is
+  # performance gate for training: shared runners are too noisy for thresholds. Energy is
   # expected to be null here (RAPL is root-only on the runners, no NVIDIA GPU);
   # the check only requires that a null comes with its reason.
   bench-train:
@@ -253,6 +253,10 @@ jobs:
           workspaces: ayize-lang
       - name: build (release)
         run: cargo build --release -p ayize-cli --no-default-features
+      # Compares two times on the same machine (parallel vs sequential), so it holds on a shared runner.
+      # Release only: in debug the interpreter is too slow for the contention to show.
+      - name: parallel.map scales on allocating code
+        run: cargo test --release -p ayize-cli --no-default-features --test parallel_scaling -- --nocapture
       - name: ayize bench train --preset tiny
         run: ./target/release/ayize bench train --preset tiny --out bench-train.json > /dev/null
       - name: check JSON contract
