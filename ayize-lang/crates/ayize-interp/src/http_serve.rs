@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use ayize_stdlib::context::Context as AzCtx;
 
 /// Pedidos servidos numa ligação antes de a fechar (limita quanto tempo um cliente a segura).
-const MAX_REQUESTS_PER_CONN: usize = 1000;
+pub(crate) const MAX_REQUESTS_PER_CONN: usize = 1000;
 
 /// Opções de `http.serve(addr, handler, opts)`.
 #[derive(Clone)]
@@ -58,11 +58,21 @@ struct Opts {
     ctx: Option<AzCtx>,
     /// `opts.drain_ms`: quanto esperar, depois de o `ctx` terminar, pelas ligações a meio.
     drain: Duration,
+    /// `opts.workers = N`: o reactor (LE-019, AEP-0040), com N handlers isolados em paralelo.
+    /// `None`: uma tarefa do escalonador por ligação (o modo por omissão, por agora).
+    workers: Option<usize>,
+    /// `max_conns` veio nas opções (no reactor, o valor por omissão é outro).
+    max_conns_set: bool,
     /// `opts.raw`: o corpo do pedido vem em `req["raw"]`, do tipo `bytes`.
     raw: bool,
 }
 
-const OPT_KEYS: &str = "max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms, raw";
+const OPT_KEYS: &str = "max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms, workers, raw";
+
+/// Tecto de `opts.workers` (cada worker é uma OS-thread com o seu interpretador).
+const MAX_WORKERS: u64 = 256;
+/// `max_conns` por omissão no reactor: uma ligação custa ali buffers, não uma thread.
+const REACTOR_MAX_CONNS: usize = 10_000;
 
 fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
     let mut o = Opts {
@@ -75,6 +85,8 @@ fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
         tls: None,
         ctx: None,
         drain: Duration::from_secs(10),
+        workers: None,
+        max_conns_set: false,
         raw: false,
     };
     let m = match v {
@@ -92,7 +104,17 @@ fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
     };
     for (k, v) in m.iter() {
         match k.as_str() {
-            "max_conns" => o.max_conns = pos(k, v)? as usize,
+            "max_conns" => {
+                o.max_conns = pos(k, v)? as usize;
+                o.max_conns_set = true;
+            }
+            "workers" => {
+                let n = pos(k, v)?;
+                if n > MAX_WORKERS {
+                    return Err(err(Code::E0534, format!("http.serve: opts.workers must be at most {MAX_WORKERS}, got {n}")));
+                }
+                o.workers = Some(n as usize);
+            }
             "idle_ms" => o.idle = Duration::from_millis(pos(k, v)?),
             "request_ms" => o.request = Duration::from_millis(pos(k, v)?),
             "max_body" => o.max_body = pos(k, v)? as usize,
@@ -178,6 +200,9 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     };
     let handler = args.get(1).ok_or_else(|| err(Code::E0533, USAGE))?.clone();
     let mut opts = parse_opts(args.get(2))?;
+    if let Some(n) = opts.workers {
+        return serve_with_reactor(&listener, &handler, opts, n);
+    }
     // O certificado e a chave carregam-se AGORA: um ficheiro em falta ou uma chave trocada é um
     // `Err` com a causa à partida, não um handshake falhado a cada cliente.
     if let Some((cert, key)) = &opts.tls_paths {
@@ -308,12 +333,12 @@ impl Drop for Slot {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     ayize_stdlib::time::unix_secs() as i64
 }
 
 /// `503` + fecho, para quando não há lugar para mais uma ligação.
-fn busy(mut s: TcpStream, why: &str) {
+pub(crate) fn busy(mut s: TcpStream, why: &str) {
     let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
     let h = [
         ("Content-Type".to_string(), "text/plain; charset=utf-8".to_string()),
@@ -509,6 +534,121 @@ fn try_write_now(s: &mut Conn, out: &[u8]) -> usize {
     n
 }
 
+/// Chama o handler para um pedido e devolve a resposta já serializada. Um erro do handler vira
+/// `500`, com a causa no stderr do servidor e NUNCA no corpo (fugas de internals). `None` se o
+/// processo está a sair (`main` terminou): a tarefa foi abandonada e não há a quem responder.
+/// É o mesmo para os dois servidores (tarefa por ligação e reactor).
+pub(crate) fn respond(
+    handler: &Value,
+    req: &mut ServerRequest,
+    peer: &str,
+    tls: bool,
+    raw: bool,
+    extra: &[OwnedValue],
+    keep: &dyn Fn() -> bool,
+) -> Option<(Vec<u8>, bool)> {
+    let mut args = vec![request_value(req, peer, tls, raw)];
+    args.extend(extra.iter().cloned().map(conc::from_owned));
+    let outcome = crate::eval::call(handler.clone(), args).map_err(|c| c.into_message()).and_then(|v| response_parts(&v));
+    let (status, headers, body) = match outcome {
+        Ok(r) => r,
+        Err(e) => {
+            if conc::main_exited() {
+                return None;
+            }
+            eprintln!("http.serve: handler error on {} {}: {e}", req.method, req.path);
+            (500, text_plain(), b"internal server error".to_vec())
+        }
+    };
+    // `keep` avalia-se DEPOIS do handler: o `ctx` pode ter terminado entretanto.
+    let keep = keep();
+    Some((hs::encode_response(status, &headers, &body, req.method == "HEAD", keep, now()), keep))
+}
+
+/// A resposta `500` para um pânico no handler (um bug do interpretador, não do programa).
+pub(crate) fn internal_error(keep: bool) -> Vec<u8> {
+    hs::encode_response(500, &text_plain(), b"internal server error", false, keep, now())
+}
+
+fn text_plain() -> Vec<(String, String)> {
+    vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())]
+}
+
+/// `opts.workers = n`: valida e entra no reactor ([`crate::http_reactor`]). Só volta com erro.
+fn serve_with_reactor(listener: &Arc<TcpListener>, handler: &Value, opts: Opts, n: usize) -> Result<Value, String> {
+    const WHY: &str = "each worker runs the handler in its own interpreter, outside the scheduler";
+    if opts.tls_paths.is_some() {
+        return Err(err(
+            Code::E0534,
+            "http.serve: opts.workers does not support opts.tls yet (use one or the other; LE-019 phase 2)",
+        ));
+    }
+    if opts.ctx.is_some() {
+        return Err(err(
+            Code::E0534,
+            "http.serve: opts.workers does not support opts.ctx yet: no graceful shutdown in the reactor (LE-019 phase 2)",
+        ));
+    }
+    fn has_chan(v: &OwnedValue) -> bool {
+        match v {
+            OwnedValue::Chan(_) => true,
+            OwnedValue::List(xs) | OwnedValue::Tuple(xs) => xs.iter().any(has_chan),
+            OwnedValue::Map(kv) => kv.iter().any(|(_, v)| has_chan(v)),
+            _ => false,
+        }
+    }
+    if opts.extra.iter().any(has_chan) {
+        return Err(err(
+            Code::E0534,
+            format!(
+                "http.serve: opts.args cannot carry channels with opts.workers ({WHY}, where channels do not exist); \
+                 share state through a `queue` or the stdlib instead"
+            ),
+        ));
+    }
+    let name = match handler {
+        Value::Closure { name, params, body, .. } => {
+            let want = 1 + opts.extra.len();
+            if params.len() != want {
+                return Err(err(
+                    Code::E0581,
+                    format!("http.serve: handler `{name}` takes {} parameter(s), but serve passes {want}", params.len()),
+                ));
+            }
+            if !conc::is_top_level_fn(name, body) {
+                return Err(err(
+                    Code::E0531,
+                    format!("http.serve: with opts.workers the handler must be a top-level `fn` ({WHY}, which looks it up by name); `{name}` is not one"),
+                ));
+            }
+            name.to_string()
+        }
+        other => {
+            return Err(err(
+                Code::E0530,
+                format!("http.serve: with opts.workers the handler must be a top-level `.az` fn, got {}", type_name(other)),
+            ))
+        }
+    };
+    let Some((program, base)) = conc::current_program() else {
+        return Err(err(Code::E0570, "http.serve: opts.workers needs a running program (use `ayize run`)"));
+    };
+    let cfg = crate::http_reactor::Config {
+        workers: n,
+        max_conns: if opts.max_conns_set { opts.max_conns } else { REACTOR_MAX_CONNS },
+        idle: opts.idle,
+        write_deadline: opts.request,
+        limits: limits(&opts),
+        raw: opts.raw,
+        extra: opts.extra,
+    };
+    let l = listener.clone();
+    match conc::blocking(move || crate::http_reactor::run(&l, &name, cfg, program, base)) {
+        Ok(()) => Ok(ok_nil()),
+        Err(e) => Ok(err_val(format!("http.serve: {e}"))),
+    }
+}
+
 /// Serve uma ligação: pedidos seguidos (keep-alive) até o cliente fechar, ficar inactivo,
 /// mandar `Connection: close`, ou um pedido ser recusado.
 fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_alive_ok: bool) {
@@ -560,24 +700,11 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
         };
         served += 1;
         let keep = keep_alive_ok && req.keep_alive() && served < MAX_REQUESTS_PER_CONN;
-        let mut args = vec![request_value(&mut req, peer, tls, opts.raw)];
-        args.extend(opts.extra.iter().cloned().map(conc::from_owned));
-        let outcome = crate::eval::call(handler.clone(), args).map_err(|c| c.into_message()).and_then(|v| response_parts(&v));
-        let (status, headers, body) = match outcome {
-            Ok(r) => r,
-            Err(e) => {
-                if conc::main_exited() {
-                    return; // o processo está a sair: a tarefa foi abandonada
-                }
-                // O erro vai para o stderr do servidor, NUNCA para o cliente (fugas de internals).
-                eprintln!("http.serve: handler error on {} {}: {e}", req.method, req.path);
-                let h = vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())];
-                (500, h, b"internal server error".to_vec())
-            }
-        };
         // O `ctx` pode ter terminado durante o handler: a resposta já diz ao cliente para fechar.
-        let keep = keep && !opts.ctx.as_ref().is_some_and(AzCtx::is_done);
-        let out = hs::encode_response(status, &headers, &body, req.method == "HEAD", keep, now());
+        let still = || keep && !opts.ctx.as_ref().is_some_and(AzCtx::is_done);
+        let Some((out, keep)) = respond(handler, &mut req, peer, tls, opts.raw, &opts.extra, &still) else {
+            return; // o processo está a sair: a tarefa foi abandonada
+        };
         let sent = try_write_now(&mut s, &out);
         if sent < out.len() && conc::blocking(|| s.write_all(&out[sent..])).is_err() {
             return;

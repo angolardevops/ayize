@@ -1,0 +1,14 @@
+// Servidor para `idle_rss.py` (§8.3 dos resultados): o `hello` com `idle_ms` de 10 min, para que
+// as ligações inactivas fiquem abertas como no Go. Com AYIZE_BENCH_WORKERS usa `opts.workers`.
+import http
+import os
+fn hello(_req) { return "hello" }
+fn main() {
+    let addr = os.env("AYIZE_BENCH_ADDR")
+    let w = os.env("AYIZE_BENCH_WORKERS")
+    if w == nil {
+        http.serve(addr, hello, {"max_conns": 20000, "idle_ms": 600000})?
+    } else {
+        http.serve(addr, hello, {"workers": w.to_int()?, "max_conns": 20000, "idle_ms": 600000})?
+    }
+}

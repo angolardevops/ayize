@@ -1,0 +1,22 @@
+// Servidor HTTP "hello" para `ayize bench compare --suite net`, no modo multi-núcleo do
+// `http.serve` (`opts.workers`, AEP-0040): N interpretadores isolados sobre um reactor.
+// A morada vem de AYIZE_BENCH_ADDR; o número de workers de AYIZE_BENCH_WORKERS (por omissão 4).
+import http
+import os
+
+fn hello(_req) {
+    return "hello"
+}
+
+fn main() {
+    let mut addr = os.env("AYIZE_BENCH_ADDR")
+    if addr == nil {
+        addr = "127.0.0.1:18082"
+    }
+    let mut workers = 4
+    let w = os.env("AYIZE_BENCH_WORKERS")
+    if w != nil {
+        workers = w.to_int()?
+    }
+    http.serve(addr, hello, {"workers": workers, "max_conns": 1024})?
+}

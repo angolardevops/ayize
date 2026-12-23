@@ -24,6 +24,8 @@ ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
 ayize-stdlib = { path = "../ayize-stdlib" }
 ayize-ffi = { path = "../ayize-ffi" }
+# Event loop do reactor do `http.serve` (AEP-0040). Compilado no binário.
+mio = { version = "1.2.6", features = ["os-poll", "net"] }
 # Troca de stack das green threads (AEP-0029 F2, `AYIZE_SCHED=green`): corrotinas com
 # stack própria (mmap + página de guarda) e propagação de pânicos. Compilada no binário:
 # o utilizador final não instala nada (invariante 7).

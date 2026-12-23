@@ -103,3 +103,13 @@ loadgen = "net/loadgen"
 modes = ["keepalive:32", "keepalive:256"]
 seconds = 5
 note = "Rust é a std (thread por ligação), não tokio/hyper"
+
+[[net]]
+name = "http-hello-reactor"
+rust = "net/rs_server.rs"
+go = "net/go_server"
+interp = "net/hello_reactor.az"
+loadgen = "net/loadgen"
+modes = ["keepalive:32", "keepalive:256"]
+seconds = 5
+note = "http.serve com opts.workers = 4 (AEP-0040); Rust é a std, não tokio/hyper"
