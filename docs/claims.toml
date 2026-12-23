@@ -15,7 +15,7 @@
 # Relações: better (IC 95 % todo abaixo do da referência), not_worse (sem pior significativo),
 # ratio_le (mediana Ayize ÷ mediana referência ≤ ratio). Em tempo e RSS, menos é melhor.
 #
-# Fora de propósito: nenhuma afirmação de CPU sobre o interpretador (está 80–500× atrás) nem sobre
+# Fora de propósito: nenhuma afirmação de CPU sobre o interpretador (está 30–182× atrás do Rust em código escalar) nem sobre
 # o `tensor` (comparação assimétrica: kernel nativo contra laços ingénuos).
 
 [[claim]]

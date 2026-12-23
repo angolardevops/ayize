@@ -272,12 +272,8 @@ pub enum Value {
     Result(bool, Rc&lt;Value&gt;),
     /// Closure: função + environment de captura.
     /// `Env` é um Rc&lt;RefCell&lt;…&gt;&gt; em cadeia (ver env.rs).
-    Closure {
-        name: Rc&lt;str&gt;,
-        params: Vec&lt;String&gt;,
-        body: Rc&lt;Block&gt;,
-        env: Env,
-    },
+    /// Partilhada: lê-se a cada chamada, e copiá-la custava mais do que chamar.
+    Closure(Rc&lt;Closure&gt;), // name, params, body, env, sig
     /// Função nativa em Rust (print, len, …): ponteiro de função.
     Native(fn(&amp;[Value]) -&gt; Value),
     /// Função nativa falível (módulos stdlib): pode devolver Err.
@@ -336,8 +332,8 @@ fn parse(s) {
 
 <h3 id="env">Env — cadeia de escopos</h3>
 <p>
-  O <code>Env</code> é uma cadeia de mapas ligados: cada chamada de função cria um novo
-  frame que aponta para o parent. A pesquisa sobe a cadeia até encontrar o nome ou
+  O <code>Env</code> é uma cadeia de escopos ligados: cada chamada de função, e cada bloco com
+  um <code>let</code>, cria um que aponta para o parent. A pesquisa sobe a cadeia até encontrar o nome ou
   chegar à raiz (erro E0426). É o modelo clássico de <em>lexical scoping</em>.
 </p>
 
@@ -346,40 +342,45 @@ fn parse(s) {
     <div class="pane-hd">🦀 ayize-interp/src/env.rs (esqueleto)</div>
 <pre><code class="rs">/// O environment é um ALIAS: um `Scope` partilhado e mutável.
 /// `Rc` porque as closures capturam (clone do Rc); `RefCell`
-/// porque `define` muta sem &amp;mut no chamador.
+/// porque `bind` muta sem &amp;mut no chamador.
 pub type Env = Rc&lt;RefCell&lt;Scope&gt;&gt;;
 
 pub struct Scope {
-    vars: HashMap&lt;String, Value&gt;,
+    vars: Vars,
     parent: Option&lt;Env&gt;,
+}
+
+/// `Name` é um nome internado: comparar dois é comparar ponteiros.
+/// Um escopo local cabe quase sempre em 4 variáveis, sem alocar.
+enum Vars {
+    Local(SmallVec&lt;[(Name, Value); 4]&gt;),
+    Map(VarMap), // o global, ou um local com mais de 32
 }
 
 /// Novo environment global (raiz, sem pai).
 pub fn global() -&gt; Env {
-    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None }))
+    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None }))
 }
 
-/// Frame filho (por chamada de função ou bloco).
+/// Escopo filho (por chamada, ou por bloco com `let`).
 pub fn child(parent: &amp;Env) -&gt; Env {
-    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: Some(parent.clone()) }))
+    Rc::new(RefCell::new(Scope { vars: Vars::Local(SmallVec::new()), parent: Some(parent.clone()) }))
 }
 
 impl Scope {
     /// Define/sobrescreve `name` NESTE frame.
-    pub fn define(&amp;mut self, name: &amp;str, v: Value) {
-        self.vars.insert(name.to_string(), v);
-    }
+    pub fn bind(&amp;mut self, name: Name, v: Value) { /* … */ }
 }
 
 /// Pesquisa `name` neste frame e nos pais (lexical scope).
-pub fn lookup(env: &amp;Env, name: &amp;str) -&gt; Option&lt;Value&gt; {
+pub fn get(env: &amp;Env, name: Name) -&gt; Option&lt;Value&gt; {
     let scope = env.borrow();
     if let Some(v) = scope.vars.get(name) { return Some(v.clone()); }
-    lookup(scope.parent.as_ref()?, name)
+    get(scope.parent.as_ref()?, name)
 }
 
 /// Reatribui a ligação existente mais próxima; `false` se não existir.
-pub fn assign(env: &amp;Env, name: &amp;str, v: Value) -&gt; bool { /* … */ true }</code></pre>
+pub fn assign(env: &amp;Env, name: Name, v: Value) -&gt; bool { /* … */ true }</code></pre>
   </div>
   <div class="pane-az">
     <div class="pane-hd">⚡ Scoping em .az</div>
