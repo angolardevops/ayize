@@ -3033,7 +3033,9 @@ impl<'ctx> Codegen<'ctx> {
         };
 
         // Liga com `$CC` (ou `cc`), com flags de hardening (auditoria M1).
-        crate::native_link::link_object(obj.path(), out_path, &rt_lib)
+        let exe = obj.exe_path();
+        crate::native_link::link_object(obj.path(), &exe, &rt_lib)?;
+        crate::native_link::install_exe(&exe, out_path)
     }
 
     /// Emite uma função C-ABI `int main()` que chama `ayize_main` e:

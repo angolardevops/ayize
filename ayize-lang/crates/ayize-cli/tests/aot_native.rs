@@ -723,3 +723,48 @@ fn native_deep_recursion_is_e0522_not_sigsegv() {
         let _ = std::fs::remove_file(&bin_path);
     }
 }
+
+/// Builds reprodutíveis (AEP-0034 F2): o mesmo código dá o mesmo binário, byte a byte, com outro nome
+/// de saída, noutra pasta, com outra pasta temporária e com a toolchain instalada noutro sítio.
+#[cfg(feature = "jit")] // o crate do compilador só existe com a feature
+#[test]
+fn native_build_is_reproducible() {
+    let base = std::env::temp_dir().join(format!("ayize-repro-{}", std::process::id()));
+    let core = "fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n";
+    // mapas, enums, structs, closures e stdlib: o que passa por tabelas no compilador.
+    let mixed = "import hash\nimport json\n\
+        struct P { x: int  y: string }\nstruct Q { z: float  w: int }\n\
+        enum E { A(int), B, C(string) }\nenum F { G, H(int) }\n\
+        fn f(e) { match e { A(n) => print(n), B => print(0), C(s) => print(s) } }\n\
+        fn main() {\n  let m = {\"a\": 1, \"b\": 2, \"c\": 3}\n  print(m)\n  print(json.to_string(m))\n  \
+        print(hash.sha256_hex([97, 98]))\n  let g = fn(x) => x + 1\n  print(g(2))\n  \
+        f(A(3))\n  f(C(\"abc\"))\n  f(B)\n  let p = P { x: 1, y: \"t\" }\n  print(p.y)\n}\n";
+    for (tag, src) in [("core", core), ("mixed", mixed)] {
+        // Só o runtime pequeno se copia: o outro tem centenas de MB em debug.
+        let lib = ayize_compiler::native_link::runtime_staticlibs().remove(0).1.expect("a staticlib do runtime");
+        let build = |dir: &str, out: &str| -> Vec<u8> {
+            let d = base.join(tag).join(dir);
+            let tmp = d.join("tmp");
+            std::fs::create_dir_all(&tmp).unwrap();
+            std::fs::write(d.join("p.az"), src).unwrap();
+            let home = d.join("home");
+            if tag == "core" {
+                let libs = home.join("lib").join(ayize_compiler::native_link::host_triple());
+                std::fs::create_dir_all(&libs).unwrap();
+                std::fs::copy(&lib, libs.join("libayize_rt.a")).unwrap();
+            }
+            let o = Command::new(env!("CARGO_BIN_EXE_ayize"))
+                .current_dir(&d)
+                .env("TMPDIR", &tmp)
+                .env("AYIZE_HOME", &home)
+                .args(["build", "--native", "p.az", "-o", out])
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{tag}: {}", String::from_utf8_lossy(&o.stderr));
+            assert!(Command::new(d.join(out)).output().unwrap().status.success(), "{tag}: o binário corre");
+            std::fs::read(d.join(out)).unwrap()
+        };
+        assert!(build("um", "app") == build("outra-pasta", "outro-nome"), "{tag}: os binários diferem");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
