@@ -14,19 +14,24 @@
 //!   [ trailer de 24 bytes      ]:
 //!       magic    8 bytes  = b"AYZBNDL1"
 //!       payload_len  u64 LE (8 bytes)
-//!       version  u64 LE (8 bytes) = 1
+//!       version  u64 LE (8 bytes) = 2
 //! ```
-//! O payload em si é uma lista de ficheiros: para cada um, `name_len u32 | name |
-//! data_len u64 | data`. O primeiro ficheiro é sempre o `entry` (nome `@entry`).
+//! O payload em si é uma lista de registos: para cada um, `name_len u32 | name |
+//! data_len u64 | data`. O nome diz o que é: `@entry` (o caminho da entry), `@manifest`,
+//! `file:<caminho>` (um ficheiro) ou `dep:<nome>` (o caminho do ficheiro de entrada de uma
+//! dependência). Os caminhos são relativos à pasta onde o programa se desempacota.
+//!
+//! Cada pacote fica na sua pasta, como no disco: `import x` procura primeiro ao lado de quem importa,
+//! e duas bibliotecas podem ter ficheiros internos com o mesmo nome.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Magic do trailer (8 bytes).
 pub const MAGIC: &[u8; 8] = b"AYZBNDL1";
 const TRAILER_LEN: usize = 24; // magic(8) + payload_len(8) + version(8)
-const FORMAT_VERSION: u64 = 1;
+const FORMAT_VERSION: u64 = 2;
 
-/// Um ficheiro do payload: nome lógico + conteúdo.
+/// Um ficheiro do payload: caminho relativo + conteúdo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PayloadFile {
     pub name: String,
@@ -36,10 +41,12 @@ pub struct PayloadFile {
 /// O payload completo de um programa empacotado.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payload {
-    /// O ficheiro de entrada (`fn main`), sempre presente.
-    pub entry: PayloadFile,
-    /// Os módulos importados (ficheiros `.az` resolvidos), por nome de módulo.
-    pub modules: Vec<PayloadFile>,
+    /// O caminho do ficheiro de entrada (`fn main`), que está em `files`.
+    pub entry: String,
+    /// Os ficheiros `.az` do programa e das dependências.
+    pub files: Vec<PayloadFile>,
+    /// Nome de cada dependência → caminho do seu ficheiro de entrada, em `files`.
+    pub deps: Vec<(String, String)>,
     /// O manifesto `Ayize.toml` (informativo).
     pub manifest: Option<Vec<u8>>,
 }
@@ -47,22 +54,17 @@ pub struct Payload {
 impl Payload {
     /// Serializa o payload para bytes (sem o trailer).
     pub fn serialize(&self) -> Vec<u8> {
-        let mut files: Vec<PayloadFile> = Vec::new();
-        files.push(PayloadFile { name: "@entry".to_string(), data: self.entry.data.clone() });
-        if let Some(m) = &self.manifest {
-            files.push(PayloadFile { name: "@manifest".to_string(), data: m.clone() });
-        }
-        for m in &self.modules {
-            files.push(PayloadFile { name: format!("mod:{}", m.name), data: m.data.clone() });
-        }
+        let mut records: Vec<(String, &[u8])> = vec![("@entry".to_string(), self.entry.as_bytes())];
+        records.extend(self.manifest.iter().map(|m| ("@manifest".to_string(), m.as_slice())));
+        records.extend(self.files.iter().map(|f| (format!("file:{}", f.name), f.data.as_slice())));
+        records.extend(self.deps.iter().map(|(name, path)| (format!("dep:{name}"), path.as_bytes())));
         let mut out = Vec::new();
-        out.extend_from_slice(&(files.len() as u64).to_le_bytes());
-        for f in &files {
-            let name = f.name.as_bytes();
+        out.extend_from_slice(&(records.len() as u64).to_le_bytes());
+        for (name, data) in records {
             out.extend_from_slice(&(name.len() as u32).to_le_bytes());
-            out.extend_from_slice(name);
-            out.extend_from_slice(&(f.data.len() as u64).to_le_bytes());
-            out.extend_from_slice(&f.data);
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            out.extend_from_slice(data);
         }
         out
     }
@@ -90,7 +92,9 @@ impl Payload {
         let count = read_u64(bytes, &mut pos)?;
         let mut entry = None;
         let mut manifest = None;
-        let mut modules = Vec::new();
+        let mut files = Vec::new();
+        let mut deps = Vec::new();
+        let text = |data: Vec<u8>| String::from_utf8(data).map_err(|_| "corrupt payload (path is not UTF-8)".to_string());
         for _ in 0..count {
             let name_len = read_u32(bytes, &mut pos)? as usize;
             if pos + name_len > bytes.len() {
@@ -106,15 +110,42 @@ impl Payload {
             pos += data_len;
 
             if name == "@entry" {
-                entry = Some(PayloadFile { name, data });
+                entry = Some(text(data)?);
             } else if name == "@manifest" {
                 manifest = Some(data);
-            } else if let Some(modname) = name.strip_prefix("mod:") {
-                modules.push(PayloadFile { name: modname.to_string(), data });
+            } else if let Some(path) = name.strip_prefix("file:") {
+                files.push(PayloadFile { name: path.to_string(), data });
+            } else if let Some(dep) = name.strip_prefix("dep:") {
+                deps.push((dep.to_string(), text(data)?));
             }
         }
         let entry = entry.ok_or_else(|| "corrupt payload (no entry)".to_string())?;
-        Ok(Payload { entry, modules, manifest })
+        Ok(Payload { entry, files, deps, manifest })
+    }
+
+    /// Escreve os ficheiros numa pasta nova dentro de `parent` e devolve-a.
+    ///
+    /// A pasta nunca é uma que já existisse: um processo antigo com o mesmo pid pode ter deixado a sua,
+    /// e os módulos dela misturavam-se com os deste programa.
+    pub fn unpack(&self, parent: &Path) -> std::io::Result<PathBuf> {
+        let mut n = 0;
+        let dir = loop {
+            let dir = parent.join(format!("ayize-bundle-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => return Err(e),
+            }
+        };
+        for f in &self.files {
+            let path = dir.join(&f.name);
+            let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, &f.data));
+            if let Err(e) = written {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        }
+        Ok(dir)
     }
 }
 
@@ -217,32 +248,39 @@ fn read_payload(f: &mut (impl std::io::Read + std::io::Seek)) -> Option<Payload>
 mod tests {
     use super::*;
 
+    fn file(name: &str, data: &str) -> PayloadFile {
+        PayloadFile { name: name.into(), data: data.into() }
+    }
+
     #[test]
     fn payload_round_trip() {
         let p = Payload {
-            entry: PayloadFile { name: "@entry".into(), data: b"fn main() { print(\"hi\") }".to_vec() },
-            modules: vec![
-                PayloadFile { name: "greet".into(), data: b"fn hello() { return 1 }".to_vec() },
-                PayloadFile { name: "util".into(), data: b"fn add(a,b){return a+b}".to_vec() },
-            ],
+            entry: "app/main.az".into(),
+            files: vec![file("app/main.az", "fn main() { print(\"hi\") }"), file("deps/0/greet.az", "fn hello() { return 1 }")],
+            deps: vec![("greet".into(), "deps/0/greet.az".into())],
             manifest: Some(b"[package]\nname=\"x\"\n".to_vec()),
         };
-        let bytes = p.serialize();
-        let back = Payload::deserialize(&bytes).unwrap();
-        assert_eq!(back.entry.data, p.entry.data);
-        assert_eq!(back.modules.len(), 2);
-        assert_eq!(back.manifest, p.manifest);
-        // os módulos preservam-se por nome
-        assert!(back.modules.iter().any(|m| m.name == "greet"));
-        assert!(back.modules.iter().any(|m| m.name == "util"));
+        assert_eq!(Payload::deserialize(&p.serialize()).unwrap(), p);
+    }
+
+    #[test]
+    fn unpack_nunca_usa_uma_pasta_que_ja_existe() {
+        let parent = std::env::temp_dir().join(format!("ayize-unpack-{}", std::process::id()));
+        std::fs::create_dir_all(&parent).unwrap();
+        let p = Payload { entry: "app/a.az".into(), files: vec![file("app/a.az", "1")], deps: vec![], manifest: None };
+        let (a, b) = (p.unpack(&parent).unwrap(), p.unpack(&parent).unwrap());
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(b.join("app/a.az")).unwrap(), b"1");
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]
     fn detect_em_bytes_com_e_sem_trailer() {
         // bytes "runtime" fictícios + payload + trailer.
         let p = Payload {
-            entry: PayloadFile { name: "@entry".into(), data: b"fn main(){}".to_vec() },
-            modules: vec![],
+            entry: "app/main.az".into(),
+            files: vec![file("app/main.az", "fn main(){}")],
+            deps: vec![],
             manifest: None,
         };
         let body = p.serialize();
@@ -254,7 +292,7 @@ mod tests {
         assert_eq!(start, base);
         assert_eq!(len, body.len());
         let back = Payload::deserialize(&bin[start..start + len]).unwrap();
-        assert_eq!(back.entry.data, p.entry.data);
+        assert_eq!(back, p);
         // sem trailer → None
         assert!(detect_in_bytes(b"just a normal binary").is_none());
         assert!(detect_in_bytes(b"curto").is_none());
