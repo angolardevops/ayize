@@ -117,8 +117,8 @@ pub(crate) fn pop_blocking(id: usize) -> Option<SendValue> {
     pop_until(id, None)
 }
 
-/// [`pop_blocking`] que desiste quando `stop()` for verdade. Consulta-o em fatias, como o I/O com
-/// `Context`: o condvar é o das filas todas, e quem pede para parar não o conhece.
+/// [`pop_blocking`] que desiste quando `stop()` for verdade. Quem faz `stop()` mudar chama a seguir
+/// [`wake_all`].
 pub(crate) fn pop_until(id: usize, stop: Option<&dyn Fn() -> bool>) -> Option<SendValue> {
     let (m, cv) = reg();
     let mut r = m.lock().unwrap_or_else(|p| p.into_inner());
@@ -134,16 +134,20 @@ pub(crate) fn pop_until(id: usize, stop: Option<&dyn Fn() -> bool>) -> Option<Se
                 }
             }
         }
-        r = match stop {
-            None => cv.wait(r).unwrap_or_else(|p| p.into_inner()),
-            Some(stop) if stop() => return None,
-            Some(_) => cv.wait_timeout(r, STOP_SLICE).unwrap_or_else(|p| p.into_inner()).0,
-        };
+        if stop.is_some_and(|stop| stop()) {
+            return None;
+        }
+        r = cv.wait(r).unwrap_or_else(|p| p.into_inner());
     }
 }
 
-/// De quanto em quanto tempo uma espera numa fila vê se a tarefa foi cancelada.
-const STOP_SLICE: std::time::Duration = std::time::Duration::from_millis(20);
+/// Acorda todas as esperas em filas, para reverem se têm de desistir.
+pub(crate) fn wake_all() {
+    // Com o lock: uma espera que acabou de ver `stop()` falso ainda não adormeceu, e perdia o aviso.
+    let r = lock();
+    reg().1.notify_all();
+    drop(r);
+}
 
 /// Nº de itens na fila (0 se não existir).
 pub(crate) fn len(id: usize) -> usize {

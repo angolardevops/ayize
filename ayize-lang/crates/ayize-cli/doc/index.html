@@ -852,7 +852,8 @@ fn main() {
 }</code></pre>
 <p>Se nada falhar, o resultado é o do bloco: <code>Ok(valor)</code>, ou o <code>Result</code> que ele devolver. Um
 erro de execução no próprio bloco sobe como erro, depois de as tarefas acabarem. Só o primeiro erro é
-devolvido; os das outras tarefas perdem-se.</p>
+devolvido; os das outras tarefas perdem-se. O <code>s.spawn</code> só aceita funções de topo do programa
+principal: para correr uma de outro módulo, chama-a de dentro de uma função tua.</p>
 <p><strong>Parar uma tarefa.</strong> <code>t.cancel()</code> pede a uma tarefa que pare, e o <code>t.wait()</code>
 dela dá um <code>Err</code> com <code>E0586</code>. É um pedido: a tarefa recebe um erro na próxima vez que usar um
 canal, um <code>select</code>, um <code>wait</code>, uma <code>queue</code> ou um <code>time.sleep</code>, mesmo que já

@@ -1907,6 +1907,10 @@ fn range_overflow() -> Control {
 }
 
 fn run_defers(deferred: Vec<&Expr>, env: &Env) -> EvalResult<()> {
+    if deferred.is_empty() {
+        return Ok(());
+    }
+    let _guard = crate::conc::defer_guard();
     let mut first_err = None;
     for e in deferred.into_iter().rev() {
         if let Err(err) = eval_expr(e, env) {
@@ -2717,6 +2721,9 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
     Ok(result)
 }
 
+/// O que antecede a falha de um `defer`, anexada a um erro que já vinha a subir.
+pub(crate) const DEFER_FAILED: &str = "additionally, a `defer` failed while unwinding";
+
 /// Caminho de erro do `exec_block`: corre os defers e propaga o erro ORIGINAL. Se um
 /// defer também falhar, a falha do cleanup é anexada como contexto — nunca substitui
 /// a causa raiz (espelha o Drop do Rust durante unwind: o erro primário vence).
@@ -2728,7 +2735,7 @@ fn defer_unwind(deferred: Vec<&Expr>, env: &Env, err: Control) -> Control {
     match run_defers(deferred, env) {
         Ok(()) => err,
         Err(derr) => err.with_context(&format!(
-            "additionally, a `defer` failed while unwinding: {}",
+            "{DEFER_FAILED}: {}",
             derr.brief()
         )),
     }

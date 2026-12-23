@@ -169,14 +169,26 @@ pub enum Stop {
 
 /// Um pedido para uma tarefa parar.
 ///
-/// A primeira operação de troca depois do pedido falha, mesmo que não bloqueasse. A partir daí só
-/// falham as que bloqueariam: um `defer` ainda pode fechar um canal ou enviar para um com espaço, mas
-/// a tarefa não volta a ficar parada, e por isso acaba.
+/// A primeira operação de troca depois do pedido falha, mesmo que não bloqueasse. A partir daí falham as
+/// que bloqueariam e as voltas dos ciclos, para a tarefa acabar mesmo que algo lhe apanhe o erro. Dentro
+/// de um `defer` só falham as que bloqueariam: a limpeza ainda pode fechar um canal ou enviar para um
+/// com espaço.
 struct StopRequest {
     /// O `task.scope` cujo corpo tem de parar; `None` se é a tarefa inteira.
     scope: Option<u64>,
     why: Stop,
     delivered: bool,
+}
+
+/// A operação em que [`Sched::must_stop`] decide se a tarefa pára.
+#[derive(Clone, Copy, PartialEq)]
+enum StopAt {
+    /// Uma operação que pode completar já.
+    Op,
+    /// A operação ia bloquear.
+    Block,
+    /// A cedência da vez, num ciclo ou numa chamada.
+    Yield,
 }
 
 /// Um `task.scope` a correr.
@@ -358,6 +370,11 @@ pub(crate) struct Sched {
     handled: BTreeSet<usize>,
     scopes: BTreeMap<u64, ScopeRec>,
     next_scope: u64,
+    /// Tarefas a correr `defer`s, com quantos níveis (um `defer` pode chamar uma função com outros).
+    deferring: BTreeMap<usize, usize>,
+    /// Um pedido de paragem apanhou uma tarefa numa espera externa, que pode ser a de uma `queue`:
+    /// é preciso acordar as filas DEPOIS de largar este lock (elas consultam-no com o seu na mão).
+    wake_queues: bool,
 }
 
 impl Sched {
@@ -373,6 +390,8 @@ impl Sched {
         reqs.push(StopRequest { scope, why, delivered: false });
         if let Some(cv) = self.sleepers.get(&t) {
             cv.notify_all();
+        } else if self.tasks.get(&t) == Some(&Wait::External) {
+            self.wake_queues = true;
         }
     }
 
@@ -392,13 +411,18 @@ impl Sched {
         !self.stops.is_empty() && self.stops.contains_key(&t)
     }
 
-    /// A tarefa `me` tem de desistir da operação em que está? `blocks`: a operação ia bloquear.
-    fn must_stop(&mut self, me: usize, blocks: bool) -> bool {
+    /// A tarefa `me` tem de desistir da operação em que está?
+    fn must_stop(&mut self, me: usize, at: StopAt) -> bool {
         if self.stops.is_empty() || self.shielded.contains(&me) {
             return false;
         }
         let Some(reqs) = self.stops.get_mut(&me) else { return false };
-        if !blocks && reqs.iter().all(|r| r.delivered) {
+        let goes_on = match at {
+            StopAt::Block => false,
+            StopAt::Op => reqs.iter().all(|r| r.delivered) || self.deferring.contains_key(&me),
+            StopAt::Yield => self.deferring.contains_key(&me),
+        };
+        if goes_on {
             return false;
         }
         for r in reqs.iter_mut() {
@@ -428,6 +452,7 @@ impl Sched {
         self.returning.remove(&t);
         self.stops.remove(&t);
         self.handled.remove(&t);
+        self.deferring.remove(&t);
     }
 
     /// O `Condvar` da tarefa `t` (criado se faltar — p.ex. a `main`, ou um teste que chame o
@@ -649,13 +674,26 @@ impl Ctx {
     /// Pára aqui se a tarefa foi mandada parar, como uma operação que fosse bloquear.
     pub fn stop_point(&self) -> Option<Stop> {
         let mut g = self.sched.lock();
-        g.must_stop(self.id, true);
+        g.must_stop(self.id, StopAt::Block);
         g.interrupted.take()
     }
     /// `true` se alguém pode mandar parar esta tarefa: tem handle, ou está num `task.scope`.
     pub fn can_be_stopped(&self) -> bool {
         let g = self.sched.lock();
         g.handled.contains(&self.id) || g.scopes.values().any(|s| s.owner == self.id)
+    }
+    /// Esta tarefa recebeu o erro de um pedido para parar TODA (não só um `task.scope` dela)?
+    pub fn was_stopped(&self) -> bool {
+        self.sched.lock().stops.get(&self.id).is_some_and(|rs| rs.iter().any(|r| r.scope.is_none() && r.delivered))
+    }
+    /// A tarefa começa (`true`) ou acaba (`false`) de correr os `defer`s de um bloco.
+    pub fn deferring(&self, on: bool) {
+        let mut g = self.sched.lock();
+        let depth = g.deferring.entry(self.id).or_default();
+        *depth = if on { *depth + 1 } else { depth.saturating_sub(1) };
+        if *depth == 0 {
+            g.deferring.remove(&self.id);
+        }
     }
     /// `true` se há um pedido de paragem para esta tarefa. Não o dá por entregue.
     pub fn stopping(&self) -> bool {
@@ -829,6 +867,8 @@ impl Scheduler {
                 handled: BTreeSet::new(),
                 scopes: BTreeMap::new(),
                 next_scope: 0,
+                deferring: BTreeMap::new(),
+                wake_queues: false,
             }),
             freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
@@ -956,7 +996,19 @@ impl Scheduler {
 
     /// Manda parar o scope; `false` se já estava a parar.
     pub fn scope_stop(&self, id: u64, why: Stop) -> bool {
-        self.lock().stop_scope(id, why)
+        let mut g = self.lock();
+        let first = g.stop_scope(id, why);
+        Self::wake_queues(g);
+        first
+    }
+
+    /// Larga o lock e, se um pedido de paragem apanhou alguém numa espera externa, acorda as filas.
+    fn wake_queues(mut g: MutexGuard<'_, Sched>) {
+        let wake = std::mem::take(&mut g.wake_queues);
+        drop(g);
+        if wake {
+            crate::queue::wake_all();
+        }
     }
 
     /// O scope ainda aceita filhas? `Err(Some(_))` se está a parar, `Err(None)` se já acabou.
@@ -973,6 +1025,11 @@ impl Scheduler {
         g.handled.insert(child);
         if let Some(s) = scope.and_then(|id| g.scopes.get_mut(&id)) {
             s.children.insert(child);
+            // O prazo pode ter passado entre a criação da tarefa e agora: esta filha não estava na
+            // lista, e sem o pedido o scope esperava por ela até ao fim.
+            if let Some(why) = s.stopped {
+                g.request_stop(child, None, why);
+            }
         }
     }
 
@@ -985,7 +1042,9 @@ impl Scheduler {
 
     /// `t.cancel()`.
     pub fn cancel_task(&self, t: usize) {
-        self.lock().request_stop(t, None, Stop::Cancelled);
+        let mut g = self.lock();
+        g.request_stop(t, None, Stop::Cancelled);
+        Self::wake_queues(g);
     }
 
     /// A thread dos temporizadores: dorme até ao prazo mais próximo, dispara os que
@@ -1010,6 +1069,8 @@ impl Scheduler {
             }
             if fired {
                 self.kick(&mut g);
+                Self::wake_queues(g);
+                g = self.lock();
                 continue;
             }
             g = match g.timers.keys().next().map(|(when, _)| *when) {
@@ -1072,7 +1133,6 @@ impl Scheduler {
         self.lock().chans.len()
     }
 
-    /// Cria uma tarefa (OS-thread que espera pelo token antes de correr).
     /// Cria uma tarefa e devolve o id dela. Só começa a correr quando quem a cria ceder o token.
     pub fn spawn<F>(sched: &Arc<Scheduler>, f: F) -> Result<usize, String>
     where
@@ -1201,7 +1261,7 @@ impl Scheduler {
         if ch >= g.chans.len() {
             return false;
         }
-        if g.must_stop(me, false) {
+        if g.must_stop(me, StopAt::Op) {
             return false;
         }
         loop {
@@ -1218,7 +1278,7 @@ impl Scheduler {
                 }
                 return true;
             }
-            if g.must_stop(me, true) {
+            if g.must_stop(me, StopAt::Block) {
                 return false;
             }
             g.set_wait(me, Wait::Send(ch));
@@ -1235,7 +1295,7 @@ impl Scheduler {
         if ch >= g.chans.len() {
             return None; // canal inválido → como fechado (defensivo, ver `send`)
         }
-        if g.must_stop(me, false) {
+        if g.must_stop(me, StopAt::Op) {
             return None;
         }
         loop {
@@ -1252,7 +1312,7 @@ impl Scheduler {
             if g.chans[ch].closed {
                 return None;
             }
-            if g.must_stop(me, true) {
+            if g.must_stop(me, StopAt::Block) {
                 return None;
             }
             g.set_wait(me, Wait::Recv(ch));
@@ -1322,7 +1382,7 @@ impl Scheduler {
                 return (g, true);
             }
             // A mensagem fica no canal: já não se sabe se é a nossa ou a de outro emissor.
-            if g.must_stop(me, true) {
+            if g.must_stop(me, StopAt::Block) {
                 return (g, false);
             }
             g.set_wait(me, Wait::Rendezvous(ch));
@@ -1378,7 +1438,7 @@ impl Scheduler {
             // shutdown) — nada a ceder.
             return !g.shutdown;
         }
-        if g.must_stop(me, false) {
+        if g.must_stop(me, StopAt::Yield) {
             return false;
         }
         let Some(n) = Self::pick_next(&g, me) else {
@@ -1559,7 +1619,7 @@ impl Scheduler {
                 return SelResult::Aborted;
             }
         }
-        if g.must_stop(me, false) {
+        if g.must_stop(me, StopAt::Op) {
             return SelResult::Aborted;
         }
         loop {
@@ -1608,7 +1668,7 @@ impl Scheduler {
                     })
                     .collect(),
             );
-            if g.must_stop(me, true) {
+            if g.must_stop(me, StopAt::Block) {
                 return SelResult::Aborted;
             }
             g.set_wait(me, w);

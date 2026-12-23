@@ -624,7 +624,6 @@ pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
         ExternalWaitOutcome::Proceed => {}
         ExternalWaitOutcome::Shutdown => return Err(deadlock()),
     }
-    // Só paga as fatias quem alguém pode mandar parar.
     let ctx = with_ctx(|e| e.ctx.clone()).ok().filter(|c| c.can_be_stopped());
     let popped = match &ctx {
         None => crate::queue::pop_blocking(qid),
@@ -689,9 +688,28 @@ fn stopped_err(why: Stop) -> String {
     }
 }
 
-/// `msg` é o erro de uma tarefa mandada parar? Parar a pedido não é uma falha.
-fn is_stop(msg: &str) -> bool {
-    [Code::E0586, Code::E0587].iter().any(|c| msg.contains(c.as_str()))
+/// `msg` é o erro que a própria tarefa recebeu por a mandarem parar? Isso não é uma falha.
+///
+/// O código sozinho não chega: uma tarefa que ninguém mandou parar pode devolver o `Err` de um
+/// `task.scope` seu cujo prazo passou, e esse é um erro como outro. E só conta a causa: o que um
+/// `defer` acrescentou não desculpa o erro que o precedeu.
+fn is_stop(ctx: &Ctx, msg: &str) -> bool {
+    let cause = msg.split(crate::eval::DEFER_FAILED).next().unwrap_or(msg);
+    [Code::E0586, Code::E0587].iter().any(|c| cause.contains(c.as_str())) && ctx.was_stopped()
+}
+
+/// Enquanto existe, a tarefa está a correr `defer`s (ver `sched::StopRequest`). `None` se ninguém a
+/// pode mandar parar.
+pub(crate) fn defer_guard() -> Option<impl Drop> {
+    struct Deferring(Ctx);
+    impl Drop for Deferring {
+        fn drop(&mut self) {
+            self.0.deferring(false);
+        }
+    }
+    let ctx = current_exec().map(|x| x.ctx.clone()).filter(|c| c.can_be_stopped())?;
+    ctx.deferring(true);
+    Some(Deferring(ctx))
 }
 
 fn deadlock() -> String {
@@ -758,12 +776,14 @@ struct TaskEnd {
 struct TaskResult {
     ok: bool,
     value: OwnedValue,
+    /// Falhou porque a mandaram parar.
+    stopped: bool,
 }
 
 impl TaskResult {
     /// A tarefa falhou por si, e não por a mandarem parar.
     fn failed(&self) -> bool {
-        !self.ok && !matches!(&self.value, OwnedValue::Str(m) if is_stop(m))
+        !self.ok && !self.stopped
     }
 }
 
@@ -925,9 +945,9 @@ impl ScopeHandle {
             return Err(err(Code::E0542, format!("Scope has no method `{method}` (try spawn)")));
         }
         let name = match args.first() {
-            Some(Value::Closure { name, .. }) if is_top_level_fn(name) => name.to_string(),
+            Some(Value::Closure { name, body, .. }) if is_program_fn(name, body) => name.to_string(),
             Some(Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) => {
-                return Err(err(Code::E0575, "s.spawn: the task must be a top-level function (like `spawn`), with its arguments after it: `s.spawn(f, x)`"))
+                return Err(err(Code::E0575, "s.spawn: the task must be a top-level function of the main program (like `spawn`), with its arguments after it: `s.spawn(f, x)`"))
             }
             _ => return Err(err(Code::E0533, "s.spawn expects a function and its arguments, e.g. `s.spawn(f, x)` (not a call: `s.spawn(f(x))` runs `f` first)")),
         };
@@ -1050,7 +1070,7 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             // Mandada parar antes de começar (o scope já falhou): não chega a correr.
             if let Some(g) = &end {
                 if let Some(why) = g.ctx.stop_point() {
-                    *g.end.result() = Some(TaskResult { ok: false, value: OwnedValue::Str(stopped_err(why)) });
+                    *g.end.result() = Some(TaskResult { ok: false, value: OwnedValue::Str(stopped_err(why)), stopped: true });
                     clear_exec();
                     return;
                 }
@@ -1059,7 +1079,7 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             // (nunca mascarado por um deadlock a jusante — pilar).
             let env = build_env(&program, base.as_deref(), crate::env::Origin::Task);
             if let Ok(env) = &env {
-                run_task(&sched, env, &name, owned, end.as_ref().map(|g| &*g.end));
+                run_task(&sched, env, &name, owned, end.as_ref());
                 teardown_env(env, &program);
             }
             if let Err(e) = env {
@@ -1091,6 +1111,14 @@ pub fn in_scheduler() -> bool {
 /// tarefa nova consegue resolver (constrói o seu próprio env a partir do programa).
 pub fn is_top_level_fn(name: &str) -> bool {
     current_exec().is_some_and(|x| x.program.functions.iter().any(|f| f.name == name))
+}
+
+/// Como [`is_top_level_fn`], para a função em si: a de um módulo pode ter o mesmo nome que uma do
+/// programa, e a tarefa correria a outra.
+fn is_program_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
+    current_exec().is_some_and(|x| {
+        x.program.functions.iter().rfind(|f| f.name == name).is_some_and(|f| Arc::ptr_eq(&f.body, body))
+    })
 }
 
 /// `true` quando a `main` já terminou: o processo está a sair e as tarefas que restam são
@@ -1183,7 +1211,7 @@ fn teardown_env(env: &Env, _program: &Program) {
 
 /// Corre a função `name` de uma tarefa `spawn` e reporta (sem engolir) a falha: a quem tem o
 /// handle, se houver (`end`), ou em stderr.
-fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, end: Option<&TaskEnd>) {
+fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, end: Option<&EndGuard>) {
     let Some(f) = crate::lookup(env, name) else {
         eprintln!("error in spawned `{name}`: function not found at run");
         sched.record_failure();
@@ -1207,11 +1235,10 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, en
                 msg => (false, Ok(OwnedValue::Str(msg))),
             },
         };
-        *end.result() = Some(match value {
-            Ok(value) => TaskResult { ok, value },
-            // O resultado atravessa por cópia, como uma mensagem; se não puder, é esse o erro.
-            Err(e) => TaskResult { ok: false, value: OwnedValue::Str(e) },
-        });
+        // O resultado atravessa por cópia, como uma mensagem; se não puder, é esse o erro.
+        let (ok, value) = value.map_or_else(|e| (false, OwnedValue::Str(e)), |v| (ok, v));
+        let stopped = !ok && matches!(&value, OwnedValue::Str(m) if is_stop(&end.ctx, m));
+        *end.end.result() = Some(TaskResult { ok, value, stopped });
         return;
     }
     match r {
