@@ -14,6 +14,7 @@ pub(crate) mod fp;
 pub(crate) mod http_serve;
 pub mod modules;
 pub mod parallel;
+mod pprof;
 pub mod profile;
 pub mod queue;
 pub mod sched;

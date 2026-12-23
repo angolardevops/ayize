@@ -137,8 +137,9 @@ Arguments:
 Options:
       --jit   Tenta o backend compilado (JIT LLVM) para o subset numérico; cai no
               interpretador se o programa estiver fora do subset. (Requer build `--features jit`.)
-      --profile[=<SAIDA>]  Mede onde o programa gasta o tempo e escreve as pilhas no formato
-                           folded stacks (omissão: perfil.folded)
+      --profile[=<SAIDA>]  Mede onde o programa gasta o tempo e escreve as pilhas em SAIDA
+                           (omissão: perfil.folded, ou perfil.pb com pprof)
+      --profile-format <FORMATO>  `folded` (omissão) ou `pprof`
       --profile-hz <HZ>    Amostras por segundo do `--profile` (omissão: 100, de 1 a 1000)
   -h, --help  Print help
 ```
@@ -176,6 +177,14 @@ profile: 231 samples at 100 Hz → perfil.folded
 $ cat perfil.folded
 main;carrega 12
 main;processa;parse 219
+```
+
+Com `--profile-format=pprof`, o ficheiro é o que o `go tool pprof` lê, com as mesmas pilhas:
+
+```console
+$ ayize run --profile --profile-format=pprof app.az
+profile: 231 samples at 100 Hz → perfil.pb
+$ go tool pprof -top perfil.pb           # ou -http=:8080, para o ver no browser
 ```
 
 Conta o tempo em que cada tarefa corre, não o que passa parada (canais, `sleep`, I/O). O ficheiro é

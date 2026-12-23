@@ -31,10 +31,20 @@ pub(crate) const UNSEEN: u64 = u64::MAX;
 /// uma recursão com 10 000 níveis dava uma linha de dezenas de KB por amostra, e todas distintas.
 const DEEP_END: usize = 100;
 
+/// O formato do ficheiro do perfil.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    /// *Folded stacks*: uma linha por pilha (`flamegraph.pl`, `inferno`, speedscope).
+    Folded,
+    /// O protobuf do `go tool pprof`.
+    Pprof,
+}
+
 struct Session {
     out: std::fs::File,
     path: PathBuf,
     hz: u32,
+    format: Format,
     /// Pilha em *folded stacks* → tiques. `BTreeMap`: a saída sai ordenada.
     stacks: BTreeMap<String, u64>,
 }
@@ -47,7 +57,7 @@ fn session() -> std::sync::MutexGuard<'static, Option<Session>> {
 
 /// Liga o perfil, `hz` amostras por segundo. Cria já o ficheiro, para um caminho impossível falhar
 /// antes de o programa correr e não depois.
-pub fn start(path: &Path, hz: u32) -> io::Result<()> {
+pub fn start(path: &Path, hz: u32, format: Format) -> io::Result<()> {
     let hz = hz.max(1);
     let out = std::fs::File::create(path)?;
     let t0 = Instant::now();
@@ -56,7 +66,7 @@ pub fn start(path: &Path, hz: u32) -> io::Result<()> {
         // Pelo tempo decorrido e não pelo número de voltas: um `sleep` que se atrasa não perde tiques.
         TICKS.store((t0.elapsed().as_secs_f64() * f64::from(hz)) as u64, Ordering::Relaxed);
     })?;
-    *session() = Some(Session { out, path: path.to_path_buf(), hz, stacks: BTreeMap::new() });
+    *session() = Some(Session { out, path: path.to_path_buf(), hz, format, stacks: BTreeMap::new() });
     Ok(())
 }
 
@@ -72,13 +82,13 @@ pub struct Summary {
 pub fn finish() -> Option<io::Result<Summary>> {
     flush();
     let s = session().take()?;
-    let mut text = String::new();
-    for (stack, n) in &s.stacks {
-        text.push_str(&format!("{stack} {n}\n"));
-    }
+    let bytes = match s.format {
+        Format::Folded => s.stacks.iter().map(|(stack, n)| format!("{stack} {n}\n")).collect::<String>().into_bytes(),
+        Format::Pprof => crate::pprof::encode(&s.stacks, s.hz),
+    };
     let samples = s.stacks.values().sum();
     let Session { mut out, path, hz, .. } = s;
-    Some(out.write_all(text.as_bytes()).map(|()| Summary { path, samples, hz }))
+    Some(out.write_all(&bytes).map(|()| Summary { path, samples, hz }))
 }
 
 /// Atribui à pilha actual os tiques desde a última vez que a tarefa olhou. Chama-se ANTES de a pilha
