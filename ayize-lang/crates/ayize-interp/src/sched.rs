@@ -153,6 +153,11 @@ enum Wait {
     External,
 }
 
+/// Sentinela para "ninguém detém o token": todas as tarefas estão terminadas ou
+/// bloqueadas em recursos externos — a primeira a voltar de [`Wait::External`]
+/// agarra o token em [`Scheduler::end_external_wait`].
+const NOBODY: usize = usize::MAX;
+
 /// Porque é que uma tarefa tem de parar (AEP-0030 F3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -191,11 +196,6 @@ pub enum EndWait {
     Stopped(Stop),
     Shutdown,
 }
-
-/// Sentinela para "ninguém detém o token": todas as tarefas estão terminadas ou
-/// bloqueadas em recursos externos — a primeira a voltar de [`Wait::External`]
-/// agarra o token em [`Scheduler::end_external_wait`].
-const NOBODY: usize = usize::MAX;
 
 /// A "forma" de uma operação de `select`, para avaliar prontidão (sem o valor).
 #[derive(Clone, PartialEq)]
@@ -1073,7 +1073,7 @@ impl Scheduler {
     }
 
     /// Cria uma tarefa (OS-thread que espera pelo token antes de correr).
-    /// Devolve o id da tarefa, que só começa a correr quando quem a cria ceder o token.
+    /// Cria uma tarefa e devolve o id dela. Só começa a correr quando quem a cria ceder o token.
     pub fn spawn<F>(sched: &Arc<Scheduler>, f: F) -> Result<usize, String>
     where
         F: FnOnce(Ctx) + Send + 'static,

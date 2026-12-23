@@ -684,14 +684,14 @@ fn aborted() -> Result<(), String> {
 /// O erro que uma tarefa mandada parar recebe no ponto de troca seguinte.
 fn stopped_err(why: Stop) -> String {
     match why {
-        Stop::Cancelled => err(Code::E0585, "task cancelled"),
-        Stop::Deadline => err(Code::E0586, "deadline exceeded"),
+        Stop::Cancelled => err(Code::E0586, "task cancelled"),
+        Stop::Deadline => err(Code::E0587, "deadline exceeded"),
     }
 }
 
 /// `msg` é o erro de uma tarefa mandada parar? Parar a pedido não é uma falha.
 fn is_stop(msg: &str) -> bool {
-    [Code::E0585, Code::E0586].iter().any(|c| msg.contains(c.as_str()))
+    [Code::E0586, Code::E0587].iter().any(|c| msg.contains(c.as_str()))
 }
 
 fn deadlock() -> String {
@@ -1029,6 +1029,7 @@ pub fn sleep(d: std::time::Duration) -> Result<(), String> {
 fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<(), String> {
     let owned: Vec<OwnedValue> = args.iter().map(to_owned).collect::<Result<_, _>>()?;
     let name = fn_name.to_string();
+    let handle = end.clone();
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
@@ -1041,7 +1042,6 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             return Err(format!("{}: unknown function `{name}` in spawn (spawn needs a top-level function)", Code::E0575.as_str()
             ));
         }
-        let handle = end.clone();
         let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
             let end = end.map(|end| EndGuard { ctx: child.clone(), end });
@@ -1141,8 +1141,8 @@ where
                 }
             }
             clear_exec();
-        })
-        .map(drop)
+        })?;
+        Ok(())
     })?
 }
 

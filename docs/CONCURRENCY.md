@@ -116,7 +116,7 @@ fn main() {
 
     // desiste ao fim de 50 ms
     print(task.scope(fn(s) => s.spawn(busca, "lenta", 60.0).wait()?, timeout: 0.05))
-                                          // Err(E0586: deadline exceeded)
+                                          // Err(E0587: deadline exceeded)
 }
 ```
 

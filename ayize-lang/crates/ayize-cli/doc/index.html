@@ -848,13 +848,13 @@ fn main() {
 
     // desiste ao fim de 50 ms
     print(task.scope(fn(s) => s.spawn(busca, "lenta", 60.0).wait()?, timeout: 0.05))
-                                          // Err(E0586: deadline exceeded)
+                                          // Err(E0587: deadline exceeded)
 }</code></pre>
 <p>Se nada falhar, o resultado é o do bloco: <code>Ok(valor)</code>, ou o <code>Result</code> que ele devolver. Um
 erro de execução no próprio bloco sobe como erro, depois de as tarefas acabarem. Só o primeiro erro é
 devolvido; os das outras tarefas perdem-se.</p>
 <p><strong>Parar uma tarefa.</strong> <code>t.cancel()</code> pede a uma tarefa que pare, e o <code>t.wait()</code>
-dela dá um <code>Err</code> com <code>E0585</code>. É um pedido: a tarefa recebe um erro na próxima vez que usar um
+dela dá um <code>Err</code> com <code>E0586</code>. É um pedido: a tarefa recebe um erro na próxima vez que usar um
 canal, um <code>select</code>, um <code>wait</code>, uma <code>queue</code> ou um <code>time.sleep</code>, mesmo que já
 esteja lá parada, e os <code>defer</code> correm. Um ciclo que não faz nada disso também pára. Num
 <code>defer</code>, podes ainda usar um canal desde que a operação não espere. O que <strong>não</strong> pára a
@@ -3484,8 +3484,8 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
-  <tr><td><code>E0585</code></td><td>a tarefa foi cancelada: <code>t.cancel()</code>, ou o <a href="#task-scope"><code>task.scope</code></a> dela parou</td></tr>
-  <tr><td><code>E0586</code></td><td>o prazo de um <code>task.scope</code> passou</td></tr>
+  <tr><td><code>E0586</code></td><td>a tarefa foi cancelada: <code>t.cancel()</code>, ou o <a href="#task-scope"><code>task.scope</code></a> dela parou</td></tr>
+  <tr><td><code>E0587</code></td><td>o prazo de um <code>task.scope</code> passou</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
   <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>

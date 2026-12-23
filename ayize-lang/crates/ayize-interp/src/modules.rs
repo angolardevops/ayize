@@ -21,8 +21,8 @@ pub const MODULE_NAMES: &[&str] = &[
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
-    "stats", "task", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
-    "agent",
+    "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
+    "agent", "task",
     // Test framework
     "test", "fuzz", "e2e",
 ];
@@ -65,8 +65,8 @@ pub fn load_module(name: &str) -> Option<Value> {
         // AEP-0032 F2: o colector de ciclos e as estatísticas de memória. O AEP-0033 junta a
         // `runtime.stats()` as chaves das tarefas.
         "runtime" => Some(module("runtime", &[("gc", runtime_gc), ("stats", runtime_stats)])),
-        "task" => Some(module("task", &[("scope", task_scope)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
+        "task" => Some(module("task", &[("scope", task_scope)])),
         "context" => Some(module(
             "context",
             &[("background", ctx_background), ("with_timeout", ctx_with_timeout), ("with_signal", ctx_with_signal)],
