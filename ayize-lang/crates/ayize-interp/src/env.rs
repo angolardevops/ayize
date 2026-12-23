@@ -391,7 +391,7 @@ pub fn lookup(env: &Env, name: &str) -> Option<Value> {
 pub fn assign(env: &Env, name: Name, v: Value) -> bool {
     let mut scope = env.borrow_mut();
     if let Some(slot) = scope.vars.get_mut(name) {
-        let track = crate::gc::tracks(&v); // `x = <contentor>` pode fechar um ciclo
+        let track = crate::gc::tracks_env(env, &v); // `x = <contentor>` pode fechar um ciclo
         let old = std::mem::replace(slot, v);
         // Solta o empréstimo antes de largar o valor antigo: o fim dele pode correr código que lê o escopo.
         drop(scope);
