@@ -613,10 +613,7 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
         // num helper `#[inline(never)]` para não engordar o frame de `eval_expr` (a
         // recursão profunda do interpretador depende de frames pequenos — ver H2).
         Expr::Go(e) => eval_go(e, env),
-        Expr::Spawn(e) => {
-            let (name, argv) = spawn_target(e, env)?;
-            crate::conc::spawn_task(&name, &argv).map_err(native_err)
-        }
+        Expr::Spawn(e) => eval_spawn(e, env),
         // `if`/`match` como expressões (produzem valor).
         Expr::If { cond, then_block, else_block } => {
             eval_if_value(cond, then_block, else_block, env)
@@ -2767,11 +2764,19 @@ fn eval_block_value(block: &Block, env: &Env) -> EvalResult<Value> {
             eval_if_value(cond, then_block, else_block, &scope)
         }
         Stmt::Match { scrutinee, arms } => eval_match_value(scrutinee, arms, &scope),
+        // Um `spawn` na cauda é o valor do ramo: a `Task`, como em `let t = spawn f()`.
+        Stmt::Spawn(e) => eval_spawn(e, &scope),
         other => match exec_stmt(other, &scope)? {
             None => Ok(Value::Nil),
             Some(_) => Err(rt(Code::E0580, EXPR_FLOW)),
         },
     }
+}
+
+/// `spawn f(args)` como valor: lança a tarefa e devolve a `Task`.
+fn eval_spawn(e: &Expr, env: &Env) -> EvalResult<Value> {
+    let (name, argv) = spawn_target(e, env)?;
+    crate::conc::spawn_task(&name, &argv).map_err(native_err)
 }
 
 /// Avalia um `if` como expressão (valor do ramo, ou `nil` sem `else`). Partilhado
