@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::codes::{err, Code};
+use crate::gc::Edge;
 use crate::value::{type_name, NativeClosure, Value};
 
 // ── Iter ────────────────────────────────────────────────────────────────────
@@ -562,6 +563,29 @@ pub(crate) fn iter_method(
     }
 }
 
+impl IterObj {
+    /// Para o colector de ciclos: as arestas deste iterador. `false` se está a ser avançado agora.
+    pub(crate) fn gc_visit(&self, g: &mut dyn FnMut(Edge<'_>)) -> bool {
+        let Ok(node) = self.node.try_borrow() else { return false };
+        match &*node {
+            Node::Items { items, .. } => items.iter().for_each(|v| g(Edge::Val(v))),
+            // A fonte nativa é opaca: o que o seu `pull` prenda fica retido.
+            Node::Count { .. } | Node::Range { .. } | Node::Source { .. } => {}
+            Node::Repeat { value, .. } => g(Edge::Val(value)),
+            Node::Map { up, f } | Node::Filter { up, f } | Node::TakeWhile { up, f, .. } => {
+                g(Edge::Holder(up.clone()));
+                g(Edge::Val(f));
+            }
+            Node::Take { up, .. } | Node::Skip { up, .. } | Node::Enumerate { up, .. } => g(Edge::Holder(up.clone())),
+            Node::Zip { a, b } | Node::Chain { a, b } => {
+                g(Edge::Holder(a.clone()));
+                g(Edge::Holder(b.clone()));
+            }
+        }
+        true
+    }
+}
+
 /// O próximo elemento de um `Iter` para o `for x in it` (puxado a cada volta).
 pub(crate) fn for_next(data: &Rc<dyn std::any::Any>) -> Result<Option<Value>, String> {
     match data.clone().downcast::<IterObj>() {
@@ -572,9 +596,15 @@ pub(crate) fn for_next(data: &Rc<dyn std::any::Any>) -> Result<Option<Value>, St
 
 // ── func ────────────────────────────────────────────────────────────────────
 
-fn native_closure(thunk: impl Fn(&[Value]) -> Result<Value, String> + 'static) -> Value {
+/// Uma closure nativa sobre os valores `held`; `f(held, args)` é o corpo. Os valores ficam num
+/// `Rc` partilhado com o colector de ciclos (ver `NativeClosure::held`). `f` é um `fn` simples de
+/// propósito: não pode prender outros `Value`s às escondidas.
+fn native_closure(held: Vec<Value>, f: fn(&[Value], &[Value]) -> Result<Value, String>) -> Value {
+    let held = Rc::new(held);
+    let inner = held.clone();
     Value::NativeClosure(Rc::new(NativeClosure {
-        thunk: Box::new(thunk),
+        thunk: Box::new(move |args| f(&inner, args)),
+        held: Some(held),
         // 0 = não atravessa para outra thread (`parallel`): fecha sobre `Value`s com `Rc`.
         fn_ptr: 0,
         captures: Vec::new(),
@@ -595,7 +625,7 @@ pub(crate) fn func_compose(args: &[Value]) -> Result<Value, String> {
         .iter()
         .map(|f| callable(Some(f), "func.compose"))
         .collect::<Result<_, _>>()?;
-    Ok(native_closure(move |call_args: &[Value]| {
+    Ok(native_closure(fs, |fs, call_args| {
         let mut it = fs.iter().rev();
         // `fs` não é vazio (validado acima); a mais interior recebe todos os argumentos.
         let Some(inner) = it.next() else {
@@ -617,15 +647,22 @@ pub(crate) fn func_partial(args: &[Value]) -> Result<Value, String> {
         [rest @ .., Value::KwArgs(kw)] => (rest.to_vec(), kw.as_ref().clone()),
         rest => (rest.to_vec(), Vec::new()),
     };
-    Ok(native_closure(move |call_args: &[Value]| {
+    // `held` = [f, fixados..., KwArgs(nomeados fixados)], sempre com os dois extremos.
+    let mut held = vec![f];
+    held.extend(fixed);
+    held.push(Value::KwArgs(Rc::new(fixed_kw)));
+    Ok(native_closure(held, |held, call_args| {
+        let [f, fixed @ .., Value::KwArgs(fixed_kw)] = held else {
+            return Err("E0500: internal error: malformed `func.partial` closure".to_string());
+        };
         let (pos, call_kw): (&[Value], Vec<(String, Value)>) = match call_args {
             [rest @ .., Value::KwArgs(kw)] => (rest, kw.as_ref().clone()),
             rest => (rest, Vec::new()),
         };
-        let mut all: Vec<Value> = fixed.clone();
+        let mut all: Vec<Value> = fixed.to_vec();
         all.extend(pos.iter().cloned());
         // kwargs: os fixados primeiro, pela ordem; os da chamada substituem os homónimos.
-        let mut kw: Vec<(String, Value)> = fixed_kw.clone();
+        let mut kw: Vec<(String, Value)> = fixed_kw.as_ref().clone();
         for (k, v) in call_kw {
             match kw.iter_mut().find(|(name, _)| *name == k) {
                 Some(slot) => slot.1 = v,
@@ -635,7 +672,7 @@ pub(crate) fn func_partial(args: &[Value]) -> Result<Value, String> {
         if !kw.is_empty() {
             all.push(Value::KwArgs(Rc::new(kw)));
         }
-        call(&f, all)
+        call(f, all)
     }))
 }
 

@@ -816,6 +816,7 @@ pub(crate) fn define_program_into(
         fn_ptr: 0, // não-snapshotável: a reflexão vive na thread do programa
         captures: Vec::new(),
         arity: 1,
+        held: None,
     });
     env.borrow_mut().define("reflect", Value::NativeClosure(ncl.clone()));
     env.borrow_mut().define("__reflect__", Value::NativeClosure(ncl));

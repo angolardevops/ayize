@@ -8045,6 +8045,31 @@ struct AgentTool {
     func: Value,
 }
 
+/// Os objectos deste módulo que guardam `Value`s, para o colector de ciclos: uma ferramenta de
+/// agente prende a closure do utilizador, tal como um `let f = fn…`. Nenhum muda depois de
+/// construído, por isso contam como arestas mas nunca fecham um ciclo sozinhos.
+pub(crate) fn gc_holds_values(d: &dyn std::any::Any) -> bool {
+    d.is::<AgentTool>() || d.is::<AyizeAgent>() || d.is::<AyizeDataset>() || d.is::<AyizeGen>()
+}
+
+/// Visita os `Value`s de um objecto [`gc_holds_values`]. `false` se não se pode ler agora.
+pub(crate) fn gc_visit(d: &dyn std::any::Any, f: &mut dyn FnMut(&Value)) -> bool {
+    if let Some(t) = d.downcast_ref::<AgentTool>() {
+        f(&t.func);
+    } else if let Some(a) = d.downcast_ref::<AyizeAgent>() {
+        a.tools.iter().for_each(f);
+    } else if let Some(ds) = d.downcast_ref::<AyizeDataset>() {
+        let Ok(items) = ds.items.try_borrow() else { return false };
+        items.iter().for_each(f);
+    } else if let Some(gen) = d.downcast_ref::<AyizeGen>() {
+        gen.choices.iter().for_each(&mut *f);
+        gen.inner.iter().chain(&gen.inner2).for_each(|v| f(v));
+    } else {
+        return false;
+    }
+    true
+}
+
 /// Um agente: prompt de sistema + ferramentas registadas.
 struct AyizeAgent {
     system: String,

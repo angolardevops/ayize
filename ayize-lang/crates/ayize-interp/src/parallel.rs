@@ -214,6 +214,8 @@ fn run_chunk(sf: &SendValue, chunk: &[SendValue]) -> Vec<Result<SendValue, Strin
             Err(c) => out.push(Err(c.into_message())),
         }
     }
+    // A thread vai morrer e leva o registo do colector: o que resta recolhe-se agora.
+    crate::gc::collect_at_task_end();
     out
 }
 
@@ -433,7 +435,9 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             // Reconstrói um scope partilhado com os dados + TODAS as funções nomeadas
             // alcançáveis. Como as funções partilham este scope (que as contém por nome),
             // a recursão e a recursão mútua resolvem-se (tie-the-knot).
-            let scope = env::global();
+            // Filho de um global vazio, e não ele próprio um global: esse o colector de ciclos dá
+            // por vivo, e o ciclo escopo → função → escopo fugia em cada elemento do `map`.
+            let scope = env::child(&env::global());
             for (k, val) in data {
                 scope.borrow_mut().define(k, from_send(val));
             }
@@ -445,6 +449,9 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                     env: scope.clone(),
                 };
                 scope.borrow_mut().define(k, c);
+            }
+            if !defs.is_empty() && crate::gc::enabled() {
+                crate::gc::note_env(&scope);
             }
             Value::Closure {
                 name: Rc::from(name.as_str()),
@@ -479,6 +486,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                 fn_ptr: fp,
                 captures: caps,
                 arity: ar,
+                held: None,
             }))
         }
     }
@@ -605,10 +613,12 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
         .stack_size(crate::eval::EVAL_STACK)
         .spawn(move || -> Result<SendValue, String> {
             let func = from_send(&sf);
-            match crate::eval::call(func, vec![]) {
+            let r = match crate::eval::call(func, vec![]) {
                 Ok(v) => to_send(&v).map_err(|m| with_ctx("go: the task's result ", m)),
                 Err(c) => Err(c.into_message()),
-            }
+            };
+            crate::gc::collect_at_task_end();
+            r
         })
         .map_err(|e| format!("go: cannot create the task's thread: {}", crate::sched::thread_spawn_failure(&e)))?;
     let mut t = tlock();
@@ -1067,6 +1077,7 @@ mod tests {
             fn_ptr: 1, // ≠ 0 ⇒ snapshotável (atravessa para uma worker)
             captures: Vec::new(),
             arity,
+            held: None,
         }))
     }
 

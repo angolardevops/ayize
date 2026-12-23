@@ -444,6 +444,11 @@ pub struct NativeClosure {
     /// de invocar — senão uma lambda de aridade ≠ a esperada lê um parâmetro não passado (UB /
     /// null-deref), exatamente o que o `thunk` same-thread já evita. Ver `ayize_rt_closure_arity`.
     pub arity: i64,
+    /// Os `Value`s que o `thunk` prende (`func.compose`/`partial`), partilhados com ele por este
+    /// mesmo `Rc`: exactamente DOIS donos, este campo e o thunk. É assim que o colector de ciclos
+    /// ([`crate::gc`]) vê através de um `dyn Fn`. `None` se o thunk não prende nenhum ou se o que
+    /// prende é opaco (o ambiente nativo do AOT).
+    pub held: Option<Rc<Vec<Value>>>,
 }
 
 /// O tipo do thunk de um [`NativeClosure`]: um `Fn` que mapeia os `Value` args para um `Value`
