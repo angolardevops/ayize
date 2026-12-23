@@ -208,6 +208,8 @@ fn check_all(prog: &Program) -> Vec<TypeDiag> {
         }
     }
 
+    env.share_globals();
+
     // 2) percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
     //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
     //    `a @ b` com formas anotadas incompatíveis falha em compile time.
