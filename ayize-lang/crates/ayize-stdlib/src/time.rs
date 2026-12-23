@@ -105,12 +105,17 @@ pub fn unix_millis() -> u128 {
 /// negativo, NaN, infinito ou grande demais para uma `Duration` (antes: pânico em
 /// `from_secs_f64`, e negativos eram ignorados em silêncio).
 pub fn sleep(secs: f64) -> Result<(), String> {
-    let d = StdDuration::try_from_secs_f64(secs)
-        .map_err(|_| format!("time.sleep: invalid duration {secs} (must be a finite number of seconds >= 0)"))?;
+    let d = sleep_duration(secs)?;
     if !d.is_zero() {
         std::thread::sleep(d);
     }
     Ok(())
+}
+
+/// A duração de um `sleep(secs)`, validada (para quem dorme de outra maneira).
+pub fn sleep_duration(secs: f64) -> Result<StdDuration, String> {
+    StdDuration::try_from_secs_f64(secs)
+        .map_err(|_| format!("time.sleep: invalid duration {secs} (must be a finite number of seconds >= 0)"))
 }
 
 /// Decompõe um timestamp UNIX (segundos) em componentes de calendário **UTC**:

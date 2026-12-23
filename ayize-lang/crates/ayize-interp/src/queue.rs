@@ -114,6 +114,12 @@ pub(crate) fn try_pop_status(id: usize) -> PopStatus {
 /// Retira **bloqueando** até haver item. `None` se a fila for fechada e ficar vazia
 /// (sinal de fim para o consumidor).
 pub(crate) fn pop_blocking(id: usize) -> Option<SendValue> {
+    pop_until(id, None)
+}
+
+/// [`pop_blocking`] que desiste quando `stop()` for verdade. Quem faz `stop()` mudar chama a seguir
+/// [`wake_all`].
+pub(crate) fn pop_until(id: usize, stop: Option<&dyn Fn() -> bool>) -> Option<SendValue> {
     let (m, cv) = reg();
     let mut r = m.lock().unwrap_or_else(|p| p.into_inner());
     loop {
@@ -128,8 +134,19 @@ pub(crate) fn pop_blocking(id: usize) -> Option<SendValue> {
                 }
             }
         }
+        if stop.is_some_and(|stop| stop()) {
+            return None;
+        }
         r = cv.wait(r).unwrap_or_else(|p| p.into_inner());
     }
+}
+
+/// Acorda todas as esperas em filas, para reverem se têm de desistir.
+pub(crate) fn wake_all() {
+    // Com o lock: uma espera que acabou de ver `stop()` falso ainda não adormeceu, e perdia o aviso.
+    let r = lock();
+    reg().1.notify_all();
+    drop(r);
 }
 
 /// Nº de itens na fila (0 se não existir).

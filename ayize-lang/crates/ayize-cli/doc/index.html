@@ -130,6 +130,7 @@
     <a href="#log">log</a>
     <a href="#time">time</a>
     <a href="#context">context</a>
+    <a href="#task-mod">task</a>
     <a href="#regex">regex</a>
     <a href="#text">text</a>
     <a href="#collections">collections</a>
@@ -849,6 +850,49 @@ fn main() {
 <code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa cala o erro da
 tarefa; o <code>ayize check</code> avisa (<code>W0008</code>) quando ele está no mesmo bloco que o
 <code>spawn</code>.</p>
+<p id="task-scope"><strong>Um grupo de tarefas que acaba junto.</strong> <code>task.scope(fn(s) { … })</code> só
+volta quando todas as tarefas criadas com <code>s.spawn(f, x)</code> acabaram. A primeira que falhar manda parar as
+outras e o próprio bloco, e o scope devolve esse erro. Com <code>timeout: secs</code>, o fim do prazo faz o
+mesmo:</p>
+<pre><code>import task
+import time
+
+fn busca(nome, secs) {
+    time.sleep(secs)
+    return Ok("dados de ${nome}")
+}
+fn falha() { return Err("sem rede") }
+
+fn main() {
+    // espera pelas duas
+    print(task.scope(fn(s) {
+        let a = s.spawn(busca, "a", 0.01)
+        let b = s.spawn(busca, "b", 0.01)
+        return [a.wait()?, b.wait()?]
+    }))                                   // Ok([dados de a, dados de b])
+
+    // a falha de uma pára a outra: não espera 60 s
+    print(task.scope(fn(s) {
+        s.spawn(busca, "lenta", 60.0)
+        s.spawn(falha)
+    }))                                   // Err(sem rede)
+
+    // desiste ao fim de 50 ms
+    print(task.scope(fn(s) => s.spawn(busca, "lenta", 60.0).wait()?, timeout: 0.05))
+                                          // Err(E0587: deadline exceeded)
+}</code></pre>
+<p>Se nada falhar, o resultado é o do bloco: <code>Ok(valor)</code>, ou o <code>Result</code> que ele devolver. Um
+erro de execução no próprio bloco sobe como erro, depois de as tarefas acabarem. Só o primeiro erro é
+devolvido; os das outras tarefas perdem-se. O <code>s.spawn</code> só aceita funções de topo do programa
+principal: para correr uma de outro módulo, chama-a de dentro de uma função tua.</p>
+<p><strong>Parar uma tarefa.</strong> <code>t.cancel()</code> pede a uma tarefa que pare, e o <code>t.wait()</code>
+dela dá um <code>Err</code> com <code>E0586</code>. É um pedido: a tarefa recebe um erro na próxima vez que usar um
+canal, um <code>select</code>, um <code>wait</code>, uma <code>queue</code> ou um <code>time.sleep</code>, mesmo que já
+esteja lá parada, e os <code>defer</code> correm. Um ciclo que não faz nada disso também pára. Num
+<code>defer</code>, podes ainda usar um canal desde que a operação não espere. O que <strong>não</strong> pára a
+meio é o resto do I/O (rede, ficheiros, <code>os.exec</code>) e uma computação nativa longa: a tarefa só pára
+depois de acabarem, e o scope espera por ela. Na rede, dá um prazo à operação com um
+<a href="#context"><code>Context</code></a>.</p>
 <p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
 termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
@@ -2573,6 +2617,18 @@ fn main() {
     print(sw.elapsed().millis())          // ≈ 10
 }</code></pre>
 
+<!-- ───── task ───── -->
+<h3 id="task-mod" class="mod-h">task <span class="badge util">util</span></h3>
+<table>
+  <tr><th>Função</th><th>O que faz</th></tr>
+  <tr><td><code>task.scope(f, timeout: secs?)</code></td><td>chama <code>f(s)</code> e espera pelas tarefas de
+  <code>s.spawn(g, args…)</code>; devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>
+  (<a href="#task-scope">exemplo</a>)</td></tr>
+</table>
+<p><code>g</code> tem de ser uma função de topo, como no <code>spawn</code>, e vai separada dos argumentos:
+<code>s.spawn(g, x)</code>. O <code>s</code> não atravessa para outra tarefa e deixa de servir quando o scope
+acaba (<code>E0575</code>).</p>
+
 <!-- ───── context ───── -->
 <h3 id="context" class="mod-h">context <span class="badge util">util</span></h3>
 <p>Um <code>Context</code> leva um <strong>prazo</strong> e um <strong>cancelamento</strong> a quem está à
@@ -3529,6 +3585,8 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
+  <tr><td><code>E0586</code></td><td>a tarefa foi cancelada: <code>t.cancel()</code>, ou o <a href="#task-scope"><code>task.scope</code></a> dela parou</td></tr>
+  <tr><td><code>E0587</code></td><td>o prazo de um <code>task.scope</code> passou</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
   <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
