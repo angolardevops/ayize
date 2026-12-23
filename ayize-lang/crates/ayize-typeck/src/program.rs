@@ -542,7 +542,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             collect_names_expr(model, names);
             collect_names_expr(input, names);
         }
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) | Expr::Spawn(expr) => {
             collect_names_expr(expr, names)
         }
         Expr::MakeChan(cap) => {
@@ -931,7 +931,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
             assigns_expr(model, acc);
             assigns_expr(input, acc);
         }
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => assigns_expr(expr, acc),
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) | Expr::Spawn(expr) => assigns_expr(expr, acc),
         Expr::MakeChan(Some(c)) => assigns_expr(c, acc),
         Expr::Binary { left, right, .. } => {
             assigns_expr(left, acc);
@@ -1006,7 +1006,7 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
             check_match(scrutinee, arms, env, sp, out);
         }
         Expr::If { cond, .. } => scan_matches(cond, env, sp, out),
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) | Expr::Spawn(expr) => {
             scan_matches(expr, env, sp, out)
         }
         Expr::Binary { left, right, .. } => {

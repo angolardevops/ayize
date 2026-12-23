@@ -229,6 +229,9 @@ pub enum Expr {
     /// `spawn go <chamada>` — tarefa paralela (M:N, OS-thread real); devolve uma `Task`.
     /// Açúcar de linguagem que desugara para `parallel.go(fn() => <chamada>)`.
     Go(Box<Expr>),
+    /// `spawn f(args)` em posição de expressão (AEP-0030): a tarefa cooperativa do
+    /// [`Stmt::Spawn`], mas com um handle (`Task`) para esperar pelo resultado.
+    Spawn(Box<Expr>),
 
     // ── Expressões AI-nativas ─────────────────────────────────────────────────
     //

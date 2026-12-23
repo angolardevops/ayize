@@ -685,7 +685,11 @@ fn call_method_inner(
             gc_note_object(track, type_name, data);
             r
         }),
-        "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
+        // A mesma `Task` para o `spawn` (cooperativo) e o `spawn go` (thread do SO).
+        "Task" => match data.downcast_ref::<crate::conc::SpawnTask>() {
+            Some(t) => Some(t.method(method, args)),
+            None => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
+        },
         #[cfg(feature = "sql")]
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
         #[cfg(feature = "sql")]

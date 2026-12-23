@@ -1,0 +1,6 @@
+fn f() { return Err("x") }
+
+fn main() {
+    let t = spawn f()
+    t.wait()
+}
