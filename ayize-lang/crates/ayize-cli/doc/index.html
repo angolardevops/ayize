@@ -264,6 +264,7 @@ fn main() {
   <tr><th>Comando</th><th>O que faz</th></tr>
   <tr><td><code>ayize run [ficheiro]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
   <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
+  <tr><td><code>ayize run --trace</code></td><td>corre e regista o que cada tarefa fez, e à espera de quê esteve (<a href="#trace">traço</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
@@ -312,6 +313,29 @@ faz. As tarefas <code>spawn</code> da mesma função somam-se na mesma pilha, qu
 workers de <code>parallel.map</code> começam na função que correm. O ficheiro sai também quando o programa
 acaba com um erro ou com <code>os.exit</code>; um processo morto por um sinal não o escreve. Não se junta
 ao <code>--jit</code>: para código compilado usa o <code>perf</code> ou o Instruments.</p>
+
+<h3 id="trace">Porque é que uma tarefa está parada</h3>
+<p>O perfil mostra onde se gasta CPU. Para saber porque é que uma tarefa <strong>não</strong> corre,
+<code>ayize run --trace</code> regista cada mudança de tarefa e escreve <code>traco.json</code>, no formato
+<em>Chrome Trace Event</em>, para abrir no <a href="https://ui.perfetto.dev">Perfetto</a> ou em
+<code>chrome://tracing</code>:</p>
+<pre><code class="shell">ayize run --trace app.az
+# trace: 1204 events → traco.json
+ayize run --trace=lento.json app.az     # outro nome</code></pre>
+<p>Cada tarefa tem uma linha no tempo, com fatias <code>run</code> (a correr) e fatias de espera, que dizem a
+função e a linha onde parou:</p>
+<table>
+  <tr><th>Fatia</th><th>A tarefa está…</th></tr>
+  <tr><td><code>chan.recv</code>, <code>chan.send</code>, <code>select</code></td><td>à espera de um canal</td></tr>
+  <tr><td><code>queue.recv</code></td><td>à espera de uma <code>queue</code></td></tr>
+  <tr><td><code>external</code></td><td>num <code>sleep</code>, em I/O ou noutra chamada bloqueante</td></tr>
+  <tr><td><code>native</code></td><td>numa computação nativa pesada, que não impede as outras de correr</td></tr>
+  <tr><td><code>yield</code></td><td>pronta, mas cedeu a vez a outra</td></tr>
+</table>
+<p>Os instantes <code>task.spawn</code> e <code>task.end</code> marcam o início e o fim das tarefas, com o erro
+das que falharam. Para marcares partes do teu programa, usa <a href="#trace-mod"><code>trace.span</code></a>.
+O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de fora. Não se junta ao
+<code>--jit</code>.</p>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre
@@ -990,6 +1014,20 @@ fn main() {
     select {
         case v = &lt;- c:                { print(v) }
         case _ = &lt;- time.after(0.1): { print("desisti ao fim de 0.1 s") }   // é este
+    }
+}</code></pre>
+<p id="time-tick"><strong>Repetir de tempos a tempos:</strong> <code>time.tick(secs)</code> devolve um canal que recebe
+de <code>secs</code> em <code>secs</code> (no mínimo 1 ms) os segundos desde que foi criado. Se o programa se
+atrasar, os toques perdidos não se acumulam. Pára com <code>close(t)</code>, ou quando já ninguém guarda o
+canal.</p>
+<pre><code>import time
+
+fn main() {
+    let mut n = 0
+    for _t in time.tick(0.05) {
+        n = n + 1
+        print("toque ${n}")
+        if n == 3 { break }
     }
 }</code></pre>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
@@ -2604,6 +2642,8 @@ fn main() {
   <tr><td><code>time.sleep(secs: number)</code></td><td>suspende a execução</td></tr>
   <tr><td><code>time.after(secs: number | Duration) -&gt; chan</code></td><td>canal que recebe uma vez, ao fim de
   <code>secs</code>, os segundos que passaram — o timeout de um <a href="#time-after"><code>select</code></a></td></tr>
+  <tr><td><code>time.tick(secs: number | Duration) -&gt; chan</code></td><td>canal que recebe de <code>secs</code> em
+  <code>secs</code> (<a href="#time-tick">exemplo</a>)</td></tr>
   <tr><td><code>time.iso8601(unix: int) -&gt; string</code></td><td>formata como YYYY-MM-DDTHH:MM:SSZ</td></tr>
   <tr><td><code>time.civil(unix: int) -&gt; map</code></td><td>{year, month, day, hour, minute, second, weekday}</td></tr>
 </table>
@@ -2975,6 +3015,26 @@ fn main() {
 }</code></pre>
 
 <!-- ───── runtime ───── -->
+<h3 id="trace-mod" class="mod-h">trace <span class="badge util">util</span></h3>
+<p>Marca partes do programa no traço de <a href="#trace"><code>ayize run --trace</code></a>.</p>
+<table>
+  <tr><th>Função</th><th>O que faz</th></tr>
+  <tr><td><code>trace.span(nome, f, attrs: {..}?)</code></td><td>chama <code>f()</code> e devolve o que ela devolver; com <code>--trace</code>, o intervalo fica no traço, com os atributos (valores que caibam em JSON)</td></tr>
+</table>
+<pre><code>import trace
+
+fn main() {
+    let total = trace.span("somar", fn() {
+        let mut t = 0
+        for x in [1, 2, 3] { t = t + x }
+        return t
+    }, attrs: {"n": 3})
+    print(total)      // 6
+}</code></pre>
+<p>Os spans aninham-se. Um span cuja função dá um erro ou devolve <code>Err</code> fica marcado com
+<code>failed</code>; um que ainda esteja aberto quando o programa acaba (por um <code>os.exit</code>, ou numa
+tarefa abandonada), com <code>unfinished</code>. Sem <code>--trace</code>, <code>trace.span</code> só chama a função.</p>
+
 <h3 id="runtime" class="mod-h">runtime <span class="badge util">util</span></h3>
 <p>A memória da Ayize é libertada por contagem de referências: um valor acíclico desaparece no
 instante em que deixa de ser usado. Um <strong>ciclo</strong> (uma lista que se contém, dois nós que
@@ -2996,6 +3056,7 @@ até ao fim do processo).</p>
   <tr><td><code>cpu_seconds</code></td><td><code>process_cpu_seconds_total</code></td><td>CPU gasto pelo processo, utilizador e sistema (<code>nil</code> no Windows)</td></tr>
   <tr><td><code>live_bytes</code></td><td><code>ayize_live_bytes</code></td><td>bytes alocados agora</td></tr>
   <tr><td><code>peak_bytes</code></td><td><code>ayize_peak_bytes</code></td><td>o máximo de bytes alocados desde o arranque</td></tr>
+  <tr><td><code>limit_bytes</code></td><td><code>ayize_limit_bytes</code></td><td>o limite de memória (<code>nil</code> se não há)</td></tr>
   <tr><td><code>gc_runs</code></td><td><code>ayize_gc_runs_total</code></td><td>recolhas do colector de ciclos</td></tr>
   <tr><td><code>gc_freed</code></td><td><code>ayize_gc_freed_total</code></td><td>contentores que o colector libertou</td></tr>
 </table>
@@ -3014,6 +3075,22 @@ fn app(req) {
 fn main() {
     http.serve("127.0.0.1:8080", app)?      // curl http://127.0.0.1:8080/metrics
 }</code></pre>
+<h4 id="memlimit">Limite de memória: <code>AYIZE_MEMLIMIT</code></h4>
+<p>Por omissão um programa usa a memória que o sistema lhe der. Num contentor com um tecto, passá-lo
+significa ser morto sem explicação. Com <code>AYIZE_MEMLIMIT</code> a uns três quartos desse tecto, o
+programa acaba com o erro <code>E0585</code>, que diz onde estava:</p>
+<pre><code class="shell">AYIZE_MEMLIMIT=512MiB ayize run app.az     # também 2GiB, 2GB, ou um número de bytes</code></pre>
+<ul>
+  <li>Acima de 90 % do limite, o colector de ciclos corre antes de desistir.</li>
+  <li>O limite verifica-se antes de cada statement, e em cada volta de uma lista por compreensão. O erro traz o traceback e os <code>defer</code>
+  correm; numa tarefa <code>spawn</code>, falha essa tarefa e as outras continuam.</li>
+  <li>Uma única operação nativa (ler um ficheiro enorme) que passe o limite em mais de um oitavo, ou em
+  16 MiB se for maior, termina logo o processo com o mesmo código e a lista das funções. Aí os
+  <code>defer</code> não correm.</li>
+  <li>Contam os bytes que a Ayize aloca. Não contam as stacks das tarefas nem a memória da GPU, e
+  uma operação nativa pode passar o limite na medida do ponto anterior: é para isso a folga em relação ao
+  tecto do contentor.</li>
+</ul>
 <p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
 contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha
 teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua imediata e
@@ -3585,6 +3662,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
+  <tr><td><code>E0585</code></td><td>o programa passou o <a href="#memlimit">limite de memória</a> (<code>AYIZE_MEMLIMIT</code>)</td></tr>
   <tr><td><code>E0586</code></td><td>a tarefa foi cancelada: <code>t.cancel()</code>, ou o <a href="#task-scope"><code>task.scope</code></a> dela parou</td></tr>
   <tr><td><code>E0587</code></td><td>o prazo de um <code>task.scope</code> passou</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>

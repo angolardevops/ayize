@@ -3,7 +3,17 @@
 //!
 //! PORQUÊ um alocador: é a única fonte exacta e portável dos bytes que o programa tem agora
 //! (o RSS do SO inclui páginas que o alocador já devolveu e não conta as que ainda não tocou).
-//! Também é a base do `AYIZE_MEMLIMIT` da F4.
+//!
+//! O **limite de memória** (`AYIZE_MEMLIMIT`, F4) usa a mesma contagem, em duas camadas:
+//!
+//! 1. [`check`], que o avaliador chama antes de cada statement. Passar o limite é um erro normal
+//!    (E0585), com traceback e com os `defer` a correr.
+//! 2. O alocador, para uma operação nativa que sozinha passe o limite por muito, sem statements
+//!    pelo meio (ler um ficheiro enorme). Não há por onde devolver um erro, e desenrolar a stack a
+//!    partir de um alocador é comportamento indefinido: escreve o E0585 e termina o processo.
+//!
+//! A folga entre as duas ([`slack`]) existe para a primeira ter vez: sem ela, era sempre uma
+//! alocação a passar o limite e o programa nunca via o erro com traceback.
 //!
 //! Só conta quando o binário o instala como `#[global_allocator]` (o `ayize` fá-lo) e chama
 //! [`mark_installed`]. Uma biblioteca que embebe o interpretador sem o instalar vê `nil` nas
@@ -13,11 +23,24 @@
 //! que só passa a `fetch_max` quando o pico sobe). Medido no A/B da F2 (AEP-0032).
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use crate::codes::Code;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 static PEAK: AtomicIsize = AtomicIsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// `LIMIT` sem limite. Também o valor de `HARD`.
+const NONE: isize = isize::MAX;
+/// O limite pedido, e o tecto que o alocador impõe (`LIMIT` + [`slack`]).
+static LIMIT: AtomicIsize = AtomicIsize::new(NONE);
+static HARD: AtomicIsize = AtomicIsize::new(NONE);
+/// Os bytes vivos depois da última recolha pedida pelo limite.
+static AFTER_GC: AtomicIsize = AtomicIsize::new(0);
+/// O limite foi passado e o erro já foi dado, sem que a memória tenha descido entretanto.
+static EXCEEDED: AtomicBool = AtomicBool::new(false);
+/// O processo está a terminar por falta de memória: as alocações da mensagem passam.
+static DYING: AtomicBool = AtomicBool::new(false);
 
 /// O alocador do sistema com contagem de bytes vivos e do pico.
 pub struct Counting;
@@ -34,6 +57,7 @@ fn grow(n: isize) {
 // subtrai os tamanhos em contadores atómicos, sem alocar nem tocar na memória devolvida.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        guard(l.size());
         // SAFETY: o contrato de `GlobalAlloc::alloc` é o do chamador, passado tal e qual.
         let p = unsafe { System.alloc(l) };
         if !p.is_null() {
@@ -42,6 +66,7 @@ unsafe impl GlobalAlloc for Counting {
         p
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        guard(l.size());
         // SAFETY: como em `alloc`.
         let p = unsafe { System.alloc_zeroed(l) };
         if !p.is_null() {
@@ -55,6 +80,7 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+        guard(n.saturating_sub(l.size()));
         // SAFETY: o contrato de `GlobalAlloc::realloc` é o do chamador, passado tal e qual.
         let q = unsafe { System.realloc(p, l, n) };
         if !q.is_null() {
@@ -62,6 +88,146 @@ unsafe impl GlobalAlloc for Counting {
         }
         q
     }
+}
+
+/// A segunda camada do limite: `n` bytes a mais passam o tecto? Sem limite, é a leitura de um
+/// atómico que nunca muda.
+#[inline]
+fn guard(n: usize) {
+    let hard = HARD.load(Ordering::Relaxed);
+    if hard != NONE && LIVE.load(Ordering::Relaxed).saturating_add_unsigned(n) > hard {
+        refuse(n);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn refuse(n: usize) {
+    if DYING.swap(true, Ordering::Relaxed) {
+        return; // a própria mensagem, ou outra thread enquanto o processo termina
+    }
+    eprintln!("error: [{}] {}", Code::E0585.as_str(), exceeded_msg(Some(n)));
+    for (name, line) in crate::task_ctx::frames_if_readable() {
+        eprintln!("  in {name}, line {line}");
+    }
+    std::process::exit(1);
+}
+
+fn exceeded_msg(asked: Option<usize>) -> String {
+    let limit = human(LIMIT.load(Ordering::Relaxed));
+    let live = human(LIVE.load(Ordering::Relaxed));
+    match asked {
+        Some(n) => format!(
+            "memory limit exceeded: one operation asked for {} more with {live} in use, limit {limit} (AYIZE_MEMLIMIT)",
+            human(isize::try_from(n).unwrap_or(NONE))
+        ),
+        None => format!("memory limit exceeded: {live} in use, limit {limit} (AYIZE_MEMLIMIT)"),
+    }
+}
+
+fn human(n: isize) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    let mut x = n as f64 / 1024.0;
+    let mut u = 0;
+    while x >= 1024.0 && u + 1 < UNITS.len() {
+        x /= 1024.0;
+        u += 1;
+    }
+    format!("{x:.1} {}", UNITS[u])
+}
+
+/// Quanto uma só operação nativa pode passar o limite: um oitavo, e pelo menos 16 MiB.
+fn slack(limit: isize) -> isize {
+    (limit / 8).max(16 << 20)
+}
+
+/// Lê o `AYIZE_MEMLIMIT` e liga o limite. Um valor inválido é um erro: ignorá-lo deixava o
+/// programa sem o limite que alguém julga ter posto.
+pub fn init_limit_from_env() -> Result<(), String> {
+    match std::env::var("AYIZE_MEMLIMIT") {
+        Err(std::env::VarError::NotPresent) => Ok(()),
+        Err(e) => Err(format!("invalid AYIZE_MEMLIMIT: {e}")),
+        Ok(v) if v.trim().is_empty() => Ok(()),
+        Ok(v) => {
+            let n = parse_size(&v).ok_or_else(|| {
+                format!("invalid AYIZE_MEMLIMIT `{v}`: use a number of bytes or a size such as 512MiB, 2GiB or 2GB")
+            })?;
+            LIMIT.store(n, Ordering::Relaxed);
+            HARD.store(n.saturating_add(slack(n)), Ordering::Relaxed);
+            Ok(())
+        }
+    }
+}
+
+/// `2GiB`, `512 MB`, `1.5GiB`, `1048576`. `None` se não for um tamanho positivo.
+fn parse_size(s: &str) -> Option<isize> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let scale: f64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1.0,
+        "kib" => 1024.0,
+        "mib" => 1024f64.powi(2),
+        "gib" => 1024f64.powi(3),
+        "tib" => 1024f64.powi(4),
+        "kb" => 1e3,
+        "mb" => 1e6,
+        "gb" => 1e9,
+        "tb" => 1e12,
+        _ => return None,
+    };
+    let bytes = num.parse::<f64>().ok()? * scale;
+    (bytes >= 1.0 && bytes < NONE as f64).then_some(bytes as isize)
+}
+
+/// O limite de memória em bytes; `None` se não há.
+pub fn limit_bytes() -> Option<u64> {
+    let l = LIMIT.load(Ordering::Relaxed);
+    (l != NONE).then_some(l as u64)
+}
+
+/// A primeira camada do limite, antes de cada statement. Sem limite, é a leitura de um atómico.
+#[inline]
+pub(crate) fn check() -> Result<(), String> {
+    let limit = LIMIT.load(Ordering::Relaxed);
+    let live = LIVE.load(Ordering::Relaxed);
+    if limit == NONE {
+        return Ok(());
+    }
+    if live <= limit - limit / 10 {
+        // A memória desceu depois de um erro: a ultrapassagem seguinte é outra, e volta a ter direito a
+        // recolha e a erro. Sem isto, uma que saltasse a faixa dos 90 % só parava no alocador.
+        if EXCEEDED.load(Ordering::Relaxed) {
+            EXCEEDED.store(false, Ordering::Relaxed);
+            AFTER_GC.store(0, Ordering::Relaxed);
+        }
+        return Ok(());
+    }
+    check_near(limit, live)
+}
+
+/// Acima de 90 % do limite: tenta recolher ciclos, e só depois dá o erro.
+#[cold]
+#[inline(never)]
+fn check_near(limit: isize, live: isize) -> Result<(), String> {
+    // Uma recolha que nada libertou não se repete até a memória crescer 1/64 do limite: senão, um
+    // programa estável a 95 % recolhia em cada statement. Acima do limite repete-se, uma vez.
+    let grown = live.saturating_sub(AFTER_GC.load(Ordering::Relaxed)) > limit / 64;
+    let already = EXCEEDED.load(Ordering::Relaxed);
+    if grown || (live > limit && !already) {
+        crate::gc::collect();
+        AFTER_GC.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    if LIVE.load(Ordering::Relaxed) <= limit {
+        EXCEEDED.store(false, Ordering::Relaxed);
+        return Ok(());
+    }
+    // O erro dá-se uma vez por ultrapassagem. Os `defer` que correm por causa dele também passam
+    // aqui, e têm de poder limpar; se em vez disso continuarem a crescer, trava o alocador.
+    if EXCEEDED.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    Err(exceeded_msg(None))
 }
 
 /// Diz ao interpretador que o binário instalou [`Counting`] como alocador global.
@@ -77,4 +243,22 @@ pub fn live_bytes() -> Option<u64> {
 /// O máximo de `live_bytes` desde o arranque; `None` sem o alocador.
 pub fn peak_bytes() -> Option<u64> {
     INSTALLED.load(Ordering::Relaxed).then(|| PEAK.load(Ordering::Relaxed).max(0) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tamanhos() {
+        assert_eq!(parse_size("2GiB"), Some(2 << 30));
+        assert_eq!(parse_size(" 512 MB "), Some(512_000_000));
+        assert_eq!(parse_size("1.5kib"), Some(1536));
+        assert_eq!(parse_size("1048576"), Some(1 << 20));
+        for bad in ["", "abc", "2X", "-1GiB", "0", "0GiB", "1.2.3MB", "GiB", "99999999999TiB"] {
+            assert_eq!(parse_size(bad), None, "{bad}");
+        }
+        assert_eq!(human(3 << 29), "1.5 GiB");
+        assert_eq!(human(512), "0.5 KiB");
+    }
 }

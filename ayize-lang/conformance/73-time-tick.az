@@ -1,0 +1,48 @@
+// time.tick: um canal que recebe de tempos a tempos (AEP-0030 F2).
+import time
+
+fn main() {
+    // Como stream, até ao break.
+    let mut n = 0
+    for _t in time.tick(0.005) {
+        n = n + 1
+        if n == 3 { break }
+    }
+    print("toques", n)
+
+    // Os valores crescem, e não chegam antes do tempo.
+    let t = time.tick(0.01)
+    let a = <- t
+    let b = <- t
+    print(a >= 0.01, b >= 0.02, b > a)
+
+    // Quem se atrasa não recebe os toques que perdeu (oito).
+    time.sleep(0.08)
+    let mut ready = 0
+    let mut more = true
+    while more {
+        select {
+            case _ = <- t: { ready = ready + 1 }
+            default: { more = false }
+        }
+    }
+    print(ready >= 1, ready <= 2)
+
+    // close pára-o: o que já lá estava ainda se lê, e o ciclo acaba.
+    close(t)
+    for _ in t { }
+    print(<- t)
+
+    // Num select, ao lado de outro canal.
+    let done = time.after(0.06)
+    let beat = time.tick(0.01)
+    let mut beats = 0
+    let mut going = true
+    while going {
+        select {
+            case _ = <- beat: { beats = beats + 1 }
+            case _ = <- done: { going = false }
+        }
+    }
+    print(beats >= 1, beats <= 7)
+}

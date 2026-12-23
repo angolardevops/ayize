@@ -153,6 +153,19 @@ enum Wait {
     External,
 }
 
+impl Wait {
+    /// O nome da espera no traço (`trace`).
+    fn reason(&self) -> &'static str {
+        match self {
+            Wait::None => "yield",
+            Wait::Recv(_) => "chan.recv",
+            Wait::Send(_) | Wait::Rendezvous(_) => "chan.send",
+            Wait::Select(_) => "select",
+            Wait::External => "external",
+        }
+    }
+}
+
 /// Sentinela para "ninguém detém o token": todas as tarefas estão terminadas ou
 /// bloqueadas em recursos externos — a primeira a voltar de [`Wait::External`]
 /// agarra o token em [`Scheduler::end_external_wait`].
@@ -240,6 +253,9 @@ pub enum SelResult {
 pub enum TimerAction {
     /// `time.after`: deposita os segundos que passaram desde `start` (um `float`).
     Elapsed(std::time::Instant),
+    /// `time.tick`: como `Elapsed`, de `every` em `every`, enquanto o canal estiver aberto e alguém o
+    /// referir.
+    Tick { start: std::time::Instant, every: std::time::Duration },
     /// `ctx.done()` com prazo: fecha o canal (quem espera recebe `nil`).
     Close,
     /// O prazo de um `task.scope`: manda parar o corpo e as filhas.
@@ -514,8 +530,8 @@ impl Sched {
         }
     }
 
-    /// Aplica um temporizador que disparou.
-    fn fire(&mut self, t: Timer) {
+    /// Aplica um temporizador que disparou, marcado para `when`. Um `Tick` volta a marcar-se.
+    fn fire(&mut self, when: std::time::Instant, t: Timer) {
         if let TimerAction::StopScope(id) = t.action {
             self.stop_scope(id, Stop::Deadline);
             return;
@@ -525,7 +541,9 @@ impl Sched {
             return; // o programa fechou o canal: nada a entregar
         }
         match t.action {
-            TimerAction::Elapsed(start) => {
+            TimerAction::Tick { .. } if !t.observed() => return, // já ninguém pode receber
+            TimerAction::Elapsed(start) | TimerAction::Tick { start, .. } => {
+                // Um `Tick` que o programa ainda não leu fica: os atrasados não se acumulam.
                 if c.buf.len() < c.accept_cap() {
                     c.buf.push_back(OwnedValue::Float(start.elapsed().as_secs_f64()));
                 }
@@ -537,6 +555,15 @@ impl Sched {
                 }
             }
             TimerAction::StopScope(_) => {} // tratado acima
+        }
+        if let TimerAction::Tick { every, .. } = t.action {
+            // A partir do prazo e não de agora, para os atrasos não se somarem; os que já passaram
+            // (a máquina esteve suspensa) saltam-se.
+            let now = std::time::Instant::now();
+            let next = when + every;
+            let key = (if next > now { next } else { now + every }, self.timer_seq);
+            self.timer_seq += 1;
+            self.timers.insert(key, t);
         }
         // `t.ch` é largado aqui, com `inner` trancado: permitido (ordem `inner` → `freed`).
     }
@@ -1089,8 +1116,9 @@ impl Scheduler {
                 if entry.key().0 > now {
                     break;
                 }
+                let (when, _) = *entry.key();
                 let t = entry.remove();
-                g.fire(t);
+                g.fire(when, t);
                 fired = true;
             }
             if fired {
@@ -1371,6 +1399,7 @@ impl Scheduler {
     }
 
     fn finish(&self, me: usize) {
+        crate::trace::ended(me);
         let mut g = self.lock();
         g.remove(me);
         if g.shutdown {
@@ -1529,6 +1558,7 @@ impl Scheduler {
         drop(g);
         drop(crate::task_ctx::install(saved));
         crate::profile::resume();
+        crate::trace::run(me);
         out
     }
 
@@ -1547,12 +1577,16 @@ impl Scheduler {
         // O `Yielder` lê-se ANTES de o estado sair da thread (viaja nele).
         let yielder = crate::task_ctx::yielder();
         crate::profile::flush();
+        if crate::trace::on() {
+            crate::trace::park(me, g.tasks.get(&me).map_or("yield", Wait::reason));
+        }
         let g = if yielder != 0 {
             self.park_green(g, me, yielder)
         } else {
             self.park_thread(g, me)
         };
         crate::profile::resume();
+        crate::trace::run(me);
         g
     }
 

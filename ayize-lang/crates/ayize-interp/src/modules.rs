@@ -21,7 +21,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
-    "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
+    "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
     // Test framework
     "test", "fuzz", "e2e",
@@ -67,6 +67,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "runtime",
             &[("gc", runtime_gc), ("prometheus", runtime_prometheus), ("stats", runtime_stats)],
         )),
+        "trace" => Some(module("trace", &[("span", trace_span)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "task" => Some(module("task", &[("scope", task_scope)])),
         "context" => Some(module(
@@ -1315,6 +1316,7 @@ fn time_module() -> Value {
     items.insert("unix_millis".to_string(), Value::NativeFn(time_unix_millis));
     items.insert("sleep".to_string(), Value::NativeFn(time_sleep));
     items.insert("after".to_string(), Value::NativeFn(time_after));
+    items.insert("tick".to_string(), Value::NativeFn(time_tick));
     items.insert("civil".to_string(), Value::NativeFn(time_civil));
     items.insert("timestamp".to_string(), Value::NativeFn(time_timestamp));
     items.insert("iso8601".to_string(), Value::NativeFn(time_iso8601));
@@ -1349,19 +1351,31 @@ fn time_sleep(args: &[Value]) -> Result<Value, String> {
 /// `time.after(secs)` → canal que recebe, uma vez, os segundos que passaram (ver
 /// [`crate::conc::time_after`]). `secs` é um número >= 0 (como no `time.sleep`) ou um `Duration`.
 fn time_after(args: &[Value]) -> Result<Value, String> {
-    let after = match args.first() {
+    crate::conc::time_after(timer_secs(args, "after")?)
+}
+/// `time.tick(secs)` → canal que recebe de `secs` em `secs` (ver [`crate::conc::time_tick`]).
+fn time_tick(args: &[Value]) -> Result<Value, String> {
+    let every = timer_secs(args, "tick")?;
+    // Zero ocupava a thread dos temporizadores sem parar.
+    if every < std::time::Duration::from_millis(1) {
+        return Err(crate::codes::err(Code::E0534, "time.tick: the interval must be at least 1 ms"));
+    }
+    crate::conc::time_tick(every)
+}
+/// O intervalo de um temporizador: segundos >= 0, ou um `Duration`.
+fn timer_secs(args: &[Value], who: &str) -> Result<std::time::Duration, String> {
+    Ok(match args.first() {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "Duration" => {
-            data.downcast_ref::<ayize_stdlib::time::Duration>().map(|d| d.as_std()).ok_or_else(|| crate::codes::err(Code::E0531, "time.after: corrupt Duration"))?
+            data.downcast_ref::<ayize_stdlib::time::Duration>().map(|d| d.as_std()).ok_or_else(|| crate::codes::err(Code::E0531, format!("time.{who}: corrupt Duration")))?
         }
         _ => {
-            let secs = as_float(args, 0, "after")?;
+            let secs = as_float(args, 0, who)?;
             if !secs.is_finite() || secs < 0.0 {
-                return Err(crate::codes::err(Code::E0534, format!("time.after: seconds must be a finite number >= 0, got {secs}")));
+                return Err(crate::codes::err(Code::E0534, format!("time.{who}: seconds must be a finite number >= 0, got {secs}")));
             }
             std::time::Duration::from_secs_f64(secs.min(1e9))
         }
-    };
-    crate::conc::time_after(after)
+    })
 }
 fn time_civil(args: &[Value]) -> Result<Value, String> {
     let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "civil expects a unix timestamp"))?, "civil")?;
@@ -3140,19 +3154,31 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
-/// Escreve o perfil, se houver um ligado, e diz onde ficou. `false` se a escrita falhou.
-pub fn report_profile() -> bool {
-    match crate::profile::finish() {
-        None => true,
-        Some(Ok(s)) => {
-            eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display());
-            true
-        }
-        Some(Err(e)) => {
-            eprintln!("error writing the profile: {e}");
-            false
+/// Escreve o perfil e o traço, se estiverem ligados, e diz onde ficaram. `false` se uma escrita falhou.
+pub fn report_measurements() -> bool {
+    let mut ok = true;
+    if let Some(profile) = crate::profile::finish() {
+        match profile {
+            Ok(s) => eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display()),
+            Err(e) => {
+                eprintln!("error writing the profile: {e}");
+                ok = false;
+            }
         }
     }
+    if let Some(trace) = crate::trace::finish() {
+        match trace {
+            Ok(s) => {
+                let dropped = if s.dropped > 0 { format!(" ({} more did not fit)", s.dropped) } else { String::new() };
+                eprintln!("trace: {} events{dropped} → {}", s.events, s.path.display());
+            }
+            Err(e) => {
+                eprintln!("error writing the trace: {e}");
+                ok = false;
+            }
+        }
+    }
+    ok
 }
 
 /// `os.exit(code)` — termina o processo com o código de saída dado (0 = sucesso).
@@ -3162,8 +3188,8 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
         Some(Value::Int(n)) => *n as i32,
         Some(other) => return Err(format!("{}: exit expects an integer code, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
-    // Quem escreve o perfil é o CLI, depois da `main`; daqui o processo não volta lá.
-    report_profile();
+    // Quem escreve o perfil e o traço é o CLI, depois da `main`; daqui o processo não volta lá.
+    report_measurements();
     std::process::exit(code);
 }
 
@@ -6708,6 +6734,37 @@ fn retry_run(args: &[Value]) -> Result<Value, String> {
         }
     }
     Ok(last) // esgotou as tentativas: devolve o último Err
+}
+
+/// `trace.span(name, f, attrs: {..}?)` — corre `f` e devolve o que ela devolver. Com `ayize run --trace`,
+/// o intervalo fica no traço; sem ele, só chama `f`.
+fn trace_span(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["attrs"], "trace.span")?;
+    let (name, f) = match pos {
+        [Value::Str(name), f] => (name, f),
+        [other, _] => {
+            return Err(crate::codes::err(Code::E0531, format!("trace.span: the name must be a string, got {}", crate::value::type_name(other))))
+        }
+        _ => return Err(crate::codes::err(Code::E0533, "trace.span expects a name and a function")),
+    };
+    if !matches!(f, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
+        return Err(crate::codes::err(Code::E0531, format!("trace.span: the second argument must be a function, got {}", crate::value::type_name(f))));
+    }
+    // Validado também sem traço: um programa não pode falhar só quando se liga o `--trace`.
+    let attrs = match kw.get("attrs") {
+        None => None,
+        Some(m @ Value::Map(_)) => Some(value_to_json(m)?),
+        Some(other) => {
+            return Err(crate::codes::err(Code::E0531, format!("trace.span: `attrs` must be a map, got {}", crate::value::type_name(other))))
+        }
+    };
+    let span = crate::trace::span_start(crate::conc::scheduled_task(), name, attrs);
+    let r = crate::eval::call(f.clone(), vec![]).map_err(|c| c.into_message());
+    if let Some(span) = span {
+        crate::trace::span_end(span, matches!(r, Err(_) | Ok(Value::Result(false, _))));
+    }
+    r
 }
 
 // ── vec (operações de embeddings / RAG) ──────────────────────────────────────

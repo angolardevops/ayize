@@ -141,6 +141,8 @@ Options:
                            (omissão: perfil.folded, ou perfil.pb com pprof)
       --profile-format <FORMATO>  `folded` (omissão) ou `pprof`
       --profile-hz <HZ>    Amostras por segundo do `--profile` (omissão: 100, de 1 a 1000)
+      --trace[=<SAIDA>]    Regista o que cada tarefa fez ao longo do tempo, em JSON para o
+                           Perfetto (omissão: traco.json)
   -h, --help  Print help
 ```
 
@@ -149,6 +151,11 @@ $ ayize run
 hello, world, from greet!
 HELLO, AYIZE!
 ```
+
+**Limite de memória.** Com `AYIZE_MEMLIMIT=512MiB` (ou `2GiB`, `2GB`, um número de bytes) no ambiente,
+um programa que passe o limite acaba com o erro `E0585` e exit ≠ 0, em vez de ser morto pelo sistema.
+Vale para todos os comandos que correm `.az` e para os binários de `ayize build`, mas não para os de
+`ayize build --native`.
 
 O valor de retorno de `main` é impresso quando não é `nil` (útil para
 `fn main() -> int { return ... }`):
@@ -190,6 +197,16 @@ $ go tool pprof -top perfil.pb           # ou -http=:8080, para o ver no browser
 Conta o tempo em que cada tarefa corre, não o que passa parada (canais, `sleep`, I/O). O ficheiro é
 criado antes de o programa começar e escrito no fim, também depois de um erro ou de `os.exit`; um processo
 morto por um sinal não o escreve. Não se combina com `--jit`. Ver o [AEP-0033](aep/AEP-0033.md).
+
+**`--trace`** regista cada mudança de tarefa: quando correu, quando parou, à espera de quê (canal,
+`select`, `queue`, I/O) e em que linha, e os `trace.span` do programa. Abre-se no
+[Perfetto](https://ui.perfetto.dev) ou em `chrome://tracing`. Sai nas mesmas condições do perfil, e os dois
+podem ligar-se ao mesmo tempo:
+
+```console
+$ ayize run --trace app.az
+trace: 1204 events → traco.json
+```
 
 ### `check`
 

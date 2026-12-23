@@ -477,6 +477,7 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
             let items = comp_items(iter, env)?;
             let mut out = Vec::new();
             for item in items {
+                mem_check()?; // não há statements pelo meio
                 let scope = child(env);
                 scope.borrow_mut().define(var, item);
                 if let Some(c) = cond {
@@ -2690,6 +2691,12 @@ fn eval_cond(cond: &Expr, env: &Env) -> EvalResult<bool> {
     }
 }
 
+/// O `AYIZE_MEMLIMIT` como erro do avaliador. Fora do frame de `eval_expr` (H2).
+#[inline(never)]
+fn mem_check() -> EvalResult<()> {
+    crate::mem::check().map_err(|m| rt(Code::E0585, m))
+}
+
 /// Executa um bloco, respeitando `return`, `if`, `for` e `defer`.
 pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
     let mut deferred: Vec<&Expr> = Vec::new();
@@ -2697,6 +2704,9 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
 
     for sp in block {
         set_current_pos(sp.line, &sp.span); // linha+span no frame actual (traceback)
+        if let Err(m) = crate::mem::check() {
+            return Err(defer_unwind(deferred, env, rt(Code::E0585, m)));
+        }
         if crate::debug::enabled() {
             crate::debug::on_stmt(sp.line, env); // breakpoints/steps (`ayize debug`)
         }

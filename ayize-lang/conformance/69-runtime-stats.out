@@ -1,4 +1,4 @@
-[tasks_live, tasks_spawned, switches, cpu_seconds, live_bytes, peak_bytes, gc_runs, gc_freed]
+[tasks_live, tasks_spawned, switches, cpu_seconds, live_bytes, peak_bytes, limit_bytes, gc_runs, gc_freed]
 1
 0
 3

@@ -37,6 +37,7 @@ fn collect() -> Vec<Metric> {
         m("cpu_seconds", "process_cpu_seconds_total", "counter", "User and system CPU time of the process, in seconds.", cpu_seconds().map(Num::Secs)),
         m("live_bytes", "ayize_live_bytes", "gauge", "Bytes allocated now.", int(crate::mem::live_bytes())),
         m("peak_bytes", "ayize_peak_bytes", "gauge", "Highest number of bytes allocated since the program started.", int(crate::mem::peak_bytes())),
+        m("limit_bytes", "ayize_limit_bytes", "gauge", "Memory limit set with AYIZE_MEMLIMIT.", int(crate::mem::limit_bytes())),
         m("gc_runs", "ayize_gc_runs_total", "counter", "Runs of the cycle collector.", Some(Num::Int(gc_runs))),
         m("gc_freed", "ayize_gc_freed_total", "counter", "Containers freed by the cycle collector.", Some(Num::Int(gc_freed))),
     ]
