@@ -59,8 +59,9 @@ ayize-lang/
 │   ├── ayize-rt-std/     ponte stdlib no runtime nativo
 │   └── ayize-cli/        toolchain: run/repl/fmt/test/serve/completions
 │       └── doc/
-│           ├── index.html  docs da linguagem (ayize serve doc)
-│           └── dev.html    internals Rust (ayize serve dev)
+│           ├── index.html  docs da linguagem (ayize serve doc): uma <section class="page"> por página
+│           ├── dev.html    internals Rust (ayize serve dev)
+│           └── doc.css, doc.js  estilo e navegação, comuns às duas ({{VERSION}} é preenchido ao servir)
 ├── conformance/           *.az + *.out — fonte de verdade dos testes
 └── tools/vscode-extension/ extensão VSCode/Antigravity (VSIX)
 ```
