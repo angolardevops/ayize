@@ -98,6 +98,11 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
         .ok_or_else(|| err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)"))
 }
 
+/// As contagens de tarefas do escalonador desta tarefa; `None` fora dele (REPL, `parallel.*`).
+pub(crate) fn task_counts() -> Option<crate::sched::TaskCounts> {
+    current_exec().map(|e| e.ctx.sched.counts())
+}
+
 // ── chamadas bloqueantes e preempção ──
 
 /// Corre `f` — uma chamada que BLOQUEIA a thread do SO (sleep, I/O de ficheiros,

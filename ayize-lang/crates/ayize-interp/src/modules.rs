@@ -62,9 +62,11 @@ pub(crate) fn is_stdlib_module(name: &str) -> bool {
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
-        // AEP-0032 F2: o colector de ciclos e as estatísticas de memória. O AEP-0033 junta a
-        // `runtime.stats()` as chaves das tarefas.
-        "runtime" => Some(module("runtime", &[("gc", runtime_gc), ("stats", runtime_stats)])),
+        // O colector de ciclos (AEP-0032) e as métricas do processo (AEP-0033).
+        "runtime" => Some(module(
+            "runtime",
+            &[("gc", runtime_gc), ("prometheus", runtime_prometheus), ("stats", runtime_stats)],
+        )),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "context" => Some(module(
             "context",
@@ -922,21 +924,20 @@ fn runtime_gc(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(crate::gc::collect() as i64))
 }
 
-/// `runtime.stats()` — mapa com as chaves de memória do AEP-0032: `live_bytes` e `peak_bytes`
-/// (o processo inteiro; `nil` se o binário não conta bytes), `gc_runs` e `gc_freed` (as
-/// recolhas desta tarefa e os contentores que libertaram).
+/// `runtime.stats()` — as métricas do processo num mapa (`stats.rs` define-as).
 fn runtime_stats(args: &[Value]) -> Result<Value, String> {
     if !args.is_empty() {
         return Err(crate::codes::err(Code::E0546, "`runtime.stats` takes no arguments"));
     }
-    let n = |x: Option<u64>| x.map_or(Value::Nil, |b| Value::Int(b.min(i64::MAX as u64) as i64));
-    let g = crate::gc::stats();
-    let mut m = crate::value::OrderedMap::new();
-    m.insert("live_bytes".to_string(), n(crate::mem::live_bytes()));
-    m.insert("peak_bytes".to_string(), n(crate::mem::peak_bytes()));
-    m.insert("gc_runs".to_string(), n(Some(g.runs)));
-    m.insert("gc_freed".to_string(), n(Some(g.freed)));
-    Ok(Value::Map(Rc::new(std::cell::RefCell::new(m))))
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(crate::stats::map()))))
+}
+
+/// `runtime.prometheus()` — as mesmas métricas no formato de texto do Prometheus.
+fn runtime_prometheus(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0546, "`runtime.prometheus` takes no arguments"));
+    }
+    Ok(Value::Str(Rc::new(crate::stats::prometheus())))
 }
 
 fn module(name: &str, items: &[(&str, NativeFnPtr)]) -> Value {
