@@ -82,6 +82,7 @@ fn a_conformance_e_igual_nos_dois_motores() {
 
 /// Definições comuns aos casos.
 const PRELUDE: &str = r#"
+import task
 struct P { x: int, tag: string }
 impl P {
     fn sum(self, n: int) -> int { return self.x + n }
@@ -92,6 +93,7 @@ impl P {
 }
 enum Shape { Circle(float), Rect(int, int), Empty }
 fn id(x) { return x }
+fn guarded(f) { return task.guard(f) }
 fn pair(a, b) { return (a, b) }
 fn say(x) { print("say ${x}") return x }
 fn typed(n: int, s: string) -> string { return "${s}${n}" }
@@ -101,6 +103,14 @@ fn quarter(n: int) { let mut h = half(n)? return Ok(half(h)?) }
 fn forever(n) { return forever(n + 1) }
 fn ping(n) { return [n].map(fn(x) => pong(x + 1)) }
 fn pong(n) { return ping(n + 1) }
+fn sender(c, n) {
+    c <- n
+    c <- n + 1
+}
+fn select_in(c) {
+    select { case v = <- c: { return fn() => v } }
+    return nil
+}
 fn count(n) { let mut t = 0 for i in 0..n { t += i } return t }
 "#;
 
@@ -230,6 +240,63 @@ const CASES: &[&str] = &[
     "print([3, 1, 2].sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))",
     "print(forever(0))",
     "print(ping(0))",
+    // closures que capturam
+    "let mut fs = []\nfor i in 0..3 { fs.push(fn() => i * 10) }\nprint([f() for f in fs])",
+    "let mut n = 0\nlet inc = fn() { n += 1\n return n }\ninc()\nn = n * 10\ninc()\nprint(n, inc())",
+    "let mut n = 0\nlet set = fn(v) { n = v }\nset(5)\nprint(n + if true { set(7) n } else { 0 }, n)",
+    "let mut x = 1\nlet f = fn() => x\nif true { let mut x = 2\n x = 3\n print(f(), x) }\nprint(f(), x)",
+    "let mut x = 1\nlet f = fn() => x\nlet mut x = \"novo\"\nprint(f(), x)",
+    "let (a, b) = (1, 2)\nlet g = fn() => a + b\nprint(g())",
+    "let fat = fn(n, me) => if n < 2 { 1 } else { n * me(n - 1, me) }\nprint(fat(10, fat))",
+    "let x = 3\nlet f = fn(y) { let z = x + y\n return fn(w) => [x, y, z, w] }\nprint(f(1)(2))",
+    "let mut acc = [0]\nfor a, b in [(1, 2), (3, 4)] { acc.push(fn() => a * b) }\nprint(acc[1](), acc[2]())",
+    "match Ok(5) { Ok(v) => { let f = fn() => v + 1\n print(f()) }, Err(_) => {} }\nif let v = id(2) { let f = fn() => v\n print(f()) }",
+    "let v = if true { let k = 3\n let f = fn() => k\n f() } else { 0 }\nprint(v)",
+    "let mut i = 0\nlet mut fs = []\nwhile i < 3 { let j = i\n fs.push(fn() { i += j\n return i })\n i += 1 }\nprint(fs[2](), fs[1](), i)",
+    "let f = fn(x) => 1 / x\nprint([f(i) for i in [2, 1, 0]])",
+    "let f = fn(x) => x\nprint(f(1, 2))",
+    "let m = {\"k\": 1}\nlet f = fn() { m[\"k\"] += 1\n return m }\nf()\nprint(f(), m)",
+    "let n: int = 3\nlet f = fn() => n\nprint(f())",
+    "let n: int = id(\"s\")\nlet f = fn() => n\nprint(f())",
+    "let c = id(2)\nlet r = [x for x in 0..5 if x != c].map(fn(x) => x + c).filter(fn(x) => x % 2 == 0)\nprint(r)",
+    // compreensões
+    "print([x * x for x in 0..5], [x for x in 0..=3 if x % 2 == 1], [c for c in \"olá\"], [k for k in {\"a\": 1}])",
+    "print([[x * y for y in 1..3] for x in 1..3], [b for b in b\"az\"], [s for s in set{2, 1, 2}])",
+    "print([x for x in id(5)])",
+    "print([x for x in 0..id(\"a\")])",
+    "print([x for x in id(nil)..4])",
+    "print([x for x in 0..=9223372036854775807])",
+    "print([x for x in [1, 2] if id(x)])",
+    "let x = 9\nprint([x + 1 for x in [1, 2]], x)",
+    "print([half(x)? for x in [2, 4, 5, 6]])",
+    // `defer`
+    "defer print(\"um\")\ndefer print(\"dois\")\nprint(\"corpo\")",
+    "let mut x = 1\ndefer print(\"x\", x)\nx = 2\nreturn x",
+    "let mut x = 1\nif true { defer say(\"dentro\")\n x = 5\n if x == 5 { return x } }\nprint(\"nunca\")",
+    "for i in 0..4 { defer say(i)\n if i == 1 { continue }\n if i == 2 { break }\n print(\"volta\", i) }",
+    "defer say(\"limpo\")\nlet z = id(0)\nprint(1 / z)",
+    "defer say(\"limpo\")\nlet v = quarter(3)?\nprint(v)",
+    "let z = id(0)\ndefer say(\"a\")\ndefer print(1 / z)\ndefer say(\"b\")\nprint(\"corpo\")",
+    "let z = id(0)\ndefer say(\"a\")\ndefer print(1 / z)\nprint([1][id(4)])",
+    "let z = id(0)\ndefer print(1 % z)\ndefer print(1 / z)\nlet v = quarter(3)?\nprint(v)",
+    "defer quarter(3)?\nprint(\"corpo\")",
+    "if true { defer say(\"fora\")\n if true { defer say(\"dentro\")\n print([1][id(4)]) } }",
+    "defer say(\"d\")\nprint(typed(id(\"x\"), \"a\"))",
+    "defer say(\"d\")\nprint(forever(0))",
+    "defer say([i for i in 0..3])\nlet v = if true { defer say(\"v\")\n let k = 2\n k * 2 } else { 0 }\nprint(v)",
+    "let mut n = 0\ndefer say(n)\nlet up = fn() { n += 1 }\nup()\nup()",
+    "match 3 { n => { defer say(n)\n print(\"braço\") } }\nprint(\"fim\")",
+    "let r = guarded(fn() { defer say(\"g\")\n let z = id(0)\n return 1 / z })\nprint(r.is_err())",
+    // tarefas e `select`
+    "let c = chan(2)\nspawn sender(c, 4)\nprint(<- c, <- c)\nlet t = spawn count(5)\nprint(t.wait())",
+    "let t = spawn typed(s: \"a\", n: 1)\nprint(t.wait())",
+    "let k = 6\nlet t = spawn go count(k)\nprint(t.wait())",
+    "let v = if true { spawn count(3) } else { nil }\nprint(v.wait())",
+    "let c = chan(1)\nselect { case v = <- c: { print(v) } default: { print(\"vazio\") } }\nselect { case c <- 5: { print(\"enviado\") } }\nselect { case v = <- c: { let w = v + 1\n print(w) } }",
+    "let c = chan(3)\nlet d = chan(3)\nfor i in 0..3 { d <- i }\nclose(d)\nlet mut n = 0\nloop { select { case v = <- d: { if v == nil { break }\n n += v } case <- c: { print(\"nunca\") } } }\nprint(n)",
+    "let c = chan(1)\nc <- 7\nlet f = select_in(c)\nprint(f())",
+    "select { case v = <- id(3): { print(v) } }",
+    "let c = chan()\nselect { case v = <- c: { print(v) } }",
     // ordem de avaliação
     "print([say(1), say(2)], say(3) + say(4), say([5])[say(0)], typed(say(6), say(\"z\")))",
     "let mut xs = [0, 0]\nxs[say(1)] = say(5)\nprint(xs, \"${say(1)}-${say(2)}\")",

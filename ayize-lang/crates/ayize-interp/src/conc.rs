@@ -739,15 +739,18 @@ fn is_stop(ctx: &Ctx, msg: &str) -> bool {
     [Code::E0586, Code::E0587].iter().any(|c| cause.contains(c.as_str())) && ctx.was_stopped()
 }
 
+/// Ver [`defer_guard`].
+pub(crate) struct Deferring(Ctx);
+
+impl Drop for Deferring {
+    fn drop(&mut self) {
+        self.0.deferring(false);
+    }
+}
+
 /// Enquanto existe, a tarefa está a correr `defer`s (ver `sched::StopRequest`). `None` se ninguém a
 /// pode mandar parar.
-pub(crate) fn defer_guard() -> Option<impl Drop> {
-    struct Deferring(Ctx);
-    impl Drop for Deferring {
-        fn drop(&mut self) {
-            self.0.deferring(false);
-        }
-    }
+pub(crate) fn defer_guard() -> Option<Deferring> {
     let ctx = current_exec().map(|x| x.ctx.clone()).filter(|c| c.can_be_stopped())?;
     ctx.deferring(true);
     Some(Deferring(ctx))

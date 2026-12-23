@@ -1,0 +1,22 @@
+// Closures que capturam locais, compreensões e `defer`.
+fn somador(k) { return fn(x) => x + k }
+
+fn nada(x) { return x }
+
+fn com_defer(i) {
+    defer nada(i)
+    if i % 2 == 0 { return i }
+    return 0
+}
+
+fn main() {
+    let soma = somador(3)
+    let mut t = 0
+    for i in 0..300000 { t += soma(i) }
+    let mut n = 0
+    let conta = fn() { n += 1 }
+    for _ in 0..200000 { conta() }
+    for r in 0..60 { t += len([x * x + r for x in 0..5000 if x % 3 != 0]) }
+    for i in 0..200000 { t += com_defer(i) }
+    print(t, n)
+}

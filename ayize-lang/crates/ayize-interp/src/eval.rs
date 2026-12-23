@@ -2309,17 +2309,20 @@ fn range_overflow() -> Control {
     rt(Code::E0521, "integer overflow: inclusive range ends at i64::MAX")
 }
 
-fn run_defers(deferred: Vec<&Expr>, env: &Env) -> EvalResult<()> {
+fn run_defers(deferred: Vec<Deferred>, env: &Env) -> EvalResult<()> {
     if deferred.is_empty() {
         return Ok(());
     }
     let _guard = crate::conc::defer_guard();
+    let (line, span) = here();
     let mut first_err = None;
-    for e in deferred.into_iter().rev() {
+    for (at, e) in deferred.into_iter().rev() {
+        set_current_pos(at.line, &at.span); // um erro aqui é da linha do `defer`
         if let Err(err) = eval_expr(e, env) {
             first_err.get_or_insert(err);
         }
     }
+    set_current_pos(line, &span);
     match first_err {
         Some(err) => Err(err),
         None => Ok(()),
@@ -2538,11 +2541,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
     match stmt {
         Stmt::Let { name, value, ty: None, .. } => {
             let v = eval_expr(value, env)?;
-            let track = crate::gc::tracks_env(env, &v); // `let f = fn…` liga o escopo à closure
-            env.borrow_mut().bind(*name, v);
-            if track {
-                crate::gc::note_env(env);
-            }
+            bind(env, *name, v);
             Ok(None)
         }
         Stmt::Expr(e) => {
@@ -2563,6 +2562,16 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
     }
 }
 
+/// Declara `name` em `env`.
+#[inline]
+pub(crate) fn bind(env: &Env, name: Name, v: Value) {
+    let track = crate::gc::tracks_env(env, &v); // `let f = fn…` liga o escopo à closure
+    env.borrow_mut().bind(name, v);
+    if track {
+        crate::gc::note_env(env);
+    }
+}
+
 /// Os ramos de [`exec_stmt`] que não estão no caminho rápido.
 #[inline(never)]
 fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
@@ -2575,11 +2584,7 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             if let Some(t) = ty {
                 check_let(stmt, t, name, &v)?;
             }
-            let track = crate::gc::tracks_env(env, &v); // `let f = fn…` liga o escopo à closure
-            env.borrow_mut().bind(*name, v);
-            if track {
-                crate::gc::note_env(env);
-            }
+            bind(env, *name, v);
             Ok(None)
         }
         Stmt::LetTuple { names, value } => {
@@ -2957,7 +2962,7 @@ fn exec_scoped(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
 
 /// Executa um bloco, respeitando `return`, `if`, `for` e `defer`.
 pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
-    let mut deferred: Vec<&Expr> = Vec::new();
+    let mut deferred: Vec<Deferred> = Vec::new();
     let mut result = Flow::Normal;
 
     for sp in block {
@@ -2970,7 +2975,7 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
         }
         let stmt = &sp.node;
         if let Stmt::Defer(e) = stmt {
-            deferred.push(e); // empilha (LIFO); corre no fim
+            deferred.push((sp, e)); // empilha (LIFO); corre no fim
             continue;
         }
         match exec_stmt(stmt, env) {
@@ -2994,6 +2999,9 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
 /// O que antecede a falha de um `defer`, anexada a um erro que já vinha a subir.
 pub(crate) const DEFER_FAILED: &str = "additionally, a `defer` failed while unwinding";
 
+/// Um `defer` à espera do fim do bloco: o statement e a expressão dele.
+type Deferred<'a> = (&'a Spanned<Stmt>, &'a Expr);
+
 /// Caminho de erro do `exec_block`: corre os defers e propaga o erro ORIGINAL. Se um
 /// defer também falhar, a falha do cleanup é anexada como contexto — nunca substitui
 /// a causa raiz (espelha o Drop do Rust durante unwind: o erro primário vence).
@@ -3001,14 +3009,16 @@ pub(crate) const DEFER_FAILED: &str = "additionally, a `defer` failed while unwi
 /// `exec_block`, que se empilha até MAX_CALL_DEPTH (hardening H2).
 #[cold]
 #[inline(never)]
-fn defer_unwind(deferred: Vec<&Expr>, env: &Env, err: Control) -> Control {
+fn defer_unwind(deferred: Vec<Deferred>, env: &Env, err: Control) -> Control {
     match run_defers(deferred, env) {
         Ok(()) => err,
-        Err(derr) => err.with_context(&format!(
-            "{DEFER_FAILED}: {}",
-            derr.brief()
-        )),
+        Err(derr) => defer_failed(err, &derr),
     }
+}
+
+/// `err`, com a nota de que um `defer` também falhou.
+pub(crate) fn defer_failed(err: Control, defer: &Control) -> Control {
+    err.with_context(&format!("{DEFER_FAILED}: {}", defer.brief()))
 }
 
 /// Mensagem partilhada: controlo de fluxo num ramo de `if`/`match`-expressão.
@@ -3068,15 +3078,26 @@ fn eval_spawn(e: &Expr, env: &Env) -> EvalResult<Value> {
 /// manter o frame de `eval_expr` pequeno (recursão profunda — H2).
 #[inline(never)]
 fn eval_go(e: &Expr, env: &Env) -> EvalResult<Value> {
-    let f = Value::Closure(Rc::new(Closure {
-        name: Rc::from("<spawn go>"),
+    launch_go(&Value::Closure(Rc::new(Closure {
+        name: Rc::from(GO_NAME),
         params: Vec::new().into(),
-        body: std::sync::Arc::new(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))].into()),
+        body: go_body(e),
         env: env.clone(),
         sig: None,
-            code: Default::default(),
-    }));
-    let id = crate::parallel::go(&f).map_err(native_err)?;
+        code: Default::default(),
+    })))
+}
+
+pub(crate) const GO_NAME: &str = "<spawn go>";
+
+/// O corpo da closure em que `spawn go e` se transforma.
+pub(crate) fn go_body(e: &Expr) -> std::sync::Arc<Block> {
+    std::sync::Arc::new(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))].into())
+}
+
+/// Lança a closure de um `spawn go` e devolve a `Task`.
+pub(crate) fn launch_go(f: &Value) -> EvalResult<Value> {
+    let id = crate::parallel::go(f).map_err(native_err)?;
     Ok(Value::Object {
         type_name: Rc::new("Task".to_string()),
         data: Rc::new(id),
@@ -3150,7 +3171,12 @@ fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
         }
         return Ok((lo..hi).map(Value::Int).collect());
     }
-    match eval_expr(iter, env)? {
+    comp_values(&eval_expr(iter, env)?)
+}
+
+/// Os elementos que uma comprehension tira de `it`, copiados antes da primeira volta.
+pub(crate) fn comp_values(it: &Value) -> EvalResult<Vec<Value>> {
+    match it {
         Value::List(xs) => Ok(xs.borrow().clone()),
         Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect()),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect()),
@@ -3158,7 +3184,7 @@ fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
         Value::Bytes(b) => Ok(b.iter().map(|x| Value::Int(*x as i64)).collect()),
         other => Err(rt(
             Code::E0504,
-            format!("comprehension iterates lists, maps, strings, bytes, sets or ranges, not {}", type_name(&other)),
+            format!("comprehension iterates lists, maps, strings, bytes, sets or ranges, not {}", type_name(other)),
         )),
     }
 }

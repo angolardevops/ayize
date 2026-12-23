@@ -6,7 +6,8 @@ fn uma_instrucao_cabe_em_oito_bytes() {
     assert_eq!(std::mem::size_of::<I>(), 8);
 }
 
-/// O diário de [`diary`]. Um só teste o usa: não há corridas.
+/// O diário de [`diary`], e quem o está a usar.
+static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn log(s: String) {
@@ -35,6 +36,7 @@ fn mark(args: &[Value]) -> Result<Value, String> {
 
 /// O diário de `src` com todas as funções num só motor. `compiled` = as que têm de estar compiladas.
 fn diary(src: &str, bytecode: bool) -> Vec<String> {
+    let _mine = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     LOG.lock().expect("the log").clear();
     let g = crate::try_load(src).expect("the program loads");
     g.borrow_mut().define("probe", Value::NativeFn(probe));
@@ -43,7 +45,7 @@ fn diary(src: &str, bytecode: bool) -> Vec<String> {
         let Some(Value::Closure(c)) = crate::lookup(&g, &f.name) else { panic!("`{}` is not a function", f.name) };
         if bytecode {
             let code = compile::compile(&c).unwrap_or_else(|why| panic!("`{}` was not compiled: {why}", f.name));
-            assert!(c.code.code.set(Box::new(code)).is_ok());
+            assert!(c.code.code.set(Rc::new(code)).is_ok());
             c.code.state.set(READY);
         } else {
             c.code.state.set(REFUSED);
@@ -89,16 +91,42 @@ fn cada_valor_morre_no_mesmo_momento_nos_dois_motores() {
         "let a = probe(1) let b = 1 / zero() mark(\"nunca\")",
         "let xs = [probe(1), probe(2)] xs[0] = 5 mark(\"trocado\")",
         "let m = {\"a\": probe(1)} m[\"a\"] = nil mark(\"trocado\")",
+        // closures
+        "let a = probe(1) let f = fn() => a mark(\"criada\") f = nil mark(\"largada\") a = nil mark(\"fora\")",
+        "for i in 0..3 { let a = probe(i) keep(fn() => a) mark(\"volta\", i) } mark(\"fora\")",
+        "let f = hold(1) mark(\"guardada\") f = nil mark(\"largada\")",
+        "let xs = [i for i in [probe(1), probe(2)]] mark(\"lista\") xs = nil mark(\"fora\")",
+        "let n = len([1 for i in [probe(1), probe(2)] if later(i)]) mark(\"contado\", n)",
+        "let fs = [fn() => i for i in [probe(1), probe(2)]] mark(\"lista\") fs.pop() mark(\"uma\") fs = nil mark(\"fora\")",
+        // defer
+        "defer mark(\"defer\") let a = probe(1) mark(\"fim\")",
+        "let a = probe(1) defer mark(\"um\") defer mark(\"dois\") if true { defer mark(\"dentro\") let b = probe(2) mark(\"bloco\") } mark(\"fim\")",
+        "for i in 0..4 { defer mark(\"defer\", i) let a = probe(i) if i == 1 { let b = probe(10) continue } if i == 2 { break } mark(\"volta\", i) } mark(\"fora\")",
+        "defer mark(\"fora\") if true { defer mark(\"dentro\") let a = probe(1) let b = 1 / zero() }",
+        "let v = cleaned(0) mark(\"fora\", v)",
+        "let v = cleaned(1) mark(\"fora\", v)",
+        "let v = cleaned(2) mark(\"fora\", v)",
     ];
     let helpers = "fn keep(x) { let y = x return y }\nfn drop_it(x) { let y = [x] mark(\"na funcao\") }\n\
                    fn early(n) { let a = probe(5) if n == 1 { let b = probe(6) return nil } mark(\"fim da funcao\") }\n\
-                   fn nested(n) { let a = probe(5) for i in 0..3 { let b = probe(6) if n == 1 { let c = 7 return c } let d = Err(n)? } }\nfn zero() { return 0 }\n";
+                   fn nested(n) { let a = probe(5) for i in 0..3 { let b = probe(6) if n == 1 { let c = 7 return c } let d = Err(n)? } }\nfn zero() { return 0 }\n\
+                   fn hold(n) { let a = probe(n) let b = 1 return fn() => a }\nfn later(x) { mark(\"visto\") return true }\n\
+                   fn cleaned(n) { let a = probe(5) defer mark(\"defer 1\", n) for i in 0..3 { let b = probe(6) defer mark(\"defer 2\", i) if n == 1 { let c = 7 return c } \
+                   if n == 2 { let d = Err(n)? } } return n }\n";
     for body in cases {
         let src = format!("{helpers}fn main() {{ {body} }}");
         let (tree, bytecode) = (diary(&src, false), diary(&src, true));
         assert!(tree.iter().any(|l| l.starts_with("fim ")), "nothing died in: {body}");
         assert_eq!(tree, bytecode, "\n{body}");
     }
+}
+
+/// No avaliador, uma closure guardada no escopo que ela própria usa é um ciclo, e espera pelo colector.
+/// Aqui só vai para o escopo o que uma closure usa: a `f` fica num registo, e não há ciclo.
+#[test]
+fn uma_closure_guardada_numa_variavel_nao_faz_um_ciclo() {
+    let src = "fn main() { for i in 0..2 { let a = probe(i) let f = fn() => a mark(\"volta\", i) } mark(\"fora\") }";
+    assert_eq!(diary(src, true), ["volta 0", "fim 0", "volta 1", "fim 1", "fora", "devolve nil"]);
 }
 
 /// Uma função que se chama a si própria não se pode segurar a si própria: o fim da tarefa esvazia o

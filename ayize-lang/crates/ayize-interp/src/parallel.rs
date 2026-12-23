@@ -676,10 +676,43 @@ struct FreeAnalysis {
     /// erro se o valor capturado for um contentor COPIADO (lista/mapa/conjunto/struct);
     /// um handle partilhado (`queue.push`) é o canal legítimo de volta.
     method_mut: HashSet<String>,
+    /// Nomes de fora usados dentro de uma closure do corpo (`fn(…)`, `spawn go`), locais do corpo ou não.
+    captured: HashSet<String>,
+}
+
+impl FreeAnalysis {
+    fn new() -> FreeAnalysis {
+        FreeAnalysis { free: HashSet::new(), bad_mut: HashSet::new(), method_mut: HashSet::new(), captured: HashSet::new() }
+    }
+
+    /// Junta o que uma closure do corpo (`inner`, analisada sozinha) usa de fora dela.
+    fn absorb(&mut self, inner: FreeAnalysis, bound: &HashSet<String>) {
+        let outside = |n: &String| !bound.contains(n);
+        self.captured.extend(inner.free.iter().chain(&inner.bad_mut).cloned());
+        self.free.extend(inner.free.into_iter().filter(outside));
+        self.bad_mut.extend(inner.bad_mut.into_iter().filter(outside));
+        self.method_mut.extend(inner.method_mut.into_iter().filter(outside));
+    }
+}
+
+/// Os nomes de fora que as closures criadas em `body` usam: as variáveis que têm de viver num escopo, e
+/// não num registo (`vm`).
+pub(crate) fn captured_names(body: &Block) -> HashSet<String> {
+    let mut fa = FreeAnalysis::new();
+    walk_block(body, &HashSet::new(), &mut fa);
+    fa.captured
+}
+
+/// Os nomes que `e` usa e não declara.
+pub(crate) fn names_in(e: &Expr) -> HashSet<String> {
+    let mut fa = FreeAnalysis::new();
+    walk_expr(e, &HashSet::new(), &mut fa);
+    fa.free.extend(fa.bad_mut);
+    fa.free
 }
 
 fn free_analysis(body: &Block, params: &[ayize_parser::name::Name]) -> FreeAnalysis {
-    let mut fa = FreeAnalysis { free: HashSet::new(), bad_mut: HashSet::new(), method_mut: HashSet::new() };
+    let mut fa = FreeAnalysis::new();
     let bound: HashSet<String> = params.iter().map(|p| p.to_string()).collect();
     walk_block(body, &bound, &mut fa);
     fa
@@ -876,11 +909,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             }
         }
         Expr::Lambda { params, body } => {
-            let mut b = bound.clone();
-            for p in params.iter() {
-                b.insert(p.to_string());
-            }
-            walk_block(body, &b, fa);
+            fa.absorb(free_analysis(body, params), bound);
         }
         Expr::Index { base, index } => {
             walk_expr(base, bound, fa);
@@ -926,7 +955,12 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             }
         }
         Expr::Recv(e) => walk_expr(e, bound, fa),
-        Expr::Go(e) | Expr::Spawn(e) => walk_expr(e, bound, fa),
+        Expr::Spawn(e) => walk_expr(e, bound, fa),
+        Expr::Go(e) => {
+            let mut inner = FreeAnalysis::new();
+            walk_expr(e, &HashSet::new(), &mut inner);
+            fa.absorb(inner, bound);
+        }
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             walk_expr(model, bound, fa);
             for (_, e) in config { walk_expr(e, bound, fa); }

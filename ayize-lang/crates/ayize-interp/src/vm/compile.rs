@@ -3,12 +3,13 @@
 //! Tudo ou nada: o que o compilador não sabe tratar é um `Err` com a razão, e a função inteira fica no
 //! avaliador de árvore. Nunca há uma função a meio caminho.
 
-use super::{Bop, Code, I};
+use super::{Bop, Code, Pad, Select, Site, I};
 use crate::eval;
 use crate::value::{Closure, Value};
 use ayize_lexer::Span;
-use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
 use ayize_parser::name::Name;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// A razão de uma função ficar no avaliador.
@@ -20,16 +21,42 @@ const TOO_BIG: Refused = "function too large";
 /// Um registo guarda-se durante a chamada toda; um literal maior do que isto não os merece.
 const MAX_WINDOW: usize = 1024;
 
+/// Onde vive uma variável da função.
+#[derive(Clone, Copy)]
+enum Home {
+    Reg(u16),
+    /// No escopo número `n` do frame: uma closure usa-a, e pode viver mais do que a chamada.
+    Scope(u16),
+}
+
 struct Local {
     name: Name,
-    reg: u16,
+    home: Home,
     /// Só guarda números, booleanos ou `nil`: não há nada para largar no fim do bloco.
     plain: bool,
+}
+
+/// Um bloco aberto.
+struct Open {
+    /// A primeira local dele: um `let` repetido no mesmo bloco reutiliza o registo.
+    first: usize,
+    /// Se tem um escopo seu, para as variáveis que as closures usam.
+    scope: bool,
+    /// Os `defer` que já passaram: quantas locais havia em cada um.
+    defers: Vec<usize>,
+    /// Os `Defers` e as redes que têm de apontar para o código dos `defer`, que só se escreve no fim do
+    /// bloco: `(onde, quantos `defer` correm)`.
+    begins: Vec<(usize, usize)>,
+    pads: Vec<(usize, usize)>,
+    /// A rede do bloco de fora.
+    guard: u16,
 }
 
 struct Loop {
     /// Os registos a limpar em cada volta: daqui até ao que estiver em uso no `continue`.
     from: u16,
+    /// O número de blocos abertos fora do corpo.
+    depth: usize,
     breaks: Vec<usize>,
     continues: Vec<usize>,
 }
@@ -37,10 +64,14 @@ struct Loop {
 struct Gen {
     c: Code,
     locals: Vec<Local>,
-    /// Onde começam as locais do bloco actual: um `let` repetido no mesmo bloco reutiliza o registo.
-    scope: usize,
-    /// Onde começam as dos blocos de fora, do primeiro (o da função) para o último.
-    outer: Vec<usize>,
+    /// O primeiro é o da função.
+    blocks: Vec<Open>,
+    /// Quantos escopos estão abertos.
+    scopes: u16,
+    /// Os nomes que as closures criadas nesta função usam.
+    captured: HashSet<String>,
+    /// Quem trata um erro das instruções que se escrevem agora (0 = ninguém; ver `Code::pads`).
+    guard: u16,
     next: u16,
     loops: Vec<Loop>,
     /// Temporários da instrução actual que podem guardar algo para largar: `[início, fim)`.
@@ -52,18 +83,31 @@ struct Gen {
     place: u16,
     /// Dentro de um `if`/`match` com valor, onde não se pode sair da função.
     in_value: bool,
+    /// Onde o resultado de um `return` espera pelos `defer`, se a função tiver algum.
+    result: Option<u16>,
+}
+
+/// Se algum statement do corpo respeita `p` (sem entrar nos blocos das expressões).
+fn any_stmt(b: &Block, p: &dyn Fn(&Stmt) -> bool) -> bool {
+    b.iter().any(|s| {
+        p(&s.node)
+            || match &s.node {
+                Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
+                    any_stmt(then_block, p) || else_block.as_ref().is_some_and(|b| any_stmt(b, p))
+                }
+                Stmt::Match { arms, .. } => arms.iter().any(|a| any_stmt(&a.body, p)),
+                Stmt::Select { cases, default } => {
+                    cases.iter().any(|c| any_stmt(&c.body, p)) || default.as_ref().is_some_and(|b| any_stmt(b, p))
+                }
+                Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => any_stmt(body, p),
+                _ => false,
+            }
+    })
 }
 
 /// Se o corpo tem algum ciclo (ver `vm::warm`).
 pub(super) fn has_loop(b: &Block) -> bool {
-    b.iter().any(|s| match &s.node {
-        Stmt::For { .. } | Stmt::While { .. } | Stmt::Loop { .. } => true,
-        Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
-            has_loop(then_block) || else_block.as_ref().is_some_and(has_loop)
-        }
-        Stmt::Match { arms, .. } => arms.iter().any(|a| has_loop(&a.body)),
-        _ => false,
-    })
+    any_stmt(b, &|s| matches!(s, Stmt::For { .. } | Stmt::While { .. } | Stmt::Loop { .. }))
 }
 
 pub(super) fn compile(f: &Closure) -> R<Code> {
@@ -73,8 +117,10 @@ pub(super) fn compile(f: &Closure) -> R<Code> {
     let mut g = Gen {
         c: Code::default(),
         locals: Vec::new(),
-        scope: 0,
-        outer: Vec::new(),
+        blocks: Vec::new(),
+        scopes: 0,
+        captured: crate::parallel::captured_names(&f.body),
+        guard: 0,
         next: 0,
         loops: Vec::new(),
         dirty: None,
@@ -82,21 +128,26 @@ pub(super) fn compile(f: &Closure) -> R<Code> {
         all_tainted: any,
         place: 0,
         in_value: false,
+        result: None,
     };
     g.c.places.push((0, 0..0));
-    for p in f.params.iter() {
-        let reg = g.temp()?;
-        g.locals.push(Local { name: *p, reg, plain: false });
+    for _ in f.params.iter() {
+        g.temp()?;
+    }
+    if any_stmt(&f.body, &|s| matches!(s, Stmt::Defer(_))) {
+        g.result = Some(g.temp()?);
     }
     if let Some(sig) = &f.sig {
         for (i, (name, _)) in sig.params.iter().enumerate() {
-            let reg = g.local(*name).ok_or("annotation without a parameter")?;
-            g.c.checks.push((reg, idx(i)?));
+            let reg = f.params.iter().rposition(|p| p == name).ok_or("annotation without a parameter")?;
+            g.c.checks.push((idx(reg)?, idx(i)?));
         }
     }
-    for s in f.body.iter() {
-        g.stmt(s)?;
+    g.open(&f.params, &f.body)?;
+    for (i, p) in f.params.iter().enumerate() {
+        g.own(*p, idx(i)?, false)?;
     }
+    g.stmts(&f.body)?;
     g.emit(I::RetNil)?;
     Ok(g.c)
 }
@@ -119,6 +170,10 @@ fn taints(b: &Block, out: &mut Vec<Name>, any: &mut bool) {
             }
             Stmt::Match { arms, .. } => arms.iter().for_each(|a| taints(&a.body, out, any)),
             Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => taints(body, out, any),
+            Stmt::Select { cases, default } => {
+                cases.iter().for_each(|c| taints(&c.body, out, any));
+                default.iter().for_each(|b| taints(b, out, any));
+            }
             _ => {}
         }
     }
@@ -137,6 +192,13 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
         Stmt::IfLet { expr, .. } => vec![expr],
         Stmt::For { iter, .. } => vec![iter],
         Stmt::Match { scrutinee, .. } => vec![scrutinee],
+        Stmt::Select { cases, .. } => cases
+            .iter()
+            .flat_map(|c| match &c.op {
+                SelectOp::Recv { chan, .. } => vec![chan],
+                SelectOp::Send { chan, value } => vec![chan, value],
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -153,13 +215,17 @@ fn numeric(e: &Expr, me: Name) -> bool {
     }
 }
 
-/// Se avaliar `e` pode atribuir a uma local (os blocos de um `if`/`match` com valor).
+/// Se avaliar `e` pode atribuir a uma local (os blocos de um `if`/`match` com valor). Uma closure também
+/// pode, mas só às variáveis que usa, e essas não estão em registos.
 fn may_assign(e: &Expr) -> bool {
     let args = |xs: &[CallArg]| xs.iter().any(|a| may_assign(a.expr()));
     match e {
         Expr::If { .. } | Expr::Match { .. } => true,
         Expr::Unary { expr, .. } | Expr::Try { expr } => may_assign(expr),
-        Expr::Recv(e) => may_assign(e),
+        Expr::Recv(e) | Expr::Spawn(e) => may_assign(e),
+        Expr::ListComp { expr, iter, cond, .. } => {
+            may_assign(expr) || may_assign(iter) || cond.as_ref().is_some_and(|c| may_assign(c))
+        }
         Expr::MakeChan(e) => e.as_ref().is_some_and(|e| may_assign(e)),
         Expr::Binary { left, right, .. } => may_assign(left) || may_assign(right),
         Expr::Range { start, end, .. } => may_assign(start) || may_assign(end),
@@ -187,6 +253,9 @@ impl Gen {
     fn emit(&mut self, i: I) -> R<usize> {
         self.c.code.push(i);
         self.c.at.push(self.place);
+        if self.c.guards.last().map_or(0, |g| g.1) != self.guard {
+            self.c.guards.push((self.c.code.len() - 1, self.guard));
+        }
         Ok(self.c.code.len() - 1)
     }
 
@@ -226,8 +295,33 @@ impl Gen {
         idx(self.c.texts.len() - 1)
     }
 
+    fn home(&self, n: Name) -> Option<Home> {
+        self.locals.iter().rev().find(|l| l.name == n).map(|l| l.home)
+    }
+
+    /// O registo de `n`, se viver num.
     fn local(&self, n: Name) -> Option<u16> {
-        self.locals.iter().rev().find(|l| l.name == n).map(|l| l.reg)
+        match self.home(n) {
+            Some(Home::Reg(r)) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn is_captured(&self, n: Name) -> bool {
+        self.captured.contains(n.as_str())
+    }
+
+    /// Declara `name`, cujo valor está em `reg`.
+    fn own(&mut self, name: Name, reg: u16, plain: bool) -> R<()> {
+        let home = if self.is_captured(name) {
+            let k = self.name(name)?;
+            self.emit(I::Bind { a: reg, k })?;
+            Home::Scope(self.scopes - 1)
+        } else {
+            Home::Reg(reg)
+        };
+        self.locals.push(Local { name, home, plain: plain && matches!(home, Home::Reg(_)) });
+        Ok(())
     }
 
     fn is_tainted(&self, n: Name) -> bool {
@@ -350,9 +444,10 @@ impl Gen {
             Expr::Nil => return self.load(Value::Nil, d),
             Expr::Str(s) => return self.load(Value::Str(Rc::new(s.clone())), d),
             Expr::Bytes(b) => return self.load(crate::bytes::value(b.clone()), d),
-            Expr::Ident(n, _) => match self.local(*n) {
-                Some(a) if a == d => return Ok(()),
-                Some(a) => I::Move { d, a },
+            Expr::Ident(n, _) => match self.home(*n) {
+                Some(Home::Reg(a)) if a == d => return Ok(()),
+                Some(Home::Reg(a)) => I::Move { d, a },
+                Some(Home::Scope(s)) => I::GetOwn { d, s, k: self.name(*n)? },
                 None => I::GetName { d, k: self.name(*n)? },
             },
             Expr::Interp(parts) => {
@@ -463,16 +558,17 @@ impl Gen {
             Expr::Try { expr } => {
                 let a = self.temp()?;
                 self.into(expr, a)?;
-                let exits = self.exits(0);
-                if !exits.is_empty() {
-                    let ok = self.emit(I::TryOr { a, to: 0 })?;
-                    for r in exits {
-                        self.clear(Some(r))?;
+                if self.guard != 0 {
+                    I::TryRaise { d, a } // há `defer` pelo caminho: sai como um erro
+                } else {
+                    if self.holds(1) {
+                        let ok = self.emit(I::TryOr { a, to: 0 })?;
+                        self.leave(1)?;
+                        self.emit(I::Ret { a })?;
+                        self.patch(ok)?;
                     }
-                    self.emit(I::Ret { a })?;
-                    self.patch(ok)?;
+                    I::Try { d, a }
                 }
-                I::Try { d, a }
             }
             Expr::Call { callee, args } => return self.call(callee, args, d),
             Expr::MakeChan(None) => I::MakeChan { cap: false, d, a: 0 },
@@ -486,9 +582,16 @@ impl Gen {
             }
             Expr::If { cond, then_block, else_block } => return self.if_value(cond, then_block, else_block.as_ref(), d),
             Expr::Match { scrutinee, arms } => return self.matches(scrutinee, arms, Some(d)),
-            Expr::Lambda { .. } => return Err("closure"),
-            Expr::ListComp { .. } => return Err("comprehension"),
-            Expr::Go(_) | Expr::Spawn(_) => return Err("spawn"),
+            Expr::Lambda { params, body } => I::Lambda { d, k: self.site("<lambda>", params.clone(), body.clone())? },
+            Expr::ListComp { expr, var, iter, cond } => return self.comprehension(expr, *var, iter, cond.as_deref(), d),
+            Expr::Go(e) => {
+                let k = self.site(eval::GO_NAME, Vec::new().into(), eval::go_body(e))?;
+                I::Go { d, k }
+            }
+            Expr::Spawn(e) => {
+                let (n, a, k) = self.spawn_target(e)?;
+                I::SpawnTask { n, d, a, k }
+            }
             Expr::Train { .. } | Expr::Finetune { .. } | Expr::Infer { .. } | Expr::Embed { .. } => return Err("AI expression"),
         };
         self.emit(i).map(drop)
@@ -572,7 +675,7 @@ impl Gen {
                 let n = self.args(args)?;
                 I::Method { n, d, a, k: self.text(name)? }
             }
-            Expr::Ident(name, _) if self.local(*name).is_none() => {
+            Expr::Ident(name, _) if self.home(*name).is_none() => {
                 let a = self.next;
                 let n = self.args(args)?;
                 I::CallName { n, d, a, k: self.name(*name)? }
@@ -598,7 +701,7 @@ impl Gen {
         let n = n.checked_add(1).ok_or(TOO_BIG)?;
         // Os argumentos ocupam `n` registos; os que sobram dos nomeados já estão vazios.
         let i = match callee {
-            Expr::Ident(name, _) if self.local(*name).is_none() => I::CallName { n, d, a, k: self.name(*name)? },
+            Expr::Ident(name, _) if self.home(*name).is_none() => I::CallName { n, d, a, k: self.name(*name)? },
             callee => {
                 let f = self.reg(callee, &[])?;
                 I::Call { n, d, a, f }
@@ -674,47 +777,153 @@ impl Gen {
 
     // ── Blocos ──
 
-    /// Corre `body` num escopo novo; o que ele declarou larga-se no fim.
-    fn scoped<T>(&mut self, body: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        let (scope, next, dirty) = (self.scope, self.next, self.dirty.take());
-        self.outer.push(scope);
-        self.scope = self.locals.len();
+    /// Abre um bloco que liga `names` e corre `stmts`.
+    fn open(&mut self, names: &[Name], stmts: &[Spanned<Stmt>]) -> R<()> {
+        let scope = names.iter().any(|n| self.is_captured(*n))
+            || stmts.iter().any(|s| match &s.node {
+                Stmt::Let { name, .. } => self.is_captured(*name),
+                Stmt::LetTuple { names, .. } => names.iter().any(|n| self.is_captured(*n)),
+                _ => false,
+            });
+        if scope {
+            self.emit(I::Open)?;
+            self.scopes = self.scopes.checked_add(1).ok_or(TOO_BIG)?;
+        }
+        let first = self.locals.len();
+        self.blocks.push(Open { first, scope, defers: Vec::new(), begins: Vec::new(), pads: Vec::new(), guard: self.guard });
+        Ok(())
+    }
+
+    /// Corre `body` num bloco novo (ver [`Self::open`]); o que ele declarou larga-se no fim.
+    fn scoped<T>(&mut self, names: &[Name], stmts: &[Spanned<Stmt>], body: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let (next, dirty) = (self.next, self.dirty.take());
+        self.open(names, stmts)?;
         let r = body(self)?;
-        let owned = self.owned(self.scope, self.locals.len());
-        self.clear(owned)?;
-        self.locals.truncate(self.scope);
-        self.outer.pop();
-        (self.scope, self.next, self.dirty) = (scope, next, dirty);
+        self.release(self.blocks.len() - 1)?;
+        let b = self.blocks.pop().ok_or("internal: block stack")?;
+        self.locals.truncate(b.first);
+        self.scopes -= u16::from(b.scope);
+        (self.next, self.dirty) = (next, dirty);
         Ok(r)
     }
 
-    /// Os registos das locais `[from, to)` que possam guardar algo para largar.
-    fn owned(&self, from: usize, to: usize) -> Option<(u16, u16)> {
-        self.locals[from..to]
+    /// Larga o que o bloco `b` tem.
+    fn release(&mut self, b: usize) -> R<()> {
+        let owned = self.owned(b);
+        self.clear(owned)?;
+        if self.blocks[b].scope {
+            self.emit(I::Close)?;
+        }
+        Ok(())
+    }
+
+    /// Os registos das locais do bloco `b` que possam guardar algo para largar.
+    fn owned(&self, b: usize) -> Option<(u16, u16)> {
+        let end = self.blocks.get(b + 1).map_or(self.locals.len(), |n| n.first);
+        self.locals[self.blocks[b].first..end]
             .iter()
             .filter(|l| !l.plain)
-            .map(|l| (l.reg, l.reg + 1))
+            .filter_map(|l| match l.home {
+                Home::Reg(r) => Some((r, r + 1)),
+                Home::Scope(_) => None,
+            })
             .reduce(|(a, b), (x, y)| (a.min(x), b.max(y)))
     }
 
-    /// Os registos a limpar para sair dos blocos que começam no registo `from` ou depois, do mais de dentro
-    /// para o mais de fora: é a ordem por que o avaliador larga os escopos.
-    fn exits(&self, from: u16) -> Vec<(u16, u16)> {
-        let mut end = self.locals.len();
-        let mut out = Vec::new();
-        // O escopo da função fica para o `Ret`.
-        for &start in std::iter::once(&self.scope).chain(self.outer.iter().rev()).take(self.outer.len()) {
-            if self.locals.get(start).is_some_and(|l| l.reg < from) {
-                break;
+    /// Se os blocos a partir do número `depth` têm algo para largar.
+    fn holds(&self, depth: usize) -> bool {
+        (depth..self.blocks.len()).any(|b| self.blocks[b].scope || self.owned(b).is_some())
+    }
+
+    /// Sai dos blocos a partir do número `depth`, do mais de dentro para o mais de fora, como o avaliador:
+    /// corre os `defer` de cada um e larga o que ele tinha. O da função larga-o o `Ret`. Um erro daqui em
+    /// diante já não é destes blocos: quem chama repõe o `guard` depois do salto.
+    fn leave(&mut self, depth: usize) -> R<()> {
+        for b in (depth..self.blocks.len()).rev() {
+            let n = self.blocks[b].defers.len();
+            if n > 0 {
+                let at = self.emit(I::Defers { to: 0 })?;
+                self.blocks[b].begins.push((at, n));
+                self.guard = self.blocks[b].guard;
             }
-            out.extend(self.owned(start, end));
-            end = start;
+            if b > 0 {
+                self.release(b)?;
+            }
         }
-        out
+        Ok(())
     }
 
     fn block(&mut self, b: &Block) -> R<()> {
-        self.scoped(|g| b.iter().try_for_each(|s| g.stmt(s)))
+        self.scoped(&[], b, |g| g.stmts(b))
+    }
+
+    /// Os statements do bloco aberto, e os `defer` deles no fim.
+    fn stmts(&mut self, b: &[Spanned<Stmt>]) -> R<()> {
+        let me = self.blocks.len() - 1;
+        for s in b {
+            self.stmt(s)?;
+            if matches!(s.node, Stmt::Defer(_)) {
+                self.blocks[me].defers.push(self.locals.len());
+            }
+            // Um erro a partir daqui corre os `defer` que já passaram, com as variáveis já declaradas.
+            let n = self.blocks[me].defers.len();
+            let same = |&(p, m): &(usize, usize)| m == n && self.c.pads[p].from == self.next;
+            if n > 0 && !self.blocks[me].pads.last().is_some_and(same) {
+                self.c.pads.push(Pad { entry: 0, from: self.next, scopes: self.scopes, failed: false });
+                let id = self.c.pads.len();
+                self.blocks[me].pads.push((id - 1, n));
+                self.guard = idx(id)?;
+            }
+        }
+        self.run_defers(b)
+    }
+
+    /// O fim normal do bloco aberto, e o código dos `defer` dele, que todas as saídas partilham: do último
+    /// para o primeiro, e no fim volta a quem o chamou (ou levanta o erro).
+    fn run_defers(&mut self, b: &[Spanned<Stmt>]) -> R<()> {
+        let me = self.blocks.len() - 1;
+        let views = std::mem::take(&mut self.blocks[me].defers);
+        if views.is_empty() {
+            return Ok(());
+        }
+        let place = self.place;
+        let begin = self.emit(I::Defers { to: 0 })?;
+        self.blocks[me].begins.push((begin, views.len()));
+        let over = self.emit(I::Jmp { to: 0 })?;
+        let mut entries = vec![0; views.len()];
+        let defers = b.iter().filter_map(|s| if let Stmt::Defer(e) = &s.node { Some((s, e)) } else { None });
+        for (i, ((s, e), locals)) in defers.zip(&views).enumerate().collect::<Vec<_>>().into_iter().rev() {
+            entries[i] = self.here();
+            // O avaliador procura os nomes no fim do bloco, e veria uma variável declarada depois.
+            let later = self.locals.split_off(*locals);
+            let names = crate::parallel::names_in(e);
+            if later.iter().any(|l| names.contains(l.name.as_str())) {
+                return Err("defer that uses a later variable");
+            }
+            self.c.pads.push(Pad { entry: 0, from: self.next, scopes: self.scopes, failed: true });
+            let pad = self.c.pads.len() - 1;
+            self.guard = idx(pad + 1)?;
+            self.at(s.line, &s.span)?;
+            let saved = self.next;
+            let t = self.reg_unused(e)?;
+            self.soil(t);
+            let dirty = self.dirty.take();
+            self.clear(dirty)?;
+            self.next = saved;
+            self.locals.extend(later);
+            self.c.pads[pad].entry = self.here();
+        }
+        self.guard = self.blocks[me].guard;
+        self.emit(I::EndDefers)?;
+        self.patch(over)?;
+        self.place = place;
+        for (at, n) in std::mem::take(&mut self.blocks[me].begins) {
+            self.aim(at, entries[n - 1])?;
+        }
+        for (pad, n) in std::mem::take(&mut self.blocks[me].pads) {
+            self.c.pads[pad].entry = entries[n - 1];
+        }
+        Ok(())
     }
 
     /// O valor de `b` (o da última expressão) para `d`. As regras são as de `eval::eval_block_value`.
@@ -723,15 +932,20 @@ impl Gen {
         // Um ciclo de fora não se alcança daqui de dentro.
         let loops = std::mem::take(&mut self.loops);
         let place = self.place;
-        let r = self.scoped(|g| {
+        let r = self.scoped(&[], b, |g| {
             let Some((last, init)) = b.split_last() else { return g.load(Value::Nil, d) };
-            init.iter().try_for_each(|s| g.stmt(s))?;
+            g.stmts(init)?;
             g.at(last.line, &last.span)?;
             match &last.node {
                 Stmt::Expr(e) => g.into(e, d)?,
                 Stmt::If { cond, then_block, else_block } => g.if_value(cond, then_block, else_block.as_ref(), d)?,
                 Stmt::Match { scrutinee, arms } => g.matches(scrutinee, arms, Some(d))?,
-                Stmt::Spawn(_) => return Err("spawn"),
+                Stmt::Spawn(e) => {
+                    let (n, a, k) = g.spawn_target(e)?;
+                    g.emit(I::SpawnTask { n, d, a, k })?;
+                }
+                // O avaliador só corre os `defer` que têm algo a seguir.
+                Stmt::Defer(_) => return g.load(Value::Nil, d),
                 _ => {
                     g.stmt(last)?;
                     return g.load(Value::Nil, d);
@@ -780,15 +994,17 @@ impl Gen {
             self.c.patterns.push((arm.pattern.clone(), first));
             let k = idx(self.c.patterns.len() - 1)?;
             let miss = self.emit(I::Match { a: v, k, to: 0 })?;
-            self.scoped(|g| {
-                for n in names {
-                    let reg = g.temp()?;
-                    g.locals.push(Local { name: n, reg, plain: false });
+            self.scoped(&names, if d.is_some() { &[] } else { &arm.body }, |g| {
+                for _ in &names {
+                    g.temp()?;
+                }
+                for (i, n) in names.iter().enumerate() {
+                    g.own(*n, first + idx(i)?, false)?;
                 }
                 match d {
                     Some(d) => g.block_value(&arm.body, d),
                     // O avaliador corre o corpo no próprio escopo das ligações.
-                    None => arm.body.iter().try_for_each(|s| g.stmt(s)),
+                    None => g.stmts(&arm.body),
                 }
             })?;
             ends.push(self.emit(I::Jmp { to: 0 })?);
@@ -814,7 +1030,7 @@ impl Gen {
         Ok(())
     }
 
-    fn stmt(&mut self, s: &ayize_parser::ast::Spanned<Stmt>) -> R<()> {
+    fn stmt(&mut self, s: &Spanned<Stmt>) -> R<()> {
         self.at(s.line, &s.span)?;
         let saved = self.next;
         let keep = self.stmt_inner(&s.node)?;
@@ -829,9 +1045,12 @@ impl Gen {
     /// O registo de um `let`: o do mesmo nome neste bloco, ou um novo. Devolve se é novo.
     fn declare(&mut self, name: Name, plain: bool) -> R<(u16, bool)> {
         let plain = plain && !self.is_tainted(name);
-        if let Some(l) = self.locals[self.scope..].iter_mut().rev().find(|l| l.name == name) {
-            l.plain &= plain;
-            return Ok((l.reg, false));
+        let first = self.blocks.last().map_or(0, |b| b.first);
+        if let Some(l) = self.locals[first..].iter_mut().rev().find(|l| l.name == name) {
+            if let Home::Reg(reg) = l.home {
+                l.plain &= plain;
+                return Ok((reg, false));
+            }
         }
         let reg = self.temp()?;
         Ok((reg, true))
@@ -857,9 +1076,10 @@ impl Gen {
                 }
                 if new {
                     let plain = plain && !self.is_tainted(*name);
-                    self.locals.push(Local { name: *name, reg, plain });
+                    self.own(*name, reg, plain)?;
                 }
-                return Ok(new);
+                // O valor de uma variável de escopo saiu do registo.
+                return Ok(new && self.local(*name).is_some());
             }
             Stmt::LetTuple { names, value } => {
                 // Os valores ficam em registos seguidos; um nome repetido no bloco passa a ser o novo.
@@ -873,12 +1093,18 @@ impl Gen {
                 self.into(value, a)?;
                 self.emit(I::Unpack { who_let: true, a, n: idx(names.len())? })?;
                 for (i, n) in names.iter().enumerate() {
-                    self.locals.push(Local { name: *n, reg: a + idx(i)?, plain: false });
+                    self.own(*n, a + idx(i)?, false)?;
                 }
                 return Ok(true);
             }
-            Stmt::Assign { name, value } => match self.local(*name) {
-                Some(d) => self.assign(value, d)?,
+            Stmt::Assign { name, value } => match self.home(*name) {
+                Some(Home::Reg(d)) => self.assign(value, d)?,
+                Some(Home::Scope(s)) => {
+                    let a = self.temp()?;
+                    self.into(value, a)?;
+                    let k = self.name(*name)?;
+                    self.emit(I::SetOwn { a, s, k })?;
+                }
                 None => {
                     let a = self.temp()?;
                     self.into(value, a)?;
@@ -909,21 +1135,35 @@ impl Gen {
             }
             Stmt::Return(_) if self.in_value => return Err("return inside an expression"),
             Stmt::Return(None) => {
+                let guard = self.guard;
+                self.leave(0)?;
                 self.emit(I::RetNil)?;
+                self.guard = guard;
+            }
+            Stmt::Return(Some(e)) if self.guard != 0 => {
+                // O código dos `defer` usa os registos de cima: o resultado espera num que é só dele.
+                let a = match self.result {
+                    Some(a) => a,
+                    None => return Err("internal: no register for the result"),
+                };
+                self.into(e, a)?;
+                let dirty = self.dirty.take();
+                self.clear(dirty)?;
+                let guard = self.guard;
+                self.leave(0)?;
+                self.emit(I::Ret { a })?;
+                self.guard = guard;
             }
             Stmt::Return(Some(e)) => {
                 let mut a = self.reg(e, &[])?;
                 self.dirty = None; // o `Ret` limpa tudo
-                let exits = self.exits(0);
-                if !exits.is_empty() {
+                if self.holds(1) {
                     // O resultado pode ser uma das variáveis que morrem agora.
                     let t = self.temp()?;
                     self.emit(I::Take { d: t, a })?;
                     a = t;
                 }
-                for r in exits {
-                    self.clear(Some(r))?;
-                }
+                self.leave(0)?;
                 self.emit(I::Ret { a })?;
             }
             Stmt::If { cond, then_block, else_block } => {
@@ -949,9 +1189,9 @@ impl Gen {
                 let dirty = self.dirty.take();
                 self.clear(dirty)?;
                 let j = self.emit(I::JNil { a: v, to: 0 })?;
-                self.scoped(|g| {
-                    g.locals.push(Local { name: *name, reg: v, plain: false });
-                    then_block.iter().try_for_each(|s| g.stmt(s))
+                self.scoped(&[*name], then_block, |g| {
+                    g.own(*name, v, false)?;
+                    g.stmts(then_block)
                 })?;
                 match else_block {
                     Some(b) => {
@@ -991,18 +1231,21 @@ impl Gen {
                 let Some(l) = self.loops.last() else { return Err("break/continue outside a loop") };
                 // Salta por cima do fim dos blocos de dentro: larga já o que eles tinham, e o valor de um
                 // `match` a meio.
-                let from = l.from;
-                for r in self.exits(from) {
-                    self.clear(Some(r))?;
-                }
+                let (from, depth) = (l.from, l.depth);
+                let guard = self.guard;
+                self.leave(depth)?;
                 self.clear(Some((from, end)))?;
                 let j = self.emit(I::Jmp { to: 0 })?;
+                self.guard = guard;
                 let l = &mut self.loops[n - 1];
                 if matches!(s, Stmt::Break) { l.breaks.push(j) } else { l.continues.push(j) }
             }
-            Stmt::Defer(_) => return Err("defer"),
-            Stmt::Spawn(_) => return Err("spawn"),
-            Stmt::Select { .. } => return Err("select"),
+            Stmt::Defer(_) => {} // corre no fim do bloco (ver `stmts`)
+            Stmt::Spawn(e) => {
+                let (n, a, k) = self.spawn_target(e)?;
+                self.emit(I::Spawn { n, a, k })?;
+            }
+            Stmt::Select { cases, default } => self.select(cases, default.as_ref())?,
         }
         Ok(false)
     }
@@ -1016,11 +1259,19 @@ impl Gen {
 
     fn compound(&mut self, target: &Expr, op: &BinOp, value: &Expr) -> R<()> {
         match target {
-            Expr::Ident(name, _) => match self.local(*name) {
-                Some(d) => {
+            Expr::Ident(name, _) => match self.home(*name) {
+                Some(Home::Reg(d)) => {
                     let a = self.reg(target, &[value])?;
                     let i = self.arith(op, d, a, value)?;
                     self.emit(i)?;
+                }
+                Some(Home::Scope(s)) => {
+                    let k = self.name(*name)?;
+                    let a = self.temp()?;
+                    self.emit(I::GetOwn { d: a, s, k })?;
+                    let i = self.arith(op, a, a, value)?;
+                    self.emit(i)?;
+                    self.emit(I::SetOwn { a, s, k })?;
                 }
                 None => {
                     let k = self.name(*name)?;
@@ -1064,7 +1315,7 @@ impl Gen {
         body: impl FnOnce(&mut Self) -> R<()>,
         again: impl FnOnce(&mut Self) -> R<()>,
     ) -> R<Vec<usize>> {
-        self.loops.push(Loop { from, breaks: Vec::new(), continues: Vec::new() });
+        self.loops.push(Loop { from, depth: self.blocks.len(), breaks: Vec::new(), continues: Vec::new() });
         body(self)?;
         let l = self.loops.pop().ok_or("internal: loop stack")?;
         self.patch_all(l.continues)?;
@@ -1099,17 +1350,19 @@ impl Gen {
         let breaks = self.body(
             from,
             |g| {
-                g.scoped(|g| {
-                    for v in vars {
-                        let reg = g.temp()?;
-                        let plain = lazy && one && !g.is_tainted(*v);
-                        g.locals.push(Local { name: *v, reg, plain });
+                g.scoped(vars, body, |g| {
+                    for _ in vars {
+                        g.temp()?;
                     }
                     if !one {
                         g.emit(I::Unpack { who_let: false, a: from, n: idx(vars.len())? })?;
                     }
+                    for (i, v) in vars.iter().enumerate() {
+                        let plain = lazy && one && !g.is_tainted(*v);
+                        g.own(*v, from + idx(i)?, plain)?;
+                    }
                     // O corpo corre no escopo das variáveis (um `let` com o nome de uma substitui-a).
-                    body.iter().try_for_each(|s| g.stmt(s))
+                    g.stmts(body)
                 })
             },
             |g| g.jump_back(top),
@@ -1119,6 +1372,115 @@ impl Gen {
         if !lazy {
             self.emit(I::Clear { a: state, n: 1 })?;
         }
+        Ok(())
+    }
+
+    // ── Closures, tarefas, `select` e comprehensions ──
+
+    /// Um sítio do programa onde se cria uma closure.
+    fn site(&mut self, name: &str, params: std::sync::Arc<[Name]>, body: std::sync::Arc<Block>) -> R<u16> {
+        self.c.sites.push(Site { name: Rc::from(name), params, body, code: Rc::default() });
+        idx(self.c.sites.len() - 1)
+    }
+
+    /// Os argumentos de `spawn f(args)`: quantos são, onde começam, e o nome de `f`.
+    fn spawn_target(&mut self, e: &Expr) -> R<(u8, u16, u16)> {
+        let Expr::Call { callee, args } = e else { return Err("spawn of something that is not a call") };
+        let Expr::Ident(name, _) = callee.as_ref() else { return Err("spawn of something that is not a function") };
+        let a = self.next;
+        let n = self.args(args)?;
+        Ok((n, a, self.text(name.as_str())?))
+    }
+
+    fn select(&mut self, cases: &[ayize_parser::ast::SelectCase], default: Option<&Block>) -> R<()> {
+        // Os canais e os valores a enviar ficam até ao fim do statement, como no avaliador.
+        let a = self.next;
+        let mut sends = Vec::with_capacity(cases.len());
+        for c in cases {
+            let (chan, value) = match &c.op {
+                SelectOp::Recv { chan, .. } => (chan, None),
+                SelectOp::Send { chan, value } => (chan, Some(value)),
+            };
+            sends.push(value.is_some());
+            for e in std::iter::once(chan).chain(value) {
+                let t = self.temp()?;
+                self.into(e, t)?;
+                self.soil(t);
+            }
+        }
+        let v = self.temp()?;
+        self.soil(v);
+        self.c.selects.push(Select { sends, default: default.is_some(), to: vec![0; cases.len() + 1] });
+        let k = self.c.selects.len() - 1;
+        self.emit(I::Select { a, v, k: idx(k)? })?;
+        let mut ends = Vec::new();
+        for (i, c) in cases.iter().enumerate() {
+            self.c.selects[k].to[i] = self.here();
+            let var = match &c.op {
+                SelectOp::Recv { var: Some(n), .. } => vec![*n],
+                _ => Vec::new(),
+            };
+            self.scoped(&var, &c.body, |g| {
+                for n in &var {
+                    g.own(*n, v, false)?;
+                }
+                g.stmts(&c.body)
+            })?;
+            ends.push(self.emit(I::Jmp { to: 0 })?);
+        }
+        self.c.selects[k].to[cases.len()] = self.here();
+        if let Some(b) = default {
+            self.block(b)?;
+        }
+        self.patch_all(ends)
+    }
+
+    /// `[expr for var in iter if cond]`. Como no avaliador, não cede a vez.
+    fn comprehension(&mut self, expr: &Expr, var: Name, iter: &Expr, cond: Option<&Expr>, d: u16) -> R<()> {
+        let outer = self.dirty.take();
+        let out = self.temp()?;
+        self.emit(I::List { d: out, a: out, n: 0 })?;
+        let a = self.temp()?;
+        let state = self.temp()?;
+        let ints = if let Expr::Range { start, end, inclusive } = iter {
+            self.into(start, a)?;
+            self.emit(I::CheckInt { a, role: eval::RANGE_START })?;
+            self.into(end, state)?;
+            self.emit(I::CheckInt { a: state, role: eval::RANGE_END })?;
+            if *inclusive {
+                self.emit(I::PastEnd { a: state })?;
+            }
+            true
+        } else {
+            self.into(iter, state)?;
+            self.emit(I::CompPrep { a })?;
+            false
+        };
+        let dirty = self.dirty.take();
+        self.clear(dirty)?;
+        let top = self.emit(I::CompNext { a, to: 0 })?;
+        self.scoped(&[var], &[], |g| {
+            let reg = g.temp()?;
+            let plain = ints && !g.is_tainted(var);
+            g.own(var, reg, plain)?;
+            let (js, tested) = match cond {
+                Some(c) => (g.unless(c)?, g.dirty.take()),
+                None => (Vec::new(), None),
+            };
+            g.clear(tested)?;
+            let t = g.temp()?;
+            g.into(expr, t)?;
+            let dirty = g.dirty.take();
+            g.clear(dirty)?;
+            g.emit(I::Push { d: out, a: t })?;
+            g.patch_all(js)?;
+            g.clear(tested)
+        })?;
+        self.jump_back(top)?;
+        self.patch(top)?;
+        self.emit(I::Clear { a: state, n: 1 })?;
+        self.emit(I::Take { d, a: out })?;
+        self.dirty = outer;
         Ok(())
     }
 }
