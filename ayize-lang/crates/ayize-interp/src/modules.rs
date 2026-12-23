@@ -586,7 +586,7 @@ pub fn call_method(
         && MODEL_HEAVY_METHODS.contains(&method)
         && !crate::conc::may_call_back(args)
     {
-        return crate::conc::blocking(|| call_method_inner(type_name, method, data, args));
+        return crate::conc::computing(|| call_method_inner(type_name, method, data, args));
     }
     call_method_inner(type_name, method, data, args)
 }
@@ -3084,6 +3084,21 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
+/// Escreve o perfil, se houver um ligado, e diz onde ficou. `false` se a escrita falhou.
+pub fn report_profile() -> bool {
+    match crate::profile::finish() {
+        None => true,
+        Some(Ok(s)) => {
+            eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display());
+            true
+        }
+        Some(Err(e)) => {
+            eprintln!("error writing the profile: {e}");
+            false
+        }
+    }
+}
+
 /// `os.exit(code)` — termina o processo com o código de saída dado (0 = sucesso).
 fn os_exit(args: &[Value]) -> Result<Value, String> {
     let code = match args.first() {
@@ -3091,6 +3106,8 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
         Some(Value::Int(n)) => *n as i32,
         Some(other) => return Err(format!("{}: exit expects an integer code, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
+    // Quem escreve o perfil é o CLI, depois da `main`; daqui o processo não volta lá.
+    report_profile();
     std::process::exit(code);
 }
 
