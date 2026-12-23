@@ -48,7 +48,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [34](AEP-0034.md) | Toolchain nativa distribuível: `build --native` numa máquina limpa, `--target`, `doctor` | Standards Track | Draft |
 | [35](AEP-0035.md) | I/O de dados em escala: `data.scan_*` em lotes, `data.sink_*`, `s3://` | Standards Track | Draft |
 | [36](AEP-0036.md) | Shuffle do Frame distribuído: `shuffle`, `group_by`/`join` distribuídos, `gather` | Standards Track | Draft |
-| [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Accepted (F1 e F4 na `main`: escalares e `str`, no interpretador) |
+| [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Accepted (F1, F2 e F4: escalares, `str`, `bytes` e ponteiros, no interpretador; falta o AOT) |
 | [38](AEP-0038.md) | Editions efectivas e a promessa de compatibilidade | Standards Track | Draft |
 | [39](AEP-0039.md) | Tipos estáticos onde a informação existe: propagação local, exaustividade, payloads | Standards Track | Draft |
 | [41](AEP-0041.md) | O tipo `bytes`: buffers compactos com fatias sem cópia | Standards Track | Draft |

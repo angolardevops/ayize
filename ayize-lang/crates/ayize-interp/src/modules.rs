@@ -608,6 +608,10 @@ fn call_method_inner(
         "Stopwatch" => data.downcast_ref::<Stopwatch>().map(|s| stopwatch_method(s, method, args)),
         "Instant" => data.downcast_ref::<Instant>().map(|i| instant_method(i, method, args)),
         crate::ffi::LIB => data.downcast_ref::<ayize_ffi::Lib>().map(|l| crate::ffi::lib_method(l, method, args)),
+        crate::ffi::BUFFER => {
+            data.downcast_ref::<ayize_ffi::Buffer>().map(|b| crate::ffi::buffer_method(b, method, args))
+        }
+        crate::ffi::PTR => data.downcast_ref::<ayize_ffi::Ptr>().map(|p| crate::ffi::ptr_method(p, method, args)),
         "Regex" => data
             .downcast_ref::<ayize_stdlib::regex::Regex>()
             .map(|re| regex_method(re, method, args)),

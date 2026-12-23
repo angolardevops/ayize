@@ -116,7 +116,9 @@ Chama funções de uma biblioteca C (macOS e Linux, no interpretador). A bibliot
 |---|---|
 | `ffi.open(nome: string, {"concurrent": bool}?) -> Result<FfiLib>` | abre uma biblioteca do sistema (`"z"`) ou um caminho com `/` |
 | `lib.fn(nome, [tipos], retorno) -> Result<função>` | liga uma função C à assinatura declarada (até 6 argumentos) |
-| `ffi.i32` `i64` `u32` `u64` `f32` `f64` `bool` `str` `void` | os tipos da assinatura (`void` só como retorno) |
+| `lib.handle(p, "função") -> Result<ponteiro>` · `p.close()` | liga a um ponteiro a função que o liberta · liberta já |
+| `ffi.buffer(n ou bytes)` | memória que o C pode escrever: `len()`, `bytes(n?)`, `get(tipo, posição)`, `set(tipo, posição, valor)` |
+| `ffi.i32` `i64` `u32` `u64` `f32` `f64` `bool` `str` `bytes` `ptr` `void` | os tipos da assinatura (`bytes` só como argumento, `void` só como retorno) |
 
 ### `uuid`
 UUIDs (RFC 9562), inspirado no `google/uuid` do Go. Forma canónica `8-4-4-4-12`.
