@@ -145,7 +145,8 @@ fn slack(limit: isize) -> isize {
 /// programa sem o limite que alguém julga ter posto.
 pub fn init_limit_from_env() -> Result<(), String> {
     match std::env::var("AYIZE_MEMLIMIT") {
-        Err(_) => Ok(()),
+        Err(std::env::VarError::NotPresent) => Ok(()),
+        Err(e) => Err(format!("invalid AYIZE_MEMLIMIT: {e}")),
         Ok(v) if v.trim().is_empty() => Ok(()),
         Ok(v) => {
             let n = parse_size(&v).ok_or_else(|| {
@@ -190,7 +191,16 @@ pub fn limit_bytes() -> Option<u64> {
 pub(crate) fn check() -> Result<(), String> {
     let limit = LIMIT.load(Ordering::Relaxed);
     let live = LIVE.load(Ordering::Relaxed);
-    if limit == NONE || live <= limit - limit / 10 {
+    if limit == NONE {
+        return Ok(());
+    }
+    if live <= limit - limit / 10 {
+        // A memória desceu depois de um erro: a ultrapassagem seguinte é outra, e volta a ter direito a
+        // recolha e a erro. Sem isto, uma que saltasse a faixa dos 90 % só parava no alocador.
+        if EXCEEDED.load(Ordering::Relaxed) {
+            EXCEEDED.store(false, Ordering::Relaxed);
+            AFTER_GC.store(0, Ordering::Relaxed);
+        }
         return Ok(());
     }
     check_near(limit, live)

@@ -2864,18 +2864,19 @@ fn main() {
 }</code></pre>
 <h4 id="memlimit">Limite de memória: <code>AYIZE_MEMLIMIT</code></h4>
 <p>Por omissão um programa usa a memória que o sistema lhe der. Num contentor com um tecto, passá-lo
-significa ser morto sem explicação. Com <code>AYIZE_MEMLIMIT</code> um pouco abaixo desse tecto, o
+significa ser morto sem explicação. Com <code>AYIZE_MEMLIMIT</code> a uns três quartos desse tecto, o
 programa acaba com o erro <code>E0585</code>, que diz onde estava:</p>
 <pre><code class="shell">AYIZE_MEMLIMIT=512MiB ayize run app.az     # também 2GiB, 2GB, ou um número de bytes</code></pre>
 <ul>
   <li>Acima de 90 % do limite, o colector de ciclos corre antes de desistir.</li>
-  <li>O limite verifica-se antes de cada statement. O erro traz o traceback e os <code>defer</code>
+  <li>O limite verifica-se antes de cada statement, e em cada volta de uma lista por compreensão. O erro traz o traceback e os <code>defer</code>
   correm; numa tarefa <code>spawn</code>, falha essa tarefa e as outras continuam.</li>
   <li>Uma única operação nativa (ler um ficheiro enorme) que passe o limite em mais de um oitavo, ou em
   16 MiB se for maior, termina logo o processo com o mesmo código e a lista das funções. Aí os
   <code>defer</code> não correm.</li>
-  <li>Contam os bytes que a Ayize aloca. Não contam as stacks das tarefas nem a memória da GPU, por
-  isso deixa folga em relação ao tecto do contentor.</li>
+  <li>Contam os bytes que a Ayize aloca. Não contam as stacks das tarefas nem a memória da GPU, e
+  uma operação nativa pode passar o limite na medida do ponto anterior: é para isso a folga em relação ao
+  tecto do contentor.</li>
 </ul>
 <p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
 contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha

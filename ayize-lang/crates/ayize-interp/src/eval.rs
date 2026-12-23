@@ -462,6 +462,7 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
             let items = comp_items(iter, env)?;
             let mut out = Vec::new();
             for item in items {
+                mem_check()?; // não há statements pelo meio
                 let scope = child(env);
                 scope.borrow_mut().define(var, item);
                 if let Some(c) = cond {
@@ -2672,6 +2673,12 @@ fn eval_cond(cond: &Expr, env: &Env) -> EvalResult<bool> {
             ),
         )),
     }
+}
+
+/// O `AYIZE_MEMLIMIT` como erro do avaliador. Fora do frame de `eval_expr` (H2).
+#[inline(never)]
+fn mem_check() -> EvalResult<()> {
+    crate::mem::check().map_err(|m| rt(Code::E0585, m))
 }
 
 /// Executa um bloco, respeitando `return`, `if`, `for` e `defer`.

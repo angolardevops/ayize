@@ -4,12 +4,19 @@
 use std::process::{Command, Output};
 
 fn run(tag: &str, limit: Option<&str>, src: &str) -> Output {
+    run_on(tag, limit, src, None)
+}
+
+fn run_on(tag: &str, limit: Option<&str>, src: &str, sched: Option<&str>) -> Output {
     let f = std::env::temp_dir().join(format!("ayize-memlimit-{tag}-{}.az", std::process::id()));
     std::fs::write(&f, src).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_ayize"));
     c.arg("run").arg(&f).env_remove("AYIZE_MEMLIMIT").env_remove("AYIZE_GC");
     if let Some(l) = limit {
         c.env("AYIZE_MEMLIMIT", l);
+    }
+    if let Some(s) = sched {
+        c.env("AYIZE_SCHED", s);
     }
     let out = c.output().unwrap();
     let _ = std::fs::remove_file(&f);
@@ -76,4 +83,27 @@ fn o_arranque_gasta_pouca_memoria() {
     let out = run("start", None, "import runtime\nfn main() { print(runtime.stats()[\"peak_bytes\"]) }\n");
     let peak: u64 = text(&out.stdout).trim().parse().expect("um inteiro");
     assert!(peak < 8 << 20, "pico de {peak} bytes num programa vazio");
+}
+
+/// Depois de um primeiro erro, a memória desce e volta a subir aos saltos de 14 MB, que passam por cima da
+/// faixa dos 90 %: cada tarefa tem o seu erro, e nenhuma leva o processo atrás.
+#[test]
+fn cada_ultrapassagem_tem_o_seu_erro() {
+    let src = "fn greedy(c) {\n defer close(c)\n let xs = []\n while true { xs.push(\"x\".repeat(14000000)) }\n}\nfn main() {\n for i in 0..4 {\n let c = chan(0)\n spawn greedy(c)\n <-c\n print(i)\n }\n}\n";
+    for sched in ["threads", "green"] {
+        let out = run_on(&format!("again-{sched}"), Some("64MiB"), src, Some(sched));
+        let err = text(&out.stderr);
+        assert_eq!(text(&out.stdout), "0\n1\n2\n3\n", "{sched}: {err}");
+        assert_eq!(err.matches("memory limit exceeded").count(), 4, "{sched}: {err}");
+    }
+}
+
+/// Uma compreensão não tem statements, mas o erro sai na mesma com os `defer` a correr.
+#[test]
+fn uma_compreensao_da_um_erro_normal() {
+    let src = "fn fill() {\n defer print(\"limpo\")\n return [\"x\".repeat(100000) + \"${i}\" for i in 0..3000]\n}\nfn main() { print(len(fill())) }\n";
+    let out = run("comp", Some("64MiB"), src);
+    let err = text(&out.stderr);
+    assert_eq!((out.status.code(), text(&out.stdout).as_str()), (Some(1), "limpo\n"), "{err}");
+    assert!(err.contains("E0585"), "{err}");
 }
