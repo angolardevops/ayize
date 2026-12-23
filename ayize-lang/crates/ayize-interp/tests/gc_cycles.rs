@@ -59,12 +59,24 @@ const CASES: &[(&str, &str)] = &[
         "let a = Node { next: nil, v: i }\n let b = Node { next: a, v: i }\n a.next = b",
     ),
     ("list-struct", "let s = Node { next: [], v: i }\n s.next.push(s)"),
+    // Por dentro de objectos da stdlib.
+    ("deque self", "let d = deque.new()\n d.push_back(d)"),
+    ("heap item", "let h = heap.min()\n h.push([h], i)"),
+    ("heap key fn", "let h = heap.min(fn(x) => x + i)\n h.push(1)"),
+    ("lazy iterator", "let it = iter.from([1, 2]).map(fn(x) => x + i).take(1)\n it.next()"),
+    ("partial", "let f = fn(a, b) => a + b + i\n let g = func.partial(f, 1)\n g(2)"),
+    ("compose", "let f = fn(x) => x + i\n let g = func.compose(f, f)\n g(2)"),
+    ("agent tool", "let t = agent.tool(\"t\", \"d\", fn(x) => x + i)"),
+    // Uma worker reconstrói `helper` (recursiva) num escopo que se contém.
+    ("parallel worker", "parallel.map([1], fn(x) => helper(x))"),
 ];
 
 fn program(body: &str, gc: bool, n: usize) -> String {
     let (imp, call) = if gc { ("import runtime\n", "runtime.gc()") } else { ("", "0") };
     format!(
-        "{imp}struct Node {{ next: any  v: int }}\n\
+        "{imp}import deque\nimport heap\nimport iter\nimport func\nimport agent\nimport parallel\n\
+         fn helper(x) {{ return if x <= 0 {{ 0 }} else {{ helper(x - 1) }} }}\n\
+         struct Node {{ next: any  v: int }}\n\
          fn main() {{\n\
          let mut i = 0\n\
          while i < {n} {{\n {body}\n i = i + 1\n }}\n\

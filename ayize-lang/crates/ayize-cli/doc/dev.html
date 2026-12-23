@@ -420,6 +420,10 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <li><strong>Por tarefa:</strong> os candidatos e as estatísticas vivem no <code>TaskCtx</code>, não na
   thread. Os contadores dos valores não são atómicos, e no backend <code>green</code> várias tarefas
   partilham uma thread: cada uma recolhe só os seus ciclos.</li>
+  <li><strong>Objectos da stdlib:</strong> um tipo que guarde <code>Value</code>s tem de expor as suas
+  arestas (<code>gc::is_holder</code>); se faltar, o colector retém de mais, nunca liberta de mais. As
+  closures de <code>func.compose</code>/<code>partial</code> guardam os valores em
+  <code>NativeClosure::held</code>, um <code>Rc</code> com exactamente dois donos (o campo e o thunk).</li>
   <li><strong>Segurança:</strong> uma aresta que o colector não vê só pode reter de mais. Nunca se
   explora o escopo global nem um <code>RefCell</code> emprestado, e só se esvazia com
   <code>try_borrow_mut</code>. Os nós imutáveis (tuplo, <code>Result</code>, payload de enum) contam mas

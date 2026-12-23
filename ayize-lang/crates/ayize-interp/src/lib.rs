@@ -818,6 +818,7 @@ pub(crate) fn define_program_into(
         fn_ptr: 0, // não-snapshotável: a reflexão vive na thread do programa
         captures: Vec::new(),
         arity: 1,
+        held: None,
     });
     env.borrow_mut().define("reflect", Value::NativeClosure(ncl.clone()));
     env.borrow_mut().define("__reflect__", Value::NativeClosure(ncl));
@@ -1185,7 +1186,9 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
             //    existir. Um erro da `main` é uma falha visível (antes era descartado, e
             //    os testes que ela ainda não tinha corrido sumiam sem aviso).
             if prog.functions.iter().any(|f| f.name == "main") {
-                if let Err(e) = repl_eval(&g, "main()", Some(base)) {
+                let main = repl_eval(&g, "main()", Some(base))
+                    .and_then(|v| fail_on_err(v.unwrap_or(Value::Nil)));
+                if let Err(e) = main {
                     testrun::TestState::record("main()".to_string(), false, Some(e), 0, "unit");
                 }
             }
@@ -1199,7 +1202,7 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
             for name in test_fns {
                 let start = std::time::Instant::now();
                 let run = || match lookup(&g, &name) {
-                    Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
+                    Some(f) => call_test(f, vec![]).map(|_| ()),
                     None => Err("test function vanished".to_string()),
                 };
                 let result = with_leak_check(run);
@@ -1234,6 +1237,20 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
         kind: r.kind.to_string(),
         fuzz_cases: r.fuzz_cases,
     }).collect())
+}
+
+/// Chama o corpo de um teste ou de um benchmark. Um `?` que se propagou até ao topo volta
+/// como `Ok(Err(e))`: é uma falha, como numa tarefa `spawn` ou na `main` do `ayize run`.
+/// Sem isto, um teste interrompido a meio contava como passado.
+pub(crate) fn call_test(f: Value, args: Vec<Value>) -> Result<Value, String> {
+    call(f, args).map_err(|e| e.into_message()).and_then(fail_on_err)
+}
+
+fn fail_on_err(v: Value) -> Result<Value, String> {
+    match v {
+        Value::Result(false, e) => Err(format!("uncaught Err({})", value::display(&e))),
+        v => Ok(v),
+    }
 }
 
 /// Corre um teste; com `ayize test --leaks` (AEP-0032 F2), um teste que passou mas deixou
@@ -1271,14 +1288,13 @@ pub fn try_run_benches(path: &Path, iters: u32) -> Result<Vec<BenchOutcome>, Str
         let result = match lookup(&g, &name) {
             Some(f) => {
                 // aquecimento (1 chamada), depois `iters` chamadas medidas.
-                let warm = call(f.clone(), vec![]).map(|_| ()).map_err(|e| e.into_message());
-                match warm {
-                    Ok(()) => {
+                match call_test(f.clone(), vec![]) {
+                    Ok(_) => {
                         let start = std::time::Instant::now();
                         let mut err = None;
                         for _ in 0..iters {
-                            if let Err(e) = call(f.clone(), vec![]) {
-                                err = Some(e.into_message());
+                            if let Err(e) = call_test(f.clone(), vec![]) {
+                                err = Some(e);
                                 break;
                             }
                         }

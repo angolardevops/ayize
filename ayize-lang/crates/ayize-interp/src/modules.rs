@@ -8045,6 +8045,31 @@ struct AgentTool {
     func: Value,
 }
 
+/// Os objectos deste módulo que guardam `Value`s, para o colector de ciclos: uma ferramenta de
+/// agente prende a closure do utilizador, tal como um `let f = fn…`. Nenhum muda depois de
+/// construído, por isso contam como arestas mas nunca fecham um ciclo sozinhos.
+pub(crate) fn gc_holds_values(d: &dyn std::any::Any) -> bool {
+    d.is::<AgentTool>() || d.is::<AyizeAgent>() || d.is::<AyizeDataset>() || d.is::<AyizeGen>()
+}
+
+/// Visita os `Value`s de um objecto [`gc_holds_values`]. `false` se não se pode ler agora.
+pub(crate) fn gc_visit(d: &dyn std::any::Any, f: &mut dyn FnMut(&Value)) -> bool {
+    if let Some(t) = d.downcast_ref::<AgentTool>() {
+        f(&t.func);
+    } else if let Some(a) = d.downcast_ref::<AyizeAgent>() {
+        a.tools.iter().for_each(f);
+    } else if let Some(ds) = d.downcast_ref::<AyizeDataset>() {
+        let Ok(items) = ds.items.try_borrow() else { return false };
+        items.iter().for_each(f);
+    } else if let Some(gen) = d.downcast_ref::<AyizeGen>() {
+        gen.choices.iter().for_each(&mut *f);
+        gen.inner.iter().chain(&gen.inner2).for_each(|v| f(v));
+    } else {
+        return false;
+    }
+    true
+}
+
 /// Um agente: prompt de sistema + ferramentas registadas.
 struct AyizeAgent {
     system: String,
@@ -8465,7 +8490,7 @@ fn test_describe(args: &[Value]) -> Result<Value, String> {
     let name = arg_str(args, 0, "test.describe")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.describe: expects a function as second arg"))?;
     TestState::push_suite(name);
-    let result = crate::eval::call(cb, vec![]).map_err(|e| e.into_message());
+    let result = crate::call_test(cb, vec![]);
     TestState::pop_suite();
     result.map(|_| Value::Nil)
 }
@@ -8476,7 +8501,7 @@ fn test_it(args: &[Value]) -> Result<Value, String> {
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
     let (result, ms) = timed(|| {
-        crate::with_leak_check(|| crate::eval::call(cb, vec![]).map(|_| ()).map_err(|e| e.into_message()))
+        crate::with_leak_check(|| crate::call_test(cb, vec![]).map(|_| ()))
     });
     match result {
         Ok(_) => TestState::record(name, true, None, ms, "unit"),
@@ -8502,12 +8527,12 @@ fn test_todo(args: &[Value]) -> Result<Value, String> {
 fn test_before_each(args: &[Value]) -> Result<Value, String> {
     // Para v0.1: executar imediatamente (futuro: hook global por describe)
     let cb = args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.before_each: expects a function"))?;
-    crate::eval::call(cb, vec![]).map(|_| Value::Nil).map_err(|e| e.into_message())
+    crate::call_test(cb, vec![]).map(|_| Value::Nil)
 }
 
 fn test_after_each(args: &[Value]) -> Result<Value, String> {
     let cb = args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.after_each: expects a function"))?;
-    crate::eval::call(cb, vec![]).map(|_| Value::Nil).map_err(|e| e.into_message())
+    crate::call_test(cb, vec![]).map(|_| Value::Nil)
 }
 
 fn test_expect(args: &[Value]) -> Result<Value, String> {
@@ -8551,8 +8576,7 @@ fn fuzz_run(args: &[Value]) -> Result<Value, String> {
         };
 
         // Verificar a propriedade
-        let result = crate::eval::call(prop_fn.clone(), vec![generated.clone()])
-            .map_err(|e| e.into_message());
+        let result = crate::call_test(prop_fn.clone(), vec![generated.clone()]);
 
         let failed = matches!(&result, Err(_) | Ok(Value::Bool(false)));
         if failed {
@@ -8766,7 +8790,7 @@ fn e2e_it(args: &[Value]) -> Result<Value, String> {
     use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "e2e.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.it: expects a function"))?;
-    let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));
+    let (result, ms) = timed(|| crate::call_test(cb, vec![]));
     match result {
         Ok(_) => TestState::record(name, true, None, ms, "e2e"),
         Err(e) => TestState::record(name, false, Some(e), ms, "e2e"),

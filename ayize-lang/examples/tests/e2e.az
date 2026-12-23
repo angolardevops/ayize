@@ -1,5 +1,5 @@
 // Ayize E2E Tests — testa programas CLI como Cypress testa browsers
-// CORRE: ayize test examples/tests/e2e.az
+// CORRE (a partir de ayize-lang/): ayize test examples/tests/e2e.az
 
 import e2e
 import test
@@ -35,7 +35,7 @@ test.describe("ayize run (CLI e2e)", fn() {
 
     e2e.it("corre exemplo ai_native.az correctamente", fn() {
         let r = e2e.shell(
-            "ayize run /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/examples/stdlib/ai_native.az",
+            "ayize run examples/stdlib/ai_native.az",
             timeout_ms: 30000)
         test.expect(r.exit_code).to_equal(0)
         test.expect(r.stdout).to_contain("accuracy")
