@@ -153,6 +153,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // Dentro de uma tarefa `spawn`, esperar pelas workers não pode segurar o token do
     // escalonador cooperativo: as outras tarefas continuam a correr (`conc::blocking`).
     // Os dados das workers são `SendValue` — nada do env da tarefa é partilhado.
+    crate::mem::going_parallel();
     let results: Vec<Result<SendValue, String>> = crate::conc::blocking(|| std::thread::scope(|scope| {
         let mut handles = Vec::new();
         // O SO pode recusar a thread (tecto de threads, memória): erro-valor com a
@@ -599,6 +600,7 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
         other => return Err(format!("go: the argument must be a function, not {}", crate::value::type_name(other))),
     }
     let sf = to_send(f).map_err(|e| with_ctx("go: the task ", e))?;
+    crate::mem::going_parallel();
     let handle = std::thread::Builder::new()
         .stack_size(crate::eval::EVAL_STACK)
         .spawn(move || -> Result<SendValue, String> {
