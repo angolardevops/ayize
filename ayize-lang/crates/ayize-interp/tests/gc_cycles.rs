@@ -52,7 +52,6 @@ const CASES: &[(&str, &str)] = &[
         "recursive closure",
         "let mut f = nil\n f = fn(x) => if x <= 0 { 0 } else { f(x - 1) }\n f(3)",
     ),
-    ("let closure", "let f = fn(x) => x + i\n f(1)"),
     ("struct holds closure", "let h = Node { next: nil, v: i }\n h.next = fn() => h.v"),
     (
         "two nodes",
@@ -62,11 +61,11 @@ const CASES: &[(&str, &str)] = &[
     // Por dentro de objectos da stdlib.
     ("deque self", "let d = deque.new()\n d.push_back(d)"),
     ("heap item", "let h = heap.min()\n h.push([h], i)"),
-    ("heap key fn", "let h = heap.min(fn(x) => x + i)\n h.push(1)"),
-    ("lazy iterator", "let it = iter.from([1, 2]).map(fn(x) => x + i).take(1)\n it.next()"),
-    ("partial", "let f = fn(a, b) => a + b + i\n let g = func.partial(f, 1)\n g(2)"),
-    ("compose", "let f = fn(x) => x + i\n let g = func.compose(f, f)\n g(2)"),
-    ("agent tool", "let t = agent.tool(\"t\", \"d\", fn(x) => x + i)"),
+    ("heap key fn", "let mut h = nil\n h = heap.min(fn(x) => if h == nil { x } else { x + i })\n h.push(1)"),
+    ("lazy iterator", "let mut it = nil\n it = iter.from([1, 2]).map(fn(x) => if it == nil { x } else { x + i }).take(1)\n it.next()"),
+    ("partial", "let mut g = nil\n g = func.partial(fn(a, b) => if b <= 0 { a + i } else { g(b - 1) }, 1)\n g(2)"),
+    ("compose", "let mut g = nil\n g = func.compose(fn(x) => x + i, fn(x) => if x <= 0 { x } else { g(x - 1) })\n g(2)"),
+    ("agent tool", "let mut t = nil\n t = agent.tool(\"t\", \"d\", fn(x) => [x, i, t])"),
     // Uma worker reconstrói `helper` (recursiva) num escopo que se contém.
     ("parallel worker", "parallel.map([1], fn(x) => helper(x))"),
 ];
@@ -126,7 +125,8 @@ fn audit_cycles_leave_zero_live_bytes_after_gc() {
     }
 
     // O caminho acíclico não muda: nada foge, e o colector não liberta nada.
-    let acyclic = "let xs = [[1, 2], [3, i]]\n let p = Node { next: xs, v: i }\n let q = Node { next: p, v: 0 }\n q.v = len(xs)";
+    // Uma closure guardada ao lado do que usa também não é um ciclo.
+    let acyclic = "let f = fn(x) => x + i\n f(1)\n let xs = [[1, 2], [3, i]]\n let p = Node { next: xs, v: i }\n let q = Node { next: p, v: 0 }\n q.v = len(xs)";
     assert_eq!(leaked_per_n(acyclic, true), 0, "acíclico com colector");
     let freed = ayize_interp::try_run(&program(acyclic, true, N)).expect("corre");
     assert!(matches!(freed, ayize_interp::value::Value::Int(0)), "o colector não liberta nada acíclico: {freed:?}");
@@ -143,7 +143,7 @@ fn audit_cycles_leave_zero_live_bytes_after_gc() {
 fn pause_p99_closure_loop() {
     ayize_interp::gc::set_enabled(true);
     ayize_interp::gc::take_pauses();
-    let src = program("let f = fn(x) => x + i\n f(1)", true, 400_000);
+    let src = program("let mut f = nil\n f = fn(x) => if x <= 0 { i } else { f(x - 1) }\n f(1)", true, 400_000);
     let t = std::time::Instant::now();
     ayize_interp::try_run(&src).expect("corre");
     let wall = t.elapsed();

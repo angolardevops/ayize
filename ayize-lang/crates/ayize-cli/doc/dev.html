@@ -403,17 +403,21 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 <h3 id="eval">Eval e bytecode — os dois motores <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/eval.rs, src/vm/</span></h3>
 <p>
   Uma função corre em <strong>bytecode</strong> se o compilador (<code>vm/compile.rs</code>) a souber tratar por
-  inteiro. Senão, corre no avaliador de árvore (<code>eval.rs</code>). As que têm <code>spawn</code>,
-  <code>select</code>, <code>defer</code>, compreensões, expressões de IA, ou que criam closures, ficam por agora no
-  avaliador, e com o depurador ligado ficam todas.
+  inteiro. Senão, corre no avaliador de árvore (<code>eval.rs</code>). As que têm expressões de IA, ou um
+  <code>defer</code> que usa uma variável declarada depois dele, ficam por agora no avaliador, e com o depurador
+  ligado ficam todas.
 </p>
 <ul>
   <li><strong>Registos.</strong> Cada variável local tem um lugar fixo. Uma chamada entre funções compiladas não usa a
   pilha do Rust. O fim de um bloco limpa os registos dele, para um valor morrer quando morreria no avaliador.</li>
+  <li><strong>Closures.</strong> As variáveis que uma closure usa vivem num escopo (<code>Env</code>), e só essas. As
+  closures criadas no mesmo sítio partilham o código compilado.</li>
+  <li><strong><code>defer</code>.</strong> O código deles está uma só vez, no fim do bloco, e todas as saídas passam
+  por lá. <code>Code::guards</code> diz, para cada instrução, que <code>defer</code> um erro tem de correr.</li>
   <li><strong>Uma operação, um só código.</strong> Indexar, ler um campo ou chamar um método são funções de
   <code>eval.rs</code> que os dois motores usam. Em <code>vm/ops.rs</code> só estão os caminhos rápidos.</li>
   <li><strong>Quando compila.</strong> Uma função com um ciclo, na primeira chamada; as outras, depois de quatro.
-  Numa tarefa <code>spawn</code>, todas depois de quatro.</li>
+  Numa tarefa <code>spawn</code>, todas depois de quatro. Com <code>ayize test --leaks</code>, todas na primeira.</li>
   <li><strong><code>AYIZE_ENGINE</code></strong> escolhe o motor: <code>tree</code> corre tudo no avaliador,
   <code>bytecode</code> compila logo na primeira chamada. Serve para comparar os dois ou isolar um bug; o resultado
   do programa é o mesmo.</li>

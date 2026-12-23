@@ -10,7 +10,7 @@ import json, os, platform, statistics, subprocess, sys, tempfile
 ayize, saida = sys.argv[1:3]
 n = int(sys.argv[3]) if len(sys.argv) > 3 else 9
 aqui = os.path.dirname(os.path.abspath(__file__))
-PROGRAMAS = ("fib", "loop", "floats", "matmul", "metodos", "palavras", "resultados", "collections", "strings", "chan", "spawn")
+PROGRAMAS = ("fib", "loop", "floats", "matmul", "metodos", "palavras", "resultados", "collections", "strings", "closures", "chan", "spawn")
 
 
 def corre(cmd, motor=None):

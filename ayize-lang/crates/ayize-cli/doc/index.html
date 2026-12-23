@@ -1341,7 +1341,8 @@ fn main() {
 }</code></pre>
 <p>Com <code>ayize test --leaks</code>, um teste que passa mas deixa contentores em ciclos de
 referências (inalcançáveis; ver <a href="#runtime"><code>runtime</code></a>) falha com
-<code>E0584</code>. Conta também uma closure guardada com <code>let</code> no escopo que captura.</p>
+<code>E0584</code>. Conta também uma closure que usa a variável onde está
+guardada (<code>let mut f = nil</code> e depois <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
 
 <!-- ═══════════════════════ SECÇÃO 3 · MODO SCRIPT ═══════════════════════ -->
 <h2 id="script-mode" class="ai">Modo Script <span class="pill ai">NOVO v0.2.0</span></h2>
@@ -3128,7 +3129,7 @@ tarefa abandonada), com <code>unfinished</code>. Sem <code>--trace</code>, <code
 <h3 id="runtime" class="mod-h">runtime <span class="badge util">util</span></h3>
 <p>A memória da Ayize é libertada por contagem de referências: um valor acíclico desaparece no
 instante em que deixa de ser usado. Um <strong>ciclo</strong> (uma lista que se contém, dois nós que
-se apontam, uma closure guardada com <code>let</code> no escopo que captura) nunca chega a zero; o
+se apontam, uma closure que usa a variável onde está guardada) nunca chega a zero; o
 <strong>colector de ciclos</strong> do <a href="#aeps">AEP-0032</a> encontra-os e liberta-os. Está
 ligado por omissão; <code>AYIZE_GC=0</code> desliga-o (a saída de emergência: os ciclos voltam a ficar
 até ao fim do processo).</p>
@@ -3197,7 +3198,8 @@ fn main() {
     while i &lt; 1000 {
         let n = Node { next: nil, v: i }
         n.next = n                 // ciclo: n → n
-        let f = fn(x) =&gt; x + i     // ciclo: escopo → f → escopo
+        let mut f = nil
+        f = fn(x) =&gt; if x &lt;= 0 { i } else { f(x - 1) }   // ciclo: escopo → f → escopo
         f(1)
         i = i + 1
     }
