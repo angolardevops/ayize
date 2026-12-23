@@ -195,7 +195,7 @@ pub(crate) fn lib_method(lib: &Lib, method: &str, args: &[Value]) -> Result<Valu
 fn callable(f: Func) -> Value {
     let arity = f.arity() as i64;
     let thunk = Box::new(move |args: &[Value]| call(&f, args));
-    Value::NativeClosure(Rc::new(NativeClosure { thunk, fn_ptr: 0, captures: Vec::new(), arity }))
+    Value::NativeClosure(Rc::new(NativeClosure { thunk, fn_ptr: 0, captures: Vec::new(), arity, held: None }))
 }
 
 fn arg(v: &Value) -> Arg<'_> {
