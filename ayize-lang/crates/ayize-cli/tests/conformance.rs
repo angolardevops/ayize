@@ -6,13 +6,35 @@
 //!
 //! Os casos concorrentes (`spawn`, `http.serve`) correm DUAS vezes, uma por backend do escalonador
 //! (`AYIZE_SCHED=threads` e `green`, AEP-0029): os dois têm de dar o mesmo output.
+//!
+//! Cada edição da linguagem tem a sua suite (AEP-0038 F2, ver [`suite_dir`]), e corre sempre com o
+//! `--edition` dela. Sem isso, a suite seguia a edição mais recente (a omissão de um ficheiro solto), e
+//! a promessa às edições antigas deixava de ser testada no dia em que houvesse uma nova.
 
+use ayize_sema::edition::{Edition, SUPPORTED};
 use std::path::PathBuf;
 use std::process::Command;
 
+/// A pasta da suite de `edition`: `conformance/` é a da primeira (2026), e cada edição nova tem
+/// `conformance/<edição>/`, com os programas que ela trata de outra maneira.
+fn suite_dir(edition: Edition) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+    if edition == Edition::E2026 {
+        root
+    } else {
+        root.join(edition.as_str())
+    }
+}
+
 #[test]
 fn conformance_suite() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+    for &edition in SUPPORTED {
+        run_suite(edition);
+    }
+}
+
+fn run_suite(edition: Edition) {
+    let dir = suite_dir(edition);
     let bin = env!("CARGO_BIN_EXE_ayize");
 
     let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -43,7 +65,7 @@ fn conformance_suite() {
         green_cases += usize::from(backends.len() == 2);
         for backend in backends {
             let out = Command::new(bin)
-                .arg("run")
+                .args(["run", "--edition", edition.as_str()])
                 .arg(az)
                 // O limiar GPU do ambiente do utilizador não pode mudar o resultado da suite.
                 .env_remove("AYIZE_GPU_THRESHOLD")
@@ -69,11 +91,11 @@ fn conformance_suite() {
     }
     assert!(
         green_cases > 0,
-        "no conformance case uses `spawn`: the green backend went untested"
+        "edition {edition}: no conformance case uses `spawn`: the green backend went untested"
     );
     assert!(
         failures.is_empty(),
-        "conformance failures:\n{}",
+        "conformance failures (edition {edition}):\n{}",
         failures.join("\n\n")
     );
 }
@@ -83,7 +105,13 @@ fn conformance_suite() {
 /// código). Um `.err` com uma linha `error:` exige saída de falha; só avisos, sucesso.
 #[test]
 fn conformance_negative_suite() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/neg");
+    for &edition in SUPPORTED {
+        run_negative_suite(edition);
+    }
+}
+
+fn run_negative_suite(edition: Edition) {
+    let dir = suite_dir(edition).join("neg");
     let bin = env!("CARGO_BIN_EXE_ayize");
 
     let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -99,7 +127,7 @@ fn conformance_negative_suite() {
         let expected = std::fs::read_to_string(az.with_extension("err"))
             .unwrap_or_else(|e| panic!("missing .err for {}: {e}", az.display()));
         let out = Command::new(bin)
-            .arg("check")
+            .args(["check", "--edition", edition.as_str()])
             .arg(az)
             .env_remove("AYIZE_LANG") // mensagens em inglês, independentes do ambiente
             .output()
@@ -120,5 +148,5 @@ fn conformance_negative_suite() {
             }
         }
     }
-    assert!(failures.is_empty(), "negative conformance failures:\n{}", failures.join("\n\n"));
+    assert!(failures.is_empty(), "negative conformance failures (edition {edition}):\n{}", failures.join("\n\n"));
 }
