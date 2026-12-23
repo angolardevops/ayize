@@ -542,6 +542,10 @@ impl Ctx {
     pub fn close(&self, ch: usize) -> bool {
         self.sched.close(ch)
     }
+    /// `true` se o canal já fechou (o fim de uma tarefa com handle). Não bloqueia nem cede.
+    pub fn is_closed(&self, ch: usize) -> bool {
+        self.sched.lock().chans.get(ch).is_some_and(|c| c.closed)
+    }
     /// `true` se o escalonador abortou (deadlock) — distingue um `send`/`recv` que
     /// falhou por deadlock de um que falhou por o canal estar fechado.
     pub fn is_shutdown(&self) -> bool {
@@ -1167,6 +1171,7 @@ impl Scheduler {
     /// evento externo que esperamos é, por definição, um futuro possível). Bloquear a
     /// thread segurando o token deixaria as outras tarefas sem nunca correr.
     pub fn begin_external_wait(&self, me: usize) -> ExternalWaitOutcome {
+        crate::profile::flush();
         let mut g = self.lock();
         if g.shutdown {
             return ExternalWaitOutcome::Shutdown;
@@ -1211,6 +1216,7 @@ impl Scheduler {
         g.returning.remove(&me);
         drop(g);
         drop(crate::task_ctx::install(saved));
+        crate::profile::resume();
         out
     }
 
@@ -1228,11 +1234,14 @@ impl Scheduler {
     fn park<'a>(&'a self, g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
         // O `Yielder` lê-se ANTES de o estado sair da thread (viaja nele).
         let yielder = crate::task_ctx::yielder();
-        if yielder != 0 {
+        crate::profile::flush();
+        let g = if yielder != 0 {
             self.park_green(g, me, yielder)
         } else {
             self.park_thread(g, me)
-        }
+        };
+        crate::profile::resume();
+        g
     }
 
     /// `park` de uma corrotina (backend `green`).

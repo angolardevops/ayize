@@ -94,7 +94,7 @@ range       = add [ ( '..' | '..=' ) add ] ;
 add         = mul { ('+' | '-') mul } ;
 mul         = unary { ('*' | '/' | '%' | '@') unary } ;   (* '@' = matmul *)
 unary       = ('!' | '-') unary | go_expr | power ;
-go_expr     = 'spawn' 'go' unary ;                       (* tarefa paralela M:N → Task *)
+go_expr     = 'spawn' [ 'go' ] unary ;                   (* → Task; com 'go', paralela M:N *)
 power       = postfix [ '**' unary ] ;                    (* associativo à direita *)
 postfix     = primary { call | index | field | method } ;
 call        = '(' [ args ] ')' ;

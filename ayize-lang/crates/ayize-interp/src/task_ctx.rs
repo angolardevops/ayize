@@ -98,6 +98,9 @@ pub(crate) struct TaskCtx {
     /// `None` até ao primeiro candidato, e numa `Box`, para uma tarefa parada não pagar
     /// o registo na sua stack.
     pub(crate) gc: RefCell<Option<Box<crate::gc::GcState>>>,
+    /// O último tique do perfil que a tarefa viu (`profile`). Não viaja no [`TaskState`]: quem
+    /// retoma recomeça a contar de agora (`profile::resume`).
+    pub(crate) profile_seen: Cell<u64>,
 }
 
 impl TaskCtx {
@@ -122,6 +125,7 @@ impl TaskCtx {
             debug_body_file: RefCell::new(fixed_map()),
             debug_in_eval: Cell::new(false),
             gc: RefCell::new(None),
+            profile_seen: Cell::new(crate::profile::UNSEEN),
         }
     }
 }

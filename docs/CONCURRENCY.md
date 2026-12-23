@@ -30,6 +30,7 @@ correm com `ayize run`.
 |---|---|
 | `chan()` / `chan(n)` | cria um canal (sem buffer / com buffer `n`) |
 | `spawn f(args)` | corre `f` numa tarefa concorrente (cooperativa) |
+| `let t = spawn f(args)` | idem, e guarda a `Task`: `t.wait()` dá `Ok(valor)` ou `Err(erro)` |
 | `spawn go f(args)` | corre `f` numa **OS-thread** real (paralela), devolve uma `Task` |
 | `c <- v` | **envia** `v` para o canal `c` (bloqueia se cheio) |
 | `<- c` | **recebe** de `c` (bloqueia até haver valor; `nil` se fechado) |
@@ -63,6 +64,25 @@ fn main() {
 $ ayize run producer.az
 sum of squares = 30
 ```
+
+Para esperar por uma tarefa e receber o resultado, guarda o que o `spawn` devolve:
+
+```ayize
+fn busca(n) {
+    if n < 0 { return Err("negativo: ${n}") }
+    return Ok(n * 10)
+}
+
+fn main() {
+    let a = spawn busca(1)
+    let b = spawn busca(-2)
+    print(a.wait())                  // Ok(10)
+    print(b.wait())                  // Err(negativo: -2)
+}
+```
+
+`t.done()` diz se já acabou, sem esperar. Um erro que ninguém receba com `wait` aparece em stderr, como num
+`spawn` sem handle. O `wait` de um `spawn go` é diferente: devolve o valor sem o `Ok` e propaga o erro.
 
 ## `select`: esperar pelo primeiro canal pronto
 

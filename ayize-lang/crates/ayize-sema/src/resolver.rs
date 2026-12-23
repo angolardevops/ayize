@@ -641,7 +641,7 @@ impl Resolver {
             Expr::Field { base, .. } => self.resolve_expr(base),
             Expr::Try { expr } => self.resolve_expr(expr),
             Expr::Recv(e) => self.resolve_expr(e),
-            Expr::Go(e) => self.resolve_expr(e),
+            Expr::Go(e) | Expr::Spawn(e) => self.resolve_expr(e),
             Expr::Train { model, config } | Expr::Finetune { model, config } => {
                 self.resolve_expr(model);
                 for (_, e) in config { self.resolve_expr(e); }
