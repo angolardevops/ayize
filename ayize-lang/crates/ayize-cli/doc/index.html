@@ -263,6 +263,7 @@ fn main() {
   <tr><th>Comando</th><th>O que faz</th></tr>
   <tr><td><code>ayize run [ficheiro]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
   <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
+  <tr><td><code>ayize run --trace</code></td><td>corre e regista o que cada tarefa fez, e à espera de quê esteve (<a href="#trace">traço</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
@@ -300,6 +301,29 @@ faz. As tarefas <code>spawn</code> da mesma função somam-se na mesma pilha, qu
 workers de <code>parallel.map</code> começam na função que correm. O ficheiro sai também quando o programa
 acaba com um erro ou com <code>os.exit</code>; um processo morto por um sinal não o escreve. Não se junta
 ao <code>--jit</code>: para código compilado usa o <code>perf</code> ou o Instruments.</p>
+
+<h3 id="trace">Porque é que uma tarefa está parada</h3>
+<p>O perfil mostra onde se gasta CPU. Para saber porque é que uma tarefa <strong>não</strong> corre,
+<code>ayize run --trace</code> regista cada mudança de tarefa e escreve <code>traco.json</code>, no formato
+<em>Chrome Trace Event</em>, para abrir no <a href="https://ui.perfetto.dev">Perfetto</a> ou em
+<code>chrome://tracing</code>:</p>
+<pre><code class="shell">ayize run --trace app.az
+# trace: 1204 events → traco.json
+ayize run --trace=lento.json app.az     # outro nome</code></pre>
+<p>Cada tarefa tem uma linha no tempo, com fatias <code>run</code> (a correr) e fatias de espera, que dizem a
+função e a linha onde parou:</p>
+<table>
+  <tr><th>Fatia</th><th>A tarefa está…</th></tr>
+  <tr><td><code>chan.recv</code>, <code>chan.send</code>, <code>select</code></td><td>à espera de um canal</td></tr>
+  <tr><td><code>queue.recv</code></td><td>à espera de uma <code>queue</code></td></tr>
+  <tr><td><code>external</code></td><td>num <code>sleep</code>, em I/O ou noutra chamada bloqueante</td></tr>
+  <tr><td><code>native</code></td><td>numa computação nativa pesada, que não impede as outras de correr</td></tr>
+  <tr><td><code>yield</code></td><td>pronta, mas cedeu a vez a outra</td></tr>
+</table>
+<p>Os instantes <code>task.spawn</code> e <code>task.end</code> marcam o início e o fim das tarefas, com o erro
+das que falharam. Para marcares partes do teu programa, usa <a href="#trace-mod"><code>trace.span</code></a>.
+O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de fora. Não se junta ao
+<code>--jit</code>.</p>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre
@@ -2841,6 +2865,25 @@ fn main() {
 }</code></pre>
 
 <!-- ───── runtime ───── -->
+<h3 id="trace-mod" class="mod-h">trace <span class="badge util">util</span></h3>
+<p>Marca partes do programa no traço de <a href="#trace"><code>ayize run --trace</code></a>.</p>
+<table>
+  <tr><th>Função</th><th>O que faz</th></tr>
+  <tr><td><code>trace.span(nome, f, attrs: {..}?)</code></td><td>chama <code>f()</code> e devolve o que ela devolver; com <code>--trace</code>, o intervalo fica no traço, com os atributos (valores que caibam em JSON)</td></tr>
+</table>
+<pre><code>import trace
+
+fn main() {
+    let total = trace.span("somar", fn() {
+        let mut t = 0
+        for x in [1, 2, 3] { t = t + x }
+        return t
+    }, attrs: {"n": 3})
+    print(total)      // 6
+}</code></pre>
+<p>Os spans aninham-se. Um span cuja função dá um erro ou devolve <code>Err</code> fica marcado com
+<code>failed</code>. Sem <code>--trace</code>, <code>trace.span</code> só chama a função.</p>
+
 <h3 id="runtime" class="mod-h">runtime <span class="badge util">util</span></h3>
 <p>A memória da Ayize é libertada por contagem de referências: um valor acíclico desaparece no
 instante em que deixa de ser usado. Um <strong>ciclo</strong> (uma lista que se contém, dois nós que

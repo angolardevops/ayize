@@ -60,6 +60,7 @@ pub(crate) fn module_cache() -> Option<Arc<ModuleCache>> {
 
 // O `ExecCtx` da tarefa corrente vive no `TaskCtx` (AEP-0029 F1), não num thread-local.
 fn set_exec(e: ExecCtx) {
+    crate::trace::run(e.ctx.id);
     task_ctx::with(|t| *t.exec.borrow_mut() = Some(Rc::new(e)));
     crate::profile::resume(); // a tarefa começa aqui: a thread pode ter corrido outra antes
 }
@@ -149,6 +150,8 @@ fn outside<T>(computes: bool, f: impl FnOnce() -> T) -> T {
         }
         return r;
     };
+    // Antes de largar o token: depois, esta tarefa já não é a única a correr.
+    crate::trace::park(ctx.id, if computes { "native" } else { "external" });
     let released = ctx.begin_external_wait() == ExternalWaitOutcome::Proceed;
     // O guarda repõe o flag mesmo se `f` entrar em pânico (o pânico continua a subir).
     struct Reset;
@@ -636,6 +639,7 @@ pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
         PopStatus::Empty => {}
     }
     // caminho lento: liberta o token e bloqueia no condvar da fila.
+    crate::trace::park(current_task_id(), "queue.recv");
     match with_ctx(|e| e.ctx.begin_external_wait())? {
         ExternalWaitOutcome::Proceed => {}
         ExternalWaitOutcome::Shutdown => return Err(deadlock()),
@@ -736,7 +740,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
             return Err(format!("{}: unknown function `{name}` in spawn (spawn needs a top-level function)", Code::E0575.as_str()
             ));
         }
-        Scheduler::spawn(&e.ctx.sched, move |child| {
+        let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
@@ -753,6 +757,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
             }
             clear_exec();
         })?;
+        crate::trace::spawned(e.ctx.id, child, fn_name);
         Ok(())
     })?
 }
@@ -760,6 +765,11 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
 /// O id da tarefa que corre nesta thread (0 = `main`, e fora do escalonador).
 pub fn current_task_id() -> usize {
     current_exec().map(|x| x.ctx.id).unwrap_or(0)
+}
+
+/// O id da tarefa que corre nesta thread; `None` fora do escalonador (REPL, `parallel.*`).
+pub(crate) fn scheduled_task() -> Option<usize> {
+    current_exec().map(|x| x.ctx.id)
 }
 
 /// `true` se o código corre DENTRO do escalonador (com o token): é aí que [`spawn_native`] pode
@@ -801,7 +811,7 @@ where
         if !program.functions.iter().any(|f| f.name == name) {
             return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
         }
-        Scheduler::spawn(&e.ctx.sched, move |child| {
+        let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
@@ -822,7 +832,9 @@ where
                 }
             }
             clear_exec();
-        })
+        })?;
+        crate::trace::spawned(e.ctx.id, child, fn_name);
+        Ok(())
     })?
 }
 
@@ -881,6 +893,7 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
         Err(e) => {
             let msg = e.into_message();
             eprintln!("error in spawned `{name}`: {msg}");
+            crate::trace::failed(current_task_id(), &msg);
             // Um deadlock (E0576) também derruba a `main`, que o reporta — não é
             // contado duas vezes. Tudo o resto é uma falha da tarefa.
             if !msg.contains(Code::E0576.as_str()) {
@@ -890,7 +903,9 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
         // Um `?` que se propagou até ao topo da tarefa volta como `Result(false, e)`;
         // não-tratado é também um erro a mostrar (não pode cair em silêncio).
         Ok(Value::Result(false, inner)) => {
-            eprintln!("error in spawned `{name}`: uncaught Err({})", crate::value::display(&inner));
+            let msg = format!("uncaught Err({})", crate::value::display(&inner));
+            eprintln!("error in spawned `{name}`: {msg}");
+            crate::trace::failed(current_task_id(), &msg);
             sched.record_failure();
         }
         Ok(_) => {}

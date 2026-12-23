@@ -153,6 +153,19 @@ enum Wait {
     External,
 }
 
+impl Wait {
+    /// O nome da espera no traço (`trace`).
+    fn reason(&self) -> &'static str {
+        match self {
+            Wait::None => "yield",
+            Wait::Recv(_) => "chan.recv",
+            Wait::Send(_) | Wait::Rendezvous(_) => "chan.send",
+            Wait::Select(_) => "select",
+            Wait::External => "external",
+        }
+    }
+}
+
 /// Sentinela para "ninguém detém o token": todas as tarefas estão terminadas ou
 /// bloqueadas em recursos externos — a primeira a voltar de [`Wait::External`]
 /// agarra o token em [`Scheduler::end_external_wait`].
@@ -575,7 +588,7 @@ impl Ctx {
     where
         F: FnOnce(Ctx) + Send + 'static,
     {
-        Scheduler::spawn(&self.sched, f)
+        Scheduler::spawn(&self.sched, f).map(drop)
     }
 }
 
@@ -863,7 +876,8 @@ impl Scheduler {
     }
 
     /// Cria uma tarefa (OS-thread que espera pelo token antes de correr).
-    pub fn spawn<F>(sched: &Arc<Scheduler>, f: F) -> Result<(), String>
+    /// Cria uma tarefa e devolve o id dela. Só começa a correr quando quem a cria ceder o token.
+    pub fn spawn<F>(sched: &Arc<Scheduler>, f: F) -> Result<usize, String>
     where
         F: FnOnce(Ctx) + Send + 'static,
     {
@@ -883,7 +897,7 @@ impl Scheduler {
             id
         };
         if sched.backend == Backend::Green {
-            return Self::spawn_green(sched, id, Box::new(f));
+            return Self::spawn_green(sched, id, Box::new(f)).map(|()| id);
         }
         let s = sched.clone();
         // Stack GRANDE (como as workers do parallel.rs): a tarefa corre o avaliador
@@ -913,7 +927,7 @@ impl Scheduler {
             });
         match spawned {
             // O `JoinHandle` é largado já (thread *detached*): ver `FinishGuard`.
-            Ok(_detached) => Ok(()),
+            Ok(_detached) => Ok(id),
             Err(e) => {
                 // Falha do SO (ulimit -v, exaustão de threads): ERRO com a causa
                 // raiz — antes era um `.expect` que se apresentava como
@@ -1062,6 +1076,7 @@ impl Scheduler {
     }
 
     fn finish(&self, me: usize) {
+        crate::trace::ended(me);
         let mut g = self.lock();
         g.remove(me);
         if g.shutdown {
@@ -1213,6 +1228,7 @@ impl Scheduler {
         drop(g);
         drop(crate::task_ctx::install(saved));
         crate::profile::resume();
+        crate::trace::run(me);
         out
     }
 
@@ -1231,12 +1247,16 @@ impl Scheduler {
         // O `Yielder` lê-se ANTES de o estado sair da thread (viaja nele).
         let yielder = crate::task_ctx::yielder();
         crate::profile::flush();
+        if crate::trace::on() {
+            crate::trace::park(me, g.tasks.get(&me).map_or("yield", Wait::reason));
+        }
         let g = if yielder != 0 {
             self.park_green(g, me, yielder)
         } else {
             self.park_thread(g, me)
         };
         crate::profile::resume();
+        crate::trace::run(me);
         g
     }
 

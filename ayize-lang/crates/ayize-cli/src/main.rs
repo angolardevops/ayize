@@ -72,6 +72,11 @@ enum Cmd {
         #[arg(long, value_name = "HZ", default_value_t = 100, requires = "profile",
               value_parser = clap::value_parser!(u32).range(1..=1000))]
         profile_hz: u32,
+        /// Regista o que cada tarefa fez ao longo do tempo (a correr, à espera de quê) e os
+        /// `trace.span`, em JSON, para o Perfetto (https://ui.perfetto.dev).
+        #[arg(long, value_name = "SAIDA", num_args = 0..=1, require_equals = true,
+              default_missing_value = "traco.json", conflicts_with = "jit")]
+        trace: Option<std::path::PathBuf>,
     },
     /// Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr.
     Check { ficheiro: Option<String> },
@@ -246,8 +251,8 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::New { nome, lib } => cmd_new(&nome, lib),
         Cmd::Add { nome, spec, path, git, tag, rev } => cmd_add(&nome, spec, path, git, tag, rev),
-        Cmd::Run { ficheiro, jit, profile, profile_hz } => {
-            with_project_run(ficheiro, jit, profile.as_deref().map(|p| (p, profile_hz)))
+        Cmd::Run { ficheiro, jit, profile, profile_hz, trace } => {
+            with_project_run(ficheiro, jit, profile.as_deref().map(|p| (p, profile_hz)), trace.as_deref())
         }
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
@@ -261,7 +266,7 @@ fn main() -> ExitCode {
         Cmd::Repl => cmd_repl(),
         Cmd::Debug { dap } => {
             if dap {
-                dap::cmd_debug_dap(|p| cmd_run(p, false, None))
+                dap::cmd_debug_dap(|p| cmd_run(p, false, None, None))
             } else {
                 eprintln!("ayize debug: only the editor mode exists for now — run `ayize debug --dap` from a debugger (the VSCode extension does it)");
                 ExitCode::FAILURE
@@ -344,7 +349,7 @@ fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
         eprintln!("error: could not stage embedded entry");
         return ExitCode::FAILURE;
     }
-    let code = cmd_run(entry.to_str().unwrap_or("main.az"), false, None);
+    let code = cmd_run(entry.to_str().unwrap_or("main.az"), false, None, None);
     let _ = std::fs::remove_dir_all(&dir);
     code
 }
@@ -352,7 +357,12 @@ fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
 /// `ayize run` com consciência de projecto: se corre o entry de um projecto (sem
 /// ficheiro explícito), resolve as dependências (lock+cache) e exporta o
 /// `AYIZE_MODULE_PATH` para o interpretador antes de correr.
-fn with_project_run(ficheiro: Option<String>, jit: bool, profile: Option<(&std::path::Path, u32)>) -> ExitCode {
+fn with_project_run(
+    ficheiro: Option<String>,
+    jit: bool,
+    profile: Option<(&std::path::Path, u32)>,
+    trace: Option<&std::path::Path>,
+) -> ExitCode {
     if ficheiro.is_none() {
         if let Some(root) = pkg::find_project_root() {
             // resolve só se houver dependências git/path declaradas (evita custo à toa).
@@ -369,7 +379,7 @@ fn with_project_run(ficheiro: Option<String>, jit: bool, profile: Option<(&std::
             }
         }
     }
-    with_entry(ficheiro, |p| cmd_run(p, jit, profile))
+    with_entry(ficheiro, |p| cmd_run(p, jit, profile, trace))
 }
 
 /// `ayize repl` — loop interativo read-eval-print com readline completo (rustyline).
@@ -552,7 +562,7 @@ _ayize() {
     case "${COMP_WORDS[1]}" in
         new)         COMPREPLY=( $(compgen -W "--lib" -- "$cur") ) ;;
         add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev" -- "$cur") ) ;;
-        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-hz" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-hz --trace" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         build)       COMPREPLY=( $(compgen -W "--native -o --output" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fmt|fix)     COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         check|test|bench|lint) COMPREPLY=( $(compgen -f -X '!*.az' -- "$cur") ) ;;
@@ -829,7 +839,12 @@ fn jit_failed_msg(path: &str, code: i64) -> String {
     )
 }
 
-fn cmd_run(path: &str, jit: bool, profile: Option<(&std::path::Path, u32)>) -> ExitCode {
+fn cmd_run(
+    path: &str,
+    jit: bool,
+    profile: Option<(&std::path::Path, u32)>,
+    trace: Option<&std::path::Path>,
+) -> ExitCode {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -892,13 +907,19 @@ fn cmd_run(path: &str, jit: bool, profile: Option<(&std::path::Path, u32)>) -> E
             return ExitCode::FAILURE;
         }
     }
+    if let Some(out) = trace {
+        if let Err(e) = ayize_interp::trace::start(out) {
+            eprintln!("error creating the trace '{}': {e}", out.display());
+            return ExitCode::FAILURE;
+        }
+    }
     let result = run_file_diag(path);
-    let profile_ok = ayize_interp::modules::report_profile();
+    let measured_ok = ayize_interp::modules::report_measurements();
     match result {
         Ok(out) => {
             // `run_file_diag` rende agora com `value::display` (nil minúsculo).
             if out != "nil" { println!("{out}"); }
-            if profile_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            if measured_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
         Err(e) => {
             eprintln!("{}", fmt_runtime_error(path, &src, &e));
