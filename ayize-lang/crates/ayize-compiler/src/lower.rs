@@ -21,7 +21,8 @@ use crate::mir::{
     MirEnum, MirFunction, MirProgram, MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
 };
 use ayize_parser::ast::{
-    BinOp, Block, Expr, Function, InterpPart, Param, Pattern, Program, SelectOp, Stmt, Type, UnOp,
+    BinOp, Block, CallArg, Expr, Function, InterpPart, Param, Pattern, Program, SelectOp, Stmt, Type,
+    UnOp,
 };
 use std::collections::HashMap;
 
@@ -707,7 +708,16 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     // `math.sqrt(...)` como uma chamada à stdlib (AEP-0022). O 1º elemento de cada par é o nome.
     let imports: std::collections::HashSet<String> =
         prog.imports.iter().map(|i| i.module.clone()).collect();
-    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports });
+    // os nomes dos parâmetros de cada função/método (com o `self`), para reordenar os
+    // argumentos nomeados (`f(valor: 5, de: "Rui")`) como o interpretador os liga.
+    let mut params: HashMap<String, Vec<String>> = HashMap::new();
+    for f in &prog.functions {
+        params.insert(f.name.clone(), f.params.iter().map(|p| p.name.clone()).collect());
+    }
+    for (name, m, _) in &methods {
+        params.insert(name.clone(), m.params.iter().map(|p| p.name.clone()).collect());
+    }
+    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params });
     for f in &prog.functions {
         let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
@@ -878,6 +888,9 @@ struct LiftAccum {
     /// mesmo `RefCell` que já transporta as funções içadas (evita threadar um novo argumento por
     /// toda a cadeia de lowering). Só-lido durante o lowering dos corpos.
     imports: std::collections::HashSet<String>,
+    /// Os nomes dos parâmetros de cada função de topo e de cada método `"Tipo.metodo"` (o 1º é o
+    /// `self`). Só-lido; usado por `named_call_args`.
+    params: HashMap<String, Vec<String>>,
 }
 
 /// O contexto de lowering de UMA função.
@@ -2819,7 +2832,17 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             .b
             .emit(MInst::StrConst(s.clone().into_bytes()), Ty::Str),
         Expr::Bytes(b) => ctx.b.emit(MInst::BytesConst(b.clone()), Ty::Bytes),
-        Expr::Call { callee, args } => lower_call(ctx, callee, &args.iter().map(|a| a.expr().clone()).collect::<Vec<_>>()),
+        Expr::Call { callee, args } => {
+            if args.iter().any(|a| matches!(a, CallArg::Named(..))) {
+                match named_call_args(ctx, callee, args) {
+                    Some(ordered) => lower_call(ctx, callee, &ordered),
+                    // não se sabe ligar os nomes como o interpretador: fallback.
+                    None => ctx.poison(),
+                }
+            } else {
+                lower_call(ctx, callee, &args.iter().map(|a| a.expr().clone()).collect::<Vec<_>>())
+            }
+        }
         // `match` em posição de VALOR (`return match s { ... }`, `let x = match ...`) sobre um
         // ENUM (AEP-0019 Fase 4). As outras formas (int/Result match-expr) mantêm-se fora do subset
         // (fallback, como sempre). Cada braço produz o valor da sua última expressão.
@@ -3523,6 +3546,54 @@ fn lower_set_method(ctx: &mut Ctx, s: MVal, name: &str, args: &[Expr]) -> MVal {
 }
 
 /// Chamada: função de topo `f(args)` ou método `obj.m(args)`.
+/// Os argumentos de uma chamada com argumentos nomeados, reordenados pelos parâmetros do alvo,
+/// como o interpretador os liga (os posicionais pela posição, depois os nomeados pelo nome).
+/// `None` (→ fallback) quando isso não se decide aqui: o alvo não é uma função ou um método do
+/// programa (builtins, stdlib, closures), um nome não existe ou repete-se, um parâmetro fica sem
+/// argumento (o interpretador dá E0581), ou a reordenação mudaria a ordem de avaliação de mais do
+/// que um argumento com efeitos ou que pode falhar.
+fn named_call_args(ctx: &Ctx, callee: &Expr, args: &[CallArg]) -> Option<Vec<Expr>> {
+    let acc = ctx.lifted.borrow();
+    let params: &[String] = match callee {
+        // função de topo, não sombreada por um local (uma closure guardada num `let`).
+        Expr::Ident(n, _) if ctx.lookup(n).is_none() => acc.params.get(n)?,
+        // método sobre um local de tipo struct conhecido: o `self` não é um argumento.
+        Expr::Field { base, name } => {
+            let Expr::Ident(b, _) = base.as_ref() else { return None };
+            let (_, Ty::Struct(si)) = ctx.lookup(b)? else { return None };
+            let tname = &ctx.prog.structs.get(si as usize)?.name;
+            acc.params.get(&format!("{tname}.{name}"))?.get(1..)?
+        }
+        _ => return None,
+    };
+    // slot do parâmetro → índice do argumento na fonte.
+    let mut slots: Vec<Option<usize>> = vec![None; params.len()];
+    let mut pos = 0;
+    for (ai, a) in args.iter().enumerate() {
+        let pi = match a {
+            CallArg::Positional(_) => {
+                pos += 1;
+                pos - 1
+            }
+            CallArg::Named(k, _) => params.iter().position(|p| p == k)?,
+        };
+        let slot = slots.get_mut(pi)?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(ai);
+    }
+    let order: Vec<usize> = slots.into_iter().collect::<Option<_>>()?;
+    // A ordem de avaliação é a da fonte. Reordenar só é invisível se no máximo um argumento
+    // tiver efeitos ou puder falhar (os outros são literais ou nomes).
+    let reordered = order.windows(2).any(|w| w[0] > w[1]);
+    let pure = |e: &Expr| matches!(e, Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..));
+    if reordered && args.iter().filter(|a| !pure(a.expr())).count() > 1 {
+        return None;
+    }
+    Some(order.into_iter().map(|i| args[i].expr().clone()).collect())
+}
+
 fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     // `print(x)` — builtin nativo (AEP-0019 Fase 4). Suportamos UM argumento de tipo
     // representável (I64/F64/Bool/Str); qualquer outra forma → fallback ao interpretador

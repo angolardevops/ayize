@@ -27,6 +27,10 @@ fn to_mir(src: &str) -> ayize_compiler::MirProgram {
 /// por interpretador.
 const CORPUS: &[(&str, &str)] = &[
     (
+        "argumentos nomeados por ordem trocada",
+        "fn sub(a: int, b: int) -> int { return a - b }\nfn main() -> int { return sub(b: 2, a: 10) * 10 + sub(7, b: 4) }\n",
+    ),
+    (
         "aritmética + precedência",
         "fn main() -> int { return 2 + 3 * 4 - 10 / 2 }\n",
     ),
@@ -610,4 +614,18 @@ fn propriedades_forcam_fallback_para_o_interpretador() {
     assert!(to_mir(src).has_unsupported());
     let plain = "struct C { r: int }\nimpl C {\nfn d(self) -> int { return self.r * 2 }\n}\nfn main() -> int { let c = C { r: 3 }\nreturn c.d() }\n";
     assert!(!to_mir(plain).has_unsupported(), "sem propriedades, o mesmo programa compila");
+}
+
+/// Argumentos nomeados que o lowering não sabe ligar como o interpretador caem no interpretador
+/// (antes eram passados pela ordem da fonte, ignorando os nomes).
+#[test]
+fn argumentos_nomeados_nao_resolvidos_forcam_fallback() {
+    for src in [
+        "fn f(a: int) -> int { return a }\nfn main() -> int { return f(b: 1) }\n",
+        "fn f(a: int, b: int) -> int { return a }\nfn main() -> int { return f(a: 1, a: 2) }\n",
+        "fn f(a: int, b: int) -> int { return a }\nfn main() -> int { return f(a: 1) }\n",
+        "fn um() -> int { return 1 }\nfn f(a: int, b: int) -> int { return a - b }\nfn main() -> int { return f(b: um(), a: um() + 1) }\n",
+    ] {
+        assert!(to_mir(src).has_unsupported(), "devia cair no interpretador: {src}");
+    }
 }
