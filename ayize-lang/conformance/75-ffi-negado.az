@@ -1,0 +1,15 @@
+// FFI para C (AEP-0037): sem autorização, `ffi.open` devolve um `Err` e nada é carregado.
+import ffi
+
+fn abre(nome) {
+    match ffi.open(nome) {
+        Ok(_) => print("abriu")
+        Err(e) => print(e)
+    }
+}
+
+fn main() {
+    print(ffi.i32, ffi.str, ffi.void)
+    abre("c")
+    abre("./libgeo.so")
+}

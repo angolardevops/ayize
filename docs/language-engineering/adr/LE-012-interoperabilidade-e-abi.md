@@ -43,7 +43,10 @@ versão.
    - `ffi.open(lib)` e `lib.fn(nome, [tipos], tipo_ret)`;
    - tipos: `int`, `float`, `bytes`, e ponteiros só como **handles opacos**;
    - erros como valores;
-   - capacidade explícita: `ayize run --allow-ffi`, ou declaração no `Ayize.toml`.
+   - capacidade explícita, por biblioteca: `[ffi] allow = ["z"]` no `Ayize.toml` do projecto, ou
+     `ayize run --allow-ffi=z`. *(Revisto a 2026-12-23: previa um `--allow-ffi` geral, que não deixava
+     notar uma dependência a usar mais uma biblioteca. A regra está no
+     [LE-013](LE-013-seguranca.md), ponto 8.)*
 3. **Nunca a ABI do Rust ou do Go.** Só a C ABI.
 4. **API de embedding** (C chamar Ayize) mais tarde, com `.h` publicado e `ABI_STAMP` em semver.
 5. A interop por formatos continua a ser o caminho preferido para dados.

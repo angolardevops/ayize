@@ -108,6 +108,16 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `crypto.rand_below(max: int) -> Result<int>` | uniforme em `[0, max)`, `max > 0` |
 | `crypto.token_hex(n: int) -> Result<string>` | token hex a partir de `n` bytes |
 
+### `ffi`
+Chama funções de uma biblioteca C (macOS e Linux, no interpretador). A biblioteca tem de estar autorizada em
+`[ffi] allow` no `Ayize.toml`, ou com `--allow-ffi`. Não é uma *sandbox* ([AEP-0037](aep/AEP-0037.md)).
+
+| Função | Descrição |
+|---|---|
+| `ffi.open(nome: string, {"concurrent": bool}?) -> Result<FfiLib>` | abre uma biblioteca do sistema (`"z"`) ou um caminho com `/` |
+| `lib.fn(nome, [tipos], retorno) -> Result<função>` | liga uma função C à assinatura declarada (até 6 argumentos) |
+| `ffi.i32` `i64` `u32` `u64` `f32` `f64` `bool` `str` `void` | os tipos da assinatura (`void` só como retorno) |
+
 ### `uuid`
 UUIDs (RFC 9562), inspirado no `google/uuid` do Go. Forma canónica `8-4-4-4-12`.
 

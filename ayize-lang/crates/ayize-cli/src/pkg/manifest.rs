@@ -18,6 +18,10 @@
 //! b = { git = "https://…", rev = "<sha>" }
 //! c = { path = "../local" }
 //!
+//! [ffi]                        # bibliotecas nativas (AEP-0037)
+//! allow = ["z"]                # o que este programa pode carregar (só conta no projecto que se corre)
+//! needs = ["rdkafka"]          # o que este pacote pede a quem o usa
+//!
 //! [workspace]
 //! members = ["pkgA", "pkgB"]   # ainda NÃO implementado: emite W0023 (LE-011)
 //! ```
@@ -78,6 +82,10 @@ pub struct Manifest {
     /// `true` se o manifesto tem uma secção `[workspace]`. Os workspaces ainda NÃO estão
     /// implementados: a secção é lida e não faz nada, por isso emite-se W0023 (LE-011).
     pub has_workspace: bool,
+    /// `[ffi] allow`: só vale no manifesto do projecto que se corre. Numa dependência é ignorado.
+    pub ffi_allow: Vec<String>,
+    /// `[ffi] needs`: o que o pacote pede. Nunca autoriza.
+    pub ffi_needs: Vec<String>,
 }
 
 /// W0023 (LE-011, ponto 4): `[workspace]` é lido e ignorado. Era uma promessa silenciosa;
@@ -143,6 +151,8 @@ impl Manifest {
             _ => Vec::new(),
         };
 
+        let (ffi_allow, ffi_needs) = parse_ffi(root.get("ffi"))?;
+
         Ok(Manifest {
             name,
             version,
@@ -155,6 +165,8 @@ impl Manifest {
             dependencies,
             workspace_members,
             has_workspace,
+            ffi_allow,
+            ffi_needs,
         })
     }
 
@@ -222,6 +234,40 @@ pub fn read_edition(path: &std::path::Path) -> Result<Option<ayize_sema::edition
             .map(Some)
             .map_err(|m| format!("{}: {m}", path.display())),
     }
+}
+
+/// O `[ffi] allow` de um `Ayize.toml`, sem exigir o resto do manifesto (como [`read_edition`]): um
+/// ilegível não autoriza nada, e não deve partir um `ayize run x.az` que não usa o FFI. `Err`: um
+/// `[ffi]` mal escrito.
+pub fn read_ffi_allow(path: &std::path::Path) -> Result<Vec<String>, String> {
+    let Ok(content) = std::fs::read_to_string(path) else { return Ok(Vec::new()) };
+    let Ok(root) = ayize_stdlib::toml::parse(&content) else { return Ok(Vec::new()) };
+    parse_ffi(root.get("ffi")).map(|(allow, _)| allow).map_err(|m| format!("{}: {m}", path.display()))
+}
+
+/// `[ffi]`: `(allow, needs)`. Estrito, ao contrário de outras secções: um erro de escrita numa lista de
+/// autorizações não pode passar em silêncio.
+fn parse_ffi(sec: Option<&Json>) -> Result<(Vec<String>, Vec<String>), String> {
+    let Some(sec) = sec else { return Ok(Default::default()) };
+    let Json::Object(pairs) = sec else {
+        return Err("invalid Ayize.toml: `ffi` must be a section: [ffi]".to_string());
+    };
+    let (mut allow, mut needs) = (Vec::new(), Vec::new());
+    for (k, v) in pairs {
+        let out = match k.as_str() {
+            "allow" => &mut allow,
+            "needs" => &mut needs,
+            _ => return Err(format!("invalid Ayize.toml: unknown key `{k}` in [ffi] (expected `allow` or `needs`)")),
+        };
+        let bad = || format!("invalid Ayize.toml: [ffi] `{k}` must be a list of library names, e.g. {k} = [\"z\"]");
+        let Json::Array(items) = v else { return Err(bad()) };
+        for it in items {
+            let Json::Str(s) = it else { return Err(bad()) };
+            ayize_ffi::policy::check_entry(s).map_err(|e| format!("invalid Ayize.toml: [ffi] {k}: {e}"))?;
+            out.push(s.clone());
+        }
+    }
+    Ok((allow, needs))
 }
 
 fn str_field(obj: &Json, key: &str) -> Option<String> {
@@ -308,6 +354,17 @@ mod tests {
         );
         let local = m.dependencies.iter().find(|d| d.name == "local").unwrap();
         assert_eq!(local.source, DepSource::Path("../local".to_string()));
+    }
+
+    #[test]
+    fn ffi_e_estrito() {
+        let base = "[package]\nname = \"x\"\n";
+        let m = Manifest::parse(&format!("{base}[ffi]\nallow = [\"z\", \"./a.so\"]\nneeds = [\"k\"]\n")).unwrap();
+        assert_eq!((m.ffi_allow, m.ffi_needs), (vec!["z".to_string(), "./a.so".into()], vec!["k".to_string()]));
+        assert!(Manifest::parse(base).unwrap().ffi_allow.is_empty());
+        for mau in ["alow = [\"z\"]", "allow = \"z\"", "allow = true", "allow = [1]", "allow = [\"*\"]", "allow = [\"\"]"] {
+            assert!(Manifest::parse(&format!("{base}[ffi]\n{mau}\n")).is_err(), "{mau}");
+        }
     }
 
     #[test]

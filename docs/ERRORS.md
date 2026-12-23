@@ -329,6 +329,8 @@ Funções nativas, I/O e formatos:
 | `E0610` | erro de interop parquet/arrow | confirma o ficheiro/esquema |
 | `E0611` | declaração inválida de propriedade num `impl`: `@property fn x(self)` com parâmetros além de `self`, `@setter` sem getter ou sem o parâmetro do valor, dois getters/setters com o mesmo nome, um campo ou método com o mesmo nome, ou uma anotação de método que não é `@property`/`@setter` | corrige a declaração; renomeia o campo/método em conflito |
 | `E0612` | mau uso de uma propriedade: atribuir uma só de leitura (sem `@setter`), chamá-la como método (`x.p()`), ou o setter devolveu `Err` (uma atribuição não tem onde o devolver) | lê-a sem parênteses (`x.p`); acrescenta o `@setter`; para erros que quem chama deve tratar, usa um método (`x.set_p(v)?`) |
+| `E0614` | `ffi.open` de uma biblioteca nativa que não foi autorizada | acrescenta-a a `[ffi] allow` no `Ayize.toml`, ou corre com `--allow-ffi=<nome>` |
+| `E0615` | uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada | confirma o nome; para uma biblioteca fora das pastas do sistema usa o caminho, com `/` |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 

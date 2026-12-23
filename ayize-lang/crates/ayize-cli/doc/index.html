@@ -142,6 +142,7 @@
     <a href="#stats">stats</a>
     <a href="#sci">sci</a>
     <a href="#uuid">uuid</a>
+    <a href="#ffi">ffi</a>
     <a href="#path">path</a>
     <a href="#vec">vec</a>
     <a href="#yaml">yaml / toml</a>
@@ -3225,6 +3226,59 @@ fn main() {
     print(uuid.is_valid("not-a-uuid"))  // false
 }</code></pre>
 
+<!-- ───── ffi ───── -->
+<h3 id="ffi" class="mod-h">ffi <span class="badge util">util</span></h3>
+<p>Chama funções de uma biblioteca C. Funciona em macOS e Linux, em x86-64 e arm64, no interpretador
+(<code>ayize run</code>, <code>ayize test</code> e os executáveis do <code>ayize build</code>). Um programa que
+usa <code>ffi</code> ainda não compila com <code>ayize build --native</code>.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>ffi.open(nome, opções?) -&gt; Result&lt;FfiLib&gt;</code></td><td>abre uma biblioteca <a href="#ffi-permissao">autorizada</a>: um nome (<code>"z"</code>) ou um caminho com <code>/</code></td></tr>
+  <tr><td><code>lib.fn(nome, [tipos], retorno) -&gt; Result&lt;função&gt;</code></td><td>liga uma função à assinatura que declaras; até 6 argumentos</td></tr>
+  <tr><td><code>ffi.i32</code> · <code>i64</code> · <code>u32</code> · <code>u64</code></td><td>inteiros; um valor que não cabe é <code>E0534</code></td></tr>
+  <tr><td><code>ffi.f32</code> · <code>f64</code> · <code>bool</code></td><td>decimais (aceitam também <code>int</code>) e booleano</td></tr>
+  <tr><td><code>ffi.str</code></td><td>texto. Para o C vai uma cópia, válida só durante a chamada. O que o C devolve é copiado, e não é libertado; um ponteiro nulo é <code>nil</code></td></tr>
+  <tr><td><code>ffi.void</code></td><td>só como retorno: a função não devolve nada</td></tr>
+</table>
+<pre><code>import ffi
+fn main() {
+    let c = ffi.open("c")?
+    let strlen = c.fn("strlen", [ffi.str], ffi.u64)?
+    print(strlen("ayize"))              // 5
+
+    let z = ffi.open("z")?
+    let crc32 = z.fn("crc32", [ffi.u64, ffi.str, ffi.u32], ffi.u64)?
+    print(crc32(0, "123456789", 9))     // 3421780262
+}</code></pre>
+<pre><code class="shell">ayize run --allow-ffi=c,z soma.az</code></pre>
+<p><strong>A assinatura é da tua responsabilidade.</strong> O C não a guarda, por isso a Ayize não a pode
+confirmar: tipos errados podem dar um valor errado, terminar o processo ou corromper a memória. Não uses funções
+com número variável de argumentos (<code>printf</code>), nem as que escrevem no texto que recebem.</p>
+<p><strong>Uma chamada de cada vez por biblioteca.</strong> As chamadas correm fora do escalonador, para não
+pararem as outras tarefas, e por isso podiam coincidir; muitas bibliotecas C não o suportam. Se a tua suporta,
+abre-a com <code>ffi.open("z", {"concurrent": true})</code>. O <code>parallel.map</code> com uma função C
+directamente corre em sequência; com uma função <code>.az</code> que abre a biblioteca, corre em paralelo.</p>
+
+<h4 id="ffi-permissao">Autorizar uma biblioteca</h4>
+<p>Um programa só carrega as bibliotecas que quem o corre autorizou, uma a uma. Sem autorização,
+<code>ffi.open</code> devolve <code>Err</code> com o <code>E0614</code> e a linha a acrescentar, e a biblioteca
+não chega a ser carregada. Num projecto, autoriza-se no <code>Ayize.toml</code>:</p>
+<pre><code class="shell">[ffi]
+allow = ["z", "./native/libgeo.so"]</code></pre>
+<ul>
+  <li><strong>Na linha de comandos:</strong> <code>--allow-ffi=z,c</code>, no <code>run</code> e no <code>test</code>. Soma-se à lista do projecto.</li>
+  <li><strong>Um nome é exacto</strong> e procura-se só nas pastas do sistema, nunca na pasta actual. Em Linux, <code>"z"</code> encontra <code>libz.so</code> ou <code>libz.so.1</code>; se houver várias versões, dá erro e escreves o nome do ficheiro (<code>"libz.so.1"</code>), aqui e no <code>ffi.open</code>.</li>
+  <li><strong>Um caminho</strong> é relativo à pasta do <code>Ayize.toml</code>, mesmo quando é uma dependência a abri-lo. As bibliotecas do Homebrew em Apple Silicon abrem-se assim: <code>/opt/homebrew/lib/…</code>.</li>
+  <li><strong>Uma dependência não autoriza nada.</strong> Declara o que precisa com <code>[ffi] needs = ["z"]</code>; o <code>ayize add</code> e o <code>ayize update</code> mostram o pedido, e és tu que o copias para <code>allow</code>.</li>
+  <li><strong>O REPL e o depurador</strong> usam a lista do projecto onde estás.</li>
+  <li><strong><code>ayize build</code></strong> grava a lista no executável. Aí, um caminho relativo conta a partir da pasta do executável.</li>
+</ul>
+<p class="note"><strong>Não é uma <em>sandbox</em>.</strong> A autorização serve para código nativo não entrar sem
+dares por isso. Não contém código mal-intencionado: um programa <code>.az</code> já corre qualquer executável com
+<code>os.exec</code>, e uma biblioteca autorizada pode fazer tudo o que o processo pode, incluindo chegar às funções
+do sistema. O <code>AYIZE_MEMLIMIT</code> não conta a memória que ela reserva, e um erro nela pode terminar o
+programa sem mensagem.</p>
+
 <!-- ───── path ───── -->
 <h3 id="path" class="mod-h">path <span class="badge util">util</span></h3>
 <p>Manipulação pura de strings de caminho (não toca no disco).</p>
@@ -3712,6 +3766,8 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
   <tr><td><code>E0561</code></td><td>contrato desconhecido num <code>impl C for T</code>, num <code>type T : C</code> ou no bound de um genérico (<code>fn f&lt;T: C&gt;</code>)</td></tr>
   <tr><td><code>E0613</code></td><td>parâmetro de tipo inválido: sombreia um tipo embutido (<code>fn f&lt;int&gt;</code>), ou um <code>impl S&lt;…&gt;</code> não repete os parâmetros do <code>struct S</code></td></tr>
+  <tr><td><code>E0614</code></td><td><code>ffi.open</code> de uma biblioteca nativa que não foi <a href="#ffi-permissao">autorizada</a></td></tr>
+  <tr><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>

@@ -61,6 +61,8 @@ entry = "src/main.az"
 | `[package] entry` | *entrypoint* do binário (default `src/main.az`) |
 | `[package] lib` | ficheiro da API pública, se for biblioteca (`src/<nome>.az`) |
 | `[dependencies]` | uma linha por dependência (ver formas abaixo) |
+| `[ffi] allow` | as bibliotecas C que o programa pode carregar com `ffi.open`, por nome (`"z"`) ou caminho (`"./native/libgeo.so"`). Só conta no projecto que se corre: numa dependência é ignorado ([AEP-0037](aep/AEP-0037.md)) |
+| `[ffi] needs` | as bibliotecas C que este pacote precisa. É um pedido: o `ayize add` e o `ayize update` mostram-no a quem o usa, e não autoriza nada |
 | `[workspace]` | **ainda não implementado** — a secção dá o aviso [`W0023`](ERRORS.md) e não faz nada; passa a erro na release seguinte |
 
 As três formas de uma dependência em `[dependencies]`:

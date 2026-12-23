@@ -319,6 +319,7 @@ version = "0.53.0"
 dependencies = [
  "ayize-compiler",
  "ayize-driver",
+ "ayize-ffi",
  "ayize-interp",
  "ayize-lexer",
  "ayize-parser",
@@ -353,6 +354,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ayize-ffi"
+version = "0.43.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "ayize-hal"
 version = "0.43.0"
 dependencies = [
@@ -366,6 +374,7 @@ dependencies = [
 name = "ayize-interp"
 version = "0.43.0"
 dependencies = [
+ "ayize-ffi",
  "ayize-lexer",
  "ayize-parser",
  "ayize-stdlib",

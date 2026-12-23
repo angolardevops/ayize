@@ -10,6 +10,7 @@ pub mod gc;
 pub mod mem;
 pub mod eval;
 mod green;
+mod ffi;
 pub(crate) mod fp;
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;

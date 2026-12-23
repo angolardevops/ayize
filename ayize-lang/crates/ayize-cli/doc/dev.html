@@ -185,6 +185,7 @@
   └→ ayize-interp  (avaliador tree-walking + scheduler CSP)
          └── ayize-stdlib  (módulos de IA e utilitários em Rust)
          └── ayize-hal     (kernels CPU/GPU)
+         └── ayize-ffi     (chamadas a bibliotecas C)
   └→ ayize-compiler (opcional: AST → MIR → LLVM JIT)
   └→ ayize-cli     (toolchain: run / repl / fmt / test / serve)</code></pre>
 
@@ -199,6 +200,7 @@
   <tr><td><code>ayize-interp</code></td><td>Avaliador tree-walking + CSP scheduler</td><td><code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
   <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code></td></tr>
   <tr><td><code>ayize-hal</code></td><td>Hardware Abstraction Layer: trait <code>Device</code> + CPU/wgpu/CUDA</td><td><code>lib.rs</code>, <code>wgpu_device.rs</code>, <code>cuda_device.rs</code>, <code>detect.rs</code></td></tr>
+  <tr><td><code>ayize-ffi</code></td><td>Chamadas a C (AEP-0037): autorização, <code>dlopen</code> e convenção de chamada. Todo o <code>unsafe</code> do FFI está em <code>unix.rs</code>: três formas de chamada servem qualquer mistura de até 6 argumentos, porque inteiros e decimais vão em registos separados</td><td><code>lib.rs</code>, <code>policy.rs</code>, <code>unix.rs</code></td></tr>
   <tr><td><code>ayize-compiler</code></td><td>MIR tipada + lowering AST→MIR + codegen LLVM (JIT/AOT)</td><td><code>mir.rs</code>, <code>lower.rs</code>, <code>liveness.rs</code>, <code>llvm.rs</code>, <code>eval_mir.rs</code></td></tr>
   <tr><td><code>ayize-cli</code></td><td>Toolchain: todos os subcomandos (<code>run</code>, <code>repl</code>, <code>serve</code>, …)</td><td><code>main.rs</code>, <code>fmt.rs</code>, <code>dap.rs</code> (adaptador DAP do <code>ayize debug --dap</code>), <code>pkg/</code></td></tr>
   <tr><td><code>ayize-lsp</code></td><td>Language Server Protocol (plugin VSCode)</td><td><code>lib.rs</code>, <code>main.rs</code></td></tr>
@@ -1381,6 +1383,7 @@ members = [
     "crates/ayize-interp",
     "crates/ayize-stdlib",
     "crates/ayize-hal",
+    "crates/ayize-ffi",
     "crates/ayize-compiler",
     "crates/ayize-rt",
     "crates/ayize-rt-std",
