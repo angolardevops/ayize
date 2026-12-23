@@ -61,7 +61,7 @@ fn shard() -> &'static AtomicIsize {
 /// cálculo de qual usar (3 a 5 % num programa sequencial).
 static PARALLEL: AtomicBool = AtomicBool::new(false);
 
-/// A partir daqui há várias threads a correr código Ayize ao mesmo tempo. Não volta atrás.
+/// A partir daqui há várias threads a alocar ao mesmo tempo (`parallel.*`, `http.serve`). Não volta atrás.
 pub(crate) fn going_parallel() {
     PARALLEL.store(true, Ordering::Relaxed);
 }

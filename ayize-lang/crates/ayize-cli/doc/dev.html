@@ -429,7 +429,11 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <li><strong>Bytes vivos:</strong> <code>ayize-interp/src/mem.rs</code> é um alocador global que
   conta (<code>Counting</code>); o <code>main.rs</code> do <code>ayize-cli</code> instala-o e chama
   <code>mem::mark_installed()</code>. Alimenta <code>live_bytes</code>/<code>peak_bytes</code> de
-  <code>runtime.stats()</code> e será a base do <code>AYIZE_MEMLIMIT</code> (F4).</li>
+  <code>runtime.stats()</code> e o
+  <code>AYIZE_MEMLIMIT</code>. Com <code>parallel.*</code> ou <code>http.serve</code>, cada thread soma num contador seu
+  (<code>mem::going_parallel()</code>): com um só, um <code>parallel.map</code> que aloca muito demorava
+  tanto como em sequência. O teste <code>ayize-cli/tests/parallel_scaling.rs</code> guarda isso (só em
+  release).</li>
   <li><strong>Métricas:</strong> <code>ayize-interp/src/stats.rs</code> define cada métrica uma vez, para
   <code>runtime.stats()</code> e <code>runtime.prometheus()</code>. São do processo inteiro: as do colector
   somam-se em <code>gc::totals()</code> e as das tarefas vêm de <code>Scheduler::counts()</code>.</li>
