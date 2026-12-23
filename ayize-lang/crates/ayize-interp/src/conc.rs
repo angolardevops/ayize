@@ -1414,6 +1414,20 @@ pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
     run_program_with(crate::sched::Backend::from_env(), src, base)
 }
 
+/// Corre `f` como a tarefa principal de `program`, no escalonador real (protótipo do LE-016).
+#[cfg(feature = "proto")]
+pub(crate) fn run_with_exec(program: Arc<Program>, f: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    match Scheduler::run_checked_with(crate::sched::Backend::from_env(), move |ctx| {
+        set_exec(ExecCtx { ctx, program, base: None, test: None, modules: Arc::default() });
+        let r = f();
+        clear_exec();
+        r
+    }) {
+        Ok((r, _)) => r,
+        Err(deadlock) => Err(deadlock),
+    }
+}
+
 /// `run_program` num backend escolhido (os testes correm o mesmo programa nos dois).
 pub(crate) fn run_program_with(
     backend: crate::sched::Backend,

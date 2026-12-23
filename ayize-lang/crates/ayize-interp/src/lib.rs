@@ -19,6 +19,8 @@ pub mod modules;
 pub mod parallel;
 mod pprof;
 pub mod profile;
+#[cfg(feature = "proto")]
+pub mod proto;
 pub mod queue;
 mod ready;
 pub mod sched;

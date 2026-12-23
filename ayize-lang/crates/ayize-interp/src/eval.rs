@@ -267,7 +267,7 @@ impl From<Control> for RunError {
 }
 
 /// Constrói um `Control::Error` de forma concisa.
-fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
+pub(crate) fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
     Control::Error(Box::new(RuntimeError {
         code: code.as_str().to_string(),
         msg: msg.into(),
@@ -280,7 +280,7 @@ fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
 /// Se a mensagem começar com um código **válido** (`E0549: ...`, reconhecido pelo
 /// enum `Code`), respeita-o; senão usa o genérico `E0531`. A validação garante que
 /// nenhum código fora da taxonomia escapa (um código inventado cai em E0531).
-fn native_err(m: String) -> Control {
+pub(crate) fn native_err(m: String) -> Control {
     if let Some((code, rest)) = m.split_once(": ") {
         if let Some(c) = crate::codes::Code::from_code(code) {
             return rt(c, rest);
@@ -3036,7 +3036,7 @@ pub fn dispatch_binop(op: &BinOp, l: Value, r: Value) -> Result<Value, String> {
     apply_binop(op, l, r).map_err(|c| c.into_message())
 }
 
-fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
+pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
     use Value::*;
     match (&l, &r) {
         (Int(a), Int(b)) => int_binop(op, *a, *b),
