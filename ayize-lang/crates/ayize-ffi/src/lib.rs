@@ -7,6 +7,7 @@
 //! ou uma assinatura mal declarada pelo programa, fica fora do nosso alcance: é por isso que cada
 //! biblioteca tem de ser autorizada ([`policy`]) antes de ser aberta.
 
+mod mem;
 pub mod policy;
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "unix.rs"]
@@ -15,8 +16,10 @@ mod sys;
 #[path = "unsupported.rs"]
 mod sys;
 
+pub use mem::{Buffer, Ptr};
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// O máximo de argumentos de uma função. Com 6, todos cabem em registos nas duas arquitecturas
@@ -51,13 +54,28 @@ pub enum Ty {
     F64,
     Bool,
     Str,
+    /// Só como argumento: um ponteiro devolvido não traz o comprimento.
+    Bytes,
+    Ptr,
     /// Só como tipo de retorno.
     Void,
 }
 
 impl Ty {
-    pub const ALL: [Ty; 9] =
-        [Ty::I32, Ty::I64, Ty::U32, Ty::U64, Ty::F32, Ty::F64, Ty::Bool, Ty::Str, Ty::Void];
+    #[rustfmt::skip]
+    pub const ALL: [Ty; 11] = [
+        Ty::I32, Ty::I64, Ty::U32, Ty::U64, Ty::F32, Ty::F64, Ty::Bool, Ty::Str, Ty::Bytes, Ty::Ptr, Ty::Void,
+    ];
+
+    /// O tamanho em memória, para os tipos que se podem ler e escrever num [`Buffer`].
+    pub(crate) fn size(self) -> Option<usize> {
+        match self {
+            Ty::Bool => Some(1),
+            Ty::I32 | Ty::U32 | Ty::F32 => Some(4),
+            Ty::I64 | Ty::U64 | Ty::F64 | Ty::Ptr => Some(8),
+            Ty::Str | Ty::Bytes | Ty::Void => None,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -69,6 +87,8 @@ impl Ty {
             Ty::F64 => "f64",
             Ty::Bool => "bool",
             Ty::Str => "str",
+            Ty::Bytes => "bytes",
+            Ty::Ptr => "ptr",
             Ty::Void => "void",
         }
     }
@@ -79,12 +99,17 @@ impl Ty {
 }
 
 /// Um valor da Ayize a caminho do C.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum Arg<'a> {
     Int(i64),
     Float(f64),
     Bool(bool),
     Str(&'a str),
+    Bytes(&'a [u8]),
+    Buffer(&'a Buffer),
+    Ptr(&'a Ptr),
+    /// O ponteiro nulo.
+    Nil,
     /// Qualquer outro tipo, com o seu nome (só para a mensagem de erro).
     Other(&'a str),
 }
@@ -96,19 +121,24 @@ impl Arg<'_> {
             Arg::Float(_) => "float",
             Arg::Bool(_) => "bool",
             Arg::Str(_) => "string",
+            Arg::Bytes(_) => "bytes",
+            Arg::Buffer(_) => "a buffer",
+            Arg::Ptr(_) => "a pointer",
+            Arg::Nil => "nil",
             Arg::Other(n) => n,
         }
     }
 }
 
 /// O que a função C devolveu.
-#[derive(Debug, Clone, PartialEq)]
 pub enum Ret {
     Int(i64),
     Float(f64),
     Bool(bool),
     /// `None` é o ponteiro nulo.
     Str(Option<String>),
+    /// `None` é o ponteiro nulo.
+    Ptr(Option<Ptr>),
     Void,
 }
 
@@ -156,6 +186,11 @@ impl Lib {
         if args.contains(&Ty::Void) {
             return Err(Error::Signature(format!("`{name}`: `void` is only valid as the return type")));
         }
+        if ret == Ty::Bytes {
+            return Err(Error::Signature(format!(
+                "`{name}`: `bytes` cannot be a return type, a C pointer does not carry its length (return ptr, and copy it into a buffer)"
+            )));
+        }
         let cname = CString::new(name)
             .map_err(|_| Error::Signature("a function name cannot contain a NUL byte".to_string()))?;
         let addr = sys::symbol(self.handle, &cname).ok_or_else(|| {
@@ -175,16 +210,18 @@ pub struct Func {
 }
 
 /// Os argumentos já convertidos: os inteiros e ponteiros de um lado, os decimais do outro, como a
-/// convenção de chamada os quer. `keep` mantém vivas as cópias das strings durante a chamada.
+/// convenção de chamada os quer. `strs` e `blobs` mantêm vivas as cópias durante a chamada.
 #[derive(Default)]
 struct Regs {
     ints: [u64; MAX_ARGS],
     floats: [f64; MAX_ARGS],
-    keep: Vec<CString>,
+    strs: Vec<CString>,
+    blobs: Vec<Box<[u8]>>,
 }
 
-/// Argumentos verificados e convertidos, prontos para [`Func::invoke`].
-pub struct Prepared(Regs);
+/// Argumentos verificados e convertidos, prontos para [`Func::invoke`]. O tempo de vida é o dos valores
+/// de origem: os buffers e os ponteiros vão pelo endereço, e têm de existir até à chamada.
+pub struct Prepared<'a>(Regs, PhantomData<&'a ()>);
 
 impl Func {
     pub fn name(&self) -> &str {
@@ -197,7 +234,7 @@ impl Func {
 
     /// Verifica e converte os argumentos. Separado de [`Func::invoke`] para que os erros do programa
     /// saiam antes de largar o escalonador.
-    pub fn prepare(&self, args: &[Arg]) -> Result<Prepared, Error> {
+    pub fn prepare<'a>(&self, args: &[Arg<'a>]) -> Result<Prepared<'a>, Error> {
         if args.len() != self.args.len() {
             return Err(Error::Arity(format!(
                 "`{}` expects {} argument(s), got {}",
@@ -209,62 +246,39 @@ impl Func {
         let mut r = Regs::default();
         let (mut ni, mut nf) = (0, 0);
         for (i, (a, ty)) in args.iter().zip(&self.args).enumerate() {
-            let range = |v: &dyn std::fmt::Display| {
-                Error::Range(format!("`{}` argument {}: {v} does not fit in {}", self.name, i + 1, ty.name()))
-            };
+            let what = || format!("`{}` argument {}", self.name, i + 1);
             let word = match (ty, a) {
-                // A extensão do sinal até 64 bits é o que o ABI da Apple exige de quem chama; nos
-                // outros os bits altos são ignorados.
-                (Ty::I32, Arg::Int(n)) => i32::try_from(*n).map_err(|_| range(n))? as i64 as u64,
-                (Ty::U32, Arg::Int(n)) => u32::try_from(*n).map_err(|_| range(n))? as u64,
-                (Ty::I64, Arg::Int(n)) => *n as u64,
-                (Ty::U64, Arg::Int(n)) => u64::try_from(*n).map_err(|_| range(n))?,
-                (Ty::Bool, Arg::Bool(b)) => *b as u64,
                 (Ty::Str, Arg::Str(s)) => {
                     let c = CString::new(*s).map_err(|_| {
                         Error::Range(format!(
-                            "`{}` argument {}: the string contains a NUL byte, which would cut it short in C",
-                            self.name,
-                            i + 1
+                            "{}: the string contains a NUL byte, which would cut it short in C",
+                            what()
                         ))
                     })?;
                     let p = c.as_ptr() as u64;
-                    r.keep.push(c);
+                    r.strs.push(c);
                     p
                 }
-                (Ty::F64 | Ty::F32, Arg::Int(_) | Arg::Float(_)) => {
-                    let v = match a {
-                        Arg::Int(n) => *n as f64,
-                        Arg::Float(f) => *f,
-                        _ => unreachable!("guarded by the outer pattern"),
-                    };
-                    r.floats[nf] = if *ty == Ty::F32 {
-                        let s = v as f32;
-                        if s.is_infinite() && v.is_finite() {
-                            return Err(range(&v));
-                        }
-                        // Um `float` vai nos 32 bits baixos do registo de 64.
-                        f64::from_bits(s.to_bits() as u64)
-                    } else {
-                        v
-                    };
+                // Uma cópia: o `bytes` é imutável e pode estar partilhado, e o C não promete não escrever.
+                (Ty::Bytes, Arg::Bytes(b)) => {
+                    let c: Box<[u8]> = (*b).into();
+                    let p = c.as_ptr() as u64;
+                    r.blobs.push(c);
+                    p
+                }
+                (Ty::Bytes, Arg::Buffer(b)) => b.addr(),
+                (Ty::F64 | Ty::F32, _) => {
+                    // Um `float` vai nos 32 bits baixos do registo de 64, que é onde `encode` o põe.
+                    r.floats[nf] = f64::from_bits(encode(*ty, a, &what)?);
                     nf += 1;
                     continue;
                 }
-                _ => {
-                    return Err(Error::Type(format!(
-                        "`{}` argument {} must be {}, got {}",
-                        self.name,
-                        i + 1,
-                        ty.name(),
-                        a.type_name()
-                    )))
-                }
+                _ => encode(*ty, a, &what)?,
             };
             r.ints[ni] = word;
             ni += 1;
         }
-        Ok(Prepared(r))
+        Ok(Prepared(r, PhantomData))
     }
 
     /// Chama a função. Uma de cada vez por biblioteca, salvo `concurrent`.
@@ -278,20 +292,7 @@ impl Func {
         };
         drop(args);
         match raw {
-            sys::Raw::Word(w) => Ok(match self.ret {
-                Ty::I32 => Ret::Int(w as i32 as i64),
-                Ty::U32 => Ret::Int(w as u32 as i64),
-                Ty::I64 => Ret::Int(w as i64),
-                Ty::U64 => Ret::Int(i64::try_from(w).map_err(|_| {
-                    Error::Range(format!(
-                        "`{}` returned {w}, which does not fit in int (declare the return type as ffi.i64 to get the same bits)",
-                        self.name
-                    ))
-                })?),
-                // Só o byte baixo está definido num `bool` devolvido.
-                Ty::Bool => Ret::Bool(w as u8 != 0),
-                _ => Ret::Void,
-            }),
+            sys::Raw::Word(w) => decode(self.ret, w, &|| format!("`{}` returned", self.name)),
             sys::Raw::Float(f) => Ok(Ret::Float(f)),
             sys::Raw::Str(None) => Ok(Ret::Str(None)),
             sys::Raw::Str(Some(b)) => String::from_utf8(b)
@@ -302,6 +303,88 @@ impl Func {
 
     pub fn call(&self, args: &[Arg]) -> Result<Ret, Error> {
         self.invoke(self.prepare(args)?)
+    }
+
+    /// Chama a função como destrutor de `addr`. Ignora o que devolver (um `sqlite3_close` devolve um
+    /// código): num `Drop` não há a quem o entregar.
+    fn free(&self, addr: usize) {
+        let _one = self.lock.as_ref().map(|l| l.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut ints = [0; MAX_ARGS];
+        ints[0] = addr as u64;
+        sys::call(self.addr, &ints, &[0.0; MAX_ARGS], Ty::Void);
+    }
+}
+
+impl Lib {
+    /// Liga a `p` a função desta biblioteca que o liberta.
+    pub fn own(&self, p: &Ptr, free: &str) -> Result<(), Error> {
+        p.own(self.func(free, &[Ty::Ptr], Ty::Void)?)
+    }
+}
+
+/// Um valor de tamanho fixo nos bits que o C espera, para um registo ou para um [`Buffer`]. `what` diz
+/// onde, na mensagem de erro.
+fn encode(ty: Ty, a: &Arg, what: &dyn Fn() -> String) -> Result<u64, Error> {
+    let range = |v: &dyn std::fmt::Display| Error::Range(format!("{}: {v} does not fit in {}", what(), ty.name()));
+    let real = |v: f64| {
+        if ty == Ty::F64 {
+            return Ok(v.to_bits());
+        }
+        let s = v as f32;
+        if s.is_infinite() && v.is_finite() {
+            return Err(range(&v));
+        }
+        Ok(s.to_bits() as u64)
+    };
+    Ok(match (ty, a) {
+        // A extensão do sinal até 64 bits é o que o ABI da Apple exige de quem chama; nos outros os
+        // bits altos são ignorados.
+        (Ty::I32, Arg::Int(n)) => i32::try_from(*n).map_err(|_| range(n))? as i64 as u64,
+        (Ty::U32, Arg::Int(n)) => u32::try_from(*n).map_err(|_| range(n))? as u64,
+        (Ty::I64, Arg::Int(n)) => *n as u64,
+        (Ty::U64, Arg::Int(n)) => u64::try_from(*n).map_err(|_| range(n))?,
+        (Ty::Bool, Arg::Bool(b)) => *b as u64,
+        (Ty::F32 | Ty::F64, Arg::Int(n)) => real(*n as f64)?,
+        (Ty::F32 | Ty::F64, Arg::Float(f)) => real(*f)?,
+        (Ty::Ptr, Arg::Nil) => 0,
+        (Ty::Ptr, Arg::Buffer(b)) => b.addr(),
+        (Ty::Ptr, Arg::Ptr(p)) => p.addr().map_err(|e| match e {
+            Error::Range(m) => Error::Range(format!("{}: {m}", what())),
+            e => e,
+        })?,
+        _ => return Err(Error::Type(format!("{} must be {}, got {}", what(), ty.name(), a.type_name()))),
+    })
+}
+
+/// O inverso de [`encode`].
+fn decode(ty: Ty, w: u64, what: &dyn Fn() -> String) -> Result<Ret, Error> {
+    Ok(match ty {
+        Ty::I32 => Ret::Int(w as i32 as i64),
+        Ty::U32 => Ret::Int(w as u32 as i64),
+        Ty::I64 => Ret::Int(w as i64),
+        Ty::U64 => Ret::Int(i64::try_from(w).map_err(|_| {
+            Error::Range(format!("{} {w}, which does not fit in int (use ffi.i64 to get the same bits)", what()))
+        })?),
+        Ty::F32 => Ret::Float(f32::from_bits(w as u32) as f64),
+        Ty::F64 => Ret::Float(f64::from_bits(w)),
+        // Só o byte baixo está definido num `bool`.
+        Ty::Bool => Ret::Bool(w as u8 != 0),
+        Ty::Ptr => Ret::Ptr((w != 0).then(|| Ptr::new(w as usize))),
+        Ty::Str | Ty::Bytes | Ty::Void => Ret::Void,
+    })
+}
+
+impl Buffer {
+    /// O valor de tipo `ty` na posição `at`.
+    pub fn get(&self, ty: Ty, at: usize) -> Result<Ret, Error> {
+        decode(ty, self.load(ty, at)?, &|| format!("the buffer has at offset {at}"))
+    }
+
+    pub fn set(&self, ty: Ty, at: usize, v: &Arg) -> Result<(), Error> {
+        if ty.size().is_none() {
+            return self.store(ty, at, 0);
+        }
+        self.store(ty, at, encode(ty, v, &|| "`set` value".to_string())?)
     }
 }
 

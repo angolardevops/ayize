@@ -40,6 +40,18 @@ void lenta(void) {
     __sync_sub_and_fetch(&dentro, 1);
 }
 int32_t pico(void) { return maximo; }
+typedef struct { int32_t soma; double peso; } Conta;
+static int vivas;
+Conta *conta_nova(int32_t inicial) {
+    if (inicial < 0) return NULL;
+    Conta *c = malloc(sizeof *c); c->soma = inicial; c->peso = 0.5; vivas++; return c;
+}
+int conta_cria(Conta **out) { *out = conta_nova(100); return 0; }
+void conta_junta(Conta *c, int32_t n) { c->soma += n; }
+int32_t conta_soma(const Conta *c) { return c ? c->soma : -1; }
+void conta_le(const Conta *c, Conta *out) { *out = *c; }
+int conta_fecha(Conta *c) { vivas--; free(c); return 3; }
+int32_t contas_vivas(void) { return vivas; }
 "#;
 
 impl Proj {
@@ -279,4 +291,114 @@ fn um_ffi_mal_escrito_e_erro_e_outro_defeito_nao_impede_correr() {
     p.write("Ayize.toml", "isto nao = = e toml");
     let (ok, t) = p.az(&["run", "x.az"]);
     assert!(ok && t == "1\n", "{t}");
+}
+
+const CONTA: &str = "import ffi\nfn lib() {\n    return ffi.open(\"./native/libt.so\")?\n}\nfn vivas() {\n    return lib().fn(\"contas_vivas\", [], ffi.i32)?()\n}\nfn nova(n) {\n    let l = lib()\n    return l.handle(l.fn(\"conta_nova\", [ffi.i32], ffi.ptr)?(n), \"conta_fecha\")\n}\nfn soma(c) {\n    return lib().fn(\"conta_soma\", [ffi.ptr], ffi.i32)?(c)\n}\n";
+
+#[test]
+fn um_handle_liberta_se_sozinho_e_uma_vez() {
+    let p = Proj::new("handle", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
+    let (ok, t) = p.run(&format!(
+        "{CONTA}fn usa() {{\n    let c = nova(5)?\n    let outro = c\n    lib().fn(\"conta_junta\", [ffi.ptr, ffi.i32], ffi.void)?(outro, 2)\n    print(soma(c), vivas())\n}}\nfn main() {{\n    usa()\n    print(vivas())\n    let c = nova(1)?\n    c.close()\n    c.close()\n    print(vivas())\n    let xs = [nova(1)?, nova(2)?]\n    print(vivas())\n    xs.clear()\n    print(vivas(), soma(nil))\n    match nova(-1) {{\n        Ok(_) => print(\"MAL\")\n        Err(e) => print(e)\n    }}\n    print(soma(c))\n}}\n"
+    ));
+    assert!(!ok && t.starts_with("7 1\n0\n0\n2\n0 -1\nE0615: ffi: `handle` got a null pointer"), "{t}");
+    assert!(t.contains("E0534") && t.contains("already freed"), "usar depois de fechar: {t}");
+    for (mau, codigo) in [
+        ("l.handle(nova(1)?, \"conta_fecha\")", "E0534"),
+        ("l.handle(3, \"conta_fecha\")", "E0531"),
+        ("l.handle(nova(1)?)", "E0581"),
+        ("l.fn(\"conta_nova\", [ffi.i32], ffi.ptr)?(1).close()", "E0534"),
+        ("soma(3)", "E0531"),
+    ] {
+        let (ok, t) = p.run(&format!("{CONTA}fn main() {{\n    let l = lib()\n    print(vivas())\n    print({mau}, l)\n}}\n"));
+        assert!(!ok && t.contains(codigo), "{mau}: {t}");
+    }
+}
+
+#[test]
+fn sem_fugas_com_leaks_e_em_varias_tarefas() {
+    let p = Proj::new("fugas", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
+    p.write("t_test.az", &format!("{CONTA}fn enche() {{\n    for i in 0..200 {{\n        let c = nova(i)?\n        assert(soma(c) == i)\n    }}\n}}\nfn test_sem_fugas() {{\n    enche()\n    assert(vivas() == 0)\n}}\n"));
+    let (ok, t) = p.az(&["test", "--leaks", "t_test.az"]);
+    assert!(ok, "{t}");
+    let prog = format!("{CONTA}fn tarefa(c) {{\n    for i in 0..100 {{\n        let h = nova(i)?\n        assert(soma(h) == i)\n    }}\n    c <- 1\n}}\nfn main() {{\n    let c = chan(8)\n    for _i in 0..8 {{\n        spawn tarefa(c)\n    }}\n    for _i in 0..8 {{\n        <- c\n    }}\n    print(\"fim\", vivas())\n}}\n");
+    p.write("main.az", &prog);
+    for sched in ["threads", "green"] {
+        for procs in ["1", "4"] {
+            let o = Command::new(env!("CARGO_BIN_EXE_ayize"))
+                .arg("run")
+                .current_dir(&p.dir)
+                .env("AYIZE_SCHED", sched)
+                .env("AYIZE_PROCS", procs)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "fim 0\n", "{sched} {procs}: {o:?}");
+        }
+    }
+}
+
+#[test]
+fn um_buffer_recebe_parametros_de_saida_e_estruturas() {
+    let p = Proj::new("buffer", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
+    let (ok, t) = p.run(&format!(
+        "{CONTA}fn main() {{\n    let l = lib()\n    let out = ffi.buffer(8)\n    print(out.get(ffi.ptr, 0))\n    print(l.fn(\"conta_cria\", [ffi.ptr], ffi.i32)?(out))\n    let c = l.handle(out.get(ffi.ptr, 0), \"conta_fecha\")?\n    let copia = ffi.buffer(16)\n    l.fn(\"conta_le\", [ffi.ptr, ffi.ptr], ffi.void)?(c, copia)\n    print(copia.get(ffi.i32, 0), copia.get(ffi.f64, 8), copia.len())\n    copia.set(ffi.i32, 0, 9)\n    print(soma(copia))\n    c.close()\n    print(vivas())\n}}\n"
+    ));
+    assert!(ok && t == "nil\n0\n100 0.5 16\n9\n0\n", "{t}");
+    for (mau, codigo) in [
+        ("b.get(ffi.i64, 1)", "E0534"),
+        ("b.get(ffi.i32, -1)", "E0534"),
+        ("b.set(ffi.i32, 0, 1.5)", "E0531"),
+        ("b.get(ffi.str, 0)", "E0531"),
+        ("b.bytes(9)", "E0534"),
+        ("b.get(0)", "E0581"),
+        ("b.nada()", "E0542"),
+        ("ffi.buffer(-1)", "E0534"),
+        ("ffi.buffer(9000000000000000000)", "E0534"),
+        ("ffi.buffer(\"a\")", "E0531"),
+    ] {
+        let (ok, t) = p.run(&format!("import ffi\nfn main() {{\n    let b = ffi.buffer(8)\n    print(b.len())\n    print({mau})\n}}\n"));
+        assert!(!ok && t.contains(codigo), "{mau}: {t}");
+    }
+}
+
+#[test]
+fn comprimir_e_descomprimir_com_a_zlib() {
+    let p = Proj::new("zlib", "[ffi]\nallow = [\"z\", \"c\"]");
+    let (ok, t) = p.run(ZLIB);
+    assert!(ok && t == "true true\n3421780262\nayize\n", "{t}");
+}
+
+/// O `compress` da zlib (`dest`, `destLen` de entrada e saída, `source`, `sourceLen`), e ler texto que o
+/// C reservou.
+const ZLIB: &str = r#"
+import ffi
+fn main() {
+    let z = ffi.open("z")?
+    let compress = z.fn("compress", [ffi.bytes, ffi.bytes, ffi.bytes, ffi.u64], ffi.i32)?
+    let uncompress = z.fn("uncompress", [ffi.bytes, ffi.bytes, ffi.bytes, ffi.u64], ffi.i32)?
+    let texto = "ayize ayize ayize ayize ayize ayize".to_bytes()
+    let dest = ffi.buffer(100)
+    let n = ffi.buffer(8)
+    n.set(ffi.u64, 0, dest.len())
+    assert(compress(dest, n, texto, len(texto)) == 0)
+    let zip = dest.bytes(n.get(ffi.u64, 0))
+    let volta = ffi.buffer(len(texto))
+    n.set(ffi.u64, 0, volta.len())
+    assert(uncompress(volta, n, zip, len(zip)) == 0)
+    print(len(zip) < len(texto), volta.bytes() == texto)
+    print(z.fn("crc32", [ffi.u64, ffi.bytes, ffi.u32], ffi.u64)?(0, b"123456789", 9))
+
+    let c = ffi.open("c")?
+    let p = c.handle(c.fn("strdup", [ffi.str], ffi.ptr)?("ayize"), "free")?
+    let b = ffi.buffer(c.fn("strlen", [ffi.ptr], ffi.i64)?(p))
+    c.fn("memcpy", [ffi.bytes, ffi.ptr, ffi.u64], ffi.ptr)?(b, p, b.len())
+    print(b.bytes().to_str()?)
+}
+"#;
+
+#[test]
+fn ponteiros_e_buffers_nao_mudam_de_tarefa() {
+    let p = Proj::new("canal", "");
+    let (ok, t) = p.run("import ffi\nfn main() {\n    let c = chan(1)\n    c <- ffi.buffer(4)\n    print(<- c)\n}\n");
+    assert!(!ok && t.contains("E0571"), "{t}");
 }

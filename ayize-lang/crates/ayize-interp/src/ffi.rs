@@ -1,4 +1,5 @@
-//! O módulo `ffi` da Ayize (AEP-0037 F1): `ffi.open` → `lib.fn` → uma função chamável.
+//! O módulo `ffi` da Ayize (AEP-0037): `ffi.open` → `lib.fn` → uma função chamável, e a memória que
+//! atravessa a fronteira (`ffi.buffer`, `lib.handle`).
 //!
 //! Só converte valores e escolhe códigos de erro. A autorização e a chamada vivem no `ayize-ffi`.
 //! O que depende do sistema (a biblioteca não está autorizada, não existe, não tem a função) é um
@@ -7,12 +8,16 @@
 
 use crate::codes::{err, Code};
 use crate::value::{type_name, NativeClosure, Value};
-use ayize_ffi::{Arg, Error, Func, Lib, Ret, Ty};
+use ayize_ffi::{Arg, Buffer, Error, Func, Lib, Ptr, Ret, Ty};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 /// O nome do tipo opaco de uma biblioteca aberta.
 pub(crate) const LIB: &str = "FfiLib";
+/// O de um buffer que o C pode escrever.
+pub(crate) const BUFFER: &str = "FfiBuffer";
+/// O de um ponteiro do C.
+pub(crate) const PTR: &str = "FfiPtr";
 
 /// Os tipos (`ffi.i32`, …) são strings com o seu nome: imprimem-se, comparam-se e atravessam tarefas
 /// sem um tipo novo na linguagem.
@@ -20,6 +25,7 @@ pub(crate) fn module() -> Value {
     let mut items: HashMap<String, Value> =
         Ty::ALL.iter().map(|t| (t.name().to_string(), Value::Str(Rc::new(t.name().to_string())))).collect();
     items.insert("open".to_string(), Value::NativeFn(open));
+    items.insert("buffer".to_string(), Value::NativeFn(buffer));
     Value::Module { name: Rc::new("ffi".to_string()), items: Rc::new(items) }
 }
 
@@ -37,6 +43,56 @@ fn result(r: Result<Value, Error>) -> Value {
     match r {
         Ok(v) => Value::Result(true, Rc::new(v)),
         Err(e) => Value::Result(false, Rc::new(Value::Str(Rc::new(coded(e))))),
+    }
+}
+
+fn object<T: 'static>(name: &str, v: T) -> Value {
+    Value::Object { type_name: Rc::new(name.to_string()), data: Rc::new(v) }
+}
+
+/// `ffi.buffer(n)` (a zero) ou `ffi.buffer(bytes)` (com esse conteúdo).
+fn buffer(args: &[Value]) -> Result<Value, String> {
+    let b = match args {
+        [Value::Int(n)] => {
+            let n = usize::try_from(*n)
+                .map_err(|_| err(Code::E0534, format!("`ffi.buffer` size cannot be negative, got {n}")))?;
+            Buffer::zeroed(n)
+        }
+        [Value::Bytes(b)] => Buffer::from_bytes(b),
+        [other] => {
+            return Err(err(Code::E0531, format!("`ffi.buffer` expects a size (int) or bytes, got {}", type_name(other))))
+        }
+        _ => return Err(err(Code::E0581, format!("`ffi.buffer` expects 1 argument, got {}", args.len()))),
+    };
+    b.map(|b| object(BUFFER, b)).map_err(coded)
+}
+
+/// `buf.len()`, `buf.bytes(n?)`, `buf.get(tipo, posição)`, `buf.set(tipo, posição, valor)`.
+pub(crate) fn buffer_method(b: &Buffer, method: &str, args: &[Value]) -> Result<Value, String> {
+    let at = |v: &Value| match v {
+        Value::Int(n) => usize::try_from(*n)
+            .map_err(|_| err(Code::E0534, format!("`{method}`: a position cannot be negative, got {n}"))),
+        v => Err(err(Code::E0531, format!("`{method}` expects a position (int), got {}", type_name(v)))),
+    };
+    match (method, args) {
+        ("len", []) => Ok(Value::Int(b.len() as i64)),
+        ("bytes", []) => b.bytes(None).map(crate::bytes::value).map_err(coded),
+        ("bytes", [n]) => b.bytes(Some(at(n)?)).map(crate::bytes::value).map_err(coded),
+        ("get", [t, i]) => b.get(ty(t)?, at(i)?).map(value).map_err(coded),
+        ("set", [t, i, v]) => b.set(ty(t)?, at(i)?, &arg(v)).map(|()| Value::Nil).map_err(coded),
+        ("len" | "bytes" | "get" | "set", _) => {
+            Err(err(Code::E0581, format!("wrong number of arguments to `{method}`: got {}", args.len())))
+        }
+        _ => Err(err(Code::E0542, format!("{BUFFER} has no method `{method}`"))),
+    }
+}
+
+/// `p.close()` — corre já o destrutor.
+pub(crate) fn ptr_method(p: &Ptr, method: &str, args: &[Value]) -> Result<Value, String> {
+    match (method, args) {
+        ("close", []) => crate::conc::blocking(|| p.close()).map(|()| Value::Nil).map_err(coded),
+        ("close", _) => Err(err(Code::E0581, format!("`close` takes no arguments, got {}", args.len()))),
+        _ => Err(err(Code::E0542, format!("{PTR} has no method `{method}`"))),
     }
 }
 
@@ -68,7 +124,7 @@ fn open(args: &[Value]) -> Result<Value, String> {
     }
     // Fora do escalonador: abrir lê o disco e corre os construtores da biblioteca.
     let lib = crate::conc::blocking(|| ayize_ffi::open(name, concurrent));
-    Ok(result(lib.map(|l| Value::Object { type_name: Rc::new(LIB.to_string()), data: Rc::new(l) })))
+    Ok(result(lib.map(|l| object(LIB, l))))
 }
 
 fn ty(v: &Value) -> Result<Ty, String> {
@@ -81,8 +137,34 @@ fn ty(v: &Value) -> Result<Ty, String> {
     })
 }
 
-/// Os métodos de uma biblioteca: `lib.fn(nome, [tipos], retorno)` → `Result<função>`.
+/// `lib.handle(p, "nome_do_free")` → `Result<ponteiro>`: o MESMO ponteiro, agora com destrutor. Um nulo é
+/// `Err`, para que `lib.handle(novo(), "free")?` trate a falha de quem o criou.
+fn handle(lib: &Lib, args: &[Value]) -> Result<Value, String> {
+    let (p, free) = match args {
+        [p, Value::Str(free)] => (p, free),
+        [_, other] => {
+            return Err(err(Code::E0531, format!("`handle` expects the destructor's name (string), got {}", type_name(other))))
+        }
+        _ => {
+            return Err(err(Code::E0581, format!("`handle` expects 2 arguments (pointer, destructor name), got {}", args.len())))
+        }
+    };
+    match arg(p) {
+        Arg::Ptr(raw) => match lib.own(raw, free) {
+            // Já ter destrutor é um erro do programa: seriam dois `free` da mesma memória.
+            Err(e @ Error::Range(_)) => Err(coded(e)),
+            r => Ok(result(r.map(|()| p.clone()))),
+        },
+        Arg::Nil => Ok(result(Err(Error::Load(format!("`handle` got a null pointer (`{free}` was not attached)"))))),
+        _ => Err(err(Code::E0531, format!("`handle` expects a pointer, got {}", type_name(p)))),
+    }
+}
+
+/// Os métodos de uma biblioteca: `lib.fn(nome, [tipos], retorno)` → `Result<função>`, e [`handle`].
 pub(crate) fn lib_method(lib: &Lib, method: &str, args: &[Value]) -> Result<Value, String> {
+    if method == "handle" {
+        return handle(lib, args);
+    }
     if method != "fn" {
         return Err(err(Code::E0542, format!("{LIB} has no method `{method}`")));
     }
@@ -111,25 +193,41 @@ fn callable(f: Func) -> Value {
     Value::NativeClosure(Rc::new(NativeClosure { thunk, fn_ptr: 0, captures: Vec::new(), arity }))
 }
 
+fn arg(v: &Value) -> Arg<'_> {
+    match v {
+        Value::Int(n) => Arg::Int(*n),
+        Value::Float(x) => Arg::Float(*x),
+        Value::Bool(b) => Arg::Bool(*b),
+        Value::Str(s) => Arg::Str(s),
+        Value::Bytes(b) => Arg::Bytes(b),
+        Value::Nil => Arg::Nil,
+        Value::Object { data, type_name } => {
+            if let Some(b) = data.downcast_ref::<Buffer>() {
+                Arg::Buffer(b)
+            } else if let Some(p) = data.downcast_ref::<Ptr>() {
+                Arg::Ptr(p)
+            } else {
+                Arg::Other(type_name)
+            }
+        }
+        other => Arg::Other(type_name(other)),
+    }
+}
+
 fn call(f: &Func, args: &[Value]) -> Result<Value, String> {
-    let args: Vec<Arg> = args
-        .iter()
-        .map(|v| match v {
-            Value::Int(n) => Arg::Int(*n),
-            Value::Float(x) => Arg::Float(*x),
-            Value::Bool(b) => Arg::Bool(*b),
-            Value::Str(s) => Arg::Str(s),
-            other => Arg::Other(type_name(other)),
-        })
-        .collect();
+    let args: Vec<Arg> = args.iter().map(arg).collect();
     let ready = f.prepare(&args).map_err(coded)?;
     // Fora do escalonador: não sabemos quanto demora, e as outras tarefas não têm de esperar.
-    let r = crate::conc::blocking(|| f.invoke(ready)).map_err(coded)?;
-    Ok(match r {
+    crate::conc::blocking(|| f.invoke(ready)).map(value).map_err(coded)
+}
+
+fn value(r: Ret) -> Value {
+    match r {
         Ret::Int(n) => Value::Int(n),
         Ret::Float(x) => Value::Float(x),
         Ret::Bool(b) => Value::Bool(b),
         Ret::Str(Some(s)) => Value::Str(Rc::new(s)),
-        Ret::Str(None) | Ret::Void => Value::Nil,
-    })
+        Ret::Ptr(Some(p)) => object(PTR, p),
+        Ret::Str(None) | Ret::Ptr(None) | Ret::Void => Value::Nil,
+    }
 }

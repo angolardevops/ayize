@@ -3239,6 +3239,8 @@ usa <code>ffi</code> ainda não compila com <code>ayize build --native</code>.</
   <tr><td><code>ffi.i32</code> · <code>i64</code> · <code>u32</code> · <code>u64</code></td><td>inteiros; um valor que não cabe é <code>E0534</code></td></tr>
   <tr><td><code>ffi.f32</code> · <code>f64</code> · <code>bool</code></td><td>decimais (aceitam também <code>int</code>) e booleano</td></tr>
   <tr><td><code>ffi.str</code></td><td>texto. Para o C vai uma cópia, válida só durante a chamada. O que o C devolve é copiado, e não é libertado; um ponteiro nulo é <code>nil</code></td></tr>
+  <tr><td><code>ffi.bytes</code></td><td>só como argumento. De um <a href="#bytes"><code>bytes</code></a> vai uma cópia; de um <code>ffi.buffer</code> vai a própria memória, que o C pode escrever. O comprimento passas tu</td></tr>
+  <tr><td><code>ffi.ptr</code></td><td>um ponteiro do C, opaco: guarda-se e devolve-se. Nulo é <code>nil</code>, nos dois sentidos. Aceita também um <code>ffi.buffer</code></td></tr>
   <tr><td><code>ffi.void</code></td><td>só como retorno: a função não devolve nada</td></tr>
 </table>
 <pre><code>import ffi
@@ -3255,6 +3257,46 @@ fn main() {
 <p><strong>A assinatura é da tua responsabilidade.</strong> O C não a guarda, por isso a Ayize não a pode
 confirmar: tipos errados podem dar um valor errado, terminar o processo ou corromper a memória. Não uses funções
 com número variável de argumentos (<code>printf</code>), nem as que escrevem no texto que recebem.</p>
+
+<h4 id="ffi-memoria">Buffers e ponteiros</h4>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>ffi.buffer(n)</code> · <code>ffi.buffer(bytes)</code></td><td>memória que o C pode escrever: <code>n</code> bytes a zero, ou uma cópia de <code>bytes</code></td></tr>
+  <tr><td><code>buf.bytes(n?) -&gt; bytes</code> · <code>buf.len()</code></td><td>uma cópia dos primeiros <code>n</code> bytes, ou de todos · o tamanho</td></tr>
+  <tr><td><code>buf.get(tipo, posição)</code> · <code>buf.set(tipo, posição, valor)</code></td><td>lê ou escreve um número, um <code>bool</code> ou um <code>ffi.ptr</code>: para parâmetros de saída e campos de uma <code>struct</code>. Fora dos limites é <code>E0534</code></td></tr>
+  <tr><td><code>lib.handle(p, "função") -&gt; Result&lt;ponteiro&gt;</code></td><td>liga a <code>p</code> a função da biblioteca que o liberta. Corre quando a última referência desaparece. Se <code>p</code> é <code>nil</code>, devolve <code>Err</code></td></tr>
+  <tr><td><code>p.close()</code></td><td>liberta já; repetir não faz nada. Usar <code>p</code> depois é <code>E0534</code></td></tr>
+</table>
+<p>Comprimir com a zlib. O <code>destLen</code> do C é um ponteiro para um inteiro de entrada e saída, por isso
+vai num buffer de 8 bytes:</p>
+<pre><code>import ffi
+fn main() {
+    let z = ffi.open("z")?
+    let compress = z.fn("compress", [ffi.bytes, ffi.bytes, ffi.bytes, ffi.u64], ffi.i32)?
+    let texto = "ayize ayize ayize ayize ayize".to_bytes()
+
+    let dest = ffi.buffer(100)
+    let n = ffi.buffer(8)
+    n.set(ffi.u64, 0, dest.len())
+    print(compress(dest, n, texto, len(texto)))      // 0
+    let zip = dest.bytes(n.get(ffi.u64, 0))
+    print(len(zip) &lt; len(texto))                     // true
+}</code></pre>
+<p>Texto que o C reservou e que tens de libertar: recebe-o como <code>ffi.ptr</code>, liga-lhe o <code>free</code> e
+copia-o para um buffer.</p>
+<pre><code>import ffi
+fn main() {
+    let c = ffi.open("c")?
+    let strdup = c.fn("strdup", [ffi.str], ffi.ptr)?
+    let p = c.handle(strdup("ayize"), "free")?       // libertado sozinho
+    let b = ffi.buffer(c.fn("strlen", [ffi.ptr], ffi.i64)?(p))
+    c.fn("memcpy", [ffi.bytes, ffi.ptr, ffi.u64], ffi.ptr)?(b, p, b.len())
+    print(b.bytes().to_str()?)                       // ayize
+}</code></pre>
+<p>Se o C guardar o endereço de um buffer ou de um texto para depois da chamada, tens de manter o buffer vivo; um
+<code>bytes</code> ou um texto não servem, porque a cópia desaparece no fim da chamada. Buffers e ponteiros não
+atravessam canais (<code>E0571</code>) nem o <code>parallel</code> (<code>E0531</code>). Um programa que acaba com
+<code>os.exit</code> não corre os destrutores.</p>
 <p><strong>Uma chamada de cada vez por biblioteca.</strong> As chamadas correm fora do escalonador, para não
 pararem as outras tarefas, e por isso podiam coincidir; muitas bibliotecas C não o suportam. Se a tua suporta,
 abre-a com <code>ffi.open("z", {"concurrent": true})</code>. O <code>parallel.map</code> com uma função C
