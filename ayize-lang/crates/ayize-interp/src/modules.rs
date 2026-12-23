@@ -1754,18 +1754,18 @@ fn task_scope(args: &[Value]) -> Result<Value, String> {
 }
 
 fn task_guard(args: &[Value]) -> Result<Value, String> {
-    let [f @ Value::Closure { name, params, .. }] = args else {
+    let [Value::Closure(f)] = args else {
         return Err(crate::codes::err(Code::E0533, "task.guard expects one function, e.g. `task.guard(fn() { .. })`"));
     };
     // Verificado aqui: dentro de `f`, o erro de quem chama ficava contido como se fosse do código dela.
-    if !params.is_empty() {
-        let who = if name.is_empty() { "<lambda>" } else { name };
+    if !f.params.is_empty() {
+        let who = if f.name.is_empty() { "<lambda>" } else { &*f.name };
         return Err(crate::codes::err(
             Code::E0581,
-            format!("task.guard calls its function with no arguments, but `{who}` expects {}: wrap it, `task.guard(fn() => ..)`", params.len()),
+            format!("task.guard calls its function with no arguments, but `{who}` expects {}: wrap it, `task.guard(fn() => ..)`", f.params.len()),
         ));
     }
-    crate::conc::task_guard(f.clone())
+    crate::conc::task_guard(args[0].clone())
 }
 
 // ── context: cancelamento + prazo (estilo Go) ────────────────────────────────

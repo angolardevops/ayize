@@ -25,7 +25,7 @@
 
 use crate::conc::ExecCtx;
 use crate::eval::StrIndex;
-use crate::typing::{LetEntry, Sig, TypeInfo};
+use crate::typing::{LetEntry, TypeInfo};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, DefaultHasher};
@@ -73,7 +73,6 @@ pub(crate) struct TaskCtx {
     /// Tipagem gradual: `let` anotados, assinaturas e tipos declarados, registados
     /// quando a tarefa constrói o seu env a partir do programa.
     pub(crate) lets: RefCell<FixedMap<usize, LetEntry>>,
-    pub(crate) sigs: RefCell<FixedMap<usize, Rc<Sig>>>,
     /// `None` = procurado e não declarado (não volta a procurar-se: ver `lazy_types`).
     pub(crate) types: RefCell<FixedMap<String, Option<Rc<TypeInfo>>>>,
     /// Os programas carregados num env preguiçoso, cujos tipos só se registam quando
@@ -114,7 +113,6 @@ impl TaskCtx {
             frames: RefCell::new(Vec::new()),
             str_index: RefCell::new(None),
             lets: RefCell::new(fixed_map()),
-            sigs: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
             lazy_types: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
@@ -196,7 +194,6 @@ pub struct TaskState {
     frames: Vec<Frame>,
     str_index: Option<StrIndex>,
     lets: FixedMap<usize, LetEntry>,
-    sigs: FixedMap<usize, Rc<Sig>>,
     types: FixedMap<String, Option<Rc<TypeInfo>>>,
     lazy_types: Vec<LazyTypes>,
     module: Vec<String>,
@@ -245,7 +242,6 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(frames);
     refcell!(str_index);
     refcell!(lets);
-    refcell!(sigs);
     refcell!(types);
     refcell!(lazy_types);
     refcell!(module);

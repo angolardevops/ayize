@@ -71,6 +71,9 @@ JIT inclui compilar o programa com LLVM em cada execução (≈ 18–25 ms fixos
 
 ## 5. O que estes números dizem (e não dizem)
 
+> O ponto 2 descreve a linha de base. Desde 2026-12-23 o interpretador é 2,7 a 3,1 vezes mais rápido em `fib` e
+> `loop`: ver a [§9](#9-interpretador-depois-dos-nomes-internados-2026-12-23).
+
 1. **O AOT empata com Rust e Go** em código escalar (`fib`, `loop`, `floats`: 0,99–1,30× do Rust).
    É uma **vantagem demonstrada de paridade** no subset compilável, não de superioridade. O
    subset ainda exclui canais, tensores e `len(string)`.
@@ -304,3 +307,21 @@ $ cd docs/language-engineering/benchmarks
 $ ./build.sh /tmp/bin /caminho/ayize-jit
 $ python3 run.py /tmp/bin ~/.ayize/bin/ayize /caminho/ayize-jit 7 > results/novo.json
 ```
+
+## 9. Interpretador depois dos nomes internados (2026-12-23)
+
+O passo 2 do [LE-016](adr/LE-016-engenharia-de-desempenho.md#estado). `ayize bench compare --suite cpu`, 10 rondas,
+mediana do tempo do processo, no commit `af15c1c1`. A máquina não estava parada.
+
+| Workload | Ayize interp | vs Rust | vs Go |
+|---|---:|---:|---:|
+| `fib` | 320 ms | 109× | 84× |
+| `loop` | 796 ms | 31× | 30× |
+| `floats` | 170 ms | 70× | 65× |
+| `matmul` | 332 ms | 174× | 136× |
+| `collections` | 154 ms | 5,8× | 4,9× |
+| `strings` | 35 ms | 8,0× | 6,0× |
+
+Contra o CPython 3.15, em tempo de CPU: `fib` 6,0× mais lento, `loop` 1,21×. Dados brutos:
+[`compare`](benchmarks/results/2026-12-23-m5pro-slots-compare.json) e
+[`antes/depois/CPython`](benchmarks/results/2026-12-23-m5pro-slots-ab.json).

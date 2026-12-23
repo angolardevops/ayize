@@ -1,5 +1,6 @@
 //! Expressões via Pratt parsing (precedência por "binding power").
 
+use crate::name::Name;
 use crate::ast::*;
 use crate::{ParseError, Parser};
 use ayize_lexer::Token;
@@ -270,7 +271,7 @@ impl Parser {
         } else {
             self.parse_block()?
         };
-        Ok(Expr::Lambda { params, body })
+        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), body: std::sync::Arc::new(body) })
     }
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
@@ -297,7 +298,7 @@ impl Parser {
                 if self.peek() == Some(&Token::LBrace) && !self.no_struct_literal {
                     self.parse_struct_lit(s)
                 } else {
-                    Ok(Expr::Ident(s, self.prev_span()))
+                    Ok(Expr::Ident(s.into(), self.prev_span()))
                 }
             }
             // Função anónima: `fn(params) { ... }` ou `fn(params) => expr`.
@@ -471,7 +472,7 @@ impl Parser {
                     self.expect(Token::RBracket)?;
                     return Ok(Expr::ListComp {
                         expr: Box::new(first),
-                        var,
+                        var: var.into(),
                         iter: Box::new(iter),
                         cond,
                     });

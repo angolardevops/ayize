@@ -383,6 +383,7 @@ dependencies = [
  "libc",
  "mio",
  "rustls",
+ "smallvec",
 ]
 
 [[package]]

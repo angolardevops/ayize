@@ -33,7 +33,7 @@ Legenda do estado: ✅ no `main` · 🔄 em curso noutra sessão (PR aberto) · 
 
 | # | Lacuna | ADR (decisão) | AEP (especificação) | Estado hoje |
 |---|---|---|---|---|
-| 1 | Velocidade de execução (interp 77–239× o Rust; AOT só um subset) | [LE-016](adr/LE-016-engenharia-de-desempenho.md), [LE-007](adr/LE-007-backend-do-compilador.md) | [AEP-19](../aep/AEP-0019.md), [AEP-22](../aep/AEP-0022.md), [AEP-25](../aep/AEP-0025.md); interp sem AEP (não muda a superfície) | 📝 slots resolvidos e protótipo bytecode por fazer; AEP-25 f3 por fazer |
+| 1 | Velocidade de execução (interp 31–174× o Rust; AOT só um subset) | [LE-016](adr/LE-016-engenharia-de-desempenho.md), [LE-007](adr/LE-007-backend-do-compilador.md) | [AEP-19](../aep/AEP-0019.md), [AEP-22](../aep/AEP-0022.md), [AEP-25](../aep/AEP-0025.md); interp sem AEP (não muda a superfície) | 🔄 passo 2 do LE-016 feito (interp 2,7–3,1× mais rápido em `fib` e `loop`); protótipo bytecode e AEP-25 f3 por fazer |
 | 2 | Concorrência barata e paralela | [LE-005](adr/LE-005-modelo-de-concorrencia.md), [LE-006](adr/LE-006-runtime-e-scheduler.md), [LE-019](adr/LE-019-runtime-de-rede.md) | AEP-0029 (green threads, 1 P) · 🆕 [AEP-0030](../aep/AEP-0030.md) (scope, timers, handle) · 🆕 [AEP-0031](../aep/AEP-0031.md) (P > 1) | 🔄 #489 (AEP-0029), #493 (F1), #506 (F2); ✅ #495 acordar dirigido, #494 `http.serve` concorrente |
 | 3 | Memória previsível (ciclos, `MEMLIMIT`, handles) | [LE-003](adr/LE-003-modelo-de-memoria.md), [LE-021](adr/LE-021-tipo-bytes.md) | 🆕 [AEP-0032](../aep/AEP-0032.md) | 📝 P-MEM-1 por fazer; `bytes` por fazer |
 | 4 | Observabilidade (profile, trace, métricas) | 🆕 [LE-022](adr/LE-022-observabilidade.md) | 🆕 [AEP-0033](../aep/AEP-0033.md) | 🆕 nada existe (o módulo `metrics` é de ML: accuracy, f1) |
@@ -85,7 +85,7 @@ Os números de partida são os da [GAP analysis](AYIZE_RUST_GO_GAP_ANALYSIS.md) 
 | Dimensão | Hoje | Alvo do plano | Referência | AEP |
 |---|---|---|---|---|
 | CPU escalar, programa distribuído | só via checkout + Homebrew | AOT ≤ 1,3× o Rust, a correr numa máquina limpa | Rust | 0034 |
-| CPU escalar, interpretador | 15× o CPython em `fib` | paridade com CPython (LE-016) | CPython | — |
+| CPU escalar, interpretador | 6,0× o CPython em `fib`, 1,21× em `loop` (eram 15× e 3,6×) | paridade com CPython (LE-016) | CPython | — |
 | Tarefas vivas | ~6 100 (tecto de threads, macOS) | 100 000 | Go: milhões | 0029 |
 | Criar uma tarefa | ~39 µs (~19 µs com F2) | < 5 µs | Go: < 1 µs | 0029 |
 | Núcleos usados por `spawn` | 1 | `AYIZE_PROCS` (omissão: núcleos) | Go: GOMAXPROCS | 0031 |

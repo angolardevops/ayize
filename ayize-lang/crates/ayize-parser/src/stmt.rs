@@ -92,7 +92,7 @@ impl Parser {
             } else {
                 None
             };
-            params.push(Param { name: pname, name_span: pspan, ty });
+            params.push(Param { name: pname.into(), name_span: pspan, ty });
             if !self.eat(&Token::Comma) {
                 break;
             }
@@ -127,7 +127,7 @@ impl Parser {
             let then_block = self.parse_block()?;
             let else_block = self.parse_else()?;
             return Ok(Stmt::IfLet {
-                name,
+                name: name.into(),
                 expr,
                 then_block,
                 else_block,
@@ -329,7 +329,7 @@ impl Parser {
                 if name.chars().next().is_some_and(char::is_uppercase) {
                     Ok(Pattern::Ctor(name, Vec::new()))
                 } else {
-                    Ok(Pattern::Binding(name))
+                    Ok(Pattern::Binding(name.into()))
                 }
             }
             _ => Err(self.error("expected a pattern (literal, constructor, name, or `_`)")),
@@ -374,7 +374,7 @@ impl Parser {
                 self.expect(Token::In)?;
                 let iter = self.parse_cond_expr()?;
                 let body = self.parse_block()?;
-                Ok(Stmt::For { vars, iter, body })
+                Ok(Stmt::For { vars: vars.into_iter().map(Into::into).collect(), iter, body })
             }
             Some(Token::While) => {
                 self.advance();
@@ -402,7 +402,7 @@ impl Parser {
                     self.advance(); // consome '('
                     let mut names = Vec::new();
                     while self.peek() != Some(&Token::RParen) {
-                        names.push(self.ident()?);
+                        names.push(self.ident()?.into());
                         if !self.eat(&Token::Comma) {
                             break;
                         }
@@ -428,7 +428,7 @@ impl Parser {
                 self.expect(Token::Eq)?;
                 let value = self.parse_expr(0)?;
                 Ok(Stmt::Let {
-                    name,
+                    name: name.into(),
                     name_span,
                     mutable,
                     ty,
@@ -734,7 +734,7 @@ impl Parser {
             } else {
                 None
             };
-            params.push(Param { name: pname, name_span: pspan, ty });
+            params.push(Param { name: pname.into(), name_span: pspan, ty });
             if !self.eat(&Token::Comma) {
                 break;
             }

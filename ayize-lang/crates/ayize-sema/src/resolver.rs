@@ -594,12 +594,12 @@ impl Resolver {
             // Lambda: novo escopo com os parâmetros; o corpo vê o exterior (captura).
             Expr::Lambda { params, body } => {
                 self.begin();
-                for p in params {
+                for p in params.iter() {
                     // params de lambda: aviso, não erro; a AST não guarda o span
                     // de cada parâmetro de lambda (Vec<String>) — sem posição.
                     self.declare_kind(p, SymKind::Param, 0..0);
                 }
-                for s in body {
+                for s in body.iter() {
                     self.resolve_stmt(s);
                 }
                 self.end();

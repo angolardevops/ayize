@@ -1,9 +1,10 @@
 //! O avaliador tree-walking.
 
 use crate::codes::Code;
-use crate::env::{assign, child, lookup, Env};
+use crate::env::{assign, call_scope, child, get, lookup, recycle, Env};
 use crate::task_ctx;
-use crate::value::{display, type_name, Value};
+use crate::value::{display, type_name, Closure, Value};
+use ayize_parser::name::Name;
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -131,7 +132,10 @@ impl std::error::Error for RuntimeError {}
 #[derive(Debug, Clone, PartialEq)]
 pub enum Control {
     /// Erro de execução com código + causa (não é uma falha silenciosa).
-    Error(RuntimeError),
+    ///
+    /// Numa `Box`: cada passo do avaliador devolve um `Result`, e o tamanho dele é o do maior caso. Com o
+    /// erro por valor eram ~90 bytes copiados em cada expressão que corre bem.
+    Error(Box<RuntimeError>),
     /// `?` encontrou um `Err(v)`: desenrola até à fronteira da função.
     Propagate(Value),
 }
@@ -215,7 +219,7 @@ impl Control {
 
 impl From<RuntimeError> for Control {
     fn from(e: RuntimeError) -> Self {
-        Control::Error(e)
+        Control::Error(Box::new(e))
     }
 }
 
@@ -264,12 +268,12 @@ impl From<Control> for RunError {
 
 /// Constrói um `Control::Error` de forma concisa.
 fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
-    Control::Error(RuntimeError {
+    Control::Error(Box::new(RuntimeError {
         code: code.as_str().to_string(),
         msg: msg.into(),
         span: current_span(), // fallback: o span do statement corrente
         trace: snapshot_trace(),
-    })
+    }))
 }
 
 /// Converte o erro (String) de uma função nativa de módulo num `Control::Error`.
@@ -301,7 +305,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Nil => Ok(Value::Nil),
         // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
         // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
-        Expr::Ident(n, _) => match lookup(env, n) {
+        Expr::Ident(n, _) => match get(env, *n) {
             Some(v) => Ok(v),
             None => Err(ident_not_defined(n)),
         },
@@ -343,12 +347,13 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Bool(b) => Ok(Value::Bool(*b)),
         Expr::Nil => Ok(Value::Nil),
         // Função anónima: vira uma `Closure` que **captura o ambiente atual** (`env`).
-        Expr::Lambda { params, body } => Ok(Value::Closure {
+        Expr::Lambda { params, body } => Ok(Value::Closure(Rc::new(Closure {
             name: Rc::from("<lambda>"),
             params: params.clone(),
-            body: std::sync::Arc::new(body.clone()),
+            body: body.clone(),
             env: env.clone(),
-        }),
+            sig: None,
+        }))),
         // `start..end` / `start..=end` → lista de inteiros (vazia se start >= end). O uso
         // típico é `for i in 0..n`, mas é um valor de pleno direito (`let r = 0..3`).
         Expr::Range { start, end, inclusive } => {
@@ -377,7 +382,7 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
         }
         // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
         // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
-        Expr::Ident(n, _) => lookup(env, n)
+        Expr::Ident(n, _) => get(env, *n)
             .ok_or_else(|| rt(Code::E0420, format!("name `{n}` is not defined at runtime"))),
         Expr::Unary { op, expr } => {
             let v = eval_expr(expr, env)?;
@@ -451,6 +456,12 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
                 };
             }
             let f = eval_expr(callee, env)?;
+            if let Value::Closure(c) = &f {
+                if let Some(local) = direct_scope(c, args, env)? {
+                    let _guard = enter_call()?;
+                    return run_closure(c, &local);
+                }
+            }
             let argv = eval_call_args(args, env)?;
             call(f, argv)
         }
@@ -479,7 +490,7 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
             for item in items {
                 mem_check()?; // não há statements pelo meio
                 let scope = child(env);
-                scope.borrow_mut().define(var, item);
+                scope.borrow_mut().bind(*var, item);
                 if let Some(c) = cond {
                     if !eval_cond(c, &scope)? {
                         continue;
@@ -1697,8 +1708,9 @@ pub(crate) fn eval_call_args(args: &[CallArg], env: &Env) -> EvalResult<Vec<Valu
     Ok(positional)
 }
 
-/// Chama uma closure ou função nativa.
-pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
+/// O que toda a chamada faz à entrada: conta a profundidade (até o `DepthGuard` morrer) e cede a vez.
+#[inline]
+fn enter_call() -> EvalResult<DepthGuard> {
     // Limite de profundidade (H2): apanha recursão infinita/patológica como erro
     // limpo, em vez de deixar a stack do SO transbordar e abortar o processo.
     let depth = task_ctx::with(|t| {
@@ -1709,7 +1721,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
         }
         n
     });
-    let _guard = DepthGuard;
+    let guard = DepthGuard;
     if depth > MAX_CALL_DEPTH {
         return Err(rt(Code::E0522,
             format!("recursion limit exceeded ({MAX_CALL_DEPTH}); possible infinite recursion"),
@@ -1717,92 +1729,66 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     }
     // preempção cooperativa também na recursão (um `fn f() { f2() }` sem ciclos).
     crate::conc::maybe_yield().map_err(native_err)?;
+    Ok(guard)
+}
+
+/// Corre uma closure cujos argumentos já estão ligados em `local`.
+fn run_closure(c: &Closure, local: &Env) -> EvalResult<Value> {
+    let Closure { name, body, sig, .. } = c;
+    // Empilha o frame (para o traceback); desempilha sempre ao sair.
+    // Anotações verificadas (tipagem gradual, ver `typing`): os argumentos são
+    // verificados no ponto de chamada (antes de empilhar o frame do callee).
+    if let Some(s) = sig {
+        check_args(s, local)?;
+    }
+    let _dbg = (crate::debug::enabled() && crate::debug::push_frame(name, body)).then_some(DebugFrameGuard);
+    task_ctx::with(|t| {
+        crate::profile::tick(t);
+        t.frames.borrow_mut().push((name.clone(), 0, 0..0));
+    });
+    let _frame = FrameGuard;
+    let out = match exec_block(body, local) {
+        Ok(Flow::Return(v)) => Ok(v),
+        // Normal/Break/Continue no topo de uma função produzem `nil`.
+        // (`break`/`continue` fora de ciclo são apanhados pela sema, E0451.)
+        Ok(_) => Ok(Value::Nil),
+        // O `?` desenrolou até aqui: a função retorna `Err(e)` (re-embrulha).
+        Err(Control::Propagate(e)) => Ok(Value::Result(false, Rc::new(e))),
+        Err(err) => Err(err),
+    };
+    match (sig, out) {
+        (Some(s), Ok(v)) => {
+            check_ret(s, &v)?;
+            Ok(v)
+        }
+        (_, out) => out,
+    }
+}
+
+/// O escopo de `c(args)`, com os argumentos avaliados directamente para lá. `None` se a chamada não for a
+/// simples (argumentos nomeados, ou outro número deles): segue pelo [`call`], que dá os erros.
+#[inline]
+fn direct_scope(c: &Closure, args: &[CallArg], env: &Env) -> EvalResult<Option<Env>> {
+    if args.len() != c.params.len() || args.iter().any(|a| matches!(a, CallArg::Named(..))) {
+        return Ok(None);
+    }
+    crate::env::call_scope_with(&c.env, &c.params, |i| eval_expr(args[i].expr(), env)).map(Some)
+}
+
+/// Chama uma closure ou função nativa.
+pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
+    let _guard = enter_call()?;
     match f {
-        Value::Closure {
-            name,
-            params,
-            body,
-            env,
-        } => {
-            // Named args (KwArgs) — separar o envelope de named args dos posicionais.
-            // eval_call_args adiciona um Value::KwArgs no final quando há named args;
-            // as closures Ayize não sabem disso, o que causava arity errors espúrios.
-            // Solução: extrair o KwArgs, bind posicionais por posição e named por nome.
-            let (pos_args, kw_args): (Vec<Value>, Vec<(String, Value)>) =
-                if let Some(Value::KwArgs(kw)) = args.last() {
-                    let kw = kw.as_ref().clone();
-                    (args[..args.len() - 1].to_vec(), kw)
-                } else {
-                    (args, Vec::new())
-                };
-            // Verificar args posicionais a mais (antes de bind).
-            let who = if name.is_empty() { "<lambda>" } else { &name };
-            if pos_args.len() > params.len() && kw_args.is_empty() {
-                // Modo posicional puro: o count exacto é obrigatório (comportamento original).
-                return Err(rt(Code::E0581,
-                    format!("`{who}` expects {} argument(s), got {}",
-                        params.len(), pos_args.len()),
-                ));
-            }
-            // Bind posicionais primeiro, depois named por nome de parâmetro.
-            let local = child(&env);
-            let mut bound = std::collections::HashSet::new();
-            for (p, a) in params.iter().zip(pos_args.iter()) {
-                local.borrow_mut().define(p, a.clone());
-                bound.insert(p.as_str());
-            }
-            for (k, v) in &kw_args {
-                if params.iter().any(|p| p == k) {
-                    local.borrow_mut().define(k, v.clone());
-                    bound.insert(k.as_str());
-                } else {
-                    // Um named arg sem parâmetro correspondente é um ERRO — um typo
-                    // (`verbos:` por `verbose:`) que desaparecesse em silêncio é
-                    // exatamente a classe de falha que o pilar #1 proíbe.
-                    return Err(unknown_kwarg(who, k, &params));
-                }
-            }
-            // Verificar aridade: todos os parâmetros devem estar ligados.
-            let unbound: Vec<&str> = params.iter()
-                .filter(|p| !bound.contains(p.as_str()))
-                .map(|p| p.as_str())
-                .collect();
-            if !unbound.is_empty() {
-                let total = pos_args.len() + kw_args.len();
-                return Err(rt(Code::E0581,
-                    format!("`{who}` expects {} argument(s), got {} (missing: {})",
-                        params.len(), total, unbound.join(", ")),
-                ));
-            }
-            // Empilha o frame (para o traceback); desempilha sempre ao sair.
-            // Anotações verificadas (tipagem gradual, ver `typing`): os argumentos são
-            // verificados no ponto de chamada (antes de empilhar o frame do callee).
-            let sig = crate::typing::sig_of(&body);
-            if let Some(s) = &sig {
-                check_args(s, &local)?;
-            }
-            let _dbg = (crate::debug::enabled() && crate::debug::push_frame(&name, &body)).then_some(DebugFrameGuard);
-            task_ctx::with(|t| {
-                crate::profile::tick(t);
-                t.frames.borrow_mut().push((name, 0, 0..0));
-            });
-            let _frame = FrameGuard;
-            let out = match exec_block(&body, &local) {
-                Ok(Flow::Return(v)) => Ok(v),
-                // Normal/Break/Continue no topo de uma função produzem `nil`.
-                // (`break`/`continue` fora de ciclo são apanhados pela sema, E0451.)
-                Ok(_) => Ok(Value::Nil),
-                // O `?` desenrolou até aqui: a função retorna `Err(e)` (re-embrulha).
-                Err(Control::Propagate(e)) => Ok(Value::Result(false, Rc::new(e))),
-                Err(err) => Err(err),
+        Value::Closure(c) => {
+            let who = if c.name.is_empty() { "<lambda>" } else { &*c.name };
+            let local = if matches!(args.last(), Some(Value::KwArgs(_))) {
+                bind_named(who, &c.params, args, &c.env)?
+            } else if args.len() == c.params.len() {
+                call_scope(&c.env, &c.params, args)
+            } else {
+                return Err(wrong_arity(who, &c.params, args.len()));
             };
-            match (&sig, out) {
-                (Some(s), Ok(v)) => {
-                    check_ret(s, &v)?;
-                    Ok(v)
-                }
-                (_, out) => out,
-            }
+            run_closure(&c, &local)
         }
         Value::Native(nf) => Ok(nf(&args)),
         // Funções de módulo e builtins falíveis: a regra GERAL (`conc::native`) — sobre dados
@@ -1840,12 +1826,68 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     }
 }
 
+/// O escopo de uma chamada com argumentos nomeados: liga os posicionais por posição e depois os outros
+/// por nome. Fora do frame quente de `call` (H2).
+#[inline(never)]
+fn bind_named(who: &str, params: &[Name], mut args: Vec<Value>, env: &Env) -> EvalResult<Env> {
+    let kw = match args.pop() {
+        Some(Value::KwArgs(kw)) => kw,
+        other => {
+            args.extend(other);
+            Rc::new(Vec::new())
+        }
+    };
+    let given = args.len();
+    let mut bound = std::collections::HashSet::new();
+    let local = child(env);
+    for (p, a) in params.iter().zip(args) {
+        local.borrow_mut().bind(*p, a);
+        bound.insert(*p);
+    }
+    for (k, v) in kw.iter() {
+        match params.iter().find(|p| *p == k) {
+            Some(p) => {
+                local.borrow_mut().bind(*p, v.clone());
+                bound.insert(*p);
+            }
+            // Um named arg sem parâmetro correspondente é um ERRO — um typo (`verbos:` por `verbose:`)
+            // que desaparecesse em silêncio é exatamente a classe de falha que o pilar #1 proíbe.
+            None => return Err(unknown_kwarg(who, k, params)),
+        }
+    }
+    let missing: Vec<&str> = params.iter().filter(|p| !bound.contains(*p)).map(|p| p.as_str()).collect();
+    if missing.is_empty() {
+        return Ok(local);
+    }
+    Err(missing_args(who, params, given + kw.len(), &missing))
+}
+
+/// Uma chamada só com posicionais tem de trazer um argumento por parâmetro.
+#[cold]
+#[inline(never)]
+fn wrong_arity(who: &str, params: &[Name], given: usize) -> Control {
+    if given > params.len() {
+        return rt(Code::E0581, format!("`{who}` expects {} argument(s), got {given}", params.len()));
+    }
+    let missing: Vec<&str> = params[given..].iter().map(|p| p.as_str()).collect();
+    missing_args(who, params, given, &missing)
+}
+
+#[cold]
+fn missing_args(who: &str, params: &[Name], given: usize, missing: &[&str]) -> Control {
+    rt(Code::E0581, format!(
+        "`{who}` expects {} argument(s), got {given} (missing: {})",
+        params.len(),
+        missing.join(", ")
+    ))
+}
+
 /// Verifica os argumentos já ligados contra as anotações da assinatura (E0554).
 /// `#[inline(never)]`/`#[cold]`-ish: fora do frame quente de `call` (H2).
 #[inline(never)]
 fn check_args(sig: &crate::typing::Sig, local: &Env) -> EvalResult<()> {
     for (pname, check) in &sig.params {
-        if let Some(v) = lookup(local, pname) {
+        if let Some(v) = get(local, *pname) {
             if !check.matches(&v) {
                 return Err(rt(Code::E0554, format!(
                     "`{}`: parameter `{pname}` expects {}, got {}",
@@ -1897,7 +1939,7 @@ fn check_ret(sig: &crate::typing::Sig, v: &Value) -> EvalResult<()> {
 /// Erro de kwarg desconhecido — `#[cold]`: fora do frame quente de `call` (H2).
 #[cold]
 #[inline(never)]
-fn unknown_kwarg(who: &str, k: &str, params: &[String]) -> Control {
+fn unknown_kwarg(who: &str, k: &str, params: &[Name]) -> Control {
     rt(Code::E0581,
         format!("`{who}` has no parameter `{k}` (parameters: {})", params.join(", ")))
 }
@@ -1928,9 +1970,9 @@ fn run_defers(deferred: Vec<&Expr>, env: &Env) -> EvalResult<()> {
 
 /// Liga um item de iteração às variáveis do `for`: 1 nome → o item inteiro; vários nomes →
 /// destructuring de um tuplo/lista com a aridade exata (senão E0504).
-fn bind_vars(scope: &Env, vars: &[String], item: Value) -> EvalResult<()> {
+fn bind_vars(scope: &Env, vars: &[Name], item: Value) -> EvalResult<()> {
     if vars.len() == 1 {
-        scope.borrow_mut().define(&vars[0], item);
+        scope.borrow_mut().bind(vars[0], item);
         return Ok(());
     }
     let parts: Vec<Value> = match item {
@@ -1948,7 +1990,7 @@ fn bind_vars(scope: &Env, vars: &[String], item: Value) -> EvalResult<()> {
         ));
     }
     for (name, v) in vars.iter().zip(parts) {
-        scope.borrow_mut().define(name, v);
+        scope.borrow_mut().bind(*name, v);
     }
     Ok(())
 }
@@ -1967,10 +2009,10 @@ fn norm_index(idx: i64, len: usize) -> Option<usize> {
 /// padrão de ligação e `None` para os restantes; `None` (externo) = não casa.
 /// Casa um padrão com um valor. Devolve `None` se não casa, ou `Some(bindings)` com
 /// os pares `(nome, valor)` a ligar no corpo do braço (vários, para construtores).
-fn pattern_match(pat: &Pattern, v: &Value) -> Option<Vec<(String, Value)>> {
+fn pattern_match(pat: &Pattern, v: &Value) -> Option<Vec<(Name, Value)>> {
     match pat {
         Pattern::Wildcard => Some(Vec::new()),
-        Pattern::Binding(name) => Some(vec![(name.clone(), v.clone())]),
+        Pattern::Binding(name) => Some(vec![(*name, v.clone())]),
         Pattern::Int(n) => match v {
             Value::Int(m) if m == n => Some(Vec::new()),
             _ => None,
@@ -1989,7 +2031,7 @@ fn pattern_match(pat: &Pattern, v: &Value) -> Option<Vec<(String, Value)>> {
 
 /// Casa um padrão de construtor: `Ok(p)`/`Err(p)` (o `Result` embutido) ou uma
 /// variante de `enum` (`Variant(p, ...)` / `Variant`).
-fn match_ctor(name: &str, args: &[Pattern], v: &Value) -> Option<Vec<(String, Value)>> {
+fn match_ctor(name: &str, args: &[Pattern], v: &Value) -> Option<Vec<(Name, Value)>> {
     // Result embutido.
     match (name, v) {
         ("Ok", Value::Result(true, inner)) if args.len() == 1 => {
@@ -2030,7 +2072,7 @@ fn exec_compound_assign(
             let cur = eval_expr(target, env)?;
             let rhs = eval_expr(value, env)?;
             let new = apply_binop(op, cur, rhs)?;
-            if !assign(env, name, new) {
+            if !assign(env, *name, new) {
                 return Err(rt(Code::E0426,
                     format!("cannot assign to `{name}`: it was not declared (use `let {name} = …`)"),
                 ));
@@ -2194,7 +2236,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::Let { name, value, ty: None, .. } => {
             let v = eval_expr(value, env)?;
             let track = crate::gc::tracks_env(env, &v); // `let f = fn…` liga o escopo à closure
-            env.borrow_mut().define(name, v);
+            env.borrow_mut().bind(*name, v);
             if track {
                 crate::gc::note_env(env);
             }
@@ -2210,7 +2252,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::Select { cases, default } => exec_select(cases, default, env),
         Stmt::If { cond, then_block, else_block } => exec_if(cond, then_block, else_block, env),
         Stmt::Match { scrutinee, arms } => exec_match(scrutinee, arms, env),
-        Stmt::IfLet { name, expr, then_block, else_block } => exec_if_let(name, expr, then_block, else_block, env),
+        Stmt::IfLet { name, expr, then_block, else_block } => exec_if_let(*name, expr, then_block, else_block, env),
         Stmt::For { vars, iter, body } => exec_for(vars, iter, body, env),
         Stmt::While { cond, body } => exec_while(cond, body, env),
         Stmt::Loop { body } => exec_loop(body, env),
@@ -2231,7 +2273,7 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 check_let(stmt, t, name, &v)?;
             }
             let track = crate::gc::tracks_env(env, &v); // `let f = fn…` liga o escopo à closure
-            env.borrow_mut().define(name, v);
+            env.borrow_mut().bind(*name, v);
             if track {
                 crate::gc::note_env(env);
             }
@@ -2264,7 +2306,7 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             let mut track = false;
             for (n, item) in names.iter().zip(items) {
                 track |= crate::gc::tracks_env(env, &item);
-                env.borrow_mut().define(n, item);
+                env.borrow_mut().bind(*n, item);
             }
             if track {
                 crate::gc::note_env(env);
@@ -2274,7 +2316,7 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::Assign { name, value } => {
             let v = eval_expr(value, env)?;
             // Atribuir a um nome não declarado é um ERRO (não um no-op silencioso).
-            if !assign(env, name, v) {
+            if !assign(env, *name, v) {
                 return Err(rt(Code::E0426,
                     format!(
                         "cannot assign to `{name}`: it was not declared (use `let {name} = …`)"
@@ -2435,7 +2477,7 @@ fn exec_select(cases: &[ayize_parser::ast::SelectCase], default: &Option<Block>,
     };
     let scope = child(env);
     if let Some(name) = recv_var {
-        scope.borrow_mut().define(name, binding.unwrap_or(Value::Nil));
+        scope.borrow_mut().bind(*name, binding.unwrap_or(Value::Nil));
     }
     match exec_block(body, &scope)? {
         Flow::Normal => Ok(None),
@@ -2456,8 +2498,7 @@ fn exec_if(cond: &Expr, then_block: &Block, else_block: &Option<Block>, env: &En
     };
     match branch {
         Some(b) => {
-            let scope = child(env);
-            match exec_block(b, &scope)? {
+            match exec_scoped(b, env)? {
                 Flow::Normal => Ok(None),
                 // Return/Break/Continue sobem (o `if` é transparente ao fluxo).
                 flow => Ok(Some(flow)),
@@ -2477,7 +2518,7 @@ fn exec_match(scrutinee: &Expr, arms: &[MatchArm], env: &Env) -> EvalResult<Opti
         if let Some(binds) = pattern_match(&arm.pattern, &v) {
             let scope = child(env);
             for (name, val) in binds {
-                scope.borrow_mut().define(&name, val);
+                scope.borrow_mut().bind(name, val);
             }
             return match exec_block(&arm.body, &scope)? {
                 Flow::Normal => Ok(None),
@@ -2491,15 +2532,14 @@ fn exec_match(scrutinee: &Expr, arms: &[MatchArm], env: &Env) -> EvalResult<Opti
 
 /// `IfLet` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
 #[inline(never)]
-fn exec_if_let(name: &str, expr: &Expr, then_block: &Block, else_block: &Option<Block>, env: &Env) -> EvalResult<Option<Flow>> {
+fn exec_if_let(name: Name, expr: &Expr, then_block: &Block, else_block: &Option<Block>, env: &Env) -> EvalResult<Option<Flow>> {
     {
     // Desempacota um opcional: corre o then-block com `name` ligado ao valor
     // só quando não é `nil`. Caso contrário, corre o else (se existir).
     match eval_expr(expr, env)? {
         Value::Nil => match else_block {
             Some(eb) => {
-                let scope = child(env);
-                match exec_block(eb, &scope)? {
+                match exec_scoped(eb, env)? {
                     Flow::Normal => Ok(None),
                     flow => Ok(Some(flow)),
                 }
@@ -2508,7 +2548,7 @@ fn exec_if_let(name: &str, expr: &Expr, then_block: &Block, else_block: &Option<
         },
         v => {
             let scope = child(env);
-            scope.borrow_mut().define(name, v); // `name` só existe no then-block
+            scope.borrow_mut().bind(name, v); // `name` só existe no then-block
             match exec_block(then_block, &scope)? {
                 Flow::Normal => Ok(None),
                 flow => Ok(Some(flow)),
@@ -2520,8 +2560,10 @@ fn exec_if_let(name: &str, expr: &Expr, then_block: &Block, else_block: &Option<
 
 /// `For` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
 #[inline(never)]
-fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult<Option<Flow>> {
+fn exec_for(vars: &[Name], iter: &Expr, body: &Block, env: &Env) -> EvalResult<Option<Flow>> {
     {
+    // As variáveis do `for` são da volta: o escopo é reutilizado se ninguém ficou com ele (ver `recycle`).
+    let mut scope = child(env);
     // Caso 1 — intervalo literal `for i in a..b`: contador PREGUIÇOSO (não
     // materializa a lista; permite `for i in 0..1000000` sem alocar).
     if let Expr::Range { start, end, inclusive } = iter {
@@ -2540,13 +2582,13 @@ fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult
         while i < hi {
             // preempção cooperativa: um ciclo longo cede o token periodicamente.
             crate::conc::maybe_yield().map_err(native_err)?;
-            let scope = child(env);
             bind_vars(&scope, vars, Value::Int(i))?;
             match exec_block(body, &scope)? {
                 Flow::Return(v) => return Ok(Some(Flow::Return(v))),
                 Flow::Break => break,
                 Flow::Continue | Flow::Normal => {}
             }
+            recycle(&mut scope, env);
             i += 1;
         }
         return Ok(None);
@@ -2562,26 +2604,26 @@ fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult
         if tn.as_str() == "Iter" {
             while let Some(v) = crate::fp::for_next(data).map_err(native_err)? {
                 crate::conc::maybe_yield().map_err(native_err)?;
-                let scope = child(env);
                 bind_vars(&scope, vars, v)?;
                 match exec_block(body, &scope)? {
                     Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
                     Flow::Break => break,
                     Flow::Continue | Flow::Normal => {}
                 }
+                recycle(&mut scope, env);
             }
             return Ok(None);
         }
     }
     if is_stream {
         while let Some(v) = crate::conc::recv_opt(&iterable).map_err(native_err)? {
-            let scope = child(env);
             bind_vars(&scope, vars, v)?;
             match exec_block(body, &scope)? {
                 Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
                 Flow::Break => break,
                 Flow::Continue | Flow::Normal => {}
             }
+            recycle(&mut scope, env);
         }
         return Ok(None);
     }
@@ -2589,13 +2631,13 @@ fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult
     if let Value::Bytes(b) = &iterable {
         for x in b.iter() {
             crate::conc::maybe_yield().map_err(native_err)?;
-            let scope = child(env);
             bind_vars(&scope, vars, Value::Int(*x as i64))?;
             match exec_block(body, &scope)? {
                 Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
                 Flow::Break => break,
                 Flow::Continue | Flow::Normal => {}
             }
+            recycle(&mut scope, env);
         }
         return Ok(None);
     }
@@ -2630,13 +2672,13 @@ fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult
     };
     for item in items {
         crate::conc::maybe_yield().map_err(native_err)?;
-        let scope = child(env);
         bind_vars(&scope, vars, item)?;
         match exec_block(body, &scope)? {
             Flow::Return(v) => return Ok(Some(Flow::Return(v))),
             Flow::Break => break,
             Flow::Continue | Flow::Normal => {}
         }
+        recycle(&mut scope, env);
     }
     Ok(None)
 }
@@ -2647,13 +2689,16 @@ fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult
 fn exec_while(cond: &Expr, body: &Block, env: &Env) -> EvalResult<Option<Flow>> {
     {
     // O `while` re-avalia a condição a cada volta; tem de ser booleana.
+    let mut scope = declares(body).then(|| child(env));
     while eval_cond(cond, env)? {
         crate::conc::maybe_yield().map_err(native_err)?;
-        let scope = child(env);
-        match exec_block(body, &scope)? {
+        match exec_block(body, scope.as_ref().unwrap_or(env))? {
             Flow::Return(v) => return Ok(Some(Flow::Return(v))),
             Flow::Break => break,
             Flow::Continue | Flow::Normal => {}
+        }
+        if let Some(s) = &mut scope {
+            recycle(s, env);
         }
     }
     Ok(None)
@@ -2665,13 +2710,16 @@ fn exec_while(cond: &Expr, body: &Block, env: &Env) -> EvalResult<Option<Flow>> 
 fn exec_loop(body: &Block, env: &Env) -> EvalResult<Option<Flow>> {
     {
     // Ciclo infinito: só sai com `break` (ou `return` a propagar).
+    let mut scope = declares(body).then(|| child(env));
     loop {
         crate::conc::maybe_yield().map_err(native_err)?;
-        let scope = child(env);
-        match exec_block(body, &scope)? {
+        match exec_block(body, scope.as_ref().unwrap_or(env))? {
             Flow::Return(v) => return Ok(Some(Flow::Return(v))),
             Flow::Break => break,
             Flow::Continue | Flow::Normal => {}
+        }
+        if let Some(s) = &mut scope {
+            recycle(s, env);
         }
     }
     Ok(None)
@@ -2695,6 +2743,23 @@ fn eval_cond(cond: &Expr, env: &Env) -> EvalResult<bool> {
 #[inline(never)]
 fn mem_check() -> EvalResult<()> {
     crate::mem::check().map_err(|m| rt(Code::E0585, m))
+}
+
+/// Se o bloco declara variáveis suas (`let`). Um bloco que não declara nada corre no escopo de fora: um
+/// escopo vazio não muda o que se vê, e criá-lo custava uma alocação por `if` e por volta (LE-016). Os
+/// blocos de dentro têm o seu escopo, por isso só contam os statements deste.
+#[inline]
+fn declares(block: &[Spanned<Stmt>]) -> bool {
+    block.iter().any(|s| matches!(s.node, Stmt::Let { .. } | Stmt::LetTuple { .. }))
+}
+
+/// Corre um bloco no seu escopo (o de fora, se ele não declarar nada: ver [`declares`]).
+fn exec_scoped(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
+    if declares(block) {
+        exec_block(block, &child(env))
+    } else {
+        exec_block(block, env)
+    }
 }
 
 /// Executa um bloco, respeitando `return`, `if`, `for` e `defer`.
@@ -2802,12 +2867,13 @@ fn eval_spawn(e: &Expr, env: &Env) -> EvalResult<Value> {
 /// manter o frame de `eval_expr` pequeno (recursão profunda — H2).
 #[inline(never)]
 fn eval_go(e: &Expr, env: &Env) -> EvalResult<Value> {
-    let f = Value::Closure {
+    let f = Value::Closure(Rc::new(Closure {
         name: Rc::from("<spawn go>"),
-        params: vec![],
+        params: Vec::new().into(),
         body: std::sync::Arc::new(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))].into()),
         env: env.clone(),
-    };
+        sig: None,
+    }));
     let id = crate::parallel::go(&f).map_err(native_err)?;
     Ok(Value::Object {
         type_name: Rc::new("Task".to_string()),
@@ -2855,7 +2921,7 @@ fn eval_match_value(scrutinee: &Expr, arms: &[MatchArm], env: &Env) -> EvalResul
         if let Some(binds) = pattern_match(&arm.pattern, &v) {
             let scope = child(env);
             for (name, val) in binds {
-                scope.borrow_mut().define(&name, val);
+                scope.borrow_mut().bind(name, val);
             }
             return eval_block_value(&arm.body, &scope);
         }

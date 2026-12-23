@@ -469,12 +469,12 @@ fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
     env: &Env,
     ctx: impl Fn() -> C,
 ) -> Value {
-    let params = f.params.iter().map(|p| p.name.clone()).collect();
+    let params = f.params.iter().map(|p| p.name).collect();
     let body = f.body.clone();
     debug::register_body(&body);
-    typing::register_sig(name, &f.params, f.ret.as_ref(), &body, &ctx);
+    let sig = typing::sig_for(name, &f.params, f.ret.as_ref(), &ctx);
     typing::register_lets(&body, &ctx);
-    Value::Closure { name: Rc::from(name), params, body, env: env.clone() }
+    Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig }))
 }
 
 /// Um `type` ou um `struct` declarado.
