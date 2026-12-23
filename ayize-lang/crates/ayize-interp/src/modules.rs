@@ -71,7 +71,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "trace" => Some(module("trace", &[("span", trace_span)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
-        "task" => Some(module("task", &[("scope", task_scope)])),
+        "task" => Some(module("task", &[("guard", task_guard), ("scope", task_scope)])),
         "context" => Some(module(
             "context",
             &[("background", ctx_background), ("with_timeout", ctx_with_timeout), ("with_signal", ctx_with_signal)],
@@ -1751,6 +1751,21 @@ fn task_scope(args: &[Value]) -> Result<Value, String> {
         }
     };
     crate::conc::task_scope(f.clone(), timeout)
+}
+
+fn task_guard(args: &[Value]) -> Result<Value, String> {
+    let [f @ Value::Closure { name, params, .. }] = args else {
+        return Err(crate::codes::err(Code::E0533, "task.guard expects one function, e.g. `task.guard(fn() { .. })`"));
+    };
+    // Verificado aqui: dentro de `f`, o erro de quem chama ficava contido como se fosse do código dela.
+    if !params.is_empty() {
+        let who = if name.is_empty() { "<lambda>" } else { name };
+        return Err(crate::codes::err(
+            Code::E0581,
+            format!("task.guard calls its function with no arguments, but `{who}` expects {}: wrap it, `task.guard(fn() => ..)`", params.len()),
+        ));
+    }
+    crate::conc::task_guard(f.clone())
 }
 
 // ── context: cancelamento + prazo (estilo Go) ────────────────────────────────

@@ -1,0 +1,21 @@
+Ok(1)
+Ok(2)
+Err(meu)
+Err(esperado)
+Ok(nil)
+Err([E0502] index 9 out of range: the list has 1 elements
+  traceback (most recent call last):
+    main (line 50)
+    <lambda> (line 50))
+Err([E0501] division by zero: 1 / 0)
+Err([E0522] recursion limit exceeded (10000); possible infinite recursion)
+defer de dentro
+defer de fora
+Err([E0502] index 9 out of range: the list has 1 elements)
+Err([E0502] index 9 out of range: the list has 1 elements)
+{a: 1, b: 0}
+Ok(true)
+Ok(-5)
+Err([E0501] division by zero: 10 / 0)
+Ok(5)
+acabou com 5
