@@ -258,7 +258,7 @@ impl TypeEnv {
     /// com `-> Result<T, E>`, ou uma variável ligada a um (não entra em blocos).
     pub fn has_soft(&self, e: &Expr) -> bool {
         match e {
-            Expr::Ident(n, _) => self.soft_vars.contains_key(n),
+            Expr::Ident(n, _) => self.soft_vars.contains_key(n.as_str()),
             Expr::Try { expr } => self.result_call(expr).is_some() || self.has_soft(expr),
             Expr::Unary { expr, .. } | Expr::Field { base: expr, .. } => self.has_soft(expr),
             Expr::Binary { left, right, .. } | Expr::Index { base: left, index: right } => {
@@ -368,7 +368,7 @@ impl TypeEnv {
     pub fn uses_new_info(&self, e: &Expr) -> bool {
         match e {
             Expr::Ident(n, _) => {
-                self.propagated.contains(n) || self.ctor(n, 0).is_some()
+                self.propagated.contains(n.as_str()) || self.ctor(n, 0).is_some()
             }
             Expr::StructLit { name, .. } => self.nominal.contains(name),
             Expr::Interp(_) => true,
@@ -395,9 +395,9 @@ impl TypeEnv {
         match e {
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Interp(_) => true,
             Expr::Ident(n, _) => {
-                self.propagated.contains(n)
+                self.propagated.contains(n.as_str())
                     || self.ctor(n, 0).is_some()
-                    || (self.soft.get() && self.soft_vars.contains_key(n))
+                    || (self.soft.get() && self.soft_vars.contains_key(n.as_str()))
             }
             // `f()?` com `-> Result<T, E>`: o `T`, só em modo "soft".
             Expr::Try { expr } => self.soft.get() && self.result_call(expr).is_some(),
@@ -517,7 +517,7 @@ impl Infer {
             // Uma variante sem campos de um enum declarado (`Vazio`) tem o tipo do enum.
             Expr::Ident(n, _) => match env.ctor(n, 0) {
                 Some(e) => Ok(Ty::Named(e.to_string())),
-                None => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.clone())),
+                None => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.to_string())),
             },
             // Literal de um struct/type declarado: o tipo nominal (o runtime verifica os
             // campos, E0556).
@@ -683,7 +683,7 @@ impl Infer {
             // o retorno anotado se for primitivo (o runtime garante-o: E0555).
             Expr::Call { callee, args } => {
                 let sig = match callee.as_ref() {
-                    Expr::Ident(fname, _) => env.fn_sig(fname).cloned().map(|s| (fname.clone(), s)),
+                    Expr::Ident(fname, _) => env.fn_sig(fname).cloned().map(|s| (*fname, s)),
                     _ => None,
                 };
                 let Some((fname, FnSig { params, ret, generics, ret_result })) = sig else {

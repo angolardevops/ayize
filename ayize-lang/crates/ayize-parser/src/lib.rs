@@ -3,6 +3,7 @@
 //! Consome os `(Token, Span)` do `ayize-lexer` e produz a AST de `ast.rs`.
 
 pub mod ast;
+pub mod name;
 mod expr;
 mod stmt;
 
@@ -450,7 +451,7 @@ mod tests {
         // `fn(x) => x + 1` — corpo conciso vira `{ return x + 1 }`.
         match pe("fn(x) => x + 1") {
             Expr::Lambda { params, body } => {
-                assert_eq!(params, vec!["x".to_string()]);
+                assert_eq!(&params[..], ["x"]);
                 assert_eq!(body.len(), 1);
                 assert!(matches!(body[0].node, Stmt::Return(Some(_))));
             }
@@ -848,7 +849,7 @@ mod tests {
         let mut idents = Vec::new();
         fn walk(e: &Expr, out: &mut Vec<(String, Span)>) {
             match e {
-                Expr::Ident(n, sp) => out.push((n.clone(), sp.clone())),
+                Expr::Ident(n, sp) => out.push((n.to_string(), sp.clone())),
                 Expr::Binary { left, right, .. } => {
                     walk(left, out);
                     walk(right, out);

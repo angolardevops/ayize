@@ -19,9 +19,16 @@
 //! o que interessa: **um ciclo só se fecha por uma mutação**. Um contentor acabado de construir só
 //! aponta para valores mais antigos do que ele, por isso construir nunca cria um ciclo; é preciso
 //! guardar uma referência num contentor que já existe (`push`, `x[i] = v`, `s.f = v`, `let`/`=`
-//! num escopo). Esse contentor (o alvo da mutação) passa a candidato. Assim, todo o ciclo tem
+//! num escopo), e que essa referência já alcance o contentor ([`may_reach`]). Esse contentor (o alvo da mutação) passa a candidato. Assim, todo o ciclo tem
 //! pelo menos um nó no registo. Os candidatos que sobrevivem a uma recolha ficam no registo (um
 //! ciclo vivo pode morrer mais tarde sem nova mutação), e saem quando morrem ou são recolhidos.
+//!
+//! ## Gerações
+//!
+//! Uma recolha nova só olha para os candidatos desde a anterior e não entra nos que já
+//! sobreviveram (contam como vivos: retém de mais, nunca liberta de mais). A completa junta os
+//! dois; corre quando os candidatos novos igualam o trabalho da última completa, em
+//! `runtime.gc()`, no `AYIZE_MEMLIMIT` e no fim de uma tarefa.
 //!
 //! ## Recolha
 //!
@@ -50,7 +57,8 @@
 //! referenciados pelas suas stacks e contam como externos: ficam vivos.
 
 use crate::env::Env;
-use crate::value::{OrderedMap, OrderedSet, Value};
+use crate::value::{NativeClosure, OrderedMap, OrderedSet, Value};
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -64,6 +72,10 @@ type FieldsRc = Rc<RefCell<HashMap<String, Value>>>;
 /// Limiar base de disparo: novos candidatos desde a última recolha. O mesmo valor de ordem de
 /// grandeza do `gen0` do CPython (700). Sobe com o trabalho da última recolha (ver `collect`).
 pub const BASE_THRESHOLD: usize = 1000;
+
+/// Mínimo de candidatos novos entre duas recolhas completas (as que voltam a olhar para os
+/// sobreviventes).
+const FULL_THRESHOLD: usize = 10 * BASE_THRESHOLD;
 
 /// Teto de nós por recolha. Acima disto, os nós que faltam ficam por explorar (conservador:
 /// retém de mais, nunca liberta de mais) e a pausa fica limitada.
@@ -157,9 +169,15 @@ enum Node {
     Res(Rc<Value>),
     Kw(Rc<Vec<(String, Value)>>),
     Items(Rc<HashMap<String, Value>>),
+    /// A closure é um nó próprio: vários `Value` partilham-na, e o escopo dela só tem uma referência daí.
+    Fun(Rc<crate::value::Closure>),
     // Objectos da stdlib que guardam `Value`s (`deque`, `heap`): contentores mutáveis.
     Deque(Rc<crate::ds::DequeCell>),
     Heap(Rc<crate::ds::HeapCell>),
+    // Imutáveis para o colector (contam, nunca são esvaziados): closures nativas que prendem
+    // `Value`s, e os objectos da stdlib de [`is_holder`].
+    Native(Rc<NativeClosure>),
+    Holder(Rc<dyn Any>),
 }
 
 /// Um candidato no registo: só os contentores mutáveis (os alvos de mutações).
@@ -187,6 +205,24 @@ impl WeakNode {
     }
 }
 
+impl WeakNode {
+    /// O endereço do contentor, válido mesmo que ele já tenha morrido.
+    fn key(&self) -> usize {
+        fn at<T: ?Sized>(w: &Weak<T>) -> usize {
+            w.as_ptr() as *const () as usize
+        }
+        match self {
+            WeakNode::List(w) => at(w),
+            WeakNode::Set(w) => at(w),
+            WeakNode::Map(w) => at(w),
+            WeakNode::Fields(w) => at(w),
+            WeakNode::Scope(w) => at(w),
+            WeakNode::Deque(w) => at(w),
+            WeakNode::Heap(w) => at(w),
+        }
+    }
+}
+
 fn addr<T: ?Sized>(rc: &Rc<T>) -> usize {
     Rc::as_ptr(rc) as *const () as usize
 }
@@ -203,8 +239,11 @@ impl Node {
             Node::Res(r) => addr(r),
             Node::Kw(r) => addr(r),
             Node::Items(r) => addr(r),
+            Node::Fun(r) => addr(r),
             Node::Deque(r) => addr(r),
             Node::Heap(r) => addr(r),
+            Node::Native(r) => addr(r),
+            Node::Holder(r) => addr(r),
         }
     }
 
@@ -219,8 +258,11 @@ impl Node {
             Node::Res(r) => Rc::strong_count(r),
             Node::Kw(r) => Rc::strong_count(r),
             Node::Items(r) => Rc::strong_count(r),
+            Node::Fun(r) => Rc::strong_count(r),
             Node::Deque(r) => Rc::strong_count(r),
             Node::Heap(r) => Rc::strong_count(r),
+            Node::Native(r) => Rc::strong_count(r),
+            Node::Holder(r) => Rc::strong_count(r),
         }
     }
 
@@ -278,6 +320,7 @@ impl Node {
             Node::Res(r) => f(r),
             Node::Kw(r) => r.iter().for_each(|(_, v)| f(v)),
             Node::Items(r) => r.values().for_each(&mut *f),
+            Node::Fun(r) => g(Edge::Env(&r.env)),
             Node::Deque(r) => match r.try_borrow() {
                 Ok(b) => b.iter().for_each(&mut *f),
                 Err(_) => return false,
@@ -286,6 +329,20 @@ impl Node {
                 Ok(b) => crate::ds::heap_gc_visit(&b, f),
                 Err(_) => return false,
             },
+            Node::Native(r) => {
+                r.captures.iter().for_each(&mut *f);
+                if let Some(h) = &r.held {
+                    // Dois donos de verdade: este campo e o thunk, que o segura por dentro.
+                    g(Edge::Held(h));
+                    g(Edge::Held(h));
+                }
+            }
+            Node::Holder(r) => {
+                return match r.downcast_ref::<crate::fp::IterObj>() {
+                    Some(it) => it.gc_visit(g),
+                    None => crate::modules::gc_visit(&**r, f),
+                }
+            }
         }
         true
     }
@@ -305,10 +362,13 @@ impl Node {
     }
 }
 
-/// Uma aresta forte: um `Value` guardado num contentor, ou o pai de um escopo.
-enum Edge<'a> {
+/// Uma aresta forte: um `Value` guardado num contentor, o pai de um escopo, os valores presos por
+/// uma closure nativa, ou o iterador de onde outro puxa.
+pub(crate) enum Edge<'a> {
     Val(&'a Value),
     Env(&'a Env),
+    Held(&'a Rc<Vec<Value>>),
+    Holder(Rc<dyn Any>),
 }
 
 impl Edge<'_> {
@@ -316,12 +376,16 @@ impl Edge<'_> {
         match self {
             Edge::Val(v) => key_of(v),
             Edge::Env(e) => Some(addr(e)),
+            Edge::Held(h) => Some(addr(h)),
+            Edge::Holder(o) => Some(addr(o)),
         }
     }
     fn node(&self) -> Option<Node> {
         match self {
             Edge::Val(v) => node_of(v),
             Edge::Env(e) => Some(Node::Scope((*e).clone())),
+            Edge::Held(h) => Some(Node::Payload((*h).clone())),
+            Edge::Holder(o) => Some(Node::Holder(o.clone())),
         }
     }
 }
@@ -333,7 +397,7 @@ fn node_of(v: &Value) -> Option<Node> {
         Value::Set(r) => Node::Set(r.clone()),
         Value::Map(r) => Node::Map(r.clone()),
         Value::Struct { fields, .. } => Node::Fields(fields.clone()),
-        Value::Closure { env, .. } => Node::Scope(env.clone()),
+        Value::Closure(c) => Node::Fun(c.clone()),
         Value::Tuple(r) => Node::Tuple(r.clone()),
         Value::Enum { payload, .. } => Node::Payload(payload.clone()),
         Value::Result(_, r) => Node::Res(r.clone()),
@@ -342,10 +406,24 @@ fn node_of(v: &Value) -> Option<Node> {
         Value::Object { type_name, data } => match type_name.as_str() {
             "Deque" => Node::Deque(Rc::downcast::<crate::ds::DequeCell>(data.clone()).ok()?),
             "Heap" => Node::Heap(Rc::downcast::<crate::ds::HeapCell>(data.clone()).ok()?),
+            _ if is_holder(&**data) => Node::Holder(data.clone()),
             _ => return None,
         },
+        Value::NativeClosure(r) if holds_values(r) => Node::Native(r.clone()),
         _ => return None,
     })
+}
+
+/// Um objecto da stdlib que guarda `Value`s sem poder ser alvo de uma mutação: um iterador, ou um
+/// dos de `modules::gc_holds_values`. Um tipo que falte aqui é opaco: o que ele guarda conta como
+/// tendo um dono de fora, por isso o colector retém de mais, nunca liberta de mais.
+fn is_holder(data: &dyn Any) -> bool {
+    data.is::<crate::fp::IterObj>() || crate::modules::gc_holds_values(data)
+}
+
+/// A closure nativa prende `Value`s que o colector vê? (O `reflect` não prende nenhum.)
+fn holds_values(nc: &NativeClosure) -> bool {
+    nc.held.is_some() || !nc.captures.is_empty()
 }
 
 /// A chave (endereço) do nó para o qual `v` aponta, sem clonar.
@@ -355,7 +433,7 @@ fn key_of(v: &Value) -> Option<usize> {
         Value::Set(r) => addr(r),
         Value::Map(r) => addr(r),
         Value::Struct { fields, .. } => addr(fields),
-        Value::Closure { env, .. } => addr(env),
+        Value::Closure(c) => addr(c),
         Value::Tuple(r) => addr(r),
         Value::Enum { payload, .. } => addr(payload),
         Value::Result(_, r) => addr(r),
@@ -363,50 +441,64 @@ fn key_of(v: &Value) -> Option<usize> {
         Value::Module { items, .. } => addr(items),
         // Só os objectos que guardam `Value`s; o resto é folha (opaco) e fica retido.
         Value::Object { type_name, data } if is_container_object(type_name, data) => addr(data),
+        Value::NativeClosure(r) if holds_values(r) => addr(r),
         _ => return None,
     })
 }
 
-/// Até quantos elementos se olha para decidir que um contentor só tem escalares.
-const SHALLOW_SCAN: usize = 16;
-
-/// Os primeiros elementos são todos escalares (e não há mais do que `SHALLOW_SCAN`)?
-fn all_leaves<'a>(it: impl Iterator<Item = &'a Value>) -> bool {
-    for (n, x) in it.enumerate() {
-        if n >= SHALLOW_SCAN || key_of(x).is_some() {
-            return false;
-        }
-    }
-    true
-}
-
-/// Um `Value::Object` que é um contentor que o colector sabe ler (`deque`, `heap`)? Confirma o
+/// Um `Value::Object` que o colector sabe ler (`deque`, `heap`, ou um [`is_holder`])? Confirma o
 /// tipo Rust, não só o nome, para que a chave e o nó (`node_of`) concordem sempre.
 fn is_container_object(type_name: &str, data: &Rc<dyn std::any::Any>) -> bool {
     match type_name {
         "Deque" => data.is::<crate::ds::DequeCell>(),
         "Heap" => data.is::<crate::ds::HeapCell>(),
-        _ => false,
+        _ => is_holder(&**data),
     }
 }
 
-/// `v` pode fechar um ciclo se for guardado num contentor? Os escalares e as strings não; um
-/// contentor cujos elementos são todos escalares também não (não alcança nada, logo não há
-/// caminho de volta). Se mais tarde receber um contentor, essa mutação regista-o. Um contentor
-/// emprestado agora, ou com mais de `SHALLOW_SCAN` elementos, conta como "pode" (conservador).
-#[inline]
-pub fn may_cycle(v: &Value) -> bool {
+/// Quantos valores se visitam, no máximo, para decidir se uma mutação pode fechar um ciclo.
+const REACH_BUDGET: usize = 16;
+
+/// Guardar `v` no contentor de endereço `target` (0 = um escopo) pode fechar um ciclo? Só se `v` já
+/// alcança `target`: se não alcança, esta mutação não fecha nada, e a que um dia fechar será
+/// vista por esta mesma regra. Procura até [`REACH_BUDGET`] valores; `true` se encontra o alvo,
+/// uma closure ou um objecto (podem levar a qualquer escopo), um contentor emprestado, ou se o
+/// orçamento acaba (conservador). Assim, guardar dados aninhados pequenos não custa um registo.
+///
+/// É o caminho quente do colector (corre em cada `let` e `push` de um contentor): os escalares
+/// saem na primeira comparação, sem chamada.
+fn may_reach(v: &Value, target: usize, budget: &mut usize) -> bool {
+    #[inline(always)]
+    fn any<'a>(it: impl Iterator<Item = &'a Value>, target: usize, budget: &mut usize) -> bool {
+        for x in it {
+            if *budget == 0 {
+                return true;
+            }
+            *budget -= 1;
+            if !is_leaf(x) && may_reach(x, target, budget) {
+                return true;
+            }
+        }
+        false
+    }
     match v {
-        // O caso quente (`i = i + 1`): resolvido sem descer ao `key_of`.
-        Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Bytes(_) | Value::Nil => false,
-        Value::List(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.iter())),
-        Value::Set(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.iter())),
-        Value::Map(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.values())),
-        Value::Struct { fields, .. } => fields.try_borrow().map_or(true, |b| !all_leaves(b.values())),
-        Value::Tuple(r) | Value::Enum { payload: r, .. } => !all_leaves(r.iter()),
-        Value::Result(_, r) => key_of(r).is_some(),
+        Value::List(r) => addr(r) == target || r.try_borrow().map_or(true, |b| any(b.iter(), target, budget)),
+        Value::Set(r) => addr(r) == target || r.try_borrow().map_or(true, |b| any(b.iter(), target, budget)),
+        Value::Map(r) => addr(r) == target || r.try_borrow().map_or(true, |b| any(b.values(), target, budget)),
+        Value::Struct { fields: r, .. } => {
+            addr(r) == target || r.try_borrow().map_or(true, |b| any(b.values(), target, budget))
+        }
+        // Imutáveis: nunca são o alvo de uma mutação.
+        Value::Tuple(r) | Value::Enum { payload: r, .. } => any(r.iter(), target, budget),
+        Value::Result(_, r) => any(std::iter::once(&**r), target, budget),
         _ => key_of(v).is_some(),
     }
+}
+
+/// Um valor que não guarda outros (os casos comuns; os raros caem no `key_of`).
+#[inline(always)]
+fn is_leaf(v: &Value) -> bool {
+    matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Bytes(_) | Value::Nil)
 }
 
 /// Hasher para as chaves de nó (endereços): o SipHash da std é caro e aqui não há entrada
@@ -434,11 +526,28 @@ type PtrBuild = std::hash::BuildHasherDefault<PtrHasher>;
 
 // ───────────────────────────── registo ─────────────────────────────
 
+#[derive(Default)]
 struct Registry {
-    entries: Vec<WeakNode>,
-    index: HashSet<usize, PtrBuild>,
-    since: usize,
+    /// Candidatos desde a última recolha.
+    young: Vec<WeakNode>,
+    /// O último registado: um laço que muda sempre o mesmo contentor não o repete. Outras
+    /// repetições são inofensivas (a recolha junta-as) e custam menos do que um conjunto.
+    last: usize,
+    /// Candidatos que sobreviveram a pelo menos uma recolha. (Enquanto o `Weak` existir, o
+    /// endereço não é reutilizado: uma chave velha nunca passa a ser outro contentor.)
+    old: Vec<WeakNode>,
+    old_keys: HashSet<usize, PtrBuild>,
+    /// Limiar de candidatos novos da próxima recolha (0 = ainda sem recolhas: [`BASE_THRESHOLD`]).
     threshold: usize,
+    /// Candidatos vistos por recolhas novas desde a última completa, e quantos disparam a próxima.
+    since_full: usize,
+    full_threshold: usize,
+}
+
+impl Registry {
+    fn candidates(&self) -> usize {
+        self.young.len() + self.old.len()
+    }
 }
 
 /// Recolhas e contentores libertados no processo inteiro. O [`GcStats`] é de uma tarefa, e o
@@ -472,27 +581,12 @@ pub struct GcStats {
 /// candidatos são `Weak` de valores dela, com contadores não atómicos. Num `thread_local!`, as
 /// corrotinas `green` que partilham uma thread misturavam os registos, e uma tarefa percorria e
 /// esvaziava contentores de outra.
+#[derive(Default)]
 pub(crate) struct GcState {
     reg: Registry,
     stats: GcStats,
     collecting: bool,
     pauses: Vec<u64>,
-}
-
-impl Default for GcState {
-    fn default() -> Self {
-        GcState {
-            reg: Registry {
-                entries: Vec::new(),
-                index: HashSet::default(),
-                since: 0,
-                threshold: BASE_THRESHOLD,
-            },
-            stats: GcStats::default(),
-            collecting: false,
-            pauses: Vec::new(),
-        }
-    }
 }
 
 /// Acesso ao estado do colector da tarefa corrente (criado no primeiro uso). `f` só mexe nos
@@ -517,39 +611,40 @@ fn note(node: Node) {
     let Some(w) = node.downgrade() else { return };
     let key = node.key();
     drop(node);
+    // `None` = nada a fazer; `Some(completa)` = recolher já.
     let due = with_state(|g| {
         let r = &mut g.reg;
-        if r.index.insert(key) {
-            r.entries.push(w);
-            r.since += 1;
+        if r.last != key && !r.old_keys.contains(&key) {
+            r.last = key;
+            r.young.push(w);
         }
-        r.since >= r.threshold
+        (r.young.len() >= r.threshold.max(BASE_THRESHOLD))
+            .then(|| r.since_full + r.young.len() >= r.full_threshold.max(FULL_THRESHOLD))
     });
-    if due {
-        collect();
+    if let Some(full) = due {
+        collect_generation(full);
     }
 }
 
-/// Gancho, parte 1 (escopos): guardar `v` num escopo pode fechar um ciclo? Lê-se ANTES da
-/// mutação (o `v` costuma ser movido). Com o colector desligado é uma leitura de um atómico.
-/// Um escopo nunca é ele próprio um `Value`, por isso basta olhar para `v`.
+/// Gancho, parte 1 (escopos): guardar `v` no escopo `env` pode fechar um ciclo? Lê-se ANTES da
+/// mutação (o `v` costuma ser movido). Um escopo só está num ciclo se alguém guardado o segurar
+/// (uma closure que o captura, um escopo filho): com UMA referência forte, a de quem o executa,
+/// não está. É o caso de quase todos os `let`, que assim só pagam a leitura de um contador.
 #[inline]
-pub fn tracks(v: &Value) -> bool {
-    enabled() && may_cycle(v)
+pub fn tracks_env(env: &Env, v: &Value) -> bool {
+    !is_leaf(v) && Rc::strong_count(env) > 1 && enabled() && may_reach(v, 0, &mut { REACH_BUDGET })
 }
 
-/// Gancho, parte 1 (contentores): guardar `v` no contentor cujo `Rc` é `c` pode fechar um
-/// ciclo? Além de [`may_cycle`], o caso `xs.push(xs)` / `n.next = n`: antes da mutação o `v`
-/// só tem escalares, mas é o próprio contentor.
+/// Gancho, parte 1 (contentores): guardar `v` no contentor cujo `Rc` é `c` pode fechar um ciclo?
 #[inline]
 pub fn tracks_in<T: ?Sized>(c: &Rc<T>, v: &Value) -> bool {
-    enabled() && would_track(c, v)
+    !is_leaf(v) && enabled() && would_track(c, v)
 }
 
 /// A regra de [`tracks_in`] sem olhar para a flag (os testes usam-na sem ligar o colector no
 /// processo inteiro).
 fn would_track<T: ?Sized>(c: &Rc<T>, v: &Value) -> bool {
-    key_of(v) == Some(addr(c)) || may_cycle(v)
+    may_reach(v, addr(c), &mut { REACH_BUDGET })
 }
 
 /// Gancho, parte 2: `container` recebeu um valor para o qual `tracks` deu `true` (push,
@@ -572,7 +667,7 @@ pub fn note_env(env: &Env) {
 
 /// As estatísticas desta tarefa.
 pub fn stats() -> GcStats {
-    with_state(|g| GcStats { candidates: g.reg.entries.len() as u64, ..g.stats })
+    with_state(|g| GcStats { candidates: g.reg.candidates() as u64, ..g.stats })
 }
 
 // ───────────────────────────── recolha ─────────────────────────────
@@ -580,17 +675,30 @@ pub fn stats() -> GcStats {
 /// Recolhe os ciclos inalcançáveis a partir dos candidatos desta tarefa. Devolve o número de
 /// contentores libertados. Síncrono; seguro em qualquer ponto em que o interpretador não tenha
 /// um `RefCell` de valor emprestado à espera de ser escrito (esses ficam vivos e são revistos na
-/// próxima recolha).
+/// próxima recolha). É a recolha completa: olha para as duas gerações.
 pub fn collect() -> usize {
+    collect_generation(true)
+}
+
+/// Uma recolha: só dos candidatos novos, ou (`full`) de todos.
+fn collect_generation(full: bool) -> usize {
     if with_state(|g| std::mem::replace(&mut g.collecting, true)) {
         return 0; // reentrada (um `Drop` que corre código): a recolha de fora trata disso
     }
     let t0 = std::time::Instant::now();
-    let entries = with_state(|g| {
+    // Numa recolha nova, `old_keys` são os nós em que não se entra; numa completa fica vazio.
+    let (entries, old_keys) = with_state(|g| {
         let r = &mut g.reg;
-        r.index.clear();
-        r.since = 0;
-        std::mem::take(&mut r.entries)
+        r.last = 0; // o endereço pode ser reutilizado depois da recolha
+        let mut entries = std::mem::take(&mut r.young);
+        if full {
+            r.since_full = 0;
+            r.old_keys.clear();
+            entries.append(&mut r.old);
+        } else {
+            r.since_full += entries.len();
+        }
+        (entries, std::mem::take(&mut r.old_keys))
     });
 
     // 1. Candidatos vivos (os mortos saem do registo e o seu `RcBox` é libertado aqui).
@@ -618,7 +726,7 @@ pub fn collect() -> usize {
         let ok = node.visit(&mut |e| {
             work += 1;
             if let Some(k) = e.key() {
-                if !index.contains_key(&k) && nodes.len() + found.len() < MAX_NODES {
+                if !index.contains_key(&k) && !old_keys.contains(&k) && nodes.len() + found.len() < MAX_NODES {
                     if let Some(n) = e.node() {
                         index.insert(k, nodes.len() + found.len());
                         found.push(n);
@@ -694,23 +802,18 @@ pub fn collect() -> usize {
     // com o registo já consistente e sem nenhum empréstimo nosso activo.
     with_state(|g| {
         let r = &mut g.reg;
+        r.old_keys = old_keys;
         for w in survivors {
-            let k = match &w {
-                WeakNode::List(x) => x.as_ptr() as *const () as usize,
-                WeakNode::Set(x) => x.as_ptr() as *const () as usize,
-                WeakNode::Map(x) => x.as_ptr() as *const () as usize,
-                WeakNode::Fields(x) => x.as_ptr() as *const () as usize,
-                WeakNode::Scope(x) => x.as_ptr() as *const () as usize,
-                WeakNode::Deque(x) => x.as_ptr() as *const () as usize,
-                WeakNode::Heap(x) => x.as_ptr() as *const () as usize,
-            };
-            if r.index.insert(k) {
-                r.entries.push(w);
+            if r.old_keys.insert(w.key()) {
+                r.old.push(w);
             }
         }
-        // Limiar adaptativo: pelo menos tantas mutações novas como os sobreviventes e como uma
-        // fracção do trabalho desta recolha, para que o custo amortizado por mutação seja O(1).
-        r.threshold = BASE_THRESHOLD.max(r.entries.len()).max(work / 8);
+        // Limiares adaptativos: o trabalho de cada recolha é pago por outras tantas mutações
+        // novas (uma fracção dele, na recolha nova), para que o custo amortizado seja O(1).
+        r.threshold = BASE_THRESHOLD.max(work / 8);
+        if full {
+            r.full_threshold = FULL_THRESHOLD.max(work).max(r.old.len());
+        }
     });
     drop(trash);
     drop(nodes);
@@ -745,7 +848,7 @@ pub fn collect() -> usize {
 ///
 /// Uma tarefa que nunca fechou um ciclo não tem candidatos e não paga nada.
 pub(crate) fn collect_at_task_end() {
-    let pending = crate::task_ctx::with(|t| t.gc.borrow().as_ref().is_some_and(|g| !g.reg.entries.is_empty()));
+    let pending = crate::task_ctx::with(|t| t.gc.borrow().as_ref().is_some_and(|g| g.reg.candidates() > 0));
     if pending {
         collect();
     }
@@ -757,6 +860,45 @@ mod tests {
 
     fn list(items: Vec<Value>) -> Value {
         Value::List(Rc::new(RefCell::new(items)))
+    }
+
+    #[test]
+    fn young_collection_skips_old_nodes_and_full_frees_them() {
+        collect();
+        let cycle = || {
+            let a = list(vec![]);
+            let Value::List(r) = &a else { unreachable!() };
+            r.borrow_mut().push(a.clone());
+            note_container(&a);
+            (Rc::downgrade(r), a)
+        };
+        let (old, held) = cycle();
+        assert_eq!(collect_generation(false), 0, "ainda tem um dono na stack");
+        drop(held); // agora é lixo, mas já é velho
+        let (young, held) = cycle();
+        drop(held);
+        assert_eq!(collect_generation(false), 1, "só o ciclo novo");
+        assert!(young.upgrade().is_none());
+        assert!(old.upgrade().is_some(), "o velho espera pela recolha completa");
+        assert_eq!(collect(), 1);
+        assert!(old.upgrade().is_none());
+    }
+
+    /// Sem ninguém chamar `runtime.gc()`, o lixo que envelheceu acaba por ser recolhido.
+    #[test]
+    fn full_collection_is_eventually_automatic() {
+        collect();
+        let mut old = Vec::new();
+        for i in 0..3 * FULL_THRESHOLD {
+            let a = list(vec![]);
+            let Value::List(r) = &a else { unreachable!() };
+            r.borrow_mut().push(a.clone());
+            note_container(&a); // a recolha dispara aqui dentro, com `a` ainda viva
+            if i < FULL_THRESHOLD {
+                old.push(Rc::downgrade(r));
+            }
+        }
+        assert!(old.iter().all(|w| w.upgrade().is_none()), "sobrou lixo velho");
     }
 
     #[test]

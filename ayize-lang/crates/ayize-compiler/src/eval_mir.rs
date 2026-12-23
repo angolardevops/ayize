@@ -1455,6 +1455,7 @@ fn mir_arg_to_value(program: &MirProgram, v: &MirValue) -> ayize_interp::Value {
             // `-1`: aridade desconhecida — irrelevante, pois fn_ptr=0 ⇒ só corre same-thread via o
             // `thunk` (que valida a aridade ele próprio); nunca atravessa para uma worker.
             arity: -1,
+            held: None,
         }));
     }
     mir_to_value(v)

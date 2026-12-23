@@ -402,7 +402,7 @@ fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv, inf: &mut Inf
 
 fn collect_names_fn(f: &Function, names: &mut HashSet<String>) {
     for p in &f.params {
-        names.insert(p.name.clone());
+        names.insert(p.name.to_string());
     }
     collect_names_block(&f.body, names);
 }
@@ -411,17 +411,17 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
     for s in b {
         match &s.node {
             Stmt::Let { name, value, .. } => {
-                names.insert(name.clone());
+                names.insert(name.to_string());
                 collect_names_expr(value, names);
             }
             Stmt::LetTuple { names: ns, value } => {
                 for n in ns {
-                    names.insert(n.clone());
+                    names.insert(n.to_string());
                 }
                 collect_names_expr(value, names);
             }
             Stmt::Assign { name, value } => {
-                names.insert(name.clone());
+                names.insert(name.to_string());
                 collect_names_expr(value, names);
             }
             Stmt::SetField { object, value, .. } => {
@@ -435,7 +435,7 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
             }
             Stmt::CompoundAssign { target, value, .. } => {
                 if let ayize_parser::ast::Expr::Ident(n, _) = target {
-                    names.insert(n.clone());
+                    names.insert(n.to_string());
                 } else {
                     collect_names_expr(target, names);
                 }
@@ -454,7 +454,7 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                         SelectOp::Recv { var, chan } => {
                             collect_names_expr(chan, names);
                             if let Some(v) = var {
-                                names.insert(v.clone());
+                                names.insert(v.to_string());
                             }
                         }
                         SelectOp::Send { chan, value } => {
@@ -486,7 +486,7 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                 then_block,
                 else_block,
             } => {
-                names.insert(name.clone());
+                names.insert(name.to_string());
                 collect_names_expr(expr, names);
                 collect_names_block(then_block, names);
                 if let Some(eb) = else_block {
@@ -495,7 +495,7 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
             }
             Stmt::For { vars, iter, body } => {
                 for v in vars {
-                    names.insert(v.clone());
+                    names.insert(v.to_string());
                 }
                 collect_names_expr(iter, names);
                 collect_names_block(body, names);
@@ -521,7 +521,7 @@ fn collect_pattern_names(pat: &ayize_parser::ast::Pattern, names: &mut HashSet<S
     use ayize_parser::ast::Pattern;
     match pat {
         Pattern::Binding(n) => {
-            names.insert(n.clone());
+            names.insert(n.to_string());
         }
         Pattern::Ctor(_, args) => {
             for a in args {
@@ -535,7 +535,7 @@ fn collect_pattern_names(pat: &ayize_parser::ast::Pattern, names: &mut HashSet<S
 fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
     match e {
         Expr::Ident(n, _) => {
-            names.insert(n.clone());
+            names.insert(n.to_string());
         }
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             collect_names_expr(model, names);
@@ -582,8 +582,8 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             }
         }
         Expr::Lambda { params, body } => {
-            for p in params {
-                names.insert(p.clone());
+            for p in params.iter() {
+                names.insert(p.to_string());
             }
             collect_names_block(body, names);
         }
@@ -597,7 +597,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             }
         }
         Expr::ListComp { expr, var, iter, cond } => {
-            names.insert(var.clone());
+            names.insert(var.to_string());
             collect_names_expr(iter, names);
             if let Some(c) = cond {
                 collect_names_expr(c, names);
@@ -799,7 +799,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
             }
             Stmt::For { vars, iter, body } => {
                 check_one(iter, sp, &scope, out);
-                let binders: Vec<&str> = vars.iter().map(String::as_str).collect();
+                let binders: Vec<&str> = vars.iter().map(|v| v.as_str()).collect();
                 check_block_with(body, &scope, &binders, ret, ctx, out);
             }
             Stmt::While { cond, body } => {
@@ -834,12 +834,12 @@ pub(crate) fn collect_assigns<'a>(b: &'a Block, acc: &mut Assigns<'a>) {
         match &s.node {
             Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => assigns_expr(value, acc),
             Stmt::Assign { name, value } => {
-                acc.values.entry(name.clone()).or_default().push(value);
+                acc.values.entry(name.to_string()).or_default().push(value);
                 assigns_expr(value, acc);
             }
             Stmt::CompoundAssign { target, value, .. } => {
                 if let Expr::Ident(n, _) = target {
-                    acc.compound.insert(n.clone());
+                    acc.compound.insert(n.to_string());
                 }
                 assigns_expr(target, acc);
                 assigns_expr(value, acc);

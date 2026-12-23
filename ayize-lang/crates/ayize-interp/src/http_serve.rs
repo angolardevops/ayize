@@ -213,7 +213,8 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     }
     let want = 1 + opts.extra.len();
     match &handler {
-        Value::Closure { name, params, body, .. } => {
+        Value::Closure(c) => {
+            let crate::value::Closure { name, params, body, .. } = &**c;
             if params.len() != want {
                 return Err(err(
                     Code::E0581,
@@ -607,7 +608,8 @@ fn serve_with_reactor(listener: &Arc<TcpListener>, handler: &Value, opts: Opts, 
         ));
     }
     let name = match handler {
-        Value::Closure { name, params, body, .. } => {
+        Value::Closure(c) => {
+            let crate::value::Closure { name, params, body, .. } = &**c;
             let want = 1 + opts.extra.len();
             if params.len() != want {
                 return Err(err(
@@ -638,6 +640,7 @@ fn serve_with_reactor(listener: &Arc<TcpListener>, handler: &Value, opts: Opts, 
         max_conns: if opts.max_conns_set { opts.max_conns } else { REACTOR_MAX_CONNS },
         idle: opts.idle,
         write_deadline: opts.request,
+        out_high_water: crate::http_reactor::OUT_HIGH_WATER,
         limits: limits(&opts),
         raw: opts.raw,
         extra: opts.extra,

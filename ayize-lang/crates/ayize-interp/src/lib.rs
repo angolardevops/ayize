@@ -19,6 +19,8 @@ pub mod modules;
 pub mod parallel;
 mod pprof;
 pub mod profile;
+#[cfg(feature = "proto")]
+pub mod proto;
 pub mod queue;
 mod ready;
 pub mod sched;
@@ -469,12 +471,12 @@ fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
     env: &Env,
     ctx: impl Fn() -> C,
 ) -> Value {
-    let params = f.params.iter().map(|p| p.name.clone()).collect();
+    let params = f.params.iter().map(|p| p.name).collect();
     let body = f.body.clone();
     debug::register_body(&body);
-    typing::register_sig(name, &f.params, f.ret.as_ref(), &body, &ctx);
+    let sig = typing::sig_for(name, &f.params, f.ret.as_ref(), &ctx);
     typing::register_lets(&body, &ctx);
-    Value::Closure { name: Rc::from(name), params, body, env: env.clone() }
+    Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig }))
 }
 
 /// Um `type` ou um `struct` declarado.
@@ -816,6 +818,7 @@ pub(crate) fn define_program_into(
         fn_ptr: 0, // não-snapshotável: a reflexão vive na thread do programa
         captures: Vec::new(),
         arity: 1,
+        held: None,
     });
     env.borrow_mut().define("reflect", Value::NativeClosure(ncl.clone()));
     env.borrow_mut().define("__reflect__", Value::NativeClosure(ncl));

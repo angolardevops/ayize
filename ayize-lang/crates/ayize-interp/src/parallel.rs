@@ -47,7 +47,7 @@ pub(crate) enum SendValue {
     /// **liga o nó** (tie-the-knot) e suporta recursão e recursão mútua.
     Closure {
         name: String,
-        params: Vec<String>,
+        params: Params,
         body: Box<Block>,
         data: Vec<(String, SendValue)>,
         defs: Vec<(String, ClosureDef)>,
@@ -72,10 +72,12 @@ pub(crate) enum SendValue {
     Handle(std::sync::Arc<ayize_stdlib::net::Sock>),
 }
 
+type Params = std::sync::Arc<[ayize_parser::name::Name]>;
+
 /// Definição de uma função nomeada (params + corpo AST) na tabela `defs` de um bundle.
 #[derive(Clone)]
 pub(crate) struct ClosureDef {
-    params: Vec<String>,
+    params: Params,
     body: Box<Block>,
 }
 
@@ -106,11 +108,11 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // nativo com aridade DECLARADA ≠ 1 é rejeitado já aqui (igual à closure `.az` em baixo) — e o
     // thunk da worker revalida na fronteira de threads (defesa em profundidade: nunca a ABI errada).
     match f {
-        Value::Closure { params, .. } if params.len() == 1 => {}
+        Value::Closure(c) if c.params.len() == 1 => {}
         Value::Native(_) | Value::NativeFn(_) | Value::EnumCtor { arity: 1, .. } => {}
         Value::NativeClosure(nc) if nc.arity < 0 || nc.arity == 1 => {}
         Value::NativeClosure(nc) => return Err(err(format!("parallel.map: the function must take 1 argument, it takes {}", nc.arity))),
-        Value::Closure { params, .. } => return Err(err(format!("parallel.map: the function must take 1 argument, it takes {}", params.len()))),
+        Value::Closure(c) => return Err(err(format!("parallel.map: the function must take 1 argument, it takes {}", c.params.len()))),
         other => return Err(err(format!("parallel.map: the 2nd argument must be a function, not {}", crate::value::type_name(other)))),
     }
 
@@ -214,6 +216,8 @@ fn run_chunk(sf: &SendValue, chunk: &[SendValue]) -> Vec<Result<SendValue, Strin
             Err(c) => out.push(Err(c.into_message())),
         }
     }
+    // A thread vai morrer e leva o registo do colector: o que resta recolhe-se agora.
+    crate::gc::collect_at_task_end();
     out
 }
 
@@ -334,7 +338,7 @@ fn to_send_inner(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
             variant: (**variant).clone(),
             payload: vec_to_send(payload, visiting)?,
         },
-        Value::Closure { name, params, body, env } => snapshot_closure(name, params, body, env)?,
+        Value::Closure(c) => snapshot_closure(c)?,
         Value::Struct { .. } => return Err("is a struct: structs cannot cross into a parallel worker yet (pass its fields, or a map)".to_string()),
         // Uma fila (`queue`) atravessa por id (handle partilhado), como um canal.
         Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
@@ -433,25 +437,32 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             // Reconstrói um scope partilhado com os dados + TODAS as funções nomeadas
             // alcançáveis. Como as funções partilham este scope (que as contém por nome),
             // a recursão e a recursão mútua resolvem-se (tie-the-knot).
-            let scope = env::global();
+            // Filho de um global vazio, e não ele próprio um global: esse o colector de ciclos dá
+            // por vivo, e o ciclo escopo → função → escopo fugia em cada elemento do `map`.
+            let scope = env::child(&env::global());
             for (k, val) in data {
                 scope.borrow_mut().define(k, from_send(val));
             }
             for (k, def) in defs {
-                let c = Value::Closure {
+                let c = Value::Closure(Rc::new(crate::value::Closure {
                     name: Rc::from(k.as_str()),
                     params: def.params.clone(),
                     body: std::sync::Arc::new((*def.body).clone()),
                     env: scope.clone(),
-                };
+                    sig: None,
+                }));
                 scope.borrow_mut().define(k, c);
             }
-            Value::Closure {
+            if !defs.is_empty() && crate::gc::enabled() {
+                crate::gc::note_env(&scope);
+            }
+            Value::Closure(Rc::new(crate::value::Closure {
                 name: Rc::from(name.as_str()),
                 params: params.clone(),
                 body: std::sync::Arc::new((**body).clone()),
                 env: scope.clone(),
-            }
+                sig: None,
+            }))
         }
         // Reconstrói um callback nativo NA WORKER: cada worker tem a SUA cópia das capturas; o
         // thunk fecha sobre o `fn_ptr` + essa cópia e chama o despachador nativo registado, que
@@ -479,6 +490,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                 fn_ptr: fp,
                 captures: caps,
                 arity: ar,
+                held: None,
             }))
         }
     }
@@ -488,14 +500,14 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
 /// nomeadas** alcançáveis pelas variáveis livres (deduplicadas por nome, incl. a própria
 /// se recursiva) e as variáveis livres não-closure (`data`). Erra se alguma função mutar
 /// uma variável capturada.
-fn snapshot_closure(name: &str, params: &[String], body: &Block, env: &crate::env::Env) -> Result<SendValue, String> {
+fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
     use std::collections::HashSet;
     let mut data: Vec<(String, SendValue)> = Vec::new();
     let mut data_seen: HashSet<String> = HashSet::new();
     let mut defs: Vec<(String, ClosureDef)> = Vec::new();
     let mut def_seen: HashSet<String> = HashSet::new();
     // funções por processar (params, corpo, env onde resolver as suas variáveis livres).
-    let mut work: Vec<(Vec<String>, Block, crate::env::Env)> = vec![(params.to_vec(), body.clone(), env.clone())];
+    let mut work: Vec<(Params, std::sync::Arc<Block>, crate::env::Env)> = vec![(f.params.clone(), f.body.clone(), f.env.clone())];
     while let Some((ps, bd, ev)) = work.pop() {
         let fa = free_analysis(&bd, &ps);
         // Mutação por método sobre um contentor capturado (copiado para o worker) → perdida.
@@ -525,10 +537,10 @@ fn snapshot_closure(name: &str, params: &[String], body: &Block, env: &crate::en
                 continue;
             }
             match env::lookup(&ev, &nm) {
-                Some(Value::Closure { params: p2, body: b2, env: e2, .. }) => {
+                Some(Value::Closure(c)) => {
                     def_seen.insert(nm.clone());
-                    defs.push((nm, ClosureDef { params: p2.clone(), body: Box::new((*b2).clone()) }));
-                    work.push((p2, (*b2).clone(), e2));
+                    defs.push((nm, ClosureDef { params: c.params.clone(), body: Box::new((*c.body).clone()) }));
+                    work.push((c.params.clone(), c.body.clone(), c.env.clone()));
                 }
                 Some(other) => {
                     data_seen.insert(nm.clone());
@@ -541,7 +553,7 @@ fn snapshot_closure(name: &str, params: &[String], body: &Block, env: &crate::en
             }
         }
     }
-    Ok(SendValue::Closure { name: name.to_string(), params: params.to_vec(), body: Box::new(body.clone()), data, defs })
+    Ok(SendValue::Closure { name: f.name.to_string(), params: f.params.clone(), body: Box::new((*f.body).clone()), data, defs })
 }
 
 fn rc_cell(v: Vec<Value>) -> Rc<std::cell::RefCell<Vec<Value>>> {
@@ -594,9 +606,9 @@ fn tlock() -> std::sync::MutexGuard<'static, TaskReg> {
 /// função de 0 argumentos e Send-safe (capturas no subconjunto seguro).
 pub(crate) fn go(f: &Value) -> Result<usize, String> {
     match f {
-        Value::Closure { params, .. } if params.is_empty() => {}
+        Value::Closure(c) if c.params.is_empty() => {}
         Value::Native(_) | Value::NativeFn(_) => {}
-        Value::Closure { params, .. } => return Err(format!("go: the function must take 0 arguments, it takes {}", params.len())),
+        Value::Closure(c) => return Err(format!("go: the function must take 0 arguments, it takes {}", c.params.len())),
         other => return Err(format!("go: the argument must be a function, not {}", crate::value::type_name(other))),
     }
     let sf = to_send(f).map_err(|e| with_ctx("go: the task ", e))?;
@@ -605,10 +617,12 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
         .stack_size(crate::eval::EVAL_STACK)
         .spawn(move || -> Result<SendValue, String> {
             let func = from_send(&sf);
-            match crate::eval::call(func, vec![]) {
+            let r = match crate::eval::call(func, vec![]) {
                 Ok(v) => to_send(&v).map_err(|m| with_ctx("go: the task's result ", m)),
                 Err(c) => Err(c.into_message()),
-            }
+            };
+            crate::gc::collect_at_task_end();
+            r
         })
         .map_err(|e| format!("go: cannot create the task's thread: {}", crate::sched::thread_spawn_failure(&e)))?;
     let mut t = tlock();
@@ -662,9 +676,9 @@ struct FreeAnalysis {
     method_mut: HashSet<String>,
 }
 
-fn free_analysis(body: &Block, params: &[String]) -> FreeAnalysis {
+fn free_analysis(body: &Block, params: &[ayize_parser::name::Name]) -> FreeAnalysis {
     let mut fa = FreeAnalysis { free: HashSet::new(), bad_mut: HashSet::new(), method_mut: HashSet::new() };
-    let bound: HashSet<String> = params.iter().cloned().collect();
+    let bound: HashSet<String> = params.iter().map(|p| p.to_string()).collect();
     walk_block(body, &bound, &mut fa);
     fa
 }
@@ -693,7 +707,7 @@ fn root_ident(e: &Expr) -> Option<&str> {
 fn bind_pattern(p: &Pattern, b: &mut HashSet<String>) {
     match p {
         Pattern::Binding(n) => {
-            b.insert(n.clone());
+            b.insert(n.to_string());
         }
         Pattern::Ctor(_, subs) => {
             for s in subs {
@@ -715,12 +729,12 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
     match stmt {
         Stmt::Let { name, value, .. } => {
             walk_expr(value, bound, fa);
-            bound.insert(name.clone());
+            bound.insert(name.to_string());
         }
         Stmt::LetTuple { names, value } => {
             walk_expr(value, bound, fa);
             for n in names {
-                bound.insert(n.clone());
+                bound.insert(n.to_string());
             }
         }
         Stmt::Assign { name, value } => {
@@ -771,7 +785,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
         Stmt::IfLet { name, expr, then_block, else_block } => {
             walk_expr(expr, bound, fa);
             let mut b = bound.clone();
-            b.insert(name.clone());
+            b.insert(name.to_string());
             walk_block(then_block, &b, fa);
             if let Some(eb) = else_block {
                 walk_block(eb, bound, fa);
@@ -781,7 +795,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(iter, bound, fa);
             let mut b = bound.clone();
             for v in vars {
-                b.insert(v.clone());
+                b.insert(v.to_string());
             }
             walk_block(body, &b, fa);
         }
@@ -811,7 +825,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
                         walk_expr(chan, bound, fa);
                         let mut b = bound.clone();
                         if let Some(v) = var {
-                            b.insert(v.clone());
+                            b.insert(v.to_string());
                         }
                         walk_block(&c.body, &b, fa);
                     }
@@ -861,8 +875,8 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
         }
         Expr::Lambda { params, body } => {
             let mut b = bound.clone();
-            for p in params {
-                b.insert(p.clone());
+            for p in params.iter() {
+                b.insert(p.to_string());
             }
             walk_block(body, &b, fa);
         }
@@ -878,7 +892,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
         Expr::ListComp { expr, var, iter, cond } => {
             walk_expr(iter, bound, fa);
             let mut b = bound.clone();
-            b.insert(var.clone());
+            b.insert(var.to_string());
             walk_expr(expr, &b, fa);
             if let Some(c) = cond {
                 walk_expr(c, &b, fa);
@@ -1067,6 +1081,7 @@ mod tests {
             fn_ptr: 1, // ≠ 0 ⇒ snapshotável (atravessa para uma worker)
             captures: Vec::new(),
             arity,
+            held: None,
         }))
     }
 
@@ -1136,7 +1151,7 @@ mod tests {
             Spanned::no_span(3, Stmt::Return(Some(Expr::Ident("y".into(), 0..0)))),
         ]
         .into();
-        let fa = free_analysis(&body, &["x".to_string()]);
+        let fa = free_analysis(&body, &["x".into()]);
         // `x` (param) e `y` (local) não são livres; `k` e `total` são.
         assert!(fa.free.contains("k"));
         assert!(fa.free.contains("total"));

@@ -133,7 +133,7 @@ fn fn_env(f: &Function, acc: &Assigns<'_>) -> Env {
         .iter()
         .map(|p| {
             (
-                p.name.clone(),
+                p.name.to_string(),
                 p.ty.as_ref()
                     .and_then(checked_prim)
                     .filter(|_| !assigned(acc, &p.name)),
@@ -152,7 +152,7 @@ fn shadow(env: &mut Env, names: impl IntoIterator<Item = String>) {
 fn pattern_names(p: &ayize_parser::ast::Pattern, out: &mut Vec<String>) {
     use ayize_parser::ast::Pattern;
     match p {
-        Pattern::Binding(n) => out.push(n.clone()),
+        Pattern::Binding(n) => out.push(n.to_string()),
         Pattern::Ctor(_, ps) => ps.iter().for_each(|p| pattern_names(p, out)),
         _ => {}
     }
@@ -176,9 +176,9 @@ fn lets(
                         out.insert((s.span.start, s.span.end), t.clone());
                     }
                 }
-                env.insert(name.clone(), t);
+                env.insert(name.to_string(), t);
             }
-            Stmt::LetTuple { names, .. } => shadow(&mut env, names.iter().cloned()),
+            Stmt::LetTuple { names, .. } => shadow(&mut env, names.iter().map(|n| n.to_string())),
             Stmt::If {
                 then_block,
                 else_block,
@@ -196,7 +196,7 @@ fn lets(
                 ..
             } => {
                 let mut inner = env.clone();
-                shadow(&mut inner, [name.clone()]);
+                shadow(&mut inner, [name.to_string()]);
                 lets(then_block, inner, acc, rets, out);
                 if let Some(eb) = else_block {
                     lets(eb, env.clone(), acc, rets, out);
@@ -204,7 +204,7 @@ fn lets(
             }
             Stmt::For { vars, body, .. } => {
                 let mut inner = env.clone();
-                shadow(&mut inner, vars.iter().cloned());
+                shadow(&mut inner, vars.iter().map(|v| v.to_string()));
                 lets(body, inner, acc, rets, out);
             }
             Stmt::While { body, .. } | Stmt::Loop { body } => {
@@ -241,9 +241,9 @@ fn returns(
             Stmt::Return(None) => out.push(None),
             Stmt::Let { name, value, .. } => {
                 let t = sure(value, &env, rets).filter(|_| !assigned(acc, name));
-                env.insert(name.clone(), t);
+                env.insert(name.to_string(), t);
             }
-            Stmt::LetTuple { names, .. } => shadow(&mut env, names.iter().cloned()),
+            Stmt::LetTuple { names, .. } => shadow(&mut env, names.iter().map(|n| n.to_string())),
             Stmt::If {
                 then_block,
                 else_block,
@@ -261,7 +261,7 @@ fn returns(
                 ..
             } => {
                 let mut inner = env.clone();
-                shadow(&mut inner, [name.clone()]);
+                shadow(&mut inner, [name.to_string()]);
                 returns(then_block, &inner, acc, rets, out);
                 if let Some(eb) = else_block {
                     returns(eb, &env, acc, rets, out);
@@ -269,7 +269,7 @@ fn returns(
             }
             Stmt::For { vars, body, .. } => {
                 let mut inner = env.clone();
-                shadow(&mut inner, vars.iter().cloned());
+                shadow(&mut inner, vars.iter().map(|v| v.to_string()));
                 returns(body, &inner, acc, rets, out);
             }
             Stmt::While { body, .. } | Stmt::Loop { body } => returns(body, &env, acc, rets, out),
@@ -299,7 +299,7 @@ fn sure(e: &Expr, env: &Env, rets: &HashMap<String, Ty>) -> Option<Ty> {
         Expr::Str(_) => Some(Str),
         // Uma interpolação dá sempre texto (ou um erro, e então não se chega cá).
         Expr::Interp(_) => Some(Str),
-        Expr::Ident(n, _) => env.get(n).cloned().flatten(),
+        Expr::Ident(n, _) => env.get(n.as_str()).cloned().flatten(),
         Expr::Unary { op, expr } => match (op, sure(expr, env, rets)?) {
             (UnOp::Neg, Int) => Some(Int),
             (UnOp::Neg, Float) => Some(Float),
@@ -328,7 +328,7 @@ fn sure(e: &Expr, env: &Env, rets: &HashMap<String, Ty>) -> Option<Ty> {
         // Chamada directa a uma função de topo com retorno certo. Um local homónimo
         // (closure) sombreia a função: nesse caso não se sabe.
         Expr::Call { callee, .. } => match callee.as_ref() {
-            Expr::Ident(f, _) if !env.contains_key(f) => rets.get(f).cloned(),
+            Expr::Ident(f, _) if !env.contains_key(f.as_str()) => rets.get(f.as_str()).cloned(),
             _ => None,
         },
         _ => None,

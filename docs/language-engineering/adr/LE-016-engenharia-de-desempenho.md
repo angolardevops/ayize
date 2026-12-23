@@ -79,6 +79,88 @@ grande.
 - Nenhuma regressão de > 5 % na mediana de nenhum workload.
 - Conformance e `gradcheck` verdes.
 
+## Estado
+
+| Passo | Estado |
+|---|---|
+| 1. Perfilar | feito (2026-12-23) |
+| 2. Slots resolvidos | feito, com outra forma (ver abaixo); **a meta do `fib` não foi atingida** |
+| 3. Protótipo B vs C | feito (2026-12-23); **recomendação: B, bytecode** |
+| 4. Pôr o motor escolhido no lugar do avaliador | por fazer |
+
+**O perfil** (`sample`, macOS, antes do passo 2), em percentagem do tempo de CPU:
+
+| | `fib` | `loop` |
+|---|---:|---:|
+| Alocar e libertar memória | 29 % | 35 % |
+| Procurar nomes (hash, comparação, `env`) | 24 % | 27 % |
+| Avaliador | 35 % | 34 % |
+
+**O que se fez.** Os nomes de variáveis do AST são internados (`ayize-parser/src/name.rs`): comparar dois
+nomes é comparar dois ponteiros. Um escopo local é uma lista curta guardada no próprio escopo, e passa a mapa
+acima de 32 variáveis. Um bloco sem `let` corre no escopo de fora, e cada volta de um ciclo reutiliza o seu se
+nenhuma closure ficou com ele. Uma closure passa a ser partilhada, em vez de copiada em cada leitura.
+
+**Porque não um índice de frame**, como a decisão dizia. Um índice fixo obriga a resolver cada nome antes de
+correr, e o REPL, o depurador, as cópias do `parallel.map` e as funções construídas no primeiro uso procuram
+por nome no escopo vivo. A lista com ponteiros tira os dois custos do perfil sem mudar essa semântica. O que
+ela ainda gasta (subir os escopos) só vale a pena tirar com o passo 3.
+
+**Resultado**, mediana do tempo de CPU em 9 amostras intercaladas
+([dados](../benchmarks/results/2026-12-23-m5pro-slots-ab.json)):
+
+| | Antes | Depois | CPython 3.15 | Depois / CPython |
+|---|---:|---:|---:|---:|
+| `fib` | 860 ms | 324 ms | 54 ms | **6,0×** (meta: ≤ 2×) |
+| `loop` | 2 463 ms | 798 ms | 660 ms | 1,21× |
+
+O `fib` é quase só chamadas, e cada chamada ainda aloca um escopo e percorre a árvore. É o que o protótipo do
+passo 3 tem de atacar.
+
+### Passo 3: bytecode contra closures
+
+Os dois motores estão em `ayize-interp/src/proto/`, atrás da feature `proto`, que nenhum binário distribuído liga.
+Partilham a resolução de nomes para lugares fixos no frame e o `Value`, e pagam as obrigações do avaliador:
+ceder a vez, limite de memória e de profundidade, linha para o traceback, anotações verificadas. A saída é igual
+à do avaliador nos quatro programas.
+
+Mediana do tempo de CPU, 9 amostras intercaladas
+([dados](../benchmarks/results/2026-12-23-m5pro-prototipo.json), [`prototipo.py`](../benchmarks/prototipo.py)):
+
+| | Avaliador | B, bytecode | C, closures | CPython 3.15 | B / CPython |
+|---|---:|---:|---:|---:|---:|
+| `fib` | 324 ms | **77 ms** | 88 ms | 55 ms | 1,4× |
+| `loop` | 823 ms | **230 ms** | 286 ms | 710 ms | 0,32× |
+| `floats` | 174 ms | **52 ms** | 57 ms | — | — |
+| `matmul` | 354 ms | 115 ms | **105 ms** | — | — |
+
+| | Avaliador | B | C |
+|---|---:|---:|---:|
+| Memória por chamada em recursão | 2 833 B | **141 B** | 793 B |
+| Linhas do motor (sem a parte comum) | — | 523 | **423** |
+
+**Recomendação: B.** A diferença de tempo entre os dois é pequena; decidem as outras duas razões:
+
+- **Uma chamada não usa a pilha do Rust.** As tarefas `green` ficam mais pequenas, e a recursão funda deixa de
+  depender de uma pilha de 1 GiB.
+- **O estado de uma tarefa são dados** (registos, frames, próxima instrução), que o depurador, o perfil e o colector
+  podem ler. Em C está espalhado por frames do Rust.
+
+O preço é o compilador para bytecode, mais longo e com mais formas de errar do que o de closures.
+
+**Limites da medição.** O protótipo só cobre o que os quatro programas usam. Faltam, e vão custar tempo:
+variáveis capturadas por closures, `defer`, `?`, `match`, métodos de `struct`, o depurador e largar os valores
+de um bloco quando ele acaba. A medição é um tecto do ganho, não uma promessa. O `fib` cumpre a meta de 2× da
+validação, mas ainda não a paridade do objectivo.
+
+**Como substituir o avaliador** (passo 4), sem manter dois contratos para sempre:
+
+1. O motor novo corre uma função se souber compilá-la toda; senão, corre-a o avaliador actual. A fronteira é a
+   chamada, que já passa por `Value::Closure`.
+2. A conformance corre nos dois, e tem de dar a mesma saída e os mesmos códigos de erro.
+3. A cobertura cresce por construção da linguagem, medida em funções da conformance que o motor compila.
+4. Com 100 %, o avaliador de árvore é apagado.
+
 ## Condições para revisão
 
 - Se o perfil mostrar que a verificação de overflow ou o `RefCell` dominam, e não o lookup de

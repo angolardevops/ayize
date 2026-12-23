@@ -982,7 +982,7 @@ impl ScopeHandle {
             return Err(err(Code::E0542, format!("Scope has no method `{method}` (try spawn)")));
         }
         let name = match args.first() {
-            Some(Value::Closure { name, body, .. }) if is_program_fn(name, body) => name.to_string(),
+            Some(Value::Closure(c)) if is_program_fn(&c.name, &c.body) => c.name.to_string(),
             Some(Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) => {
                 return Err(err(Code::E0575, "s.spawn: the task must be a top-level function of the main program (like `spawn`), with its arguments after it: `s.spawn(f, x)`"))
             }
@@ -1275,8 +1275,8 @@ fn teardown_env(env: &Env, _program: &Program) {
         for v in &vals {
             if let Value::Module { items, .. } = v {
                 for it in items.values() {
-                    if let Value::Closure { env: menv, .. } = it {
-                        work.push(menv.clone());
+                    if let Value::Closure(c) = it {
+                        work.push(c.env.clone());
                     }
                 }
             }
@@ -1414,6 +1414,20 @@ pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
     run_program_with(crate::sched::Backend::from_env(), src, base)
 }
 
+/// Corre `f` como a tarefa principal de `program`, no escalonador real (protótipo do LE-016).
+#[cfg(feature = "proto")]
+pub(crate) fn run_with_exec(program: Arc<Program>, f: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    match Scheduler::run_checked_with(crate::sched::Backend::from_env(), move |ctx| {
+        set_exec(ExecCtx { ctx, program, base: None, test: None, modules: Arc::default() });
+        let r = f();
+        clear_exec();
+        r
+    }) {
+        Ok((r, _)) => r,
+        Err(deadlock) => Err(deadlock),
+    }
+}
+
 /// `run_program` num backend escolhido (os testes correm o mesmo programa nos dois).
 pub(crate) fn run_program_with(
     backend: crate::sched::Backend,
@@ -1477,7 +1491,7 @@ mod tests {
         let env = super::build_env(&prog, Some(&dir), crate::env::Origin::Task).unwrap();
         let menv = match crate::lookup(&env, "helper") {
             Some(Value::Module { items, .. }) => match items.get("tri") {
-                Some(Value::Closure { env, .. }) => std::rc::Rc::downgrade(env),
+                Some(Value::Closure(c)) => std::rc::Rc::downgrade(&c.env),
                 _ => panic!("helper.tri não é closure"),
             },
             _ => panic!("helper não é módulo"),

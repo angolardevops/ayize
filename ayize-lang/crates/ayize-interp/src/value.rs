@@ -335,6 +335,16 @@ impl std::fmt::Debug for OrderedSet {
     }
 }
 
+/// O que uma [`Value::Closure`] guarda.
+pub struct Closure {
+    pub name: Rc<str>,
+    pub params: std::sync::Arc<[ayize_parser::name::Name]>,
+    pub body: std::sync::Arc<Block>,
+    pub env: Env,
+    /// As anotações a verificar em cada chamada (`None` = nenhuma).
+    pub(crate) sig: Option<Rc<crate::typing::Sig>>,
+}
+
 #[derive(Clone)]
 pub enum Value {
     Int(i64),
@@ -367,12 +377,10 @@ pub enum Value {
     Result(bool, Rc<Value>),
     /// Uma closure: a função + o environment onde foi definida (captura). O `name`
     /// é o nome da função/método de origem — usado para os tracebacks de runtime.
-    Closure {
-        name: Rc<str>,
-        params: Vec<String>,
-        body: std::sync::Arc<Block>,
-        env: Env,
-    },
+    ///
+    /// Partilhada: chamar uma função começa por ler a variável dela, e copiar aqui os quatro campos
+    /// (com a lista de parâmetros) custava mais do que a chamada (LE-016).
+    Closure(Rc<Closure>),
     /// Função nativa (implementada em Rust): print, len, ...
     Native(fn(&[Value]) -> Value),
     /// Função nativa **falível** de um módulo da stdlib — pode devolver um erro
@@ -444,6 +452,11 @@ pub struct NativeClosure {
     /// de invocar — senão uma lambda de aridade ≠ a esperada lê um parâmetro não passado (UB /
     /// null-deref), exatamente o que o `thunk` same-thread já evita. Ver `ayize_rt_closure_arity`.
     pub arity: i64,
+    /// Os `Value`s que o `thunk` prende (`func.compose`/`partial`), partilhados com ele por este
+    /// mesmo `Rc`: exactamente DOIS donos, este campo e o thunk. É assim que o colector de ciclos
+    /// ([`crate::gc`]) vê através de um `dyn Fn`. `None` se o thunk não prende nenhum ou se o que
+    /// prende é opaco (o ambiente nativo do AOT).
+    pub held: Option<Rc<Vec<Value>>>,
 }
 
 /// O tipo do thunk de um [`NativeClosure`]: um `Fn` que mapeia os `Value` args para um `Value`
@@ -492,7 +505,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::KwArgs(_) => "kwargs",
         Value::Struct { .. } => "struct",
         Value::Result(..) => "result",
-        Value::Closure { .. } => "function",
+        Value::Closure(_) => "function",
         Value::Native(_) | Value::NativeFn(_) => "native function",
         Value::NativeClosure(_) => "function",
         Value::Module { .. } => "module",
@@ -587,7 +600,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
         }
         Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen)),
         Value::Result(false, v) => format!("Err({})", display_guarded(v, seen)),
-        Value::Closure { .. } => "<fn>".to_string(),
+        Value::Closure(_) => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         // Um callback nativo (trampolim) imprime como uma função (`<fn>`) — espelha o
         // `Display` de uma closure `.az`, que é o que ele representa do lado nativo.
@@ -750,7 +763,7 @@ impl std::fmt::Debug for Value {
             Struct { type_name, fields } => write!(f, "Struct({type_name}, {:?})", fields.borrow()),
             Result(true, v) => write!(f, "Ok({v:?})"),
             Result(false, v) => write!(f, "Err({v:?})"),
-            Closure { .. } => write!(f, "<closure>"),
+            Closure(_) => write!(f, "<closure>"),
             Native(_) | NativeFn(_) => write!(f, "<native>"),
             NativeClosure(_) => write!(f, "<native-closure>"),
             Module { name, .. } => write!(f, "<module {name}>"),

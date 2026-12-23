@@ -1,0 +1,96 @@
+// Cada bloco e cada volta de um ciclo têm as suas variáveis (LE-016: o avaliador reutiliza
+// escopos, e isso não se pode ver).
+fn soma(a, b) { return a + b }
+fn conta(n) {
+    if n == 0 { return 0 }
+    let resto = conta(n - 1)
+    return resto + 1
+}
+fn faz_contador() {
+    let mut n = 0
+    return fn() { n += 1  return n }
+}
+fn aplica(f, x) { return f(x) }
+
+fn main() {
+    // uma closure guarda as variáveis da SUA volta
+    let fs = []
+    for i in 0..3 {
+        let d = i * 10
+        fs.push(fn() => d + i)
+    }
+    print([f() for f in fs])
+
+    let gs = []
+    let mut k = 0
+    while k < 3 {
+        let v = k
+        if k != 1 { gs.push(fn() => v) }
+        k += 1
+    }
+    print([g() for g in gs])
+
+    let hs = []
+    for x in ["a", "b"] { hs.push(fn() => x) }
+    print([h() for h in hs])
+
+    let ls = []
+    let mut j = 0
+    loop {
+        let w = j
+        j += 1
+        if w == 1 { continue }
+        if w == 3 { break }
+        ls.push(fn() => w)
+    }
+    print([l() for l in ls])
+
+    // um bloco sem `let` corre no escopo de fora, e um com `let` não o altera
+    let nome = "fora"
+    if len(nome) == 4 { print(nome) }
+    if len(nome) == 4 {
+        let antes = nome
+        let nome = "dentro"
+        print("${antes} ${nome}")
+    }
+    print(nome)
+
+    // duas closures do mesmo escopo partilham a variável; outra chamada tem a sua
+    let c1 = faz_contador()
+    let c2 = faz_contador()
+    c1()
+    c1()
+    print("${c1()} ${c2()}")
+
+    // recursão: cada chamada tem as suas
+    print(conta(50))
+
+    // argumentos por posição e por nome, e a ordem em que se avaliam
+    print(soma(b: 1, a: 20))
+    let ordem = []
+    let nota = fn(x) { ordem.push(x)  return x }
+    print(soma(nota(1), nota(2)))
+    print(ordem)
+    print(aplica(fn(x) => x * 2, 21))
+
+    // mais variáveis do que as que cabem sem alocar
+    let a1 = 1
+    let a2 = 2
+    let a3 = 3
+    let a4 = 4
+    let a5 = 5
+    let a6 = 6
+    let t = fn() => a1 + a2 + a3 + a4 + a5 + a6
+    print(t())
+
+    // `if let`, `match` e desempacotar
+    if let z = {"q": 7}.get("q") { print(z) }
+    match Ok(8) {
+        Ok(v) => print(v)
+        Err(e) => print(e)
+    }
+    for (p, q) in [(1, 2), (3, 4)] {
+        let s = p * q
+        print(s)
+    }
+}

@@ -16,7 +16,7 @@ fn fmt_pattern(p: &Pattern) -> String {
         Pattern::Str(s) => format!("{s:?}"),
         Pattern::Bool(b) => b.to_string(),
         Pattern::Wildcard => "_".to_string(),
-        Pattern::Binding(name) => name.clone(),
+        Pattern::Binding(name) => name.to_string(),
         Pattern::Ctor(name, args) => {
             if args.is_empty() {
                 name.clone()
@@ -534,7 +534,7 @@ fn fmt_method_sig(m: &MethodSig) -> String {
         .iter()
         .map(|p| match &p.ty {
             Some(t) => format!("{}: {}", p.name, fmt_type(t)),
-            None => p.name.clone(),
+            None => p.name.to_string(),
         })
         .collect();
     let ret = match &m.ret {
@@ -600,7 +600,7 @@ fn fmt_function(f: &Function) -> String {
         .iter()
         .map(|p| match &p.ty {
             Some(t) => format!("{}: {}", p.name, fmt_type(t)),
-            None => p.name.clone(),
+            None => p.name.to_string(),
         })
         .collect();
     s.push_str(&params.join(", "));
@@ -729,7 +729,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         }
         Stmt::For { vars, iter, body } => {
             let pat = if vars.len() == 1 {
-                vars[0].clone()
+                vars[0].to_string()
             } else {
                 format!("({})", vars.join(", "))
             };
@@ -935,7 +935,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         }
         Expr::Bool(b) => b.to_string(),
         Expr::Nil => "nil".to_string(),
-        Expr::Ident(n, _) => n.clone(),
+        Expr::Ident(n, _) => n.to_string(),
         Expr::Unary { op, expr } => {
             let s = match op {
                 UnOp::Neg => "-",
