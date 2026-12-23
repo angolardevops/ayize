@@ -170,6 +170,19 @@ impl Control {
         }
     }
 
+    /// O erro como uma função nativa o devolve (`CÓDIGO: causa`), para o voltar a lançar sem perder
+    /// o código nem o traceback.
+    pub fn into_native(self) -> String {
+        match self {
+            Control::Error(ref e) => {
+                let code = e.code.clone();
+                let full = self.into_message();
+                format!("{code}: {}", full.strip_prefix(&format!("[{code}] ")).unwrap_or(&full))
+            }
+            other => other.into_message(),
+        }
+    }
+
     /// Mensagem legível (para o CLI/driver). A propagação não-apanhada é um bug.
     pub fn into_message(self) -> String {
         match self {

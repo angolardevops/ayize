@@ -4,7 +4,7 @@
 //! (Sprint 1 do épico de concorrência.)
 use crate::codes::{err, Code};
 
-use crate::sched::{Ctx, OwnedValue, Scheduler, SelOp, SelResult};
+use crate::sched::{Ctx, EndWait, OwnedValue, Scheduler, SelOp, SelResult, Stop};
 use crate::task_ctx;
 use crate::value::{type_name, Value};
 use crate::Env;
@@ -328,6 +328,10 @@ pub fn yield_now() -> Result<(), String> {
     match ctx {
         None => Ok(()),
         Some(ctx) if ctx.yield_now() => Ok(()),
+        Some(ctx) if ctx.stopping() => Err(match ctx.take_interrupted() {
+            Some(why) => stopped_err(why),
+            None => deadlock(),
+        }),
         Some(ctx) if ctx.main_exited() => Err(err(Code::E0576, "task abandoned: `main` has returned")),
         Some(_) => Err(deadlock()),
     }
@@ -584,9 +588,8 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
     let ov = to_owned(value)?;
     if with_ctx(|e| e.ctx.send(id, ov))? {
         Ok(())
-    } else if with_ctx(|e| e.ctx.is_shutdown())? {
-        Err(deadlock())
     } else {
+        aborted()?;
         Err(err(Code::E0572, "send on a closed channel"))
     }
 }
@@ -621,9 +624,20 @@ pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
         ExternalWaitOutcome::Proceed => {}
         ExternalWaitOutcome::Shutdown => return Err(deadlock()),
     }
-    let popped = crate::queue::pop_blocking(qid);
+    // Só paga as fatias quem alguém pode mandar parar.
+    let ctx = with_ctx(|e| e.ctx.clone()).ok().filter(|c| c.can_be_stopped());
+    let popped = match &ctx {
+        None => crate::queue::pop_blocking(qid),
+        Some(c) => crate::queue::pop_until(qid, Some(&|| c.stopping())),
+    };
     match with_ctx(|e| e.ctx.end_external_wait())? {
-        ExternalWaitOutcome::Proceed => Ok(popped.map(|sv| crate::parallel::from_send(&sv))),
+        ExternalWaitOutcome::Proceed => {
+            // Um item já retirado não se perde: entrega-se, e a paragem fica para a operação seguinte.
+            if let (None, Some(why)) = (&popped, ctx.and_then(|c| c.stop_point())) {
+                return Err(stopped_err(why));
+            }
+            Ok(popped.map(|sv| crate::parallel::from_send(&sv)))
+        }
         // Inalcançável na prática (com uma External viva o escalonador nunca faz
         // shutdown), mas defensivo: se o escalonador abortou, a tarefa aborta também.
         ExternalWaitOutcome::Shutdown => Err(deadlock()),
@@ -638,9 +652,8 @@ pub fn recv(chan: &Value) -> Result<Value, String> {
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
         Some(o) => Ok(from_owned(o)),
-        // canal fechado → `nil`; mas se foi o escalonador a abortar, é deadlock.
-        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(deadlock()),
-        None => Ok(Value::Nil),
+        // canal fechado → `nil`, salvo se a operação falhou por outra razão.
+        None => aborted().map(|()| Value::Nil),
     }
 }
 
@@ -653,9 +666,32 @@ pub fn recv_opt(chan: &Value) -> Result<Option<Value>, String> {
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
         Some(o) => Ok(Some(from_owned(o))),
-        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(deadlock()),
-        None => Ok(None),
+        None => aborted().map(|()| None),
     }
+}
+
+/// Porque é que uma operação de canal falhou sem o canal estar fechado: a tarefa foi mandada parar,
+/// ou o escalonador abortou. `Ok` se não foi nenhuma das duas.
+fn aborted() -> Result<(), String> {
+    let (stop, shutdown) = with_ctx(|e| (e.ctx.take_interrupted(), e.ctx.is_shutdown()))?;
+    match stop {
+        Some(why) => Err(stopped_err(why)),
+        None if shutdown => Err(deadlock()),
+        None => Ok(()),
+    }
+}
+
+/// O erro que uma tarefa mandada parar recebe no ponto de troca seguinte.
+fn stopped_err(why: Stop) -> String {
+    match why {
+        Stop::Cancelled => err(Code::E0585, "task cancelled"),
+        Stop::Deadline => err(Code::E0586, "deadline exceeded"),
+    }
+}
+
+/// `msg` é o erro de uma tarefa mandada parar? Parar a pedido não é uma falha.
+fn is_stop(msg: &str) -> bool {
+    [Code::E0585, Code::E0586].iter().any(|c| msg.contains(c.as_str()))
 }
 
 fn deadlock() -> String {
@@ -696,7 +732,7 @@ pub fn select(
         SelResult::Recv(i, None) => Ok((Some(i), Some(Value::Nil))),
         SelResult::Sent(i) => Ok((Some(i), None)),
         SelResult::SendClosed(_) => Err(err(Code::E0572, "send on a closed channel")),
-        SelResult::Aborted => Err(deadlock()),
+        SelResult::Aborted => Err(aborted().err().unwrap_or_else(deadlock)),
     }
 }
 
@@ -709,8 +745,12 @@ struct TaskEnd {
     ended: crate::sched::ChanRef,
     /// `None` enquanto a tarefa corre (ou se ela entrou em pânico).
     result: std::sync::Mutex<Option<TaskResult>>,
-    /// Alguém já recebeu o resultado com `wait`.
+    /// Alguém já recebeu o resultado: um `wait`, ou o `task.scope` da tarefa.
     observed: std::sync::atomic::AtomicBool,
+    /// O id da tarefa, conhecido logo depois de a criar.
+    task: std::sync::OnceLock<usize>,
+    /// O `task.scope` a que pertence.
+    scope: Option<Arc<ScopeShared>>,
 }
 
 /// O que uma tarefa deixou: o `Ok(v)` ou o `Err(e)` que o `wait` devolve.
@@ -720,7 +760,34 @@ struct TaskResult {
     value: OwnedValue,
 }
 
+impl TaskResult {
+    /// A tarefa falhou por si, e não por a mandarem parar.
+    fn failed(&self) -> bool {
+        !self.ok && !matches!(&self.value, OwnedValue::Str(m) if is_stop(m))
+    }
+}
+
 impl TaskEnd {
+    fn new(ctx: &Ctx, name: &str, scope: Option<Arc<ScopeShared>>) -> Arc<TaskEnd> {
+        Arc::new(TaskEnd {
+            name: name.to_string(),
+            sched: ctx.sched.clone(),
+            ended: ctx.chan(1),
+            result: Default::default(),
+            observed: Default::default(),
+            task: Default::default(),
+            scope,
+        })
+    }
+
+    fn observe(&self) {
+        self.observed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn panicked(&self) -> String {
+        format!("spawned `{}` panicked", self.name)
+    }
+
     fn result(&self) -> std::sync::MutexGuard<'_, Option<TaskResult>> {
         self.result.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -733,7 +800,7 @@ impl Drop for TaskEnd {
         if *self.observed.get_mut() {
             return;
         }
-        let failed = self.result.get_mut().unwrap_or_else(|p| p.into_inner()).take().filter(|r| !r.ok);
+        let failed = self.result.get_mut().unwrap_or_else(|p| p.into_inner()).take().filter(TaskResult::failed);
         if let Some(r) = failed {
             // A `main` já terminou: o programa está a sair (ver `run_task`).
             if !self.sched.main_exited() {
@@ -752,6 +819,19 @@ struct EndGuard {
 
 impl Drop for EndGuard {
     fn drop(&mut self) {
+        if let Some(scope) = &self.end.scope {
+            // Uma tarefa que entrou em pânico não deixou resultado: também é uma falha.
+            let error = match &*self.end.result() {
+                Some(r) if !r.failed() => None,
+                Some(r) => Some(r.value.clone()),
+                None if self.ctx.is_shutdown() => None,
+                None => Some(OwnedValue::Str(self.end.panicked())),
+            };
+            self.ctx.sched.scope_leave(scope.id, self.ctx.id);
+            if let Some(e) = error {
+                scope.child_failed(&self.ctx.sched, e);
+            }
+        }
         self.ctx.close(self.end.ended.id());
     }
 }
@@ -761,30 +841,36 @@ pub(crate) struct SpawnTask(Arc<TaskEnd>);
 
 impl SpawnTask {
     pub(crate) fn method(&self, method: &str, args: &[Value]) -> Result<Value, String> {
-        if matches!(method, "wait" | "done") && !args.is_empty() {
+        if matches!(method, "wait" | "done" | "cancel") && !args.is_empty() {
             return Err(err(Code::E0581, format!("Task.{method} takes no arguments, got {}", args.len())));
         }
         match method {
             "wait" => self.wait(),
             "done" => Ok(Value::Bool(with_ctx(|e| e.ctx.is_closed(self.0.ended.id()))?)),
-            other => Err(err(Code::E0542, format!("Task has no method `{other}` (try wait/done)"))),
+            // Só pede: a tarefa pára no ponto de troca seguinte. Se já acabou, não faz nada.
+            "cancel" => {
+                if let Some(id) = self.0.task.get() {
+                    self.0.sched.cancel_task(*id);
+                }
+                Ok(Value::Nil)
+            }
+            other => Err(err(Code::E0542, format!("Task has no method `{other}` (try wait/done/cancel)"))),
         }
     }
 
     /// Espera pela tarefa e devolve `Ok(valor)` ou `Err(erro)`. Pode repetir-se: o resultado fica.
     fn wait(&self) -> Result<Value, String> {
-        let id = self.0.ended.id();
-        with_ctx(|e| e.ctx.recv(id))?;
-        // O `recv` também volta quando o escalonador aborta; nesse caso a tarefa não acabou.
-        if !with_ctx(|e| e.ctx.is_closed(id))? {
-            return Err(deadlock());
+        match with_ctx(|e| e.ctx.wait_end(self.0.ended.id(), false))? {
+            EndWait::Ended => {}
+            EndWait::Stopped(why) => return Err(stopped_err(why)),
+            EndWait::Shutdown => return Err(deadlock()),
         }
-        self.0.observed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.0.observe();
         let r = self.0.result().clone();
         Ok(match r {
             Some(r) => Value::Result(r.ok, Rc::new(from_owned(r.value))),
             // O pânico já foi impresso e contado (`FinishGuard`).
-            None => Value::Result(false, Rc::new(Value::Str(Rc::new(format!("spawned `{}` panicked", self.0.name))))),
+            None => Value::Result(false, Rc::new(Value::Str(Rc::new(self.0.panicked())))),
         })
     }
 }
@@ -796,17 +882,146 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
 
 /// `spawn f(args)` como expressão: devolve a `Task`.
 pub fn spawn_task(fn_name: &str, args: &[Value]) -> Result<Value, String> {
-    let end = with_ctx(|e| {
-        Arc::new(TaskEnd {
-            name: fn_name.to_string(),
-            sched: e.ctx.sched.clone(),
-            ended: e.ctx.chan(1),
-            result: Default::default(),
-            observed: Default::default(),
-        })
-    })?;
+    spawn_in(fn_name, args, None).map(task_value)
+}
+
+fn spawn_in(fn_name: &str, args: &[Value], scope: Option<Arc<ScopeShared>>) -> Result<Arc<TaskEnd>, String> {
+    let end = with_ctx(|e| TaskEnd::new(&e.ctx, fn_name, scope))?;
     launch(fn_name, args, Some(end.clone()))?;
-    Ok(Value::Object { type_name: Rc::new("Task".to_string()), data: Rc::new(SpawnTask(end)) })
+    Ok(end)
+}
+
+fn task_value(end: Arc<TaskEnd>) -> Value {
+    Value::Object { type_name: Rc::new("Task".to_string()), data: Rc::new(SpawnTask(end)) }
+}
+
+// ── task.scope (AEP-0030 F3) ──
+
+/// O que um `task.scope` partilha com as suas filhas.
+struct ScopeShared {
+    id: u64,
+    /// O erro da primeira filha que falhou.
+    error: std::sync::Mutex<Option<OwnedValue>>,
+}
+
+impl ScopeShared {
+    /// Uma filha falhou: se for a primeira, guarda o erro e manda parar o resto.
+    fn child_failed(&self, sched: &Scheduler, error: OwnedValue) {
+        if sched.scope_stop(self.id, Stop::Cancelled) {
+            *self.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(error);
+        }
+    }
+}
+
+/// O `s` de `task.scope(fn(s) {..})`.
+pub(crate) struct ScopeHandle {
+    shared: Arc<ScopeShared>,
+    children: RefCell<Vec<Arc<TaskEnd>>>,
+}
+
+impl ScopeHandle {
+    pub(crate) fn method(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+        if method != "spawn" {
+            return Err(err(Code::E0542, format!("Scope has no method `{method}` (try spawn)")));
+        }
+        let name = match args.first() {
+            Some(Value::Closure { name, .. }) if is_top_level_fn(name) => name.to_string(),
+            Some(Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) => {
+                return Err(err(Code::E0575, "s.spawn: the task must be a top-level function (like `spawn`), with its arguments after it: `s.spawn(f, x)`"))
+            }
+            _ => return Err(err(Code::E0533, "s.spawn expects a function and its arguments, e.g. `s.spawn(f, x)` (not a call: `s.spawn(f(x))` runs `f` first)")),
+        };
+        with_ctx(|e| e.ctx.sched.scope_state(self.shared.id))?.map_err(|why| match why {
+            Some(why) => stopped_err(why),
+            None => err(Code::E0575, "s.spawn: this `task.scope` has already ended"),
+        })?;
+        let end = spawn_in(&name, &args[1..], Some(self.shared.clone()))?;
+        let mut children = self.children.borrow_mut();
+        // As que já acabaram saem da lista: um scope longo não cresce com as tarefas que já criou.
+        if children.len() >= 64 && children.len().is_power_of_two() {
+            children.retain(|c| {
+                let running = c.result().is_none();
+                if !running {
+                    c.observe();
+                }
+                running
+            });
+        }
+        children.push(end.clone());
+        Ok(task_value(end))
+    }
+}
+
+/// `task.scope(f, timeout: secs?)`: corre `f(s)` e só volta quando todas as tarefas de `s.spawn`
+/// acabaram. O primeiro erro de uma filha, ou o prazo, manda parar o corpo e as outras.
+///
+/// Devolve `Ok(valor)`/`Err(erro)`. Um erro de execução do próprio corpo sobe como erro, com o seu
+/// traceback, depois de as filhas acabarem.
+pub(crate) fn task_scope(f: Value, timeout: Option<std::time::Duration>) -> Result<Value, String> {
+    let ctx = with_ctx(|e| e.ctx.clone())?;
+    let id = ctx.sched.scope_open(ctx.id, timeout)?;
+    /// Fecha o scope também se o corpo entrar em pânico.
+    struct Close(Ctx, u64);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            self.0.sched.scope_close(self.1);
+        }
+    }
+    let _close = Close(ctx.clone(), id);
+    let shared = Arc::new(ScopeShared { id, error: Default::default() });
+    let handle = Rc::new(ScopeHandle { shared: shared.clone(), children: RefCell::default() });
+    let s = Value::Object { type_name: Rc::new("Scope".to_string()), data: handle.clone() };
+    let body = crate::eval::call(f, vec![s]);
+
+    // O corpo falhou por si: as filhas param, e o erro é o dele.
+    let body_failed = matches!(&body, Err(_) | Ok(Value::Result(false, _)));
+    let body_first = body_failed && ctx.sched.scope_stop(id, Stop::Cancelled);
+    let mut shield = body_failed;
+    for child in handle.children.take() {
+        loop {
+            match ctx.wait_end(child.ended.id(), shield) {
+                EndWait::Ended => break,
+                // Uma filha falhou, o prazo passou, ou quem nos contém mandou parar: pára as filhas
+                // (se ainda não) e espera por elas sem voltar a ser interrompido.
+                EndWait::Stopped(why) => {
+                    ctx.sched.scope_stop(id, why);
+                    shield = true;
+                }
+                EndWait::Shutdown => return Err(deadlock()),
+            }
+        }
+        child.observe();
+    }
+    let stopped = ctx.sched.scope_close(id);
+    // Um pedido que não era para este scope continua a subir.
+    if let Some(why) = ctx.stop_point() {
+        return Err(stopped_err(why));
+    }
+    let failure = |v| Ok(Value::Result(false, Rc::new(v)));
+    if let Some(e) = shared.error.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        return failure(from_owned(e));
+    }
+    if stopped == Some(Stop::Deadline) && !body_first {
+        return failure(Value::Str(Rc::new(stopped_err(Stop::Deadline))));
+    }
+    match body {
+        Ok(r @ Value::Result(..)) => Ok(r),
+        Ok(v) => Ok(Value::Result(true, Rc::new(v))),
+        Err(e) => Err(e.into_native()),
+    }
+}
+
+/// `time.sleep`: larga o token enquanto dorme, e acorda se a tarefa for mandada parar.
+pub fn sleep(d: std::time::Duration) -> Result<(), String> {
+    let ctx = if outside_token() { None } else { current_exec().map(|e| e.ctx.clone()) };
+    let Some(ctx) = ctx else {
+        std::thread::sleep(d);
+        return Ok(());
+    };
+    // Um século chega: `Instant + d` rebenta com durações absurdas.
+    let d = d.min(std::time::Duration::from_secs(100 * 365 * 86_400));
+    blocking(|| ctx.sleep(d));
+    ctx.stop_point().map_or(Ok(()), |why| Err(stopped_err(why)))
 }
 
 /// Corre a função de topo `fn_name` numa nova tarefa cooperativa, que reconstrói o seu próprio
@@ -826,11 +1041,20 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             return Err(format!("{}: unknown function `{name}` in spawn (spawn needs a top-level function)", Code::E0575.as_str()
             ));
         }
-        Scheduler::spawn(&e.ctx.sched, move |child| {
+        let handle = end.clone();
+        let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
             let end = end.map(|end| EndGuard { ctx: child.clone(), end });
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
+            // Mandada parar antes de começar (o scope já falhou): não chega a correr.
+            if let Some(g) = &end {
+                if let Some(why) = g.ctx.stop_point() {
+                    *g.end.result() = Some(TaskResult { ok: false, value: OwnedValue::Str(stopped_err(why)) });
+                    clear_exec();
+                    return;
+                }
+            }
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
             let env = build_env(&program, base.as_deref(), crate::env::Origin::Task);
@@ -844,6 +1068,10 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
             }
             clear_exec();
         })?;
+        if let Some(h) = handle {
+            let _ = h.task.set(child);
+            e.ctx.sched.adopt(child, h.scope.as_ref().map(|s| s.id));
+        }
         Ok(())
     })?
 }
@@ -914,6 +1142,7 @@ where
             }
             clear_exec();
         })
+        .map(drop)
     })?
 }
 
@@ -1426,6 +1655,91 @@ mod tests {
                    fn main(){ let q = queue.new()  q <- 10  q <- 20  close(q) \
                               let a = <- q  let b = <- q  return a + b }";
         assert_eq!(run_int(src), 30);
+    }
+
+    fn both(src: &str) -> Vec<Result<String, String>> {
+        [crate::sched::Backend::Threads, crate::sched::Backend::Green]
+            .into_iter()
+            .map(|b| super::run_program_with(b, src, None).map(|v| crate::value::display(&v)))
+            .collect()
+    }
+
+    /// Um scope dentro de uma tarefa cancelada pára as suas filhas antes de a tarefa acabar.
+    #[test]
+    fn cancelling_a_task_stops_its_scope() {
+        let src = "import task \
+                   fn diz(c, v) { c <- v } fn neta(c, out) { defer diz(out, \"neta\") return <- c } \
+                   fn filha(c, out) { let r = task.scope(fn(s) { s.spawn(neta, c, out) return <- c })  out <- \"nunca\"  return r } \
+                   fn main() { let c = chan() let out = chan(4)  let t = spawn filha(c, out) \
+                               import_ok(out)  t.cancel()  let r = t.wait()  close(out)  let mut l = []  for v in out { l.push(v) }  return [is_err(r), l] } \
+                   fn import_ok(_o) { let c = chan(1) spawn um(c)  return <- c } fn um(c) { c <- 1 }";
+        for r in both(src) {
+            assert_eq!(r.as_deref(), Ok("[true, [neta]]"));
+        }
+    }
+
+    /// O erro de execução do corpo sobe como erro, com o código dele, e só depois de as filhas acabarem.
+    #[test]
+    fn scope_body_error_keeps_its_code() {
+        let src = "import task fn f(c) { return <- c } \
+                   fn main() { let c = chan()  let _r = task.scope(fn(s) { s.spawn(f, c) return 1 / 0 })  return 1 }";
+        for r in both(src) {
+            assert!(r.as_ref().is_err_and(|e| e.contains("[E0501]") && !e.contains("E0531")), "{r:?}");
+        }
+    }
+
+    /// Um scope em que ninguém pode avançar é um deadlock; com prazo, é o prazo que o resolve.
+    #[test]
+    fn stuck_scope_is_a_deadlock_unless_it_has_a_deadline() {
+        let src = |t: &str| format!("import task fn f(c) {{ return <- c }} \
+                   fn main() {{ let c = chan()  return is_err(task.scope(fn(s) {{ s.spawn(f, c) return 1 }}{t})) }}");
+        for r in both(&src("")) {
+            assert!(r.as_ref().is_err_and(|e| e.contains("E0576")), "{r:?}");
+        }
+        for r in both(&src(", timeout: 0.01")) {
+            assert_eq!(r.as_deref(), Ok("true"));
+        }
+    }
+
+    /// O pedido de paragem do scope acaba com ele: a tarefa continua a poder bloquear e criar scopes.
+    #[test]
+    fn the_task_goes_on_after_a_stopped_scope() {
+        let src = "import task import time fn um(c) { time.sleep(0.005) c <- 7 } fn mau() { return Err(1) } \
+                   fn main() { let c = chan()  let mut n = 0 \
+                     for _i in 0..50 { if is_err(task.scope(fn(s) { s.spawn(mau) return <- c })) { n += 1 } } \
+                     spawn um(c)  return [n, <- c] }";
+        for r in both(src) {
+            assert_eq!(r.as_deref(), Ok("[50, 7]"));
+        }
+    }
+
+    #[test]
+    fn misuse_of_the_scope_handle_is_an_error() {
+        let run = |body: &str| both(&format!("import task fn f(x) {{ return x }} fn main() {{ {body} }}"));
+        for (body, code) in [
+            ("return task.scope(fn(s) => s.spawn(f(1)))", "E0533"),
+            ("return task.scope(fn(s) => s.spawn(fn() => 1))", "E0575"),
+            ("let r = task.scope(fn(s) => [1])  return task.scope(fn(s) => s.stop())", "E0542"),
+            ("return task.scope(fn(s) => 1, timeout: 0.0 - 1.0)", "E0534"),
+            ("return task.scope(fn(s) => 1, timeout_ms: 5)", "E0581"),
+            ("return task.scope(3)", "E0533"),
+            ("let mut fora = [] task.scope(fn(s) { fora.push(s) return 1 })?  return fora[0].spawn(f, 1)", "E0575"),
+        ] {
+            for r in run(body) {
+                assert!(r.as_ref().is_err_and(|e| e.contains(code)), "{body}: {r:?}");
+            }
+        }
+    }
+
+    /// Depois da primeira falha, as filhas que ainda não começaram não correm.
+    #[test]
+    fn children_that_never_started_do_not_run() {
+        let src = "import task fn mau() { return Err(\"x\") } fn conta(c) { c <- 1 } \
+                   fn main() { let c = chan(100)  let r = task.scope(fn(s) { s.spawn(mau)  for _i in 0..50 { s.spawn(conta, c) } }) \
+                               close(c)  let mut n = 0  for v in c { n += v }  return [is_err(r), n] }";
+        for r in both(src) {
+            assert_eq!(r.as_deref(), Ok("[true, 0]"));
+        }
     }
 
     /// O erro de uma `Task` por que ninguém esperou conta como falha; o de uma esperada, não.

@@ -21,7 +21,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
-    "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
+    "stats", "task", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
     "agent",
     // Test framework
     "test", "fuzz", "e2e",
@@ -65,6 +65,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         // AEP-0032 F2: o colector de ciclos e as estatísticas de memória. O AEP-0033 junta a
         // `runtime.stats()` as chaves das tarefas.
         "runtime" => Some(module("runtime", &[("gc", runtime_gc), ("stats", runtime_stats)])),
+        "task" => Some(module("task", &[("scope", task_scope)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "context" => Some(module(
             "context",
@@ -688,6 +689,7 @@ fn call_method_inner(
             Some(t) => Some(t.method(method, args)),
             None => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
         },
+        "Scope" => data.downcast_ref::<crate::conc::ScopeHandle>().map(|s| s.method(method, args)),
         #[cfg(feature = "sql")]
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
         #[cfg(feature = "sql")]
@@ -1340,8 +1342,7 @@ fn time_unix_millis(_args: &[Value]) -> Result<Value, String> {
 }
 fn time_sleep(args: &[Value]) -> Result<Value, String> {
     let secs = as_float(args, 0, "sleep")?;
-    // `blocking`: liberta o token do scheduler — as outras tarefas correm durante o sono.
-    crate::conc::blocking(|| ayize_stdlib::time::sleep(secs))?;
+    crate::conc::sleep(ayize_stdlib::time::sleep_duration(secs)?)?;
     Ok(Value::Nil)
 }
 /// `time.after(secs)` → canal que recebe, uma vez, os segundos que passaram (ver
@@ -1707,6 +1708,26 @@ fn error_method(e: &AzError, method: &str, args: &[Value]) -> Result<Value, Stri
         "to_string" => Ok(Value::Str(Rc::new(e.to_string()))),
         other => Err(crate::codes::err(Code::E0542, format!("Error has no method `{other}` (try message/chain/root/is/cause/to_string)"))),
     }
+}
+
+// ── task: concorrência estruturada (AEP-0030) ────────────────────────────────
+fn task_scope(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["timeout"], "task.scope")?;
+    let [f @ Value::Closure { .. }] = pos else {
+        return Err(crate::codes::err(Code::E0533, "task.scope expects one function, e.g. `task.scope(fn(s) { .. })`"));
+    };
+    let timeout = match kw.get("timeout") {
+        None => None,
+        Some(v) => {
+            let secs = as_float(std::slice::from_ref(v), 0, "task.scope timeout")?;
+            if !secs.is_finite() || secs < 0.0 {
+                return Err(crate::codes::err(Code::E0534, format!("task.scope: `timeout` must be a finite number of seconds >= 0, got {secs}")));
+            }
+            Some(std::time::Duration::from_secs_f64(secs.min(1e9)))
+        }
+    };
+    crate::conc::task_scope(f.clone(), timeout)
 }
 
 // ── context: cancelamento + prazo (estilo Go) ────────────────────────────────

@@ -114,6 +114,12 @@ pub(crate) fn try_pop_status(id: usize) -> PopStatus {
 /// Retira **bloqueando** até haver item. `None` se a fila for fechada e ficar vazia
 /// (sinal de fim para o consumidor).
 pub(crate) fn pop_blocking(id: usize) -> Option<SendValue> {
+    pop_until(id, None)
+}
+
+/// [`pop_blocking`] que desiste quando `stop()` for verdade. Consulta-o em fatias, como o I/O com
+/// `Context`: o condvar é o das filas todas, e quem pede para parar não o conhece.
+pub(crate) fn pop_until(id: usize, stop: Option<&dyn Fn() -> bool>) -> Option<SendValue> {
     let (m, cv) = reg();
     let mut r = m.lock().unwrap_or_else(|p| p.into_inner());
     loop {
@@ -128,9 +134,16 @@ pub(crate) fn pop_blocking(id: usize) -> Option<SendValue> {
                 }
             }
         }
-        r = cv.wait(r).unwrap_or_else(|p| p.into_inner());
+        r = match stop {
+            None => cv.wait(r).unwrap_or_else(|p| p.into_inner()),
+            Some(stop) if stop() => return None,
+            Some(_) => cv.wait_timeout(r, STOP_SLICE).unwrap_or_else(|p| p.into_inner()).0,
+        };
     }
 }
+
+/// De quanto em quanto tempo uma espera numa fila vê se a tarefa foi cancelada.
+const STOP_SLICE: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Nº de itens na fila (0 se não existir).
 pub(crate) fn len(id: usize) -> usize {

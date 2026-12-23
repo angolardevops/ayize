@@ -1,0 +1,13 @@
+Ok(6)
+Err(do corpo)
+Err(falhou 1)
+Err(E0586: deadline exceeded)
+true
+Err(E0586: deadline exceeded)
+Err(falhou 500)
+Ok(10)
+Err([E0585] task cancelled
+  traceback (most recent call last):
+    com_defer (line 30))
+arrumado
+true
