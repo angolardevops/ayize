@@ -188,7 +188,7 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     }
     let want = 1 + opts.extra.len();
     match &handler {
-        Value::Closure { name, params, .. } => {
+        Value::Closure { name, params, body, .. } => {
             if params.len() != want {
                 return Err(err(
                     Code::E0581,
@@ -200,11 +200,11 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
                 ));
             }
             if conc::in_scheduler() {
-                if !conc::is_top_level_fn(name) {
+                if !conc::is_program_fn(name, body) {
                     return Err(err(
                         Code::E0531,
                         format!(
-                            "http.serve: the handler must be a top-level `fn` (each connection runs in its own task, \
+                            "http.serve: the handler must be a top-level `fn` of the main program (each connection runs in its own task, \
                              which looks the handler up by name); `{name}` is not one — define it at the top level"
                         ),
                     ));
