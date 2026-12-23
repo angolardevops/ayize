@@ -78,7 +78,7 @@ instruções de topo com `fn main` (**descartadas em silêncio**, B4).
 | Bounds | Verificados (E0502); índices negativos contam do fim | idem | Manter; documentar os negativos na spec | — |
 | Undefined behaviour | Nenhum caminho de UB conhecido em `.az`. **Excepção:** o stack overflow no AOT acaba em SIGSEGV | sonda `no5.az` | Guarda de profundidade ou guard page → E0522 | P0 |
 | Pânicos | No interpretador, um `panic!` Rust vira `[E0500]` (fronteira por `thread::join`); no binário AOT aborta com SIGABRT | [memória](evidence/audit-memory.md) §6f | fronteira no AOT: hook de pânico → `[E0500]` + exit 1 (B6) | P0 |
-| Fronteiras unsafe | A linguagem não expõe `unsafe`; não há FFI para o utilizador | — | O FFI futuro como capacidade explícita, num módulo isolado ([LE-012](adr/LE-012-interoperabilidade-e-abi.md)) | P2 |
+| Fronteiras unsafe | A linguagem não expõe `unsafe`; o FFI só abre bibliotecas autorizadas, e o que o C faz fica fora de qualquer garantia | — | O FFI futuro como capacidade explícita, num módulo isolado ([LE-012](adr/LE-012-interoperabilidade-e-abi.md)) | P2 |
 | Supply chain (Rust) | `deny.toml` (advisories, licenças, fontes) e job `cargo-deny`; 275 pacotes no `Cargo.lock` | [toolchain](evidence/audit-toolchain.md) | Manter; rever `bans` (múltiplas versões só avisam) | P2 |
 | Supply chain (pacotes `.az`) | Lock com SHA de commit; validação de URL e ref (`git.rs:55,94`); sem hash de conteúdo nem assinatura | idem | Hash de conteúdo no lock, assinatura DEFER ([toolchain](AYIZE_TOOLCHAIN_PLAN.md#3-gestor-de-pacotes)) | P2 |
 | Vulnerabilidades em dependências | Cobertas pelo `cargo-deny` | idem | — | — |
@@ -170,6 +170,10 @@ que executam código `.az` gerado (`agent`, `rag`). Riscos: fragmenta a experiê
 toda a stdlib passe por um ponto de controlo único. **Não há protótipo nem evidência.** Fica
 classificada como *Hipótese*. Pré-requisito: o FFI ([LE-012](adr/LE-012-interoperabilidade-e-abi.md))
 tem de nascer já dentro desse modelo, ou o modelo deixa de ser verificável.
+
+O FFI já segue esta forma (negado por omissão, concedido por manifesto ou flag, uma biblioteca de cada vez:
+[AEP-0037](../aep/AEP-0037.md#regra-de-segurança)), mas é a única capacidade que existe. `exec`, `fs`, `net` e `env`
+continuam abertos, por isso não há *sandbox*.
 
 ## 8. Que evidência seria precisa para uma garantia formal
 

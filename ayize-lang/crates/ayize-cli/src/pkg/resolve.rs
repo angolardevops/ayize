@@ -44,6 +44,18 @@ impl Resolution {
         Lockfile { packages }
     }
 
+    /// As bibliotecas nativas que as dependências pedem: `(pacote, biblioteca)` (AEP-0037). O `allow`
+    /// de uma dependência não conta: um pacote não autoriza nada em nome de quem o usa.
+    pub fn ffi_needs(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (name, dep) in &self.deps {
+            if let Ok(man) = Manifest::load(&dep.root.join("Ayize.toml")) {
+                out.extend(man.ffi_needs.into_iter().map(|lib| (name.clone(), lib)));
+            }
+        }
+        out
+    }
+
     /// Mapa `nome → caminho do ficheiro de entrada .az` da dep (para `import`).
     pub fn module_paths(&self) -> BTreeMap<String, PathBuf> {
         let mut m = BTreeMap::new();

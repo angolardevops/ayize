@@ -17,7 +17,7 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
-    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs", "func",
+    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
@@ -33,7 +33,9 @@ pub fn module_catalog() -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for &name in MODULE_NAMES {
         if let Some(Value::Module { items, .. }) = load_module(name) {
-            let mut fns: Vec<String> = items.keys().cloned().collect();
+            // As constantes de texto (os tipos `ffi.i32`, …) não são funções.
+            let mut fns: Vec<String> =
+                items.iter().filter(|(_, v)| !matches!(v, Value::Str(_))).map(|(k, _)| k.clone()).collect();
             fns.sort();
             out.push((name.to_string(), fns));
         }
@@ -477,6 +479,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("repetition_penalty", sample_rep_penalty),
             ],
         )),
+        "ffi" => Some(crate::ffi::module()),
         "uuid" => Some(module(
             "uuid",
             &[
@@ -604,6 +607,7 @@ fn call_method_inner(
         "Duration" => data.downcast_ref::<Duration>().map(|d| duration_method(d, method, args)),
         "Stopwatch" => data.downcast_ref::<Stopwatch>().map(|s| stopwatch_method(s, method, args)),
         "Instant" => data.downcast_ref::<Instant>().map(|i| instant_method(i, method, args)),
+        crate::ffi::LIB => data.downcast_ref::<ayize_ffi::Lib>().map(|l| crate::ffi::lib_method(l, method, args)),
         "Regex" => data
             .downcast_ref::<ayize_stdlib::regex::Regex>()
             .map(|re| regex_method(re, method, args)),

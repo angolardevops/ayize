@@ -1,0 +1,11 @@
+i32 str void
+E0614: ffi: library `c` is not allowed
+  hint: native code can crash or corrupt the process. To allow it, add to Ayize.toml:
+      [ffi]
+      allow = ["c"]
+  or run with --allow-ffi=c
+E0614: ffi: library `./libgeo.so` is not allowed
+  hint: native code can crash or corrupt the process. To allow it, add to Ayize.toml:
+      [ffi]
+      allow = ["./libgeo.so"]
+  or run with --allow-ffi=./libgeo.so

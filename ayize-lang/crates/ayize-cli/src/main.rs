@@ -82,6 +82,10 @@ enum Cmd {
         #[arg(long, value_name = "SAIDA", num_args = 0..=1, require_equals = true,
               default_missing_value = "traco.json", conflicts_with = "jit")]
         trace: Option<std::path::PathBuf>,
+        /// Autoriza este programa a carregar uma biblioteca nativa com `ffi.open`, além das que o
+        /// `[ffi] allow` do `Ayize.toml` já autoriza. Várias: `--allow-ffi=z,./libgeo.so`.
+        #[arg(long, value_name = "BIBLIOTECA", require_equals = true, value_delimiter = ',')]
+        allow_ffi: Vec<String>,
     },
     /// Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr.
     Check { ficheiro: Option<String> },
@@ -111,6 +115,10 @@ enum Cmd {
         /// apanhar testes que dependem da ordem das tarefas.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=1024))]
         procs: Option<u16>,
+        /// Autoriza este programa a carregar uma biblioteca nativa com `ffi.open`, além das que o
+        /// `[ffi] allow` do `Ayize.toml` já autoriza. Várias: `--allow-ffi=z,./libgeo.so`.
+        #[arg(long, value_name = "BIBLIOTECA", require_equals = true, value_delimiter = ',')]
+        allow_ffi: Vec<String>,
     },
     /// Serve documentação no browser.
     /// `ayize serve doc`         — documentação da linguagem (referência + stdlib).
@@ -264,7 +272,7 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::New { nome, lib } => cmd_new(&nome, lib),
         Cmd::Add { nome, spec, path, git, tag, rev } => cmd_add(&nome, spec, path, git, tag, rev),
-        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace } => {
+        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, allow_ffi } => {
             let profile = profile.map(|out| {
                 let (format, default) = match profile_format {
                     ProfileFormat::Folded => (ayize_interp::profile::Format::Folded, "perfil.folded"),
@@ -272,12 +280,16 @@ fn main() -> ExitCode {
                 };
                 Profile { out: out.unwrap_or_else(|| default.into()), hz: profile_hz, format }
             });
-            with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref())
+            with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref(), allow_ffi)
         }
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
-        Cmd::Test { ficheiro, leaks, procs } => {
+        Cmd::Test { ficheiro, leaks, procs, allow_ffi } => {
+            if let Err(e) = set_ffi_policy(allow_ffi, None) {
+                eprintln!("ayize: {e}");
+                return ExitCode::FAILURE;
+            }
             if let Some(n) = procs {
                 ayize_interp::sched::set_procs(n.into());
             }
@@ -289,6 +301,10 @@ fn main() -> ExitCode {
         Cmd::Repl => cmd_repl(),
         Cmd::Debug { dap } => {
             if dap {
+                if let Err(e) = set_ffi_policy(Vec::new(), None) {
+                    eprintln!("ayize: {e}");
+                    return ExitCode::FAILURE;
+                }
                 dap::cmd_debug_dap(|p| cmd_run(p, false, None, None))
             } else {
                 eprintln!("ayize debug: only the editor mode exists for now — run `ayize debug --dap` from a debugger (the VSCode extension does it)");
@@ -372,6 +388,17 @@ fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
         eprintln!("error: could not stage embedded entry");
         return ExitCode::FAILURE;
     }
+    // A lista que o projecto tinha no `ayize build`. Os caminhos relativos contam a partir da pasta do
+    // executável: a do projecto pode já não existir, e a actual é de quem o corre.
+    let allow = payload
+        .manifest
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|s| pkg::Manifest::parse(s).ok())
+        .map(|m| m.ffi_allow)
+        .unwrap_or_default();
+    let base = std::env::current_exe().ok().and_then(|p| p.parent().map(Into::into)).unwrap_or_default();
+    ayize_ffi::policy::set(ayize_ffi::policy::Policy { base, allow, needs: Vec::new(), bundled: true });
     let code = cmd_run(entry.to_str().unwrap_or("main.az"), false, None, None);
     let _ = std::fs::remove_dir_all(&dir);
     code
@@ -399,14 +426,19 @@ fn with_project_run(
     jit: bool,
     profile: Option<&Profile>,
     trace: Option<&std::path::Path>,
+    allow_ffi: Vec<String>,
 ) -> ExitCode {
+    let mut resolved = None;
     if ficheiro.is_none() {
         if let Some(root) = pkg::find_project_root() {
             // resolve só se houver dependências git/path declaradas (evita custo à toa).
             if let Ok(manifest) = pkg::Manifest::load(&root.join("Ayize.toml")) {
                 if !manifest.dependencies.is_empty() {
                     match pkg::resolve_and_lock(&root, true) {
-                        Ok(res) => std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res)),
+                        Ok(res) => {
+                            std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res));
+                            resolved = Some(res);
+                        }
                         Err(e) => {
                             eprintln!("ayize: dependency resolution failed: {e}");
                             return ExitCode::FAILURE;
@@ -416,7 +448,51 @@ fn with_project_run(
             }
         }
     }
+    if let Err(e) = set_ffi_policy(allow_ffi, resolved.as_ref()) {
+        eprintln!("ayize: {e}");
+        return ExitCode::FAILURE;
+    }
     with_entry(ficheiro, |p| cmd_run(p, jit, profile, trace))
+}
+
+/// Fixa que bibliotecas nativas o programa pode carregar (AEP-0037): as do `[ffi] allow` do projecto
+/// onde se está, como a edição, mais as do `--allow-ffi`. As dependências só contribuem com o que
+/// pedem, para a mensagem de erro dizer quem pediu.
+fn set_ffi_policy(flag: Vec<String>, deps: Option<&pkg::Resolution>) -> Result<(), String> {
+    for f in &flag {
+        ayize_ffi::policy::check_entry(f).map_err(|e| format!("--allow-ffi: {e}"))?;
+    }
+    let mut allow = flag;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let root = pkg::find_project_root();
+    if let Some(root) = &root {
+        allow.extend(pkg::manifest::read_ffi_allow(&root.join("Ayize.toml"))?);
+    }
+    ayize_ffi::policy::set(ayize_ffi::policy::Policy {
+        base: root.unwrap_or(cwd),
+        allow,
+        needs: deps.map(pkg::Resolution::ffi_needs).unwrap_or_default(),
+        bundled: false,
+    });
+    Ok(())
+}
+
+/// Mostra as bibliotecas nativas que as dependências pedem e o projecto ainda não autorizou, com a
+/// linha a copiar. Só mostra: autorizar é uma decisão de quem corre o programa.
+fn print_ffi_requests(root: &std::path::Path, res: &pkg::Resolution) {
+    let Ok(m) = pkg::Manifest::load(&root.join("Ayize.toml")) else { return };
+    let missing: Vec<_> = res.ffi_needs().into_iter().filter(|(_, lib)| !m.ffi_allow.contains(lib)).collect();
+    if missing.is_empty() {
+        return;
+    }
+    let mut allow = m.ffi_allow;
+    for (pkg, lib) in &missing {
+        println!("note: package `{pkg}` asks to load the native library `{lib}`, which can crash or corrupt the process");
+        if !allow.contains(lib) {
+            allow.push(lib.clone());
+        }
+    }
+    println!("  it is not allowed yet. To allow it, set in Ayize.toml:\n      [ffi]\n      allow = {allow:?}");
 }
 
 /// `ayize repl` — loop interativo read-eval-print com readline completo (rustyline).
@@ -424,6 +500,10 @@ fn with_project_run(
 fn cmd_repl() -> ExitCode {
     use rustyline::{DefaultEditor, error::ReadlineError};
 
+    if let Err(e) = set_ffi_policy(Vec::new(), None) {
+        eprintln!("ayize: {e}");
+        return ExitCode::FAILURE;
+    }
     let g = ayize_interp::repl_env();
     let base = std::env::current_dir().ok();
     println!(
@@ -1399,8 +1479,9 @@ fn cmd_add(
         None => std::env::current_dir().unwrap_or_default(),
     };
     match pkg::resolve_and_lock(&root, false) {
-        Ok(_) => {
+        Ok(res) => {
             println!("added '{nome}'  ({kind_msg})  →  import {nome}");
+            print_ffi_requests(&root, &res);
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -1658,6 +1739,7 @@ fn cmd_update() -> ExitCode {
     match pkg::resolve_and_lock(&root, false) {
         Ok(res) => {
             println!("updated {} dependency(ies); wrote Ayize.lock", res.deps.len());
+            print_ffi_requests(&root, &res);
             ExitCode::SUCCESS
         }
         Err(e) => {

@@ -103,6 +103,8 @@ define_codes! {
     (E0611, "invalid `@property`/`@setter` declaration in an `impl` block"),
     (E0612, "misuse of a property: assigning a read-only one, calling it like a method, or its setter returned Err"),
     (E0613, "invalid generic type parameter"),
+    (E0614, "ffi: the native library is not allowed (`[ffi] allow` in Ayize.toml, or `--allow-ffi`)"),
+    (E0615, "ffi: the native library or function cannot be loaded, or its signature is not supported"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),
