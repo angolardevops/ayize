@@ -50,7 +50,8 @@
 //! referenciados pelas suas stacks e contam como externos: ficam vivos.
 
 use crate::env::Env;
-use crate::value::{OrderedMap, OrderedSet, Value};
+use crate::value::{NativeClosure, OrderedMap, OrderedSet, Value};
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -160,6 +161,10 @@ enum Node {
     // Objectos da stdlib que guardam `Value`s (`deque`, `heap`): contentores mutáveis.
     Deque(Rc<crate::ds::DequeCell>),
     Heap(Rc<crate::ds::HeapCell>),
+    // Imutáveis para o colector (contam, nunca são esvaziados): closures nativas que prendem
+    // `Value`s, e os objectos da stdlib de [`is_holder`].
+    Native(Rc<NativeClosure>),
+    Holder(Rc<dyn Any>),
 }
 
 /// Um candidato no registo: só os contentores mutáveis (os alvos de mutações).
@@ -205,6 +210,8 @@ impl Node {
             Node::Items(r) => addr(r),
             Node::Deque(r) => addr(r),
             Node::Heap(r) => addr(r),
+            Node::Native(r) => addr(r),
+            Node::Holder(r) => addr(r),
         }
     }
 
@@ -221,6 +228,8 @@ impl Node {
             Node::Items(r) => Rc::strong_count(r),
             Node::Deque(r) => Rc::strong_count(r),
             Node::Heap(r) => Rc::strong_count(r),
+            Node::Native(r) => Rc::strong_count(r),
+            Node::Holder(r) => Rc::strong_count(r),
         }
     }
 
@@ -286,6 +295,20 @@ impl Node {
                 Ok(b) => crate::ds::heap_gc_visit(&b, f),
                 Err(_) => return false,
             },
+            Node::Native(r) => {
+                r.captures.iter().for_each(&mut *f);
+                if let Some(h) = &r.held {
+                    // Dois donos de verdade: este campo e o thunk, que o segura por dentro.
+                    g(Edge::Held(h));
+                    g(Edge::Held(h));
+                }
+            }
+            Node::Holder(r) => {
+                return match r.downcast_ref::<crate::fp::IterObj>() {
+                    Some(it) => it.gc_visit(g),
+                    None => crate::modules::gc_visit(&**r, f),
+                }
+            }
         }
         true
     }
@@ -305,10 +328,13 @@ impl Node {
     }
 }
 
-/// Uma aresta forte: um `Value` guardado num contentor, ou o pai de um escopo.
-enum Edge<'a> {
+/// Uma aresta forte: um `Value` guardado num contentor, o pai de um escopo, os valores presos por
+/// uma closure nativa, ou o iterador de onde outro puxa.
+pub(crate) enum Edge<'a> {
     Val(&'a Value),
     Env(&'a Env),
+    Held(&'a Rc<Vec<Value>>),
+    Holder(Rc<dyn Any>),
 }
 
 impl Edge<'_> {
@@ -316,12 +342,16 @@ impl Edge<'_> {
         match self {
             Edge::Val(v) => key_of(v),
             Edge::Env(e) => Some(addr(e)),
+            Edge::Held(h) => Some(addr(h)),
+            Edge::Holder(o) => Some(addr(o)),
         }
     }
     fn node(&self) -> Option<Node> {
         match self {
             Edge::Val(v) => node_of(v),
             Edge::Env(e) => Some(Node::Scope((*e).clone())),
+            Edge::Held(h) => Some(Node::Payload((*h).clone())),
+            Edge::Holder(o) => Some(Node::Holder(o.clone())),
         }
     }
 }
@@ -342,10 +372,24 @@ fn node_of(v: &Value) -> Option<Node> {
         Value::Object { type_name, data } => match type_name.as_str() {
             "Deque" => Node::Deque(Rc::downcast::<crate::ds::DequeCell>(data.clone()).ok()?),
             "Heap" => Node::Heap(Rc::downcast::<crate::ds::HeapCell>(data.clone()).ok()?),
+            _ if is_holder(&**data) => Node::Holder(data.clone()),
             _ => return None,
         },
+        Value::NativeClosure(r) if holds_values(r) => Node::Native(r.clone()),
         _ => return None,
     })
+}
+
+/// Um objecto da stdlib que guarda `Value`s sem poder ser alvo de uma mutação: um iterador, ou um
+/// dos de `modules::gc_holds_values`. Um tipo que falte aqui é opaco: o que ele guarda conta como
+/// tendo um dono de fora, por isso o colector retém de mais, nunca liberta de mais.
+fn is_holder(data: &dyn Any) -> bool {
+    data.is::<crate::fp::IterObj>() || crate::modules::gc_holds_values(data)
+}
+
+/// A closure nativa prende `Value`s que o colector vê? (O `reflect` não prende nenhum.)
+fn holds_values(nc: &NativeClosure) -> bool {
+    nc.held.is_some() || !nc.captures.is_empty()
 }
 
 /// A chave (endereço) do nó para o qual `v` aponta, sem clonar.
@@ -363,6 +407,7 @@ fn key_of(v: &Value) -> Option<usize> {
         Value::Module { items, .. } => addr(items),
         // Só os objectos que guardam `Value`s; o resto é folha (opaco) e fica retido.
         Value::Object { type_name, data } if is_container_object(type_name, data) => addr(data),
+        Value::NativeClosure(r) if holds_values(r) => addr(r),
         _ => return None,
     })
 }
@@ -380,13 +425,13 @@ fn all_leaves<'a>(it: impl Iterator<Item = &'a Value>) -> bool {
     true
 }
 
-/// Um `Value::Object` que é um contentor que o colector sabe ler (`deque`, `heap`)? Confirma o
+/// Um `Value::Object` que o colector sabe ler (`deque`, `heap`, ou um [`is_holder`])? Confirma o
 /// tipo Rust, não só o nome, para que a chave e o nó (`node_of`) concordem sempre.
 fn is_container_object(type_name: &str, data: &Rc<dyn std::any::Any>) -> bool {
     match type_name {
         "Deque" => data.is::<crate::ds::DequeCell>(),
         "Heap" => data.is::<crate::ds::HeapCell>(),
-        _ => false,
+        _ => is_holder(&**data),
     }
 }
 
