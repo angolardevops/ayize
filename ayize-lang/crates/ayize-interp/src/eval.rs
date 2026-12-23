@@ -43,6 +43,7 @@ struct FrameGuard;
 impl Drop for FrameGuard {
     fn drop(&mut self) {
         task_ctx::with(|t| {
+            crate::profile::tick(t);
             t.frames.borrow_mut().pop();
         });
     }
@@ -65,6 +66,7 @@ fn set_current_pos(line: u32, span: &ayize_lexer::Span) {
         return;
     }
     task_ctx::with(|t| {
+        crate::profile::tick(t);
         if let Some(top) = t.frames.borrow_mut().last_mut() {
             top.1 = line;
             top.2 = span.clone();
@@ -1765,7 +1767,10 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
                 check_args(s, &local)?;
             }
             let _dbg = (crate::debug::enabled() && crate::debug::push_frame(&name, &body)).then_some(DebugFrameGuard);
-            task_ctx::with(|t| t.frames.borrow_mut().push((name, 0, 0..0)));
+            task_ctx::with(|t| {
+                crate::profile::tick(t);
+                t.frames.borrow_mut().push((name, 0, 0..0));
+            });
             let _frame = FrameGuard;
             let out = match exec_block(&body, &local) {
                 Ok(Flow::Return(v)) => Ok(v),

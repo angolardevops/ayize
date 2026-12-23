@@ -262,6 +262,7 @@ fn main() {
 <table>
   <tr><th>Comando</th><th>O que faz</th></tr>
   <tr><td><code>ayize run [ficheiro]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
+  <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
@@ -281,6 +282,24 @@ nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a r
 # ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
 # ✓ C linker: cc (Apple clang version 21.0.0)
 ayize build --native fib.az -o fib && ./fib</code></pre>
+
+<h3 id="profile">Onde o programa gasta o tempo</h3>
+<p><code>ayize run --profile</code> corre o programa no interpretador e, no fim, escreve
+<code>perfil.folded</code>: uma linha por pilha de funções <code>.az</code>, com o número de amostras. É o
+formato <em>folded stacks</em>, que o <code>flamegraph.pl</code>, o <code>inferno-flamegraph</code> e o
+<a href="https://www.speedscope.app">speedscope</a> abrem.</p>
+<pre><code class="shell">ayize run --profile app.az
+# profile: 231 samples at 100 Hz → perfil.folded
+cat perfil.folded
+# main;carrega 12
+# main;processa;parse 219
+ayize run --profile=antes.folded --profile-hz=500 app.az   # outro nome, mais amostras (1 a 1000 por segundo)</code></pre>
+<p>Só conta o tempo em que uma tarefa <strong>corre</strong>: o que passa parada num canal, num
+<code>sleep</code> ou em I/O não aparece. Uma chamada nativa (<code>sort</code>, <code>@</code>) conta para a função que a
+faz. As tarefas <code>spawn</code> da mesma função somam-se na mesma pilha, que começa no nome dela, e os
+workers de <code>parallel.map</code> começam na função que correm. O ficheiro sai também quando o programa
+acaba com um erro ou com <code>os.exit</code>; um processo morto por um sinal não o escreve. Não se junta
+ao <code>--jit</code>: para código compilado usa o <code>perf</code> ou o Instruments.</p>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre
