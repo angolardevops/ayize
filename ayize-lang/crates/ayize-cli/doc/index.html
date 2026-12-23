@@ -2832,8 +2832,35 @@ até ao fim do processo).</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>runtime.gc() -&gt; int</code></td><td>recolhe agora os ciclos inalcançáveis da tarefa actual; devolve quantos contentores (listas, mapas, conjuntos, structs, escopos, <code>deque</code>, <code>heap</code>) libertou. Com <code>AYIZE_GC=0</code> devolve 0</td></tr>
-  <tr><td><code>runtime.stats() -&gt; map</code></td><td><code>live_bytes</code> e <code>peak_bytes</code>: os bytes vivos agora e o máximo desde o arranque, no processo inteiro (<code>nil</code> se o binário não conta bytes, p.ex. a Ayize embebida noutro programa Rust); <code>gc_runs</code> e <code>gc_freed</code>: as recolhas desta tarefa e os contentores que libertaram</td></tr>
+  <tr><td><code>runtime.stats() -&gt; map</code></td><td>as métricas do processo inteiro, com as chaves da tabela abaixo</td></tr>
+  <tr><td><code>runtime.prometheus() -&gt; string</code></td><td>as mesmas métricas no formato de texto do Prometheus</td></tr>
 </table>
+<table>
+  <tr><th>Chave</th><th>No Prometheus</th><th>Significado</th></tr>
+  <tr><td><code>tasks_live</code></td><td><code>ayize_tasks_live</code></td><td>tarefas que ainda não acabaram, com a <code>main</code></td></tr>
+  <tr><td><code>tasks_spawned</code></td><td><code>ayize_tasks_spawned_total</code></td><td>tarefas criadas desde o arranque (<code>spawn</code> e as ligações do <code>http.serve</code>)</td></tr>
+  <tr><td><code>switches</code></td><td><code>ayize_task_switches_total</code></td><td>vezes que uma tarefa à espera recebeu a vez de correr</td></tr>
+  <tr><td><code>cpu_seconds</code></td><td><code>process_cpu_seconds_total</code></td><td>CPU gasto pelo processo, utilizador e sistema (<code>nil</code> no Windows)</td></tr>
+  <tr><td><code>live_bytes</code></td><td><code>ayize_live_bytes</code></td><td>bytes alocados agora</td></tr>
+  <tr><td><code>peak_bytes</code></td><td><code>ayize_peak_bytes</code></td><td>o máximo de bytes alocados desde o arranque</td></tr>
+  <tr><td><code>gc_runs</code></td><td><code>ayize_gc_runs_total</code></td><td>recolhas do colector de ciclos</td></tr>
+  <tr><td><code>gc_freed</code></td><td><code>ayize_gc_freed_total</code></td><td>contentores que o colector libertou</td></tr>
+</table>
+<p>O que não se consegue medir vem a <code>nil</code> no mapa e não aparece no texto: as chaves das
+tarefas dentro de um worker de <code>parallel.map</code>, e os bytes quando a Ayize está embebida noutro
+programa Rust. A stdlib não abre portas sozinha; para o Prometheus ler as métricas, serve-as numa
+rota tua:</p>
+<pre><code>import http
+import runtime
+
+fn app(req) {
+    if req["path"] == "/metrics" { return runtime.prometheus() }
+    return "olá"
+}
+
+fn main() {
+    http.serve("127.0.0.1:8080", app)?      // curl http://127.0.0.1:8080/metrics
+}</code></pre>
 <p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
 contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha
 teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua imediata e

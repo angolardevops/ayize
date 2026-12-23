@@ -260,6 +260,9 @@ pub(crate) struct Sched {
     /// existiram) — antes, 60k `spawn` sequenciais eram O(n²) (auditoria 2026-12).
     tasks: BTreeMap<usize, Wait>,
     next_id: usize,
+    /// Tarefas criadas (sem a `main`) e vezes que uma tarefa recebeu o token: `runtime.stats()`.
+    spawned: u64,
+    switches: u64,
     /// Nº de tarefas vivas em `Wait::External` (evita varrer `tasks` no detector).
     externals: usize,
     /// Canais (id = índice). Um slot é RECICLADO quando o último [`ChanRef`] para ele
@@ -316,6 +319,12 @@ impl Sched {
         self.account(&w, true);
     }
 
+    /// O SO recusou a tarefa `t`, que nunca existiu.
+    fn spawn_refused(&mut self, t: usize) {
+        self.remove(t);
+        self.spawned -= 1;
+    }
+
     /// Remove a tarefa `t` (terminou), descontando a espera que tinha.
     fn remove(&mut self, t: usize) {
         if let Some(old) = self.tasks.remove(&t) {
@@ -337,6 +346,7 @@ impl Sched {
     /// tarefa que agarra ela própria um token livre, que não tem ninguém a avisar).
     fn give_token(&mut self, n: usize) {
         self.current = n;
+        self.switches += u64::from(n != NOBODY);
         let who = if n == NOBODY { self.returning.first().copied() } else { Some(n) };
         if let Some(cv) = who.and_then(|t| self.cvs.get(&t)) {
             cv.notify_all(); // só essa tarefa dorme neste `Condvar`
@@ -459,6 +469,14 @@ impl Backend {
             }
         })
     }
+}
+
+/// Ver [`Scheduler::counts`].
+#[derive(Clone, Copy)]
+pub(crate) struct TaskCounts {
+    pub live: u64,
+    pub spawned: u64,
+    pub switches: u64,
 }
 
 /// O escalonador partilhado (via `Arc`) por todas as tarefas.
@@ -647,6 +665,8 @@ impl Scheduler {
                 current: 0,
                 tasks,
                 next_id: 1,
+                spawned: 0,
+                switches: 0,
                 externals: 0,
                 chans: Vec::new(),
                 free_slots: BTreeSet::new(),
@@ -690,6 +710,12 @@ impl Scheduler {
         } else {
             Ok((r, sched.failures.load(Ordering::SeqCst)))
         }
+    }
+
+    /// As contagens de tarefas de `runtime.stats()`.
+    pub(crate) fn counts(&self) -> TaskCounts {
+        let g = self.lock();
+        TaskCounts { live: g.tasks.len() as u64, spawned: g.spawned, switches: g.switches }
     }
 
     /// `true` se `main` já terminou (ver [`Ctx::main_exited`]).
@@ -845,6 +871,7 @@ impl Scheduler {
             let mut g = sched.lock();
             let id = g.next_id;
             g.next_id += 1;
+            g.spawned += 1;
             g.tasks.insert(id, Wait::None);
             // O `Condvar` existe ANTES da thread: um `give_token(id)` que venha antes de ela
             // chegar a dormir não se perde (ela verifica `current` sob o lock antes de esperar).
@@ -894,7 +921,7 @@ impl Scheduler {
                 // limite de ambiente. Liberta o slot reservado (senão o
                 // escalonador esperaria para sempre por uma tarefa que não existe)
                 // SEM mexer no token, que continua com quem chamou `spawn`.
-                sched.lock().remove(id);
+                sched.lock().spawn_refused(id);
                 // Só para o `spawn` (não `parallel.map`/`spawn go`): o backend `green` não
                 // usa uma thread por tarefa, por isso o tecto de threads deixa de existir.
                 let green_hint = if e.kind() == std::io::ErrorKind::WouldBlock {
@@ -927,7 +954,7 @@ impl Scheduler {
                 Ok(())
             }
             Err(e) => {
-                sched.lock().remove(id);
+                sched.lock().spawn_refused(id);
                 Err(format!(
                     "{}: cannot create the `spawn` task: {}",
                     crate::codes::Code::E0575.as_str(),
@@ -1172,6 +1199,7 @@ impl Scheduler {
                 break ExternalWaitOutcome::Shutdown;
             }
             if g.current == NOBODY {
+                g.switches += 1;
                 g.current = me; // agarra o token livre: ninguém mais o espera
                 break ExternalWaitOutcome::Proceed;
             }
