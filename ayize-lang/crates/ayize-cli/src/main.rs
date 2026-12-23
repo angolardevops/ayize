@@ -365,29 +365,22 @@ fn main() -> ExitCode {
     }
 }
 
-/// Corre um programa embebido (payload anexado ao binário). Escreve a entry +
-/// módulos para um diretório temporário (entry como `main.az`, cada módulo como
-/// um ficheiro irmão `<name>.az`) e corre via o driver — reutiliza a resolução
-/// de imports por ficheiro-irmão, por isso `import <dep>` funciona sem o lock.
+/// Corre um programa embebido (payload anexado ao binário): desempacota-o para uma pasta temporária e
+/// corre a entry, com as dependências no `AYIZE_MODULE_PATH`, como o `ayize run` de um projecto.
 fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
-    use std::io::Write;
-    let dir = std::env::temp_dir().join(format!("ayize-bundle-{}", std::process::id()));
-    if std::fs::create_dir_all(&dir).is_err() {
-        eprintln!("error: could not stage embedded program");
-        return ExitCode::FAILURE;
-    }
-    // módulos como ficheiros irmãos.
-    for m in &payload.modules {
-        let p = dir.join(format!("{}.az", m.name));
-        if let Ok(mut f) = std::fs::File::create(&p) {
-            let _ = f.write_all(&m.data);
+    let dir = match payload.unpack(&std::env::temp_dir()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: could not unpack the embedded program: {e}");
+            return ExitCode::FAILURE;
         }
-    }
-    let entry = dir.join("main.az");
-    if std::fs::write(&entry, &payload.entry.data).is_err() {
-        eprintln!("error: could not stage embedded entry");
-        return ExitCode::FAILURE;
-    }
+    };
+    ayize_interp::modules::remove_on_exit(&dir);
+    let entry = dir.join(&payload.entry);
+    std::env::set_var(
+        pkg::MODULE_PATH_ENV,
+        pkg::module_path_lines(payload.deps.iter().map(|(name, path)| (name.as_str(), dir.join(path)))),
+    );
     // A lista que o projecto tinha no `ayize build`. Os caminhos relativos contam a partir da pasta do
     // executável: a do projecto pode já não existir, e a actual é de quem o corre.
     let allow = payload
@@ -399,7 +392,7 @@ fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
         .unwrap_or_default();
     let base = std::env::current_exe().ok().and_then(|p| p.parent().map(Into::into)).unwrap_or_default();
     ayize_ffi::policy::set(ayize_ffi::policy::Policy { base, allow, needs: Vec::new(), bundled: true });
-    let code = cmd_run(entry.to_str().unwrap_or("main.az"), false, None, None);
+    let code = cmd_run(&entry.to_string_lossy(), false, None, None);
     let _ = std::fs::remove_dir_all(&dir);
     code
 }
@@ -1534,51 +1527,48 @@ fn manifest_add_dep(content: &str, nome: &str, dep_line: &str) -> String {
 
 // ── Build / install (executável self-contained) ─────────────────────────────
 
-/// Reúne o payload de um projecto: a entry + todos os módulos importados (incl.
-/// deps git/path resolvidas via lock+cache) + o manifesto.
-fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payload), String> {
-    let manifest = pkg::Manifest::load(&root.join("Ayize.toml"))?;
-    let name = manifest.name.clone();
-    let entry_path = root.join(manifest.entry_file());
-    let entry_src = std::fs::read(&entry_path)
-        .map_err(|e| format!("could not read entry `{}`: {e}", entry_path.display()))?;
+/// Junta a `files` os `.az` da pasta de `entry` (os que ela pode importar pelo nome), sob `prefix`.
+/// Devolve o caminho que `entry` tem no payload.
+fn collect_dir(
+    entry: &std::path::Path,
+    prefix: &str,
+    files: &mut Vec<pkg::payload::PayloadFile>,
+) -> Result<String, String> {
+    let fail = |p: &std::path::Path, e: std::io::Error| format!("could not read `{}`: {e}", p.display());
+    let name = |p: &std::path::Path| format!("{prefix}/{}", p.file_name().unwrap_or_default().to_string_lossy());
+    files.push(pkg::payload::PayloadFile { name: name(entry), data: std::fs::read(entry).map_err(|e| fail(entry, e))? });
+    let dir = entry.parent().unwrap_or(std::path::Path::new("."));
+    let mut siblings = Vec::new();
+    for e in std::fs::read_dir(dir).map_err(|e| fail(dir, e))? {
+        let p = e.map_err(|e| fail(dir, e))?.path();
+        if p.extension().is_some_and(|x| x == "az") && p.file_name() != entry.file_name() && p.is_file() {
+            siblings.push(p);
+        }
+    }
+    siblings.sort(); // o `read_dir` não tem ordem, e o mesmo projecto tem de dar o mesmo executável
+    for p in siblings {
+        files.push(pkg::payload::PayloadFile { name: name(&p), data: std::fs::read(&p).map_err(|e| fail(&p, e))? });
+    }
+    Ok(name(entry))
+}
 
-    // resolve dependências (lock+cache) e recolhe os seus ficheiros de entrada.
-    let mut modules: Vec<pkg::payload::PayloadFile> = Vec::new();
+/// Reúne o payload de um projecto: os ficheiros do programa e os de cada dependência (git/path, também
+/// as transitivas, resolvidas pelo lock+cache), cada pacote na sua pasta, e o manifesto.
+fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payload), String> {
+    let manifest_path = root.join("Ayize.toml");
+    let manifest = pkg::Manifest::load(&manifest_path)?;
+    let mut files = Vec::new();
+    let entry = collect_dir(&root.join(manifest.entry_file()), "app", &mut files)?;
+    let mut deps = Vec::new();
     if !manifest.dependencies.is_empty() {
         let res = pkg::resolve_and_lock(root, true)?;
-        for (modname, path) in res.module_paths() {
-            match std::fs::read(&path) {
-                Ok(data) => modules.push(pkg::payload::PayloadFile { name: modname, data }),
-                Err(e) => return Err(format!("could not read module `{modname}` ({}): {e}", path.display())),
-            }
+        for (i, (name, path)) in res.module_paths().into_iter().enumerate() {
+            let path = collect_dir(&path, &format!("deps/{i}"), &mut files).map_err(|e| format!("module `{name}`: {e}"))?;
+            deps.push((name, path));
         }
     }
-    // ficheiros .az irmãos da entry (módulos locais simples) também entram.
-    if let Some(dir) = entry_path.parent() {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().map(|x| x == "az").unwrap_or(false) && p != entry_path {
-                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                        if !modules.iter().any(|m| m.name == stem) {
-                            if let Ok(data) = std::fs::read(&p) {
-                                modules.push(pkg::payload::PayloadFile { name: stem.to_string(), data });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let manifest_bytes = std::fs::read(root.join("Ayize.toml")).ok();
-    let payload = pkg::payload::Payload {
-        entry: pkg::payload::PayloadFile { name: "@entry".to_string(), data: entry_src },
-        modules,
-        manifest: manifest_bytes,
-    };
-    Ok((name, payload))
+    let payload = pkg::payload::Payload { entry, files, deps, manifest: std::fs::read(manifest_path).ok() };
+    Ok((manifest.name, payload))
 }
 
 /// `ayize build` — produz `./build/<name>` (executável self-contained).

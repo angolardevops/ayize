@@ -90,11 +90,13 @@ pub fn vendor(project_dir: &Path) -> Result<(usize, Vec<String>), String> {
 
 /// Constrói o valor do env-var `AYIZE_MODULE_PATH` a partir de uma resolução.
 pub fn module_path_env(res: &Resolution) -> String {
-    res.module_paths()
-        .into_iter()
-        .map(|(name, path)| format!("{name}={}", path.display()))
-        .collect::<Vec<_>>()
-        .join("\n")
+    module_path_lines(res.module_paths())
+}
+
+/// O formato do `AYIZE_MODULE_PATH`: uma linha `nome=caminho` por dependência.
+pub fn module_path_lines<N: std::fmt::Display>(paths: impl IntoIterator<Item = (N, PathBuf)>) -> String {
+    let lines: Vec<String> = paths.into_iter().map(|(name, path)| format!("{name}={}", path.display())).collect();
+    lines.join("\n")
 }
 
 /// Encontra a raiz do projecto (o diretório com `Ayize.toml`) a partir do CWD,
