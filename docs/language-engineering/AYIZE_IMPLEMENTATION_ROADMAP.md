@@ -150,7 +150,7 @@ Fase 0 ─► 0.5 ─┬─► 1 (fundações: spec + typeck) ─┬─► 5 (DX
 | | |
 |---|---|
 | Objectivo | Desempenho medido e estabilidade |
-| Funcionalidades | interpretador mais rápido (nomes internados: feito; depois avaliador de MIR ou bytecode, com protótipo; alvo: paridade com CPython em `fib`/`loop`, hoje 6,0× e 1,21× abaixo); benchmarks de rede, serialização, storage, stress e recuperação; gates de regressão em hardware dedicado; fuzzing contínuo; política 1.0 |
+| Funcionalidades | interpretador mais rápido (nomes internados e protótipo: feitos; depois o bytecode no lugar do avaliador; alvo: paridade com CPython em `fib`/`loop`, hoje 6,0× e 1,21× abaixo); benchmarks de rede, serialização, storage, stress e recuperação; gates de regressão em hardware dedicado; fuzzing contínuo; política 1.0 |
 | Dependências | todas |
 | Esforço | 12–20 sp |
 | Aceitação | [prontidão](AYIZE_PRODUCTION_READINESS.md) |
