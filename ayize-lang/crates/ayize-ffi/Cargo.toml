@@ -1,0 +1,11 @@
+[package]
+name = "ayize-ffi"
+version = "0.43.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Chamadas a bibliotecas C a partir da Ayize (AEP-0037): autorização, dlopen e convenção de chamada."
+
+# `dlopen`/`dlsym`. Já vem no binário pelo interpretador; não é dependência nova.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

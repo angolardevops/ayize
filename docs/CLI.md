@@ -143,6 +143,8 @@ Options:
       --profile-hz <HZ>    Amostras por segundo do `--profile` (omissão: 100, de 1 a 1000)
       --trace[=<SAIDA>]    Regista o que cada tarefa fez ao longo do tempo, em JSON para o
                            Perfetto (omissão: traco.json)
+      --allow-ffi=<BIBLIOTECA>  Autoriza uma biblioteca nativa para o `ffi.open`, além das do
+                           `[ffi] allow` do Ayize.toml. Várias: `--allow-ffi=z,./libgeo.so`
   -h, --help  Print help
 ```
 

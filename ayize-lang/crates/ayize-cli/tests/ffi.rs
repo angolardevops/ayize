@@ -1,0 +1,282 @@
+//! FFI para C de ponta a ponta (AEP-0037 F1), e cada regra da secção «Regra de segurança».
+//!
+//! A biblioteca de teste é compilada aqui com o `cc`, que já é preciso para ligar o próprio teste. O
+//! construtor dela escreve num ficheiro: é assim que se vê se foi carregada, e não só se foi chamada.
+#![cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Proj {
+    dir: PathBuf,
+}
+
+impl Drop for Proj {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const LIB_C: &str = r#"
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <unistd.h>
+__attribute__((constructor)) static void ctor(void) {
+    const char *p = getenv("FFI_CTOR");
+    if (p) { FILE *f = fopen(p, "a"); if (f) { fputs("x", f); fclose(f); } }
+}
+double misto(int32_t a, double x, uint32_t b, float y, int64_t c, bool d) {
+    return a + x * 10 + b * 100.0 + y * 1000.0 + c * 10000.0 + (d ? 1e6 : 0);
+}
+static char buf[32];
+const char *ola(const char *n) { snprintf(buf, sizeof buf, "ola %s", n); return buf; }
+static int dentro, maximo;
+void lenta(void) {
+    int n = __sync_add_and_fetch(&dentro, 1);
+    if (n > maximo) maximo = n;
+    usleep(60000);
+    __sync_sub_and_fetch(&dentro, 1);
+}
+int32_t pico(void) { return maximo; }
+"#;
+
+impl Proj {
+    fn new(nome: &str, ffi: &str) -> Proj {
+        let dir = std::env::temp_dir().join(format!("ayize-ffi-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("native")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let p = Proj { dir };
+        p.write("Ayize.toml", &format!("[package]\nname = \"app\"\nentry = \"main.az\"\n{ffi}\n"));
+        p
+    }
+    fn com_lib(self) -> Proj {
+        self.write("t.c", LIB_C);
+        let ok = Command::new("cc")
+            .args(["-shared", "-fPIC", "-o", "native/libt.so", "t.c"])
+            .current_dir(&self.dir)
+            .status()
+            .expect("cc");
+        assert!(ok.success());
+        self
+    }
+    fn write(&self, f: &str, s: &str) {
+        let p = self.dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    }
+    fn ctor(&self) -> PathBuf {
+        self.dir.join("ctor.txt")
+    }
+    fn cmd(&self, exe: &Path, args: &[&str]) -> (bool, String) {
+        let o = Command::new(exe)
+            .args(args)
+            .current_dir(&self.dir)
+            .env("FFI_CTOR", self.ctor())
+            .env("AYIZE_HOME", self.dir.join("home"))
+            .env_remove("AYIZE_MODULE_PATH")
+            .output()
+            .unwrap();
+        let t = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        (o.status.success(), t)
+    }
+    fn az(&self, args: &[&str]) -> (bool, String) {
+        self.cmd(Path::new(env!("CARGO_BIN_EXE_ayize")), args)
+    }
+    /// Escreve o programa e corre-o como projecto.
+    fn run(&self, src: &str) -> (bool, String) {
+        self.write("main.az", src);
+        self.az(&["run"])
+    }
+}
+
+const ABRE: &str = "import ffi\nfn main() {\n    match ffi.open(\"./native/libt.so\") {\n        Ok(_) => print(\"ABRIU\")\n        Err(e) => print(e)\n    }\n}\n";
+
+fn recusado(t: &str) {
+    assert!(t.contains("E0614: ffi") && t.contains("is not allowed") && !t.contains("ABRIU"), "{t}");
+}
+
+#[test]
+fn strlen_e_crc32_com_autorizacao_no_manifesto() {
+    let p = Proj::new("ok", "[ffi]\nallow = [\"c\", \"z\"]");
+    let (ok, t) = p.run(
+        "import ffi\nfn main() {\n    let c = ffi.open(\"c\")?\n    let strlen = c.fn(\"strlen\", [ffi.str], ffi.u64)?\n    print(strlen(\"ayize\"))\n    print(strlen(\"olá\"))\n    let z = ffi.open(\"z\")?\n    let ver = z.fn(\"zlibVersion\", [], ffi.str)?\n    print(len(ver()) > 0)\n    let crc = z.fn(\"crc32\", [ffi.u64, ffi.str, ffi.u32], ffi.u64)?\n    print(crc(0, \"123456789\", 9))\n}\n",
+    );
+    // 3421780262 = 0xCBF43926, o valor de verificação do CRC-32.
+    assert!(ok && t == "5\n4\ntrue\n3421780262\n", "{t}");
+}
+
+#[test]
+fn a_flag_autoriza_um_ficheiro_solto_e_so_o_que_nomeia() {
+    let p = Proj::new("flag", "");
+    p.write("x.az", "import ffi\nfn main() {\n    let f = ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(f(-3))\n}\n");
+    let (ok, t) = p.az(&["run", "--allow-ffi=z,c", "x.az"]);
+    assert!(ok && t == "3\n", "{t}");
+    let (ok, t) = p.az(&["run", "--allow-ffi=z", "x.az"]);
+    assert!(!ok);
+    recusado(&t);
+    // Sem nomes, ou com `*`, não autoriza tudo: é um erro.
+    for f in ["--allow-ffi", "--allow-ffi=", "--allow-ffi=*"] {
+        let (ok, t) = p.az(&["run", f, "x.az"]);
+        assert!(!ok && t != "3\n", "{f}: {t}");
+    }
+}
+
+#[test]
+fn recusado_sem_autorizacao_e_o_construtor_nao_corre() {
+    let p = Proj::new("nega", "").com_lib();
+    let (_, t) = p.run(ABRE);
+    recusado(&t);
+    assert!(t.contains("allow = [\"./native/libt.so\"]"), "{t}");
+    assert!(!p.ctor().exists(), "a biblioteca foi carregada antes da verificação");
+    // Contraprova: autorizada, o construtor corre (o teste de cima vê mesmo o carregamento).
+    let (_, t) = p.az(&["run", "--allow-ffi=./native/libt.so"]);
+    assert!(t.contains("ABRIU"), "{t}");
+    assert!(p.ctor().exists());
+}
+
+#[test]
+fn analisar_nao_carrega() {
+    let p = Proj::new("check", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
+    p.write("main.az", ABRE);
+    for c in ["check", "fmt"] {
+        let (ok, t) = p.az(&[c]);
+        assert!(ok, "{c}: {t}");
+    }
+    assert!(!p.ctor().exists());
+}
+
+#[test]
+fn um_nome_nao_abre_ficheiros_da_pasta_nem_caminhos() {
+    let p = Proj::new("nome", "[ffi]\nallow = [\"t\", \"libt.so\", \"c\"]").com_lib();
+    for f in ["libt.so", "libt.dylib", "t"] {
+        std::fs::copy(p.dir.join("native/libt.so"), p.dir.join(f)).unwrap();
+    }
+    for n in ["t", "libt.so"] {
+        let (_, t) = p.run(&ABRE.replace("./native/libt.so", n));
+        assert!(t.contains("E0615: ffi") && t.contains("not found") && !t.contains("ABRIU"), "{n}: {t}");
+    }
+    for n in ["./t", "./libt.so", "./native/../libt.so"] {
+        let (_, t) = p.run(&ABRE.replace("./native/libt.so", n));
+        recusado(&t);
+    }
+    assert!(!p.ctor().exists());
+}
+
+#[test]
+fn uma_dependencia_pede_mas_nao_autoriza() {
+    let p = Proj::new("dep", "[dependencies]\nk = { path = \"k\" }").com_lib();
+    // A dependência até escreve `allow` para si própria: não pode contar.
+    p.write("k/Ayize.toml", "[package]\nname = \"k\"\nlib = \"k.az\"\n[ffi]\nneeds = [\"./native/libt.so\"]\nallow = [\"./native/libt.so\"]\n");
+    p.write("k/k.az", "import ffi\nfn abre() {\n    return ffi.open(\"./native/libt.so\")\n}\n");
+    let prog = "import k\nfn main() {\n    match k.abre() {\n        Ok(_) => print(\"ABRIU\")\n        Err(e) => print(e)\n    }\n}\n";
+    let (_, t) = p.run(prog);
+    recusado(&t);
+    assert!(t.contains("requested by package `k`"), "{t}");
+    assert!(!p.ctor().exists());
+    // `ayize update` mostra o pedido e não mexe no manifesto.
+    let antes = std::fs::read_to_string(p.dir.join("Ayize.toml")).unwrap();
+    let (ok, t) = p.az(&["update"]);
+    assert!(ok && t.contains("package `k` asks to load") && t.contains("allow = [\"./native/libt.so\"]"), "{t}");
+    assert_eq!(antes, std::fs::read_to_string(p.dir.join("Ayize.toml")).unwrap());
+    // `ayize add` também.
+    let q = Proj::new("dep-add", "");
+    let (ok, t) = q.az(&["add", "k", "--path", p.dir.join("k").to_str().unwrap()]);
+    assert!(ok && t.contains("package `k` asks to load"), "{t}");
+    // Autorizado pelo projecto: abre, e o aviso desaparece.
+    p.write("Ayize.toml", &format!("{antes}[ffi]\nallow = [\"./native/libt.so\"]\n"));
+    let (_, t) = p.run(prog);
+    assert!(t.contains("ABRIU"), "{t}");
+    let (_, t) = p.az(&["update"]);
+    assert!(!t.contains("asks to load"), "{t}");
+}
+
+#[test]
+fn nada_se_concede_de_dentro() {
+    let p = Proj::new("dentro", "").com_lib();
+    let (_, t) = p.run(
+        "import ffi\nimport os\nimport io\nfn tarefa(c) {\n    match ffi.open(\"./native/libt.so\") {\n        Ok(_) => c <- \"ABRIU\"\n        Err(e) => c <- e\n    }\n}\nfn main() {\n    os.set_env(\"AYIZE_ALLOW_FFI\", \"./native/libt.so\")\n    io.write(\"Ayize.toml\", \"[package]\\nname = \\\"app\\\"\\n[ffi]\\nallow = [\\\"./native/libt.so\\\"]\\n\")\n    let c = chan(1)\n    spawn tarefa(c)\n    print(<- c)\n}\n",
+    );
+    recusado(&t);
+    assert!(!p.ctor().exists());
+}
+
+#[test]
+fn autorizado_vale_em_spawn_e_parallel() {
+    let p = Proj::new("tarefas", "[ffi]\nallow = [\"c\"]");
+    let src = "import ffi\nimport parallel\nfn comprimento(s) {\n    return ffi.open(\"c\")?.fn(\"strlen\", [ffi.str], ffi.i64)?(s)\n}\nfn tarefa(c, s) {\n    c <- comprimento(s)\n}\nfn main() {\n    let c = chan(1)\n    spawn tarefa(c, \"abc\")\n    print(<- c)\n    print(parallel.map([\"a\", \"bb\", \"ccc\"], comprimento))\n    let direct = ffi.open(\"c\")?.fn(\"strlen\", [ffi.str], ffi.i64)?\n    print(parallel.map([\"a\", \"bb\"], direct))\n}\n";
+    let (ok, t) = p.run(src);
+    assert!(ok && t == "3\n[1, 2, 3]\n[1, 2]\n", "{t}");
+}
+
+#[test]
+fn chamadas_uma_a_uma_salvo_concurrent() {
+    let p = Proj::new("trinco", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
+    let prog = |opts: &str| {
+        format!("import ffi\nfn chama(c) {{\n    let l = ffi.open(\"./native/libt.so\"{opts})?\n    l.fn(\"lenta\", [], ffi.void)?()\n    c <- 1\n}}\nfn main() {{\n    let c = chan(4)\n    for _i in 0..4 {{\n        spawn chama(c)\n    }}\n    for _i in 0..4 {{\n        <- c\n    }}\n    print(ffi.open(\"./native/libt.so\")?.fn(\"pico\", [], ffi.i32)?())\n}}\n")
+    };
+    let (ok, t) = p.run(&prog(""));
+    assert!(ok && t == "1\n", "{t}");
+    // Com `concurrent` coincidem, mesmo com um só núcleo: as chamadas correm fora do escalonador.
+    let (ok, t) = p.run(&prog(", {\"concurrent\": true}"));
+    assert!(ok && t.trim().parse::<i32>().unwrap() > 1, "{t}");
+}
+
+#[test]
+fn conversoes_e_erros_do_programa() {
+    let p = Proj::new("conv", "[ffi]\nallow = [\"./native/libt.so\", \"c\"]").com_lib();
+    let (ok, t) = p.run(
+        "import ffi\nfn main() {\n    let l = ffi.open(\"./native/libt.so\")?\n    let m = l.fn(\"misto\", [ffi.i32, ffi.f64, ffi.u32, ffi.f32, ffi.i64, ffi.bool], ffi.f64)?\n    print(m(-1, 2.0, 3, 4.0, 5, true))\n    let ola = l.fn(\"ola\", [ffi.str], ffi.str)?\n    let a = ola(\"a\")\n    let b = ola(\"b\")\n    print(a, b)\n    print(ffi.open(\"c\")?.fn(\"getenv\", [ffi.str], ffi.str)?(\"NAO_EXISTE_NADA\"))\n    print(l.fn(\"nada\", [], ffi.void))\n}\n",
+    );
+    assert!(ok && t.starts_with("1054319.0\nola a ola b\nnil\n") && t.contains("E0615: ffi") && t.contains("no function `nada`"), "{t}");
+    for (chamada, codigo) in [
+        ("abs(3000000000)", "E0534"),
+        ("abs(1.5)", "E0531"),
+        ("abs()", "E0581"),
+        ("c.fn(\"abs\", [\"int\"], ffi.i32)", "E0534"),
+        ("c.fn(\"abs\", ffi.i32, ffi.i32)", "E0531"),
+        ("c.nada()", "E0542"),
+        ("ffi.open(1)", "E0531"),
+        ("ffi.open(\"c\", {\"x\": 1})", "E0534"),
+    ] {
+        let (ok, t) = p.run(&format!(
+            "import ffi\nfn main() {{\n    let c = ffi.open(\"c\")?\n    let abs = c.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(abs(1))\n    print({chamada})\n}}\n"
+        ));
+        assert!(!ok && t.contains(codigo), "{chamada}: {t}");
+    }
+}
+
+#[test]
+fn o_executavel_leva_a_lista_e_nao_a_alarga() {
+    let p = Proj::new("bundle", "[ffi]\nallow = [\"c\", \"./native/libt.so\"]").com_lib();
+    p.write("main.az", &ABRE.replace("fn main() {", "fn main() {\n    print(ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?(-7))\n    match ffi.open(\"z\") {\n        Ok(_) => print(\"MAL\")\n        Err(e) => print(e)\n    }"));
+    let (ok, t) = p.az(&["build"]);
+    assert!(ok, "{t}");
+    // Noutra pasta, com um `Ayize.toml` que autoriza mais: não conta.
+    let q = Proj::new("bundle-destino", "[ffi]\nallow = [\"z\"]");
+    std::fs::copy(p.dir.join("build/app"), q.dir.join("app")).unwrap();
+    std::fs::copy(p.dir.join("native/libt.so"), q.dir.join("native/libt.so")).unwrap();
+    let (ok, t) = q.cmd(&q.dir.join("app"), &[]);
+    assert!(ok && t.starts_with("7\n") && t.contains("build again") && !t.contains("MAL") && t.ends_with("ABRIU\n"), "{t}");
+}
+
+#[test]
+fn ayize_test_usa_a_mesma_lista() {
+    let p = Proj::new("test", "[ffi]\nallow = [\"c\"]");
+    p.write("t_test.az", "import ffi\nfn test_abs() {\n    let f = ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?\n    assert(f(-2) == 2)\n}\n");
+    let (ok, t) = p.az(&["test", "t_test.az"]);
+    assert!(ok, "{t}");
+}
+
+#[test]
+fn um_ffi_mal_escrito_e_erro_e_outro_defeito_nao_impede_correr() {
+    let p = Proj::new("mau", "[ffi]\nalow = [\"c\"]");
+    p.write("x.az", "fn main() {\n    print(1)\n}\n");
+    let (ok, t) = p.az(&["run", "x.az"]);
+    assert!(!ok && t.contains("unknown key `alow`"), "{t}");
+    p.write("Ayize.toml", "isto nao = = e toml");
+    let (ok, t) = p.az(&["run", "x.az"]);
+    assert!(ok && t == "1\n", "{t}");
+}

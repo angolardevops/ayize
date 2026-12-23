@@ -63,6 +63,10 @@ Não se declara nenhuma garantia formal; declara-se o que os testes demonstram.
 6. **Supply chain:** `cargo-deny` mantém-se; acrescentar hash de conteúdo aos pacotes `.az`
    ([LE-011](LE-011-gestor-de-pacotes.md)).
 7. **Nenhuma garantia formal** sem prova.
+8. **FFI** *(aprovado pelo mantenedor a 2026-12-23)*: um programa só carrega as bibliotecas nativas que quem o
+   corre autorizou, uma a uma, pelo nome. Uma dependência pede, não autoriza. As nove regras, e o que não
+   protegem, estão no [AEP-0037](../../aep/AEP-0037.md#regra-de-segurança). Não é uma *sandbox*. O `unsafe` do FFI
+   fica todo no crate `ayize-ffi`.
 
 ## Justificação
 
