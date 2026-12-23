@@ -622,8 +622,9 @@ noutra, ou é uma funcionalidade opcional que falta. Por baixo de cada `!` e `�
 ### `build`
 
 Constrói um executável **self-contained** em `./build/<name>`: embebe o programa,
-os módulos irmãos e as dependências resolvidas (lock + cache). O binário corre
-sem o código-fonte e sem a `ayize` instalada.
+os módulos irmãos e as dependências resolvidas (lock + cache), cada uma com os seus
+ficheiros internos. O binário corre sem o código-fonte e sem a `ayize` instalada, e os
+`import` resolvem-se como no `ayize run`.
 
 ```
 Usage: ayize build
