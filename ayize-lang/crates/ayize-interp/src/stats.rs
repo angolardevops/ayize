@@ -43,7 +43,7 @@ fn collect() -> Vec<Metric> {
 }
 
 /// O mapa de `runtime.stats()`.
-pub(crate) fn map() -> OrderedMap {
+pub(crate) fn map() -> OrderedMap<Value> {
     let mut out = OrderedMap::new();
     for m in collect() {
         let v = match m.value {
