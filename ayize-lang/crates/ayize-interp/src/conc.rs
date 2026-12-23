@@ -748,7 +748,7 @@ pub fn in_scheduler() -> bool {
 ///
 /// Compara também o corpo: a função de um módulo pode ter o mesmo nome que uma do programa, e a tarefa
 /// correria a outra.
-pub(crate) fn is_program_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
+pub(crate) fn is_top_level_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
     current_exec().is_some_and(|x| {
         x.program.functions.iter().rfind(|f| f.name == name).is_some_and(|f| Arc::ptr_eq(&f.body, body))
     })

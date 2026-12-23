@@ -200,7 +200,7 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
                 ));
             }
             if conc::in_scheduler() {
-                if !conc::is_program_fn(name, body) {
+                if !conc::is_top_level_fn(name, body) {
                     return Err(err(
                         Code::E0531,
                         format!(
