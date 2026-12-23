@@ -817,8 +817,9 @@ fn main() {
     print(t.wait())                 // Err(negativo: -2)
 }</code></pre>
 <p>O resultado é copiado, como uma mensagem num canal, e a <code>Task</code> não atravessa canais nem
-<code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa dá o aviso
-<code>W0008</code>, porque o erro da tarefa ficava por ver.</p>
+<code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa cala o erro da
+tarefa; o <code>ayize check</code> avisa (<code>W0008</code>) quando ele está no mesmo bloco que o
+<code>spawn</code>.</p>
 <p id="task-scope"><strong>Um grupo de tarefas que acaba junto.</strong> <code>task.scope(fn(s) { … })</code> só
 volta quando todas as tarefas criadas com <code>s.spawn(f, x)</code> acabaram. A primeira que falhar manda parar as
 outras e o próprio bloco, e o scope devolve esse erro. Com <code>timeout: secs</code>, o fim do prazo faz o

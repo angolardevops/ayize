@@ -41,6 +41,11 @@ fn main() {
     print(is_err((spawn divide(1, 0)).wait()))
     print(is_err((spawn devolve_funcao()).wait()))
 
+    // No fim de um ramo, o `spawn` é o valor dele.
+    let m = match 1 { 1 => spawn dobro(4) _ => nil }
+    let s = if m.done() { nil } else { spawn dobro(5) }
+    print(m.wait(), s.wait())
+
     let c = chan()
     let d = spawn dorme(c)
     print(<- c)
