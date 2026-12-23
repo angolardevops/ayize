@@ -87,6 +87,7 @@ define_codes! {
     (E0582, "`recv_ok` expects a channel argument"),
     (E0583, "one or more spawned tasks failed (unhandled error or internal panic)"),
     (E0584, "a test left containers alive in reference cycles: unreachable, freed only by the cycle collector (`ayize test --leaks`)"),
+    (E0585, "memory limit exceeded (`AYIZE_MEMLIMIT`)"),
     (E0586, "the task was cancelled (`t.cancel()`, or its `task.scope` stopped)"),
     (E0587, "the `task.scope` deadline was exceeded"),
     (E0588, "regex: match step budget exhausted (a pattern that re-scans the text quadratically)"),
