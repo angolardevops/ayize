@@ -1316,6 +1316,7 @@ fn time_module() -> Value {
     items.insert("unix_millis".to_string(), Value::NativeFn(time_unix_millis));
     items.insert("sleep".to_string(), Value::NativeFn(time_sleep));
     items.insert("after".to_string(), Value::NativeFn(time_after));
+    items.insert("tick".to_string(), Value::NativeFn(time_tick));
     items.insert("civil".to_string(), Value::NativeFn(time_civil));
     items.insert("timestamp".to_string(), Value::NativeFn(time_timestamp));
     items.insert("iso8601".to_string(), Value::NativeFn(time_iso8601));
@@ -1350,19 +1351,31 @@ fn time_sleep(args: &[Value]) -> Result<Value, String> {
 /// `time.after(secs)` → canal que recebe, uma vez, os segundos que passaram (ver
 /// [`crate::conc::time_after`]). `secs` é um número >= 0 (como no `time.sleep`) ou um `Duration`.
 fn time_after(args: &[Value]) -> Result<Value, String> {
-    let after = match args.first() {
+    crate::conc::time_after(timer_secs(args, "after")?)
+}
+/// `time.tick(secs)` → canal que recebe de `secs` em `secs` (ver [`crate::conc::time_tick`]).
+fn time_tick(args: &[Value]) -> Result<Value, String> {
+    let every = timer_secs(args, "tick")?;
+    // Zero ocupava a thread dos temporizadores sem parar.
+    if every < std::time::Duration::from_millis(1) {
+        return Err(crate::codes::err(Code::E0534, "time.tick: the interval must be at least 1 ms"));
+    }
+    crate::conc::time_tick(every)
+}
+/// O intervalo de um temporizador: segundos >= 0, ou um `Duration`.
+fn timer_secs(args: &[Value], who: &str) -> Result<std::time::Duration, String> {
+    Ok(match args.first() {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "Duration" => {
-            data.downcast_ref::<ayize_stdlib::time::Duration>().map(|d| d.as_std()).ok_or_else(|| crate::codes::err(Code::E0531, "time.after: corrupt Duration"))?
+            data.downcast_ref::<ayize_stdlib::time::Duration>().map(|d| d.as_std()).ok_or_else(|| crate::codes::err(Code::E0531, format!("time.{who}: corrupt Duration")))?
         }
         _ => {
-            let secs = as_float(args, 0, "after")?;
+            let secs = as_float(args, 0, who)?;
             if !secs.is_finite() || secs < 0.0 {
-                return Err(crate::codes::err(Code::E0534, format!("time.after: seconds must be a finite number >= 0, got {secs}")));
+                return Err(crate::codes::err(Code::E0534, format!("time.{who}: seconds must be a finite number >= 0, got {secs}")));
             }
             std::time::Duration::from_secs_f64(secs.min(1e9))
         }
-    };
-    crate::conc::time_after(after)
+    })
 }
 fn time_civil(args: &[Value]) -> Result<Value, String> {
     let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "civil expects a unix timestamp"))?, "civil")?;

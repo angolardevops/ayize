@@ -519,6 +519,14 @@ pub fn time_after(after: std::time::Duration) -> Result<Value, String> {
     Ok(Value::Channel(ch))
 }
 
+/// `time.tick(secs)`: um canal (capacidade 1) que recebe de `every` em `every` os segundos desde a
+/// criação. Pára quando o programa o fecha ou deixa de o referir.
+pub fn time_tick(every: std::time::Duration) -> Result<Value, String> {
+    let (sched, ch) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(1)))?;
+    sched.add_timer(every, ch.clone(), crate::sched::TimerAction::Tick { start: std::time::Instant::now(), every })?;
+    Ok(Value::Channel(ch))
+}
+
 /// `ctx.done()`: um canal que FECHA quando o contexto termina — por `cancel()` (de qualquer
 /// cópia, em qualquer tarefa) ou pelo prazo. É sempre o mesmo canal para o mesmo contexto,
 /// como no Go: um `select` num ciclo não cria (nem acumula) um canal por volta.
