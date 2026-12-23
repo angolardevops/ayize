@@ -1025,6 +1025,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         // `<- c[0]` (= `<- (c[0])`) e `(<- c) * 2` virava `<- c * 2` (auditoria 2026-12).
         Expr::Recv(e) => paren_prefix(format!("<- {}", fmt_expr(e, 13)), min_bp),
         Expr::Go(e) => paren_prefix(format!("spawn go {}", fmt_expr(e, 13)), min_bp),
+        Expr::Spawn(e) => paren_prefix(format!("spawn {}", fmt_expr(e, 13)), min_bp),
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             let kw = if matches!(e, Expr::Train { .. }) { "train" } else { "finetune" };
             let fields: Vec<String> = config.iter()

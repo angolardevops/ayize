@@ -282,6 +282,12 @@ nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a r
 # ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
 # ✓ C linker: cc (Apple clang version 21.0.0)
 ayize build --native fib.az -o fib && ./fib</code></pre>
+<p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
+macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
+<code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
+<pre><code class="shell">ayize build --native fib.az -o a
+ayize build --native fib.az -o b
+cmp a b    # sem saída: são iguais</code></pre>
 
 <h3 id="profile">Onde o programa gasta o tempo</h3>
 <p><code>ayize run --profile</code> corre o programa no interpretador e, no fim, escreve
@@ -800,7 +806,8 @@ fn main() {
 partilhada — <em>"share by communicating"</em>.</p>
 <ul>
   <li><code>chan()</code> / <code>chan(n)</code> — cria um canal (opcionalmente com buffer).</li>
-  <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente.</li>
+  <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente. Guardado numa variável,
+  dá uma <code>Task</code> para <a href="#spawn-task">esperar pelo resultado</a>.</li>
   <li><code>c &lt;- v</code> — envia; <code>&lt;- c</code> — recebe; <code>close(c)</code> — fecha
   (fechar duas vezes é <code>E0565</code>, como o pânico do Go).</li>
   <li><code>for v in c</code> — itera o canal como um stream, até fechar.</li>
@@ -820,10 +827,33 @@ fn main() {
     for v in c { soma += v }       // stream até fechar
     print(soma)                     // 30
 }</code></pre>
+<p id="spawn-task"><strong>Esperar pelo resultado.</strong> <code>let t = spawn f(x)</code> guarda a tarefa.
+<code>t.wait()</code> espera que ela acabe e devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>;
+<code>t.done()</code> diz se já acabou, sem esperar. Se <code>f</code> já devolve um <code>Result</code>,
+<code>wait</code> dá esse mesmo:</p>
+<pre><code>fn busca(n) {
+    if n &lt; 0 { return Err("negativo: ${n}") }
+    return Ok(n * 10)
+}
+fn soma() {
+    let a = spawn busca(1)
+    let b = spawn busca(2)
+    return Ok(a.wait()? + b.wait()?)
+}
+fn main() {
+    print(soma())                   // Ok(30)
+    let t = spawn busca(-2)
+    print(t.wait())                 // Err(negativo: -2)
+}</code></pre>
+<p>O resultado é copiado, como uma mensagem num canal, e a <code>Task</code> não atravessa canais nem
+<code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa cala o erro da
+tarefa; o <code>ayize check</code> avisa (<code>W0008</code>) quando ele está no mesmo bloco que o
+<code>spawn</code>.</p>
 <p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
 termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
-<code>E0583</code>. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
+<code>E0583</code>. O mesmo acontece ao erro de uma <code>Task</code> por que ninguém esperou, quando ela
+deixa de ser usada. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
 simplesmente abandonada (como uma goroutine no Go) e não conta como falha.</p>
 <p class="note"><strong>Quando <code>main</code> termina, o programa termina</strong> — as tarefas
 ainda vivas são abandonadas, mesmo que estejam num laço infinito. O escalonador é cooperativo mas
@@ -920,7 +950,8 @@ fn main() {
 }</code></pre>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
-devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. A comunicação faz-se por
+devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. Este <code>wait</code>
+devolve o valor sem o <code>Ok</code>, e propaga o erro. A comunicação faz-se por
 <code>queue</code> (que aceita os mesmos operadores de um canal):</p>
 <pre><code>fn fib(n) {
     if n &lt; 2 { return n }
@@ -1731,6 +1762,7 @@ preenchidos com <code>null</code> <em>e</em> campos a mais são truncados.</p>
   <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação / junção / ordenação / long→wide</td></tr>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>agregações globais skip-null (std/var amostrais, ÷N-1)</td></tr>
   <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>tratamento de nulos / ponte para o mundo numérico</td></tr>
+  <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>dados repartidos por vários processos (ver <a href="#frame-dist">Frame distribuído</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
 </table>
 <p><strong>Chaves de junção/agrupamento:</strong> <code>join</code>, <code>group_by</code> e
@@ -2079,6 +2111,47 @@ fn main() {
 <code>all_reduce("mean")</code> combina-os, e todos aplicam o mesmo passo do otimizador — o
 resultado é idêntico ao treino full-batch (propriedade testada).</p>
 
+<h4 class="sub" id="frame-dist">Frame distribuído</h4>
+<p>O mesmo programa corre em vários processos, cada um com o seu número (<em>rank</em>) e a sua parte
+das linhas. Um <code>group_by</code> local só está certo se todas as linhas de uma chave estiverem no
+mesmo processo: é o que o <code>shuffle</code> garante. Arranca-se um processo por rank:
+<code>RANK=0 WORLD=2 ayize run somas.az</code> e <code>RANK=1 WORLD=2 ayize run somas.az</code>.</p>
+<pre><code>import data
+import dist
+import os
+
+fn main() {
+    let rank = os.env("RANK").to_int()?
+    let world = os.env("WORLD").to_int()?
+    let t = dist.tcp(rank, world, "127.0.0.1:7000")
+    let vendas = data.from_cols({
+        "user": ["ana", "rui", "ana", "eva"],
+        "valor": [10, 20, 30, 40],
+    }).shard(rank, world)
+
+    let somas = vendas
+        .shuffle(by: ["user"], transport: t)      // cada user fica num só rank
+        .group_by(["user"], {"valor": "sum"})
+    let tudo = somas.gather(root: 0, transport: t)
+    if tudo != nil { print(tudo.sort("user").to_csv()) }   // só no rank 0
+}</code></pre>
+<table>
+  <tr><th>Método de <code>Frame</code></th><th>Descrição</th></tr>
+  <tr><td><code>shuffle(by, transport)</code></td><td>reparte as linhas: as que têm a mesma chave ficam no mesmo rank</td></tr>
+  <tr><td><code>group_by_dist(keys, aggs, transport)</code></td><td><code>shuffle</code> e <code>group_by</code></td></tr>
+  <tr><td><code>join_dist(other, on, how, transport)</code></td><td><code>shuffle</code> dos dois lados e <code>join</code></td></tr>
+  <tr><td><code>gather(root, transport)</code></td><td>junta tudo no rank <code>root</code>; os outros recebem <code>nil</code></td></tr>
+  <tr><td><code>all_gather(transport)</code></td><td>junta tudo em todos os ranks</td></tr>
+</table>
+<p>Todos os ranks têm de fazer as mesmas chamadas, com os mesmos argumentos e pela mesma ordem. Se um
+falhar, todos recebem um erro (<code>E0537</code> nos outros); não há nova tentativa. Um rank que chegue à
+operação mais de 60 s depois dos outros também a faz falhar.</p>
+<p class="note"><strong>Limites:</strong> os dados passam todos pela memória do rank 0, que tem de
+aguentar o conjunto inteiro; até 64 ranks e 2 GiB de um rank para outro. Todas as linhas de uma chave
+ficam num rank, por isso uma chave muito frequente desequilibra o trabalho. A ligação não tem
+autenticação nem cifra: usa-a só numa rede de confiança. O <code>dist.mpi</code> ainda não suporta
+estes métodos.</p>
+
 <!-- ───── serve ───── -->
 <h3 id="serve" class="mod-h">serve <span class="badge">IA</span></h3>
 <p>Monta um <strong>descritor</strong> de servidor <strong>compatível com OpenAI</strong>
@@ -2156,7 +2229,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto</td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -2856,8 +2929,35 @@ até ao fim do processo).</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>runtime.gc() -&gt; int</code></td><td>recolhe agora os ciclos inalcançáveis da tarefa actual; devolve quantos contentores (listas, mapas, conjuntos, structs, escopos, <code>deque</code>, <code>heap</code>) libertou. Com <code>AYIZE_GC=0</code> devolve 0</td></tr>
-  <tr><td><code>runtime.stats() -&gt; map</code></td><td><code>live_bytes</code> e <code>peak_bytes</code>: os bytes vivos agora e o máximo desde o arranque, no processo inteiro (<code>nil</code> se o binário não conta bytes, p.ex. a Ayize embebida noutro programa Rust); <code>gc_runs</code> e <code>gc_freed</code>: as recolhas desta tarefa e os contentores que libertaram</td></tr>
+  <tr><td><code>runtime.stats() -&gt; map</code></td><td>as métricas do processo inteiro, com as chaves da tabela abaixo</td></tr>
+  <tr><td><code>runtime.prometheus() -&gt; string</code></td><td>as mesmas métricas no formato de texto do Prometheus</td></tr>
 </table>
+<table>
+  <tr><th>Chave</th><th>No Prometheus</th><th>Significado</th></tr>
+  <tr><td><code>tasks_live</code></td><td><code>ayize_tasks_live</code></td><td>tarefas que ainda não acabaram, com a <code>main</code></td></tr>
+  <tr><td><code>tasks_spawned</code></td><td><code>ayize_tasks_spawned_total</code></td><td>tarefas criadas desde o arranque (<code>spawn</code> e as ligações do <code>http.serve</code>)</td></tr>
+  <tr><td><code>switches</code></td><td><code>ayize_task_switches_total</code></td><td>vezes que uma tarefa à espera recebeu a vez de correr</td></tr>
+  <tr><td><code>cpu_seconds</code></td><td><code>process_cpu_seconds_total</code></td><td>CPU gasto pelo processo, utilizador e sistema (<code>nil</code> no Windows)</td></tr>
+  <tr><td><code>live_bytes</code></td><td><code>ayize_live_bytes</code></td><td>bytes alocados agora</td></tr>
+  <tr><td><code>peak_bytes</code></td><td><code>ayize_peak_bytes</code></td><td>o máximo de bytes alocados desde o arranque</td></tr>
+  <tr><td><code>gc_runs</code></td><td><code>ayize_gc_runs_total</code></td><td>recolhas do colector de ciclos</td></tr>
+  <tr><td><code>gc_freed</code></td><td><code>ayize_gc_freed_total</code></td><td>contentores que o colector libertou</td></tr>
+</table>
+<p>O que não se consegue medir vem a <code>nil</code> no mapa e não aparece no texto: as chaves das
+tarefas dentro de um worker de <code>parallel.map</code>, e os bytes quando a Ayize está embebida noutro
+programa Rust. A stdlib não abre portas sozinha; para o Prometheus ler as métricas, serve-as numa
+rota tua:</p>
+<pre><code>import http
+import runtime
+
+fn app(req) {
+    if req["path"] == "/metrics" { return runtime.prometheus() }
+    return "olá"
+}
+
+fn main() {
+    http.serve("127.0.0.1:8080", app)?      // curl http://127.0.0.1:8080/metrics
+}</code></pre>
 <p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
 contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha
 teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua imediata e

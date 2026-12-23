@@ -690,6 +690,17 @@ ayize build --native: native build: this program uses features outside the compi
 
 Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
 
+**Builds reprodutíveis.** O mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta de
+trabalho, o nome em `-o`, a pasta temporária ou a pasta onde o `ayize` está instalado. A garantia
+vale para o mesmo `ayize` (com as suas staticlibs), o mesmo linker C e, em macOS, o mesmo SDK: o
+linker faz parte do resultado.
+
+```console
+$ ayize build --native fib.az -o a
+$ ayize build --native fib.az -o b
+$ cmp a b    # sem saída: são iguais
+```
+
 **Numa máquina sem o checkout.** O `--native` precisa de duas coisas fora do programa: um
 `ayize` com o backend LLVM (feature `jit`) e as staticlibs do runtime (`libayize_rt.a`,
 `libayize_rt_std.a`). A instalação feita por `tools/release/install-native.sh` traz as duas:

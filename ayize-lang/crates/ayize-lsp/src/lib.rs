@@ -169,7 +169,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
             collect_uses_expr(model, out);
             collect_uses_expr(input, out);
         }
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) | Expr::Spawn(expr) => {
             collect_uses_expr(expr, out)
         }
         Expr::Binary { left, right, .. } => {

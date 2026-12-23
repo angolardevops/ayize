@@ -644,7 +644,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
                 w(c);
             }
         }
-        Expr::Recv(x) | Expr::Go(x) => w(x),
+        Expr::Recv(x) | Expr::Go(x) | Expr::Spawn(x) => w(x),
         Expr::If { cond, then_block, else_block } => {
             walk_expr(cond, out);
             walk_block(then_block, out);

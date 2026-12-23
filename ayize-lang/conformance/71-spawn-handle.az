@@ -1,0 +1,53 @@
+// `let t = spawn f(x)`: esperar por uma tarefa e receber o resultado (AEP-0030 F1).
+import time
+
+fn dobro(x) { return x * 2 }
+
+fn busca(x) {
+    if x < 0 { return Err("negativo: ${x}") }
+    return Ok(x + 1)
+}
+
+fn divide(a, b) { return a / b }
+
+fn devolve_funcao() { return fn() => 1 }
+
+fn dorme(c) {
+    time.sleep(0.01)
+    c <- "a meio"
+    return "acordou"
+}
+
+fn soma(x, y) {
+    let a = spawn busca(x)
+    let b = spawn busca(y)
+    return Ok(a.wait()? + b.wait()?)
+}
+
+fn main() {
+    let t = spawn dobro(21)
+    print(t.done())
+    print(t.wait())
+    print(t.wait(), t.done())       // o resultado fica
+
+    let ts = [1, 2, 3].map(fn(i) => spawn dobro(i))
+    print(ts.map(fn(x) => x.wait()?))
+
+    print(soma(1, 2))
+    print(soma(1, -5))
+
+    // Um erro na tarefa, ou um resultado que não atravessa, é um `Err`.
+    print((spawn divide(6, 3)).wait())
+    print(is_err((spawn divide(1, 0)).wait()))
+    print(is_err((spawn devolve_funcao()).wait()))
+
+    // No fim de um ramo, o `spawn` é o valor dele.
+    let m = match 1 { 1 => spawn dobro(4) _ => nil }
+    let s = if m.done() { nil } else { spawn dobro(5) }
+    print(m.wait(), s.wait())
+
+    let c = chan()
+    let d = spawn dorme(c)
+    print(<- c)
+    print(d.wait())
+}

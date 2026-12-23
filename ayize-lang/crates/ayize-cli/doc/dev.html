@@ -424,12 +424,15 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <li><strong>Registo por thread do SO</strong> (o <code>Rc</code> não atravessa threads). As tarefas
   na mesma thread seguram os seus valores pela stack: contam como externos.</li>
   <li><strong><code>ayize test --leaks</code>:</strong> <code>gc::count_leaks</code> recolhe antes e
-  depois de cada teste e conta o que <code>gc_freed</code> subiu; <code>lib::with_leak_check</code>
+  depois de cada teste e conta os contentores que a tarefa libertou; <code>lib::with_leak_check</code>
   converte isso em E0584 nos dois estilos de teste (<code>fn test_*</code> e <code>test.it</code>).</li>
   <li><strong>Bytes vivos:</strong> <code>ayize-interp/src/mem.rs</code> é um alocador global que
   conta (<code>Counting</code>); o <code>main.rs</code> do <code>ayize-cli</code> instala-o e chama
   <code>mem::mark_installed()</code>. Alimenta <code>live_bytes</code>/<code>peak_bytes</code> de
   <code>runtime.stats()</code> e será a base do <code>AYIZE_MEMLIMIT</code> (F4).</li>
+  <li><strong>Métricas:</strong> <code>ayize-interp/src/stats.rs</code> define cada métrica uma vez, para
+  <code>runtime.stats()</code> e <code>runtime.prometheus()</code>. São do processo inteiro: as do colector
+  somam-se em <code>gc::totals()</code> e as das tarefas vêm de <code>Scheduler::counts()</code>.</li>
   <li>Testes: <code>gc::tests</code> (stress de grafos aleatórios),
   <code>ayize-interp/tests/gc_cycles.rs</code> (bytes vivos por iteração, com um alocador contador) e
   <code>ayize-cli/tests/test_leaks.rs</code>.</li>
@@ -1390,7 +1393,7 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
 </table>
 
 <footer>
-  Ayize · documentação de desenvolvimento · v0.52.0 · servida por <code>ayize serve dev</code>.
+  Ayize · documentação de desenvolvimento · v0.53.0 · servida por <code>ayize serve dev</code>.
   Use <strong>⚡ .az</strong> para ver os exemplos Ayize lado a lado com o código Rust.
   Código canónico sempre nos crates — esta doc embebe os excertos pedagógicos chave.
 </footer>

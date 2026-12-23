@@ -54,7 +54,7 @@ use crate::value::{OrderedMap, OrderedSet, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 type ListRc = Rc<RefCell<Vec<Value>>>;
 type SetRc = Rc<RefCell<OrderedSet>>;
@@ -441,6 +441,16 @@ struct Registry {
     threshold: usize,
 }
 
+/// Recolhas e contentores libertados no processo inteiro. O [`GcStats`] é de uma tarefa, e o
+/// `runtime.stats()` tem de contar todas.
+static TOTAL_RUNS: AtomicU64 = AtomicU64::new(0);
+static TOTAL_FREED: AtomicU64 = AtomicU64::new(0);
+
+/// `(recolhas, contentores libertados)` por todas as tarefas desde o arranque.
+pub(crate) fn totals() -> (u64, u64) {
+    (TOTAL_RUNS.load(Ordering::Relaxed), TOTAL_FREED.load(Ordering::Relaxed))
+}
+
 /// Estatísticas acumuladas desta tarefa (para `runtime.gc_stats()` e para os testes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GcStats {
@@ -705,6 +715,8 @@ pub fn collect() -> usize {
     drop(trash);
     drop(nodes);
 
+    TOTAL_RUNS.fetch_add(1, Ordering::Relaxed);
+    TOTAL_FREED.fetch_add(freed as u64, Ordering::Relaxed);
     let ns = t0.elapsed().as_nanos() as u64;
     with_state(|g| {
         if g.pauses.len() < MAX_PAUSES {

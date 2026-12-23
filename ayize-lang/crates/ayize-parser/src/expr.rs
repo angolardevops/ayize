@@ -332,19 +332,15 @@ impl Parser {
             }
             // `<- c` — recebe de um canal (prefixo, liga forte ao operando).
             Some(Token::ChanOp) => Ok(Expr::Recv(Box::new(self.parse_expr(13)?))),
-            // `spawn go <chamada>` — tarefa paralela (M:N). `spawn` sozinho é statement;
-            // só `spawn go` é expressão (produz uma `Task`). Liga forte ao operando.
+            // `spawn go <chamada>` — tarefa paralela (M:N); `spawn <chamada>` — tarefa
+            // cooperativa. As duas produzem uma `Task`. Ligam forte ao operando.
             Some(Token::Spawn) => {
-                match self.advance() {
-                    Some(Token::Ident(g)) if g == "go" => {}
-                    other => {
-                        return Err(self.error(&format!(
-                            "expected `go` after `spawn` in expression position, found {:?}",
-                            other
-                        )))
-                    }
+                if matches!(self.peek(), Some(Token::Ident(g)) if g == "go") {
+                    self.advance();
+                    Ok(Expr::Go(Box::new(self.parse_expr(13)?)))
+                } else {
+                    Ok(Expr::Spawn(Box::new(self.parse_expr(13)?)))
                 }
-                Ok(Expr::Go(Box::new(self.parse_expr(13)?)))
             }
             // ── Expressões AI-nativas ─────────────────────────────────────────
             // `train <model> { field: expr, ... }` — treino de raiz.
