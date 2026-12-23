@@ -372,7 +372,7 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0005` | auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`) | remove a atribuição, ou corrige o lado direito |
 | `W0006` | comparação redundante de um valor consigo próprio (`e == e` é sempre verdadeiro; `e != e` sempre falso; etc.) | compara valores diferentes, ou remove a comparação |
 | `W0007` | braço de `match` inalcançável (depois de um curinga `_`/ligação, ou literal duplicado) | remove o braço, ou reordena os braços |
-| `W0008` | resultado `Result` de uma função do utilizador é ignorado (analogia ao errcheck do Go) | trata-o, liga-o (`let r = f()`), usa `?`, ou descarta com `_ = f()` |
+| `W0008` | resultado `Result` de uma função do utilizador, ou do `task.guard`, é ignorado (analogia ao errcheck do Go) | trata-o, liga-o (`let r = f()`), usa `?`, ou descarta com `_ = f()` |
 | `W0009` | variável declarada `mut` mas nunca re-atribuída — em Ayize a mutação de contentores (`xs.push(..)`, `m[k] = v`) passa por `Rc<RefCell>` e **não** exige `mut`; só a re-atribuição da ligação (`x = ..`) o exige | troca `let mut x` por `let x` |
 | `W0010` | divisão ou módulo por zero literal (`a / 0`, `a % 0`, `a / 0.0`) — falha sempre em runtime (`E0501`) | corrige o divisor, ou trata o zero antes da operação |
 | `W0011` | condição constante (`if true`/`if false`, `while false`) — ramo redundante ou ciclo morto (`while true` é o ciclo infinito idiomático e **não** dispara) | remove o `if`/ciclo, ou usa uma condição real |
@@ -464,7 +464,8 @@ $ ayize lint deadarm.az
 
 `W0008` — `Result` ignorado (errcheck): só dispara em chamadas a funções **do
 utilizador** anotadas `-> Result<...>` cujo valor é descartado em posição de
-statement. Chamadas de stdlib (sem anotação visível) nunca disparam — conservador.
+statement. Chamadas de stdlib (sem anotação visível) não disparam — conservador —,
+excepto o `task.guard`: largar o resultado dele calava um erro de execução.
 
 ```ayize
 fn save(n) -> Result<int, string> { return Ok(n) }

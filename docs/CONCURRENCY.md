@@ -16,6 +16,7 @@ correm com `ayize run`.
 - [Os primitivos](#os-primitivos)
 - [`spawn`: concorrência cooperativa determinista](#spawn-concorrência-cooperativa-determinista)
 - [`task.scope`: um grupo de tarefas que acaba junto](#taskscope-um-grupo-de-tarefas-que-acaba-junto)
+- [`task.guard`: um erro que não acaba com a tarefa](#taskguard-um-erro-que-não-acaba-com-a-tarefa)
 - [`select`: esperar pelo primeiro canal pronto](#select-esperar-pelo-primeiro-canal-pronto)
 - [`spawn go`: paralelismo real M:N](#spawn-go-paralelismo-real-mn)
 - [A `queue`: a mesma superfície, backend paralelo](#a-queue-a-mesma-superfície-backend-paralelo)
@@ -123,6 +124,49 @@ fn main() {
 `t.cancel()` pára uma só tarefa. Parar é um pedido: a tarefa recebe um erro no próximo canal, `select`, `wait`,
 `queue` ou `time.sleep`, e os `defer` correm. O I/O de rede e de ficheiros, o `os.exec` e uma computação nativa
 longa não param a meio.
+
+## `task.guard`: um erro que não acaba com a tarefa
+
+Uma tarefa que guarda estado perde-o se tiver um erro de execução. `task.guard(fn() { ... })` corre a função
+nessa mesma tarefa e devolve um `Err` em vez de a terminar:
+
+```ayize
+import task
+
+fn dona(entrada, saida) {
+    let estado = {"n": 0}
+    for m in entrada {
+        let r = task.guard(fn() {
+            let n = estado["n"] + m
+            let r = 10 / (n - 3)
+            estado["n"] = n                 // só muda depois de tudo ter corrido bem
+            return r
+        })
+        saida <- r.is_ok()
+    }
+    saida <- estado["n"]
+}
+
+fn main() {
+    let entrada = chan(1)
+    let saida = chan(1)
+    spawn dona(entrada, saida)
+    for m in [1, 2, 4] {
+        entrada <- m
+        print(<- saida)              // true, false (divisão por zero), true
+    }
+    close(entrada)
+    print(<- saida)                  // 5
+}
+```
+
+O resultado segue a regra do `t.wait()`, e o texto do erro é o mesmo. **Nada é desfeito:** o que a função
+mudou antes do erro fica mudado, por isso calcula primeiro e escreve no fim. Uma paragem (`t.cancel()`, ou o
+prazo de um `task.scope`) e um deadlock não são contidos.
+
+Para um erro que esperas, usa `Result` e `?`. O `task.guard` é para isolar um *bug*: numa tarefa que tem de
+continuar viva, ou numa biblioteca que corre código de quem a usa. Se a tarefa não tem estado, `spawn` +
+`wait` chega.
 
 ## `select`: esperar pelo primeiro canal pronto
 

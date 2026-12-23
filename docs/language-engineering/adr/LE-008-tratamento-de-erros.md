@@ -52,6 +52,8 @@ objectivo.
    interpretador (contrato do AEP-5).
 6. **Diagnósticos:** "did-you-mean" para nomes desconhecidos (distância de edição) e span em
    todos os diagnósticos (W0010 e E0560 hoje não têm).
+7. **Fronteira explícita** (acrescentado a 2026-12-23, com a [AEP-0042](../../aep/AEP-0042.md)): um erro de execução pode ser convertido em `Result` com `task.guard`, para isolar uma falha. Não
+   substitui o `Result` para erros esperados, e continua a não haver excepções.
 
 ## Justificação
 
