@@ -574,6 +574,9 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
 /// o que não compila vira `Dynamic`, registado na MIR — a decisão é localizada.
 pub fn lower_to_mir(prog: &Program) -> MirProgram {
     let mut out = MirProgram::default();
+    // Os factos de tipo certos do typeck (AEP-0039 F4): o retorno inferido das funções sem
+    // anotação e o tipo de cada `let` certo. Ver `ayize_typeck::table`.
+    let table = ayize_typeck::type_table(prog);
 
     // 0) regista os structs. Cada campo guarda o seu tipo MIR DECLARADO:
     //    - se TODOS os campos forem escalares (int/float/bool) → caminho RÁPIDO (agregado escalar
@@ -647,7 +650,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     for f in &prog.functions {
         let idx = out.func_idx.len() as u32;
         out.func_idx.insert(f.name.clone(), idx);
-        sigs.push(fn_signature(&struct_idx, f, None));
+        sigs.push(fn_signature(&struct_idx, f, None, table.fn_ret.get(&f.name)));
     }
     // A união dos métodos: os inline de cada `type` + os de cada bloco `impl`
     // (paridade com o env do interpretador, onde os `impl` são registados DEPOIS
@@ -695,7 +698,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
         sigs.push(if name.contains(".@") || generic_methods.contains(name) {
             (vec![Ty::Unsupported], Ty::Unsupported)
         } else {
-            fn_signature(&struct_idx, m, *self_ty)
+            fn_signature(&struct_idx, m, *self_ty, None)
         });
     }
 
@@ -717,7 +720,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     for (name, m, _) in &methods {
         params.insert(name.clone(), m.params.iter().map(|p| p.name.clone()).collect());
     }
-    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params });
+    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params, table, divergences: Vec::new() });
     for f in &prog.functions {
         let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
@@ -733,9 +736,11 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     // 3) anexa as funções içadas (lambda-lifted), por ordem de índice. `out.functions.len()` é
     //    agora exactamente `base`, por isso os índices `base + i` que o lowering atribuiu batem.
     debug_assert_eq!(out.functions.len() as u32, base);
-    for mf in lifted.into_inner().funcs {
+    let acc = lifted.into_inner();
+    for mf in acc.funcs {
         out.functions.push(mf);
     }
+    out.type_divergences = acc.divergences;
 
     out
 }
@@ -746,6 +751,7 @@ fn fn_signature(
     struct_idx: &HashMap<String, u32>,
     f: &Function,
     self_ty: Option<u32>,
+    inferred: Option<&ayize_typeck::Ty>,
 ) -> (Vec<Ty>, Ty) {
     // Genéricos (`fn f<T>`): apagados só no interpretador — o backend nativo não os
     // monomorfiza, por isso a assinatura é envenenada (fallback; `build --native` recusa).
@@ -779,6 +785,10 @@ fn fn_signature(
         // sempre um Result. Inferimos `Dynamic` para que `Ret(Result)` tipe e o `?` possa
         // propagar. (Verificado ANTES do default I64 para não divergir.)
         None if body_returns_result(&f.body) => Ty::Dynamic,
+        // O typeck provou o tipo de todos os `return` (AEP-0039 F4): um primitivo em vez do
+        // `AyValue`. Se o lowering de algum `return` der outro tipo, o `Stmt::Return` envenena
+        // (fallback), por isso uma tabela errada custa cobertura, nunca código errado.
+        None if inferred.and_then(mir_prim).is_some() => inferred.and_then(mir_prim).unwrap_or(Ty::Dynamic),
         // Uma função SEM anotação de retorno que devolve um valor é dinâmica no interpretador
         // (devolve o que calcular — int, float, enum, …). Modelamo-la como `Dynamic` (`AyValue`):
         // o `Stmt::Return` boxa o valor tipado, e o chamador desboxa/reboxa conforme o contexto.
@@ -891,6 +901,21 @@ struct LiftAccum {
     /// Os nomes dos parâmetros de cada função de topo e de cada método `"Tipo.metodo"` (o 1º é o
     /// `self`). Só-lido; usado por `named_call_args`.
     params: HashMap<String, Vec<String>>,
+    /// A side-table de tipos do typeck (AEP-0039 F4). Só-lida.
+    table: ayize_typeck::TypeTable,
+    /// Os `let` em que o tipo do lowering contradiz o da tabela (ver `Stmt::Let`).
+    divergences: Vec<String>,
+}
+
+/// O tipo MIR de um primitivo da side-table.
+fn mir_prim(t: &ayize_typeck::Ty) -> Option<Ty> {
+    match t {
+        ayize_typeck::Ty::Int => Some(Ty::I64),
+        ayize_typeck::Ty::Float => Some(Ty::F64),
+        ayize_typeck::Ty::Bool => Some(Ty::Bool),
+        ayize_typeck::Ty::Str => Some(Ty::Str),
+        _ => None,
+    }
 }
 
 /// O contexto de lowering de UMA função.
@@ -931,6 +956,8 @@ struct Ctx<'a> {
     /// ser boxado por cópia (`StructBoxDyn`): se for mutado por campo, a cópia divergiria do
     /// interpretador (semântica de referência) → fallback. (Os de heap são refcontados — partilham.)
     field_mutated: std::collections::HashSet<String>,
+    /// O span (bytes) do statement a baixar: a chave da side-table de tipos.
+    span: (usize, usize),
 }
 
 /// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
@@ -1089,7 +1116,8 @@ fn lower_function(
     f: &Function,
     self_ty: Option<u32>,
 ) -> MirFunction {
-    let (params, ret) = fn_signature(struct_idx, f, self_ty);
+    let inferred = if self_ty.is_none() { lifted.borrow().table.fn_ret.get(name).cloned() } else { None };
+    let (params, ret) = fn_signature(struct_idx, f, self_ty, inferred.as_ref());
     let poisoned_sig = params.iter().any(Ty::is_unsupported) || ret.is_unsupported();
 
     // Os nomes ALVO de uma atribuição neste corpo: uma lambda que capture um deles cai em
@@ -1113,6 +1141,7 @@ fn lower_function(
         local_kind: HashMap::new(),
         assigned,
         field_mutated,
+        span: (0, 0),
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1160,6 +1189,7 @@ fn lower_block(ctx: &mut Ctx, block: &Block) -> bool {
             terminated = true;
             break;
         }
+        ctx.span = (sp.span.start, sp.span.end);
         if lower_stmt(ctx, &sp.node) {
             terminated = true;
             break;
@@ -1240,8 +1270,23 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             // O interpretador NÃO coage o valor à anotação de tipo (`let x: float = 7`
             // guarda Int(7); só a aritmética int×float promove). Por isso o tipo do
             // local é o tipo INFERIDO do valor, não a anotação.
+            let span = ctx.span;
             let v = lower_expr_mir(ctx, value);
             let vty = ctx.b.value_types[v.0 as usize].clone();
+            // AEP-0039 F4: o typeck e o lowering não podem discordar sobre um tipo certo. Um
+            // `Dynamic` não contradiz nada (guarda qualquer valor); um escalar/string diferente
+            // do da tabela é uma divergência: a função cai no interpretador e fica registada
+            // (`MirProgram::type_divergences`, que os testes exigem vazia).
+            let want = ctx.lifted.borrow().table.lets.get(&span).and_then(mir_prim);
+            if let Some(want) = want {
+                if matches!(vty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) && vty != want {
+                    ctx.poisoned = true;
+                    ctx.lifted
+                        .borrow_mut()
+                        .divergences
+                        .push(format!("{}: `let {name}` at {}..{}: typeck {want:?}, lowering {vty:?}", ctx.b.name, span.0, span.1));
+                }
+            }
             let l = ctx.b.new_local(name, vty.clone());
             ctx.b.emit_store(l, v);
             // se o valor é um mapa/conjunto conhecido, propaga o kind ao slot (o `Load` o
@@ -4357,6 +4402,7 @@ fn lower_lifted_lambda(
         local_kind: HashMap::new(),
         assigned,
         field_mutated,
+        span: (0, 0),
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.

@@ -879,8 +879,32 @@ fn soma(a: int, b: int) -> int {
 
 fn dinamico(x) {   // sem anotação → Ty::Dynamic
     return x + 1   // MIR: Dynamic, mas COMPILÁVEL (AyValue)
+}
+
+fn dobro(x: int) { // sem anotação de retorno, mas o typeck
+    return x * 2   // prova `int` → MIR: -> I64 (AEP-0039 F4)
 }</code></pre>
   </div>
+</div>
+
+<div class="note">
+  <strong>Side-table de tipos (AEP-0039 F4):</strong> <code>lower_to_mir</code> começa por chamar
+  <code>ayize_typeck::type_table(prog)</code> (<code>ayize-typeck/src/table.rs</code>), que só guarda
+  <strong>factos certos</strong>: tipos que o runtime garante em qualquer execução que lá chegue
+  (literais; aritmética com as regras do <code>apply_binop</code>; parâmetros e retornos anotados
+  <code>int</code>/<code>bool</code>/<code>string</code>, que o runtime verifica; um <code>let</code> de
+  valor certo nunca reatribuído). Uma anotação <code>float</code> <em>não</em> é facto: o runtime aceita
+  um <code>int</code> num parâmetro <code>float</code> e deixa-o <code>int</code>. O lowering consome-a
+  em dois sítios. (1) <code>fn_signature</code>: uma função sem anotação de retorno cujos
+  <code>return</code> o typeck provou todos do mesmo primitivo (por ponto fixo, para a recursão)
+  baixa com <code>I64</code>/<code>F64</code>/<code>Bool</code>/<code>Str</code> em vez de
+  <code>Dynamic</code>; se algum <code>return</code> baixar com outro tipo, o <code>Stmt::Return</code>
+  envenena, por isso uma tabela errada custa cobertura, nunca código errado. (2)
+  <code>Stmt::Let</code>: um escalar/string do lowering diferente do facto da tabela é uma
+  divergência; a função cai no interpretador e fica em <code>MirProgram::type_divergences</code>,
+  que o teste <code>side_table_sem_divergencias_no_corpus</code> exige vazia. O resto da tipagem do
+  lowering (tipos de representação: <code>List(I64)</code>, struct escalar ou de heap,
+  <code>Dynamic</code>) continua a sair dos valores já baixados.
 </div>
 
 <!-- ══════════════════════════════════════════════════════ HAL ══ -->
