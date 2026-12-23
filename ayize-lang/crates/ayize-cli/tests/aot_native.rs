@@ -241,6 +241,41 @@ fn native_binary_matches_interpreter() {
     }
 }
 
+/// Um `main` com `?` compila; se acaba num `Err`, o executável falha como o `ayize run`.
+#[test]
+fn native_main_result_matches_interpreter() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let base = std::env::temp_dir().join(format!("ayize_aot_main_{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let f = "fn f(n) { if n > 2 { return Err(\"grande\") } return Ok(n) }\n";
+    for (corpo, code) in [
+        ("let a = f(1)?  print(a)", 0),
+        ("let a = f(3)?  print(a)", 1),
+        ("return Ok(\"fim\")", 0),
+        ("return Err(\"mau\")", 1),
+    ] {
+        let (az, exe) = (base.join("m.az"), base.join("m"));
+        std::fs::write(&az, format!("{f}fn main() {{ print(\"antes\")  print(is_ok(f(1)))  {corpo} }}\n")).unwrap();
+        let b = Command::new(bin).args(["build", "--native"]).arg(&az).arg("-o").arg(&exe).output().unwrap();
+        assert!(b.status.success(), "{corpo}: {}", String::from_utf8_lossy(&b.stderr));
+        let run = Command::new(bin).arg("run").arg(&az).output().unwrap();
+        let jit = Command::new(bin).args(["run", "--jit"]).arg(&az).output().unwrap();
+        let aot = Command::new(&exe).output().unwrap();
+        assert!(!String::from_utf8_lossy(&jit.stderr).contains("a interpretar"), "{corpo}: o JIT não compilou");
+        for o in [&run, &jit, &aot] {
+            assert_eq!(o.status.code(), Some(code), "{corpo}: {o:?}");
+            assert_eq!(o.stdout, run.stdout, "{corpo}");
+            let e = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(e.contains("[E0524] the program exited with an error: "), code == 1, "{corpo}: {e}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// STRESS nativo (AEP-0019 Fase 4): um binário que faz ~100k concatenações/alocações de
 /// string num laço tem de correr até ao fim SEM crashar (um double-free crasharia com
 /// SIGABRT/SIGSEGV → exit status != 0). A memória fica LIMITADA pela disciplina balanceada
@@ -634,6 +669,23 @@ fn native_stops_at_the_error_point() {
             "minneg",
             "fn f(a: int, b: int) -> int { return a / b }\nfn main() {\n  print(\"antes\")\n  let m = -9223372036854775807 - 1\n  let r = f(m, -1)\n  let mut n = 0\n  while r == 0 { n = n + 1 }\n  print(n)\n}\n",
             "E0521",
+        ),
+        // chamar o que não é uma função saltava para o endereço 0 (SIGSEGV).
+        (
+            "chama_int",
+            "fn chama(f) { return f(1, 2) }\nfn main() {\n  print(\"antes\")\n  print(chama(3))\n}\n",
+            "E0530",
+        ),
+        // com argumentos a mais a lambda corria; com argumentos a menos lia o que ninguém passou.
+        (
+            "aridade_mais",
+            "fn chama(f) { return f(1, 2) }\nfn main() {\n  print(\"antes\")\n  print(chama(fn(x) => x))\n}\n",
+            "E0581",
+        ),
+        (
+            "aridade_menos",
+            "fn chama(f) { return f(1) }\nfn main() {\n  print(\"antes\")\n  print(chama(fn(x, y) => y))\n}\n",
+            "E0581",
         ),
     ];
     for (name, src, code) in cases {

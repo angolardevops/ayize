@@ -416,15 +416,28 @@ fn eval_function(
                         .ok_or_else(|| "Capture index out of range".to_string())?,
                 ),
                 Inst::ClosureCall { callee, args } => {
-                    let MirValue::Closure { lifted_fn, captures: caps } = get(&values, *callee)?
-                    else {
-                        // não-closure → erro de runtime (como E0530 do interpretador).
-                        return Err("cannot call a non-closure value".to_string());
+                    let callee = get(&values, *callee)?;
+                    // uma função que a stdlib devolveu (`lib.fn` do `ffi`).
+                    let foreign = match &callee {
+                        MirValue::Object(o) => match &**o {
+                            ayize_interp::Value::NativeClosure(f) => Some(f.clone()),
+                            _ => None,
+                        },
+                        _ => None,
                     };
                     let argv: Vec<MirValue> =
                         args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
-                    let lifted = &program.functions[lifted_fn as usize];
-                    Some(eval_function(program, lifted, argv, &caps)?)
+                    if let Some(f) = foreign {
+                        let argv: Vec<_> = argv.iter().map(|a| mir_arg_to_value(program, a)).collect();
+                        Some(value_to_mir(&(f.thunk)(&argv)?)?)
+                    } else {
+                        let MirValue::Closure { lifted_fn, captures: caps } = callee else {
+                            // não-closure → erro de runtime (como E0530 do interpretador).
+                            return Err("cannot call a non-closure value".to_string());
+                        };
+                        let lifted = &program.functions[lifted_fn as usize];
+                        Some(eval_function(program, lifted, argv, &caps)?)
+                    }
                 }
                 Inst::Unbox { value, to_ty } => {
                     let v = get(&values, *value)?;
@@ -1346,7 +1359,7 @@ fn value_to_mir(v: &ayize_interp::Value) -> Result<MirValue, String> {
         V::Result(ok, inner) => MirValue::Result(*ok, Rc::new(value_to_mir(inner)?)),
         // handle opaco (AEP-0022 Fase 2): embrulha o `Value::Object` partilhado (`Rc::clone` do
         // `data` interior) — espelha o nativo que boxa um `Box<Value>` refcontado.
-        obj @ (V::Object { .. } | V::Bytes(_)) => MirValue::Object(Rc::new(obj.clone())),
+        obj @ (V::Object { .. } | V::Bytes(_) | V::NativeClosure(_)) => MirValue::Object(Rc::new(obj.clone())),
         // Fora do valor-puro/objecto (Closure/Module/Tuple-de-não-valores/…) — Fase 3.
         _ => return Err("E0598 stdlib returned a non-marshalable value".to_string()),
     })

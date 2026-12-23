@@ -683,15 +683,14 @@ A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT 
 --jit`) — incluindo a formatação de floats (forma curta de round-trip; `print(0.1 + 0.2)` →
 `0.30000000000000004`).
 
-**Limitação (subset compilável):** programas no subset numérico/controlo/struct/tuplo
-**mais strings e `print`**, com `main` a devolver um **escalar** (`int`/`float`/`bool`) ou
-**nada** (unidade — ex.: `fn main() { print(...) }`). Listas/sets/maps, closures,
-interpolação de string (`"...${x}..."`) e Result/`?` são a próxima fatia. Um programa fora
-do subset dá um **erro claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback
-silencioso):
+**Limitação (subset compilável):** compila uma parte da linguagem: números, strings, `bytes`, listas, mapas,
+conjuntos, structs, closures, `Result`/`?` e grande parte da stdlib, incluindo o `ffi`. Ficam de fora, por
+exemplo, tarefas e canais, `assert` e `print` com vários argumentos. O `main` pode devolver um número, um
+`bool`, um `Result` (um `Err` sai com `E0524` e código 1) ou nada. Um programa fora do subset dá um **erro
+claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback silencioso):
 
 ```console
-$ ayize build --native uses_a_list.az
+$ ayize build --native uses_channels.az
 ayize build --native: native build: this program uses features outside the compiled subset …
 ```
 

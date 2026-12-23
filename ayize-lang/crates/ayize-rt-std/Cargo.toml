@@ -35,3 +35,5 @@ ayize-rt = { path = "../ayize-rt" }
 ayize-interp = { path = "../ayize-interp" }
 ayize-parser = { path = "../ayize-parser" }
 ayize-stdlib = { path = "../ayize-stdlib" }
+# A lista de bibliotecas nativas gravada no executável (AEP-0037 F3).
+ayize-ffi = { path = "../ayize-ffi" }

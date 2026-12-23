@@ -980,6 +980,8 @@ enum DynKind {
     ResultObject,
     /// O `Result<bytes>` de `bytes.read`: o `?` dá um `Ty::Bytes` (ver `lower_try`).
     ResultBytes,
+    /// Um `FfiBuffer` (AEP-0037): um `Object` cujo `bytes()` dá um `Ty::Bytes`.
+    FfiBuffer,
 }
 
 impl Ctx<'_> {
@@ -1008,6 +1010,13 @@ impl Ctx<'_> {
     /// também é um local (shadow) NÃO conta — o chamador verifica o escopo primeiro.
     fn is_imported_module(&self, name: &str) -> bool {
         self.lifted.borrow().imports.contains(name)
+    }
+
+    /// `true` se algum struct do programa tem um campo ou um método com este nome.
+    fn program_has_member(&self, name: &str) -> bool {
+        self.prog.structs.iter().any(|s| {
+            s.fields.iter().any(|(f, _)| f == name) || self.prog.func_idx.contains_key(&format!("{}.{name}", s.name))
+        })
     }
 
     /// Marca a função como não-compilável (fallback ao interpretador) e devolve um valor
@@ -1161,6 +1170,10 @@ fn lower_function(
     if !terminated && !ctx.b.is_terminated() {
         if matches!(ctx.b.ret, Ty::Unit) {
             ctx.b.terminate(Terminator::Ret(None));
+        } else if ctx.b.ret.is_dynamic() && f.ret.is_none() {
+            // sem anotação, o interpretador devolve `nil` (um `main` com `?` acaba quase sempre assim).
+            let nil = ctx.b.emit(MInst::BoxNil, Ty::Dynamic);
+            ctx.b.terminate(Terminator::Ret(Some(nil)));
         } else {
             ctx.poisoned = true;
             let d = ctx.b.emit(MInst::Unsupported, Ty::Unsupported);
@@ -1616,7 +1629,7 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
             Some(DynKind::Map) => return lower_for_map_or_set(ctx, var, iter_v, body, true),
             Some(DynKind::Set) => return lower_for_map_or_set(ctx, var, iter_v, body, false),
             // iterar sobre um handle opaco / Result não é suportado (não é iterável) → fallback.
-            Some(DynKind::Object | DynKind::ResultObject | DynKind::ResultBytes) | None => {}
+            Some(DynKind::Object | DynKind::ResultObject | DynKind::ResultBytes | DynKind::FfiBuffer) | None => {}
         }
         return match ity {
             Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
@@ -2653,6 +2666,16 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 Ty::Struct(sidx),
             )
         }
+        // Os tipos do `ffi` (`ffi.i32`) são strings constantes.
+        Expr::Field { base, name }
+            if matches!(base.as_ref(), Expr::Ident(m, _)
+                if m == "ffi" && ctx.lookup(m).is_none() && ctx.is_imported_module(m)) =>
+        {
+            match ayize_interp::ffi_type_name(name) {
+                Some(t) => ctx.b.emit(MInst::StrConst(t.as_bytes().to_vec()), Ty::Str),
+                None => ctx.poison(),
+            }
+        }
         Expr::Field { base, name } => {
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
@@ -3656,6 +3679,9 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             "is_ok" | "is_err" if args.len() == 1 => {
                 return lower_result_is_ok(ctx, &args[0], n == "is_err");
             }
+            "len" if args.len() == 1 && ctx.lookup(n).is_none() && !ctx.prog.func_idx.contains_key(n) => {
+                return lower_len(ctx, &args[0]);
+            }
             "unwrap_or" if args.len() == 2 => {
                 return lower_result_unwrap_or(ctx, &args[0], &args[1]);
             }
@@ -3732,6 +3758,9 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     if crate::stdlib_allow::is_object_fn(m, name) {
                         let r = lower_std_call(ctx, m, name, args);
                         if !ctx.poisoned {
+                            if m == "ffi" {
+                                return ctx.mark_kind(r, DynKind::FfiBuffer);
+                            }
                             if crate::stdlib_allow::fn_returns_object(m, name) {
                                 return ctx.mark_kind(r, DynKind::Object);
                             }
@@ -3759,9 +3788,20 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     return lower_std_method(ctx, bv, name, args);
                 }
                 Some(DynKind::Object) => {}
+                Some(DynKind::FfiBuffer) => {
+                    let r = lower_std_method(ctx, bv, name, args);
+                    return if name == "bytes" && !ctx.poisoned { ctx.unbox_from_dynamic(r, &Ty::Bytes) } else { r };
+                }
                 // Um `Result<Object>` não é methodável directamente (só `?`/`unwrap`/`is_ok`, tratados
                 // adiante/no `lower_try`); cai para os caminhos nativos/fallback.
                 Some(DynKind::ResultObject | DynKind::ResultBytes) => {}
+                None if bty.is_dynamic()
+                    && crate::stdlib_allow::is_ffi_method(name)
+                    && ctx.is_imported_module("ffi")
+                    && !ctx.program_has_member(name) =>
+                {
+                    return lower_std_method(ctx, bv, name, args);
+                }
                 None => {}
             }
             // Métodos nativos de lista (AEP-0019 Fase 4):
@@ -3928,6 +3968,10 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         return ctx.poison();
     }
     for (a, pty) in args.iter().zip(&param_tys[pi..]) {
+        if let Some(v) = pty.is_dynamic().then(|| lower_literal_arg(ctx, a)).flatten() {
+            argv.push(v);
+            continue;
+        }
         let v = lower_expr_mir(ctx, a);
         let vty = ctx.ty_of(v);
         let arg = if &vty == pty {
@@ -3956,6 +4000,35 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     )
 }
 
+/// Os literais que só têm tipo onde são recebidos: `nil` e `[]`. Como argumento de uma chamada
+/// dinâmica o tipo não faz falta (`strlen(nil)`, `lib.fn("getpid", [], ffi.i32)`).
+fn lower_literal_arg(ctx: &mut Ctx, e: &Expr) -> Option<MVal> {
+    match e {
+        Expr::Nil => Some(ctx.b.emit(MInst::BoxNil, Ty::Dynamic)),
+        Expr::List(xs) if xs.is_empty() => {
+            let l = ctx.b.emit(MInst::DynListNew { elems: Vec::new() }, Ty::List(Box::new(Ty::Dynamic)));
+            Some(ctx.box_to_dynamic(l))
+        }
+        _ => None,
+    }
+}
+
+/// `len(x)` quando o tipo de `x` se conhece aqui: o mesmo que `x.len()`. Os outros → fallback.
+fn lower_len(ctx: &mut Ctx, arg: &Expr) -> MVal {
+    let v = lower_expr_mir(ctx, arg);
+    match ctx.ty_of(v) {
+        Ty::Bytes => ctx.b.emit(MInst::BytesLen { bytes: v }, Ty::I64),
+        Ty::List(e) if e.is_dynamic() => ctx.b.emit(MInst::DynListLen { list: v }, Ty::I64),
+        Ty::List(_) => ctx.b.emit(MInst::ListLen { list: v }, Ty::I64),
+        Ty::Str => {
+            let recv = ctx.box_to_dynamic(v);
+            let r = ctx.b.emit(MInst::StdMethod { recv, name: "len".to_string(), args: Vec::new() }, Ty::Dynamic);
+            ctx.unbox_from_dynamic(r, &Ty::I64)
+        }
+        _ => ctx.poison(),
+    }
+}
+
 /// Baixa uma chamada à stdlib VALOR-PURA `module.func(args...)` para a ponte de marshalling
 /// (`Inst::StdCall`) — AEP-0022 Fase 1. Lowra cada argumento, boxa-o para `AyValue` (`Dynamic`)
 /// — convertendo uma lista ESCALAR numa dinâmica *tagged* primeiro (`ScalarListToDyn`), para a
@@ -3966,6 +4039,10 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
 fn lower_std_call(ctx: &mut Ctx, module: &str, func: &str, args: &[Expr]) -> MVal {
     let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
     for a in args {
+        if let Some(v) = lower_literal_arg(ctx, a) {
+            argv.push(v);
+            continue;
+        }
         let v = lower_expr_mir(ctx, a);
         if ctx.poisoned {
             return v;
@@ -4005,6 +4082,10 @@ fn lower_std_call(ctx: &mut Ctx, module: &str, func: &str, args: &[Expr]) -> MVa
 fn lower_std_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> MVal {
     let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
     for a in args {
+        if let Some(v) = lower_literal_arg(ctx, a) {
+            argv.push(v);
+            continue;
+        }
         let v = lower_expr_mir(ctx, a);
         if ctx.poisoned {
             return v;
@@ -4032,6 +4113,9 @@ fn lower_std_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> M
     );
     if crate::stdlib_allow::method_returns_object(method) {
         return ctx.mark_kind(r, DynKind::Object);
+    }
+    if crate::stdlib_allow::method_returns_result_object(method) {
+        return ctx.mark_kind(r, DynKind::ResultObject);
     }
     // só o `BytesBuilder` tem `build`.
     if method == "build" {
@@ -4249,6 +4333,10 @@ fn lower_closure_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     }
     let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
     for a in args {
+        if let Some(v) = lower_literal_arg(ctx, a) {
+            argv.push(v);
+            continue;
+        }
         let v = lower_expr_mir(ctx, a);
         let boxed = ctx.box_to_dynamic(v);
         if ctx.poisoned {

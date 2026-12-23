@@ -109,7 +109,7 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `crypto.token_hex(n: int) -> Result<string>` | token hex a partir de `n` bytes |
 
 ### `ffi`
-Chama funções de uma biblioteca C (macOS e Linux, no interpretador). A biblioteca tem de estar autorizada em
+Chama funções de uma biblioteca C (macOS e Linux; interpretador, JIT e AOT). A biblioteca tem de estar autorizada em
 `[ffi] allow` no `Ayize.toml`, ou com `--allow-ffi`. Não é uma *sandbox* ([AEP-0037](aep/AEP-0037.md)).
 
 | Função | Descrição |
