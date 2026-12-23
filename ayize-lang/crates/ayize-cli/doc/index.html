@@ -816,8 +816,9 @@ fn main() {
     print(t.wait())                 // Err(negativo: -2)
 }</code></pre>
 <p>O resultado é copiado, como uma mensagem num canal, e a <code>Task</code> não atravessa canais nem
-<code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa dá o aviso
-<code>W0008</code>, porque o erro da tarefa ficava por ver.</p>
+<code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa cala o erro da
+tarefa; o <code>ayize check</code> avisa (<code>W0008</code>) quando ele está no mesmo bloco que o
+<code>spawn</code>.</p>
 <p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
 termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e

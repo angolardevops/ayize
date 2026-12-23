@@ -805,7 +805,10 @@ fn check_ignored_wait(block: &Block, out: &mut Vec<Diagnostic>) {
             Stmt::Let { name, value: Expr::Spawn(_), .. } => {
                 handles.insert(name);
             }
-            Stmt::Let { name, .. } => {
+            Stmt::Assign { name, value: Expr::Spawn(_) } => {
+                handles.insert(name);
+            }
+            Stmt::Let { name, .. } | Stmt::Assign { name, .. } => {
                 handles.remove(name.as_str());
             }
             Stmt::Expr(Expr::Call { callee, .. }) => {
@@ -1234,6 +1237,15 @@ mod tests {
         // chamadas de stdlib (sem anotação vista) nunca disparam W0008.
         let d = codes("import io\nfn main() { io.write(\"/tmp/x\", \"y\")  return 0 }");
         assert!(!d.contains(&"W0008"), "stdlib é conservador: {d:?}");
+    }
+
+    #[test]
+    fn w0008_num_wait_segue_a_ultima_atribuicao() {
+        let run = |second: &str| {
+            codes(&format!("fn f() {{ return 1 }}\nfn main() {{\n let mut t = {second}\n print(t.wait())\n t = spawn go f()\n t.wait()\n t = spawn f()\n t.wait()\n}}\n"))
+        };
+        // só o último: o `spawn go` propaga o erro da tarefa no `wait`.
+        assert_eq!(run("spawn f()").iter().filter(|c| **c == "W0008").count(), 1);
     }
 
     // --- W0002 código morto após break/continue ---------------------------
