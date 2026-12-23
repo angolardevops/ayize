@@ -104,6 +104,12 @@ impl Proj {
     }
 }
 
+/// Copia um executável para o correr a seguir. Num processo à parte: com `fs::copy`, um processo que outro
+/// teste lance a meio herda o ficheiro aberto para escrita, e o Linux recusa corrê-lo (`Text file busy`).
+fn copia_executavel(de: &Path, para: &Path) {
+    assert!(Command::new("cp").args([de, para]).status().unwrap().success());
+}
+
 const ABRE: &str = "import ffi\nfn main() {\n    match ffi.open(\"./native/libt.so\") {\n        Ok(_) => print(\"ABRIU\")\n        Err(e) => print(e)\n    }\n}\n";
 
 fn recusado(t: &str) {
@@ -268,7 +274,7 @@ fn o_executavel_leva_a_lista_e_nao_a_alarga() {
     assert!(ok, "{t}");
     // Noutra pasta, com um `Ayize.toml` que autoriza mais: não conta.
     let q = Proj::new("bundle-destino", "[ffi]\nallow = [\"z\"]");
-    std::fs::copy(p.dir.join("build/app"), q.dir.join("app")).unwrap();
+    copia_executavel(&p.dir.join("build/app"), &q.dir.join("app"));
     std::fs::copy(p.dir.join("native/libt.so"), q.dir.join("native/libt.so")).unwrap();
     let (ok, t) = q.cmd(&q.dir.join("app"), &[]);
     assert!(ok && t.starts_with("7\n") && t.contains("build again") && !t.contains("MAL") && t.ends_with("ABRIU\n"), "{t}");
@@ -502,7 +508,7 @@ mod nativo {
         assert!(!p.ctor().exists(), "compilar carregou a biblioteca");
         // Noutra pasta, com um `Ayize.toml` que autoriza mais: não conta.
         let q = Proj::new("nat-lista-destino", "[ffi]\nallow = [\"z\"]");
-        std::fs::copy(app, q.dir.join("app")).unwrap();
+        copia_executavel(&app, &q.dir.join("app"));
         std::fs::copy(p.dir.join("native/libt.so"), q.dir.join("native/libt.so")).unwrap();
         let (ok, t) = q.cmd(&q.dir.join("app"), &[]);
         assert!(ok && t.contains("E0614") && t.contains("build again") && !t.contains("MAL") && t.ends_with("ABRIU\n"), "{t}");
