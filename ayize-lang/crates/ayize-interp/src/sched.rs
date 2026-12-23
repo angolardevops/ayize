@@ -171,6 +171,57 @@ impl Wait {
 /// agarra o token em [`Scheduler::end_external_wait`].
 const NOBODY: usize = usize::MAX;
 
+/// Porque é que uma tarefa tem de parar (AEP-0030 F3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// `t.cancel()`, ou um `task.scope` que falhou.
+    Cancelled,
+    /// O prazo de um `task.scope` passou.
+    Deadline,
+}
+
+/// Um pedido para uma tarefa parar.
+///
+/// A primeira operação de troca depois do pedido falha, mesmo que não bloqueasse. A partir daí falham as
+/// que bloqueariam e as voltas dos ciclos, para a tarefa acabar mesmo que algo lhe apanhe o erro. Dentro
+/// de um `defer` só falham as que bloqueariam: a limpeza ainda pode fechar um canal ou enviar para um
+/// com espaço.
+struct StopRequest {
+    /// O `task.scope` cujo corpo tem de parar; `None` se é a tarefa inteira.
+    scope: Option<u64>,
+    why: Stop,
+    delivered: bool,
+}
+
+/// A operação em que [`Sched::must_stop`] decide se a tarefa pára.
+#[derive(Clone, Copy, PartialEq)]
+enum StopAt {
+    /// Uma operação que pode completar já.
+    Op,
+    /// A operação ia bloquear.
+    Block,
+    /// A cedência da vez, num ciclo ou numa chamada.
+    Yield,
+}
+
+/// Um `task.scope` a correr.
+struct ScopeRec {
+    owner: usize,
+    /// As tarefas `s.spawn` ainda vivas.
+    children: BTreeSet<usize>,
+    stopped: Option<Stop>,
+    /// O temporizador do prazo, para o retirar quando o scope acaba.
+    timer: Option<(std::time::Instant, u64)>,
+}
+
+/// Como acabou a espera de [`Ctx::wait_end`].
+pub enum EndWait {
+    Ended,
+    /// Quem espera foi mandado parar.
+    Stopped(Stop),
+    Shutdown,
+}
+
 /// A "forma" de uma operação de `select`, para avaliar prontidão (sem o valor).
 #[derive(Clone, PartialEq)]
 enum SelWait {
@@ -204,11 +255,14 @@ pub enum TimerAction {
     Elapsed(std::time::Instant),
     /// `ctx.done()` com prazo: fecha o canal (quem espera recebe `nil`).
     Close,
+    /// O prazo de um `task.scope`: manda parar o corpo e as filhas.
+    StopScope(u64),
 }
 
 /// Um temporizador pendente. Guarda o handle do canal: o canal vive até o prazo chegar.
 struct Timer {
-    ch: ChanRef,
+    /// `None` no prazo de um `task.scope`, que não usa canal e sai do mapa com o scope.
+    ch: Option<ChanRef>,
     action: TimerAction,
 }
 
@@ -216,7 +270,7 @@ impl Timer {
     /// Alguém além do próprio temporizador ainda refere o canal? Se não, ninguém pode
     /// receber dele: o temporizador não acorda ninguém e não impede a detecção de deadlock.
     fn observed(&self) -> bool {
-        Arc::strong_count(&self.ch.0) > 1
+        self.ch.as_ref().is_none_or(|ch| Arc::strong_count(&ch.0) > 1)
     }
 }
 
@@ -318,9 +372,82 @@ pub(crate) struct Sched {
     /// máscara dos sinais) e o `done()` de um contexto de sinais (máscara 0: só fecha). Contam
     /// como espera externa enquanto alguém além deste registo os referir e estiverem abertos.
     sources: Vec<(ChanRef, u32)>,
+    /// Pedidos de paragem por tarefa. Vazio num programa que não cancela nada, e é esse o caminho
+    /// rápido de todas as verificações.
+    stops: BTreeMap<usize, Vec<StopRequest>>,
+    /// A operação que acabou de falhar, falhou por um pedido de paragem. Quem a fez lê-o logo a
+    /// seguir, ainda com o token.
+    interrupted: Option<Stop>,
+    /// Tarefas numa espera que um pedido de paragem não interrompe (um `task.scope` a recolher as filhas).
+    shielded: BTreeSet<usize>,
+    /// Onde dorme cada tarefa que está num `time.sleep`, para um pedido de paragem a acordar.
+    sleepers: BTreeMap<usize, Arc<Condvar>>,
+    /// Tarefas com handle: as que alguém pode mandar parar (além do corpo de um `task.scope`).
+    handled: BTreeSet<usize>,
+    scopes: BTreeMap<u64, ScopeRec>,
+    next_scope: u64,
+    /// Tarefas a correr `defer`s, com quantos níveis (um `defer` pode chamar uma função com outros).
+    deferring: BTreeMap<usize, usize>,
+    /// Um pedido de paragem apanhou uma tarefa numa espera externa, que pode ser a de uma `queue`:
+    /// é preciso acordar as filas DEPOIS de largar este lock (elas consultam-no com o seu na mão).
+    wake_queues: bool,
 }
 
 impl Sched {
+    /// Pede à tarefa `t` que pare. Não faz nada se ela já acabou ou já tem o mesmo pedido.
+    fn request_stop(&mut self, t: usize, scope: Option<u64>, why: Stop) {
+        if !self.tasks.contains_key(&t) {
+            return;
+        }
+        let reqs = self.stops.entry(t).or_default();
+        if reqs.iter().any(|r| r.scope == scope) {
+            return;
+        }
+        reqs.push(StopRequest { scope, why, delivered: false });
+        if let Some(cv) = self.sleepers.get(&t) {
+            cv.notify_all();
+        } else if self.tasks.get(&t) == Some(&Wait::External) {
+            self.wake_queues = true;
+        }
+    }
+
+    /// Manda parar o corpo e as filhas do scope. `false` se ele já estava a parar ou já acabou.
+    fn stop_scope(&mut self, id: u64, why: Stop) -> bool {
+        let Some(s) = self.scopes.get_mut(&id).filter(|s| s.stopped.is_none()) else { return false };
+        s.stopped = Some(why);
+        let (owner, children) = (s.owner, s.children.clone());
+        for c in children {
+            self.request_stop(c, None, why);
+        }
+        self.request_stop(owner, Some(id), why);
+        true
+    }
+
+    fn stopping(&self, t: usize) -> bool {
+        !self.stops.is_empty() && self.stops.contains_key(&t)
+    }
+
+    /// A tarefa `me` tem de desistir da operação em que está?
+    fn must_stop(&mut self, me: usize, at: StopAt) -> bool {
+        if self.stops.is_empty() || self.shielded.contains(&me) {
+            return false;
+        }
+        let Some(reqs) = self.stops.get_mut(&me) else { return false };
+        let goes_on = match at {
+            StopAt::Block => false,
+            StopAt::Op => reqs.iter().all(|r| r.delivered) || self.deferring.contains_key(&me),
+            StopAt::Yield => self.deferring.contains_key(&me),
+        };
+        if goes_on {
+            return false;
+        }
+        for r in reqs.iter_mut() {
+            r.delivered = true;
+        }
+        self.interrupted = reqs.first().map(|r| r.why);
+        true
+    }
+
     /// Muda o estado de espera da tarefa `t`, mantendo os contadores derivados
     /// (`externals`, `recv_waiters`) coerentes. TODA a escrita em `tasks` passa aqui.
     fn set_wait(&mut self, t: usize, w: Wait) {
@@ -345,6 +472,9 @@ impl Sched {
         }
         self.cvs.remove(&t);
         self.returning.remove(&t);
+        self.stops.remove(&t);
+        self.handled.remove(&t);
+        self.deferring.remove(&t);
     }
 
     /// O `Condvar` da tarefa `t` (criado se faltar — p.ex. a `main`, ou um teste que chame o
@@ -386,7 +516,7 @@ impl Sched {
         if self.shutdown || self.current != NOBODY {
             return;
         }
-        let next = self.tasks.iter().find(|(_, w)| Scheduler::runnable(self, w)).map(|(t, _)| *t);
+        let next = self.tasks.iter().find(|(t, w)| Scheduler::can_run(self, **t, w)).map(|(t, _)| *t);
         match next {
             Some(n) => self.give_token(n),
             None => {
@@ -399,8 +529,11 @@ impl Sched {
 
     /// Aplica um temporizador que disparou.
     fn fire(&mut self, t: Timer) {
-        let ch = t.ch.id();
-        let Some(c) = self.chans.get_mut(ch) else { return };
+        if let TimerAction::StopScope(id) = t.action {
+            self.stop_scope(id, Stop::Deadline);
+            return;
+        }
+        let Some(c) = t.ch.as_ref().and_then(|ch| self.chans.get_mut(ch.id())) else { return };
         if c.closed {
             return; // o programa fechou o canal: nada a entregar
         }
@@ -416,6 +549,7 @@ impl Sched {
                     c.buf = VecDeque::new();
                 }
             }
+            TimerAction::StopScope(_) => {} // tratado acima
         }
         // `t.ch` é largado aqui, com `inner` trancado: permitido (ordem `inner` → `freed`).
     }
@@ -555,10 +689,75 @@ impl Ctx {
     pub fn close(&self, ch: usize) -> bool {
         self.sched.close(ch)
     }
+    /// `true` se o canal já fechou (o fim de uma tarefa com handle). Não bloqueia nem cede.
+    pub fn is_closed(&self, ch: usize) -> bool {
+        self.sched.lock().chans.get(ch).is_some_and(|c| c.closed)
+    }
     /// `true` se o escalonador abortou (deadlock) — distingue um `send`/`recv` que
     /// falhou por deadlock de um que falhou por o canal estar fechado.
     pub fn is_shutdown(&self) -> bool {
         self.sched.lock().shutdown
+    }
+    /// Porque é que a última operação falhou, se foi por um pedido de paragem.
+    pub fn take_interrupted(&self) -> Option<Stop> {
+        self.sched.lock().interrupted.take()
+    }
+    /// Pára aqui se a tarefa foi mandada parar, como uma operação que fosse bloquear.
+    pub fn stop_point(&self) -> Option<Stop> {
+        let mut g = self.sched.lock();
+        g.must_stop(self.id, StopAt::Block);
+        g.interrupted.take()
+    }
+    /// `true` se alguém pode mandar parar esta tarefa: tem handle, ou está num `task.scope`.
+    pub fn can_be_stopped(&self) -> bool {
+        let g = self.sched.lock();
+        g.handled.contains(&self.id) || g.scopes.values().any(|s| s.owner == self.id)
+    }
+    /// Esta tarefa recebeu o erro de um pedido para parar TODA (não só um `task.scope` dela)?
+    pub fn was_stopped(&self) -> bool {
+        self.sched.lock().stops.get(&self.id).is_some_and(|rs| rs.iter().any(|r| r.scope.is_none() && r.delivered))
+    }
+    /// A tarefa começa (`true`) ou acaba (`false`) de correr os `defer`s de um bloco.
+    pub fn deferring(&self, on: bool) {
+        let mut g = self.sched.lock();
+        let depth = g.deferring.entry(self.id).or_default();
+        *depth = if on { *depth + 1 } else { depth.saturating_sub(1) };
+        if *depth == 0 {
+            g.deferring.remove(&self.id);
+        }
+    }
+    /// `true` se há um pedido de paragem para esta tarefa. Não o dá por entregue.
+    pub fn stopping(&self) -> bool {
+        self.sched.lock().stopping(self.id)
+    }
+    /// Dorme `d`, ou até a tarefa ser mandada parar. Chama-se SEM o token (`conc::blocking`).
+    pub fn sleep(&self, d: std::time::Duration) {
+        let until = std::time::Instant::now() + d;
+        let mut g = self.sched.lock();
+        let cv = g.sleepers.entry(self.id).or_default().clone();
+        while !g.stopping(self.id) {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            g = cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        g.sleepers.remove(&self.id);
+    }
+    /// Espera que o canal `ch` feche (o fim de uma tarefa). Com `shield`, um pedido de paragem não
+    /// interrompe a espera.
+    pub fn wait_end(&self, ch: usize, shield: bool) -> EndWait {
+        if shield {
+            self.sched.lock().shielded.insert(self.id);
+        }
+        let _ = self.sched.recv(self.id, ch);
+        let mut g = self.sched.lock();
+        g.shielded.remove(&self.id);
+        match g.interrupted.take() {
+            Some(why) => EndWait::Stopped(why),
+            None if g.chans.get(ch).is_some_and(|c| c.closed) => EndWait::Ended,
+            None => EndWait::Shutdown,
+        }
     }
     /// `true` se `main` já terminou (o processo está a sair; esta tarefa foi
     /// abandonada — como uma goroutine no Go).
@@ -694,6 +893,15 @@ impl Scheduler {
                 timer_cv: Arc::new(Condvar::new()),
                 timer_thread: false,
                 sources: Vec::new(),
+                stops: BTreeMap::new(),
+                interrupted: None,
+                shielded: BTreeSet::new(),
+                sleepers: BTreeMap::new(),
+                handled: BTreeSet::new(),
+                scopes: BTreeMap::new(),
+                next_scope: 0,
+                deferring: BTreeMap::new(),
+                wake_queues: false,
             }),
             freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
@@ -775,6 +983,11 @@ impl Scheduler {
     /// thread dos temporizadores na primeira vez. `Err` (com a causa) se o SO a recusar.
     pub fn add_timer(self: &Arc<Self>, after: std::time::Duration, ch: ChanRef, action: TimerAction) -> Result<(), String> {
         let mut g = self.lock();
+        self.insert_timer(&mut g, after, Timer { ch: Some(ch), action }).map(drop)
+    }
+
+    /// [`Self::add_timer`] com o lock já na mão; devolve a chave do temporizador.
+    fn insert_timer(self: &Arc<Self>, g: &mut Sched, after: std::time::Duration, timer: Timer) -> Result<(std::time::Instant, u64), String> {
         if !g.timer_thread {
             let s = self.clone();
             std::thread::Builder::new()
@@ -786,9 +999,91 @@ impl Scheduler {
         let when = std::time::Instant::now() + after;
         let seq = g.timer_seq;
         g.timer_seq += 1;
-        g.timers.insert((when, seq), Timer { ch, action });
+        g.timers.insert((when, seq), timer);
         g.timer_cv.notify_all(); // o próximo prazo pode ter mudado
-        Ok(())
+        Ok((when, seq))
+    }
+
+    /// Abre um `task.scope` na tarefa `owner`, com prazo opcional.
+    pub fn scope_open(self: &Arc<Self>, owner: usize, timeout: Option<std::time::Duration>) -> Result<u64, String> {
+        let mut g = self.lock();
+        let id = g.next_scope;
+        g.next_scope += 1;
+        let timer = match timeout {
+            Some(after) => Some(self.insert_timer(&mut g, after, Timer { ch: None, action: TimerAction::StopScope(id) })?),
+            None => None,
+        };
+        g.scopes.insert(id, ScopeRec { owner, children: BTreeSet::new(), stopped: None, timer });
+        Ok(id)
+    }
+
+    /// Fecha o scope: retira o prazo e o pedido de paragem do corpo. Devolve porque é que ele parou.
+    pub fn scope_close(&self, id: u64) -> Option<Stop> {
+        let mut g = self.lock();
+        let s = g.scopes.remove(&id)?;
+        if let Some(key) = s.timer {
+            g.timers.remove(&key);
+        }
+        if let Some(reqs) = g.stops.get_mut(&s.owner) {
+            reqs.retain(|r| r.scope != Some(id));
+            if reqs.is_empty() {
+                g.stops.remove(&s.owner);
+            }
+        }
+        s.stopped
+    }
+
+    /// Manda parar o scope; `false` se já estava a parar.
+    pub fn scope_stop(&self, id: u64, why: Stop) -> bool {
+        let mut g = self.lock();
+        let first = g.stop_scope(id, why);
+        Self::wake_queues(g);
+        first
+    }
+
+    /// Larga o lock e, se um pedido de paragem apanhou alguém numa espera externa, acorda as filas.
+    fn wake_queues(mut g: MutexGuard<'_, Sched>) {
+        let wake = std::mem::take(&mut g.wake_queues);
+        drop(g);
+        if wake {
+            crate::queue::wake_all();
+        }
+    }
+
+    /// O scope ainda aceita filhas? `Err(Some(_))` se está a parar, `Err(None)` se já acabou.
+    pub fn scope_state(&self, id: u64) -> Result<(), Option<Stop>> {
+        match self.lock().scopes.get(&id) {
+            None => Err(None),
+            Some(s) => s.stopped.map_or(Ok(()), |why| Err(Some(why))),
+        }
+    }
+
+    /// A tarefa `child` tem handle e, com `scope`, é filha dele.
+    pub fn adopt(&self, child: usize, scope: Option<u64>) {
+        let mut g = self.lock();
+        g.handled.insert(child);
+        if let Some(s) = scope.and_then(|id| g.scopes.get_mut(&id)) {
+            s.children.insert(child);
+            // O prazo pode ter passado entre a criação da tarefa e agora: esta filha não estava na
+            // lista, e sem o pedido o scope esperava por ela até ao fim.
+            if let Some(why) = s.stopped {
+                g.request_stop(child, None, why);
+            }
+        }
+    }
+
+    /// A filha `child` acabou.
+    pub fn scope_leave(&self, id: u64, child: usize) {
+        if let Some(s) = self.lock().scopes.get_mut(&id) {
+            s.children.remove(&child);
+        }
+    }
+
+    /// `t.cancel()`.
+    pub fn cancel_task(&self, t: usize) {
+        let mut g = self.lock();
+        g.request_stop(t, None, Stop::Cancelled);
+        Self::wake_queues(g);
     }
 
     /// A thread dos temporizadores: dorme até ao prazo mais próximo, dispara os que
@@ -813,6 +1108,8 @@ impl Scheduler {
             }
             if fired {
                 self.kick(&mut g);
+                Self::wake_queues(g);
+                g = self.lock();
                 continue;
             }
             g = match g.timers.keys().next().map(|(when, _)| *when) {
@@ -875,7 +1172,6 @@ impl Scheduler {
         self.lock().chans.len()
     }
 
-    /// Cria uma tarefa (OS-thread que espera pelo token antes de correr).
     /// Cria uma tarefa e devolve o id dela. Só começa a correr quando quem a cria ceder o token.
     pub fn spawn<F>(sched: &Arc<Scheduler>, f: F) -> Result<usize, String>
     where
@@ -1005,6 +1301,9 @@ impl Scheduler {
         if ch >= g.chans.len() {
             return false;
         }
+        if g.must_stop(me, StopAt::Op) {
+            return false;
+        }
         loop {
             if g.shutdown || g.chans[ch].closed {
                 return false;
@@ -1018,6 +1317,9 @@ impl Scheduler {
                     return ok;
                 }
                 return true;
+            }
+            if g.must_stop(me, StopAt::Block) {
+                return false;
             }
             g.set_wait(me, Wait::Send(ch));
             let (ng, ok) = self.switch(g, me);
@@ -1033,6 +1335,9 @@ impl Scheduler {
         if ch >= g.chans.len() {
             return None; // canal inválido → como fechado (defensivo, ver `send`)
         }
+        if g.must_stop(me, StopAt::Op) {
+            return None;
+        }
         loop {
             if g.shutdown {
                 return None;
@@ -1045,6 +1350,9 @@ impl Scheduler {
                 return Some(v);
             }
             if g.chans[ch].closed {
+                return None;
+            }
+            if g.must_stop(me, StopAt::Block) {
                 return None;
             }
             g.set_wait(me, Wait::Recv(ch));
@@ -1114,6 +1422,10 @@ impl Scheduler {
             if g.chans[ch].buf.is_empty() || g.chans[ch].closed {
                 return (g, true);
             }
+            // A mensagem fica no canal: já não se sabe se é a nossa ou a de outro emissor.
+            if g.must_stop(me, StopAt::Block) {
+                return (g, false);
+            }
             g.set_wait(me, Wait::Rendezvous(ch));
             let (ng, ok) = self.switch(g, me);
             g = ng;
@@ -1166,6 +1478,9 @@ impl Scheduler {
             // Não detém o token (ex.: voltou de uma espera externa depois de um
             // shutdown) — nada a ceder.
             return !g.shutdown;
+        }
+        if g.must_stop(me, StopAt::Yield) {
+            return false;
         }
         let Some(n) = Self::pick_next(&g, me) else {
             return true;
@@ -1306,8 +1621,13 @@ impl Scheduler {
         g.tasks
             .range(me + 1..)
             .chain(g.tasks.range(..me))
-            .find(|(_, w)| Self::runnable(g, w))
+            .find(|(t, w)| Self::can_run(g, **t, w))
             .map(|(t, _)| *t)
+    }
+
+    /// A tarefa `t` pode avançar: a sua espera está pronta, ou tem de a abandonar.
+    fn can_run(g: &Sched, t: usize, w: &Wait) -> bool {
+        Self::runnable(g, w) || (g.stopping(t) && *w != Wait::External && !g.shielded.contains(&t))
     }
 
     fn runnable(g: &Sched, w: &Wait) -> bool {
@@ -1350,6 +1670,9 @@ impl Scheduler {
             if ch >= g.chans.len() {
                 return SelResult::Aborted;
             }
+        }
+        if g.must_stop(me, StopAt::Op) {
+            return SelResult::Aborted;
         }
         loop {
             if g.shutdown {
@@ -1397,6 +1720,9 @@ impl Scheduler {
                     })
                     .collect(),
             );
+            if g.must_stop(me, StopAt::Block) {
+                return SelResult::Aborted;
+            }
             g.set_wait(me, w);
             let (ng, ok) = self.switch(g, me);
             g = ng;

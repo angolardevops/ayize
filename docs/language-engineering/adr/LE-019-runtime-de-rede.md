@@ -80,7 +80,9 @@ o runner do LE-020, que substitui o `run_net.sh`: 10 rondas e IC de 95 %, com a 
 
 **Depois da #509** (escrever a resposta sem largar o token), com c=32: ≈ 96 000 req/s (0,87× do
 Go), e um p99 menor do que o do Go. Com c=256: ≈ 69 000 req/s (0,47× do Go), ainda variável. A troca
-de token na leitura é o que resta; só a opção C a remove.
+de token na leitura é o que resta; só a opção C a remove. Na 0.53.0, com a máquina parada:
+≈ 90 700 req/s com c=32 (0,81× do Go) e ≈ 83 600 com c=256 (0,57×), ≈ 7 % abaixo da #509 medida nas
+mesmas condições.
 
 É este o ponto onde a opção A fica e a base contra a qual a C se mede. Detalhe em
 [resultados §8.1](../AYIZE_BENCHMARK_RESULTS.md).

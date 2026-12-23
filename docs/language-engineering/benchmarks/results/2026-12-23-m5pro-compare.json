@@ -1,0 +1,1807 @@
+{
+ "meta": {
+  "tool": "ayize bench compare",
+  "schema": 1,
+  "ayize_version": "0.53.0",
+  "commit": "31587886b41fc069713a7c2d41451629df43577c",
+  "dirty": false,
+  "unix_time": 1797990004,
+  "platform": "macos-aarch64",
+  "cpu": "Apple M5 Pro",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "go": "go version go1.27.5 darwin/arm64",
+  "rounds": 10,
+  "bootstrap_resamples": 2000,
+  "rules": "warm-up 1 run per impl (net: 1 s of load on each fresh server); rotating order per round; median + 95% bootstrap CI; better/worse only without CI overlap",
+  "skipped": []
+ },
+ "results": [
+  {
+   "workload": "hello",
+   "suite": "cpu",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "hello",
+   "time_ms": {
+    "median": 1.413,
+    "ci95": [
+     1.301,
+     1.534
+    ]
+   },
+   "cv_pct": 10.771,
+   "rss_kib": {
+    "median": 1632.0,
+    "ci95": [
+     1632.0,
+     1632.0
+    ]
+   },
+   "samples_ms": [
+    1.714,
+    1.59,
+    1.534,
+    1.339,
+    1.475,
+    1.35,
+    1.238,
+    1.515,
+    1.352,
+    1.252
+   ],
+   "samples_rss_kib": [
+    1632,
+    1632,
+    1632,
+    1632,
+    1632,
+    1632,
+    1632,
+    1632,
+    1632,
+    1632
+   ],
+   "note": "arranque do processo"
+  },
+  {
+   "workload": "hello",
+   "suite": "cpu",
+   "impl": "go",
+   "ok": true,
+   "stdout": "hello",
+   "time_ms": {
+    "median": 1.773,
+    "ci95": [
+     1.63,
+     1.904
+    ]
+   },
+   "cv_pct": 12.559,
+   "rss_kib": {
+    "median": 4192.0,
+    "ci95": [
+     4184.0,
+     4256.0
+    ]
+   },
+   "samples_ms": [
+    1.848,
+    2.327,
+    1.885,
+    1.698,
+    1.92,
+    1.68,
+    1.58,
+    1.904,
+    1.634,
+    1.577
+   ],
+   "samples_rss_kib": [
+    4176,
+    4192,
+    4416,
+    4192,
+    4288,
+    4192,
+    4160,
+    4192,
+    4224,
+    4256
+   ],
+   "note": "arranque do processo"
+  },
+  {
+   "workload": "hello",
+   "suite": "cpu",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "hello",
+   "time_ms": {
+    "median": 10.408,
+    "ci95": [
+     10.103,
+     11.662
+    ]
+   },
+   "cv_pct": 11.123,
+   "rss_kib": {
+    "median": 73536.0,
+    "ci95": [
+     73528.0,
+     73552.0
+    ]
+   },
+   "samples_ms": [
+    13.696,
+    12.153,
+    11.662,
+    10.945,
+    10.127,
+    10.103,
+    10.438,
+    9.887,
+    10.092,
+    10.378
+   ],
+   "samples_rss_kib": [
+    73568,
+    73536,
+    73536,
+    73536,
+    73520,
+    73520,
+    73536,
+    73536,
+    73552,
+    73552
+   ],
+   "note": "arranque do processo"
+  },
+  {
+   "workload": "fib",
+   "suite": "cpu",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "832040",
+   "time_ms": {
+    "median": 2.708,
+    "ci95": [
+     2.489,
+     2.926
+    ]
+   },
+   "cv_pct": 25.496,
+   "rss_kib": {
+    "median": 1648.0,
+    "ci95": [
+     1648.0,
+     1648.0
+    ]
+   },
+   "samples_ms": [
+    4.966,
+    2.489,
+    2.802,
+    2.434,
+    2.926,
+    2.68,
+    2.737,
+    2.468,
+    3.063,
+    2.671
+   ],
+   "samples_rss_kib": [
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648
+   ],
+   "note": null
+  },
+  {
+   "workload": "fib",
+   "suite": "cpu",
+   "impl": "go",
+   "ok": true,
+   "stdout": "832040",
+   "time_ms": {
+    "median": 3.785,
+    "ci95": [
+     3.674,
+     3.911
+    ]
+   },
+   "cv_pct": 19.91,
+   "rss_kib": {
+    "median": 4184.0,
+    "ci95": [
+     4176.0,
+     4256.0
+    ]
+   },
+   "samples_ms": [
+    6.284,
+    4.038,
+    3.823,
+    3.869,
+    3.668,
+    3.591,
+    3.763,
+    3.784,
+    3.674,
+    3.786
+   ],
+   "samples_rss_kib": [
+    4256,
+    4224,
+    4176,
+    4272,
+    4160,
+    4272,
+    4176,
+    4176,
+    4176,
+    4192
+   ],
+   "note": null
+  },
+  {
+   "workload": "fib",
+   "suite": "cpu",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "832040",
+   "time_ms": {
+    "median": 829.015,
+    "ci95": [
+     822.006,
+     834.98
+    ]
+   },
+   "cv_pct": 1.122,
+   "rss_kib": {
+    "median": 73712.0,
+    "ci95": [
+     73696.0,
+     73736.0
+    ]
+   },
+   "samples_ms": [
+    822.093,
+    838.88,
+    822.557,
+    834.98,
+    828.431,
+    813.206,
+    831.147,
+    829.6,
+    844.623,
+    821.455
+   ],
+   "samples_rss_kib": [
+    73744,
+    73728,
+    73696,
+    73712,
+    73776,
+    73712,
+    73696,
+    73664,
+    73712,
+    73728
+   ],
+   "note": null
+  },
+  {
+   "workload": "fib",
+   "suite": "cpu",
+   "impl": "ayize-aot",
+   "ok": true,
+   "stdout": "832040",
+   "time_ms": {
+    "median": 3.719,
+    "ci95": [
+     3.37,
+     4.025
+    ]
+   },
+   "cv_pct": 9.738,
+   "rss_kib": {
+    "median": 1616.0,
+    "ci95": [
+     1616.0,
+     1616.0
+    ]
+   },
+   "samples_ms": [
+    3.826,
+    3.37,
+    4.235,
+    3.298,
+    3.592,
+    4.245,
+    3.815,
+    3.194,
+    3.624,
+    3.815
+   ],
+   "samples_rss_kib": [
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616
+   ],
+   "note": null
+  },
+  {
+   "workload": "loop",
+   "suite": "cpu",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "3255",
+   "time_ms": {
+    "median": 25.953,
+    "ci95": [
+     25.597,
+     26.393
+    ]
+   },
+   "cv_pct": 7.241,
+   "rss_kib": {
+    "median": 1664.0,
+    "ci95": [
+     1664.0,
+     1664.0
+    ]
+   },
+   "samples_ms": [
+    31.868,
+    25.626,
+    25.626,
+    25.425,
+    26.185,
+    26.662,
+    25.568,
+    26.124,
+    25.783,
+    26.311
+   ],
+   "samples_rss_kib": [
+    1664,
+    1664,
+    1664,
+    1664,
+    1664,
+    1664,
+    1664,
+    1664,
+    1664,
+    1664
+   ],
+   "note": null
+  },
+  {
+   "workload": "loop",
+   "suite": "cpu",
+   "impl": "go",
+   "ok": true,
+   "stdout": "3255",
+   "time_ms": {
+    "median": 26.385,
+    "ci95": [
+     26.268,
+     26.854
+    ]
+   },
+   "cv_pct": 2.292,
+   "rss_kib": {
+    "median": 4200.0,
+    "ci95": [
+     4096.0,
+     4256.0
+    ]
+   },
+   "samples_ms": [
+    28.175,
+    26.29,
+    26.174,
+    26.998,
+    26.399,
+    26.115,
+    26.371,
+    26.854,
+    26.664,
+    26.362
+   ],
+   "samples_rss_kib": [
+    4304,
+    4096,
+    4192,
+    4096,
+    4208,
+    4288,
+    4208,
+    4256,
+    4096,
+    4112
+   ],
+   "note": null
+  },
+  {
+   "workload": "loop",
+   "suite": "cpu",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "3255",
+   "time_ms": {
+    "median": 2369.256,
+    "ci95": [
+     2353.444,
+     2377.936
+    ]
+   },
+   "cv_pct": 1.259,
+   "rss_kib": {
+    "median": 73648.0,
+    "ci95": [
+     73632.0,
+     73648.0
+    ]
+   },
+   "samples_ms": [
+    2349.537,
+    2371.057,
+    2372.621,
+    2353.244,
+    2369.64,
+    2356.835,
+    2368.873,
+    2452.246,
+    2384.814,
+    2353.444
+   ],
+   "samples_rss_kib": [
+    73648,
+    73648,
+    73648,
+    73648,
+    73664,
+    73632,
+    73632,
+    73632,
+    73648,
+    73648
+   ],
+   "note": null
+  },
+  {
+   "workload": "loop",
+   "suite": "cpu",
+   "impl": "ayize-aot",
+   "ok": true,
+   "stdout": "3255",
+   "time_ms": {
+    "median": 25.943,
+    "ci95": [
+     25.718,
+     26.055
+    ]
+   },
+   "cv_pct": 1.17,
+   "rss_kib": {
+    "median": 1600.0,
+    "ci95": [
+     1600.0,
+     1600.0
+    ]
+   },
+   "samples_ms": [
+    26.071,
+    26.055,
+    25.718,
+    25.506,
+    26.571,
+    25.932,
+    25.914,
+    25.539,
+    25.954,
+    25.995
+   ],
+   "samples_rss_kib": [
+    1600,
+    1600,
+    1600,
+    1600,
+    1600,
+    1600,
+    1600,
+    1600,
+    1600,
+    1600
+   ],
+   "note": null
+  },
+  {
+   "workload": "floats",
+   "suite": "cpu",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "10627",
+   "time_ms": {
+    "median": 2.253,
+    "ci95": [
+     2.12,
+     2.825
+    ]
+   },
+   "cv_pct": 40.348,
+   "rss_kib": {
+    "median": 1648.0,
+    "ci95": [
+     1648.0,
+     1648.0
+    ]
+   },
+   "samples_ms": [
+    5.583,
+    2.322,
+    2.147,
+    2.054,
+    3.329,
+    2.234,
+    2.175,
+    2.064,
+    2.802,
+    2.272
+   ],
+   "samples_rss_kib": [
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648,
+    1648
+   ],
+   "note": null
+  },
+  {
+   "workload": "floats",
+   "suite": "cpu",
+   "impl": "go",
+   "ok": true,
+   "stdout": "10627",
+   "time_ms": {
+    "median": 2.757,
+    "ci95": [
+     2.691,
+     2.926
+    ]
+   },
+   "cv_pct": 19.608,
+   "rss_kib": {
+    "median": 4192.0,
+    "ci95": [
+     4176.0,
+     4272.0
+    ]
+   },
+   "samples_ms": [
+    4.476,
+    2.695,
+    2.716,
+    2.367,
+    2.926,
+    2.771,
+    2.851,
+    2.665,
+    2.953,
+    2.744
+   ],
+   "samples_rss_kib": [
+    4336,
+    4176,
+    4176,
+    4176,
+    4272,
+    4288,
+    4176,
+    4160,
+    4208,
+    4272
+   ],
+   "note": null
+  },
+  {
+   "workload": "floats",
+   "suite": "cpu",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "10627",
+   "time_ms": {
+    "median": 454.774,
+    "ci95": [
+     452.159,
+     459.873
+    ]
+   },
+   "cv_pct": 2.174,
+   "rss_kib": {
+    "median": 73808.0,
+    "ci95": [
+     73800.0,
+     73840.0
+    ]
+   },
+   "samples_ms": [
+    481.89,
+    454.998,
+    453.073,
+    445.489,
+    455.622,
+    464.749,
+    454.551,
+    457.006,
+    451.854,
+    452.159
+   ],
+   "samples_rss_kib": [
+    73840,
+    73808,
+    73792,
+    73808,
+    73856,
+    73872,
+    73808,
+    73776,
+    73808,
+    73808
+   ],
+   "note": null
+  },
+  {
+   "workload": "floats",
+   "suite": "cpu",
+   "impl": "ayize-aot",
+   "ok": true,
+   "stdout": "10627",
+   "time_ms": {
+    "median": 2.544,
+    "ci95": [
+     2.227,
+     2.761
+    ]
+   },
+   "cv_pct": 12.476,
+   "rss_kib": {
+    "median": 1616.0,
+    "ci95": [
+     1616.0,
+     1616.0
+    ]
+   },
+   "samples_ms": [
+    2.379,
+    2.652,
+    2.227,
+    2.033,
+    2.61,
+    2.591,
+    2.497,
+    2.083,
+    2.92,
+    2.911
+   ],
+   "samples_rss_kib": [
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616,
+    1616
+   ],
+   "note": null
+  },
+  {
+   "workload": "matmul",
+   "suite": "cpu",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "31095419.0",
+   "time_ms": {
+    "median": 1.99,
+    "ci95": [
+     1.596,
+     2.098
+    ]
+   },
+   "cv_pct": 16.932,
+   "rss_kib": {
+    "median": 2240.0,
+    "ci95": [
+     2240.0,
+     2240.0
+    ]
+   },
+   "samples_ms": [
+    2.486,
+    2.116,
+    1.58,
+    1.479,
+    2.061,
+    2.098,
+    1.597,
+    1.933,
+    2.048,
+    1.612
+   ],
+   "samples_rss_kib": [
+    2240,
+    2240,
+    2240,
+    2240,
+    2240,
+    2240,
+    2240,
+    2240,
+    2240,
+    2240
+   ],
+   "note": "laços escalares; não usa o kernel tensorial"
+  },
+  {
+   "workload": "matmul",
+   "suite": "cpu",
+   "impl": "go",
+   "ok": true,
+   "stdout": "31095419.0",
+   "time_ms": {
+    "median": 2.39,
+    "ci95": [
+     2.267,
+     2.655
+    ]
+   },
+   "cv_pct": 9.963,
+   "rss_kib": {
+    "median": 5392.0,
+    "ci95": [
+     5344.0,
+     5456.0
+    ]
+   },
+   "samples_ms": [
+    2.429,
+    2.501,
+    2.35,
+    2.251,
+    2.818,
+    2.491,
+    2.249,
+    2.973,
+    2.352,
+    2.267
+   ],
+   "samples_rss_kib": [
+    5344,
+    5456,
+    5344,
+    5456,
+    5360,
+    5424,
+    5344,
+    5440,
+    5344,
+    5472
+   ],
+   "note": "laços escalares; não usa o kernel tensorial"
+  },
+  {
+   "workload": "matmul",
+   "suite": "cpu",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "31095419.0",
+   "time_ms": {
+    "median": 961.709,
+    "ci95": [
+     955.289,
+     970.95
+    ]
+   },
+   "cv_pct": 1.38,
+   "rss_kib": {
+    "median": 77680.0,
+    "ci95": [
+     77656.0,
+     77728.0
+    ]
+   },
+   "samples_ms": [
+    946.16,
+    955.289,
+    976.507,
+    967.434,
+    954.095,
+    992.351,
+    970.295,
+    965.392,
+    956.78,
+    958.026
+   ],
+   "samples_rss_kib": [
+    77648,
+    77696,
+    77728,
+    77680,
+    77728,
+    77792,
+    77664,
+    77680,
+    77664,
+    77616
+   ],
+   "note": "laços escalares; não usa o kernel tensorial"
+  },
+  {
+   "workload": "tensor",
+   "suite": "cpu",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "512.0",
+   "time_ms": {
+    "median": 17.066,
+    "ci95": [
+     16.915,
+     17.684
+    ]
+   },
+   "cv_pct": 3.151,
+   "rss_kib": {
+    "median": 7856.0,
+    "ci95": [
+     7856.0,
+     7856.0
+    ]
+   },
+   "samples_ms": [
+    17.412,
+    16.953,
+    17.077,
+    16.541,
+    17.042,
+    17.055,
+    16.788,
+    17.965,
+    18.338,
+    17.404
+   ],
+   "samples_rss_kib": [
+    7856,
+    7856,
+    7856,
+    7856,
+    7856,
+    7856,
+    7856,
+    7856,
+    7856,
+    7856
+   ],
+   "note": "ASSIMÉTRICO: a Ayize usa o kernel tensorial nativo, Rust e Go laços ingénuos; não é uma comparação de linguagens"
+  },
+  {
+   "workload": "tensor",
+   "suite": "cpu",
+   "impl": "go",
+   "ok": true,
+   "stdout": "512.0",
+   "time_ms": {
+    "median": 38.607,
+    "ci95": [
+     38.053,
+     38.975
+    ]
+   },
+   "cv_pct": 3.577,
+   "rss_kib": {
+    "median": 11144.0,
+    "ci95": [
+     11120.0,
+     11168.0
+    ]
+   },
+   "samples_ms": [
+    37.352,
+    38.243,
+    38.053,
+    38.034,
+    38.569,
+    38.683,
+    38.645,
+    39.016,
+    42.491,
+    38.975
+   ],
+   "samples_rss_kib": [
+    11120,
+    11136,
+    11104,
+    11152,
+    11264,
+    11168,
+    11168,
+    11136,
+    11168,
+    11104
+   ],
+   "note": "ASSIMÉTRICO: a Ayize usa o kernel tensorial nativo, Rust e Go laços ingénuos; não é uma comparação de linguagens"
+  },
+  {
+   "workload": "tensor",
+   "suite": "cpu",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "512.0",
+   "time_ms": {
+    "median": 15.699,
+    "ci95": [
+     15.342,
+     16.015
+    ]
+   },
+   "cv_pct": 4.647,
+   "rss_kib": {
+    "median": 94568.0,
+    "ci95": [
+     94560.0,
+     94576.0
+    ]
+   },
+   "samples_ms": [
+    14.854,
+    15.644,
+    15.955,
+    15.729,
+    15.277,
+    15.668,
+    15.878,
+    15.342,
+    17.611,
+    16.153
+   ],
+   "samples_rss_kib": [
+    94560,
+    94576,
+    94576,
+    94560,
+    94560,
+    94576,
+    94592,
+    94560,
+    94576,
+    94544
+   ],
+   "note": "ASSIMÉTRICO: a Ayize usa o kernel tensorial nativo, Rust e Go laços ingénuos; não é uma comparação de linguagens"
+  },
+  {
+   "workload": "collections",
+   "suite": "cpu",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "19999900000\n199999",
+   "time_ms": {
+    "median": 26.212,
+    "ci95": [
+     25.754,
+     26.505
+    ]
+   },
+   "cv_pct": 1.784,
+   "rss_kib": {
+    "median": 25072.0,
+    "ci95": [
+     25072.0,
+     25072.0
+    ]
+   },
+   "samples_ms": [
+    26.364,
+    26.059,
+    26.009,
+    25.362,
+    26.376,
+    25.499,
+    26.435,
+    26.817,
+    26.634,
+    25.975
+   ],
+   "samples_rss_kib": [
+    25072,
+    25072,
+    25072,
+    25072,
+    25072,
+    25072,
+    25072,
+    25072,
+    25072,
+    25072
+   ],
+   "note": null
+  },
+  {
+   "workload": "collections",
+   "suite": "cpu",
+   "impl": "go",
+   "ok": true,
+   "stdout": "19999900000\n199999",
+   "time_ms": {
+    "median": 31.037,
+    "ci95": [
+     30.877,
+     31.457
+    ]
+   },
+   "cv_pct": 8.409,
+   "rss_kib": {
+    "median": 24064.0,
+    "ci95": [
+     23792.0,
+     24664.0
+    ]
+   },
+   "samples_ms": [
+    30.964,
+    30.909,
+    30.846,
+    30.799,
+    31.111,
+    39.512,
+    31.78,
+    31.214,
+    30.894,
+    31.133
+   ],
+   "samples_rss_kib": [
+    25248,
+    24048,
+    23984,
+    24080,
+    23536,
+    27584,
+    23696,
+    24176,
+    23792,
+    24272
+   ],
+   "note": null
+  },
+  {
+   "workload": "collections",
+   "suite": "cpu",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "19999900000\n199999",
+   "time_ms": {
+    "median": 227.047,
+    "ci95": [
+     224.291,
+     230.187
+    ]
+   },
+   "cv_pct": 2.338,
+   "rss_kib": {
+    "median": 154424.0,
+    "ci95": [
+     154408.0,
+     154440.0
+    ]
+   },
+   "samples_ms": [
+    227.363,
+    221.219,
+    231.264,
+    226.302,
+    226.261,
+    230.187,
+    220.355,
+    228.254,
+    226.732,
+    239.315
+   ],
+   "samples_rss_kib": [
+    154416,
+    154416,
+    154432,
+    154432,
+    154432,
+    154496,
+    154368,
+    154416,
+    154400,
+    154448
+   ],
+   "note": null
+  },
+  {
+   "workload": "strings",
+   "suite": "cpu",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "399999\n100000",
+   "time_ms": {
+    "median": 4.327,
+    "ci95": [
+     4.046,
+     4.689
+    ]
+   },
+   "cv_pct": 7.257,
+   "rss_kib": {
+    "median": 7264.0,
+    "ci95": [
+     7264.0,
+     7264.0
+    ]
+   },
+   "samples_ms": [
+    4.895,
+    4.689,
+    4.305,
+    4.028,
+    4.214,
+    4.35,
+    4.046,
+    4.757,
+    4.452,
+    4.02
+   ],
+   "samples_rss_kib": [
+    7264,
+    7264,
+    7264,
+    7264,
+    7264,
+    7264,
+    7264,
+    7264,
+    7264,
+    7264
+   ],
+   "note": null
+  },
+  {
+   "workload": "strings",
+   "suite": "cpu",
+   "impl": "go",
+   "ok": true,
+   "stdout": "399999\n100000",
+   "time_ms": {
+    "median": 5.907,
+    "ci95": [
+     5.785,
+     6.142
+    ]
+   },
+   "cv_pct": 4.163,
+   "rss_kib": {
+    "median": 10696.0,
+    "ci95": [
+     10640.0,
+     11704.0
+    ]
+   },
+   "samples_ms": [
+    6.228,
+    6.175,
+    5.763,
+    5.839,
+    6.101,
+    5.975,
+    5.785,
+    6.142,
+    5.43,
+    5.805
+   ],
+   "samples_rss_kib": [
+    11504,
+    11152,
+    10704,
+    13488,
+    10672,
+    10624,
+    12256,
+    10640,
+    10512,
+    10688
+   ],
+   "note": null
+  },
+  {
+   "workload": "strings",
+   "suite": "cpu",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "399999\n100000",
+   "time_ms": {
+    "median": 53.296,
+    "ci95": [
+     52.341,
+     54.574
+    ]
+   },
+   "cv_pct": 3.897,
+   "rss_kib": {
+    "median": 103552.0,
+    "ci95": [
+     103536.0,
+     103592.0
+    ]
+   },
+   "samples_ms": [
+    52.246,
+    53.637,
+    52.341,
+    54.996,
+    58.296,
+    52.956,
+    50.591,
+    54.013,
+    52.47,
+    54.574
+   ],
+   "samples_rss_kib": [
+    103552,
+    103552,
+    103552,
+    103536,
+    103488,
+    103568,
+    103568,
+    103616,
+    103536,
+    103680
+   ],
+   "note": null
+  },
+  {
+   "workload": "chan",
+   "suite": "conc",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "4999950000",
+   "time_ms": {
+    "median": 139.865,
+    "ci95": [
+     135.786,
+     154.229
+    ]
+   },
+   "cv_pct": 14.843,
+   "rss_kib": {
+    "median": 1696.0,
+    "ci95": [
+     1696.0,
+     1696.0
+    ]
+   },
+   "samples_ms": [
+    140.096,
+    135.786,
+    142.638,
+    131.151,
+    204.447,
+    139.511,
+    139.635,
+    143.087,
+    165.371,
+    135.728
+   ],
+   "samples_rss_kib": [
+    1696,
+    1696,
+    1696,
+    1696,
+    1696,
+    1696,
+    1696,
+    1696,
+    1696,
+    1696
+   ],
+   "note": null
+  },
+  {
+   "workload": "chan",
+   "suite": "conc",
+   "impl": "go",
+   "ok": true,
+   "stdout": "4999950000",
+   "time_ms": {
+    "median": 11.658,
+    "ci95": [
+     11.517,
+     11.86
+    ]
+   },
+   "cv_pct": 4.269,
+   "rss_kib": {
+    "median": 4272.0,
+    "ci95": [
+     4232.0,
+     4320.0
+    ]
+   },
+   "samples_ms": [
+    11.427,
+    11.991,
+    11.716,
+    10.307,
+    11.86,
+    11.667,
+    11.649,
+    11.627,
+    12.103,
+    11.517
+   ],
+   "samples_rss_kib": [
+    4368,
+    4240,
+    4272,
+    4272,
+    4288,
+    4224,
+    4240,
+    4224,
+    4304,
+    4352
+   ],
+   "note": null
+  },
+  {
+   "workload": "chan",
+   "suite": "conc",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "4999950000",
+   "time_ms": {
+    "median": 490.44,
+    "ci95": [
+     479.902,
+     501.836
+    ]
+   },
+   "cv_pct": 2.582,
+   "rss_kib": {
+    "median": 73784.0,
+    "ci95": [
+     73760.0,
+     73824.0
+    ]
+   },
+   "samples_ms": [
+    493.478,
+    487.402,
+    497.405,
+    475.703,
+    501.842,
+    511.574,
+    482.605,
+    501.836,
+    471.633,
+    484.1
+   ],
+   "samples_rss_kib": [
+    73824,
+    73824,
+    73840,
+    73760,
+    73776,
+    73792,
+    73760,
+    73760,
+    73856,
+    73776
+   ],
+   "note": null
+  },
+  {
+   "workload": "spawn",
+   "suite": "conc",
+   "impl": "rust",
+   "ok": true,
+   "stdout": "99990000",
+   "time_ms": {
+    "median": 308.875,
+    "ci95": [
+     307.354,
+     311.139
+    ]
+   },
+   "cv_pct": 2.465,
+   "rss_kib": {
+    "median": 164448.0,
+    "ci95": [
+     164424.0,
+     164472.0
+    ]
+   },
+   "samples_ms": [
+    306.26,
+    307.08,
+    307.354,
+    332.324,
+    313.314,
+    308.965,
+    309.953,
+    308.259,
+    309.922,
+    308.785
+   ],
+   "samples_rss_kib": [
+    164432,
+    164464,
+    164448,
+    164432,
+    164464,
+    164448,
+    164496,
+    164416,
+    164416,
+    164480
+   ],
+   "note": "10k tarefas vivas; Rust usa OS-threads, Go goroutines"
+  },
+  {
+   "workload": "spawn",
+   "suite": "conc",
+   "impl": "go",
+   "ok": true,
+   "stdout": "99990000",
+   "time_ms": {
+    "median": 5.247,
+    "ci95": [
+     5.141,
+     5.339
+    ]
+   },
+   "cv_pct": 8.078,
+   "rss_kib": {
+    "median": 8952.0,
+    "ci95": [
+     8848.0,
+     9016.0
+    ]
+   },
+   "samples_ms": [
+    4.986,
+    5.199,
+    5.083,
+    5.352,
+    5.326,
+    5.326,
+    6.531,
+    5.212,
+    5.282,
+    5.172
+   ],
+   "samples_rss_kib": [
+    8832,
+    9008,
+    8864,
+    8864,
+    8976,
+    9088,
+    8960,
+    8656,
+    9072,
+    8944
+   ],
+   "note": "10k tarefas vivas; Rust usa OS-threads, Go goroutines"
+  },
+  {
+   "workload": "spawn",
+   "suite": "conc",
+   "impl": "ayize-interp",
+   "ok": true,
+   "stdout": "99990000",
+   "time_ms": {
+    "median": 270.74,
+    "ci95": [
+     262.391,
+     285.126
+    ]
+   },
+   "cv_pct": 5.145,
+   "rss_kib": {
+    "median": 92504.0,
+    "ci95": [
+     92472.0,
+     92560.0
+    ]
+   },
+   "samples_ms": [
+    288.652,
+    304.667,
+    267.841,
+    261.905,
+    285.126,
+    262.391,
+    270.112,
+    271.367,
+    274.435,
+    260.493
+   ],
+   "samples_rss_kib": [
+    92560,
+    92528,
+    92480,
+    92576,
+    92480,
+    92448,
+    92528,
+    92464,
+    92608,
+    92480
+   ],
+   "note": "10k tarefas vivas; Rust usa OS-threads, Go goroutines"
+  }
+ ],
+ "comparisons": [
+  {
+   "workload": "hello",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 7.364,
+   "rss": "worse"
+  },
+  {
+   "workload": "hello",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 5.869,
+   "rss": "worse"
+  },
+  {
+   "workload": "fib",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 306.105,
+   "rss": "worse"
+  },
+  {
+   "workload": "fib",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 219.008,
+   "rss": "worse"
+  },
+  {
+   "workload": "fib",
+   "impl": "ayize-aot",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 1.373,
+   "rss": "better"
+  },
+  {
+   "workload": "fib",
+   "impl": "ayize-aot",
+   "against": "go",
+   "valid": true,
+   "time": "tie",
+   "time_ratio": 0.983,
+   "rss": "better"
+  },
+  {
+   "workload": "loop",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 91.289,
+   "rss": "worse"
+  },
+  {
+   "workload": "loop",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 89.797,
+   "rss": "worse"
+  },
+  {
+   "workload": "loop",
+   "impl": "ayize-aot",
+   "against": "rust",
+   "valid": true,
+   "time": "tie",
+   "time_ratio": 1.0,
+   "rss": "better"
+  },
+  {
+   "workload": "loop",
+   "impl": "ayize-aot",
+   "against": "go",
+   "valid": true,
+   "time": "better",
+   "time_ratio": 0.983,
+   "rss": "better"
+  },
+  {
+   "workload": "floats",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 201.843,
+   "rss": "worse"
+  },
+  {
+   "workload": "floats",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 164.95,
+   "rss": "worse"
+  },
+  {
+   "workload": "floats",
+   "impl": "ayize-aot",
+   "against": "rust",
+   "valid": true,
+   "time": "tie",
+   "time_ratio": 1.129,
+   "rss": "better"
+  },
+  {
+   "workload": "floats",
+   "impl": "ayize-aot",
+   "against": "go",
+   "valid": true,
+   "time": "tie",
+   "time_ratio": 0.923,
+   "rss": "better"
+  },
+  {
+   "workload": "matmul",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 483.2,
+   "rss": "worse"
+  },
+  {
+   "workload": "matmul",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 402.34,
+   "rss": "worse"
+  },
+  {
+   "workload": "tensor",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "better",
+   "time_ratio": 0.92,
+   "rss": "worse"
+  },
+  {
+   "workload": "tensor",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "better",
+   "time_ratio": 0.407,
+   "rss": "worse"
+  },
+  {
+   "workload": "collections",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 8.662,
+   "rss": "worse"
+  },
+  {
+   "workload": "collections",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 7.315,
+   "rss": "worse"
+  },
+  {
+   "workload": "strings",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 12.316,
+   "rss": "worse"
+  },
+  {
+   "workload": "strings",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 9.023,
+   "rss": "worse"
+  },
+  {
+   "workload": "chan",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 3.507,
+   "rss": "worse"
+  },
+  {
+   "workload": "chan",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 42.069,
+   "rss": "worse"
+  },
+  {
+   "workload": "spawn",
+   "impl": "ayize-interp",
+   "against": "rust",
+   "valid": true,
+   "time": "better",
+   "time_ratio": 0.877,
+   "rss": "better"
+  },
+  {
+   "workload": "spawn",
+   "impl": "ayize-interp",
+   "against": "go",
+   "valid": true,
+   "time": "worse",
+   "time_ratio": 51.601,
+   "rss": "worse"
+  }
+ ]
+}

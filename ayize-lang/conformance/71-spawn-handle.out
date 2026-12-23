@@ -1,0 +1,12 @@
+false
+Ok(42)
+Ok(42) true
+[2, 4, 6]
+Ok(5)
+Err(negativo: -5)
+Ok(2)
+true
+true
+Ok(8) Ok(10)
+a meio
+Ok(acordou)

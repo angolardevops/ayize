@@ -172,6 +172,19 @@ impl Control {
         }
     }
 
+    /// O erro como uma função nativa o devolve (`CÓDIGO: causa`), para o voltar a lançar sem perder
+    /// o código nem o traceback.
+    pub fn into_native(self) -> String {
+        match self {
+            Control::Error(ref e) => {
+                let code = e.code.clone();
+                let full = self.into_message();
+                format!("{code}: {}", full.strip_prefix(&format!("[{code}] ")).unwrap_or(&full))
+            }
+            other => other.into_message(),
+        }
+    }
+
     /// Mensagem legível (para o CLI/driver). A propagação não-apanhada é um bug.
     pub fn into_message(self) -> String {
         match self {
@@ -602,6 +615,7 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
         // num helper `#[inline(never)]` para não engordar o frame de `eval_expr` (a
         // recursão profunda do interpretador depende de frames pequenos — ver H2).
         Expr::Go(e) => eval_go(e, env),
+        Expr::Spawn(e) => eval_spawn(e, env),
         // `if`/`match` como expressões (produzem valor).
         Expr::If { cond, then_block, else_block } => {
             eval_if_value(cond, then_block, else_block, env)
@@ -1895,6 +1909,10 @@ fn range_overflow() -> Control {
 }
 
 fn run_defers(deferred: Vec<&Expr>, env: &Env) -> EvalResult<()> {
+    if deferred.is_empty() {
+        return Ok(());
+    }
+    let _guard = crate::conc::defer_guard();
     let mut first_err = None;
     for e in deferred.into_iter().rev() {
         if let Err(err) = eval_expr(e, env) {
@@ -2347,16 +2365,9 @@ fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         }
         Stmt::Spawn(e) => {
             // `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente.
-            if let Expr::Call { callee, args } = e {
-                if let Expr::Ident(name, _) = callee.as_ref() {
-                    let argv = eval_call_args(args, env)?;
-                    crate::conc::spawn(name, &argv).map_err(native_err)?;
-                    return Ok(None);
-                }
-            }
-            Err(rt(Code::E0575,
-                "spawn expects a call to a top-level function, e.g. `spawn worker(c)`",
-            ))
+            let (name, argv) = spawn_target(e, env)?;
+            crate::conc::spawn(&name, &argv).map_err(native_err)?;
+            Ok(None)
         }
         Stmt::Send { chan, value } => {
             let c = eval_expr(chan, env)?;
@@ -2712,6 +2723,9 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
     Ok(result)
 }
 
+/// O que antecede a falha de um `defer`, anexada a um erro que já vinha a subir.
+pub(crate) const DEFER_FAILED: &str = "additionally, a `defer` failed while unwinding";
+
 /// Caminho de erro do `exec_block`: corre os defers e propaga o erro ORIGINAL. Se um
 /// defer também falhar, a falha do cleanup é anexada como contexto — nunca substitui
 /// a causa raiz (espelha o Drop do Rust durante unwind: o erro primário vence).
@@ -2723,7 +2737,7 @@ fn defer_unwind(deferred: Vec<&Expr>, env: &Env, err: Control) -> Control {
     match run_defers(deferred, env) {
         Ok(()) => err,
         Err(derr) => err.with_context(&format!(
-            "additionally, a `defer` failed while unwinding: {}",
+            "{DEFER_FAILED}: {}",
             derr.brief()
         )),
     }
@@ -2755,11 +2769,19 @@ fn eval_block_value(block: &Block, env: &Env) -> EvalResult<Value> {
             eval_if_value(cond, then_block, else_block, &scope)
         }
         Stmt::Match { scrutinee, arms } => eval_match_value(scrutinee, arms, &scope),
+        // Um `spawn` na cauda é o valor do ramo: a `Task`, como em `let t = spawn f()`.
+        Stmt::Spawn(e) => eval_spawn(e, &scope),
         other => match exec_stmt(other, &scope)? {
             None => Ok(Value::Nil),
             Some(_) => Err(rt(Code::E0580, EXPR_FLOW)),
         },
     }
+}
+
+/// `spawn f(args)` como valor: lança a tarefa e devolve a `Task`.
+fn eval_spawn(e: &Expr, env: &Env) -> EvalResult<Value> {
+    let (name, argv) = spawn_target(e, env)?;
+    crate::conc::spawn_task(&name, &argv).map_err(native_err)
 }
 
 /// Avalia um `if` como expressão (valor do ramo, ou `nil` sem `else`). Partilhado
@@ -2781,6 +2803,23 @@ fn eval_go(e: &Expr, env: &Env) -> EvalResult<Value> {
         type_name: Rc::new("Task".to_string()),
         data: Rc::new(id),
     })
+}
+
+/// A função de topo e os argumentos já avaliados de um `spawn f(args)`.
+#[inline(never)]
+fn spawn_target(e: &Expr, env: &Env) -> EvalResult<(String, Vec<Value>)> {
+    if let Expr::Call { callee, args } = e {
+        if let Expr::Ident(name, _) = callee.as_ref() {
+            return Ok((name.to_string(), eval_call_args(args, env)?));
+        }
+        // `spawn f(x).wait()`: o `spawn` apanha a expressão toda.
+        if matches!(callee.as_ref(), Expr::Field { base, .. } if matches!(base.as_ref(), Expr::Call { .. })) {
+            return Err(rt(Code::E0575,
+                "spawn expects a call to a top-level function; to use the task, bind it first: `let t = spawn f(x)`, then `t.wait()`",
+            ));
+        }
+    }
+    Err(rt(Code::E0575, "spawn expects a call to a top-level function, e.g. `spawn worker(c)`"))
 }
 
 fn eval_if_value(

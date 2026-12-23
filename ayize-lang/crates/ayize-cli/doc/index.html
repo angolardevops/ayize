@@ -130,6 +130,7 @@
     <a href="#log">log</a>
     <a href="#time">time</a>
     <a href="#context">context</a>
+    <a href="#task-mod">task</a>
     <a href="#regex">regex</a>
     <a href="#text">text</a>
     <a href="#collections">collections</a>
@@ -283,6 +284,12 @@ nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a r
 # ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
 # ✓ C linker: cc (Apple clang version 21.0.0)
 ayize build --native fib.az -o fib && ./fib</code></pre>
+<p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
+macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
+<code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
+<pre><code class="shell">ayize build --native fib.az -o a
+ayize build --native fib.az -o b
+cmp a b    # sem saída: são iguais</code></pre>
 
 <h3 id="profile">Onde o programa gasta o tempo</h3>
 <p><code>ayize run --profile</code> corre o programa no interpretador e, no fim, escreve
@@ -824,7 +831,8 @@ fn main() {
 partilhada — <em>"share by communicating"</em>.</p>
 <ul>
   <li><code>chan()</code> / <code>chan(n)</code> — cria um canal (opcionalmente com buffer).</li>
-  <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente.</li>
+  <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente. Guardado numa variável,
+  dá uma <code>Task</code> para <a href="#spawn-task">esperar pelo resultado</a>.</li>
   <li><code>c &lt;- v</code> — envia; <code>&lt;- c</code> — recebe; <code>close(c)</code> — fecha
   (fechar duas vezes é <code>E0565</code>, como o pânico do Go).</li>
   <li><code>for v in c</code> — itera o canal como um stream, até fechar.</li>
@@ -844,10 +852,76 @@ fn main() {
     for v in c { soma += v }       // stream até fechar
     print(soma)                     // 30
 }</code></pre>
+<p id="spawn-task"><strong>Esperar pelo resultado.</strong> <code>let t = spawn f(x)</code> guarda a tarefa.
+<code>t.wait()</code> espera que ela acabe e devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>;
+<code>t.done()</code> diz se já acabou, sem esperar. Se <code>f</code> já devolve um <code>Result</code>,
+<code>wait</code> dá esse mesmo:</p>
+<pre><code>fn busca(n) {
+    if n &lt; 0 { return Err("negativo: ${n}") }
+    return Ok(n * 10)
+}
+fn soma() {
+    let a = spawn busca(1)
+    let b = spawn busca(2)
+    return Ok(a.wait()? + b.wait()?)
+}
+fn main() {
+    print(soma())                   // Ok(30)
+    let t = spawn busca(-2)
+    print(t.wait())                 // Err(negativo: -2)
+}</code></pre>
+<p>O resultado é copiado, como uma mensagem num canal, e a <code>Task</code> não atravessa canais nem
+<code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa cala o erro da
+tarefa; o <code>ayize check</code> avisa (<code>W0008</code>) quando ele está no mesmo bloco que o
+<code>spawn</code>.</p>
+<p id="task-scope"><strong>Um grupo de tarefas que acaba junto.</strong> <code>task.scope(fn(s) { … })</code> só
+volta quando todas as tarefas criadas com <code>s.spawn(f, x)</code> acabaram. A primeira que falhar manda parar as
+outras e o próprio bloco, e o scope devolve esse erro. Com <code>timeout: secs</code>, o fim do prazo faz o
+mesmo:</p>
+<pre><code>import task
+import time
+
+fn busca(nome, secs) {
+    time.sleep(secs)
+    return Ok("dados de ${nome}")
+}
+fn falha() { return Err("sem rede") }
+
+fn main() {
+    // espera pelas duas
+    print(task.scope(fn(s) {
+        let a = s.spawn(busca, "a", 0.01)
+        let b = s.spawn(busca, "b", 0.01)
+        return [a.wait()?, b.wait()?]
+    }))                                   // Ok([dados de a, dados de b])
+
+    // a falha de uma pára a outra: não espera 60 s
+    print(task.scope(fn(s) {
+        s.spawn(busca, "lenta", 60.0)
+        s.spawn(falha)
+    }))                                   // Err(sem rede)
+
+    // desiste ao fim de 50 ms
+    print(task.scope(fn(s) => s.spawn(busca, "lenta", 60.0).wait()?, timeout: 0.05))
+                                          // Err(E0587: deadline exceeded)
+}</code></pre>
+<p>Se nada falhar, o resultado é o do bloco: <code>Ok(valor)</code>, ou o <code>Result</code> que ele devolver. Um
+erro de execução no próprio bloco sobe como erro, depois de as tarefas acabarem. Só o primeiro erro é
+devolvido; os das outras tarefas perdem-se. O <code>s.spawn</code> só aceita funções de topo do programa
+principal: para correr uma de outro módulo, chama-a de dentro de uma função tua.</p>
+<p><strong>Parar uma tarefa.</strong> <code>t.cancel()</code> pede a uma tarefa que pare, e o <code>t.wait()</code>
+dela dá um <code>Err</code> com <code>E0586</code>. É um pedido: a tarefa recebe um erro na próxima vez que usar um
+canal, um <code>select</code>, um <code>wait</code>, uma <code>queue</code> ou um <code>time.sleep</code>, mesmo que já
+esteja lá parada, e os <code>defer</code> correm. Um ciclo que não faz nada disso também pára. Num
+<code>defer</code>, podes ainda usar um canal desde que a operação não espere. O que <strong>não</strong> pára a
+meio é o resto do I/O (rede, ficheiros, <code>os.exec</code>) e uma computação nativa longa: a tarefa só pára
+depois de acabarem, e o scope espera por ela. Na rede, dá um prazo à operação com um
+<a href="#context"><code>Context</code></a>.</p>
 <p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
 termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
-<code>E0583</code>. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
+<code>E0583</code>. O mesmo acontece ao erro de uma <code>Task</code> por que ninguém esperou, quando ela
+deixa de ser usada. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
 simplesmente abandonada (como uma goroutine no Go) e não conta como falha.</p>
 <p class="note"><strong>Quando <code>main</code> termina, o programa termina</strong> — as tarefas
 ainda vivas são abandonadas, mesmo que estejam num laço infinito. O escalonador é cooperativo mas
@@ -944,7 +1018,8 @@ fn main() {
 }</code></pre>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
-devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. A comunicação faz-se por
+devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. Este <code>wait</code>
+devolve o valor sem o <code>Ok</code>, e propaga o erro. A comunicação faz-se por
 <code>queue</code> (que aceita os mesmos operadores de um canal):</p>
 <pre><code>fn fib(n) {
     if n &lt; 2 { return n }
@@ -1755,6 +1830,7 @@ preenchidos com <code>null</code> <em>e</em> campos a mais são truncados.</p>
   <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação / junção / ordenação / long→wide</td></tr>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>agregações globais skip-null (std/var amostrais, ÷N-1)</td></tr>
   <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>tratamento de nulos / ponte para o mundo numérico</td></tr>
+  <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>dados repartidos por vários processos (ver <a href="#frame-dist">Frame distribuído</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
 </table>
 <p><strong>Chaves de junção/agrupamento:</strong> <code>join</code>, <code>group_by</code> e
@@ -2103,6 +2179,47 @@ fn main() {
 <code>all_reduce("mean")</code> combina-os, e todos aplicam o mesmo passo do otimizador — o
 resultado é idêntico ao treino full-batch (propriedade testada).</p>
 
+<h4 class="sub" id="frame-dist">Frame distribuído</h4>
+<p>O mesmo programa corre em vários processos, cada um com o seu número (<em>rank</em>) e a sua parte
+das linhas. Um <code>group_by</code> local só está certo se todas as linhas de uma chave estiverem no
+mesmo processo: é o que o <code>shuffle</code> garante. Arranca-se um processo por rank:
+<code>RANK=0 WORLD=2 ayize run somas.az</code> e <code>RANK=1 WORLD=2 ayize run somas.az</code>.</p>
+<pre><code>import data
+import dist
+import os
+
+fn main() {
+    let rank = os.env("RANK").to_int()?
+    let world = os.env("WORLD").to_int()?
+    let t = dist.tcp(rank, world, "127.0.0.1:7000")
+    let vendas = data.from_cols({
+        "user": ["ana", "rui", "ana", "eva"],
+        "valor": [10, 20, 30, 40],
+    }).shard(rank, world)
+
+    let somas = vendas
+        .shuffle(by: ["user"], transport: t)      // cada user fica num só rank
+        .group_by(["user"], {"valor": "sum"})
+    let tudo = somas.gather(root: 0, transport: t)
+    if tudo != nil { print(tudo.sort("user").to_csv()) }   // só no rank 0
+}</code></pre>
+<table>
+  <tr><th>Método de <code>Frame</code></th><th>Descrição</th></tr>
+  <tr><td><code>shuffle(by, transport)</code></td><td>reparte as linhas: as que têm a mesma chave ficam no mesmo rank</td></tr>
+  <tr><td><code>group_by_dist(keys, aggs, transport)</code></td><td><code>shuffle</code> e <code>group_by</code></td></tr>
+  <tr><td><code>join_dist(other, on, how, transport)</code></td><td><code>shuffle</code> dos dois lados e <code>join</code></td></tr>
+  <tr><td><code>gather(root, transport)</code></td><td>junta tudo no rank <code>root</code>; os outros recebem <code>nil</code></td></tr>
+  <tr><td><code>all_gather(transport)</code></td><td>junta tudo em todos os ranks</td></tr>
+</table>
+<p>Todos os ranks têm de fazer as mesmas chamadas, com os mesmos argumentos e pela mesma ordem. Se um
+falhar, todos recebem um erro (<code>E0537</code> nos outros); não há nova tentativa. Um rank que chegue à
+operação mais de 60 s depois dos outros também a faz falhar.</p>
+<p class="note"><strong>Limites:</strong> os dados passam todos pela memória do rank 0, que tem de
+aguentar o conjunto inteiro; até 64 ranks e 2 GiB de um rank para outro. Todas as linhas de uma chave
+ficam num rank, por isso uma chave muito frequente desequilibra o trabalho. A ligação não tem
+autenticação nem cifra: usa-a só numa rede de confiança. O <code>dist.mpi</code> ainda não suporta
+estes métodos.</p>
+
 <!-- ───── serve ───── -->
 <h3 id="serve" class="mod-h">serve <span class="badge">IA</span></h3>
 <p>Monta um <strong>descritor</strong> de servidor <strong>compatível com OpenAI</strong>
@@ -2180,7 +2297,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto</td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -2523,6 +2640,18 @@ fn main() {
     time.sleep(0.01)
     print(sw.elapsed().millis())          // ≈ 10
 }</code></pre>
+
+<!-- ───── task ───── -->
+<h3 id="task-mod" class="mod-h">task <span class="badge util">util</span></h3>
+<table>
+  <tr><th>Função</th><th>O que faz</th></tr>
+  <tr><td><code>task.scope(f, timeout: secs?)</code></td><td>chama <code>f(s)</code> e espera pelas tarefas de
+  <code>s.spawn(g, args…)</code>; devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>
+  (<a href="#task-scope">exemplo</a>)</td></tr>
+</table>
+<p><code>g</code> tem de ser uma função de topo, como no <code>spawn</code>, e vai separada dos argumentos:
+<code>s.spawn(g, x)</code>. O <code>s</code> não atravessa para outra tarefa e deixa de servir quando o scope
+acaba (<code>E0575</code>).</p>
 
 <!-- ───── context ───── -->
 <h3 id="context" class="mod-h">context <span class="badge util">util</span></h3>
@@ -3500,6 +3629,8 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
+  <tr><td><code>E0586</code></td><td>a tarefa foi cancelada: <code>t.cancel()</code>, ou o <a href="#task-scope"><code>task.scope</code></a> dela parou</td></tr>
+  <tr><td><code>E0587</code></td><td>o prazo de um <code>task.scope</code> passou</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
   <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
