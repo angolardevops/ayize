@@ -30,6 +30,7 @@ pub mod trace;
 pub mod task_ctx;
 mod testrun;
 pub(crate) mod typing;
+pub mod vm;
 pub mod value;
 pub mod debug;
 
@@ -477,7 +478,7 @@ fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
     debug::register_body(&body);
     let sig = typing::sig_for(name, &f.params, f.ret.as_ref(), &ctx);
     typing::register_lets(&body, &ctx);
-    Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig }))
+    Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig, code: Default::default() }))
 }
 
 /// Um `type` ou um `struct` declarado.

@@ -35,9 +35,11 @@ fn build_produz_binario_self_contained() {
         .expect("run ayize build");
     assert!(out.status.success(), "build failed: {}", String::from_utf8_lossy(&out.stderr));
 
-    // copia o binário para fora e APAGA a árvore de fontes.
+    // move o binário para fora e APAGA a árvore de fontes. Não se copia: enquanto este processo tivesse a
+    // cópia aberta para escrita, um programa lançado por outro teste herdava-a, e o Linux recusava
+    // executá-la ("Text file busy").
     let bin = work.join("hello-bin");
-    std::fs::copy(proj.join("build").join("hello"), &bin).unwrap();
+    std::fs::rename(proj.join("build").join("hello"), &bin).unwrap();
     std::fs::remove_dir_all(&proj).unwrap();
 
     // corre o binário standalone — sem fontes presentes.
@@ -71,7 +73,8 @@ impl Bundle {
         let ran = ayize("run");
         let built = ayize("build");
         assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
-        std::fs::copy(app.join("build/app"), work.join("bin")).unwrap();
+        // Mover, não copiar: ver `build_produz_binario_self_contained`.
+        std::fs::rename(app.join("build/app"), work.join("bin")).unwrap();
         std::fs::remove_dir_all(work.join("src")).unwrap();
         Bundle { work, expected: (ran.status.code(), String::from_utf8_lossy(&ran.stdout).into_owned()) }
     }

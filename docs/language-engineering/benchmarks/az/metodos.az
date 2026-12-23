@@ -1,0 +1,11 @@
+struct Conta { saldo: int, n: int }
+impl Conta {
+    fn soma(self, v: int) { self.saldo += v
+        self.n += 1 }
+    fn media(self) -> int { return self.saldo / self.n }
+}
+fn main() {
+    let c = Conta { saldo: 0, n: 0 }
+    for i in 0..300000 { c.soma(i) }
+    print(c.media())
+}
