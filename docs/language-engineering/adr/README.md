@@ -7,7 +7,7 @@ runtime, compilador, toolchain e especificação. Resultam da
 
 LE-022 a LE-024 vêm do [plano de paridade de escala](../AYIZE_SCALE_PARITY_PLAN.md) e estão em `Proposto`.
 
-**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 e LE-011 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006, LE-007, LE-016 (com ajuste). Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
+**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 e LE-011 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006, LE-007, LE-016 (com ajuste). Os restantes estão em `Proposto`. O LE-021 e parte do LE-016 já estão implementados. A decisão cabe ao Steering Committee,
 pelo mesmo processo dos [ADRs do projecto](../../adr/README.md): `Proposto` → `Aceite` →
 (`Substituído` | `Rejeitado`). Mudanças de superfície exigem AEPs *Standards Track*.
 

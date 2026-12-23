@@ -1,0 +1,7 @@
+fn half(n: int) { if n % 2 == 0 { return Ok(n / 2) } return Err("odd") }
+fn quarter(n: int) { let h = half(n)? return Ok(half(h)?) }
+fn main() {
+    let mut ok = 0
+    for i in 0..200000 { match quarter(i) { Ok(_) => { ok += 1 }, Err(_) => {} } }
+    print(ok)
+}
