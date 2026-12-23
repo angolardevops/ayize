@@ -2265,21 +2265,25 @@ fn json_to_value(j: Json) -> Value {
     }
 }
 
-/// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err`
-/// para valores sem representação JSON (structs, funções, objetos opacos).
+/// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err` para valores sem
+/// representação JSON: structs, funções, objetos opacos, dados que se contêm a si próprios, e mais níveis
+/// do que o `json.parse` lê de volta. Sem os dois últimos, a recursão esgotava a stack e o processo morria.
 pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
-    Ok(match v {
-        Value::Nil => Json::Null,
-        Value::Bool(b) => Json::Bool(*b),
-        Value::Int(n) => Json::Int(*n),
-        Value::Float(x) => Json::Num(*x),
-        Value::Str(s) => Json::Str((**s).clone()),
-        Value::List(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Set(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Tuple(xs) => Json::Array(xs.iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Map(m) => Json::Object(
-            m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
-        ),
+    value_to_json_guarded(v, &mut Vec::new())
+}
+
+/// `seen`: os contentores que estão a ser convertidos, de fora para dentro.
+fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, String> {
+    let container = match v {
+        Value::List(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Set(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Tuple(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Map(m) => Rc::as_ptr(m) as *const (),
+        Value::Nil => return Ok(Json::Null),
+        Value::Bool(b) => return Ok(Json::Bool(*b)),
+        Value::Int(n) => return Ok(Json::Int(*n)),
+        Value::Float(x) => return Ok(Json::Num(*x)),
+        Value::Str(s) => return Ok(Json::Str((**s).clone())),
         Value::Bytes(_) => {
             return Err(crate::codes::err(
                 Code::E0535,
@@ -2287,7 +2291,34 @@ pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
             ))
         }
         other => return Err(format!("{}: {} cannot be serialized to JSON", Code::E0535.as_str(), crate::value::type_name(other))),
-    })
+    };
+    if seen.contains(&container) {
+        return Err(crate::codes::err(Code::E0535, format!("a {} that contains itself cannot be serialized to JSON", crate::value::type_name(v))));
+    }
+    if seen.len() >= ayize_stdlib::json::MAX_JSON_DEPTH {
+        return Err(crate::codes::err(
+            Code::E0535,
+            format!("the value is nested deeper than {} levels, more than JSON parsing accepts", ayize_stdlib::json::MAX_JSON_DEPTH),
+        ));
+    }
+    seen.push(container);
+    let mut array = |xs: &mut dyn Iterator<Item = &Value>| {
+        xs.map(|x| value_to_json_guarded(x, seen)).collect::<Result<_, _>>().map(Json::Array)
+    };
+    let r = match v {
+        Value::List(xs) => array(&mut xs.borrow().iter()),
+        Value::Set(xs) => array(&mut xs.borrow().iter()),
+        Value::Tuple(xs) => array(&mut xs.iter()),
+        Value::Map(m) => m
+            .borrow()
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), value_to_json_guarded(v, seen)?)))
+            .collect::<Result<_, String>>()
+            .map(Json::Object),
+        _ => Ok(Json::Null), // só contentores chegam aqui
+    };
+    seen.pop();
+    r
 }
 
 fn json_parse(args: &[Value]) -> Result<Value, String> {

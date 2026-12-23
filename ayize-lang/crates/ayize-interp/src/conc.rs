@@ -884,10 +884,15 @@ pub fn in_scheduler() -> bool {
     !outside_token() && current_exec().is_some()
 }
 
-/// `true` se `name` é uma função de TOPO do programa em execução — a única coisa que uma
-/// tarefa nova consegue resolver (constrói o seu próprio env a partir do programa).
-pub fn is_top_level_fn(name: &str) -> bool {
-    current_exec().is_some_and(|x| x.program.functions.iter().any(|f| f.name == name))
+/// `true` se esta é uma função de TOPO do programa em execução — a única coisa que uma tarefa nova
+/// consegue resolver (constrói o seu próprio env a partir do programa, e procura-a pelo nome).
+///
+/// Compara também o corpo: a função de um módulo pode ter o mesmo nome que uma do programa, e a tarefa
+/// correria a outra.
+pub(crate) fn is_top_level_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
+    current_exec().is_some_and(|x| {
+        x.program.functions.iter().rfind(|f| f.name == name).is_some_and(|f| Arc::ptr_eq(&f.body, body))
+    })
 }
 
 /// `true` quando a `main` já terminou: o processo está a sair e as tarefas que restam são
