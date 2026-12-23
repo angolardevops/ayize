@@ -50,6 +50,8 @@ pub(crate) struct Config {
     pub idle: Duration,
     /// Prazo para escrever uma resposta pendente (um cliente que não lê é fechado).
     pub write_deadline: Duration,
+    /// Saída pendente a partir da qual uma ligação deixa de ser lida até escoar.
+    pub out_high_water: usize,
     pub limits: ServerLimits,
     /// `opts.raw`: o corpo do pedido vem em `req["raw"]`, do tipo `bytes`.
     pub raw: bool,
@@ -60,8 +62,8 @@ pub(crate) struct Config {
 const WAKER: Token = Token(usize::MAX);
 /// De quanto em quanto tempo cada worker verifica os prazos das suas ligações.
 const SWEEP: Duration = Duration::from_millis(100);
-/// Saída pendente a partir da qual uma ligação deixa de ser lida até escoar.
-const OUT_HIGH_WATER: usize = 1 << 20;
+/// O [`Config::out_high_water`] por omissão.
+pub(crate) const OUT_HIGH_WATER: usize = 1 << 20;
 const READ_CHUNK: usize = 16 * 1024;
 
 /// Uma ligação entregue pelo `accept` a um worker.
@@ -373,19 +375,32 @@ impl Worker {
 }
 
 /// Lê o que houver, responde aos pedidos completos e escreve o que puder.
+///
+/// Repete enquanto o tecto de saída tiver travado a leitura ou os pedidos e a saída acabar por escoar
+/// toda: o que ficou retido já cá está, e o `mio` só avisa quando chegarem bytes novos.
 fn drive(c: &mut Conn, readable: bool, handler: &Value, cfg: &Config, now: Instant) -> Fate {
-    if (readable || c.read_pending) && !c.eof && read_available(c, now) == Fate::Close {
-        return Fate::Close;
+    let mut readable = readable;
+    loop {
+        if (readable || c.read_pending) && !c.eof && read_available(c, cfg, now) == Fate::Close {
+            return Fate::Close;
+        }
+        readable = false;
+        process(c, handler, cfg, now);
+        let held = c.read_pending || c.pending_out() > cfg.out_high_water;
+        if flush(c, now) == Fate::Close {
+            return Fate::Close;
+        }
+        if !held || c.pending_out() > 0 {
+            return Fate::Keep;
+        }
     }
-    process(c, handler, cfg, now);
-    flush(c, now)
 }
 
-fn read_available(c: &mut Conn, now: Instant) -> Fate {
+fn read_available(c: &mut Conn, cfg: &Config, now: Instant) -> Fate {
     let mut buf = [0u8; READ_CHUNK];
     c.read_pending = false;
     loop {
-        if c.pending_out() > OUT_HIGH_WATER {
+        if c.pending_out() > cfg.out_high_water {
             c.read_pending = true; // retoma quando a saída escoar
             return Fate::Keep;
         }
@@ -407,7 +422,7 @@ fn read_available(c: &mut Conn, now: Instant) -> Fate {
 
 /// Responde a todos os pedidos completos que o analisador tiver (pipelining).
 fn process(c: &mut Conn, handler: &Value, cfg: &Config, now: Instant) {
-    while !c.close_after_flush && c.pending_out() <= OUT_HIGH_WATER {
+    while !c.close_after_flush && c.pending_out() <= cfg.out_high_water {
         let next = c.parser.next(now);
         if c.parser.take_continue() {
             c.out.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
@@ -445,8 +460,9 @@ fn process(c: &mut Conn, handler: &Value, cfg: &Config, now: Instant) {
             }
         }
     }
-    // O cliente fechou o seu lado: entre pedidos é o fim normal; a meio de um, é um 400.
-    if c.eof && !c.close_after_flush {
+    // O cliente fechou o seu lado: entre pedidos é o fim normal; a meio de um, é um 400. Acima do tecto
+    // ainda não se sabe qual dos dois é: pode haver pedidos completos à espera.
+    if c.eof && !c.close_after_flush && c.pending_out() <= cfg.out_high_water {
         if !c.parser.is_idle() {
             let rej = hs::Reject {
                 status: 400,
@@ -740,7 +756,7 @@ fn main() { http.serve("{addr}", h, {"workers": 2, "raw": true})? }"#,
         std::thread::sleep(Duration::from_millis(300)); // o buffer do socket enche
         for _ in 0..2 {
             let r = c.resposta();
-            assert_eq!(corpo(&r).len(), 8_388_608);
+            assert_eq!(corpo(&r).len(), 8_388_608, "{}", &r[..r.len().min(300)]);
             assert!(corpo(&r).bytes().all(|b| b == b'x'));
         }
     }
@@ -841,5 +857,79 @@ fn main() { http.serve("{addr}", h, {"workers": 2, "raw": true})? }"#,
             "import http\nfn main() { http.serve(\"{addr}\", fn(req) => \"ok\", {\"workers\": 1})? }",
         );
         assert!(e.contains("top-level"), "{e}");
+    }
+
+    /// Um par de sockets ligados, com o lado do servidor dentro de uma `Conn`.
+    fn ligacao(limits: super::ServerLimits) -> (super::Conn, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cliente = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        cliente.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (s, addr) = l.accept().unwrap();
+        s.set_nonblocking(true).unwrap();
+        let conn = super::Conn {
+            sock: mio::net::TcpStream::from_std(s),
+            peer: addr.to_string(),
+            parser: super::RequestParser::new(limits),
+            out: Vec::new(),
+            out_pos: 0,
+            last_io: Instant::now(),
+            served: 0,
+            close_after_flush: false,
+            read_pending: false,
+            eof: false,
+            writable: false,
+        };
+        (conn, cliente)
+    }
+
+    /// Manda `n` pedidos de uma vez (e fecha o lado do cliente, se `fecha`) a um servidor com um tecto de
+    /// saída menor do que uma resposta; devolve quantos atendeu e o que o cliente recebeu.
+    fn com_tecto_baixo(n: usize, fecha: bool) -> (usize, String) {
+        let prog = std::sync::Arc::new(crate::parse_src("fn app(req) { return \"x\".repeat(5000) }").unwrap());
+        let env = crate::conc::isolated_env(&prog, None).unwrap();
+        let app = crate::lookup(&env, "app").unwrap();
+        let cfg = super::Config {
+            workers: 1,
+            max_conns: 1,
+            idle: Duration::from_secs(60),
+            write_deadline: Duration::from_secs(60),
+            out_high_water: 1000,
+            limits: Default::default(),
+            raw: false,
+            extra: Vec::new(),
+        };
+        let (mut c, mut cliente) = ligacao(cfg.limits);
+        cliente.write_all(&b"GET / HTTP/1.1\r\n\r\n".repeat(n)).unwrap();
+        if fecha {
+            cliente.shutdown(std::net::Shutdown::Write).unwrap();
+            std::thread::sleep(Duration::from_millis(50)); // o fecho chega com os pedidos
+        }
+        let t0 = Instant::now();
+        while c.served == 0 {
+            assert!(t0.elapsed() < Duration::from_secs(5), "o pedido não chegou");
+            let fate = super::drive(&mut c, true, &app, &cfg, Instant::now());
+            assert!(fate == super::Fate::Keep || c.served > 0);
+        }
+        let served = c.served;
+        drop(c);
+        let mut r = String::new();
+        cliente.read_to_string(&mut r).unwrap();
+        drop(app);
+        crate::conc::teardown_isolated(&env, &prog);
+        (served, r)
+    }
+
+    /// Acima do tecto de saída, os pedidos que já chegaram esperam. Se o socket levar a saída toda de
+    /// uma vez, não vem mais nenhum aviso do `mio`: ou se tratam logo, ou só saem com o 408 do prazo.
+    #[test]
+    fn pedidos_retidos_pelo_tecto_de_saida_sao_atendidos_quando_ela_escoa() {
+        let (served, r) = com_tecto_baixo(3, false);
+        assert_eq!((served, r.matches("HTTP/1.1 200").count()), (3, 3));
+    }
+
+    #[test]
+    fn fechar_o_lado_do_cliente_nao_perde_os_pedidos_retidos() {
+        let (served, r) = com_tecto_baixo(3, true);
+        assert_eq!((served, r.matches("HTTP/1.1 200").count(), r.matches("HTTP/1.1 400").count()), (3, 3, 0));
     }
 }
