@@ -961,6 +961,20 @@ fn main() {
         case _ = &lt;- time.after(0.1): { print("desisti ao fim de 0.1 s") }   // é este
     }
 }</code></pre>
+<p id="time-tick"><strong>Repetir de tempos a tempos:</strong> <code>time.tick(secs)</code> devolve um canal que recebe
+de <code>secs</code> em <code>secs</code> (no mínimo 1 ms) os segundos desde que foi criado. Se o programa se
+atrasar, os toques perdidos não se acumulam. Pára com <code>close(t)</code>, ou quando já ninguém guarda o
+canal.</p>
+<pre><code>import time
+
+fn main() {
+    let mut n = 0
+    for _t in time.tick(0.05) {
+        n = n + 1
+        print("toque ${n}")
+        if n == 3 { break }
+    }
+}</code></pre>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
 devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. Este <code>wait</code>
@@ -2531,6 +2545,8 @@ fn main() {
   <tr><td><code>time.sleep(secs: number)</code></td><td>suspende a execução</td></tr>
   <tr><td><code>time.after(secs: number | Duration) -&gt; chan</code></td><td>canal que recebe uma vez, ao fim de
   <code>secs</code>, os segundos que passaram — o timeout de um <a href="#time-after"><code>select</code></a></td></tr>
+  <tr><td><code>time.tick(secs: number | Duration) -&gt; chan</code></td><td>canal que recebe de <code>secs</code> em
+  <code>secs</code> (<a href="#time-tick">exemplo</a>)</td></tr>
   <tr><td><code>time.iso8601(unix: int) -&gt; string</code></td><td>formata como YYYY-MM-DDTHH:MM:SSZ</td></tr>
   <tr><td><code>time.civil(unix: int) -&gt; map</code></td><td>{year, month, day, hour, minute, second, weekday}</td></tr>
 </table>
