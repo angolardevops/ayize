@@ -160,8 +160,10 @@
 </details>
 <details><summary>Referência</summary>
   <a href="#gramatica">Gramática</a>
+  <a href="#gramatica-completa">Gramática completa</a>
   <a href="#semantica">Avaliação e valores</a>
-  <a href="#keywords">Palavras e builtins</a>
+  <a href="#keywords">Palavras reservadas e builtins</a>
+  <a href="#palavras">Glossário das palavras</a>
   <a href="#error-codes">Códigos de erro</a>
   <a href="#erros-explicados">Erros explicados</a>
   <a href="#glossario">Glossário</a>
@@ -5762,7 +5764,7 @@ fn main() {
 <p class="eyebrow">Referência</p>
 <h1>Gramática</h1>
 <p class="lead">A sintaxe que o parser aceita, em notação EBNF.</p>
-<p>Esta página serve para tirar dúvidas exactas. Para aprender a linguagem, começa pelo <a href="#aprender">curso</a>.</p>
+<p>Esta página serve para tirar dúvidas exactas. Para aprender a linguagem, começa pelo <a href="#aprender">curso</a>. As regras todas num só bloco estão na <a href="#gramatica-completa">gramática completa</a>.</p>
 <p><strong>Como se lê:</strong> <code>{ x }</code> é zero ou mais vezes, <code>[ x ]</code> é opcional, <code>|</code> separa alternativas e o que está entre aspas escreve-se tal e qual.</p>
 <h2 id="gramatica-elementos-lexicos">Elementos léxicos</h2>
 <pre data-file="EBNF"><code class="ebnf">comentário   = "//" até ao fim da linha | "/*" … "*/" ;  (* os blocos não se aninham *)
@@ -5789,7 +5791,7 @@ print(b)</code></pre>
 <p>A Ayize leu <code>a(1 + 2)</code>, uma chamada.</p>
 <h2 id="gramatica-programa-e-declaracoes">Programa e declarações</h2>
 <pre data-file="EBNF"><code class="ebnf">programa   = { importação | declaração | instrução } ;  (* instruções soltas: modo script *)
-importação = "import" nome [ "as" nome ] ;
+importação = "import" nome { "." nome } [ "as" nome ] ;
 declaração = função | struct | impl | contract | enum | modelo ;
 
 função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
@@ -5858,8 +5860,8 @@ argumento  = [ nome ":" ] expressão ;</code></pre>
 <table><tr><th>Operador</th><th>Significado</th><th>Associa</th></tr>
 <tr><td><code>f()</code> <code>a[i]</code> <code>a.b</code> <code>x?</code></td><td>chamada, posição, campo, propagação</td><td>à esquerda</td></tr>
 <tr><td><code>**</code></td><td>potência</td><td>à direita</td></tr>
-<tr><td><code>-x</code> <code>!x</code> <code>&lt;- c</code></td><td>sinal, negação, receber</td><td>—</td></tr>
 <tr><td><code>*</code> <code>/</code> <code>%</code> <code>@</code></td><td>produto, divisão, resto, produto de matrizes</td><td>à esquerda</td></tr>
+<tr><td><code>-x</code> <code>!x</code> <code>&lt;- c</code></td><td>sinal, negação, receber</td><td>—</td></tr>
 <tr><td><code>+</code> <code>-</code></td><td>soma, subtracção</td><td>à esquerda</td></tr>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparação e pertença</td><td>à esquerda</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>e</td><td>à esquerda</td></tr>
@@ -5867,6 +5869,12 @@ argumento  = [ nome ":" ] expressão ;</code></pre>
 <tr><td><code>..</code> <code>..=</code></td><td>intervalo</td><td>à esquerda</td></tr>
 <tr><td><code>|&gt;</code></td><td>passar para uma função</td><td>à esquerda</td></tr>
 </table>
+<div class="note warn"><p><strong>Um sinal a meio de uma conta abrange os produtos que vêm a seguir.</strong> <code>10 / -2 * 5</code> lê-se <code>10 / -(2 * 5)</code>. Põe o número negativo entre parênteses:</p></div>
+<pre data-doc="corre"><code>print(10 / -2 * 5)
+print(10 / (-2) * 5)</code></pre>
+<pre class="out"><code class="text">-1
+-25</code></pre>
+<p>O mesmo vale para <code>&lt;- c</code>: escreve <code>(&lt;- c) * 2</code>.</p>
 <p>O sinal aplica-se depois da potência, por isso o quadrado não o apaga:</p>
 <pre data-doc="corre"><code>print(-2 ** 2)
 print(2 ** 3 ** 2)
@@ -5875,6 +5883,143 @@ print(1 + 2 * 3 == 7)</code></pre>
 512
 true</code></pre>
 <p>Em <code>infer m on x</code> e <code>embed m on x</code>, tudo o que vem depois do <code>on</code> pertence à entrada. Para usar o resultado numa conta, guarda-o primeiro numa variável ou põe a expressão entre parênteses.</p>
+</section>
+<section class="page" id="gramatica-completa">
+<p class="eyebrow">Referência</p>
+<h1>Gramática completa</h1>
+<p class="lead">Todas as regras de sintaxe da Ayize, num só bloco. É com esta gramática que os testes confrontam o parser.</p>
+<p>Para uma leitura por partes, com explicações, começa pela <a href="#gramatica">Gramática</a>. Esta página serve a quem quer a regra exacta ou vai escrever uma ferramenta: um editor, um realce de sintaxe, outro parser.</p>
+<h2 id="gramatica-completa-notacao">Como se lê</h2>
+<table><tr><th>Notação</th><th>Significado</th></tr>
+<tr><td><code>"fn"</code></td><td>escreve-se tal e qual</td></tr>
+<tr><td><code>a b</code></td><td><code>a</code> e a seguir <code>b</code></td></tr>
+<tr><td><code>a | b</code></td><td>tenta <code>a</code>; se não servir, tenta <code>b</code>. A ordem conta</td></tr>
+<tr><td><code>[ a ]</code></td><td>opcional</td></tr>
+<tr><td><code>{ a }</code></td><td>zero ou mais vezes, tantas quantas for possível</td></tr>
+<tr><td><code>( a )</code></td><td>agrupa</td></tr>
+<tr><td><code>&amp;a</code> <code>!a</code></td><td>espreita: só continua se vier <code>a</code>, ou se não vier. Não consome nada</td></tr>
+<tr><td><code>NOME</code> <code>INTEIRO</code> <code>DECIMAL</code> <code>STRING</code> <code>BYTES</code></td><td>os <a href="#gramatica-elementos-lexicos">elementos léxicos</a>. Uma palavra reservada nunca é um <code>NOME</code></td></tr>
+<tr><td><code>FIM</code></td><td>o fim do ficheiro</td></tr>
+</table>
+<p>É a notação de uma PEG, a mesma família de gramáticas que o Python usa. Os espaços, as mudanças de linha e os comentários podem aparecer entre quaisquer dois elementos.</p>
+<h2 id="gramatica-completa-regras">Regras</h2>
+<pre data-file="ayize.ebnf"><code class="ebnf">(* Ficheiro *)
+programa   = { ";" | importação | declaração | !início_de_declaração instrução } FIM ;
+importação = "import" nome { "." nome } [ "as" nome ] ;
+início_de_declaração = "import" | "fn" | "struct" | "impl" | "contract" | "enum" | "type" | "@"
+                     | ( "model" | "graph" | "dataset" | "checkpoint" ) nome ;
+
+(* Declarações *)
+declaração = { "@" membro } ( função | struct | impl | contract | enum | model | forma_antiga ) ;
+função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
+parâmetros = parâmetro { "," parâmetro } [ "," ] ;
+parâmetro  = nome [ ":" tipo ] ;
+genéricos  = "&lt;" genérico { "," genérico } [ "," ] "&gt;" ;
+genérico   = nome [ ":" nome { "+" nome } ] ;
+struct     = "struct" nome [ genéricos ] "{" { nome [ ":" tipo ] [ "," ] } "}" ;
+impl       = "impl" nome [ "for" nome ] [ genéricos ] "{" { método } "}" ;
+método     = [ "@" ( "property" | "setter" ) ] função ;
+contract   = "contract" nome "{" { assinatura } "}" ;
+assinatura = "fn" nome "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ;
+enum       = "enum" nome [ genéricos ] "{" { variante [ "," ] } "}" ;
+variante   = nome [ "(" [ tipo { "," tipo } [ "," ] ] ")" ] ;
+model      = "model" nome "{" { campo [ "," ] } "}" ;
+campo      = nome ":" expressão ;
+
+(* Formas antigas: ainda se lêem, com um aviso *)
+forma_antiga = "type" nome [ ":" nome { "," nome } ] "{" { função | nome ":" tipo } "}"
+             | "graph" nome "{" { nó "-&gt;" } [ nó ] "}"
+             | ( "dataset" | "checkpoint" ) nome "{" { campo [ "," ] } "}" ;
+nó           = nome [ "(" [ expressão { "," expressão } [ "," ] ] ")" ] ;
+
+(* Tipos *)
+tipo     = "?" tipo | "[" tipo "]" | "dyn"
+         | ( "list" | "set" | "chan" ) "&lt;" tipo "&gt;"
+         | "tensor" "&lt;" tipo "&gt;" [ "[" [ dimensão { "," dimensão } [ "," ] ] "]" ]
+         | NOME [ "&lt;" tipo { "," tipo } "&gt;" ] ;
+dimensão = INTEIRO | NOME ;
+
+(* Instruções *)
+bloco     = "{" { ";" | instrução } "}" ;
+instrução = se | escolha | selecção
+          | "for" ( "(" nome { "," nome } ")" | nome ) "in" condição bloco
+          | "while" condição bloco
+          | "loop" bloco
+          | "break" | "continue"
+          | "return" ( &amp;"}" | &amp;FIM | expressão )
+          | "let" "(" nome "," nome { "," nome } [ "," ] ")" "=" expressão
+          | "let" [ "mut" ] nome [ ":" tipo ] "=" expressão
+          | "defer" expressão
+          | "spawn" !"go" expressão
+          | lugar ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expressão
+          | expressão [ "&lt;-" expressão ] ;
+se        = "if" ( "let" nome "=" condição | condição ) bloco [ senão ] ;
+senão     = "else" ( se | bloco ) ;
+condição  = expressão ;  (* aqui, NOME "{" abre o bloco: não é um literal_struct *)
+lugar     = átomo { sufixo &amp;( "(" | "[" | "." | "?" ) } ( "." membro | "[" expressão "]" )
+          | variável ;
+
+escolha   = "match" condição "{" { padrão "=&gt;" ( bloco | !"{" instrução ) [ "," ] } "}" ;
+padrão    = [ "-" ] INTEIRO | STRING | "true" | "false"
+          | NOME [ "(" [ padrão { "," padrão } [ "," ] ] ")" ] ;
+
+selecção  = "select" "{" { "case" operação ":" corpo | "default" ":" corpo } "}" ;
+operação  = "&lt;-" expressão | variável "=" "&lt;-" expressão | expressão "&lt;-" expressão ;
+corpo     = bloco | !"{" { !( "case" | "default" ) instrução } ;
+
+(* Expressões, da que junta por último para a que junta primeiro *)
+expressão  = intervalo { "|&gt;" intervalo } ;
+intervalo  = ou { ( "..=" | ".." ) ou } ;
+ou         = e { "||" e } ;
+e          = comparação { "&amp;&amp;" comparação } ;
+comparação = soma { ( "==" | "!=" | "&lt;=" | "&gt;=" | "&lt;" | "&gt;" | "in" ) soma } ;
+soma       = produto { ( "+" | "-" ) produto } ;
+produto    = operando { ( "*" | "/" | "%" | "@" ) operando } ;
+operando   = prefixo | potência ;
+prefixo    = ( "-" | "!" | "&lt;-" | "spawn" [ "go" ] ) produto ;
+potência   = unidade [ "**" operando ] ;
+unidade    = átomo { sufixo } !( "(" | "[" ) ;
+sufixo     = "(" [ argumento { "," argumento } [ "," ] ] ")"
+           | "[" expressão "]" | "." membro | "?" ;
+argumento  = [ membro ":" ] expressão ;
+
+átomo = INTEIRO | DECIMAL | STRING | BYTES | "true" | "false" | "nil"
+      | literal_struct | variável
+      | grupo | lista | mapa | conjunto | canal
+      | função_anónima | "if" condição bloco [ senão ] | escolha
+      | treino | ( "infer" | "embed" ) operando "on" expressão ;
+
+literal_struct = NOME "{" [ campo { "," campo } [ "," ] ] "}" ;
+grupo          = "(" [ expressão { "," expressão } [ "," ] ] ")" ;  (* com vírgula é um tuplo *)
+lista          = "[" [ expressão ( "for" nome "in" expressão [ "if" expressão ]
+                                 | { "," expressão } [ "," ] ) ] "]" ;
+mapa           = "{" [ par { "," par } [ "," ] ] "}" ;
+par            = expressão ":" expressão ;
+conjunto       = "set" "{" [ expressão { "," expressão } [ "," ] ] "}" ;
+canal          = "chan" [ "(" [ expressão ] ")" ] ;
+função_anónima = "fn" "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ( "=&gt;" expressão | bloco ) ;
+treino         = ( "train" | "finetune" ) alvo "{" [ campo { "," campo } [ "," ] ] "}" ;
+alvo           = operando ;  (* também sem literal_struct *)
+
+(* Nomes *)
+variável = NOME | "model" | "graph" | "dataset" | "checkpoint" | "struct" | "impl" ;
+nome     = variável | "train" | "finetune" | "infer" | "embed" | "on" ;
+membro   = NOME | palavra_reservada ;
+palavra_reservada = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while" | "loop"
+                  | "break" | "continue" | "return" | "match" | "defer" | "spawn" | "select"
+                  | "contract" | "enum" | "type" | "import" | "struct" | "impl" | "model"
+                  | "graph" | "dataset" | "checkpoint" | "train" | "finetune" | "infer"
+                  | "embed" | "on" | "true" | "false" | "nil" | "tensor" | "chan" | "dyn"
+                  | "list" | "set" ;</code></pre>
+<h2 id="gramatica-completa-fora">O que a gramática não diz</h2>
+<p>Um programa que cumpre estas regras ainda pode ser recusado:</p>
+<ul>
+<li>um inteiro que não cabe em 64 bits, ou mais de 256 níveis de código uns dentro dos outros;</li>
+<li><code>${…}</code> num texto usado como padrão de <code>match</code>;</li>
+<li>dois parâmetros de tipo com o mesmo nome, ou um <code>@property</code> com os parâmetros errados;</li>
+<li>um <code>///</code> num sítio onde não há nada para documentar, como dentro de uma lista;</li>
+<li>nomes por definir, variáveis por usar e tipos que não batem certo: são as verificações seguintes, com os seus <a href="#error-codes">códigos de erro</a>.</li>
+</ul>
 </section>
 <section class="page" id="semantica">
 <p class="eyebrow">Referência</p>
@@ -5967,18 +6112,105 @@ print(n)</code></pre>
 </section>
 <section class="page" id="keywords">
 <p class="eyebrow">Referência</p>
-<h1>Palavras-chave, operadores e builtins</h1>
+<h1>Palavras reservadas, operadores e builtins</h1>
 <p class="lead">Tudo o que a linguagem reserva e tudo o que está sempre disponível sem <code>import</code>.</p>
 
-<h2 id="keywords-palavras-chave">Palavras-chave</h2>
+<h2 id="keywords-palavras-chave">Palavras reservadas</h2>
+<p>São 39 palavras. Cada uma leva ao <a href="#palavras">glossário</a>, onde tem um exemplo completo.</p>
+<h3 id="keywords-criar-nomes-funcoes-e-tipos">Criar nomes, funções e tipos</h3>
 <table>
-  <tr><th>Categoria</th><th>Keywords</th></tr>
-  <tr><td>declaração</td><td><code>let</code> · <code>mut</code> · <code>fn</code> · <code>struct</code> · <code>impl</code> · <code>contract</code> · <code>enum</code> · <code>model</code> · <code>type</code> · <code>import</code></td></tr>
-  <tr><td>controlo</td><td><code>if</code> · <code>else</code> · <code>match</code> · <code>for</code> · <code>in</code> · <code>while</code> · <code>loop</code> · <code>break</code> · <code>continue</code> · <code>return</code> · <code>defer</code></td></tr>
-  <tr><td>concorrência</td><td><code>spawn</code> · <code>go</code> · <code>chan</code> · <code>select</code></td></tr>
-  <tr><td>AI-native</td><td><code class="t-ai">train</code> · <code class="t-ai">finetune</code> · <code class="t-ai">infer</code> · <code class="t-ai">embed</code> · <code class="t-ai">on</code></td></tr>
-  <tr><td>valores</td><td><code>true</code> · <code>false</code> · <code>nil</code> · <code>self</code></td></tr>
+  <tr><th>Palavra</th><th>Para que serve</th></tr>
+  <tr><td><a href="#kw-let"><code>let</code></a></td><td>cria uma variável</td></tr>
+  <tr><td><a href="#kw-mut"><code>mut</code></a></td><td>deixa a variável mudar</td></tr>
+  <tr><td><a href="#kw-fn"><code>fn</code></a></td><td>cria uma função</td></tr>
+  <tr><td><a href="#kw-return"><code>return</code></a></td><td>sai da função com um valor</td></tr>
+  <tr><td><a href="#kw-import"><code>import</code></a></td><td>traz um módulo</td></tr>
+  <tr><td><a href="#kw-struct"><code>struct</code></a></td><td>cria um tipo com campos</td></tr>
+  <tr><td><a href="#kw-impl"><code>impl</code></a></td><td>dá métodos a um tipo</td></tr>
+  <tr><td><a href="#kw-contract"><code>contract</code></a></td><td>descreve os métodos que um tipo tem de ter</td></tr>
+  <tr><td><a href="#kw-enum"><code>enum</code></a></td><td>cria um tipo com várias formas possíveis</td></tr>
+  <tr><td><a href="#kw-model"><code>model</code></a></td><td>guarda a configuração de um modelo</td></tr>
 </table>
+<h3 id="keywords-decidir-e-repetir">Decidir e repetir</h3>
+<table>
+  <tr><th>Palavra</th><th>Para que serve</th></tr>
+  <tr><td><a href="#kw-if"><code>if</code></a></td><td>corre um bloco se a condição for verdadeira</td></tr>
+  <tr><td><a href="#kw-else"><code>else</code></a></td><td>corre quando a condição do if é falsa</td></tr>
+  <tr><td><a href="#kw-match"><code>match</code></a></td><td>escolhe conforme a forma do valor</td></tr>
+  <tr><td><a href="#kw-for"><code>for</code></a></td><td>repete para cada elemento</td></tr>
+  <tr><td><a href="#kw-in"><code>in</code></a></td><td>liga o for ao que percorre, ou pergunta se está lá</td></tr>
+  <tr><td><a href="#kw-while"><code>while</code></a></td><td>repete enquanto a condição for verdadeira</td></tr>
+  <tr><td><a href="#kw-loop"><code>loop</code></a></td><td>repete até um break</td></tr>
+  <tr><td><a href="#kw-break"><code>break</code></a></td><td>sai do ciclo</td></tr>
+  <tr><td><a href="#kw-continue"><code>continue</code></a></td><td>salta para a volta seguinte</td></tr>
+  <tr><td><a href="#kw-defer"><code>defer</code></a></td><td>adia uma chamada para o fim da função</td></tr>
+</table>
+<h3 id="keywords-fazer-varias-coisas-ao-mesmo-tempo">Fazer várias coisas ao mesmo tempo</h3>
+<table>
+  <tr><th>Palavra</th><th>Para que serve</th></tr>
+  <tr><td><a href="#kw-spawn"><code>spawn</code></a></td><td>lança uma tarefa</td></tr>
+  <tr><td><a href="#kw-chan"><code>chan</code></a></td><td>cria um canal entre tarefas</td></tr>
+  <tr><td><a href="#kw-select"><code>select</code></a></td><td>espera pelo primeiro canal pronto</td></tr>
+</table>
+<h3 id="keywords-inteligencia-artificial">Inteligência artificial</h3>
+<table>
+  <tr><th>Palavra</th><th>Para que serve</th></tr>
+  <tr><td><a href="#kw-train"><code class="t-ai">train</code></a></td><td>treina um modelo do início</td></tr>
+  <tr><td><a href="#kw-finetune"><code class="t-ai">finetune</code></a></td><td>ajusta um modelo que já tem pesos</td></tr>
+  <tr><td><a href="#kw-infer"><code class="t-ai">infer</code></a></td><td>pede uma resposta a um modelo</td></tr>
+  <tr><td><a href="#kw-embed"><code class="t-ai">embed</code></a></td><td>transforma uma entrada num vector</td></tr>
+  <tr><td><a href="#kw-on"><code class="t-ai">on</code></a></td><td>separa o modelo da entrada</td></tr>
+</table>
+<h3 id="keywords-valores">Valores</h3>
+<table>
+  <tr><th>Palavra</th><th>Para que serve</th></tr>
+  <tr><td><a href="#kw-true"><code>true</code></a></td><td>o booleano verdadeiro</td></tr>
+  <tr><td><a href="#kw-false"><code>false</code></a></td><td>o booleano falso</td></tr>
+  <tr><td><a href="#kw-nil"><code>nil</code></a></td><td>a ausência de valor</td></tr>
+</table>
+<h3 id="keywords-tipos">Tipos</h3>
+<table>
+  <tr><th>Palavra</th><th>Para que serve</th></tr>
+  <tr><td><a href="#kw-list"><code>list</code></a></td><td>o tipo de uma lista</td></tr>
+  <tr><td><a href="#kw-set"><code>set</code></a></td><td>um conjunto, sem repetidos</td></tr>
+  <tr><td><a href="#kw-tensor"><code>tensor</code></a></td><td>o tipo de uma grelha de números</td></tr>
+  <tr><td><a href="#kw-dyn"><code>dyn</code></a></td><td>aceita qualquer tipo</td></tr>
+</table>
+<h3 id="keywords-formas-antigas">Formas antigas</h3>
+<table>
+  <tr><th>Palavra</th><th>Para que serve</th></tr>
+  <tr><td><a href="#kw-type"><code>type</code></a></td><td>forma antiga de struct</td></tr>
+  <tr><td><a href="#kw-graph"><code>graph</code></a></td><td>forma antiga de encadear passos</td></tr>
+  <tr><td><a href="#kw-dataset"><code>dataset</code></a></td><td>forma antiga de descrever dados</td></tr>
+  <tr><td><a href="#kw-checkpoint"><code>checkpoint</code></a></td><td>forma antiga de descrever pesos guardados</td></tr>
+</table>
+<h3 id="keywords-so-num-sitio">Palavras com sentido só num sítio</h3>
+<p>Não são reservadas: fora dali, podes usá-las como nome.</p>
+<table>
+  <tr><th>Palavra</th><th>Para que serve</th></tr>
+  <tr><td><a href="#kw-as"><code>as</code></a></td><td>dá outro nome a um módulo</td></tr>
+  <tr><td><a href="#kw-case"><code>case</code></a></td><td>um caso de um select</td></tr>
+  <tr><td><a href="#kw-default"><code>default</code></a></td><td>o caso de um select quando nada está pronto</td></tr>
+  <tr><td><a href="#kw-go"><code>go</code></a></td><td>corre a tarefa noutra thread</td></tr>
+  <tr><td><a href="#kw-self"><code>self</code></a></td><td>o valor que recebeu a chamada</td></tr>
+  <tr><td><a href="#kw-resto"><code>_</code></a></td><td>aceita e deita fora</td></tr>
+  <tr><td><a href="#kw-property"><code>@property</code></a></td><td>um método que se lê como um campo</td></tr>
+  <tr><td><a href="#kw-setter"><code>@setter</code></a></td><td>um método que corre ao escrever num campo</td></tr>
+</table>
+<h3 id="keywords-posso-usar-como-nome">Posso usá-las como nome?</h3>
+<table>
+  <tr><th>Palavras</th><th>Variável</th><th>Função ou parâmetro</th><th>Campo ou método</th><th>Depois de um ponto, ou argumento com nome</th></tr>
+  <tr><td><code>model</code> <code>graph</code> <code>dataset</code> <code>checkpoint</code> <code>struct</code> <code>impl</code></td><td>sim</td><td>sim</td><td>sim</td><td>sim</td></tr>
+  <tr><td><code>train</code> <code>finetune</code> <code>infer</code> <code>embed</code> <code>on</code></td><td>não</td><td>não</td><td>sim</td><td>sim</td></tr>
+  <tr><td>as outras 28</td><td>não</td><td>não</td><td>não</td><td>sim</td></tr>
+</table>
+<p>Uma palavra reservada no sítio de um nome dá um erro antes de o programa correr:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let list = [1, 2]
+print(list)</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
+    let list = [1, 2]
+             ^
+SyntaxError: expected `an identifier` here</code></pre>
 <h2 id="keywords-operadores">Operadores</h2>
 <table>
   <tr><th>Operador</th><th>Significado</th></tr>
@@ -6032,6 +6264,636 @@ em v0.3 como keywords com produções reais no parser.</p>
 struct de configuração acessível por nome (o caminho para lhe dar semântica AI real fica para depois).</p>
 </section>
 
+<section class="page" id="palavras">
+<p class="eyebrow">Referência</p>
+<h1>Glossário das palavras reservadas</h1>
+<p class="lead">Cada palavra da linguagem: para que serve, um programa completo que podes copiar e as palavras com que costuma andar.</p>
+<p>Só queres a lista? Está em <a href="#keywords">Palavras reservadas</a>. Para ver várias a trabalhar juntas, salta para <a href="#palavras-combinar">Como combiná-las</a>.</p>
+<h2 id="palavras-let">Criar nomes, funções e tipos</h2>
+<h3 id="kw-let"><code>let</code></h3>
+<p>Dá um nome a um valor. Sem <code>mut</code>, esse nome não muda de valor. Também separa um tuplo em vários nomes.</p>
+<pre data-doc="corre"><code>let nome = "Ana"
+let (x, y) = (3, 4)
+print(nome, x + y)</code></pre>
+<pre class="out"><code class="text">Ana 7</code></pre>
+<p>Combina com <a href="#kw-mut"><code>mut</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
+<h3 id="kw-mut"><code>mut</code></h3>
+<p>Vem logo a seguir a <code>let</code>. Sem ele, voltar a atribuir é o erro <code>E0434</code>.</p>
+<pre data-doc="corre"><code>let mut total = 0
+for preco in [500, 250, 100] {
+    total += preco
+}
+print(total)</code></pre>
+<pre class="out"><code class="text">850</code></pre>
+<p>Combina com <a href="#kw-let"><code>let</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-while"><code>while</code></a>.</p>
+<h3 id="kw-fn"><code>fn</code></h3>
+<p>Com nome, declara uma função. Sem nome, cria uma função anónima, que se guarda ou se passa a outra. <code>=&gt;</code> devolve logo a expressão.</p>
+<pre data-doc="corre"><code>fn dobro(n: int) -&gt; int {
+    return n * 2
+}
+let soma = fn(a, b) =&gt; a + b
+print(dobro(4), soma(2, 3))</code></pre>
+<pre class="out"><code class="text">8 5</code></pre>
+<p>Combina com <a href="#kw-return"><code>return</code></a>, <a href="#kw-defer"><code>defer</code></a> e <a href="#kw-impl"><code>impl</code></a>.</p>
+<h3 id="kw-return"><code>return</code></h3>
+<p>Termina a função nesse ponto. Sem valor, devolve <code>nil</code>.</p>
+<pre data-doc="corre"><code>fn sinal(n) {
+    if n &lt; 0 { return "negativo" }
+    return "zero ou positivo"
+}
+print(sinal(-5))
+print(sinal(5))</code></pre>
+<pre class="out"><code class="text">negativo
+zero ou positivo</code></pre>
+<p>Combina com <a href="#kw-fn"><code>fn</code></a>, <a href="#kw-if"><code>if</code></a> e <a href="#kw-match"><code>match</code></a>.</p>
+<h3 id="kw-import"><code>import</code></h3>
+<p>Dá acesso a um módulo da biblioteca ou do projecto. O que ele tem usa-se com o nome do módulo e um ponto. Um <code>import</code> que não se usa é um erro.</p>
+<pre data-doc="corre"><code>import math
+print(math.sqrt(16.0))</code></pre>
+<pre class="out"><code class="text">4.0</code></pre>
+<p>Combina com <a href="#kw-as"><code>as</code></a>.</p>
+<h3 id="kw-struct"><code>struct</code></h3>
+<p>Junta dados que andam sempre juntos, cada um com o seu nome.</p>
+<pre data-doc="corre"><code>struct Conta {
+    dono: string,
+    saldo: int
+}
+let c = Conta { dono: "Rui", saldo: 900 }
+print(c.dono, c.saldo)</code></pre>
+<pre class="out"><code class="text">Rui 900</code></pre>
+<p>Combina com <a href="#kw-impl"><code>impl</code></a>, <a href="#kw-contract"><code>contract</code></a> e <a href="#kw-fn"><code>fn</code></a>.</p>
+<h3 id="kw-impl"><code>impl</code></h3>
+<p>As funções lá dentro passam a chamar-se com um ponto. <code>self</code> é o valor antes do ponto. Com <code>for</code>, diz que o tipo cumpre um contrato.</p>
+<pre data-doc="corre"><code>struct Conta { saldo: int }
+impl Conta {
+    fn deposita(self, valor: int) {
+        self.saldo += valor
+    }
+}
+let c = Conta { saldo: 100 }
+c.deposita(50)
+print(c.saldo)</code></pre>
+<pre class="out"><code class="text">150</code></pre>
+<p>Combina com <a href="#kw-struct"><code>struct</code></a>, <a href="#kw-contract"><code>contract</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-self"><code>self</code></a>.</p>
+<h3 id="kw-contract"><code>contract</code></h3>
+<p>Só tem assinaturas, sem corpo. Uma função pode pedir "qualquer coisa que tenha estes métodos".</p>
+<pre data-doc="corre"><code>contract Forma {
+    fn area(self) -&gt; int
+}
+struct Quadrado { lado: int }
+impl Forma for Quadrado {
+    fn area(self) -&gt; int { return self.lado * self.lado }
+}
+fn mostra(f: Forma) { print(f.area()) }
+mostra(Quadrado { lado: 3 })</code></pre>
+<pre class="out"><code class="text">9</code></pre>
+<p>Combina com <a href="#kw-impl"><code>impl</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-struct"><code>struct</code></a>.</p>
+<h3 id="kw-enum"><code>enum</code></h3>
+<p>Um valor é sempre uma, e só uma, das variantes. Cada variante pode trazer dados.</p>
+<pre data-doc="corre"><code>enum Pagamento {
+    Dinheiro(int),
+    Fiado
+}
+let p = Dinheiro(500)
+match p {
+    Dinheiro(kz) =&gt; print("recebi ${kz}"),
+    Fiado =&gt; print("fica apontado"),
+}</code></pre>
+<pre class="out"><code class="text">recebi 500</code></pre>
+<p>Combina com <a href="#kw-match"><code>match</code></a> e <a href="#kw-fn"><code>fn</code></a>.</p>
+<h3 id="kw-model"><code>model</code></h3>
+<p>Declara um conjunto de valores com nome, para os ler com um ponto. Não cria nem treina nada: isso faz-se com <code>gpt</code> e <code>train</code>.</p>
+<pre data-doc="corre"><code>model Pequeno {
+    layers: 2,
+    heads: 4
+}
+print(Pequeno.layers, Pequeno.heads)</code></pre>
+<pre class="out"><code class="text">2 4</code></pre>
+<p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
+<h2 id="palavras-if">Decidir e repetir</h2>
+<h3 id="kw-if"><code>if</code></h3>
+<p>A condição tem de ser um booleano. Também dá um valor, por isso pode estar à direita de um <code>=</code>.</p>
+<pre data-doc="corre"><code>let idade = 20
+if idade &gt;= 18 {
+    print("pode entrar")
+}
+let preco = if idade &lt; 12 { 500 } else { 1000 }
+print(preco)</code></pre>
+<pre class="out"><code class="text">pode entrar
+1000</code></pre>
+<p>Combina com <a href="#kw-else"><code>else</code></a>, <a href="#kw-let"><code>let</code></a> e <a href="#kw-in"><code>in</code></a>.</p>
+<h3 id="kw-else"><code>else</code></h3>
+<p>Vem a seguir ao bloco de um <code>if</code>. <code>else if</code> encadeia condições.</p>
+<pre data-doc="corre"><code>let nota = 13
+if nota &gt;= 14 {
+    print("dispensa")
+} else if nota &gt;= 10 {
+    print("aprovado")
+} else {
+    print("recurso")
+}</code></pre>
+<pre class="out"><code class="text">aprovado</code></pre>
+<p>Combina com <a href="#kw-if"><code>if</code></a>.</p>
+<h3 id="kw-match"><code>match</code></h3>
+<p>Compara com cada padrão, de cima para baixo, e corre o primeiro que serve. <code>_</code> aceita tudo.</p>
+<pre data-doc="corre"><code>fn dia(n: int) {
+    return match n {
+        1 =&gt; "segunda",
+        2 =&gt; "terça",
+        _ =&gt; "outro dia",
+    }
+}
+print(dia(2))
+print(dia(9))</code></pre>
+<pre class="out"><code class="text">terça
+outro dia</code></pre>
+<p>Combina com <a href="#kw-enum"><code>enum</code></a> e <a href="#kw-return"><code>return</code></a>.</p>
+<h3 id="kw-for"><code>for</code></h3>
+<p>Percorre uma lista, um intervalo, um mapa, um canal ou qualquer iterador. Também serve em listas construídas e em <code>impl … for …</code>.</p>
+<pre data-doc="corre"><code>for i in 1..4 {
+    print(i)
+}
+let quadrados = [n * n for n in 1..4]
+print(quadrados)</code></pre>
+<pre class="out"><code class="text">1
+2
+3
+[1, 4, 9]</code></pre>
+<p>Combina com <a href="#kw-in"><code>in</code></a>, <a href="#kw-break"><code>break</code></a> e <a href="#kw-continue"><code>continue</code></a>.</p>
+<h3 id="kw-in"><code>in</code></h3>
+<p>Num <code>for</code>, vem antes daquilo que se percorre. Numa expressão, diz se um valor pertence a uma lista, conjunto, mapa (chaves) ou texto.</p>
+<pre data-doc="corre"><code>let frutas = ["manga", "banana"]
+for f in frutas {
+    print(f)
+}
+print("manga" in frutas)
+print("ana" in "banana")</code></pre>
+<pre class="out"><code class="text">manga
+banana
+true
+true</code></pre>
+<p>Combina com <a href="#kw-for"><code>for</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
+<h3 id="kw-while"><code>while</code></h3>
+<p>A condição é avaliada antes de cada volta.</p>
+<pre data-doc="corre"><code>let mut n = 3
+while n &gt; 0 {
+    print(n)
+    n -= 1
+}</code></pre>
+<pre class="out"><code class="text">3
+2
+1</code></pre>
+<p>Combina com <a href="#kw-mut"><code>mut</code></a>, <a href="#kw-break"><code>break</code></a> e <a href="#kw-continue"><code>continue</code></a>.</p>
+<h3 id="kw-loop"><code>loop</code></h3>
+<p>Um ciclo sem condição. Sai-se com <code>break</code> ou <code>return</code>.</p>
+<pre data-doc="corre"><code>let mut tentativas = 0
+loop {
+    tentativas += 1
+    if tentativas == 3 { break }
+}
+print(tentativas)</code></pre>
+<pre class="out"><code class="text">3</code></pre>
+<p>Combina com <a href="#kw-break"><code>break</code></a> e <a href="#kw-return"><code>return</code></a>.</p>
+<h3 id="kw-break"><code>break</code></h3>
+<p>Termina o <code>for</code>, <code>while</code> ou <code>loop</code> mais próximo.</p>
+<pre data-doc="corre"><code>for n in [4, 8, 15, 16] {
+    if n &gt; 10 {
+        print("achei ${n}")
+        break
+    }
+}</code></pre>
+<pre class="out"><code class="text">achei 15</code></pre>
+<p>Combina com <a href="#kw-for"><code>for</code></a>, <a href="#kw-while"><code>while</code></a>, <a href="#kw-loop"><code>loop</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
+<h3 id="kw-continue"><code>continue</code></h3>
+<p>O resto do bloco não corre nesta volta.</p>
+<pre data-doc="corre"><code>for n in 1..6 {
+    if n % 2 == 0 { continue }
+    print(n)
+}</code></pre>
+<pre class="out"><code class="text">1
+3
+5</code></pre>
+<p>Combina com <a href="#kw-for"><code>for</code></a>, <a href="#kw-while"><code>while</code></a>, <a href="#kw-loop"><code>loop</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
+<h3 id="kw-defer"><code>defer</code></h3>
+<p>Corre quando a função termina, seja como for que ela termine. Serve para fechar o que se abriu.</p>
+<pre data-doc="corre"><code>fn trabalho() {
+    defer print("fecho a porta")
+    print("trabalho")
+}
+trabalho()</code></pre>
+<pre class="out"><code class="text">trabalho
+fecho a porta</code></pre>
+<p>Combina com <a href="#kw-fn"><code>fn</code></a> e <a href="#kw-spawn"><code>spawn</code></a>.</p>
+<h2 id="palavras-spawn">Fazer várias coisas ao mesmo tempo</h2>
+<h3 id="kw-spawn"><code>spawn</code></h3>
+<p>A chamada corre a par do resto. <code>.wait()</code> espera pelo resultado, que é um <code>Result</code>. <code>spawn go</code> corre em paralelo, noutra thread.</p>
+<pre data-doc="corre"><code>fn dobro(n) { return n * 2 }
+fn main() {
+    let t = spawn dobro(21)
+    print(t.wait())
+}</code></pre>
+<pre class="out"><code class="text">Ok(42)</code></pre>
+<p>Combina com <a href="#kw-chan"><code>chan</code></a>, <a href="#kw-select"><code>select</code></a> e <a href="#kw-go"><code>go</code></a>.</p>
+<h3 id="kw-chan"><code>chan</code></h3>
+<p><code>chan(n)</code> guarda até <code>n</code> valores à espera. <code>c &lt;- v</code> envia e <code>&lt;- c</code> recebe. Também é um tipo: <code>chan&lt;int&gt;</code>.</p>
+<pre data-doc="corre"><code>let c = chan(2)
+c &lt;- 10
+c &lt;- 20
+close(c)
+for v in c {
+    print(v)
+}</code></pre>
+<pre class="out"><code class="text">10
+20</code></pre>
+<p>Combina com <a href="#kw-spawn"><code>spawn</code></a>, <a href="#kw-select"><code>select</code></a> e <a href="#kw-for"><code>for</code></a>.</p>
+<h3 id="kw-select"><code>select</code></h3>
+<p>Cada <code>case</code> é um envio ou uma recepção. O <code>default</code> corre se nenhum estiver pronto.</p>
+<pre data-doc="corre"><code>let c = chan(1)
+c &lt;- "pedido 1"
+select {
+    case p = &lt;- c: print(p)
+    default: print("nada à espera")
+}</code></pre>
+<pre class="out"><code class="text">pedido 1</code></pre>
+<p>Combina com <a href="#kw-chan"><code>chan</code></a>, <a href="#kw-case"><code>case</code></a>, <a href="#kw-default"><code>default</code></a> e <a href="#kw-loop"><code>loop</code></a>.</p>
+<h2 id="palavras-train">Inteligência artificial</h2>
+<h3 id="kw-train"><code>train</code></h3>
+<p>Recebe o modelo e um bloco com os dados e as opções. Devolve um <code>TrainResult</code>.</p>
+<pre data-doc="corre"><code>import gpt
+import data
+
+let ds = data.dataset([
+    data.example(input: [0, 2], label: 0),
+    data.example(input: [1, 2], label: 1),
+])
+let base = gpt.model(vocab_size: 4, seq_len: 2, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1)
+let clf = base.classifier(num_classes: 2)
+let r = train clf { data: ds, epochs: 3, lr: 0.02 }
+print(r.epochs)</code></pre>
+<pre class="out"><code class="text">3</code></pre>
+<p>Combina com <a href="#kw-infer"><code class="t-ai">infer</code></a>, <a href="#kw-on"><code class="t-ai">on</code></a> e <a href="#kw-let"><code>let</code></a>.</p>
+<h3 id="kw-finetune"><code>finetune</code></h3>
+<p>Tem a forma do <code>train</code>, mas parte de um modelo existente. Com <code>lora</code>, só os adaptadores mudam.</p>
+<pre data-doc="corre"><code>import gpt
+
+let m = gpt.new(4, 16, 8, 32, 2, 5)
+m.lora(rank: 4)
+let r = finetune m { data: [0, 1, 2, 3, 0, 1, 2, 3], epochs: 2, lr: 0.001 }
+print(r.epochs)</code></pre>
+<pre class="out"><code class="text">2</code></pre>
+<p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a> e <a href="#kw-infer"><code class="t-ai">infer</code></a>.</p>
+<h3 id="kw-infer"><code>infer</code></h3>
+<p><code>infer modelo on entrada</code>. Um classificador devolve a classe; um gerador devolve os tokens gerados.</p>
+<pre data-doc="corre"><code>import gpt
+
+let base = gpt.model(vocab_size: 8, seq_len: 4, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1)
+let clf = base.classifier(num_classes: 1)
+print(infer clf on [1, 2])</code></pre>
+<pre class="out"><code class="text">0</code></pre>
+<p>Combina com <a href="#kw-on"><code class="t-ai">on</code></a> e <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
+<h3 id="kw-embed"><code>embed</code></h3>
+<p><code>embed modelo on entrada</code> devolve uma lista de números que representa a entrada. Serve para comparar textos.</p>
+<pre data-doc="corre"><code>import gpt
+
+let base = gpt.model(vocab_size: 8, seq_len: 4, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1)
+let v = embed base.embedder() on [1, 2]
+print(len(v))</code></pre>
+<pre class="out"><code class="text">8</code></pre>
+<p>Combina com <a href="#kw-on"><code class="t-ai">on</code></a> e <a href="#kw-infer"><code class="t-ai">infer</code></a>.</p>
+<h3 id="kw-on"><code>on</code></h3>
+<p>Só existe dentro de <code>infer</code> e <code>embed</code>. Tudo o que vem depois dele é a entrada.</p>
+<pre data-doc="corre"><code>import gpt
+
+let base = gpt.model(vocab_size: 8, seq_len: 4, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1)
+let clf = base.classifier(num_classes: 1)
+let lote = [[1, 2], [3, 4]]
+print(lote.map(fn(x) =&gt; infer clf on x))</code></pre>
+<pre class="out"><code class="text">[0, 0]</code></pre>
+<p>Combina com <a href="#kw-infer"><code class="t-ai">infer</code></a> e <a href="#kw-embed"><code class="t-ai">embed</code></a>.</p>
+<h2 id="palavras-true">Valores</h2>
+<h3 id="kw-true"><code>true</code></h3>
+<p>Uma comparação dá sempre <code>true</code> ou <code>false</code>.</p>
+<pre data-doc="corre"><code>let aberto = true
+if aberto &amp;&amp; 3 &gt; 2 {
+    print("entra")
+}</code></pre>
+<pre class="out"><code class="text">entra</code></pre>
+<p>Combina com <a href="#kw-false"><code>false</code></a>, <a href="#kw-if"><code>if</code></a> e <a href="#kw-while"><code>while</code></a>.</p>
+<h3 id="kw-false"><code>false</code></h3>
+<p><code>!</code> troca um booleano pelo outro.</p>
+<pre data-doc="corre"><code>let chove = false
+print(!chove)
+print(chove || 1 &gt; 2)</code></pre>
+<pre class="out"><code class="text">true
+false</code></pre>
+<p>Combina com <a href="#kw-true"><code>true</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
+<h3 id="kw-nil"><code>nil</code></h3>
+<p>Um tipo com <code>?</code> à frente aceita <code>nil</code>. <code>if let</code> só entra se houver valor.</p>
+<pre data-doc="corre"><code>fn procura(nomes, letra) -&gt; ?string {
+    for n in nomes {
+        if n.starts_with(letra) { return n }
+    }
+    return nil
+}
+print(procura(["Ana", "Rui"], "R"))
+print(procura(["Ana", "Rui"], "Z"))</code></pre>
+<pre class="out"><code class="text">Rui
+nil</code></pre>
+<p>Combina com <a href="#kw-if"><code>if</code></a>, <a href="#kw-let"><code>let</code></a> e <a href="#kw-return"><code>return</code></a>.</p>
+<h2 id="palavras-list">Tipos</h2>
+<h3 id="kw-list"><code>list</code></h3>
+<p><code>list&lt;int&gt;</code> é uma lista de inteiros; <code>[int]</code> quer dizer o mesmo. O valor escreve-se com parênteses rectos.</p>
+<pre data-doc="corre"><code>fn total(xs: list&lt;int&gt;) -&gt; int {
+    return xs.sum()
+}
+print(total([1, 2, 3]))</code></pre>
+<pre class="out"><code class="text">6</code></pre>
+<p>Combina com <a href="#kw-fn"><code>fn</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-in"><code>in</code></a>.</p>
+<h3 id="kw-set"><code>set</code></h3>
+<p><code>set{…}</code> cria o valor e <code>set&lt;int&gt;</code> é o tipo.</p>
+<pre data-doc="corre"><code>let presentes = set{"Ana", "Rui", "Ana"}
+print(presentes.len())
+print("Rui" in presentes)</code></pre>
+<pre class="out"><code class="text">2
+true</code></pre>
+<p>Combina com <a href="#kw-in"><code>in</code></a> e <a href="#kw-for"><code>for</code></a>.</p>
+<h3 id="kw-tensor"><code>tensor</code></h3>
+<p>Só aparece em tipos: <code>tensor&lt;f32&gt;[2, 3]</code>. A forma entre parênteses rectos é opcional.</p>
+<pre data-doc="corre"><code>import linalg
+
+fn forma(t: tensor&lt;f32&gt;[2, 3]) {
+    return t.shape()
+}
+print(forma(linalg.ones([2, 3])))</code></pre>
+<pre class="out"><code class="text">[2, 3]</code></pre>
+<p>Combina com <a href="#kw-fn"><code>fn</code></a>.</p>
+<h3 id="kw-dyn"><code>dyn</code></h3>
+<p>Desliga a verificação de tipos naquele sítio.</p>
+<pre data-doc="corre"><code>fn mostra(x: dyn) {
+    print("recebi ${x}")
+}
+mostra(1)
+mostra("um")</code></pre>
+<pre class="out"><code class="text">recebi 1
+recebi um</code></pre>
+<p>Combina com <a href="#kw-fn"><code>fn</code></a> e <a href="#kw-let"><code>let</code></a>.</p>
+<h2 id="palavras-type">Formas antigas</h2>
+<p>Ainda funcionam, mas dão um aviso e vão sair da linguagem. Não as uses em código novo.</p>
+<h3 id="kw-type"><code>type</code></h3>
+<p>Junta campos e métodos numa só declaração. Usa <code>struct</code> e <code>impl</code>; <code>ayize fix</code> faz a troca.</p>
+<pre data-doc="avisa" data-nota="dá um aviso"><code>type Ponto {
+    x: int
+    fn dobro(self) { return self.x * 2 }
+}
+print(Ponto { x: 4 }.dobro())</code></pre>
+<pre class="out"><code class="text">  File "exemplo.az", line 1
+    type Ponto {
+         ^^^^^
+[W0021] warning: record `type Ponto` is deprecated — use `struct Ponto { ... }` + `impl Ponto { ... }` for methods; run `ayize fix` to migrate (becomes an error in v0.5)
+  hint: `ayize fix &lt;file&gt;` rewrites record `type` into `struct` + `impl` automatically
+8</code></pre>
+<p>Combina com <a href="#kw-struct"><code>struct</code></a> e <a href="#kw-impl"><code>impl</code></a>.</p>
+<h3 id="kw-graph"><code>graph</code></h3>
+<p>Não executa nada. Usa <code>|&gt;</code>.</p>
+<pre data-doc="avisa" data-nota="dá um aviso"><code>graph Rede { entrada -&gt; camada -&gt; saida }
+print([1, 2] |&gt; len)</code></pre>
+<pre class="out"><code class="text">  File "exemplo.az", line 1
+    graph Rede { entrada -&gt; camada -&gt; saida }
+          ^^^^
+[W0022] warning: `graph Rede` is deprecated — compose pipelines with `|&gt;` (the inert `graph` construct discards its node args); removed in v0.5
+2</code></pre>
+<p>Combina com <a href="#kw-model"><code>model</code></a>.</p>
+<h3 id="kw-dataset"><code>dataset</code></h3>
+<p>Só guarda valores. Usa <code>data.dataset(...)</code>.</p>
+<pre data-doc="avisa" data-nota="dá um aviso"><code>dataset Treino { source: "treino.csv" }
+print(Treino.source)</code></pre>
+<pre class="out"><code class="text">  File "exemplo.az", line 1
+    dataset Treino { source: "treino.csv" }
+            ^^^^^^
+[W0022] warning: `dataset Treino` is deprecated — use `data.dataset(...)` from the stdlib; removed in v0.5
+treino.csv</code></pre>
+<p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
+<h3 id="kw-checkpoint"><code>checkpoint</code></h3>
+<p>Só guarda valores. Usa <code>checkpoint.save</code> e <code>checkpoint.load</code>, do módulo com o mesmo nome.</p>
+<pre data-doc="avisa" data-nota="dá um aviso"><code>checkpoint Melhor { path: "melhor.safetensors" }
+print(Melhor.path)</code></pre>
+<pre class="out"><code class="text">  File "exemplo.az", line 1
+    checkpoint Melhor { path: "melhor.safetensors" }
+               ^^^^^^
+[W0022] warning: `checkpoint Melhor` is deprecated — use `checkpoint.save(model, path)` / `checkpoint.load` from the stdlib; removed in v0.5
+melhor.safetensors</code></pre>
+<p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
+<h2 id="palavras-so-num-sitio">Palavras com sentido só num sítio</h2>
+<p>Fora do sítio indicado, são nomes como os outros.</p>
+<h3 id="kw-as"><code>as</code></h3>
+<p>Só a seguir a <code>import</code>.</p>
+<pre data-doc="corre"><code>import math as m
+print(m.sqrt(9.0))</code></pre>
+<pre class="out"><code class="text">3.0</code></pre>
+<p>Combina com <a href="#kw-import"><code>import</code></a>.</p>
+<h3 id="kw-case"><code>case</code></h3>
+<p>Só dentro de <code>select</code>: um envio ou uma recepção, dois pontos e o que fazer.</p>
+<pre data-doc="corre"><code>let c = chan(1)
+select {
+    case c &lt;- 7: print("enviei")
+}
+print(&lt;- c)</code></pre>
+<pre class="out"><code class="text">enviei
+7</code></pre>
+<p>Combina com <a href="#kw-select"><code>select</code></a> e <a href="#kw-chan"><code>chan</code></a>.</p>
+<h3 id="kw-default"><code>default</code></h3>
+<p>Só dentro de <code>select</code>. Com ele, o <code>select</code> nunca espera.</p>
+<pre data-doc="corre"><code>let c = chan(1)
+select {
+    case v = &lt;- c: print(v)
+    default: print("canal vazio")
+}</code></pre>
+<pre class="out"><code class="text">canal vazio</code></pre>
+<p>Combina com <a href="#kw-select"><code>select</code></a>.</p>
+<h3 id="kw-go"><code>go</code></h3>
+<p>Só a seguir a <code>spawn</code>. A tarefa trabalha com uma cópia dos dados. Aqui <code>.wait()</code> dá o valor directamente, e uma falha na tarefa pára quem espera por ela.</p>
+<pre data-doc="corre"><code>fn soma(n) {
+    let mut t = 0
+    for i in 0..n { t += i }
+    return t
+}
+fn main() {
+    let t = spawn go soma(1000)
+    print(t.wait())
+}</code></pre>
+<pre class="out"><code class="text">499500</code></pre>
+<p>Combina com <a href="#kw-spawn"><code>spawn</code></a>.</p>
+<h3 id="kw-self"><code>self</code></h3>
+<p>O primeiro parâmetro de um método. Em <code>ana.cumprimenta()</code>, <code>self</code> é <code>ana</code>.</p>
+<pre data-doc="corre"><code>struct Pessoa { nome: string }
+impl Pessoa {
+    fn cumprimenta(self) { print("Olá, sou ${self.nome}") }
+}
+let ana = Pessoa { nome: "Ana" }
+ana.cumprimenta()</code></pre>
+<pre class="out"><code class="text">Olá, sou Ana</code></pre>
+<p>Combina com <a href="#kw-impl"><code>impl</code></a> e <a href="#kw-contract"><code>contract</code></a>.</p>
+<h3 id="kw-resto"><code>_</code></h3>
+<p>Num <code>match</code>, serve para "o resto". À frente de um nome, como em <code>_i</code>, diz que não o vais usar.</p>
+<pre data-doc="corre"><code>for _i in 0..2 {
+    print("olá")
+}
+match 7 {
+    1 =&gt; print("um"),
+    _ =&gt; print("outro"),
+}</code></pre>
+<pre class="out"><code class="text">olá
+olá
+outro</code></pre>
+<p>Combina com <a href="#kw-match"><code>match</code></a> e <a href="#kw-for"><code>for</code></a>.</p>
+<h3 id="kw-property"><code>@property</code></h3>
+<p>Antes de um <code>fn</code> dentro de um <code>impl</code>. Lê-se sem parênteses.</p>
+<pre data-doc="corre"><code>struct Rect { a: int, b: int }
+impl Rect {
+    @property
+    fn area(self) { return self.a * self.b }
+}
+print(Rect { a: 2, b: 5 }.area)</code></pre>
+<pre class="out"><code class="text">10</code></pre>
+<p>Combina com <a href="#kw-impl"><code>impl</code></a> e <a href="#kw-fn"><code>fn</code></a>.</p>
+<h3 id="kw-setter"><code>@setter</code></h3>
+<p>Faz par com um <code>@property</code> do mesmo nome.</p>
+<pre data-doc="corre"><code>struct Conta { centimos: int }
+impl Conta {
+    @property
+    fn kwanzas(self) { return self.centimos / 100 }
+    @setter
+    fn kwanzas(self, v) { self.centimos = v * 100 }
+}
+let c = Conta { centimos: 0 }
+c.kwanzas = 25
+print(c.centimos)</code></pre>
+<pre class="out"><code class="text">2500</code></pre>
+<p>Combina com <a href="#kw-impl"><code>impl</code></a> e <a href="#kw-fn"><code>fn</code></a>.</p>
+<h2 id="palavras-combinar">Como combiná-las</h2>
+<p>As palavras ganham força juntas. Estes programas mostram as combinações mais comuns.</p>
+<h3 id="comb-ciclo">Filtrar enquanto se repete</h3>
+<p><a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-continue"><code>continue</code></a> <a href="#kw-break"><code>break</code></a></p>
+<p>Soma as vendas válidas e pára quando a caixa enche.</p>
+<pre data-doc="corre"><code>let vendas = [500, -1, 1200, 300, 4000]
+let mut caixa = 0
+for v in vendas {
+    if v &lt; 0 { continue }
+    caixa += v
+    if caixa &gt;= 2000 { break }
+}
+print(caixa)</code></pre>
+<pre class="out"><code class="text">2000</code></pre>
+<h3 id="comb-enum">Dar um tratamento a cada caso</h3>
+<p><a href="#kw-enum"><code>enum</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-fn"><code>fn</code></a> <a href="#kw-match"><code>match</code></a> <a href="#kw-return"><code>return</code></a></p>
+<p>O <code>enum</code> diz os casos que existem e o <code>match</code> obriga a pensar em todos.</p>
+<pre data-doc="corre"><code>struct Talao { cliente: string, valor: int }
+enum Estado {
+    Pago(Talao),
+    Pendente(string),
+    Anulado
+}
+fn resumo(e: Estado) -&gt; string {
+    return match e {
+        Pago(t) =&gt; "${t.cliente} pagou ${t.valor} Kz",
+        Pendente(nome) =&gt; "falta o pagamento de ${nome}",
+        Anulado =&gt; "sem efeito",
+    }
+}
+print(resumo(Pago(Talao { cliente: "Ana", valor: 700 })))
+print(resumo(Pendente("Rui")))
+print(resumo(Anulado))</code></pre>
+<pre class="out"><code class="text">Ana pagou 700 Kz
+falta o pagamento de Rui
+sem efeito</code></pre>
+<h3 id="comb-contrato">Tratar tipos diferentes da mesma maneira</h3>
+<p><a href="#kw-contract"><code>contract</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-impl"><code>impl</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-self"><code>self</code></a></p>
+<p>O ciclo não sabe que veículo recebe. Basta-lhe que cumpra o contrato.</p>
+<pre data-doc="corre"><code>contract Transporte {
+    fn preco(self, km: int) -&gt; int
+}
+struct Taxi { lugares: int }
+struct Mota { capacete: bool }
+
+impl Transporte for Taxi {
+    fn preco(self, km: int) -&gt; int { return 150 * km / self.lugares }
+}
+impl Transporte for Mota {
+    fn preco(self, km: int) -&gt; int { return if self.capacete { 100 * km } else { 0 } }
+}
+
+for t in [Taxi { lugares: 3 }, Mota { capacete: true }] {
+    print(t.preco(6))
+}</code></pre>
+<pre class="out"><code class="text">300
+600</code></pre>
+<h3 id="comb-nil">Lidar com o que pode faltar</h3>
+<p><a href="#kw-let"><code>let</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-else"><code>else</code></a> <a href="#kw-nil"><code>nil</code></a> <a href="#kw-return"><code>return</code></a></p>
+<p><code>if let</code> junta a pergunta "existe?" e o nome para usar o valor.</p>
+<pre data-doc="corre"><code>fn telefone(nome) -&gt; ?string {
+    let lista = { "Ana": "923 000 111" }
+    return lista.get(nome)
+}
+for nome in ["Ana", "Rui"] {
+    if let t = telefone(nome) {
+        print("${nome}: ${t}")
+    } else {
+        print("${nome}: sem número")
+    }
+}</code></pre>
+<pre class="out"><code class="text">Ana: 923 000 111
+Rui: sem número</code></pre>
+<h3 id="comb-tarefas">Produzir e consumir em tarefas</h3>
+<p><a href="#kw-spawn"><code>spawn</code></a> <a href="#kw-chan"><code>chan</code></a> <a href="#kw-loop"><code>loop</code></a> <a href="#kw-select"><code>select</code></a> <a href="#kw-defer"><code>defer</code></a> <a href="#kw-case"><code>case</code></a> <a href="#kw-return"><code>return</code></a></p>
+<p>Uma tarefa envia pedidos. O programa recebe-os até ouvir o sinal de fim. O <code>defer</code> garante que o sinal é enviado.</p>
+<pre data-doc="corre"><code>fn avisa(fim) { fim &lt;- true }
+fn cozinha(pedidos, fim) {
+    defer avisa(fim)
+    for prato in ["funge", "mufete"] {
+        pedidos &lt;- prato
+    }
+}
+fn main() {
+    let pedidos = chan()
+    let fim = chan()
+    spawn cozinha(pedidos, fim)
+    loop {
+        select {
+            case p = &lt;- pedidos: print("sai ${p}")
+            case &lt;- fim: {
+                print("cozinha fechada")
+                return
+            }
+        }
+    }
+}</code></pre>
+<pre class="out"><code class="text">sai funge
+sai mufete
+cozinha fechada</code></pre>
+<h3 id="comb-ia">Treinar e perguntar</h3>
+<p><a href="#kw-import"><code>import</code></a> <a href="#kw-let"><code>let</code></a> <a href="#kw-train"><code class="t-ai">train</code></a> <a href="#kw-infer"><code class="t-ai">infer</code></a> <a href="#kw-on"><code class="t-ai">on</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a></p>
+<p><code>train</code> ajusta o modelo e <code>infer … on …</code> usa-o a seguir.</p>
+<pre data-doc="corre"><code>import gpt
+import data
+
+let exemplos = data.dataset([
+    data.example(input: [0, 2, 2], label: 0),
+    data.example(input: [0, 3, 2], label: 0),
+    data.example(input: [1, 2, 2], label: 1),
+    data.example(input: [1, 3, 2], label: 1),
+])
+let base = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16, hidden_dim: 32, heads: 2, layers: 2)
+let clf = base.classifier(num_classes: 2)
+let r = train clf { data: exemplos, epochs: 200, lr: 0.02 }
+print(r.accuracy)
+for entrada in [[0, 2, 2], [1, 3, 2]] {
+    print(infer clf on entrada)
+}</code></pre>
+<pre class="out"><code class="text">1.0
+0
+1</code></pre>
+<p>Para a regra exacta de cada construção, vê a <a href="#gramatica-completa">gramática completa</a>.</p>
+</section>
 <section class="page" id="error-codes">
 <p class="eyebrow">Referência</p>
 <h1>Códigos de erro</h1>
@@ -6263,6 +7125,7 @@ SyntaxError: missing `}` to close the block — check that every `{` has a match
 <p class="eyebrow">Referência</p>
 <h1>Glossário</h1>
 <p class="lead">As palavras técnicas desta documentação, em linguagem simples.</p>
+<p>Procuras uma palavra da linguagem, como <code>match</code>? Vê o <a href="#palavras">glossário das palavras reservadas</a>.</p>
 <table><tr><th>Termo</th><th>O que quer dizer</th></tr>
 <tr><td>argumento</td><td>o valor que passas a uma função quando a chamas</td></tr>
 <tr><td>binário</td><td>um ficheiro que o computador corre directamente</td></tr>
