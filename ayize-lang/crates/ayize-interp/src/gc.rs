@@ -736,6 +736,21 @@ pub fn collect() -> usize {
     freed
 }
 
+/// A última recolha de uma tarefa, quando ela acaba (`conc::teardown_env`).
+///
+/// PORQUÊ: o registo morre com a tarefa. Os ciclos fechados desde a última recolha por limiar
+/// (até [`BASE_THRESHOLD`]) ficavam sem ninguém que os encontrasse, e perdiam-se por cada tarefa.
+/// No `http.serve`, em que uma ligação é uma tarefa e acaba ao fim de 1000 pedidos, um handler
+/// com `let f = fn…` podia nunca chegar ao limiar e perder a memória de todos os pedidos.
+///
+/// Uma tarefa que nunca fechou um ciclo não tem candidatos e não paga nada.
+pub(crate) fn collect_at_task_end() {
+    let pending = crate::task_ctx::with(|t| t.gc.borrow().as_ref().is_some_and(|g| !g.reg.entries.is_empty()));
+    if pending {
+        collect();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

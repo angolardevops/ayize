@@ -1232,7 +1232,8 @@ where
 /// ciclo existe no env PRÓPRIO de cada módulo `.az` importado (as suas funções
 /// capturam-no): esses envs são alcançados pelas closures dos itens do módulo e
 /// esvaziados também ([`Scope::clear`](crate::env::Scope::clear)), recursivamente
-/// (imports de imports), cada um uma só vez.
+/// (imports de imports), cada um uma só vez. No fim recolhe os ciclos LOCAIS que a tarefa
+/// deixou (`let f = fn…`), que o colector só veria no limiar seguinte.
 ///
 /// Seguro: a tarefa terminou e os valores que dela saíram foram por canal como
 /// cópias (`OwnedValue`) — nada fora dela partilha estes `Rc`.
@@ -1258,6 +1259,8 @@ fn teardown_env(env: &Env, _program: &Program) {
         }
         drop(vals);
     }
+    // Só agora: o que os globais seguravam também já pode ser lixo.
+    crate::gc::collect_at_task_end();
 }
 
 /// Corre a função `name` de uma tarefa `spawn` e reporta (sem engolir) a falha: a quem tem o
