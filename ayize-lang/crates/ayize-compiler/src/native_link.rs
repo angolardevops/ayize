@@ -18,6 +18,10 @@
 //!   ficheiro do utilizador com esse nome; `-o x.o` fazia o objecto e o binário colidirem). Agora vive
 //!   num directório temporário PRIVADO (criado de forma exclusiva, `0700` em Unix), o ficheiro é
 //!   criado com `O_EXCL` (`create_new`) e tudo é removido no `Drop`.
+//! - **Builds reprodutíveis (AEP-0034 F2).** O mesmo código dá o mesmo binário, byte a byte, seja
+//!   qual for o `-o` e a pasta onde a toolchain está instalada. Em macOS, o linker mete o nome do ficheiro de saída no UUID e na assinatura.
+//!   Por isso liga-se sempre como `a.out` na pasta privada (o nome que o Go usa pela mesma razão), e
+//!   só depois se põe no destino ([`install_exe`]).
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -73,10 +77,12 @@ pub fn platform_link_args() -> &'static [&'static str] {
 
 /// Opções do linker para um binário pequeno (Fase 5: gestão de tamanho): remover as secções
 /// não-alcançáveis e a tabela de símbolos. O `ld64` da Apple não aceita as opções do GNU ld:
-/// `-dead_strip` faz o papel de `--gc-sections`, e `-x` o de `-s` (lá obsoleto).
+/// `-dead_strip` faz o papel de `--gc-sections`, e `-x` com `-S` o de `-s` (lá obsoleto). O `-S` tira
+/// as referências de depuração, que gravavam no binário o caminho da staticlib: o hash mudava com a
+/// pasta onde a toolchain está instalada, e a pasta pessoal de quem compilou ia no binário.
 pub fn size_link_args() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
-        &["-Wl,-dead_strip", "-Wl,-x"]
+        &["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S"]
     } else {
         &["-Wl,--gc-sections", "-s"]
     }
@@ -138,6 +144,28 @@ pub fn link_object(obj: &Path, out: &Path, rt_lib: &Path) -> Result<(), String> 
     }
 }
 
+/// Põe o executável já ligado no destino `out`, substituindo o ficheiro que lá estiver.
+///
+/// Nunca escreve por cima do conteúdo do ficheiro antigo: em macOS, o kernel guarda a assinatura por
+/// ficheiro, e um binário reescrito no lugar é morto ao arrancar; em Linux, falhava se o antigo
+/// estivesse a correr.
+pub fn install_exe(exe: &Path, out: &Path) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("native build: could not write '{}': {e}", out.display());
+    // Um destino que não é um ficheiro (`-o /dev/null`) não se substitui: escreve-se nele.
+    let replace = out.symlink_metadata().map_or(true, |m| m.is_file() || m.is_symlink());
+    if replace {
+        if std::fs::rename(exe, out).is_ok() {
+            return Ok(());
+        }
+        // O temporário costuma estar noutro sistema de ficheiros: copia.
+        match std::fs::remove_file(out) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
+            _ => {}
+        }
+    }
+    std::fs::copy(exe, out).map(|_| ()).map_err(err)
+}
+
 /// Um ficheiro-objecto temporário num directório PRIVADO e único, removido no `Drop` (auditoria M3).
 #[derive(Debug)]
 pub struct ObjTemp {
@@ -189,6 +217,11 @@ impl ObjTemp {
             };
         }
         Err("native build: could not find a free temporary directory name".to_string())
+    }
+
+    /// Onde ligar o executável antes de o pôr no destino: sempre com o mesmo nome.
+    pub fn exe_path(&self) -> PathBuf {
+        self.dir.join("a.out")
     }
 
     /// O caminho do ficheiro-objecto (para o LLVM escrever e o linker ler).
@@ -480,6 +513,24 @@ mod tests {
                 assert!(s.contains(&f.to_string()), "falta {f}");
             }
         }
+    }
+
+    #[test]
+    fn install_exe_substitui_o_ficheiro_e_nao_o_reescreve() {
+        let t = ObjTemp::create().expect("temp dir");
+        let out = t.path().with_file_name("destino");
+        std::fs::write(&out, "antigo").unwrap();
+        let old = t.path().with_file_name("antigo");
+        std::fs::hard_link(&out, &old).unwrap();
+        std::fs::write(t.exe_path(), "novo").unwrap();
+        install_exe(&t.exe_path(), &out).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "novo");
+        // o conteúdo antigo ficou intacto: o destino é outro ficheiro.
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "antigo");
+
+        std::fs::write(t.exe_path(), "novo").unwrap();
+        let missing = t.path().with_file_name("nao").join("existe");
+        assert!(install_exe(&t.exe_path(), &missing).unwrap_err().contains("could not write"));
     }
 
     #[test]

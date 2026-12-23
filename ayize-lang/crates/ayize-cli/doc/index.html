@@ -263,6 +263,7 @@ fn main() {
 <table>
   <tr><th>Comando</th><th>O que faz</th></tr>
   <tr><td><code>ayize run [ficheiro]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
+  <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
@@ -282,6 +283,30 @@ nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a r
 # ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
 # ✓ C linker: cc (Apple clang version 21.0.0)
 ayize build --native fib.az -o fib && ./fib</code></pre>
+<p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
+macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
+<code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
+<pre><code class="shell">ayize build --native fib.az -o a
+ayize build --native fib.az -o b
+cmp a b    # sem saída: são iguais</code></pre>
+
+<h3 id="profile">Onde o programa gasta o tempo</h3>
+<p><code>ayize run --profile</code> corre o programa no interpretador e, no fim, escreve
+<code>perfil.folded</code>: uma linha por pilha de funções <code>.az</code>, com o número de amostras. É o
+formato <em>folded stacks</em>, que o <code>flamegraph.pl</code>, o <code>inferno-flamegraph</code> e o
+<a href="https://www.speedscope.app">speedscope</a> abrem.</p>
+<pre><code class="shell">ayize run --profile app.az
+# profile: 231 samples at 100 Hz → perfil.folded
+cat perfil.folded
+# main;carrega 12
+# main;processa;parse 219
+ayize run --profile=antes.folded --profile-hz=500 app.az   # outro nome, mais amostras (1 a 1000 por segundo)</code></pre>
+<p>Só conta o tempo em que uma tarefa <strong>corre</strong>: o que passa parada num canal, num
+<code>sleep</code> ou em I/O não aparece. Uma chamada nativa (<code>sort</code>, <code>@</code>) conta para a função que a
+faz. As tarefas <code>spawn</code> da mesma função somam-se na mesma pilha, que começa no nome dela, e os
+workers de <code>parallel.map</code> começam na função que correm. O ficheiro sai também quando o programa
+acaba com um erro ou com <code>os.exit</code>; um processo morto por um sinal não o escreve. Não se junta
+ao <code>--jit</code>: para código compilado usa o <code>perf</code> ou o Instruments.</p>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre
@@ -1776,6 +1801,7 @@ preenchidos com <code>null</code> <em>e</em> campos a mais são truncados.</p>
   <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação / junção / ordenação / long→wide</td></tr>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>agregações globais skip-null (std/var amostrais, ÷N-1)</td></tr>
   <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>tratamento de nulos / ponte para o mundo numérico</td></tr>
+  <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>dados repartidos por vários processos (ver <a href="#frame-dist">Frame distribuído</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
 </table>
 <p><strong>Chaves de junção/agrupamento:</strong> <code>join</code>, <code>group_by</code> e
@@ -2124,6 +2150,47 @@ fn main() {
 <code>all_reduce("mean")</code> combina-os, e todos aplicam o mesmo passo do otimizador — o
 resultado é idêntico ao treino full-batch (propriedade testada).</p>
 
+<h4 class="sub" id="frame-dist">Frame distribuído</h4>
+<p>O mesmo programa corre em vários processos, cada um com o seu número (<em>rank</em>) e a sua parte
+das linhas. Um <code>group_by</code> local só está certo se todas as linhas de uma chave estiverem no
+mesmo processo: é o que o <code>shuffle</code> garante. Arranca-se um processo por rank:
+<code>RANK=0 WORLD=2 ayize run somas.az</code> e <code>RANK=1 WORLD=2 ayize run somas.az</code>.</p>
+<pre><code>import data
+import dist
+import os
+
+fn main() {
+    let rank = os.env("RANK").to_int()?
+    let world = os.env("WORLD").to_int()?
+    let t = dist.tcp(rank, world, "127.0.0.1:7000")
+    let vendas = data.from_cols({
+        "user": ["ana", "rui", "ana", "eva"],
+        "valor": [10, 20, 30, 40],
+    }).shard(rank, world)
+
+    let somas = vendas
+        .shuffle(by: ["user"], transport: t)      // cada user fica num só rank
+        .group_by(["user"], {"valor": "sum"})
+    let tudo = somas.gather(root: 0, transport: t)
+    if tudo != nil { print(tudo.sort("user").to_csv()) }   // só no rank 0
+}</code></pre>
+<table>
+  <tr><th>Método de <code>Frame</code></th><th>Descrição</th></tr>
+  <tr><td><code>shuffle(by, transport)</code></td><td>reparte as linhas: as que têm a mesma chave ficam no mesmo rank</td></tr>
+  <tr><td><code>group_by_dist(keys, aggs, transport)</code></td><td><code>shuffle</code> e <code>group_by</code></td></tr>
+  <tr><td><code>join_dist(other, on, how, transport)</code></td><td><code>shuffle</code> dos dois lados e <code>join</code></td></tr>
+  <tr><td><code>gather(root, transport)</code></td><td>junta tudo no rank <code>root</code>; os outros recebem <code>nil</code></td></tr>
+  <tr><td><code>all_gather(transport)</code></td><td>junta tudo em todos os ranks</td></tr>
+</table>
+<p>Todos os ranks têm de fazer as mesmas chamadas, com os mesmos argumentos e pela mesma ordem. Se um
+falhar, todos recebem um erro (<code>E0537</code> nos outros); não há nova tentativa. Um rank que chegue à
+operação mais de 60 s depois dos outros também a faz falhar.</p>
+<p class="note"><strong>Limites:</strong> os dados passam todos pela memória do rank 0, que tem de
+aguentar o conjunto inteiro; até 64 ranks e 2 GiB de um rank para outro. Todas as linhas de uma chave
+ficam num rank, por isso uma chave muito frequente desequilibra o trabalho. A ligação não tem
+autenticação nem cifra: usa-a só numa rede de confiança. O <code>dist.mpi</code> ainda não suporta
+estes métodos.</p>
+
 <!-- ───── serve ───── -->
 <h3 id="serve" class="mod-h">serve <span class="badge">IA</span></h3>
 <p>Monta um <strong>descritor</strong> de servidor <strong>compatível com OpenAI</strong>
@@ -2201,7 +2268,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto</td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -2913,8 +2980,35 @@ até ao fim do processo).</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>runtime.gc() -&gt; int</code></td><td>recolhe agora os ciclos inalcançáveis da tarefa actual; devolve quantos contentores (listas, mapas, conjuntos, structs, escopos, <code>deque</code>, <code>heap</code>) libertou. Com <code>AYIZE_GC=0</code> devolve 0</td></tr>
-  <tr><td><code>runtime.stats() -&gt; map</code></td><td><code>live_bytes</code> e <code>peak_bytes</code>: os bytes vivos agora e o máximo desde o arranque, no processo inteiro (<code>nil</code> se o binário não conta bytes, p.ex. a Ayize embebida noutro programa Rust); <code>gc_runs</code> e <code>gc_freed</code>: as recolhas desta tarefa e os contentores que libertaram</td></tr>
+  <tr><td><code>runtime.stats() -&gt; map</code></td><td>as métricas do processo inteiro, com as chaves da tabela abaixo</td></tr>
+  <tr><td><code>runtime.prometheus() -&gt; string</code></td><td>as mesmas métricas no formato de texto do Prometheus</td></tr>
 </table>
+<table>
+  <tr><th>Chave</th><th>No Prometheus</th><th>Significado</th></tr>
+  <tr><td><code>tasks_live</code></td><td><code>ayize_tasks_live</code></td><td>tarefas que ainda não acabaram, com a <code>main</code></td></tr>
+  <tr><td><code>tasks_spawned</code></td><td><code>ayize_tasks_spawned_total</code></td><td>tarefas criadas desde o arranque (<code>spawn</code> e as ligações do <code>http.serve</code>)</td></tr>
+  <tr><td><code>switches</code></td><td><code>ayize_task_switches_total</code></td><td>vezes que uma tarefa à espera recebeu a vez de correr</td></tr>
+  <tr><td><code>cpu_seconds</code></td><td><code>process_cpu_seconds_total</code></td><td>CPU gasto pelo processo, utilizador e sistema (<code>nil</code> no Windows)</td></tr>
+  <tr><td><code>live_bytes</code></td><td><code>ayize_live_bytes</code></td><td>bytes alocados agora</td></tr>
+  <tr><td><code>peak_bytes</code></td><td><code>ayize_peak_bytes</code></td><td>o máximo de bytes alocados desde o arranque</td></tr>
+  <tr><td><code>gc_runs</code></td><td><code>ayize_gc_runs_total</code></td><td>recolhas do colector de ciclos</td></tr>
+  <tr><td><code>gc_freed</code></td><td><code>ayize_gc_freed_total</code></td><td>contentores que o colector libertou</td></tr>
+</table>
+<p>O que não se consegue medir vem a <code>nil</code> no mapa e não aparece no texto: as chaves das
+tarefas dentro de um worker de <code>parallel.map</code>, e os bytes quando a Ayize está embebida noutro
+programa Rust. A stdlib não abre portas sozinha; para o Prometheus ler as métricas, serve-as numa
+rota tua:</p>
+<pre><code>import http
+import runtime
+
+fn app(req) {
+    if req["path"] == "/metrics" { return runtime.prometheus() }
+    return "olá"
+}
+
+fn main() {
+    http.serve("127.0.0.1:8080", app)?      // curl http://127.0.0.1:8080/metrics
+}</code></pre>
 <p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
 contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha
 teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua imediata e

@@ -253,6 +253,27 @@ pub(crate) fn to_send(v: &Value) -> Result<SendValue, String> {
 /// `visiting` guarda os ponteiros dos corpos de closure em curso, para detetar
 /// recursão/ciclos de captura (que não se podem copiar) e errar em vez de pendurar.
 fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, String> {
+    // Só estes se podem conter a si próprios. Sem isto, a cópia de `xs.push(xs)` esgotava a stack.
+    let container = match v {
+        Value::List(xs) => Some(Rc::as_ptr(xs) as *const () as usize),
+        Value::Set(xs) => Some(Rc::as_ptr(xs) as *const () as usize),
+        Value::Map(m) => Some(Rc::as_ptr(m) as *const () as usize),
+        _ => None,
+    };
+    let Some(ptr) = container else { return to_send_inner(v, visiting) };
+    if visiting.contains(&ptr) {
+        return Err(crate::codes::err(
+            crate::codes::Code::E0571,
+            format!("is a {} that contains itself, which has no finite copy", crate::value::type_name(v)),
+        ));
+    }
+    visiting.push(ptr);
+    let r = to_send_inner(v, visiting);
+    visiting.pop();
+    r
+}
+
+fn to_send_inner(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, String> {
     Ok(match v {
         Value::Int(n) => SendValue::Int(*n),
         Value::Float(f) => SendValue::Float(*f),

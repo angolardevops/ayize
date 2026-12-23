@@ -61,8 +61,10 @@ pub(crate) fn module_cache() -> Option<Arc<ModuleCache>> {
 // O `ExecCtx` da tarefa corrente vive no `TaskCtx` (AEP-0029 F1), não num thread-local.
 fn set_exec(e: ExecCtx) {
     task_ctx::with(|t| *t.exec.borrow_mut() = Some(Rc::new(e)));
+    crate::profile::resume(); // a tarefa começa aqui: a thread pode ter corrido outra antes
 }
 fn clear_exec() {
+    crate::profile::flush();
     task_ctx::with(|t| *t.exec.borrow_mut() = None);
 }
 
@@ -96,6 +98,11 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
         .ok_or_else(|| err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)"))
 }
 
+/// As contagens de tarefas do escalonador desta tarefa; `None` fora dele (REPL, `parallel.*`).
+pub(crate) fn task_counts() -> Option<crate::sched::TaskCounts> {
+    current_exec().map(|e| e.ctx.sched.counts())
+}
+
 // ── chamadas bloqueantes e preempção ──
 
 /// Corre `f` — uma chamada que BLOQUEIA a thread do SO (sleep, I/O de ficheiros,
@@ -115,6 +122,16 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
 /// corre (ex.: `main` terminou), o resultado é devolvido na mesma e a tarefa
 /// desiste na próxima operação de canal ou [`maybe_yield`].
 pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    outside(false, f)
+}
+
+/// [`blocking`] para uma computação: o mesmo protocolo, mas no perfil (`profile`) o tempo de `f` conta,
+/// em vez de ser uma espera.
+pub fn computing<T>(f: impl FnOnce() -> T) -> T {
+    outside(true, f)
+}
+
+fn outside<T>(computes: bool, f: impl FnOnce() -> T) -> T {
     use crate::sched::ExternalWaitOutcome;
     // REENTRANTE: uma chamada aninhada (p.ex. um método pesado que use outro) já corre fora do
     // token — liberta-lo outra vez desfazia o protocolo do escalonador (a tarefa ficava marcada
@@ -125,7 +142,12 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     // Clona o `Ctx` (um `Arc`): não segura o `borrow` do `TaskCtx` durante `f`.
     let ctx = current_exec().map(|x| x.ctx.clone());
     let Some(ctx) = ctx else {
-        return f();
+        crate::profile::flush();
+        let r = f();
+        if !computes {
+            crate::profile::resume();
+        }
+        return r;
     };
     let released = ctx.begin_external_wait() == ExternalWaitOutcome::Proceed;
     // O guarda repõe o flag mesmo se `f` entrar em pânico (o pânico continua a subir).
@@ -140,6 +162,9 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
         let _reset = Reset;
         f()
     };
+    if computes {
+        crate::profile::flush();
+    }
     if released {
         let _ = ctx.end_external_wait();
     }
@@ -174,7 +199,7 @@ pub const HEAVY_MACS: usize = 1 << 21;
 /// ANTES de esta tarefa retomar — o token é-lhes entregue já, por round-robin.
 pub fn heavy<T>(work: usize, f: impl FnOnce() -> T) -> T {
     if work >= HEAVY_MACS {
-        blocking(f)
+        computing(f)
     } else {
         f()
     }
@@ -287,7 +312,7 @@ pub fn native<T>(inputs: &[&Value], f: impl FnOnce() -> T) -> T {
     if may_call_back(&owned) {
         return f();
     }
-    blocking(f)
+    computing(f)
 }
 
 /// De quantas em quantas chamadas a [`maybe_yield`] cede o token. Contagem (não
@@ -1107,10 +1132,15 @@ pub fn in_scheduler() -> bool {
     !outside_token() && current_exec().is_some()
 }
 
-/// `true` se `name` é uma função de TOPO do programa em execução — a única coisa que uma
-/// tarefa nova consegue resolver (constrói o seu próprio env a partir do programa).
-pub fn is_top_level_fn(name: &str) -> bool {
-    current_exec().is_some_and(|x| x.program.functions.iter().any(|f| f.name == name))
+/// `true` se esta é uma função de TOPO do programa em execução — a única coisa que uma tarefa nova
+/// consegue resolver (constrói o seu próprio env a partir do programa, e procura-a pelo nome).
+///
+/// Compara também o corpo: a função de um módulo pode ter o mesmo nome que uma do programa, e a tarefa
+/// correria a outra.
+pub(crate) fn is_top_level_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
+    current_exec().is_some_and(|x| {
+        x.program.functions.iter().rfind(|f| f.name == name).is_some_and(|f| Arc::ptr_eq(&f.body, body))
+    })
 }
 
 /// Como [`is_top_level_fn`], para a função em si: a de um módulo pode ter o mesmo nome que uma do

@@ -62,9 +62,11 @@ pub(crate) fn is_stdlib_module(name: &str) -> bool {
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
-        // AEP-0032 F2: o colector de ciclos e as estatísticas de memória. O AEP-0033 junta a
-        // `runtime.stats()` as chaves das tarefas.
-        "runtime" => Some(module("runtime", &[("gc", runtime_gc), ("stats", runtime_stats)])),
+        // O colector de ciclos (AEP-0032) e as métricas do processo (AEP-0033).
+        "runtime" => Some(module(
+            "runtime",
+            &[("gc", runtime_gc), ("prometheus", runtime_prometheus), ("stats", runtime_stats)],
+        )),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "task" => Some(module("task", &[("scope", task_scope)])),
         "context" => Some(module(
@@ -585,7 +587,7 @@ pub fn call_method(
         && MODEL_HEAVY_METHODS.contains(&method)
         && !crate::conc::may_call_back(args)
     {
-        return crate::conc::blocking(|| call_method_inner(type_name, method, data, args));
+        return crate::conc::computing(|| call_method_inner(type_name, method, data, args));
     }
     call_method_inner(type_name, method, data, args)
 }
@@ -928,21 +930,20 @@ fn runtime_gc(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(crate::gc::collect() as i64))
 }
 
-/// `runtime.stats()` — mapa com as chaves de memória do AEP-0032: `live_bytes` e `peak_bytes`
-/// (o processo inteiro; `nil` se o binário não conta bytes), `gc_runs` e `gc_freed` (as
-/// recolhas desta tarefa e os contentores que libertaram).
+/// `runtime.stats()` — as métricas do processo num mapa (`stats.rs` define-as).
 fn runtime_stats(args: &[Value]) -> Result<Value, String> {
     if !args.is_empty() {
         return Err(crate::codes::err(Code::E0546, "`runtime.stats` takes no arguments"));
     }
-    let n = |x: Option<u64>| x.map_or(Value::Nil, |b| Value::Int(b.min(i64::MAX as u64) as i64));
-    let g = crate::gc::stats();
-    let mut m = crate::value::OrderedMap::new();
-    m.insert("live_bytes".to_string(), n(crate::mem::live_bytes()));
-    m.insert("peak_bytes".to_string(), n(crate::mem::peak_bytes()));
-    m.insert("gc_runs".to_string(), n(Some(g.runs)));
-    m.insert("gc_freed".to_string(), n(Some(g.freed)));
-    Ok(Value::Map(Rc::new(std::cell::RefCell::new(m))))
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(crate::stats::map()))))
+}
+
+/// `runtime.prometheus()` — as mesmas métricas no formato de texto do Prometheus.
+fn runtime_prometheus(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0546, "`runtime.prometheus` takes no arguments"));
+    }
+    Ok(Value::Str(Rc::new(crate::stats::prometheus())))
 }
 
 fn module(name: &str, items: &[(&str, NativeFnPtr)]) -> Value {
@@ -2285,21 +2286,25 @@ fn json_to_value(j: Json) -> Value {
     }
 }
 
-/// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err`
-/// para valores sem representação JSON (structs, funções, objetos opacos).
+/// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err` para valores sem
+/// representação JSON: structs, funções, objetos opacos, dados que se contêm a si próprios, e mais níveis
+/// do que o `json.parse` lê de volta. Sem os dois últimos, a recursão esgotava a stack e o processo morria.
 pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
-    Ok(match v {
-        Value::Nil => Json::Null,
-        Value::Bool(b) => Json::Bool(*b),
-        Value::Int(n) => Json::Int(*n),
-        Value::Float(x) => Json::Num(*x),
-        Value::Str(s) => Json::Str((**s).clone()),
-        Value::List(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Set(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Tuple(xs) => Json::Array(xs.iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Map(m) => Json::Object(
-            m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
-        ),
+    value_to_json_guarded(v, &mut Vec::new())
+}
+
+/// `seen`: os contentores que estão a ser convertidos, de fora para dentro.
+fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, String> {
+    let container = match v {
+        Value::List(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Set(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Tuple(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Map(m) => Rc::as_ptr(m) as *const (),
+        Value::Nil => return Ok(Json::Null),
+        Value::Bool(b) => return Ok(Json::Bool(*b)),
+        Value::Int(n) => return Ok(Json::Int(*n)),
+        Value::Float(x) => return Ok(Json::Num(*x)),
+        Value::Str(s) => return Ok(Json::Str((**s).clone())),
         Value::Bytes(_) => {
             return Err(crate::codes::err(
                 Code::E0535,
@@ -2307,7 +2312,34 @@ pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
             ))
         }
         other => return Err(format!("{}: {} cannot be serialized to JSON", Code::E0535.as_str(), crate::value::type_name(other))),
-    })
+    };
+    if seen.contains(&container) {
+        return Err(crate::codes::err(Code::E0535, format!("a {} that contains itself cannot be serialized to JSON", crate::value::type_name(v))));
+    }
+    if seen.len() >= ayize_stdlib::json::MAX_JSON_DEPTH {
+        return Err(crate::codes::err(
+            Code::E0535,
+            format!("the value is nested deeper than {} levels, more than JSON parsing accepts", ayize_stdlib::json::MAX_JSON_DEPTH),
+        ));
+    }
+    seen.push(container);
+    let mut array = |xs: &mut dyn Iterator<Item = &Value>| {
+        xs.map(|x| value_to_json_guarded(x, seen)).collect::<Result<_, _>>().map(Json::Array)
+    };
+    let r = match v {
+        Value::List(xs) => array(&mut xs.borrow().iter()),
+        Value::Set(xs) => array(&mut xs.borrow().iter()),
+        Value::Tuple(xs) => array(&mut xs.iter()),
+        Value::Map(m) => m
+            .borrow()
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), value_to_json_guarded(v, seen)?)))
+            .collect::<Result<_, String>>()
+            .map(Json::Object),
+        _ => Ok(Json::Null), // só contentores chegam aqui
+    };
+    seen.pop();
+    r
 }
 
 fn json_parse(args: &[Value]) -> Result<Value, String> {
@@ -3108,6 +3140,21 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
+/// Escreve o perfil, se houver um ligado, e diz onde ficou. `false` se a escrita falhou.
+pub fn report_profile() -> bool {
+    match crate::profile::finish() {
+        None => true,
+        Some(Ok(s)) => {
+            eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display());
+            true
+        }
+        Some(Err(e)) => {
+            eprintln!("error writing the profile: {e}");
+            false
+        }
+    }
+}
+
 /// `os.exit(code)` — termina o processo com o código de saída dado (0 = sucesso).
 fn os_exit(args: &[Value]) -> Result<Value, String> {
     let code = match args.first() {
@@ -3115,6 +3162,8 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
         Some(Value::Int(n)) => *n as i32,
         Some(other) => return Err(format!("{}: exit expects an integer code, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
+    // Quem escreve o perfil é o CLI, depois da `main`; daqui o processo não volta lá.
+    report_profile();
     std::process::exit(code);
 }
 
@@ -4523,7 +4572,87 @@ fn frame_cells(f: &Frame) -> usize {
 /// escrita… Nenhum chama código `.az` (o único método com callback é `Column.map`, que fica
 /// no token — ver `column_method`), por isso é seguro pela regra de `conc::blocking`. O trabalho
 /// conta também o frame do outro lado de um `join`.
+/// Os métodos de `Frame` que falam com os outros ranks (AEP-0036). `None` se `method` não é um deles.
+fn frame_dist_method(f: &Frame, method: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    let params: &[&str] = match method {
+        "shuffle" => &["by", "transport"],
+        "all_gather" => &["transport"],
+        "gather" => &["root", "transport"],
+        "group_by_dist" => &["keys", "aggs", "transport"],
+        "join_dist" => &["other", "on", "how", "transport"],
+        _ => return None,
+    };
+    Some((|| {
+        let (pos, kw) = extract_kwargs(args);
+        kw_check(&kw, params, method)?;
+        if pos.len() > params.len() {
+            return Err(crate::codes::err(Code::E0533, format!("{method} expects ({})", params.join(", "))));
+        }
+        let mut full = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            full.push(match (pos.get(i), kw.get(*p)) {
+                (Some(_), Some(_)) => {
+                    return Err(crate::codes::err(Code::E0581, format!("{method}: `{p}` given twice")))
+                }
+                (Some(v), None) | (None, Some(v)) => v.clone(),
+                (None, None) => {
+                    return Err(crate::codes::err(Code::E0533, format!("{method} is missing `{p}` (parameters: {})", params.join(", "))))
+                }
+            });
+        }
+        match full.last() {
+            Some(Value::Object { data, .. }) => {
+                if let Some(c) = data.downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>() {
+                    return frame_dist_on(f, method, &full, c);
+                }
+                #[cfg(feature = "mpi")]
+                if let Some(c) = data.downcast_ref::<std::cell::RefCell<ayize_stdlib::mpi_transport::MpiTransport>>() {
+                    return frame_dist_on(f, method, &full, c);
+                }
+                Err(crate::codes::err(Code::E0531, format!("{method}: `transport` must come from dist.tcp, dist.tcp_ring or dist.mpi")))
+            }
+            _ => Err(crate::codes::err(Code::E0531, format!("{method}: `transport` must come from dist.tcp, dist.tcp_ring or dist.mpi"))),
+        }
+    })())
+}
+
+fn frame_dist_on<T: ayize_stdlib::transport::Transport>(
+    f: &Frame,
+    method: &str,
+    args: &[Value],
+    cell: &std::cell::RefCell<T>,
+) -> Result<Value, String> {
+    // A rede e a repartição correm fora do token, como as outras colectivas.
+    let run = |op: &dyn Fn(&mut T) -> Result<Frame, String>| {
+        crate::conc::blocking(|| op(&mut *cell.borrow_mut())).map(|fr| obj("Frame", fr))
+    };
+    match method {
+        "shuffle" => {
+            let by = keys_from(args.first())?;
+            run(&|t| f.shuffle(&by, t))
+        }
+        "all_gather" => run(&|t| f.all_gather(t)),
+        "gather" => {
+            let root = req_count(args, 0, "gather root")?;
+            let got = crate::conc::blocking(|| f.gather(root, &mut *cell.borrow_mut()))?;
+            Ok(got.map_or(Value::Nil, |fr| obj("Frame", fr)))
+        }
+        "group_by_dist" => {
+            let (keys, aggs) = (keys_from(args.first())?, aggs_from(args.get(1))?);
+            run(&|t| f.group_by_dist(&keys, &aggs, t))
+        }
+        _ => {
+            let other = arg_frame(args, 0, "join_dist")?;
+            let (on, how) = (arg_str(args, 1, "join_dist")?, arg_str(args, 2, "join_dist")?);
+            run(&|t| f.join_dist(other, &on, &how, t))
+        }
+    }
+}
+
 fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
+    if let Some(r) = frame_dist_method(f, method, args) {
+        return r;
+    }
     let other = args
         .iter()
         .filter_map(|a| match a {
