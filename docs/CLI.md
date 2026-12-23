@@ -146,6 +146,11 @@ hello, world, from greet!
 HELLO, AYIZE!
 ```
 
+**Limite de memória.** Com `AYIZE_MEMLIMIT=512MiB` (ou `2GiB`, `2GB`, um número de bytes) no ambiente,
+um programa que passe o limite acaba com o erro `E0585` e exit ≠ 0, em vez de ser morto pelo sistema.
+Vale para todos os comandos que correm `.az` e para os binários de `ayize build`, mas não para os de
+`ayize build --native`.
+
 O valor de retorno de `main` é impresso quando não é `nil` (útil para
 `fn main() -> int { return ... }`):
 
@@ -163,11 +168,6 @@ $ ayize run --jit fib.az
 [jit: binário sem suporte JIT (rebuild com `--features jit`) — a interpretar]
 55
 ```
-
-**Limite de memória.** Com `AYIZE_MEMLIMIT=512MiB` (ou `2GiB`, `2GB`, um número de bytes) no ambiente,
-um programa que passe o limite acaba com o erro `E0585` e exit ≠ 0, em vez de ser morto pelo sistema.
-Vale para todos os comandos que correm `.az` e para os binários de `ayize build`, mas não para os de
-`ayize build --native`.
 
 ### `check`
 
