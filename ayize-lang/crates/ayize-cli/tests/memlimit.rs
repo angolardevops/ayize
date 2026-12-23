@@ -55,7 +55,7 @@ fn o_colector_corre_antes_do_erro() {
 /// Uma tarefa que passa o limite falha; a memória dela larga-se e as outras continuam.
 #[test]
 fn numa_tarefa_so_falha_a_tarefa() {
-    let src = "import runtime\nfn greedy(c) {\n defer close(c)\n let xs = []\n while true { xs.push(\"x\".repeat(100000)) }\n}\nfn main() {\n let c = chan(0)\n spawn greedy(c)\n <-c\n let xs = []\n for i in 0..100 { xs.push(\"x\".repeat(100000)) }\n print(len(xs))\n print(runtime.stats()[\"limit_bytes\"])\n}\n";
+    let src = "import runtime\nfn greedy(c) {\n defer close(c)\n let xs = []\n while true { xs.push(\"x\".repeat(100000)) }\n}\nfn main() {\n let c = chan(0)\n spawn greedy(c)\n <-c\n let xs = []\n for _i in 0..100 { xs.push(\"x\".repeat(100000)) }\n print(len(xs))\n print(runtime.stats()[\"limit_bytes\"])\n}\n";
     let out = run("task", Some("64MiB"), src);
     let err = text(&out.stderr);
     assert_eq!(text(&out.stdout), "100\n67108864\n", "{err}");
