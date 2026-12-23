@@ -45,6 +45,8 @@ pub struct Parser {
     /// Altura (em nós) da sub-árvore parseada mais funda no contexto actual — ver
     /// `parse_expr`. Junto com `depth`, limita a altura da AST a ~[`MAX_NESTING`].
     height: usize,
+    /// Os membros do item de topo em curso (`ItemLayout::members`).
+    members: Vec<Span>,
 }
 
 impl Parser {
@@ -56,6 +58,7 @@ impl Parser {
             line_starts: Vec::new(),
             depth: 0,
             height: 0,
+            members: Vec::new(),
         }
     }
 
@@ -362,6 +365,27 @@ mod tests {
     fn pe(s: &str) -> Expr {
         let toks = ayize_lexer::tokenize(s).unwrap();
         Parser::new(toks).parse_expr(0).unwrap()
+    }
+
+    /// `(declarações, statements do main implícito)` de um script.
+    fn script(s: &str) -> (usize, usize) {
+        let p = Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_script().unwrap();
+        let main = p.functions.iter().find(|f| f.name == "main").map_or(0, |f| f.body.stmts.len());
+        (p.item_order.len(), main)
+    }
+
+    #[test]
+    fn nomes_de_modulo_no_topo_de_um_script() {
+        for k in ["model", "graph", "dataset", "checkpoint"] {
+            assert_eq!(script(&format!("{k}.f(1)")), (0, 1), "{k}.f(1)");
+            assert_eq!(script(&format!("/// doc\n{k}.f(1)")), (0, 1), "doc + {k}.f(1)");
+            assert_eq!(script(&format!("{k} = 2")), (0, 1), "{k} = 2");
+            assert_eq!(script(k), (0, 1), "{k} sozinho");
+        }
+        // Com um nome a seguir continuam a ser declarações.
+        for d in ["model M { a: 1 }", "/// doc\ndataset D { a: 1 }", "@x model M { a: 1 }", "checkpoint C { a: 1 }", "graph G { a -> b }"] {
+            assert_eq!(script(d), (1, 0), "{d}");
+        }
     }
 
     fn pt(s: &str) -> Type {
