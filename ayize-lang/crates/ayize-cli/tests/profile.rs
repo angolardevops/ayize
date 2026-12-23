@@ -115,13 +115,35 @@ fn o_ficheiro_sai_num_erro_e_num_os_exit() {
     assert!(r.with("busy") > 0, "{:?}", r.stacks);
 }
 
+/// `--profile-format=pprof` (F4). O conteúdo é testado byte a byte em `ayize-interp/src/pprof.rs`; aqui,
+/// que a flag chega ao ficheiro, com o nome por omissão do formato.
+#[test]
+fn formato_pprof() {
+    let d = dir("pprof");
+    std::fs::write(d.join("p.az"), format!("{BUSY}fn main() {{ print(busy(100) > 0) }}\n")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ayize"))
+        .current_dir(&d)
+        .args(["run", "--profile", "--profile-format=pprof", "p.az"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("perfil.pb"), "{out:?}");
+    assert!(!d.join("perfil.folded").exists());
+    let pb = std::fs::read(d.join("perfil.pb")).unwrap();
+    // os nomes na `string_table` (campo 6).
+    for name in [&b"\x32\x04main"[..], b"\x32\x04busy", b"\x32\x0bnanoseconds"] {
+        assert!(pb.windows(name.len()).any(|w| w == name), "{name:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn argumentos_invalidos_falham_antes_de_correr() {
     let d = dir("args");
     let src = d.join("p.az");
     std::fs::write(&src, "fn main() { print(\"correu\") }\n").unwrap();
     let bad_path = format!("--profile={}", d.join("nao/existe.folded").display());
-    for args in [vec![bad_path.as_str()], vec!["--profile-hz=50"], vec!["--profile", "--profile-hz=0"], vec!["--profile", "--jit"]] {
+    for args in [vec![bad_path.as_str()], vec!["--profile-hz=50"], vec!["--profile", "--profile-hz=0"], vec!["--profile", "--jit"], vec!["--profile", "--profile-format=xml"], vec!["--profile-format=pprof"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ayize"))
             .current_dir(&d)
             .arg("run")
