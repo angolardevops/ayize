@@ -4243,6 +4243,20 @@ mod tests {
     }
 
     #[test]
+    fn pop_nao_liberta_o_elemento_emprestado_noutro_bloco() {
+        // `xs[2]` empresta o elemento que o `pop` tira e liberta antes do `?`; o `mix` só o usa
+        // no bloco seguinte.
+        let src = "fn g(x, n: int) { if n > 1 { return Err(\"e\") } return Ok(\"<${x}>\") } \
+                   fn mix(a, b) { return \"${a} ${b}\" } \
+                   fn t(n: int) { let xs = [\"s\", 1] xs.push(\"p\" + \"q\") \
+                   return Ok(mix(xs[2], g(xs.pop(), n)?)) } \
+                   fn main() -> int { let mut i = 0 let mut k = 0 while i < 300 { \
+                   if \"${t(i % 3)}\" == \"Ok(pq <pq>)\" { k = k + 1 } i = i + 1 } return k }";
+        assert_eq!(live_delta(src), 0);
+        assert_eq!(int(src), Some(200));
+    }
+
+    #[test]
     fn leakfree_hello() {
         assert_eq!(live_delta("fn main() { print(\"hello\") }"), 0);
     }
