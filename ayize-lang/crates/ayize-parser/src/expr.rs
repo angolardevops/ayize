@@ -102,6 +102,46 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// Os bytes de um literal `b"..."`. Ao contrário das strings, um escape desconhecido é erro, e um
+/// carácter não-ASCII também: não é óbvio que bytes seriam.
+fn unescape_bytes(raw: &str) -> Result<Vec<u8>, String> {
+    let inner = raw.strip_prefix("b\"").and_then(|s| s.strip_suffix('"')).unwrap_or(raw);
+    let mut out = Vec::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if !c.is_ascii() {
+            return Err(format!("`{c}` is not ASCII in a bytes literal (use \\xNN, or \"{c}\".to_bytes())"));
+        }
+        if c != '\\' {
+            out.push(c as u8);
+            continue;
+        }
+        out.push(match chars.next() {
+            Some('n') => b'\n',
+            Some('t') => b'\t',
+            Some('r') => b'\r',
+            Some('0') => 0,
+            Some('\\') => b'\\',
+            Some('"') => b'"',
+            Some('\'') => b'\'',
+            Some('x') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                match u8::from_str_radix(&hex, 16) {
+                    Ok(b) if hex.len() == 2 && !hex.starts_with('+') => b,
+                    _ => return Err(format!("invalid escape `\\x{hex}` in a bytes literal (expected two hex digits)")),
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unknown escape `\\{}` in a bytes literal (valid: \\n \\t \\r \\0 \\\\ \\\" \\' \\xNN)",
+                    other.map(String::from).unwrap_or_default()
+                ))
+            }
+        });
+    }
+    Ok(out)
+}
+
 fn to_binop(t: &Token) -> BinOp {
     use Token::*;
     match t {
@@ -239,6 +279,7 @@ impl Parser {
             Some(Token::Int(n)) => Ok(Expr::Int(n)),
             Some(Token::Float(f)) => Ok(Expr::Float(f)),
             Some(Token::Str(s)) => self.parse_string(&s),
+            Some(Token::Bytes(s)) => unescape_bytes(&s).map(Expr::Bytes).map_err(|m| self.error(&m)),
             Some(Token::True) => Ok(Expr::Bool(true)),
             Some(Token::False) => Ok(Expr::Bool(false)),
             Some(Token::Nil) => Ok(Expr::Nil),
@@ -291,19 +332,15 @@ impl Parser {
             }
             // `<- c` — recebe de um canal (prefixo, liga forte ao operando).
             Some(Token::ChanOp) => Ok(Expr::Recv(Box::new(self.parse_expr(13)?))),
-            // `spawn go <chamada>` — tarefa paralela (M:N). `spawn` sozinho é statement;
-            // só `spawn go` é expressão (produz uma `Task`). Liga forte ao operando.
+            // `spawn go <chamada>` — tarefa paralela (M:N); `spawn <chamada>` — tarefa
+            // cooperativa. As duas produzem uma `Task`. Ligam forte ao operando.
             Some(Token::Spawn) => {
-                match self.advance() {
-                    Some(Token::Ident(g)) if g == "go" => {}
-                    other => {
-                        return Err(self.error(&format!(
-                            "expected `go` after `spawn` in expression position, found {:?}",
-                            other
-                        )))
-                    }
+                if matches!(self.peek(), Some(Token::Ident(g)) if g == "go") {
+                    self.advance();
+                    Ok(Expr::Go(Box::new(self.parse_expr(13)?)))
+                } else {
+                    Ok(Expr::Spawn(Box::new(self.parse_expr(13)?)))
                 }
-                Ok(Expr::Go(Box::new(self.parse_expr(13)?)))
             }
             // ── Expressões AI-nativas ─────────────────────────────────────────
             // `train <model> { field: expr, ... }` — treino de raiz.

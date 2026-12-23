@@ -40,7 +40,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [26](AEP-0026.md) | Argumentos nomeados | Standards Track | Accepted |
 | [27](AEP-0027.md) | Expressões AI-Native (train, finetune, infer, embed) | Standards Track | Accepted |
 | [28](AEP-0028.md) | Evolução da linguagem — v0.3 e roadmap até v1.0 | Standards Track | Accepted |
-| 29 | Green threads para `spawn` (em revisão no PR #489) | Standards Track | Draft |
+| [29](AEP-0029.md) | Green threads para `spawn` (corrotinas, um token, carriers M) | Standards Track | Accepted (F0, F1 e F2 na `main`; `green` opt-in) |
 | [30](AEP-0030.md) | Concorrência estruturada: handle de `spawn`, `task.scope`, cancelamento, timers | Standards Track | Draft |
 | [31](AEP-0031.md) | Paralelismo de `spawn` (P > 1), condicionado a protótipo | Standards Track | Draft |
 | [32](AEP-0032.md) | Memória previsível: colector de ciclos, fecho de handles, `AYIZE_MEMLIMIT` | Standards Track | Draft |
@@ -51,6 +51,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Draft |
 | [38](AEP-0038.md) | Editions efectivas e a promessa de compatibilidade | Standards Track | Draft |
 | [39](AEP-0039.md) | Tipos estáticos onde a informação existe: propagação local, exaustividade, payloads | Standards Track | Draft |
+| [41](AEP-0041.md) | O tipo `bytes`: buffers compactos com fatias sem cópia | Standards Track | Draft |
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
 > que liga cada um à ADR LE que o decide e ao trabalho em curso.

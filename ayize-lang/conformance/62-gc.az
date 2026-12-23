@@ -1,0 +1,69 @@
+// AEP-0032: o colector de ciclos (ligado por omissão) e `runtime.stats()`.
+//
+// A contagem de referências liberta logo o que é acíclico; um ciclo (um nó que se aponta,
+// uma deque que se contém) só sai com o colector. `runtime.gc()` devolve quantos contentores
+// libertou; as recolhas por limiar não correm aqui (são precisos 1000 candidatos novos).
+import runtime
+import deque
+
+struct Node { next: any  v: int }
+
+fn self_loops(n: int) {
+    let mut i = 0
+    while i < n {
+        let a = Node { next: nil, v: i }
+        a.next = a                  // ciclo: a → a
+        i = i + 1
+    }
+}
+
+fn pairs(n: int) {
+    let mut i = 0
+    while i < n {
+        let a = Node { next: nil, v: i }
+        let b = Node { next: a, v: i }
+        a.next = b                  // ciclo: a → b → a
+        i = i + 1
+    }
+}
+
+fn acyclic(n: int) -> int {
+    let keep = []
+    let mut i = 0
+    while i < n {
+        keep.push(Node { next: [i], v: i })
+        i = i + 1
+    }
+    return len(keep)
+}
+
+fn main() {
+    runtime.gc()
+    let s0 = runtime.stats()
+
+    self_loops(10)
+    print(runtime.gc())             // 10: um struct por iteração
+    pairs(5)
+    print(runtime.gc())             // 10: dois por iteração
+    print(acyclic(20))              // 20
+    print(runtime.gc())             // 0: nada acíclico é tocado
+
+    let mut d = deque.new()
+    d.push_back(1)
+    d.push_back(d)                  // uma deque que se contém
+    print(d.len())                  // 2
+    d = deque.new()
+    print(runtime.gc())             // 1: a deque antiga
+
+    // Os vivos ficam intactos: o colector só liberta o inalcançável.
+    let live = Node { next: nil, v: 7 }
+    live.next = live
+    print(runtime.gc())             // 0: `live` ainda tem dono
+    print(live.next.next.v)         // 7
+
+    let s = runtime.stats()
+    print(s["gc_runs"] - s0["gc_runs"])     // 5 recolhas (as cinco chamadas acima)
+    print(s["gc_freed"] - s0["gc_freed"])   // 21 contentores
+    print(s["live_bytes"] > 0)
+    print(s["peak_bytes"] >= s["live_bytes"])
+}

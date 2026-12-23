@@ -191,23 +191,33 @@ pub fn normalize(path: &str) -> String {
     std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
 }
 
-// ── estado por thread (a tarefa que corre aqui) ──
+// ── estado por tarefa (vive no `TaskCtx`, AEP-0029) ──
+//
+// A pilha do depurador, o ficheiro em carregamento e os corpos registados são da TAREFA
+// (cada uma constrói o seu env a partir do programa), não da OS-thread: ficam no
+// `TaskCtx`, que acompanha a tarefa em cada passagem do token.
 
-struct LocalFrame {
+pub(crate) struct LocalFrame {
     name: Rc<str>,
     file: Rc<str>,
     line: u32,
     env: Option<Env>,
 }
 
-thread_local! {
-    static FRAMES: RefCell<Vec<LocalFrame>> = const { RefCell::new(Vec::new()) };
-    /// Ficheiro do código a ser registado agora (o módulo em carregamento).
-    static LOADING_FILE: RefCell<Option<Rc<str>>> = const { RefCell::new(None) };
-    /// Corpo (endereço do `Rc<Block>`) → ficheiro de origem, registado no carregamento.
-    static BODY_FILE: RefCell<HashMap<usize, Rc<str>>> = RefCell::new(HashMap::new());
-    /// `true` enquanto o cliente avalia uma expressão na pausa: sem paragens aninhadas.
-    static IN_EVAL: Cell<bool> = const { Cell::new(false) };
+fn frames<R>(f: impl FnOnce(&RefCell<Vec<LocalFrame>>) -> R) -> R {
+    crate::task_ctx::with(|t| f(&t.debug_frames))
+}
+/// Ficheiro do código a ser registado agora (o módulo em carregamento).
+fn loading_file<R>(f: impl FnOnce(&RefCell<Option<Rc<str>>>) -> R) -> R {
+    crate::task_ctx::with(|t| f(&t.debug_loading_file))
+}
+/// Corpo (endereço do `std::sync::Arc<Block>`) → ficheiro de origem, registado no carregamento.
+fn body_file<R>(f: impl FnOnce(&RefCell<crate::task_ctx::FixedMap<usize, Rc<str>>>) -> R) -> R {
+    crate::task_ctx::with(|t| f(&t.debug_body_file))
+}
+/// `true` enquanto o cliente avalia uma expressão na pausa: sem paragens aninhadas.
+fn in_eval<R>(f: impl FnOnce(&Cell<bool>) -> R) -> R {
+    crate::task_ctx::with(|t| f(&t.debug_in_eval))
 }
 
 static ENTRY_FILE: OnceLock<String> = OnceLock::new();
@@ -223,21 +233,20 @@ pub(crate) fn with_loading_file<T>(file: &std::path::Path, f: impl FnOnce() -> T
         return f();
     }
     let new: Rc<str> = Rc::from(file.to_string_lossy().as_ref());
-    let old = LOADING_FILE.with(|l| l.borrow_mut().replace(new));
+    let old = loading_file(|l| l.borrow_mut().replace(new));
     let out = f();
-    LOADING_FILE.with(|l| *l.borrow_mut() = old);
+    loading_file(|l| *l.borrow_mut() = old);
     out
 }
 
 /// Regista o ficheiro de origem de um corpo de função/método no carregamento.
-pub(crate) fn register_body(body: &Rc<ayize_parser::ast::Block>) {
+pub(crate) fn register_body(body: &std::sync::Arc<ayize_parser::ast::Block>) {
     if !enabled() {
         return;
     }
-    let file = LOADING_FILE
-        .with(|l| l.borrow().clone())
+    let file = loading_file(|l| l.borrow().clone())
         .unwrap_or_else(|| Rc::from(ENTRY_FILE.get().map(String::as_str).unwrap_or("")));
-    BODY_FILE.with(|m| m.borrow_mut().insert(Rc::as_ptr(body) as usize, file));
+    body_file(|m| m.borrow_mut().insert(std::sync::Arc::as_ptr(body) as usize, file));
 }
 
 fn task_id() -> usize {
@@ -246,7 +255,7 @@ fn task_id() -> usize {
 
 fn publish() {
     let Some(ctl) = CONTROLLER.get() else { return };
-    let snapshot: Vec<FrameInfo> = FRAMES.with(|f| {
+    let snapshot: Vec<FrameInfo> = frames(|f| {
         f.borrow()
             .iter()
             .map(|fr| FrameInfo { name: fr.name.to_string(), file: fr.file.to_string(), line: fr.line })
@@ -265,23 +274,22 @@ fn publish() {
 /// empilhado) fora do token do escalonador: os workers de `parallel.*` e as tarefas
 /// `spawn go` correm EM PARALELO com as outras, por isso não podem parar sem partir o
 /// all-stop — correm sem paragens (limite documentado).
-pub(crate) fn push_frame(name: &Rc<str>, body: &Rc<ayize_parser::ast::Block>) -> bool {
+pub(crate) fn push_frame(name: &Rc<str>, body: &std::sync::Arc<ayize_parser::ast::Block>) -> bool {
     if !crate::conc::in_scheduler() {
         return false;
     }
-    let file = BODY_FILE
-        .with(|m| m.borrow().get(&(Rc::as_ptr(body) as usize)).cloned())
+    let file = body_file(|m| m.borrow().get(&(std::sync::Arc::as_ptr(body) as usize)).cloned())
         // Lambdas (corpos clonados a cada avaliação): o ficheiro de quem as chama.
-        .or_else(|| FRAMES.with(|f| f.borrow().last().map(|t| t.file.clone())))
+        .or_else(|| frames(|f| f.borrow().last().map(|t| t.file.clone())))
         .unwrap_or_else(|| Rc::from(ENTRY_FILE.get().map(String::as_str).unwrap_or("")));
     let name: Rc<str> = if name.is_empty() { Rc::from("<lambda>") } else { name.clone() };
-    FRAMES.with(|f| f.borrow_mut().push(LocalFrame { name, file, line: 0, env: None }));
+    frames(|f| f.borrow_mut().push(LocalFrame { name, file, line: 0, env: None }));
     publish();
     true
 }
 
 pub(crate) fn pop_frame() {
-    FRAMES.with(|f| {
+    frames(|f| {
         f.borrow_mut().pop();
     });
     publish();
@@ -289,10 +297,10 @@ pub(crate) fn pop_frame() {
 
 /// Antes de cada statement (só com o depurador ligado): decide se pára.
 pub(crate) fn on_stmt(line: u32, env: &Env) {
-    if line == 0 || IN_EVAL.with(Cell::get) || !crate::conc::in_scheduler() {
+    if line == 0 || in_eval(Cell::get) || !crate::conc::in_scheduler() {
         return;
     }
-    let (depth, file) = FRAMES.with(|f| {
+    let (depth, file) = frames(|f| {
         let mut f = f.borrow_mut();
         let depth = f.len();
         match f.last_mut() {
@@ -372,7 +380,7 @@ const MAX_VALUE_TEXT: usize = 256;
 impl PausedCtx {
     /// A pilha da tarefa parada, do frame mais interno (0) para o mais externo.
     pub fn stack(&self) -> Vec<FrameInfo> {
-        FRAMES.with(|f| {
+        frames(|f| {
             f.borrow()
                 .iter()
                 .rev()
@@ -388,7 +396,7 @@ impl PausedCtx {
     }
 
     fn frame_env(frame: usize) -> Option<Env> {
-        FRAMES.with(|f| {
+        frames(|f| {
             let f = f.borrow();
             f.len().checked_sub(frame + 1).and_then(|i| f[i].env.clone())
         })
@@ -425,9 +433,9 @@ impl PausedCtx {
         let toks = ayize_lexer::tokenize(expr).map_err(|e| format!("{e:?}"))?;
         let mut p = ayize_parser::Parser::new(toks).with_src(expr);
         let e = p.parse_expr(0).map_err(|e| e.msg)?;
-        IN_EVAL.with(|f| f.set(true));
+        in_eval(|f| f.set(true));
         let out = crate::eval::eval_expr(&e, &env);
-        IN_EVAL.with(|f| f.set(false));
+        in_eval(|f| f.set(false));
         let v = out.map_err(|c| c.brief())?;
         Ok(self.var(expr.to_string(), v))
     }

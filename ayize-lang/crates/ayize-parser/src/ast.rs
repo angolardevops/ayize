@@ -1,6 +1,7 @@
 //! A árvore de sintaxe abstracta (AST) da Ayize.
 
 use ayize_lexer::Span;
+use std::sync::Arc;
 
 /// Um nó com a sua **linha de origem** (1-indexada) no ficheiro fonte. Usado para
 /// statements, de modo a que um erro de runtime saiba em que linha aconteceu — a
@@ -137,6 +138,8 @@ pub enum Expr {
     Int(i64),
     Float(f64),
     Str(String),
+    /// `b"..."`: um literal de `bytes`, já com os escapes resolvidos.
+    Bytes(Vec<u8>),
     Bool(bool),
     /// O literal `nil` — o valor de um opcional ausente. O seu tipo é `?T`
     /// (Optional de uma variável fresca); nunca unifica com um tipo concreto não-opcional.
@@ -226,6 +229,9 @@ pub enum Expr {
     /// `spawn go <chamada>` — tarefa paralela (M:N, OS-thread real); devolve uma `Task`.
     /// Açúcar de linguagem que desugara para `parallel.go(fn() => <chamada>)`.
     Go(Box<Expr>),
+    /// `spawn f(args)` em posição de expressão (AEP-0030): a tarefa cooperativa do
+    /// [`Stmt::Spawn`], mas com um handle (`Task`) para esperar pelo resultado.
+    Spawn(Box<Expr>),
 
     // ── Expressões AI-nativas ─────────────────────────────────────────────────
     //
@@ -765,6 +771,26 @@ pub struct Function {
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
-    pub body: Block,
+    /// Partilhado (`Arc`): cada tarefa `spawn` constrói o seu env a partir do mesmo
+    /// `Program`, e as closures das funções de topo apontam todas para este corpo, em vez
+    /// de cada tarefa copiar a árvore (AEP-0029).
+    pub body: Arc<Block>,
     pub doc: Option<String>,
+}
+
+/// O interior de um literal `b"..."` que dá estes bytes (o inverso do parser).
+pub fn escape_bytes(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len());
+    for &c in b {
+        match c {
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            b'\r' => out.push_str("\\r"),
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            0x20..=0x7e => out.push(c as char),
+            _ => out.push_str(&format!("\\x{c:02x}")),
+        }
+    }
+    out
 }

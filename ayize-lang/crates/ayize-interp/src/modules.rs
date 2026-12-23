@@ -16,13 +16,13 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Os nomes de todos os módulos *builtin* da stdlib (a base de `ayize doc`).
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
-    "bpe", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
+    "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
     "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
-    "log", "math", "metrics", "net", "nn", "onnx", "os", "parallel", "path", "quant",
-    "queue", "rag", "random", "regex", "retry", "sample", "sci", "serve", "spm", "sql",
-    "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
-    "agent",
+    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
+    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
+    "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
+    "agent", "task",
     // Test framework
     "test", "fuzz", "e2e",
 ];
@@ -43,13 +43,33 @@ pub fn module_catalog() -> Vec<(String, Vec<String>)> {
 }
 
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
+/// Se `name` é um módulo da stdlib deste binário (o `load_module` devolve-o). A resposta
+/// fica guardada por nome: as tarefas `spawn` perguntam-no a cada import, e construir o
+/// módulo só para saber é o custo que o import preguiçoso evita (ver `env::global_lazy`).
+pub(crate) fn is_stdlib_module(name: &str) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut known = known.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(&b) = known.get(name) {
+        return b;
+    }
+    let b = load_module(name).is_some();
+    known.insert(name.to_string(), b);
+    b
+}
+
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
-        // AEP-0032 F1 (protótipo P-MEM-1): só existe com `AYIZE_GC=1`. Fora de `MODULE_NAMES`
-        // de propósito — é experimental, e sem a flag `import runtime` continua a ser E0426.
-        "runtime" if crate::gc::enabled() => Some(module("runtime", &[("gc", runtime_gc)])),
+        // O colector de ciclos (AEP-0032) e as métricas do processo (AEP-0033).
+        "runtime" => Some(module(
+            "runtime",
+            &[("gc", runtime_gc), ("prometheus", runtime_prometheus), ("stats", runtime_stats)],
+        )),
+        "trace" => Some(module("trace", &[("span", trace_span)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
+        "task" => Some(module("task", &[("scope", task_scope)])),
         "context" => Some(module(
             "context",
             &[("background", ctx_background), ("with_timeout", ctx_with_timeout), ("with_signal", ctx_with_signal)],
@@ -237,6 +257,11 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("frame", data_frame),
                 ("column", data_column),
                 ("read_parquet", data_read_parquet),
+                ("scan_parquet", data_scan_parquet),
+                ("scan_ipc",     data_scan_ipc),
+                ("scan_csv",     data_scan_csv),
+                ("sink_parquet", data_sink_parquet),
+                ("sink_csv",     data_sink_csv),
                 ("json",       data_json),
                 ("csv",        data_csv_shortcut),
                 ("parquet",    data_parquet_shortcut),
@@ -394,7 +419,15 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
+        "bytes" => Some(module(
+            "bytes",
+            &[("from", crate::bytes::bytes_from), ("read", crate::bytes::bytes_read), ("builder", crate::bytes::bytes_builder)],
+        )),
         "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
+        "objstore" => Some(module(
+            "objstore",
+            &[("list", objstore_list), ("get", objstore_get), ("put", objstore_put), ("download", objstore_download), ("upload", objstore_upload)],
+        )),
         "iter" => Some(module(
             "iter",
             &[
@@ -534,6 +567,13 @@ const NATIVE_DATA_TYPES: &[&str] = &[
 /// sempre fora do token (como `gpt.train`), excepto se os argumentos puderem chamar `.az`.
 const MODEL_HEAVY_METHODS: &[&str] = &["generate", "generate_text", "chat", "features"];
 
+/// Colector de ciclos (AEP-0032): um `deque`/`heap` acabou de guardar um contentor.
+fn gc_note_object(track: bool, type_name: &str, data: &Rc<dyn std::any::Any>) {
+    if track {
+        crate::gc::note_container(&Value::Object { type_name: Rc::new(type_name.to_string()), data: data.clone() });
+    }
+}
+
 pub fn call_method(
     type_name: &str,
     method: &str,
@@ -548,7 +588,7 @@ pub fn call_method(
         && MODEL_HEAVY_METHODS.contains(&method)
         && !crate::conc::may_call_back(args)
     {
-        return crate::conc::blocking(|| call_method_inner(type_name, method, data, args));
+        return crate::conc::computing(|| call_method_inner(type_name, method, data, args));
     }
     call_method_inner(type_name, method, data, args)
 }
@@ -576,9 +616,9 @@ fn call_method_inner(
         }
         "Error" => data.downcast_ref::<ayize_stdlib::error::Error>().map(|e| error_method(e, method, args)),
         "Context" => data.downcast_ref::<ayize_stdlib::context::Context>().map(|c| ctx_method(c, method, args)),
-        "TcpStream" => data.downcast_ref::<usize>().map(|id| tcp_method(*id, method, args)),
-        "TcpListener" => data.downcast_ref::<usize>().map(|id| tcp_listener_method(*id, method, args)),
-        "UdpSocket" => data.downcast_ref::<usize>().map(|id| udp_method(*id, method, args)),
+        "TcpStream" => sock_ref(data).map(|s| tcp_method(s.id(), method, args)),
+        "TcpListener" => sock_ref(data).map(|s| tcp_listener_method(s.id(), method, args)),
+        "UdpSocket" => sock_ref(data).map(|s| udp_method(s.id(), method, args)),
         "QTensor" => data
             .downcast_ref::<ayize_stdlib::quant::QTensor>()
             .map(|q| match method {
@@ -630,10 +670,29 @@ fn call_method_inner(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "BytesBuilder" => {
+            data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
+        }
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
-        "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| crate::ds::deque_method(d, method, args)),
-        "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| crate::ds::heap_method(h, method, args)),
-        "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
+        "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {
+            let track = (method.starts_with("push") || method.starts_with("extend"))
+                && args.iter().any(|a| crate::gc::tracks_in(data, a));
+            let r = crate::ds::deque_method(d, method, args);
+            gc_note_object(track, type_name, data);
+            r
+        }),
+        "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| {
+            let track = method == "push" && args.iter().any(|a| crate::gc::tracks_in(data, a));
+            let r = crate::ds::heap_method(h, method, args);
+            gc_note_object(track, type_name, data);
+            r
+        }),
+        // A mesma `Task` para o `spawn` (cooperativo) e o `spawn go` (thread do SO).
+        "Task" => match data.downcast_ref::<crate::conc::SpawnTask>() {
+            Some(t) => Some(t.method(method, args)),
+            None => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
+        },
+        "Scope" => data.downcast_ref::<crate::conc::ScopeHandle>().map(|s| s.method(method, args)),
         #[cfg(feature = "sql")]
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
         #[cfg(feature = "sql")]
@@ -864,12 +923,28 @@ fn obj<T: std::any::Any>(type_name: &str, value: T) -> Value {
 
 /// Constrói um `Value::Module` a partir de pares (nome, função nativa falível).
 /// `runtime.gc()` — recolhe agora os ciclos inalcançáveis desta tarefa; devolve quantos
-/// contentores libertou (AEP-0032 F1, atrás de `AYIZE_GC=1`).
+/// contentores libertou (AEP-0032). Com `AYIZE_GC=0` não há candidatos e devolve 0.
 fn runtime_gc(args: &[Value]) -> Result<Value, String> {
     if !args.is_empty() {
         return Err(crate::codes::err(Code::E0546, "`runtime.gc` takes no arguments"));
     }
     Ok(Value::Int(crate::gc::collect() as i64))
+}
+
+/// `runtime.stats()` — as métricas do processo num mapa (`stats.rs` define-as).
+fn runtime_stats(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0546, "`runtime.stats` takes no arguments"));
+    }
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(crate::stats::map()))))
+}
+
+/// `runtime.prometheus()` — as mesmas métricas no formato de texto do Prometheus.
+fn runtime_prometheus(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0546, "`runtime.prometheus` takes no arguments"));
+    }
+    Ok(Value::Str(Rc::new(crate::stats::prometheus())))
 }
 
 fn module(name: &str, items: &[(&str, NativeFnPtr)]) -> Value {
@@ -1121,9 +1196,10 @@ fn crypto_token_hex(args: &[Value]) -> Result<Value, String> {
 
 // ── hash (SHA-256) ───────────────────────────────────────────────────────────
 
-/// Converte um argumento de bytes (lista de inteiros `0..=255`) num `Vec<u8>`.
-fn as_bytes(v: Option<&Value>) -> Result<Vec<u8>, String> {
+/// Um argumento de bytes: `bytes` (emprestado, sem cópia) ou uma lista de inteiros `0..=255`.
+pub(crate) fn as_bytes(v: Option<&Value>) -> Result<std::borrow::Cow<'_, [u8]>, String> {
     match v {
+        Some(Value::Bytes(b)) => Ok(std::borrow::Cow::Borrowed(b)),
         Some(Value::List(xs)) => {
             let mut out = Vec::with_capacity(xs.borrow().len());
             for item in xs.borrow().iter() {
@@ -1133,10 +1209,10 @@ fn as_bytes(v: Option<&Value>) -> Result<Vec<u8>, String> {
                 }
                 out.push(n as u8);
             }
-            Ok(out)
+            Ok(out.into())
         }
-        Some(other) => Err(format!("{}: expected a byte list, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
-        None => Err(crate::codes::err(Code::E0531, "expected a byte list argument")),
+        Some(other) => Err(format!("{}: expected bytes or a list of ints 0..=255, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
+        None => Err(crate::codes::err(Code::E0531, "expected a bytes argument")),
     }
 }
 
@@ -1240,6 +1316,7 @@ fn time_module() -> Value {
     items.insert("unix_millis".to_string(), Value::NativeFn(time_unix_millis));
     items.insert("sleep".to_string(), Value::NativeFn(time_sleep));
     items.insert("after".to_string(), Value::NativeFn(time_after));
+    items.insert("tick".to_string(), Value::NativeFn(time_tick));
     items.insert("civil".to_string(), Value::NativeFn(time_civil));
     items.insert("timestamp".to_string(), Value::NativeFn(time_timestamp));
     items.insert("iso8601".to_string(), Value::NativeFn(time_iso8601));
@@ -1268,26 +1345,37 @@ fn time_unix_millis(_args: &[Value]) -> Result<Value, String> {
 }
 fn time_sleep(args: &[Value]) -> Result<Value, String> {
     let secs = as_float(args, 0, "sleep")?;
-    // `blocking`: liberta o token do scheduler — as outras tarefas correm durante o sono.
-    crate::conc::blocking(|| ayize_stdlib::time::sleep(secs))?;
+    crate::conc::sleep(ayize_stdlib::time::sleep_duration(secs)?)?;
     Ok(Value::Nil)
 }
 /// `time.after(secs)` → canal que recebe, uma vez, os segundos que passaram (ver
 /// [`crate::conc::time_after`]). `secs` é um número >= 0 (como no `time.sleep`) ou um `Duration`.
 fn time_after(args: &[Value]) -> Result<Value, String> {
-    let after = match args.first() {
+    crate::conc::time_after(timer_secs(args, "after")?)
+}
+/// `time.tick(secs)` → canal que recebe de `secs` em `secs` (ver [`crate::conc::time_tick`]).
+fn time_tick(args: &[Value]) -> Result<Value, String> {
+    let every = timer_secs(args, "tick")?;
+    // Zero ocupava a thread dos temporizadores sem parar.
+    if every < std::time::Duration::from_millis(1) {
+        return Err(crate::codes::err(Code::E0534, "time.tick: the interval must be at least 1 ms"));
+    }
+    crate::conc::time_tick(every)
+}
+/// O intervalo de um temporizador: segundos >= 0, ou um `Duration`.
+fn timer_secs(args: &[Value], who: &str) -> Result<std::time::Duration, String> {
+    Ok(match args.first() {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "Duration" => {
-            data.downcast_ref::<ayize_stdlib::time::Duration>().map(|d| d.as_std()).ok_or_else(|| crate::codes::err(Code::E0531, "time.after: corrupt Duration"))?
+            data.downcast_ref::<ayize_stdlib::time::Duration>().map(|d| d.as_std()).ok_or_else(|| crate::codes::err(Code::E0531, format!("time.{who}: corrupt Duration")))?
         }
         _ => {
-            let secs = as_float(args, 0, "after")?;
+            let secs = as_float(args, 0, who)?;
             if !secs.is_finite() || secs < 0.0 {
-                return Err(crate::codes::err(Code::E0534, format!("time.after: seconds must be a finite number >= 0, got {secs}")));
+                return Err(crate::codes::err(Code::E0534, format!("time.{who}: seconds must be a finite number >= 0, got {secs}")));
             }
             std::time::Duration::from_secs_f64(secs.min(1e9))
         }
-    };
-    crate::conc::time_after(after)
+    })
 }
 fn time_civil(args: &[Value]) -> Result<Value, String> {
     let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "civil expects a unix timestamp"))?, "civil")?;
@@ -1637,6 +1725,26 @@ fn error_method(e: &AzError, method: &str, args: &[Value]) -> Result<Value, Stri
     }
 }
 
+// ── task: concorrência estruturada (AEP-0030) ────────────────────────────────
+fn task_scope(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["timeout"], "task.scope")?;
+    let [f @ Value::Closure { .. }] = pos else {
+        return Err(crate::codes::err(Code::E0533, "task.scope expects one function, e.g. `task.scope(fn(s) { .. })`"));
+    };
+    let timeout = match kw.get("timeout") {
+        None => None,
+        Some(v) => {
+            let secs = as_float(std::slice::from_ref(v), 0, "task.scope timeout")?;
+            if !secs.is_finite() || secs < 0.0 {
+                return Err(crate::codes::err(Code::E0534, format!("task.scope: `timeout` must be a finite number of seconds >= 0, got {secs}")));
+            }
+            Some(std::time::Duration::from_secs_f64(secs.min(1e9)))
+        }
+    };
+    crate::conc::task_scope(f.clone(), timeout)
+}
+
 // ── context: cancelamento + prazo (estilo Go) ────────────────────────────────
 fn ctx_background(_args: &[Value]) -> Result<Value, String> {
     Ok(obj("Context", AzCtx::background()))
@@ -1709,27 +1817,48 @@ pub(crate) fn ctx_arg(v: Option<&Value>, what: &str) -> Result<Option<AzCtx>, St
     }
 }
 
+use ayize_stdlib::net::{Sock, SockKind};
+
+/// Um socket do registo como `Value`: o objecto é dono dele e fecha-o no `Drop` do último clone
+/// (AEP-0032 F3), também quando o clone foi para outra tarefa.
+fn sock_obj(kind: SockKind, id: usize) -> Value {
+    obj(kind.type_name(), Sock::own(kind, id))
+}
+
+/// O dono por trás de um objecto socket.
+fn sock_ref(data: &Rc<dyn std::any::Any>) -> Option<&std::sync::Arc<Sock>> {
+    data.downcast_ref::<std::sync::Arc<Sock>>()
+}
+
 fn net_dial(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "dial")?;
     let ctx = ctx_arg(args.get(1), "net.dial")?;
     Ok(match crate::conc::blocking(|| ayize_stdlib::net::dial_ctx(&addr, ctx.as_ref())) {
-        Ok(id) => ok(obj("TcpStream", id)),
+        Ok(id) => ok(sock_obj(SockKind::Stream, id)),
         Err(e) => err(format!("dial: {e}")),
     })
 }
 fn net_listen(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "listen")?;
     Ok(match ayize_stdlib::net::listen(&addr) {
-        Ok(id) => ok(obj("TcpListener", id)),
+        Ok(id) => ok(sock_obj(SockKind::Listener, id)),
         Err(e) => err(format!("listen: {e}")),
     })
 }
 fn net_udp_bind(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "udp_bind")?;
     Ok(match ayize_stdlib::net::udp_bind(&addr) {
-        Ok(id) => ok(obj("UdpSocket", id)),
+        Ok(id) => ok(sock_obj(SockKind::Udp, id)),
         Err(e) => err(format!("udp_bind: {e}")),
     })
+}
+/// O que chegou, na forma que o método promete.
+fn received(method: &str, b: Vec<u8>) -> Value {
+    if method == "recv_bytes" {
+        crate::bytes::value(b)
+    } else {
+        bytes_list(b)
+    }
 }
 fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
@@ -1741,12 +1870,13 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
                 Err(e) => err(format!("send: {e}")),
             })
         }
-        "recv" => {
+        // `recv` devolve uma lista de inteiros; `recv_bytes`, o tipo `bytes` (AEP-0041 F2).
+        "recv" | "recv_bytes" => {
             let max = req_count(args, 0, "max")?;
-            let ctx = ctx_arg(args.get(1), "TcpStream.recv")?;
+            let ctx = ctx_arg(args.get(1), &format!("TcpStream.{method}"))?;
             Ok(match crate::conc::blocking(|| ayize_stdlib::net::recv_ctx(id, max, ctx.as_ref())) {
-                Ok(b) => ok(bytes_list(b)),
-                Err(e) => err(format!("recv: {e}")),
+                Ok(b) => ok(received(method, b)),
+                Err(e) => err(format!("{method}: {e}")),
             })
         }
         "local_addr" => Ok(match ayize_stdlib::net::stream_local_addr(id) {
@@ -1775,7 +1905,7 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
             ayize_stdlib::net::close_stream(id);
             Ok(Value::Nil)
         }
-        other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv/local_addr/peer_addr/set_nodelay/set_timeout/close)"))),
+        other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv/recv_bytes/local_addr/peer_addr/set_nodelay/set_timeout/close)"))),
     }
 }
 fn tcp_listener_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -1784,7 +1914,7 @@ fn tcp_listener_method(id: usize, method: &str, args: &[Value]) -> Result<Value,
         "accept" => {
             let ctx = ctx_arg(args.first(), "TcpListener.accept")?;
             Ok(match crate::conc::blocking(|| ayize_stdlib::net::accept_handle_ctx(id, ctx.as_ref())) {
-            Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![obj("TcpStream", sid), Value::Str(Rc::new(peer))]))),
+            Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![sock_obj(SockKind::Stream, sid), Value::Str(Rc::new(peer))]))),
             Err(e) => err(format!("accept: {e}")),
         })
         }
@@ -1809,12 +1939,12 @@ fn udp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
                 Err(e) => err(format!("send_to: {e}")),
             })
         }
-        "recv" => {
+        "recv" | "recv_bytes" => {
             let max = req_count(args, 0, "max")?;
-            let ctx = ctx_arg(args.get(1), "UdpSocket.recv")?;
+            let ctx = ctx_arg(args.get(1), &format!("UdpSocket.{method}"))?;
             Ok(match crate::conc::blocking(|| ayize_stdlib::net::udp_recv_ctx(id, max, ctx.as_ref())) {
-                Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![bytes_list(b), Value::Str(Rc::new(from))]))),
-                Err(e) => err(format!("recv: {e}")),
+                Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![received(method, b), Value::Str(Rc::new(from))]))),
+                Err(e) => err(format!("{method}: {e}")),
             })
         }
         "local_addr" => Ok(match ayize_stdlib::net::udp_local_addr(id) {
@@ -1832,7 +1962,7 @@ fn udp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
             ayize_stdlib::net::close_udp(id);
             Ok(Value::Nil)
         }
-        other => Err(crate::codes::err(Code::E0542, format!("UdpSocket has no method `{other}` (try send_to/recv/local_addr/set_timeout/close)"))),
+        other => Err(crate::codes::err(Code::E0542, format!("UdpSocket has no method `{other}` (try send_to/recv/recv_bytes/local_addr/set_timeout/close)"))),
     }
 }
 
@@ -2170,23 +2300,60 @@ fn json_to_value(j: Json) -> Value {
     }
 }
 
-/// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err`
-/// para valores sem representação JSON (structs, funções, objetos opacos).
+/// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err` para valores sem
+/// representação JSON: structs, funções, objetos opacos, dados que se contêm a si próprios, e mais níveis
+/// do que o `json.parse` lê de volta. Sem os dois últimos, a recursão esgotava a stack e o processo morria.
 pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
-    Ok(match v {
-        Value::Nil => Json::Null,
-        Value::Bool(b) => Json::Bool(*b),
-        Value::Int(n) => Json::Int(*n),
-        Value::Float(x) => Json::Num(*x),
-        Value::Str(s) => Json::Str((**s).clone()),
-        Value::List(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Set(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Tuple(xs) => Json::Array(xs.iter().map(value_to_json).collect::<Result<_, _>>()?),
-        Value::Map(m) => Json::Object(
-            m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
-        ),
+    value_to_json_guarded(v, &mut Vec::new())
+}
+
+/// `seen`: os contentores que estão a ser convertidos, de fora para dentro.
+fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, String> {
+    let container = match v {
+        Value::List(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Set(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Tuple(xs) => Rc::as_ptr(xs) as *const (),
+        Value::Map(m) => Rc::as_ptr(m) as *const (),
+        Value::Nil => return Ok(Json::Null),
+        Value::Bool(b) => return Ok(Json::Bool(*b)),
+        Value::Int(n) => return Ok(Json::Int(*n)),
+        Value::Float(x) => return Ok(Json::Num(*x)),
+        Value::Str(s) => return Ok(Json::Str((**s).clone())),
+        Value::Bytes(_) => {
+            return Err(crate::codes::err(
+                Code::E0535,
+                "bytes cannot be serialized to JSON (convert them first: b.base64(), b.hex() or b.to_str()?)",
+            ))
+        }
         other => return Err(format!("{}: {} cannot be serialized to JSON", Code::E0535.as_str(), crate::value::type_name(other))),
-    })
+    };
+    if seen.contains(&container) {
+        return Err(crate::codes::err(Code::E0535, format!("a {} that contains itself cannot be serialized to JSON", crate::value::type_name(v))));
+    }
+    if seen.len() >= ayize_stdlib::json::MAX_JSON_DEPTH {
+        return Err(crate::codes::err(
+            Code::E0535,
+            format!("the value is nested deeper than {} levels, more than JSON parsing accepts", ayize_stdlib::json::MAX_JSON_DEPTH),
+        ));
+    }
+    seen.push(container);
+    let mut array = |xs: &mut dyn Iterator<Item = &Value>| {
+        xs.map(|x| value_to_json_guarded(x, seen)).collect::<Result<_, _>>().map(Json::Array)
+    };
+    let r = match v {
+        Value::List(xs) => array(&mut xs.borrow().iter()),
+        Value::Set(xs) => array(&mut xs.borrow().iter()),
+        Value::Tuple(xs) => array(&mut xs.iter()),
+        Value::Map(m) => m
+            .borrow()
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), value_to_json_guarded(v, seen)?)))
+            .collect::<Result<_, String>>()
+            .map(Json::Object),
+        _ => Ok(Json::Null), // só contentores chegam aqui
+    };
+    seen.pop();
+    r
 }
 
 fn json_parse(args: &[Value]) -> Result<Value, String> {
@@ -2987,6 +3154,33 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
+/// Escreve o perfil e o traço, se estiverem ligados, e diz onde ficaram. `false` se uma escrita falhou.
+pub fn report_measurements() -> bool {
+    let mut ok = true;
+    if let Some(profile) = crate::profile::finish() {
+        match profile {
+            Ok(s) => eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display()),
+            Err(e) => {
+                eprintln!("error writing the profile: {e}");
+                ok = false;
+            }
+        }
+    }
+    if let Some(trace) = crate::trace::finish() {
+        match trace {
+            Ok(s) => {
+                let dropped = if s.dropped > 0 { format!(" ({} more did not fit)", s.dropped) } else { String::new() };
+                eprintln!("trace: {} events{dropped} → {}", s.events, s.path.display());
+            }
+            Err(e) => {
+                eprintln!("error writing the trace: {e}");
+                ok = false;
+            }
+        }
+    }
+    ok
+}
+
 /// `os.exit(code)` — termina o processo com o código de saída dado (0 = sucesso).
 fn os_exit(args: &[Value]) -> Result<Value, String> {
     let code = match args.first() {
@@ -2994,6 +3188,8 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
         Some(Value::Int(n)) => *n as i32,
         Some(other) => return Err(format!("{}: exit expects an integer code, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
+    // Quem escreve o perfil e o traço é o CLI, depois da `main`; daqui o processo não volta lá.
+    report_measurements();
     std::process::exit(code);
 }
 
@@ -3005,9 +3201,11 @@ struct HttpOpts {
     /// `body` (texto) ou `bytes` (lista 0–255): os dois chegam ao fio como bytes.
     body: Option<Vec<u8>>,
     limits: ayize_stdlib::netsec::Limits,
+    /// `raw: true`: o corpo da resposta vem em `raw`, do tipo `bytes`.
+    raw: bool,
 }
 
-const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts, ctx";
+const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts, ctx, raw";
 
 /// Lê o mapa `opts` do cliente: `{headers: map, body: string, bytes: [int],
 /// timeout_ms: int, allow_hosts: [string]}`, todos opcionais. Estrito: uma chave
@@ -3015,7 +3213,7 @@ const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts, ctx"
 /// ignorados em silêncio, e um timeout mal escrito simplesmente não se aplicava.
 fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
     use crate::codes::err as cerr;
-    let mut o = HttpOpts { headers: Vec::new(), body: None, limits: ayize_stdlib::netsec::Limits::default() };
+    let mut o = HttpOpts { headers: Vec::new(), body: None, limits: ayize_stdlib::netsec::Limits::default(), raw: false };
     let m = match opt {
         None | Some(Value::Nil) => return Ok(o),
         Some(Value::Map(m)) => m.borrow(),
@@ -3054,7 +3252,7 @@ fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
                     ))
                 }
             },
-            "bytes" => o.body = Some(as_bytes(Some(v)).map_err(|e| format!("http.{fname}: opts.bytes: {e}"))?),
+            "bytes" => o.body = Some(as_bytes(Some(v)).map_err(|e| format!("http.{fname}: opts.bytes: {e}"))?.into_owned()),
             "timeout_ms" => match v {
                 Value::Int(ms) if *ms >= 1 => {
                     o.limits.connect_timeout_ms = *ms as u64;
@@ -3079,6 +3277,7 @@ fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
                     return Err(cerr(Code::E0531, format!("http.{fname}: opts.allow_hosts must be a list, got {}", crate::value::type_name(other))))
                 }
             },
+            "raw" => o.raw = raw_opt(v, &format!("http.{fname}"))?,
             "ctx" => o.limits.ctx = ctx_arg(Some(v), &format!("http.{fname}: opts.ctx"))?,
             other => return Err(cerr(Code::E0534, format!("http.{fname}: unknown option `{other}` (valid: {HTTP_OPT_KEYS})"))),
         }
@@ -3089,29 +3288,51 @@ fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
     Ok(o)
 }
 
+/// `opts.raw` (cliente e servidor): um booleano.
+pub(crate) fn raw_opt(v: &Value, what: &str) -> Result<bool, String> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        other => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: opts.raw must be a bool, got {}", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// As entradas `body` e `bytes` de um pedido ou resposta HTTP, e `raw` se foi pedida. Com `raw` só
+/// essa vem preenchida: as outras duas eram uma segunda cópia do corpo (≈ 54 B por byte, na lista).
+pub(crate) fn body_entries(body: Vec<u8>, raw: bool) -> Vec<(String, Value)> {
+    let (text, list, raw) = if raw {
+        (Value::Nil, Value::Nil, Some(crate::bytes::value(body)))
+    } else {
+        match String::from_utf8(body) {
+            Ok(t) => (Value::Str(Rc::new(t)), Value::Nil, None),
+            Err(e) => (Value::Nil, bytes_list(e.into_bytes()), None),
+        }
+    };
+    let mut out = vec![("body".to_string(), text), ("bytes".to_string(), list)];
+    out.extend(raw.map(|r| ("raw".to_string(), r)));
+    out
+}
+
 /// Resposta → `{status, headers, body, bytes, ok}`. Como no pedido do `http.serve`: um
 /// corpo UTF-8 vem em `body` (e `bytes` é `nil`); um corpo binário vem em `bytes` (lista
-/// 0–255) e `body` é `nil` — nunca uma conversão com perdas.
-fn http_response_full(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Value {
+/// 0–255) e `body` é `nil` — nunca uma conversão com perdas. Com `opts.raw` vem em `raw`.
+fn http_response_full(status: u16, headers: Vec<(String, String)>, body: Vec<u8>, raw: bool) -> Value {
     let hmap: Vec<(String, Value)> = headers.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
-    let (text, raw) = match String::from_utf8(body) {
-        Ok(t) => (Value::Str(Rc::new(t)), Value::Nil),
-        Err(e) => (Value::Nil, bytes_list(e.into_bytes())),
-    };
-    let map = vec![
+    let mut map = vec![
         ("status".to_string(), Value::Int(status as i64)),
         ("headers".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(hmap.into())))),
-        ("body".to_string(), text),
-        ("bytes".to_string(), raw),
-        ("ok".to_string(), Value::Bool((200..300).contains(&status))),
     ];
+    map.extend(body_entries(body, raw));
+    map.push(("ok".to_string(), Value::Bool((200..300).contains(&status))));
     Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
 }
 
 /// O caminho comum de todos os pedidos do cliente: fora do token, com SSRF-guard.
 fn http_send(fname: &str, method: &str, url: &str, o: &HttpOpts) -> Value {
     match crate::conc::blocking(|| ayize_stdlib::http::request_full(method, url, &o.headers, o.body.as_deref(), &o.limits)) {
-        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
+        Ok((s, h, b)) => ok(http_response_full(s, h, b, o.raw)),
         Err(e) => err(format!("http.{fname} failed: {e}")),
     }
 }
@@ -3149,8 +3370,8 @@ fn http_post(args: &[Value]) -> Result<Value, String> {
             o.body = Some(b.as_bytes().to_vec());
             with_content_type(&mut o, "application/json");
         }
-        Some(Value::List(_)) => {
-            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.post: {e}"))?);
+        Some(Value::List(_) | Value::Bytes(_)) => {
+            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.post: {e}"))?.into_owned());
             with_content_type(&mut o, "application/octet-stream");
         }
         _ => return Err(crate::codes::err(Code::E0531, "http.post expects (url, body: string or bytes, opts?)")),
@@ -3176,8 +3397,8 @@ fn http_put(args: &[Value]) -> Result<Value, String> {
             o.body = Some(b.as_bytes().to_vec());
             with_content_type(&mut o, "application/json");
         }
-        Some(Value::List(_)) => {
-            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.put: {e}"))?);
+        Some(Value::List(_) | Value::Bytes(_)) => {
+            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.put: {e}"))?.into_owned());
             with_content_type(&mut o, "application/octet-stream");
         }
         _ => return Err(crate::codes::err(Code::E0531, "http.put expects (url, body: string or bytes, opts?)")),
@@ -3195,7 +3416,10 @@ fn http_delete(args: &[Value]) -> Result<Value, String> {
 /// evento. Se o callback devolver `false`, pára. Devolve o status (Result).
 fn http_stream(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "stream")?;
-    let HttpOpts { headers, body, limits } = http_opts(args.get(1), "stream")?;
+    let HttpOpts { headers, body, limits, raw } = http_opts(args.get(1), "stream")?;
+    if raw {
+        return Err(crate::codes::err(Code::E0534, "http.stream: opts.raw does not apply (events are text)"));
+    }
     let callback = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "stream expects a callback"))?;
     if !matches!(callback, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
         return Err(crate::codes::err(Code::E0531, "stream callback must be a function"));
@@ -4027,6 +4251,307 @@ fn data_column(args: &[Value]) -> Result<Value, String> {
     }
 }
 
+// ── data.scan_* / data.sink_* (AEP-0035): tabelas em lotes ─────────────────────────────────────
+
+/// Os argumentos comuns dos `scan_*`: o caminho (ficheiro ou glob), `columns:` e `batch_rows:`.
+/// `where:` só existe no `scan_parquet` (os outros formatos não guardam estatísticas por bloco):
+/// nos outros é um erro que o diz, em vez de ser ignorado.
+fn scan_common(
+    args: &[Value],
+    what: &str,
+    extra: &[&str],
+) -> Result<(String, Option<Vec<String>>, usize), String> {
+    let (pos, kw) = extract_kwargs(args);
+    if kw.contains_key("where") && !extra.contains(&"where") {
+        return Err(crate::codes::err(
+            Code::E0534,
+            format!("{what}: `where:` only works in scan_parquet (it skips row groups by their min/max statistics, which CSV and IPC files do not have) — filter each batch with df.filter"),
+        ));
+    }
+    let mut allowed = vec!["columns", "batch_rows"];
+    allowed.extend_from_slice(extra);
+    kw_check(&kw, &allowed, what)?;
+    let path = arg_str(pos, 0, what)?;
+    let columns = match kw.get("columns") {
+        None => None,
+        Some(v) => Some(arg_str_list(std::slice::from_ref(v), 0, &format!("{what} columns:"))?),
+    };
+    let batch_rows = if kw.contains_key("batch_rows") {
+        kw_int(&kw, "batch_rows", pos, usize::MAX, what)?
+    } else {
+        ayize_stdlib::scan::DEFAULT_BATCH_ROWS
+    };
+    Ok((path, columns, batch_rows))
+}
+
+/// Um `Iter` de `Frame`s sobre uma fonte de lotes. O ficheiro só é lido quando um terminal pede
+/// o próximo lote.
+fn frames_iter(mut src: impl ayize_stdlib::scan::FrameSource + 'static) -> Value {
+    crate::fp::iter_source(move || {
+        // Ler um lote pode esperar pelo disco ou pela rede: as outras tarefas continuam a correr.
+        let f = crate::conc::blocking(|| src.next_frame())?;
+        Ok(f.map(|f| obj("Frame", f)))
+    })
+}
+
+/// Abre um scan (o primeiro ficheiro abre já), fora do token do escalonador.
+fn open_scan(
+    path: &str,
+    open: impl FnMut(&ayize_stdlib::scan::Loc) -> Result<Box<dyn ayize_stdlib::scan::FrameSource>, String> + 'static,
+) -> Result<Value, String> {
+    let src = crate::conc::blocking(|| ayize_stdlib::scan::MultiFile::new(path, Box::new(open)))?;
+    Ok(frames_iter(src))
+}
+
+/// O `where:` do `scan_parquet`: `{"col": [op, valor]}` ou `{"col": [[op, valor], …]}`, com
+/// `op` em `>`, `>=`, `<`, `<=`, `==`, `!=`. Todos os termos têm de valer (um E).
+fn scan_where(v: Option<&Value>) -> Result<Vec<ayize_stdlib::scan::Pred>, String> {
+    use ayize_stdlib::scan::{Bound, Op, Pred};
+    let shape = "scan_parquet where: expected a map like {\"col\": [\">\", 0]} or {\"col\": [[\">=\", 0], [\"<\", 10]]}";
+    let bad = |m: String| crate::codes::err(Code::E0562, m);
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let Value::Map(m) = v else { return Err(bad(shape.to_string())) };
+    let term = |col: &str, t: &Value| -> Result<Pred, String> {
+        let Value::List(xs) = t else { return Err(bad(format!("{shape}; `{col}` has {}", crate::value::type_name(t)))) };
+        let xs = xs.borrow();
+        let (Some(Value::Str(op)), Some(val), 2) = (xs.first(), xs.get(1), xs.len()) else {
+            return Err(bad(format!("{shape}; `{col}` is not [op, value]")));
+        };
+        let op = Op::parse(op).ok_or_else(|| {
+            bad(format!("scan_parquet where: `{col}` has the operator {op:?}; use >, >=, <, <=, == or !="))
+        })?;
+        let value = match val {
+            Value::Int(i) => Bound::Int(*i),
+            Value::Float(f) if f.is_nan() => return Err(bad(format!("scan_parquet where: `{col}` is compared with NaN, which matches nothing"))),
+            Value::Float(f) => Bound::Float(*f),
+            Value::Str(s) => Bound::Str((**s).clone()),
+            Value::Bool(b) => Bound::Bool(*b),
+            other => {
+                return Err(bad(format!(
+                    "scan_parquet where: `{col}` is compared with {}; use an int, float, string or bool",
+                    crate::value::type_name(other)
+                )))
+            }
+        };
+        Ok(Pred { column: col.to_string(), op, value })
+    };
+    let mut out = Vec::new();
+    for (col, t) in m.borrow().iter() {
+        let nested = matches!(t, Value::List(xs) if matches!(xs.borrow().first(), Some(Value::List(_))));
+        if nested {
+            let Value::List(xs) = t else { unreachable!() };
+            for x in xs.borrow().iter() {
+                out.push(term(col, x)?);
+            }
+        } else {
+            out.push(term(col, t)?);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "parquet")]
+fn arrow_scan(
+    args: &[Value],
+    what: &'static str,
+    extra: &[&str],
+    open: impl Fn(&ayize_stdlib::scan::Loc, Option<Vec<String>>, usize) -> Result<ayize_stdlib::arrow_io::ArrowScan, String>
+        + 'static,
+) -> Result<Value, String> {
+    let (path, columns, batch_rows) = scan_common(args, what, extra)?;
+    open_scan(&path, move |p| Ok(Box::new(open(p, columns.clone(), batch_rows)?)))
+}
+
+#[cfg(not(feature = "parquet"))]
+fn no_parquet(what: &str) -> Result<Value, String> {
+    Err(crate::codes::err(
+        Code::E0610,
+        format!("{what}: parquet/arrow not compiled in (rebuild with `--features parquet`)"),
+    ))
+}
+
+/// `data.scan_parquet(path, columns:, where:, batch_rows:)` → `Iter` de `Frame`s com no máximo
+/// `batch_rows` linhas (por omissão 65 536). `path` aceita um glob no nome (`dir/*.parquet`).
+/// `where:` salta os row groups em que nenhuma linha pode casar; não filtra linhas.
+fn data_scan_parquet(args: &[Value]) -> Result<Value, String> {
+    let preds = scan_where(extract_kwargs(args).1.get("where"))?;
+    #[cfg(feature = "parquet")]
+    {
+        arrow_scan(args, "scan_parquet", &["where"], move |p, cols, n| {
+            ayize_stdlib::arrow_io::open_parquet_scan(p, cols, n, &preds)
+        })
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = preds;
+        scan_common(args, "scan_parquet", &["where"])?;
+        no_parquet("scan_parquet")
+    }
+}
+
+/// `data.scan_ipc(path, columns:, batch_rows:)` → `Iter` de `Frame`s de um Arrow IPC (*file*).
+fn data_scan_ipc(args: &[Value]) -> Result<Value, String> {
+    #[cfg(feature = "parquet")]
+    {
+        arrow_scan(args, "scan_ipc", &[], |p, cols, n| ayize_stdlib::arrow_io::open_ipc_scan(p, cols, n))
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        scan_common(args, "scan_ipc", &[])?;
+        no_parquet("scan_ipc")
+    }
+}
+
+/// `data.scan_csv(path, columns:, batch_rows:, mode:, infer:, dtype:, na:)` → `Iter` de `Frame`s.
+/// As opções de CSV são as do `read_csv`; os tipos inferem-se por lote (usa `dtype:` para os
+/// fixar).
+fn data_scan_csv(args: &[Value]) -> Result<Value, String> {
+    let (path, columns, batch_rows) = scan_common(args, "scan_csv", &["mode", "infer", "dtype", "na"])?;
+    // `csv_opts` só conhece as opções de CSV: passa-lhe os kwargs sem os do scan.
+    let (pos, kw) = extract_kwargs(args);
+    let csv_kw: Vec<(String, Value)> = kw
+        .into_iter()
+        .filter(|(k, _)| k != "columns" && k != "batch_rows")
+        .collect();
+    let mut csv_args: Vec<Value> = pos.iter().take(1).cloned().collect();
+    csv_args.push(Value::KwArgs(Rc::new(csv_kw)));
+    let opts = csv_opts(&csv_args, "scan_csv")?;
+    open_scan(&path, move |p| {
+        Ok(Box::new(ayize_stdlib::scan::CsvScan::open(p, opts.clone(), columns.clone(), batch_rows)?))
+    })
+}
+
+/// O `Frame` de um elemento de um iterador a escrever, ou um erro que diz o que veio.
+fn sink_frame(v: &Value, what: &str, n: usize) -> Result<Rc<dyn std::any::Any>, String> {
+    match v {
+        Value::Object { type_name, data } if type_name.as_str() == "Frame" => Ok(data.clone()),
+        other => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: element {n} is {}, expected a Frame", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// `data.sink_parquet(it, path, row_group_rows:)` → int (linhas escritas). Consome um iterador
+/// (ou uma lista) de `Frame`s com as mesmas colunas e escreve-os à medida que chegam. O ficheiro
+/// só aparece no fim; um erro a meio deixa o destino como estava.
+fn data_sink_parquet(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["row_group_rows"], "sink_parquet")?;
+    let src = pos
+        .first()
+        .ok_or_else(|| crate::codes::err(Code::E0533, "sink_parquet is missing the iterator of frames"))?;
+    let path = arg_str(pos, 1, "sink_parquet")?;
+    let rg = if kw.contains_key("row_group_rows") {
+        kw_int(&kw, "row_group_rows", pos, usize::MAX, "sink_parquet")?
+    } else {
+        1 << 20
+    };
+    #[cfg(feature = "parquet")]
+    {
+        let mut sink = ayize_stdlib::arrow_io::ParquetSink::create(&path, rg)?;
+        let mut n = 0;
+        crate::fp::drain(src, "sink_parquet", |v| {
+            n += 1;
+            let data = sink_frame(&v, "sink_parquet", n)?;
+            let f = data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
+            sink.write(f)
+        })?;
+        Ok(Value::Int(crate::conc::blocking(|| sink.finish())? as i64))
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = (src, path, rg);
+        no_parquet("sink_parquet")
+    }
+}
+
+/// `data.sink_csv(it, path)` → int (linhas escritas). Como o `sink_parquet`, em CSV.
+fn data_sink_csv(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &[], "sink_csv")?;
+    let src = pos
+        .first()
+        .ok_or_else(|| crate::codes::err(Code::E0533, "sink_csv is missing the iterator of frames"))?;
+    let path = arg_str(pos, 1, "sink_csv")?;
+    let mut sink = ayize_stdlib::scan::CsvSink::create(&path)?;
+    let mut n = 0;
+    crate::fp::drain(src, "sink_csv", |v| {
+        n += 1;
+        let data = sink_frame(&v, "sink_csv", n)?;
+        let f = data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
+        sink.write(f)
+    })?;
+    Ok(Value::Int(crate::conc::blocking(|| sink.finish())? as i64))
+}
+
+// ── objstore (AEP-0035 F4): objectos em `s3://` ────────────────────────────────────────────────
+
+fn s3_arg(args: &[Value], i: usize, what: &str) -> Result<ayize_stdlib::s3::S3Url, String> {
+    ayize_stdlib::s3::parse_url(&arg_str(args, i, what)?)
+}
+
+fn objstore_args(args: &[Value], n: usize, what: &str) -> Result<(), String> {
+    if args.len() != n {
+        return Err(crate::codes::err(Code::E0581, format!("{what} expects {n} argument(s), got {}", args.len())));
+    }
+    Ok(())
+}
+
+/// `objstore.list("s3://bucket/prefixo")` → lista de `{key, size, url}`, por ordem de chave.
+fn objstore_list(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 1, "objstore.list")?;
+    let u = s3_arg(args, 0, "objstore.list")?;
+    let objs = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.list(&u))?;
+    let items = objs
+        .into_iter()
+        .map(|o| {
+            let mut m = crate::value::OrderedMap::new();
+            m.insert("url".into(), Value::Str(Rc::new(format!("s3://{}/{}", u.bucket, o.key))));
+            m.insert("key".into(), Value::Str(Rc::new(o.key)));
+            m.insert("size".into(), Value::Int(o.size as i64));
+            Value::Map(Rc::new(std::cell::RefCell::new(m)))
+        })
+        .collect();
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
+}
+
+/// `objstore.get("s3://bucket/chave")` → `bytes`, o objecto inteiro.
+fn objstore_get(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 1, "objstore.get")?;
+    let u = s3_arg(args, 0, "objstore.get")?;
+    crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.get(&u)).map(crate::bytes::value)
+}
+
+/// `objstore.put("s3://bucket/chave", dados)` → bytes enviados. `dados`: `bytes`, uma string (UTF-8)
+/// ou uma lista de inteiros 0..=255.
+fn objstore_put(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 2, "objstore.put")?;
+    let u = s3_arg(args, 0, "objstore.put")?;
+    let data = crate::bytes::from_value(&args[1], "objstore.put")?;
+    crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.put(&u, &data))?;
+    Ok(Value::Int(data.len() as i64))
+}
+
+/// `objstore.download("s3://bucket/chave", caminho)` → bytes escritos (aos pedaços; o destino só
+/// aparece no fim).
+fn objstore_download(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 2, "objstore.download")?;
+    let u = s3_arg(args, 0, "objstore.download")?;
+    let path = arg_str(args, 1, "objstore.download")?;
+    let n = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.download(&u, &path))?;
+    Ok(Value::Int(n as i64))
+}
+
+/// `objstore.upload(caminho, "s3://bucket/chave")` → bytes enviados (um `PUT`, até 5 GB).
+fn objstore_upload(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 2, "objstore.upload")?;
+    let path = arg_str(args, 0, "objstore.upload")?;
+    let u = s3_arg(args, 1, "objstore.upload")?;
+    let n = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.upload(std::path::Path::new(&path), &u))?;
+    Ok(Value::Int(n as i64))
+}
+
 /// `data.read_parquet(path)` → Frame. Requer a feature `parquet` (Arrow); sem ela,
 /// erro claro a dizer como recompilar.
 fn data_read_parquet(args: &[Value]) -> Result<Value, String> {
@@ -4073,7 +4598,87 @@ fn frame_cells(f: &Frame) -> usize {
 /// escrita… Nenhum chama código `.az` (o único método com callback é `Column.map`, que fica
 /// no token — ver `column_method`), por isso é seguro pela regra de `conc::blocking`. O trabalho
 /// conta também o frame do outro lado de um `join`.
+/// Os métodos de `Frame` que falam com os outros ranks (AEP-0036). `None` se `method` não é um deles.
+fn frame_dist_method(f: &Frame, method: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    let params: &[&str] = match method {
+        "shuffle" => &["by", "transport"],
+        "all_gather" => &["transport"],
+        "gather" => &["root", "transport"],
+        "group_by_dist" => &["keys", "aggs", "transport"],
+        "join_dist" => &["other", "on", "how", "transport"],
+        _ => return None,
+    };
+    Some((|| {
+        let (pos, kw) = extract_kwargs(args);
+        kw_check(&kw, params, method)?;
+        if pos.len() > params.len() {
+            return Err(crate::codes::err(Code::E0533, format!("{method} expects ({})", params.join(", "))));
+        }
+        let mut full = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            full.push(match (pos.get(i), kw.get(*p)) {
+                (Some(_), Some(_)) => {
+                    return Err(crate::codes::err(Code::E0581, format!("{method}: `{p}` given twice")))
+                }
+                (Some(v), None) | (None, Some(v)) => v.clone(),
+                (None, None) => {
+                    return Err(crate::codes::err(Code::E0533, format!("{method} is missing `{p}` (parameters: {})", params.join(", "))))
+                }
+            });
+        }
+        match full.last() {
+            Some(Value::Object { data, .. }) => {
+                if let Some(c) = data.downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>() {
+                    return frame_dist_on(f, method, &full, c);
+                }
+                #[cfg(feature = "mpi")]
+                if let Some(c) = data.downcast_ref::<std::cell::RefCell<ayize_stdlib::mpi_transport::MpiTransport>>() {
+                    return frame_dist_on(f, method, &full, c);
+                }
+                Err(crate::codes::err(Code::E0531, format!("{method}: `transport` must come from dist.tcp, dist.tcp_ring or dist.mpi")))
+            }
+            _ => Err(crate::codes::err(Code::E0531, format!("{method}: `transport` must come from dist.tcp, dist.tcp_ring or dist.mpi"))),
+        }
+    })())
+}
+
+fn frame_dist_on<T: ayize_stdlib::transport::Transport>(
+    f: &Frame,
+    method: &str,
+    args: &[Value],
+    cell: &std::cell::RefCell<T>,
+) -> Result<Value, String> {
+    // A rede e a repartição correm fora do token, como as outras colectivas.
+    let run = |op: &dyn Fn(&mut T) -> Result<Frame, String>| {
+        crate::conc::blocking(|| op(&mut *cell.borrow_mut())).map(|fr| obj("Frame", fr))
+    };
+    match method {
+        "shuffle" => {
+            let by = keys_from(args.first())?;
+            run(&|t| f.shuffle(&by, t))
+        }
+        "all_gather" => run(&|t| f.all_gather(t)),
+        "gather" => {
+            let root = req_count(args, 0, "gather root")?;
+            let got = crate::conc::blocking(|| f.gather(root, &mut *cell.borrow_mut()))?;
+            Ok(got.map_or(Value::Nil, |fr| obj("Frame", fr)))
+        }
+        "group_by_dist" => {
+            let (keys, aggs) = (keys_from(args.first())?, aggs_from(args.get(1))?);
+            run(&|t| f.group_by_dist(&keys, &aggs, t))
+        }
+        _ => {
+            let other = arg_frame(args, 0, "join_dist")?;
+            let (on, how) = (arg_str(args, 1, "join_dist")?, arg_str(args, 2, "join_dist")?);
+            run(&|t| f.join_dist(other, &on, &how, t))
+        }
+    }
+}
+
 fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
+    if let Some(r) = frame_dist_method(f, method, args) {
+        return r;
+    }
     let other = args
         .iter()
         .filter_map(|a| match a {
@@ -4966,6 +5571,7 @@ pub(super) fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Ce
         Value::Int(n) => Cell::Int(*n),
         Value::Float(f) => Cell::Float(*f),
         Value::Str(s) => Cell::Text((**s).clone()),
+        Value::Bytes(b) => Cell::Blob(b.to_vec()),
         Value::List(xs) => {
             let mut bytes = Vec::new();
             for item in xs.borrow().iter() {
@@ -4983,7 +5589,7 @@ pub(super) fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Ce
         }
         other => {
             return Err(format!(
-                "{}: sqlite bind parameter must be a scalar (int/float/bool/string/nil) or a byte list, got {}",
+                "{}: sqlite bind parameter must be a scalar (int/float/bool/string/nil), bytes or a byte list, got {}",
                 Code::E0531.as_str(),
                 crate::value::type_name(other)
             ))
@@ -5405,6 +6011,7 @@ pub(super) fn pg_value_to_cell(v: &Value) -> Result<ayize_stdlib::sql_wire::Cell
         Value::Int(n) => Cell::Int(*n),
         Value::Float(f) => Cell::Float(*f),
         Value::Str(s) => Cell::Text((**s).clone()),
+        Value::Bytes(b) => Cell::Bytes(b.to_vec()),
         Value::List(xs) => {
             let mut bytes = Vec::with_capacity(xs.borrow().len());
             for item in xs.borrow().iter() {
@@ -6127,6 +6734,37 @@ fn retry_run(args: &[Value]) -> Result<Value, String> {
         }
     }
     Ok(last) // esgotou as tentativas: devolve o último Err
+}
+
+/// `trace.span(name, f, attrs: {..}?)` — corre `f` e devolve o que ela devolver. Com `ayize run --trace`,
+/// o intervalo fica no traço; sem ele, só chama `f`.
+fn trace_span(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["attrs"], "trace.span")?;
+    let (name, f) = match pos {
+        [Value::Str(name), f] => (name, f),
+        [other, _] => {
+            return Err(crate::codes::err(Code::E0531, format!("trace.span: the name must be a string, got {}", crate::value::type_name(other))))
+        }
+        _ => return Err(crate::codes::err(Code::E0533, "trace.span expects a name and a function")),
+    };
+    if !matches!(f, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
+        return Err(crate::codes::err(Code::E0531, format!("trace.span: the second argument must be a function, got {}", crate::value::type_name(f))));
+    }
+    // Validado também sem traço: um programa não pode falhar só quando se liga o `--trace`.
+    let attrs = match kw.get("attrs") {
+        None => None,
+        Some(m @ Value::Map(_)) => Some(value_to_json(m)?),
+        Some(other) => {
+            return Err(crate::codes::err(Code::E0531, format!("trace.span: `attrs` must be a map, got {}", crate::value::type_name(other))))
+        }
+    };
+    let span = crate::trace::span_start(crate::conc::scheduled_task(), name, attrs);
+    let r = crate::eval::call(f.clone(), vec![]).map_err(|c| c.into_message());
+    if let Some(span) = span {
+        crate::trace::span_end(span, matches!(r, Err(_) | Ok(Value::Result(false, _))));
+    }
+    r
 }
 
 // ── vec (operações de embeddings / RAG) ──────────────────────────────────────
@@ -7800,7 +8438,7 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
 // ── test.describe / test.it / test.expect ────────────────────────────────────
 
 fn test_describe(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::TestState;
+    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.describe")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.describe: expects a function as second arg"))?;
     TestState::push_suite(name);
@@ -7810,10 +8448,13 @@ fn test_describe(args: &[Value]) -> Result<Value, String> {
 }
 
 fn test_it(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::{TestState, timed};
+    use crate::testrun::TestState;
+    use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
-    let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));
+    let (result, ms) = timed(|| {
+        crate::with_leak_check(|| crate::eval::call(cb, vec![]).map(|_| ()).map_err(|e| e.into_message()))
+    });
     match result {
         Ok(_) => TestState::record(name, true, None, ms, "unit"),
         Err(e) => TestState::record(name.clone(), false, Some(e.clone()), ms, "unit"),
@@ -7822,14 +8463,14 @@ fn test_it(args: &[Value]) -> Result<Value, String> {
 }
 
 fn test_skip(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::TestState;
+    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.skip")?;
     TestState::record(format!("⟳ {name}"), true, None, 0, "skip");
     Ok(Value::Nil)
 }
 
 fn test_todo(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::TestState;
+    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.todo")?;
     TestState::record(format!("○ {name}"), true, None, 0, "todo");
     Ok(Value::Nil)
@@ -7857,7 +8498,8 @@ fn test_expect(args: &[Value]) -> Result<Value, String> {
 /// Executa a propriedade com inputs aleatórios do gerador.
 /// Ao encontrar uma falha, reporta o input que a causou.
 fn fuzz_run(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::{TestState, FuzzRng};
+    use crate::testrun::TestState;
+    use ayize_stdlib::testkit::FuzzRng;
 
     let (pos, kw) = extract_kwargs(args);
     kw_check(&kw, &["name", "runs", "seed"], "fuzz.run")?;
@@ -8097,7 +8739,8 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
 }
 
 fn e2e_it(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::{TestState, timed};
+    use crate::testrun::TestState;
+    use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "e2e.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.it: expects a function"))?;
     let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));

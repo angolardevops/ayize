@@ -203,7 +203,14 @@ Mais métodos de string: `index_of(sub)`/`rfind(sub)` (−1 se ausente), `count(
 `is_empty()`, `chars()`/`bytes()`, `split`/`replace`/`contains`/`starts_with`/`ends_with`,
 `to_int()`/`to_float()` (→ Result).
 
-`str(x)` converte qualquer valor na sua string de display; `bytes(s)` dá a lista de bytes UTF-8.
+`str(x)` converte qualquer valor na sua string de display; `s.to_bytes()` dá os bytes UTF-8 (tipo
+`bytes`); `bytes(s)` e `s.bytes()` dão-nos numa lista de inteiros, com o aviso `W0028`.
+
+**Bytes** — `b"GET\r\n\xff"` é um valor do tipo `bytes`: imutável e compacto (só ASCII e escapes no
+literal; sem interpolação). `b[i]` → `int`; `b[a..c]` → fatia sem cópia (E0502 fora dos limites);
+`+`, `==`, `<`, `in`, `for x in b`. Métodos: `len()`, `is_empty()`, `slice(a, c)` (satura), `copy()`,
+`contains`/`index_of`/`starts_with`/`ends_with` (de `bytes` ou de um `int`), `to_str()` → `Result`
+(UTF-8 estrito), `to_list()`, `hex()`, `base64()`. `s.to_bytes()` converte uma string.
 
 `len(x)` (ou `x.len()`) dá o tamanho de uma lista, string, tuplo ou mapa. Listas têm
 métodos que mutam/consultam:

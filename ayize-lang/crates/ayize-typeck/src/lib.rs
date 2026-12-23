@@ -7,7 +7,7 @@ pub mod program;
 pub mod shape;
 pub mod table;
 
-pub use program::{check_program, TypeDiag};
+pub use program::{check_program, check_program_with_receivers, str_bytes_receivers, TypeDiag};
 pub use table::{type_table, TypeTable};
 
 pub use check::TypeEnv;

@@ -30,7 +30,7 @@ fn main() {
 
     // Cliente: liga, envia, recebe o eco de volta.
     let conn = net.dial(addr)?
-    conn.send("olá ayize".bytes())?
+    conn.send("olá ayize".to_bytes())?
     let resposta = conn.recv(4096)?
     conn.close()
 

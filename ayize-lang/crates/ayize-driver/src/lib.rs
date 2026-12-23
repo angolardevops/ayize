@@ -3,6 +3,8 @@
 //! É o "runner" que o bootstrap (stage1) usa: lexer → parser → análise semântica
 //! → interpretador. Junta todos os crates reais das Partes 4–8 numa só porta.
 
+pub mod list_forms;
+
 use ayize_parser::Parser;
 use ayize_sema::{check_function, Diagnostic, Resolver};
 
@@ -62,7 +64,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
         DriverError::Lex(format!("{ctx}\nLexError: caractere inesperado {:?}", e.text))
     })?;
-    let prog = Parser::new(toks)
+    let prog = Parser::new(toks.clone())
         .parse_script()
         .map_err(|e| {
             // Erro de parse: token inesperado — mostra contexto + mensagem melhorada
@@ -107,13 +109,31 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
     // `error_span` degrada honestamente para "sem posição" se não houver span real.
     // Os `W…` do typeck (W0024, AEP-0039 F1) são avisos: não bloqueiam o `run`.
-    for td in ayize_typeck::check_program(&prog) {
+    let (type_diags, strs) = ayize_typeck::check_program_with_receivers(&prog);
+    for td in type_diags {
         diags.push(match (&td.span, td.is_warning()) {
             (Some(sp), false) => Diagnostic::error_span(td.code, td.msg, sp),
             (Some(sp), true) => Diagnostic::warn_span(td.code, td.msg, sp),
             (None, false) => Diagnostic::error(td.code, td.msg),
             (None, true) => Diagnostic::warn(td.code, td.msg),
         });
+    }
+    // W0028 (AEP-0041 F3): formas que devolvem uma lista de bytes e têm par em `bytes`.
+    for f in list_forms::find(&toks, &prog, &strs) {
+        let mut d = Diagnostic::warn_span(
+            "W0028",
+            format!(
+                "`{}` returns a list with one int per byte (about 50x the memory); use `{}`, which returns `bytes` (this becomes an error in a later edition)",
+                f.from, f.to
+            ),
+            &f.span,
+        );
+        d.hint = Some(if f.edits.is_empty() {
+            format!("write it as `{}`, with `.to_list()` where a list is needed (`ayize fix` leaves this one to you)", f.to)
+        } else {
+            "`ayize fix <file>` rewrites it".into()
+        });
+        diags.push(d);
     }
     Ok(diags)
 }

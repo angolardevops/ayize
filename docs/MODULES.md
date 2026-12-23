@@ -146,6 +146,21 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 | `collections.counter(xs: list) -> map` | frequências por elemento (chave = texto do elemento) |
 | `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
+### `bytes`
+Ler e construir valores do tipo `bytes` (imutável, um byte por byte, fatias sem cópia; literal
+`b"..."`). Os métodos do tipo estão em [LANGUAGE.md](LANGUAGE.md).
+
+| Função | Descrição |
+|---|---|
+| `bytes.read(path: string) -> Result<bytes>` | um ficheiro inteiro |
+| `bytes.from(x: string \| list[int] \| bytes) -> bytes` | conversão (`E0534` se um inteiro não couber em 0–255) |
+| `bytes.builder() -> BytesBuilder` | `push(int)`, `extend(bytes \| string \| list)`, `len()`, `build() -> bytes` (esvazia-o) |
+
+As funções que recebem bytes aceitam `bytes` ou `list[int]`. As que já devolviam `list[int]` não
+mudaram; devolvem `bytes`: `s.to_bytes()`, `bytes.read`, `recv_bytes`, `opts.raw` no `http` e
+`objstore.get` ([AEP-0041](aep/AEP-0041.md)). Com `import bytes`, a função `bytes(s)` fica escondida
+pelo módulo nesse ficheiro.
+
 ### `deque` / `heap`
 Estruturas de dados mutáveis (partilhadas por referência, como as listas; não atravessam
 `spawn go`/`parallel`). Leituras numa posição que não existe dão `nil`.
@@ -408,7 +423,7 @@ por `seed` (reprodutíveis).
 | `sample.repetition_penalty(logits, prev_ids: list[int], penalty: float) -> list[float]` | penaliza tokens repetidos |
 
 ### `hash`
-Resumos e MAC sobre listas de bytes (usa `bytes(s)` para converter uma string).
+Resumos e MAC sobre `bytes` ou listas de inteiros (usa `s.to_bytes()` para converter uma string).
 
 | Função | Descrição |
 |---|---|
@@ -425,7 +440,7 @@ Base64, hexadecimal e percent-encoding (URL) — a base de trabalho web/API/auth
 | `encoding.hex_encode(bytes) -> string` · `encoding.hex_decode(s) -> Result<list[int]>` | hexadecimal |
 | `encoding.url_encode(s: string) -> string` · `encoding.url_decode(s) -> Result<string>` | percent-encoding |
 
-> Conversões string↔bytes: `bytes(s)` (string → bytes) e `from_bytes(list)` (bytes → `Result<string>`).
+> Conversões string↔bytes: `s.to_bytes()` (string → `bytes`) e `from_bytes(b)` (`bytes` ou lista → `Result<string>`). `bytes(s)` e `s.bytes()` dão uma lista de inteiros e o aviso `W0028`.
 
 ### `time`
 Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
@@ -543,7 +558,7 @@ Leitura/escrita de texto em ficheiros. Todas devolvem **`Result`**.
 | `io.read_to_string(path: string) -> Result<string>` | lê o ficheiro inteiro como texto |
 | `io.write(path: string, content: string) -> Result<nil>` | escreve texto |
 | `io.read_lines(path: string) -> Result<list[string]>` | lê como lista de linhas |
-| `io.read_bytes(path) -> Result<list[int]>` · `io.write_bytes(path, bytes) -> Result<nil>` | I/O binário |
+| `io.read_bytes(path) -> Result<list[int]>` (aviso `W0028`: usa `bytes.read`) · `io.write_bytes(path, bytes) -> Result<nil>` | I/O binário |
 | `io.append(path, content: string) -> Result<nil>` | acrescenta ao fim do ficheiro |
 | `io.read_line() -> Result<string?>` | lê uma linha do stdin (nil em EOF) |
 
@@ -689,12 +704,12 @@ filas (`queue`) e workers `parallel.map` por valor, para construir servidores e 
 de rede.
 
 **`TcpStream`** — `send(bytes) -> Result<nil>`, `recv(max, ctx?) -> Result<list[int]>` (vazio =
-fechado), `local_addr()`/`peer_addr() -> Result<string>`, `set_nodelay(on?: bool)`
+fechado), `recv_bytes(max, ctx?) -> Result<bytes>` (o mesmo, sem a lista), `local_addr()`/`peer_addr() -> Result<string>`, `set_nodelay(on?: bool)`
 (TCP_NODELAY, latência), `set_timeout(ms: int)` (0 = sem timeout), `close()`.
 **`TcpListener`** — `accept() -> Result<(TcpStream, string)>` (stream + endereço do par;
 bloqueante), `local_addr() -> Result<string>` (resolve a porta efémera de `:0`), `close()`.
 **`UdpSocket`** — `send_to(bytes, addr) -> Result<int>`, `recv(max, ctx?) -> Result<(list[int],
-string)>` (dados, origem), `local_addr()`, `set_timeout(ms)`, `close()`.
+string)>` (dados, origem), `recv_bytes(max, ctx?) -> Result<(bytes, string)>`, `local_addr()`, `set_timeout(ms)`, `close()`.
 
 > **Nota (concorrência cooperativa):** uma chamada **bloqueante** (`accept`/`recv`/`dial`)
 > liberta o escalonador enquanto espera: as outras tarefas continuam a correr, por isso um
@@ -708,7 +723,7 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 |---|---|
 | `http.get(url, opts?) -> Result<map>` | GET → `{status, headers, body, bytes, ok}` |
 | `http.post(url, body: string \| bytes, opts?) -> Result<map>` | POST (string → `application/json`, bytes → `application/octet-stream`) |
-| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string], ctx: Context}` (estrito: chave desconhecida = erro) |
+| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string], ctx: Context, raw: bool}` (estrito: chave desconhecida = erro) |
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
 
 > **Ligações reutilizadas:** o cliente guarda as ligações paradas (até 4 por esquema+host+porta,
@@ -718,12 +733,13 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 > idempotente repete-se uma vez se o servidor a tinha fechado, um `POST` não.
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
 | `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
-| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms}`, com `tls = {cert, key}` (PEM) para HTTPS; com `ctx`, quando o contexto termina deixa de aceitar, fecha as ligações paradas, deixa acabar os pedidos a meio (até `drain_ms`, 10 s) e devolve `Ok(nil)` |
+| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms, raw}`, com `tls = {cert, key}` (PEM) para HTTPS; com `ctx`, quando o contexto termina deixa de aceitar, fecha as ligações paradas, deixa acabar os pedidos a meio (até `drain_ms`, 10 s) e devolve `Ok(nil)` |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
 e tecto de corpo. A excepção à SSRF é explícita e por host: `opts.allow_hosts` (`"svc.internal"`,
 `"svc.internal:8080"`, `"[::1]"`; sem URLs nem wildcards). A resposta vem em `body` se for UTF-8
-e em `bytes` (lista 0–255) se for binária — nunca convertida com perdas.
+e em `bytes` (lista 0–255) se for binária — nunca convertida com perdas. Com `opts.raw = true`, no
+cliente ou no `http.serve`, o corpo vem só em `raw`, do tipo `bytes` (texto ou binário).
 
 ### `parallel`
 Paralelismo de dados real — corre uma função sobre os elementos de uma lista em
@@ -819,6 +835,9 @@ Mini-*DataFrame* colunar (`Frame`) + análise. `read_csv`/`from_csv` devolvem
 | `data.frame() -> Frame` | Frame vazio (zero colunas, zero linhas) |
 | `data.column(values: list) -> Column` | série tipada a partir de uma lista (mesmo tipo de `frame.col(...)`) |
 | `data.read_parquet(path) -> Result<Frame>` | lê Parquet (*feature* `parquet`) |
+| `data.scan_csv(path, columns:, batch_rows:, mode:, infer:, dtype:, na:) -> Iter` | lê CSV em lotes: um `Iter` preguiçoso de `Frame`s com no máximo `batch_rows` linhas (por omissão 65 536). `path` aceita um *glob* no nome do ficheiro. Os tipos inferem-se por lote (`dtype:` fixa-os) |
+| `data.scan_parquet(path, columns:, where:, batch_rows:) -> Iter` · `data.scan_ipc(path, columns:, batch_rows:)` | o mesmo para Parquet e Arrow IPC (*feature* `parquet`); só lê as colunas pedidas. `where: {"col": [op, v]}` (ou `{"col": [[op, v], …]}`, `op` em `> >= < <= == !=`) salta, só no Parquet, os *row groups* cujo min/max mostra que nenhuma linha casa; não filtra linhas (isso é `df.filter`) |
+| `data.sink_csv(it, path) -> int` · `data.sink_parquet(it, path, row_group_rows:) -> int` | escreve um iterador (ou lista) de `Frame`s com as mesmas colunas à medida que chegam; devolve as linhas escritas. Um lote que diverge é `E0562` e o destino fica como estava |
 
 **`Frame`** — `shape() -> [nrows, ncols]`, `nrows()`, `ncols()`,
 `columns() -> list[string]`, `schema() -> map`, `head(n?: int = 5)`,
@@ -841,6 +860,20 @@ agregações `sum/mean/min/max/count() -> Result`.
 `select(cols)`, `filter(col, op, val)`, `group_by(keys, aggs)`,
 `sort(by, desc?)`, `head(n?)`, `dropna()`, `fillna(value)`, `rename(from, to)`,
 `with_column(name, left, op, right)`, e `collect() -> Result<Frame>` (executa).
+
+### `objstore`
+Objectos em armazenamento compatível com S3. Os `data.scan_*`/`data.sink_*` aceitam os mesmos URLs
+`s3://bucket/chave` no lugar do caminho. Configura-se pelo ambiente: `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` (omissão `us-east-1`) e
+`AWS_ENDPOINT_URL` (MinIO, R2…). Sem IAM/STS nem multipart.
+
+| Função | Descrição |
+|---|---|
+| `objstore.list("s3://bucket/prefixo") -> list[map]` | `{url, key, size}` de cada objecto, por ordem de chave |
+| `objstore.get("s3://bucket/chave") -> bytes` | o objecto inteiro em memória |
+| `objstore.put("s3://bucket/chave", dados: bytes \| string \| list[int]) -> int` | escreve num só `PUT`; devolve os bytes |
+| `objstore.download("s3://bucket/chave", caminho) -> int` | copia para um ficheiro, 8 MiB de cada vez; devolve os bytes |
+| `objstore.upload(caminho, "s3://bucket/chave") -> int` | envia num só `PUT` (até 5 GB, lido para memória); devolve os bytes |
 
 ### `dataset`
 Carrega dados de treino de ficheiros. Todas devolvem **`Result`**.

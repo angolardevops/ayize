@@ -15,6 +15,7 @@ correm com `ayize run`.
 
 - [Os primitivos](#os-primitivos)
 - [`spawn`: concorrência cooperativa determinista](#spawn-concorrência-cooperativa-determinista)
+- [`task.scope`: um grupo de tarefas que acaba junto](#taskscope-um-grupo-de-tarefas-que-acaba-junto)
 - [`select`: esperar pelo primeiro canal pronto](#select-esperar-pelo-primeiro-canal-pronto)
 - [`spawn go`: paralelismo real M:N](#spawn-go-paralelismo-real-mn)
 - [A `queue`: a mesma superfície, backend paralelo](#a-queue-a-mesma-superfície-backend-paralelo)
@@ -30,6 +31,7 @@ correm com `ayize run`.
 |---|---|
 | `chan()` / `chan(n)` | cria um canal (sem buffer / com buffer `n`) |
 | `spawn f(args)` | corre `f` numa tarefa concorrente (cooperativa) |
+| `let t = spawn f(args)` | idem, e guarda a `Task`: `t.wait()` dá `Ok(valor)` ou `Err(erro)` |
 | `spawn go f(args)` | corre `f` numa **OS-thread** real (paralela), devolve uma `Task` |
 | `c <- v` | **envia** `v` para o canal `c` (bloqueia se cheio) |
 | `<- c` | **recebe** de `c` (bloqueia até haver valor; `nil` se fechado) |
@@ -63,6 +65,64 @@ fn main() {
 $ ayize run producer.az
 sum of squares = 30
 ```
+
+Para esperar por uma tarefa e receber o resultado, guarda o que o `spawn` devolve:
+
+```ayize
+fn busca(n) {
+    if n < 0 { return Err("negativo: ${n}") }
+    return Ok(n * 10)
+}
+
+fn main() {
+    let a = spawn busca(1)
+    let b = spawn busca(-2)
+    print(a.wait())                  // Ok(10)
+    print(b.wait())                  // Err(negativo: -2)
+}
+```
+
+`t.done()` diz se já acabou, sem esperar. Um erro que ninguém receba com `wait` aparece em stderr, como num
+`spawn` sem handle. O `wait` de um `spawn go` é diferente: devolve o valor sem o `Ok` e propaga o erro.
+
+## `task.scope`: um grupo de tarefas que acaba junto
+
+`task.scope(fn(s) { ... })` só volta quando todas as tarefas de `s.spawn(f, x)` acabaram. A primeira que falhar,
+ou o fim do prazo (`timeout:`, em segundos), manda parar as outras e o próprio bloco:
+
+```ayize
+import task
+import time
+
+fn busca(nome, secs) {
+    time.sleep(secs)
+    return Ok("dados de ${nome}")
+}
+fn falha() { return Err("sem rede") }
+
+fn main() {
+    // espera pelas duas
+    print(task.scope(fn(s) {
+        let a = s.spawn(busca, "a", 0.01)
+        let b = s.spawn(busca, "b", 0.01)
+        return [a.wait()?, b.wait()?]
+    }))                                   // Ok([dados de a, dados de b])
+
+    // a falha de uma pára a outra: não espera 60 s
+    print(task.scope(fn(s) {
+        s.spawn(busca, "lenta", 60.0)
+        s.spawn(falha)
+    }))                                   // Err(sem rede)
+
+    // desiste ao fim de 50 ms
+    print(task.scope(fn(s) => s.spawn(busca, "lenta", 60.0).wait()?, timeout: 0.05))
+                                          // Err(E0587: deadline exceeded)
+}
+```
+
+`t.cancel()` pára uma só tarefa. Parar é um pedido: a tarefa recebe um erro no próximo canal, `select`, `wait`,
+`queue` ou `time.sleep`, e os `defer` correm. O I/O de rede e de ficheiros, o `os.exec` e uma computação nativa
+longa não param a meio.
 
 ## `select`: esperar pelo primeiro canal pronto
 

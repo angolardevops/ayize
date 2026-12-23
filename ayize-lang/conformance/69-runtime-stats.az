@@ -1,0 +1,26 @@
+// AEP-0033 F3: `runtime.stats()` e `runtime.prometheus()` — as chaves, não os valores.
+import runtime
+
+fn worker(c) { c <- 1 }
+
+fn main() {
+    let s0 = runtime.stats()
+    print(s0.keys())
+    print(s0["tasks_live"])                                 // 1: só a main
+    print(s0["tasks_spawned"])                              // 0
+
+    let c = chan(0)
+    spawn worker(c)
+    spawn worker(c)
+    print(runtime.stats()["tasks_live"])                    // 3: ainda nenhuma correu
+    print(<-c + <-c)
+    let s1 = runtime.stats()
+    print(s1["tasks_spawned"])                              // 2
+    print(s1["switches"] > s0["switches"])
+    print(s1["cpu_seconds"] == nil || s1["cpu_seconds"] >= 0.0)
+
+    // As mesmas métricas, em texto para o Prometheus.
+    for line in runtime.prometheus().split("\n") {
+        if line.starts_with("# TYPE") { print(line) }
+    }
+}

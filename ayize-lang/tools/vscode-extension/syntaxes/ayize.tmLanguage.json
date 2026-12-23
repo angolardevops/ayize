@@ -126,7 +126,7 @@
 
     "types": {
       "name": "storage.type.ayize",
-      "match": "\\b(int|float|f32|f64|i32|i64|bool|string|char|tensor|dyn|list|set|dict|Result|Option|error)\\b"
+      "match": "\\b(int|float|f32|f64|i32|i64|bool|string|bytes|char|tensor|dyn|list|set|dict|Result|Option|error)\\b"
     },
 
     "constants": {

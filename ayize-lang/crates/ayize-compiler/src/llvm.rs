@@ -29,6 +29,8 @@
 //!   - **Mutação de campo** (`obj.f = v`): a MIR baixa-a para `StructSet`, mantendo a
 //!     cobertura que o JIT baseado na AST tinha. Structs têm semântica de referência.
 
+use std::collections::HashMap;
+
 use ayize_parser::Parser;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
@@ -42,6 +44,7 @@ use inkwell::types::{BasicType, BasicTypeEnum, StructType};
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 
+use crate::liveness::CrossBlock;
 use crate::mir::{
     BinOp, CmpOp, Inst, MirFunction, MirProgram, Terminator, Ty, UnOp, ValueId,
 };
@@ -260,6 +263,8 @@ fn error_site(inst: &Inst, aot: bool) -> ErrorSite {
         | Inst::TupleMake { .. }
         | Inst::TupleExtract { .. }
         | Inst::StrConst(_)
+        | Inst::BytesConst(_)
+        | Inst::BytesLen { .. }
         | Inst::StrConcat { .. }
         | Inst::StrEq { .. }
         | Inst::ToStr { .. }
@@ -464,6 +469,20 @@ impl<'ctx> Codegen<'ctx> {
                 }
             }
         }
+        // Um valor refcontado usado num bloco DEPOIS daquele onde nasce (há um `?`, `&&`/`||`,
+        // `unwrap_or` ou `match` a meio da expressão) não pode ser libertado no fim do seu bloco.
+        // Detém a sua +1 num slot próprio, largada onde o valor morre (ver `liveness`). O slot é
+        // nulo sempre que não detém nada, para o release ser um no-op nesses caminhos.
+        let cross = CrossBlock::analyse(f, |v| is_ref_ty(self.mir, f.type_of(v)));
+        let mut cross_slots: HashMap<ValueId, PointerValue> = HashMap::new();
+        for &v in &cross.values {
+            let ty = f.type_of(v);
+            let storage = local_storage_ty(self.ctx, &self.struct_tys, ty)?;
+            let slot = self.builder.build_alloca(storage, "xblk").ok()?;
+            self.builder.build_store(slot, self.empty_ref(ty)).ok()?;
+            cross_slots.insert(v, slot);
+        }
+
         // o parâmetro-env (só nas funções içadas) é o LLVM-param 0; os args da lambda seguem-se.
         // Numa função normal os args começam no LLVM-param 0.
         let llvm_arg_base = u32::from(f.lifted_captures.is_some());
@@ -495,22 +514,35 @@ impl<'ctx> Codegen<'ctx> {
 
         for (bi, block) in f.blocks.iter().enumerate() {
             self.builder.position_at_end(blocks[bi]);
+            for v in &cross.at_entry[bi] {
+                self.release_cross(f, *v, &cross_slots)?;
+            }
             // Temporários DONOS de string criados neste bloco (StrConst/StrConcat/retorno
             // de Call com `ret_ty == Str`), cada um com +1. São libertados no fim do bloco
             // (antes do terminador) — equilibrando o +1 da sua criação. `Load` de um local
-            // NÃO entra aqui (é um *borrow*: alias do ponteiro do slot, sem refcount).
+            // NÃO entra aqui (é um *borrow*: alias do ponteiro do slot, sem refcount). Os que
+            // ainda são usados noutro bloco também não: vivem no seu slot (ver `cross_slots`).
             let mut owned_tmps: Vec<(BasicValueEnum, Ty)> = Vec::new();
             for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
                 let produced = self.gen_inst(f, inst, &mut values, &local_ptrs, env_ptr)?;
                 self.trap_if_error(error_site(inst, self.trap_on_error), checked_error_code(inst))?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
-                    if inst_owns_ref(self.mir, inst) {
+                    let owns = inst_owns_ref(self.mir, inst);
+                    if let Some(slot) = cross_slots.get(&id) {
+                        // um *borrow* só é seguro até ao fim do bloco: quem o empresta pode largar
+                        // o objecto nos blocos seguintes (`h(s, match e { A => { s = "x" … } })`).
+                        if !owns {
+                            self.retain_ty(f.type_of(id), v)?;
+                        }
+                        self.builder.build_store(*slot, v).ok()?;
+                    } else if owns {
                         owned_tmps.push((v, f.type_of(id).clone()));
                     }
                 }
             }
-            self.gen_block_exit(f, &block.term, &values, &blocks, &local_ptrs, &owned_tmps)?;
+            let dying = &cross.at_exit[bi];
+            self.gen_block_exit(f, &block.term, &values, &blocks, &local_ptrs, &owned_tmps, dying, &cross_slots)?;
         }
         Some(())
     }
@@ -521,12 +553,14 @@ impl<'ctx> Codegen<'ctx> {
     /// 1. num `Ret` de valor string, `retain` do valor devolvido (o chamador passa a
     ///    deter +1) — feito ANTES dos releases seguintes;
     /// 2. num `Ret`, `release` do valor de cada slot de local `Str` (o slot detinha +1);
-    /// 3. em QUALQUER saída do bloco, `release` de cada temporário-dono criado no bloco;
+    /// 3. em QUALQUER saída do bloco, `release` de cada temporário-dono criado no bloco e de
+    ///    cada valor de outro bloco cujo último uso foi neste (`dying`);
     /// 4. o terminador (`br`/`cond_br`/`switch`/`ret`).
     ///
     /// `break`/`continue` baixam para `Br` (passos 1–2 não se aplicam: nenhum local sai de
     /// scope no MIR — o alloca persiste e a próxima iteração liberta o valor antigo no
     /// `Store`); só os temporários-donos do bloco são libertados (passo 3).
+    #[allow(clippy::too_many_arguments)]
     fn gen_block_exit(
         &self,
         f: &MirFunction,
@@ -535,6 +569,8 @@ impl<'ctx> Codegen<'ctx> {
         blocks: &[BasicBlock<'ctx>],
         local_ptrs: &[PointerValue<'ctx>],
         owned_tmps: &[(BasicValueEnum<'ctx>, Ty)],
+        dying: &[ValueId],
+        cross_slots: &HashMap<ValueId, PointerValue<'ctx>>,
     ) -> Option<()> {
         // (1) retain do valor devolvido + (2) release dos slots refcontados — só num `Ret`.
         if let Terminator::Ret(ret) = term {
@@ -566,8 +602,37 @@ impl<'ctx> Codegen<'ctx> {
         for (t, ty) in owned_tmps {
             self.release_ty(ty, *t)?;
         }
+        for v in dying {
+            self.release_cross(f, *v, cross_slots)?;
+        }
         // (4) o terminador.
         self.gen_terminator(term, values, blocks)
+    }
+
+    /// O valor "vazio" de um tipo refcontado: libertá-lo é um no-op.
+    fn empty_ref(&self, ty: &Ty) -> BasicValueEnum<'ctx> {
+        if matches!(ty, Ty::Dynamic) {
+            self.ayval_const_nil()
+        } else {
+            self.ctx.ptr_type(AddressSpace::default()).const_null().into()
+        }
+    }
+
+    /// Larga a +1 que o slot de um valor entre blocos detém e esvazia-o, para que outro ponto de
+    /// release no mesmo caminho não a largue outra vez.
+    fn release_cross(
+        &self,
+        f: &MirFunction,
+        v: ValueId,
+        cross_slots: &HashMap<ValueId, PointerValue<'ctx>>,
+    ) -> Option<()> {
+        let ty = f.type_of(v);
+        let slot = *cross_slots.get(&v)?;
+        let storage = local_storage_ty(self.ctx, &self.struct_tys, ty)?;
+        let held = self.builder.build_load(storage, slot, "xblkld").ok()?;
+        self.release_ty(ty, held)?;
+        self.builder.build_store(slot, self.empty_ref(ty)).ok()?;
+        Some(())
     }
 
     /// Lê o valor LLVM de um `ValueId` (tem de já ter sido produzido).
@@ -855,6 +920,27 @@ impl<'ctx> Codegen<'ctx> {
                     .left()?;
                 some(s)
             }
+            Inst::BytesConst(data) => {
+                let ptr = self.global_bytes(data, "byteslit")?;
+                let len = self.ctx.i64_type().const_int(data.len() as u64, false);
+                some(self.call_rt("ayize_rt_bytes_from", &[ptr.into(), len.into()])?)
+            }
+            Inst::BytesLen { bytes } => {
+                let b = self.val(values, *bytes)?;
+                some(self.call_rt("ayize_rt_bytes_len", &[b.into()])?)
+            }
+            Inst::BytesGet { bytes, index } => {
+                let b = self.val(values, *bytes)?;
+                let i = self.val(values, *index)?;
+                some(self.call_rt("ayize_rt_bytes_get", &[b.into(), i.into()])?)
+            }
+            Inst::BytesSlice { bytes, start, end, inclusive } => {
+                let b = self.val(values, *bytes)?;
+                let from = self.val(values, *start)?;
+                let to = self.val(values, *end)?;
+                let incl = self.ctx.i8_type().const_int(u64::from(*inclusive), false);
+                some(self.call_rt("ayize_rt_bytes_slice", &[b.into(), from.into(), to.into(), incl.into()])?)
+            }
             Inst::StrConcat { lhs, rhs } => {
                 let a = self.val(values, *lhs)?;
                 let b = self.val(values, *rhs)?;
@@ -1068,6 +1154,7 @@ impl<'ctx> Codegen<'ctx> {
                     Ty::F64 => "ayize_rt_box_float",
                     Ty::Bool => "ayize_rt_box_bool",
                     Ty::Str => "ayize_rt_box_str",
+                    Ty::Bytes => "ayize_rt_box_object",
                     Ty::List(_) => "ayize_rt_box_list",
                     _ => return None,
                 };
@@ -1107,6 +1194,7 @@ impl<'ctx> Codegen<'ctx> {
                     Ty::F64 => "ayize_rt_unbox_float",
                     Ty::Bool => "ayize_rt_unbox_bool",
                     Ty::Str => "ayize_rt_unbox_str",
+                    Ty::Bytes => "ayize_rt_unbox_bytes",
                     Ty::List(_) => "ayize_rt_unbox_list",
                     _ => return None,
                 };
@@ -1250,6 +1338,9 @@ impl<'ctx> Codegen<'ctx> {
                 // verificação de limites (negativos do fim, OOB → flag), como `list_get_checked`,
                 // mas com o `len`/`get` dinâmicos.
                 let r = self.dyn_list_get_checked(lv, iv)?;
+                // toma a sua própria +1: uma função chamada a seguir, na mesma expressão, pode tirar
+                // ou substituir este elemento (`mix(xs[2], tira(xs))`), e o da lista morria com ela.
+                self.retain_ty(&Ty::Dynamic, r)?;
                 some(r)
             }
             Inst::DynListLen { list } => {
@@ -2077,6 +2168,16 @@ impl<'ctx> Codegen<'ctx> {
             .ok()?
             .into_struct_value();
         Some(agg.into())
+    }
+
+    /// Chama uma função do runtime que devolve um valor.
+    fn call_rt(
+        &self,
+        name: &str,
+        args: &[inkwell::values::BasicMetadataValueEnum<'ctx>],
+    ) -> Option<BasicValueEnum<'ctx>> {
+        let f = self.module.get_function(name)?;
+        self.builder.build_call(f, args, "rt").ok()?.try_as_basic_value().left()
     }
 
     /// Emite uma chamada a `ayize_rt_retain(obj)` (incrementa a contagem de referências).
@@ -2935,7 +3036,9 @@ impl<'ctx> Codegen<'ctx> {
         };
 
         // Liga com `$CC` (ou `cc`), com flags de hardening (auditoria M1).
-        crate::native_link::link_object(obj.path(), out_path, &rt_lib)
+        let exe = obj.exe_path();
+        crate::native_link::link_object(obj.path(), &exe, &rt_lib)?;
+        crate::native_link::install_exe(&exe, out_path)
     }
 
     /// Emite uma função C-ABI `int main()` que chama `ayize_main` e:
@@ -3126,14 +3229,26 @@ impl<'ctx> Codegen<'ctx> {
     }
 }
 
-/// `true` se a MIR contém alguma chamada à stdlib pela ponte (`StdCall`/`StdMethod`, AEP-0022) —
+/// `true` se a MIR contém alguma chamada à stdlib pela ponte (`StdCall`/`StdMethod`, AEP-0022) ou cria,
+/// lê ou desembrulha um `bytes`, que vive na ponte —
 /// o que decide se o AOT liga `libayize_rt_std.a` (grande) em vez de `libayize_rt.a` (pequena).
 fn mir_uses_stdlib(mir: &MirProgram) -> bool {
     mir.functions.iter().any(|f| {
         f.blocks.iter().any(|b| {
             b.insts
                 .iter()
-                .any(|i| matches!(i, Inst::StdCall { .. } | Inst::StdMethod { .. }))
+                .any(|i| {
+                    matches!(
+                        i,
+                        Inst::StdCall { .. }
+                            | Inst::StdMethod { .. }
+                            | Inst::BytesConst(_)
+                            | Inst::BytesLen { .. }
+                            | Inst::BytesGet { .. }
+                            | Inst::BytesSlice { .. }
+                            | Inst::Unbox { to_ty: Ty::Bytes, .. }
+                    )
+                })
         })
     })
 }
@@ -3264,6 +3379,12 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_call", ayize_rt_std::ayize_rt_call as *const () as usize),
         ("ayize_rt_method", ayize_rt_std::ayize_rt_method as *const () as usize),
         ("ayize_rt_std_init", ayize_rt_std::ayize_rt_std_init as *const () as usize),
+        ("ayize_rt_box_object", ayize_rt::ayize_rt_box_object as *const () as usize),
+        ("ayize_rt_bytes_from", ayize_rt_std::ayize_rt_bytes_from as *const () as usize),
+        ("ayize_rt_unbox_bytes", ayize_rt_std::ayize_rt_unbox_bytes as *const () as usize),
+        ("ayize_rt_bytes_len", ayize_rt_std::ayize_rt_bytes_len as *const () as usize),
+        ("ayize_rt_bytes_get", ayize_rt_std::ayize_rt_bytes_get as *const () as usize),
+        ("ayize_rt_bytes_slice", ayize_rt_std::ayize_rt_bytes_slice as *const () as usize),
         ("ayize_rt_scalar_list_to_dyn", ayize_rt::ayize_rt_scalar_list_to_dyn as *const () as usize),
     ];
     for (name, addr) in table {
@@ -3484,30 +3605,43 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     // ── Ponte da stdlib (AEP-0022 Fase 2) ──
     // ayize_rt_std_init() — regista os callbacks da ponte (Display de Objects) no arranque.
     decl("ayize_rt_std_init", void.fn_type(&[], false));
+    // ── `bytes` (AEP-0041 F4): um `bytes` é o ponteiro da sua `AyObject` ──
+    decl("ayize_rt_box_object", ayv.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_bytes_from", ptr.fn_type(&[ptr.into(), i64t.into()], false));
+    decl("ayize_rt_unbox_bytes", ptr.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_bytes_len", i64t.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_bytes_get", i64t.fn_type(&[ptr.into(), i64t.into()], false));
+    decl("ayize_rt_bytes_slice", ptr.fn_type(&[ptr.into(), i64t.into(), i64t.into(), i8t.into()], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
-/// um `release` a casar no fim do bloco. São as que ALOCAM um objecto novo (StrConst,
-/// StrConcat, ToStr, ListNew) ou recebem a posse de um (Call cujo `ret_ty` é refcontado — o
+/// um `release` a casar no fim do bloco (ou onde morre, se for usado noutro: ver `liveness`).
+/// São as que ALOCAM um objecto novo (StrConst, StrConcat, ToStr, ListNew) ou recebem a posse de um (Call cujo `ret_ty` é refcontado — o
 /// callee fez `retain` no seu `Ret`). `Load` de um local NÃO é dono (é um *borrow*: alias do
 /// ponteiro do slot, sem refcount próprio), por isso não conta — libertá-lo seria
 /// double-free. `ListGet`/`ListLen` produzem ESCALARES (sem refcount).
 fn inst_owns_ref(mir: &MirProgram, inst: &Inst) -> bool {
     match inst {
         Inst::StrConst(_)
+        | Inst::BytesConst(_)
+        | Inst::BytesSlice { .. }
         | Inst::StrConcat { .. }
         | Inst::ToStr { .. }
         | Inst::ListNew { .. }
         // valores dinâmicos NOVOS com +1: `Box` (retém o payload), `DynToStr`/`DynListNew`
         // (alocam), `DynBinary` (ex.: concat de strings devolve um AyValue Str com +1; para
-        // resultados escalares o `val_release` é no-op). `DynListGet`/`Unbox` são *borrows*
-        // (não retêm) — NÃO são donos. `DynUnary` produz só escalares (val_release no-op),
+        // resultados escalares o `val_release` é no-op). `Unbox` é um *borrow* (não retém) — NÃO é
+        // dono. `DynUnary` produz só escalares (val_release no-op),
         // mas marcamo-lo também por uniformidade (no-op seguro).
         | Inst::Box { .. }
         | Inst::DynToStr { .. }
         | Inst::DynListNew { .. }
         | Inst::DynBinary { .. }
         | Inst::DynUnary { .. }
+        // `DynListPop` tira o elemento da lista e entrega a +1 que ela detinha; `DynListGet` retém o
+        // elemento, que fica na lista (+1, ver gen_inst).
+        | Inst::DynListPop { .. }
+        | Inst::DynListGet { .. }
         // Result (AEP-0019 Fase 4): `ResultOk`/`ResultErr` alocam uma célula Result (+1);
         // `ResultPayload` RETÉM o interior (+1, ver gen_inst). Todos são `Dynamic` → o release
         // de fim de bloco usa `val_release` (que liberta a célula/o payload de heap). `ResultIsOk`
@@ -3596,7 +3730,7 @@ fn llvm_ty<'ctx>(
         Ty::I64 | Ty::F64 | Ty::Bool => scalar_llvm_ty(ctx, t),
         // A `AyStr`/`AyList` é opaca para o codegen — só um ponteiro que se passa aos
         // `ayize_rt_*`. Structs/tuplos também circulam por ponteiro.
-        Ty::Str | Ty::List(_) | Ty::Struct(_) | Ty::Tuple(_) => {
+        Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Struct(_) | Ty::Tuple(_) => {
             Some(ctx.ptr_type(AddressSpace::default()).into())
         }
         // valor dinâmico → o agregado `AyValue` (passado/guardado por valor).
@@ -3614,7 +3748,7 @@ fn llvm_ty<'ctx>(
 /// refcontados (vivem numa `alloca` por valor).
 fn is_ref_ty(mir: &MirProgram, ty: &Ty) -> bool {
     match ty {
-        Ty::Str | Ty::List(_) | Ty::Dynamic => true,
+        Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Dynamic => true,
         Ty::Struct(idx) => mir.structs[*idx as usize].is_heap(),
         _ => false,
     }
@@ -4076,6 +4210,72 @@ mod tests {
             }
         }
         best
+    }
+
+    #[test]
+    fn leakfree_temporarios_entre_blocos() {
+        // cada construção que abre blocos a meio de uma expressão, nos ramos de sucesso e de erro:
+        // nem fuga (delta > 0) nem double-free (delta < 0).
+        let src = include_str!("../../../conformance/68-temporarios-entre-blocos.az");
+        assert_eq!(live_delta(src), 0);
+        // num laço, uma fuga por volta seria visível mesmo que a de uma só chamada não o fosse.
+        let src = "fn g(n: int) { if n > 1 { return Err(\"e\") } return Ok(n) } \
+                   fn h(a: string, n: int) -> string { return \"${a} ${n}\" } \
+                   fn t(n: int) { let q = \"z\" return Ok(h(\"ab\" + q, g(n)?)) } \
+                   fn main() -> int { let mut i = 0 let mut k = 0 \
+                   while i < 500 { if is_ok(t(i % 3)) { k = k + 1 } i = i + 1 } return k }";
+        assert_eq!(live_delta(src), 0);
+        assert_eq!(int(src), Some(334));
+    }
+
+    #[test]
+    fn leakfree_pop_de_lista_dinamica() {
+        // o `pop` transfere a +1 da lista para o resultado: guardado, descartado, passado a uma
+        // função (com o mesmo elemento ainda emprestado por `xs[2]`), vivo através de um `?`, e
+        // sobre uma lista vazia (`nil`).
+        let src = "fn g(n: int) { if n > 1 { return Err(\"e\") } return Ok(n) } \
+                   fn mix(a, b) { return \"${a} ${b}\" } \
+                   fn t(n: int) { let xs = [\"z\", 1] xs.push(\"p\" + \"q\") return Ok(mix(xs.pop(), g(n)?)) } \
+                   fn main() -> int { let xs = [\"s\", 1] let mut i = 0 let mut k = 0 \
+                   while i < 300 { \
+                   xs.push(\"a\" + \"b\") let p = xs.pop() if p == \"ab\" { k = k + 1 } \
+                   xs.push(\"c\" + \"d\") xs.pop() \
+                   xs.push([\"e\" + \"f\", 1]) if mix(xs[2], xs.pop()) == \"[ef, 1] [ef, 1]\" { k = k + 1 } \
+                   if is_ok(t(i % 3)) { k = k + 1 } \
+                   i = i + 1 } \
+                   xs.pop() xs.pop() if \"${xs.pop()}\" == \"nil\" { k = k + 1 } return k }";
+        assert_eq!(live_delta(src), 0);
+        assert_eq!(int(src), Some(801));
+    }
+
+    #[test]
+    fn pop_nao_liberta_o_elemento_emprestado_noutro_bloco() {
+        // `xs[2]` empresta o elemento que o `pop` tira e liberta antes do `?`; o `mix` só o usa
+        // no bloco seguinte.
+        let src = "fn g(x, n: int) { if n > 1 { return Err(\"e\") } return Ok(\"<${x}>\") } \
+                   fn mix(a, b) { return \"${a} ${b}\" } \
+                   fn t(n: int) { let xs = [\"s\", 1] xs.push(\"p\" + \"q\") \
+                   return Ok(mix(xs[2], g(xs.pop(), n)?)) } \
+                   fn main() -> int { let mut i = 0 let mut k = 0 while i < 300 { \
+                   if \"${t(i % 3)}\" == \"Ok(pq <pq>)\" { k = k + 1 } i = i + 1 } return k }";
+        assert_eq!(live_delta(src), 0);
+        assert_eq!(int(src), Some(200));
+    }
+
+    #[test]
+    fn elemento_lido_sobrevive_a_uma_funcao_que_o_tira_ou_substitui() {
+        // `xs[2]` é avaliado antes de a função chamada tirar (ou trocar) esse elemento da lista.
+        let src = "fn tira(xs: [string]) -> int { xs.pop() return 1 } \
+                   fn troca(xs: [string]) -> int { xs[2] = \"novo\" return 1 } \
+                   fn poe(xs: [string], n: int) { xs.push(\"popped-${n}\") } \
+                   fn mix(a, b) { return \"${a} ${b}\" } \
+                   fn main() -> int { let xs = [\"s\", \"t\"] let mut i = 0 let mut k = 0 while i < 300 { \
+                   poe(xs, 7) if mix(xs[2], tira(xs)) == \"popped-7 1\" { k = k + 1 } \
+                   poe(xs, 7) if xs[2] == \"popped-${tira(xs) + 6}\" { k = k + 1 } \
+                   poe(xs, 7) if mix(xs[2], troca(xs)) == \"popped-7 1\" { k = k + 1 } \
+                   xs.pop() i = i + 1 } return k }";
+        assert_eq!(live_delta(src), 0);
+        assert_eq!(int(src), Some(900));
     }
 
     #[test]

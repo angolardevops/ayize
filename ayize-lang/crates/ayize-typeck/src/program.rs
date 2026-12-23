@@ -82,8 +82,28 @@ impl Ctx<'_> {
     }
 }
 
+/// Marca interna de `scan_matches`: `nome.bytes()` com `nome` provado `str`. Não é um
+/// diagnóstico: `check_program_with_receivers` separa-as dos restantes.
+const STR_BYTES: &str = "str.bytes";
+
 /// Verifica um programa inteiro e devolve os mismatches demonstráveis.
 pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
+    check_program_with_receivers(prog).0
+}
+
+/// Os spans dos nomes `x` em `x.bytes()` que são `str` (anotado ou propagado). Não olha
+/// para reatribuições: quem usa isto tem de excluir os nomes reatribuídos (AEP-0041 F3).
+pub fn str_bytes_receivers(prog: &Program) -> Vec<Span> {
+    check_program_with_receivers(prog).1
+}
+
+/// `check_program` e `str_bytes_receivers` numa só passagem.
+pub fn check_program_with_receivers(prog: &Program) -> (Vec<TypeDiag>, Vec<Span>) {
+    let (marks, diags): (Vec<_>, Vec<_>) = check_all(prog).into_iter().partition(|d| d.code == STR_BYTES);
+    (diags, marks.into_iter().filter_map(|d| d.span).collect())
+}
+
+fn check_all(prog: &Program) -> Vec<TypeDiag> {
     // 1) ambiente permissivo: todo o nome conhecido → Dyn (nunca "desconhecido").
     let mut names = HashSet::new();
     for f in &prog.functions {
@@ -190,6 +210,8 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
             );
         }
     }
+
+    env.share_globals();
 
     // 2) percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
     //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
@@ -523,7 +545,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             collect_names_expr(model, names);
             collect_names_expr(input, names);
         }
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) | Expr::Spawn(expr) => {
             collect_names_expr(expr, names)
         }
         Expr::MakeChan(cap) => {
@@ -602,7 +624,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(v, names);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -916,7 +938,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
             acc.has_try = true;
             assigns_expr(expr, acc)
         }
-        Expr::Unary { expr, .. } | Expr::Recv(expr) | Expr::Go(expr) => assigns_expr(expr, acc),
+        Expr::Unary { expr, .. } | Expr::Recv(expr) | Expr::Go(expr) | Expr::Spawn(expr) => assigns_expr(expr, acc),
         Expr::MakeChan(Some(c)) => assigns_expr(c, acc),
         Expr::Binary { left, right, .. } => {
             assigns_expr(left, acc);
@@ -967,7 +989,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
                 assigns_expr(v, acc);
             }
         }
-        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -991,7 +1013,7 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
             check_match(scrutinee, arms, env, sp, out);
         }
         Expr::If { cond, .. } => scan_matches(cond, env, sp, out),
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) | Expr::Spawn(expr) => {
             scan_matches(expr, env, sp, out)
         }
         Expr::Binary { left, right, .. } => {
@@ -999,6 +1021,19 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
             scan_matches(right, env, sp, out);
         }
         Expr::Call { callee, args } => {
+            if let Expr::Field { base, name } = callee.as_ref() {
+                if let (Expr::Ident(n, at), "bytes", true) = (base.as_ref(), name.as_str(), args.is_empty()) {
+                    // `str` é, para o runtime, o mesmo que `string`; aqui fica `Named`.
+                    let is_str = match env.lookup(n) {
+                        Some(Ty::Str) => true,
+                        Some(Ty::Named(t)) => t == "str",
+                        _ => false,
+                    };
+                    if is_str {
+                        out.push(TypeDiag { code: STR_BYTES, msg: String::new(), span: span_of(at) });
+                    }
+                }
+            }
             scan_matches(callee, env, sp, out);
             for a in args {
                 scan_matches(a.expr(), env, sp, out);

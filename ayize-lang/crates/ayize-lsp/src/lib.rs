@@ -169,7 +169,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
             collect_uses_expr(model, out);
             collect_uses_expr(input, out);
         }
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) | Expr::Spawn(expr) => {
             collect_uses_expr(expr, out)
         }
         Expr::Binary { left, right, .. } => {
@@ -250,7 +250,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
                 collect_uses_expr(v, out);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -381,13 +381,13 @@ pub fn code_actions(src: &str) -> Vec<CodeAction> {
     // funções e métodos). Um import cujo *binding* nunca aparece é removível.
     let mut used = std::collections::HashSet::new();
     for f in &prog.functions {
-        for s in &f.body {
+        for s in &*f.body {
             collect_uses_stmt(&s.node, &mut used);
         }
     }
     for t in &prog.types {
         for m in &t.methods {
-            for s in &m.body {
+            for s in &*m.body {
                 collect_uses_stmt(&s.node, &mut used);
             }
         }
@@ -395,7 +395,7 @@ pub fn code_actions(src: &str) -> Vec<CodeAction> {
     // paridade v0.3: os métodos de blocos `impl` também contam como uso
     for blk in &prog.impl_blocks {
         for m in &blk.methods {
-            for s in &m.body {
+            for s in &*m.body {
                 collect_uses_stmt(&s.node, &mut used);
             }
         }

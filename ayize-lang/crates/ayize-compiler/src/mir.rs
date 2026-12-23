@@ -55,6 +55,9 @@ pub enum Ty {
     /// permitir um `main` que só faz `print`; no codegen mapeia para `void`.
     Unit,
     Str,
+    /// `bytes` (AEP-0041): imutável, com fatias que partilham o buffer. No codegen é o ponteiro de uma
+    /// `AyObject` cujo conteúdo só a ponte da stdlib conhece.
+    Bytes,
     List(Box<Ty>),
     Tuple(Vec<Ty>),
     /// Um struct, identificado pelo índice no registo de structs do `MirProgram`.
@@ -120,6 +123,7 @@ impl fmt::Display for Ty {
             Ty::Bool => write!(f, "bool"),
             Ty::Unit => write!(f, "unit"),
             Ty::Str => write!(f, "str"),
+            Ty::Bytes => write!(f, "bytes"),
             Ty::List(t) => write!(f, "list<{t}>"),
             Ty::Tuple(ts) => {
                 let parts: Vec<String> = ts.iter().map(ToString::to_string).collect();
@@ -256,6 +260,15 @@ pub enum Inst {
     /// Constante string (literal): os bytes UTF-8. Produz uma `AyStr` refcontada (tipo
     /// `Str`) via `ayize_rt_str_from` no codegen.
     StrConst(Vec<u8>),
+    /// O literal `b"..."`. Temporário-dono, como `StrConst`. Tipo `Bytes`.
+    BytesConst(Vec<u8>),
+    /// `b.len()`. Tipo `I64`; não falha.
+    BytesLen { bytes: ValueId },
+    /// `b[i]`: o byte, com negativos a contar do fim; E0502 fora dos limites. Tipo `I64`.
+    BytesGet { bytes: ValueId, index: ValueId },
+    /// `b[start..end]` / `b[start..=end]`: uma fatia que partilha o buffer (temporário-dono); E0502
+    /// fora dos limites. Tipo `Bytes`.
+    BytesSlice { bytes: ValueId, start: ValueId, end: ValueId, inclusive: bool },
     /// `a + b` entre strings → concatenação (`Str`), via `ayize_rt_str_concat`.
     StrConcat { lhs: ValueId, rhs: ValueId },
     /// `a == b` / `a != b` entre strings → `Bool`, via `ayize_rt_str_eq` (com negação se
@@ -1017,6 +1030,28 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(id), elem_ty, "TupleExtract result")?;
                 }
                 Inst::StrConst(_) => req(ty_of(id), &Ty::Str, "StrConst")?,
+                Inst::BytesConst(_) => req(ty_of(id), &Ty::Bytes, "BytesConst")?,
+                Inst::BytesLen { bytes } => {
+                    check_val(*bytes)?;
+                    req(ty_of(*bytes), &Ty::Bytes, "BytesLen operand")?;
+                    req(ty_of(id), &Ty::I64, "BytesLen result")?;
+                }
+                Inst::BytesGet { bytes, index } => {
+                    check_val(*bytes)?;
+                    check_val(*index)?;
+                    req(ty_of(*bytes), &Ty::Bytes, "BytesGet base")?;
+                    req(ty_of(*index), &Ty::I64, "BytesGet index")?;
+                    req(ty_of(id), &Ty::I64, "BytesGet result")?;
+                }
+                Inst::BytesSlice { bytes, start, end, .. } => {
+                    check_val(*bytes)?;
+                    check_val(*start)?;
+                    check_val(*end)?;
+                    req(ty_of(*bytes), &Ty::Bytes, "BytesSlice base")?;
+                    req(ty_of(*start), &Ty::I64, "BytesSlice start")?;
+                    req(ty_of(*end), &Ty::I64, "BytesSlice end")?;
+                    req(ty_of(id), &Ty::Bytes, "BytesSlice result")?;
+                }
                 Inst::StrConcat { lhs, rhs } => {
                     check_val(*lhs)?;
                     check_val(*rhs)?;

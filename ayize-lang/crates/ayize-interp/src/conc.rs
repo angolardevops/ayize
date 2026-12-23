@@ -4,7 +4,8 @@
 //! (Sprint 1 do épico de concorrência.)
 use crate::codes::{err, Code};
 
-use crate::sched::{Ctx, OwnedValue, Scheduler, SelOp, SelResult};
+use crate::sched::{Ctx, EndWait, OwnedValue, Scheduler, SelOp, SelResult, Stop};
+use crate::task_ctx;
 use crate::value::{type_name, Value};
 use crate::Env;
 use ayize_parser::ast::Program;
@@ -19,17 +20,69 @@ pub struct ExecCtx {
     pub ctx: Ctx,
     pub program: Arc<Program>,
     pub base: Option<PathBuf>,
+    /// A sessão de `ayize test` desta corrida, partilhada com as tarefas `spawn`
+    /// (`None` fora de `ayize test`: os resultados de `test.it` não têm quem os leia).
+    pub test: Option<Arc<ayize_stdlib::testkit::TestSession>>,
+    /// Os módulos `.az` desta corrida já lidos, partilhados com as tarefas `spawn`.
+    pub modules: Arc<ModuleCache>,
 }
 
-thread_local! {
-    static EXEC: RefCell<Option<ExecCtx>> = const { RefCell::new(None) };
+/// Os módulos `.az` de uma corrida, lidos e analisados uma só vez.
+///
+/// PORQUÊ: cada tarefa `spawn` constrói o seu env, e com ele o de cada módulo `.az` que o
+/// programa importa. Sem esta cache, isso era procurar o ficheiro, lê-lo do disco e
+/// analisá-lo outra vez a cada `spawn` (~24 µs por tarefa com um módulo pequeno). A cache
+/// vive na corrida (a `main` e as tarefas que ela cria), e não no processo: o REPL e quem
+/// corre vários programas no mesmo processo continuam a ver o ficheiro como está.
+/// Chave: (pasta de quem importa, nome do módulo); valor: o caminho canónico e o programa.
+#[derive(Default)]
+pub struct ModuleCache(std::sync::Mutex<std::collections::HashMap<ModuleKey, (PathBuf, Arc<Program>)>>);
+
+/// (pasta de quem importa, nome do módulo).
+type ModuleKey = (PathBuf, String);
+
+impl ModuleCache {
+    pub(crate) fn get(&self, base: &Path, name: &str) -> Option<(PathBuf, Arc<Program>)> {
+        let m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.get(&(base.to_path_buf(), name.to_string())).cloned()
+    }
+
+    pub(crate) fn insert(&self, base: &Path, name: &str, canon: PathBuf, prog: Arc<Program>) {
+        let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.insert((base.to_path_buf(), name.to_string()), (canon, prog));
+    }
 }
 
+/// A cache de módulos `.az` da corrida corrente (`None` fora do escalonador: o REPL).
+pub(crate) fn module_cache() -> Option<Arc<ModuleCache>> {
+    current_exec().map(|e| e.modules.clone())
+}
+
+// O `ExecCtx` da tarefa corrente vive no `TaskCtx` (AEP-0029 F1), não num thread-local.
 fn set_exec(e: ExecCtx) {
-    EXEC.with(|c| *c.borrow_mut() = Some(e));
+    crate::trace::run(e.ctx.id);
+    task_ctx::with(|t| *t.exec.borrow_mut() = Some(Rc::new(e)));
+    crate::profile::resume(); // a tarefa começa aqui: a thread pode ter corrido outra antes
 }
 fn clear_exec() {
-    EXEC.with(|c| *c.borrow_mut() = None);
+    crate::profile::flush();
+    task_ctx::with(|t| *t.exec.borrow_mut() = None);
+}
+
+/// O `ExecCtx` da tarefa corrente, SEM segurar o `borrow` (é um `Rc`): quem o usa pode
+/// fazer uma operação que passa o token. Antes, `with_ctx` corria a operação de canal
+/// DENTRO do `borrow`, e o `task_ctx::take` do escalonador não podia guardar o estado.
+fn current_exec() -> Option<Rc<ExecCtx>> {
+    task_ctx::with(|t| t.exec.borrow().clone())
+}
+
+/// A sessão de `ayize test` da tarefa corrente, se houver.
+pub(crate) fn current_test_session() -> Option<Arc<ayize_stdlib::testkit::TestSession>> {
+    current_exec().and_then(|e| e.test.clone())
+}
+
+fn outside_token() -> bool {
+    task_ctx::with(|t| t.outside_token.get())
 }
 
 fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
@@ -37,14 +90,18 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
     // fila) a partir de código que corre FORA do token ([`blocking`]) partia o protocolo — a
     // tarefa não tem o token que a operação pressupõe. As regras de [`native`] nunca deixam isso
     // acontecer; se algum dia acontecer, é um erro explícito, nunca um hang ou corrupção.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return Err("E0500: internal error: a channel/spawn/select operation ran outside the scheduler token (this is a bug; please report)".to_string());
     }
-    EXEC.with(|e| {
-        e.borrow().as_ref().map(f).ok_or_else(|| {
-            err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)")
-        })
-    })
+    current_exec()
+        .as_deref()
+        .map(f)
+        .ok_or_else(|| err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)"))
+}
+
+/// As contagens de tarefas do escalonador desta tarefa; `None` fora dele (REPL, `parallel.*`).
+pub(crate) fn task_counts() -> Option<crate::sched::TaskCounts> {
+    current_exec().map(|e| e.ctx.sched.counts())
 }
 
 // ── chamadas bloqueantes e preempção ──
@@ -66,41 +123,57 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
 /// corre (ex.: `main` terminou), o resultado é devolvido na mesma e a tarefa
 /// desiste na próxima operação de canal ou [`maybe_yield`].
 pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    outside(false, f)
+}
+
+/// [`blocking`] para uma computação: o mesmo protocolo, mas no perfil (`profile`) o tempo de `f` conta,
+/// em vez de ser uma espera.
+pub fn computing<T>(f: impl FnOnce() -> T) -> T {
+    outside(true, f)
+}
+
+fn outside<T>(computes: bool, f: impl FnOnce() -> T) -> T {
     use crate::sched::ExternalWaitOutcome;
     // REENTRANTE: uma chamada aninhada (p.ex. um método pesado que use outro) já corre fora do
     // token — liberta-lo outra vez desfazia o protocolo do escalonador (a tarefa ficava marcada
     // como em espera externa sem ter o token). Corre `f` directamente.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return f();
     }
-    // Clona o `Ctx` (um `Arc`): não segura o `RefCell` do EXEC durante `f`.
-    let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
+    // Clona o `Ctx` (um `Arc`): não segura o `borrow` do `TaskCtx` durante `f`.
+    let ctx = current_exec().map(|x| x.ctx.clone());
     let Some(ctx) = ctx else {
-        return f();
+        crate::profile::flush();
+        let r = f();
+        if !computes {
+            crate::profile::resume();
+        }
+        return r;
     };
+    // Antes de largar o token: depois, esta tarefa já não é a única a correr.
+    crate::trace::park(ctx.id, if computes { "native" } else { "external" });
     let released = ctx.begin_external_wait() == ExternalWaitOutcome::Proceed;
     // O guarda repõe o flag mesmo se `f` entrar em pânico (o pânico continua a subir).
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            OUTSIDE_TOKEN.with(|o| o.set(false));
+            task_ctx::with(|t| t.outside_token.set(false));
         }
     }
-    OUTSIDE_TOKEN.with(|o| o.set(true));
+    task_ctx::with(|t| t.outside_token.set(true));
     let r = {
         let _reset = Reset;
         f()
     };
+    if computes {
+        crate::profile::flush();
+    }
     if released {
         let _ = ctx.end_external_wait();
     }
     r
 }
 
-thread_local! {
-    /// `true` enquanto esta thread corre uma secção de [`blocking`] (fora do token).
-    static OUTSIDE_TOKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
 
 
 /// Limiar de trabalho (em multiplicações-acumulações, MACs) a partir do qual uma
@@ -129,7 +202,7 @@ pub const HEAVY_MACS: usize = 1 << 21;
 /// ANTES de esta tarefa retomar — o token é-lhes entregue já, por round-robin.
 pub fn heavy<T>(work: usize, f: impl FnOnce() -> T) -> T {
     if work >= HEAVY_MACS {
-        blocking(f)
+        computing(f)
     } else {
         f()
     }
@@ -149,6 +222,7 @@ pub fn value_work(v: &Value) -> usize {
         Value::Map(m) => m.borrow().len(),
         Value::Set(s) => s.borrow().len(),
         Value::Str(s) => s.len(),
+        Value::Bytes(b) => b.len(),
         Value::Object { data, .. } => {
             if let Some(t) = data.downcast_ref::<Tensor>() {
                 t.data.len()
@@ -241,7 +315,7 @@ pub fn native<T>(inputs: &[&Value], f: impl FnOnce() -> T) -> T {
     if may_call_back(&owned) {
         return f();
     }
-    blocking(f)
+    computing(f)
 }
 
 /// De quantas em quantas chamadas a [`maybe_yield`] cede o token. Contagem (não
@@ -249,9 +323,6 @@ pub fn native<T>(inputs: &[&Value], f: impl FnOnce() -> T) -> T {
 pub const YIELD_EVERY: u32 = 1024;
 const _: () = assert!(YIELD_EVERY.is_power_of_two());
 
-thread_local! {
-    static YIELD_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
 
 /// Ponto de preempção barato para os *back-edges* dos laços do avaliador (`while`,
 /// `loop`, `for`) e para a entrada de chamadas de função: de [`YIELD_EVERY`] em
@@ -263,9 +334,9 @@ thread_local! {
 /// abandonada) — a tarefa deve parar (`?`). Fora do escalonador, sempre `Ok`.
 #[inline]
 pub fn maybe_yield() -> Result<(), String> {
-    let tick = YIELD_TICKS.with(|c| {
-        let n = c.get().wrapping_add(1);
-        c.set(n);
+    let tick = task_ctx::with(|t| {
+        let n = t.yield_ticks.get().wrapping_add(1);
+        t.yield_ticks.set(n);
         n
     });
     // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
@@ -278,13 +349,17 @@ pub fn maybe_yield() -> Result<(), String> {
 /// Cede o token já (ver [`maybe_yield`]). No-op fora do escalonador.
 pub fn yield_now() -> Result<(), String> {
     // Fora do token ([`blocking`]) não há nada para ceder: as outras tarefas já correm.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return Ok(());
     }
-    let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
+    let ctx = current_exec().map(|x| x.ctx.clone());
     match ctx {
         None => Ok(()),
         Some(ctx) if ctx.yield_now() => Ok(()),
+        Some(ctx) if ctx.stopping() => Err(match ctx.take_interrupted() {
+            Some(why) => stopped_err(why),
+            None => deadlock(),
+        }),
         Some(ctx) if ctx.main_exited() => Err(err(Code::E0576, "task abandoned: `main` has returned")),
         Some(_) => Err(deadlock()),
     }
@@ -317,6 +392,7 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
         Value::Float(x) => OwnedValue::Float(*x),
         Value::Bool(b) => OwnedValue::Bool(*b),
         Value::Str(s) => OwnedValue::Str((**s).clone()),
+        Value::Bytes(b) => OwnedValue::Bytes(b.clone()), // sem cópia: o buffer é imutável
         Value::List(xs) => {
             let ptr = Rc::as_ptr(xs) as *const ();
             if seen.contains(&ptr) {
@@ -345,12 +421,19 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
             OwnedValue::Map(r?)
         }
         Value::Channel(c) => OwnedValue::Chan(c.clone()),
-        // Handles por id (fila/sockets): atravessam por valor (registo global).
-        Value::Object { type_name, data }
-            if matches!(type_name.as_str(), "Queue" | "TcpStream" | "TcpListener" | "UdpSocket") =>
-        {
+        // Uma fila atravessa por id (registo global).
+        Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
             match data.downcast_ref::<usize>() {
                 Some(id) => OwnedValue::Handle((**type_name).clone(), *id),
+                None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
+            }
+        }
+        // Um socket atravessa como um clone do seu dono: fecha quando a última tarefa o larga.
+        Value::Object { type_name, data }
+            if matches!(type_name.as_str(), "TcpStream" | "TcpListener" | "UdpSocket") =>
+        {
+            match data.downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>() {
+                Some(s) => OwnedValue::Sock(s.clone()),
                 None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
             }
         }
@@ -360,9 +443,15 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
                 None => return Err(format!("{}: handle `Context` corrompido", Code::E0571.as_str())),
             }
         }
+        Value::Object { type_name, .. } if type_name.as_str() == "Task" => {
+            return Err(err(
+                Code::E0571,
+                "a `Task` cannot cross a channel or a `spawn` (wait for it and pass the result: `t.wait()?`)",
+            ))
+        }
         other => {
             return Err(format!("{}: a value of type {} cannot cross a channel \
-                 (only int/float/bool/string/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
+                 (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
                 type_name(other)
             ))
         }
@@ -377,6 +466,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
         OwnedValue::Float(x) => Value::Float(x),
         OwnedValue::Bool(b) => Value::Bool(b),
         OwnedValue::Str(s) => Value::Str(Rc::new(s)),
+        OwnedValue::Bytes(b) => Value::Bytes(b),
         OwnedValue::List(xs) => {
             Value::List(Rc::new(RefCell::new(xs.into_iter().map(from_owned).collect())))
         }
@@ -386,6 +476,10 @@ pub fn from_owned(o: OwnedValue) -> Value {
         ))),
         OwnedValue::Chan(c) => Value::Channel(c),
         OwnedValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag), data: Rc::new(id) },
+        OwnedValue::Sock(s) => Value::Object {
+            type_name: Rc::new(s.kind().type_name().to_string()),
+            data: Rc::new(s),
+        },
         OwnedValue::Ctx(c) => Value::Object { type_name: Rc::new("Context".to_string()), data: Rc::new(c) },
     }
 }
@@ -422,6 +516,14 @@ pub fn make_chan(cap: usize) -> Result<Value, String> {
 pub fn time_after(after: std::time::Duration) -> Result<Value, String> {
     let (sched, ch) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(1)))?;
     sched.add_timer(after, ch.clone(), crate::sched::TimerAction::Elapsed(std::time::Instant::now()))?;
+    Ok(Value::Channel(ch))
+}
+
+/// `time.tick(secs)`: um canal (capacidade 1) que recebe de `every` em `every` os segundos desde a
+/// criação. Pára quando o programa o fecha ou deixa de o referir.
+pub fn time_tick(every: std::time::Duration) -> Result<Value, String> {
+    let (sched, ch) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(1)))?;
+    sched.add_timer(every, ch.clone(), crate::sched::TimerAction::Tick { start: std::time::Instant::now(), every })?;
     Ok(Value::Channel(ch))
 }
 
@@ -522,9 +624,8 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
     let ov = to_owned(value)?;
     if with_ctx(|e| e.ctx.send(id, ov))? {
         Ok(())
-    } else if with_ctx(|e| e.ctx.is_shutdown())? {
-        Err(deadlock())
     } else {
+        aborted()?;
         Err(err(Code::E0572, "send on a closed channel"))
     }
 }
@@ -544,7 +645,7 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
 pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
     use crate::queue::PopStatus;
     use crate::sched::ExternalWaitOutcome;
-    let in_sched = EXEC.with(|e| e.borrow().is_some());
+    let in_sched = current_exec().is_some();
     if !in_sched {
         return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
     }
@@ -555,13 +656,24 @@ pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
         PopStatus::Empty => {}
     }
     // caminho lento: liberta o token e bloqueia no condvar da fila.
+    crate::trace::park(current_task_id(), "queue.recv");
     match with_ctx(|e| e.ctx.begin_external_wait())? {
         ExternalWaitOutcome::Proceed => {}
         ExternalWaitOutcome::Shutdown => return Err(deadlock()),
     }
-    let popped = crate::queue::pop_blocking(qid);
+    let ctx = with_ctx(|e| e.ctx.clone()).ok().filter(|c| c.can_be_stopped());
+    let popped = match &ctx {
+        None => crate::queue::pop_blocking(qid),
+        Some(c) => crate::queue::pop_until(qid, Some(&|| c.stopping())),
+    };
     match with_ctx(|e| e.ctx.end_external_wait())? {
-        ExternalWaitOutcome::Proceed => Ok(popped.map(|sv| crate::parallel::from_send(&sv))),
+        ExternalWaitOutcome::Proceed => {
+            // Um item já retirado não se perde: entrega-se, e a paragem fica para a operação seguinte.
+            if let (None, Some(why)) = (&popped, ctx.and_then(|c| c.stop_point())) {
+                return Err(stopped_err(why));
+            }
+            Ok(popped.map(|sv| crate::parallel::from_send(&sv)))
+        }
         // Inalcançável na prática (com uma External viva o escalonador nunca faz
         // shutdown), mas defensivo: se o escalonador abortou, a tarefa aborta também.
         ExternalWaitOutcome::Shutdown => Err(deadlock()),
@@ -576,9 +688,8 @@ pub fn recv(chan: &Value) -> Result<Value, String> {
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
         Some(o) => Ok(from_owned(o)),
-        // canal fechado → `nil`; mas se foi o escalonador a abortar, é deadlock.
-        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(deadlock()),
-        None => Ok(Value::Nil),
+        // canal fechado → `nil`, salvo se a operação falhou por outra razão.
+        None => aborted().map(|()| Value::Nil),
     }
 }
 
@@ -591,9 +702,51 @@ pub fn recv_opt(chan: &Value) -> Result<Option<Value>, String> {
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
         Some(o) => Ok(Some(from_owned(o))),
-        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(deadlock()),
-        None => Ok(None),
+        None => aborted().map(|()| None),
     }
+}
+
+/// Porque é que uma operação de canal falhou sem o canal estar fechado: a tarefa foi mandada parar,
+/// ou o escalonador abortou. `Ok` se não foi nenhuma das duas.
+fn aborted() -> Result<(), String> {
+    let (stop, shutdown) = with_ctx(|e| (e.ctx.take_interrupted(), e.ctx.is_shutdown()))?;
+    match stop {
+        Some(why) => Err(stopped_err(why)),
+        None if shutdown => Err(deadlock()),
+        None => Ok(()),
+    }
+}
+
+/// O erro que uma tarefa mandada parar recebe no ponto de troca seguinte.
+fn stopped_err(why: Stop) -> String {
+    match why {
+        Stop::Cancelled => err(Code::E0586, "task cancelled"),
+        Stop::Deadline => err(Code::E0587, "deadline exceeded"),
+    }
+}
+
+/// `msg` é o erro que a própria tarefa recebeu por a mandarem parar? Isso não é uma falha.
+///
+/// O código sozinho não chega: uma tarefa que ninguém mandou parar pode devolver o `Err` de um
+/// `task.scope` seu cujo prazo passou, e esse é um erro como outro. E só conta a causa: o que um
+/// `defer` acrescentou não desculpa o erro que o precedeu.
+fn is_stop(ctx: &Ctx, msg: &str) -> bool {
+    let cause = msg.split(crate::eval::DEFER_FAILED).next().unwrap_or(msg);
+    [Code::E0586, Code::E0587].iter().any(|c| cause.contains(c.as_str())) && ctx.was_stopped()
+}
+
+/// Enquanto existe, a tarefa está a correr `defer`s (ver `sched::StopRequest`). `None` se ninguém a
+/// pode mandar parar.
+pub(crate) fn defer_guard() -> Option<impl Drop> {
+    struct Deferring(Ctx);
+    impl Drop for Deferring {
+        fn drop(&mut self) {
+            self.0.deferring(false);
+        }
+    }
+    let ctx = current_exec().map(|x| x.ctx.clone()).filter(|c| c.can_be_stopped())?;
+    ctx.deferring(true);
+    Some(Deferring(ctx))
 }
 
 fn deadlock() -> String {
@@ -634,18 +787,311 @@ pub fn select(
         SelResult::Recv(i, None) => Ok((Some(i), Some(Value::Nil))),
         SelResult::Sent(i) => Ok((Some(i), None)),
         SelResult::SendClosed(_) => Err(err(Code::E0572, "send on a closed channel")),
-        SelResult::Aborted => Err(deadlock()),
+        SelResult::Aborted => Err(aborted().err().unwrap_or_else(deadlock)),
     }
 }
 
-/// `spawn f(args)`: corre a função de topo `f` numa nova tarefa cooperativa, que
-/// reconstrói o seu próprio environment a partir do `Program` partilhado.
+/// O fim de uma tarefa `spawn` com handle, partilhado entre ela e o handle.
+struct TaskEnd {
+    name: String,
+    sched: Arc<Scheduler>,
+    /// Canal que a tarefa fecha ao acabar. Esperar por ela é recebê-lo: a espera passa a ser
+    /// um ponto de troca como outro qualquer, com o mesmo determinismo e detecção de deadlock.
+    ended: crate::sched::ChanRef,
+    /// `None` enquanto a tarefa corre (ou se ela entrou em pânico).
+    result: std::sync::Mutex<Option<TaskResult>>,
+    /// Alguém já recebeu o resultado: um `wait`, ou o `task.scope` da tarefa.
+    observed: std::sync::atomic::AtomicBool,
+    /// O id da tarefa, conhecido logo depois de a criar.
+    task: std::sync::OnceLock<usize>,
+    /// O `task.scope` a que pertence.
+    scope: Option<Arc<ScopeShared>>,
+}
+
+/// O que uma tarefa deixou: o `Ok(v)` ou o `Err(e)` que o `wait` devolve.
+#[derive(Clone)]
+struct TaskResult {
+    ok: bool,
+    value: OwnedValue,
+    /// Falhou porque a mandaram parar.
+    stopped: bool,
+}
+
+impl TaskResult {
+    /// A tarefa falhou por si, e não por a mandarem parar.
+    fn failed(&self) -> bool {
+        !self.ok && !self.stopped
+    }
+}
+
+impl TaskEnd {
+    fn new(ctx: &Ctx, name: &str, scope: Option<Arc<ScopeShared>>) -> Arc<TaskEnd> {
+        Arc::new(TaskEnd {
+            name: name.to_string(),
+            sched: ctx.sched.clone(),
+            ended: ctx.chan(1),
+            result: Default::default(),
+            observed: Default::default(),
+            task: Default::default(),
+            scope,
+        })
+    }
+
+    fn observe(&self) {
+        self.observed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn panicked(&self) -> String {
+        format!("spawned `{}` panicked", self.name)
+    }
+
+    fn result(&self) -> std::sync::MutexGuard<'_, Option<TaskResult>> {
+        self.result.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Um erro que ninguém recebeu com `wait` aparece quando o último dos dois (a tarefa e o handle)
+/// desaparece: guardar o handle não pode calar a falha que o `spawn` sem handle mostraria.
+impl Drop for TaskEnd {
+    fn drop(&mut self) {
+        if *self.observed.get_mut() {
+            return;
+        }
+        let failed = self.result.get_mut().unwrap_or_else(|p| p.into_inner()).take().filter(TaskResult::failed);
+        if let Some(r) = failed {
+            // A `main` já terminou: o programa está a sair (ver `run_task`).
+            if !self.sched.main_exited() {
+                eprintln!("error in spawned `{}`: {}", self.name, crate::value::display(&from_owned(r.value)));
+                self.sched.record_failure();
+            }
+        }
+    }
+}
+
+/// Fecha o canal de fim mesmo que a tarefa entre em pânico: quem espera não pode ficar preso.
+struct EndGuard {
+    ctx: Ctx,
+    end: Arc<TaskEnd>,
+}
+
+impl Drop for EndGuard {
+    fn drop(&mut self) {
+        if let Some(scope) = &self.end.scope {
+            // Uma tarefa que entrou em pânico não deixou resultado: também é uma falha.
+            let error = match &*self.end.result() {
+                Some(r) if !r.failed() => None,
+                Some(r) => Some(r.value.clone()),
+                None if self.ctx.is_shutdown() => None,
+                None => Some(OwnedValue::Str(self.end.panicked())),
+            };
+            self.ctx.sched.scope_leave(scope.id, self.ctx.id);
+            if let Some(e) = error {
+                scope.child_failed(&self.ctx.sched, e);
+            }
+        }
+        self.ctx.close(self.end.ended.id());
+    }
+}
+
+/// O handle de `let t = spawn f(x)` (AEP-0030 F1).
+pub(crate) struct SpawnTask(Arc<TaskEnd>);
+
+impl SpawnTask {
+    pub(crate) fn method(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+        if matches!(method, "wait" | "done" | "cancel") && !args.is_empty() {
+            return Err(err(Code::E0581, format!("Task.{method} takes no arguments, got {}", args.len())));
+        }
+        match method {
+            "wait" => self.wait(),
+            "done" => Ok(Value::Bool(with_ctx(|e| e.ctx.is_closed(self.0.ended.id()))?)),
+            // Só pede: a tarefa pára no ponto de troca seguinte. Se já acabou, não faz nada.
+            "cancel" => {
+                if let Some(id) = self.0.task.get() {
+                    self.0.sched.cancel_task(*id);
+                }
+                Ok(Value::Nil)
+            }
+            other => Err(err(Code::E0542, format!("Task has no method `{other}` (try wait/done/cancel)"))),
+        }
+    }
+
+    /// Espera pela tarefa e devolve `Ok(valor)` ou `Err(erro)`. Pode repetir-se: o resultado fica.
+    fn wait(&self) -> Result<Value, String> {
+        match with_ctx(|e| e.ctx.wait_end(self.0.ended.id(), false))? {
+            EndWait::Ended => {}
+            EndWait::Stopped(why) => return Err(stopped_err(why)),
+            EndWait::Shutdown => return Err(deadlock()),
+        }
+        self.0.observe();
+        let r = self.0.result().clone();
+        Ok(match r {
+            Some(r) => Value::Result(r.ok, Rc::new(from_owned(r.value))),
+            // O pânico já foi impresso e contado (`FinishGuard`).
+            None => Value::Result(false, Rc::new(Value::Str(Rc::new(self.0.panicked())))),
+        })
+    }
+}
+
+/// `spawn f(args)` como instrução: ninguém fica com o handle.
 pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
+    launch(fn_name, args, None)
+}
+
+/// `spawn f(args)` como expressão: devolve a `Task`.
+pub fn spawn_task(fn_name: &str, args: &[Value]) -> Result<Value, String> {
+    spawn_in(fn_name, args, None).map(task_value)
+}
+
+fn spawn_in(fn_name: &str, args: &[Value], scope: Option<Arc<ScopeShared>>) -> Result<Arc<TaskEnd>, String> {
+    let end = with_ctx(|e| TaskEnd::new(&e.ctx, fn_name, scope))?;
+    launch(fn_name, args, Some(end.clone()))?;
+    Ok(end)
+}
+
+fn task_value(end: Arc<TaskEnd>) -> Value {
+    Value::Object { type_name: Rc::new("Task".to_string()), data: Rc::new(SpawnTask(end)) }
+}
+
+// ── task.scope (AEP-0030 F3) ──
+
+/// O que um `task.scope` partilha com as suas filhas.
+struct ScopeShared {
+    id: u64,
+    /// O erro da primeira filha que falhou.
+    error: std::sync::Mutex<Option<OwnedValue>>,
+}
+
+impl ScopeShared {
+    /// Uma filha falhou: se for a primeira, guarda o erro e manda parar o resto.
+    fn child_failed(&self, sched: &Scheduler, error: OwnedValue) {
+        if sched.scope_stop(self.id, Stop::Cancelled) {
+            *self.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(error);
+        }
+    }
+}
+
+/// O `s` de `task.scope(fn(s) {..})`.
+pub(crate) struct ScopeHandle {
+    shared: Arc<ScopeShared>,
+    children: RefCell<Vec<Arc<TaskEnd>>>,
+}
+
+impl ScopeHandle {
+    pub(crate) fn method(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+        if method != "spawn" {
+            return Err(err(Code::E0542, format!("Scope has no method `{method}` (try spawn)")));
+        }
+        let name = match args.first() {
+            Some(Value::Closure { name, body, .. }) if is_program_fn(name, body) => name.to_string(),
+            Some(Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) => {
+                return Err(err(Code::E0575, "s.spawn: the task must be a top-level function of the main program (like `spawn`), with its arguments after it: `s.spawn(f, x)`"))
+            }
+            _ => return Err(err(Code::E0533, "s.spawn expects a function and its arguments, e.g. `s.spawn(f, x)` (not a call: `s.spawn(f(x))` runs `f` first)")),
+        };
+        with_ctx(|e| e.ctx.sched.scope_state(self.shared.id))?.map_err(|why| match why {
+            Some(why) => stopped_err(why),
+            None => err(Code::E0575, "s.spawn: this `task.scope` has already ended"),
+        })?;
+        let end = spawn_in(&name, &args[1..], Some(self.shared.clone()))?;
+        let mut children = self.children.borrow_mut();
+        // As que já acabaram saem da lista: um scope longo não cresce com as tarefas que já criou.
+        if children.len() >= 64 && children.len().is_power_of_two() {
+            children.retain(|c| {
+                let running = c.result().is_none();
+                if !running {
+                    c.observe();
+                }
+                running
+            });
+        }
+        children.push(end.clone());
+        Ok(task_value(end))
+    }
+}
+
+/// `task.scope(f, timeout: secs?)`: corre `f(s)` e só volta quando todas as tarefas de `s.spawn`
+/// acabaram. O primeiro erro de uma filha, ou o prazo, manda parar o corpo e as outras.
+///
+/// Devolve `Ok(valor)`/`Err(erro)`. Um erro de execução do próprio corpo sobe como erro, com o seu
+/// traceback, depois de as filhas acabarem.
+pub(crate) fn task_scope(f: Value, timeout: Option<std::time::Duration>) -> Result<Value, String> {
+    let ctx = with_ctx(|e| e.ctx.clone())?;
+    let id = ctx.sched.scope_open(ctx.id, timeout)?;
+    /// Fecha o scope também se o corpo entrar em pânico.
+    struct Close(Ctx, u64);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            self.0.sched.scope_close(self.1);
+        }
+    }
+    let _close = Close(ctx.clone(), id);
+    let shared = Arc::new(ScopeShared { id, error: Default::default() });
+    let handle = Rc::new(ScopeHandle { shared: shared.clone(), children: RefCell::default() });
+    let s = Value::Object { type_name: Rc::new("Scope".to_string()), data: handle.clone() };
+    let body = crate::eval::call(f, vec![s]);
+
+    // O corpo falhou por si: as filhas param, e o erro é o dele.
+    let body_failed = matches!(&body, Err(_) | Ok(Value::Result(false, _)));
+    let body_first = body_failed && ctx.sched.scope_stop(id, Stop::Cancelled);
+    let mut shield = body_failed;
+    for child in handle.children.take() {
+        loop {
+            match ctx.wait_end(child.ended.id(), shield) {
+                EndWait::Ended => break,
+                // Uma filha falhou, o prazo passou, ou quem nos contém mandou parar: pára as filhas
+                // (se ainda não) e espera por elas sem voltar a ser interrompido.
+                EndWait::Stopped(why) => {
+                    ctx.sched.scope_stop(id, why);
+                    shield = true;
+                }
+                EndWait::Shutdown => return Err(deadlock()),
+            }
+        }
+        child.observe();
+    }
+    let stopped = ctx.sched.scope_close(id);
+    // Um pedido que não era para este scope continua a subir.
+    if let Some(why) = ctx.stop_point() {
+        return Err(stopped_err(why));
+    }
+    let failure = |v| Ok(Value::Result(false, Rc::new(v)));
+    if let Some(e) = shared.error.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        return failure(from_owned(e));
+    }
+    if stopped == Some(Stop::Deadline) && !body_first {
+        return failure(Value::Str(Rc::new(stopped_err(Stop::Deadline))));
+    }
+    match body {
+        Ok(r @ Value::Result(..)) => Ok(r),
+        Ok(v) => Ok(Value::Result(true, Rc::new(v))),
+        Err(e) => Err(e.into_native()),
+    }
+}
+
+/// `time.sleep`: larga o token enquanto dorme, e acorda se a tarefa for mandada parar.
+pub fn sleep(d: std::time::Duration) -> Result<(), String> {
+    let ctx = if outside_token() { None } else { current_exec().map(|e| e.ctx.clone()) };
+    let Some(ctx) = ctx else {
+        std::thread::sleep(d);
+        return Ok(());
+    };
+    // Um século chega: `Instant + d` rebenta com durações absurdas.
+    let d = d.min(std::time::Duration::from_secs(100 * 365 * 86_400));
+    blocking(|| ctx.sleep(d));
+    ctx.stop_point().map_or(Ok(()), |why| Err(stopped_err(why)))
+}
+
+/// Corre a função de topo `fn_name` numa nova tarefa cooperativa, que reconstrói o seu próprio
+/// environment a partir do `Program` partilhado.
+fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<(), String> {
     let owned: Vec<OwnedValue> = args.iter().map(to_owned).collect::<Result<_, _>>()?;
     let name = fn_name.to_string();
+    let handle = end.clone();
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        let (test, test_path) = inherited_test(e);
+        let modules = e.modules.clone();
         // Resolve o nome AGORA, no pai: `spawn engano(c)` falha de imediato e com a
         // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
         // num deadlock genérico (que mascararia o nome errado).
@@ -653,14 +1099,24 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
             return Err(format!("{}: unknown function `{name}` in spawn (spawn needs a top-level function)", Code::E0575.as_str()
             ));
         }
-        Scheduler::spawn(&e.ctx.sched, move |child| {
+        let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
+            let end = end.map(|end| EndGuard { ctx: child.clone(), end });
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
+            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
+            // Mandada parar antes de começar (o scope já falhou): não chega a correr.
+            if let Some(g) = &end {
+                if let Some(why) = g.ctx.stop_point() {
+                    *g.end.result() = Some(TaskResult { ok: false, value: OwnedValue::Str(stopped_err(why)), stopped: true });
+                    clear_exec();
+                    return;
+                }
+            }
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
-            let env = build_env(&program, base.as_deref());
+            let env = build_env(&program, base.as_deref(), crate::env::Origin::Task);
             if let Ok(env) = &env {
-                run_task(&sched, env, &name, owned);
+                run_task(&sched, env, &name, owned, end.as_ref());
                 teardown_env(env, &program);
             }
             if let Err(e) = env {
@@ -669,31 +1125,54 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
             }
             clear_exec();
         })?;
+        crate::trace::spawned(e.ctx.id, child, fn_name);
+        if let Some(h) = handle {
+            let _ = h.task.set(child);
+            e.ctx.sched.adopt(child, h.scope.as_ref().map(|s| s.id));
+        }
         Ok(())
     })?
 }
 
 /// O id da tarefa que corre nesta thread (0 = `main`, e fora do escalonador).
 pub fn current_task_id() -> usize {
-    EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.id).unwrap_or(0))
+    current_exec().map(|x| x.ctx.id).unwrap_or(0)
+}
+
+/// O id da tarefa que corre nesta thread; `None` fora do escalonador (REPL, `parallel.*`).
+pub(crate) fn scheduled_task() -> Option<usize> {
+    current_exec().map(|x| x.ctx.id)
 }
 
 /// `true` se o código corre DENTRO do escalonador (com o token): é aí que [`spawn_native`] pode
 /// criar tarefas. Fora dele (REPL, workers `parallel.*`, dentro de [`blocking`]) é `false`.
 pub fn in_scheduler() -> bool {
-    !OUTSIDE_TOKEN.with(|o| o.get()) && EXEC.with(|e| e.borrow().is_some())
+    !outside_token() && current_exec().is_some()
 }
 
-/// `true` se `name` é uma função de TOPO do programa em execução — a única coisa que uma
-/// tarefa nova consegue resolver (constrói o seu próprio env a partir do programa).
-pub fn is_top_level_fn(name: &str) -> bool {
-    EXEC.with(|e| e.borrow().as_ref().is_some_and(|x| x.program.functions.iter().any(|f| f.name == name)))
+/// `true` se esta é uma função de TOPO do programa em execução — a única coisa que uma tarefa nova
+/// consegue resolver (constrói o seu próprio env a partir do programa, e procura-a pelo nome).
+///
+/// Compara também o corpo: a função de um módulo pode ter o mesmo nome que uma do programa, e a tarefa
+/// correria a outra.
+pub(crate) fn is_top_level_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
+    current_exec().is_some_and(|x| {
+        x.program.functions.iter().rfind(|f| f.name == name).is_some_and(|f| Arc::ptr_eq(&f.body, body))
+    })
+}
+
+/// Como [`is_top_level_fn`], para a função em si: a de um módulo pode ter o mesmo nome que uma do
+/// programa, e a tarefa correria a outra.
+fn is_program_fn(name: &str, body: &Arc<ayize_parser::ast::Block>) -> bool {
+    current_exec().is_some_and(|x| {
+        x.program.functions.iter().rfind(|f| f.name == name).is_some_and(|f| Arc::ptr_eq(&f.body, body))
+    })
 }
 
 /// `true` quando a `main` já terminou: o processo está a sair e as tarefas que restam são
 /// abandonadas (como goroutines) — um erro que venha daí não é para mostrar.
 pub fn main_exited() -> bool {
-    EXEC.with(|e| e.borrow().as_ref().is_some_and(|x| x.ctx.main_exited()))
+    current_exec().is_some_and(|x| x.ctx.main_exited())
 }
 
 /// O `spawn` para código NATIVO que chama de volta uma função `.az`: corre `body` numa tarefa
@@ -712,13 +1191,16 @@ where
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        let (test, test_path) = inherited_test(e);
+        let modules = e.modules.clone();
         if !program.functions.iter().any(|f| f.name == name) {
             return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
         }
-        Scheduler::spawn(&e.ctx.sched, move |child| {
+        let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
-            match build_env(&program, base.as_deref()) {
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
+            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
+            match build_env(&program, base.as_deref(), crate::env::Origin::Task) {
                 Ok(env) => {
                     match crate::lookup(&env, &name) {
                         Some(f) => body(f),
@@ -735,7 +1217,9 @@ where
                 }
             }
             clear_exec();
-        })
+        })?;
+        crate::trace::spawned(e.ctx.id, child, fn_name);
+        Ok(())
     })?
 }
 
@@ -774,8 +1258,9 @@ fn teardown_env(env: &Env, _program: &Program) {
     }
 }
 
-/// Corre a função `name` de uma tarefa `spawn` e reporta (sem engolir) a falha.
-fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
+/// Corre a função `name` de uma tarefa `spawn` e reporta (sem engolir) a falha: a quem tem o
+/// handle, se houver (`end`), ou em stderr.
+fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, end: Option<&EndGuard>) {
     let Some(f) = crate::lookup(env, name) else {
         eprintln!("error in spawned `{name}`: function not found at run");
         sched.record_failure();
@@ -789,11 +1274,31 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
     if sched.main_exited() {
         return;
     }
+    if let Some(end) = end {
+        let (ok, value) = match r {
+            Ok(Value::Result(ok, inner)) => (ok, to_owned(&inner)),
+            Ok(v) => (true, to_owned(&v)),
+            // Um deadlock derruba o programa inteiro, e é a `main` que o reporta.
+            Err(e) => match e.into_message() {
+                msg if msg.contains(Code::E0576.as_str()) => return,
+                msg => (false, Ok(OwnedValue::Str(msg))),
+            },
+        };
+        // O resultado atravessa por cópia, como uma mensagem; se não puder, é esse o erro.
+        let (ok, value) = value.map_or_else(|e| (false, OwnedValue::Str(e)), |v| (ok, v));
+        let stopped = !ok && matches!(&value, OwnedValue::Str(m) if is_stop(&end.ctx, m));
+        if !ok {
+            crate::trace::failed(current_task_id(), &crate::value::display(&from_owned(value.clone())));
+        }
+        *end.end.result() = Some(TaskResult { ok, value, stopped });
+        return;
+    }
     match r {
         // Erro de controlo directo.
         Err(e) => {
             let msg = e.into_message();
             eprintln!("error in spawned `{name}`: {msg}");
+            crate::trace::failed(current_task_id(), &msg);
             // Um deadlock (E0576) também derruba a `main`, que o reporta — não é
             // contado duas vezes. Tudo o resto é uma falha da tarefa.
             if !msg.contains(Code::E0576.as_str()) {
@@ -803,7 +1308,9 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
         // Um `?` que se propagou até ao topo da tarefa volta como `Result(false, e)`;
         // não-tratado é também um erro a mostrar (não pode cair em silêncio).
         Ok(Value::Result(false, inner)) => {
-            eprintln!("error in spawned `{name}`: uncaught Err({})", crate::value::display(&inner));
+            let msg = format!("uncaught Err({})", crate::value::display(&inner));
+            eprintln!("error in spawned `{name}`: {msg}");
+            crate::trace::failed(current_task_id(), &msg);
             sched.record_failure();
         }
         Ok(_) => {}
@@ -813,28 +1320,64 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
 // ── arranque ──
 
 /// Mensagem de saída quando `main` terminou bem mas `n` tarefas `spawn` falharam.
-fn failed_tasks_msg(n: usize) -> String {
+pub(crate) fn failed_tasks_msg(n: usize) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{n} spawned task{s} failed (see the error{s} above)")
 }
 
-fn build_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
-    let g = crate::global();
-    crate::define_builtins(&g);
+fn build_env(program: &Arc<Program>, base: Option<&Path>, origin: crate::env::Origin) -> Result<Env, String> {
+    let g = crate::env::global_lazy(program.clone(), origin);
     let mut visited = HashSet::new();
     crate::define_program_into(program, &g, base, &mut visited)?;
     Ok(g)
 }
 
+/// O que uma tarefa `spawn` herda de `ayize test`: a sessão e o caminho dos `describe`
+/// activos de quem a cria (um `it` na tarefa nova fica sob o mesmo `describe`).
+fn inherited_test(e: &ExecCtx) -> (Option<Arc<ayize_stdlib::testkit::TestSession>>, Vec<String>) {
+    match &e.test {
+        Some(s) => (Some(s.clone()), task_ctx::with(|t| t.test_path.borrow().clone())),
+        None => (None, Vec::new()),
+    }
+}
+
+/// Corre `body` como `main` de um programa dentro do escalonador, com a sessão de
+/// testes `test` (para `ayize test`: um `spawn` num teste funciona como no `ayize run`,
+/// e os resultados das tarefas chegam à mesma sessão). Devolve o valor de `body` e o
+/// número de tarefas `spawn` que falharam; `Err` se a própria `main` ficou em deadlock.
+pub fn run_with_test_session<R>(
+    program: Arc<Program>,
+    base: Option<PathBuf>,
+    test: Arc<ayize_stdlib::testkit::TestSession>,
+    body: impl FnOnce() -> R,
+) -> Result<(R, usize), String> {
+    Scheduler::run_checked(move |ctx| {
+        set_exec(ExecCtx { ctx, program, base, test: Some(test), modules: Arc::default() });
+        task_ctx::with(|t| t.test_path.borrow_mut().clear());
+        let r = body();
+        clear_exec();
+        r
+    })
+}
+
 /// Corre um programa (fonte) dentro do escalonador cooperativo — `main` é a tarefa
 /// 0, na thread atual. Devolve o valor de `main`, ou erro (parse/exec/deadlock).
 pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
+    run_program_with(crate::sched::Backend::from_env(), src, base)
+}
+
+/// `run_program` num backend escolhido (os testes correm o mesmo programa nos dois).
+pub(crate) fn run_program_with(
+    backend: crate::sched::Backend,
+    src: &str,
+    base: Option<&Path>,
+) -> Result<Value, String> {
     let program = Arc::new(crate::parse_src(src)?);
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
-    match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
-        let r = build_env(&prog, base_buf.as_deref()).and_then(crate::run_loaded);
+    match Scheduler::run_checked_with(backend, move |ctx| {
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
+        let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main).and_then(crate::run_loaded);
         clear_exec();
         r
     }) {
@@ -854,8 +1397,8 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
-        let r = build_env(&prog, base_buf.as_deref())
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
+        let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main)
             .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
             .and_then(crate::run_loaded_diag);
         clear_exec();
@@ -882,8 +1425,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ayize-teardown-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("helper.az"), "fn dobro(x) { return x * 2 }\nfn tri(x) { return dobro(x) + x }\n").unwrap();
-        let prog = crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap();
-        let env = super::build_env(&prog, Some(&dir)).unwrap();
+        let prog = std::sync::Arc::new(crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap());
+        let env = super::build_env(&prog, Some(&dir), crate::env::Origin::Task).unwrap();
         let menv = match crate::lookup(&env, "helper") {
             Some(Value::Module { items, .. }) => match items.get("tri") {
                 Some(Value::Closure { env, .. }) => std::rc::Rc::downgrade(env),
@@ -897,6 +1440,151 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(genv.upgrade().is_none(), "o env global da tarefa ficou vivo (ciclo Rc)");
         assert!(menv.upgrade().is_none(), "o env do módulo importado ficou vivo (ciclo Rc)");
+    }
+
+    #[test]
+    fn imports_da_stdlib_numa_tarefa_constroem_se_no_primeiro_uso() {
+        // AEP-0029: o env de uma tarefa não constrói os módulos da stdlib que não usa.
+        let prog = std::sync::Arc::new(crate::parse_src("import time\nimport math\nfn main() { }").unwrap());
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        let modulos = |env: &crate::Env| {
+            let vals = env.borrow_mut().clear();
+            vals.iter().filter(|v| matches!(v, crate::value::Value::Module { .. })).count()
+        };
+        assert_eq!(modulos(&env), 0, "o env já tinha os módulos construídos");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(matches!(crate::lookup(&env, "time"), Some(crate::value::Value::Module { .. })));
+        assert_eq!(modulos(&env), 1, "o lookup devia ter definido só o `time`");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(crate::lookup(&env, "nao_importado").is_none());
+        // O que o programa vê não muda: alias com nome de builtin, atribuição sem `let`
+        // a um import ainda por construir, e o módulo usado dentro das tarefas.
+        let src = "import math\nimport math as len\nimport time\n\
+            fn w(c) { c <- len.sqrt(16.0) }\n\
+            fn z(c) { math = 5\n c <- math }\n\
+            fn u(c) { c <- str(time.Duration.from_millis(3)) }\n\
+            fn main() { let c = chan(3)\n spawn w(c)\n spawn z(c)\n spawn u(c)\n \
+            return [<- c, <- c, <- c, math.sqrt(9.0)] }";
+        let v = super::run_program(src, None).unwrap();
+        assert_eq!(crate::value::display(&v), "[4.0, 5, <Duration>, 3.0]");
+    }
+
+    #[test]
+    fn env_da_tarefa_constroi_funcoes_metodos_e_tipos_no_primeiro_uso() {
+        // AEP-0029: construir o env de uma tarefa custava uma closure (e as anotações
+        // resolvidas) por função e por método, e um registo por tipo, do programa todo.
+        use crate::value::Value;
+        let prog = std::sync::Arc::new(
+            crate::parse_src(
+                "struct P { x: int }\nimpl P { fn m(self) { return self.x } }\n\
+                 fn f(p: P) -> int { return p.m() }\nfn g() { }\nfn main() { }",
+            )
+            .unwrap(),
+        );
+        let closures = |env: &crate::Env| {
+            let vals = env.borrow_mut().clear();
+            vals.iter().filter(|v| matches!(v, Value::Closure { .. })).count()
+        };
+        let registado = || crate::task_ctx::with(|t| t.types.borrow().contains_key("P"));
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert_eq!(closures(&env), 0, "o env já tinha as funções construídas");
+        assert!(!registado(), "o tipo `P` já estava registado");
+        let env = super::build_env(&prog, None, crate::env::Origin::Task).unwrap();
+        assert!(matches!(crate::lookup(&env, "f"), Some(Value::Closure { .. })));
+        assert!(matches!(crate::lookup(&env, "P#m"), Some(Value::Closure { .. })));
+        assert!(crate::typing::type_info("P").is_some());
+        assert!(registado());
+        assert_eq!(closures(&env), 2, "o lookup devia ter definido só `f` e `P#m`");
+    }
+
+    #[test]
+    fn nomes_iguais_resolvem_igual_na_main_e_numa_tarefa() {
+        // Construído no primeiro uso, cada nome tem de valer o mesmo que na construção
+        // imediata da `main`, em que o último a ser definido ganha: uma variante de enum
+        // redefine a função homónima, e um `struct` declarado depois redefine a variante.
+        let src = "struct Ponto { x: int }\n\
+            impl Ponto {\n fn dobro(self) { return self.x * 2 }\n \
+            @property\n fn y(self) { return self.x + 1 }\n \
+            @setter\n fn y(self, v) { self.x = v - 1 }\n}\n\
+            type Caixa {\n v: int\n fn get(self) { return self.v }\n}\n\
+            enum Forma { Circulo, Quadrado }\n\
+            fn Quadrado() { return 99 }\n\
+            struct Circulo { r: int }\n\
+            fn conta(p: Ponto) -> int { let q: Ponto = p\n q.y = 10\n return q.dobro() + q.y }\n\
+            fn tudo() { return [conta(Ponto { x: 3 }), Caixa { v: 7 }.get(), str(Quadrado), \
+                str(Circulo { r: 1 }), reflect(Ponto).properties] }\n\
+            fn w(c) { c <- tudo() }\n\
+            fn main() { let c = chan(1)\n spawn w(c)\n return [tudo(), <- c] }";
+        let v = super::run_program(src, None).unwrap();
+        let um = "[28, 7, Quadrado, Circulo { r: 1 }, [y]]";
+        assert_eq!(crate::value::display(&v), format!("[{um}, {um}]"));
+    }
+
+    #[test]
+    fn corrida_nova_na_mesma_thread_nao_ve_os_tipos_da_anterior() {
+        // Os tipos registam-se no primeiro pedido e ficam no registo da thread: o `U` de
+        // uma corrida anterior não pode responder pelo `U` (com outros campos) desta.
+        let a = super::run_program("struct U { age: int }\nfn main() { return U { age: 30 }.age }", None);
+        assert_eq!(crate::value::display(&a.unwrap()), "30");
+        let b = super::run_program(
+            "struct U { name: string\n age: int }\nfn main() { return U { name: \"Ana\", age: 30 }.name }",
+            None,
+        );
+        assert_eq!(crate::value::display(&b.unwrap()), "Ana");
+    }
+
+    #[test]
+    fn tipos_de_um_modulo_numa_tarefa_ficam_qualificados() {
+        // As anotações de uma função de módulo construída no primeiro uso resolvem-se no
+        // contexto do módulo (`lib.P`), não no de quem a chama: o `struct P` homónimo da
+        // `main` continua a ser recusado.
+        let dir = std::env::temp_dir().join(format!("ayize-lazymod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lib.az"),
+            "struct P { x: int }\nimpl P { fn dobro(self) { return self.x * 2 } }\n\
+             fn mk(x: int) -> P { return P { x: x } }\n\
+             fn usa(p: P) -> int { let q: P = p\n return q.dobro() }\n",
+        )
+        .unwrap();
+        let ok = "import lib\nstruct P { x: int }\n\
+            fn w(c) { c <- [lib.usa(lib.mk(2)), reflect(lib.mk(1)).name] }\n\
+            fn main() { let c = chan(1)\n spawn w(c)\n return <- c }";
+        let v = super::run_program(ok, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[4, lib.P]");
+        // Na `main` (o env do módulo também é preguiçoso) e numa tarefa.
+        let erro = "import lib\nstruct P { x: int }\nfn main() { return lib.usa(P { x: 2 }) }";
+        let e = super::run_program(erro, Some(&dir)).unwrap_err();
+        assert!(e.contains("E0554") && e.contains("expects lib.P, got struct P"), "veio: {e}");
+        let erro = "import lib\nstruct P { x: int }\n\
+            fn w() { let _n = lib.usa(P { x: 2 }) }\nfn ok(c) { c <- 1 }\n\
+            fn main() { let c = chan()\n spawn w()\n spawn ok(c)\n <- c }";
+        let e = super::run_program(erro, Some(&dir)).unwrap_err();
+        assert!(e.contains("E0583"), "veio: {e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn modulo_az_lido_uma_vez_por_corrida() {
+        // As tarefas usam o módulo que a `main` leu, sem voltar ao disco: apagar o
+        // ficheiro depois do import não as afecta. Uma corrida nova volta a lê-lo.
+        let dir = std::env::temp_dir().join(format!("ayize-modcache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("helper.az");
+        std::fs::write(&file, "fn v() { return 1 }\n").unwrap();
+        let src = format!(
+            "import fs\nimport helper\nfn w(c) {{ c <- helper.v() }}\n\
+             fn main() {{ fs.remove_file(\"{}\")?\n let c = chan(2)\n spawn w(c)\n spawn w(c)\n \
+             return [<- c, <- c] }}",
+            file.display()
+        );
+        let v = super::run_program(&src, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[1, 1]");
+        assert!(!file.exists());
+        std::fs::write(&file, "fn v() { return 2 }\n").unwrap();
+        let v = super::run_program(&src, Some(&dir)).unwrap();
+        assert_eq!(crate::value::display(&v), "[2, 2]", "a corrida nova tem de ler o ficheiro outra vez");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1051,6 +1739,118 @@ mod tests {
         assert_eq!(run_int(src), 30);
     }
 
+    fn both(src: &str) -> Vec<Result<String, String>> {
+        [crate::sched::Backend::Threads, crate::sched::Backend::Green]
+            .into_iter()
+            .map(|b| super::run_program_with(b, src, None).map(|v| crate::value::display(&v)))
+            .collect()
+    }
+
+    /// Um scope dentro de uma tarefa cancelada pára as suas filhas antes de a tarefa acabar.
+    #[test]
+    fn cancelling_a_task_stops_its_scope() {
+        let src = "import task \
+                   fn diz(c, v) { c <- v } fn neta(c, out) { defer diz(out, \"neta\") return <- c } \
+                   fn filha(c, out) { let r = task.scope(fn(s) { s.spawn(neta, c, out) return <- c })  out <- \"nunca\"  return r } \
+                   fn main() { let c = chan() let out = chan(4)  let t = spawn filha(c, out) \
+                               import_ok(out)  t.cancel()  let r = t.wait()  close(out)  let mut l = []  for v in out { l.push(v) }  return [is_err(r), l] } \
+                   fn import_ok(_o) { let c = chan(1) spawn um(c)  return <- c } fn um(c) { c <- 1 }";
+        for r in both(src) {
+            assert_eq!(r.as_deref(), Ok("[true, [neta]]"));
+        }
+    }
+
+    /// O erro de execução do corpo sobe como erro, com o código dele, e só depois de as filhas acabarem.
+    #[test]
+    fn scope_body_error_keeps_its_code() {
+        let src = "import task fn f(c) { return <- c } \
+                   fn main() { let c = chan()  let _r = task.scope(fn(s) { s.spawn(f, c) return 1 / 0 })  return 1 }";
+        for r in both(src) {
+            assert!(r.as_ref().is_err_and(|e| e.contains("[E0501]") && !e.contains("E0531")), "{r:?}");
+        }
+    }
+
+    /// Um scope em que ninguém pode avançar é um deadlock; com prazo, é o prazo que o resolve.
+    #[test]
+    fn stuck_scope_is_a_deadlock_unless_it_has_a_deadline() {
+        let src = |t: &str| format!("import task fn f(c) {{ return <- c }} \
+                   fn main() {{ let c = chan()  return is_err(task.scope(fn(s) {{ s.spawn(f, c) return 1 }}{t})) }}");
+        for r in both(&src("")) {
+            assert!(r.as_ref().is_err_and(|e| e.contains("E0576")), "{r:?}");
+        }
+        for r in both(&src(", timeout: 0.01")) {
+            assert_eq!(r.as_deref(), Ok("true"));
+        }
+    }
+
+    /// O pedido de paragem do scope acaba com ele: a tarefa continua a poder bloquear e criar scopes.
+    #[test]
+    fn the_task_goes_on_after_a_stopped_scope() {
+        let src = "import task import time fn um(c) { time.sleep(0.005) c <- 7 } fn mau() { return Err(1) } \
+                   fn main() { let c = chan()  let mut n = 0 \
+                     for _i in 0..50 { if is_err(task.scope(fn(s) { s.spawn(mau) return <- c })) { n += 1 } } \
+                     spawn um(c)  return [n, <- c] }";
+        for r in both(src) {
+            assert_eq!(r.as_deref(), Ok("[50, 7]"));
+        }
+    }
+
+    #[test]
+    fn misuse_of_the_scope_handle_is_an_error() {
+        let run = |body: &str| both(&format!("import task fn f(x) {{ return x }} fn main() {{ {body} }}"));
+        for (body, code) in [
+            ("return task.scope(fn(s) => s.spawn(f(1)))", "E0533"),
+            ("return task.scope(fn(s) => s.spawn(fn() => 1))", "E0575"),
+            ("let r = task.scope(fn(s) => [1])  return task.scope(fn(s) => s.stop())", "E0542"),
+            ("return task.scope(fn(s) => 1, timeout: 0.0 - 1.0)", "E0534"),
+            ("return task.scope(fn(s) => 1, timeout_ms: 5)", "E0581"),
+            ("return task.scope(3)", "E0533"),
+            ("let mut fora = [] task.scope(fn(s) { fora.push(s) return 1 })?  return fora[0].spawn(f, 1)", "E0575"),
+        ] {
+            for r in run(body) {
+                assert!(r.as_ref().is_err_and(|e| e.contains(code)), "{body}: {r:?}");
+            }
+        }
+    }
+
+    /// Depois da primeira falha, as filhas que ainda não começaram não correm.
+    #[test]
+    fn children_that_never_started_do_not_run() {
+        let src = "import task fn mau() { return Err(\"x\") } fn conta(c) { c <- 1 } \
+                   fn main() { let c = chan(100)  let r = task.scope(fn(s) { s.spawn(mau)  for _i in 0..50 { s.spawn(conta, c) } }) \
+                               close(c)  let mut n = 0  for v in c { n += v }  return [is_err(r), n] }";
+        for r in both(src) {
+            assert_eq!(r.as_deref(), Ok("[true, 0]"));
+        }
+    }
+
+    /// O erro de uma `Task` por que ninguém esperou conta como falha; o de uma esperada, não.
+    #[test]
+    fn unobserved_task_error_is_counted() {
+        use crate::sched::Backend;
+        let run = |backend, body: &str| {
+            let src = format!("fn f() {{ return 1 / 0 }} fn main() {{ let _t = spawn f()  {body}  return 7 }}");
+            super::run_program_with(backend, &src, None)
+        };
+        for b in [Backend::Threads, Backend::Green] {
+            // A tarefa corre enquanto a `main` espera por outra coisa, e acaba antes dela.
+            let lost = run(b, "let c = chan() select { case v = <- c: { print(v) } case _ = <- c: {} default: {} } let u = spawn f() let _r = u.wait()");
+            assert!(lost.as_ref().is_err_and(|e| e.contains("E0583")), "{b:?}: {lost:?}");
+            let seen = run(b, "let _r = _t.wait()");
+            assert!(matches!(seen, Ok(Value::Int(7))), "{b:?}: {seen:?}");
+        }
+    }
+
+    /// Esperar por uma tarefa presa é um deadlock, e não um `Err` que o programa possa ignorar.
+    #[test]
+    fn waiting_on_a_stuck_task_is_a_deadlock() {
+        let src = "fn f(c) { return <- c } fn main() { let c = chan()  let t = spawn f(c)  let _r = t.wait()  return 1 }";
+        for b in [crate::sched::Backend::Threads, crate::sched::Backend::Green] {
+            let r = super::run_program_with(b, src, None);
+            assert!(r.as_ref().is_err_and(|e| e.contains("E0576")), "{b:?}: {r:?}");
+        }
+    }
+
     /// `for v in q` faz stream de uma fila até fechar, igual a `for v in canal`.
     #[test]
     fn for_over_queue_streams_until_closed() {
@@ -1159,6 +1959,8 @@ mod tests {
             ctx,
             program: std::sync::Arc::new(ayize_parser::ast::Program::default()),
             base: None,
+            test: None,
+            modules: std::sync::Arc::default(),
         });
     }
 
@@ -1209,10 +2011,10 @@ mod tests {
             ctx.spawn(move |k| {
                 with_exec(k.clone());
                 let v = super::blocking(|| {
-                    assert!(super::OUTSIDE_TOKEN.with(|o| o.get()), "dentro de blocking");
+                    assert!(super::outside_token(), "dentro de blocking");
                     super::blocking(|| 41) + 1
                 });
-                assert!(!super::OUTSIDE_TOKEN.with(|o| o.get()), "flag reposto");
+                assert!(!super::outside_token(), "flag reposto");
                 k.send(c, OwnedValue::Int(v));
                 super::clear_exec();
             })
@@ -1336,6 +2138,29 @@ mod tests {
                      select { case _ = <- c: { return 1 } case _ = <- time.after(0.01): { return 2 } } }";
         for _ in 0..20 {
             assert_eq!(run_int(src), 2);
+        }
+    }
+
+    /// Uma TAREFA à espera de um temporizador (`time.after`, prazo de um contexto) acorda nos
+    /// dois backends. O temporizador entrega o token de fora de uma tarefa; no `green`, a
+    /// corrotina que o recebe não dorme num `Condvar` e precisa que um driver a retome (sem
+    /// isso, o programa ficava parado para sempre).
+    #[test]
+    fn temporizador_acorda_uma_tarefa_nos_dois_backends() {
+        let src = "import time \n import context \n\
+            fn espera(out) { out <- <- time.after(0.01) > 0.0 }\n\
+            fn prazo(out) { let c = context.with_timeout(0.01)\n let _v = <- c.done()\n out <- c.err() }\n\
+            fn main() { let out = chan(2)\n spawn espera(out)\n spawn prazo(out)\n return [<- out, <- out] }";
+        for backend in [crate::sched::Backend::Threads, crate::sched::Backend::Green] {
+            for _ in 0..10 {
+                let v = super::run_program_with(backend, src, None).unwrap();
+                let mut got = match v {
+                    Value::List(l) => l.borrow().iter().map(crate::value::display).collect::<Vec<_>>(),
+                    v => panic!("expected list, got {v:?}"),
+                };
+                got.sort();
+                assert_eq!(got, ["context deadline exceeded", "true"], "{backend:?}");
+            }
         }
     }
 

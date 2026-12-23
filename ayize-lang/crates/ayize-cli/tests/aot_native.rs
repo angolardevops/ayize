@@ -179,6 +179,12 @@ fn native_binary_matches_interpreter() {
         // `regex.new(p)?` devolve `Result<Regex>`; o `?` desempacota para um Object → `re.is_match(s)`
         // despacha por StdMethod (a ponte → call_method). native ≡ interp.
         "import regex\nfn run() {\n  let re = regex.new(\"a+\")?\n  print(re.is_match(\"aaa\"))\n  print(re.is_match(\"bbb\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+        // `bytes` (AEP-0041 F4): o mesmo `.out` do interpretador, e um programa SEM stdlib, que tem na
+        // mesma de ligar a ponte.
+        include_str!("../../../conformance/67-bytes-nativo.az"),
+        // temporários vivos através dos blocos abertos a meio de uma expressão (ver o `.az`).
+        include_str!("../../../conformance/68-temporarios-entre-blocos.az"),
+        "fn main() { let b = b\"ab\\xff\"  print(b)  print(b[1..3] == b\"b\\xff\") }\n",
     ];
 
     // sql (SQLite, auto-contido) só liga ao nativo com a feature `sql` (drivers de fio). Com ela:
@@ -299,6 +305,70 @@ fn native_string_loop_stress_no_crash_bounded_rss() {
                 eprintln!("native stress max RSS: {kb} KiB (bounded)");
             }
         }
+    }
+
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
+}
+
+/// O RSS máximo de `bin` em KiB, ou `None` se não houver `/usr/bin/time`. O GNU (`-v`) reporta em
+/// KiB; o do macOS (`-l`) em bytes.
+fn max_rss_kib(bin: &std::path::Path) -> Option<u64> {
+    let mac = cfg!(target_os = "macos");
+    let out = Command::new("/usr/bin/time").arg(if mac { "-l" } else { "-v" }).arg(bin).output().ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let line = stderr.lines().find(|l| l.to_lowercase().contains("maximum resident set size"))?;
+    let n: u64 = line.split(|c: char| !c.is_ascii_digit()).find(|t| !t.is_empty())?.parse().ok()?;
+    Some(if mac { n / 1024 } else { n })
+}
+
+/// Um ciclo longo com temporários que atravessam blocos, no ramo de sucesso e no de erro: não
+/// crasha nem faz crescer a memória. Uma só string perdida por volta já passaria o tecto.
+#[test]
+fn native_temporaries_across_blocks_bounded_rss() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_xblk_stress.az");
+    let bin_path = dir.join("ayize_aot_xblk_stress.bin");
+    let src = r#"enum E { A(string), B }
+fn g(n: int) { if n % 2 == 0 { return Err("e") } return Ok(n) }
+fn h(a: string, n: int) -> int { return a.len() + n * 0 }
+fn flag(a: string, b: bool) -> int { if b { return a.len() } return 0 }
+fn cat(a: string, b: string) -> string { return a + b }
+fn attempt(q: string, n: int) { return Ok(h("a long enough prefix to be seen in the RSS: " + q, g(n)?)) }
+fn main() {
+  let q = "z"
+  let mut i = 0
+  let mut t = 0
+  while i < 600000 {
+    if is_ok(attempt(q, i)) { t = t + 1 }
+    t = t + flag("ab" + q, i > 5 && "a" + q == "az")
+    t = t + h("ab" + q, unwrap_or(g(i), 0))
+    t = t + cat("ab" + q, match A("k") { A(s) => s + q, B => "b" }).len()
+    i = i + 1
+  }
+  print(t)
+}
+"#;
+    std::fs::write(&src_path, src).unwrap();
+    let build = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(build.status.success(), "native build failed:\n{}", String::from_utf8_lossy(&build.stderr));
+
+    let run = Command::new(&bin_path).output().expect("failed to run the native binary");
+    assert!(run.status.success(), "crashed ({:?}) — possible double-free/UAF", run.status);
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "6899982");
+    if let Some(kib) = max_rss_kib(&bin_path) {
+        assert!(kib < 24 * 1024, "RSS not bounded: {kib} KiB (expected < 24 MiB) — leak?");
     }
 
     let _ = std::fs::remove_file(&src_path);
@@ -541,6 +611,26 @@ fn native_stops_at_the_error_point() {
             "E0501",
         ),
         (
+            "bytes_idx",
+            "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b[2]\n  while k == k { }\n}\n",
+            "E0502",
+        ),
+        (
+            "bytes_fatia",
+            "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b[1..3]\n  while k == k { }\n}\n",
+            "E0502",
+        ),
+        (
+            "bytes_metodo",
+            "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b.contains(256)\n  while k == k { }\n}\n",
+            "E0534",
+        ),
+        (
+            "bytes_param",
+            "fn f(b: bytes) -> int { return b.len() }\nfn main() {\n  print(\"antes\")\n  for x in [\"a\", 1] { let k = f(x)  while k == k { } }\n}\n",
+            "E0510",
+        ),
+        (
             "minneg",
             "fn f(a: int, b: int) -> int { return a / b }\nfn main() {\n  print(\"antes\")\n  let m = -9223372036854775807 - 1\n  let r = f(m, -1)\n  let mut n = 0\n  while r == 0 { n = n + 1 }\n  print(n)\n}\n",
             "E0521",
@@ -632,4 +722,49 @@ fn native_deep_recursion_is_e0522_not_sigsegv() {
         let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&bin_path);
     }
+}
+
+/// Builds reprodutíveis (AEP-0034 F2): o mesmo código dá o mesmo binário, byte a byte, com outro nome
+/// de saída, noutra pasta, com outra pasta temporária e com a toolchain instalada noutro sítio.
+#[cfg(feature = "jit")] // o crate do compilador só existe com a feature
+#[test]
+fn native_build_is_reproducible() {
+    let base = std::env::temp_dir().join(format!("ayize-repro-{}", std::process::id()));
+    let core = "fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n";
+    // mapas, enums, structs, closures e stdlib: o que passa por tabelas no compilador.
+    let mixed = "import hash\nimport json\n\
+        struct P { x: int  y: string }\nstruct Q { z: float  w: int }\n\
+        enum E { A(int), B, C(string) }\nenum F { G, H(int) }\n\
+        fn f(e) { match e { A(n) => print(n), B => print(0), C(s) => print(s) } }\n\
+        fn main() {\n  let m = {\"a\": 1, \"b\": 2, \"c\": 3}\n  print(m)\n  print(json.to_string(m))\n  \
+        print(hash.sha256_hex([97, 98]))\n  let g = fn(x) => x + 1\n  print(g(2))\n  \
+        f(A(3))\n  f(C(\"abc\"))\n  f(B)\n  let p = P { x: 1, y: \"t\" }\n  print(p.y)\n}\n";
+    for (tag, src) in [("core", core), ("mixed", mixed)] {
+        // Só o runtime pequeno se copia: o outro tem centenas de MB em debug.
+        let lib = ayize_compiler::native_link::runtime_staticlibs().remove(0).1.expect("a staticlib do runtime");
+        let build = |dir: &str, out: &str| -> Vec<u8> {
+            let d = base.join(tag).join(dir);
+            let tmp = d.join("tmp");
+            std::fs::create_dir_all(&tmp).unwrap();
+            std::fs::write(d.join("p.az"), src).unwrap();
+            let home = d.join("home");
+            if tag == "core" {
+                let libs = home.join("lib").join(ayize_compiler::native_link::host_triple());
+                std::fs::create_dir_all(&libs).unwrap();
+                std::fs::copy(&lib, libs.join("libayize_rt.a")).unwrap();
+            }
+            let o = Command::new(env!("CARGO_BIN_EXE_ayize"))
+                .current_dir(&d)
+                .env("TMPDIR", &tmp)
+                .env("AYIZE_HOME", &home)
+                .args(["build", "--native", "p.az", "-o", out])
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{tag}: {}", String::from_utf8_lossy(&o.stderr));
+            assert!(Command::new(d.join(out)).output().unwrap().status.success(), "{tag}: o binário corre");
+            std::fs::read(d.join(out)).unwrap()
+        };
+        assert!(build("um", "app") == build("outra-pasta", "outro-nome"), "{tag}: os binários diferem");
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

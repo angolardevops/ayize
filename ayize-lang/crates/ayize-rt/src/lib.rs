@@ -836,6 +836,18 @@ pub unsafe extern "C" fn ayize_rt_box_str(s: *mut AyStr) -> AyValue {
     ayize_rt_retain(s as *mut u8);
     AyValue { tag: TAG_STR, payload: s as usize as i64 }
 }
+/// Embrulha uma célula `AyObject` (`Object`). RETÉM o objecto (+1). NULL → `Nil` (defensivo).
+///
+/// # Safety
+/// `o` tem de apontar para uma `AyObject` válida (ou ser nulo).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_box_object(o: *mut AyObject) -> AyValue {
+    if o.is_null() {
+        return AyValue::nil();
+    }
+    ayize_rt_retain(o as *mut u8);
+    AyValue { tag: TAG_OBJECT, payload: o as usize as i64 }
+}
 /// Embrulha uma `AyList` (`List`). RETÉM o objecto (+1).
 ///
 /// # Safety
@@ -1144,6 +1156,41 @@ pub unsafe extern "C" fn ayize_rt_set_object_display(f: unsafe extern "C" fn(AyV
     OBJECT_DISPLAY.store(f as *mut (), Ordering::Relaxed);
 }
 
+/// Callback dos operadores binários com um `Object`, registado pela ponte como o [`OBJECT_DISPLAY`]:
+/// só ela sabe comparar dois `bytes` ou somar dois tensores.
+static OBJECT_BINOP: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// O tipo do callback de [`ayize_rt_set_object_binop`].
+pub type ObjectBinop = unsafe extern "C" fn(i64, AyValue, AyValue) -> AyValue;
+
+/// Os códigos de operador do callback: 0–5 são os de `dyn_arith`, estes as comparações.
+pub const OBJ_EQ: i64 = 6;
+/// Ver [`OBJ_EQ`]. As ordens são `OBJ_ORDER + which`, com o `which` de `dyn_order` (`<`, `<=`, `>`, `>=`).
+pub const OBJ_ORDER: i64 = 7;
+
+/// Regista o callback dos operadores sobre Objects. `f` recebe o código do operador e os operandos
+/// (emprestados), e devolve o resultado (+1); em erro, acende o flag dinâmico e devolve Nil.
+#[no_mangle]
+pub extern "C" fn ayize_rt_set_object_binop(f: ObjectBinop) {
+    OBJECT_BINOP.store(f as *mut (), Ordering::Relaxed);
+}
+
+/// Aplica o operador pelo callback; sem ele registado, E0510.
+///
+/// # Safety
+/// Os payloads de heap têm de ser válidos.
+unsafe fn object_binop(op: i64, a: AyValue, b: AyValue) -> AyValue {
+    let f = OBJECT_BINOP.load(Ordering::Relaxed);
+    if f.is_null() {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    // SAFETY: só `ayize_rt_set_object_binop` escreve aqui, com esta assinatura.
+    let cb: ObjectBinop = std::mem::transmute(f);
+    cb(op, a, b)
+}
+
 // ── Ops aritméticas/comparação dinâmicas (espelham `apply_binop`) ─────────────────────
 
 /// Soma o operador `op` (0=Add,1=Sub,2=Mul,3=Div,4=Mod,5=Pow) entre dois `AyValue` numéricos,
@@ -1163,6 +1210,7 @@ unsafe fn dyn_arith(op: i64, a: AyValue, b: AyValue) -> AyValue {
             ayize_rt_release(s as *mut u8);
             v
         }
+        (TAG_OBJECT, _) | (_, TAG_OBJECT) => object_binop(op, a, b),
         _ => {
             set_dyn_error(ERR_TYPE);
             AyValue::nil()
@@ -1404,6 +1452,10 @@ unsafe fn dyn_equal(a: AyValue, b: AyValue) -> bool {
             }
             true
         }
+        (TAG_OBJECT, TAG_OBJECT) => {
+            let r = object_binop(OBJ_EQ, a, b);
+            r.tag == TAG_BOOL && r.as_bool()
+        }
         _ => false,
     }
 }
@@ -1433,6 +1485,10 @@ unsafe fn dyn_order(which: i64, a: AyValue, b: AyValue) -> i8 {
         (TAG_FLOAT, TAG_FLOAT) => a.as_float().partial_cmp(&b.as_float()),
         (TAG_INT, TAG_FLOAT) => (a.as_int() as f64).partial_cmp(&b.as_float()),
         (TAG_FLOAT, TAG_INT) => a.as_float().partial_cmp(&(b.as_int() as f64)),
+        (TAG_OBJECT, _) | (_, TAG_OBJECT) => {
+            let r = object_binop(OBJ_ORDER + which, a, b);
+            return i8::from(r.tag == TAG_BOOL && r.as_bool());
+        }
         _ => {
             set_dyn_error(ERR_TYPE);
             return 0;
