@@ -239,6 +239,24 @@ enum Cmd {
 #[global_allocator]
 static GLOBAL: ayize_interp::mem::Counting = ayize_interp::mem::Counting;
 
+/// Um `println!` que não consegue escrever entra em pânico, e isso não é um bug nosso.
+///
+/// PORQUÊ: `ayize run x.az | head -1` fecha a saída a meio, e o programa acabava a dizer «internal
+/// interpreter error (this is a bug)». Quem lê já tem o que queria: sai-se em silêncio, com o código
+/// que a shell dá a um `yes` ou `cat` na mesma situação (128 + SIGPIPE). Trata-se aqui, e não
+/// repondo o SIGPIPE, porque esse mataria um servidor cujo cliente fechasse a ligação. Qualquer outra
+/// falha (disco cheio) diz qual foi. A mensagem é a da `std`; `tests/closed_output.rs` guarda-a.
+fn output_failure(panic: Option<&String>) {
+    use std::io::Write;
+    let Some(why) = panic.and_then(|m| m.strip_prefix("failed printing to ")) else { return };
+    // 32 = EPIPE; em Windows, 109 e 232 (`ERROR_BROKEN_PIPE`, `ERROR_NO_DATA`).
+    if ["(os error 32)", "(os error 109)", "(os error 232)"].iter().any(|c| why.ends_with(c)) {
+        std::process::exit(141);
+    }
+    let _ = writeln!(std::io::stderr(), "ayize: cannot write to {why}");
+    std::process::exit(1);
+}
+
 fn main() -> ExitCode {
     ayize_interp::mem::mark_installed();
     if let Err(e) = ayize_interp::mem::init_limit_from_env() {
@@ -249,7 +267,7 @@ fn main() -> ExitCode {
     // interno (`crates/...:linha`) vaze para o utilizador. Os erros do programa
     // Ayize chegam sempre por `RuntimeError` com código; um panic é um bug NOSSO
     // e é reportado de forma limpa (ver `cmd_run`).
-    std::panic::set_hook(Box::new(|_| {}));
+    std::panic::set_hook(Box::new(|p| output_failure(p.payload().downcast_ref::<String>())));
     // Auto-detecção de bundle (deno-compile style): se o binário em execução tem
     // um payload anexado, corre o programa embebido em vez de fazer parse da CLI.
     // Assim `./build/<name>` (e `~/.ayize/bin/<name>`) correm standalone.
