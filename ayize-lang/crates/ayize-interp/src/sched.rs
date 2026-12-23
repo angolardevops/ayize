@@ -141,8 +141,12 @@ enum Wait {
     Recv(usize),
     Send(usize),
     /// Enviou num canal **unbuffered** (cap 0) e espera que a mensagem seja recebida
-    /// (rendezvous): executável quando o buffer voltar a esvaziar (ou fechar/shutdown).
-    Rendezvous(usize),
+    /// (rendezvous): executável quando o canal já entregou `.1` mensagens (ou fechar/shutdown).
+    ///
+    /// Conta mensagens em vez de ver se o buffer esvaziou: entre a recepção desta e a vez do emissor,
+    /// outro pode voltar a encher o buffer, e este ficava à espera da mensagem errada — um deadlock
+    /// falso, se mais ninguém a recebesse.
+    Rendezvous(usize, u64),
     /// Bloqueada num `select`: executável se QUALQUER das operações estiver pronta.
     Select(Vec<SelWait>),
     /// Bloqueada num recurso EXTERNO ao escalonador (o condvar de uma `queue` M:N).
@@ -159,7 +163,7 @@ impl Wait {
         match self {
             Wait::None => "yield",
             Wait::Recv(_) => "chan.recv",
-            Wait::Send(_) | Wait::Rendezvous(_) => "chan.send",
+            Wait::Send(_) | Wait::Rendezvous(..) => "chan.send",
             Wait::Select(_) => "select",
             Wait::External => "external",
         }
@@ -285,9 +289,21 @@ struct Channel {
     /// recv de `select`). Num canal unbuffered, um caso *send* de `select` só está
     /// pronto se houver um receptor à espera (semântica do Go) — ver `select_send_ready`.
     recv_waiters: usize,
+    /// Quantas mensagens já saíram do buffer (ver `Wait::Rendezvous`).
+    delivered: u64,
 }
 
 impl Channel {
+    /// Tira a mensagem mais antiga.
+    fn pop(&mut self) -> Option<OwnedValue> {
+        let v = self.buf.pop_front()?;
+        self.delivered += 1;
+        Some(v)
+    }
+    /// Quantas mensagens o canal terá entregado quando a última que está no buffer sair.
+    fn ticket(&self) -> u64 {
+        self.delivered + self.buf.len() as u64
+    }
     /// Capacidade de aceitação de um `send`: um canal unbuffered (cap 0) aceita 1
     /// mensagem de cada vez (que o emissor espera ser recebida — ver `Wait::Rendezvous`).
     fn accept_cap(&self) -> usize {
@@ -972,7 +988,7 @@ impl Scheduler {
 
     fn new_chan(&self, cap: usize) -> ChanRef {
         // cap 0 = unbuffered (rendezvous); >0 = buffer dessa dimensão.
-        let fresh = Channel { buf: VecDeque::new(), cap, closed: false, recv_waiters: 0 };
+        let fresh = Channel { buf: VecDeque::new(), cap, closed: false, recv_waiters: 0, delivered: 0 };
         let (id, garbage) = {
             let mut g = self.lock();
             // Ordem de locks `inner` → `freed` (o `Drop` de um handle só toca em `freed`).
@@ -1326,7 +1342,7 @@ impl Scheduler {
             if g.chans[ch].buf.len() < g.chans[ch].accept_cap() {
                 g.chans[ch].buf.push_back(v);
                 // Canal **unbuffered** (rendezvous): o `send` só conclui quando a
-                // mensagem é recebida — espera que o buffer esvazie (ou feche/aborte).
+                // mensagem é recebida (ou o canal fecha, ou há um aborto).
                 if g.chans[ch].cap == 0 {
                     let (_g, ok) = self.rendezvous_wait(g, me, ch);
                     return ok;
@@ -1357,7 +1373,7 @@ impl Scheduler {
             if g.shutdown {
                 return None;
             }
-            if let Some(v) = g.chans[ch].buf.pop_front() {
+            if let Some(v) = g.chans[ch].pop() {
                 let c = &mut g.chans[ch];
                 if c.closed && c.buf.is_empty() {
                     c.buf = VecDeque::new(); // fechado e drenado: devolve a memória do buffer
@@ -1421,7 +1437,7 @@ impl Scheduler {
     }
 
     /// Após depositar numa fila **unbuffered** (cap 0), completa o rendezvous:
-    /// bloqueia em `Wait::Rendezvous(ch)` até a mensagem ser recebida (buffer vazio)
+    /// bloqueia em `Wait::Rendezvous` até a mensagem ser recebida
     /// ou o canal fechar. `false` se o escalonador abortou (deadlock/shutdown).
     /// Fonte única de verdade partilhada por `send` e por `do_select` (sem divergência).
     fn rendezvous_wait<'a>(
@@ -1430,18 +1446,19 @@ impl Scheduler {
         me: usize,
         ch: usize,
     ) -> (MutexGuard<'a, Sched>, bool) {
+        let ticket = g.chans[ch].ticket();
         loop {
             if g.shutdown {
                 return (g, false);
             }
-            if g.chans[ch].buf.is_empty() || g.chans[ch].closed {
+            if g.chans[ch].delivered >= ticket || g.chans[ch].closed {
                 return (g, true);
             }
             // A mensagem fica no canal: já não se sabe se é a nossa ou a de outro emissor.
             if g.must_stop(me, StopAt::Block) {
                 return (g, false);
             }
-            g.set_wait(me, Wait::Rendezvous(ch));
+            g.set_wait(me, Wait::Rendezvous(ch, ticket));
             let (ng, ok) = self.switch(g, me);
             g = ng;
             if !ok {
@@ -1652,8 +1669,7 @@ impl Scheduler {
             Wait::None => true,
             Wait::Recv(ch) => g.chans[*ch].recv_ready(),
             Wait::Send(ch) => g.chans[*ch].send_ready(),
-            // Rendezvous: executável quando a mensagem foi recebida (buf vazio) ou fechou.
-            Wait::Rendezvous(ch) => g.chans[*ch].buf.is_empty() || g.chans[*ch].closed,
+            Wait::Rendezvous(ch, ticket) => g.chans[*ch].delivered >= *ticket || g.chans[*ch].closed,
             Wait::Select(ops) => ops.iter().any(|o| match o {
                 SelWait::Recv(ch) => g.chans[*ch].recv_ready(),
                 SelWait::Send(ch) => {
@@ -1696,7 +1712,7 @@ impl Scheduler {
             for (i, op) in ops.iter().enumerate() {
                 match op {
                     SelOp::Recv(ch) => {
-                        if let Some(v) = g.chans[*ch].buf.pop_front() {
+                        if let Some(v) = g.chans[*ch].pop() {
                             return SelResult::Recv(i, Some(v));
                         }
                         if g.chans[*ch].closed {
