@@ -45,6 +45,22 @@ $ ayize test calc.az
 Um teste passa se **todas** as suas asserções passarem e não houver erro de runtime.
 Cada `test_*` pode ter várias asserções — todas têm de passar.
 
+Um teste que termina com um `Err` também falha, seja por um `?` que o propagou ou por um
+`return Err(...)`: as asserções a seguir ao `?` não chegaram a correr.
+
+```ayize
+fn test_parse() {
+    let n = "abc".to_int()?        // Err: o teste pára aqui
+    assert(n == 42, "n should be 42")
+}
+```
+
+O relatório mostra `uncaught Err(...)` com o valor do erro, e o código de saída é ≠ 0. O mesmo
+vale para os callbacks de `test.it`, `e2e.it`, `test.describe`, `test.before_each`,
+`test.after_each` e `fuzz.run`, para a `main` do ficheiro de testes e para as funções
+`bench_*` do `ayize bench`. Para testar que uma função **devolve** um erro, guarda o resultado
+sem `?`: `assert(is_err("abc".to_int()), "should fail")`.
+
 ## Quando uma asserção falha
 
 A função de teste é marcada `FAIL`, com a mensagem do `assert` e um traceback. O

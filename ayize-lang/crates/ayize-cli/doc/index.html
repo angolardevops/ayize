@@ -1285,6 +1285,17 @@ fn test_dobro() {
   ok   test_dobro
 
 1 test(s): 1 passed, 0 failed</code></pre>
+<p>Um teste que termina com um <code>Err</code>, por um <code>?</code> que o propagou ou por
+<code>return Err(...)</code>, falha com <code>uncaught Err(...)</code>: as asserções a seguir ao
+<code>?</code> não chegaram a correr. Vale também para os callbacks de <code>test.it</code>,
+<code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>,
+<code>test.after_each</code> e <code>fuzz.run</code>, para a <code>main</code> do ficheiro de
+testes e para as funções <code>bench_*</code> do <code>ayize bench</code>. Para testar que uma
+função devolve um erro, guarda o resultado sem <code>?</code>:</p>
+<pre><code>fn test_entrada_invalida() {
+    let r = "abc".to_int()
+    assert(is_err(r), "abc não é um inteiro")
+}</code></pre>
 <p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
 <code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
 tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>). Uma tarefa
