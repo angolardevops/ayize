@@ -356,6 +356,7 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | `E0580` | `return`/`break`/`continue` num ramo de `if`/`match` usado como expressão | usa `if`/`match` como statement |
 | `E0582` | `recv_ok` espera um canal | passa um canal |
 | `E0584` | `ayize test --leaks`: o teste passou mas deixou contentores em ciclos (inalcançáveis; só o colector os liberta) | parte o ciclo (p.ex. `n.next = nil` no fim) ou guarda a closure fora do escopo que ela captura |
+| `E0585` | o programa passou o limite de memória de `AYIZE_MEMLIMIT` | processa os dados por lotes (`data.scan_*`) em vez de os carregar inteiros, ou sobe o limite |
 
 ## Avisos
 

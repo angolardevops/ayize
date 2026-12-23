@@ -155,6 +155,20 @@ pub(crate) fn with<R>(f: impl FnOnce(&TaskCtx) -> R) -> R {
     f(unsafe { &*current() })
 }
 
+/// As funções na pilha da tarefa e a linha de cada uma, da raiz para a folha. Vazio se não se puder
+/// ler agora: quem chama é o alocador, que corre a meio de qualquer coisa (até de um `push` na
+/// própria pilha, ou do fim da thread) e não pode entrar em pânico.
+pub(crate) fn frames_if_readable() -> Vec<(String, u32)> {
+    CURRENT
+        .try_with(|t| {
+            let frames = t.frames.try_borrow().ok()?;
+            Some(frames.iter().map(|(n, l, _)| (n.to_string(), *l)).collect())
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
 /// O `Yielder` da corrotina corrente (`0` se a tarefa não for uma corrotina).
 pub(crate) fn yielder() -> usize {
     with(|t| t.yielder.get())

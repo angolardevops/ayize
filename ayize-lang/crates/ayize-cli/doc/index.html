@@ -2843,6 +2843,7 @@ até ao fim do processo).</p>
   <tr><td><code>cpu_seconds</code></td><td><code>process_cpu_seconds_total</code></td><td>CPU gasto pelo processo, utilizador e sistema (<code>nil</code> no Windows)</td></tr>
   <tr><td><code>live_bytes</code></td><td><code>ayize_live_bytes</code></td><td>bytes alocados agora</td></tr>
   <tr><td><code>peak_bytes</code></td><td><code>ayize_peak_bytes</code></td><td>o máximo de bytes alocados desde o arranque</td></tr>
+  <tr><td><code>limit_bytes</code></td><td><code>ayize_limit_bytes</code></td><td>o limite de memória (<code>nil</code> se não há)</td></tr>
   <tr><td><code>gc_runs</code></td><td><code>ayize_gc_runs_total</code></td><td>recolhas do colector de ciclos</td></tr>
   <tr><td><code>gc_freed</code></td><td><code>ayize_gc_freed_total</code></td><td>contentores que o colector libertou</td></tr>
 </table>
@@ -2861,6 +2862,21 @@ fn app(req) {
 fn main() {
     http.serve("127.0.0.1:8080", app)?      // curl http://127.0.0.1:8080/metrics
 }</code></pre>
+<h4 id="memlimit">Limite de memória: <code>AYIZE_MEMLIMIT</code></h4>
+<p>Por omissão um programa usa a memória que o sistema lhe der. Num contentor com um tecto, passá-lo
+significa ser morto sem explicação. Com <code>AYIZE_MEMLIMIT</code> um pouco abaixo desse tecto, o
+programa acaba com o erro <code>E0585</code>, que diz onde estava:</p>
+<pre><code class="shell">AYIZE_MEMLIMIT=512MiB ayize run app.az     # também 2GiB, 2GB, ou um número de bytes</code></pre>
+<ul>
+  <li>Acima de 90 % do limite, o colector de ciclos corre antes de desistir.</li>
+  <li>O limite verifica-se antes de cada statement. O erro traz o traceback e os <code>defer</code>
+  correm; numa tarefa <code>spawn</code>, falha essa tarefa e as outras continuam.</li>
+  <li>Uma única operação nativa (ler um ficheiro enorme) que passe o limite em mais de um oitavo, ou em
+  16 MiB se for maior, termina logo o processo com o mesmo código e a lista das funções. Aí os
+  <code>defer</code> não correm.</li>
+  <li>Contam os bytes que a Ayize aloca. Não contam as stacks das tarefas nem a memória da GPU, por
+  isso deixa folga em relação ao tecto do contentor.</li>
+</ul>
 <p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
 contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha
 teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua imediata e
@@ -3432,6 +3448,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
+  <tr><td><code>E0585</code></td><td>o programa passou o <a href="#memlimit">limite de memória</a> (<code>AYIZE_MEMLIMIT</code>)</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
   <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>

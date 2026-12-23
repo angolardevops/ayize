@@ -164,6 +164,11 @@ $ ayize run --jit fib.az
 55
 ```
 
+**Limite de memória.** Com `AYIZE_MEMLIMIT=512MiB` (ou `2GiB`, `2GB`, um número de bytes) no ambiente,
+um programa que passe o limite acaba com o erro `E0585` e exit ≠ 0, em vez de ser morto pelo sistema.
+Vale para todos os comandos que correm `.az` e para os binários de `ayize build`, mas não para os de
+`ayize build --native`.
+
 ### `check`
 
 Análise estática (resolução de nomes, retornos) **sem correr**. Imprime

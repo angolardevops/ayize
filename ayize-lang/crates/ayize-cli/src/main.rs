@@ -210,6 +210,10 @@ static GLOBAL: ayize_interp::mem::Counting = ayize_interp::mem::Counting;
 
 fn main() -> ExitCode {
     ayize_interp::mem::mark_installed();
+    if let Err(e) = ayize_interp::mem::init_limit_from_env() {
+        eprintln!("ayize: {e}");
+        return ExitCode::FAILURE;
+    }
     // Hardening (H1): silencia o printer de panic do Rust para que NENHUM detalhe
     // interno (`crates/...:linha`) vaze para o utilizador. Os erros do programa
     // Ayize chegam sempre por `RuntimeError` com código; um panic é um bug NOSSO

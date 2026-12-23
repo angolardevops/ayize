@@ -2681,6 +2681,9 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
 
     for sp in block {
         set_current_pos(sp.line, &sp.span); // linha+span no frame actual (traceback)
+        if let Err(m) = crate::mem::check() {
+            return Err(defer_unwind(deferred, env, rt(Code::E0585, m)));
+        }
         if crate::debug::enabled() {
             crate::debug::on_stmt(sp.line, env); // breakpoints/steps (`ayize debug`)
         }
