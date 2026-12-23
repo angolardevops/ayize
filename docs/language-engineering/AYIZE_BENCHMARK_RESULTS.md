@@ -311,17 +311,17 @@ $ python3 run.py /tmp/bin ~/.ayize/bin/ayize /caminho/ayize-jit 7 > results/novo
 ## 9. Interpretador depois dos nomes internados (2026-12-23)
 
 O passo 2 do [LE-016](adr/LE-016-engenharia-de-desempenho.md#estado). `ayize bench compare --suite cpu`, 10 rondas,
-mediana do tempo do processo, no commit `6f97a9b8`. A máquina não estava parada.
+mediana do tempo do processo, no commit `af15c1c1`. A máquina não estava parada.
 
 | Workload | Ayize interp | vs Rust | vs Go |
 |---|---:|---:|---:|
-| `fib` | 336 ms | 110× | 82× |
-| `loop` | 844 ms | 30× | 29× |
-| `floats` | 195 ms | 69× | 59× |
-| `matmul` | 343 ms | 182× | 134× |
-| `collections` | 182 ms | 4,9× | 4,4× |
-| `strings` | 38 ms | 7,7× | 5,9× |
+| `fib` | 320 ms | 109× | 84× |
+| `loop` | 796 ms | 31× | 30× |
+| `floats` | 170 ms | 70× | 65× |
+| `matmul` | 332 ms | 174× | 136× |
+| `collections` | 154 ms | 5,8× | 4,9× |
+| `strings` | 35 ms | 8,0× | 6,0× |
 
-Contra o CPython 3.15, em tempo de CPU: `fib` 6,1× mais lento, `loop` 1,19×. Dados brutos:
+Contra o CPython 3.15, em tempo de CPU: `fib` 6,0× mais lento, `loop` 1,21×. Dados brutos:
 [`compare`](benchmarks/results/2026-12-23-m5pro-slots-compare.json) e
 [`antes/depois/CPython`](benchmarks/results/2026-12-23-m5pro-slots-ab.json).

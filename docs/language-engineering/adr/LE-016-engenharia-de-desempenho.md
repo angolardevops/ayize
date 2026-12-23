@@ -110,8 +110,8 @@ ela ainda gasta (subir os escopos) só vale a pena tirar com o passo 3.
 
 | | Antes | Depois | CPython 3.15 | Depois / CPython |
 |---|---:|---:|---:|---:|
-| `fib` | 880 ms | 330 ms | 54 ms | **6,1×** (meta: ≤ 2×) |
-| `loop` | 2 503 ms | 816 ms | 683 ms | 1,19× |
+| `fib` | 860 ms | 324 ms | 54 ms | **6,0×** (meta: ≤ 2×) |
+| `loop` | 2 463 ms | 798 ms | 660 ms | 1,21× |
 
 O `fib` é quase só chamadas, e cada chamada ainda aloca um escopo e percorre a árvore. É o que o protótipo do
 passo 3 tem de atacar.
