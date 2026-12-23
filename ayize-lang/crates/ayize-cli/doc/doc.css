@@ -146,7 +146,7 @@ code { font-family: var(--mono); font-size: .86em; padding: 1.5px 5px; border-ra
 .note { max-width: none; margin: 20px 0 !important; padding: 14px 18px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-weak); font-size: 15px; color: var(--ink-2); }
 .note code { background: color-mix(in srgb, var(--panel) 75%, transparent); }
 .note.warn { background: var(--warn-weak); border-color: var(--warn-line); }
-.note.warn code { color: var(--warn); }
+.note.warn :not(pre) > code { color: var(--warn); }
 .note > :last-child { margin-bottom: 0; }
 
 /* ── Código ─────────────────────────────────────────────────────────────── */
@@ -160,6 +160,7 @@ pre code { display: block; width: max-content; min-width: 100%; padding: 0; back
 .copy:hover { color: var(--ink); border-color: var(--accent); }
 .t-com { color: var(--k-com); font-style: italic; }
 .t-str { color: var(--k-str); }
+pre.out { background: var(--panel); }
 .t-num { color: var(--k-num); }
 .t-kw { color: var(--k-kw); font-weight: 600; }
 .t-ai { color: var(--k-ai); font-weight: 700; }
@@ -171,6 +172,47 @@ code.t-ai { background: var(--red-weak); }
 .term pre code { color: #dbe3f0; }
 .term .t-ps { color: var(--sun); }
 .term .t-com, .term .t-out { color: #94a2b8; font-style: normal; }
+
+.code:has(+ .res) { margin-bottom: 0; border-radius: 12px 12px 0 0; box-shadow: none; }
+.res { margin-top: 0; border-top: 0; border-radius: 0 0 12px 12px; background: var(--panel); box-shadow: none; }
+.res .code-h { min-height: 0; padding: 9px 18px 0; border: 0; font: 600 11.5px/1.4 var(--sans); color: var(--dim); }
+.res > pre { padding-top: 6px; }
+.res.bad .code-h { color: var(--red); }
+
+/* ── Lições: objectivos, caixas e exercícios ────────────────────────────── */
+.goal { margin: 0 0 30px; padding: 16px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.goal p { margin: 0 0 4px; font-weight: 700; font-size: 15px; }
+.goal ul { margin: 0; }
+.box { margin: 26px 0; padding: 18px 20px 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.box .box-t { margin-bottom: 10px; font-size: 16px; font-weight: 700; line-height: 1.45; }
+.box-t span { display: block; margin-bottom: 2px; font-size: 12.5px; font-weight: 650; color: var(--accent); }
+.box .code { box-shadow: none; }
+.box.porque { background: var(--accent-weak); border-color: var(--accent-line); }
+.box.porque code { background: color-mix(in srgb, var(--panel) 75%, transparent); }
+.box.erro { border-color: var(--red-line); }
+.box.erro .box-t span { color: var(--red); }
+.box.ex { border-color: var(--warn-line); background: var(--warn-weak); }
+.box.ex .box-t span { color: var(--warn); }
+.box details { margin: 0 0 14px; border-top: 1px solid var(--line-2); }
+.box summary { padding: 12px 0 2px; font-weight: 650; font-size: 15px; color: var(--accent); cursor: pointer; }
+.box details[open] > summary { padding-bottom: 10px; }
+.box details .code.res:first-of-type { margin-top: 0; border-top: 1px solid var(--line); border-radius: 12px; }
+.box details .code + .code.res { border-top: 0; border-radius: 0 0 12px 12px; }
+.doc .see { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: -10px 0 26px; font-size: 14.5px; font-weight: 600; }
+.more { padding-top: 14px; font-size: 15px; }
+.done { margin-top: 26px !important; }
+.done .btn.ok { background: var(--accent-weak); border-color: var(--accent-line); color: var(--accent); }
+.done .btn.ok::before, .side details a.ok::after { content: "✓"; }
+.done .btn.ok::before { margin-right: 8px; }
+.side details a.ok::after { float: right; color: var(--accent); font-weight: 700; }
+.doc .path { list-style: none; counter-reset: l; margin: 0 0 30px; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+.doc .path li { counter-increment: l; max-width: none; margin: 0; }
+.path li + li { border-top: 1px solid var(--line); }
+.path a { position: relative; display: block; padding: 13px 20px 13px 58px; color: var(--mut); font-size: 14.5px; line-height: 1.55; }
+.path a:hover { background: var(--code-bg); text-decoration: none; }
+.path a::before { content: counter(l); position: absolute; left: 20px; top: 13px; width: 24px; font-weight: 700; color: var(--accent); }
+.path li.ok a::before { content: "✓"; }
+.path b { display: block; color: var(--ink); font-size: 15.5px; }
 
 /* ── Tabelas ────────────────────────────────────────────────────────────── */
 .tbl { margin: 18px 0 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow-x: auto; }

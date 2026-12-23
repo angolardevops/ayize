@@ -31,6 +31,7 @@
     toml: [["com", /#[^\n]*/y], STR, ["kw", /^\[[^\]\n]+\]/my], NUM],
     json: [STR, NUM, ["kw", /\b(?:true|false|null)\b/y]],
     text: [],
+    ebnf: [["com", /\(\*[\s\S]*?\*\)/y], ["str", /"[^"\n]*"|'[^'\n]*'/y], ["kw", /^[^\s=|"'({[]+(?=\s*=)/my]],
   };
   function paint(code, toks) {
     const src = code.textContent;
@@ -93,6 +94,14 @@
     if (lang === "shell") text = paintShell(code);
     else paint(code, LANGS[lang] || LANGS.az);
     if (pre.closest(".dual")) return;
+    // Saída do exemplo anterior: cola-se a ele, sem botão de copiar.
+    if (pre.classList.contains("out")) {
+      const out = el("div", "code res" + (pre.classList.contains("bad") ? " bad" : ""));
+      const title = pre.classList.contains("bad") ? "o que a Ayize responde" : "saída";
+      pre.replaceWith(out);
+      out.append(el("div", "code-h", title), pre);
+      return;
+    }
     const box = el("div", "code" + (lang === "shell" ? " term" : ""));
     const head = el("div", "code-h");
     head.append(el("span", "", pre.dataset.file || { shell: "terminal", az: "ayize", rs: "rust", text: "texto" }[lang] || lang));
@@ -192,6 +201,26 @@
     history.replaceState({ y: scrollY }, "");
   });
   addEventListener("popstate", e => show(e.state && e.state.y));
+
+  // ── Progresso do curso: fica só neste browser ─────────────────────────────
+  const done = new Set((store.get("ayize-licoes") || "").split(",").filter(Boolean));
+  function progress() {
+    $$("[data-licao]").forEach(e => {
+      const on = done.has(e.dataset.licao);
+      e.classList.toggle("ok", on);
+      if (e.tagName !== "BUTTON") return;
+      e.textContent = on ? "Lição feita" : "Marcar como feita";
+      e.setAttribute("aria-pressed", String(on));
+    });
+    links.forEach(a => a.classList.toggle("ok", done.has(a.hash.slice(1))));
+  }
+  $$("button[data-licao]").forEach(b => b.addEventListener("click", () => {
+    const id = b.dataset.licao;
+    if (!done.delete(id)) done.add(id);
+    store.set("ayize-licoes", [...done].join(","));
+    progress();
+  }));
+  progress();
 
   // ── Menu, tema, painel .az ────────────────────────────────────────────────
   const menuBtn = $("#menu");

@@ -22,11 +22,11 @@
   <button class="btn-top" id="menu" type="button" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
   <a class="brand" href="#home"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#17191f"/><path d="M9 0h14a9 9 0 0 1 9 9v7H0V9a9 9 0 0 1 9-9z" fill="#cf4146"/><circle cx="16" cy="16" r="6.2" fill="#f2b63c"/></svg>Ayize <small>{{VERSION}}</small></a>
   <nav aria-label="Principal">
-    <a href="#first">Começar</a>
-    <a href="#vars">Linguagem</a>
-    <a href="#ai-native">IA</a>
+    <a href="#aprender">Aprender</a>
+    <a href="#r-ficheiros">Receitas</a>
+    <a href="#vars">Guia</a>
     <a href="#stdlib">Biblioteca</a>
-    <a href="#error-codes">Erros</a>
+    <a href="#gramatica">Referência</a>
   </nav>
   <button class="btn-top" id="find" type="button" aria-label="Procurar na documentação"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span>Procurar</span><kbd>/</kbd></button>
   <button class="btn-top" id="theme" type="button" aria-label="Alternar tema claro e escuro"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
@@ -42,8 +42,28 @@
   <a href="#first">Primeiro programa</a>
   <a href="#repl">REPL</a>
   <a href="#script-mode">Modo script</a>
+  <a href="#vir-de">Se já programas</a>
 </details>
-<details open><summary>Linguagem</summary>
+<details open><summary>Aprender</summary>
+  <a href="#aprender">O percurso</a>
+  <a href="#a-valores">1. Valores e variáveis</a>
+  <a href="#a-decisoes">2. Decisões</a>
+  <a href="#a-ciclos">3. Repetir</a>
+  <a href="#a-funcoes">4. Funções</a>
+  <a href="#a-listas">5. Listas</a>
+  <a href="#a-mapas">6. Mapas</a>
+  <a href="#a-structs">7. Structs</a>
+  <a href="#a-enums">8. Enums e match</a>
+  <a href="#a-erros">9. Quando algo falha</a>
+  <a href="#a-tarefas">10. Várias coisas ao mesmo tempo</a>
+  <a href="#a-projecto">11. Projecto: relatório de vendas</a>
+  <a href="#a-modelo">12. O teu primeiro modelo</a>
+</details>
+<details><summary>Receitas</summary>
+  <a href="#r-ficheiros">Ficheiros e dados</a>
+  <a href="#r-programas">Programas e tempo</a>
+</details>
+<details open><summary>Guia da linguagem</summary>
   <a href="#vars">Variáveis</a>
   <a href="#types">Tipos</a>
   <a href="#strings">Strings</a>
@@ -139,8 +159,12 @@
   <a href="#complex">complex</a>
 </details>
 <details><summary>Referência</summary>
+  <a href="#gramatica">Gramática</a>
+  <a href="#semantica">Avaliação e valores</a>
   <a href="#keywords">Palavras e builtins</a>
   <a href="#error-codes">Códigos de erro</a>
+  <a href="#erros-explicados">Erros explicados</a>
+  <a href="#glossario">Glossário</a>
   <a href="#aeps">AEPs</a>
   <a href="#roadmap">Roadmap</a>
   <a href="#recursos">Para continuar</a>
@@ -157,7 +181,7 @@
 <p class="lead">A Ayize é uma linguagem de propósito geral, simples de ler e com erros claros. Treinar um modelo ou pedir-lhe uma resposta são expressões, como somar dois números.</p>
 <div class="install"><code>curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/angolardevops/ayize-releases/main/install.sh | sh</code></div>
 <p class="small">Instala o comando <code>ayize</code>. Para GPU e outras opções, vê a <a href="#install">instalação</a>.</p>
-<div class="cta"><a class="btn pri" href="#first">Escrever o primeiro programa →</a><a class="btn" href="#stdlib">Ver a biblioteca</a></div>
+<div class="cta"><a class="btn pri" href="#aprender">Aprender do zero →</a><a class="btn" href="#vir-de">Já programo</a></div>
 </div>
 
 <div class="band">
@@ -196,10 +220,10 @@ fn main() {
     let modelo = base.classifier(num_classes: 2)
 
     let r = train modelo { data: exemplos, epochs: 400, lr: 0.02 }
-    print("exactidão: ${r.accuracy}")
+    print("exactidão: ${r.accuracy}")    // =&gt; exactidão: 1.0
 
     let classe = infer modelo on [1, 2, 2]
-    print("classe: ${classe}")
+    print("classe: ${classe}")           // =&gt; classe: 1
 }</code></pre></li>
 <li><b>Corre-o</b>
 <p>Com a mesma semente, o resultado é o mesmo em cada corrida.</p>
@@ -210,15 +234,17 @@ classe: 1</code></pre></li>
 </div>
 
 <div class="band">
-<p class="eyebrow">Por onde começar</p>
-<h2>Escolhe o teu caminho</h2>
+<p class="eyebrow">Como está organizada</p>
+<h2>O que precisas agora?</h2>
 <div class="cards">
-  <a class="card" href="#vars"><b>Aprender a linguagem</b>De variáveis a concorrência, uma página por tema, com exemplos para correr.</a>
-  <a class="card" href="#llm"><b>Construir um LLM</b>Texto, tokenizer, treino e geração num só programa.</a>
-  <a class="card" href="#http"><b>Servir HTTP</b>Cliente e servidor, com HTTPS, prazos e paragem limpa.</a>
-  <a class="card" href="#data"><b>Trabalhar com dados</b>Tabelas em colunas, CSV, Parquet e ficheiros maiores do que a memória.</a>
-  <a class="card" href="#cli"><b>Usar as ferramentas</b>Formatador, testes, depurador, perfil e pacotes no mesmo comando.</a>
-  <a class="card" href="#error-codes"><b>Perceber um erro</b>Procura o código que apareceu no terminal.</a>
+  <a class="card" href="#aprender"><b>Quero aprender</b>Doze lições com exercícios e soluções, desde a primeira conta. Não é preciso saber programar.</a>
+  <a class="card" href="#vir-de"><b>Já programo</b>O que muda para quem vem de Python, JavaScript ou Go.</a>
+  <a class="card" href="#r-ficheiros"><b>Tenho uma tarefa</b>Receitas prontas a adaptar: ficheiros, CSV, JSON, SQL, prazos e paralelismo.</a>
+  <a class="card" href="#vars"><b>Quero perceber a fundo</b>O guia explica cada parte da linguagem, com os casos limite.</a>
+  <a class="card" href="#stdlib"><b>Procuro uma função</b>Todos os módulos da biblioteca, com assinaturas e exemplos.</a>
+  <a class="card" href="#gramatica"><b>Preciso da regra exacta</b>A gramática, a avaliação e os códigos de erro.</a>
+  <a class="card" href="#erros-explicados"><b>Tenho um erro</b>Os erros mais comuns, explicados com a mensagem verdadeira e a correcção.</a>
+  <a class="card" href="#llm"><b>Quero treinar modelos</b>De um classificador a um pequeno modelo de linguagem, num só programa.</a>
 </div>
 </div>
 </section>
@@ -290,6 +316,9 @@ disponível (é um <em>builtin</em>, sem <code>import</code>). Cria <code>hello.
 }</code></pre>
 <pre><code class="shell">$ ayize run hello.az
 Olá, Ayize!</code></pre>
+<p>Nos exemplos desta documentação, <code>// =&gt; valor</code> mostra o que a linha escreve:</p>
+<pre><code>print(2 + 3)          // =&gt; 5
+print("a" + "b")      // =&gt; ab  (depois do valor pode vir uma explicação)</code></pre>
 <p>Mas, a partir da v0.2.0, o <code>fn main()</code> é <strong>opcional</strong>. Qualquer ficheiro
 <code>.az</code> com statements soltos corre como um script (ver
 <a href="#script-mode">Modo Script</a>):</p>
@@ -379,12 +408,28 @@ let ids = tok.encode("ayize")
 // uma fn de topo é uma declaração — não entra no main
 fn resumo(t) { return "vocab ${t.vocab_size()}" }
 
-print(resumo(tok))
-print(ids)</code></pre>
+print(resumo(tok))    // =&gt; vocab 13
+print(ids)            // =&gt; [2, 11, 4, 12, 3]</code></pre>
+<h2 id="script-mode-com-main">Script ou <code>main</code>, não os dois</h2>
+<p>Se o ficheiro tiver um <code>fn main()</code>, só ele corre. As instruções que estiverem fora são
+ignoradas, e o aviso <a href="#W0029"><code>W0029</code></a> aponta a primeira:</p>
+<pre data-doc="avisa"><code>print("fora")
+
+fn main() {
+    print("dentro")
+}</code></pre>
+<pre class="out"><code class="text">  File "exemplo.az", line 1
+    print("fora")
+    ^^^^^^^^^^^^^
+[W0029] warning: this statement never runs: the file has a `fn main()`, so only `main` runs
+  hint: move it into `fn main()`, or remove `fn main()` to run the file as a script
+dentro</code></pre>
+<p>Passa-as para dentro do <code>main</code>, ou tira o <code>fn main()</code> e o ficheiro corre como
+script. Também não precisas de chamar <code>main()</code> no fim, como em Python: ele corre sozinho.</p>
 <h2 id="script-mode-formatar-sem-perdas">Formatar sem perdas</h2>
 <p>O <code>ayize fmt</code> reimprime o código na forma canónica <strong>sem apagar nada</strong>
 (v0.4): nenhum comentário é perdido nem duplicado (garantido por property-test de
-multiconjunto). Os <strong>comentários</strong> (<code>//</code> e <code>/* */</code>) são
+multiconjunto). Os <strong>comentários</strong> (<code>//</code>, <code>///</code> e <code>/* */</code>) são
 preservados <strong>no seu escopo</strong> (leading, de fim-de-linha, ou na cauda de um bloco antes
 do <code>}</code>): a AST regista a posição da chaveta de fecho de cada bloco, por isso um comentário
 na última linha de um bloco fica <em>dentro</em> do bloco, o <code>} // ...</code> no fecho de uma
@@ -397,7 +442,7 @@ fonte não tinha); e os operadores <code>+=</code>/<code>-=</code>/<code>*=</cod
 e <code>in</code> são impressos tal como foram escritos (deixaram de ser desugarados no parser).</p>
 <pre><code class="shell">$ ayize fmt saudacao.az</code></pre>
 <pre><code>let nome = "Ayize"
-print("olá, ${nome}!")
+print("olá, ${nome}!")    // =&gt; olá, Ayize!
 for i in 0..3 {
     print(i * i)
 }</code></pre>
@@ -408,10 +453,1391 @@ e todo o comentário de <code>x</code> aparece em <code>fmt(x)</code> <strong>co
 <code>fn main()</code> continua válida; o modo script é açúcar de superfície.</p>
 </section>
 
+<section class="page" id="vir-de">
+<p class="eyebrow">Começar</p>
+<h1>Se já programas noutra linguagem</h1>
+<p class="lead">O que é igual, o que muda e as surpresas mais prováveis, em cinco minutos.</p>
+<h2 id="vir-de-o-mesmo-com-outro-nome">O mesmo, com outro nome</h2>
+<table><tr><th>Queres</th><th>Python</th><th>JavaScript</th><th>Go</th><th>Ayize</th></tr>
+<tr><td>variável que muda</td><td><code>x = 1</code></td><td><code>let x = 1</code></td><td><code>x := 1</code></td><td><code>let mut x = 1</code></td></tr>
+<tr><td>variável que não muda</td><td>—</td><td><code>const x = 1</code></td><td>—</td><td><code>let x = 1</code></td></tr>
+<tr><td>função curta</td><td><code>lambda x: x*2</code></td><td><code>x =&gt; x*2</code></td><td><code>func(x int) int {…}</code></td><td><code>fn(x) =&gt; x * 2</code></td></tr>
+<tr><td>texto com valores</td><td><code>f"{n}"</code></td><td><code>`${n}`</code></td><td><code>fmt.Sprintf</code></td><td><code>"${n}"</code></td></tr>
+<tr><td>percorrer pares</td><td><code>for k, v in m.items()</code></td><td><code>Object.entries(m)</code></td><td><code>for k, v := range m</code></td><td><code>for (k, v) in m</code></td></tr>
+<tr><td>valor por omissão</td><td><code>m.get(k, 0)</code></td><td><code>m[k] ?? 0</code></td><td><code>v, ok := m[k]</code></td><td><code>m.get(k, 0)</code></td></tr>
+<tr><td>o que falhou</td><td><code>try/except</code></td><td><code>try/catch</code></td><td><code>if err != nil</code></td><td><code>?</code> ou <code>match</code></td></tr>
+<tr><td>nada</td><td><code>None</code></td><td><code>null</code>, <code>undefined</code></td><td><code>nil</code></td><td><code>nil</code></td></tr>
+<tr><td>lançar uma tarefa</td><td><code>create_task(f())</code></td><td><code>f()</code> com <code>await</code></td><td><code>go f()</code></td><td><code>spawn f()</code></td></tr>
+<tr><td>dados com campos</td><td><code>@dataclass</code></td><td><code>class</code></td><td><code>struct</code></td><td><code>struct</code> e <code>impl</code></td></tr>
+</table>
+<h2 id="vir-de-surpresas-provaveis">Surpresas prováveis</h2>
+<h3 id="vd-divisao">Dividir inteiros dá um inteiro</h3>
+<p>Como em Go e Rust, e ao contrário de Python e JavaScript. O resto tem o sinal do primeiro número:</p>
+<pre data-doc="corre"><code>print(7 / 2, 7 / 2.0)
+print(-7 / 2, -7 % 3)</code></pre>
+<pre class="out"><code class="text">3 3.5
+-3 -1</code></pre>
+<h3 id="vd-bool">Só <code>true</code> e <code>false</code> são condições</h3>
+<p>Um zero, um texto vazio ou uma lista vazia não contam como falso. Escreve <code>xs.len() &gt; 0</code>.</p>
+<h3 id="vd-uso">Uma variável que não usas é um erro</h3>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = 3
+print("olá")</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
+    let quilos = 3
+        ^^^^^^
+[E0431] error: variable `quilos` is never used (prefix with `_` if intentional)
+  hint: use the value, or prefix the name with `_` to suppress this warning
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Como em Go. Começa o nome por <code>_</code> para dizer que é de propósito.</p>
+<h3 id="vd-soma">Somar texto e números é um erro</h3>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>print("total: " + 5)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 1, in main
+    print("total: " + 5)
+    ^^^^^^^^^^^^^^^^^^^^
+[E0510] invalid operation `+` between string and integer</code></pre>
+<p>Usa <code>"total: ${5}"</code>.</p>
+<h3 id="vd-partilha">Listas, mapas e structs são partilhados</h3>
+<p>Como em Python e JavaScript: atribuir ou passar a uma função não copia.</p>
+<h3 id="vd-return"><code>return</code> lê a linha seguinte</h3>
+<p>O fim da linha não termina uma instrução. Um <code>return</code> sem valor devolve o que vier a seguir, se couber:</p>
+<pre data-doc="corre"><code>fn f() {
+    return
+    print("isto ainda corre")
+}
+f()</code></pre>
+<pre class="out"><code class="text">isto ainda corre</code></pre>
+<p>Para sair sem valor a meio de uma função, escreve <code>return nil</code>. Pela mesma razão, uma linha que comece por <code>(</code> ou <code>[</code> continua a anterior.</p>
+<h2 id="vir-de-o-que-nao-existe">O que não existe</h2>
+<ul>
+<li><strong>Excepções.</strong> Um erro é um valor (<code>Result</code>). Um defeito do programa, como um índice fora da lista, termina-o com uma mensagem.</li>
+<li><strong>Classes e herança.</strong> Há <code>struct</code>, <code>impl</code> e <a href="#structs"><code>contract</code></a>, que descreve o que um tipo sabe fazer.</li>
+<li><strong>Parâmetros com valor por omissão</strong> e número variável de argumentos em funções tuas.</li>
+<li><strong><code>async</code> e <code>await</code>.</strong> Qualquer função pode correr numa tarefa, sem ser marcada.</li>
+</ul>
+<h2 id="vir-de-a-seguir">A seguir</h2>
+<p>Faz a <a href="#a-erros">lição 9</a>, sobre erros, e a <a href="#a-tarefas">lição 10</a>, sobre tarefas. São onde a Ayize mais se afasta de Python e JavaScript. Depois, o <a href="#vars">guia</a> aprofunda cada tema.</p>
+</section>
+<section class="page" id="aprender">
+<p class="eyebrow">Aprender</p>
+<h1>Aprende a programar em Ayize</h1>
+<p class="lead">Doze lições curtas, da primeira conta ao primeiro modelo treinado. Não precisas de saber programar.</p>
+<p>Cada lição ensina uma ideia, mostra um programa que a usa e termina com um exercício. Cada uma parte do que a anterior ensinou, por isso vale a pena seguir a ordem.</p>
+<ol class="path"><li data-licao="a-valores"><a href="#a-valores"><b>Valores e variáveis</b>Guardar um valor com um nome, fazer contas com ele e mostrá-lo.</a></li><li data-licao="a-decisoes"><a href="#a-decisoes"><b>Decisões</b>Fazer coisas diferentes conforme o valor que temos.</a></li><li data-licao="a-ciclos"><a href="#a-ciclos"><b>Repetir</b>Fazer a mesma coisa muitas vezes, sem escrever a mesma linha muitas vezes.</a></li><li data-licao="a-funcoes"><a href="#a-funcoes"><b>Funções</b>Dar nome a um pedaço de programa e usá-lo onde for preciso.</a></li><li data-licao="a-listas"><a href="#a-listas"><b>Listas</b>Guardar muitos valores por ordem e trabalhar com todos de uma vez.</a></li><li data-licao="a-mapas"><a href="#a-mapas"><b>Mapas</b>Encontrar um valor pelo nome em vez da posição.</a></li><li data-licao="a-structs"><a href="#a-structs"><b>Structs</b>Juntar os dados de uma coisa num só valor, e dar-lhe acções.</a></li><li data-licao="a-enums"><a href="#a-enums"><b>Enums e match</b>Representar uma coisa que pode ser de vários tipos, e tratar todos eles.</a></li><li data-licao="a-erros"><a href="#a-erros"><b>Quando algo falha</b>Tratar o que pode correr mal como mais um valor.</a></li><li data-licao="a-tarefas"><a href="#a-tarefas"><b>Várias coisas ao mesmo tempo</b>Lançar tarefas, esperar por elas e passar valores entre elas.</a></li><li data-licao="a-projecto"><a href="#a-projecto"><b>Projecto: relatório de vendas</b>Juntar tudo num programa que lê um ficheiro, faz contas e tem testes.</a></li><li data-licao="a-modelo"><a href="#a-modelo"><b>O teu primeiro modelo</b>Ensinar um programa com exemplos, em vez de regras.</a></li></ol>
+<h2 id="aprender-como-tirar-proveito">Como tirar proveito</h2>
+<ul>
+<li><strong>Escreve os programas à mão.</strong> Copiar poupa tempo, mas escrever é o que faz a sintaxe ficar.</li>
+<li><strong>Responde antes de abrir.</strong> Em "O que vai aparecer?", decide a resposta e só depois a abre. Quando falhas, encontraste exactamente o que tinhas de aprender.</li>
+<li><strong>Provoca os erros.</strong> Cada lição mostra um erro comum com a mensagem verdadeira. Conhecê-la agora poupa-te tempo quando ela aparecer no teu código.</li>
+</ul>
+<h2 id="aprender-prepara-o-ambiente">Prepara o ambiente</h2>
+<p><a href="#install">Instala a Ayize</a>, cria um ficheiro <code>licao.az</code> e corre-o com <code>ayize run licao.az</code>. Para experimentar uma linha de cada vez, abre o <a href="#repl">REPL</a> com <code>ayize repl</code>.</p>
+<p>As mensagens de erro da linguagem estão em inglês. Trazem sempre um código, como <code>E0434</code>, que podes <a href="#error-codes">procurar aqui</a>.</p>
+<div class="box porque"><p class="box-t"><span>Porquê</span>Porque é que as saídas desta documentação estão certas</p>
+<p>Todos os programas do curso, das receitas e da referência correm nos testes da linguagem. Se a Ayize mudar e uma saída deixar de bater certo, o teste falha.</p>
+</div>
+<p>Já programas noutra linguagem? Começa por <a href="#vir-de">Se já programas</a>, que mostra só o que é diferente.</p>
+</section>
+<section class="page" id="a-valores">
+<p class="eyebrow">Aprender · lição 1</p>
+<h1>Valores e variáveis</h1>
+<p class="lead">Guardar um valor com um nome, fazer contas com ele e mostrá-lo.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>guardar valores com <code>let</code> e <code>let mut</code></li><li>fazer contas com inteiros e decimais</li><li>juntar valores a um texto</li></ul></div>
+<h2 id="a-valores-dar-nome-a-um-valor">Dar nome a um valor</h2>
+<p>Uma banca vende mangas a 500 kwanzas o quilo. Em vez de repetir o <code>500</code>, damos-lhe um nome:</p>
+<pre data-file="banca.az" data-doc="corre"><code>let preco = 500
+let quilos = 3
+print(preco * quilos)</code></pre>
+<pre class="out"><code class="text">1500</code></pre>
+<p><code>let</code> cria uma <strong>variável</strong>: um nome ligado a um valor. <code>print</code> mostra o que recebe. O programa corre de cima para baixo, uma linha de cada vez.</p>
+<h2 id="a-valores-por-valores-dentro-de-um-texto">Pôr valores dentro de um texto</h2>
+<p>Texto escreve-se entre aspas e chama-se <strong>string</strong>. Dentro dela, <code>${...}</code> é substituído pelo resultado da conta:</p>
+<pre data-file="banca.az" data-doc="corre"><code>let fruta = "manga"
+let preco = 500
+print("3 kg de ${fruta} custam ${preco * 3} kwanzas")</code></pre>
+<pre class="out"><code class="text">3 kg de manga custam 1500 kwanzas</code></pre>
+<h2 id="a-valores-mudar-um-valor">Mudar um valor</h2>
+<p>Uma variável criada com <code>let</code> não muda. Quando o valor tem mesmo de mudar, di-lo com <code>mut</code>, de <em>mutável</em>:</p>
+<pre data-file="caixa.az" data-doc="corre"><code>let mut caixa = 0
+caixa = caixa + 1500
+caixa += 600
+print(caixa)</code></pre>
+<pre class="out"><code class="text">2100</code></pre>
+<p><code>caixa += 600</code> é uma forma curta de <code>caixa = caixa + 600</code>.</p>
+<div class="box porque"><p class="box-t"><span>Porquê</span>Porque é que <code>mut</code> não vem por omissão</p>
+<p>Num programa grande, a pergunta mais frequente é "quem mudou isto?". Se a linha diz só <code>let</code>, a resposta é "ninguém", e não precisas de ler o resto para o saber.</p>
+</div>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Mudar uma variável sem <code>mut</code></p>
+<pre data-file="banca.az" data-doc="falha" data-nota="com um erro de propósito"><code>let preco = 500
+preco = 550
+print(preco)</code></pre>
+<pre class="out bad"><code class="text">  File "banca.az", line 1
+    let preco = 500
+        ^^^^^
+[E0434] error: cannot assign to immutable binding `preco`
+  hint: declare it with `let mut preco`; containers still mutate without `mut` (`xs.push(..)`, `xs[0] = ..`, `p.x = ..`)
+
+banca.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>O programa nem chega a começar. A mensagem aponta para a linha a corrigir: acrescenta <code>mut</code> à declaração, ou cria uma variável nova.</p>
+</div>
+<h2 id="a-valores-inteiros-e-decimais">Inteiros e decimais</h2>
+<p><code>3</code> é um inteiro (<code>int</code>) e <code>3.0</code> é um decimal (<code>float</code>). A diferença nota-se na divisão:</p>
+<pre data-doc="corre"><code>print(7 / 2)      // dois inteiros: fica a parte inteira
+print(7 / 2.0)    // com um decimal: resultado decimal
+print(7 % 2)      // o resto da divisão inteira</code></pre>
+<pre class="out"><code class="text">3
+3.5
+1</code></pre>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="corre"><code>let bolos = 10
+let pessoas = 4
+print("cada um: ${bolos / pessoas}, sobram ${bolos % pessoas}")</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">cada um: 2, sobram 2</code></pre>
+<p>A divisão é entre inteiros, por isso dá <code>2</code> e não <code>2.5</code>. O <code>%</code> diz quantos bolos ficaram por distribuir.</p>
+</details></div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>Faz o troco</p>
+<p>Um cliente compra 2 kg de banana a 300 kwanzas o quilo e paga com uma nota de 1000. Escreve um programa que mostre <code>troco: 400</code>. Usa uma variável para cada valor.</p>
+<details><summary>Pista</summary>
+<p>O troco é o que o cliente pagou menos o que a compra custou.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>let preco = 300
+let quilos = 2
+let pago = 1000
+print("troco: ${pago - preco * quilos}")</code></pre>
+<pre class="out"><code class="text">troco: 400</code></pre>
+<p>A multiplicação faz-se antes da subtracção, como na matemática.</p>
+</details></div>
+<h2 id="a-valores-resumo">Em resumo</h2><ul class="recap"><li><code>let</code> dá nome a um valor e <code>let mut</code> deixa mudá-lo</li><li><code>${...}</code> põe um valor dentro de um texto</li><li>dividir inteiros dá um inteiro; o resto obtém-se com <code>%</code></li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-valores">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#vars">Variáveis</a> · <a href="#types">Tipos</a> · <a href="#strings">Strings</a></p>
+</section>
+<section class="page" id="a-decisoes">
+<p class="eyebrow">Aprender · lição 2</p>
+<h1>Decisões</h1>
+<p class="lead">Fazer coisas diferentes conforme o valor que temos.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>comparar valores</li><li>escolher com <code>if</code> e <code>else</code></li><li>guardar o resultado de uma escolha</li></ul></div>
+<h2 id="a-decisoes-verdadeiro-ou-falso">Verdadeiro ou falso</h2>
+<p>Uma comparação dá <code>true</code> ou <code>false</code>. Este tipo chama-se <code>bool</code>:</p>
+<pre data-doc="corre"><code>let idade = 17
+print(idade &gt;= 18)
+print(idade == 17)
+print(idade != 20)</code></pre>
+<pre class="out"><code class="text">false
+true
+true</code></pre>
+<p>Repara no <code>==</code>: compara dois valores. Um só <code>=</code> guarda um valor.</p>
+<h2 id="a-decisoes-escolher-um-caminho">Escolher um caminho</h2>
+<pre data-file="entrega.az" data-doc="corre"><code>let total = 4200
+
+if total &gt;= 5000 {
+    print("entrega grátis")
+} else if total &gt;= 3000 {
+    print("entrega a metade do preço")
+} else {
+    print("entrega normal")
+}</code></pre>
+<pre class="out"><code class="text">entrega a metade do preço</code></pre>
+<p>As condições são lidas por ordem e só corre o primeiro bloco cuja condição é verdadeira.</p>
+<p>Junta condições com <code>&amp;&amp;</code> (as duas), <code>||</code> (pelo menos uma) e <code>!</code> (o contrário):</p>
+<pre data-doc="corre"><code>let total = 4200
+let cliente_antigo = true
+if total &gt;= 5000 || cliente_antigo {
+    print("entrega grátis")
+}</code></pre>
+<pre class="out"><code class="text">entrega grátis</code></pre>
+<h2 id="a-decisoes-um-if-tambem-e-um-valor">Um <code>if</code> também é um valor</h2>
+<p>Quando os dois caminhos servem só para escolher um valor, guarda-o directamente:</p>
+<pre data-doc="corre"><code>let quilos = 12
+let preco = if quilos &gt;= 10 { 450 } else { 500 }
+print(preco * quilos)</code></pre>
+<pre class="out"><code class="text">5400</code></pre>
+<p>O valor de cada ramo é a última expressão dentro das chavetas.</p>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Usar um número como condição</p>
+<pre data-file="stock.az" data-doc="falha" data-nota="com um erro de propósito"><code>let stock = 3
+if stock {
+    print("há mangas")
+}</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "stock.az", line 2, in main
+    if stock {
+    ^^^^^^^^^^
+[E0505] condition must be a boolean, but it is integer</code></pre>
+<p>Noutras linguagens, <code>3</code> contaria como verdadeiro. Na Ayize, a condição tem de ser um <code>bool</code>: escreve a pergunta por extenso, <code>if stock &gt; 0</code>.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="corre"><code>let nota = 14
+if nota &gt;= 10 {
+    print("aprovado")
+} else if nota &gt;= 14 {
+    print("aprovado com distinção")
+}</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">aprovado</code></pre>
+<p>Só corre o primeiro bloco verdadeiro, e <code>14 &gt;= 10</code> já é verdade. A condição mais exigente tem de vir primeiro.</p>
+</details></div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>Desconto por quantidade</p>
+<p>Menos de 5 kg, a manga custa 500 por quilo. De 5 a 9 kg custa 450. A partir de 10 kg custa 400. Para <code>quilos = 7</code>, mostra <code>7 kg: 3150</code>.</p>
+<details><summary>Pista</summary>
+<p>Usa um <code>if</code> com <code>else if</code> para escolher o preço, começando pela maior quantidade.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>let quilos = 7
+let preco = if quilos &gt;= 10 { 400 } else if quilos &gt;= 5 { 450 } else { 500 }
+print("${quilos} kg: ${quilos * preco}")</code></pre>
+<pre class="out"><code class="text">7 kg: 3150</code></pre>
+</details></div>
+<h2 id="a-decisoes-resumo">Em resumo</h2><ul class="recap"><li>uma comparação dá <code>true</code> ou <code>false</code></li><li>corre só o primeiro ramo verdadeiro</li><li><code>if</code> pode devolver um valor</li><li>uma condição é sempre um <code>bool</code></li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-decisoes">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#flow">Controlo de fluxo</a> · <a href="#ops">Operadores</a></p>
+</section>
+<section class="page" id="a-ciclos">
+<p class="eyebrow">Aprender · lição 3</p>
+<h1>Repetir</h1>
+<p class="lead">Fazer a mesma coisa muitas vezes, sem escrever a mesma linha muitas vezes.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>repetir com <code>for</code></li><li>repetir enquanto uma condição se mantém, com <code>while</code></li><li>acumular um resultado</li></ul></div>
+<h2 id="a-ciclos-um-numero-certo-de-vezes">Um número certo de vezes</h2>
+<pre data-doc="corre"><code>for dia in 1..=3 {
+    print("dia ${dia}")
+}</code></pre>
+<pre class="out"><code class="text">dia 1
+dia 2
+dia 3</code></pre>
+<p><code>1..=3</code> é um <strong>intervalo</strong> que inclui o 3. Sem o <code>=</code>, o fim fica de fora:</p>
+<pre data-doc="corre"><code>for i in 0..3 { print(i) }</code></pre>
+<pre class="out"><code class="text">0
+1
+2</code></pre>
+<h2 id="a-ciclos-acumular">Acumular</h2>
+<p>O padrão mais útil dos ciclos: começar em zero e ir somando.</p>
+<pre data-file="semana.az" data-doc="corre"><code>let mut total = 0
+for venda in [1500, 600, 2300] {
+    total += venda
+}
+print("total: ${total}")</code></pre>
+<pre class="out"><code class="text">total: 4400</code></pre>
+<p>O <code>for</code> percorre a lista entre parênteses rectos. Em cada volta, <code>venda</code> é o elemento seguinte. As listas são o tema da <a href="#a-listas">lição 5</a>.</p>
+<h2 id="a-ciclos-enquanto-for-preciso">Enquanto for preciso</h2>
+<p>Quando não sabes quantas voltas são, usa <code>while</code>:</p>
+<pre data-file="poupar.az" data-doc="corre"><code>let mut poupado = 0
+let mut semanas = 0
+while poupado &lt; 1000 {
+    poupado += 300
+    semanas += 1
+}
+print("${semanas} semanas, ${poupado} kwanzas")</code></pre>
+<pre class="out"><code class="text">4 semanas, 1200 kwanzas</code></pre>
+<p><code>break</code> sai do ciclo e <code>continue</code> salta para a volta seguinte.</p>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>Quantas linhas vão aparecer?</p>
+<pre data-doc="corre"><code>for n in 1..6 {
+    if n == 2 { continue }
+    if n == 5 { break }
+    print(n)
+}</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">1
+3
+4</code></pre>
+<p>O 2 é saltado, e o 5 termina o ciclo antes do <code>print</code>.</p>
+</details></div>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Um ciclo que nunca acaba</p>
+<p>Se nada dentro do <code>while</code> muda a condição, o programa fica preso. Pára-o com Ctrl-C e procura a linha que faz o ciclo avançar:</p>
+<pre data-nota="nunca corras isto"><code>let mut n = 1
+while n &lt; 10 {
+    print(n)        // falta: n += 1
+}</code></pre>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>A tabuada</p>
+<p>Mostra a tabuada do 7, de <code>7 x 1 = 7</code> até <code>7 x 5 = 35</code>.</p>
+<details><summary>Pista</summary>
+<p>Um <code>for</code> com <code>1..=5</code> e um texto com três <code>${...}</code>.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>for i in 1..=5 {
+    print("7 x ${i} = ${7 * i}")
+}</code></pre>
+<pre class="out"><code class="text">7 x 1 = 7
+7 x 2 = 14
+7 x 3 = 21
+7 x 4 = 28
+7 x 5 = 35</code></pre>
+</details></div>
+<h2 id="a-ciclos-resumo">Em resumo</h2><ul class="recap"><li><code>for</code> percorre um intervalo ou uma lista</li><li><code>0..3</code> não inclui o 3; <code>0..=3</code> inclui</li><li><code>while</code> repete até a condição ser falsa</li><li>acumular é começar em zero e somar em cada volta</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-ciclos">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#flow">Controlo de fluxo</a></p>
+</section>
+<section class="page" id="a-funcoes">
+<p class="eyebrow">Aprender · lição 4</p>
+<h1>Funções</h1>
+<p class="lead">Dar nome a um pedaço de programa e usá-lo onde for preciso.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>escrever funções que recebem e devolvem valores</li><li>anotar tipos</li><li>perceber onde vive cada variável</li></ul></div>
+<h2 id="a-funcoes-uma-receita-com-nome">Uma receita com nome</h2>
+<pre data-doc="corre"><code>fn total(quilos, preco) {
+    return quilos * preco
+}
+
+print(total(3, 500))
+print(total(2, 300))</code></pre>
+<pre class="out"><code class="text">1500
+600</code></pre>
+<p><code>quilos</code> e <code>preco</code> são os <strong>parâmetros</strong>: nomes para os valores que chegam. <code>return</code> devolve o resultado a quem chamou.</p>
+<p>Quando uma função recebe vários valores, podes dizer qual é qual. A ordem deixa de importar:</p>
+<pre data-doc="corre"><code>fn total(quilos, preco) { return quilos * preco }
+print(total(preco: 500, quilos: 3))</code></pre>
+<pre class="out"><code class="text">1500</code></pre>
+<h2 id="a-funcoes-dizer-que-tipos-esperas">Dizer que tipos esperas</h2>
+<p>As anotações são opcionais. Servem de documentação e deixam a Ayize apanhar enganos antes de correr:</p>
+<pre data-doc="corre"><code>fn total(quilos: int, preco: int) -&gt; int {
+    return quilos * preco
+}
+print(total(3, 500))</code></pre>
+<pre class="out"><code class="text">1500</code></pre>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Passar o tipo errado</p>
+<pre data-file="loja.az" data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos: int, preco: int) -&gt; int {
+    return quilos * preco
+}
+print("a abrir a loja")
+print(total(3, "500"))</code></pre>
+<pre class="out bad"><code class="text">  File "loja.az", line 5
+    print(total(3, "500"))
+    ^^^^^^^^^^^^^^^^^^^^^^
+[E0510] error: argument 2 of `total` expects int, found string
+
+loja.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Repara que <code>a abrir a loja</code> não aparece: o engano foi apanhado antes de o programa começar. Sem as anotações, só se descobriria quando aquela linha corresse.</p>
+</div>
+<h2 id="a-funcoes-o-que-se-passa-dentro-fica-dentro">O que se passa dentro fica dentro</h2>
+<p>Uma variável criada numa função só existe lá. Por isso, duas funções podem usar o mesmo nome sem se atrapalharem:</p>
+<pre data-doc="corre"><code>fn dobro(n) {
+    let resultado = n * 2
+    return resultado
+}
+
+let resultado = 100
+print(dobro(4))
+print(resultado)</code></pre>
+<pre class="out"><code class="text">8
+100</code></pre>
+<h2 id="a-funcoes-funcoes-sem-nome">Funções sem nome</h2>
+<p>Para uma função pequena que só se usa uma vez, há uma forma curta:</p>
+<pre data-doc="corre"><code>let dobro = fn(n) =&gt; n * 2
+print(dobro(21))</code></pre>
+<pre class="out"><code class="text">42</code></pre>
+<p>À direita de <code>=&gt;</code> está o que ela devolve. Vais usá-la muito com listas.</p>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Esquecer o <code>return</code></p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn dobro(n) {
+    n * 2
+}
+print(dobro(4))</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
+        n * 2
+        ^^^^^
+[E0433] error: expression value is computed but never used
+  hint: a `{ ... }` body does not return its last expression: write `return &lt;expr&gt;`, use the short form `fn(x) =&gt; &lt;expr&gt;`, or bind it with `let`
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>A conta foi feita e deitada fora. Um corpo entre chavetas só devolve o que está depois de <code>return</code>.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="corre"><code>fn preco_final(preco) {
+    if preco &gt; 1000 { return preco - 100 }
+    return preco
+}
+print(preco_final(1000))
+print(preco_final(1500))</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">1000
+1400</code></pre>
+<p><code>1000 &gt; 1000</code> é falso, por isso o primeiro preço não muda. Um <code>return</code> termina logo a função: o segundo só corre quando o primeiro não correu.</p>
+</details></div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>O maior de dois</p>
+<p>Escreve <code>maior(a, b)</code>, que devolve o maior dos dois números. <code>maior(3, 8)</code> deve dar <code>8</code>.</p>
+<details><summary>Pista</summary>
+<p>O <code>if</code> pode ser um valor, e <code>return</code> aceita qualquer valor.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>fn maior(a, b) {
+    return if a &gt; b { a } else { b }
+}
+print(maior(3, 8))</code></pre>
+<pre class="out"><code class="text">8</code></pre>
+</details></div>
+<h2 id="a-funcoes-resumo">Em resumo</h2><ul class="recap"><li>uma função recebe parâmetros e devolve com <code>return</code></li><li>as anotações de tipo apanham enganos antes de correr</li><li>as variáveis de uma função não existem fora dela</li><li><code>fn(n) =&gt; n * 2</code> é uma função sem nome</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-funcoes">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#fn">Funções e closures</a> · <a href="#typing">Tipagem gradual</a></p>
+</section>
+<section class="page" id="a-listas">
+<p class="eyebrow">Aprender · lição 5</p>
+<h1>Listas</h1>
+<p class="lead">Guardar muitos valores por ordem e trabalhar com todos de uma vez.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>criar, ler e alterar listas</li><li>transformar com <code>map</code>, <code>filter</code> e <code>sum</code></li><li>perceber que duas variáveis podem partilhar a mesma lista</li></ul></div>
+<h2 id="a-listas-criar-e-ler">Criar e ler</h2>
+<pre data-doc="corre"><code>let frutas = ["manga", "banana", "ananás"]
+print(frutas[0])
+print(frutas[-1])
+print(frutas.len())</code></pre>
+<pre class="out"><code class="text">manga
+ananás
+3</code></pre>
+<p>A contagem das posições começa em <strong>zero</strong>. Uma posição negativa conta a partir do fim.</p>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Pedir uma posição que não existe</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let frutas = ["manga", "banana", "ananás"]
+print(frutas[3])</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    print(frutas[3])
+    ^^^^^^^^^^^^^^^^
+[E0502] index 3 out of range: the list has 3 elements
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)</code></pre>
+<p>Três elementos ocupam as posições 0, 1 e 2. Quando não tens a certeza de que a posição existe, usa <code>frutas.get(3)</code>, que dá <code>nil</code> (nada) em vez de um erro.</p>
+</div>
+<h2 id="a-listas-alterar">Alterar</h2>
+<pre data-doc="corre"><code>let frutas = ["manga"]
+frutas.push("banana")
+frutas[0] = "manga verde"
+print(frutas)</code></pre>
+<pre class="out"><code class="text">[manga verde, banana]</code></pre>
+<p>Não foi preciso <code>mut</code>: a variável continua ligada à mesma lista, e o que mudou foi o conteúdo.</p>
+<h2 id="a-listas-transformar">Transformar</h2>
+<p>Em vez de escrever um ciclo, diz o que queres fazer a cada elemento:</p>
+<pre data-file="vendas.az" data-doc="corre"><code>let vendas = [1500, 600, 2300, 400]
+
+print(vendas.map(fn(v) =&gt; v / 100))
+print(vendas.filter(fn(v) =&gt; v &gt;= 1000))
+print(vendas.sum())
+print(vendas.sort())
+print(vendas)</code></pre>
+<pre class="out"><code class="text">[15, 6, 23, 4]
+[1500, 2300]
+4800
+[400, 600, 1500, 2300]
+[1500, 600, 2300, 400]</code></pre>
+<ul>
+<li><code>map</code> faz uma lista nova com o resultado de cada elemento.</li>
+<li><code>filter</code> fica só com os que passam na pergunta.</li>
+<li><code>sort</code> devolve uma lista ordenada. A original não muda, como mostra a última linha.</li>
+</ul>
+<p>Para uma pergunta de sim ou não sobre a lista toda, há <code>any</code> (algum passa?) e <code>all</code> (passam todos?):</p>
+<pre data-doc="corre"><code>let vendas = [1500, 600, 2300, 400]
+print(vendas.any(fn(v) =&gt; v &gt; 2000))
+print(vendas.all(fn(v) =&gt; v &gt; 500))</code></pre>
+<pre class="out"><code class="text">true
+false</code></pre>
+<p>Como <code>map</code>, <code>filter</code> e <code>sort</code> devolvem uma lista, podem ser encadeados. Lê-se de cima para baixo:</p>
+<pre data-doc="corre"><code>let vendas = [1500, 600, 2300, 400]
+let total = vendas
+    .filter(fn(v) =&gt; v &gt;= 1000)
+    .map(fn(v) =&gt; v - 100)
+    .sum()
+print(total)</code></pre>
+<pre class="out"><code class="text">3600</code></pre>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="corre"><code>let a = [1, 2]
+let b = a
+b.push(3)
+print(a)</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">[1, 2, 3]</code></pre>
+<p><code>let b = a</code> não copia a lista: dá-lhe um segundo nome. O que mudas por um, vês pelo outro. Para teres uma cópia, constrói uma lista nova: <code>let b = a.map(fn(x) =&gt; x)</code>.</p>
+</details></div>
+<div class="box porque"><p class="box-t"><span>Porquê</span>Porque é que a lista não é copiada</p>
+<p>Copiar uma lista com um milhão de elementos em cada <code>let</code> ou em cada chamada seria lento, e a lentidão não se veria no código. Assim, uma cópia só acontece onde a pedes.</p>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>As vendas boas</p>
+<p>Com <code>[1500, 600, 2300, 400]</code>, mostra quantas vendas passaram de 500 e a média de todas, em decimal. A saída deve ser <code>acima de 500: 3</code> e <code>média: 1200.0</code>.</p>
+<details><summary>Pista</summary>
+<p>Para a média sair em decimal, um dos números da divisão tem de ser decimal. Multiplicar por <code>1.0</code> chega.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>let vendas = [1500, 600, 2300, 400]
+let boas = vendas.filter(fn(v) =&gt; v &gt; 500).len()
+print("acima de 500: ${boas}")
+print("média: ${vendas.sum() * 1.0 / vendas.len()}")</code></pre>
+<pre class="out"><code class="text">acima de 500: 3
+média: 1200.0</code></pre>
+</details></div>
+<h2 id="a-listas-resumo">Em resumo</h2><ul class="recap"><li>as posições começam em 0 e <code>-1</code> é a última</li><li><code>map</code>, <code>filter</code> e <code>sort</code> devolvem listas novas</li><li><code>let b = a</code> partilha a lista, não a copia</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-listas">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#types">Tipos</a> · <a href="#iter">iter e func</a> · <a href="#collections">collections</a></p>
+</section>
+<section class="page" id="a-mapas">
+<p class="eyebrow">Aprender · lição 6</p>
+<h1>Mapas</h1>
+<p class="lead">Encontrar um valor pelo nome em vez da posição.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>criar mapas</li><li>ler uma chave que pode não existir</li><li>contar e agrupar</li></ul></div>
+<h2 id="a-mapas-chave-e-valor">Chave e valor</h2>
+<p>Numa lista perguntas "o que está na posição 2?". Num mapa perguntas "quanto custa a manga?":</p>
+<pre data-doc="corre"><code>let precos = { "manga": 500, "banana": 300 }
+print(precos["manga"])
+
+precos["ananás"] = 800
+precos["banana"] += 50
+print(precos)
+print(precos.len())</code></pre>
+<pre class="out"><code class="text">500
+{manga: 500, banana: 350, ananás: 800}
+3</code></pre>
+<p>O mapa guarda a ordem em que as chaves entraram.</p>
+<h2 id="a-mapas-uma-chave-que-pode-nao-existir">Uma chave que pode não existir</h2>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Ler uma chave que não está lá</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let precos = { "manga": 500 }
+print(precos["pêra"])</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    print(precos["pêra"])
+    ^^^^^^^^^^^^^^^^^^^^^
+[E0553] key `pêra` not found in map</code></pre>
+<p>Os parênteses rectos dizem "tenho a certeza de que existe".</p>
+</div>
+<p>Quando não tens a certeza, há duas formas. <code>in</code> pergunta se a chave existe, e <code>get</code> devolve o valor ou <code>nil</code>:</p>
+<pre data-doc="corre"><code>let precos = { "manga": 500 }
+print("pêra" in precos)
+
+if let preco = precos.get("pêra") {
+    print("custa ${preco}")
+} else {
+    print("não vendemos")
+}</code></pre>
+<pre class="out"><code class="text">false
+não vendemos</code></pre>
+<p><code>if let</code> lê-se "se houver um valor, chama-lhe <code>preco</code>". O bloco só corre quando <code>get</code> não deu <code>nil</code>.</p>
+<h2 id="a-mapas-percorrer">Percorrer</h2>
+<pre data-doc="corre"><code>let precos = { "manga": 500, "banana": 300 }
+for (fruta, preco) in precos {
+    print("${fruta}: ${preco}")
+}</code></pre>
+<pre class="out"><code class="text">manga: 500
+banana: 300</code></pre>
+<h2 id="a-mapas-contar">Contar</h2>
+<p>Contar ocorrências é talvez o uso mais comum de um mapa:</p>
+<pre data-file="contar.az" data-doc="corre"><code>let vendidas = ["manga", "banana", "manga", "manga"]
+let contagem = {}
+for fruta in vendidas {
+    if fruta in contagem {
+        contagem[fruta] += 1
+    } else {
+        contagem[fruta] = 1
+    }
+}
+print(contagem)</code></pre>
+<pre class="out"><code class="text">{manga: 3, banana: 1}</code></pre>
+<p>O <code>if</code> só existe por causa da primeira vez. Com um segundo argumento, <code>get</code> devolve esse valor quando a chave falta, e o ciclo fica numa linha:</p>
+<pre data-doc="corre"><code>let contagem = {}
+for fruta in ["manga", "banana", "manga", "manga"] {
+    contagem[fruta] = contagem.get(fruta, 0) + 1
+}
+print(contagem)</code></pre>
+<pre class="out"><code class="text">{manga: 3, banana: 1}</code></pre>
+<p>É tão comum que a biblioteca já o traz feito, em <a href="#collections"><code>collections.counter</code></a>. Escrevê-lo uma vez à mão mostra-te como funciona.</p>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="corre"><code>let stock = { "manga": 0 }
+print("manga" in stock)
+print(stock.get("manga") == nil)</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">true
+false</code></pre>
+<p>A chave existe, mesmo com o valor zero. "Não há mangas" e "não sei nada sobre mangas" são respostas diferentes, e o mapa distingue-as.</p>
+</details></div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>Soma por fruta</p>
+<p>Tens <code>[("manga", 3), ("banana", 2), ("manga", 4)]</code>, pares de fruta e quilos. Constrói um mapa com o total de cada fruta: <code>{manga: 7, banana: 2}</code>.</p>
+<details><summary>Pista</summary>
+<p>É o programa de contar, mas soma os quilos em vez de somar 1. <code>for (fruta, kg) in vendas</code> abre cada par.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>let vendas = [("manga", 3), ("banana", 2), ("manga", 4)]
+let totais = {}
+for (fruta, kg) in vendas {
+    totais[fruta] = totais.get(fruta, 0) + kg
+}
+print(totais)</code></pre>
+<pre class="out"><code class="text">{manga: 7, banana: 2}</code></pre>
+</details></div>
+<h2 id="a-mapas-resumo">Em resumo</h2><ul class="recap"><li>um mapa liga chaves a valores</li><li><code>m[k]</code> exige que a chave exista; <code>m.get(k)</code> dá <code>nil</code> se não existir, e <code>m.get(k, 0)</code> dá <code>0</code></li><li><code>if let</code> usa um valor só quando ele existe</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-mapas">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#types">Tipos</a> · <a href="#collections">collections</a></p>
+</section>
+<section class="page" id="a-structs">
+<p class="eyebrow">Aprender · lição 7</p>
+<h1>Structs</h1>
+<p class="lead">Juntar os dados de uma coisa num só valor, e dar-lhe acções.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>definir um <code>struct</code></li><li>criar e alterar valores</li><li>escrever métodos com <code>impl</code></li></ul></div>
+<h2 id="a-structs-um-tipo-teu">Um tipo teu</h2>
+<p>Uma fruta da banca tem nome, preço e stock. Três variáveis soltas perdem-se; um <code>struct</code> mantém-nas juntas:</p>
+<pre data-doc="corre"><code>struct Fruta {
+    nome: string,
+    preco: int,
+    stock: int
+}
+
+let f = Fruta { nome: "manga", preco: 500, stock: 20 }
+print(f.nome)
+print(f)</code></pre>
+<pre class="out"><code class="text">manga
+Fruta { nome: manga, preco: 500, stock: 20 }</code></pre>
+<div class="box porque"><p class="box-t"><span>Porquê</span>Porque não um mapa?</p>
+<p>Um mapa aceita qualquer chave, por isso <code>f["preço"]</code> com cedilha só falha quando corre. Um struct tem campos fixos: esquecer um, ou inventar outro, é um erro com o nome do campo. Usa um mapa quando as chaves são dados (nomes de frutas) e um struct quando são parte do programa.</p>
+</div>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Esquecer um campo</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>struct Fruta { nome: string, preco: int, stock: int }
+let f = Fruta { nome: "manga", preco: 500 }
+print(f)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    let f = Fruta { nome: "manga", preco: 500 }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0556] struct `Fruta` literal is missing field(s): stock</code></pre>
+<p>A mensagem diz que campo falta. Um struct está sempre completo.</p>
+</div>
+<h2 id="a-structs-dar-lhe-accoes">Dar-lhe acções</h2>
+<p>Uma função que pertence a um tipo chama-se <strong>método</strong> e vive num bloco <code>impl</code>. O primeiro parâmetro, <code>self</code>, é o próprio valor:</p>
+<pre data-file="banca.az" data-doc="corre"><code>struct Fruta { nome: string, preco: int, stock: int }
+
+impl Fruta {
+    fn valor(self) -&gt; int {
+        return self.preco * self.stock
+    }
+
+    fn vende(self, quilos: int) {
+        self.stock -= quilos
+    }
+}
+
+let f = Fruta { nome: "manga", preco: 500, stock: 20 }
+f.vende(5)
+print(f.stock)
+print(f.valor())</code></pre>
+<pre class="out"><code class="text">15
+7500</code></pre>
+<p><code>f.vende(5)</code> lê-se "f, vende 5". O método alterou o próprio <code>f</code>.</p>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="corre"><code>struct Fruta { nome: string, stock: int }
+
+fn esvazia(fruta) { fruta.stock = 0 }
+
+let f = Fruta { nome: "manga", stock: 20 }
+esvazia(f)
+print(f.stock)</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">0</code></pre>
+<p>Como nas listas, a função recebeu o mesmo struct, não uma cópia. Uma função que muda o que recebe deve dizê-lo no nome.</p>
+</details></div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>Uma conta</p>
+<p>Cria um struct <code>Conta</code> com <code>dono</code> e <code>saldo</code>, e um método <code>deposita(self, valor)</code> que soma ao saldo e devolve o novo saldo. Depositar 50 numa conta com 100 deve mostrar <code>150</code>.</p>
+<details><summary>Pista</summary>
+<p>O método faz duas coisas: <code>self.saldo += valor</code> e depois <code>return self.saldo</code>.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>struct Conta { dono: string, saldo: int }
+
+impl Conta {
+    fn deposita(self, valor: int) -&gt; int {
+        self.saldo += valor
+        return self.saldo
+    }
+}
+
+let c = Conta { dono: "Ana", saldo: 100 }
+print(c.deposita(50))</code></pre>
+<pre class="out"><code class="text">150</code></pre>
+</details></div>
+<h2 id="a-structs-resumo">Em resumo</h2><ul class="recap"><li>um <code>struct</code> junta campos com nome</li><li>os métodos ficam num bloco <code>impl</code> e recebem <code>self</code></li><li>um struct é partilhado, como uma lista</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-structs">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#structs">Structs e métodos</a> · <a href="#generics">Genéricos</a></p>
+</section>
+<section class="page" id="a-enums">
+<p class="eyebrow">Aprender · lição 8</p>
+<h1>Enums e match</h1>
+<p class="lead">Representar uma coisa que pode ser de vários tipos, e tratar todos eles.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>definir um <code>enum</code></li><li>abrir cada caso com <code>match</code></li><li>deixar a Ayize avisar quando falta um caso</li></ul></div>
+<h2 id="a-enums-um-de-varios">Um de vários</h2>
+<p>Um pagamento é em dinheiro, por cartão ou fiado. Nunca é dois ao mesmo tempo, e cada um traz dados diferentes:</p>
+<pre data-doc="corre"><code>enum Pagamento {
+    Dinheiro(int),
+    Cartao(string),
+    Fiado
+}
+
+print(Dinheiro(1000))
+print(Fiado)</code></pre>
+<pre class="out"><code class="text">Dinheiro(1000)
+Fiado</code></pre>
+<p>Cada linha do <code>enum</code> é uma <strong>variante</strong>. <code>Dinheiro</code> leva o valor da nota, <code>Cartao</code> leva o nome do banco e <code>Fiado</code> não leva nada.</p>
+<h2 id="a-enums-abrir-com-match">Abrir com match</h2>
+<pre data-file="pagar.az" data-doc="corre"><code>enum Pagamento {
+    Dinheiro(int),
+    Cartao(string),
+    Fiado
+}
+
+fn descreve(p: Pagamento) -&gt; string {
+    return match p {
+        Dinheiro(nota) =&gt; "pagou com uma nota de ${nota}"
+        Cartao(banco)  =&gt; "pagou com cartão do ${banco}"
+        Fiado          =&gt; "paga depois"
+    }
+}
+
+print(descreve(Dinheiro(1000)))
+print(descreve(Fiado))</code></pre>
+<pre class="out"><code class="text">pagou com uma nota de 1000
+paga depois</code></pre>
+<p><code>match</code> procura o ramo que corresponde. <code>Dinheiro(nota)</code> faz duas coisas: confirma que é a variante <code>Dinheiro</code> e dá o nome <code>nota</code> ao que ela traz.</p>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Esquecer uma variante</p>
+<pre data-file="pagar.az" data-doc="avisa" data-nota="dá um aviso"><code>enum Pagamento { Dinheiro(int), Cartao(string), Fiado }
+
+fn descreve(p: Pagamento) -&gt; string {
+    return match p {
+        Dinheiro(nota) =&gt; "nota de ${nota}"
+        Cartao(banco)  =&gt; "cartão do ${banco}"
+    }
+}
+
+print(descreve(Dinheiro(1000)))</code></pre>
+<pre class="out"><code class="text">  File "pagar.az", line 4
+        return match p {
+        ^^^^^^^^^^^^^^^^
+[W0025] warning: non-exhaustive match on enum `Pagamento`: not covered: Fiado (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)
+nota de 1000</code></pre>
+<p>O programa correu, mas o aviso <code>W0025</code> diz o que falta. É a melhor razão para usar um enum: quando juntares uma variante nova, a Ayize mostra-te todos os sítios a actualizar. O aviso só aparece quando ela sabe o tipo, por isso anota o parâmetro.</p>
+</div>
+<p><code>match</code> também serve para valores simples. <code>_</code> apanha tudo o resto:</p>
+<pre data-doc="corre"><code>let dia = 6
+let nome = match dia {
+    6 =&gt; "sábado"
+    7 =&gt; "domingo"
+    _ =&gt; "dia de semana"
+}
+print(nome)</code></pre>
+<pre class="out"><code class="text">sábado</code></pre>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="avisa" data-nota="dá um aviso"><code>let n = 5
+match n {
+    x =&gt; print("é ${x}")
+    5 =&gt; print("é cinco")
+}</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">[W0007] warning: unreachable match arm (a previous arm always matches)
+é 5</code></pre>
+<p>Um nome em minúsculas aceita qualquer valor, por isso o primeiro ramo ganha sempre. O aviso <code>W0007</code> diz que o segundo nunca corre. Os casos concretos vêm primeiro.</p>
+</details></div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>Formas</p>
+<p>Cria um enum <code>Forma</code> com <code>Quadrado(float)</code> e <code>Rectangulo(float, float)</code>, e uma função <code>area</code>. <code>area(Rectangulo(2.0, 3.5))</code> deve dar <code>7.0</code>.</p>
+<details><summary>Pista</summary>
+<p>O ramo do rectângulo dá nome aos dois lados: <code>Rectangulo(l, a) =&gt; l * a</code>.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>enum Forma {
+    Quadrado(float),
+    Rectangulo(float, float)
+}
+
+fn area(f: Forma) -&gt; float {
+    return match f {
+        Quadrado(l)      =&gt; l * l
+        Rectangulo(l, a) =&gt; l * a
+    }
+}
+
+print(area(Rectangulo(2.0, 3.5)))
+print(area(Quadrado(3.0)))</code></pre>
+<pre class="out"><code class="text">7.0
+9.0</code></pre>
+</details></div>
+<h2 id="a-enums-resumo">Em resumo</h2><ul class="recap"><li>um enum é um valor entre várias variantes</li><li><code>match</code> escolhe o ramo e dá nome aos dados</li><li>com o tipo anotado, a Ayize avisa quando falta uma variante</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-enums">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#enums">Enums e match</a></p>
+</section>
+<section class="page" id="a-erros">
+<p class="eyebrow">Aprender · lição 9</p>
+<h1>Quando algo falha</h1>
+<p class="lead">Tratar o que pode correr mal como mais um valor.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>reconhecer um <code>Result</code></li><li>tratá-lo com <code>match</code></li><li>passá-lo a quem chamou com <code>?</code></li></ul></div>
+<h2 id="a-erros-um-resultado-que-pode-falhar">Um resultado que pode falhar</h2>
+<p>Nem todo o texto é um número. <code>to_int</code> não pode prometer um inteiro, por isso devolve um <strong><code>Result</code></strong>: ou <code>Ok</code> com o valor, ou <code>Err</code> com o motivo.</p>
+<pre data-doc="corre"><code>print("12".to_int())
+print("doze".to_int())</code></pre>
+<pre class="out"><code class="text">Ok(12)
+Err(cannot parse `doze` as int)</code></pre>
+<p>Já conheces a ferramenta para abrir isto, porque <code>Result</code> se abre como um enum:</p>
+<pre data-doc="corre"><code>fn dobra(texto) {
+    match texto.to_int() {
+        Ok(n)  =&gt; print(n * 2)
+        Err(e) =&gt; print("não percebi: ${e}")
+    }
+}
+dobra("12")
+dobra("doze")</code></pre>
+<pre class="out"><code class="text">24
+não percebi: cannot parse `doze` as int</code></pre>
+<h2 id="a-erros-passar-o-problema-a-quem-chamou">Passar o problema a quem chamou</h2>
+<p>Muitas vezes, a função que encontra o erro não sabe o que fazer com ele. O <code>?</code> resolve isso: se for <code>Ok</code>, tira o valor de dentro; se for <code>Err</code>, sai da função e devolve esse erro.</p>
+<pre data-file="compra.az" data-doc="corre"><code>fn total(quilos, preco) {
+    let q = quilos.to_int()?
+    let p = preco.to_int()?
+    if q &lt;= 0 { return Err("quantidade inválida: ${q}") }
+    return Ok(q * p)
+}
+
+print(total("3", "500"))
+print(total("três", "500"))
+print(total("0", "500"))</code></pre>
+<pre class="out"><code class="text">Ok(1500)
+Err(cannot parse `três` as int)
+Err(quantidade inválida: 0)</code></pre>
+<p>Lê a função sem os <code>?</code>: é só a conta. O caminho do erro está lá, mas não atrapalha a leitura.</p>
+<h2 id="a-erros-um-valor-por-omissao">Um valor por omissão</h2>
+<p>Quando há uma alternativa razoável, usa <code>unwrap_or</code>:</p>
+<pre data-doc="corre"><code>let quilos = unwrap_or("".to_int(), 1)
+print(quilos)</code></pre>
+<pre class="out"><code class="text">1</code></pre>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Usar o Result como se fosse o valor</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = "3".to_int()
+print(quilos * 500)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    print(quilos * 500)
+    ^^^^^^^^^^^^^^^^^^^
+[E0510] invalid operation `*` between result and integer</code></pre>
+<p><code>quilos</code> não é <code>3</code>, é <code>Ok(3)</code>. Falta decidir o que acontece se falhar, e a Ayize obriga-te a decidir: <code>?</code>, <code>match</code> ou <code>unwrap_or</code>.</p>
+</div>
+<div class="box porque"><p class="box-t"><span>Porquê</span>Porque não há excepções</p>
+<p>Numa linguagem com excepções, qualquer linha pode saltar para outro sítio e nada no código o mostra. Aqui, o que pode falhar vê-se: devolve um <code>Result</code>, e o <code>?</code> marca o sítio exacto por onde o erro sai.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="corre"><code>fn le(texto) {
+    let n = texto.to_int()?
+    print("li ${n}")
+    return Ok(n)
+}
+print(is_ok(le("7")))
+print(is_ok(le("x")))</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">li 7
+true
+false</code></pre>
+<p>No segundo caso, o <code>?</code> sai da função antes do <code>print</code>. Por isso <code>li ...</code> só aparece uma vez.</p>
+</details></div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>Uma idade válida</p>
+<p>Escreve <code>idade(texto)</code>, que devolve <code>Ok</code> com o número se estiver entre 0 e 130, e <code>Err("idade impossível")</code> se não estiver. Texto que não é número também deve dar erro.</p>
+<details><summary>Pista</summary>
+<p>O <code>?</code> trata do texto inválido. Só tens de escrever a verificação dos limites.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>fn idade(texto) {
+    let n = texto.to_int()?
+    if n &lt; 0 || n &gt; 130 { return Err("idade impossível") }
+    return Ok(n)
+}
+print(idade("30"))
+print(idade("200"))
+print(is_err(idade("trinta")))</code></pre>
+<pre class="out"><code class="text">Ok(30)
+Err(idade impossível)
+true</code></pre>
+</details></div>
+<h2 id="a-erros-resumo">Em resumo</h2><ul class="recap"><li>o que pode falhar devolve <code>Ok(valor)</code> ou <code>Err(motivo)</code></li><li><code>?</code> tira o valor ou devolve o erro a quem chamou</li><li><code>unwrap_or</code> dá uma alternativa</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-erros">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#errors">Erros como valores</a> · <a href="#erros-explicados">Erros explicados</a></p>
+</section>
+<section class="page" id="a-tarefas">
+<p class="eyebrow">Aprender · lição 10</p>
+<h1>Várias coisas ao mesmo tempo</h1>
+<p class="lead">Lançar tarefas, esperar por elas e passar valores entre elas.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>lançar uma tarefa com <code>spawn</code></li><li>esperar pelo resultado</li><li>passar valores por um canal</li></ul></div>
+<h2 id="a-tarefas-lancar-e-esperar">Lançar e esperar</h2>
+<p>Enquanto uma encomenda viaja, não ficas parado à porta. <code>spawn</code> lança uma <strong>tarefa</strong> e o programa continua:</p>
+<pre data-file="encomenda.az" data-doc="corre"><code>import time
+
+fn encomenda(fruta) {
+    time.sleep(0.05)
+    return "chegou ${fruta}"
+}
+
+let a = spawn encomenda("manga")
+let b = spawn encomenda("banana")
+print("à espera")
+print(a.wait()?)
+print(b.wait()?)</code></pre>
+<pre class="out"><code class="text">à espera
+chegou manga
+chegou banana</code></pre>
+<p><code>wait</code> espera pelo fim e devolve um <code>Result</code>, porque a tarefa pode ter falhado. As duas esperas acontecem ao mesmo tempo: o programa demora o tempo de uma encomenda, não de duas.</p>
+<p><code>spawn</code> recebe sempre uma chamada a uma função com nome, definida fora de outras funções.</p>
+<h2 id="a-tarefas-conversar-por-um-canal">Conversar por um canal</h2>
+<p>Quando uma tarefa produz muitos valores, envia-os por um <strong>canal</strong>. <code>c &lt;- v</code> envia e <code>&lt;- c</code> recebe:</p>
+<pre data-file="canal.az" data-doc="corre"><code>fn colhe(c) {
+    for fruta in ["manga", "banana", "ananás"] {
+        c &lt;- fruta
+    }
+    close(c)
+}
+
+let c = chan(1)
+spawn colhe(c)
+for fruta in c {
+    print("recebi ${fruta}")
+}
+print("acabou")</code></pre>
+<pre class="out"><code class="text">recebi manga
+recebi banana
+recebi ananás
+acabou</code></pre>
+<p>O <code>for</code> recebe até o canal ser fechado. Quem envia é que o fecha, porque só ele sabe quando acabou.</p>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Esperar por alguém que nunca vem</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let c = chan()
+let v = &lt;- c
+print(v)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az"
+[E0576] E0576: the main task is blocked with no progress</code></pre>
+<p>Ninguém envia para <code>c</code>, por isso a espera seria eterna. A Ayize detecta que nada pode avançar e termina com <code>E0576</code>, em vez de ficar parada sem explicação. Também acontece quando te esqueces do <code>close</code>.</p>
+</div>
+<div class="box porque"><p class="box-t"><span>Porquê</span>Porque enviar em vez de partilhar</p>
+<p>Se duas tarefas mudarem a mesma variável, o resultado depende de quem chega primeiro. Um canal entrega cada valor a uma só tarefa, e a ordem fica escrita no programa. Por omissão, a Ayize corre as tarefas sempre pela mesma ordem, o que torna os enganos fáceis de repetir e de corrigir.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
+<pre data-doc="corre"><code>fn ola() { print("olá da tarefa") }
+
+let t = spawn ola()
+print("olá do programa")
+let _fim = t.wait()</code></pre>
+<details><summary>Ver a resposta</summary>
+<pre class="out"><code class="text">olá do programa
+olá da tarefa</code></pre>
+<p><code>spawn</code> marca a tarefa para correr, mas o programa continua até ter de esperar. É no <code>wait</code> que a tarefa tem a sua vez.</p>
+</details></div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>Soma em paralelo</p>
+<p>Escreve <code>quadrado(n)</code> e lança uma tarefa para cada número de <code>[1, 2, 3, 4]</code>. Espera por todas e mostra a soma: <code>30</code>.</p>
+<details><summary>Pista</summary>
+<p>Guarda as tarefas numa lista e depois percorre-a com <code>wait</code>. Lança todas antes de esperar pela primeira.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>fn quadrado(n) { return n * n }
+
+let tarefas = [spawn quadrado(n) for n in [1, 2, 3, 4]]
+let mut soma = 0
+for t in tarefas { soma += t.wait()? }
+print(soma)</code></pre>
+<pre class="out"><code class="text">30</code></pre>
+<p><code>[... for n in ...]</code> constrói uma lista com um elemento por cada volta.</p>
+</details></div>
+<h2 id="a-tarefas-resumo">Em resumo</h2><ul class="recap"><li><code>spawn</code> lança uma tarefa e <code>wait</code> espera pelo resultado</li><li>um canal passa valores de uma tarefa para outra</li><li>quem envia fecha o canal</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-tarefas">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#conc">Concorrência</a> · <a href="#parallel">parallel, para usar vários núcleos</a> · <a href="#task-mod">task</a></p>
+</section>
+<section class="page" id="a-projecto">
+<p class="eyebrow">Aprender · lição 11</p>
+<h1>Projecto: relatório de vendas</h1>
+<p class="lead">Juntar tudo num programa que lê um ficheiro, faz contas e tem testes.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>partir um problema em funções pequenas</li><li>ler um ficheiro CSV</li><li>escrever testes</li></ul></div>
+<h2 id="a-projecto-o-problema">O problema</h2>
+<p>A banca aponta as vendas num ficheiro e quer saber quanto rendeu cada fruta. Há sempre uma linha mal escrita, e o programa tem de dizer qual é em vez de dar um total errado.</p>
+<p>Um bom começo é escrever o plano em frases. Cada frase vira uma função:</p>
+<ul>
+<li>ler uma linha e calcular o seu valor, ou dizer o que está mal → <code>valor</code></li>
+<li>juntar os valores por fruta → <code>soma_por_fruta</code></li>
+<li>ler o ficheiro e mostrar o resultado → <code>main</code></li>
+</ul>
+<h2 id="a-projecto-o-programa">O programa</h2>
+<pre data-file="relatorio.az" data-doc="corre"><code>import csv
+import io
+
+/// Quilos vezes preço de uma linha do ficheiro.
+fn valor(linha) {
+    let kg = linha["kg"].to_int()?
+    let preco = linha["preco"].to_int()?
+    if kg &lt;= 0 { return Err("quilos inválidos: ${kg}") }
+    return Ok(kg * preco)
+}
+
+/// Total vendido de cada fruta. Pára na primeira linha errada.
+fn soma_por_fruta(linhas) {
+    let totais = {}
+    for linha in linhas {
+        let v = valor(linha)?
+        let fruta = linha["fruta"]
+        totais[fruta] = if fruta in totais { totais[fruta] + v } else { v }
+    }
+    return Ok(totais)
+}
+
+fn main() {
+    io.write("vendas.csv", "fruta,kg,preco\nmanga,3,500\nbanana,2,300\nmanga,1,500\n")?
+
+    let texto = io.read_to_string("vendas.csv")?
+    let linhas = csv.parse_with_header(texto)?
+    let totais = soma_por_fruta(linhas)?
+
+    for (fruta, total) in totais {
+        print("${fruta}: ${total}")
+    }
+}</code></pre>
+<pre class="out"><code class="text">manga: 2000
+banana: 600</code></pre>
+<p>Duas coisas novas. <code>import</code> traz um <a href="#stdlib">módulo da biblioteca</a>. E o programa começa em <code>main</code>, porque um ficheiro com várias funções lê-se melhor com um ponto de partida explícito. A primeira linha da <code>main</code> cria o ficheiro, para poderes correr o exemplo tal como está.</p>
+<p><code>csv.parse_with_header</code> dá um mapa por linha, com as colunas como chaves. É por isso que <code>linha["kg"]</code> funciona.</p>
+<h2 id="a-projecto-os-testes">Os testes</h2>
+<p>Como sabes que funciona? Escreve o que esperas e deixa o computador confirmar. Uma função cujo nome começa por <code>test_</code> é um teste:</p>
+<pre data-file="relatorio_test.az" data-doc="testa"><code>fn valor(linha) {
+    let kg = linha["kg"].to_int()?
+    let preco = linha["preco"].to_int()?
+    if kg &lt;= 0 { return Err("quilos inválidos: ${kg}") }
+    return Ok(kg * preco)
+}
+
+fn test_valor_normal() {
+    assert(valor({ "kg": "3", "preco": "500" })? == 1500, "3 kg a 500")
+}
+
+fn test_quilos_a_zero() {
+    assert(is_err(valor({ "kg": "0", "preco": "500" })), "zero quilos não é uma venda")
+}
+
+fn test_texto_em_vez_de_numero() {
+    assert(is_err(valor({ "kg": "três", "preco": "500" })), "três não é um número")
+}</code></pre>
+<pre class="out"><code class="text">✓      test_valor_normal
+✓      test_quilos_a_zero
+✓      test_texto_em_vez_de_numero
+
+3 test(s): 3 passed</code></pre>
+<pre><code class="shell">$ ayize test relatorio_test.az</code></pre>
+<p>Dois dos três testes são sobre o que corre mal. É aí que os programas costumam falhar, e só foi possível testá-los porque <code>valor</code> é uma função pequena que não lê ficheiros.</p>
+<div class="box ex"><p class="box-t"><span>Exercício</span>A melhor fruta</p>
+<p>Acrescenta uma função <code>melhor(totais)</code> que devolve o nome da fruta que mais rendeu. Com <code>{ "manga": 2000, "banana": 600 }</code> deve dar <code>manga</code>.</p>
+<details><summary>Pista</summary>
+<p>Percorre o mapa e guarda numa variável <code>mut</code> o nome e o valor da melhor até ao momento.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>fn melhor(totais) {
+    let mut nome = nil
+    let mut maximo = 0
+    for (fruta, total) in totais {
+        if total &gt; maximo {
+            nome = fruta
+            maximo = total
+        }
+    }
+    return nome
+}
+print(melhor({ "manga": 2000, "banana": 600 }))</code></pre>
+<pre class="out"><code class="text">manga</code></pre>
+<p>E se o mapa estiver vazio? Devolve <code>nil</code>. Escreve um teste para isso.</p>
+</details></div>
+<h2 id="a-projecto-para-onde-levar-isto">Para onde levar isto</h2>
+<p>Transforma o ficheiro num projecto com <a href="#first"><code>ayize new</code></a>, recebe o nome do ficheiro como <a href="#r-programas">argumento</a>, ou guarda os resultados em <a href="#sql">SQLite</a>.</p>
+<h2 id="a-projecto-resumo">Em resumo</h2><ul class="recap"><li>divide o problema em frases, e cada frase numa função</li><li>separa as contas da leitura de ficheiros, para as poderes testar</li><li>testa também o que corre mal</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-projecto">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#testing">Testes</a> · <a href="#csv">csv</a> · <a href="#r-ficheiros">Receitas</a></p>
+</section>
+<section class="page" id="a-modelo">
+<p class="eyebrow">Aprender · lição 12</p>
+<h1>O teu primeiro modelo</h1>
+<p class="lead">Ensinar um programa com exemplos, em vez de regras.</p>
+<div class="goal"><p>Nesta lição vais</p><ul><li>perceber o que é treinar</li><li>treinar um classificador com <code>train</code></li><li>medir o resultado sem te enganares a ti próprio</li></ul></div>
+<h2 id="a-modelo-exemplos-em-vez-de-regras">Exemplos em vez de regras</h2>
+<p>Até aqui, escreveste as regras. Um <strong>modelo</strong> faz o contrário: dás-lhe exemplos com a resposta certa e ele ajusta-se até acertar. É útil quando a regra é difícil de escrever, como reconhecer se uma mensagem é uma reclamação.</p>
+<p>Vamos usar um problema de propósito simples, para veres o mecanismo. Cada exemplo são três números, e a resposta é o primeiro:</p>
+<pre data-file="modelo.az" data-doc="corre"><code>import data
+import gpt
+
+fn main() {
+    let treino = data.dataset([
+        data.example(input: [0, 2, 2], label: 0),
+        data.example(input: [0, 3, 2], label: 0),
+        data.example(input: [1, 2, 2], label: 1),
+        data.example(input: [1, 3, 2], label: 1),
+    ])
+
+    let base = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16,
+                         hidden_dim: 32, heads: 2, layers: 1)
+    let modelo = base.classifier(num_classes: 2)
+
+    let r = train modelo { data: treino, epochs: 200, lr: 0.02 }
+    print("melhorou: ${r.final_loss &lt; r.first_loss}")
+    print("exactidão no treino: ${r.accuracy}")
+
+    print(infer modelo on [1, 3, 3])
+}</code></pre>
+<pre class="out"><code class="text">melhorou: true
+exactidão no treino: 1.0
+1</code></pre>
+<h2 id="a-modelo-o-que-aconteceu">O que aconteceu</h2>
+<ul>
+<li><strong><code>data.example</code></strong> junta uma entrada à resposta certa, a <em>etiqueta</em>.</li>
+<li><strong><code>gpt.model</code></strong> cria um modelo pequeno, cheio de números ao acaso. <code>vocab_size: 4</code> diz que as entradas usam os números de 0 a 3, e <code>seq_len: 3</code> que cada entrada tem três.</li>
+<li><strong><code>train</code></strong> mostra-lhe os exemplos 200 vezes (<code>epochs</code>). De cada vez, mede o erro (<code>loss</code>) e ajusta os números um pouco, para o reduzir. <code>lr</code> é o tamanho desse ajuste.</li>
+<li><strong><code>infer</code></strong> pede uma resposta para uma entrada nova.</li>
+</ul>
+<p><code>train</code> e <code>infer</code> são palavras da linguagem, não funções de uma biblioteca.</p>
+<div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O modelo acertou nos quatro exemplos. Podemos dizer que aprendeu a regra?</p>
+<p>Pensa antes de abrir.</p>
+<details><summary>Ver a resposta</summary>
+<p>Ainda não. Podia ter decorado as quatro respostas. Só se sabe com entradas que ele nunca viu: <code>[1, 3, 3]</code> não estava no treino, e uma resposta certa é um bom sinal. Um só exemplo continua a ser pouco.</p>
+</details></div>
+<h2 id="a-modelo-medir-a-serio">Medir a sério</h2>
+<p>Guarda exemplos que o modelo nunca vê durante o treino e mede com esses:</p>
+<pre data-file="medir.az" data-doc="corre"><code>import data
+import gpt
+
+fn main() {
+    // Todas as combinações: a resposta é o primeiro número.
+    let treino = []
+    let teste = []
+    for a in 0..2 {
+        for b in 0..4 {
+            for c in 0..4 {
+                let e = data.example(input: [a, b, c], label: a)
+                if (b + c) % 4 == 0 { teste.push(e) } else { treino.push(e) }
+            }
+        }
+    }
+    print("treino: ${treino.len()}, teste: ${teste.len()}")
+
+    let base = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16,
+                         hidden_dim: 32, heads: 2, layers: 1)
+    let modelo = base.classifier(num_classes: 2)
+    let _r = train modelo { data: data.dataset(treino), epochs: 100, lr: 0.02 }
+
+    let mut certas = 0
+    for a in 0..2 {
+        for b in 0..4 {
+            let c = (4 - b) % 4
+            let resposta = infer modelo on [a, b, c]
+            if resposta == a { certas += 1 }
+        }
+    }
+    print("certas no teste: ${certas} de ${teste.len()}")
+}</code></pre>
+<pre class="out"><code class="text">treino: 24, teste: 8
+certas no teste: 8 de 8</code></pre>
+<p>Guarda a resposta do <code>infer</code> numa variável antes de a comparares: tudo o que vem depois do <code>on</code> faz parte da entrada, incluindo um <code>== a</code>.</p>
+<p>A exactidão que interessa é a do teste. A do treino só diz que o modelo consegue memorizar.</p>
+<div class="box erro"><p class="box-t"><span>Erro comum</span>Avaliar com os exemplos do treino</p>
+<p>É o engano mais comum em aprendizagem automática, e nenhuma mensagem te avisa: o programa corre e o número é óptimo. Se um exemplo está nos dois lados, a medida já não vale nada.</p>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercício</span>Muda a regra</p>
+<p>Altera o primeiro programa para que a resposta seja o <strong>último</strong> número, com exemplos em que ele seja 0 ou 1. Confirma com uma entrada que não esteja no treino.</p>
+<details><summary>Pista</summary>
+<p>Só mudam os exemplos. O modelo, o <code>train</code> e o <code>infer</code> ficam iguais. É essa a ideia.</p>
+</details><details><summary>Solução</summary>
+<pre data-doc="corre"><code>import data
+import gpt
+
+fn main() {
+    let treino = data.dataset([
+        data.example(input: [2, 2, 0], label: 0),
+        data.example(input: [3, 2, 0], label: 0),
+        data.example(input: [2, 2, 1], label: 1),
+        data.example(input: [3, 2, 1], label: 1),
+    ])
+    let base = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16,
+                         hidden_dim: 32, heads: 2, layers: 1)
+    let modelo = base.classifier(num_classes: 2)
+    let _r = train modelo { data: treino, epochs: 200, lr: 0.02 }
+    print(infer modelo on [3, 3, 1])
+    print(infer modelo on [3, 3, 0])
+}</code></pre>
+<pre class="out"><code class="text">1
+0</code></pre>
+</details></div>
+<h2 id="a-modelo-acabaste-o-curso">Acabaste o curso</h2>
+<p>Já sabes ler e escrever programas em Ayize. O passo seguinte depende de ti:</p>
+<ul>
+<li>escrever programas úteis: as <a href="#r-ficheiros">Receitas</a></li>
+<li>conhecer a linguagem a fundo: o <a href="#vars">guia</a> e a <a href="#gramatica">gramática</a></li>
+<li>ir mais longe com modelos: <a href="#llm">Construir um LLM</a></li>
+</ul>
+<h2 id="a-modelo-resumo">Em resumo</h2><ul class="recap"><li>treinar é ajustar um modelo a exemplos com resposta</li><li><code>train</code> ajusta e <code>infer</code> pergunta</li><li>mede sempre com exemplos que o modelo não viu</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-modelo">Marcar como feita</button></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#ai-native">train, infer e embed</a> · <a href="#gpt">gpt</a> · <a href="#metrics">metrics</a></p>
+</section>
+<section class="page" id="r-ficheiros">
+<p class="eyebrow">Receitas</p>
+<h1>Ficheiros e dados</h1>
+<p class="lead">Soluções curtas para tarefas do dia-a-dia. Copia, corre e adapta.</p>
+<p>Cada receita é um programa completo. Os que lêem um ficheiro criam-no primeiro, para poderes corrê-los já.</p>
+<h2 id="r-ficheiros-ler-um-ficheiro-linha-a-linha">Ler um ficheiro linha a linha</h2>
+<pre data-doc="corre"><code>import io
+
+fn main() {
+    io.write("notas.txt", "primeira\nsegunda\n")?
+    for (i, linha) in io.read_lines("notas.txt")?.enumerate() {
+        print("${i + 1}: ${linha}")
+    }
+}</code></pre>
+<pre class="out"><code class="text">1: primeira
+2: segunda</code></pre>
+<p><code>read_lines</code> lê o ficheiro inteiro para a memória. Para dados tabulares maiores do que a memória, vê <a href="#data"><code>data.scan</code></a>.</p>
+<h2 id="r-ficheiros-continuar-quando-o-ficheiro-nao-existe">Continuar quando o ficheiro não existe</h2>
+<pre data-doc="corre"><code>import io
+
+fn main() {
+    let texto = match io.read_to_string("config.txt") {
+        Ok(t)  =&gt; t
+        Err(_) =&gt; "valores por omissão"
+    }
+    print(texto)
+}</code></pre>
+<pre class="out"><code class="text">valores por omissão</code></pre>
+<h2 id="r-ficheiros-somar-uma-coluna-de-um-csv">Somar uma coluna de um CSV</h2>
+<pre data-doc="corre"><code>import csv
+
+fn main() {
+    let linhas = csv.parse_with_header("fruta,kg\nmanga,3\nbanana,2\n")?
+    let mut total = 0
+    for l in linhas { total += l["kg"].to_int()? }
+    print(total)
+}</code></pre>
+<pre class="out"><code class="text">5</code></pre>
+<p>Num CSV todas as células são texto: converte as que são números. Para agrupar, juntar e filtrar tabelas, o <a href="#data"><code>Frame</code></a> faz mais com menos código.</p>
+<h2 id="r-ficheiros-ler-e-escrever-json">Ler e escrever JSON</h2>
+<pre data-doc="corre"><code>import json
+
+fn main() {
+    let d = json.parse("{\"nome\": \"Ana\", \"notas\": [14, 17]}")?
+    print(d["nome"], d["notas"].max())
+
+    d["aprovada"] = true
+    print(json.to_string(d))
+}</code></pre>
+<pre class="out"><code class="text">Ana 17
+{"nome":"Ana","notas":[14,17],"aprovada":true}</code></pre>
+<p><code>json.jq(d)</code> escreve o mesmo com linhas e espaços, para pessoas lerem.</p>
+<h2 id="r-ficheiros-ordenar-por-um-campo">Ordenar por um campo</h2>
+<pre data-doc="corre"><code>struct Fruta { nome: string, preco: int }
+
+let frutas = [
+    Fruta { nome: "manga", preco: 500 },
+    Fruta { nome: "banana", preco: 300 },
+    Fruta { nome: "ananás", preco: 800 },
+]
+let baratas = frutas.sort_by(fn(f) =&gt; f.preco)
+print(baratas.map(fn(f) =&gt; f.nome))
+
+let caras = frutas.sort_by(fn(f) =&gt; 0 - f.preco)
+print(caras[0].nome)</code></pre>
+<pre class="out"><code class="text">[banana, manga, ananás]
+ananás</code></pre>
+<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.</p>
+<h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Contar e ver os mais frequentes</h2>
+<pre data-doc="corre"><code>import collections
+
+let palavras = "a banca vende a manga e a banana".split(" ")
+print(collections.most_common(palavras, 1))</code></pre>
+<pre class="out"><code class="text">[(a, 3)]</code></pre>
+<h2 id="r-ficheiros-guardar-numa-base-de-dados">Guardar numa base de dados</h2>
+<pre data-doc="corre"><code>import sql
+
+fn main() {
+    sql.sqlite_exec("banca.db", "CREATE TABLE vendas (fruta TEXT, kg INTEGER)")?
+    let db = sql.sqlite("banca.db")?
+    db.exec("INSERT INTO vendas VALUES (?, ?)", ["manga", 3])?
+    print(db.query("SELECT fruta, kg FROM vendas WHERE kg &gt; ?", [1])?)
+    db.close()
+}</code></pre>
+<pre class="out"><code class="text">[{fruta: manga, kg: 3}]</code></pre>
+<p>Passa sempre os valores pela lista de parâmetros. Juntá-los ao texto do SQL com <code>${...}</code> abre a porta a injecção de SQL.</p>
+</section>
+<section class="page" id="r-programas">
+<p class="eyebrow">Receitas</p>
+<h1>Programas, tarefas e tempo</h1>
+<p class="lead">Argumentos, comandos, prazos e trabalho em paralelo.</p>
+<h2 id="r-programas-receber-argumentos">Receber argumentos</h2>
+<pre data-nota="src/main.az de um projecto"><code>import os
+
+fn main() {
+    let args = os.args()
+    let nome = if args.len() &gt; 1 { args[1] } else { "mundo" }
+    print("olá, ${nome}")
+}</code></pre>
+<p>O <code>ayize run</code> não passa argumentos ao programa. Constrói-o e corre-o directamente, dentro de um projecto criado com <a href="#first"><code>ayize new</code></a>:</p>
+<pre><code class="shell">$ ayize build
+$ ./build/saudar Ana
+olá, Ana</code></pre>
+<p><code>args[0]</code> é o caminho do programa, por isso os argumentos começam em <code>args[1]</code>.</p>
+<p>Para configurar sem construir, lê uma variável de ambiente com <code>os.env("NOME")</code>, que dá <code>nil</code> se ela não existir.</p>
+<h2 id="r-programas-correr-outro-programa">Correr outro programa</h2>
+<pre data-doc="corre"><code>import os
+
+fn main() {
+    let r = os.exec("echo", ["olá"])?
+    if r["ok"] { print(r["stdout"].trim()) } else { print("falhou: ${r["stderr"]}") }
+}</code></pre>
+<pre class="out"><code class="text">olá</code></pre>
+<p>O <code>?</code> trata de não conseguir lançar o programa. <code>r["ok"]</code> diz se ele terminou bem.</p>
+<h2 id="r-programas-medir-quanto-tempo-demora">Medir quanto tempo demora</h2>
+<pre data-doc="corre"><code>import time
+
+fn main() {
+    let relogio = time.Stopwatch.start()
+    time.sleep(0.02)
+    let ms = relogio.elapsed().millis()
+    print(ms &gt;= 20)
+}</code></pre>
+<pre class="out"><code class="text">true</code></pre>
+<h2 id="r-programas-desistir-ao-fim-de-um-prazo">Desistir ao fim de um prazo</h2>
+<pre data-doc="corre"><code>import time
+
+fn lento(c) {
+    time.sleep(2.0)
+    c &lt;- "resposta"
+}
+
+fn main() {
+    let c = chan(1)
+    spawn lento(c)
+    select {
+        case r = &lt;- c: print(r)
+        case &lt;- time.after(0.05): print("demorou demais")
+    }
+}</code></pre>
+<pre class="out"><code class="text">demorou demais</code></pre>
+<p><code>select</code> espera por vários canais e segue com o primeiro que tiver um valor.</p>
+<h2 id="r-programas-usar-todos-os-nucleos">Usar todos os núcleos</h2>
+<pre data-doc="corre"><code>import parallel
+
+fn pesado(n) {
+    let mut soma = 0
+    for i in 0..n { soma += i }
+    return soma
+}
+
+fn main() {
+    print(parallel.map([10, 100, 1000], pesado))
+}</code></pre>
+<pre class="out"><code class="text">[45, 4950, 499500]</code></pre>
+<p>Os resultados vêm pela ordem dos dados. Compensa quando cada elemento dá muito trabalho; para contas rápidas, um <code>map</code> normal é melhor.</p>
+<h2 id="r-programas-tentar-outra-vez">Tentar outra vez</h2>
+<pre data-doc="corre"><code>import retry
+
+fn pedido() { return Ok("feito") }
+
+fn main() {
+    print(retry.run(3, 100, pedido)?)
+}</code></pre>
+<pre class="out"><code class="text">feito</code></pre>
+<p>Faz até 3 tentativas. A espera começa em 100 ms e aumenta a cada falha. Só o deves usar em acções que se possam repetir sem estragos.</p>
+<h2 id="r-programas-libertar-um-recurso-aconteca-o-que-acontecer">Libertar um recurso, aconteça o que acontecer</h2>
+<pre data-doc="corre"><code>fn trabalha(falha) {
+    defer print("arrumado")
+    if falha { return Err("correu mal") }
+    return Ok("feito")
+}
+print(trabalha(false))
+print(trabalha(true))</code></pre>
+<pre class="out"><code class="text">arrumado
+Ok(feito)
+arrumado
+Err(correu mal)</code></pre>
+<p><code>defer</code> corre quando o bloco termina, também quando se sai por um erro.</p>
+<h2 id="r-programas-numeros-ao-acaso-mas-repetiveis">Números ao acaso, mas repetíveis</h2>
+<pre data-doc="corre"><code>import random
+
+fn main() {
+    let a = random.Rng(7)
+    let b = random.Rng(7)
+    print(a.range(0, 1000) == b.range(0, 1000))
+}</code></pre>
+<pre class="out"><code class="text">true</code></pre>
+<p>A mesma semente dá a mesma sequência. É o que permite repetir uma experiência e obter o mesmo resultado.</p>
+</section>
 <section class="page" id="vars">
 <p class="eyebrow">Linguagem</p>
 <h1>Variáveis</h1>
 <p class="lead"><code>let</code> declara, <code>let mut</code> deixa reatribuir. Um nome não declarado ou nunca usado é um erro.</p>
+<p class="see"><a href="#a-valores">Aprender passo a passo: lição 1</a> <a href="#gramatica-instrucoes">Regra exacta</a></p>
 
 <p><code>let</code> declara (imutável por omissão); <code>let mut</code> permite reatribuir.
 Reatribuir um nome não declarado é um <strong>erro</strong> (E0426), nunca um descuido silencioso.
@@ -449,7 +1875,7 @@ inc()
 inc()
 let xs = []
 xs.push(n)                     // muta a lista: `xs` não precisa de `mut`
-print(xs)                      // [2]</code></pre>
+print(xs)                      // =&gt; [2]</code></pre>
 <h2 id="extras">Destructuring</h2>
 <p>Desempacota um tuplo ou lista em vários nomes (a aridade tem de bater, senão E0552):</p>
 <pre><code>fn minmax(xs) { return (xs.min(), xs.max()) }
@@ -457,7 +1883,7 @@ print(xs)                      // [2]</code></pre>
 fn main() {
     let (lo, hi) = minmax([3, 1, 4])
     let (a, b, c) = [10, 20, 30]
-    print(lo, hi, a, b, c)                       // 1 4 10 20 30
+    print(lo, hi, a, b, c)                       // =&gt; 1 4 10 20 30
     for (k, v) in { "a": 1, "b": 2 } { print("${k}=${v}") }
 }</code></pre>
 </section>
@@ -466,6 +1892,7 @@ fn main() {
 <p class="eyebrow">Linguagem</p>
 <h1>Tipos</h1>
 <p class="lead">A Ayize tem um conjunto pequeno de tipos; tudo o resto compõe-se a partir destes.</p>
+<p class="see"><a href="#a-valores">Aprender passo a passo: lição 1</a> <a href="#gramatica-tipos">Regra exacta</a></p>
 
 <table>
   <tr><th>Tipo</th><th>Exemplos</th><th>Notas</th></tr>
@@ -486,7 +1913,7 @@ let s   = "Ana"            // string
 let xs  = [10, 20, 30]     // lista
 let par = (1, "um", true)  // tuplo
 let m   = { "a": 1, "b": 2 }  // mapa
-print(n, pi, ok, s, xs, par, m)</code></pre>
+print(n, pi, ok, s, xs, par, m)    // =&gt; 42 3.14159 true Ana [10, 20, 30] (1, um, true) {a: 1, b: 2}</code></pre>
 </section>
 
 <section class="page" id="strings">
@@ -494,18 +1921,19 @@ print(n, pi, ok, s, xs, par, m)</code></pre>
 <h1>Strings e interpolação</h1>
 <p class="lead">As strings suportam interpolação com <code>${expr}</code> (qualquer expressão) e um conjunto rico
 de métodos.</p>
+<p class="see"><a href="#a-valores">Aprender passo a passo: lição 1</a> <a href="#gramatica-elementos-lexicos">Regra exacta</a></p>
 
 <pre><code>let lang = "Ayize"
-print("olá, ${lang}!")                 // olá, Ayize!
-print("2 + 2 = ${2 + 2}")              // qualquer expressão dentro de ${}
+print("olá, ${lang}!")                 // =&gt; olá, Ayize!
+print("2 + 2 = ${2 + 2}")              // =&gt; 2 + 2 = 4  (qualquer expressão dentro de ${})
 
 let s = "  Ayize  ".trim().upper()     // "AYIZE"
-print(s.contains("YI"))                // true
-print("a,b,c".split(",").join("-"))    // "a-b-c"
-print("ayize"[0])                      // "a"  (índice por carácter)
-print(s)                               // AYIZE
+print(s.contains("YI"))                // =&gt; true
+print("a,b,c".split(",").join("-"))    // =&gt; a-b-c
+print("ayize"[0])                      // =&gt; a  (índice por carácter)
+print(s)                               // =&gt; AYIZE
 let n = unwrap_or("42".to_int(), 0)    // to_int/to_float devolvem Result
-print(n)                               // 42</code></pre>
+print(n)                               // =&gt; 42</code></pre>
 <p>Métodos: <code>upper</code>/<code>lower</code>/<code>trim</code>,
 <code>contains</code>/<code>starts_with</code>/<code>ends_with</code>, <code>replace</code>,
 <code>split</code>, <code>chars</code>, <code>repeat</code>, <code>slice</code>,
@@ -516,6 +1944,7 @@ print(n)                               // 42</code></pre>
 <p class="eyebrow">Linguagem</p>
 <h1>Operadores</h1>
 <p class="lead">Aritmética, comparação, pipeline e, para tensores, multiplicação de matrizes.</p>
+<p class="see"><a href="#a-decisoes">Aprender passo a passo: lição 2</a> <a href="#gramatica-precedencia">Regra exacta</a></p>
 
 <table>
   <tr><th>Grupo</th><th>Operadores</th></tr>
@@ -533,11 +1962,11 @@ print(n)                               // 42</code></pre>
 fn soma(xs) { return xs.sum() }
 
 fn main() {
-    print(2 ** 10)                  // 1024
-    print([1, 2, 3] |&gt; soma)        // 6: o mesmo que soma([1, 2, 3])
-    print(3 in [1, 2, 3])           // true
+    print(2 ** 10)                  // =&gt; 1024
+    print([1, 2, 3] |&gt; soma)        // =&gt; 6  o mesmo que soma([1, 2, 3])
+    print(3 in [1, 2, 3])           // =&gt; true
     let a = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
-    print((a @ a).to_list())        // [7.0, 10.0, 15.0, 22.0]
+    print((a @ a).to_list())        // =&gt; [7.0, 10.0, 15.0, 22.0]
 }</code></pre>
 </section>
 
@@ -545,6 +1974,7 @@ fn main() {
 <p class="eyebrow">Linguagem</p>
 <h1>Controlo de fluxo</h1>
 <p class="lead"><code>if</code>, <code>match</code>, <code>for</code>, <code>while</code> e <code>loop</code>. Os dois primeiros também dão um valor.</p>
+<p class="see"><a href="#a-decisoes">Aprender passo a passo: lição 2</a> <a href="#gramatica-instrucoes">Regra exacta</a></p>
 
 <pre><code>let n = 3
 let xs = [10, 20]
@@ -555,7 +1985,7 @@ if n &lt; 0 {
 } else if n == 0 {
     print("zero")
 } else {
-    print("pos")
+    print("pos")     // =&gt; pos
 }
 
 for x in xs { print(x) }                  // itera uma lista
@@ -581,10 +2011,10 @@ fn main() {
     }
 
     let sinal = if n &gt; 0 { "pos" } else { "neg" }   // como expressão
-    print(sinal)
+    print(sinal)               // =&gt; pos
 
     if let v = talvez(true) {          // desempacota um opcional (?T) com segurança
-        print("tinha ${v}")
+        print("tinha ${v}")    // =&gt; tinha 7
     }
 }</code></pre>
 </section>
@@ -594,11 +2024,12 @@ fn main() {
 <h1>Funções e closures</h1>
 <p class="lead">As funções declaram-se com <code>fn</code>. As anotações de tipo são opcionais (tipagem gradual);
 se declaras o tipo de retorno, todos os caminhos têm de retornar (E0317).</p>
+<p class="see"><a href="#a-funcoes">Aprender passo a passo: lição 4</a> <a href="#gramatica-programa-e-declaracoes">Regra exacta</a></p>
 
 <pre><code>fn soma(a, b) { return a + b }
 fn dobro(n: int) -&gt; int { return n * 2 }
 
-print(soma(2, 3), dobro(4))       // 5 8</code></pre>
+print(soma(2, 3), dobro(4))       // =&gt; 5 8</code></pre>
 <p>As funções anónimas (<em>closures</em>) são valores de primeira classe: capturam o ambiente,
 podem ser passadas, devolvidas e guardadas. Forma concisa <code>fn(x) =&gt; expr</code> ou com
 bloco <code>fn(x) { ... }</code>.</p>
@@ -609,27 +2040,29 @@ um <code>if</code>/<code>match</code> usado como expressão, cujo valor é a úl
 <pre><code>let dobro = fn(x) =&gt; x * 2              // forma concisa: devolve x * 2
 let triplo = fn(x) { return x * 3 }     // bloco: return explícito
 let sinal = fn(n) { return if n &lt; 0 { "neg" } else { "pos" } }  // ramos = valores
-print(dobro(2))                        // 4
-print(triplo(2))                       // 6
-print(sinal(-1))                       // neg</code></pre>
+print(dobro(2))                        // =&gt; 4
+print(triplo(2))                       // =&gt; 6
+print(sinal(-1))                       // =&gt; neg</code></pre>
 <pre><code>let base = 100
 let mais = fn(x) =&gt; x + base          // captura `base`
-print(mais(5))                         // 105
+print(mais(5))                         // =&gt; 105
 
 let r = [1, 2, 3, 4, 5, 6]
     .filter(fn(x) =&gt; x % 2 == 0)       // [2, 4, 6]
     .map(fn(x) =&gt; x * x)               // [4, 16, 36]
     .sum()                             // 56
-print(r)
+print(r)    // =&gt; 56
 
 // uma função pode fabricar funções especializadas
 fn vezes(n) { return fn(x) =&gt; x * n }
 let triplo = vezes(3)
-print(triplo(10))                      // 30</code></pre>
+print(triplo(10))                      // =&gt; 30</code></pre>
 <p>Os métodos de lista (<code>map</code>, <code>filter</code>, <code>reduce</code>…) são <em>eager</em>: cada um
 devolve uma lista nova. Quando a fonte é grande ou infinita, ou se quer parar cedo, há os iteradores
 <strong>preguiçosos</strong> do módulo <a href="#iter"><code>iter</code></a>. Para fabricar funções a partir de outras,
-há <a href="#iter"><code>func.compose</code> e <code>func.partial</code></a>.</p>
+há <a href="#iter"><code>func.compose</code> e <code>func.partial</code></a>. <code>any(f)</code> e <code>all(f)</code> dizem se
+algum elemento, ou todos, passam em <code>f</code>, e param no primeiro que decide a resposta. Sem função, servem
+para listas de booleanos: <code>[true, false].any()</code>.</p>
 <pre><code>import iter
 import func
 
@@ -638,17 +2071,18 @@ let primeiros = iter.count(1)            // 1, 2, 3, … sem fim
     .filter(fn(n) =&gt; n % 3 == 1)
     .take(4)
     .collect()
-print(primeiros)                         // [1, 4, 16, 25]
+print(primeiros)                         // =&gt; [1, 4, 16, 25]
 
 let dobro_mais_um = func.compose(fn(x) =&gt; x + 1, fn(x) =&gt; x * 2)
-print(dobro_mais_um(5))                  // 11
-print([1, 2, 3].map(func.partial(fn(a, b) =&gt; a * b, 10)))   // [10, 20, 30]</code></pre>
+print(dobro_mais_um(5))                  // =&gt; 11
+print([1, 2, 3].map(func.partial(fn(a, b) =&gt; a * b, 10)))   // =&gt; [10, 20, 30]</code></pre>
 </section>
 
 <section class="page" id="structs">
 <p class="eyebrow">Linguagem</p>
 <h1>Structs e métodos</h1>
 <p class="lead">Os dados vivem no <code>struct</code>, os métodos no <code>impl</code>, e um <code>contract</code> diz o que um tipo sabe fazer.</p>
+<p class="see"><a href="#a-structs">Aprender passo a passo: lição 7</a> <a href="#gramatica-programa-e-declaracoes">Regra exacta</a></p>
 
 <p>Um <code>struct</code> agrupa os campos (dados puros); os métodos chegam por um bloco
 <code>impl</code> separado. O primeiro parâmetro <code>self</code> dá acesso à instância. Um
@@ -688,8 +2122,8 @@ impl Forma for Circulo {
 
 fn main() {
     let a = Conta { dono: "Ana", saldo: 100 }
-    print(a.deposita(50))               // 150
-    print(Circulo { r: 2.0 }.area())    // 12.566...
+    print(a.deposita(50))               // =&gt; 150
+    print(Circulo { r: 2.0 }.area())    // =&gt; 12.56636
 }</code></pre>
 
 <h2 id="property">Propriedades: <code>@property</code> e <code>@setter</code></h2>
@@ -727,11 +2161,11 @@ impl Temperatura {
 
 fn main() {
     let t = Temperatura { celsius: 25.0 }
-    print(t.fahrenheit)                      // 77.0
+    print(t.fahrenheit)                      // =&gt; 77.0
     t.fahrenheit = 212.0
-    print(t.celsius)                         // 100.0
-    print(t)                                 // Temperatura { celsius: 100.0 }
-    print(reflect(Temperatura).properties)   // [fahrenheit]
+    print(t.celsius)                         // =&gt; 100.0
+    print(t)                                 // =&gt; Temperatura { celsius: 100.0 }
+    print(reflect(Temperatura).properties)   // =&gt; [fahrenheit]
 }</code></pre>
 </section>
 
@@ -740,6 +2174,7 @@ fn main() {
 <h1>Enums e pattern matching</h1>
 <p class="lead">Um <code>enum</code> é um tipo cujo valor é <strong>uma de várias variantes</strong>, cada uma com
 (ou sem) campos. As variantes constroem-se pelo nome e destruturam-se com <code>match</code>.</p>
+<p class="see"><a href="#a-enums">Aprender passo a passo: lição 8</a> <a href="#gramatica-instrucoes">Regra exacta</a></p>
 
 <pre><code>enum Shape {
     Circle(float),
@@ -755,7 +2190,7 @@ fn area(s) {
     }
 }
 
-print(area(Rect(2.0, 3.0)))                // 6.0</code></pre>
+print(area(Rect(2.0, 3.0)))                // =&gt; 6.0</code></pre>
 <p>Convenção: variantes são <strong>PascalCase</strong>; um nome snake_case num padrão é uma ligação.
 Sem braço a casar (e sem <code>_</code>) é erro E0547 — nunca um resultado errado em silêncio.</p>
 <h2 id="match-exaustivo">Exaustividade verificada antes de correr</h2>
@@ -783,7 +2218,7 @@ fn area(s: Shape) -&gt; float {          // alvo conhecido: braços verificados
 }
 
 fn main() {
-    print(area(Rect(2.0, 3.0)))       // 6.0
+    print(area(Rect(2.0, 3.0)))       // =&gt; 6.0
 }</code></pre>
 <p>Sem o braço <code>Empty</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
 <pre><code class="shell">$ ayize check shape.az
@@ -822,9 +2257,9 @@ impl Caixa&lt;T&gt; {
 }
 
 fn main() {
-    print(par(1, 2), par("a", "b"))                       // [1, 2] [a, b]
-    print(mostra_todos([Ponto { x: 1, y: 2 }]))          // (1, 2)
-    print(Caixa { valor: 10 }.get())                     // 10
+    print(par(1, 2), par("a", "b"))                       // =&gt; [1, 2] [a, b]
+    print(mostra_todos([Ponto { x: 1, y: 2 }]))          // =&gt; (1, 2)
+    print(Caixa { valor: 10 }.get())                     // =&gt; 10
 }</code></pre>
 <p><strong>O que é verificado, e quando.</strong> Os genéricos são <em>apagados</em>: o interpretador
 não gera uma cópia por tipo. Em runtime, uma anotação <code>x: T</code> sem bound aceita qualquer
@@ -866,8 +2301,8 @@ fn area(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3, 5]) -&gt; tensor&lt;
 }
 
 fn main() {
-    print(dobro(21))                                                    // 42
-    print(area(linalg.ones([2, 3]), linalg.ones([3, 5])).shape())       // [2, 5]
+    print(dobro(21))                                                    // =&gt; 42
+    print(area(linalg.ones([2, 3]), linalg.ones([3, 5])).shape())       // =&gt; [2, 5]
 }</code></pre>
 <p>Nos operadores elemento-a-elemento (<code>+ - * /</code>) as formas anotadas
 <strong>difundem estaticamente</strong> com as mesmas regras NumPy do runtime: alinham à direita,
@@ -887,7 +2322,7 @@ fn sub_bias(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3]) -&gt; tensor&lt
 }
 
 fn main() {
-    print(sub_bias(linalg.ones([2, 3]), linalg.ones([3])).shape())      // [2, 3]
+    print(sub_bias(linalg.ones([2, 3]), linalg.ones([3])).shape())      // =&gt; [2, 3]
 }</code></pre>
 <h2 id="tipos-locais">Propagação local de tipos</h2>
 <p>Um <code>let x = e</code> (ou <code>let mut</code>) sem anotação fica com o tipo de <code>e</code>
@@ -918,10 +2353,10 @@ fn main() {
     let p = Ponto { x: 3, y: 4 }
     let d = dobro(a)           // int: retorno anotado
     let custo = a * 0.5        // float: int ⊗ float alarga
-    print(d, custo, p.x, a == "1")
+    print(d, custo, p.x, a == "1")    // =&gt; 2 0.5 3 false
     let mut estado: dyn = 0    // muda de tipo de propósito: dyn, sem aviso
     estado = "pronto"
-    print(estado)
+    print(estado)                     // =&gt; pronto
 }</code></pre>
 <p>Sem o <code>: dyn</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
 <pre><code class="shell">$ ayize check estado.az
@@ -944,16 +2379,22 @@ tipo do objecto; um <code>struct</code> com o mesmo nome declarado no módulo te
 <code>tensor&lt;T&gt;[…]</code> aceita um <code>Tensor</code> ou um <code>Var</code>, e a forma e o dtype
 continuam a ser verificados só na análise estática. Limites: <code>map</code>, tuplos e
 <code>Result&lt;…&gt;</code> verificam só a forma exterior, e <code>chan&lt;T&gt;</code> só que é um canal.</p>
-<pre data-nota="acaba em erro de propósito"><code>fn soma(xs: [int]) -&gt; int {
+<pre data-doc="falha" data-nota="acaba em erro de propósito"><code>fn soma(xs: [int]) -&gt; int {
     let mut t = 0
     for x in xs { t += x }
     return t
 }
 
 fn main() {
-    print(soma([1, 2, 3]))      // 6
-    print(soma([1, "dois"]))    // E0554: expects [int], got list whose element [1] is string
+    print(soma([1, 2, 3]))
+    print(soma([1, "dois"]))
 }</code></pre>
+<pre class="out bad"><code class="text">6
+Traceback (most recent call last):
+  File "exemplo.az", line 9, in main
+        print(soma([1, "dois"]))
+        ^^^^^^^^^^^^^^^^^^^^^^^^
+[E0554] `soma`: parameter `xs` expects [int], got list whose element [1] is string</code></pre>
 <pre><code>contract Area { fn area(self) -&gt; int }
 struct Rect { w: int  h: int }
 impl Area for Rect { fn area(self) -&gt; int { return self.w * self.h } }
@@ -963,9 +2404,9 @@ fn media(a: float, b: float) -&gt; float { return (a + b) / 2.0 }
 fn talvez(n: int) -&gt; ?int { if n &gt; 0 { return n } return nil }
 
 fn main() {
-    print(total(Rect { w: 6, h: 7 }))   // 42
-    print(media(1, 2))                  // 1.5 — int alarga para float
-    print(talvez(0))                    // nil — `?int` aceita nil
+    print(total(Rect { w: 6, h: 7 }))   // =&gt; 42
+    print(media(1, 2))                  // =&gt; 1.5  — int alarga para float
+    print(talvez(0))                    // =&gt; nil  — `?int` aceita nil
 }</code></pre>
 <p class="note">Regras: <code>int</code> alarga para <code>float</code>; <code>?T</code> aceita
 <code>nil</code>; um <code>contract</code> aceita qualquer valor que o implemente. Nomes de tipo que não são primitivos nem tipos, contratos ou
@@ -978,6 +2419,7 @@ enums declarados não são verificados.</p>
 <p class="lead">Não há excepções. Um <code>Result</code> é <code>Ok(v)</code> ou <code>Err(e)</code>. O operador
 sufixo <code>?</code> desempacota um <code>Ok</code> ou <strong>propaga</strong> o <code>Err</code>
 para o chamador.</p>
+<p class="see"><a href="#a-erros">Aprender passo a passo: lição 9</a> <a href="#semantica-dois-tipos-de-falha">Regra exacta</a></p>
 
 <pre><code>fn parse_porta(s) {
     let n = s.to_int()?                // se Err, propaga já para o chamador
@@ -1033,10 +2475,10 @@ fn quarto(n: int) -&gt; Result&lt;int, string&gt; {
 }
 
 fn main() {
-    print(Circulo(2), quarto(8))      // Circulo(2) Ok(2): um int serve um float
+    print(Circulo(2), quarto(8))      // =&gt; Circulo(2) Ok(2)  um int serve um float
     let mut talvez: ?int = nil        // nil só num opcional
     talvez = 5
-    print(talvez)
+    print(talvez)    // =&gt; 5
 }</code></pre>
 </section>
 
@@ -1044,6 +2486,7 @@ fn main() {
 <p class="eyebrow">Linguagem</p>
 <h1>Concorrência</h1>
 <p class="lead">Tarefas leves que comunicam por canais, como no Go. Por omissão, a ordem é sempre a mesma.</p>
+<p class="see"><a href="#a-tarefas">Aprender passo a passo: lição 10</a> <a href="#semantica-tarefas">Regra exacta</a></p>
 
 <p>A Ayize tem concorrência <strong>CSP</strong> (estilo Go) com um escalonador
 <strong>cooperativo e determinista</strong>. Pelos canais viajam <strong>dados</strong>, não memória
@@ -1070,7 +2513,7 @@ fn main() {
     spawn produtor(c, 5)
     let mut soma = 0
     for v in c { soma += v }       // stream até fechar
-    print(soma)                     // 30
+    print(soma)                     // =&gt; 30
 }</code></pre>
 <h2 id="spawn-task">Esperar pelo resultado</h2>
 <p><code>let t = spawn f(x)</code> guarda a tarefa.
@@ -1087,9 +2530,9 @@ fn soma() {
     return Ok(a.wait()? + b.wait()?)
 }
 fn main() {
-    print(soma())                   // Ok(30)
+    print(soma())                   // =&gt; Ok(30)
     let t = spawn busca(-2)
-    print(t.wait())                 // Err(negativo: -2)
+    print(t.wait())                 // =&gt; Err(negativo: -2)
 }</code></pre>
 <p>O resultado é copiado, como uma mensagem num canal, e a <code>Task</code> não atravessa canais nem
 <code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa cala o erro da
@@ -1124,7 +2567,7 @@ fn main() {
     }))                                   // Err(sem rede)
 
     // desiste ao fim de 50 ms
-    print(task.scope(fn(s) => s.spawn(busca, "lenta", 60.0).wait()?, timeout: 0.05))
+    print(task.scope(fn(s) => s.spawn(busca, "lenta", 60.0).wait()?, timeout: 0.05)) // =&gt; Err(E0587: deadline exceeded)
                                           // Err(E0587: deadline exceeded)
 }</code></pre>
 <p>Se nada falhar, o resultado é o do bloco: <code>Ok(valor)</code>, ou o <code>Result</code> que ele devolver. Um
@@ -1157,7 +2600,7 @@ fn main() {
         })
         print(r.is_ok())                  // true, false (divisão por zero), true
     }
-    print(estado["n"])                    // 5
+    print(estado["n"])                    // =&gt; 5
 }</code></pre>
 <p>O resultado e o texto do erro são os do <code>t.wait()</code>. <strong>Nada é desfeito:</strong> o que a função
 mudou antes do erro fica mudado. Uma paragem (<code>t.cancel()</code>, ou o prazo de um
@@ -1305,7 +2748,7 @@ fn main() {
     let ts = [0, 1, 2, 3].map(fn(k) =&gt; spawn conta(k * 250000, (k + 1) * 250000))
     let mut total = 0
     for t in ts { total = total + t.wait()? }
-    print(total)                       // 142857
+    print(total)                       // =&gt; 142857
 }</code></pre>
 <ul>
   <li><strong>Compensa</strong> quando as tarefas fazem contas. Um pipeline de quatro estágios fica umas três
@@ -1333,7 +2776,7 @@ devolve o valor sem o <code>Ok</code>, e propaga o erro. A comunicação faz-se 
 fn main() {
     let a = spawn go fib(30)        // corre em paralelo...
     let b = spawn go fib(31)        // ...com esta
-    print(a.wait() + b.wait())      // 832040 + 1346269
+    print(a.wait() + b.wait())      // =&gt; 2178309  (832040 + 1346269)
 }</code></pre>
 <p class="note">O <code>chan</code> é cooperativo e, por omissão, determinista (uma tarefa de cada vez, reprodutível);
 a <code>queue</code> de <code>spawn go</code> é paralelismo real M:N. Só dados (não closures/structs)
@@ -1372,6 +2815,7 @@ fn main() {
 <p class="eyebrow">IA na linguagem</p>
 <h1>Expressões AI-native</h1>
 <p class="lead"><code>train</code>, <code>finetune</code>, <code>infer</code> e <code>embed</code> fazem parte da gramática.</p>
+<p class="see"><a href="#a-modelo">Aprender passo a passo: lição 12</a> <a href="#gramatica-expressoes">Regra exacta</a></p>
 
 <p>
   Ayize trata a IA como um conceito de primeira classe — tal como o SQL tem
@@ -1408,7 +2852,7 @@ fn main() {
         lr:     0.02
     }
 
-    print("accuracy = ${result.accuracy}")   // 1
+    print("accuracy = ${result.accuracy}")   // =&gt; accuracy = 1.0
     print("loss     = ${result.loss}")
     print("epochs   = ${result.epochs}")
 }</code></pre>
@@ -1474,12 +2918,12 @@ fn main() {
                          hidden_dim: 32, heads: 2, layers: 2)
     let emb  = base.embedder()
     let vec  = embed emb on tok.encode("ayize ")   // → List[Float]
-    print(len(vec))                                // 16  (dimensão do modelo)
+    print(len(vec))                                // =&gt; 16  (dimensão do modelo)
 
     // embeddings em lote, para indexar num KnowledgeBase (RAG)
     let docs = ["ayize", "ai-native"]
     let vecs = docs.map(fn(d) =&gt; embed emb on tok.encode(d))
-    print(vecs.len())    // 2
+    print(vecs.len())    // =&gt; 2
 }</code></pre>
 
 <h2 id="ai-native-named-arguments-aep-0026">Named arguments (AEP-0026)</h2>
@@ -1494,7 +2938,7 @@ fn main() {
     // auto-documentado
     let b = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16,
                       hidden_dim: 32, heads: 2, layers: 2)
-    print(a.n_layers(), b.n_layers())                       // 2 2
+    print(a.n_layers(), b.n_layers())                       // =&gt; 2 2
 
     // misto: posicionais primeiro, nomeados depois
     print(b.generator().generate([0, 1], max_tokens: 1, temperature: 0.0).length)
@@ -1507,7 +2951,7 @@ função ou método; a construção de types/structs usa o literal <code>Nome { 
 
 fn main() {
     let conta = Conta { saldo: 100, dono: "Ana" }   // a ordem dos campos é livre
-    print(conta.dono)                               // Ana
+    print(conta.dono)                               // =&gt; Ana
 }</code></pre>
 
 <h2 id="ai-native-cabecas-de-tarefa-e-o-dataset-semantico">Cabeças de tarefa e o dataset semântico</h2>
@@ -1520,9 +2964,9 @@ fn main() {
     let clf = base.classifier(num_classes: 3)   // classificação
     let gen = base.generator()                  // geração de texto
     let emb = base.embedder()                   // embeddings
-    print(infer clf on [1, 2])                  // 0, 1 ou 2 (o modelo ainda não foi treinado)
-    print(len(infer gen on [1, 2]) &gt; 0)         // true
-    print(len(embed emb on [1, 2]))             // 32
+    print(infer clf on [1, 2])                  // =&gt; 0  1 ou 2 (o modelo ainda não foi treinado)
+    print(len(infer gen on [1, 2]) &gt; 0)         // =&gt; true
+    print(len(embed emb on [1, 2]))             // =&gt; 32
 }</code></pre>
 <p><code>data.dataset([...])</code> e <code>data.example(input:, label:)</code> são abstrações
 semânticas sobre listas — indicam que os dados são para treino supervisionado.
@@ -1551,7 +2995,7 @@ fn main() {
     let clf = base.classifier(num_classes: 2)
 
     let result = train clf { data: ds, epochs: 400, lr: 0.02 }
-    print("accuracy = ${result.accuracy}")     // 1
+    print("accuracy = ${result.accuracy}")     // =&gt; accuracy = 1.0
     print("loss     = ${result.loss}")
 
     let p0 = infer clf on [0, 3, 2]            // → 0
@@ -1559,10 +3003,10 @@ fn main() {
     print("infer [0,3,2] → ${p0} ; infer [1,2,2] → ${p1}")
 
     let inputs = [[0, 2, 2], [0, 3, 2], [1, 2, 2], [1, 3, 2]]
-    print("lote = ${inputs.map(fn(x) =&gt; infer clf on x)}")   // [0, 0, 1, 1]
+    print("lote = ${inputs.map(fn(x) =&gt; infer clf on x)}")   // =&gt; lote = [0, 0, 1, 1]
 }</code></pre>
 <pre><code class="shell">$ ayize run ai_native.az
-accuracy = 1
+accuracy = 1.0
 loss     = 0.0001...
 infer [0,3,2] → 0 ; infer [1,2,2] → 1
 lote = [0, 0, 1, 1]</code></pre>
@@ -1666,8 +3110,8 @@ impl Trainable for GPTClassifier {
 fn main() {
     // constrói directamente pelo nome dos campos (sem `new` manual)
     let clf = GPTClassifier { config: "gpt", num_classes: 3 }
-    print(clf.train("my_dataset"))    // "trained on my_dataset"
-    print(clf.predict([1, 2, 3]))     // 1
+    print(clf.train("my_dataset"))    // =&gt; trained on my_dataset
+    print(clf.predict([1, 2, 3]))     // =&gt; 1
 }</code></pre>
 
 <h2 id="model-decl">model — configuração AI declarativa</h2>
@@ -1681,8 +3125,8 @@ com <code>Nome.campo</code>). <strong>Hoje é só isso</strong>: não gera <code
 }
 
 fn main() {
-    print(GPT.vocab_size)    // 50000
-    print(GPT.layers)        // 32
+    print(GPT.vocab_size)    // =&gt; 50000
+    print(GPT.layers)        // =&gt; 32
 }</code></pre>
 
 <h2 id="graph-decl">graph — <span class="dep">deprecado</span> (v0.4 → removido v0.5)</h2>
@@ -1690,14 +3134,25 @@ fn main() {
 <strong>Deprecado (<a href="#W0022"><code>W0022</code></a>):</strong> o <code>graph</code> avalia
 para um struct inerte e <em>descarta os args dos nós</em> — não constrói nada real.
 Compõe pipelines com o operador <code>|&gt;</code>, que executa de facto:
-<pre data-nota="fragmento"><code>let saida = entrada |&gt; embedding |&gt; transformer |&gt; norm</code></pre></div>
+<pre><code>fn duplica(xs) { return xs.map(fn(x) =&gt; x * 2) }
+fn soma(xs) { return xs.sum() }
+
+print([1, 2, 3] |&gt; duplica |&gt; soma)    // =&gt; 12</code></pre></div>
 
 <h2 id="dataset-decl">dataset + checkpoint — <span class="dep">deprecados</span> (v0.4 → removidos v0.5)</h2>
 <div class="note warn">
 <strong>Deprecados (<a href="#W0022"><code>W0022</code></a>):</strong> os construtos
 <code>dataset</code> e <code>checkpoint</code> duplicam funções reais da stdlib. Usa-as directamente:
-<pre data-nota="fragmento"><code>let ds = data.dataset([data.example(input: [1, 2], label: 0)])
-checkpoint.save(model, "./checkpoints/gpt.safetensors")?</code></pre></div>
+<pre><code>import checkpoint
+import data
+import gpt
+
+fn main() {
+    let ds = data.dataset([data.example(input: [1, 2], label: 0)])
+    let modelo = gpt.new(4, 16, 8, 32, 2, 5)
+    checkpoint.save(modelo, "gpt.safetensors")?
+    print(ds)                          // =&gt; &lt;Dataset&gt;
+}</code></pre></div>
 
 <h2 id="annotations">@annotations — macros semânticas</h2>
 <pre><code>@model
@@ -1714,7 +3169,7 @@ model GPT {
 }
 
 fn main() {
-    print(GPT.layers)      // 32
+    print(GPT.layers)      // =&gt; 32
 }</code></pre>
 <p>As anotações são <strong>metadados</strong>: ficam preservadas na AST e acessíveis às
 ferramentas, mas não geram código. Qualquer geração automática futura (train/predict, data-parallel)
@@ -1772,6 +3227,7 @@ cmp a b    # sem saída: são iguais</code></pre>
 <p class="eyebrow">Ferramentas</p>
 <h1>Testes</h1>
 <p class="lead">Uma função <code>test_*</code> com um <code>assert</code> já é um teste.</p>
+<p class="see"><a href="#a-projecto">Aprender passo a passo: lição 11</a></p>
 
 <p>Funções chamadas <code>test_*</code> com <code>assert</code> correm via <code>ayize test</code>:</p>
 <pre data-file="mytests.az" data-nota="corre com ayize test"><code>fn dobro(n) { return n * 2 }
@@ -1790,10 +3246,13 @@ fn test_dobro() {
 <code>test.after_each</code> e <code>fuzz.run</code>, para a <code>main</code> do ficheiro de
 testes e para as funções <code>bench_*</code> do <code>ayize bench</code>. Para testar que uma
 função devolve um erro, guarda o resultado sem <code>?</code>:</p>
-<pre data-nota="corre com ayize test"><code>fn test_entrada_invalida() {
+<pre data-doc="testa" data-nota="corre com ayize test"><code>fn test_entrada_invalida() {
     let r = "abc".to_int()
     assert(is_err(r), "abc não é um inteiro")
 }</code></pre>
+<pre class="out"><code class="text">✓      test_entrada_invalida
+
+1 test(s): 1 passed</code></pre>
 <h2 id="test-tarefas">Testes com tarefas</h2>
 <p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
 <code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
@@ -1801,7 +3260,7 @@ tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED
 que falha conta como falha (<code>E0583</code>), e um erro da própria <code>main</code> também
 aparece no relatório, como <code>main()</code>. Os testes de uma tarefa que ainda não correu quando
 a <code>main</code> termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
-<pre data-nota="corre com ayize test"><code>import test
+<pre data-doc="testa" data-nota="corre com ayize test"><code>import test
 
 fn verifica(done) {
     test.it("na tarefa", fn() { test.expect(2 + 2).to_equal(4) })
@@ -1816,6 +3275,10 @@ fn main() {
         test.it("na main", fn() { test.expect(1).to_equal(1) })
     })
 }</code></pre>
+<pre class="out"><code class="text">  ✓      na tarefa
+  ✓      na main
+
+2 test(s): 2 passed</code></pre>
 <h2 id="test-leaks">Fugas de memória</h2>
 <p>Com <code>ayize test --leaks</code>, um teste que passa mas deixa contentores em ciclos de
 referências (inalcançáveis; ver <a href="#runtime"><code>runtime</code></a>) falha com
@@ -2111,7 +3574,7 @@ fn main() {
         embedding_dim: 16, hidden_dim: 32,
         heads: 2, layers: 2          // 2 blocos reais, não 1!
     )
-    print("n_layers = ${base.n_layers()}")   // 2
+    print("n_layers = ${base.n_layers()}")   // =&gt; n_layers = 2
 
     // Expressões AI-native (AEP-0027)
     let ds = data.dataset([
@@ -2120,7 +3583,7 @@ fn main() {
     ])
     let clf = base.classifier(num_classes: 2)
     let r = train clf { data: ds, epochs: 200, lr: 0.02 }
-    print("accuracy = ${r.accuracy}")        // 1.0
+    print("accuracy = ${r.accuracy}")        // =&gt; accuracy = 1.0
 
     let pred = infer clf on [1, 2, 2]        // 1
     print("pred = ${pred}")
@@ -2226,7 +3689,7 @@ fn main() {
 os gradientes do modelo — um erro codificado e propagado, não um pânico nem um silêncio. Para
 <em>recuperar</em> explicitamente (baixar o <code>lr</code>, restaurar um checkpoint), verifica
 <code>loss.value().is_finite()</code> <strong>antes</strong> do <code>backward</code>:</p>
-<pre data-nota="fragmento do ciclo de treino acima"><code>for _step in 0..epochs {
+<pre data-nota="substitui o ciclo de treino acima"><code>for _step in 0..400 {
     opt.zero_grad()
     let loss = nn.mse(nn.matmul(x, w), t)
     if !loss.value().is_finite() { break }   // divergiu → sai/recupera sem crash
@@ -2274,14 +3737,14 @@ fn main() {
     let a = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
     let b = linalg.matrix(2, 2, [5.0, 6.0, 7.0, 8.0])?
     let c = a @ b                       // @ = matmul nativo
-    print(c.to_list())                 // [19, 22, 43, 50]
-    print(c.sum())                     // 134
+    print(c.to_list())                 // =&gt; [19.0, 22.0, 43.0, 50.0]
+    print(c.sum())                     // =&gt; 134.0
 
     // Var @ Var (com autograd, diferenciável)
     let wa = nn.param(linalg.randn(3, 2, 1))
     let wb = nn.param(linalg.randn(2, 4, 2))
     let wc = wa @ wb                   // ag::matmul, gradiente flui
-    print(wc.shape())                  // [3, 4]
+    print(wc.shape())                  // =&gt; [3, 4]
     nn.backward(nn.mse(wc, linalg.zeros([3, 4])))
 }</code></pre>
 </section>
@@ -2303,8 +3766,8 @@ fn main() {
 fn main() {
     let tok = tokenizer.char("ayize treina llms.")
     let ids = tok.encode("ayize")
-    print("vocab = ${tok.vocab_size()}")
-    print("decode = ${tok.decode(ids)}")   // round-trip sem perdas
+    print("vocab = ${tok.vocab_size()}")          // =&gt; vocab = 13
+    print("decode = ${tok.decode(ids)}")   // =&gt; decode = ayize  (volta igual)
 }</code></pre>
 <p>Para um vocabulário sub-palavra (BPE treinado no próprio corpus):</p>
 <pre><code>import tokenizer
@@ -2312,7 +3775,7 @@ fn main() {
     let corpus = "ayize treina llms. ayize treina modelos."
     let tok = tokenizer.bpe(corpus, 280)      // vocab_size ≥ 256
     let ids = tok.encode("ayize treina")
-    print("${ids.len()} tokens, vocab ${tok.vocab_size()}")
+    print("${ids.len()} tokens, vocab ${tok.vocab_size()}") // =&gt; 3 tokens, vocab 269
 }</code></pre>
 </section>
 
@@ -2346,8 +3809,8 @@ fn main() {
     let tok = bpe.from_file("tokenizer.json")?     // GPT-2 / Llama-3
     let ids = tok.encode("Ayize is AI-native")
     print(tok.decode(ids))                          // round-trip bit-a-bit
-    print(tok.encode("<|endoftext|>"))              // [50256]: token especial
-    print(tok.encode_ordinary("<|endoftext|>"))     // 7 ids: texto comum
+    print(tok.encode("&lt;|endoftext|&gt;"))              // [50256]: token especial
+    print(tok.encode_ordinary("&lt;|endoftext|&gt;"))     // 7 ids: texto comum
 }</code></pre>
 </section>
 
@@ -2367,9 +3830,9 @@ determinísticas por <code>seed</code>.</p>
 <pre><code>import sample
 fn main() {
     let logits = [1.0, 3.0, 2.0]
-    print(sample.argmax(logits))                 // 1  (índice do maior logit)
+    print(sample.argmax(logits))                 // =&gt; 1  (índice do maior logit)
     print(sample.softmax(logits, 1.0))           // probabilidades
-    print(sample.top_k(logits, 2, 0.8, 42))      // amostra reprodutível dos 2 maiores
+    print(sample.top_k(logits, 2, 0.8, 42))      // =&gt; 1  (amostra dos 2 maiores, reprodutível pela seed)
 }</code></pre>
 </section>
 
@@ -2391,9 +3854,9 @@ fn main() {
 fn main() {
     let preds   = [0, 1, 1, 0]
     let targets = [0, 1, 0, 0]
-    print(metrics.accuracy(preds, targets))   // 0.75
-    print(metrics.f1(preds, targets))         // F1 da classe positiva
-    print(metrics.confusion(preds, targets))  // matriz de confusão
+    print(metrics.accuracy(preds, targets))   // =&gt; 0.75
+    print(metrics.f1(preds, targets))         // 0.666…: F1 da classe positiva
+    print(metrics.confusion(preds, targets))  // =&gt; [[2, 0], [1, 1]]  (matriz de confusão)
 }</code></pre>
 </section>
 
@@ -2421,8 +3884,8 @@ fn main() {
         "Ayize é uma linguagem AI-native.",
         "O operador @ é multiplicação de matrizes.",
     ])
-    print(kb.len())                          // 2
-    print(rag.search(kb, "matrizes", 1))     // [o documento do @]
+    print(kb.len())                          // =&gt; 2
+    print(rag.search(kb, "matrizes", 1))     // =&gt; [O operador @ é multiplicação de matrizes.]
 
     // chat com recuperação: a resposta usa os docs relevantes como contexto
     let modelo = gpt.model(vocab_size: 64, seq_len: 16, embedding_dim: 32,
@@ -2456,10 +3919,10 @@ primeira que encontrar. É a peça de despacho; a escolha por um LLM fica do teu
 
 fn main() {
     let maius = agent.tool("maiusculas", "passa o pedido a maiúsculas", fn(pedido) =&gt; pedido.upper())
-    print(maius.name())                         // maiusculas
+    print(maius.name())                         // =&gt; maiusculas
 
     let a = agent.create(system: "És um assistente.", tools: [maius])
-    print(a.run("maiusculas: olá"))             // MAIUSCULAS: OLÁ
+    print(a.run("maiusculas: olá"))             // =&gt; MAIUSCULAS: OLÁ
     print(a.run("olá"))                         // És um assistente. + o pedido, noutra linha
 }</code></pre>
 </section>
@@ -2527,9 +3990,9 @@ fn main() {
     let t = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
     let q = quant.quantize(t)           // Q8
     print(quant.dequantize(q).to_list())
-    print("Q8 ocupa ${q.bytes()} bytes")
+    print("Q8 ocupa ${q.bytes()} bytes")     // =&gt; Q8 ocupa 12 bytes
     let q4 = quant.quantize_q4(t)       // Q4 — ~¼ do f64
-    print("Q4 ocupa ${q4.bytes()} bytes")
+    print("Q4 ocupa ${q4.bytes()} bytes")    // =&gt; Q4 ocupa 10 bytes
 }</code></pre>
 </section>
 
@@ -2549,9 +4012,9 @@ import linalg
 fn main() {
     let w = linalg.matrix(2, 2, [1.0, 0.0, 0.0, 1.0])?
     let kv = kvcache.KvAttention(w, w, w)
-    print(kv.step([1.0, 0.0]))   // processa o 1.º token
+    print(kv.step([1.0, 0.0]))   // =&gt; [1.0, 0.0]  (o 1.º token)
     print(kv.step([0.0, 1.0]))   // o 2.º reusa o cache do 1.º (O(n) por token)
-    print(kv.cache_len())        // 2
+    print(kv.cache_len())        // =&gt; 2
 }</code></pre>
 </section>
 
@@ -2575,9 +4038,9 @@ são os backends de transporte.</p>
 fn main() {
     let g0 = [1.0, 2.0, 3.0]    // gradiente do worker 0
     let g1 = [3.0, 2.0, 1.0]    // gradiente do worker 1
-    print(dist.all_reduce([g0, g1], "mean"))   // [2.0, 2.0, 2.0]
-    print(dist.all_gather([g0, g1]))           // [1.0, 2.0, 3.0, 3.0, 2.0, 1.0]
-    print(dist.broadcast([g0, g1], 1))         // [3.0, 2.0, 1.0]  (buffer do root=1)
+    print(dist.all_reduce([g0, g1], "mean"))   // =&gt; [2.0, 2.0, 2.0]
+    print(dist.all_gather([g0, g1]))           // =&gt; [1.0, 2.0, 3.0, 3.0, 2.0, 1.0]
+    print(dist.broadcast([g0, g1], 1))         // =&gt; [3.0, 2.0, 1.0]  (buffer do root=1)
 }</code></pre>
 <p>Num passo de treino data-parallel: cada worker calcula o gradiente no seu shard,
 <code>all_reduce("mean")</code> combina-os, e todos aplicam o mesmo passo do otimizador — o
@@ -2641,8 +4104,8 @@ real e testado, em-processo (transporte é o AEP-0021).</p>
 <pre><code>import zero
 import vllm
 fn main() {
-    print(zero.partition(10, 3))          // [[0, 4], [4, 3], [7, 3]]
-    print(zero.memory(1000000, 8, 3))     // 2000000  (≈ 16/8 B/param)
+    print(zero.partition(10, 3))          // =&gt; [[0, 4], [4, 3], [7, 3]]
+    print(zero.memory(1000000, 8, 3))     // =&gt; 2000000  (≈ 16/8 B/param)
     // 6 blocos de 2 tokens; 3 pedidos (prompt_len, gen_len)
     print(vllm.simulate(6, 2, [[3, 4], [3, 5], [3, 6]]))
     // {completed: 3, steps: 11, peak_concurrent: 2, peak_blocks_used: 6}
@@ -2672,14 +4135,12 @@ fn main() {
                       hidden_dim: 64, heads: 2, layers: 1)
 
     let app = serve.openai(m, port: 8080)   // descritor — não abre sockets
-    print("api:  ${app.api}")               // openai
-    print("port: ${app.port}")              // 8080
+    print("api:  ${app.api}")               // =&gt; api:  openai
+    print("port: ${app.port}")              // =&gt; port: 8080
 }</code></pre>
-<p>O servidor HTTP real (Rust-side) responde a qualquer cliente compatível com OpenAI —
-a forma da resposta <code>chat.completion</code> é a que estes clientes esperam:</p>
-<pre><code class="shell">$ curl http://127.0.0.1:8080/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"messages": [{"role": "user", "content": "olá"}]}'</code></pre>
+<p><strong>Ainda não se arranca este servidor a partir de um programa <code>.az</code></strong>, nem
+da linha de comandos: o descritor guarda a configuração e mais nada. Para servir um modelo hoje, escreve o handler
+com <a href="#http-serve"><code>http.serve</code></a> e chama lá o modelo.</p>
 </section>
 
 <section class="page" id="deploy">
@@ -2703,10 +4164,10 @@ fn main() {
     let m = gpt.new(13, 32, 56, 64, 4, 7)
 
     let pkg = deploy.package(m, path: "dist/modelo.azpkg")   // descritor do artefacto
-    print("package: ${pkg.path} (${pkg.kind})")             // dist/modelo.azpkg (package)
+    print("package: ${pkg.path} (${pkg.kind})")             // =&gt; package: dist/modelo.azpkg (package)
 
     let svc = deploy.serve(m, port: 8099)                    // descritor do endpoint
-    print("serve:   porta ${svc.port} (${svc.kind})")       // porta 8099 (serve)
+    print("serve:   porta ${svc.port} (${svc.kind})")       // =&gt; serve:   porta 8099 (serve)
 }</code></pre>
 </section>
 
@@ -2744,7 +4205,7 @@ perdem zeros à esquerda nem dígitos.</td></tr>
 um ficheiro ou um <em>glob</em> no nome (<code>dados/*.parquet</code>), lido por ordem alfabética;
 um glob sem ficheiros é um erro <code>E0536</code>. <code>columns:</code> lê só essas colunas, por
 essa ordem (uma coluna que não existe é <code>E0533</code> logo ao abrir).</p>
-<pre data-nota="precisa de um build com --features parquet"><code class="language-ayize">import data
+<pre data-nota="precisa de um build com --features parquet"><code>import data
 import iter
 
 fn parte(i: int) {
@@ -2781,7 +4242,7 @@ do disco. <code>op</code> é <code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</
 coluna do filtro (por data, por id…); num ficheiro baralhado quase nunca salta nada. Uma coluna que
 não existe é <code>E0533</code>, e uma comparação que nunca pode valer (texto com int) é
 <code>E0562</code>; um row group sem estatísticas é sempre lido.</p>
-<pre><code class="language-ayize">import data
+<pre data-nota="precisa de um build com --features parquet"><code>import data
 import iter
 
 fn parte(i: int) {
@@ -2841,9 +4302,9 @@ e um <code>null</code> presente dá o erro acionável <code>E0546</code> (fazer 
 
 let df = data.from_cols({"a": [1, 2, 3], "b": [1.5, 2.5, 3.5], "c": ["x", "y", "z"]})
 let vazio = df.filter(df.col("a").gt(100))   // 0 linhas
-print(vazio.schema())                        // {a: int, b: float, c: string} — esquema preservado
-print(vazio.to_tensor().shape())             // [0, 2] — a largura segue o esquema, não o conteúdo
-print(df.to_tensor().shape())                // [3, 2]</code></pre>
+print(vazio.schema())                        // =&gt; {a: int, b: float, c: string}  — esquema preservado
+print(vazio.to_tensor().shape())             // =&gt; [0, 2]  — a largura segue o esquema, não o conteúdo
+print(df.to_tensor().shape())                // =&gt; [3, 2]</code></pre>
 <h3 id="data-metodos-de-column">Métodos de <code>Column</code></h3>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
@@ -2865,14 +4326,14 @@ fn main() {
         data.example(input: [0, 2, 2], label: 0),
         data.example(input: [1, 3, 2], label: 1),
     ])
-    print(ds.len())                     // 2
+    print(ds.len())                     // =&gt; 2
 
     // Frame tabular a partir de linhas (ponte SQL→Frame)
     let df = data.from_rows([
         { "cidade": "Luanda", "pop": 8 },
         { "cidade": "Benguela", "pop": 2 },
     ])
-    print(df.shape())                   // [2, 2]
+    print(df.shape())                   // =&gt; [2, 2]
     print(df.to_csv())
 
     // agregação colunar
@@ -2882,15 +4343,15 @@ fn main() {
         { "regiao": "sul",   "valor": 8 },
     ])
     let g = vendas.group_by(["regiao"], { "valor": "sum" })
-    print(g.to_rows())                  // [{regiao: norte, sum_valor: 15.0}, {regiao: sul, sum_valor: 8.0}]
+    print(g.to_rows())                  // =&gt; [{regiao: norte, sum_valor: 15.0}, {regiao: sul, sum_valor: 8.0}]
 
     // limpeza de dados sujos encadeada: "$1,234" → 1234.0 ("n/a" → null)
     let raw = data.from_csv("produto,preco\ntv,\"$1,234\"\nradio,n/a\n")
     let preco = raw.col("preco").str_replace("$", "").str_replace(",", "").cast("float")
     let df = raw.with_column("preco", preco)
-    print(df.col("preco").to_list())    // [1234.0, nil]
-    print(df.col("preco").isnull().to_list())  // [false, true]
-    print(df.col("preco").median())     // 1234.0 (skip-null)
+    print(df.col("preco").to_list())    // =&gt; [1234.0, nil]
+    print(df.col("preco").isnull().to_list())  // =&gt; [false, true]
+    print(df.col("preco").median())     // =&gt; 1234.0  (skip-null)
 }</code></pre>
 </section>
 
@@ -2909,7 +4370,7 @@ fn main() {
 fn main() {
     let rows = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     let (treino, valid) = dataset.split(rows, 0.8, 42)   // baralha com seed, depois 80/20
-    print("treino=${treino.len()} valid=${valid.len()}")  // treino=8 valid=2
+    print("treino=${treino.len()} valid=${valid.len()}")  // =&gt; treino=8 valid=2
 }</code></pre>
 </section>
 
@@ -2933,10 +4394,10 @@ caracteres de controlo e U+2028/U+2029.</p>
 <pre><code>import json
 fn main() {
     let d = json.parse("{\"n\": 1}")?
-    print(d["n"])                       // 1
+    print(d["n"])                       // =&gt; 1
     // repara a saída quase-válida de um LLM (code fences, vírgulas finais)
     let limpo = json.repair("```json\n{\"ok\": true,}\n```")?
-    print(json.parse(limpo)?["ok"])     // true
+    print(json.parse(limpo)?["ok"])     // =&gt; true
 }</code></pre>
 </section>
 
@@ -2956,8 +4417,8 @@ fn main() {
 como dado.</p>
 <pre><code>import csv
 fn main() {
-    print(csv.parse("a,b\n1,2")?)                  // [[a, b], [1, 2]]
-    print(csv.parse_with_header("nome,idade\nAna,30")?)   // [{nome: Ana, idade: 30}]
+    print(csv.parse("a,b\n1,2")?)                  // =&gt; [[a, b], [1, 2]]
+    print(csv.parse_with_header("nome,idade\nAna,30")?)   // =&gt; [{nome: Ana, idade: 30}]
     print(csv.write([["x", "y"], ["1", "2"]]))     // "x,y\n1,2\n"
 }</code></pre>
 </section>
@@ -2989,13 +4450,13 @@ fn main() {
 <pre><code>import toml
 fn main() {
     let cfg = toml.parse("nome = \"pomar\"\nversao = 1")?
-    print(cfg["nome"])                  // "pomar"
+    print(cfg["nome"])                  // =&gt; pomar
     print(toml.to_string({ "porta": 8099 }))   // serializa de volta
 }</code></pre>
 <pre><code>import yaml
 fn main() {
     let d = yaml.parse("modelo: gpt\ncamadas: 12")?
-    print(d["camadas"])                 // 12
+    print(d["camadas"])                 // =&gt; 12
     print(yaml.to_string({ "ok": true }))
 }</code></pre>
 </section>
@@ -3022,7 +4483,7 @@ fn main() {
     sql.sqlite_exec("dados.db", "CREATE TABLE t (id INTEGER, nome TEXT)")?   // cria o ficheiro
     let db = sql.sqlite("dados.db")?                                          // abre o existente
     db.exec("INSERT INTO t VALUES (?, ?)", [1, "Ana"])?
-    print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // [{id: 1, nome: Ana}]
+    print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // =&gt; [{id: 1, nome: Ana}]
 }</code></pre>
 <p class="note"><strong>Escrita SQLite: o que é garantido e o que é recusado.</strong>
 Cada escrita reescreve o ficheiro inteiro de forma atómica (temporário exclusivo 0600 → <code>fsync</code>
@@ -3049,7 +4510,7 @@ fn main() {
     sql.sqlite_exec("c.db", "INSERT INTO c VALUES (1, '500')")?
     print(sql.sqlite_exec("c.db", "INSERT INTO c VALUES (2, '500')"))   // Err(... UNIQUE ...)
     sql.sqlite_exec_many("c.db", "INSERT INTO c VALUES (?, ?)", [[3, "501"], [4, "502"]])?
-    print(sql.sqlite("c.db")?.query("SELECT count(*) AS n FROM c")?)       // [{n: 3}]
+    print(sql.sqlite("c.db")?.query("SELECT count(*) AS n FROM c")?)       // =&gt; [{n: 3}]
 }</code></pre>
 <p>Os mesmos verbos (<code>query</code>/<code>rows</code>/<code>exec</code>/<code>close</code>) funcionam
 em PostgreSQL e MySQL — só a sintaxe de placeholder muda por backend (<code>?</code> no SQLite/MySQL,
@@ -3107,15 +4568,15 @@ import hash
 
 fn main() {
     let pedido = b"GET /x HTTP/1.1\r\n"
-    print(pedido[0..3], pedido[0])            // b"GET" 71
-    print(pedido[4..pedido.index_of(b" HTTP")].to_str()?)   // /x
-    print(b"\xff".to_str().is_err())          // true
+    print(pedido[0..3], pedido[0])            // =&gt; b"GET" 71
+    print(pedido[4..pedido.index_of(b" HTTP")].to_str()?)   // =&gt; /x
+    print(b"\xff".to_str().is_err())          // =&gt; true
 
     let w = bytes.builder()
     w.push(1)
     w.extend("olá")
-    print(w.build())                          // b"\x01ol\xc3\xa1"
-    print(hash.sha256_hex(b"abc") == hash.sha256_hex("abc".to_bytes()))   // true
+    print(w.build())                          // =&gt; b"\x01ol\xc3\xa1"
+    print(hash.sha256_hex(b"abc") == hash.sha256_hex("abc".to_bytes()))   // =&gt; true
 }</code></pre>
 </section>
 
@@ -3148,7 +4609,7 @@ de duas versões. <strong>O que se escreve:</strong> um <code>sink_*</code> escr
 temporário local e envia-o no fim, por isso precisa de espaço em disco e, durante o envio, de
 memória para o ficheiro inteiro; se falhar a meio, não envia nada. Os erros do servidor são
 <code>E0536</code>, com o código e a mensagem do S3.</p>
-<pre data-nota="precisa de credenciais S3"><code class="language-ayize">import data
+<pre data-nota="precisa de credenciais S3"><code>import data
 import objstore
 
 fn main() {
@@ -3178,9 +4639,10 @@ fn main() {
 </table>
 <pre><code>import fs
 fn main() {
-    print(fs.exists("Ayize.toml"))      // true
+    print(fs.exists("dist"))            // =&gt; false
     fs.create_dir_all("dist/sub")?
-    print(fs.read_dir(".")?)            // entradas da directoria
+    print(fs.exists("dist"))            // =&gt; true
+    print(fs.read_dir("dist")?)         // =&gt; [sub]
 }</code></pre>
 </section>
 
@@ -3202,7 +4664,7 @@ fn main() {
 fn main() {
     io.write("nota.txt", "linha 1\nlinha 2")?
     print(io.read_to_string("nota.txt")?)
-    print(io.read_lines("nota.txt")?)       // ["linha 1", "linha 2"]
+    print(io.read_lines("nota.txt")?)       // =&gt; [linha 1, linha 2]
     io.append("nota.txt", "\nlinha 3")?
 }</code></pre>
 </section>
@@ -3221,10 +4683,10 @@ fn main() {
 </table>
 <pre><code>import path
 fn main() {
-    print(path.join("a", "b.az"))       // a/b.az
-    print(path.ext("b.az"))             // az
-    print(path.stem("src/main.az"))     // main
-    print(path.is_absolute("/etc"))     // true
+    print(path.join("a", "b.az"))       // =&gt; a/b.az
+    print(path.ext("b.az"))             // =&gt; az
+    print(path.stem("src/main.az"))     // =&gt; main
+    print(path.is_absolute("/etc"))     // =&gt; true
 }</code></pre>
 </section>
 
@@ -3251,7 +4713,7 @@ fn main() {
     print(os.cwd()?)                         // directoria de trabalho
     let r = os.exec("echo", ["olá"])?      // subprocesso
     print(r["stdout"])                      // "olá\n"
-    print(r["code"])                        // 0
+    print(r["code"])                        // =&gt; 0
 }</code></pre>
 </section>
 
@@ -3313,7 +4775,7 @@ servidor).</p>
 erro com a causa, em vez de ser ignorado. O <code>allow_hosts</code> compara o host do URL, não o IP para
 onde resolve: só o host listado passa, e um URL vindo de fora com outro destino interno continua
 recusado. Não aceita URLs, caminhos nem wildcards (<code>*.internal</code>): lista cada host.</p>
-<pre><code>import http
+<pre data-nota="precisa de rede"><code>import http
 
 fn main() {
     let r = http.get("https://example.com")?
@@ -3383,7 +4845,7 @@ ainda estiverem a meio ficam no stderr e são abandonadas quando <code>main</cod
 <code>context.with_signal("INT", "TERM")</code>, Ctrl-C ou o <code>SIGTERM</code> de um orquestrador param o
 servidor assim; um segundo Ctrl-C termina o processo de imediato. Para o handler ver o mesmo contexto
 (e parar trabalho longo), passa-o em <code>opts.args</code>.</p>
-<pre><code>import http
+<pre data-nota="fica à escuta até Ctrl-C"><code>import http
 import context
 
 fn ola(_req) {
@@ -3410,7 +4872,7 @@ paralelo, um por núcleo (AEP-0040, em <em>Draft</em>). Sem a opção, nada muda
 Com <code>workers: 1</code> há um só interpretador e os pedidos são servidos um de cada vez. Neste modo
 <code>max_conns</code> vale 10 000 por omissão. Ainda não aceita <code>opts.tls</code> nem a paragem limpa
 com <code>opts.ctx</code> (dão <code>E0534</code>).</p>
-<pre><code>import http
+<pre data-nota="fica à escuta até Ctrl-C"><code>import http
 
 fn app(req) {
     return "olá de ${req["path"]}"
@@ -3431,7 +4893,7 @@ segura a ligação. Um handshake falhado (HTTP em claro na porta TLS, um certifi
 fecha a ligação sem escrever nada no stderr, porque na internet isso é tráfego normal. Acima de
 <code>max_conns</code>, numa porta TLS a ligação fecha sem <code>503</code>: responder exigiria um handshake,
 justamente o recurso que falta.</p>
-<pre><code>import http
+<pre data-nota="precisa de um certificado"><code>import http
 
 fn app(req) {
     return {"body": {"seguro": req["tls"]}}
@@ -3455,7 +4917,7 @@ abertas ao mesmo tempo foram todas servidas, com cerca de 170 MB de memória, e 
 <code>threads-max</code> e da memória. Num handler nativo
 (código compilado) ou fora de <code>ayize run</code> (REPL), não há onde criar tarefas: o servidor atende
 uma ligação de cada vez e fecha-a depois de cada resposta.</p>
-<pre><code>import http
+<pre data-nota="fica à escuta até Ctrl-C"><code>import http
 
 // O estado (o contador) vive numa tarefa dona; os handlers falam com ela por canal.
 fn contador(pedidos) {
@@ -3519,11 +4981,11 @@ sozinho</strong> quando o último valor que o referencia deixa de existir, em qu
 vezes é inofensivo, e usar um socket fechado dá <code>Err</code>. Um <code>recv</code> que
 expira é <code>Err</code>; com um <a href="#context"><code>Context</code></a>, também pára quando o contexto
 termina.</p>
-<pre><code>import net
+<pre data-nota="precisa de rede"><code>import net
 fn main() {
     let s = net.dial("example.com:80")?
-    s.send(b"GET / HTTP/1.0\r\n\r\n")?
-    print(from_bytes(s.recv(64)?)?)
+    s.send(b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")?
+    print(from_bytes(s.recv(15)?)?)     // HTTP/1.1 200 OK
     s.close()
 }</code></pre>
 </section>
@@ -3571,12 +5033,12 @@ fn main() {
     let out = chan(1)
     spawn vigia(ctx, out)
     ctx.cancel()                       // de outra tarefa: acorda o vigia
-    print(&lt;- out)                     // parou: context cancelled
+    print(&lt;- out)                     // =&gt; parou: context cancelled
 
     let l = net.listen("127.0.0.1:0")?
     spawn cala(l)
     let s = net.dial(l.local_addr()?)?
-    print(s.recv(64, context.with_timeout(0.1)))   // Err(recv: context deadline exceeded)
+    print(s.recv(64, context.with_timeout(0.1)))   // =&gt; Err(recv: context deadline exceeded)
 }</code></pre>
 </section>
 
@@ -3643,7 +5105,7 @@ fn main() {
     print(crypto.token_hex(8)?)                       // token seguro
     let b = b"Ayize"
     let e = encoding.base64_encode(b)                 // "QXlpemU="
-    print(from_bytes(encoding.base64_decode(e)?)?)    // "Ayize"
+    print(from_bytes(encoding.base64_decode(e)?)?)    // =&gt; Ayize
 }</code></pre>
 </section>
 
@@ -3660,7 +5122,7 @@ fn main() {
 </table>
 <pre><code>import hash
 fn main() {
-    print(hash.sha256_hex("ayize".to_bytes()))           // resumo hex
+    print(hash.sha256_hex("ayize".to_bytes()))           // 2fd3fcec…: 64 dígitos hexadecimais
     print(hash.hmac_sha256_hex(b"chave", b"msg"))               // MAC autenticado
 }</code></pre>
 </section>
@@ -3683,7 +5145,7 @@ fn main() {
   <tr><td><code>ffi.ptr</code></td><td>um ponteiro do C, opaco: guarda-se e devolve-se. Nulo é <code>nil</code>, nos dois sentidos. Aceita também um <code>ffi.buffer</code></td></tr>
   <tr><td><code>ffi.void</code></td><td>só como retorno: a função não devolve nada</td></tr>
 </table>
-<pre data-nota="corre com --allow-ffi=c"><code>import ffi
+<pre data-args="--allow-ffi=c,z" data-nota="corre com --allow-ffi=c,z"><code>import ffi
 fn main() {
     let c = ffi.open("c")?
     let strlen = c.fn("strlen", [ffi.str], ffi.u64)?
@@ -3709,7 +5171,7 @@ com número variável de argumentos (<code>printf</code>), nem as que escrevem n
 </table>
 <p>Comprimir com a zlib. O <code>destLen</code> do C é um ponteiro para um inteiro de entrada e saída, por isso
 vai num buffer de 8 bytes:</p>
-<pre data-nota="corre com --allow-ffi=z"><code>import ffi
+<pre data-args="--allow-ffi=z" data-nota="corre com --allow-ffi=z"><code>import ffi
 fn main() {
     let z = ffi.open("z")?
     let compress = z.fn("compress", [ffi.bytes, ffi.bytes, ffi.bytes, ffi.u64], ffi.i32)?
@@ -3724,7 +5186,7 @@ fn main() {
 }</code></pre>
 <p>Texto que o C reservou e que tens de libertar: recebe-o como <code>ffi.ptr</code>, liga-lhe o <code>free</code> e
 copia-o para um buffer.</p>
-<pre data-nota="corre com --allow-ffi=c"><code>import ffi
+<pre data-args="--allow-ffi=c,z" data-nota="corre com --allow-ffi=c,z"><code>import ffi
 fn main() {
     let c = ffi.open("c")?
     let strdup = c.fn("strdup", [ffi.str], ffi.ptr)?
@@ -3754,7 +5216,7 @@ directamente corre em sequência; com uma função <code>.az</code> que abre a b
 <p>Um programa só carrega as bibliotecas que quem o corre autorizou, uma a uma. Sem autorização,
 <code>ffi.open</code> devolve <code>Err</code> com o <code>E0614</code> e a linha a acrescentar, e a biblioteca
 não chega a ser carregada. Num projecto, autoriza-se no <code>Ayize.toml</code>:</p>
-<pre><code class="shell">[ffi]
+<pre data-file="Ayize.toml"><code class="toml">[ffi]
 allow = ["z", "./native/libgeo.so"]</code></pre>
 <ul>
   <li><strong>Na linha de comandos:</strong> <code>--allow-ffi=z,c</code>, no <code>run</code> e no <code>test</code>. Soma-se à lista do projecto.</li>
@@ -3824,7 +5286,7 @@ fn main() {
     let mut soma = 0
     for v in q { soma += v }        // a main consome em stream
     t.wait()
-    print(soma)                      // 30
+    print(soma)                      // =&gt; 30
 }</code></pre>
 </section>
 
@@ -3861,7 +5323,7 @@ até ao fim do processo).</p>
 tarefas dentro de um worker de <code>parallel.map</code>, e os bytes quando a Ayize está embebida noutro
 programa Rust. A stdlib não abre portas sozinha; para o Prometheus ler as métricas, serve-as numa
 rota tua:</p>
-<pre><code>import http
+<pre data-nota="fica à escuta até Ctrl-C"><code>import http
 import runtime
 
 fn app(req) {
@@ -3908,9 +5370,9 @@ fn main() {
         f(1)
         i = i + 1
     }
-    print(runtime.gc() &gt;= 0)       // true; a memória do laço já foi devolvida
+    print(runtime.gc() &gt;= 0)       // =&gt; true  (a memória do laço já foi devolvida)
     let s = runtime.stats()
-    print(s["peak_bytes"] &gt;= s["live_bytes"])   // true
+    print(s["peak_bytes"] &gt;= s["live_bytes"])   // =&gt; true
 }</code></pre>
 </section>
 
@@ -3931,7 +5393,7 @@ fn main() {
         for x in [1, 2, 3] { t = t + x }
         return t
     }, attrs: {"n": 3})
-    print(total)      // 6
+    print(total)      // =&gt; 6
 }</code></pre>
 <p>Os spans aninham-se. Um span cuja função dá um erro ou devolve <code>Err</code> fica marcado com
 <code>failed</code>; um que ainda esteja aberto quando o programa acaba (por um <code>os.exit</code>, ou numa
@@ -3950,8 +5412,8 @@ tarefa abandonada), com <code>unfinished</code>. Sem <code>--trace</code>, <code
 </table>
 <pre><code>import collections
 fn main() {
-    print(collections.counter(["a", "b", "a"]))        // {a: 2, b: 1}
-    print(collections.most_common(["a", "b", "a"], 1)) // [("a", 2)]
+    print(collections.counter(["a", "b", "a"]))        // =&gt; {a: 2, b: 1}
+    print(collections.most_common(["a", "b", "a"], 1)) // =&gt; [(a, 2)]
 }</code></pre>
 </section>
 
@@ -3997,20 +5459,20 @@ fn main() {
     for x in [10, 20, 30, 40] {
         janela.push_back(x)                    // o 4.º push devolve 10
     }
-    print(janela)                              // deque([20, 30, 40])
-    print(janela.pop_front(), janela.back())   // 20 40
+    print(janela)                              // =&gt; deque([20, 30, 40])
+    print(janela.pop_front(), janela.back())   // =&gt; 20 40
 
     let h = heap.min()
     h.push("lavar", 2)
     h.push("comer", 1)
     h.push("ler", 1)
-    print(h.pop(), h.pop(), h.pop())           // comer ler lavar  (empate: FIFO)
+    print(h.pop(), h.pop(), h.pop())           // =&gt; comer ler lavar  (empate: FIFO)
 
     let t = heap.max(fn(t) =&gt; t.prio)
     t.push(Task { name: "docs", prio: 1 })
     t.push(Task { name: "hotfix", prio: 3 })
-    print(t.pop().name)                        // hotfix
-    print(t.pop_with_priority())               // (1, Task { name: docs, prio: 1 })
+    print(t.pop().name)                        // =&gt; hotfix
+    print(t.pop_with_priority())               // =&gt; (1, Task { name: docs, prio: 1 })
 }</code></pre>
 </section>
 
@@ -4064,14 +5526,14 @@ fn main() {
         .map(fn(l) =&gt; l.ms)
         .take(2)                                      // pára ao 2.º: o 720 nem é visto
         .collect()
-    print(lentos)                                     // [340, 510]
-    print(iter.count().find(fn(n) =&gt; n * n &gt; 200))    // 15
+    print(lentos)                                     // =&gt; [340, 510]
+    print(iter.count().find(fn(n) =&gt; n * n &gt; 200))    // =&gt; 15
 
     let norm = func.compose(fn(s) =&gt; s.lower(), fn(s) =&gt; s.trim())
-    print(["  Ana ", "RUI"].map(norm))                // [ana, rui]
+    print(["  Ana ", "RUI"].map(norm))                // =&gt; [ana, rui]
     let fmt = fn(valor, unidade) =&gt; "${valor} ${unidade}"
     let kg = func.partial(fmt, unidade: "kg")
-    print(kg(3))                                      // 3 kg
+    print(kg(3))                                      // =&gt; 3 kg
 }</code></pre>
 </section>
 
@@ -4090,10 +5552,10 @@ os métodos de string.</p>
 </table>
 <pre><code>import text
 fn main() {
-    print(text.levenshtein("gato", "rato"))   // 1
-    print(text.nfc("café"))                     // normalização canónica
+    print(text.levenshtein("gato", "rato"))   // =&gt; 1
+    print(text.nfc("café"))                     // =&gt; café  (normalização canónica)
     print(text.wrap("uma frase comprida", 8))   // word-wrap a 8 colunas
-    print(text.similarity("ayize", "ayixe"))     // score em [0, 1]
+    print(text.similarity("ayize", "ayixe"))     // =&gt; 0.8  (de 0 a 1)
 }</code></pre>
 </section>
 
@@ -4123,8 +5585,8 @@ texto.</p>
 <pre><code>import regex
 fn main() {
     let mau = regex.new(".*b|a")?
-    print(mau.find("a".repeat(200000)))      // "a" — uma passagem, linear
-    print(len(mau.find_all("a".repeat(500)))) // 500 — abaixo do piso, passa
+    print(mau.find("a".repeat(200000)))      // =&gt; a  — uma passagem, linear
+    print(len(mau.find_all("a".repeat(500)))) // =&gt; 500  — abaixo do piso, passa
 }</code></pre>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
@@ -4135,10 +5597,10 @@ fn main() {
 <pre><code>import regex
 fn main() {
     let re = regex.new("(\\w+)=(\\d+)")?
-    print(re.find_all("x=1 y=22"))           // ["x=1", "y=22"]
+    print(re.find_all("x=1 y=22"))           // =&gt; [x=1, y=22]
     let caps = re.captures("ano=2026")       // [match, grupo1, grupo2]; nil se não casar
-    print(caps[1])                            // "ano"
-    print(re.replace_all("a=1 b=2", "x"))    // x x (o texto é literal: não há $1)
+    print(caps[1])                            // =&gt; ano
+    print(re.replace_all("a=1 b=2", "x"))    // =&gt; x x  (o texto é literal: não há $1)
 }</code></pre>
 </section>
 
@@ -4157,7 +5619,7 @@ fn main() {
 fn main() {
     print(uuid.v4())                    // aleatório
     print(uuid.v7())                    // ordenado no tempo (ideal p/ IDs/trace)
-    print(uuid.is_valid("not-a-uuid"))  // false
+    print(uuid.is_valid("not-a-uuid"))  // =&gt; false
 }</code></pre>
 </section>
 
@@ -4177,11 +5639,11 @@ fn main() {
 </table>
 <pre><code>import math
 fn main() {
-    print(math.sqrt(16.0))              // 4
-    print(math.pi)                      // 3.14159...
-    print(math.pow(2.0, 10.0))          // 1024  (ou usa o operador **)
-    print(math.clamp(15, 0, 10))        // 10
-    print(math.gcd(12, 18))             // 6
+    print(math.sqrt(16.0))              // =&gt; 4.0
+    print(math.pi)                      // =&gt; 3.141592653589793
+    print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (ou usa o operador **)
+    print(math.clamp(15, 0, 10))        // =&gt; 10.0
+    print(math.gcd(12, 18))             // =&gt; 6
 }</code></pre>
 </section>
 
@@ -4199,11 +5661,11 @@ fn main() {
 <pre><code>import random
 fn main() {
     let rng = random.Rng(42)            // semeável → reprodutível
-    print(rng.range(0, 100))
+    print(rng.range(0, 100))    // =&gt; 42
     print(rng.choice(["a", "b", "c"]))  // elemento aleatório
     let mut xs = [1, 2, 3, 4]
     rng.shuffle(xs)                     // baralha no sítio (Fisher–Yates)
-    print(xs)
+    print(xs)                   // =&gt; [4, 1, 3, 2]
 }</code></pre>
 </section>
 
@@ -4224,9 +5686,9 @@ numpy, um <code>NaN</code> propaga-se: <code>min</code>, <code>max</code>, <code
 </table>
 <pre><code>import stats
 fn main() {
-    print(stats.mean([1.0, 2.0, 3.0]))               // 2
-    print(stats.std([1.0, 2.0, 3.0], false))         // desvio-padrão populacional
-    print(stats.corr([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]))   // 1 (correlação perfeita)
+    print(stats.mean([1.0, 2.0, 3.0]))               // =&gt; 2.0
+    print(stats.std([1.0, 2.0, 3.0], false))         // 0.8164…: desvio-padrão populacional
+    print(stats.corr([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]))   // 0.9999999999999998: correlação perfeita, com o erro de arredondamento dos floats
 }</code></pre>
 </section>
 
@@ -4247,12 +5709,12 @@ fn main() {
     let x = a.solve([1.0, 2.0])?                       // resolve A·x = b
     print(x)
     print(a.inv()?.to_rows())                          // inversa
-    print(a.transpose().to_rows())                     // transposta
+    print(a.transpose().to_rows())                     // =&gt; [[4.0, 1.0], [1.0, 3.0]]  (transposta)
     let (q, _r) = a.qr()?                              // decomposição QR
     print(q.norm())
     let (_u, s, _v) = a.svd()?                          // SVD: A = U·Σ·Vᵀ
-    print(s)                                            // valores singulares
-    print(a.det())                                      // determinante (via LU)
+    print(s)                                            // [4.618…, 2.381…]: valores singulares
+    print(a.det())                                      // =&gt; Ok(11.0)  (determinante)
 }</code></pre>
 </section>
 
@@ -4269,7 +5731,7 @@ fn main() {
 </table>
 <pre><code>import vec
 fn main() {
-    print(vec.cosine([1.0, 0.0], [1.0, 0.0]))    // 1.0
+    print(vec.cosine([1.0, 0.0], [1.0, 0.0]))    // =&gt; 1.0
     let docs = [[1.0, 0.0], [0.0, 1.0], [0.9, 0.1]]
     print(vec.top_k([1.0, 0.0], docs, 2))         // [(0, 1.0), (2, 0.99...)]
 }</code></pre>
@@ -4296,6 +5758,213 @@ fn main() {
 }</code></pre>
 </section>
 
+<section class="page" id="gramatica">
+<p class="eyebrow">Referência</p>
+<h1>Gramática</h1>
+<p class="lead">A sintaxe que o parser aceita, em notação EBNF.</p>
+<p>Esta página serve para tirar dúvidas exactas. Para aprender a linguagem, começa pelo <a href="#aprender">curso</a>.</p>
+<p><strong>Como se lê:</strong> <code>{ x }</code> é zero ou mais vezes, <code>[ x ]</code> é opcional, <code>|</code> separa alternativas e o que está entre aspas escreve-se tal e qual.</p>
+<h2 id="gramatica-elementos-lexicos">Elementos léxicos</h2>
+<pre data-file="EBNF"><code class="ebnf">comentário   = "//" até ao fim da linha | "/*" … "*/" ;  (* os blocos não se aninham *)
+documentação = "///" até ao fim da linha ;  (* pertence à declaração seguinte *)
+
+nome     = ( letra | "_" ) { letra | dígito | "_" } ;  (* letras ASCII: a–z, A–Z *)
+inteiro  = dígito { dígito } ;
+decimal  = inteiro "." inteiro [ expoente ] | inteiro expoente ;
+expoente = ( "e" | "E" ) [ "+" | "-" ] inteiro ;
+string   = '"' { carácter | escape | "${" expressão "}" } '"' ;
+bytes    = 'b"' { ascii | escape | "\x" hex hex } '"' ;
+escape   = "\n" | "\t" | "\r" | "\0" | "\\" | '\"' | "\'" ;</code></pre>
+<p>Espaços e mudanças de linha só separam elementos: não terminam instruções. O <code>;</code> é opcional. Por isso, uma linha que comece por <code>(</code>, <code>[</code> ou <code>-</code> continua a expressão anterior:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let a = 3
+let b = a
+(1 + 2)
+print(b)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    let b = a
+    ^^^^^^^^^
+[E0530] cannot call a value of type integer
+  hint: only functions and closures can be called with `(...)` — check the value's type</code></pre>
+<p>A Ayize leu <code>a(1 + 2)</code>, uma chamada.</p>
+<h2 id="gramatica-programa-e-declaracoes">Programa e declarações</h2>
+<pre data-file="EBNF"><code class="ebnf">programa   = { importação | declaração | instrução } ;  (* instruções soltas: modo script *)
+importação = "import" nome [ "as" nome ] ;
+declaração = função | struct | impl | contract | enum | modelo ;
+
+função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
+parâmetros = parâmetro { "," parâmetro } ;
+parâmetro  = nome [ ":" tipo ] ;
+genéricos  = "&lt;" nome [ ":" nome { "+" nome } ] { "," … } "&gt;" ;
+
+struct     = "struct" nome [ genéricos ] "{" { nome [ ":" tipo ] [ "," ] } "}" ;
+impl       = "impl" [ nome "for" ] nome [ genéricos ] "{" { [ "@property" | "@setter" ] função } "}" ;
+contract   = "contract" nome "{" { "fn" nome "(" [ parâmetros ] ")" [ "-&gt;" tipo ] } "}" ;
+enum       = "enum" nome [ genéricos ] "{" { variante [ "," ] } "}" ;
+variante   = nome [ "(" tipo { "," tipo } ")" ] ;
+modelo     = "model" nome "{" { nome ":" expressão [ "," ] } "}" ;</code></pre>
+<p>Se um ficheiro tiver uma <code>fn main()</code>, a execução começa nela. As formas antigas <code>type</code>, <code>graph</code>, <code>dataset</code> e <code>checkpoint</code> ainda são lidas, mas dão um <a href="#error-codes">aviso</a>.</p>
+<h2 id="gramatica-tipos">Tipos</h2>
+<pre data-file="EBNF"><code class="ebnf">tipo = nome [ "&lt;" tipo { "," tipo } "&gt;" ]  (* int, Conta, Result&lt;int, string&gt; *)
+     | "[" tipo "]" | "list" "&lt;" tipo "&gt;"  (* lista *)
+     | "set" "&lt;" tipo "&gt;" | "chan" "&lt;" tipo "&gt;"
+     | "?" tipo  (* pode ser nil *)
+     | "tensor" "&lt;" tipo "&gt;" [ "[" dimensão { "," dimensão } "]" ]
+     | "dyn" ;  (* qualquer valor *)
+dimensão = inteiro | nome ;</code></pre>
+<h2 id="gramatica-instrucoes">Instruções</h2>
+<pre data-file="EBNF"><code class="ebnf">bloco      = "{" { instrução [ ";" ] } "}" ;
+instrução  = "let" [ "mut" ] nome [ ":" tipo ] "=" expressão
+           | "let" "(" nome "," nome { "," nome } ")" "=" expressão
+           | lugar ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expressão
+           | "return" [ expressão ] | "break" | "continue"
+           | se | "match" expressão "{" { ramo } "}"
+           | "for" ( nome | "(" nome { "," nome } ")" ) "in" expressão bloco
+           | "while" expressão bloco | "loop" bloco
+           | "defer" expressão
+           | expressão "&lt;-" expressão  (* enviar para um canal *)
+           | "select" "{" { caso } [ "default" ":" corpo ] "}"
+           | expressão ;
+lugar      = nome | expressão "." nome | expressão "[" expressão "]" ;
+se         = "if" ( expressão | "let" nome "=" expressão ) bloco [ "else" ( se | bloco ) ] ;
+caso       = "case" ( [ nome "=" ] "&lt;-" expressão | expressão "&lt;-" expressão ) ":" corpo ;
+corpo      = bloco | { instrução } ;
+
+ramo       = padrão "=&gt;" ( bloco | instrução ) [ "," ] ;
+padrão     = "_" | nome | [ "-" ] inteiro | string | "true" | "false"
+           | Variante [ "(" padrão { "," padrão } ")" ] ;</code></pre>
+<p>Num padrão, um nome que comece por maiúscula é uma variante. Em minúsculas, aceita qualquer valor e dá-lhe esse nome.</p>
+<h2 id="gramatica-expressoes">Expressões</h2>
+<pre data-file="EBNF"><code class="ebnf">expressão  = operações, segundo a tabela de precedência ;
+primária   = inteiro | decimal | string | bytes | "true" | "false" | "nil" | nome
+           | "(" expressão ")"
+           | "(" ")" | "(" expressão "," [ expressão { "," expressão } ] ")"  (* tuplo *)
+           | "[" [ expressão { "," expressão } [ "," ] ] "]"  (* lista *)
+           | "[" expressão "for" nome "in" expressão [ "if" expressão ] "]"
+           | "{" [ expressão ":" expressão { "," … } ] "}"  (* mapa *)
+           | "set" "{" [ expressão { "," expressão } ] "}"
+           | nome "{" [ nome ":" expressão { "," … } ] "}"  (* struct *)
+           | "fn" "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ( "=&gt;" expressão | bloco )
+           | "if" expressão bloco [ "else" … ] | "match" expressão "{" { ramo } "}"
+           | "chan" [ "(" [ expressão ] ")" ]
+           | "spawn" [ "go" ] expressão
+           | ( "train" | "finetune" ) expressão "{" { nome ":" expressão [ "," ] } "}"
+           | ( "infer" | "embed" ) expressão "on" expressão ;
+sufixo     = "(" [ argumento { "," argumento } ] ")" | "[" expressão "]" | "." nome | "?" ;
+argumento  = [ nome ":" ] expressão ;</code></pre>
+<p>Na condição de um <code>if</code>, <code>while</code>, <code>for</code> ou <code>match</code>, <code>Nome {</code> abre o bloco e não um struct. Se precisares de um struct aí, põe-no entre parênteses.</p>
+<h2 id="gramatica-precedencia">Precedência</h2>
+<p>Do que se junta primeiro para o que se junta por último:</p>
+<table><tr><th>Operador</th><th>Significado</th><th>Associa</th></tr>
+<tr><td><code>f()</code> <code>a[i]</code> <code>a.b</code> <code>x?</code></td><td>chamada, posição, campo, propagação</td><td>à esquerda</td></tr>
+<tr><td><code>**</code></td><td>potência</td><td>à direita</td></tr>
+<tr><td><code>-x</code> <code>!x</code> <code>&lt;- c</code></td><td>sinal, negação, receber</td><td>—</td></tr>
+<tr><td><code>*</code> <code>/</code> <code>%</code> <code>@</code></td><td>produto, divisão, resto, produto de matrizes</td><td>à esquerda</td></tr>
+<tr><td><code>+</code> <code>-</code></td><td>soma, subtracção</td><td>à esquerda</td></tr>
+<tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparação e pertença</td><td>à esquerda</td></tr>
+<tr><td><code>&amp;&amp;</code></td><td>e</td><td>à esquerda</td></tr>
+<tr><td><code>||</code></td><td>ou</td><td>à esquerda</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>intervalo</td><td>à esquerda</td></tr>
+<tr><td><code>|&gt;</code></td><td>passar para uma função</td><td>à esquerda</td></tr>
+</table>
+<p>O sinal aplica-se depois da potência, por isso o quadrado não o apaga:</p>
+<pre data-doc="corre"><code>print(-2 ** 2)
+print(2 ** 3 ** 2)
+print(1 + 2 * 3 == 7)</code></pre>
+<pre class="out"><code class="text">-4
+512
+true</code></pre>
+<p>Em <code>infer m on x</code> e <code>embed m on x</code>, tudo o que vem depois do <code>on</code> pertence à entrada. Para usar o resultado numa conta, guarda-o primeiro numa variável ou põe a expressão entre parênteses.</p>
+</section>
+<section class="page" id="semantica">
+<p class="eyebrow">Referência</p>
+<h1>Avaliação e valores</h1>
+<p class="lead">O que acontece quando um programa corre: ordem, igualdade, partilha, âmbito e falhas.</p>
+<h2 id="semantica-ordem-de-avaliacao">Ordem de avaliação</h2>
+<p>Os operandos e os argumentos são avaliados da esquerda para a direita, uma vez cada:</p>
+<pre data-doc="corre"><code>fn v(n) { print("avalio ${n}")
+    return n }
+print(v(1) + v(2) * v(3))</code></pre>
+<pre class="out"><code class="text">avalio 1
+avalio 2
+avalio 3
+7</code></pre>
+<p><code>&amp;&amp;</code> e <code>||</code> só avaliam o lado direito quando é preciso:</p>
+<pre data-doc="corre"><code>fn grande(n) {
+    print("comparo ${n}")
+    return n &gt; 10
+}
+print(grande(1) &amp;&amp; grande(20))
+print(grande(20) || grande(1))</code></pre>
+<pre class="out"><code class="text">comparo 1
+false
+comparo 20
+true</code></pre>
+<h2 id="semantica-aritmetica">Aritmética</h2>
+<ul>
+<li><code>int</code> tem 64 bits. Um resultado que não cabe é o erro <code>E0521</code>, nunca um número errado.</li>
+<li><code>/</code> entre inteiros corta a parte decimal em direcção a zero. <code>%</code> fica com o sinal do primeiro operando.</li>
+<li>Um <code>int</code> com um <code>float</code> dá um <code>float</code>.</li>
+<li>Dividir um inteiro por zero é o erro <code>E0501</code>.</li>
+<li><code>float</code> segue a norma IEEE 754, com os seus arredondamentos:</li>
+</ul>
+<pre data-doc="corre"><code>print(0.1 + 0.2)
+print(0.1 + 0.2 == 0.3)</code></pre>
+<pre class="out"><code class="text">0.30000000000000004
+false</code></pre>
+<h2 id="semantica-igualdade">Igualdade</h2>
+<p><code>==</code> compara o conteúdo, também em listas, mapas, structs e enums:</p>
+<pre data-doc="corre"><code>struct P { x: int }
+print([1, [2, 3]] == [1, [2, 3]])
+print(P { x: 1 } == P { x: 1 })
+print("1" == 1)</code></pre>
+<pre class="out"><code class="text">true
+true
+false</code></pre>
+<h2 id="semantica-valor-ou-partilha">Valor ou partilha</h2>
+<p>Números, booleanos, strings e <code>nil</code> não se alteram, por isso não faz diferença se são copiados. <strong>Listas, mapas, conjuntos e structs são partilhados</strong>: atribuir, passar a uma função ou guardar noutra lista dá mais um nome ao mesmo valor.</p>
+<pre data-doc="corre"><code>let linha = [0, 0]
+let tabela = [linha, linha]
+tabela[0][0] = 9
+print(tabela)</code></pre>
+<pre class="out"><code class="text">[[9, 0], [9, 0]]</code></pre>
+<p>As duas linhas são a mesma lista. Para as ter independentes, cria uma de cada vez: <code>[[0, 0] for _i in 0..2]</code>.</p>
+<h2 id="semantica-ambito">Âmbito</h2>
+<p>Um nome existe desde a declaração até ao fim do bloco onde está. Voltar a declarar cria uma variável nova, que esconde a anterior. É permitido, mas dá um aviso, porque costuma ser engano:</p>
+<pre data-doc="avisa" data-nota="dá um aviso"><code>let x = 1
+if x &gt; 0 {
+    let x = 2
+    print(x)
+}
+print(x)</code></pre>
+<pre class="out"><code class="text">  File "exemplo.az", line 3
+        let x = 2
+        ^^^^^^^^^
+[W0004] warning: variable `x` shadows an earlier binding
+2
+1</code></pre>
+<p>As funções vêem-se umas às outras, seja qual for a ordem em que aparecem no ficheiro:</p>
+<pre data-doc="corre"><code>print(dobro(4))
+fn dobro(n) { return n * 2 }</code></pre>
+<pre class="out"><code class="text">8</code></pre>
+<h2 id="semantica-closures">Closures</h2>
+<p>Uma função anónima guarda a ligação às variáveis de fora, não uma fotografia do valor:</p>
+<pre data-doc="corre"><code>let mut n = 0
+let conta = fn() { n += 1 }
+conta()
+conta()
+print(n)</code></pre>
+<pre class="out"><code class="text">2</code></pre>
+<h2 id="semantica-dois-tipos-de-falha">Dois tipos de falha</h2>
+<table><tr><th></th><th>Erro esperado</th><th>Defeito do programa</th></tr>
+<tr><td>Exemplo</td><td>ficheiro que não existe, texto que não é número</td><td>índice fora da lista, divisão por zero</td></tr>
+<tr><td>Forma</td><td>devolve <code>Err(motivo)</code></td><td>termina com uma mensagem e um código de erro</td></tr>
+<tr><td>O que fazer</td><td>tratar com <code>?</code>, <code>match</code> ou <code>unwrap_or</code></td><td>corrigir o programa</td></tr>
+</table>
+<p>Quando um defeito não pode derrubar o resto, por exemplo num servidor, <a href="#task-mod"><code>task.guard</code></a> transforma-o num <code>Err</code>.</p>
+<h2 id="semantica-tarefas">Tarefas</h2>
+<p>Por omissão, só uma tarefa <code>spawn</code> corre de cada vez, e a ordem é sempre a mesma para o mesmo programa. O programa termina quando a <code>main</code> termina, mesmo com tarefas por acabar. Os pormenores estão em <a href="#conc">Concorrência</a>.</p>
+</section>
 <section class="page" id="keywords">
 <p class="eyebrow">Referência</p>
 <h1>Palavras-chave, operadores e builtins</h1>
@@ -4423,6 +6092,7 @@ selecção dos mais comuns:</p>
   <tr id="W0026"><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
   <tr id="W0027"><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
   <tr id="W0028"><td><code>W0028</code></td><td>aviso: <code>s.bytes()</code> (com <code>s</code> comprovadamente string), <code>bytes(s)</code> ou <code>io.read_bytes(p)</code> devolvem uma lista de inteiros; usa <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
+  <tr id="W0029"><td><code>W0029</code></td><td>aviso: instruções fora de <code>fn main()</code>, que nunca correm (ver <a href="#script-mode-com-main">Modo script</a>)</td></tr>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
 da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio do <em>uso</em> para
@@ -4440,6 +6110,191 @@ o primeiro <code>.</code> da linha. O cabeçalho nomeia a função interna
 (<code>File "…", line 2, in inner</code>).</p>
 </section>
 
+<section class="page" id="erros-explicados">
+<p class="eyebrow">Referência</p>
+<h1>Erros explicados</h1>
+<p class="lead">Os erros que mais aparecem a quem começa: o que querem dizer, porquê e como se resolvem.</p>
+<p>Numa mensagem de erro, procura primeiro a linha com o código, como <code>[E0425]</code>: diz <strong>o que</strong> falhou. As linhas acima dizem <strong>onde</strong>, e o <code>hint</code>, quando existe, sugere a correcção. A lista completa está em <a href="#error-codes">Códigos de erro</a>.</p>
+<p>Com <code>AYIZE_LANG=pt</code>, parte das sugestões aparece em português. As mensagens continuam em inglês.</p>
+<h2 id="x-E0425">E0425: o nome não existe</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let preco = 500
+print(prego)</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
+    print(prego)
+          ^^^^^
+[E0425] error: name `prego` is not in scope
+  hint: did you mean `preco`?
+  File "exemplo.az", line 1
+    let preco = 500
+        ^^^^^
+[E0431] error: variable `preco` is never used (prefix with `_` if intentional)
+  hint: use the value, or prefix the name with `_` to suppress this warning
+
+exemplo.az: 2 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Quase sempre é um engano a escrever, e a sugestão acerta. Também acontece quando usas um módulo sem <code>import</code>, ou uma variável fora do bloco onde foi criada.</p>
+<p>O segundo erro é uma consequência: como <code>prego</code> não é <code>preco</code>, <code>preco</code> ficou por usar. Corrige o primeiro e volta a correr.</p>
+<h2 id="x-E0431">E0431: a variável não é usada</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn area(l) {
+    let a = l * l
+    return l
+}
+print(area(3))</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
+        let a = l * l
+            ^
+[E0431] error: variable `a` is never used (prefix with `_` if intentional)
+  hint: use the value, or prefix the name with `_` to suppress this warning
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Este erro costuma revelar um engano verdadeiro, como aqui: devolveu-se <code>l</code> em vez de <code>a</code>. Se for de propósito, começa o nome por <code>_</code>.</p>
+<h2 id="x-E0434">E0434: a variável não pode mudar</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let total = 0
+for v in [1, 2] { total += v }
+print(total)</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
+    let total = 0
+        ^^^^^
+[E0434] error: cannot assign to immutable binding `total`
+  hint: declare it with `let mut total`; containers still mutate without `mut` (`xs.push(..)`, `xs[0] = ..`, `p.x = ..`)
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Declara <code>let mut total = 0</code>.</p>
+<h2 id="x-E0433">E0433: o valor perde-se</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let xs = [3, 1, 2]
+xs.len() + 1
+print(xs)</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
+    xs.len() + 1
+    ^^^^^^^^^^^^
+[E0433] error: expression value is computed but never used
+  hint: a `{ ... }` body does not return its last expression: write `return &lt;expr&gt;`, use the short form `fn(x) =&gt; &lt;expr&gt;`, or bind it with `let`
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Fizeste uma conta e não a guardaste nem mostraste. Num corpo de função, falta provavelmente o <code>return</code>.</p>
+<h2 id="x-E0510">E0510: os tipos não combinam</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = "3"
+print(quilos * 500)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    print(quilos * 500)
+    ^^^^^^^^^^^^^^^^^^^
+[E0510] invalid operation `*` between string and integer</code></pre>
+<p><code>"3"</code> é texto. O que vem de um ficheiro ou do teclado é sempre texto: converte-o com <code>to_int()?</code>. Para juntar um número a um texto, usa <code>"${n}"</code>.</p>
+<h2 id="x-E0502">E0502: a posição não existe</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let xs = [10, 20, 30]
+for i in 0..=xs.len() { print(xs[i]) }</code></pre>
+<pre class="out bad"><code class="text">10
+20
+30
+Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    for i in 0..=xs.len() { print(xs[i]) }
+                            ^^^^^^^^^^^^
+[E0502] index 3 out of range: the list has 3 elements
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)</code></pre>
+<p>O último índice é <code>xs.len() - 1</code>. Escreve <code>0..xs.len()</code>, sem o <code>=</code>, ou evita os índices com <code>for x in xs</code>.</p>
+<h2 id="x-E0553">E0553: a chave não existe</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let precos = { "manga": 500 }
+print(precos["Manga"])</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    print(precos["Manga"])
+    ^^^^^^^^^^^^^^^^^^^^^^
+[E0553] key `Manga` not found in map</code></pre>
+<p>As maiúsculas contam. Usa <code>get</code> quando a chave pode não estar lá.</p>
+<h2 id="x-E0540">E0540: usar o que não existe</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>struct Fruta { nome: string }
+let frutas = [Fruta { nome: "manga" }]
+let achada = frutas.find(fn(f) =&gt; f.nome == "pêra")
+print(achada.nome)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 4, in main
+    print(achada.nome)
+    ^^^^^^^^^^^^^^^^^^
+[E0540] cannot access field `nome` on nil</code></pre>
+<p><code>find</code> devolveu <code>nil</code> porque não encontrou nada. Trata os dois casos com <code>if let f = frutas.find(...) { ... } else { ... }</code>.</p>
+<h2 id="x-E0581">E0581: número errado de argumentos</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos, preco) { return quilos * preco }
+print(total(3))</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 2, in main
+    print(total(3))
+    ^^^^^^^^^^^^^^^
+[E0581] `total` expects 2 argument(s), got 1 (missing: preco)</code></pre>
+<p>A mensagem diz que parâmetro falta. O mesmo erro aparece quando passas a um método embutido um argumento que ele não usa:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>print(["pêra", "figo"].sort(fn(f) =&gt; f.len()))</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 1, in main
+    print(["pêra", "figo"].sort(fn(f) =&gt; f.len()))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0581] `sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`</code></pre>
+<p>Ignorar a função daria uma lista ordenada por outra regra, sem aviso. A mensagem indica o método certo.</p>
+<h2 id="x-E0524">E0524: um erro chegou ao fim</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>import io
+let texto = io.read_to_string("nao-existe.txt")?
+print(texto)</code></pre>
+<pre class="out bad"><code class="text">Traceback (most recent call last):
+  File "exemplo.az"
+[E0524] the program exited with an error: read_to_string failed: No such file or directory (os error 2)</code></pre>
+<p>O <code>?</code> passou o erro para cima, e em cima já não havia ninguém. Num programa pequeno pode ser o que queres. Para dar uma mensagem melhor, trata-o com <code>match</code>.</p>
+<h2 id="x-E0576">E0576: todos à espera</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn conta(c) {
+    for i in 0..2 { c &lt;- i }
+}
+let c = chan(1)
+spawn conta(c)
+for v in c { print(v) }</code></pre>
+<pre class="out bad"><code class="text">0
+1
+Traceback (most recent call last):
+  File "exemplo.az"
+[E0576] E0576: the main task is blocked with no progress</code></pre>
+<p>O <code>for</code> espera por mais valores, mas ninguém os vai enviar. Falta <code>close(c)</code> no fim de <code>conta</code>.</p>
+<h2 id="x-sintaxe">SyntaxError: falta um símbolo</h2>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn ola() {
+    print("olá")</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
+    fn ola() {
+    ^
+SyntaxError: missing `}` to close the block — check that every `{` has a matching `}`</code></pre>
+<p>A mensagem indica o que falta e onde abriu. Se a linha indicada parecer certa, olha para a anterior.</p>
+</section>
+<section class="page" id="glossario">
+<p class="eyebrow">Referência</p>
+<h1>Glossário</h1>
+<p class="lead">As palavras técnicas desta documentação, em linguagem simples.</p>
+<table><tr><th>Termo</th><th>O que quer dizer</th></tr>
+<tr><td>argumento</td><td>o valor que passas a uma função quando a chamas</td></tr>
+<tr><td>binário</td><td>um ficheiro que o computador corre directamente</td></tr>
+<tr><td>canal</td><td>um tubo por onde as tarefas passam valores umas às outras (<a href="#a-tarefas">lição 10</a>)</td></tr>
+<tr><td>closure</td><td>uma função que usa variáveis de fora dela</td></tr>
+<tr><td>concorrência</td><td>ter várias tarefas em andamento; não quer dizer que corram no mesmo instante</td></tr>
+<tr><td>contract</td><td>a lista de métodos que um tipo tem de ter (<a href="#structs">structs</a>)</td></tr>
+<tr><td>embedding</td><td>uma lista de números que representa o sentido de um texto ou de outra entrada</td></tr>
+<tr><td>enum</td><td>um tipo cujo valor é uma de várias variantes (<a href="#a-enums">lição 8</a>)</td></tr>
+<tr><td>época (<em>epoch</em>)</td><td>uma passagem por todos os exemplos de treino</td></tr>
+<tr><td>expressão</td><td>código que dá um valor, como <code>2 + 3</code></td></tr>
+<tr><td>gradiente</td><td>a direcção em que cada número do modelo deve mudar para o erro diminuir</td></tr>
+<tr><td>imutável</td><td>que não pode ser alterado depois de criado</td></tr>
+<tr><td>inferência</td><td>usar um modelo já treinado para obter uma resposta</td></tr>
+<tr><td>instrução</td><td>código que faz alguma coisa, como <code>let x = 1</code></td></tr>
+<tr><td>iterar</td><td>percorrer os elementos um a um</td></tr>
+<tr><td>JIT, AOT</td><td>compilar enquanto o programa corre, ou antes de o distribuir</td></tr>
+<tr><td>loss</td><td>a medida do erro do modelo durante o treino; quanto menor, melhor</td></tr>
+<tr><td>módulo</td><td>um ficheiro ou uma parte da biblioteca que se traz com <code>import</code></td></tr>
+<tr><td>parâmetro</td><td>o nome que uma função dá a um valor que recebe; num modelo, um dos números que o treino ajusta</td></tr>
+<tr><td>paralelismo</td><td>várias tarefas a correr mesmo ao mesmo tempo, em núcleos diferentes</td></tr>
+<tr><td><code>Result</code></td><td>um valor que é <code>Ok</code> (correu bem) ou <code>Err</code> (falhou) (<a href="#a-erros">lição 9</a>)</td></tr>
+<tr><td>semente (<em>seed</em>)</td><td>o número que inicia uma sequência ao acaso e permite repeti-la</td></tr>
+<tr><td>sobreajuste (<em>overfitting</em>)</td><td>o modelo decorou os exemplos e falha com entradas novas (<a href="#a-modelo">lição 12</a>)</td></tr>
+<tr><td>string</td><td>um texto</td></tr>
+<tr><td>struct</td><td>um tipo com campos com nome (<a href="#a-structs">lição 7</a>)</td></tr>
+<tr><td>tensor</td><td>uma grelha de números com uma ou mais dimensões</td></tr>
+<tr><td>tipagem gradual</td><td>poder anotar tipos só onde ajudam (<a href="#typing">tipagem</a>)</td></tr>
+<tr><td>token</td><td>um pedaço de texto a que o modelo atribui um número</td></tr>
+<tr><td>tuplo</td><td>poucos valores juntos, com ordem fixa: <code>(1, "a")</code></td></tr>
+</table>
+</section>
 <section class="page" id="aeps">
 <p class="eyebrow">Referência</p>
 <h1>AEPs: propostas de evolução</h1>
