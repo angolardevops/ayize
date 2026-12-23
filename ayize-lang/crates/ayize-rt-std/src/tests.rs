@@ -918,3 +918,68 @@ fn ponte_recusa_efeito_com_flag_verificado_pendente() {
         ayize_rt_val_release(s2);
     }
 }
+
+/// AEP-0041 F4: um `bytes` atravessa a ponte sem copiar o buffer, os operadores são os do
+/// interpretador, um limite errado dá E0502 e nada fica por libertar.
+#[test]
+fn bytes_na_ponte() {
+    let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // o mínimo do delta, como no `leak_free_loop`: os testes irmãos alocam em paralelo.
+    let mut best = i64::MAX;
+    for _ in 0..50 {
+        let base = ayize_rt_live_count();
+        for _ in 0..50 {
+            bytes_na_ponte_uma_vez();
+        }
+        best = best.min(ayize_rt_live_count() - base);
+    }
+    assert!(best <= 0, "leak: {best} live objects");
+}
+
+fn bytes_na_ponte_uma_vez() {
+    unsafe {
+        ayize_rt_std_init();
+        ayize_rt_dyn_error_clear();
+        let b = ayize_rt_bytes_from(b"abc\xff".as_ptr(), 4);
+        assert_eq!(ayize_rt_bytes_len(b), 4);
+        assert_eq!(ayize_rt_bytes_get(b, -1), 255);
+        let s = ayize_rt_bytes_slice(b, 1, 3, 0);
+        let base = bytes_ref(b).unwrap().as_ptr();
+        assert_eq!(bytes_ref(s).unwrap().as_ptr(), base.add(1), "a slice shares the buffer");
+
+        let (vb, vs) = (ayize_rt::ayize_rt_box_object(b), ayize_rt::ayize_rt_box_object(s));
+        assert_eq!(ayize_rt_unbox_bytes(vb), b);
+        assert_eq!(ayize_rt::ayize_rt_dyn_eq(vb, vb), 1);
+        assert_eq!(ayize_rt::ayize_rt_dyn_eq(vb, vs), 0);
+        let sum = object_binop(0, vs, vs);
+        assert!(matches!(ayvalue_to_value(sum), Ok(Value::Bytes(x)) if x[..] == *b"bcbc"));
+        assert_eq!(ayize_rt_dyn_error(), 0);
+
+        for bad in [ayize_rt_bytes_get(b, 4), ayize_rt_bytes_get(b, i64::MIN)] {
+            assert_eq!((bad, ayize_rt_dyn_error()), (0, 502));
+        }
+        ayize_rt_dyn_error_clear();
+        let empty = ayize_rt_bytes_slice(b, 2, 9, 0);
+        assert_eq!((ayize_rt_bytes_len(empty), ayize_rt_dyn_error()), (0, 502));
+        ayize_rt_dyn_error_clear();
+        let other = ayize_rt_unbox_bytes(ayize_rt_box_int(1));
+        assert_eq!((ayize_rt_bytes_len(other), ayize_rt_dyn_error()), (0, 510));
+        ayize_rt_dyn_error_clear();
+
+        ayize_rt_val_release(sum);
+        ayize_rt_val_release(vb);
+        ayize_rt_val_release(vs);
+        for o in [b, s, empty, other] {
+            ayize_rt::ayize_rt_release(o as *mut u8);
+        }
+    }
+}
+
+#[test]
+fn codigo_do_erro_nas_duas_formas() {
+    assert_eq!(code_of("E0533: x"), 533);
+    assert_eq!(code_of("[E0502] x"), 502);
+    for m in ["", "[E05", "Erro", "[Eção]", "x"] {
+        assert_eq!(code_of(m), ERR_TYPE);
+    }
+}

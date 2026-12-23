@@ -20,7 +20,7 @@ gpu-cuda = ["dep:ayize-hal", "ayize-hal/gpu-cuda", "gpu-resident"]
 gpu-resident = []
 # Interop Arrow/Parquet para o `Frame` (McKinney). Fora do build base (deps pesadas);
 # liga com `--features parquet`. Exceção à regra "só rustls", aprovada só para isto.
-parquet = ["dep:arrow", "dep:parquet"]
+parquet = ["dep:arrow", "dep:parquet", "dep:bytes"]
 # Os três clientes SQL de fio escritos do zero (~11k LOC: sqlite + writer, postgres,
 # mysql, e o `sql_wire` partilhado). Caros de compilar e inúteis para quem só quer o
 # núcleo numérico/LLM, por isso ficam atrás desta feature opcional. NÃO arrasta deps
@@ -41,5 +41,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 ayize-hal = { path = "../ayize-hal", optional = true }
 # Interop colunar (feature `parquet`). default-features=false p/ evitar arrastar tudo.
-arrow = { version = "60", optional = true, default-features = false }
+arrow = { version = "60", optional = true, default-features = false, features = ["ipc"] }
 parquet = { version = "60", optional = true, default-features = false, features = ["arrow", "snap"] }
+# O tipo de retorno de `ChunkReader::get_bytes` (já vem com o parquet).
+bytes = { version = "1", optional = true }

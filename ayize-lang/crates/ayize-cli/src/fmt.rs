@@ -916,6 +916,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         // decimal (3.0 → "3.0", não "3"), preservando o tipo float (pilar: sem perdas).
         Expr::Float(x) => format!("{x:?}"),
         Expr::Str(s) => format!("\"{}\"", escape(s)),
+        Expr::Bytes(b) => format!("b\"{}\"", ayize_parser::ast::escape_bytes(b)),
         Expr::Interp(parts) => {
             use ayize_parser::ast::InterpPart;
             let mut out = String::from("\"");
@@ -1024,6 +1025,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         // `<- c[0]` (= `<- (c[0])`) e `(<- c) * 2` virava `<- c * 2` (auditoria 2026-12).
         Expr::Recv(e) => paren_prefix(format!("<- {}", fmt_expr(e, 13)), min_bp),
         Expr::Go(e) => paren_prefix(format!("spawn go {}", fmt_expr(e, 13)), min_bp),
+        Expr::Spawn(e) => paren_prefix(format!("spawn {}", fmt_expr(e, 13)), min_bp),
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             let kw = if matches!(e, Expr::Train { .. }) { "train" } else { "finetune" };
             let fields: Vec<String> = config.iter()

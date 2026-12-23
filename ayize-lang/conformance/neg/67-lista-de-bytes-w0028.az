@@ -1,0 +1,16 @@
+// AEP-0041 F3: as formas que devolvem uma lista de bytes avisam (W0028), só quando são
+// certas. `q.bytes()` com `q` desconhecido pode ser outro método (QTensor): sem aviso.
+import hash
+import io
+
+fn digest(s: str) {
+    return hash.sha256_hex(s.bytes())
+}
+
+fn outro(q) {
+    return q.bytes()
+}
+
+fn main() {
+    print(digest("abc"), bytes("a").len(), is_ok(io.read_bytes("nao-existe")), outro("a"))
+}

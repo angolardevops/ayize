@@ -394,6 +394,31 @@ mod tests {
     }
 
     #[test]
+    fn literal_de_bytes() {
+        let parse = |src: &str| Parser::new(ayize_lexer::tokenize(src).unwrap()).parse_expr(0);
+        let bytes = |src: &str| match parse(src) {
+            Ok(Expr::Bytes(b)) => b,
+            other => panic!("`{src}`: {other:?}"),
+        };
+        assert_eq!(bytes(r#"b"a\n\x00\xFf\"${x}""#), b"a\n\x00\xff\"${x}");
+        // O inverso (o do `ayize fmt` e do `print`) volta aos mesmos bytes, para todos os valores.
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(bytes(&format!("b\"{}\"", crate::ast::escape_bytes(&all))), all);
+        for (src, want) in [
+            (r#"b"\q""#, "unknown escape"),
+            (r#"b"\x1""#, "two hex digits"),
+            (r#"b"\x+1""#, "two hex digits"),
+            (r#"b"é""#, "not ASCII"),
+        ] {
+            let e = format!("{:?}", parse(src).unwrap_err());
+            assert!(e.contains(want), "`{src}`: {e}");
+        }
+        assert!(ayize_lexer::tokenize(r#"b"aberto"#).is_err());
+        // `b` sozinho continua a ser um nome.
+        assert!(matches!(parse("b"), Ok(Expr::Ident(n, _)) if n == "b"));
+    }
+
+    #[test]
     fn match_parse() {
         let toks = ayize_lexer::tokenize("match n { 1 => print(1), \"a\" => print(2), _ => print(0) }").unwrap();
         match Parser::new(toks).parse_stmt().unwrap() {

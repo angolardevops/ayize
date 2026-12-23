@@ -1,0 +1,12 @@
+fn soma(n) {
+    let mut s = 0
+    for i in 0..n { s = s + i }
+    return s
+}
+
+fn test_soma_em_tarefas() {
+    let ts = [1000, 2000, 3000].map(fn(n) => spawn soma(n))
+    let mut s = 0
+    for t in ts { s = s + t.wait()? }
+    assert(s == 6997000)
+}

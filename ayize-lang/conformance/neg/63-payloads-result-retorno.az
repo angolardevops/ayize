@@ -1,0 +1,12 @@
+// Uma função `-> Result<T, E>` que devolve algo que não é um `Result` falha sempre em
+// runtime (E0555); o `ayize check` dá-o como erro de tipo antes de correr.
+fn porta(s: string) -> Result<int, string> {
+    if s == "" {
+        return Err("vazio")
+    }
+    return 8080
+}
+
+fn main() {
+    print(porta("x"))
+}

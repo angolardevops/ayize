@@ -85,7 +85,8 @@ pub enum MirValue {
     /// MIR é o ORÁCULO de equivalência: para encaminhar Objects pelo MESMO despacho do interpretador
     /// (`StdCall`/`StdMethod` → `call_method`), guarda o `Value::Object` do interpretador tal-e-qual
     /// (partilhado por `Rc`, igual ao nativo que partilha a célula refcontada). `Display` = o do
-    /// interpretador (`<Tensor>`). NÃO há comparação estrutural (objectos opacos nunca são `==`).
+    /// interpretador (`<Tensor>`). Um `bytes` também anda aqui, como na célula do runtime. Os operadores
+    /// são os do interpretador (`dispatch_binop`).
     Object(Rc<ayize_interp::Value>),
 }
 
@@ -274,6 +275,33 @@ fn eval_function(
                     let s = String::from_utf8(bytes.clone())
                         .map_err(|_| "StrConst: invalid UTF-8".to_string())?;
                     Some(MirValue::Str(Rc::new(s)))
+                }
+                Inst::BytesConst(data) => Some(bytes_value(ayize_interp::bytes::Bytes::new(data.clone()))),
+                Inst::BytesLen { bytes } => {
+                    Some(MirValue::Int(as_bytes(&get(&values, *bytes)?)?.len() as i64))
+                }
+                Inst::BytesGet { bytes, index } => {
+                    let b = as_bytes(&get(&values, *bytes)?)?;
+                    let MirValue::Int(i) = get(&values, *index)? else {
+                        return Err("BytesGet index is not an int".to_string());
+                    };
+                    match norm_index(i, b.len()) {
+                        Some(at) => Some(MirValue::Int(i64::from(b[at]))),
+                        None => {
+                            return Err(format!(
+                                "E0502 index {i} out of range: the bytes have {} elements",
+                                b.len()
+                            ))
+                        }
+                    }
+                }
+                Inst::BytesSlice { bytes, start, end, inclusive } => {
+                    let b = as_bytes(&get(&values, *bytes)?)?;
+                    let (MirValue::Int(a), MirValue::Int(z)) = (get(&values, *start)?, get(&values, *end)?)
+                    else {
+                        return Err("BytesSlice bounds are not ints".to_string());
+                    };
+                    Some(value_to_mir(&ayize_interp::bytes::index_range(&b, a, z, *inclusive)?)?)
                 }
                 Inst::StrConcat { lhs, rhs } => {
                     let (MirValue::Str(a), MirValue::Str(b)) =
@@ -999,6 +1027,7 @@ fn dyn_type_name(v: &MirValue) -> &'static str {
         MirValue::Set(_) => "set",
         MirValue::Enum { .. } => "enum",
         MirValue::Closure { .. } => "function",
+        MirValue::Object(v) if matches!(**v, ayize_interp::Value::Bytes(_)) => "bytes",
         MirValue::Object(_) => "object",
     }
 }
@@ -1018,6 +1047,7 @@ fn unbox_check(v: MirValue, to_ty: &Ty) -> Result<MirValue, String> {
         // isto, `xs.map(f).len()`/`.pop()` — cujo resultado da ponte desboxa a `list<dynamic>` —
         // seriam recusados pelo eval_mir embora compilem e corram no AOT.
         (Ty::List(_), MirValue::List(_)) => Ok(v),
+        (Ty::Bytes, MirValue::Object(o)) if matches!(**o, ayize_interp::Value::Bytes(_)) => Ok(v),
         _ => Err(format!(
             "E0510 cannot use a {} where a {to_ty} is required",
             dyn_type_name(&v)
@@ -1038,6 +1068,18 @@ fn dyn_binary(op: BinOp, a: MirValue, b: MirValue) -> Result<MirValue, String> {
         (Str(x), Str(y)) if matches!(op, BinOp::Add) => {
             Ok(Str(Rc::new(format!("{x}{y}"))))
         }
+        (Object(_), _) | (_, Object(_)) => {
+            use ayize_parser::ast::BinOp as Op;
+            let op = match op {
+                BinOp::Add => Op::Add,
+                BinOp::Sub => Op::Sub,
+                BinOp::Mul => Op::Mul,
+                BinOp::Div => Op::Div,
+                BinOp::Mod => Op::Mod,
+                BinOp::Pow => Op::Pow,
+            };
+            value_to_mir(&ayize_interp::eval::dispatch_binop(&op, mir_to_value(&a), mir_to_value(&b))?)
+        }
         _ => Err(format!(
             "E0510 invalid operation between {} and {}",
             dyn_type_name(&a),
@@ -1054,6 +1096,17 @@ fn dyn_cmp(op: CmpOp, a: MirValue, b: MirValue) -> Result<bool, String> {
     if matches!(op, CmpOp::Eq | CmpOp::Ne) {
         let eq = mir_equal(&a, &b);
         return Ok(if matches!(op, CmpOp::Eq) { eq } else { !eq });
+    }
+    if matches!((&a, &b), (Object(_), _) | (_, Object(_))) {
+        use ayize_parser::ast::BinOp as Op;
+        let op = match op {
+            CmpOp::Lt => Op::Lt,
+            CmpOp::Le => Op::Le,
+            CmpOp::Gt => Op::Gt,
+            _ => Op::Ge,
+        };
+        let r = ayize_interp::eval::dispatch_binop(&op, mir_to_value(&a), mir_to_value(&b))?;
+        return Ok(matches!(r, ayize_interp::Value::Bool(true)));
     }
     // ordem: só numéricos (com coerção).
     let pair: Option<(f64, f64)> = match (&a, &b) {
@@ -1090,6 +1143,18 @@ fn as_map(v: &MirValue) -> Result<MapCell, String> {
         MirValue::Map(m) => Ok(m.clone()),
         other => Err(format!("expected a map, got {}", dyn_type_name(other))),
     }
+}
+fn bytes_value(b: ayize_interp::bytes::Bytes) -> MirValue {
+    MirValue::Object(Rc::new(ayize_interp::Value::Bytes(b)))
+}
+/// O `bytes` de um valor (partilha o buffer).
+fn as_bytes(v: &MirValue) -> Result<ayize_interp::bytes::Bytes, String> {
+    if let MirValue::Object(o) = v {
+        if let ayize_interp::Value::Bytes(b) = &**o {
+            return Ok(b.clone());
+        }
+    }
+    Err(format!("expected bytes, got {}", dyn_type_name(v)))
 }
 /// Extrai o `Rc` de um conjunto (erro se não for um `Set`).
 fn as_set(v: &MirValue) -> Result<Rc<RefCell<Vec<MirValue>>>, String> {
@@ -1171,6 +1236,7 @@ fn mir_equal(a: &MirValue, b: &MirValue) -> bool {
         (Float(x), Int(y)) => *x == (*y as f64),
         (Bool(x), Bool(y)) => x == y,
         (Str(x), Str(y)) => x == y,
+        (Object(x), Object(y)) => x == y,
         (Nil, Nil) | (Unit, Unit) | (Nil, Unit) | (Unit, Nil) => true,
         (List(x), List(y)) => {
             let (x, y) = (x.borrow(), y.borrow());
@@ -1280,7 +1346,7 @@ fn value_to_mir(v: &ayize_interp::Value) -> Result<MirValue, String> {
         V::Result(ok, inner) => MirValue::Result(*ok, Rc::new(value_to_mir(inner)?)),
         // handle opaco (AEP-0022 Fase 2): embrulha o `Value::Object` partilhado (`Rc::clone` do
         // `data` interior) — espelha o nativo que boxa um `Box<Value>` refcontado.
-        obj @ V::Object { .. } => MirValue::Object(Rc::new(obj.clone())),
+        obj @ (V::Object { .. } | V::Bytes(_)) => MirValue::Object(Rc::new(obj.clone())),
         // Fora do valor-puro/objecto (Closure/Module/Tuple-de-não-valores/…) — Fase 3.
         _ => return Err("E0598 stdlib returned a non-marshalable value".to_string()),
     })
@@ -1336,7 +1402,7 @@ fn eval_std_method(
         };
     }
     // Funções de ordem superior de colecção (lista/conjunto/mapa) — o MESMO despacho do interpretador.
-    if matches!(rv, V::List(_) | V::Set(_) | V::Map(_)) {
+    if matches!(rv, V::List(_) | V::Set(_) | V::Map(_) | V::Str(_) | V::Bytes(_)) {
         return match ayize_interp::eval::dispatch_builtin_method(&rv, name, &argv) {
             Ok(v) => value_to_mir(&v),
             Err(msg) => Err(msg),

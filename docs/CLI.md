@@ -33,6 +33,7 @@ Commands:
   update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
+  doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
   lint         Linter estático: avisos de imports/variáveis não usados, código morto, shadowing
@@ -75,7 +76,7 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 - **Projecto:** [`new`](#new)
 - **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
 - **Dependências:** [`add`](#add) · [`update`](#update) · [`tree`](#tree)
-- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish)
+- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`doctor`](#doctor)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
 
 ---
@@ -136,6 +137,12 @@ Arguments:
 Options:
       --jit   Tenta o backend compilado (JIT LLVM) para o subset numérico; cai no
               interpretador se o programa estiver fora do subset. (Requer build `--features jit`.)
+      --profile[=<SAIDA>]  Mede onde o programa gasta o tempo e escreve as pilhas em SAIDA
+                           (omissão: perfil.folded, ou perfil.pb com pprof)
+      --profile-format <FORMATO>  `folded` (omissão) ou `pprof`
+      --profile-hz <HZ>    Amostras por segundo do `--profile` (omissão: 100, de 1 a 1000)
+      --trace[=<SAIDA>]    Regista o que cada tarefa fez ao longo do tempo, em JSON para o
+                           Perfetto (omissão: traco.json)
   -h, --help  Print help
 ```
 
@@ -144,6 +151,11 @@ $ ayize run
 hello, world, from greet!
 HELLO, AYIZE!
 ```
+
+**Limite de memória.** Com `AYIZE_MEMLIMIT=512MiB` (ou `2GiB`, `2GB`, um número de bytes) no ambiente,
+um programa que passe o limite acaba com o erro `E0585` e exit ≠ 0, em vez de ser morto pelo sistema.
+Vale para todos os comandos que correm `.az` e para os binários de `ayize build`, mas não para os de
+`ayize build --native`.
 
 O valor de retorno de `main` é impresso quando não é `nil` (útil para
 `fn main() -> int { return ... }`):
@@ -161,6 +173,39 @@ por isso cai sempre no interpretador — mas o resultado é o mesmo:
 $ ayize run --jit fib.az
 [jit: binário sem suporte JIT (rebuild com `--features jit`) — a interpretar]
 55
+```
+
+**`--profile`** escreve um perfil por amostragem das funções `.az`, uma linha por pilha, que o
+`flamegraph.pl`, o `inferno-flamegraph` e o [speedscope](https://www.speedscope.app) abrem:
+
+```console
+$ ayize run --profile app.az
+profile: 231 samples at 100 Hz → perfil.folded
+$ cat perfil.folded
+main;carrega 12
+main;processa;parse 219
+```
+
+Com `--profile-format=pprof`, o ficheiro é o que o `go tool pprof` lê, com as mesmas pilhas:
+
+```console
+$ ayize run --profile --profile-format=pprof app.az
+profile: 231 samples at 100 Hz → perfil.pb
+$ go tool pprof -top perfil.pb           # ou -http=:8080, para o ver no browser
+```
+
+Conta o tempo em que cada tarefa corre, não o que passa parada (canais, `sleep`, I/O). O ficheiro é
+criado antes de o programa começar e escrito no fim, também depois de um erro ou de `os.exit`; um processo
+morto por um sinal não o escreve. Não se combina com `--jit`. Ver o [AEP-0033](aep/AEP-0033.md).
+
+**`--trace`** regista cada mudança de tarefa: quando correu, quando parou, à espera de quê (canal,
+`select`, `queue`, I/O) e em que linha, e os `trace.span` do programa. Abre-se no
+[Perfetto](https://ui.perfetto.dev) ou em `chrome://tracing`. Sai nas mesmas condições do perfil, e os dois
+podem ligar-se ao mesmo tempo:
+
+```console
+$ ayize run --trace app.az
+trace: 1204 events → traco.json
 ```
 
 ### `check`
@@ -263,8 +308,14 @@ Corre as funções `fn test_*()` do ficheiro (usa o builtin `assert`). Reporta
 cada teste e o sumário; sai com código ≠ 0 se algum falhar.
 
 ```
-Usage: ayize test [FICHEIRO]
+Usage: ayize test [OPTIONS] [FICHEIRO]
+
+Options:
+      --leaks  Falha um teste que deixe contentores vivos em ciclos (E0584)
 ```
+
+`--leaks` recolhe os ciclos antes e depois de cada teste e falha o que deixou contentores
+inalcançáveis (ver [TESTING.md](TESTING.md#fugas-de-memória-ayize-test---leaks)).
 
 ```console
 $ ayize test calc.az
@@ -533,6 +584,39 @@ app
 
 ## Distribuir
 
+### `doctor`
+
+Verifica o que esta instalação consegue fazer e, para o que falta, mostra o comando que o
+resolve. Não muda nada. Verifica:
+
+- a versão, o alvo e as features com que o `ayize` foi compilado;
+- se o backend nativo (LLVM) está no binário;
+- onde estão as staticlibs do runtime e se têm o carimbo de ABI certo;
+- o linker C (`$CC` ou `cc`);
+- o `git`, para as dependências git;
+- se o próprio `ayize` só liga bibliotecas do sistema, ou se depende de dylibs de
+  `/opt/homebrew`, `/usr/local` ou de outro sítio que não existe numa máquina limpa.
+
+```
+Usage: ayize doctor
+```
+
+```console
+$ ayize doctor
+✓ ayize 0.52.0 (aarch64-apple-darwin) — features: jit, sql
+✓ native backend: LLVM 18 linked into this binary
+✓ runtime libayize_rt.a: /Users/me/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
+✓ runtime libayize_rt_std.a: /Users/me/.ayize/lib/aarch64-apple-darwin/libayize_rt_std.a
+✓ C linker: cc (Apple clang version 21.0.0 (clang-2100.1.1.101))
+✓ git: git version 2.56.1 (git dependencies in Ayize.toml)
+✓ self-contained: ~/.ayize/bin/ayize links only system libraries
+```
+
+`✓` está bem, `!` é um aviso e `✗` é uma peça em falta para uma funcionalidade compilada.
+Só um `✗` faz o `doctor` sair com erro (exit 1). Um `!` funciona nesta máquina, mas não
+noutra, ou é uma funcionalidade opcional que falta. Por baixo de cada `!` e `✗` vem uma linha
+`fix:` com o comando a correr.
+
 ### `build`
 
 Constrói um executável **self-contained** em `./build/<name>`: embebe o programa,
@@ -623,7 +707,29 @@ ayize build --native: native build: this program uses features outside the compi
 
 Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
 
-Requer um build com a feature `jit` (LLVM 18). Sem ela, `--native` recusa de forma limpa.
+**Builds reprodutíveis.** O mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta de
+trabalho, o nome em `-o`, a pasta temporária ou a pasta onde o `ayize` está instalado. A garantia
+vale para o mesmo `ayize` (com as suas staticlibs), o mesmo linker C e, em macOS, o mesmo SDK: o
+linker faz parte do resultado.
+
+```console
+$ ayize build --native fib.az -o a
+$ ayize build --native fib.az -o b
+$ cmp a b    # sem saída: são iguais
+```
+
+**Numa máquina sem o checkout.** O `--native` precisa de duas coisas fora do programa: um
+`ayize` com o backend LLVM (feature `jit`) e as staticlibs do runtime (`libayize_rt.a`,
+`libayize_rt_std.a`). A instalação feita por `tools/release/install-native.sh` traz as duas:
+o LLVM fica ligado estaticamente ao binário e as staticlibs ficam em
+`~/.ayize/lib/<triple>/` (ou `$AYIZE_HOME/lib/<triple>/`), onde o `ayize` as procura primeiro.
+Na máquina que **constrói** só é preciso um linker C (`cc`: as Command Line Tools em macOS,
+`build-essential` em Linux); o binário produzido não precisa de nada na máquina que o **corre**.
+Só se liga uma staticlib com o carimbo de ABI do compilador que a usa: uma de outra versão é
+saltada, e a procura continua no `target/` do checkout. Se o `--native` falhar, o
+[`ayize doctor`](#doctor) diz qual das peças falta.
+
+Um `ayize` sem a feature `jit` recusa o `--native` de forma limpa.
 
 ### `install`
 

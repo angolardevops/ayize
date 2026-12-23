@@ -1,0 +1,16 @@
+[tasks_live, tasks_spawned, switches, cpu_seconds, live_bytes, peak_bytes, limit_bytes, gc_runs, gc_freed]
+1
+0
+3
+2
+2
+true
+true
+# TYPE ayize_tasks_live gauge
+# TYPE ayize_tasks_spawned_total counter
+# TYPE ayize_task_switches_total counter
+# TYPE process_cpu_seconds_total counter
+# TYPE ayize_live_bytes gauge
+# TYPE ayize_peak_bytes gauge
+# TYPE ayize_gc_runs_total counter
+# TYPE ayize_gc_freed_total counter

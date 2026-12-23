@@ -4,8 +4,8 @@ import json, os, random, statistics, subprocess, sys, time
 B = sys.argv[1]; out = sys.argv[2]; rounds = int(sys.argv[3]); files = sys.argv[4:]
 rng = random.Random(42)
 def run(f, gc):
-    env = dict(os.environ); env.pop("AYIZE_GC", None)
-    if gc: env["AYIZE_GC"] = "1"
+    # Explícito nos dois lados: desde a F2 o colector está ligado por omissão.
+    env = dict(os.environ); env["AYIZE_GC"] = "1" if gc else "0"
     t = time.perf_counter()
     subprocess.run([B, "run", f], env=env, stdout=subprocess.DEVNULL, check=True)
     return (time.perf_counter() - t) * 1e3

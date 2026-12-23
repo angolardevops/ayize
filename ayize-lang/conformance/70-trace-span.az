@@ -1,0 +1,19 @@
+// trace.span (AEP-0033 F2): sem `--trace`, corre a função e devolve o que ela devolver.
+import trace
+
+fn falha() { return Err("sem rede") }
+
+fn propaga() {
+    let v = trace.span("propaga", falha)?
+    return Ok(v)
+}
+
+fn main() {
+    print(trace.span("soma", fn() => 1 + 2))
+    let n = trace.span("fora", fn() {
+        return trace.span("dentro", fn() => 20, attrs: {"nivel": 2}) + 1
+    }, attrs: {"nivel": 1, "nota": "aninhado"})
+    print(n)
+    print(trace.span("err", falha))
+    print(is_err(propaga()))
+}

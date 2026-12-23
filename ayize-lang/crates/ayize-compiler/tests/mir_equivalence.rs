@@ -26,6 +26,23 @@ fn to_mir(src: &str) -> ayize_compiler::MirProgram {
 /// Os programas do subset compilável. Cada um deve dar o MESMO resultado por MIR e
 /// por interpretador.
 const CORPUS: &[(&str, &str)] = &[
+    // AEP-0039 F4: o retorno destas funções sem anotação vem da side-table do typeck.
+    (
+        "retorno inferido int",
+        "fn dobro(x: int) { return x * 2 }\nfn main() -> int { return dobro(21) }\n",
+    ),
+    (
+        "retorno inferido recursivo",
+        "fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n - 1) }\nfn main() -> int { return fact(10) }\n",
+    ),
+    (
+        "retorno inferido float",
+        "fn metade(x: int) { return x / 2.0 }\nfn main() -> float { return metade(5) }\n",
+    ),
+    (
+        "argumentos nomeados por ordem trocada",
+        "fn sub(a: int, b: int) -> int { return a - b }\nfn main() -> int { return sub(b: 2, a: 10) * 10 + sub(7, b: 4) }\n",
+    ),
     (
         "aritmética + precedência",
         "fn main() -> int { return 2 + 3 * 4 - 10 / 2 }\n",
@@ -432,6 +449,27 @@ const CORPUS: &[(&str, &str)] = &[
         "lista dinâmica: pop() encadeado após map",
         "fn main() { let mut xs = [1, 2, 3].map(fn(x) => x * 10)  print(xs.pop())  print(xs.len()) }\n",
     ),
+    // `bytes` (AEP-0041 F4).
+    (
+        "bytes: índice, fatia, len e for",
+        "fn main() -> int { let b = b\"abc\\xff\"  let mut t = b[-1] + b[1..=2].len()  for x in b[0..2] { t = t + x }  return t }\n",
+    ),
+    (
+        "bytes: concatenação e fatia da cópia",
+        "fn f(b: bytes) -> bytes { return b[1..3] + b.copy() }\nfn main() { return f(b\"abc\") }\n",
+    ),
+    (
+        "bytes: ==, ordem e in",
+        "fn main() -> bool { let b = b\"ab\"  return b == b\"ab\" && b != \"ab\" && b < b\"b\" && 97 in b && b\"ab\" in b }\n",
+    ),
+    (
+        "bytes: to_bytes, hex e to_str",
+        "fn main() { let b = \"olá\".to_bytes()  print(b.hex())  return b.to_str() }\n",
+    ),
+    (
+        "bytes: elementos dinâmicos de uma lista",
+        "fn main() -> bool { let mut n = 0  for x in [b\"a\", b\"bc\"] { n = n + x.len() }  return n == 3 && [b\"a\"].contains(b\"a\") }\n",
+    ),
 ];
 
 #[test]
@@ -545,6 +583,9 @@ fn runtime_errors_match() {
             "atribuição indexada fora de limites (E0502)",
             "fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }\n",
         ),
+        ("bytes: índice fora de limites (E0502)", "fn main() -> int { return b\"ab\"[2] }\n"),
+        ("bytes: fatia fora de limites (E0502)", "fn main() { return b\"ab\"[1..3] }\n"),
+        ("bytes: ordem com uma string (E0510)", "fn main() { for x in [b\"a\"] { print(x < \"a\") } }\n"),
         (
             // campo inexistente num struct capturado (base Dynamic → DynField → E0541).
             "campo inexistente num struct dinâmico (E0541)",
@@ -586,4 +627,71 @@ fn propriedades_forcam_fallback_para_o_interpretador() {
     assert!(to_mir(src).has_unsupported());
     let plain = "struct C { r: int }\nimpl C {\nfn d(self) -> int { return self.r * 2 }\n}\nfn main() -> int { let c = C { r: 3 }\nreturn c.d() }\n";
     assert!(!to_mir(plain).has_unsupported(), "sem propriedades, o mesmo programa compila");
+}
+
+/// Argumentos nomeados que o lowering não sabe ligar como o interpretador caem no interpretador
+/// (antes eram passados pela ordem da fonte, ignorando os nomes).
+#[test]
+fn argumentos_nomeados_nao_resolvidos_forcam_fallback() {
+    for src in [
+        "fn f(a: int) -> int { return a }\nfn main() -> int { return f(b: 1) }\n",
+        "fn f(a: int, b: int) -> int { return a }\nfn main() -> int { return f(a: 1, a: 2) }\n",
+        "fn f(a: int, b: int) -> int { return a }\nfn main() -> int { return f(a: 1) }\n",
+        "fn um() -> int { return 1 }\nfn f(a: int, b: int) -> int { return a - b }\nfn main() -> int { return f(b: um(), a: um() + 1) }\n",
+    ] {
+        assert!(to_mir(src).has_unsupported(), "devia cair no interpretador: {src}");
+    }
+}
+
+/// AEP-0039 F4: uma função sem anotação de retorno cujos `return` o typeck provou baixa com
+/// esse primitivo (antes: `Dynamic`, um `AyValue` em caixa).
+#[test]
+fn side_table_da_o_retorno_das_funcoes_sem_anotacao() {
+    let src = "fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n - 1) }\n\
+               fn eco(s: string) { return s + \"!\" }\n\
+               fn dyn_(x) { return x }\n\
+               fn main() -> int { return fact(5) }\n";
+    let mir = to_mir(src);
+    let ret = |n: &str| mir.functions[mir.func_idx[n] as usize].ret.clone();
+    assert_eq!(ret("fact"), ayize_compiler::mir::Ty::I64);
+    assert_eq!(ret("eco"), ayize_compiler::mir::Ty::Str);
+    assert_eq!(ret("dyn_"), ayize_compiler::mir::Ty::Dynamic);
+    assert!(!mir.has_unsupported());
+}
+
+/// AEP-0039 F4: em nenhum programa do repositório (conformance, exemplos, benchmarks) o tipo que o
+/// lowering dá a um `let` contradiz o facto certo da side-table do typeck.
+#[test]
+fn side_table_sem_divergencias_no_corpus() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for dir in [
+        "conformance",
+        "conformance/neg",
+        "examples",
+        "examples/stdlib",
+        "examples/tests",
+        "../docs/language-engineering/benchmarks/az",
+        "../docs/language-engineering/evidence/conc-probes",
+    ] {
+        if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "az") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    assert!(files.len() > 100, "corpus pequeno demais: {}", files.len());
+    let mut bad = Vec::new();
+    for p in &files {
+        let Ok(src) = std::fs::read_to_string(p) else { continue };
+        let Ok(toks) = tokenize(&src) else { continue };
+        let Ok(prog) = Parser::new(toks).with_src(&src).parse_program() else { continue };
+        for d in lower_to_mir(&prog).type_divergences {
+            bad.push(format!("{}: {d}", p.display()));
+        }
+    }
+    assert!(bad.is_empty(), "divergências typeck × lowering:\n{}", bad.join("\n"));
 }

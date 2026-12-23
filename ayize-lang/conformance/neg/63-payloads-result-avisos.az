@@ -1,0 +1,29 @@
+// Tudo isto corre hoje (o runtime não verifica o interior de enums nem de `Result`),
+// por isso são AVISOS na edição 2026: W0026 (campo e `Ok`/`Err` com o tipo errado, e o
+// que se tira do `T` de um `?`) e W0027 (`nil` numa variável de tipo conhecido).
+enum Forma {
+    Circulo(float)
+    Vazio
+}
+
+fn conta(s: string) -> Result<int, string> {
+    if s == "" {
+        return Err(404)
+    }
+    return Ok("três")
+}
+
+fn usa() -> Result<int, string> {
+    let n = conta("abc")?
+    let rotulo = n + "!"
+    print(rotulo)
+    return Ok(1)
+}
+
+fn main() {
+    let f = Circulo("grande")
+    print(f, usa())
+    let mut total = 0
+    total = nil
+    print(total)
+}

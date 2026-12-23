@@ -130,10 +130,13 @@
     <a href="#log">log</a>
     <a href="#time">time</a>
     <a href="#context">context</a>
+    <a href="#task-mod">task</a>
     <a href="#regex">regex</a>
     <a href="#text">text</a>
     <a href="#collections">collections</a>
+    <a href="#bytes">bytes</a>
     <a href="#deque">deque / heap</a>
+    <a href="#objstore">objstore / s3://</a>
     <a href="#iter">iter / func</a>
     <a href="#hash">hash</a>
     <a href="#stats">stats</a>
@@ -260,13 +263,79 @@ fn main() {
 <table>
   <tr><th>Comando</th><th>O que faz</th></tr>
   <tr><td><code>ayize run [ficheiro]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
+  <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
+  <tr><td><code>ayize run --trace</code></td><td>corre e regista o que cada tarefa fez, e à espera de quê esteve (<a href="#trace">traço</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
-  <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code></td></tr>
+  <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
+  <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
+  <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
+<p>O <code>ayize build --native</code> precisa de um <code>ayize</code> com o backend LLVM e das
+staticlibs do runtime, que a instalação nativa (<code>tools/release/install-native.sh</code>) põe em
+<code>~/.ayize/lib/&lt;triple&gt;/</code>. O LLVM fica dentro do binário, por isso a máquina que
+compila só precisa de um linker C (<code>cc</code>), e a que corre o binário produzido não precisa de
+nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a resolver:</p>
+<pre><code class="shell">ayize doctor
+# ✓ native backend: LLVM 18 linked into this binary
+# ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
+# ✓ C linker: cc (Apple clang version 21.0.0)
+ayize build --native fib.az -o fib && ./fib</code></pre>
+<p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
+macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
+<code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
+<pre><code class="shell">ayize build --native fib.az -o a
+ayize build --native fib.az -o b
+cmp a b    # sem saída: são iguais</code></pre>
+
+<h3 id="profile">Onde o programa gasta o tempo</h3>
+<p><code>ayize run --profile</code> corre o programa no interpretador e, no fim, escreve
+<code>perfil.folded</code>: uma linha por pilha de funções <code>.az</code>, com o número de amostras. É o
+formato <em>folded stacks</em>, que o <code>flamegraph.pl</code>, o <code>inferno-flamegraph</code> e o
+<a href="https://www.speedscope.app">speedscope</a> abrem.</p>
+<pre><code class="shell">ayize run --profile app.az
+# profile: 231 samples at 100 Hz → perfil.folded
+cat perfil.folded
+# main;carrega 12
+# main;processa;parse 219
+ayize run --profile=antes.folded --profile-hz=500 app.az   # outro nome, mais amostras (1 a 1000 por segundo)</code></pre>
+<p>Com <code>--profile-format=pprof</code>, escreve <code>perfil.pb</code>, que o <code>go tool pprof</code>
+lê. Tem as mesmas funções e o mesmo tempo, sem os números das linhas:</p>
+<pre><code class="shell">ayize run --profile --profile-format=pprof app.az
+go tool pprof -top perfil.pb            # as funções, por tempo
+go tool pprof -http=:8080 perfil.pb     # grafo e flame graph no browser</code></pre>
+<p>Só conta o tempo em que uma tarefa <strong>corre</strong>: o que passa parada num canal, num
+<code>sleep</code> ou em I/O não aparece. Uma chamada nativa (<code>sort</code>, <code>@</code>) conta para a função que a
+faz. As tarefas <code>spawn</code> da mesma função somam-se na mesma pilha, que começa no nome dela, e os
+workers de <code>parallel.map</code> começam na função que correm. O ficheiro sai também quando o programa
+acaba com um erro ou com <code>os.exit</code>; um processo morto por um sinal não o escreve. Não se junta
+ao <code>--jit</code>: para código compilado usa o <code>perf</code> ou o Instruments.</p>
+
+<h3 id="trace">Porque é que uma tarefa está parada</h3>
+<p>O perfil mostra onde se gasta CPU. Para saber porque é que uma tarefa <strong>não</strong> corre,
+<code>ayize run --trace</code> regista cada mudança de tarefa e escreve <code>traco.json</code>, no formato
+<em>Chrome Trace Event</em>, para abrir no <a href="https://ui.perfetto.dev">Perfetto</a> ou em
+<code>chrome://tracing</code>:</p>
+<pre><code class="shell">ayize run --trace app.az
+# trace: 1204 events → traco.json
+ayize run --trace=lento.json app.az     # outro nome</code></pre>
+<p>Cada tarefa tem uma linha no tempo, com fatias <code>run</code> (a correr) e fatias de espera, que dizem a
+função e a linha onde parou:</p>
+<table>
+  <tr><th>Fatia</th><th>A tarefa está…</th></tr>
+  <tr><td><code>chan.recv</code>, <code>chan.send</code>, <code>select</code></td><td>à espera de um canal</td></tr>
+  <tr><td><code>queue.recv</code></td><td>à espera de uma <code>queue</code></td></tr>
+  <tr><td><code>external</code></td><td>num <code>sleep</code>, em I/O ou noutra chamada bloqueante</td></tr>
+  <tr><td><code>native</code></td><td>numa computação nativa pesada, que não impede as outras de correr</td></tr>
+  <tr><td><code>yield</code></td><td>pronta, mas cedeu a vez a outra</td></tr>
+</table>
+<p>Os instantes <code>task.spawn</code> e <code>task.end</code> marcam o início e o fim das tarefas, com o erro
+das que falharam. Para marcares partes do teu programa, usa <a href="#trace-mod"><code>trace.span</code></a>.
+O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de fora. Não se junta ao
+<code>--jit</code>.</p>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre
@@ -568,7 +637,8 @@ pede ao compilador para <strong>verificar</strong> a conformância (E0560 se fal
 (<code>type N { campos … métodos }</code>) está deprecado — dá o aviso <a href="#errors"><code>W0021</code></a>.
 O <code>struct</code>+<code>impl</code> atingiu paridade total (contratos, chamadas estáticas,
 JIT/AOT, LSP). Corrige um ficheiro inteiro com <code>ayize fix &lt;ficheiro&gt;</code>
-(reescrita textual, preserva a formatação); <code>ayize fix --check</code> mostra só o diff.</div>
+(reescrita textual, preserva a formatação); <code>ayize fix --check</code> mostra só o diff. O mesmo comando migra também as listas de bytes
+(<a href="#bytes"><code>W0028</code></a>).</div>
 <pre><code>struct Conta {
     dono: string
     saldo: int
@@ -712,14 +782,58 @@ fn main() {
 <code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> é estrito: se
 <code>r</code> não for um <code>Result</code> dá <code>E0531</code> (não devolve <code>d</code> em
 silêncio), e sem o valor por omissão dá <code>E0533</code>.</p>
+<h3 id="payloads-result">Payloads, <code>Result</code> e <code>nil</code> verificados antes de correr</h3>
+<p>O <code>ayize check</code> verifica o que está <em>dentro</em> dos enums e dos
+<code>Result</code> quando os tipos são conhecidos. O que falha sempre em runtime é erro; o que
+o runtime deixa passar (não verifica o interior) é aviso nesta edição, e passa a erro na
+seguinte:</p>
+<ul>
+  <li>aridade de um construtor de enum (<code>Circulo(1.0, 2.0)</code> para <code>Circulo(float)</code>):
+  erro <a href="#errors"><code>E0579</code></a>, o mesmo que o runtime daria;</li>
+  <li>um campo com um tipo conhecido diferente do declarado (<code>Circulo("grande")</code>): aviso
+  <a href="#errors"><code>W0026</code></a> (num enum genérico, <code>Algum(T)</code>, o campo aceita
+  tudo);</li>
+  <li>numa função <code>-&gt; Result&lt;T, E&gt;</code>: devolver algo que não é um
+  <code>Result</code> (<code>return 8080</code>) é erro E0510 (o runtime dá E0555); um
+  <code>Ok(..)</code>/<code>Err(..)</code> com o tipo errado é o aviso W0026;</li>
+  <li>o <code>?</code> sobre uma chamada <code>-&gt; Result&lt;T, E&gt;</code> dá o <code>T</code> ao
+  resto da expressão. Como o runtime não verifica esse <code>T</code> (a função pode ter devolvido
+  <code>Ok("três")</code>), o que se apanha com ele é aviso W0026, nunca erro;</li>
+  <li><code>nil</code> numa variável de tipo conhecido não-opcional (<code>let mut a = 1</code> e depois
+  <code>a = nil</code>): aviso <a href="#errors"><code>W0027</code></a>. Só um <code>?T</code> (ou um
+  <code>dyn</code>) guarda <code>nil</code>.</li>
+</ul>
+<pre><code>enum Forma {
+    Circulo(float),
+    Vazio
+}
+
+fn metade(n: int) -&gt; Result&lt;int, string&gt; {
+    if n % 2 != 0 { return Err("ímpar") }
+    return Ok(n / 2)                  // Ok(int): bate com Result&lt;int, string&gt;
+}
+
+fn quarto(n: int) -&gt; Result&lt;int, string&gt; {
+    let m = metade(n)?                // m: int (vem da anotação de `metade`)
+    return metade(m)
+}
+
+fn main() {
+    print(Circulo(2), quarto(8))      // Circulo(2) Ok(2): um int serve um float
+    let mut talvez: ?int = nil        // nil só num opcional
+    talvez = 5
+    print(talvez)
+}</code></pre>
 
 <h2 id="conc">Tour · Concorrência</h2>
 <p>A Ayize tem concorrência <strong>CSP</strong> (estilo Go) com um escalonador
 <strong>cooperativo e determinista</strong>. Pelos canais viajam <strong>dados</strong>, não memória
-partilhada — <em>"share by communicating"</em>.</p>
+partilhada — <em>"share by communicating"</em>. Por omissão corre uma tarefa de cada vez; também podem
+correr <a href="#procs">em vários núcleos</a>.</p>
 <ul>
   <li><code>chan()</code> / <code>chan(n)</code> — cria um canal (opcionalmente com buffer).</li>
-  <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente.</li>
+  <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente. Guardado numa variável,
+  dá uma <code>Task</code> para <a href="#spawn-task">esperar pelo resultado</a>.</li>
   <li><code>c &lt;- v</code> — envia; <code>&lt;- c</code> — recebe; <code>close(c)</code> — fecha
   (fechar duas vezes é <code>E0565</code>, como o pânico do Go).</li>
   <li><code>for v in c</code> — itera o canal como um stream, até fechar.</li>
@@ -739,10 +853,76 @@ fn main() {
     for v in c { soma += v }       // stream até fechar
     print(soma)                     // 30
 }</code></pre>
+<p id="spawn-task"><strong>Esperar pelo resultado.</strong> <code>let t = spawn f(x)</code> guarda a tarefa.
+<code>t.wait()</code> espera que ela acabe e devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>;
+<code>t.done()</code> diz se já acabou, sem esperar. Se <code>f</code> já devolve um <code>Result</code>,
+<code>wait</code> dá esse mesmo:</p>
+<pre><code>fn busca(n) {
+    if n &lt; 0 { return Err("negativo: ${n}") }
+    return Ok(n * 10)
+}
+fn soma() {
+    let a = spawn busca(1)
+    let b = spawn busca(2)
+    return Ok(a.wait()? + b.wait()?)
+}
+fn main() {
+    print(soma())                   // Ok(30)
+    let t = spawn busca(-2)
+    print(t.wait())                 // Err(negativo: -2)
+}</code></pre>
+<p>O resultado é copiado, como uma mensagem num canal, e a <code>Task</code> não atravessa canais nem
+<code>spawn</code> (<code>E0571</code>). Um <code>t.wait()</code> cujo resultado ninguém usa cala o erro da
+tarefa; o <code>ayize check</code> avisa (<code>W0008</code>) quando ele está no mesmo bloco que o
+<code>spawn</code>.</p>
+<p id="task-scope"><strong>Um grupo de tarefas que acaba junto.</strong> <code>task.scope(fn(s) { … })</code> só
+volta quando todas as tarefas criadas com <code>s.spawn(f, x)</code> acabaram. A primeira que falhar manda parar as
+outras e o próprio bloco, e o scope devolve esse erro. Com <code>timeout: secs</code>, o fim do prazo faz o
+mesmo:</p>
+<pre><code>import task
+import time
+
+fn busca(nome, secs) {
+    time.sleep(secs)
+    return Ok("dados de ${nome}")
+}
+fn falha() { return Err("sem rede") }
+
+fn main() {
+    // espera pelas duas
+    print(task.scope(fn(s) {
+        let a = s.spawn(busca, "a", 0.01)
+        let b = s.spawn(busca, "b", 0.01)
+        return [a.wait()?, b.wait()?]
+    }))                                   // Ok([dados de a, dados de b])
+
+    // a falha de uma pára a outra: não espera 60 s
+    print(task.scope(fn(s) {
+        s.spawn(busca, "lenta", 60.0)
+        s.spawn(falha)
+    }))                                   // Err(sem rede)
+
+    // desiste ao fim de 50 ms
+    print(task.scope(fn(s) => s.spawn(busca, "lenta", 60.0).wait()?, timeout: 0.05))
+                                          // Err(E0587: deadline exceeded)
+}</code></pre>
+<p>Se nada falhar, o resultado é o do bloco: <code>Ok(valor)</code>, ou o <code>Result</code> que ele devolver. Um
+erro de execução no próprio bloco sobe como erro, depois de as tarefas acabarem. Só o primeiro erro é
+devolvido; os das outras tarefas perdem-se. O <code>s.spawn</code> só aceita funções de topo do programa
+principal: para correr uma de outro módulo, chama-a de dentro de uma função tua.</p>
+<p><strong>Parar uma tarefa.</strong> <code>t.cancel()</code> pede a uma tarefa que pare, e o <code>t.wait()</code>
+dela dá um <code>Err</code> com <code>E0586</code>. É um pedido: a tarefa recebe um erro na próxima vez que usar um
+canal, um <code>select</code>, um <code>wait</code>, uma <code>queue</code> ou um <code>time.sleep</code>, mesmo que já
+esteja lá parada, e os <code>defer</code> correm. Um ciclo que não faz nada disso também pára. Num
+<code>defer</code>, podes ainda usar um canal desde que a operação não espere. O que <strong>não</strong> pára a
+meio é o resto do I/O (rede, ficheiros, <code>os.exec</code>) e uma computação nativa longa: a tarefa só pára
+depois de acabarem, e o scope espera por ela. Na rede, dá um prazo à operação com um
+<a href="#context"><code>Context</code></a>.</p>
 <p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
 termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
-<code>E0583</code>. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
+<code>E0583</code>. O mesmo acontece ao erro de uma <code>Task</code> por que ninguém esperou, quando ela
+deixa de ser usada. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
 simplesmente abandonada (como uma goroutine no Go) e não conta como falha.</p>
 <p class="note"><strong>Quando <code>main</code> termina, o programa termina</strong> — as tarefas
 ainda vivas são abandonadas, mesmo que estejam num laço infinito. O escalonador é cooperativo mas
@@ -779,6 +959,52 @@ listas, strings, conjuntos e mapas (<code>sort</code>, <code>join</code>, <code>
   dados (uma fila, uma tarefa, um servidor, …).</li>
 </ul>
 <p>O resultado nunca muda; muda só o quanto as outras tarefas avançam durante a operação.</p>
+<p class="note"><strong>Muitas tarefas vivas: <code>AYIZE_SCHED=green</code>.</strong> Por omissão
+cada tarefa <code>spawn</code> é uma OS-thread, e o sistema limita quantas pode haver por processo
+(no macOS ~6 000): acima disso o <code>spawn</code> falha com <code>E0575</code>. Com
+<code>AYIZE_SCHED=green</code> cada tarefa é uma corrotina leve, e 100 000 tarefas vivas cabem.
+Criar e trocar de tarefa fica também muito mais barato: 100 000 <code>spawn</code> seguidos de
+tarefas curtas levam ~0,1 s (com OS-threads, ~3 s). O output, a ordem de execução e os erros
+são os mesmos nos dois modos. Cada tarefa reserva 128 MiB de memória <em>virtual</em> para a stack
+(só a que usa conta como memória real): uns 11 KiB de memória real por tarefa parada em Linux, 19 KiB
+em macOS arm64 (páginas de 16 KiB). Se o espaço de
+endereços acabar, o <code>spawn</code> falha com <code>E0575</code>. Em Linux cada tarefa gasta também
+dois mapeamentos de memória, e o kernel limita-os por processo (<code>vm.max_map_count</code>: 65 530
+por omissão no kernel, ~32 000 tarefas vivas; algumas distribuições recentes já trazem 1 048 576). O <code>E0575</code> diz quando é esse o limite; sobe-se
+com <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
+<pre><code class="shell">AYIZE_SCHED=green ayize run servidor.az</code></pre>
+<h3 id="procs">Tarefas em vários núcleos: <code>AYIZE_PROCS</code></h3>
+<p>Por omissão corre uma tarefa de cada vez, e a ordem é sempre a mesma. Com <code>AYIZE_PROCS=4</code>, até
+quatro tarefas <code>spawn</code> correm ao mesmo tempo, cada uma num núcleo, sem mudar o programa:</p>
+<pre><code class="shell">AYIZE_PROCS=4 ayize run pipeline.az</code></pre>
+<pre><code>fn conta(de, ate) {
+    let mut n = 0
+    for x in de..ate {
+        if x % 7 == 3 { n = n + 1 }
+    }
+    return n
+}
+
+fn main() {
+    // quatro partes do trabalho, cada uma na sua tarefa
+    let ts = [0, 1, 2, 3].map(fn(k) =&gt; spawn conta(k * 250000, (k + 1) * 250000))
+    let mut total = 0
+    for t in ts { total = total + t.wait()? }
+    print(total)                       // 142857
+}</code></pre>
+<ul>
+  <li><strong>Compensa</strong> quando as tarefas fazem contas. Um pipeline de quatro estágios fica umas três
+  vezes mais rápido com quatro núcleos.</li>
+  <li><strong>Não compensa</strong> quando só trocam mensagens: demoram o mesmo e gastam cerca do dobro do CPU,
+  porque cada mensagem acorda outro núcleo.</li>
+  <li><strong>O que muda:</strong> a ordem entre tarefas deixa de ser reprodutível. Quando várias enviam para o
+  mesmo canal, ou várias escrevem com <code>print</code>, a ordem pode variar de corrida para corrida. As
+  tarefas continuam sem partilhar memória, por isso não há corridas nos dados. Um deadlock continua a dar
+  <code>E0576</code>.</li>
+  <li><strong>Nos testes</strong>, <code>ayize test --procs 4</code> mostra os que dependem da ordem.</li>
+</ul>
+<p>O valor vai de 1 a 1024 e funciona com os dois valores de <code>AYIZE_SCHED</code>. O depurador usa sempre 1,
+para que parar num breakpoint pare o programa todo.</p>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }
@@ -823,9 +1049,24 @@ fn main() {
         case _ = &lt;- time.after(0.1): { print("desisti ao fim de 0.1 s") }   // é este
     }
 }</code></pre>
+<p id="time-tick"><strong>Repetir de tempos a tempos:</strong> <code>time.tick(secs)</code> devolve um canal que recebe
+de <code>secs</code> em <code>secs</code> (no mínimo 1 ms) os segundos desde que foi criado. Se o programa se
+atrasar, os toques perdidos não se acumulam. Pára com <code>close(t)</code>, ou quando já ninguém guarda o
+canal.</p>
+<pre><code>import time
+
+fn main() {
+    let mut n = 0
+    for _t in time.tick(0.05) {
+        n = n + 1
+        print("toque ${n}")
+        if n == 3 { break }
+    }
+}</code></pre>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
-devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. A comunicação faz-se por
+devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. Este <code>wait</code>
+devolve o valor sem o <code>Ok</code>, e propaga o erro. A comunicação faz-se por
 <code>queue</code> (que aceita os mesmos operadores de um canal):</p>
 <pre><code>fn fib(n) {
     if n &lt; 2 { return n }
@@ -836,7 +1077,7 @@ fn main() {
     let b = spawn go fib(31)        // ...com esta
     print(a.wait() + b.wait())      // 832040 + 1346269
 }</code></pre>
-<p class="note">O <code>chan</code> é cooperativo e determinista (uma tarefa de cada vez, reprodutível);
+<p class="note">O <code>chan</code> é cooperativo e, por omissão, determinista (uma tarefa de cada vez, reprodutível);
 a <code>queue</code> de <code>spawn go</code> é paralelismo real M:N. Só dados (não closures/structs)
 atravessam um canal — caso contrário é erro E0571. Uma tarefa <code>spawn go</code> corre sobre uma
 cópia dos valores que usa: um <code>chan</code>, uma <code>Task</code> ou um <code>struct</code> não atravessam
@@ -1042,6 +1283,30 @@ fn test_dobro() {
   ok   test_dobro
 
 1 test(s): 1 passed, 0 failed</code></pre>
+<p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
+<code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
+tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>). Uma tarefa
+que falha conta como falha (<code>E0583</code>), e um erro da própria <code>main</code> também
+aparece no relatório, como <code>main()</code>. Os testes de uma tarefa que ainda não correu quando
+a <code>main</code> termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
+<pre><code>import test
+
+fn verifica(done) {
+    test.it("na tarefa", fn() { test.expect(2 + 2).to_equal(4) })
+    done &lt;- 1
+}
+
+fn main() {
+    test.describe("concorrência", fn() {
+        let done = chan(1)
+        spawn verifica(done)
+        let _ok = &lt;- done             // espera que a tarefa acabe
+        test.it("na main", fn() { test.expect(1).to_equal(1) })
+    })
+}</code></pre>
+<p>Com <code>ayize test --leaks</code>, um teste que passa mas deixa contentores em ciclos de
+referências (inalcançáveis; ver <a href="#runtime"><code>runtime</code></a>) falha com
+<code>E0584</code>. Conta também uma closure guardada com <code>let</code> no escopo que captura.</p>
 
 <!-- ═══════════════════════ SECÇÃO 3 · MODO SCRIPT ═══════════════════════ -->
 <h2 id="script-mode" class="ai">Modo Script <span class="pill ai">NOVO v0.2.0</span></h2>
@@ -1524,7 +1789,72 @@ perdem zeros à esquerda nem dígitos.</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>Frame a partir de colunas (construção colunar)</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
+  <tr><td><code>data.scan_csv</code></td><td><code>(path, columns:, batch_rows:, + opções do read_csv) → Iter</code></td><td>lê CSV em lotes: um <code>Iter</code> preguiçoso de Frames com no máximo <code>batch_rows</code> linhas (por omissão 65 536)</td></tr>
+  <tr><td><code>data.scan_parquet</code> · <code>data.scan_ipc</code></td><td><code>(path, columns:, where:, batch_rows:) → Iter</code></td><td>o mesmo para Parquet e Arrow IPC (feature <code>parquet</code>); só lê as colunas pedidas. <code>where:</code> (só Parquet) salta os row groups em que nenhuma linha pode casar</td></tr>
+  <tr><td><code>data.sink_csv</code> · <code>data.sink_parquet</code></td><td><code>(it, path[, row_group_rows:]) → int</code></td><td>escreve um iterador (ou lista) de Frames à medida que chegam; devolve as linhas escritas</td></tr>
 </table>
+<h4 class="sub">Tabelas maiores do que a memória: <code>scan_*</code> e <code>sink_*</code></h4>
+<p>Os <code>scan_*</code> não lêem o ficheiro de uma vez: devolvem um <code>Iter</code> de
+<code>Frame</code>s, e cada lote só é lido quando o terminal (<code>collect</code>,
+<code>reduce</code>, <code>count</code>, um <code>sink_*</code>…) o pede. O <code>path</code> aceita
+um ficheiro ou um <em>glob</em> no nome (<code>dados/*.parquet</code>), lido por ordem alfabética;
+um glob sem ficheiros é um erro <code>E0536</code>. <code>columns:</code> lê só essas colunas, por
+essa ordem (uma coluna que não existe é <code>E0533</code> logo ao abrir).</p>
+<pre><code class="language-ayize">import data
+import iter
+
+fn parte(i: int) {
+    let ids = iter.range(i * 5, i * 5 + 5).collect()
+    return data.from_cols({"id": ids, "nome": ids.map(fn(x) =&gt; "n${x}")})
+}
+
+fn main() {
+    print(data.sink_csv(iter.range(0, 4).map(parte), "/tmp/partes.csv"))   // 20
+    let lotes = data.scan_csv("/tmp/partes.csv", batch_rows: 6)
+    print(lotes.map(fn(df) =&gt; df.nrows()).collect())                      // [6, 6, 6, 2]
+    print(data.scan_csv("/tmp/partes.csv", columns: ["id"])
+        .map(fn(df) =&gt; df.col("id").sum())
+        .reduce(fn(a, b) =&gt; a + b))                                        // 190.0
+}</code></pre>
+<p>Os <code>sink_*</code> pedem lotes com as mesmas colunas: um lote que diverge é um erro
+<code>E0562</code> que nomeia o lote, e o ficheiro de destino fica como estava (escreve-se num
+temporário ao lado, que só substitui o destino no fim). No <code>sink_parquet</code> o esquema é o
+do primeiro lote; um lote seguinte pode trazer <code>int</code> numa coluna <code>float</code> ou
+<code>nil</code>s, mas não outro tipo. No <code>scan_csv</code> os tipos inferem-se <strong>por
+lote</strong>: se uma coluna pode ter lotes só com números e outros com texto, fixa-a com
+<code>dtype:</code>. Um erro de leitura (ficheiro corrompido, linha mal formada) pára o terminal com
+o código e a linha ou o lote onde aconteceu, como o <code>read_parquet</code>.
+O <code>path</code> também pode ser <code>s3://</code> (ver <a href="#objstore">objstore</a>).</p>
+<p><strong><code>where:</code> no <code>scan_parquet</code>.</strong> Um Parquet guarda o mínimo e o
+máximo de cada coluna em cada <em>row group</em> (um bloco de linhas; o <code>sink_parquet</code>
+faz um a cada <code>row_group_rows</code>, por omissão 1 048 576). Com
+<code>where: {"col": [op, valor]}</code>, ou vários termos <code>{"col": [["&gt;=", a], ["&lt;", b]]}</code>,
+os row groups em que nenhuma linha pode satisfazer todos os termos <strong>não são lidos</strong>
+do disco. <code>op</code> é <code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</code>,
+<code>&lt;=</code>, <code>==</code> ou <code>!=</code>; o valor é int, float, string ou bool. O
+<code>where</code> <strong>não filtra linhas</strong>: um row group lido vem inteiro, e o
+<code>df.filter</code> fica com o programa. Só poupa trabalho quando os dados estão arrumados pela
+coluna do filtro (por data, por id…); num ficheiro baralhado quase nunca salta nada. Uma coluna que
+não existe é <code>E0533</code>, e uma comparação que nunca pode valer (texto com int) é
+<code>E0562</code>; um row group sem estatísticas é sempre lido.</p>
+<pre><code class="language-ayize">import data
+import iter
+
+fn parte(i: int) {
+    let ids = iter.range(i * 1000, i * 1000 + 1000).collect()
+    return data.from_cols({"id": ids})
+}
+
+fn main() {
+    data.sink_parquet(iter.range(0, 10).map(parte), "/tmp/ids.parquet", row_group_rows: 1000)
+    let lotes = data.scan_parquet("/tmp/ids.parquet", where: {"id": [[">=", 4000], ["&lt;", 6000]]},
+                                  batch_rows: 1000)
+    print(lotes.map(fn(df) =&gt; df.col("id").min()).collect())   // [4000.0, 5000.0] — 2 de 10 row groups
+    let n = data.scan_parquet("/tmp/ids.parquet", where: {"id": ["==", 4321]})
+        .map(fn(df) =&gt; df.filter(df.col("id").eq(4321)).nrows())
+        .reduce(fn(a, b) =&gt; a + b, 0)
+    print(n)                                                    // 1 — o where leu 1000 linhas, o filter guardou 1
+}</code></pre>
 <h4 class="sub">Métodos de <code>Dataset</code></h4>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
@@ -1547,6 +1877,7 @@ preenchidos com <code>null</code> <em>e</em> campos a mais são truncados.</p>
   <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação / junção / ordenação / long→wide</td></tr>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>agregações globais skip-null (std/var amostrais, ÷N-1)</td></tr>
   <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>tratamento de nulos / ponte para o mundo numérico</td></tr>
+  <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>dados repartidos por vários processos (ver <a href="#frame-dist">Frame distribuído</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
 </table>
 <p><strong>Chaves de junção/agrupamento:</strong> <code>join</code>, <code>group_by</code> e
@@ -1895,6 +2226,47 @@ fn main() {
 <code>all_reduce("mean")</code> combina-os, e todos aplicam o mesmo passo do otimizador — o
 resultado é idêntico ao treino full-batch (propriedade testada).</p>
 
+<h4 class="sub" id="frame-dist">Frame distribuído</h4>
+<p>O mesmo programa corre em vários processos, cada um com o seu número (<em>rank</em>) e a sua parte
+das linhas. Um <code>group_by</code> local só está certo se todas as linhas de uma chave estiverem no
+mesmo processo: é o que o <code>shuffle</code> garante. Arranca-se um processo por rank:
+<code>RANK=0 WORLD=2 ayize run somas.az</code> e <code>RANK=1 WORLD=2 ayize run somas.az</code>.</p>
+<pre><code>import data
+import dist
+import os
+
+fn main() {
+    let rank = os.env("RANK").to_int()?
+    let world = os.env("WORLD").to_int()?
+    let t = dist.tcp(rank, world, "127.0.0.1:7000")
+    let vendas = data.from_cols({
+        "user": ["ana", "rui", "ana", "eva"],
+        "valor": [10, 20, 30, 40],
+    }).shard(rank, world)
+
+    let somas = vendas
+        .shuffle(by: ["user"], transport: t)      // cada user fica num só rank
+        .group_by(["user"], {"valor": "sum"})
+    let tudo = somas.gather(root: 0, transport: t)
+    if tudo != nil { print(tudo.sort("user").to_csv()) }   // só no rank 0
+}</code></pre>
+<table>
+  <tr><th>Método de <code>Frame</code></th><th>Descrição</th></tr>
+  <tr><td><code>shuffle(by, transport)</code></td><td>reparte as linhas: as que têm a mesma chave ficam no mesmo rank</td></tr>
+  <tr><td><code>group_by_dist(keys, aggs, transport)</code></td><td><code>shuffle</code> e <code>group_by</code></td></tr>
+  <tr><td><code>join_dist(other, on, how, transport)</code></td><td><code>shuffle</code> dos dois lados e <code>join</code></td></tr>
+  <tr><td><code>gather(root, transport)</code></td><td>junta tudo no rank <code>root</code>; os outros recebem <code>nil</code></td></tr>
+  <tr><td><code>all_gather(transport)</code></td><td>junta tudo em todos os ranks</td></tr>
+</table>
+<p>Todos os ranks têm de fazer as mesmas chamadas, com os mesmos argumentos e pela mesma ordem. Se um
+falhar, todos recebem um erro (<code>E0537</code> nos outros); não há nova tentativa. Um rank que chegue à
+operação mais de 60 s depois dos outros também a faz falhar.</p>
+<p class="note"><strong>Limites:</strong> os dados passam todos pela memória do rank 0, que tem de
+aguentar o conjunto inteiro; até 64 ranks e 2 GiB de um rank para outro. Todas as linhas de uma chave
+ficam num rank, por isso uma chave muito frequente desequilibra o trabalho. A ligação não tem
+autenticação nem cifra: usa-a só numa rede de confiança. O <code>dist.mpi</code> ainda não suporta
+estes métodos.</p>
+
 <!-- ───── serve ───── -->
 <h3 id="serve" class="mod-h">serve <span class="badge">IA</span></h3>
 <p>Monta um <strong>descritor</strong> de servidor <strong>compatível com OpenAI</strong>
@@ -1972,7 +2344,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto</td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -2115,6 +2487,8 @@ servidor).</p>
   <code>"users.internal:8080"</code> (só essa porta), <code>"127.0.0.1"</code>, <code>"[::1]:9000"</code></td></tr>
   <tr><td><code>ctx</code></td><td>um <a href="#context"><code>Context</code></a>: o prazo encurta a ligação e as
   leituras, e um <code>cancel()</code> pára o pedido a meio (até 50 ms depois)</td></tr>
+  <tr><td><code>raw</code></td><td><code>true</code>: o corpo da resposta vem em <code>r["raw"]</code>, sempre do tipo
+  <a href="#bytes"><code>bytes</code></a>, e <code>body</code>/<code>bytes</code> ficam a <code>nil</code> (não existe no <code>http.stream</code>)</td></tr>
 </table>
 <p>Uma chave desconhecida ou um tipo errado (<code>"timout_ms"</code>, <code>"timeout_ms": "5"</code>) é um
 erro com a causa, em vez de ser ignorado. O <code>allow_hosts</code> compara o host do URL, não o IP para
@@ -2151,6 +2525,7 @@ partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handl
   <tr><td><code>params</code></td><td>mapa da query descodificada (<code>%XX</code>, <code>+</code> → espaço)</td></tr>
   <tr><td><code>headers</code></td><td>mapa com nomes em minúsculas (repetidos juntam-se com <code>", "</code>)</td></tr>
   <tr><td><code>body</code> · <code>bytes</code></td><td>corpo UTF-8 em <code>body</code> (e <code>bytes</code> é <code>nil</code>); um corpo binário vem em <code>bytes</code> (lista 0–255) e <code>body</code> é <code>nil</code></td></tr>
+  <tr><td><code>raw</code></td><td>só com <code>opts.raw</code>: o corpo como <a href="#bytes"><code>bytes</code></a>, texto ou binário (<code>req["raw"].to_str()?</code>); <code>body</code> e <code>bytes</code> ficam a <code>nil</code></td></tr>
   <tr><td><code>version</code>, <code>remote</code></td><td><code>"HTTP/1.1"</code>/<code>"HTTP/1.0"</code>; endereço do cliente</td></tr>
   <tr><td><code>tls</code></td><td><code>true</code> numa ligação HTTPS (ver <code>opts.tls</code>)</td></tr>
 </table>
@@ -2162,7 +2537,7 @@ partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handl
   <code>Transfer-Encoding</code> e <code>Date</code> são do servidor; CR/LF num valor é recusado</td></tr>
   <tr><td><code>{"body": string}</code></td><td>texto (<code>text/plain</code>, salvo outro <code>Content-Type</code>)</td></tr>
   <tr><td><code>{"body": mapa ou lista}</code></td><td>JSON (<code>application/json</code>)</td></tr>
-  <tr><td><code>{"bytes": [..]}</code></td><td>corpo binário (<code>application/octet-stream</code>)</td></tr>
+  <tr><td><code>{"bytes": b}</code> · <code>{"body": b}</code> com <code>b</code> do tipo <code>bytes</code> · <code>{"bytes": [..]}</code></td><td>corpo binário (<code>application/octet-stream</code>)</td></tr>
 </table>
 <p>Uma chave desconhecida (<code>"stauts"</code>), um tipo errado, um <code>nil</code> (esqueceste o
 <code>return</code>?) ou um <code>Err</code> não tratado respondem <code>500 internal server error</code> ao
@@ -2179,6 +2554,7 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>ctx</code></td><td>—</td><td>um <a href="#context"><code>Context</code></a>: quando termina, o servidor pára com limpeza (ver abaixo)</td></tr>
   <tr><td><code>drain_ms</code></td><td>10000</td><td>quanto esperar, depois de o <code>ctx</code> terminar, pelos pedidos a meio</td></tr>
   <tr><td><code>workers</code></td><td>—</td><td>1 a 256: o modo multi-núcleo, com o handler isolado em N interpretadores (ver abaixo)</td></tr>
+  <tr><td><code>raw</code></td><td><code>false</code></td><td>entrega o corpo do pedido em <code>req["raw"]</code>, do tipo <code>bytes</code>. Usa-o para corpos binários grandes: a lista gasta ≈ 54 B por byte</td></tr>
 </table>
 <h4 id="http-shutdown">Paragem limpa: <code>opts.ctx</code></h4>
 <p>Quando o <code>opts.ctx</code> termina, o <code>http.serve</code> deixa de aceitar ligações; as ligações
@@ -2319,6 +2695,8 @@ fn main() {
   <tr><td><code>time.sleep(secs: number)</code></td><td>suspende a execução</td></tr>
   <tr><td><code>time.after(secs: number | Duration) -&gt; chan</code></td><td>canal que recebe uma vez, ao fim de
   <code>secs</code>, os segundos que passaram — o timeout de um <a href="#time-after"><code>select</code></a></td></tr>
+  <tr><td><code>time.tick(secs: number | Duration) -&gt; chan</code></td><td>canal que recebe de <code>secs</code> em
+  <code>secs</code> (<a href="#time-tick">exemplo</a>)</td></tr>
   <tr><td><code>time.iso8601(unix: int) -&gt; string</code></td><td>formata como YYYY-MM-DDTHH:MM:SSZ</td></tr>
   <tr><td><code>time.civil(unix: int) -&gt; map</code></td><td>{year, month, day, hour, minute, second, weekday}</td></tr>
 </table>
@@ -2331,6 +2709,18 @@ fn main() {
     time.sleep(0.01)
     print(sw.elapsed().millis())          // ≈ 10
 }</code></pre>
+
+<!-- ───── task ───── -->
+<h3 id="task-mod" class="mod-h">task <span class="badge util">util</span></h3>
+<table>
+  <tr><th>Função</th><th>O que faz</th></tr>
+  <tr><td><code>task.scope(f, timeout: secs?)</code></td><td>chama <code>f(s)</code> e espera pelas tarefas de
+  <code>s.spawn(g, args…)</code>; devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>
+  (<a href="#task-scope">exemplo</a>)</td></tr>
+</table>
+<p><code>g</code> tem de ser uma função de topo, como no <code>spawn</code>, e vai separada dos argumentos:
+<code>s.spawn(g, x)</code>. O <code>s</code> não atravessa para outra tarefa e deixa de servir quando o scope
+acaba (<code>E0575</code>).</p>
 
 <!-- ───── context ───── -->
 <h3 id="context" class="mod-h">context <span class="badge util">util</span></h3>
@@ -2453,6 +2843,102 @@ fn main() {
     print(collections.most_common(["a", "b", "a"], 1)) // [("a", 2)]
 }</code></pre>
 
+<!-- ───── bytes ───── -->
+<h3 id="bytes" class="mod-h">bytes <span class="badge util">util</span></h3>
+<p><code>bytes</code> é um tipo da linguagem: uma sequência <strong>imutável</strong> e compacta (um byte ocupa
+um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>, só com ASCII e os escapes
+<code>\n \t \r \0 \\ \" \' \xNN</code>, e sem interpolação. Não precisa de <code>import</code>; o módulo
+<code>bytes</code> serve para ler e construir.</p>
+<table>
+  <tr><th>Operação</th><th>Resultado</th></tr>
+  <tr><td><code>b[i]</code></td><td>o byte, como <code>int</code> (negativos contam do fim)</td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>uma fatia <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
+  <tr><td><code>b.slice(a, c)</code></td><td>o mesmo, mas os limites a mais são cortados ao tamanho</td></tr>
+  <tr><td><code>b.copy()</code></td><td>uma cópia própria (uma fatia mantém vivo o buffer de onde veio)</td></tr>
+  <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenar, comparar, procurar, iterar (inteiros)</td></tr>
+  <tr><td><code>len</code> · <code>is_empty</code> · <code>contains</code> · <code>index_of</code> · <code>starts_with</code> · <code>ends_with</code></td><td>procuram <code>bytes</code> ou um inteiro 0–255; <code>index_of</code> dá <code>-1</code> se não houver</td></tr>
+  <tr><td><code>b.to_str() -&gt; Result&lt;string&gt;</code></td><td>UTF-8 estrito: bytes inválidos dão <code>Err</code>, nunca são substituídos</td></tr>
+  <tr><td><code>b.hex()</code> · <code>b.base64()</code> · <code>b.to_list()</code></td><td>texto hexadecimal, Base64, lista de inteiros</td></tr>
+  <tr><td><code>s.to_bytes() -&gt; bytes</code></td><td>os bytes UTF-8 de uma string</td></tr>
+  <tr><td><code>bytes.read(caminho) -&gt; Result&lt;bytes&gt;</code></td><td>um ficheiro inteiro</td></tr>
+  <tr><td><code>bytes.from(x) -&gt; bytes</code></td><td>de uma string, de uma lista de inteiros 0–255 ou de <code>bytes</code></td></tr>
+  <tr><td><code>bytes.builder()</code></td><td><code>push(int)</code>, <code>extend(bytes | string | list)</code>, <code>len()</code>, <code>build()</code> (entrega os bytes e esvazia-se)</td></tr>
+</table>
+<p>As funções da stdlib que recebem bytes (<code>hash</code>, <code>encoding</code>, <code>io.write_bytes</code>,
+<code>net</code>, <code>http</code>, parâmetros SQL) aceitam <code>bytes</code> ou uma lista de inteiros.
+<strong>As que já devolviam uma lista continuam a devolvê-la</strong>, e onde os dados podem ser grandes há uma
+forma que devolve <code>bytes</code>: <code>s.to_bytes()</code> (em vez de <code>s.bytes()</code>), <code>bytes.read</code>
+(<code>io.read_bytes</code>), <code>recv_bytes</code> (<code>recv</code>), <code>opts.raw</code> no <a href="#http">http</a>
+(<code>r["bytes"]</code>) e <code>objstore.get</code>. Para o resto (<code>hash.sha256</code>, <code>base64_decode</code>,
+blobs SQL…) usa <code>bytes.from(lista)</code>.
+<code>s.bytes()</code>, <code>bytes(s)</code> e <code>io.read_bytes</code> dão o aviso
+<a href="#errors"><code>W0028</code></a>, e serão erro numa edição futura. <code>ayize fix</code> reescreve as duas
+primeiras sem mudar o resultado: <code>s.to_bytes()</code> onde quem recebe aceita <code>bytes</code>,
+<code>s.to_bytes().to_list()</code> no resto.
+<code>ayize run --jit</code> e <code>ayize build --native</code> compilam <code>bytes</code>: o literal, as operações
+da tabela, parâmetros, retornos e campos anotados com <code>bytes</code>, e <code>bytes.from</code>, <code>read</code> e
+<code>builder</code>.
+Com <code>import bytes</code>, o nome passa a ser o módulo e a função <code>bytes(s)</code> deixa de estar acessível
+nesse ficheiro. <code>bytes</code> atravessa canais e workers sem copiar o buffer, e não se serializa em JSON
+(<code>E0535</code>: escolhe <code>hex</code>, <code>base64</code> ou <code>to_str</code>).</p>
+<pre><code>import bytes
+import hash
+
+fn main() {
+    let pedido = b"GET /x HTTP/1.1\r\n"
+    print(pedido[0..3], pedido[0])            // b"GET" 71
+    print(pedido[4..pedido.index_of(b" HTTP")].to_str()?)   // /x
+    print(b"\xff".to_str().is_err())          // true
+
+    let w = bytes.builder()
+    w.push(1)
+    w.extend("olá")
+    print(w.build())                          // b"\x01ol\xc3\xa1"
+    print(hash.sha256_hex(b"abc") == hash.sha256_hex("abc".to_bytes()))   // true
+}</code></pre>
+
+
+<!-- ───── objstore ───── -->
+<h3 id="objstore" class="mod-h">objstore / s3:// <span class="badge util">util</span></h3>
+<p>Armazenamento de objectos compatível com S3. Os <code>data.scan_*</code> e
+<code>data.sink_*</code> aceitam <code>s3://bucket/chave</code> no lugar do caminho (com
+<code>*</code>/<code>?</code> no último componente, nos <code>scan_*</code>), e o
+<code>objstore</code> lista, lê, escreve e copia objectos.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; list[map]</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
+  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; bytes</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
+  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; int</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
+  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; int</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
+  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; int</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
+</table>
+<p><strong>Configuração:</strong> só pelo ambiente. <code>AWS_ACCESS_KEY_ID</code> e
+<code>AWS_SECRET_ACCESS_KEY</code> são obrigatórias; <code>AWS_SESSION_TOKEN</code> é opcional;
+<code>AWS_REGION</code> (ou <code>AWS_DEFAULT_REGION</code>) é <code>us-east-1</code> por omissão.
+<code>AWS_ENDPOINT_URL</code> aponta para outro servidor (MinIO, R2…), com o bucket no caminho, e
+esse host fica autorizado mesmo que seja interno. Não há IAM, STS nem perfis de
+<code>~/.aws</code>.</p>
+<p><strong>O que se lê.</strong> Tudo é lido por intervalos: um <code>scan_parquet</code> pede o
+<em>footer</em> e depois só as colunas de <code>columns:</code> e os row groups que o
+<code>where:</code> não exclui. Um objecto que muda enquanto se lê é um erro, em vez de uma mistura
+de duas versões. <strong>O que se escreve:</strong> um <code>sink_*</code> escreve primeiro num
+temporário local e envia-o no fim, por isso precisa de espaço em disco e, durante o envio, de
+memória para o ficheiro inteiro; se falhar a meio, não envia nada. Os erros do servidor são
+<code>E0536</code>, com o código e a mensagem do S3.</p>
+<pre><code class="language-ayize">import data
+import objstore
+
+fn main() {
+    // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY e AWS_REGION no ambiente
+    let n = data.sink_csv([data.from_cols({"id": [1, 2, 3]})], "s3://meu-bucket/ids/a.csv")
+    print(n)                                                    // 3
+    objstore.put("s3://meu-bucket/nota.txt", "olá")
+    print(objstore.get("s3://meu-bucket/nota.txt").to_str()?)    // olá
+    print(objstore.list("s3://meu-bucket/ids/").map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
+    print(data.scan_csv("s3://meu-bucket/ids/*.csv")
+        .map(fn(df) =&gt; df.col("id").sum())
+        .reduce(fn(a, b) =&gt; a + b))                             // 6.0
+}</code></pre>
 <!-- ───── deque / heap ───── -->
 <h3 id="deque" class="mod-h">deque / heap <span class="badge util">util</span></h3>
 <p><code>deque</code> é uma fila de duas pontas: <code>push</code>/<code>pop</code> em O(1) na frente e atrás
@@ -2568,7 +3054,7 @@ fn main() {
 
 <!-- ───── hash ───── -->
 <h3 id="hash" class="mod-h">hash <span class="badge util">util</span></h3>
-<p>Resumos e MAC sobre listas de bytes (usa <code>bytes(s)</code> para converter uma string).</p>
+<p>Resumos e MAC sobre <a href="#bytes"><code>bytes</code></a> ou listas de inteiros (usa <code>s.to_bytes()</code> para converter uma string).</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>hash.sha256_hex(bytes) -&gt; string</code> · <code>hash.sha256(bytes) -&gt; list[int]</code></td><td>SHA-256 (hex / 32 bytes)</td></tr>
@@ -2577,29 +3063,95 @@ fn main() {
 </table>
 <pre><code>import hash
 fn main() {
-    print(hash.sha256_hex(bytes("ayize")))               // resumo hex
-    print(hash.hmac_sha256_hex(bytes("chave"), bytes("msg")))   // MAC autenticado
+    print(hash.sha256_hex("ayize".to_bytes()))           // resumo hex
+    print(hash.hmac_sha256_hex(b"chave", b"msg"))               // MAC autenticado
 }</code></pre>
 
-<!-- ───── runtime (experimental) ───── -->
-<h3 id="runtime" class="mod-h">runtime <span class="badge util">experimental</span></h3>
+<!-- ───── runtime ───── -->
+<h3 id="trace-mod" class="mod-h">trace <span class="badge util">util</span></h3>
+<p>Marca partes do programa no traço de <a href="#trace"><code>ayize run --trace</code></a>.</p>
+<table>
+  <tr><th>Função</th><th>O que faz</th></tr>
+  <tr><td><code>trace.span(nome, f, attrs: {..}?)</code></td><td>chama <code>f()</code> e devolve o que ela devolver; com <code>--trace</code>, o intervalo fica no traço, com os atributos (valores que caibam em JSON)</td></tr>
+</table>
+<pre><code>import trace
+
+fn main() {
+    let total = trace.span("somar", fn() {
+        let mut t = 0
+        for x in [1, 2, 3] { t = t + x }
+        return t
+    }, attrs: {"n": 3})
+    print(total)      // 6
+}</code></pre>
+<p>Os spans aninham-se. Um span cuja função dá um erro ou devolve <code>Err</code> fica marcado com
+<code>failed</code>; um que ainda esteja aberto quando o programa acaba (por um <code>os.exit</code>, ou numa
+tarefa abandonada), com <code>unfinished</code>. Sem <code>--trace</code>, <code>trace.span</code> só chama a função.</p>
+
+<h3 id="runtime" class="mod-h">runtime <span class="badge util">util</span></h3>
 <p>A memória da Ayize é libertada por contagem de referências: um valor acíclico desaparece no
 instante em que deixa de ser usado. Um <strong>ciclo</strong> (uma lista que se contém, dois nós que
-se apontam, uma closure guardada com <code>let</code> no escopo que captura) nunca chega a zero e, sem
-mais nada, fica até ao fim do processo. O <strong>colector de ciclos</strong> do
-<a href="#aeps">AEP-0032</a> (fase F1, protótipo) encontra-os e liberta-os. Está desligado por
-omissão; liga-se com <code>AYIZE_GC=1</code>.</p>
+se apontam, uma closure guardada com <code>let</code> no escopo que captura) nunca chega a zero; o
+<strong>colector de ciclos</strong> do <a href="#aeps">AEP-0032</a> encontra-os e liberta-os. Está
+ligado por omissão; <code>AYIZE_GC=0</code> desliga-o (a saída de emergência: os ciclos voltam a ficar
+até ao fim do processo).</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>runtime.gc() -&gt; int</code></td><td>recolhe agora os ciclos inalcançáveis da tarefa actual; devolve quantos contentores (listas, mapas, conjuntos, structs, escopos) libertou. Só existe com <code>AYIZE_GC=1</code>: sem a flag, <code>import runtime</code> dá o erro de módulo desconhecido (<code>E0426</code>), como hoje</td></tr>
+  <tr><td><code>runtime.gc() -&gt; int</code></td><td>recolhe agora os ciclos inalcançáveis da tarefa actual; devolve quantos contentores (listas, mapas, conjuntos, structs, escopos, <code>deque</code>, <code>heap</code>) libertou. Com <code>AYIZE_GC=0</code> devolve 0</td></tr>
+  <tr><td><code>runtime.stats() -&gt; map</code></td><td>as métricas do processo inteiro, com as chaves da tabela abaixo</td></tr>
+  <tr><td><code>runtime.prometheus() -&gt; string</code></td><td>as mesmas métricas no formato de texto do Prometheus</td></tr>
 </table>
-<p>Com a flag, o colector também corre sozinho: cada mutação que guarda um contentor ou uma closure
-noutro contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última
-recolha teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua
-imediata e na mesma ordem. Dentro de um ciclo recolhido, a ordem em que os valores são largados não é
-especificada.</p>
-<pre><code>// AYIZE_GC=1 ayize run ciclos.az
+<table>
+  <tr><th>Chave</th><th>No Prometheus</th><th>Significado</th></tr>
+  <tr><td><code>tasks_live</code></td><td><code>ayize_tasks_live</code></td><td>tarefas que ainda não acabaram, com a <code>main</code></td></tr>
+  <tr><td><code>tasks_spawned</code></td><td><code>ayize_tasks_spawned_total</code></td><td>tarefas criadas desde o arranque (<code>spawn</code> e as ligações do <code>http.serve</code>)</td></tr>
+  <tr><td><code>switches</code></td><td><code>ayize_task_switches_total</code></td><td>vezes que uma tarefa à espera recebeu a vez de correr</td></tr>
+  <tr><td><code>cpu_seconds</code></td><td><code>process_cpu_seconds_total</code></td><td>CPU gasto pelo processo, utilizador e sistema (<code>nil</code> no Windows)</td></tr>
+  <tr><td><code>live_bytes</code></td><td><code>ayize_live_bytes</code></td><td>bytes alocados agora</td></tr>
+  <tr><td><code>peak_bytes</code></td><td><code>ayize_peak_bytes</code></td><td>o máximo de bytes alocados desde o arranque</td></tr>
+  <tr><td><code>limit_bytes</code></td><td><code>ayize_limit_bytes</code></td><td>o limite de memória (<code>nil</code> se não há)</td></tr>
+  <tr><td><code>gc_runs</code></td><td><code>ayize_gc_runs_total</code></td><td>recolhas do colector de ciclos</td></tr>
+  <tr><td><code>gc_freed</code></td><td><code>ayize_gc_freed_total</code></td><td>contentores que o colector libertou</td></tr>
+</table>
+<p>O que não se consegue medir vem a <code>nil</code> no mapa e não aparece no texto: as chaves das
+tarefas dentro de um worker de <code>parallel.map</code>, e os bytes quando a Ayize está embebida noutro
+programa Rust. A stdlib não abre portas sozinha; para o Prometheus ler as métricas, serve-as numa
+rota tua:</p>
+<pre><code>import http
 import runtime
+
+fn app(req) {
+    if req["path"] == "/metrics" { return runtime.prometheus() }
+    return "olá"
+}
+
+fn main() {
+    http.serve("127.0.0.1:8080", app)?      // curl http://127.0.0.1:8080/metrics
+}</code></pre>
+<h4 id="memlimit">Limite de memória: <code>AYIZE_MEMLIMIT</code></h4>
+<p>Por omissão um programa usa a memória que o sistema lhe der. Num contentor com um tecto, passá-lo
+significa ser morto sem explicação. Com <code>AYIZE_MEMLIMIT</code> a uns três quartos desse tecto, o
+programa acaba com o erro <code>E0585</code>, que diz onde estava:</p>
+<pre><code class="shell">AYIZE_MEMLIMIT=512MiB ayize run app.az     # também 2GiB, 2GB, ou um número de bytes</code></pre>
+<ul>
+  <li>Acima de 90 % do limite, o colector de ciclos corre antes de desistir.</li>
+  <li>O limite verifica-se antes de cada statement, e em cada volta de uma lista por compreensão. O erro traz o traceback e os <code>defer</code>
+  correm; numa tarefa <code>spawn</code>, falha essa tarefa e as outras continuam.</li>
+  <li>Uma única operação nativa (ler um ficheiro enorme) que passe o limite em mais de um oitavo, ou em
+  16 MiB se for maior, termina logo o processo com o mesmo código e a lista das funções. Aí os
+  <code>defer</code> não correm.</li>
+  <li>Contam os bytes que a Ayize aloca. Não contam as stacks das tarefas nem a memória da GPU, e
+  uma operação nativa pode passar o limite na medida do ponto anterior: é para isso a folga em relação ao
+  tecto do contentor.</li>
+</ul>
+<p>O colector também corre sozinho: cada mutação que guarda um contentor ou uma closure noutro
+contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última recolha
+teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua imediata e
+na mesma ordem. Dentro de um ciclo recolhido, a ordem em que os valores são largados não é
+especificada. Um ciclo que passa por um objecto opaco da stdlib (que não seja <code>deque</code> ou
+<code>heap</code>) não é visto e fica vivo. Para encontrar fugas nos testes:
+<a href="#extras"><code>ayize test --leaks</code></a>.</p>
+<pre><code>import runtime
 struct Node { next: any  v: int }
 fn main() {
     let mut i = 0
@@ -2611,6 +3163,8 @@ fn main() {
         i = i + 1
     }
     print(runtime.gc() &gt;= 0)       // true; a memória do laço já foi devolvida
+    let s = runtime.stats()
+    print(s["peak_bytes"] &gt;= s["live_bytes"])   // true
 }</code></pre>
 
 <!-- ───── stats ───── -->
@@ -2857,7 +3411,7 @@ fn main() {
 import encoding
 fn main() {
     print(crypto.token_hex(8)?)                       // token seguro
-    let b = bytes("Ayize")
+    let b = b"Ayize"
     let e = encoding.base64_encode(b)                 // "QXlpemU="
     print(from_bytes(encoding.base64_decode(e)?)?)    // "Ayize"
 }</code></pre>
@@ -2871,20 +3425,24 @@ fn main() {
   <tr><td><code>net.listen(addr) -&gt; Result&lt;TcpListener&gt;</code></td><td>escuta TCP (<code>addr:0</code> = porta efémera)</td></tr>
   <tr><td><code>net.udp_bind(addr) -&gt; Result&lt;UdpSocket&gt;</code></td><td>cria um socket UDP</td></tr>
 </table>
-<p><code>TcpStream</code>: <code>send(bytes, ctx?)</code>, <code>recv(max, ctx?)</code>, <code>local_addr()</code>,
+<p><code>TcpStream</code>: <code>send(bytes, ctx?)</code>, <code>recv(max, ctx?)</code>, <code>recv_bytes(max, ctx?)</code> (o mesmo, mas devolve <a href="#bytes"><code>bytes</code></a> em vez de uma lista), <code>local_addr()</code>,
 <code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>set_nodelay(bool)</code>, <code>close()</code>.
 <code>TcpListener</code>: <code>accept(ctx?) -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
 (lê a porta efémera atribuída quando ligaste com <code>:0</code>), <code>close()</code>; também se passa
 ao <a href="#http-serve"><code>http.serve</code></a>. <code>UdpSocket</code>: <code>send_to(bytes, addr)</code>,
-<code>recv(max, ctx?) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,
+<code>recv(max, ctx?) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>recv_bytes</code>, <code>local_addr()</code>,
 <code>set_timeout(ms)</code>, <code>close()</code>. Os sockets atravessam <code>spawn</code> e canais: um
-servidor é um <code>accept()</code> em ciclo com um <code>spawn</code> por ligação. Um <code>recv</code> que
+servidor é um <code>accept()</code> em ciclo com um <code>spawn</code> por ligação. Um socket <strong>fecha
+sozinho</strong> quando o último valor que o referencia deixa de existir, em qualquer tarefa
+(AEP-0032): esquecer o <code>close()</code> já não deixa o descritor aberto. O <code>close()</code> (ou um
+<code>defer s.close()</code>) continua a ser a forma recomendada, porque fecha <em>já</em>; fechar duas
+vezes é inofensivo, e usar um socket fechado dá <code>Err</code>. Um <code>recv</code> que
 expira é <code>Err</code>; com um <a href="#context"><code>Context</code></a>, também pára quando o contexto
 termina.</p>
 <pre><code>import net
 fn main() {
     let s = net.dial("example.com:80")?
-    s.send(bytes("GET / HTTP/1.0\r\n\r\n"))?
+    s.send(b"GET / HTTP/1.0\r\n\r\n")?
     print(from_bytes(s.recv(64)?)?)
     s.close()
 }</code></pre>
@@ -3087,7 +3645,7 @@ fn main() {
 <table>
   <tr><th>Builtin</th><th>Descrição</th></tr>
   <tr><td><code>print(...)</code></td><td>imprime no stdout</td></tr>
-  <tr><td><code>len(x)</code> · <code>str(x)</code> · <code>bytes(s)</code> · <code>from_bytes(list)</code></td><td>tamanho / conversões</td></tr>
+  <tr><td><code>len(x)</code> · <code>str(x)</code> · <code>from_bytes(b)</code></td><td>tamanho / conversões (<code>bytes(s)</code> dá uma lista e avisa, <code>W0028</code>: usa <code>s.to_bytes()</code>)</td></tr>
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
   <tr><td><code>assert(cond, msg?)</code></td><td>falha se <code>cond</code> for falso</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concorrência</td></tr>
@@ -3157,10 +3715,17 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
+  <tr><td><code>E0585</code></td><td>o programa passou o <a href="#memlimit">limite de memória</a> (<code>AYIZE_MEMLIMIT</code>)</td></tr>
+  <tr><td><code>E0586</code></td><td>a tarefa foi cancelada: <code>t.cancel()</code>, ou o <a href="#task-scope"><code>task.scope</code></a> dela parou</td></tr>
+  <tr><td><code>E0587</code></td><td>o prazo de um <code>task.scope</code> passou</td></tr>
   <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0611</code> · <code>E0612</code></td><td>declaração inválida de <code>@property</code>/<code>@setter</code> · propriedade só de leitura atribuída, chamada como método, ou setter que devolveu <code>Err</code></td></tr>
   <tr><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
   <tr><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um enum conhecido sem todas as variantes, nem <code>_</code> (lista as que faltam)</td></tr>
+  <tr><td><code>E0579</code></td><td>construtor de enum com o número de campos errado (em runtime e, quando a variante é conhecida, já no <code>check</code>)</td></tr>
+  <tr><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
+  <tr><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
+  <tr><td><code>W0028</code></td><td>aviso: <code>s.bytes()</code> (com <code>s</code> comprovadamente string), <code>bytes(s)</code> ou <code>io.read_bytes(p)</code> devolvem uma lista de inteiros; usa <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
   <tr><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>
@@ -3277,7 +3842,7 @@ const AI = /\b(?:train|infer|finetune|embed|on)\b/y;
 const KW = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|chan|go|true|false|nil|self|and|or|not|struct|impl|model|graph|dataset|checkpoint)\b/y;
 const TOK = [
   ["comment", /\/\/[^\n]*/y],
-  ["string",  /"(?:[^"\\]|\\.)*"/y],
+  ["string",  /b?"(?:[^"\\]|\\.)*"/y],
   ["number",  /\b\d+(?:\.\d+)?\b/y],
   ["ai",      AI],
   ["kw",      KW]

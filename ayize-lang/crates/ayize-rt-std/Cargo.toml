@@ -33,4 +33,5 @@ sql = ["ayize-interp/sql"]
 [dependencies]
 ayize-rt = { path = "../ayize-rt" }
 ayize-interp = { path = "../ayize-interp" }
+ayize-parser = { path = "../ayize-parser" }
 ayize-stdlib = { path = "../ayize-stdlib" }

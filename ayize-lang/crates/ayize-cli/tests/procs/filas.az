@@ -1,0 +1,79 @@
+import queue
+import http
+import net
+import context
+import time
+
+fn produz(q, k) { for i in 0..50 { q <- k * 1000 + i } }
+fn consome(q, out) { let mut s = 0  for v in q { s = s + v }  out <- s }
+
+// Quatro produtores e três consumidores na mesma fila: nada se perde nem se repete.
+fn filas() {
+    let q = queue.new()
+    let out = chan(3)
+    for _i in 0..3 { spawn consome(q, out) }
+    let ps = [0, 1, 2, 3].map(fn(k) => spawn produz(q, k))
+    for p in ps { p.wait()? }
+    close(q)
+    print("filas:", (<- out) + (<- out) + (<- out))
+}
+
+fn dono(pedidos) {
+    let mut n = 0
+    loop {
+        let r = <- pedidos
+        if r == nil { break }
+        n = n + 1
+        r <- n
+    }
+}
+fn app(_req, pedidos) {
+    let r = chan(1)
+    pedidos <- r
+    let n = <- r
+    return "${n}"
+}
+fn servidor(l, pedidos, ctx) { http.serve(l, app, {"args": [pedidos], "ctx": ctx, "drain_ms": 5000})? }
+fn cliente(addr) {
+    let mut s = 0
+    for _i in 0..10 { s = s + http.get("http://${addr}/", {"allow_hosts": ["127.0.0.1"]})?["body"].to_int()? }
+    return s
+}
+
+// 60 pedidos de seis clientes, com o contador numa tarefa: cada um recebe um número diferente.
+fn servir() {
+    let l = net.listen("127.0.0.1:0")?
+    let addr = l.local_addr()?
+    let pedidos = chan()
+    let ctx = context.background()
+    spawn dono(pedidos)
+    let srv = spawn servidor(l, pedidos, ctx)
+    let cs = [0, 1, 2, 3, 4, 5].map(fn(_k) => spawn cliente(addr))
+    let mut s = 0
+    for c in cs { s = s + c.wait()? }
+    ctx.cancel()
+    srv.wait()?
+    close(pedidos)
+    print("http:", s)
+}
+
+fn espera(ctx, out) { let _x = <- ctx.done()  out <- 1 }
+
+// Vinte tarefas à espera do mesmo contexto: o cancelamento e o prazo acordam-nas todas.
+fn contextos() {
+    let mut n = 0
+    for ctx in [context.background(), context.with_timeout(0.02)] {
+        let out = chan(20)
+        for _i in 0..20 { spawn espera(ctx, out) }
+        time.sleep(0.001)
+        if ctx.err() == nil && n == 0 { ctx.cancel() }
+        for _i in 0..20 { n = n + (<- out) }
+    }
+    print("contextos:", n)
+}
+
+fn main() {
+    filas()
+    servir()
+    contextos()
+}

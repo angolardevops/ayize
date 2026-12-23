@@ -39,6 +39,9 @@ pub(crate) struct IterObj {
 
 type IterRef = Rc<IterObj>;
 
+/// O máximo de elementos que o `collect` reserva à cabeça.
+const COLLECT_RESERVE_MAX: u64 = 1 << 20;
+
 enum Node {
     Items { items: Vec<Value>, pos: usize },
     Count { next: i64, step: i64 },
@@ -52,6 +55,8 @@ enum Node {
     Enumerate { up: IterRef, i: i64 },
     Zip { a: IterRef, b: IterRef },
     Chain { a: IterRef, b: IterRef },
+    /// Uma fonte nativa (ex.: os lotes de `data.scan_*`): cada `next` chama `pull`.
+    Source { pull: Box<dyn FnMut() -> Result<Option<Value>, String>> },
 }
 
 fn call(f: &Value, args: Vec<Value>) -> Result<Value, String> {
@@ -77,6 +82,35 @@ impl IterObj {
             node: RefCell::new(node),
             infinite,
         })
+    }
+
+    /// Quantos elementos faltam, se se souber sem os puxar (`None` = não se sabe).
+    fn remaining(&self) -> Option<u64> {
+        let node = self.node.try_borrow().ok()?;
+        match &*node {
+            Node::Items { items, pos } => Some(items.len().saturating_sub(*pos) as u64),
+            Node::Range { next, end, step } => {
+                let (span, step_abs) = (next.abs_diff(*end), step.unsigned_abs());
+                let empty = if *step > 0 { next >= end } else { next <= end };
+                Some(if empty { 0 } else { span.div_ceil(step_abs.max(1)) })
+            }
+            Node::Repeat { left, .. } => *left,
+            Node::Map { up, .. } | Node::Enumerate { up, .. } => up.remaining(),
+            Node::Take { up, left } => match up.remaining() {
+                Some(n) => Some(n.min(*left)),
+                // de uma fonte finita de tamanho desconhecido, o `take` pode trazer menos.
+                None => up.infinite.then_some(*left),
+            },
+            Node::Skip { up, n } => up.remaining().map(|r| r.saturating_sub(*n)),
+            Node::Zip { a, b } => match (a.remaining(), b.remaining()) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (Some(x), None) if b.infinite => Some(x),
+                (None, Some(y)) if a.infinite => Some(y),
+                _ => None,
+            },
+            Node::Chain { a, b } => a.remaining()?.checked_add(b.remaining()?),
+            Node::Count { .. } | Node::Filter { .. } | Node::TakeWhile { .. } | Node::Source { .. } => None,
+        }
     }
 
     /// Puxa o próximo elemento: `Ok(None)` quando acabou.
@@ -188,6 +222,7 @@ impl IterObj {
                 Some(x) => Ok(Some(x)),
                 None => b.next(),
             },
+            Node::Source { pull } => pull(),
         }
     }
 }
@@ -228,6 +263,16 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
             .chars()
             .map(|c| Value::Str(Rc::new(c.to_string())))
             .collect(),
+        // Um byte de cada vez: um snapshot em `Value`s gastava 50× o buffer.
+        Value::Bytes(b) => {
+            let (b, mut i) = (b.clone(), 0);
+            let next = move || {
+                let v = b.get(i).map(|x| Value::Int(*x as i64));
+                i += 1;
+                Ok(v)
+            };
+            return Ok(IterObj::new(Node::Source { pull: Box::new(next) }, false));
+        }
         Value::Object { type_name, data } if type_name.as_str() == "Deque" => {
             match data.downcast_ref::<crate::ds::DequeCell>() {
                 Some(d) => crate::ds::deque_items(d),
@@ -238,7 +283,7 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
             return Err(err(
                 Code::E0531,
                 format!(
-                    "{what} expects a list, tuple, set, map, str, deque or Iter, got {}",
+                    "{what} expects a list, tuple, set, map, str, bytes, deque or Iter, got {}",
                     type_name(other)
                 ),
             ))
@@ -289,6 +334,27 @@ fn count_arg(args: &[Value], i: usize, what: &str) -> Result<u64, String> {
 }
 
 // Construtores do módulo `iter`.
+
+/// Um `Iter` (finito) cujos elementos vêm de `pull`, chamado só quando um terminal os pede.
+pub(crate) fn iter_source(pull: impl FnMut() -> Result<Option<Value>, String> + 'static) -> Value {
+    wrap(IterObj::new(Node::Source { pull: Box::new(pull) }, false))
+}
+
+/// Consome `v` (um `Iter` ou um contentor) elemento a elemento, para quem o escreve algures
+/// (`data.sink_*`). Um iterador infinito é recusado (E0546), como no `collect`.
+pub(crate) fn drain(
+    v: &Value,
+    what: &str,
+    mut each: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let it = to_iter(v, what)?;
+    refuse_infinite(&it, what)?;
+    while let Some(x) = it.next()? {
+        crate::conc::maybe_yield()?;
+        each(x)?;
+    }
+    Ok(())
+}
 
 /// `iter.from(xs)` — iterador sobre um contentor (snapshot) ou o próprio `Iter`.
 pub(crate) fn iter_from(args: &[Value]) -> Result<Value, String> {
@@ -420,7 +486,14 @@ pub(crate) fn iter_method(
         "next" => Ok(it.next()?.unwrap_or(Value::Nil)),
         "collect" | "to_list" => {
             refuse_infinite(&it, method)?;
+            // Reserva o tamanho conhecido: poupa as cópias do crescimento por duplicação e, em macOS,
+            // os blocos largados por ele, que o alocador guarda (listas de 100 mil elementos em
+            // série chegavam a 360 MB de RSS). Com tecto, porque uma função do pipeline pode falhar
+            // no primeiro elemento; sem memória para a reserva, cresce como antes.
             let mut out = Vec::new();
+            if let Some(n) = it.remaining() {
+                let _ = out.try_reserve_exact(n.min(COLLECT_RESERVE_MAX) as usize);
+            }
             while let Some(x) = it.next()? {
                 crate::conc::maybe_yield()?;
                 out.push(x);
@@ -564,4 +637,60 @@ pub(crate) fn func_partial(args: &[Value]) -> Result<Value, String> {
         }
         call(&f, all)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn range(next: i64, end: i64, step: i64) -> IterRef {
+        IterObj::new(Node::Range { next, end, step }, false)
+    }
+
+    /// `remaining` tem de ser exactamente o número de elementos que o iterador ainda dá.
+    #[test]
+    fn remaining_e_o_numero_de_elementos_que_faltam() {
+        let count = || IterObj::new(Node::Count { next: 0, step: 1 }, true);
+        let zip = |a, b| IterObj::new(Node::Zip { a, b }, false);
+        let cases: Vec<IterRef> = vec![
+            range(0, 10, 3),
+            range(10, 0, -3),
+            range(5, 5, 1),
+            range(5, 0, 1),
+            range(0, 5, -1),
+            IterObj::new(Node::Items { items: vec![Value::Nil; 4], pos: 1 }, false),
+            IterObj::new(Node::Repeat { value: Value::Nil, left: Some(3) }, false),
+            IterObj::new(Node::Take { up: count(), left: 6 }, false),
+            IterObj::new(Node::Take { up: range(0, 4, 1), left: 6 }, false),
+            IterObj::new(Node::Skip { up: range(0, 4, 1), n: 6 }, false),
+            IterObj::new(Node::Skip { up: range(0, 9, 1), n: 6 }, false),
+            IterObj::new(Node::Enumerate { up: range(0, 9, 2), i: 0 }, false),
+            zip(range(0, 4, 1), count()),
+            zip(count(), range(0, 4, 1)),
+            zip(range(0, 4, 1), range(0, 2, 1)),
+            IterObj::new(Node::Chain { a: range(0, 4, 1), b: range(0, 2, 1) }, false),
+        ];
+        for (i, it) in cases.iter().enumerate() {
+            for skip in 0..2 {
+                let said = it.remaining().unwrap_or_else(|| panic!("caso {i}: tamanho conhecido"));
+                if skip == 0 {
+                    // um `next` pelo meio tem de contar
+                    let some = it.next().unwrap().is_some();
+                    assert_eq!(it.remaining(), Some(said - some as u64), "caso {i} depois de um next");
+                } else {
+                    let mut n = 0;
+                    while it.next().unwrap().is_some() {
+                        n += 1;
+                    }
+                    assert_eq!(said, n, "caso {i}");
+                }
+            }
+        }
+        // extremos do int: sem overflow; e o que não se sabe é `None`.
+        assert_eq!(range(i64::MIN, i64::MAX, 1).remaining(), Some(u64::MAX));
+        assert_eq!(range(i64::MAX, i64::MIN, i64::MIN).remaining(), Some(2));
+        assert_eq!(count().remaining(), None);
+        let f = IterObj::new(Node::Filter { up: range(0, 4, 1), f: Value::Nil }, false);
+        assert_eq!(IterObj::new(Node::Take { up: f, left: 2 }, false).remaining(), None);
+    }
 }

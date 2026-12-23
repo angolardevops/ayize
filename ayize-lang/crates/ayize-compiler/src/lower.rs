@@ -21,7 +21,8 @@ use crate::mir::{
     MirEnum, MirFunction, MirProgram, MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
 };
 use ayize_parser::ast::{
-    BinOp, Block, Expr, Function, InterpPart, Param, Pattern, Program, SelectOp, Stmt, Type, UnOp,
+    BinOp, Block, CallArg, Expr, Function, InterpPart, Param, Pattern, Program, SelectOp, Stmt, Type,
+    UnOp,
 };
 use std::collections::HashMap;
 
@@ -69,6 +70,7 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
         Some(Type::Named(n)) if n == "Result" => Some(Ty::Dynamic),
         Some(Type::Named(n)) => match struct_idx.get(n) {
             Some(&i) => Some(Ty::Struct(i)),
+            None if n == "bytes" => Some(Ty::Bytes),
             // tipo nomeado desconhecido (não é struct nosso) → fora do subset.
             None => Some(Ty::Unsupported),
         },
@@ -80,7 +82,7 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
             let et = resolve_ty(struct_idx, Some(elem)).unwrap_or(Ty::Unsupported);
             match et {
                 Ty::I64 | Ty::F64 => Some(Ty::List(Box::new(et))),
-                Ty::Str | Ty::Bool | Ty::Dynamic => Some(Ty::List(Box::new(Ty::Dynamic))),
+                Ty::Str | Ty::Bytes | Ty::Bool | Ty::Dynamic => Some(Ty::List(Box::new(Ty::Dynamic))),
                 _ => Some(Ty::List(Box::new(Ty::Unsupported))),
             }
         }
@@ -254,7 +256,7 @@ fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
     match e {
         Expr::Ident(n, _) => record_free(n, bound, out),
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Unary { expr, .. } => free_in_expr(expr, bound, out),
         Expr::Binary { left, right, .. } => {
             free_in_expr(left, bound, out);
@@ -320,7 +322,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(c, bound, out);
             }
         }
-        Expr::Recv(e) | Expr::Go(e) => free_in_expr(e, bound, out),
+        Expr::Recv(e) | Expr::Go(e) | Expr::Spawn(e) => free_in_expr(e, bound, out),
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             free_in_expr(model, bound, out);
             for (_, e) in config { free_in_expr(e, bound, out); }
@@ -484,7 +486,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
 
 fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
     match e {
-        Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_)
+        Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
         | Expr::Nil => {}
         Expr::Unary { expr, .. } => assigned_names_in_expr(expr, out),
         Expr::Binary { left, right, .. } => {
@@ -539,7 +541,7 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
                 assigned_names_in_expr(c, out);
             }
         }
-        Expr::Recv(e) | Expr::Go(e) => assigned_names_in_expr(e, out),
+        Expr::Recv(e) | Expr::Go(e) | Expr::Spawn(e) => assigned_names_in_expr(e, out),
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             assigned_names_in_expr(model, out);
             for (_, e) in config { assigned_names_in_expr(e, out); }
@@ -572,6 +574,9 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
 /// o que não compila vira `Dynamic`, registado na MIR — a decisão é localizada.
 pub fn lower_to_mir(prog: &Program) -> MirProgram {
     let mut out = MirProgram::default();
+    // Os factos de tipo certos do typeck (AEP-0039 F4): o retorno inferido das funções sem
+    // anotação e o tipo de cada `let` certo. Ver `ayize_typeck::table`.
+    let table = ayize_typeck::type_table(prog);
 
     // 0) regista os structs. Cada campo guarda o seu tipo MIR DECLARADO:
     //    - se TODOS os campos forem escalares (int/float/bool) → caminho RÁPIDO (agregado escalar
@@ -645,7 +650,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     for f in &prog.functions {
         let idx = out.func_idx.len() as u32;
         out.func_idx.insert(f.name.clone(), idx);
-        sigs.push(fn_signature(&struct_idx, f, None));
+        sigs.push(fn_signature(&struct_idx, f, None, table.fn_ret.get(&f.name)));
     }
     // A união dos métodos: os inline de cada `type` + os de cada bloco `impl`
     // (paridade com o env do interpretador, onde os `impl` são registados DEPOIS
@@ -693,7 +698,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
         sigs.push(if name.contains(".@") || generic_methods.contains(name) {
             (vec![Ty::Unsupported], Ty::Unsupported)
         } else {
-            fn_signature(&struct_idx, m, *self_ty)
+            fn_signature(&struct_idx, m, *self_ty, None)
         });
     }
 
@@ -706,7 +711,16 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     // `math.sqrt(...)` como uma chamada à stdlib (AEP-0022). O 1º elemento de cada par é o nome.
     let imports: std::collections::HashSet<String> =
         prog.imports.iter().map(|i| i.module.clone()).collect();
-    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports });
+    // os nomes dos parâmetros de cada função/método (com o `self`), para reordenar os
+    // argumentos nomeados (`f(valor: 5, de: "Rui")`) como o interpretador os liga.
+    let mut params: HashMap<String, Vec<String>> = HashMap::new();
+    for f in &prog.functions {
+        params.insert(f.name.clone(), f.params.iter().map(|p| p.name.clone()).collect());
+    }
+    for (name, m, _) in &methods {
+        params.insert(name.clone(), m.params.iter().map(|p| p.name.clone()).collect());
+    }
+    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params, table, divergences: Vec::new() });
     for f in &prog.functions {
         let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
@@ -722,9 +736,11 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     // 3) anexa as funções içadas (lambda-lifted), por ordem de índice. `out.functions.len()` é
     //    agora exactamente `base`, por isso os índices `base + i` que o lowering atribuiu batem.
     debug_assert_eq!(out.functions.len() as u32, base);
-    for mf in lifted.into_inner().funcs {
+    let acc = lifted.into_inner();
+    for mf in acc.funcs {
         out.functions.push(mf);
     }
+    out.type_divergences = acc.divergences;
 
     out
 }
@@ -735,6 +751,7 @@ fn fn_signature(
     struct_idx: &HashMap<String, u32>,
     f: &Function,
     self_ty: Option<u32>,
+    inferred: Option<&ayize_typeck::Ty>,
 ) -> (Vec<Ty>, Ty) {
     // Genéricos (`fn f<T>`): apagados só no interpretador — o backend nativo não os
     // monomorfiza, por isso a assinatura é envenenada (fallback; `build --native` recusa).
@@ -768,6 +785,10 @@ fn fn_signature(
         // sempre um Result. Inferimos `Dynamic` para que `Ret(Result)` tipe e o `?` possa
         // propagar. (Verificado ANTES do default I64 para não divergir.)
         None if body_returns_result(&f.body) => Ty::Dynamic,
+        // O typeck provou o tipo de todos os `return` (AEP-0039 F4): um primitivo em vez do
+        // `AyValue`. Se o lowering de algum `return` der outro tipo, o `Stmt::Return` envenena
+        // (fallback), por isso uma tabela errada custa cobertura, nunca código errado.
+        None if inferred.and_then(mir_prim).is_some() => inferred.and_then(mir_prim).unwrap_or(Ty::Dynamic),
         // Uma função SEM anotação de retorno que devolve um valor é dinâmica no interpretador
         // (devolve o que calcular — int, float, enum, …). Modelamo-la como `Dynamic` (`AyValue`):
         // o `Stmt::Return` boxa o valor tipado, e o chamador desboxa/reboxa conforme o contexto.
@@ -877,6 +898,24 @@ struct LiftAccum {
     /// mesmo `RefCell` que já transporta as funções içadas (evita threadar um novo argumento por
     /// toda a cadeia de lowering). Só-lido durante o lowering dos corpos.
     imports: std::collections::HashSet<String>,
+    /// Os nomes dos parâmetros de cada função de topo e de cada método `"Tipo.metodo"` (o 1º é o
+    /// `self`). Só-lido; usado por `named_call_args`.
+    params: HashMap<String, Vec<String>>,
+    /// A side-table de tipos do typeck (AEP-0039 F4). Só-lida.
+    table: ayize_typeck::TypeTable,
+    /// Os `let` em que o tipo do lowering contradiz o da tabela (ver `Stmt::Let`).
+    divergences: Vec<String>,
+}
+
+/// O tipo MIR de um primitivo da side-table.
+fn mir_prim(t: &ayize_typeck::Ty) -> Option<Ty> {
+    match t {
+        ayize_typeck::Ty::Int => Some(Ty::I64),
+        ayize_typeck::Ty::Float => Some(Ty::F64),
+        ayize_typeck::Ty::Bool => Some(Ty::Bool),
+        ayize_typeck::Ty::Str => Some(Ty::Str),
+        _ => None,
+    }
 }
 
 /// O contexto de lowering de UMA função.
@@ -917,6 +956,8 @@ struct Ctx<'a> {
     /// ser boxado por cópia (`StructBoxDyn`): se for mutado por campo, a cópia divergiria do
     /// interpretador (semântica de referência) → fallback. (Os de heap são refcontados — partilham.)
     field_mutated: std::collections::HashSet<String>,
+    /// O span (bytes) do statement a baixar: a chave da side-table de tipos.
+    span: (usize, usize),
 }
 
 /// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
@@ -937,6 +978,8 @@ enum DynKind {
     /// directamente methodável (é um Result); o `?`/`unwrap` desempacota-o e marca o payload como
     /// `Object` (ver `lower_try`), permitindo `let conn = ctor(...)?  conn.metodo(...)`.
     ResultObject,
+    /// O `Result<bytes>` de `bytes.read`: o `?` dá um `Ty::Bytes` (ver `lower_try`).
+    ResultBytes,
 }
 
 impl Ctx<'_> {
@@ -1002,8 +1045,8 @@ impl Ctx<'_> {
         let from = self.ty_of(v);
         match from {
             Ty::Dynamic => v,
-            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::List(_)
-                if matches!(from, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str)
+            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Bytes | Ty::List(_)
+                if matches!(from, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Bytes)
                     || matches!(&from, Ty::List(e) if e.is_dynamic()) =>
             {
                 self.b.emit(MInst::Box { value: v, from_ty: from }, Ty::Dynamic)
@@ -1042,7 +1085,7 @@ impl Ctx<'_> {
     /// struct de heap (o slot é um `AyValue`).
     fn unbox_from_dynamic(&mut self, v: MVal, want: &Ty) -> MVal {
         match want {
-            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::List(_) => {
+            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Bytes | Ty::List(_) => {
                 self.b.emit(MInst::Unbox { value: v, to_ty: want.clone() }, want.clone())
             }
             // já é `Dynamic`, ou um tipo sem desboxe directo → mantém o `AyValue`.
@@ -1073,7 +1116,8 @@ fn lower_function(
     f: &Function,
     self_ty: Option<u32>,
 ) -> MirFunction {
-    let (params, ret) = fn_signature(struct_idx, f, self_ty);
+    let inferred = if self_ty.is_none() { lifted.borrow().table.fn_ret.get(name).cloned() } else { None };
+    let (params, ret) = fn_signature(struct_idx, f, self_ty, inferred.as_ref());
     let poisoned_sig = params.iter().any(Ty::is_unsupported) || ret.is_unsupported();
 
     // Os nomes ALVO de uma atribuição neste corpo: uma lambda que capture um deles cai em
@@ -1097,6 +1141,7 @@ fn lower_function(
         local_kind: HashMap::new(),
         assigned,
         field_mutated,
+        span: (0, 0),
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1144,6 +1189,7 @@ fn lower_block(ctx: &mut Ctx, block: &Block) -> bool {
             terminated = true;
             break;
         }
+        ctx.span = (sp.span.start, sp.span.end);
         if lower_stmt(ctx, &sp.node) {
             terminated = true;
             break;
@@ -1224,8 +1270,23 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             // O interpretador NÃO coage o valor à anotação de tipo (`let x: float = 7`
             // guarda Int(7); só a aritmética int×float promove). Por isso o tipo do
             // local é o tipo INFERIDO do valor, não a anotação.
+            let span = ctx.span;
             let v = lower_expr_mir(ctx, value);
             let vty = ctx.b.value_types[v.0 as usize].clone();
+            // AEP-0039 F4: o typeck e o lowering não podem discordar sobre um tipo certo. Um
+            // `Dynamic` não contradiz nada (guarda qualquer valor); um escalar/string diferente
+            // do da tabela é uma divergência: a função cai no interpretador e fica registada
+            // (`MirProgram::type_divergences`, que os testes exigem vazia).
+            let want = ctx.lifted.borrow().table.lets.get(&span).and_then(mir_prim);
+            if let Some(want) = want {
+                if matches!(vty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) && vty != want {
+                    ctx.poisoned = true;
+                    ctx.lifted
+                        .borrow_mut()
+                        .divergences
+                        .push(format!("{}: `let {name}` at {}..{}: typeck {want:?}, lowering {vty:?}", ctx.b.name, span.0, span.1));
+                }
+            }
             let l = ctx.b.new_local(name, vty.clone());
             ctx.b.emit_store(l, v);
             // se o valor é um mapa/conjunto conhecido, propaga o kind ao slot (o `Load` o
@@ -1555,10 +1616,11 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
             Some(DynKind::Map) => return lower_for_map_or_set(ctx, var, iter_v, body, true),
             Some(DynKind::Set) => return lower_for_map_or_set(ctx, var, iter_v, body, false),
             // iterar sobre um handle opaco / Result não é suportado (não é iterável) → fallback.
-            Some(DynKind::Object) | Some(DynKind::ResultObject) | None => {}
+            Some(DynKind::Object | DynKind::ResultObject | DynKind::ResultBytes) | None => {}
         }
         return match ity {
             Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
+            Ty::Bytes => lower_for_seq(ctx, var, iter_v, Ty::Bytes, Ty::I64, body),
             _ => {
                 ctx.poison();
                 false
@@ -1641,8 +1703,14 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
 /// retido pelo slot enquanto o laço corre). Cada `ListGet` produz um escalar (sem
 /// refcount), por isso o laço é leak-free.
 fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Block) -> bool {
+    lower_for_seq(ctx, var, list_v, Ty::List(Box::new(elem_ty.clone())), elem_ty, body)
+}
+
+/// O laço de `lower_for_list` sobre uma lista ou um `bytes` (`seq_ty`), com elementos `elem_ty`.
+fn lower_for_seq(ctx: &mut Ctx, var: &str, list_v: MVal, seq_ty: Ty, elem_ty: Ty, body: &Block) -> bool {
+    let is_bytes = matches!(seq_ty, Ty::Bytes);
     // guarda a lista num slot dedicado (retida pelo Store; libertada no fim da função).
-    let list_local = ctx.b.new_local("__forlist", Ty::List(Box::new(elem_ty.clone())));
+    let list_local = ctx.b.new_local("__forlist", seq_ty.clone());
     ctx.b.emit_store(list_local, list_v);
 
     // i = 0; n = list.len()
@@ -1660,8 +1728,10 @@ fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Bl
 
     // head: i < list.len() ?
     ctx.b.switch_to(head);
-    let list_h = ctx.b.emit(MInst::Load(list_local), Ty::List(Box::new(elem_ty.clone())));
-    let n = if dynamic {
+    let list_h = ctx.b.emit(MInst::Load(list_local), seq_ty.clone());
+    let n = if is_bytes {
+        ctx.b.emit(MInst::BytesLen { bytes: list_h }, Ty::I64)
+    } else if dynamic {
         ctx.b.emit(MInst::DynListLen { list: list_h }, Ty::I64)
     } else {
         ctx.b.emit(MInst::ListLen { list: list_h }, Ty::I64)
@@ -1685,9 +1755,11 @@ fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Bl
     // body: x = list[i]; <body>
     ctx.b.switch_to(body_bb);
     ctx.push_scope();
-    let list_b = ctx.b.emit(MInst::Load(list_local), Ty::List(Box::new(elem_ty.clone())));
+    let list_b = ctx.b.emit(MInst::Load(list_local), seq_ty);
     let i_b = ctx.b.emit(MInst::Load(i_local), Ty::I64);
-    let elem = if dynamic {
+    let elem = if is_bytes {
+        ctx.b.emit(MInst::BytesGet { bytes: list_b, index: i_b }, Ty::I64)
+    } else if dynamic {
         ctx.b.emit(MInst::DynListGet { list: list_b, index: i_b }, Ty::Dynamic)
     } else {
         ctx.b.emit(
@@ -2197,6 +2269,7 @@ fn default_value(ctx: &mut Ctx, ty: &Ty) -> MVal {
         Ty::F64 => ctx.b.emit(MInst::ConstFloat(0.0), Ty::F64),
         Ty::Bool => ctx.b.emit(MInst::ConstBool(false), Ty::Bool),
         Ty::Str => ctx.b.emit(MInst::StrConst(Vec::new()), Ty::Str),
+        Ty::Bytes => ctx.b.emit(MInst::BytesConst(Vec::new()), Ty::Bytes),
         _ => ctx.poison(),
     }
 }
@@ -2527,6 +2600,14 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             left,
             right,
         } => lower_logical(ctx, op, left, right),
+        // `x in b` ≡ `b.contains(x)`; o contentor avalia-se primeiro, como no interpretador.
+        Expr::Binary { op: BinOp::In, left, right } => {
+            let b = lower_expr_mir(ctx, right);
+            if ctx.ty_of(b) != Ty::Bytes {
+                return ctx.poison();
+            }
+            lower_bytes_method(ctx, b, "contains", std::slice::from_ref(&**left))
+        }
         Expr::Binary { op, left, right } => {
             let a = lower_expr_mir(ctx, left);
             let b = lower_expr_mir(ctx, right);
@@ -2771,14 +2852,42 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                         elem_ty,
                     )
                 }
-                _ => ctx.poison(), // só listas/tuplos indexáveis no subset
+                // `b[i]` → o byte; `b[a..c]` → uma fatia. Os índices têm de ser I64.
+                Ty::Bytes => {
+                    if let Expr::Range { start, end, inclusive } = index.as_ref() {
+                        let start = lower_expr_mir(ctx, start);
+                        let end = lower_expr_mir(ctx, end);
+                        if ctx.ty_of(start) != Ty::I64 || ctx.ty_of(end) != Ty::I64 {
+                            return ctx.poison();
+                        }
+                        let inclusive = *inclusive;
+                        return ctx.b.emit(MInst::BytesSlice { bytes: bv, start, end, inclusive }, Ty::Bytes);
+                    }
+                    let iv = lower_expr_mir(ctx, index);
+                    if ctx.ty_of(iv) != Ty::I64 {
+                        return ctx.poison();
+                    }
+                    ctx.b.emit(MInst::BytesGet { bytes: bv, index: iv }, Ty::I64)
+                }
+                _ => ctx.poison(), // só listas/tuplos/bytes indexáveis no subset
             }
         }
         // Literal de string → `StrConst` (uma `AyStr` refcontada no codegen).
         Expr::Str(s) => ctx
             .b
             .emit(MInst::StrConst(s.clone().into_bytes()), Ty::Str),
-        Expr::Call { callee, args } => lower_call(ctx, callee, &args.iter().map(|a| a.expr().clone()).collect::<Vec<_>>()),
+        Expr::Bytes(b) => ctx.b.emit(MInst::BytesConst(b.clone()), Ty::Bytes),
+        Expr::Call { callee, args } => {
+            if args.iter().any(|a| matches!(a, CallArg::Named(..))) {
+                match named_call_args(ctx, callee, args) {
+                    Some(ordered) => lower_call(ctx, callee, &ordered),
+                    // não se sabe ligar os nomes como o interpretador: fallback.
+                    None => ctx.poison(),
+                }
+            } else {
+                lower_call(ctx, callee, &args.iter().map(|a| a.expr().clone()).collect::<Vec<_>>())
+            }
+        }
         // `match` em posição de VALOR (`return match s { ... }`, `let x = match ...`) sobre um
         // ENUM (AEP-0019 Fase 4). As outras formas (int/Result match-expr) mantêm-se fora do subset
         // (fallback, como sempre). Cada braço produz o valor da sua última expressão.
@@ -2840,6 +2949,10 @@ fn lower_interp(ctx: &mut Ctx, parts: &[InterpPart]) -> MVal {
                     ),
                     // valor dinâmico (`AyValue`) → `DynToStr` (Display idêntico ao interp).
                     Ty::Dynamic => ctx.b.emit(MInst::DynToStr { value: v }, Ty::Str),
+                    Ty::Bytes => {
+                        let boxed = ctx.box_to_dynamic(v);
+                        ctx.b.emit(MInst::DynToStr { value: boxed }, Ty::Str)
+                    }
                     // listas (ex.: o resultado de `xs.map(f)`) → boxa-se e rende pelo mesmo Display.
                     Ty::List(_) => {
                         let boxed = list_to_dynamic(ctx, v, &ty);
@@ -2893,7 +3006,7 @@ fn lower_try(ctx: &mut Ctx, expr: &Expr) -> MVal {
     }
     // se o operando é um `Result<Object>` conhecido (`ctor(...)?`), o payload desempacotado é um
     // `Object` → marca-se nesse ponto, para o `.metodo()` seguinte despachar por `StdMethod`.
-    let unwraps_object = ctx.kind_of(v) == Some(DynKind::ResultObject);
+    let kind = ctx.kind_of(v);
     // o `?` exige um Result (Dynamic). Se o tipo estático não for Dynamic, tentamos boxar
     // (ex.: já é um Result mas chegou tipado) — mas na prática um Result é sempre Dynamic.
     let vty = ctx.ty_of(v);
@@ -2937,10 +3050,11 @@ fn lower_try(ctx: &mut Ctx, expr: &Expr) -> MVal {
     ctx.b.switch_to(ok_bb);
     let r_ok = ctx.b.emit(MInst::Load(slot), Ty::Dynamic);
     let payload = ctx.b.emit(MInst::ResultPayload { value: r_ok }, Ty::Dynamic);
-    if unwraps_object {
-        return ctx.mark_kind(payload, DynKind::Object);
+    match kind {
+        Some(DynKind::ResultObject) => ctx.mark_kind(payload, DynKind::Object),
+        Some(DynKind::ResultBytes) => ctx.unbox_from_dynamic(payload, &Ty::Bytes),
+        _ => payload,
     }
-    payload
 }
 
 /// `Ok(e)`/`Err(e)` — boxa `e` para `AyValue` e constrói o Result (`ResultOk`/`ResultErr`).
@@ -3024,6 +3138,7 @@ fn lower_result_unwrap_or(ctx: &mut Ctx, rarg: &Expr, darg: &Expr) -> MVal {
 /// `ayize_unwrap_or` do interpretador (`Ok` → interior; senão → default). Tanto o payload como
 /// `d` são boxados para Dynamic (o default pode ser de qualquer tipo).
 fn lower_unwrap_or_on(ctx: &mut Ctx, base: MVal, darg: &Expr) -> MVal {
+    let of_bytes = ctx.kind_of(base) == Some(DynKind::ResultBytes);
     // guarda o Result num slot (sobrevive ao diamante; detém +1).
     let rslot = ctx.b.new_local("__uo_r", Ty::Dynamic);
     ctx.b.emit_store(rslot, base);
@@ -3058,7 +3173,11 @@ fn lower_unwrap_or_on(ctx: &mut Ctx, base: MVal, darg: &Expr) -> MVal {
     ctx.b.terminate(Terminator::Br(join_bb));
 
     ctx.b.switch_to(join_bb);
-    ctx.b.emit(MInst::Load(res), Ty::Dynamic)
+    let r = ctx.b.emit(MInst::Load(res), Ty::Dynamic);
+    if of_bytes && ctx.ty_of(d) == Ty::Bytes {
+        return ctx.unbox_from_dynamic(r, &Ty::Bytes);
+    }
+    r
 }
 
 /// `&&`/`||` **EAGER** (sem curto-circuito), espelhando o interpretador tree-walking
@@ -3128,6 +3247,24 @@ fn lower_logical(ctx: &mut Ctx, op: &BinOp, left: &Expr, right: &Expr) -> MVal {
 fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
     let aty = ctx.b.value_types[a.0 as usize].clone();
     let bty = ctx.b.value_types[b.0 as usize].clone();
+
+    // `bytes`: vai pelas ops dinâmicas, que delegam no interpretador. Entre dois `bytes` há `+` e
+    // comparações; com outro tipo só `==`/`!=` (falso/verdadeiro). O resto é E0510 → fallback.
+    if matches!(aty, Ty::Bytes) || matches!(bty, Ty::Bytes) {
+        let both = aty == bty;
+        let equality = matches!(op, BinOp::Eq | BinOp::Ne);
+        let order = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
+        let known = aty != Ty::Dynamic && bty != Ty::Dynamic;
+        if known && !(equality || both && (order || matches!(op, BinOp::Add))) {
+            return ctx.poison();
+        }
+        let (a, b) = (ctx.box_to_dynamic(a), ctx.box_to_dynamic(b));
+        if ctx.poisoned {
+            return b;
+        }
+        let r = lower_binop(ctx, op, a, b);
+        return if both && matches!(op, BinOp::Add) { ctx.unbox_from_dynamic(r, &Ty::Bytes) } else { r };
+    }
 
     // Operação DINÂMICA: se algum operando é `AyValue`, boxa o outro e despacha para as ops
     // `ayize_rt_dyn_*` (coerção/erros idênticos ao `apply_binop`). Cobre o caso "o tipo não se
@@ -3300,6 +3437,10 @@ fn lower_print(ctx: &mut Ctx, args: &[Expr]) -> MVal {
         // listas/nil). Cobre `for x in [1, "a", true] { print(x) }`. É um efeito; damos-lhe
         // tipo `Unit` (o seu valor SSA nunca é lido em codegen), como o `Print`.
         Ty::Dynamic => ctx.b.emit(MInst::DynPrint { value: v }, Ty::Unit),
+        Ty::Bytes => {
+            let bv = ctx.box_to_dynamic(v);
+            ctx.b.emit(MInst::DynPrint { value: bv }, Ty::Unit)
+        }
         // um struct de HEAP boxa-se para `AyValue` (TAG_STRUCT) e imprime via `DynPrint` — o
         // `ay_display` do runtime rende-o `T { a: 1, name: "x" }`, idêntico ao interpretador.
         Ty::Struct(idx) if ctx.prog.structs[idx as usize].is_heap() => {
@@ -3450,6 +3591,54 @@ fn lower_set_method(ctx: &mut Ctx, s: MVal, name: &str, args: &[Expr]) -> MVal {
 }
 
 /// Chamada: função de topo `f(args)` ou método `obj.m(args)`.
+/// Os argumentos de uma chamada com argumentos nomeados, reordenados pelos parâmetros do alvo,
+/// como o interpretador os liga (os posicionais pela posição, depois os nomeados pelo nome).
+/// `None` (→ fallback) quando isso não se decide aqui: o alvo não é uma função ou um método do
+/// programa (builtins, stdlib, closures), um nome não existe ou repete-se, um parâmetro fica sem
+/// argumento (o interpretador dá E0581), ou a reordenação mudaria a ordem de avaliação de mais do
+/// que um argumento com efeitos ou que pode falhar.
+fn named_call_args(ctx: &Ctx, callee: &Expr, args: &[CallArg]) -> Option<Vec<Expr>> {
+    let acc = ctx.lifted.borrow();
+    let params: &[String] = match callee {
+        // função de topo, não sombreada por um local (uma closure guardada num `let`).
+        Expr::Ident(n, _) if ctx.lookup(n).is_none() => acc.params.get(n)?,
+        // método sobre um local de tipo struct conhecido: o `self` não é um argumento.
+        Expr::Field { base, name } => {
+            let Expr::Ident(b, _) = base.as_ref() else { return None };
+            let (_, Ty::Struct(si)) = ctx.lookup(b)? else { return None };
+            let tname = &ctx.prog.structs.get(si as usize)?.name;
+            acc.params.get(&format!("{tname}.{name}"))?.get(1..)?
+        }
+        _ => return None,
+    };
+    // slot do parâmetro → índice do argumento na fonte.
+    let mut slots: Vec<Option<usize>> = vec![None; params.len()];
+    let mut pos = 0;
+    for (ai, a) in args.iter().enumerate() {
+        let pi = match a {
+            CallArg::Positional(_) => {
+                pos += 1;
+                pos - 1
+            }
+            CallArg::Named(k, _) => params.iter().position(|p| p == k)?,
+        };
+        let slot = slots.get_mut(pi)?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(ai);
+    }
+    let order: Vec<usize> = slots.into_iter().collect::<Option<_>>()?;
+    // A ordem de avaliação é a da fonte. Reordenar só é invisível se no máximo um argumento
+    // tiver efeitos ou puder falhar (os outros são literais ou nomes).
+    let reordered = order.windows(2).any(|w| w[0] > w[1]);
+    let pure = |e: &Expr| matches!(e, Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..));
+    if reordered && args.iter().filter(|a| !pure(a.expr())).count() > 1 {
+        return None;
+    }
+    Some(order.into_iter().map(|i| args[i].expr().clone()).collect())
+}
+
 fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     // `print(x)` — builtin nativo (AEP-0019 Fase 4). Suportamos UM argumento de tipo
     // representável (I64/F64/Bool/Str); qualquer outra forma → fallback ao interpretador
@@ -3508,7 +3697,11 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     // o resultado como `Object` (quando o construtor devolve um Object nu) para o
                     // despacho de métodos seguinte (`tensor.reshape(...).matmul(...)`).
                     if crate::stdlib_allow::is_value_pure_fn(m, name) {
-                        return lower_std_call(ctx, m, name, args);
+                        let r = lower_std_call(ctx, m, name, args);
+                        if m == "bytes" && !ctx.poisoned {
+                            return ctx.unbox_from_dynamic(r, &Ty::Bytes);
+                        }
+                        return r;
                     }
                     // Função de módulo que recebe um callback SÍNCRONO (`retry.run`, AEP-0022 Fase 3):
                     // a ponte marshala o callback como `Value::NativeClosure` (trampolim).
@@ -3530,6 +3723,9 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                         let r = lower_std_call(ctx, m, name, args);
                         if !ctx.poisoned && crate::stdlib_allow::fn_returns_result_object(m, name) {
                             return ctx.mark_kind(r, DynKind::ResultObject);
+                        }
+                        if m == "bytes" && !ctx.poisoned {
+                            return ctx.mark_kind(r, DynKind::ResultBytes);
                         }
                         return r;
                     }
@@ -3565,7 +3761,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                 Some(DynKind::Object) => {}
                 // Um `Result<Object>` não é methodável directamente (só `?`/`unwrap`/`is_ok`, tratados
                 // adiante/no `lower_try`); cai para os caminhos nativos/fallback.
-                Some(DynKind::ResultObject) => {}
+                Some(DynKind::ResultObject | DynKind::ResultBytes) => {}
                 None => {}
             }
             // Métodos nativos de lista (AEP-0019 Fase 4):
@@ -3674,8 +3870,20 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     {
                         return lower_dyn_bridge_method(ctx, bv, name, args);
                     }
+                    // Métodos que só os `bytes` têm (`to_str`, `hex`, …), sobre o elemento de uma lista ou o
+                    // valor de um mapa. Se o programa declara um método com este nome, o receptor pode
+                    // ser um struct, que não atravessa a ponte → fallback.
+                    (m, _)
+                        if crate::stdlib_allow::bytes_method_ret(m).is_some()
+                            && !ctx.prog.func_idx.keys().any(|f| f.split_once('.').is_some_and(|(_, n)| n == m)) =>
+                    {
+                        return lower_dyn_bridge_method(ctx, bv, name, args);
+                    }
                     _ => return ctx.poison(),
                 }
+            }
+            if matches!(bty, Ty::Bytes) {
+                return lower_bytes_method(ctx, bv, name, args);
             }
             // Métodos de STRING (AEP-0019 Fase 1): `s.upper()`, `s.len()`, `s.split(sep)`, … Despacham
             // pela ponte `StdMethod` → `eval::dispatch_builtin_method` (a MESMA lógica do interpretador)
@@ -3727,7 +3935,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         } else if pty.is_dynamic() {
             // contexto dinâmico recebe um valor tipado → Box.
             ctx.box_to_dynamic(v)
-        } else if vty.is_dynamic() && matches!(pty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) {
+        } else if vty.is_dynamic() && matches!(pty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Bytes) {
             // contexto tipado recebe um valor dinâmico → Unbox (verificado em runtime; tag
             // errado acende E0510, igual ao type-error do interpretador ao passar o tipo errado).
             ctx.b.emit(MInst::Unbox { value: v, to_ty: pty.clone() }, pty.clone())
@@ -3825,7 +4033,47 @@ fn lower_std_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> M
     if crate::stdlib_allow::method_returns_object(method) {
         return ctx.mark_kind(r, DynKind::Object);
     }
+    // só o `BytesBuilder` tem `build`.
+    if method == "build" {
+        return ctx.unbox_from_dynamic(r, &Ty::Bytes);
+    }
     r
+}
+
+/// Um método de `bytes`: o `len` lê o tamanho; os outros vão pela ponte ao `bytes::method` do
+/// interpretador, e o resultado desembrulha-se para o tipo do método.
+fn lower_bytes_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> MVal {
+    if method == "len" && args.is_empty() {
+        return ctx.b.emit(MInst::BytesLen { bytes: recv }, Ty::I64);
+    }
+    let Some(ret) = crate::stdlib_allow::bytes_method_ret(method) else {
+        return ctx.poison();
+    };
+    let recv = ctx.box_to_dynamic(recv);
+    let mut argv = Vec::with_capacity(args.len());
+    for a in args {
+        let v = lower_expr_mir(ctx, a);
+        argv.push(ctx.box_to_dynamic(v));
+    }
+    if ctx.poisoned {
+        return recv;
+    }
+    let r = ctx.b.emit(MInst::StdMethod { recv, name: method.to_string(), args: argv }, Ty::Dynamic);
+    unbox_method_result(ctx, r, Some(ret))
+}
+
+/// Desembrulha o resultado de um método para o tipo com este nome (o de `str_method_ret`).
+/// `"dynamic"` ou desconhecido fica `Dynamic`.
+fn unbox_method_result(ctx: &mut Ctx, r: MVal, ret: Option<&str>) -> MVal {
+    let want = match ret {
+        Some("str") => Ty::Str,
+        Some("bytes") => Ty::Bytes,
+        Some("int") => Ty::I64,
+        Some("bool") => Ty::Bool,
+        Some("list") => Ty::List(Box::new(Ty::Dynamic)),
+        _ => return r,
+    };
+    ctx.unbox_from_dynamic(r, &want)
 }
 
 /// Baixa um método de lista (HOF com callback `map`/`filter`/… OU valor-puro `sum`/`reverse`/`sort`/
@@ -3918,6 +4166,7 @@ fn unbox_list_bridge_result(ctx: &mut Ctx, result: MVal, method: &str, elem: Opt
 /// se é int/string/lista/bool; o consumidor desboxa/coage ou cai em fallback honesto se precisar de
 /// um tipo concreto não-desboxável). Um argumento não-boxável → fallback.
 fn lower_str_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> MVal {
+    let of_str = ctx.ty_of(recv) == Ty::Str;
     let recv_dyn = ctx.box_to_dynamic(recv);
     if ctx.poisoned {
         return recv_dyn;
@@ -3945,14 +4194,13 @@ fn lower_str_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> M
     // Desboxa o resultado `Dynamic` da ponte para o tipo NATIVO conhecido do método, para fluir em
     // contextos tipados (concat de string, retorno `int`, comparação) sem cair em fallback. Métodos
     // que devolvem `Result` (to_int/to_float) ficam `Dynamic` (o `?`/`unwrap` trata-os).
-    let want = match crate::stdlib_allow::str_method_ret(method) {
-        Some("str") => Ty::Str,
-        Some("int") => Ty::I64,
-        Some("bool") => Ty::Bool,
-        Some("list") => Ty::List(Box::new(Ty::Dynamic)),
-        _ => return result, // "dynamic"/desconhecido
-    };
-    ctx.unbox_from_dynamic(result, &want)
+    //
+    // `slice` e `reverse` devolvem o tipo do receptor: se ele é `Dynamic` pode ser uma lista ou um
+    // `bytes`, e desembrulhar uma string abortaria um programa válido.
+    if !of_str && matches!(method, "slice" | "reverse") {
+        return result;
+    }
+    unbox_method_result(ctx, result, crate::stdlib_allow::str_method_ret(method))
 }
 
 /// Baixa um método PURO sobre um receptor já `Dynamic` (ex.: HOF de lista `xs.map(f)` quando `xs`
@@ -4154,6 +4402,7 @@ fn lower_lifted_lambda(
         local_kind: HashMap::new(),
         assigned,
         field_mutated,
+        span: (0, 0),
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.

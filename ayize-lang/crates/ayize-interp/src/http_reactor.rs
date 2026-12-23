@@ -51,6 +51,8 @@ pub(crate) struct Config {
     /// Prazo para escrever uma resposta pendente (um cliente que não lê é fechado).
     pub write_deadline: Duration,
     pub limits: ServerLimits,
+    /// `opts.raw`: o corpo do pedido vem em `req["raw"]`, do tipo `bytes`.
+    pub raw: bool,
     /// `opts.args`: copiados para cada chamada do handler (sem canais).
     pub extra: Vec<OwnedValue>,
 }
@@ -79,6 +81,8 @@ pub(crate) fn run(
     program: Arc<Program>,
     base: Option<PathBuf>,
 ) -> Result<(), String> {
+    // Os workers alocam em paralelo: contador de memória por thread (ver `mem`).
+    crate::mem::going_parallel();
     let cfg = Arc::new(cfg);
     let active = Arc::new(AtomicUsize::new(0));
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
@@ -409,11 +413,11 @@ fn process(c: &mut Conn, handler: &Value, cfg: &Config, now: Instant) {
             c.out.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
         }
         match next {
-            Ok(Some(req)) => {
+            Ok(Some(mut req)) => {
                 c.served += 1;
                 let keep = req.keep_alive() && c.served < MAX_REQUESTS_PER_CONN;
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    hsv::respond(handler, &req, &c.peer, false, &cfg.extra, &|| keep)
+                    hsv::respond(handler, &mut req, &c.peer, false, cfg.raw, &cfg.extra, &|| keep)
                 }));
                 match out {
                     Ok(Some((bytes, _))) => c.out.extend_from_slice(&bytes),
@@ -678,6 +682,19 @@ mod tests {
             "a ligação inactiva não fechou"
         );
         assert!(t0.elapsed() >= Duration::from_millis(200));
+    }
+
+    /// `opts.raw` vale também no reactor: o corpo binário chega ao handler em `bytes`.
+    #[test]
+    fn raw_entrega_o_corpo_em_bytes() {
+        let addr = servidor(
+            r#"import http
+fn h(req) { return "${len(req["raw"])} ${req["raw"][0]} ${req["body"] == nil}" }
+fn main() { http.serve("{addr}", h, {"workers": 2, "raw": true})? }"#,
+        );
+        let mut c = ligar(addr);
+        c.write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01").unwrap();
+        assert_eq!(corpo(&c.resposta()), "4 255 true");
     }
 
     #[test]

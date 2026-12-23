@@ -63,9 +63,11 @@ struct Opts {
     workers: Option<usize>,
     /// `max_conns` veio nas opções (no reactor, o valor por omissão é outro).
     max_conns_set: bool,
+    /// `opts.raw`: o corpo do pedido vem em `req["raw"]`, do tipo `bytes`.
+    raw: bool,
 }
 
-const OPT_KEYS: &str = "max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms, workers";
+const OPT_KEYS: &str = "max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms, workers, raw";
 
 /// Tecto de `opts.workers` (cada worker é uma OS-thread com o seu interpretador).
 const MAX_WORKERS: u64 = 256;
@@ -85,6 +87,7 @@ fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
         drain: Duration::from_secs(10),
         workers: None,
         max_conns_set: false,
+        raw: false,
     };
     let m = match v {
         None | Some(Value::Nil) => return Ok(o),
@@ -127,6 +130,7 @@ fn parse_opts(v: Option<&Value>) -> Result<Opts, String> {
             },
             "tls" => o.tls_paths = Some(parse_tls(v)?),
             "ctx" => o.ctx = crate::modules::ctx_arg(Some(v), "http.serve: opts.ctx")?,
+            "raw" => o.raw = crate::modules::raw_opt(v, "http.serve")?,
             "drain_ms" => o.drain = Duration::from_millis(pos(k, v)?),
             other => return Err(err(Code::E0534, format!("http.serve: unknown option `{other}` (valid: {OPT_KEYS})"))),
         }
@@ -180,7 +184,10 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
             Err(e) => return Ok(err_val(format!("http.serve: bind {addr} failed: {e}"))),
         },
         Some(Value::Object { type_name, data }) if type_name.as_str() == "TcpListener" => {
-            let id = data.downcast_ref::<usize>().copied().ok_or_else(|| err(Code::E0531, USAGE))?;
+            let id = data
+                .downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>()
+                .map(|s| s.id())
+                .ok_or_else(|| err(Code::E0531, USAGE))?;
             match ayize_stdlib::net::listener(id) {
                 Ok(l) => l,
                 Err(e) => return Ok(err_val(format!("http.serve: {e}"))),
@@ -206,7 +213,7 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     }
     let want = 1 + opts.extra.len();
     match &handler {
-        Value::Closure { name, params, .. } => {
+        Value::Closure { name, params, body, .. } => {
             if params.len() != want {
                 return Err(err(
                     Code::E0581,
@@ -218,11 +225,11 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
                 ));
             }
             if conc::in_scheduler() {
-                if !conc::is_top_level_fn(name) {
+                if !conc::is_top_level_fn(name, body) {
                     return Err(err(
                         Code::E0531,
                         format!(
-                            "http.serve: the handler must be a top-level `fn` (each connection runs in its own task, \
+                            "http.serve: the handler must be a top-level `fn` of the main program (each connection runs in its own task, \
                              which looks the handler up by name); `{name}` is not one — define it at the top level"
                         ),
                     ));
@@ -253,6 +260,8 @@ fn accept(listener: &TcpListener, opts: &Opts) -> Result<Option<(TcpStream, std:
 /// leva `Connection: close`; espera até `opts.drain_ms` que as tarefas das ligações acabem e
 /// devolve `Ok(nil)`. As que ainda estiverem a meio ficam (são abandonadas quando `main` sair).
 fn serve_concurrent(listener: &Arc<TcpListener>, handler: &str, opts: Opts) -> Value {
+    // As ligações lêem e analisam os pedidos fora do token, em várias threads ao mesmo tempo.
+    crate::mem::going_parallel();
     let active = Arc::new(AtomicUsize::new(0));
     let mut accept_err_logged = false;
     loop {
@@ -531,13 +540,14 @@ fn try_write_now(s: &mut Conn, out: &[u8]) -> usize {
 /// É o mesmo para os dois servidores (tarefa por ligação e reactor).
 pub(crate) fn respond(
     handler: &Value,
-    req: &ServerRequest,
+    req: &mut ServerRequest,
     peer: &str,
     tls: bool,
+    raw: bool,
     extra: &[OwnedValue],
     keep: &dyn Fn() -> bool,
 ) -> Option<(Vec<u8>, bool)> {
-    let mut args = vec![request_value(req, peer, tls)];
+    let mut args = vec![request_value(req, peer, tls, raw)];
     args.extend(extra.iter().cloned().map(conc::from_owned));
     let outcome = crate::eval::call(handler.clone(), args).map_err(|c| c.into_message()).and_then(|v| response_parts(&v));
     let (status, headers, body) = match outcome {
@@ -597,7 +607,7 @@ fn serve_with_reactor(listener: &Arc<TcpListener>, handler: &Value, opts: Opts, 
         ));
     }
     let name = match handler {
-        Value::Closure { name, params, .. } => {
+        Value::Closure { name, params, body, .. } => {
             let want = 1 + opts.extra.len();
             if params.len() != want {
                 return Err(err(
@@ -605,7 +615,7 @@ fn serve_with_reactor(listener: &Arc<TcpListener>, handler: &Value, opts: Opts, 
                     format!("http.serve: handler `{name}` takes {} parameter(s), but serve passes {want}", params.len()),
                 ));
             }
-            if !conc::is_top_level_fn(name) {
+            if !conc::is_top_level_fn(name, body) {
                 return Err(err(
                     Code::E0531,
                     format!("http.serve: with opts.workers the handler must be a top-level `fn` ({WHY}, which looks it up by name); `{name}` is not one"),
@@ -629,6 +639,7 @@ fn serve_with_reactor(listener: &Arc<TcpListener>, handler: &Value, opts: Opts, 
         idle: opts.idle,
         write_deadline: opts.request,
         limits: limits(&opts),
+        raw: opts.raw,
         extra: opts.extra,
     };
     let l = listener.clone();
@@ -676,7 +687,7 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
             }
             None => rd.next(&mut s),
         });
-        let req = match next {
+        let mut req = match next {
             Ok(Next::Request(r)) => r,
             Ok(Next::Closed) => return,
             Err(rej) => {
@@ -691,7 +702,7 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
         let keep = keep_alive_ok && req.keep_alive() && served < MAX_REQUESTS_PER_CONN;
         // O `ctx` pode ter terminado durante o handler: a resposta já diz ao cliente para fechar.
         let still = || keep && !opts.ctx.as_ref().is_some_and(AzCtx::is_done);
-        let Some((out, keep)) = respond(handler, &req, peer, tls, &opts.extra, &still) else {
+        let Some((out, keep)) = respond(handler, &mut req, peer, tls, opts.raw, &opts.extra, &still) else {
             return; // o processo está a sair: a tarefa foi abandonada
         };
         let sent = try_write_now(&mut s, &out);
@@ -719,8 +730,9 @@ fn map(pairs: Vec<(String, Value)>) -> Value {
 /// O pedido como mapa `.az`: `method, path, query, params, headers, body, bytes, version, remote,
 /// tls` (`true` numa ligação HTTPS).
 /// `body` é a string do corpo quando é UTF-8 válido (`bytes` é `nil`); um corpo binário vem em
-/// `bytes` (lista de inteiros 0..=255) e `body` é `nil` — nunca uma conversão com perdas.
-fn request_value(r: &ServerRequest, peer: &str, tls: bool) -> Value {
+/// `bytes` (lista de inteiros 0..=255) e `body` é `nil` — nunca uma conversão com perdas. Com
+/// `opts.raw` vem em `raw` (`bytes`). O corpo sai do pedido, sem ser copiado.
+fn request_value(r: &mut ServerRequest, peer: &str, tls: bool, raw: bool) -> Value {
     let mut headers: Vec<(String, Value)> = Vec::new();
     for (k, _) in &r.headers {
         if !headers.iter().any(|(h, _)| h == k) {
@@ -728,25 +740,20 @@ fn request_value(r: &ServerRequest, peer: &str, tls: bool) -> Value {
         }
     }
     let params: Vec<(String, Value)> = r.query_pairs().into_iter().map(|(k, v)| (k, s(v))).collect();
-    let (body, bytes) = match std::str::from_utf8(&r.body) {
-        Ok(t) => (s(t), Value::Nil),
-        Err(_) => (
-            Value::Nil,
-            Value::List(Rc::new(RefCell::new(r.body.iter().map(|b| Value::Int(*b as i64)).collect()))),
-        ),
-    };
-    map(vec![
+    let mut m = vec![
         ("method".into(), s(r.method.clone())),
         ("path".into(), s(r.path.clone())),
         ("query".into(), s(r.query.clone())),
         ("params".into(), map(params)),
         ("headers".into(), map(headers)),
-        ("body".into(), body),
-        ("bytes".into(), bytes),
+    ];
+    m.extend(crate::modules::body_entries(std::mem::take(&mut r.body), raw));
+    m.extend([
         ("version".into(), s(r.version.clone())),
         ("remote".into(), s(peer)),
         ("tls".into(), Value::Bool(tls)),
-    ])
+    ]);
+    map(m)
 }
 
 type Parts = (u16, Vec<(String, String)>, Vec<u8>);
@@ -792,6 +799,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
             "body" => match val {
                 Value::Nil => {}
                 Value::Str(t) => body = Some((t.as_bytes().to_vec(), "text/plain; charset=utf-8")),
+                Value::Bytes(b) => body = Some((b.to_vec(), "application/octet-stream")),
                 other => {
                     let j = crate::modules::value_to_json(other)?;
                     body = Some((ayize_stdlib::json::to_string(&j).into_bytes(), "application/json"));
@@ -799,6 +807,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
             },
             "bytes" => match val {
                 Value::Nil => {}
+                Value::Bytes(b) => bytes = Some(b.to_vec()),
                 Value::List(xs) => {
                     let mut out = Vec::with_capacity(xs.borrow().len());
                     for b in xs.borrow().iter() {
@@ -809,7 +818,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                     }
                     bytes = Some(out);
                 }
-                other => return Err(format!("response bytes must be a list of integers, got {}", type_name(other))),
+                other => return Err(format!("response bytes must be bytes or a list of integers, got {}", type_name(other))),
             },
             other => {
                 return Err(format!(

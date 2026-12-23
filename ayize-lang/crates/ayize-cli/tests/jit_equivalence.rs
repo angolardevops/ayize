@@ -34,6 +34,17 @@ const fn fb(src: &'static str) -> Case {
 }
 
 const CORPUS: &[Case] = &[
+    // ── argumentos nomeados: reordenados pelos parâmetros, como no interpretador ──
+    c("fn transfere(de: string, para: string, valor: int) { print(\"${de} -> ${para}: ${valor}\") }\nfn main() { transfere(valor: 5, de: \"Rui\", para: \"Ana\")  transfere(\"Ana\", valor: 30, para: \"Rui\") }\n"),
+    c("fn sub(a: int, b: int) -> int { return a - b }\nfn main() -> int { let x = 10  return sub(b: x * 2, a: 1) }\n"),
+    c("struct P { x: int }\nimpl P { fn mov(self, dx: int, dy: int) -> int { return self.x * 100 + dx * 10 + dy } }\nfn main() -> int { let p = P { x: 1 }  return p.mov(dy: 3, dx: 2) }\n"),
+    // dois argumentos com efeitos em ordem trocada: a ordem de avaliação da fonte manda → fallback.
+    fb("fn um() -> int { print(\"um\")  return 1 }\nfn dois() -> int { print(\"dois\")  return 2 }\nfn sub(a: int, b: int) -> int { return a - b }\nfn main() -> int { return sub(b: dois(), a: um()) }\n"),
+    // nome inexistente: o interpretador dá E0581 → fallback, mesma saída.
+    fb("fn f(a: int) -> int { return a }\nfn main() -> int { return f(b: 1) }\n"),
+    // ── AEP-0039 F4: retornos sem anotação que a side-table do typeck prova (I64/F64/Str) ──
+    c("fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n-1) }\nfn metade(x: int) { return x / 2.0 }\nfn main() -> float { return fact(10) + metade(5) }\n"),
+    c("fn eco(s: string) { return s + \"!\" }\nfn main() { print(eco(\"ola\")) }\n"),
     // ── núcleo: aritmética, recursão, controlo de fluxo ──
     c("fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n"),
     c("fn fact(n: int) -> int { if n <= 1 { return 1 } return n * fact(n-1) }\nfn main() -> int { return fact(10) }\n"),
@@ -319,6 +330,22 @@ const CORPUS: &[Case] = &[
     // ── AEP-0022 efeitos de SO (Fase 4) AINDA caem em fallback (mesma saída) ──
     // io (efeito de SO) → fallback honesto.
     fb("import io\nfn main() { let r = io.read_to_string(\"/etc/hostname\")  print(r.is_ok()) }\n"),
+    // ── `bytes` (AEP-0041 F4): o programa de conformance inteiro e as fronteiras de tipo ──
+    // temporários refcontados vivos através dos blocos que `?`, `&&`/`||`, `unwrap_or` e `match`
+    // abrem a meio da expressão, também na saída antecipada do `?`.
+    c(include_str!("../../../conformance/68-temporarios-entre-blocos.az")),
+    c(include_str!("../../../conformance/67-bytes-nativo.az")),
+    // closures que capturam `bytes`, também em worker threads.
+    c("import parallel\nfn main() { let k = b\"-\"  let xs = [b\"a\", b\"b\"]  print(xs.map(fn(x) => k + x))  print(parallel.map(xs, fn(x) => x + k)) }\n"),
+    // `[bytes]` como parâmetro; payload de enum; `match` que dá `bytes`.
+    c("fn total(xs: [bytes]) -> int { let mut t = 0  for x in xs { t = t + x.len() }  return t }\nfn main() { let mut xs = [b\"a\"]  xs.push(b\"bcd\")  print(total(xs))  print(xs) }\n"),
+    c("enum M { D(bytes), F }\nfn v(m) -> bytes { return match m { D(_b) => b\"d\", F => b\"f\" } }\nfn main() { print(v(D(b\"x\")))  print(D(b\"x\") == D(b\"x\"))  print(D(b\"\\xff\")) }\n"),
+    // `slice`/`reverse` sobre um receptor dinâmico devolvem o tipo dele, não uma string.
+    c("fn main() { for x in [[\"a\", \"b\"], [\"c\"]] { print(x.reverse())  print(x.slice(0, 1)) } }\n"),
+    // os operadores sobre outros objectos seguem o interpretador (tensor + tensor; `==` é falso).
+    c("import linalg\nfn main() { let a = linalg.ones([2])  print(a + a)  print(a == a) }\n"),
+    // um método do programa com o nome de um de `bytes`: o receptor pode ser o struct.
+    fb("struct P { n: string }\nimpl P { fn hex(self) -> string { return \"p\" } }\nfn f(x) { print(x.hex()) }\nfn main() { f(P { n: \"a\" }) }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

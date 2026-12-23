@@ -1,0 +1,92 @@
+// Temporários refcontados vivos enquanto a mesma expressão abre blocos (`?`, `&&`/`||`, `unwrap_or`,
+// `match`): no backend nativo têm de durar até ao último uso, também na saída antecipada do `?`.
+enum E { A(int), B, C(string) }
+struct S { name: string }
+
+fn g(n: int) { if n > 1 { return Err("e${n}") } return Ok(n) }
+fn h(a: string, n: int) -> string { return "${a} ${n}" }
+fn cat(a: string, b: string) -> string { return a + b }
+fn flag(a: string, b: bool) -> string { return "${a} ${b}" }
+fn mix(a, b) { return "${a} ${b}" }
+fn raw(a: bytes, _n: int) -> bytes { return a }
+
+// `?` depois do temporário: tipado, encaixado, dinâmico e em literais.
+fn try_arg(n: int) { let q = "z"  return Ok(h("ab" + q, g(n)?)) }
+fn try_nested(n: int, m: int) { let q = "z"  return Ok(mix("ab" + q, mix(["x" + q, 1], g(n)?) + mix("k" + q, g(m)?))) }
+fn try_lit(n: int) {
+  let q = "z"
+  let l = ["l" + q, g(n)?]
+  let m = {"k" + q: "v" + q, "j": g(n)?}
+  return Ok("${l} ${m} ${"i" + q} ${g(n)?}")
+}
+fn try_concat(n: int) { let q = "z"  return Ok("ab" + q + "${g(n)?}") }
+fn try_method(n: int) { let q = "z"  return Ok(("ab" + q).replace("b", "${g(n)?}")) }
+fn try_field(n: int) { let s = S { name: "s" + "t" }  return Ok(mix(s.name, g(n)?)) }
+fn try_bytes(n: int) { let q = b"z"  return Ok(raw(b"ab" + q, g(n)?)) }
+fn try_closure(n: int) { let q = "z"  let f = fn(a, b) => "${a}${b}${q}"  return Ok(f("ab" + q, g(n)?)) }
+// o elemento é emprestado por uma lista que é, ela própria, um temporário.
+fn try_elem(n: int) { let q = "z"  return Ok(mix([["i" + q, 1], 2][0], g(n)?)) }
+// o `pop` entrega o elemento; `xs[2]` continua a emprestá-lo na mesma expressão.
+fn try_pop(n: int) {
+  let xs = ["s", 1]
+  xs.push("p" + "q")
+  print(mix(xs[2], xs.pop()))
+  xs.push("r" + "s")
+  return Ok(mix(xs.pop(), g(n)?))
+}
+
+fn logical(y: int) {
+  let q = "z"
+  print(flag("ab" + q, y > 1 && "a" + q == "az"))
+  print(flag("ab" + q, y > 1 || "a" + q == "az"))
+}
+fn fallback(n: int) {
+  let q = "z"
+  print(mix("ab" + q, g(n).unwrap_or(7)))
+  print(mix("ab" + q, unwrap_or(g(n), "d" + q)))
+}
+fn choose(e) { let q = "z"  return cat("ab" + q, match e { A(n) => "a${n}", B => "b" + q, C(s) => "c${s}" }) }
+fn choose_try(e, n: int) { let q = "z"  return Ok(mix("ab" + q, match e { A(_i) => g(n)?, B => "b" + q, C(s) => "c${s}" })) }
+// o braço reatribui o local / o elemento já lido: o argumento é o valor ANTIGO.
+fn reassign(e) { let mut s = "a" + "b"  return cat(s, match e { A(n) => { s = "x" + "y"  "k${n}" }, B => "b", C(_s) => "c" }) + s }
+fn reset(e) { let xs = ["a" + "b", 1]  return mix(xs[0], match e { A(n) => { xs[0] = "x" + "y"  "k${n}" }, B => "b", C(_s) => "c" }) }
+
+// num laço, com `break` e `continue`.
+fn looped(n: int) {
+  let q = "z"
+  let mut i = 0
+  let mut out = ""
+  while i < 6 {
+    i = i + 1
+    if flag("k" + q, i > 1 && i < 4) == "kz true" { continue }
+    out = cat("<" + q, h("c" + q, g(n)?)) + out
+    if i == 5 { break }
+  }
+  return Ok(out)
+}
+
+fn main() {
+  for n in [1, 2] {
+    print(try_arg(n))
+    print(try_nested(n, 1))
+    print(try_nested(1, n))
+    print(try_lit(n))
+    print(try_concat(n))
+    print(try_method(n))
+    print(try_field(n))
+    print(try_bytes(n))
+    print(try_closure(n))
+    print(try_elem(n))
+    print(try_pop(n))
+    logical(n)
+    fallback(n)
+    print(choose_try(A(1), n))
+    print(looped(n))
+  }
+  for e in [A(1), B, C("k")] {
+    print(choose(e))
+    print(choose_try(e, 1))
+    print(reassign(e))
+    print(reset(e))
+  }
+}

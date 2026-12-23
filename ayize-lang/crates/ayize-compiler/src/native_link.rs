@@ -18,6 +18,10 @@
 //!   ficheiro do utilizador com esse nome; `-o x.o` fazia o objecto e o binário colidirem). Agora vive
 //!   num directório temporário PRIVADO (criado de forma exclusiva, `0700` em Unix), o ficheiro é
 //!   criado com `O_EXCL` (`create_new`) e tudo é removido no `Drop`.
+//! - **Builds reprodutíveis (AEP-0034 F2).** O mesmo código dá o mesmo binário, byte a byte, seja
+//!   qual for o `-o` e a pasta onde a toolchain está instalada. Em macOS, o linker mete o nome do ficheiro de saída no UUID e na assinatura.
+//!   Por isso liga-se sempre como `a.out` na pasta privada (o nome que o Go usa pela mesma razão), e
+//!   só depois se põe no destino ([`install_exe`]).
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -73,10 +77,12 @@ pub fn platform_link_args() -> &'static [&'static str] {
 
 /// Opções do linker para um binário pequeno (Fase 5: gestão de tamanho): remover as secções
 /// não-alcançáveis e a tabela de símbolos. O `ld64` da Apple não aceita as opções do GNU ld:
-/// `-dead_strip` faz o papel de `--gc-sections`, e `-x` o de `-s` (lá obsoleto).
+/// `-dead_strip` faz o papel de `--gc-sections`, e `-x` com `-S` o de `-s` (lá obsoleto). O `-S` tira
+/// as referências de depuração, que gravavam no binário o caminho da staticlib: o hash mudava com a
+/// pasta onde a toolchain está instalada, e a pasta pessoal de quem compilou ia no binário.
 pub fn size_link_args() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
-        &["-Wl,-dead_strip", "-Wl,-x"]
+        &["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S"]
     } else {
         &["-Wl,--gc-sections", "-s"]
     }
@@ -138,6 +144,28 @@ pub fn link_object(obj: &Path, out: &Path, rt_lib: &Path) -> Result<(), String> 
     }
 }
 
+/// Põe o executável já ligado no destino `out`, substituindo o ficheiro que lá estiver.
+///
+/// Nunca escreve por cima do conteúdo do ficheiro antigo: em macOS, o kernel guarda a assinatura por
+/// ficheiro, e um binário reescrito no lugar é morto ao arrancar; em Linux, falhava se o antigo
+/// estivesse a correr.
+pub fn install_exe(exe: &Path, out: &Path) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("native build: could not write '{}': {e}", out.display());
+    // Um destino que não é um ficheiro (`-o /dev/null`) não se substitui: escreve-se nele.
+    let replace = out.symlink_metadata().map_or(true, |m| m.is_file() || m.is_symlink());
+    if replace {
+        if std::fs::rename(exe, out).is_ok() {
+            return Ok(());
+        }
+        // O temporário costuma estar noutro sistema de ficheiros: copia.
+        match std::fs::remove_file(out) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
+            _ => {}
+        }
+    }
+    std::fs::copy(exe, out).map(|_| ()).map_err(err)
+}
+
 /// Um ficheiro-objecto temporário num directório PRIVADO e único, removido no `Drop` (auditoria M3).
 #[derive(Debug)]
 pub struct ObjTemp {
@@ -189,6 +217,11 @@ impl ObjTemp {
             };
         }
         Err("native build: could not find a free temporary directory name".to_string())
+    }
+
+    /// Onde ligar o executável antes de o pôr no destino: sempre com o mesmo nome.
+    pub fn exe_path(&self) -> PathBuf {
+        self.dir.join("a.out")
     }
 
     /// O caminho do ficheiro-objecto (para o LLVM escrever e o linker ler).
@@ -250,11 +283,74 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Os directórios onde o cargo deixa as staticlibs: `target/<perfil>/[deps/]` a partir do
-/// executável corrente, e `target/{debug,release}` do workspace (fallback para os testes).
+/// O triple do alvo para que este `ayize` foi compilado (AEP-0034). Dá o nome ao directório das
+/// staticlibs instaladas: `~/.ayize/lib/<triple>/`. Só os alvos Tier 1 e 2 do LE-014 têm nome; os
+/// outros caem em `unknown`, e o `ayize doctor` mostra-o.
+pub fn host_triple() -> &'static str {
+    if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(
+        target_arch = "aarch64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    )) {
+        "x86_64-pc-windows-msvc"
+    } else {
+        "unknown"
+    }
+}
+
+/// A raiz da instalação: `$AYIZE_HOME`, senão `$HOME/.ayize` (onde o instalador põe `bin/ayize`).
+pub fn ayize_home_from(ayize_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    match ayize_home.filter(|v| !v.is_empty()) {
+        Some(h) => Some(PathBuf::from(h)),
+        None => home
+            .filter(|v| !v.is_empty())
+            .map(|h| PathBuf::from(h).join(".ayize")),
+    }
+}
+
+/// O directório das staticlibs do runtime instaladas para `triple` (AEP-0034 F1):
+/// `<ayize_home>/lib/<triple>/`.
+pub fn installed_lib_dir(triple: &str) -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    ayize_home_from(std::env::var_os("AYIZE_HOME"), home).map(|h| h.join("lib").join(triple))
+}
+
+/// Os directórios onde procurar as staticlibs do runtime, por esta ordem:
+/// 1. a instalação, `~/.ayize/lib/<triple>/` (ou `$AYIZE_HOME/lib/<triple>/`), para que o
+///    `build --native` funcione fora do repositório (AEP-0034 F1);
+/// 2. `<prefixo>/lib/<triple>/` ao lado do executável (`<prefixo>/bin/ayize`), para uma instalação
+///    noutro sítio;
+/// 3. `target/<perfil>/[deps/]` a partir do executável corrente, e `target/{debug,release}` do
+///    workspace (o caso de quem desenvolve a Ayize, e dos testes).
+///
+/// A ordem não decide sozinha: só se liga uma staticlib com o carimbo de ABI deste compilador
+/// (`select_staticlib`), por isso uma instalação antiga é rejeitada e a procura continua.
 pub fn staticlib_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    let triple = host_triple();
+    if let Some(d) = installed_lib_dir(triple) {
+        dirs.push(d);
+    }
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(prefix) = exe.parent().and_then(Path::parent) {
+            dirs.push(prefix.join("lib").join(triple));
+        }
         if let Some(dir) = exe.parent() {
             dirs.push(dir.to_path_buf());
             dirs.push(dir.join("deps"));
@@ -333,13 +429,17 @@ pub fn select_staticlib(
         .unwrap_or_default();
     if rejected.is_empty() {
         Err(format!(
-            "native build: could not locate {stem}.a (the native runtime staticlib). Build the \
-             workspace with `--features jit` so cargo emits it under target/<profile>/."
+            "native build: could not locate {stem}.a (the native runtime staticlib). It ships with \
+             the release in ~/.ayize/lib/{triple}/; when building from source, run \
+             `cargo build --release --features jit` so cargo emits it under target/<profile>/. \
+             `ayize doctor` shows where it was looked for.",
+            triple = host_triple()
         ))
     } else {
         Err(format!(
             "native build: no {stem}.a matches this compiler's runtime ABI ({wanted}). Rejected:\n  {}\n\
-             Rebuild with `cargo build --features jit` (same profile as the ayize binary).",
+             Reinstall the release (its staticlibs go in ~/.ayize/lib/<triple>/) or rebuild with \
+             `cargo build --features jit` (same profile as the ayize binary).",
             rejected.join("\n  ")
         ))
     }
@@ -349,6 +449,28 @@ pub fn select_staticlib(
 pub fn locate_staticlib(stem: &str, stamps: &[&[u8]]) -> Result<PathBuf, String> {
     let dirs = staticlib_dirs();
     select_staticlib(stem, &staticlib_candidates(stem, &dirs), stamps)
+}
+
+/// As staticlibs do runtime que o AOT liga, e onde cada uma foi encontrada (com o carimbo de ABI
+/// deste compilador) ou porque não foi. É o que o `ayize doctor` mostra (AEP-0034 F1).
+#[cfg(feature = "llvm")]
+pub fn runtime_staticlibs() -> Vec<(&'static str, Result<PathBuf, String>)> {
+    vec![
+        (
+            "libayize_rt",
+            locate_staticlib("libayize_rt", &[ayize_rt::ABI_STAMP.as_bytes()]),
+        ),
+        (
+            "libayize_rt_std",
+            locate_staticlib(
+                "libayize_rt_std",
+                &[
+                    ayize_rt_std::ABI_STAMP.as_bytes(),
+                    ayize_rt::ABI_STAMP.as_bytes(),
+                ],
+            ),
+        ),
+    ]
 }
 
 #[cfg(test)]
@@ -391,6 +513,24 @@ mod tests {
                 assert!(s.contains(&f.to_string()), "falta {f}");
             }
         }
+    }
+
+    #[test]
+    fn install_exe_substitui_o_ficheiro_e_nao_o_reescreve() {
+        let t = ObjTemp::create().expect("temp dir");
+        let out = t.path().with_file_name("destino");
+        std::fs::write(&out, "antigo").unwrap();
+        let old = t.path().with_file_name("antigo");
+        std::fs::hard_link(&out, &old).unwrap();
+        std::fs::write(t.exe_path(), "novo").unwrap();
+        install_exe(&t.exe_path(), &out).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "novo");
+        // o conteúdo antigo ficou intacto: o destino é outro ficheiro.
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "antigo");
+
+        std::fs::write(t.exe_path(), "novo").unwrap();
+        let missing = t.path().with_file_name("nao").join("existe");
+        assert!(install_exe(&t.exe_path(), &missing).unwrap_err().contains("could not write"));
     }
 
     #[test]
@@ -443,6 +583,31 @@ mod tests {
         assert!(select_staticlib("libfoo", &[], &[b"x"])
             .unwrap_err()
             .contains("could not locate"));
+    }
+
+    #[test]
+    fn ayize_home_honra_a_variavel_e_cai_no_home() {
+        assert_eq!(
+            ayize_home_from(Some("/opt/az".into()), Some("/home/u".into())),
+            Some(PathBuf::from("/opt/az"))
+        );
+        assert_eq!(
+            ayize_home_from(Some("".into()), Some("/home/u".into())),
+            Some(PathBuf::from("/home/u/.ayize"))
+        );
+        assert_eq!(ayize_home_from(None, None), None);
+    }
+
+    /// A instalação vem primeiro na procura: é o que faz o `build --native` funcionar fora do
+    /// checkout (AEP-0034 F1).
+    #[test]
+    fn a_instalacao_vem_primeiro_na_procura() {
+        let dirs = staticlib_dirs();
+        if let Some(inst) = installed_lib_dir(host_triple()) {
+            assert_eq!(dirs.first(), Some(&inst));
+            assert!(inst.ends_with(Path::new("lib").join(host_triple())));
+        }
+        assert_ne!(host_triple(), "unknown", "the CI hosts are Tier 1");
     }
 
     /// A staticlib REAL do `ayize-rt` deste build contém o carimbo que o compilador conhece — o

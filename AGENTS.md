@@ -107,9 +107,10 @@ cargo test --workspace
 ### Fazer release
 ```bash
 cd ayize-lang                      # o workspace Cargo está aqui, não na raiz do repo
-cargo build --release -p ayize-cli -p ayize-lsp   # + --features gpu (wgpu/Metal) ou gpu-cuda
-mkdir -p ~/.ayize/bin
-cp target/release/ayize target/release/ayize-lsp ~/.ayize/bin/   # a extensão usa os dois
+tools/release/install-native.sh    # ayize + ayize-lsp com o LLVM estático (feature jit) em
+                                   # ~/.ayize/bin, e as staticlibs do runtime em
+                                   # ~/.ayize/lib/<triple>/ (AEP-0034); acaba com `ayize doctor`.
+                                   # Features extra: AYIZE_FEATURES="gpu" (wgpu/Metal) ou gpu-cuda
 # bump version em tools/vscode-extension/package.json
 cd tools/vscode-extension && npm ci && npm run compile
 npx @vscode/vsce package           # SEM --no-dependencies: o extension.js importa o
@@ -193,8 +194,8 @@ git diff main...HEAD  # ver o diff
 ## Contexto de versão
 
 - **Linguagem:** v0.3  
-- **Binário:** 0.52.0  
-- **VSIX:** 0.2.11  
+- **Binário:** 0.53.0  
+- **VSIX:** 0.2.12  
 - **AEPs activos:** 19 (AOT), 20 (GPU produção), 21 (transporte), 22 (rt-std), 23 (Frame dist.), 24 (GPU n-d), 25 (completude AOT)  
 - **Keywords v0.3:** `struct`, `impl`, `model`, `graph`, `dataset`, `checkpoint`, `@annotations`  
 - **Dead keywords removidos:** `extern`, `pipeline`, `with`, `is`, `dict`; `reflect` des-reservado (é builtin: `reflect(T)` → `TypeInfo`)
