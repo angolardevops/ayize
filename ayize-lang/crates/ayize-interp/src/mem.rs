@@ -19,14 +19,94 @@
 //! [`mark_installed`]. Uma biblioteca que embebe o interpretador sem o instalar vê `nil` nas
 //! duas chaves, em vez de um zero que pareceria uma medição.
 //!
-//! Custo: dois acessos atómicos `Relaxed` por alocação (um `fetch_add` e uma leitura do pico,
-//! que só passa a `fetch_max` quando o pico sobe). Medido no A/B da F2 (AEP-0032).
+//! Custo: dois acessos atómicos `Relaxed` por alocação (um `fetch_add` e uma leitura do pico, que só
+//! passa a `fetch_max` quando o pico sobe). Medido no A/B da F2 (AEP-0032). Depois de o programa usar
+//! várias threads ([`going_parallel`]), um `fetch_add` num contador que quase nunca é partilhado.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use crate::codes::Code;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
+/// Os bytes vivos já publicados: o total é este mais o que está em [`SHARDS`] (ver [`total`]).
 static LIVE: AtomicIsize = AtomicIsize::new(0);
+
+/// Quanto um contador parcial junta antes de o somar a `LIVE`. É também o atraso, por contador,
+/// com que o limite de memória vê o que foi pedido: 16 MiB com todos cheios, a folga mínima ([`slack`]).
+const BATCH: isize = 64 << 10;
+
+/// Um contador parcial, sozinho na sua linha de cache (128 bytes nos Apple Silicon).
+#[repr(align(128))]
+struct Shard(AtomicIsize);
+
+/// PORQUÊ não um só contador: cada alocação escreve nele, e com várias threads a alocar ao mesmo
+/// tempo a linha de cache andava de núcleo em núcleo. Um `parallel.map` em 12 núcleos demorava 5 vezes
+/// mais, só por causa disso. As threads repartem-se por estes; mais threads do que contadores
+/// partilham-nos, e a soma continua certa. Ficam em `static`, e não na thread, para não se perder a
+/// conta de uma que termina.
+static SHARDS: [Shard; 1 << SHARD_BITS] = [const { Shard(AtomicIsize::new(0)) }; 1 << SHARD_BITS];
+const SHARD_BITS: u32 = 8;
+
+/// O contador desta thread, escolhido pelo endereço da stack: cada thread tem a sua, e não é preciso
+/// ler um `thread_local!` em cada alocação. Duas threads podem calhar no mesmo, ou uma mudar de
+/// contador a meio: só muda a velocidade.
+#[inline]
+fn shard() -> &'static AtomicIsize {
+    let here = 0u8;
+    // As stacks distam múltiplos de 1 MiB; a multiplicação espalha-os pelos bits de cima.
+    let mib = (std::ptr::addr_of!(here) as u64) >> 20;
+    &SHARDS[(mib.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - SHARD_BITS)) as usize].0
+}
+
+/// O programa já pediu trabalho em várias threads? Antes disso, os contadores partidos só custavam o
+/// cálculo de qual usar (3 a 5 % num programa sequencial).
+static PARALLEL: AtomicBool = AtomicBool::new(false);
+
+/// A partir daqui há várias threads a correr código Ayize ao mesmo tempo. Não volta atrás.
+pub(crate) fn going_parallel() {
+    PARALLEL.store(true, Ordering::Relaxed);
+}
+
+#[inline]
+fn grow(n: isize) {
+    if PARALLEL.load(Ordering::Relaxed) {
+        return count(n);
+    }
+    let now = LIVE.fetch_add(n, Ordering::Relaxed) + n;
+    if now > PEAK.load(Ordering::Relaxed) {
+        PEAK.fetch_max(now, Ordering::Relaxed);
+    }
+}
+
+#[inline]
+fn shrink(n: isize) {
+    if PARALLEL.load(Ordering::Relaxed) {
+        return count(-n);
+    }
+    LIVE.fetch_sub(n, Ordering::Relaxed);
+}
+
+/// Soma `n` (que pode ser negativo) ao contador parcial desta thread. Fora de linha: embutido em cada
+/// alocação, custava 2 % a um programa sequencial, que nunca passa aqui.
+#[inline(never)]
+fn count(n: isize) {
+    let c = shard();
+    if (c.fetch_add(n, Ordering::Relaxed) + n).abs() >= BATCH {
+        publish(c);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn publish(c: &AtomicIsize) {
+    let n = c.swap(0, Ordering::Relaxed);
+    let now = LIVE.fetch_add(n, Ordering::Relaxed) + n;
+    PEAK.fetch_max(now, Ordering::Relaxed);
+}
+
+/// Os bytes vivos, com o que ainda não foi publicado.
+fn total() -> isize {
+    SHARDS.iter().fold(LIVE.load(Ordering::Relaxed), |sum, s| sum + s.0.load(Ordering::Relaxed))
+}
 static PEAK: AtomicIsize = AtomicIsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
@@ -44,14 +124,6 @@ static DYING: AtomicBool = AtomicBool::new(false);
 
 /// O alocador do sistema com contagem de bytes vivos e do pico.
 pub struct Counting;
-
-#[inline]
-fn grow(n: isize) {
-    let now = LIVE.fetch_add(n, Ordering::Relaxed) + n;
-    if now > PEAK.load(Ordering::Relaxed) {
-        PEAK.fetch_max(now, Ordering::Relaxed);
-    }
-}
 
 // SAFETY: delega todas as operações no alocador do sistema com o mesmo `Layout`; só soma e
 // subtrai os tamanhos em contadores atómicos, sem alocar nem tocar na memória devolvida.
@@ -75,7 +147,7 @@ unsafe impl GlobalAlloc for Counting {
         p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        LIVE.fetch_sub(l.size() as isize, Ordering::Relaxed);
+        shrink(l.size() as isize);
         // SAFETY: `p` e `l` vêm de uma alocação nossa (contrato de `GlobalAlloc::dealloc`).
         unsafe { System.dealloc(p, l) }
     }
@@ -115,7 +187,7 @@ fn refuse(n: usize) {
 
 fn exceeded_msg(asked: Option<usize>) -> String {
     let limit = human(LIMIT.load(Ordering::Relaxed));
-    let live = human(LIVE.load(Ordering::Relaxed));
+    let live = human(total());
     match asked {
         Some(n) => format!(
             "memory limit exceeded: one operation asked for {} more with {live} in use, limit {limit} (AYIZE_MEMLIMIT)",
@@ -190,10 +262,10 @@ pub fn limit_bytes() -> Option<u64> {
 #[inline]
 pub(crate) fn check() -> Result<(), String> {
     let limit = LIMIT.load(Ordering::Relaxed);
-    let live = LIVE.load(Ordering::Relaxed);
     if limit == NONE {
         return Ok(());
     }
+    let live = LIVE.load(Ordering::Relaxed);
     if live <= limit - limit / 10 {
         // A memória desceu depois de um erro: a ultrapassagem seguinte é outra, e volta a ter direito a
         // recolha e a erro. Sem isto, uma que saltasse a faixa dos 90 % só parava no alocador.
@@ -216,9 +288,9 @@ fn check_near(limit: isize, live: isize) -> Result<(), String> {
     let already = EXCEEDED.load(Ordering::Relaxed);
     if grown || (live > limit && !already) {
         crate::gc::collect();
-        AFTER_GC.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+        AFTER_GC.store(total(), Ordering::Relaxed);
     }
-    if LIVE.load(Ordering::Relaxed) <= limit {
+    if total() <= limit {
         EXCEEDED.store(false, Ordering::Relaxed);
         return Ok(());
     }
@@ -237,17 +309,35 @@ pub fn mark_installed() {
 
 /// Bytes vivos agora no processo inteiro (todas as threads); `None` sem o alocador.
 pub fn live_bytes() -> Option<u64> {
-    INSTALLED.load(Ordering::Relaxed).then(|| LIVE.load(Ordering::Relaxed).max(0) as u64)
+    INSTALLED.load(Ordering::Relaxed).then(|| total().max(0) as u64)
 }
 
-/// O máximo de `live_bytes` desde o arranque; `None` sem o alocador.
+/// O máximo de `live_bytes` desde o arranque; `None` sem o alocador. Um pico menor do que
+/// 64 KiB por thread pode não se ver.
 pub fn peak_bytes() -> Option<u64> {
-    INSTALLED.load(Ordering::Relaxed).then(|| PEAK.load(Ordering::Relaxed).max(0) as u64)
+    INSTALLED.load(Ordering::Relaxed).then(|| PEAK.fetch_max(total(), Ordering::Relaxed).max(total()).max(0) as u64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O que umas threads contam e outras descontam, mesmo já terminadas, dá zero.
+    #[test]
+    fn a_soma_nao_perde_nada_entre_threads() {
+        let before = total();
+        let run = |sign: isize| {
+            std::thread::scope(|s| {
+                for t in 0..100 {
+                    s.spawn(move || (0..1000).for_each(|i| count(sign * (i * 7 + t))));
+                }
+            });
+        };
+        run(1);
+        assert_eq!(total() - before, 100 * 7 * 999 * 500 + 1000 * 4950);
+        run(-1);
+        assert_eq!(total(), before);
+    }
 
     #[test]
     fn tamanhos() {
