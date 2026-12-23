@@ -3955,6 +3955,7 @@ fn tensor_args_numel(args: &[Value]) -> usize {
 }
 
 fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value]) -> Result<Value, String> {
+    crate::arity::check_object("Tensor", method, args)?;
     // Um método elemento-a-elemento/redução num tensor enorme não segura o escalonador (como o
     // `@` e os operadores — auditoria 2026-12). Abaixo do limiar nada muda.
     if TENSOR_HEAVY_METHODS.contains(&method) {

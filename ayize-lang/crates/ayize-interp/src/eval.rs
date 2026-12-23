@@ -964,6 +964,9 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
             _ => None,
         };
     }
+    if let Err(m) = crate::arity::check(recv, name, args) {
+        return Some(Err(native_err(m)));
+    }
     // Os métodos O(n) dos contentores e strings seguem a regra GERAL (`conc::native`): sobre
     // dados grandes e sem callbacks, correm fora do token do escalonador. Os O(1) (`push`,
     // `get`, `first`, …) ficam sempre no token — senão cada chamada num ciclo seria um ponto de
@@ -1112,6 +1115,21 @@ fn list_aggregate(xs: &Rc<RefCell<Vec<Value>>>, op: &str) -> EvalResult<Value> {
     Ok(Value::Float(r))
 }
 
+/// O segundo argumento de `get(onde, omissão)`, ou nil.
+fn or_default(args: &[Value]) -> Value {
+    args.get(1).cloned().unwrap_or(Value::Nil)
+}
+
+/// `f(x)` como resposta de sim ou não. Outro tipo é erro: contá-lo como `false` escondia o engano.
+fn passes(f: &Value, x: Value, method: &str) -> EvalResult<bool> {
+    match call(f.clone(), vec![x])? {
+        Value::Bool(b) => Ok(b),
+        other => Err(rt(Code::E0546,
+            format!("`{method}` function must return a boolean, got {}", type_name(&other)),
+        )),
+    }
+}
+
 fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> EvalResult<Value> {
     match name {
         "push" => {
@@ -1137,14 +1155,14 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         }
         // Acesso SEGURO por índice: `nil` fora dos limites (vs `xs[i]`, que dá erro).
         // Regra única: `.get` = suave (nil); `[]` = estrito (erro). Negativos contam
-        // do fim em AMBOS (`.get(-1)` = último, igual a `xs[-1]`).
+        // do fim em AMBOS (`.get(-1)` = último, igual a `xs[-1]`). `get(i, d)`: `d` em vez de nil.
         "get" => {
             let i = match args.first() {
                 Some(Value::Int(n)) => *n,
                 _ => return Err(rt(Code::E0546, "`get` expects an integer index")),
             };
             let b = xs.borrow();
-            Ok(norm_index(i, b.len()).map(|k| b[k].clone()).unwrap_or(Value::Nil))
+            Ok(norm_index(i, b.len()).map(|k| b[k].clone()).unwrap_or_else(|| or_default(args)))
         }
         // `reverse()` → nova lista invertida.
         "reverse" => {
@@ -1248,27 +1266,35 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         }
         // Agregações numéricas comuns (números; lista vazia → nil p/ min/max/mean).
         "min" | "max" | "mean" => list_aggregate(xs, name),
-        // `any`/`all` sobre uma lista de booleanos.
-        "any" => Ok(Value::Bool(
-            xs.borrow().iter().any(|v| matches!(v, Value::Bool(true))),
-        )),
-        "all" => Ok(Value::Bool(
-            xs.borrow().iter().all(|v| matches!(v, Value::Bool(true))),
-        )),
+        // `any(f)`/`all(f)` — algum/todos os elementos passam em `f`; pára no primeiro que decide.
+        // Sem `f`, a lista é ela própria de booleanos. O argumento nunca é ignorado: `xs.any(f)`
+        // chegou a responder `false` sem chamar `f`.
+        "any" | "all" => {
+            let want = name == "any";
+            let Some(f) = args.first() else {
+                let hit = xs.borrow().iter().any(|v| matches!(v, Value::Bool(true)) == want);
+                return Ok(Value::Bool(hit == want));
+            };
+            // Verificado antes do ciclo: numa lista vazia, `call` nunca o diria.
+            if crate::fp::callable(Some(f), name).is_err() {
+                return Err(rt(Code::E0546, format!("`{name}` expects a function, got {}", type_name(f))));
+            }
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            for x in snap {
+                if passes(f, x, name)? == want {
+                    return Ok(Value::Bool(want));
+                }
+            }
+            Ok(Value::Bool(!want))
+        }
         // `filter(f)` — mantém os elementos em que `f(x)` é `true`. `f` devolve um bool.
         "filter" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`filter` needs a function"))?;
             let items: Vec<Value> = xs.borrow().clone();
             let mut out = Vec::new();
             for x in items {
-                match call(f.clone(), vec![x.clone()])? {
-                    Value::Bool(true) => out.push(x),
-                    Value::Bool(false) => {}
-                    other => {
-                        return Err(rt(Code::E0546,
-                            format!("`filter` function must return a boolean, got {}", type_name(&other)),
-                        ))
-                    }
+                if passes(&f, x.clone(), name)? {
+                    out.push(x);
                 }
             }
             Ok(Value::List(Rc::new(RefCell::new(out))))
@@ -1281,7 +1307,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             // a lista (`xs.push(..)`) rebentava num pânico de double-borrow (E0500).
             let snap: Vec<Value> = xs.borrow().clone();
             for x in snap {
-                if matches!(call(f.clone(), vec![x.clone()])?, Value::Bool(true)) {
+                if passes(&f, x.clone(), name)? {
                     return Ok(x);
                 }
             }
@@ -1291,7 +1317,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`position` needs a function"))?;
             let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
             for (i, x) in snap.into_iter().enumerate() {
-                if matches!(call(f.clone(), vec![x])?, Value::Bool(true)) {
+                if passes(&f, x, name)? {
                     return Ok(Value::Int(i as i64));
                 }
             }
@@ -1490,10 +1516,11 @@ fn map_method(
             let k = key_arg(0)?;
             Ok(Value::Bool(m.borrow().contains_key(&k)))
         }
-        // `get` devolve nil se a chave não existir (acesso seguro, vs `m[k]`).
+        // `get` devolve nil se a chave não existir (acesso seguro, vs `m[k]`); `get(k, d)` devolve `d`.
+        // Uma chave que existe com o valor nil dá nil: a omissão é para a chave que falta.
         "get" => {
             let k = key_arg(0)?;
-            Ok(m.borrow().get(&k).cloned().unwrap_or(Value::Nil))
+            Ok(m.borrow().get(&k).cloned().unwrap_or_else(|| or_default(args)))
         }
         // `remove(k)` → remove a chave e devolve o valor (ou nil se ausente).
         "remove" => {

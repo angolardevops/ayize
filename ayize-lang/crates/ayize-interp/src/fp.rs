@@ -293,7 +293,7 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
     Ok(IterObj::new(Node::Items { items, pos: 0 }, false))
 }
 
-fn callable(v: Option<&Value>, what: &str) -> Result<Value, String> {
+pub(crate) fn callable(v: Option<&Value>, what: &str) -> Result<Value, String> {
     match v {
         Some(
             f @ (Value::Closure { .. }
@@ -455,6 +455,7 @@ pub(crate) fn iter_method(
     method: &str,
     args: &[Value],
 ) -> Result<Value, String> {
+    crate::arity::check_object("Iter", method, args)?;
     let it: IterRef = data
         .clone()
         .downcast::<IterObj>()

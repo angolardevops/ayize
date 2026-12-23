@@ -1,0 +1,43 @@
+// Um método embutido usa todos os argumentos que recebe, ou recusa-os: nenhum é ignorado.
+import iter
+import linalg
+import task
+
+fn main() {
+    let xs = [3, 1, 2]
+    let m = { "a": 1, "vazio": nil }
+
+    // ── get com um valor por omissão, para quando não há nada ──
+    print(m.get("a", 0), m.get("b", 0), m.get("b"))            // 1 0 nil
+    print(m.get("vazio", 0))                                   // nil: a chave existe
+    print(xs.get(0, 9), xs.get(7, 9), xs.get(-1, 9))           // 3 9 2
+    let contagem = {}
+    for c in "banana".chars() { contagem[c] = contagem.get(c, 0) + 1 }
+    print(contagem)
+
+    // ── argumentos a mais ──
+    print(task.guard(fn() => xs.max(fn(x) => 0 - x)))
+    print(task.guard(fn() => xs.sort(fn(x) => x)))
+    print(task.guard(fn() => xs.first(2)))
+    print(task.guard(fn() => xs.map(fn(x) => x, 9)))
+    print(task.guard(fn() => xs.get(0, 1, 2)))
+    print(task.guard(fn() => m.keys(9)))
+    print(task.guard(fn() => "ab".trim("a")))
+    print(task.guard(fn() => "a b".split(" ", 1)))
+    print(task.guard(fn() => set{1}.contains(1, 2)))
+    print(task.guard(fn() => Ok(1).is_ok(1)))
+    print(task.guard(fn() => iter.from(xs).collect(1)))
+    print(task.guard(fn() => linalg.vector([1.0, 2.0]).softmax(0)))
+
+    // ── argumentos com nome ──
+    print(task.guard(fn() => xs.sort(desc: true)))
+    print(task.guard(fn() => xs.contains(v: 3)))
+
+    // ── a função tem de responder com um booleano ──
+    print(task.guard(fn() => xs.find(fn(x) => x)))
+    print(task.guard(fn() => xs.position(fn(_x) => 1)))
+
+    // ── uma recusa não mexe na lista ──
+    print(task.guard(fn() => xs.pop(1)))
+    print(xs)                                                  // [3, 1, 2]
+}
