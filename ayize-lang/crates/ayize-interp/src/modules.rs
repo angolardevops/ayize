@@ -8465,7 +8465,7 @@ fn test_describe(args: &[Value]) -> Result<Value, String> {
     let name = arg_str(args, 0, "test.describe")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.describe: expects a function as second arg"))?;
     TestState::push_suite(name);
-    let result = crate::eval::call(cb, vec![]).map_err(|e| e.into_message());
+    let result = crate::call_test(cb, vec![]);
     TestState::pop_suite();
     result.map(|_| Value::Nil)
 }
@@ -8476,7 +8476,7 @@ fn test_it(args: &[Value]) -> Result<Value, String> {
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
     let (result, ms) = timed(|| {
-        crate::with_leak_check(|| crate::eval::call(cb, vec![]).map(|_| ()).map_err(|e| e.into_message()))
+        crate::with_leak_check(|| crate::call_test(cb, vec![]).map(|_| ()))
     });
     match result {
         Ok(_) => TestState::record(name, true, None, ms, "unit"),
@@ -8502,12 +8502,12 @@ fn test_todo(args: &[Value]) -> Result<Value, String> {
 fn test_before_each(args: &[Value]) -> Result<Value, String> {
     // Para v0.1: executar imediatamente (futuro: hook global por describe)
     let cb = args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.before_each: expects a function"))?;
-    crate::eval::call(cb, vec![]).map(|_| Value::Nil).map_err(|e| e.into_message())
+    crate::call_test(cb, vec![]).map(|_| Value::Nil)
 }
 
 fn test_after_each(args: &[Value]) -> Result<Value, String> {
     let cb = args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.after_each: expects a function"))?;
-    crate::eval::call(cb, vec![]).map(|_| Value::Nil).map_err(|e| e.into_message())
+    crate::call_test(cb, vec![]).map(|_| Value::Nil)
 }
 
 fn test_expect(args: &[Value]) -> Result<Value, String> {
@@ -8551,8 +8551,7 @@ fn fuzz_run(args: &[Value]) -> Result<Value, String> {
         };
 
         // Verificar a propriedade
-        let result = crate::eval::call(prop_fn.clone(), vec![generated.clone()])
-            .map_err(|e| e.into_message());
+        let result = crate::call_test(prop_fn.clone(), vec![generated.clone()]);
 
         let failed = matches!(&result, Err(_) | Ok(Value::Bool(false)));
         if failed {
@@ -8766,7 +8765,7 @@ fn e2e_it(args: &[Value]) -> Result<Value, String> {
     use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "e2e.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.it: expects a function"))?;
-    let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));
+    let (result, ms) = timed(|| crate::call_test(cb, vec![]));
     match result {
         Ok(_) => TestState::record(name, true, None, ms, "e2e"),
         Err(e) => TestState::record(name, false, Some(e), ms, "e2e"),
