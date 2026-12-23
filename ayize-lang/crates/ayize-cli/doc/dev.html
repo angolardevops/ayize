@@ -492,6 +492,18 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   thread-local calculado antes da suspensão.
   Os testes <code>green_*</code> de <code>sched.rs</code> exigem a mesma intercalação que o backend
   <code>threads</code>, e a suite de conformance corre os casos concorrentes nos dois backends.
+</p>
+<p>
+  <strong>Vários núcleos</strong> (<code>AYIZE_PROCS</code> &gt; 1, AEP-0031 F1). Em vez de um token há
+  N lugares (<code>Sched::running</code>), e <code>Sched::dispatch</code> dá os livres. Quem corre a seguir
+  sai de uma fila FIFO (<code>ayize-interp/src/ready.rs</code>) com tarefas prontas e canais que mudaram.
+  Cada canal sabe quem espera nele, por isso o custo não depende de quantas tarefas estão paradas. A
+  mensagem fica reservada para a tarefa acordada, para não se acordarem outras em vão. Toda a mudança de um
+  canal tem de chamar <code>Sched::touch</code>: os builds de debug verificam que nenhuma tarefa pronta
+  ficou fora da fila. Com um só lugar nada disto corre, e a ordem continua a ser a do
+  <code>pick_next</code>.
+</p>
+<p>
   Medido (release, macOS):
 </p>
 <ul>

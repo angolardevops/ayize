@@ -7,7 +7,7 @@
 //!
 //! O modelo é **all-stop**: o escalonador cooperativo só deixa correr uma tarefa de
 //! cada vez (quem tem o token), por isso a tarefa que pára segura o token e TODAS as
-//! outras ficam paradas com ela — sem maquinaria extra. O [`Host::stopped`] corre na
+//! outras ficam paradas com ela — sem maquinaria extra. Por isso o depurador ignora o `AYIZE_PROCS`. O [`Host::stopped`] corre na
 //! thread da tarefa parada e bloqueia até o cliente mandar continuar.
 //!
 //! Custo fora do depurador: um `load` relaxado de um `AtomicBool` por statement.

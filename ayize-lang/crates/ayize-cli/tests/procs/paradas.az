@@ -1,0 +1,12 @@
+fn dorme(c) { let _v = <- c }
+fn eco(p, r) { loop { let v = <- p  if v == nil { break }  r <- v + 1 } }
+fn main() {
+    let c = chan()
+    for _i in 0..4000 { spawn dorme(c) }
+    let p = chan()
+    let r = chan()
+    spawn eco(p, r)
+    let mut s = 0
+    for i in 0..5000 { p <- i  s = s + (<- r) }
+    print(s)
+}

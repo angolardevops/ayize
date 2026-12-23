@@ -17,6 +17,7 @@ pub mod parallel;
 mod pprof;
 pub mod profile;
 pub mod queue;
+mod ready;
 pub mod sched;
 pub(crate) mod stats;
 pub mod trace;

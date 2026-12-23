@@ -1,0 +1,15 @@
+fn manda(c, d, k) { c <- k  d <- k }
+fn main() {
+    let mut s = 0
+    for _r in 0..300 {
+        let c = chan()
+        let d = chan(4)
+        for k in 0..4 { spawn manda(c, d, k) }
+        for _i in 0..4 {
+            let v = <- c
+            let w = <- d
+            s = s + v + w
+        }
+    }
+    print(s)
+}

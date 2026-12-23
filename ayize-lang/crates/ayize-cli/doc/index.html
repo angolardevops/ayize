@@ -269,7 +269,7 @@ fn main() {
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
-  <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584)</td></tr>
+  <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
@@ -828,7 +828,8 @@ fn main() {
 <h2 id="conc">Tour · Concorrência</h2>
 <p>A Ayize tem concorrência <strong>CSP</strong> (estilo Go) com um escalonador
 <strong>cooperativo e determinista</strong>. Pelos canais viajam <strong>dados</strong>, não memória
-partilhada — <em>"share by communicating"</em>.</p>
+partilhada — <em>"share by communicating"</em>. Por omissão corre uma tarefa de cada vez; também podem
+correr <a href="#procs">em vários núcleos</a>.</p>
 <ul>
   <li><code>chan()</code> / <code>chan(n)</code> — cria um canal (opcionalmente com buffer).</li>
   <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente. Guardado numa variável,
@@ -972,6 +973,38 @@ dois mapeamentos de memória, e o kernel limita-os por processo (<code>vm.max_ma
 por omissão no kernel, ~32 000 tarefas vivas; algumas distribuições recentes já trazem 1 048 576). O <code>E0575</code> diz quando é esse o limite; sobe-se
 com <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
 <pre><code class="shell">AYIZE_SCHED=green ayize run servidor.az</code></pre>
+<h3 id="procs">Tarefas em vários núcleos: <code>AYIZE_PROCS</code></h3>
+<p>Por omissão corre uma tarefa de cada vez, e a ordem é sempre a mesma. Com <code>AYIZE_PROCS=4</code>, até
+quatro tarefas <code>spawn</code> correm ao mesmo tempo, cada uma num núcleo, sem mudar o programa:</p>
+<pre><code class="shell">AYIZE_PROCS=4 ayize run pipeline.az</code></pre>
+<pre><code>fn conta(de, ate) {
+    let mut n = 0
+    for x in de..ate {
+        if x % 7 == 3 { n = n + 1 }
+    }
+    return n
+}
+
+fn main() {
+    // quatro partes do trabalho, cada uma na sua tarefa
+    let ts = [0, 1, 2, 3].map(fn(k) =&gt; spawn conta(k * 250000, (k + 1) * 250000))
+    let mut total = 0
+    for t in ts { total = total + t.wait()? }
+    print(total)                       // 142857
+}</code></pre>
+<ul>
+  <li><strong>Compensa</strong> quando as tarefas fazem contas. Um pipeline de quatro estágios fica umas três
+  vezes mais rápido com quatro núcleos.</li>
+  <li><strong>Não compensa</strong> quando só trocam mensagens: demoram o mesmo e gastam cerca do dobro do CPU,
+  porque cada mensagem acorda outro núcleo.</li>
+  <li><strong>O que muda:</strong> a ordem entre tarefas deixa de ser reprodutível. Quando várias enviam para o
+  mesmo canal, ou várias escrevem com <code>print</code>, a ordem pode variar de corrida para corrida. As
+  tarefas continuam sem partilhar memória, por isso não há corridas nos dados. Um deadlock continua a dar
+  <code>E0576</code>.</li>
+  <li><strong>Nos testes</strong>, <code>ayize test --procs 4</code> mostra os que dependem da ordem.</li>
+</ul>
+<p>O valor vai de 1 a 1024 e funciona com os dois valores de <code>AYIZE_SCHED</code>. O depurador usa sempre 1,
+para que parar num breakpoint pare o programa todo.</p>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }
@@ -1044,7 +1077,7 @@ fn main() {
     let b = spawn go fib(31)        // ...com esta
     print(a.wait() + b.wait())      // 832040 + 1346269
 }</code></pre>
-<p class="note">O <code>chan</code> é cooperativo e determinista (uma tarefa de cada vez, reprodutível);
+<p class="note">O <code>chan</code> é cooperativo e, por omissão, determinista (uma tarefa de cada vez, reprodutível);
 a <code>queue</code> de <code>spawn go</code> é paralelismo real M:N. Só dados (não closures/structs)
 atravessam um canal — caso contrário é erro E0571. Uma tarefa <code>spawn go</code> corre sobre uma
 cópia dos valores que usa: um <code>chan</code>, uma <code>Task</code> ou um <code>struct</code> não atravessam
