@@ -1707,6 +1707,7 @@ preenchidos com <code>null</code> <em>e</em> campos a mais são truncados.</p>
   <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação / junção / ordenação / long→wide</td></tr>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>agregações globais skip-null (std/var amostrais, ÷N-1)</td></tr>
   <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>tratamento de nulos / ponte para o mundo numérico</td></tr>
+  <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>dados repartidos por vários processos (ver <a href="#frame-dist">Frame distribuído</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
 </table>
 <p><strong>Chaves de junção/agrupamento:</strong> <code>join</code>, <code>group_by</code> e
@@ -2054,6 +2055,46 @@ fn main() {
 <p>Num passo de treino data-parallel: cada worker calcula o gradiente no seu shard,
 <code>all_reduce("mean")</code> combina-os, e todos aplicam o mesmo passo do otimizador — o
 resultado é idêntico ao treino full-batch (propriedade testada).</p>
+
+<h4 class="sub" id="frame-dist">Frame distribuído</h4>
+<p>O mesmo programa corre em vários processos, cada um com o seu número (<em>rank</em>) e a sua parte
+das linhas. Um <code>group_by</code> local só está certo se todas as linhas de uma chave estiverem no
+mesmo processo: é o que o <code>shuffle</code> garante. Arranca-se um processo por rank:
+<code>RANK=0 WORLD=2 ayize run somas.az</code> e <code>RANK=1 WORLD=2 ayize run somas.az</code>.</p>
+<pre><code>import data
+import dist
+import os
+
+fn main() {
+    let rank = os.env("RANK").to_int()?
+    let world = os.env("WORLD").to_int()?
+    let t = dist.tcp(rank, world, "127.0.0.1:7000")
+    let vendas = data.from_cols({
+        "user": ["ana", "rui", "ana", "eva"],
+        "valor": [10, 20, 30, 40],
+    }).shard(rank, world)
+
+    let somas = vendas
+        .shuffle(by: ["user"], transport: t)      // cada user fica num só rank
+        .group_by(["user"], {"valor": "sum"})
+    let tudo = somas.gather(root: 0, transport: t)
+    if tudo != nil { print(tudo.sort("user").to_csv()) }   // só no rank 0
+}</code></pre>
+<table>
+  <tr><th>Método de <code>Frame</code></th><th>Descrição</th></tr>
+  <tr><td><code>shuffle(by, transport)</code></td><td>reparte as linhas: as que têm a mesma chave ficam no mesmo rank</td></tr>
+  <tr><td><code>group_by_dist(keys, aggs, transport)</code></td><td><code>shuffle</code> e <code>group_by</code></td></tr>
+  <tr><td><code>join_dist(other, on, how, transport)</code></td><td><code>shuffle</code> dos dois lados e <code>join</code></td></tr>
+  <tr><td><code>gather(root, transport)</code></td><td>junta tudo no rank <code>root</code>; os outros recebem <code>nil</code></td></tr>
+  <tr><td><code>all_gather(transport)</code></td><td>junta tudo em todos os ranks</td></tr>
+</table>
+<p>Todos os ranks têm de fazer as mesmas chamadas, pela mesma ordem. Se um falhar, todos recebem
+<code>E0537</code>; não há nova tentativa.</p>
+<p class="note"><strong>Limites:</strong> os dados passam todos pela memória do rank 0, que tem de
+aguentar o conjunto inteiro; até 64 ranks e 2 GiB de um rank para outro. Todas as linhas de uma chave
+ficam num rank, por isso uma chave muito frequente desequilibra o trabalho. A ligação não tem
+autenticação nem cifra: usa-a só numa rede de confiança. O <code>dist.mpi</code> ainda não suporta
+estes métodos.</p>
 
 <!-- ───── serve ───── -->
 <h3 id="serve" class="mod-h">serve <span class="badge">IA</span></h3>

@@ -4498,7 +4498,87 @@ fn frame_cells(f: &Frame) -> usize {
 /// escrita… Nenhum chama código `.az` (o único método com callback é `Column.map`, que fica
 /// no token — ver `column_method`), por isso é seguro pela regra de `conc::blocking`. O trabalho
 /// conta também o frame do outro lado de um `join`.
+/// Os métodos de `Frame` que falam com os outros ranks (AEP-0036). `None` se `method` não é um deles.
+fn frame_dist_method(f: &Frame, method: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    let params: &[&str] = match method {
+        "shuffle" => &["by", "transport"],
+        "all_gather" => &["transport"],
+        "gather" => &["root", "transport"],
+        "group_by_dist" => &["keys", "aggs", "transport"],
+        "join_dist" => &["other", "on", "how", "transport"],
+        _ => return None,
+    };
+    Some((|| {
+        let (pos, kw) = extract_kwargs(args);
+        kw_check(&kw, params, method)?;
+        if pos.len() > params.len() {
+            return Err(crate::codes::err(Code::E0533, format!("{method} expects ({})", params.join(", "))));
+        }
+        let mut full = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            full.push(match (pos.get(i), kw.get(*p)) {
+                (Some(_), Some(_)) => {
+                    return Err(crate::codes::err(Code::E0581, format!("{method}: `{p}` given twice")))
+                }
+                (Some(v), None) | (None, Some(v)) => v.clone(),
+                (None, None) => {
+                    return Err(crate::codes::err(Code::E0533, format!("{method} is missing `{p}` (parameters: {})", params.join(", "))))
+                }
+            });
+        }
+        match full.last() {
+            Some(Value::Object { data, .. }) => {
+                if let Some(c) = data.downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>() {
+                    return frame_dist_on(f, method, &full, c);
+                }
+                #[cfg(feature = "mpi")]
+                if let Some(c) = data.downcast_ref::<std::cell::RefCell<ayize_stdlib::mpi_transport::MpiTransport>>() {
+                    return frame_dist_on(f, method, &full, c);
+                }
+                Err(crate::codes::err(Code::E0531, format!("{method}: `transport` must come from dist.tcp, dist.tcp_ring or dist.mpi")))
+            }
+            _ => Err(crate::codes::err(Code::E0531, format!("{method}: `transport` must come from dist.tcp, dist.tcp_ring or dist.mpi"))),
+        }
+    })())
+}
+
+fn frame_dist_on<T: ayize_stdlib::transport::Transport>(
+    f: &Frame,
+    method: &str,
+    args: &[Value],
+    cell: &std::cell::RefCell<T>,
+) -> Result<Value, String> {
+    // A rede e a repartição correm fora do token, como as outras colectivas.
+    let run = |op: &dyn Fn(&mut T) -> Result<Frame, String>| {
+        crate::conc::blocking(|| op(&mut *cell.borrow_mut())).map(|fr| obj("Frame", fr))
+    };
+    match method {
+        "shuffle" => {
+            let by = keys_from(args.first())?;
+            run(&|t| f.shuffle(&by, t))
+        }
+        "all_gather" => run(&|t| f.all_gather(t)),
+        "gather" => {
+            let root = req_count(args, 0, "gather root")?;
+            let got = crate::conc::blocking(|| f.gather(root, &mut *cell.borrow_mut()))?;
+            Ok(got.map_or(Value::Nil, |fr| obj("Frame", fr)))
+        }
+        "group_by_dist" => {
+            let (keys, aggs) = (keys_from(args.first())?, aggs_from(args.get(1))?);
+            run(&|t| f.group_by_dist(&keys, &aggs, t))
+        }
+        _ => {
+            let other = arg_frame(args, 0, "join_dist")?;
+            let (on, how) = (arg_str(args, 1, "join_dist")?, arg_str(args, 2, "join_dist")?);
+            run(&|t| f.join_dist(other, &on, &how, t))
+        }
+    }
+}
+
 fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
+    if let Some(r) = frame_dist_method(f, method, args) {
+        return r;
+    }
     let other = args
         .iter()
         .filter_map(|a| match a {

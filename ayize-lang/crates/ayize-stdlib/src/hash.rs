@@ -347,6 +347,74 @@ pub fn sha1_hex(data: &[u8]) -> String {
     sha1(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// xxHash64 (Yann Collet), para repartir dados por chave (`Frame::shuffle`). Não é criptográfico.
+///
+/// PORQUÊ esta e não a do `HashMap`: o rank de cada chave é um contrato entre processos, por isso a
+/// função tem de ser a mesma em todas as versões e plataformas.
+pub fn xxh64(data: &[u8], seed: u64) -> u64 {
+    const P1: u64 = 0x9E37_79B1_85EB_CA87;
+    const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+    const P3: u64 = 0x1656_67B1_9E37_79F9;
+    const P4: u64 = 0x85EB_CA77_C2B2_AE63;
+    const P5: u64 = 0x27D4_EB2F_1656_67C5;
+    let round = |acc: u64, x: u64| acc.wrapping_add(x.wrapping_mul(P2)).rotate_left(31).wrapping_mul(P1);
+    let u64_le = |b: &[u8]| b.iter().take(8).rev().fold(0u64, |a, &x| a << 8 | u64::from(x));
+
+    let mut stripes = data.chunks_exact(32);
+    let mut h = if data.len() >= 32 {
+        let mut v = [seed.wrapping_add(P1).wrapping_add(P2), seed.wrapping_add(P2), seed, seed.wrapping_sub(P1)];
+        for s in stripes.by_ref() {
+            for (acc, lane) in v.iter_mut().zip(s.chunks_exact(8)) {
+                *acc = round(*acc, u64_le(lane));
+            }
+        }
+        let mut h = v[0]
+            .rotate_left(1)
+            .wrapping_add(v[1].rotate_left(7))
+            .wrapping_add(v[2].rotate_left(12))
+            .wrapping_add(v[3].rotate_left(18));
+        for acc in v {
+            h = (h ^ round(0, acc)).wrapping_mul(P1).wrapping_add(P4);
+        }
+        h
+    } else {
+        seed.wrapping_add(P5)
+    };
+    h = h.wrapping_add(data.len() as u64);
+
+    let mut rest = stripes.remainder();
+    while rest.len() >= 8 {
+        h = (h ^ round(0, u64_le(&rest[..8]))).rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
+        rest = &rest[8..];
+    }
+    if rest.len() >= 4 {
+        h = (h ^ u64_le(&rest[..4]).wrapping_mul(P1)).rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
+        rest = &rest[4..];
+    }
+    for &b in rest {
+        h = (h ^ u64::from(b).wrapping_mul(P5)).rotate_left(11).wrapping_mul(P1);
+    }
+    h = (h ^ (h >> 33)).wrapping_mul(P2);
+    h = (h ^ (h >> 29)).wrapping_mul(P3);
+    h ^ (h >> 32)
+}
+
+#[cfg(test)]
+mod xxh64_tests {
+    /// Vectores da implementação de referência.
+    #[test]
+    fn known_vectors() {
+        for (input, want) in [
+            ("", 0xEF46_DB37_51D8_E999u64),
+            ("a", 0xD24E_C4F1_A98C_6E5B),
+            ("abc", 0x44BC_2CF5_AD77_0999),
+            ("Nobody inspects the spammish repetition", 0xFBCE_A83C_8A37_8BF1),
+        ] {
+            assert_eq!(super::xxh64(input.as_bytes(), 0), want, "{input:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
