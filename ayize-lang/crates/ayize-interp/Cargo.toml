@@ -30,6 +30,9 @@ mio = { version = "1.2.6", features = ["os-poll", "net"] }
 # stack própria (mmap + página de guarda) e propagação de pânicos. Compilada no binário:
 # o utilizador final não instala nada (invariante 7).
 corosensei = "0.3"
+# As variáveis de um escopo guardam-se dentro dele, sem outra alocação (LE-016, `env.rs`). Já vinha
+# no binário por outras dependências.
+smallvec = "1.15"
 
 # `mmap`/`mprotect` das stacks das corrotinas, e `madvise(MADV_NOHUGEPAGE)` em Linux
 # (green.rs). Já vem no binário pelo corosensei; não é dependência nova para o utilizador.

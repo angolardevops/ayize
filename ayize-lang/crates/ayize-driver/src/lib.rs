@@ -186,7 +186,7 @@ pub fn docs(src: &str) -> Result<Vec<DocEntry>, DriverError> {
         .into_iter()
         .map(|f| DocEntry {
             name: f.name,
-            params: f.params.into_iter().map(|p| p.name).collect(),
+            params: f.params.into_iter().map(|p| p.name.to_string()).collect(),
             doc: f.doc,
         })
         .collect())

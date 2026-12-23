@@ -157,6 +157,8 @@ enum Node {
     Res(Rc<Value>),
     Kw(Rc<Vec<(String, Value)>>),
     Items(Rc<HashMap<String, Value>>),
+    /// A closure é um nó próprio: vários `Value` partilham-na, e o escopo dela só tem uma referência daí.
+    Fun(Rc<crate::value::Closure>),
     // Objectos da stdlib que guardam `Value`s (`deque`, `heap`): contentores mutáveis.
     Deque(Rc<crate::ds::DequeCell>),
     Heap(Rc<crate::ds::HeapCell>),
@@ -203,6 +205,7 @@ impl Node {
             Node::Res(r) => addr(r),
             Node::Kw(r) => addr(r),
             Node::Items(r) => addr(r),
+            Node::Fun(r) => addr(r),
             Node::Deque(r) => addr(r),
             Node::Heap(r) => addr(r),
         }
@@ -219,6 +222,7 @@ impl Node {
             Node::Res(r) => Rc::strong_count(r),
             Node::Kw(r) => Rc::strong_count(r),
             Node::Items(r) => Rc::strong_count(r),
+            Node::Fun(r) => Rc::strong_count(r),
             Node::Deque(r) => Rc::strong_count(r),
             Node::Heap(r) => Rc::strong_count(r),
         }
@@ -278,6 +282,7 @@ impl Node {
             Node::Res(r) => f(r),
             Node::Kw(r) => r.iter().for_each(|(_, v)| f(v)),
             Node::Items(r) => r.values().for_each(&mut *f),
+            Node::Fun(r) => g(Edge::Env(&r.env)),
             Node::Deque(r) => match r.try_borrow() {
                 Ok(b) => b.iter().for_each(&mut *f),
                 Err(_) => return false,
@@ -333,7 +338,7 @@ fn node_of(v: &Value) -> Option<Node> {
         Value::Set(r) => Node::Set(r.clone()),
         Value::Map(r) => Node::Map(r.clone()),
         Value::Struct { fields, .. } => Node::Fields(fields.clone()),
-        Value::Closure { env, .. } => Node::Scope(env.clone()),
+        Value::Closure(c) => Node::Fun(c.clone()),
         Value::Tuple(r) => Node::Tuple(r.clone()),
         Value::Enum { payload, .. } => Node::Payload(payload.clone()),
         Value::Result(_, r) => Node::Res(r.clone()),
@@ -355,7 +360,7 @@ fn key_of(v: &Value) -> Option<usize> {
         Value::Set(r) => addr(r),
         Value::Map(r) => addr(r),
         Value::Struct { fields, .. } => addr(fields),
-        Value::Closure { env, .. } => addr(env),
+        Value::Closure(c) => addr(c),
         Value::Tuple(r) => addr(r),
         Value::Enum { payload, .. } => addr(payload),
         Value::Result(_, r) => addr(r),

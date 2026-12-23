@@ -371,11 +371,8 @@ impl NameCtx {
 pub(crate) struct Sig {
     pub fn_name: Rc<str>,
     /// `(nome do parâmetro, verificação)` — só os parâmetros com anotação verificável.
-    pub params: Vec<(String, Check)>,
+    pub params: Vec<(ayize_parser::name::Name, Check)>,
     pub ret: Option<Check>,
-    /// Mantém o corpo vivo: a chave do registo é o endereço do `Block`, que assim não
-    /// pode ser reutilizado por outro bloco enquanto a assinatura existir.
-    _body: std::sync::Arc<Block>,
 }
 
 /// Informação de um struct/type declarado.
@@ -399,7 +396,7 @@ pub(crate) type LetEntry = (Rc<Check>, std::sync::Arc<Block>);
 // - `lets`: os `let x: T = …` anotados, pré-resolvidos por endereço do `Stmt` (dentro de
 //   um corpo registado, que o `std::sync::Arc<Block>` guardado mantém vivo: o endereço não é
 //   reutilizado);
-// - `sigs`, `types`: assinaturas e tipos declarados;
+// - `types`: os tipos declarados;
 // - `module`: a pilha de módulos em carregamento (`import lib` → "lib"), que qualifica
 //   os tipos.
 
@@ -427,39 +424,36 @@ pub(crate) fn with_module<T>(module: &str, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Regista a assinatura de `body` se tiver alguma anotação verificável.
+/// A assinatura de uma função, se tiver alguma anotação verificável. Fica na closure dela.
 ///
 /// `ctx` dá os nomes de tipo do módulo; só se pede se houver alguma anotação (num env
 /// preguiçoso, calculá-los custa uma entrada por tipo do programa).
-pub(crate) fn register_sig<C: std::ops::Deref<Target = NameCtx>>(
+pub(crate) fn sig_for<C: std::ops::Deref<Target = NameCtx>>(
     fn_name: &str,
     params: &[ayize_parser::ast::Param],
     ret: Option<&Type>,
-    body: &std::sync::Arc<Block>,
     ctx: impl FnOnce() -> C,
-) {
+) -> Option<Rc<Sig>> {
     if ret.is_none() && params.iter().all(|p| p.ty.is_none()) {
-        return;
+        return None;
     }
     let ctx = ctx();
-    let checks: Vec<(String, Check)> = params
+    let checks: Vec<(ayize_parser::name::Name, Check)> = params
         .iter()
-        .filter_map(|p| ctx.resolve_opt(p.ty.as_ref()).map(|c| (p.name.clone(), c)))
+        .filter_map(|p| ctx.resolve_opt(p.ty.as_ref()).map(|c| (p.name, c)))
         .collect();
     let ret = ctx.resolve_opt(ret);
     if checks.is_empty() && ret.is_none() {
-        return;
+        return None;
     }
-    let sig = Sig { fn_name: Rc::from(fn_name), params: checks, ret, _body: body.clone() };
-    task_ctx::with(|t| t.sigs.borrow_mut().insert(std::sync::Arc::as_ptr(body) as usize, Rc::new(sig)));
+    Some(Rc::new(Sig { fn_name: Rc::from(fn_name), params: checks, ret }))
 }
 
 /// Pré-resolve as anotações dos `let` de um corpo de função/método (incl. blocos
 /// aninhados, `if`/`match` em expressão, `select`). Os corpos de lambda ficam de fora:
-/// são clonados a cada avaliação (endereços novos) e resolvem-se no momento (ver
-/// [`let_check`]).
+/// resolvem-se no momento (ver [`let_check`]).
 ///
-/// `ctx` como em [`register_sig`]: só se pede se o corpo tiver algum `let` anotado.
+/// `ctx` como em [`sig_for`]: só se pede se o corpo tiver algum `let` anotado.
 pub(crate) fn register_lets<C: std::ops::Deref<Target = NameCtx>>(
     body: &std::sync::Arc<Block>,
     ctx: impl FnOnce() -> C,
@@ -667,17 +661,6 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
             w(input);
         }
     }
-}
-
-pub(crate) fn sig_of(body: &std::sync::Arc<Block>) -> Option<Rc<Sig>> {
-    task_ctx::with(|t| {
-        let s = t.sigs.borrow();
-        if s.is_empty() {
-            None
-        } else {
-            s.get(&(std::sync::Arc::as_ptr(body) as usize)).cloned()
-        }
-    })
 }
 
 pub(crate) fn register_type(qualified: String, info: TypeInfo) {

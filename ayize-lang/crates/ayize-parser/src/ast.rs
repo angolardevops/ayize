@@ -1,5 +1,6 @@
 //! A árvore de sintaxe abstracta (AST) da Ayize.
 
+use crate::name::Name;
 use ayize_lexer::Span;
 use std::sync::Arc;
 
@@ -152,7 +153,7 @@ pub enum Expr {
         inclusive: bool,
     },
     /// Um identificador, com o span (bytes) do token na fonte (`0..0` = sintético).
-    Ident(String, Span),
+    Ident(Name, Span),
     Unary {
         op: UnOp,
         expr: Box<Expr>,
@@ -168,9 +169,12 @@ pub enum Expr {
     },
     /// Função anónima (closure): `fn(params) { ... }` ou `fn(params) => expr`. Captura o
     /// ambiente onde é definida. A forma `=> expr` é açúcar para `{ return expr }`.
+    ///
+    /// Partilhados (`Arc`), como o [`Function::body`]: avaliar a expressão cria uma closure, e copiar o
+    /// corpo de cada vez pagava a árvore inteira.
     Lambda {
-        params: Vec<String>,
-        body: Block,
+        params: Arc<[Name]>,
+        body: Arc<Block>,
     },
     Index {
         base: Box<Expr>,
@@ -185,7 +189,7 @@ pub enum Expr {
     /// cada `var` de `iter` (cujos elementos passam o `cond`, se presente).
     ListComp {
         expr: Box<Expr>,
-        var: String,
+        var: Name,
         iter: Box<Expr>,
         cond: Option<Box<Expr>>,
     },
@@ -336,7 +340,7 @@ pub enum UnOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Let {
-        name: String,
+        name: Name,
         /// Span (bytes) do token do nome na fonte (`0..0` = sintético). É o
         /// alvo dos diagnósticos de declaração (E0431/E0434/W0009): o caret
         /// aponta ao identificador, não ao statement inteiro.
@@ -348,11 +352,11 @@ pub enum Stmt {
     /// `let (a, b, ...) = expr` — desempacota um tuplo/lista nas variáveis nomeadas.
     /// O número de nomes tem de bater com o tamanho do valor (verificado em runtime).
     LetTuple {
-        names: Vec<String>,
+        names: Vec<Name>,
         value: Expr,
     },
     Assign {
-        name: String,
+        name: Name,
         value: Expr,
     },
     /// `alvo op= valor` — atribuição composta (`x += 1`, `a[i] -= 2`, `p.x *= 3`).
@@ -388,7 +392,7 @@ pub enum Stmt {
     /// opcional (`?T`): o `then_block` corre com `nome` ligado ao valor interno só
     /// quando `expr` não é `nil`. É a ÚNICA forma de usar um opcional (não há null solto).
     IfLet {
-        name: String,
+        name: Name,
         expr: Expr,
         then_block: Block,
         else_block: Option<Block>,
@@ -396,7 +400,7 @@ pub enum Stmt {
     /// `for x in it { ... }` ou `for (a, b) in it { ... }` (destructuring de tuplos/pares;
     /// iterar um mapa dá pares `(chave, valor)`).
     For {
-        vars: Vec<String>,
+        vars: Vec<Name>,
         iter: Expr,
         body: Block,
     },
@@ -446,7 +450,7 @@ pub struct SelectCase {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectOp {
     /// `case v = <- c:` (liga `v`) ou `case <- c:` (descarta).
-    Recv { var: Option<String>, chan: Expr },
+    Recv { var: Option<Name>, chan: Expr },
     /// `case c <- x:`.
     Send { chan: Expr, value: Expr },
 }
@@ -467,7 +471,7 @@ pub enum Pattern {
     /// `_` — casa com qualquer valor, sem ligar nada.
     Wildcard,
     /// Um nome — casa com qualquer valor e **liga-o** a esse nome no corpo do braço.
-    Binding(String),
+    Binding(Name),
     /// Padrão de construtor: `Ok(x)`, `Err(e)`, ou uma variante de `enum`
     /// (`Circle(r)`, `Empty`). Casa pela identidade do construtor e liga os campos.
     Ctor(String, Vec<Pattern>),
@@ -520,7 +524,7 @@ pub struct TypeParam {
 /// Um parâmetro de função (nome + tipo opcional).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
-    pub name: String,
+    pub name: Name,
     /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
     pub name_span: Span,
     pub ty: Option<Type>,

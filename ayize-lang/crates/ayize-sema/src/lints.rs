@@ -201,7 +201,7 @@ fn returns_result(f: &Function) -> bool {
 
 fn lint_function(f: &Function, result_fns: &HashSet<&str>, out: &mut Vec<Diagnostic>) {
     // W0004 precisa do contexto de escopos: começamos com os parâmetros visíveis.
-    let mut scopes: Vec<HashSet<String>> = vec![f.params.iter().map(|p| p.name.clone()).collect()];
+    let mut scopes: Vec<HashSet<String>> = vec![f.params.iter().map(|p| p.name.to_string()).collect()];
     lint_block(&f.body, &mut scopes, result_fns, out);
     // W0002 — código inalcançável (após `return`/`break`/`continue`).
     crate::deadcode::check_dead_code(&f.body, out);
@@ -924,7 +924,7 @@ fn first_duplicate<'a>(items: &[&'a Expr]) -> Option<&'a Expr> {
 
 fn render(e: &Expr) -> String {
     match e {
-        Expr::Ident(n, _) => n.clone(),
+        Expr::Ident(n, _) => n.to_string(),
         Expr::Int(i) => i.to_string(),
         Expr::Bool(b) => b.to_string(),
         Expr::Str(s) => format!("\"{s}\""),

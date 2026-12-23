@@ -1,6 +1,8 @@
 //! Environment: cadeia de escopos partilhados e mutáveis (`Rc<RefCell<…>>`).
 
 use crate::value::Value;
+use ayize_parser::name::Name;
+use smallvec::SmallVec;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -8,8 +10,72 @@ use std::sync::Arc;
 
 pub type Env = Rc<RefCell<Scope>>;
 
+/// Quantas variáveis cabem no escopo sem alocar. A maioria das funções e dos blocos tem menos.
+const INLINE_VARS: usize = 4;
+
+/// A partir de quantas variáveis um escopo local passa a mapa: percorrer a lista deixa de compensar (com
+/// 300 variáveis numa função, um ciclo ficava 1,5 vezes mais lento do que com o mapa).
+const MANY_VARS: usize = 32;
+
+/// As variáveis de um escopo.
+///
+/// PORQUÊ duas formas: um escopo local tem poucas variáveis e nasce em cada chamada e em cada volta de um
+/// ciclo. Uma lista com comparação de ponteiros ([`Name`]) é mais rápida do que um `HashMap`, e não aloca
+/// (LE-016: metade do tempo do `fib` ia para isto). O mapa serve um local com muitas variáveis
+/// ([`MANY_VARS`]) e o global, que tem uma entrada por função do programa e
+/// também se procura por texto feito na hora (`Tipo#metodo`).
+enum Vars {
+    Local(SmallVec<[(Name, Value); INLINE_VARS]>),
+    Map(VarMap),
+}
+
+type VarMap = HashMap<String, Value, std::hash::BuildHasherDefault<NameHasher>>;
+
+/// Hasher dos nomes: o SipHash da std é caro, e aqui não há entrada hostil (os nomes são os do
+/// próprio programa).
+#[derive(Default)]
+struct NameHasher(u64);
+
+impl std::hash::Hasher for NameHasher {
+    fn finish(&self) -> u64 {
+        // O `HashMap` usa os bits altos e os baixos: espalha os altos para baixo.
+        self.0 ^ (self.0 >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(w)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+}
+
+impl Vars {
+    #[inline]
+    fn get(&self, name: Name) -> Option<&Value> {
+        match self {
+            // Do fim para o princípio: num ciclo, o que se usa mais é o que se declarou por último.
+            Vars::Local(v) => v.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v),
+            Vars::Map(m) => m.get(name.as_str()),
+        }
+    }
+    #[inline]
+    fn get_mut(&mut self, name: Name) -> Option<&mut Value> {
+        match self {
+            Vars::Local(v) => v.iter_mut().rev().find(|(n, _)| *n == name).map(|(_, v)| v),
+            Vars::Map(m) => m.get_mut(name.as_str()),
+        }
+    }
+    fn get_text(&self, name: &str) -> Option<&Value> {
+        match self {
+            Vars::Local(v) => v.iter().rev().find(|(n, _)| *n == *name).map(|(_, v)| v),
+            Vars::Map(m) => m.get(name),
+        }
+    }
+}
+
 pub struct Scope {
-    vars: HashMap<String, Value>,
+    vars: Vars,
     parent: Option<Env>,
     /// Só num env global preguiçoso: o programa cujos nomes ainda não foram todos
     /// construídos (ver [`global_lazy`]).
@@ -42,7 +108,7 @@ impl LazyGlobal {
 
 /// Cria o environment global (sem pai).
 pub fn global() -> Env {
-    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None, lazy: None }))
+    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: None }))
 }
 
 /// De quem é um env global preguiçoso (ver [`global_lazy`]).
@@ -78,7 +144,7 @@ pub(crate) fn global_lazy(prog: Arc<ayize_parser::ast::Program>, origin: Origin)
         checked: matches!(origin, Origin::Task),
         names: std::cell::OnceCell::new(),
     };
-    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None, lazy: Some(Rc::new(lazy)) }))
+    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: Some(Rc::new(lazy)) }))
 }
 
 /// Se `env` é um global preguiçoso (ver [`global_lazy`]).
@@ -107,7 +173,7 @@ fn lazy_import(env: &Env, name: &str) -> Option<Value> {
         }
         crate::modules::load_module(&imp.module)?
     };
-    env.borrow_mut().vars.insert(name.to_string(), value.clone());
+    env.borrow_mut().define(name, value.clone());
     Some(value)
 }
 
@@ -158,15 +224,75 @@ pub(crate) fn defers_import(env: &Env, module: &str, binding: &str) -> bool {
 /// Cria um environment filho (novo escopo).
 pub fn child(parent: &Env) -> Env {
     Rc::new(RefCell::new(Scope {
-        vars: HashMap::new(),
+        vars: Vars::Local(SmallVec::new()),
         parent: Some(parent.clone()),
         lazy: None,
     }))
 }
 
+/// O escopo de uma chamada, com os parâmetros já ligados aos argumentos (o mesmo número de cada).
+pub(crate) fn call_scope(parent: &Env, params: &[Name], args: Vec<Value>) -> Env {
+    Rc::new(RefCell::new(Scope {
+        vars: Vars::Local(params.iter().copied().zip(args).collect()),
+        parent: Some(parent.clone()),
+        lazy: None,
+    }))
+}
+
+/// O [`call_scope`] do avaliador: `arg(i)` avalia o argumento `i`, por ordem.
+#[inline]
+pub(crate) fn call_scope_with<E>(parent: &Env, params: &[Name], mut arg: impl FnMut(usize) -> Result<Value, E>) -> Result<Env, E> {
+    let mut vars = SmallVec::with_capacity(params.len());
+    for (i, p) in params.iter().enumerate() {
+        vars.push((*p, arg(i)?));
+    }
+    Ok(Rc::new(RefCell::new(Scope { vars: Vars::Local(vars), parent: Some(parent.clone()), lazy: None })))
+}
+
+/// Deixa `scope` (um filho de `parent`) como novo para a volta seguinte de um ciclo.
+///
+/// PORQUÊ: cada volta tem o seu escopo, porque uma closure criada no corpo captura as variáveis daquela
+/// volta. Se ninguém ficou com ele, nem o registo do colector (`Weak`), esvaziá-lo é o mesmo que o largar
+/// e criar outro, sem passar pelo alocador.
+pub(crate) fn recycle(scope: &mut Env, parent: &Env) {
+    match Rc::get_mut(scope) {
+        // `get_mut` só dá o valor se não houver outro `Rc` nem nenhum `Weak`.
+        Some(cell) => match &mut cell.get_mut().vars {
+            Vars::Local(v) => v.clear(),
+            Vars::Map(m) => m.clear(),
+        },
+        None => *scope = child(parent),
+    }
+}
+
 impl Scope {
     pub fn define(&mut self, name: &str, v: Value) {
-        self.vars.insert(name.to_string(), v);
+        match &mut self.vars {
+            Vars::Local(_) => self.bind(Name::new(name), v),
+            Vars::Map(m) => {
+                m.insert(name.to_string(), v);
+            }
+        }
+    }
+
+    /// O [`define`](Self::define) do avaliador, que já tem o nome internado.
+    #[inline]
+    pub(crate) fn bind(&mut self, name: Name, v: Value) {
+        if let Some(slot) = self.vars.get_mut(name) {
+            *slot = v; // `let x` outra vez no mesmo bloco
+            return;
+        }
+        match &mut self.vars {
+            Vars::Local(vars) if vars.len() >= MANY_VARS => {
+                let mut m: VarMap = vars.drain(..).map(|(n, v)| (n.to_string(), v)).collect();
+                m.insert(name.to_string(), v);
+                self.vars = Vars::Map(m);
+            }
+            Vars::Local(vars) => vars.push((name, v)),
+            Vars::Map(m) => {
+                m.insert(name.to_string(), v);
+            }
+        }
     }
 
     /// Esvazia o escopo e devolve os valores retirados (quem chama larga-os DEPOIS de
@@ -177,21 +303,27 @@ impl Scope {
     /// que termina esvazia o seu env global — e o de cada módulo importado — para
     /// partir esses ciclos (auditoria 2026-12: cada `spawn` vazava o env inteiro).
     pub fn clear(&mut self) -> Vec<Value> {
-        self.vars.drain().map(|(_, v)| v).collect()
+        match &mut self.vars {
+            Vars::Local(v) => v.drain(..).map(|(_, v)| v).collect(),
+            Vars::Map(m) => m.drain().map(|(_, v)| v).collect(),
+        }
     }
 
     /// Para o colector de ciclos (`gc`): visita os valores (`f`) e o pai (`p`) deste escopo.
     /// Devolve `false` no escopo global, que está vivo por definição e não se explora.
     pub(crate) fn gc_visit(&self, f: &mut dyn FnMut(&Value), p: &mut dyn FnMut(&Env)) -> bool {
         let Some(parent) = &self.parent else { return false };
-        self.vars.values().for_each(f);
+        match &self.vars {
+            Vars::Local(v) => v.iter().for_each(|(_, v)| f(v)),
+            Vars::Map(m) => m.values().for_each(f),
+        }
         p(parent);
         true
     }
 
     /// Para o colector de ciclos: esvazia o escopo (variáveis e pai) de um ciclo recolhido.
-    pub(crate) fn gc_take(&mut self) -> (HashMap<String, Value>, Option<Env>) {
-        (std::mem::take(&mut self.vars), self.parent.take())
+    pub(crate) fn gc_take(&mut self) -> (Vec<Value>, Option<Env>) {
+        (self.clear(), self.parent.take())
     }
 }
 
@@ -207,11 +339,14 @@ pub fn locals(env: &Env) -> Vec<(String, Value)> {
         if scope.parent.is_none() {
             break; // o global: funções de topo, imports e builtins
         }
-        let mut vars: Vec<(&String, &Value)> = scope.vars.iter().collect();
+        let mut vars: Vec<(&str, &Value)> = match &scope.vars {
+            Vars::Local(v) => v.iter().map(|(n, v)| (n.as_str(), v)).collect(),
+            Vars::Map(m) => m.iter().map(|(n, v)| (n.as_str(), v)).collect(),
+        };
         vars.sort_by(|a, b| a.0.cmp(b.0));
         for (k, v) in vars {
-            if seen.insert(k.clone()) {
-                out.push((k.clone(), v.clone()));
+            if seen.insert(k.to_string()) {
+                out.push((k.to_string(), v.clone()));
             }
         }
         cur = scope.parent.clone();
@@ -219,10 +354,25 @@ pub fn locals(env: &Env) -> Vec<(String, Value)> {
     out
 }
 
+/// O [`lookup`] do avaliador, que já tem o nome internado.
+pub(crate) fn get(env: &Env, name: Name) -> Option<Value> {
+    let scope = env.borrow();
+    if let Some(v) = scope.vars.get(name) {
+        return Some(v.clone());
+    }
+    match &scope.parent {
+        Some(p) => get(p, name),
+        None => {
+            drop(scope);
+            crate::builtin(&name).or_else(|| lazy_import(env, &name))
+        }
+    }
+}
+
 /// Procura um nome subindo a cadeia de environments.
 pub fn lookup(env: &Env, name: &str) -> Option<Value> {
     let scope = env.borrow();
-    if let Some(v) = scope.vars.get(name) {
+    if let Some(v) = scope.vars.get_text(name) {
         return Some(v.clone());
     }
     match &scope.parent {
@@ -238,25 +388,86 @@ pub fn lookup(env: &Env, name: &str) -> Option<Value> {
 
 /// Atribui a um nome JÁ existente (procura o escopo onde foi declarado).
 /// Devolve `false` se o nome não existir em lado nenhum.
-pub fn assign(env: &Env, name: &str, v: Value) -> bool {
-    if env.borrow().vars.contains_key(name) {
+pub fn assign(env: &Env, name: Name, v: Value) -> bool {
+    let mut scope = env.borrow_mut();
+    if let Some(slot) = scope.vars.get_mut(name) {
         let track = crate::gc::tracks(&v); // `x = <contentor>` pode fechar um ciclo
-        env.borrow_mut().vars.insert(name.to_string(), v);
+        let old = std::mem::replace(slot, v);
+        // Solta o empréstimo antes de largar o valor antigo: o fim dele pode correr código que lê o escopo.
+        drop(scope);
+        drop(old);
         if track {
             crate::gc::note_env(env);
         }
         return true;
     }
-    let parent = env.borrow().parent.clone();
-    match parent {
-        Some(p) => assign(&p, name, v),
+    // Só se lê a partir daqui: um escopo de fora não precisa do empréstimo para escrita deste.
+    drop(scope);
+    let scope = env.borrow();
+    match &scope.parent {
+        Some(p) => assign(p, name, v),
         // `print = …` sem `let` substituía o builtin no global; continua a substituir
         // (sombreia-o no global, que é onde ele estava).
         // O mesmo para um import ainda por construir: `time = …` substitui o módulo.
-        None if crate::builtin(name).is_some() || lazy_import(env, name).is_some() => {
-            env.borrow_mut().vars.insert(name.to_string(), v);
-            true
+        None => {
+            drop(scope);
+            let known = crate::builtin(&name).is_some() || lazy_import(env, &name).is_some();
+            if known {
+                env.borrow_mut().define(&name, v);
+            }
+            known
         }
-        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn int(v: Option<Value>) -> Option<i64> {
+        match v {
+            Some(Value::Int(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn um_escopo_com_muitas_variaveis_passa_a_mapa_sem_perder_nenhuma() {
+        let g = global();
+        let e = child(&g);
+        let names: Vec<Name> = (0..3 * MANY_VARS).map(|i| Name::new(&format!("v{i}"))).collect();
+        for (i, n) in names.iter().enumerate() {
+            e.borrow_mut().bind(*n, Value::Int(i as i64));
+            e.borrow_mut().bind(names[0], Value::Int(-(i as i64))); // redefinir não acrescenta
+        }
+        assert!(matches!(e.borrow().vars, Vars::Map(_)));
+        assert!(assign(&e, names[5], Value::Int(500)));
+        assert_eq!(int(get(&e, names[0])), Some(1 - 3 * MANY_VARS as i64));
+        assert_eq!(int(get(&e, names[5])), Some(500));
+        assert_eq!(int(lookup(&e, "v40")), Some(40));
+        assert_eq!(locals(&e).len(), names.len());
+        assert_eq!(e.borrow_mut().clear().len(), names.len());
+    }
+
+    #[test]
+    fn so_se_reutiliza_um_escopo_que_ninguem_guardou() {
+        let g = global();
+        let x = Name::new("x");
+        let mut e = child(&g);
+        e.borrow_mut().bind(x, Value::Int(1));
+        let p = Rc::as_ptr(&e);
+        recycle(&mut e, &g);
+        assert_eq!(Rc::as_ptr(&e), p, "ninguém o tinha: é o mesmo");
+        assert!(get(&e, x).is_none(), "a volta seguinte começa vazia");
+
+        e.borrow_mut().bind(x, Value::Int(2));
+        let guardado = e.clone(); // uma closure do corpo
+        recycle(&mut e, &g);
+        assert!(get(&e, x).is_none());
+        assert_eq!(int(get(&guardado, x)), Some(2));
+
+        let fraco = Rc::downgrade(&e); // o registo do colector
+        recycle(&mut e, &g);
+        assert!(fraco.upgrade().is_none(), "o colector não pode ver outra volta no mesmo escopo");
     }
 }

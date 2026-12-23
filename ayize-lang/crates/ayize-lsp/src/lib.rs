@@ -159,7 +159,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
     use ayize_parser::ast::Expr;
     match e {
         Expr::Ident(n, _) => {
-            out.insert(n.clone());
+            out.insert(n.to_string());
         }
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             collect_uses_expr(model, out);
@@ -187,7 +187,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
             }
         }
         Expr::Lambda { body, .. } => {
-            for s in body {
+            for s in body.iter() {
                 collect_uses_stmt(&s.node, out);
             }
         }
@@ -260,7 +260,7 @@ fn collect_uses_stmt(s: &ayize_parser::ast::Stmt, out: &mut std::collections::Ha
     match s {
         Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => collect_uses_expr(value, out),
         Stmt::Assign { name, value } => {
-            out.insert(name.clone());
+            out.insert(name.to_string());
             collect_uses_expr(value, out);
         }
         Stmt::SetField { object, value, .. } => {
@@ -527,9 +527,9 @@ fn collect_unused_let_locs(
     use ayize_parser::ast::Stmt;
     for s in body {
         if let Stmt::Let { name, .. } = &s.node {
-            if unused.contains(name) && !name.starts_with('_') {
+            if unused.contains(name.as_str()) && !name.starts_with('_') {
                 if let Some(pos) = name_pos_on_line(src, s.line as usize, name) {
-                    out.push((name.clone(), pos));
+                    out.push((name.to_string(), pos));
                 }
             }
         }

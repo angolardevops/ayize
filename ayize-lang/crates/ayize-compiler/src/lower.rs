@@ -103,6 +103,11 @@ fn param_ty(struct_idx: &HashMap<String, u32>, p: &Param) -> Ty {
 //  Análise de variáveis livres (capturas) de uma lambda — AEP-0019 Fase 4.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Os nomes do AST como texto: o lowering também inventa nomes, que não vale a pena internar.
+fn texts(names: &[ayize_parser::name::Name]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
 /// Coleta as variáveis LIVRES de uma lambda `fn(params) body`: identificadores usados no corpo
 /// que NÃO são parâmetros da lambda nem locais declarados dentro dela (e que não são funções de
 /// topo/builtins/variantes de enum — esses resolvem-se globalmente, não capturam). A ordem do
@@ -135,12 +140,12 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
     match s {
         Stmt::Let { name, value, .. } => {
             free_in_expr(value, bound, out);
-            bound.push(name.clone());
+            bound.push(name.to_string());
         }
         Stmt::LetTuple { names, value } => {
             free_in_expr(value, bound, out);
             for n in names {
-                bound.push(n.clone());
+                bound.push(n.to_string());
             }
         }
         Stmt::Assign { name, value } => {
@@ -180,7 +185,7 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
         Stmt::IfLet { name, expr, then_block, else_block } => {
             free_in_expr(expr, bound, out);
             let mark = bound.len();
-            bound.push(name.clone());
+            bound.push(name.to_string());
             free_in_block(then_block, bound, out);
             bound.truncate(mark);
             if let Some(eb) = else_block {
@@ -191,7 +196,7 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
             free_in_expr(iter, bound, out);
             let mark = bound.len();
             for v in vars {
-                bound.push(v.clone());
+                bound.push(v.to_string());
             }
             free_in_block(body, bound, out);
             bound.truncate(mark);
@@ -221,7 +226,7 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
                         free_in_expr(chan, bound, out);
                         let mark = bound.len();
                         if let Some(v) = var {
-                            bound.push(v.clone());
+                            bound.push(v.to_string());
                         }
                         free_in_block(&c.body, bound, out);
                         bound.truncate(mark);
@@ -243,7 +248,7 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
 /// Acrescenta a `bound` os nomes que um padrão de `match` liga (variantes ligam os seus campos).
 fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
     match p {
-        Pattern::Binding(n) => bound.push(n.clone()),
+        Pattern::Binding(n) => bound.push(n.to_string()),
         Pattern::Ctor(_, fields) => {
             for f in fields {
                 pattern_bindings(f, bound);
@@ -272,8 +277,8 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
             // Lambda aninhada: os seus params são locais ao seu corpo; as suas variáveis livres
             // que não sejam locais a ESTA lambda também são livres aqui (capturas transitivas).
             let mark = bound.len();
-            for p in params {
-                bound.push(p.clone());
+            for p in params.iter() {
+                bound.push(p.to_string());
             }
             free_in_block(body, bound, out);
             bound.truncate(mark);
@@ -290,7 +295,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
         Expr::ListComp { expr, var, iter, cond } => {
             free_in_expr(iter, bound, out);
             let mark = bound.len();
-            bound.push(var.clone());
+            bound.push(var.to_string());
             free_in_expr(expr, bound, out);
             if let Some(c) = cond {
                 free_in_expr(c, bound, out);
@@ -378,7 +383,7 @@ fn field_mutated_names_in_block(block: &Block, out: &mut std::collections::HashS
 fn field_mutated_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
     match s {
         Stmt::SetField { object: Expr::Ident(n, _), .. } => {
-            out.insert(n.clone());
+            out.insert(n.to_string());
         }
         Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
             field_mutated_names_in_block(then_block, out);
@@ -405,7 +410,7 @@ fn field_mutated_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<Str
 fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
     match s {
         Stmt::Assign { name, value } => {
-            out.insert(name.clone());
+            out.insert(name.to_string());
             assigned_names_in_expr(value, out);
         }
         Stmt::Let { value, .. }
@@ -427,7 +432,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
         Stmt::CompoundAssign { target, value, .. } => {
             match target {
                 Expr::Ident(name, _) => {
-                    out.insert(name.clone());
+                    out.insert(name.to_string());
                 }
                 _ => assigned_names_in_expr(target, out),
             }
@@ -715,10 +720,10 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     // argumentos nomeados (`f(valor: 5, de: "Rui")`) como o interpretador os liga.
     let mut params: HashMap<String, Vec<String>> = HashMap::new();
     for f in &prog.functions {
-        params.insert(f.name.clone(), f.params.iter().map(|p| p.name.clone()).collect());
+        params.insert(f.name.clone(), f.params.iter().map(|p| p.name.to_string()).collect());
     }
     for (name, m, _) in &methods {
-        params.insert(name.clone(), m.params.iter().map(|p| p.name.clone()).collect());
+        params.insert(name.clone(), m.params.iter().map(|p| p.name.to_string()).collect());
     }
     let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params, table, divergences: Vec::new() });
     for f in &prog.functions {
@@ -1228,8 +1233,8 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             };
             let desugared = match target {
                 Expr::Ident(name, sp) => Stmt::Assign {
-                    name: name.clone(),
-                    value: bin(Expr::Ident(name.clone(), sp.clone())),
+                    name: *name,
+                    value: bin(Expr::Ident(*name, sp.clone())),
                 },
                 Expr::Field { base, name } => Stmt::SetField {
                     object: (**base).clone(),
@@ -1482,7 +1487,7 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             }
             true
         }
-        Stmt::For { vars, iter, body } => lower_for(ctx, vars, iter, body),
+        Stmt::For { vars, iter, body } => lower_for(ctx, &texts(vars), iter, body),
         Stmt::Match { scrutinee, arms } => lower_match(ctx, scrutinee, arms),
         Stmt::SetIndex { base, index, value } => {
             // `xs[i] = v` (AEP-0019 Fase 4): atribuição indexada numa lista escalar mutável
@@ -2930,7 +2935,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
         Expr::Interp(parts) => lower_interp(ctx, parts),
         // closure `fn(x) => ...` → lambda içada + `ClosureNew` (AEP-0019 Fase 4).
-        Expr::Lambda { params, body } => lower_lambda(ctx, params, body),
+        Expr::Lambda { params, body } => lower_lambda(ctx, &texts(params), body),
         // listas, sets, maps, ranges soltos, if-expr, ?, etc. → fora desta fatia
         // (fallback ao interpretador).
         _ => ctx.poison(),
@@ -3624,7 +3629,7 @@ fn named_call_args(ctx: &Ctx, callee: &Expr, args: &[CallArg]) -> Option<Vec<Exp
     let acc = ctx.lifted.borrow();
     let params: &[String] = match callee {
         // função de topo, não sombreada por um local (uma closure guardada num `let`).
-        Expr::Ident(n, _) if ctx.lookup(n).is_none() => acc.params.get(n)?,
+        Expr::Ident(n, _) if ctx.lookup(n).is_none() => acc.params.get(n.as_str())?,
         // método sobre um local de tipo struct conhecido: o `self` não é um argumento.
         Expr::Field { base, name } => {
             let Expr::Ident(b, _) = base.as_ref() else { return None };
@@ -3679,7 +3684,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             "is_ok" | "is_err" if args.len() == 1 => {
                 return lower_result_is_ok(ctx, &args[0], n == "is_err");
             }
-            "len" if args.len() == 1 && ctx.lookup(n).is_none() && !ctx.prog.func_idx.contains_key(n) => {
+            "len" if args.len() == 1 && ctx.lookup(n).is_none() && !ctx.prog.func_idx.contains_key(n.as_str()) => {
                 return lower_len(ctx, &args[0]);
             }
             "unwrap_or" if args.len() == 2 => {
@@ -3710,7 +3715,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     }
 
     let (fname, self_val): (String, Option<MVal>) = match callee {
-        Expr::Ident(n, _) => (n.clone(), None),
+        Expr::Ident(n, _) => (n.to_string(), None),
         Expr::Field { base, name } => {
             // Chamada à stdlib VALOR-PURA: `math.sqrt(x)`, `json.parse(s)` — onde `base` é um módulo
             // IMPORTADO (não um local shadow) e `(module, func)` está na allow-list (AEP-0022 Fase 1).
