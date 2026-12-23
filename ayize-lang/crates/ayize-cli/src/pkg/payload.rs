@@ -167,35 +167,50 @@ fn make_executable(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Se `bytes` termina num trailer válido, devolve `(offset_do_payload, payload_len)`.
-fn detect_in_bytes(bytes: &[u8]) -> Option<(usize, usize)> {
-    if bytes.len() < TRAILER_LEN {
+/// Se `trail` (os últimos bytes de um ficheiro com `file_len`) é um trailer válido, devolve
+/// `(offset_do_payload, payload_len)`.
+fn payload_range(trail: &[u8], file_len: u64) -> Option<(u64, u64)> {
+    if trail.len() != TRAILER_LEN || &trail[0..8] != MAGIC {
         return None;
     }
-    let trail = &bytes[bytes.len() - TRAILER_LEN..];
-    if &trail[0..8] != MAGIC {
-        return None;
-    }
-    let payload_len = u64::from_le_bytes(trail[8..16].try_into().ok()?) as usize;
+    let payload_len = u64::from_le_bytes(trail[8..16].try_into().ok()?);
     let version = u64::from_le_bytes(trail[16..24].try_into().ok()?);
     if version != FORMAT_VERSION {
         return None;
     }
-    let total = TRAILER_LEN + payload_len;
-    if total > bytes.len() {
-        return None;
-    }
-    let payload_start = bytes.len() - total;
-    Some((payload_start, payload_len))
+    let start = file_len.checked_sub(payload_len.checked_add(TRAILER_LEN as u64)?)?;
+    Some((start, payload_len))
 }
 
-/// Lê o ficheiro do executável em execução (`current_exe`); se tiver um payload
-/// anexado, devolve-o. `None` = é o runtime normal (sem payload).
+/// Se `bytes` termina num trailer válido, devolve `(offset_do_payload, payload_len)`.
+fn detect_in_bytes(bytes: &[u8]) -> Option<(usize, usize)> {
+    let trail = &bytes[bytes.len().checked_sub(TRAILER_LEN)?..];
+    let (start, len) = payload_range(trail, bytes.len() as u64)?;
+    Some((start as usize, len as usize))
+}
+
+/// O payload anexado ao executável em execução (`current_exe`). `None` = é o runtime normal (sem
+/// payload).
+///
+/// Lê só o fim do ficheiro. Corre em todos os arranques, e o executável tem dezenas de MB: lê-lo
+/// inteiro custava esse tempo e essa memória a cada `ayize run`, e bastava para passar um
+/// `AYIZE_MEMLIMIT` pequeno antes de o programa começar.
 pub fn detect_self() -> Option<Payload> {
-    let exe = std::env::current_exe().ok()?;
-    let bytes = std::fs::read(exe).ok()?;
-    let (start, len) = detect_in_bytes(&bytes)?;
-    Payload::deserialize(&bytes[start..start + len]).ok()
+    let mut exe = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    read_payload(&mut exe)
+}
+
+fn read_payload(f: &mut (impl std::io::Read + std::io::Seek)) -> Option<Payload> {
+    use std::io::SeekFrom;
+    let file_len = f.seek(SeekFrom::End(0)).ok()?;
+    let mut trail = [0u8; TRAILER_LEN];
+    f.seek(SeekFrom::Start(file_len.checked_sub(TRAILER_LEN as u64)?)).ok()?;
+    f.read_exact(&mut trail).ok()?;
+    let (start, len) = payload_range(&trail, file_len)?;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = vec![0u8; usize::try_from(len).ok()?];
+    f.read_exact(&mut bytes).ok()?;
+    Payload::deserialize(&bytes).ok()
 }
 
 #[cfg(test)]
@@ -242,6 +257,18 @@ mod tests {
         assert_eq!(back.entry.data, p.entry.data);
         // sem trailer → None
         assert!(detect_in_bytes(b"just a normal binary").is_none());
+        assert!(detect_in_bytes(b"curto").is_none());
+        // ler só o fim do ficheiro dá o mesmo
+        let read = |b: &[u8]| read_payload(&mut std::io::Cursor::new(b.to_vec()));
+        assert_eq!(read(&bin).unwrap(), p);
+        assert!(read(b"just a normal binary, long enough").is_none());
+        assert!(read(b"").is_none());
+        // um tamanho impossível no trailer não é um payload
+        for len in [bin.len(), usize::MAX] {
+            let mut bad = b"FAKE".to_vec();
+            bad.extend_from_slice(&trailer(len));
+            assert!(detect_in_bytes(&bad).is_none() && read(&bad).is_none());
+        }
     }
 
     #[test]

@@ -68,3 +68,12 @@ fn um_limite_invalido_nao_se_ignora() {
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(text(&out.stderr).contains("invalid AYIZE_MEMLIMIT"), "{}", text(&out.stderr));
 }
+
+/// O arranque não carrega o executável (dezenas de MB) para ver se traz um programa embutido: um
+/// limite menor do que ele tem de chegar para um programa pequeno.
+#[test]
+fn o_arranque_gasta_pouca_memoria() {
+    let out = run("start", None, "import runtime\nfn main() { print(runtime.stats()[\"peak_bytes\"]) }\n");
+    let peak: u64 = text(&out.stdout).trim().parse().expect("um inteiro");
+    assert!(peak < 8 << 20, "pico de {peak} bytes num programa vazio");
+}
