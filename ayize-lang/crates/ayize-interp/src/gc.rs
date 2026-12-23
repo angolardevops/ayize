@@ -718,6 +718,9 @@ pub fn collect() -> usize {
     TOTAL_RUNS.fetch_add(1, Ordering::Relaxed);
     TOTAL_FREED.fetch_add(freed as u64, Ordering::Relaxed);
     let ns = t0.elapsed().as_nanos() as u64;
+    if crate::trace::on() {
+        crate::trace::gc(crate::conc::scheduled_task(), ns, freed as u64);
+    }
     with_state(|g| {
         if g.pauses.len() < MAX_PAUSES {
             g.pauses.push(ns);

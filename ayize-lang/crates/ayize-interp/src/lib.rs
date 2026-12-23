@@ -19,6 +19,7 @@ pub mod profile;
 pub mod queue;
 pub mod sched;
 pub(crate) mod stats;
+pub mod trace;
 pub mod task_ctx;
 mod testrun;
 pub(crate) mod typing;

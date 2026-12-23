@@ -153,6 +153,19 @@ enum Wait {
     External,
 }
 
+impl Wait {
+    /// O nome da espera no traço (`trace`).
+    fn reason(&self) -> &'static str {
+        match self {
+            Wait::None => "yield",
+            Wait::Recv(_) => "chan.recv",
+            Wait::Send(_) | Wait::Rendezvous(_) => "chan.send",
+            Wait::Select(_) => "select",
+            Wait::External => "external",
+        }
+    }
+}
+
 /// Sentinela para "ninguém detém o token": todas as tarefas estão terminadas ou
 /// bloqueadas em recursos externos — a primeira a voltar de [`Wait::External`]
 /// agarra o token em [`Scheduler::end_external_wait`].
@@ -1371,6 +1384,7 @@ impl Scheduler {
     }
 
     fn finish(&self, me: usize) {
+        crate::trace::ended(me);
         let mut g = self.lock();
         g.remove(me);
         if g.shutdown {
@@ -1529,6 +1543,7 @@ impl Scheduler {
         drop(g);
         drop(crate::task_ctx::install(saved));
         crate::profile::resume();
+        crate::trace::run(me);
         out
     }
 
@@ -1547,12 +1562,16 @@ impl Scheduler {
         // O `Yielder` lê-se ANTES de o estado sair da thread (viaja nele).
         let yielder = crate::task_ctx::yielder();
         crate::profile::flush();
+        if crate::trace::on() {
+            crate::trace::park(me, g.tasks.get(&me).map_or("yield", Wait::reason));
+        }
         let g = if yielder != 0 {
             self.park_green(g, me, yielder)
         } else {
             self.park_thread(g, me)
         };
         crate::profile::resume();
+        crate::trace::run(me);
         g
     }
 
