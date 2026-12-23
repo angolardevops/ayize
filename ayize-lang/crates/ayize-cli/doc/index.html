@@ -295,6 +295,11 @@ cat perfil.folded
 # main;carrega 12
 # main;processa;parse 219
 ayize run --profile=antes.folded --profile-hz=500 app.az   # outro nome, mais amostras (1 a 1000 por segundo)</code></pre>
+<p>Com <code>--profile-format=pprof</code>, escreve <code>perfil.pb</code>, que o <code>go tool pprof</code>
+lê. Tem as mesmas funções e o mesmo tempo, sem os números das linhas:</p>
+<pre><code class="shell">ayize run --profile --profile-format=pprof app.az
+go tool pprof -top perfil.pb            # as funções, por tempo
+go tool pprof -http=:8080 perfil.pb     # grafo e flame graph no browser</code></pre>
 <p>Só conta o tempo em que uma tarefa <strong>corre</strong>: o que passa parada num canal, num
 <code>sleep</code> ou em I/O não aparece. Uma chamada nativa (<code>sort</code>, <code>@</code>) conta para a função que a
 faz. As tarefas <code>spawn</code> da mesma função somam-se na mesma pilha, que começa no nome dela, e os
