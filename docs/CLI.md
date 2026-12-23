@@ -137,6 +137,9 @@ Arguments:
 Options:
       --jit   Tenta o backend compilado (JIT LLVM) para o subset numérico; cai no
               interpretador se o programa estiver fora do subset. (Requer build `--features jit`.)
+      --profile[=<SAIDA>]  Mede onde o programa gasta o tempo e escreve as pilhas no formato
+                           folded stacks (omissão: perfil.folded)
+      --profile-hz <HZ>    Amostras por segundo do `--profile` (omissão: 100, de 1 a 1000)
   -h, --help  Print help
 ```
 
@@ -163,6 +166,21 @@ $ ayize run --jit fib.az
 [jit: binário sem suporte JIT (rebuild com `--features jit`) — a interpretar]
 55
 ```
+
+**`--profile`** escreve um perfil por amostragem das funções `.az`, uma linha por pilha, que o
+`flamegraph.pl`, o `inferno-flamegraph` e o [speedscope](https://www.speedscope.app) abrem:
+
+```console
+$ ayize run --profile app.az
+profile: 231 samples at 100 Hz → perfil.folded
+$ cat perfil.folded
+main;carrega 12
+main;processa;parse 219
+```
+
+Conta o tempo em que cada tarefa corre, não o que passa parada (canais, `sleep`, I/O). O ficheiro é
+criado antes de o programa começar e escrito no fim, também depois de um erro ou de `os.exit`; um processo
+morto por um sinal não o escreve. Não se combina com `--jit`. Ver o [AEP-0033](aep/AEP-0033.md).
 
 ### `check`
 
