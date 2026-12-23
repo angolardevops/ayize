@@ -336,7 +336,7 @@ função e a linha onde parou:</p>
 <p>Os instantes <code>task.spawn</code> e <code>task.end</code> marcam o início e o fim das tarefas, com o erro
 das que falharam. Para marcares partes do teu programa, usa <a href="#trace-mod"><code>trace.span</code></a>.
 O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de fora. Não se junta ao
-<code>--jit</code>.</p>
+<code>--jit</code>. Um <code>task.guard</code> marca um erro que conteve.</p>
 
 <h2 id="first">Primeiro programa</h2>
 <p>A forma clássica: a execução começa em <code>fn main()</code>. <code>print</code> está sempre
@@ -920,6 +920,28 @@ esteja lá parada, e os <code>defer</code> correm. Um ciclo que não faz nada di
 meio é o resto do I/O (rede, ficheiros, <code>os.exec</code>) e uma computação nativa longa: a tarefa só pára
 depois de acabarem, e o scope espera por ela. Na rede, dá um prazo à operação com um
 <a href="#context"><code>Context</code></a>.</p>
+<p id="task-guard"><strong>Um erro que não acaba com a tarefa.</strong> Uma tarefa que guarda estado perde-o se
+tiver um erro de execução. <code>task.guard(fn() { … })</code> corre a função nessa mesma tarefa e devolve um
+<code>Err</code>:</p>
+<pre><code>import task
+
+fn main() {
+    let estado = {"n": 0}
+    for m in [1, 2, 4] {
+        let r = task.guard(fn() {
+            let n = estado["n"] + m
+            let r = 10 / (n - 3)
+            estado["n"] = n              // só muda depois de tudo ter corrido bem
+            return r
+        })
+        print(r.is_ok())                  // true, false (divisão por zero), true
+    }
+    print(estado["n"])                    // 5
+}</code></pre>
+<p>O resultado e o texto do erro são os do <code>t.wait()</code>. <strong>Nada é desfeito:</strong> o que a função
+mudou antes do erro fica mudado. Uma paragem (<code>t.cancel()</code>, ou o prazo de um
+<code>task.scope</code>) e um deadlock não são contidos. Serve para isolar um <em>bug</em>; para um erro que
+esperas, usa <code>Result</code> e <code>?</code>. Largar o resultado dá o aviso <code>W0008</code>.</p>
 <p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
 termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
@@ -2716,6 +2738,8 @@ fn main() {
 <h3 id="task-mod" class="mod-h">task <span class="badge util">util</span></h3>
 <table>
   <tr><th>Função</th><th>O que faz</th></tr>
+  <tr><td><code>task.guard(f)</code></td><td>chama <code>f()</code> nesta tarefa; um erro de execução dá
+  <code>Err(mensagem)</code> em vez de a terminar (<a href="#task-guard">exemplo</a>)</td></tr>
   <tr><td><code>task.scope(f, timeout: secs?)</code></td><td>chama <code>f(s)</code> e espera pelas tarefas de
   <code>s.spawn(g, args…)</code>; devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>
   (<a href="#task-scope">exemplo</a>)</td></tr>

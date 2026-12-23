@@ -35,12 +35,16 @@ use std::collections::HashSet;
 /// Corre todos os lints sobre um programa e devolve os avisos encontrados.
 pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
     let mut out = Vec::new();
+    // `task.guard`, com o nome que o import lhe deu: largar o `Err` dele cala um erro de execução.
+    let guards: Vec<String> =
+        prog.imports.iter().filter(|i| i.module == "task").map(|i| format!("{}.guard", i.binding)).collect();
     // Funções de topo do utilizador que devolvem `Result` (para o W0008).
     let result_fns: HashSet<&str> = prog
         .functions
         .iter()
         .filter(|f| returns_result(f))
         .map(|f| f.name.as_str())
+        .chain(guards.iter().map(String::as_str))
         .collect();
 
     for f in &prog.functions {
@@ -779,9 +783,20 @@ fn check_unreachable_arms(arms: &[ayize_parser::ast::MatchArm], out: &mut Vec<Di
 
 /// Em posição de statement, uma chamada directa a uma função do utilizador que
 /// devolve `Result` cujo valor é descartado → W0008. Conservador: só funções
-/// vistas como `-> Result` pela anotação (nunca stdlib, sem anotação).
+/// vistas como `-> Result` pela anotação. Da stdlib, só o `task.guard`, que existe para dar o erro.
 fn check_ignored_result(e: &Expr, result_fns: &HashSet<&str>, out: &mut Vec<Diagnostic>) {
     if let Expr::Call { callee, .. } = e {
+        if let Expr::Field { base, name } = callee.as_ref() {
+            if let (Expr::Ident(module, span), "guard") = (base.as_ref(), name.as_str()) {
+                if result_fns.contains(format!("{module}.guard").as_str()) {
+                    out.push(Diagnostic::warn_span(
+                        "W0008",
+                        format!("result of `{module}.guard()` is ignored — a contained error would go unnoticed; use `?` or `match` it"),
+                        span,
+                    ));
+                }
+            }
+        }
         if let Expr::Ident(name, _) = callee.as_ref() {
             if result_fns.contains(name.as_str()) {
                 out.push(Diagnostic::warn(
@@ -1237,6 +1252,16 @@ mod tests {
         // chamadas de stdlib (sem anotação vista) nunca disparam W0008.
         let d = codes("import io\nfn main() { io.write(\"/tmp/x\", \"y\")  return 0 }");
         assert!(!d.contains(&"W0008"), "stdlib é conservador: {d:?}");
+    }
+
+    #[test]
+    fn w0008_task_guard_ignorado() {
+        let n = |src: &str| codes(src).iter().filter(|c| **c == "W0008").count();
+        assert_eq!(n("import task\nfn main() { task.guard(fn() => 1) }"), 1);
+        assert_eq!(n("import task as t\nfn main() { while true { t.guard(fn() => 1) } }"), 1);
+        assert_eq!(n("import task\nfn main() { let r = task.guard(fn() => 1)  print(r)  task.guard(fn() => 1)? }"), 0);
+        // Outro `guard` qualquer não conta.
+        assert_eq!(n("fn main() { let task = {}  task.guard(1) }"), 0);
     }
 
     #[test]

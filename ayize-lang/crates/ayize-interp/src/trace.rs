@@ -42,6 +42,8 @@ enum Event {
     /// `end: None` enquanto está aberto.
     Span { tid: u64, start: u64, end: Option<u64>, name: String, attrs: Option<Json>, failed: bool },
     Gc { tid: u64, start: u64, end: u64, freed: u64 },
+    /// Um erro que um `task.guard` conteve: a tarefa continua.
+    Contained { tid: u64, ts: u64, error: String },
 }
 
 /// O que uma tarefa está a fazer agora.
@@ -167,6 +169,14 @@ pub(crate) fn gc(tid: Option<usize>, ns: u64, freed: u64) {
     with(|s| {
         let (tid, end) = (s.tid(tid), s.now());
         s.push(Event::Gc { tid, start: end.saturating_sub(ns), end, freed });
+    });
+}
+
+/// Um `task.guard` conteve este erro, e a tarefa continua.
+pub(crate) fn contained(tid: Option<usize>, message: &str) {
+    with(|s| {
+        let (tid, ts) = (s.tid(tid), s.now());
+        s.push(Event::Contained { tid, ts, error: message.to_string() });
     });
 }
 
@@ -342,6 +352,9 @@ impl Session {
             Event::Spawn { tid, ts, child } => {
                 let name = quoted(self.tasks.get(child).map_or("", String::as_str));
                 instant(tid, ts, "task.spawn", &format!("\"task\":{child},\"function\":{name}"))
+            }
+            Event::Contained { tid, ts, error } => {
+                instant(tid, ts, "task.guard", &format!("\"error\":{}", quoted(error)))
             }
             Event::End { tid, ts, error } => {
                 let args = match error {

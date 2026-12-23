@@ -1068,6 +1068,30 @@ pub(crate) fn task_scope(f: Value, timeout: Option<std::time::Duration>) -> Resu
     }
 }
 
+/// `task.guard(f)` (AEP-0042): corre `f()` nesta tarefa. Um erro de execução dá `Err(mensagem)`, com o
+/// texto que o `wait` dá, e a tarefa continua. O que `f` já tinha alterado fica alterado.
+///
+/// Um pânico do Rust não é um `Err` e não passa por aqui: segue até à fronteira da tarefa.
+pub(crate) fn task_guard(f: Value) -> Result<Value, String> {
+    let e = match crate::eval::call(f, Vec::new()) {
+        Ok(r @ Value::Result(..)) => return Ok(r),
+        Ok(v) => return Ok(Value::Result(true, Rc::new(v))),
+        // Um `?` fora de uma função: a chamada já o devolve como valor, mas se aqui chegar é um `Err`.
+        Err(crate::eval::Control::Propagate(v)) => return Ok(Value::Result(false, Rc::new(v))),
+        Err(e) => e,
+    };
+    // Esta tarefa foi mandada parar, ou o programa está em deadlock. Conter a paragem tornava o `cancel`
+    // ineficaz. Só o escalonador lança estes códigos: o resultado de OUTRA tarefa parada é um valor.
+    if matches!(Code::from_code(e.code()), Some(Code::E0586 | Code::E0587 | Code::E0576)) {
+        return Err(e.into_native());
+    }
+    let msg = e.into_message();
+    if crate::trace::on() {
+        crate::trace::contained(scheduled_task(), &msg);
+    }
+    Ok(Value::Result(false, Rc::new(Value::Str(Rc::new(msg)))))
+}
+
 /// `time.sleep`: larga o token enquanto dorme, e acorda se a tarefa for mandada parar.
 pub fn sleep(d: std::time::Duration) -> Result<(), String> {
     let ctx = if outside_token() { None } else { current_exec().map(|e| e.ctx.clone()) };
