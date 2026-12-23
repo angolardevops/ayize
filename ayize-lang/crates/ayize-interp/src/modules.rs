@@ -6610,11 +6610,10 @@ fn trace_span(args: &[Value]) -> Result<Value, String> {
             return Err(crate::codes::err(Code::E0531, format!("trace.span: `attrs` must be a map, got {}", crate::value::type_name(other))))
         }
     };
-    let started = crate::trace::span_start();
+    let span = crate::trace::span_start(crate::conc::scheduled_task(), name, attrs);
     let r = crate::eval::call(f.clone(), vec![]).map_err(|c| c.into_message());
-    if let Some(started) = started {
-        let failed = matches!(r, Err(_) | Ok(Value::Result(false, _)));
-        crate::trace::span_end(started, crate::conc::scheduled_task(), name, attrs, failed);
+    if let Some(span) = span {
+        crate::trace::span_end(span, matches!(r, Err(_) | Ok(Value::Result(false, _))));
     }
     r
 }

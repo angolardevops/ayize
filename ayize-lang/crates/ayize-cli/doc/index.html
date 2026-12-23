@@ -2887,7 +2887,8 @@ fn main() {
     print(total)      // 6
 }</code></pre>
 <p>Os spans aninham-se. Um span cuja função dá um erro ou devolve <code>Err</code> fica marcado com
-<code>failed</code>. Sem <code>--trace</code>, <code>trace.span</code> só chama a função.</p>
+<code>failed</code>; um que ainda esteja aberto quando o programa acaba (por um <code>os.exit</code>, ou numa
+tarefa abandonada), com <code>unfinished</code>. Sem <code>--trace</code>, <code>trace.span</code> só chama a função.</p>
 
 <h3 id="runtime" class="mod-h">runtime <span class="badge util">util</span></h3>
 <p>A memória da Ayize é libertada por contagem de referências: um valor acíclico desaparece no

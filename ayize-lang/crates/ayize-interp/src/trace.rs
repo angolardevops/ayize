@@ -25,7 +25,7 @@ use std::time::Instant;
 static ON: AtomicBool = AtomicBool::new(false);
 
 /// Quantos acontecimentos se guardam: umas dezenas de MB no ficheiro. Guardam-se os primeiros, para o
-/// início do programa (os `spawn`, os spans de fora) ficar inteiro.
+/// início do programa (os `spawn`, os spans de fora) ficar inteiro. Um span guarda o lugar quando começa.
 const MAX_EVENTS: usize = 1 << 19;
 
 /// O primeiro id de faixa das threads fora do escalonador (`parallel.*`, `spawn go`).
@@ -39,7 +39,8 @@ enum Event {
     Slice { tid: u64, start: u64, end: u64, what: &'static str, at: At },
     Spawn { tid: u64, ts: u64, child: u64 },
     End { tid: u64, ts: u64, error: Option<String> },
-    Span { tid: u64, start: u64, end: u64, name: String, attrs: Option<Json>, failed: bool },
+    /// `end: None` enquanto está aberto.
+    Span { tid: u64, start: u64, end: Option<u64>, name: String, attrs: Option<Json>, failed: bool },
     Gc { tid: u64, start: u64, end: u64, freed: u64 },
 }
 
@@ -135,9 +136,12 @@ pub(crate) fn park(tid: usize, what: &'static str) {
 /// `parent` criou a tarefa `child`, que vai correr a função `name`.
 pub(crate) fn spawned(parent: usize, child: usize, name: &str) {
     with(|s| {
-        s.tasks.insert(child as u64, name.to_string());
         let ts = s.now();
-        s.push(Event::Spawn { tid: parent as u64, ts, child: child as u64 });
+        // Com o buffer cheio, a tarefa já não terá nada no ficheiro: guardar o nome dela fazia a memória
+        // de um servidor crescer a cada ligação.
+        if s.push(Event::Spawn { tid: parent as u64, ts, child: child as u64 }) {
+            s.tasks.insert(child as u64, name.to_string());
+        }
     });
 }
 
@@ -166,17 +170,31 @@ pub(crate) fn gc(tid: Option<usize>, ns: u64, freed: u64) {
     });
 }
 
-/// O início de um span: `None` sem traço.
-pub(crate) fn span_start() -> Option<Instant> {
-    on().then(Instant::now)
+/// Um span aberto: o lugar dele no buffer.
+pub(crate) struct OpenSpan(usize);
+
+/// O início de um span: `None` sem traço, ou se já não cabe.
+///
+/// Fica já no buffer, e o fim completa-o. Guardado só no fim, o span que envolve o programa todo era o
+/// primeiro a perder-se com o buffer cheio, e um que o fim do programa apanhasse aberto não aparecia.
+pub(crate) fn span_start(tid: Option<usize>, name: &str, attrs: Option<Json>) -> Option<OpenSpan> {
+    let mut open = None;
+    with(|s| {
+        let (tid, start) = (s.tid(tid), s.now());
+        let at = s.events.len();
+        if s.push(Event::Span { tid, start, end: None, name: name.to_string(), attrs, failed: false }) {
+            open = Some(OpenSpan(at));
+        }
+    });
+    open
 }
 
-/// O fim de um span que começou em `started`.
-pub(crate) fn span_end(started: Instant, tid: Option<usize>, name: &str, attrs: Option<Json>, failed: bool) {
+pub(crate) fn span_end(span: OpenSpan, failed: bool) {
     with(|s| {
-        let (tid, end) = (s.tid(tid), s.now());
-        let start = started.saturating_duration_since(s.t0).as_nanos() as u64;
-        s.push(Event::Span { tid, start, end, name: name.to_string(), attrs, failed });
+        let now = s.now();
+        if let Some(Event::Span { end, failed: f, .. }) = s.events.get_mut(span.0) {
+            (*end, *f) = (Some(now), failed);
+        }
     });
 }
 
@@ -212,12 +230,15 @@ impl Session {
         self.t0.elapsed().as_nanos() as u64
     }
 
-    fn push(&mut self, e: Event) {
-        if self.events.len() < self.max_events {
+    /// `false` se o buffer está cheio.
+    fn push(&mut self, e: Event) -> bool {
+        let fits = self.events.len() < self.max_events;
+        if fits {
             self.events.push(e);
         } else {
             self.dropped += 1;
         }
+        fits
     }
 
     fn name_id(&mut self, name: String) -> u32 {
@@ -274,11 +295,13 @@ impl Session {
                 writeln!(out, "{{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":{pid},\"tid\":{tid},\"args\":{{\"name\":{name}}}}},")?;
             }
         }
+        // O mesmo instante para todos os spans por fechar: senão o de dentro acabava depois do de fora.
+        let now = self.now();
         for e in &self.events {
-            writeln!(out, "{},", self.event(e))?;
+            writeln!(out, "{},", self.event(e, now))?;
         }
         // O último acontecimento fecha a lista sem vírgula, e diz o que ficou de fora.
-        let end = micros(self.now());
+        let end = micros(now);
         writeln!(
             out,
             "{{\"ph\":\"i\",\"s\":\"g\",\"name\":\"trace end\",\"pid\":{TASKS},\"tid\":0,\"ts\":{end},\"args\":{{\"dropped_events\":{}}}}}",
@@ -287,7 +310,7 @@ impl Session {
         writeln!(out, "]}}")
     }
 
-    fn event(&self, e: &Event) -> String {
+    fn event(&self, e: &Event, now: u64) -> String {
         // `X` é uma fatia com início e duração; `i`, um instante.
         let slice = |pid, tid: &u64, start: &u64, end: &u64, name: &str, args: &str| {
             let (ts, dur) = (micros(*start), micros(end.saturating_sub(*start)));
@@ -309,10 +332,12 @@ impl Session {
                 if let Some(a) = attrs {
                     let _ = write!(args, "\"attrs\":{}", ayize_stdlib::json::to_string(a));
                 }
-                if *failed {
-                    let _ = write!(args, "{}\"failed\":true", if args.is_empty() { "" } else { "," });
+                for (on, flag) in [(*failed, "failed"), (end.is_none(), "unfinished")] {
+                    if on {
+                        let _ = write!(args, "{}\"{flag}\":true", if args.is_empty() { "" } else { "," });
+                    }
                 }
-                slice(SPANS, tid, start, end, name, &args)
+                slice(SPANS, tid, start, &end.unwrap_or(now), name, &args)
             }
             Event::Spawn { tid, ts, child } => {
                 let name = quoted(self.tasks.get(child).map_or("", String::as_str));
@@ -361,6 +386,23 @@ mod tests {
         let text = String::from_utf8(text).unwrap();
         assert!(ayize_stdlib::json::parse(&text).is_ok(), "{text}");
         assert!(text.contains("\"dropped_events\":4"), "{text}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// O span de fora fica, mesmo que acabe com o buffer cheio; e os nomes das tarefas também têm tecto.
+    #[test]
+    fn com_o_buffer_cheio_os_spans_abertos_ficam() {
+        let path = std::env::temp_dir().join(format!("ayize-trace-span-{}", std::process::id()));
+        let mut s = Session::new(std::fs::File::create(&path).unwrap(), &path);
+        s.max_events = 2;
+        assert!(s.push(Event::Span { tid: 0, start: 1, end: None, name: "fora".into(), attrs: None, failed: false }));
+        assert!(s.push(Event::Spawn { tid: 0, ts: 2, child: 1 }));
+        assert!(!s.push(Event::Spawn { tid: 0, ts: 3, child: 2 }));
+        let mut text = Vec::new();
+        s.write(&mut text).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(ayize_stdlib::json::parse(&text).is_ok(), "{text}");
+        assert!(text.contains("\"name\":\"fora\"") && text.contains("\"unfinished\":true"), "{text}");
         let _ = std::fs::remove_file(&path);
     }
 

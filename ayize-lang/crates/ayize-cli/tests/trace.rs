@@ -73,7 +73,7 @@ impl Trace {
                 for b in &slices[i + 1..] {
                     // folga de 1 ns: os tempos são decimais lidos como `f64`.
                     let apart = a.1 <= b.0 + 0.001 || b.1 <= a.0 + 0.001;
-                    let nested = (a.0 <= b.0 && b.1 <= a.1) || (b.0 <= a.0 && a.1 <= b.1);
+                    let nested = (a.0 <= b.0 && b.1 <= a.1 + 0.001) || (b.0 <= a.0 && a.1 <= b.1 + 0.001);
                     assert!(apart || nested, "faixa {track:?}: {a:?} e {b:?} cruzam-se");
                 }
             }
@@ -158,4 +158,18 @@ fn argumentos_invalidos_falham_antes_de_correr() {
         assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}: {out:?}");
     }
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Os spans abertos quando o programa acaba aparecem, e encaixados.
+#[test]
+fn um_span_aberto_no_fim_aparece_por_acabar() {
+    let src = "import os\nimport trace\nfn main() {\n trace.span(\"fora\", fn() { trace.span(\"dentro\", fn() { os.exit(3) }) })\n}\n";
+    for sched in ["threads", "green"] {
+        let t = run("aberto", sched, src);
+        assert_eq!(t.out.status.code(), Some(3));
+        for name in ["fora", "dentro"] {
+            let e = t.events.iter().find(|e| is(e, "name", name)).unwrap_or_else(|| panic!("falta {name}"));
+            assert!(object(&e["args"]).contains_key("unfinished"), "{e:?}");
+        }
+    }
 }
