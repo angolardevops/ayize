@@ -450,6 +450,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                     body: std::sync::Arc::new((*def.body).clone()),
                     env: scope.clone(),
                     sig: None,
+                    code: Default::default(),
                 }));
                 scope.borrow_mut().define(k, c);
             }
@@ -462,6 +463,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                 body: std::sync::Arc::new((**body).clone()),
                 env: scope.clone(),
                 sig: None,
+                code: Default::default(),
             }))
         }
         // Reconstrói um callback nativo NA WORKER: cada worker tem a SUA cópia das capturas; o

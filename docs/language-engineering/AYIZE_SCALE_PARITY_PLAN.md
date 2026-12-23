@@ -85,7 +85,7 @@ Os números de partida são os da [GAP analysis](AYIZE_RUST_GO_GAP_ANALYSIS.md) 
 | Dimensão | Hoje | Alvo do plano | Referência | AEP |
 |---|---|---|---|---|
 | CPU escalar, programa distribuído | só via checkout + Homebrew | AOT ≤ 1,3× o Rust, a correr numa máquina limpa | Rust | 0034 |
-| CPU escalar, interpretador | 6,0× o CPython em `fib`, 1,21× em `loop` (eram 15× e 3,6×) | paridade com CPython (LE-016) | CPython | — |
+| CPU escalar, interpretador | 2,1× o CPython em `fib`, 0,25× em `loop` (eram 15× e 3,6×) | paridade com CPython (LE-016) | CPython | — |
 | Tarefas vivas | ~6 100 (tecto de threads, macOS) | 100 000 | Go: milhões | 0029 |
 | Criar uma tarefa | ~39 µs (~19 µs com F2) | < 5 µs | Go: < 1 µs | 0029 |
 | Núcleos usados por `spawn` | 1 | `AYIZE_PROCS` (omissão: núcleos) | Go: GOMAXPROCS | 0031 |

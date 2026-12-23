@@ -330,6 +330,11 @@ pub const THREAD_LOCAL_ALLOWLIST: &[(&str, &str, &str)] = &[
         "guarda de profundidade de `{:?}`; a formatação não chama código Ayize",
     ),
     (
+        "ayize-interp/src/vm/mod.rs",
+        "POOL",
+        "blocos de registos do bytecode que ninguém está a usar: vazios, sem valores de tarefa nenhuma",
+    ),
+    (
         "ayize-stdlib/src/linalg.rs",
         "FORCE_CPU",
         "escopo de `cpu_only(f)`, em que `f` é uma operação nativa de linalg (sem código Ayize)",
