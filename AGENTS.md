@@ -46,7 +46,7 @@ ayize-lang/
 │   ├── ayize-parser/     AST: Expr/Stmt/Block (Pratt + recursive descent)
 │   ├── ayize-sema/       resolução de nomes, retornos, contratos, dead code
 │   ├── ayize-typeck/     inferência gradual + shape-check de tensores
-│   ├── ayize-interp/     avaliador tree-walking + CSP scheduler (sched.rs, conc.rs)
+│   ├── ayize-interp/     motor de bytecode (vm/) + CSP scheduler (sched.rs, conc.rs)
 │   │   └── modules.rs    ponte stdlib→Value (~7 kloc — MAIOR ficheiro)
 │   ├── ayize-stdlib/     stdlib de IA e utilitários (~45 módulos)
 │   │   └── autograd.rs   reverse-mode autograd (gradient-checked)

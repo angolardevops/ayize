@@ -47,7 +47,7 @@ docs/benchmarks/                   # existente: JSON do `bench train` (ADR-0010)
 
 ### 1. O que é actualmente o Ayize LP?
 Uma linguagem **híbrida e de tipagem gradual**, implementada em Rust (≈ 108 kLOC, 14 crates).
-O interpretador *tree-walking* é a referência normativa; há um JIT e um AOT LLVM para um
+O interpretador (bytecode) é a referência normativa; há um JIT e um AOT LLVM para um
 subset. A memória é gerida por contagem de referências. A concorrência é CSP com isolamento por
 cópia. A identidade é uma linguagem para ML e dados com IA como construção da linguagem. A
 suite está verde: 1287 testes, gradcheck 25, conformance, clippy. **Não é uma linguagem de

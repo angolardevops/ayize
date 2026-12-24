@@ -1,22 +1,26 @@
 //! AST → bytecode, uma função de cada vez.
 //!
-//! Tudo ou nada: o que o compilador não sabe tratar é um `Err` com a razão, e a função inteira fica no
-//! avaliador de árvore. Nunca há uma função a meio caminho.
+//! Aceita qualquer função. O que só é um erro se o programa lá chegar vira uma instrução que o levanta
+//! (`I::Fail`); só uma função grande de mais para as tabelas não se compila (E0616).
 
-use super::{Bop, Code, Pad, Select, Site, I};
+use super::{Ai, Bop, Code, Pack, Pad, Select, Site, I};
+use crate::codes::Code as Err_;
 use crate::eval;
 use crate::value::{Closure, Value};
 use ayize_lexer::Span;
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
 use ayize_parser::name::Name;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-/// A razão de uma função ficar no avaliador.
+/// A razão de uma função não se compilar.
 pub(crate) type Refused = &'static str;
 type R<T> = Result<T, Refused>;
 
 const TOO_BIG: Refused = "function too large";
+/// Um salto que não cabe em 16 bits: tenta-se outra vez com saltos longos (ver [`Gen::emit`]).
+const TOO_FAR: Refused = "jump too far";
 
 /// Um registo guarda-se durante a chamada toda; um literal maior do que isto não os merece.
 const MAX_WINDOW: usize = 1024;
@@ -85,6 +89,30 @@ struct Gen {
     in_value: bool,
     /// Onde o resultado de um `return` espera pelos `defer`, se a função tiver algum.
     result: Option<u16>,
+    /// As variáveis do bloco de fora são as do escopo que se recebe (uma entrada do REPL).
+    top: bool,
+    /// Com o depurador ligado, todas as variáveis vivem em escopos (é lá que ele as lê), e cada statement
+    /// pergunta se é para parar.
+    debug: bool,
+    /// Usa saltos longos.
+    long: bool,
+}
+
+/// Se `e` é um literal que se pode copiar de um modelo.
+fn literal(e: &Expr) -> Option<Value> {
+    Some(match e {
+        Expr::Int(n) => Value::Int(*n),
+        Expr::Float(f) => Value::Float(*f),
+        Expr::Bool(b) => Value::Bool(*b),
+        Expr::Nil => Value::Nil,
+        Expr::Str(s) => Value::Str(Rc::new(s.clone())),
+        Expr::Unary { op: UnOp::Neg, expr } => match expr.as_ref() {
+            Expr::Int(n) => Value::Int(n.checked_neg()?),
+            Expr::Float(f) => Value::Float(-f),
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 /// Se algum statement do corpo respeita `p` (sem entrar nos blocos das expressões).
@@ -105,12 +133,15 @@ fn any_stmt(b: &Block, p: &dyn Fn(&Stmt) -> bool) -> bool {
     })
 }
 
-/// Se o corpo tem algum ciclo (ver `vm::warm`).
-pub(super) fn has_loop(b: &Block) -> bool {
-    any_stmt(b, &|s| matches!(s, Stmt::For { .. } | Stmt::While { .. } | Stmt::Loop { .. }))
+/// O código de `f`. `top`: o corpo corre no próprio escopo da closure, e um `?` sai como erro.
+pub(super) fn compile(f: &Closure, top: bool) -> R<Code> {
+    match generate(f, top, false) {
+        Err(TOO_FAR) => generate(f, top, true),
+        r => r,
+    }
 }
 
-pub(super) fn compile(f: &Closure) -> R<Code> {
+fn generate(f: &Closure, top: bool, long: bool) -> R<Code> {
     let mut tainted = Vec::new();
     let mut any = false;
     taints(&f.body, &mut tainted, &mut any);
@@ -129,7 +160,11 @@ pub(super) fn compile(f: &Closure) -> R<Code> {
         place: 0,
         in_value: false,
         result: None,
+        top,
+        debug: crate::debug::enabled(),
+        long,
     };
+    g.c.top = top;
     g.c.places.push((0, 0..0));
     for _ in f.params.iter() {
         g.temp()?;
@@ -143,7 +178,7 @@ pub(super) fn compile(f: &Closure) -> R<Code> {
             g.c.checks.push((idx(reg)?, idx(i)?));
         }
     }
-    g.open(&f.params, &f.body)?;
+    g.open(&f.params, if top { &[] } else { &f.body })?;
     for (i, p) in f.params.iter().enumerate() {
         g.own(*p, idx(i)?, false)?;
     }
@@ -236,6 +271,10 @@ fn may_assign(e: &Expr) -> bool {
         Expr::Map(xs) => xs.iter().any(|(k, v)| may_assign(k) || may_assign(v)),
         Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| may_assign(e)),
         Expr::Interp(ps) => ps.iter().any(|p| matches!(p, InterpPart::Expr(e) if may_assign(e))),
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            may_assign(model) || config.iter().any(|(_, e)| may_assign(e))
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => may_assign(model) || may_assign(input),
         _ => false,
     }
 }
@@ -250,13 +289,34 @@ fn bound(p: &Pattern, out: &mut Vec<Name>) {
 }
 
 impl Gen {
-    fn emit(&mut self, i: I) -> R<usize> {
+    /// Escreve uma instrução. Para um salto, devolve onde se acerta o destino.
+    fn emit(&mut self, mut i: I) -> R<usize> {
+        // Um salto longo: o que já existe salta por cima de um `Jmp`, para um `Far` que vai a qualquer lado.
+        if self.long {
+            if let Some(to) = i.target() {
+                *to = 1;
+                self.push(i);
+                self.push(I::Jmp { to: 1 });
+                return Ok(self.push(I::Far { to: 0 }));
+            }
+        }
+        Ok(self.push(i))
+    }
+
+    fn push(&mut self, i: I) -> usize {
         self.c.code.push(i);
         self.c.at.push(self.place);
         if self.c.guards.last().map_or(0, |g| g.1) != self.guard {
             self.c.guards.push((self.c.code.len() - 1, self.guard));
         }
-        Ok(self.c.code.len() - 1)
+        self.c.code.len() - 1
+    }
+
+    /// O erro que o programa dá se chegar aqui.
+    fn fail(&mut self, code: Err_, msg: &'static str) -> R<()> {
+        self.c.fails.push((code, msg));
+        let k = idx(self.c.fails.len() - 1)?;
+        self.emit(I::Fail { k }).map(drop)
     }
 
     fn temp(&mut self) -> R<u16> {
@@ -308,11 +368,15 @@ impl Gen {
     }
 
     fn is_captured(&self, n: Name) -> bool {
-        self.captured.contains(n.as_str())
+        self.debug || self.captured.contains(n.as_str())
     }
 
     /// Declara `name`, cujo valor está em `reg`.
     fn own(&mut self, name: Name, reg: u16, plain: bool) -> R<()> {
+        if self.top && self.blocks.len() == 1 {
+            let k = self.name(name)?;
+            return self.emit(I::Bind { a: reg, k }).map(drop);
+        }
         let home = if self.is_captured(name) {
             let k = self.name(name)?;
             self.emit(I::Bind { a: reg, k })?;
@@ -344,7 +408,11 @@ impl Gen {
 
     /// Os saltos contam-se a partir da instrução a seguir à do salto.
     fn aim(&mut self, at: usize, to: usize) -> R<()> {
-        let delta = i16::try_from(to as i64 - at as i64 - 1).map_err(|_| TOO_BIG)?;
+        if let I::Far { to: t } = &mut self.c.code[at] {
+            *t = u32::try_from(to).map_err(|_| TOO_BIG)?;
+            return Ok(());
+        }
+        let delta = i16::try_from(to as i64 - at as i64 - 1).map_err(|_| TOO_FAR)?;
         match self.c.code[at].target() {
             Some(t) => *t = delta,
             None => return Err("internal: patching something that is not a jump"),
@@ -514,6 +582,19 @@ impl Gen {
                     I::Index { d, a, b }
                 }
             }
+            Expr::List(xs) if xs.len() > 8 && xs.iter().all(|x| literal(x).is_some()) => {
+                // Uma tabela de números: um modelo que se copia, em vez de um registo por elemento.
+                self.c.consts.push(Value::List(Rc::new(RefCell::new(xs.iter().filter_map(literal).collect()))));
+                I::CopyList { d, k: idx(self.c.consts.len() - 1)? }
+            }
+            Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) if xs.len() > MAX_WINDOW => {
+                let a = self.gather(xs.iter())?;
+                match e {
+                    Expr::List(_) => I::Take { d, a },
+                    Expr::SetLit(_) => I::Pack { what: Pack::Set, d, a },
+                    _ => I::Pack { what: Pack::Tuple, d, a },
+                }
+            }
             Expr::List(xs) => {
                 let a = self.window(xs)?;
                 I::List { d, a, n: idx(xs.len())? }
@@ -528,7 +609,8 @@ impl Gen {
             }
             Expr::Map(xs) => {
                 if xs.len() > MAX_WINDOW / 2 {
-                    return Err(TOO_BIG);
+                    let a = self.gather(xs.iter().flat_map(|(k, v)| [k, v]))?;
+                    return self.emit(I::Pack { what: Pack::Map, d, a }).map(drop);
                 }
                 let a = self.next;
                 for (k, v) in xs {
@@ -558,8 +640,9 @@ impl Gen {
             Expr::Try { expr } => {
                 let a = self.temp()?;
                 self.into(expr, a)?;
-                if self.guard != 0 {
-                    I::TryRaise { d, a } // há `defer` pelo caminho: sai como um erro
+                if self.guard != 0 || self.top {
+                    // Há `defer` pelo caminho, ou não há função de onde sair: sai como um erro.
+                    I::TryRaise { d, a }
                 } else {
                     if self.holds(1) {
                         let ok = self.emit(I::TryOr { a, to: 0 })?;
@@ -592,16 +675,48 @@ impl Gen {
                 let (n, a, k) = self.spawn_target(e)?;
                 I::SpawnTask { n, d, a, k }
             }
-            Expr::Train { .. } | Expr::Finetune { .. } | Expr::Infer { .. } | Expr::Embed { .. } => return Err("AI expression"),
+            Expr::Train { model, config } | Expr::Finetune { model, config } => {
+                let a = self.temp()?;
+                self.into(model, a)?;
+                let first = self.next;
+                for (_, e) in config {
+                    let t = self.temp()?;
+                    self.into(e, t)?;
+                }
+                if config.is_empty() {
+                    self.temp()?;
+                }
+                self.c.kwargs.push(config.iter().map(|(k, _)| k.clone()).collect());
+                self.emit(I::KwArgs { a: first, k: idx(self.c.kwargs.len() - 1)? })?;
+                I::Ai { what: if matches!(e, Expr::Train { .. }) { Ai::Train } else { Ai::Finetune }, d, a }
+            }
+            Expr::Infer { model, input } | Expr::Embed { model, input } => {
+                let a = self.temp()?;
+                self.into(model, a)?;
+                let b = self.temp()?;
+                self.into(input, b)?;
+                I::Ai { what: if matches!(e, Expr::Infer { .. }) { Ai::Infer } else { Ai::Embed }, d, a }
+            }
         };
         self.emit(i).map(drop)
     }
 
+    /// Os elementos de um literal grande, um a um para uma lista. Devolve o registo dela.
+    fn gather<'a>(&mut self, xs: impl Iterator<Item = &'a Expr>) -> R<u16> {
+        let out = self.temp()?;
+        self.emit(I::List { d: out, a: out, n: 0 })?;
+        for x in xs {
+            let saved = self.next;
+            let t = self.temp()?;
+            self.into(x, t)?;
+            self.emit(I::Push { d: out, a: t })?;
+            self.next = saved;
+        }
+        Ok(out)
+    }
+
     /// Os elementos de um literal, em registos seguidos.
     fn window(&mut self, xs: &[Expr]) -> R<u16> {
-        if xs.len() > MAX_WINDOW {
-            return Err(TOO_BIG);
-        }
         let a = self.next;
         for x in xs {
             let t = self.temp()?;
@@ -644,7 +759,7 @@ impl Gen {
     /// Os argumentos, em registos seguidos a partir do próximo. Devolve quantos valores são: os nomeados
     /// juntam-se num só, no fim, como em `eval::eval_call_args`.
     fn args(&mut self, args: &[CallArg]) -> R<u8> {
-        let positional = args.iter().take_while(|a| matches!(a, CallArg::Positional(_))).count();
+        let positional = args.iter().filter(|a| matches!(a, CallArg::Positional(_))).count();
         let first = self.next;
         for a in args {
             let t = self.temp()?;
@@ -652,13 +767,23 @@ impl Gen {
         }
         let mut n = args.len();
         if positional < args.len() {
-            let mut names = Vec::new();
-            for a in &args[positional..] {
-                match a {
-                    CallArg::Named(k, _) => names.push(k.clone()),
-                    CallArg::Positional(_) => return Err("positional argument after a named one"),
+            let is_named = |a: &CallArg| matches!(a, CallArg::Named(..));
+            if args[..positional].iter().any(is_named) {
+                // `f(1, c: 2, 3)`: avaliam-se por ordem, mas os nomeados passam para o fim.
+                let from = self.next;
+                let order = (0..args.len()).filter(|i| !is_named(&args[*i])).chain((0..args.len()).filter(|i| is_named(&args[*i])));
+                let mut moves = Vec::with_capacity(args.len());
+                for i in order {
+                    let t = self.temp()?;
+                    self.emit(I::Take { d: t, a: first + idx(i)? })?;
+                    moves.push(t);
                 }
+                for (i, t) in moves.into_iter().enumerate() {
+                    self.emit(I::Take { d: first + idx(i)?, a: t })?;
+                }
+                self.next = from;
             }
+            let names = args.iter().filter_map(|a| if let CallArg::Named(k, _) = a { Some(k.clone()) } else { None }).collect();
             self.c.kwargs.push(names);
             let k = idx(self.c.kwargs.len() - 1)?;
             self.emit(I::KwArgs { a: first + idx(positional)?, k })?;
@@ -861,6 +986,10 @@ impl Gen {
     fn stmts(&mut self, b: &[Spanned<Stmt>]) -> R<()> {
         let me = self.blocks.len() - 1;
         for s in b {
+            if self.debug {
+                self.at(s.line, &s.span)?;
+                self.emit(I::Stmt)?;
+            }
             self.stmt(s)?;
             if matches!(s.node, Stmt::Defer(_)) {
                 self.blocks[me].defers.push(self.locals.len());
@@ -894,12 +1023,8 @@ impl Gen {
         let defers = b.iter().filter_map(|s| if let Stmt::Defer(e) = &s.node { Some((s, e)) } else { None });
         for (i, ((s, e), locals)) in defers.zip(&views).enumerate().collect::<Vec<_>>().into_iter().rev() {
             entries[i] = self.here();
-            // O avaliador procura os nomes no fim do bloco, e veria uma variável declarada depois.
+            // Um nome é o que era quando se escreveu o `defer`: uma variável declarada depois não conta.
             let later = self.locals.split_off(*locals);
-            let names = crate::parallel::names_in(e);
-            if later.iter().any(|l| names.contains(l.name.as_str())) {
-                return Err("defer that uses a later variable");
-            }
             self.c.pads.push(Pad { entry: 0, from: self.next, scopes: self.scopes, failed: true });
             let pad = self.c.pads.len() - 1;
             self.guard = idx(pad + 1)?;
@@ -1084,16 +1209,23 @@ impl Gen {
             Stmt::LetTuple { names, value } => {
                 // Os valores ficam em registos seguidos; um nome repetido no bloco passa a ser o novo.
                 let a = self.next;
-                for _ in names {
+                for _ in 0..names.len().max(1) {
                     self.temp()?;
-                }
-                if names.is_empty() {
-                    return Err("empty destructuring");
                 }
                 self.into(value, a)?;
                 self.emit(I::Unpack { who_let: true, a, n: idx(names.len())? })?;
+                let first = self.blocks.last().map_or(0, |b| b.first);
                 for (i, n) in names.iter().enumerate() {
-                    self.own(*n, a + idx(i)?, false)?;
+                    let from = a + idx(i)?;
+                    // Um nome que o bloco já tem é a mesma variável.
+                    match self.locals[first..].iter_mut().rev().find(|l| l.name == *n) {
+                        Some(Local { home: Home::Reg(d), plain, .. }) => {
+                            *plain = false;
+                            let d = *d;
+                            self.emit(I::Take { d, a: from })?;
+                        }
+                        _ => self.own(*n, from, false)?,
+                    }
                 }
                 return Ok(true);
             }
@@ -1133,7 +1265,15 @@ impl Gen {
                     self.soil(t);
                 }
             }
-            Stmt::Return(_) if self.in_value => return Err("return inside an expression"),
+            Stmt::Return(e) if self.in_value => {
+                if let Some(e) = e {
+                    self.reg_unused(e)?;
+                }
+                self.fail(Err_::E0580, eval::EXPR_FLOW)?;
+            }
+            Stmt::Break | Stmt::Continue if self.loops.is_empty() && self.in_value => self.fail(Err_::E0580, eval::EXPR_FLOW)?,
+            // A análise apanha-o antes (E0451); sem ela, acaba a função.
+            Stmt::Break | Stmt::Continue if self.loops.is_empty() => return self.stmt_inner(&Stmt::Return(None)),
             Stmt::Return(None) => {
                 let guard = self.guard;
                 self.leave(0)?;
@@ -1228,7 +1368,7 @@ impl Gen {
             }
             Stmt::Break | Stmt::Continue => {
                 let (n, end) = (self.loops.len(), self.next);
-                let Some(l) = self.loops.last() else { return Err("break/continue outside a loop") };
+                let Some(l) = self.loops.last() else { return Err("internal: loop stack") };
                 // Salta por cima do fim dos blocos de dentro: larga já o que eles tinham, e o valor de um
                 // `match` a meio.
                 let (from, depth) = (l.from, l.depth);
@@ -1302,7 +1442,7 @@ impl Gen {
                 self.emit(op)?;
                 self.emit(I::WriteSlot { d, a, i })?;
             }
-            _ => return Err("compound assignment target"),
+            _ => self.fail(Err_::E0540, "the target of a compound assignment must be a name, a field, or an index")?,
         }
         Ok(())
     }
@@ -1343,7 +1483,8 @@ impl Gen {
         };
         let dirty = self.dirty.take();
         self.clear(dirty)?;
-        let top = self.emit(if lazy { I::NextInt { a, to: 0 } } else { I::NextItem { a, to: 0 } })?;
+        let top = self.here();
+        let done = self.emit(if lazy { I::NextInt { a, to: 0 } } else { I::NextItem { a, to: 0 } })?;
         let from = self.next;
         // `for` sem variáveis não existe; com várias, desempacota-se o item no sítio.
         let one = vars.len() == 1;
@@ -1367,7 +1508,7 @@ impl Gen {
             },
             |g| g.jump_back(top),
         )?;
-        self.patch(top)?;
+        self.patch(done)?;
         self.patch_all(breaks)?;
         if !lazy {
             self.emit(I::Clear { a: state, n: 1 })?;
@@ -1385,9 +1526,25 @@ impl Gen {
 
     /// Os argumentos de `spawn f(args)`: quantos são, onde começam, e o nome de `f`.
     fn spawn_target(&mut self, e: &Expr) -> R<(u8, u16, u16)> {
-        let Expr::Call { callee, args } = e else { return Err("spawn of something that is not a call") };
-        let Expr::Ident(name, _) = callee.as_ref() else { return Err("spawn of something that is not a function") };
         let a = self.next;
+        let (name, args) = match e {
+            Expr::Call { callee, args } => match callee.as_ref() {
+                Expr::Ident(name, _) => (name, args),
+                // `spawn f(x).wait()`: o `spawn` apanha a expressão toda.
+                Expr::Field { base, .. } if matches!(base.as_ref(), Expr::Call { .. }) => {
+                    self.fail(Err_::E0575, eval::SPAWN_METHOD)?;
+                    return Ok((0, a, 0));
+                }
+                _ => {
+                    self.fail(Err_::E0575, eval::SPAWN_TARGET)?;
+                    return Ok((0, a, 0));
+                }
+            },
+            _ => {
+                self.fail(Err_::E0575, eval::SPAWN_TARGET)?;
+                return Ok((0, a, 0));
+            }
+        };
         let n = self.args(args)?;
         Ok((n, a, self.text(name.as_str())?))
     }
@@ -1458,7 +1615,8 @@ impl Gen {
         };
         let dirty = self.dirty.take();
         self.clear(dirty)?;
-        let top = self.emit(I::CompNext { a, to: 0 })?;
+        let top = self.here();
+        let done = self.emit(I::CompNext { a, to: 0 })?;
         self.scoped(&[var], &[], |g| {
             let reg = g.temp()?;
             let plain = ints && !g.is_tainted(var);
@@ -1477,7 +1635,7 @@ impl Gen {
             g.clear(tested)
         })?;
         self.jump_back(top)?;
-        self.patch(top)?;
+        self.patch(done)?;
         self.emit(I::Clear { a: state, n: 1 })?;
         self.emit(I::Take { d, a: out })?;
         self.dirty = outer;

@@ -434,7 +434,7 @@ impl PausedCtx {
         let mut p = ayize_parser::Parser::new(toks).with_src(expr);
         let e = p.parse_expr(0).map_err(|e| e.msg)?;
         in_eval(|f| f.set(true));
-        let out = crate::eval::eval_expr(&e, &env);
+        let out = crate::vm::eval_expr(&e, &env);
         in_eval(|f| f.set(false));
         let v = out.map_err(|c| c.brief())?;
         Ok(self.var(expr.to_string(), v))

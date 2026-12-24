@@ -1,4 +1,4 @@
-//! Interpretador tree-walking da Ayize (Parte 8).
+//! Interpretador da Ayize: motor de bytecode (Parte 8).
 use crate::codes::{err, Code};
 
 pub mod codes;
@@ -35,7 +35,8 @@ pub mod value;
 pub mod debug;
 
 pub use env::{assign, child, global, lookup, Env};
-pub use eval::{call, eval_expr, exec_block, Control, Flow, RunError, RuntimeError};
+pub use eval::{call, Control, RunError, RuntimeError};
+pub use vm::eval_expr;
 pub use value::Value;
 
 use ayize_parser::Parser;
@@ -713,7 +714,7 @@ pub(crate) fn define_program_into(
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &mdl.fields {
             // Avaliação simples dos valores literais (int, float, string)
-            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
+            let v = crate::vm::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         // Adicionar metadado de tipo
@@ -747,7 +748,7 @@ pub(crate) fn define_program_into(
     for ds in &prog.datasets {
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &ds.fields {
-            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
+            let v = crate::vm::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("dataset".to_string())));
@@ -762,7 +763,7 @@ pub(crate) fn define_program_into(
     for ckpt in &prog.checkpoints {
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &ckpt.fields {
-            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
+            let v = crate::vm::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("checkpoint".to_string())));
@@ -1114,7 +1115,7 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
             other => {
                 // `line: 1` preservado (comportamento do REPL); o span é o real.
                 let block = vec![Spanned { line: 1, span, node: other }];
-                exec_block(&block, g).map_err(fmt_run_err)?;
+                vm::run_top(block.into(), g).map_err(fmt_run_err)?;
                 last = None;
             }
         }

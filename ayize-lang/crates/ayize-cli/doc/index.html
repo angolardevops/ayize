@@ -2436,6 +2436,8 @@ fn main() {
 
     defer print("fecho")               // corre no fim do bloco (LIFO, mesmo em erro)
 }</code></pre>
+<p>Num <code>defer</code>, um nome é a variável que existia quando ele se escreveu. Se o bloco declarar depois
+outra com o mesmo nome de uma de fora, o <code>defer</code> continua a ver a de fora.</p>
 <p>Builtins de erro: <code>Ok</code>, <code>Err</code>, <code>is_ok</code>, <code>is_err</code>,
 <code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> é estrito: se
 <code>r</code> não for um <code>Result</code> dá <code>E0531</code> (não devolve <code>d</code> em
@@ -6948,6 +6950,7 @@ selecção dos mais comuns:</p>
   <tr id="E0613"><td><code>E0613</code></td><td>parâmetro de tipo inválido: sombreia um tipo embutido (<code>fn f&lt;int&gt;</code>), ou um <code>impl S&lt;…&gt;</code> não repete os parâmetros do <code>struct S</code></td></tr>
   <tr id="E0614"><td><code>E0614</code></td><td><code>ffi.open</code> de uma biblioteca nativa que não foi <a href="#ffi-permissao">autorizada</a></td></tr>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
+  <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>

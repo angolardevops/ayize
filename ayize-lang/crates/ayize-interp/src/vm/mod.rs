@@ -1,9 +1,9 @@
 //! O motor de bytecode (LE-016, passo 4).
 //!
-//! Uma função que o [`compile`] saiba tratar por inteiro corre aqui; as outras, e todas quando o
-//! depurador está ligado, correm no avaliador de árvore (`eval`). A fronteira é a chamada, nos dois
-//! sentidos, e as operações sobre valores são as MESMAS funções (`eval::index_value`, …): os erros e as
-//! mensagens não se escrevem duas vezes. Aqui só há código próprio para os caminhos rápidos.
+//! Todas as funções correm aqui, compiladas na primeira chamada. Só com `AYIZE_ENGINE=tree` correm no
+//! avaliador de árvore (`eval`). As operações sobre valores são as MESMAS funções nos dois
+//! (`eval::index_value`, …): os erros e as mensagens não se escrevem duas vezes. Aqui só há código próprio
+//! para os caminhos rápidos.
 //!
 //! Cada variável local tem um registo fixo no frame, e uma chamada entre funções compiladas não usa a
 //! pilha do Rust. O que o avaliador garante em cada statement garante-se aqui antes de qualquer operação
@@ -148,6 +148,18 @@ pub(crate) enum I {
     CompNext { a: u16, to: i16 },
     /// Move `a` para o fim da lista `d`.
     Push { d: u16, a: u16 },
+    /// Uma cópia da lista `k` das constantes.
+    CopyList { d: u16, k: u16 },
+    /// Transforma a lista `a`, com os elementos de um literal grande.
+    Pack { what: Pack, d: u16, a: u16 },
+    /// Uma expressão de IA: o modelo está em `a`, e o que se lhe dá a seguir.
+    Ai { what: Ai, d: u16, a: u16 },
+    /// Um erro que só existe se o programa chegar aqui.
+    Fail { k: u16 },
+    /// Vai para a instrução `to`.
+    Far { to: u32 },
+    /// O depurador pode parar antes do statement que aqui começa.
+    Stmt,
     Match { a: u16, k: u16, to: i16 },
     NoArm,
     CheckLet { a: u16, k: u16 },
@@ -192,6 +204,9 @@ pub(crate) struct Code {
     checks: Vec<(u16, u16)>,
     sites: Vec<Site>,
     selects: Vec<Select>,
+    fails: Vec<(Err_, &'static str)>,
+    /// Não é o corpo de uma função (ver [`run_top`]).
+    top: bool,
     /// As redes: o que fazer a um erro quando há `defer` por correr. A número `n` está em `n - 1`.
     pads: Vec<Pad>,
     /// Que rede vale a partir de cada instrução: `(instrução, rede)`, por ordem; 0 = nenhuma.
@@ -206,6 +221,21 @@ impl Code {
         let id = self.guards.get(n.checked_sub(1)?)?.1;
         self.pads.get(usize::from(id).checked_sub(1)?)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Pack {
+    Set,
+    Tuple,
+    Map,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Ai {
+    Train,
+    Finetune,
+    Infer,
+    Embed,
 }
 
 /// Um sítio do programa onde se cria uma closure. O código é o mesmo para todas as que lá nascem.
@@ -304,122 +334,45 @@ impl Global {
 
 // ── Quando se compila ──
 
-/// O código de uma closure, e quantas vezes ela já foi chamada sem ele.
+/// O código de uma closure.
 #[derive(Default)]
 pub(crate) struct Slot {
-    state: Cell<u8>,
     code: OnceCell<Rc<Code>>,
     /// Numa closure criada pelo bytecode: o que as do mesmo sítio partilham.
     ///
-    /// PORQUÊ: uma lambda dentro de um ciclo é outra closure em cada volta, e cada uma pagava a compilação
-    /// (ou nunca chegava a compilar-se). Pode partilhar-se porque o código não depende do escopo dela.
+    /// PORQUÊ: uma lambda dentro de um ciclo é outra closure em cada volta, e cada uma pagava a compilação.
+    /// Pode partilhar-se porque o código não depende do escopo dela.
     site: Option<Rc<Slot>>,
 }
 
-const READY: u8 = u8::MAX;
-const REFUSED: u8 = u8::MAX - 1;
-
-/// Quantas chamadas uma função sem ciclos corre no avaliador antes de se compilar. Uma lambda criada e
-/// chamada uma vez por volta não paga a compilação.
-const WARM_CALLS: u8 = 4;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Auto,
-    /// `AYIZE_ENGINE=tree`: sempre o avaliador.
-    Tree,
-    /// `AYIZE_ENGINE=bytecode`: compila-se logo na primeira chamada.
-    Eager,
+/// `AYIZE_ENGINE=tree`: corre tudo no avaliador de árvore. É a saída de emergência, e o que serve para comparar.
+pub(crate) fn tree() -> bool {
+    static TREE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TREE.get_or_init(|| std::env::var("AYIZE_ENGINE").is_ok_and(|v| v == "tree"))
 }
 
-fn mode() -> Mode {
-    static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("AYIZE_ENGINE").as_deref() {
-        Ok("tree") => Mode::Tree,
-        Ok("bytecode") => Mode::Eager,
-        _ => Mode::Auto,
-    })
-}
-
-/// Se `c` corre aqui. Conta a chamada, e compila-a quando compensa.
+/// Compila `c`, se ainda não o foi.
 #[inline]
-pub(crate) fn ready(c: &Closure) -> bool {
-    match c.code.state.get() {
-        READY => !crate::debug::enabled(),
-        REFUSED => false,
-        _ => warm(c),
+fn prepare(c: &Closure) -> EvalResult<()> {
+    if c.code.code.get().is_some() {
+        return Ok(());
     }
+    compile_now(c)
 }
 
 #[inline(never)]
-fn warm(c: &Closure) -> bool {
-    if crate::debug::enabled() {
-        return false;
-    }
-    let wait = match mode() {
-        Mode::Tree => {
-            c.code.state.set(REFUSED);
-            return false;
-        }
-        Mode::Eager => 0,
-        // Uma closure guardada com `let` só é um ciclo no avaliador: o veredicto de `ayize test --leaks` não
-        // pode depender de o teste já ter aquecido.
-        Mode::Auto if crate::gc::leak_check() => 0,
-        // Um ciclo pode ser o programa inteiro: não se espera por uma segunda chamada. Numa tarefa
-        // `spawn` espera-se: cada tarefa tem as suas closures, e uma tarefa curta pagava a compilação.
-        Mode::Auto if compile::has_loop(&c.body) && !crate::env::in_task(&c.env) => 0,
-        Mode::Auto => WARM_CALLS,
-    };
-    // Quem conta as chamadas é o sítio, se houver um.
+fn compile_now(c: &Closure) -> EvalResult<()> {
     let slot = c.code.site.as_deref().unwrap_or(&c.code);
-    let state = match slot.state.get() {
-        calls if calls < wait => {
-            slot.state.set(calls + 1);
-            return false;
-        }
-        REFUSED => REFUSED,
-        _ => {
-            if slot.code.get().is_none() {
-                if let Ok(code) = compile::compile(c) {
-                    let _ = slot.code.set(Rc::new(code));
-                }
-            }
-            match slot.code.get() {
-                Some(code) => {
-                    let _ = c.code.code.set(code.clone()); // já lá está, se não houver sítio
-                    READY
-                }
-                None => REFUSED,
-            }
+    let code = match slot.code.get() {
+        Some(code) => code.clone(),
+        None => {
+            let code = Rc::new(compile::compile(c, false).map_err(too_large)?);
+            let _ = slot.code.set(code.clone());
+            code
         }
     };
-    slot.state.set(state);
-    c.code.state.set(state);
-    state == READY
-}
-
-/// As funções e os métodos de `src`, e porque é que cada um ficaria no avaliador (`None` = compila-se).
-/// Para medir a cobertura do motor.
-pub fn coverage(src: &str) -> Result<Vec<(String, Option<&'static str>)>, String> {
-    let prog = crate::parse_src(src)?;
-    let env = crate::env::global();
-    let methods = prog.types.iter().flat_map(|t| &t.methods).chain(prog.impl_blocks.iter().flat_map(|i| &i.methods));
-    Ok(prog
-        .functions
-        .iter()
-        .chain(methods)
-        .map(|f| {
-            let c = Closure {
-                name: Rc::from(f.name.as_str()),
-                params: f.params.iter().map(|p| p.name).collect(),
-                body: f.body.clone(),
-                env: env.clone(),
-                sig: None,
-                code: Slot::default(),
-            };
-            (f.name.clone(), compile::compile(&c).err())
-        })
-        .collect())
+    let _ = c.code.code.set(code); // já lá está, se não houver sítio
+    Ok(())
 }
 
 // ── Registos ──
@@ -548,6 +501,8 @@ enum Next {
 struct Unwind {
     frames: usize,
     depth: usize,
+    /// Se o depurador também tem um frame desta chamada.
+    debug: bool,
 }
 
 impl Drop for Unwind {
@@ -557,21 +512,54 @@ impl Drop for Unwind {
             t.frames.borrow_mut().truncate(self.frames);
             t.call_depth.set(self.depth);
         });
+        if self.debug {
+            crate::debug::pop_frame();
+        }
     }
+}
+
+/// Corre `body` no próprio escopo `env`, fora de qualquer função: uma entrada do REPL, um valor de topo ou uma
+/// expressão do depurador. Um `return` acaba-o, e um `?` com um `Err` é um erro.
+pub(crate) fn run_top(body: ayize_parser::ast::Block, env: &Env) -> EvalResult<Value> {
+    let f = Closure {
+        name: Rc::from(""),
+        params: Vec::new().into(),
+        body: std::sync::Arc::new(body),
+        env: env.clone(),
+        sig: None,
+        code: Slot::default(),
+    };
+    let code = compile::compile(&f, true).map_err(too_large)?;
+    let _ = f.code.code.set(Rc::new(code));
+    exec(Rc::new(f), &mut Regs::new())
+}
+
+/// O valor de `e` em `env` (ver [`run_top`]).
+pub fn eval_expr(e: &ayize_parser::ast::Expr, env: &Env) -> EvalResult<Value> {
+    use ayize_parser::ast::{Spanned, Stmt};
+    run_top(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))].into(), env)
+}
+
+/// O programa não cabe nas tabelas de uma função (65 535 registos, constantes ou statements).
+#[cold]
+fn too_large(why: compile::Refused) -> Control {
+    rt(Err_::E0616, format!("{why}: split it into smaller functions"))
 }
 
 /// Corre `f`, já com os argumentos nos primeiros registos. Quem chama já contou a chamada
 /// (`eval::enter_call`).
 pub(crate) fn run(f: Rc<Closure>, mut regs: Regs) -> EvalResult<Value> {
+    prepare(&f)?;
     let Some(c) = f.code.code.get() else {
         return Err(internal("running a function that was not compiled"));
     };
     regs.grow(usize::from(c.regs).max(f.params.len()));
     check_params(&f, c, &regs.0)?;
+    let debug = crate::debug::enabled() && crate::debug::push_frame(&f.name, &f.body);
     let _unwind = task_ctx::with(|t| {
         crate::profile::tick(t);
         let mut frames = t.frames.borrow_mut();
-        let u = Unwind { frames: frames.len(), depth: t.call_depth.get() };
+        let u = Unwind { frames: frames.len(), depth: t.call_depth.get(), debug };
         frames.push((f.name.clone(), 0, 0..0));
         u
     });
@@ -670,6 +658,9 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &[Value]) -> EvalResult<()> {
     if due {
         task_ctx::with(|t| t.frames.borrow_mut().push((f.name.clone(), 0, 0..0)));
     }
+    if crate::debug::enabled() {
+        crate::debug::push_frame(&f.name, &f.body);
+    }
     crate::mem::check().map_err(|m| {
         let e = rt(Err_::E0585, m);
         pop_call();
@@ -747,6 +738,9 @@ fn pop_call() {
         t.frames.borrow_mut().pop();
         t.call_depth.set(t.call_depth.get().saturating_sub(1));
     });
+    if crate::debug::enabled() && crate::conc::in_scheduler() {
+        crate::debug::pop_frame();
+    }
 }
 
 /// O que um erro na instrução antes de `pc` faz a esta função: corre os `defer` (se os houver, `Goto`), ou
@@ -769,7 +763,7 @@ fn recover(e: Control, f: &Closure, r: &mut [Value], pc: &mut usize, side: &mut 
         return Ok(Next::Goto);
     }
     match e {
-        Control::Propagate(v) => {
+        Control::Propagate(v) if !c.top => {
             let at = (*pc).max(1);
             finish(f, c, at, r, Value::Result(false, Rc::new(v))).map(Next::Return)
         }
@@ -854,8 +848,12 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
         ($f:expr, $a:expr, $n:expr, $d:expr) => {{
             let (f, a, n): (Value, usize, usize) = ($f, $a, $n);
             match f {
-                Value::Closure(g) if n == g.params.len() && !matches!(r[a..a + n].last(), Some(Value::KwArgs(_))) && ready(&g) => {
+                Value::Closure(g) if n == g.params.len() && !matches!(r[a..a + n].last(), Some(Value::KwArgs(_))) && !tree() => {
                     *at = pc;
+                    if g.code.code.get().is_none() {
+                        place!();
+                        prepare(&g)?;
+                    }
                     enter(c, pc, &g, &r[a..a + n])?;
                     return Ok(Next::Call { f: g, a, d: $d });
                 }
@@ -1276,7 +1274,13 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     return Err(eval::not_declared(&name));
                 }
             }
-            I::Lambda { .. } | I::Go { .. } | I::Spawn { .. } | I::SpawnTask { .. } | I::CompPrep { .. } => {
+            I::Far { to } => pc = to as usize,
+            I::Stmt => {
+                leave!();
+                crate::debug::on_stmt(c.places[usize::from(c.at[pc - 1])].0, scope!());
+            }
+            I::Lambda { .. } | I::Go { .. } | I::Spawn { .. } | I::SpawnTask { .. } | I::CompPrep { .. } | I::CopyList { .. }
+            | I::Pack { .. } | I::Ai { .. } | I::Fail { .. } => {
                 leave!();
                 create(i, c, scope!(), r)?;
             }
@@ -1408,10 +1412,53 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
             r[usize::from(a)] = Value::Int(0);
             (a + 1, Value::List(Rc::new(RefCell::new(items))))
         }
+        I::CopyList { d, k } => match &c.consts[usize::from(k)] {
+            Value::List(xs) => (d, Value::List(Rc::new(RefCell::new(xs.borrow().clone())))),
+            _ => return Err(broken()),
+        },
+        I::Pack { what, d, a } => {
+            let Value::List(xs) = take(&mut r[usize::from(a)]) else { return Err(broken()) };
+            (d, pack(what, xs.take())?)
+        }
+        I::Ai { what, d, a } => {
+            let mut args = args(2, a).into_iter();
+            let (Some(model), Some(with)) = (args.next(), args.next()) else { return Err(broken()) };
+            let v = match what {
+                Ai::Train => eval::ai_train(&model, with, "train")?,
+                Ai::Finetune => eval::ai_train(&model, with, "finetune")?,
+                Ai::Infer => eval::ai_infer(&model, with)?,
+                Ai::Embed => eval::ai_embed(&model, with)?,
+            };
+            (d, v)
+        }
+        I::Fail { k } => {
+            let (code, msg) = c.fails[usize::from(k)];
+            return Err(rt(code, msg));
+        }
         _ => return Err(broken()),
     };
     r[usize::from(d)] = v;
     Ok(())
+}
+
+/// Um literal grande que não é uma lista, a partir dos elementos (num mapa, chave e valor à vez).
+fn pack(what: Pack, xs: Vec<Value>) -> EvalResult<Value> {
+    Ok(match what {
+        Pack::Tuple => Value::Tuple(Rc::new(xs)),
+        Pack::Set => {
+            let mut s = crate::value::OrderedSet::new();
+            xs.into_iter().for_each(|v| s.push(v));
+            Value::Set(Rc::new(RefCell::new(s)))
+        }
+        Pack::Map => {
+            let mut m = crate::value::OrderedMap::with_capacity(xs.len() / 2);
+            let mut xs = xs.into_iter();
+            while let (Some(k), Some(v)) = (xs.next(), xs.next()) {
+                m.insert(eval::map_key(&k)?, v);
+            }
+            Value::Map(Rc::new(RefCell::new(m)))
+        }
+    })
 }
 
 /// Corre um `select`: o número do caso escolhido (o do `default` é o último) e o que ele recebeu.

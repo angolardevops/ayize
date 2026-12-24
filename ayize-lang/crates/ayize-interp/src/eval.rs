@@ -514,10 +514,13 @@ fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
         // Extraídas para funções separadas para manter o stack frame de `eval_expr`
         // pequeno — essencial para suportar 10 000 frames de recursão dentro dos
         // `EVAL_STACK` do thread interpretador (hardening H2).
-        Expr::Train { model, config } => eval_ai_train(model, config, "train", env),
-        Expr::Finetune { model, config } => eval_ai_train(model, config, "finetune", env),
-        Expr::Infer { model, input }    => eval_ai_infer(model, input, env),
-        Expr::Embed { model, input }    => eval_ai_embed(model, input, env),
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            let recv = eval_expr(model, env)?;
+            let cfg = config.iter().map(|(k, e)| Ok((k.clone(), eval_expr(e, env)?))).collect::<EvalResult<_>>()?;
+            ai_train(&recv, Value::KwArgs(Rc::new(cfg)), if matches!(e, Expr::Train { .. }) { "train" } else { "finetune" })
+        }
+        Expr::Infer { model, input } => ai_infer(&eval_expr(model, env)?, eval_expr(input, env)?),
+        Expr::Embed { model, input } => ai_embed(&eval_expr(model, env)?, eval_expr(input, env)?),
     }
 }
 
@@ -1200,21 +1203,15 @@ fn check_field_assign(tn: &str, field: &str, v: &Value) -> EvalResult<()> {
     Ok(())
 }
 
-// ── Handlers das expressões AI-nativas (fora de eval_expr para não inflar o frame) ──
+// ── Expressões AI-nativas ──
 
+/// `train`/`finetune`. O bloco de config é um envelope de args NOMEADOS: vem em `KwArgs` (não `Map`), para que
+/// a ponte (`extract_kwargs`) o reconheça como tal.
 #[inline(never)]
-fn eval_ai_train(model: &Expr, config: &[(String, Expr)], method: &str, env: &Env) -> EvalResult<Value> {
-    let recv = eval_expr(model, env)?;
-    let cfg: Vec<(String, Value)> = config
-        .iter()
-        .map(|(k, e)| Ok((k.clone(), eval_expr(e, env)?)))
-        .collect::<EvalResult<_>>()?;
-    // O bloco de config de um `train`/`finetune` é um envelope de args NOMEADOS — é
-    // `KwArgs` (não `Map`), para que a ponte (`extract_kwargs`) o reconheça como tal.
-    let kw_map = Value::KwArgs(Rc::new(cfg));
-    match &recv {
+pub(crate) fn ai_train(recv: &Value, config: Value, method: &str) -> EvalResult<Value> {
+    match recv {
         Value::Object { type_name: tn, data } => {
-            crate::modules::call_method(tn, method, data, &[kw_map])
+            crate::modules::call_method(tn, method, data, &[config])
                 .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `{method}`")))?
                 .map_err(native_err)
         }
@@ -1223,10 +1220,8 @@ fn eval_ai_train(model: &Expr, config: &[(String, Expr)], method: &str, env: &En
 }
 
 #[inline(never)]
-fn eval_ai_infer(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
-    let recv = eval_expr(model, env)?;
-    let inp = eval_expr(input, env)?;
-    if let Value::Object { type_name: tn, data } = &recv {
+pub(crate) fn ai_infer(recv: &Value, inp: Value) -> EvalResult<Value> {
+    if let Value::Object { type_name: tn, data } = recv {
         // `call_method_opt`: um tipo conhecido SEM o método devolve None (tenta o
         // candidato seguinte); um método que existe e falha devolve Some(Err) e o
         // erro propaga — sem isto o fallback predict→generate era código morto.
@@ -1242,14 +1237,12 @@ fn eval_ai_infer(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
         }
         return Err(rt(Code::E0542, format!("`{tn}` supports neither predict nor generate")));
     }
-    Err(rt(Code::E0543, format!("cannot `infer` on {}", type_name(&recv))))
+    Err(rt(Code::E0543, format!("cannot `infer` on {}", type_name(recv))))
 }
 
 #[inline(never)]
-fn eval_ai_embed(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
-    let recv = eval_expr(model, env)?;
-    let inp = eval_expr(input, env)?;
-    if let Value::Object { type_name: tn, data } = &recv {
+pub(crate) fn ai_embed(recv: &Value, inp: Value) -> EvalResult<Value> {
+    if let Value::Object { type_name: tn, data } = recv {
         // Mesmo mecanismo de fallback do `infer`: embed→features (ver call_method_opt).
         if let Some(r) = crate::modules::call_method_opt(tn, "embed", data, std::slice::from_ref(&inp)) {
             return r.map_err(native_err);
@@ -1259,7 +1252,7 @@ fn eval_ai_embed(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
         }
         return Err(rt(Code::E0542, format!("`{tn}` has no embed or features method")));
     }
-    Err(rt(Code::E0543, format!("cannot `embed` on {}", type_name(&recv))))
+    Err(rt(Code::E0543, format!("cannot `embed` on {}", type_name(recv))))
 }
 
 /// Despacho PÚBLICO de um método built-in sobre um valor nativo (lista/conjunto/mapa/string/…)
@@ -2114,7 +2107,7 @@ pub(crate) fn too_deep() -> Control {
 /// chamada ficar no avaliador.
 #[inline(never)]
 fn call_compiled(c: &Rc<Closure>, args: &[CallArg], env: &Env) -> EvalResult<Option<Value>> {
-    if args.len() != c.params.len() || args.iter().any(|a| matches!(a, CallArg::Named(..))) || !crate::vm::ready(c) {
+    if args.len() != c.params.len() || args.iter().any(|a| matches!(a, CallArg::Named(..))) || crate::vm::tree() {
         return Ok(None);
     }
     let mut regs = crate::vm::Regs::new();
@@ -2174,20 +2167,20 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     match f {
         Value::Closure(c) => {
             let who = if c.name.is_empty() { "<lambda>" } else { &*c.name };
-            let named = matches!(args.last(), Some(Value::KwArgs(_)));
-            if !named && args.len() == c.params.len() && crate::vm::ready(&c) {
-                let mut regs = crate::vm::Regs::new();
-                args.into_iter().enumerate().for_each(|(i, a)| regs.set(i, a));
-                return crate::vm::run(c, regs);
-            }
-            let local = if named {
-                bind_named(who, &c.params, args, &c.env)?
+            let args = if matches!(args.last(), Some(Value::KwArgs(_))) {
+                bind_named(who, &c.params, args)?
             } else if args.len() == c.params.len() {
-                call_scope(&c.env, &c.params, args)
+                args
             } else {
                 return Err(wrong_arity(who, &c.params, args.len()));
             };
-            run_closure(&c, &local)
+            if crate::vm::tree() {
+                let local = call_scope(&c.env, &c.params, args);
+                return run_closure(&c, &local);
+            }
+            let mut regs = crate::vm::Regs::new();
+            args.into_iter().enumerate().for_each(|(i, a)| regs.set(i, a));
+            crate::vm::run(c, regs)
         }
         Value::Native(nf) => Ok(nf(&args)),
         // Funções de módulo e builtins falíveis: a regra GERAL (`conc::native`) — sobre dados
@@ -2225,10 +2218,10 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     }
 }
 
-/// O escopo de uma chamada com argumentos nomeados: liga os posicionais por posição e depois os outros
-/// por nome. Fora do frame quente de `call` (H2).
+/// Os argumentos de uma chamada com nomes, pela ordem dos parâmetros: os posicionais por posição e depois os
+/// outros por nome. Fora do frame quente de `call` (H2).
 #[inline(never)]
-fn bind_named(who: &str, params: &[Name], mut args: Vec<Value>, env: &Env) -> EvalResult<Env> {
+fn bind_named(who: &str, params: &[Name], mut args: Vec<Value>) -> EvalResult<Vec<Value>> {
     let kw = match args.pop() {
         Some(Value::KwArgs(kw)) => kw,
         other => {
@@ -2236,29 +2229,22 @@ fn bind_named(who: &str, params: &[Name], mut args: Vec<Value>, env: &Env) -> Ev
             Rc::new(Vec::new())
         }
     };
-    let given = args.len();
-    let mut bound = std::collections::HashSet::new();
-    let local = child(env);
-    for (p, a) in params.iter().zip(args) {
-        local.borrow_mut().bind(*p, a);
-        bound.insert(*p);
-    }
+    let given = args.len() + kw.len();
+    let mut bound: Vec<Option<Value>> = args.into_iter().map(Some).take(params.len()).collect();
+    bound.resize(params.len(), None);
     for (k, v) in kw.iter() {
-        match params.iter().find(|p| *p == k) {
-            Some(p) => {
-                local.borrow_mut().bind(*p, v.clone());
-                bound.insert(*p);
-            }
+        match params.iter().position(|p| *p == *k) {
+            Some(i) => bound[i] = Some(v.clone()),
             // Um named arg sem parâmetro correspondente é um ERRO — um typo (`verbos:` por `verbose:`)
             // que desaparecesse em silêncio é exatamente a classe de falha que o pilar #1 proíbe.
             None => return Err(unknown_kwarg(who, k, params)),
         }
     }
-    let missing: Vec<&str> = params.iter().filter(|p| !bound.contains(*p)).map(|p| p.as_str()).collect();
-    if missing.is_empty() {
-        return Ok(local);
+    let missing: Vec<&str> = params.iter().zip(&bound).filter(|(_, v)| v.is_none()).map(|(p, _)| p.as_str()).collect();
+    if !missing.is_empty() {
+        return Err(missing_args(who, params, given, &missing));
     }
-    Err(missing_args(who, params, given + kw.len(), &missing))
+    Ok(bound.into_iter().flatten().collect())
 }
 
 /// Uma chamada só com posicionais tem de trazer um argumento por parâmetro.
@@ -3049,7 +3035,7 @@ pub(crate) fn defer_failed(err: Control, defer: &Control) -> Control {
 }
 
 /// Mensagem partilhada: controlo de fluxo num ramo de `if`/`match`-expressão.
-const EXPR_FLOW: &str =
+pub(crate) const EXPR_FLOW: &str =
     "an `if`/`match` used as an expression cannot return/break/continue from a branch";
 
 /// Avalia um bloco como **expressão**: o valor é o da última expressão (ou `nil` se
@@ -3131,6 +3117,10 @@ pub(crate) fn launch_go(f: &Value) -> EvalResult<Value> {
     })
 }
 
+pub(crate) const SPAWN_METHOD: &str =
+    "spawn expects a call to a top-level function; to use the task, bind it first: `let t = spawn f(x)`, then `t.wait()`";
+pub(crate) const SPAWN_TARGET: &str = "spawn expects a call to a top-level function, e.g. `spawn worker(c)`";
+
 /// A função de topo e os argumentos já avaliados de um `spawn f(args)`.
 #[inline(never)]
 fn spawn_target(e: &Expr, env: &Env) -> EvalResult<(String, Vec<Value>)> {
@@ -3140,12 +3130,10 @@ fn spawn_target(e: &Expr, env: &Env) -> EvalResult<(String, Vec<Value>)> {
         }
         // `spawn f(x).wait()`: o `spawn` apanha a expressão toda.
         if matches!(callee.as_ref(), Expr::Field { base, .. } if matches!(base.as_ref(), Expr::Call { .. })) {
-            return Err(rt(Code::E0575,
-                "spawn expects a call to a top-level function; to use the task, bind it first: `let t = spawn f(x)`, then `t.wait()`",
-            ));
+            return Err(rt(Code::E0575, SPAWN_METHOD));
         }
     }
-    Err(rt(Code::E0575, "spawn expects a call to a top-level function, e.g. `spawn worker(c)`"))
+    Err(rt(Code::E0575, SPAWN_TARGET))
 }
 
 fn eval_if_value(

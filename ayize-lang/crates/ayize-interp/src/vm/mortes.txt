@@ -1,0 +1,282 @@
+# if true { let a = probe(1) mark("dentro") } mark("fora")
+dentro
+fim 1
+fora
+devolve nil
+
+# for i in 0..3 { let a = probe(i) mark("volta", i) } mark("fora")
+volta 0
+fim 0
+volta 1
+fim 1
+volta 2
+fim 2
+fora
+devolve nil
+
+# for i in 0..4 { let a = probe(i) if i == 1 { let b = probe(10) continue } if i == 2 { let c = probe(20) break } mark("volta", i) } mark("fora")
+volta 0
+fim 0
+fim 10
+fim 1
+fim 20
+fim 2
+fora
+devolve nil
+
+# for p in [probe(1), probe(2)] { mark("volta") } mark("fora")
+volta
+fim 1
+volta
+fim 2
+fora
+devolve nil
+
+# let n = 0 while n < 2 { let a = probe(n) n += 1 mark("volta") } mark("fora")
+volta
+fim 0
+volta
+fim 1
+fora
+devolve nil
+
+# probe(1) mark("depois")
+fim 1
+depois
+devolve nil
+
+# let a = [probe(1), 2] mark(len(a)) a = 3 mark("trocado")
+2
+fim 1
+trocado
+devolve nil
+
+# let a = probe(1) let a = 2 mark("redeclarado", a)
+fim 1
+redeclarado 2
+devolve nil
+
+# let n = len([probe(1), probe(2)]) mark("contado", n)
+fim 1
+fim 2
+contado 2
+devolve nil
+
+# if [probe(1)] == [2] { mark("igual") } else { mark("diferente") } mark("fora")
+fim 1
+diferente
+fora
+devolve nil
+
+# if [probe(1)] != [2] { mark("diferente") } mark("fora")
+fim 1
+diferente
+fora
+devolve nil
+
+# let n = 0 while [probe(n)] != [n] && n < 2 { n += 1 mark("volta") } mark("fora")
+fim 0
+volta
+fim 1
+volta
+fim 2
+fora
+devolve nil
+
+# let v = [[probe(1)], 5][1] mark("indexado", v)
+fim 1
+indexado 5
+devolve nil
+
+# let v = 1 + if [probe(1)] == [] { 1 } else { let b = probe(2) mark("ramo") 2 } mark("valor", v)
+fim 1
+ramo
+fim 2
+valor 3
+devolve nil
+
+# match [probe(1)] { x => mark("ramo") } mark("fora")
+ramo
+fim 1
+fora
+devolve nil
+
+# match Ok(probe(1)) { Ok(v) => mark("ok"), _ => mark("nada") } mark("fora")
+ok
+fim 1
+fora
+devolve nil
+
+# if let v = probe(1) { mark("dentro") } mark("fora")
+dentro
+fim 1
+fora
+devolve nil
+
+# let v = keep(probe(1)) mark("guardado") v = nil mark("largado")
+guardado
+fim 1
+largado
+devolve nil
+
+# drop_it(probe(1)) mark("fora")
+na funcao
+fim 1
+fora
+devolve nil
+
+# let v = early(1) mark("fora")
+fim 6
+fim 5
+fora
+devolve nil
+
+# let v = early(0) mark("fora")
+fim da funcao
+fim 5
+fora
+devolve nil
+
+# for i in 0..2 { match [probe(i)] { x => { let a = probe(10) continue } } } mark("fora")
+fim 10
+fim 0
+fim 10
+fim 1
+fora
+devolve nil
+
+# let v = nested(1) mark("fora", v)
+fim 6
+fim 5
+fora 7
+devolve nil
+
+# let v = nested(0) mark("fora", v)
+fim 6
+fim 5
+fora Err(0)
+devolve nil
+
+# let a = probe(1) let b = 1 / zero() mark("nunca")
+fim 1
+erro [E0501] division by zero: 1 / 0
+
+# let xs = [probe(1), probe(2)] xs[0] = 5 mark("trocado")
+fim 1
+trocado
+fim 2
+devolve nil
+
+# let m = {"a": probe(1)} m["a"] = nil mark("trocado")
+fim 1
+trocado
+devolve nil
+
+# let a = probe(1) let f = fn() => a mark("criada") f = nil mark("largada") a = nil mark("fora")
+criada
+largada
+fim 1
+fora
+devolve nil
+
+# for i in 0..3 { let a = probe(i) keep(fn() => a) mark("volta", i) } mark("fora")
+volta 0
+fim 0
+volta 1
+fim 1
+volta 2
+fim 2
+fora
+devolve nil
+
+# let f = hold(1) mark("guardada") f = nil mark("largada")
+guardada
+fim 1
+largada
+devolve nil
+
+# let xs = [i for i in [probe(1), probe(2)]] mark("lista") xs = nil mark("fora")
+lista
+fim 1
+fim 2
+fora
+devolve nil
+
+# let n = len([1 for i in [probe(1), probe(2)] if later(i)]) mark("contado", n)
+visto
+fim 1
+visto
+fim 2
+contado 2
+devolve nil
+
+# let fs = [fn() => i for i in [probe(1), probe(2)]] mark("lista") fs.pop() mark("uma") fs = nil mark("fora")
+lista
+fim 2
+uma
+fim 1
+fora
+devolve nil
+
+# defer mark("defer") let a = probe(1) mark("fim")
+fim
+defer
+fim 1
+devolve nil
+
+# let a = probe(1) defer mark("um") defer mark("dois") if true { defer mark("dentro") let b = probe(2) mark("bloco") } mark("fim")
+bloco
+dentro
+fim 2
+fim
+dois
+um
+fim 1
+devolve nil
+
+# for i in 0..4 { defer mark("defer", i) let a = probe(i) if i == 1 { let b = probe(10) continue } if i == 2 { break } mark("volta", i) } mark("fora")
+volta 0
+defer 0
+fim 0
+fim 10
+defer 1
+fim 1
+defer 2
+fim 2
+fora
+devolve nil
+
+# defer mark("fora") if true { defer mark("dentro") let a = probe(1) let b = 1 / zero() }
+dentro
+fim 1
+fora
+erro [E0501] division by zero: 1 / 0
+
+# let v = cleaned(0) mark("fora", v)
+defer 2 0
+fim 6
+defer 2 1
+fim 6
+defer 2 2
+fim 6
+defer 1 0
+fim 5
+fora 0
+devolve nil
+
+# let v = cleaned(1) mark("fora", v)
+defer 2 0
+fim 6
+defer 1 1
+fim 5
+fora 7
+devolve nil
+
+# let v = cleaned(2) mark("fora", v)
+defer 2 0
+fim 6
+defer 1 2
+fim 5
+fora Err(2)
+devolve nil
+
