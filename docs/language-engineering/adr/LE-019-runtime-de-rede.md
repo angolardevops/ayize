@@ -82,7 +82,11 @@ o runner do LE-020, que substitui o `run_net.sh`: 10 rondas e IC de 95 %, com a 
 Go), e um p99 menor do que o do Go. Com c=256: ≈ 69 000 req/s (0,47× do Go), ainda variável. A troca
 de token na leitura é o que resta; só a opção C a remove. Na 0.53.0, com a máquina parada:
 ≈ 90 700 req/s com c=32 (0,81× do Go) e ≈ 83 600 com c=256 (0,57×), ≈ 7 % abaixo da #509 medida nas
-mesmas condições.
+mesmas condições. Na 0.54.0: ≈ 97 900 req/s com c=32 (0,87× do Go) e ≈ 89 900 com c=256 (0,62×).
+
+**Opção C, medida na 0.54.0** (`workers: 4`, "hello", máquina parada): ≈ 157 900 req/s com c=32 (1,38× do Go)
+e ≈ 168 000 com c=256 (1,15×), sem sobreposição dos IC. O p99 com c=256
+foi 2,6 ms, contra 3,7 ms do Go. Cumpre nesta máquina os critérios de débito e de p99 com c=256.
 
 É este o ponto onde a opção A fica e a base contra a qual a C se mede. Detalhe em
 [resultados §8.1](../AYIZE_BENCHMARK_RESULTS.md).

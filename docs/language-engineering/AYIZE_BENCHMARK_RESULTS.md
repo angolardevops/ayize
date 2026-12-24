@@ -114,67 +114,72 @@ Esta ronda é anterior ao keep-alive do `http.serve`; a medição depois dele es
 Não há tokio/hyper nesta linha de base (dependências externas); entram no
 [LE-020](adr/LE-020-provas-publicas-de-desempenho.md) como tecto do Rust.
 
-## 8. `ayize bench compare` (2026-12-23)
+## 8. `ayize bench compare` (2026-12-24)
 
 Corrida do runner do [LE-020](adr/LE-020-provas-publicas-de-desempenho.md) com a ayize
-0.53.0: 10 rondas, ordem rotativa, aquecimento, mediana com IC de 95 % por bootstrap.
+0.54.0: 10 rondas, ordem rotativa, aquecimento, mediana com IC de 95 % por bootstrap.
 M5 Pro, macOS, rustc 1.100.1 (20ddd0171 2026-11-25), go version go1.27.5 darwin/arm64. Build com o
-perfil release do projecto (thin-LTO) e `--features jit`, commit `31587886`, árvore limpa. Nenhum
-`cargo` nem `rustc` correu durante a medição (amostra a cada 2 s).
-Dados brutos: [`results/2026-12-23-m5pro-compare.json`](benchmarks/results/2026-12-23-m5pro-compare.json).
-A ronda anterior, com a 0.52.0, está em
-[`results/2026-12-22-m5pro-compare.json`](benchmarks/results/2026-12-22-m5pro-compare.json).
+perfil release do projecto (thin-LTO) e `--features jit`, commit `9fb12f8f`, árvore limpa. Nenhuma
+compilação nem processo Python ou Node pesado de outros programas correu durante a medição (amostra a cada 2 s).
+Dados brutos: [`results/2026-12-24-m5pro-compare.json`](benchmarks/results/2026-12-24-m5pro-compare.json).
+A ronda anterior, com a 0.53.0, está em
+[`results/2026-12-23-m5pro-compare.json`](benchmarks/results/2026-12-23-m5pro-compare.json).
 Reprodução: `ayize bench compare --suite all --out resultado.json`.
 
 **Tempo** (ms, mediana [IC 95 %], processo inteiro):
 
 | Workload | Rust | Go | Ayize interp | Ayize AOT |
 |---|---:|---:|---:|---:|
-| hello | 1.4 [1.3–1.5] | 1.8 [1.6–1.9] | 10.4 [10.1–11.7] | — |
-| fib | 2.7 [2.5–2.9] | 3.8 [3.7–3.9] | 829.0 [822.0–835.0] | 3.7 [3.4–4.0] |
-| loop | 26.0 [25.6–26.4] | 26.4 [26.3–26.9] | 2369.3 [2353.4–2377.9] | 25.9 [25.7–26.1] |
-| floats | 2.3 [2.1–2.8] | 2.8 [2.7–2.9] | 454.8 [452.2–459.9] | 2.5 [2.2–2.8] |
-| matmul | 2.0 [1.6–2.1] | 2.4 [2.3–2.7] | 961.7 [955.3–971.0] | — |
-| tensor | 17.1 [16.9–17.7] | 38.6 [38.1–39.0] | 15.7 [15.3–16.0] | — |
-| collections | 26.2 [25.8–26.5] | 31.0 [30.9–31.5] | 227.0 [224.3–230.2] | — |
-| strings | 4.3 [4.0–4.7] | 5.9 [5.8–6.1] | 53.3 [52.3–54.6] | — |
-| chan | 139.9 [135.8–154.2] | 11.7 [11.5–11.9] | 490.4 [479.9–501.8] | — |
-| spawn | 308.9 [307.4–311.1] | 5.2 [5.1–5.3] | 270.7 [262.4–285.1] | — |
+| hello | 1.3 [1.2–1.4] | 1.7 [1.6–2.0] | 6.2 [5.7–7.0] | — |
+| fib | 2.5 [2.4–2.9] | 3.8 [3.6–4.0] | 318.1 [314.0–321.1] | 3.7 [3.4–4.0] |
+| loop | 25.5 [25.4–26.4] | 26.0 [25.9–26.6] | 762.0 [758.1–765.9] | 26.1 [25.7–26.4] |
+| floats | 2.2 [2.1–2.6] | 2.7 [2.6–2.9] | 167.6 [166.9–169.3] | 2.5 [2.3–2.6] |
+| matmul | 1.8 [1.6–2.0] | 2.3 [2.2–2.4] | 329.6 [328.6–332.2] | — |
+| tensor | 17.3 [16.8–17.7] | 40.4 [38.5–40.7] | 9.9 [9.8–9.9] | — |
+| collections | 26.3 [26.2–26.9] | 30.7 [30.5–30.9] | 144.1 [140.2–147.9] | — |
+| strings | 4.2 [4.1–4.4] | 5.9 [5.6–6.3] | 36.8 [36.2–38.1] | — |
+| chan | 145.6 [136.5–170.5] | 11.7 [11.6–11.9] | 511.0 [489.9–569.1] | — |
+| spawn | 311.8 [307.0–315.0] | 5.2 [5.2–5.3] | 294.5 [276.1–302.1] | — |
 
 **Pico de RSS** (MiB, mediana):
 
 | Workload | Rust | Go | Ayize interp¹ | Ayize AOT |
 |---|---:|---:|---:|---:|
-| hello | 1.6 | 4.1 | 71.8 | — |
-| fib | 1.6 | 4.1 | 72.0 | 1.6 |
-| loop | 1.6 | 4.1 | 71.9 | 1.6 |
-| floats | 1.6 | 4.1 | 72.1 | 1.6 |
-| matmul | 2.2 | 5.3 | 75.9 | — |
-| tensor | 7.7 | 10.9 | 92.4 | — |
-| collections | 24.5 | 23.5 | 150.8 | — |
-| strings | 7.1 | 10.4 | 101.1 | — |
-| chan | 1.7 | 4.2 | 72.1 | — |
-| spawn | 160.6 | 8.7 | 90.3 | — |
+| hello | 1.6 | 4.1 | 19.5 | — |
+| fib | 1.6 | 4.1 | 19.6 | 1.6 |
+| loop | 1.6 | 4.1 | 19.5 | 1.6 |
+| floats | 1.6 | 4.1 | 19.8 | 1.6 |
+| matmul | 2.2 | 5.3 | 22.1 | — |
+| tensor | 7.7 | 10.9 | 34.1 | — |
+| collections | 24.5 | 23.7 | 75.3 | — |
+| strings | 7.1 | 13.2 | 44.4 | — |
+| chan | 1.7 | 4.2 | 19.7 | — |
+| spawn | 160.6 | 8.7 | 38.0 | — |
 
-¹ O RSS do interpretador vem do binário com `--features jit`, que carrega o LLVM (≈ 70 MiB). O
-binário instalado sem jit fica em ≈ 18 MiB ([§2](#2-memória-pico-de-rss-do-processo)). Por isso
-não há afirmações de memória sobre o interpretador.
+¹ Medido com o binário `--features jit`, que não é o que se publica. Não há afirmações de memória
+sobre o interpretador.
+
+**O interpretador face à 0.53.0:** `fib` 2,6× mais rápido, `loop` 3,1×, `floats` 2,7×, `matmul` 2,9×,
+`collections` 1,6× e `strings` 1,4×. São duas corridas em dias diferentes, com o mesmo método. O ganho em código
+escalar vem sobretudo dos nomes internados e dos escopos planos
+([#567](https://github.com/angolardevops/ayize/pull/567)). O interpretador continua 30–188× atrás do
+Rust em código escalar. Em `chan` e `spawn` não há diferença clara: os IC sobrepõem-se.
 
 **`spawn`:** tinha descido de 10 907 ms (2026-12-21) para ≈ 370 ms (2026-12-22) com o acordar
 dirigido do escalonador ([#495](https://github.com/angolardevops/ayize/pull/495), ponto 1 do
-LE-006), e está agora em ≈ 270 ms: 0,88× das OS-threads do Rust, mas ainda ≈ 52× atrás das
+LE-006), e está em ≈ 295 ms: 0,94× das OS-threads do Rust, mas ainda ≈ 56× atrás das
 goroutines do Go. É o backend por omissão (`threads`); esta suite não mede o `green`.
 
 **Afirmações verificadas** ([`docs/claims.toml`](../claims.toml), `ayize bench claims`): 11, todas
 sobre o binário AOT de `fib`, `loop` e `floats`:
-- pico de RSS menor do que o do Go (0,38–0,39×);
-- pico de RSS até 1,2× o do Rust (0,96–0,98×);
-- tempo até 1,3× o do Rust em `loop` (1,00×) e `floats` (1,13×), que é o alvo do LE-007;
-- tempo não pior do que o do Go (0,92–0,98×).
+- pico de RSS menor do que o do Go (0,38×);
+- pico de RSS até 1,2× o do Rust (0,96–0,97×);
+- tempo até 1,3× o do Rust em `loop` (1,02×) e `floats` (1,10×), que é o alvo do LE-007;
+- tempo não pior do que o do Go (0,92–1,00×).
 
 **Retirada a 2026-12-22:** o tempo do `fib` até 1,3× o do Rust. Com a 0.51.0 deu 1,26×, com a
-0.52.0 1,33× e com a 0.53.0 1,37×. O `fib` corre em ≈ 3 ms, onde o arranque do processo pesa e
-0,1 ms muda o rácio.
+0.52.0 1,33×, com a 0.53.0 1,37× e com a 0.54.0 1,47×. O `fib` corre em ≈ 3 ms, onde o arranque do
+processo pesa e 0,1 ms muda o rácio.
 
 Não há afirmações sobre o interpretador nem sobre o `tensor`, que é uma comparação assimétrica.
 
@@ -182,27 +187,29 @@ Não há afirmações sobre o interpretador nem sobre o `tensor`, que é uma com
 
 10 rondas × 5 s por servidor e modo, com um servidor fresco em cada ronda e 1 s de aquecimento.
 O gerador de carga é Go e corre na mesma máquina. Zero erros em todas as medições. O binário
-`ayize` é o 0.53.0 sem jit nem gpu, com o perfil release do projecto, commit `31587886`. Dados:
-[`results/2026-12-23-m5pro-net.json`](benchmarks/results/2026-12-23-m5pro-net.json).
+`ayize` é o 0.54.0 sem jit nem gpu, com o perfil release do projecto, commit `9fb12f8f`. Dados:
+[`results/2026-12-24-m5pro-net.json`](benchmarks/results/2026-12-24-m5pro-net.json).
 
 | | Ayize `http.serve` | Go `net/http` | Rust std |
 |---|---:|---:|---:|
-| keep-alive, c=32: req/s (mediana [IC 95 %]) | 90 707 [90 313–91 278] | 112 480 [111 894–112 790] | 146 709 [146 532–147 041] |
-| keep-alive, c=32: p99 | 0,66 ms | 0,71 ms | 0,40 ms |
-| keep-alive, c=32: RSS do servidor | 18,8 MiB | 24,6 MiB | 2,7 MiB |
-| keep-alive, c=256: req/s (mediana [IC 95 %]) | 83 590 [83 035–83 937] | 145 797 [145 649–145 928] | 152 693 [152 499–153 122] |
-| keep-alive, c=256: p99 | 5,44 ms | 3,79 ms | 2,67 ms |
-| keep-alive, c=256: RSS do servidor | 27,0 MiB | 31,5 MiB | 8,1 MiB |
+| keep-alive, c=32: req/s (mediana [IC 95 %]) | 97 876 [97 174–98 632] | 112 479 [111 996–113 503] | 148 110 [147 790–148 490] |
+| keep-alive, c=32: p99 | 0,60 ms | 0,71 ms | 0,40 ms |
+| keep-alive, c=32: RSS do servidor | 10,6 MiB | 24,6 MiB | 2,6 MiB |
+| keep-alive, c=256: req/s (mediana [IC 95 %]) | 89 910 [89 158–90 145] | 145 898 [145 763–146 095] | 154 257 [153 796–154 439] |
+| keep-alive, c=256: p99 | 4,92 ms | 3,72 ms | 2,62 ms |
+| keep-alive, c=256: RSS do servidor | 18,7 MiB | 31,6 MiB | 8,2 MiB |
 
-- **Com c=32, perto do Go:** 0,81× o débito do Go e 0,62× o do Rust std. O p99 (656 µs) é **menor**
-  do que o do Go (706 µs), sem sobreposição dos IC, mas a margem é pequena (7 %).
-- **Com c=256, continua atrás:** 0,57× o Go e 0,55× o Rust std, e p99 pior do que os dois. Com a
-  máquina parada as rondas ficaram entre 82 800 e 84 100 req/s. Com carga de fundo variam muito mais.
+- **Com c=32, perto do Go:** 0,87× o débito do Go e 0,66× o do Rust std. O p99 é **menor** do que o do Go
+  (0,85×), sem sobreposição dos IC.
+- **Com c=256, continua atrás:** 0,62× o Go e 0,58× o Rust std, e p99 pior do que os dois.
   Ver [§8.2](#82-a-queda-de-débito-com-256-ligações).
-- **Memória:** o servidor usa menos do que o Go (0,76× com c=32 e 0,86× com c=256), mas muito mais
-  do que o Rust std (≈ 3,3–7,0×).
+- **Memória:** o servidor usa menos do que o Go (0,43× com c=32 e 0,59× com c=256), mas mais
+  do que o Rust std (2,3–4,0×).
+- **Face à 0.53.0** ([dados](benchmarks/results/2026-12-23-m5pro-net.json)): débito +8 % com c=32 e +8 % com
+  c=256, p99 −8 % e −9 %, RSS −44 % e −31 %. O débito do Go e do Rust variou cerca de 1 % ou menos
+  entre as duas corridas. Volta ao nível da #509; não medi quanto cabe a cada alteração.
 
-**Perda desde a #509.** O commit `d91e05d1` (o `main` depois da
+**A perda que a 0.53.0 teve desde a #509** (histórico). O commit `d91e05d1` (o `main` depois da
 [#509](https://github.com/angolardevops/ayize/pull/509), que não entrou na tag v0.52.0) foi
 compilado com as mesmas opções e medido a seguir, na mesma máquina parada
 ([dados](benchmarks/results/2026-12-23-m5pro-net-controlo-0.52.0.json)):
@@ -222,11 +229,11 @@ Com um contador por thread também no `http.serve`, o débito sobe **3,0 %** (c=
 rondas válidas, subiu em 11; uma ronda só conta se o binário de controlo, medido antes e depois,
 passar de 86 000 req/s). O p99 não mudou. O resto da perda não está explicado.
 
-**Corridas rejeitadas.** Uma primeira série usou binários com `LTO=off`, que não são os do release, e
-não conta. Nela, a primeira corrida falhou a afirmação do p99 (793 µs contra 752 µs do Go), com
-o Rust e o Go também perturbados. Quatro das cinco repetições foram rejeitadas por essa razão: o
-p99 do Rust ou do Go passou de 1,5× o valor da ronda anterior enquanto outros programas
-compilavam. O p99 com c=32 só se reproduz com a máquina parada.
+**Corridas rejeitadas (0.54.0).** Três de CPU e uma de rede. Quatro critérios, os três primeiros fixados antes de medir:
+o p99 do Rust ou do Go com c=32 acima de 1,5× o da ronda anterior, uma compilação de outro programa
+ou um `ayize` de outra sessão durante a corrida. O quarto, um processo Python ou Node acima de 30 % de
+CPU, juntou-se depois de uma corrida de CPU aceite ter afinal apanhado testes Python; foi repetida. Todas as
+afirmações se verificam na primeira corrida limpa de cada suite, que é a publicada.
 
 **Afirmações verificadas:** 5.
 - O RSS é menor do que o do Go nos dois modos.
@@ -256,30 +263,30 @@ Investigada a 2026-12-22, com rondas isoladas e o `wait4` do servidor:
 ### 8.3 O reactor: `http.serve` com `opts.workers` (AEP-0040)
 
 O mesmo `hello` no modo multi-núcleo (`{"workers": 4}`): N event loops em Rust e o handler em N
-interpretadores isolados ([AEP-0040](../aep/AEP-0040.md), opção C do LE-019). Medido a 2026-12-22,
-10 rondas × 5 s, com a mesma metodologia do §8.1, na mesma corrida que um novo `http-hello`. O
-binário mediu a árvore da PR antes do commit (base `aa5f606b`, por isso `dirty: true`). A carga de
-fundo da máquina foi **alta**: load average de 10 a 36 durante a corrida. Dados:
-[`results/2026-12-22-m5pro-net-reactor.json`](benchmarks/results/2026-12-22-m5pro-net-reactor.json).
+interpretadores isolados ([AEP-0040](../aep/AEP-0040.md), opção C do LE-019). É o workload
+`http-hello-reactor` da mesma corrida do §8.1, com a árvore limpa e a máquina parada. Substitui a medição de
+2026-12-22 ([dados](benchmarks/results/2026-12-22-m5pro-net-reactor.json)), feita com `dirty: true` e a máquina carregada.
 
 | | Ayize, `workers: 4` | Ayize, por omissão | Go `net/http` | Rust std |
 |---|---:|---:|---:|---:|
-| keep-alive, c=32: req/s (mediana [IC 95 %]) | 154 034 [151 635–155 717] | 22 314 [18 283–33 548] | 111 254 [109 975–113 040] | 143 626 [137 186–145 936] |
-| keep-alive, c=32: p99 | 0,43 ms | 3,1 ms | 0,71 ms | 0,42 ms |
-| keep-alive, c=256: req/s (mediana [IC 95 %]) | 121 893 [100 049–157 561] | 82 809 [49 001–89 322] | 142 444 [121 998–151 191] | 142 466 [125 894–149 178] |
-| keep-alive, c=256: p99 | 17,8 ms | 4,4 ms | 5,0 ms | 7,9 ms |
-| RSS do servidor (c=256) | 18,5 MiB | 28,0 MiB | 30,4 MiB | 8,2 MiB |
+| keep-alive, c=32: req/s (mediana [IC 95 %]) | 157 930 [157 750–158 448] | 97 876 [97 174–98 632] | 114 498 [112 742–114 736] | 148 177 [147 615–148 411] |
+| keep-alive, c=32: p99 | 0,41 ms | 0,60 ms | 0,69 ms | 0,40 ms |
+| keep-alive, c=32: RSS do servidor | 11,2 MiB | 10,6 MiB | 24,7 MiB | 2,7 MiB |
+| keep-alive, c=256: req/s (mediana [IC 95 %]) | 168 016 [167 328–168 656] | 89 910 [89 158–90 145] | 145 972 [145 773–146 152] | 154 277 [153 765–154 400] |
+| keep-alive, c=256: p99 | 2,59 ms | 4,92 ms | 3,72 ms | 2,62 ms |
+| keep-alive, c=256: RSS do servidor | 11,8 MiB | 18,7 MiB | 31,9 MiB | 8,2 MiB |
 
-As colunas "por omissão" e Go/Rust de c=32 e c=256 vêm de corridas diferentes da mesma sessão (cada
-workload corre as suas três implementações); a coluna "por omissão" ficou muito abaixo do §8.1 por
-causa da carga da máquina, o que mostra a sensibilidade descrita no §8.2.
+A coluna "por omissão" vem do workload `http-hello`; as outras três, do `http-hello-reactor`.
 
-- **c=32:** o reactor é **melhor do que o Go (1,39×) e do que o Rust std (1,07×)** em débito, e o p99
-  é menor do que o do Go, sem sobreposição dos IC. É uma corrida só, numa máquina carregada.
-- **c=256:** **empate** com o Go e o Rust std (0,86×, IC sobrepostos). O p99 mediano é pior (17,8 ms
-  contra 5,0 ms), com IC sobrepostos: as rondas variaram muito com a carga de fundo.
-- **Ainda não há afirmações novas** no `claims.toml`: esperam por uma medição sem `dirty` e com a
-  máquina em silêncio.
+- **c=32:** débito 1,38× o do Go e 1,07× o do Rust std, sem sobreposição dos IC. O p99 é menor do que
+  o do Go e fica a par do Rust std (410 µs contra 398 µs, IC encostados).
+- **c=256:** débito 1,15× o do Go e 1,09× o do Rust std, sem sobreposição dos IC. O p99 é menor do que o
+  do Go e empata com o do Rust std.
+- **O que isto não diz:** é um handler que devolve um texto fixo. O Rust std usa uma thread por ligação,
+  não um servidor assíncrono. Com um handler que faça contas, manda a velocidade do interpretador (§8).
+- **Sensibilidade à carga:** numa corrida rejeitada, com compilações a meio, o p99 com c=256 variou entre
+  2,6 e 10 ms, e o do Rust std também piorou.
+- **Ainda não há afirmações novas** no `claims.toml` sobre este modo: o AEP-0040 está em *Draft*.
 
 **Memória com 10 000 ligações keep-alive inactivas.** Cada ligação faz um pedido e fica aberta;
 mede-se o pico de RSS do servidor (`ru_maxrss` via `wait4`). O cliente fecha com RST
