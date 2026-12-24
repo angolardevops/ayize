@@ -290,8 +290,8 @@ chamada (E0616). O avaliador não o tinha.
 **O que muda de propósito:** o nome num `defer` é o que valia quando ele se escreveu. No avaliador, se o bloco declarasse
 depois outra variável com esse nome, o `defer` via a nova; a análise estática já o lia como o bytecode.
 
-**Desempenho:** contra o binário da fase 2 (13 amostras intercaladas), nenhum benchmark piora mais de 5 %. O pior é o
-`curtas`, um programa de funções chamadas poucas vezes, com 2 %. O `fib` e o `matmul`, que noutra medição tinham parecido
+**Desempenho:** contra o binário da fase 2 (13 a 15 amostras intercaladas), nenhum benchmark piora mais de 5 %. O pior é o
+`chan`, com 2 %. O `fib` e o `matmul`, que noutra medição tinham parecido
 perder 5 % na fase 2, foram repetidos com a máquina parada (41 amostras, nas duas ordens) e não perderam.
 
 ## Condições para revisão
