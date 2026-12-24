@@ -1,0 +1,33 @@
+//! Os nomes de tipo que existem sem declaração. Vivem aqui porque a sema (que recusa nomes
+//! desconhecidos) e o interpretador (que verifica valores) têm de concordar na mesma lista.
+
+/// Tipos da linguagem que se escrevem como um nome.
+pub const PRIMITIVES: &[&str] = &[
+    "int", "float", "string", "str", "bytes", "char", "bool", "nil", "any", "map", "dict", "tuple", "function",
+    "Result",
+];
+
+/// Elementos de `tensor<T>`: dtypes, que só existem dentro de um tensor.
+pub const DTYPES: &[&str] = &[
+    "f64", "f32", "f16", "bf16", "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8",
+];
+
+/// Kinds dos objectos opacos da stdlib (`Value::Object`): um nome destes numa anotação
+/// (`fn f(df: Frame)`) é verificado pelo kind do objecto. Um `struct`/`type` homónimo
+/// declarado no módulo tem precedência (é resolvido primeiro). O teste
+/// `stdlib_objects_cobre_os_kinds_da_ponte` garante que a lista não fica para trás.
+pub const STDLIB_OBJECTS: &[&str] = &[
+    "Adam", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "CharTokenizer", "ChatSession", "Classifier",
+    "Column", "Complex", "Context", "Dataset", "Deque", "DlCapsule", "Duration", "Error", "Expectation",
+    "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KnowledgeBase", "KvAttention", "Lazy",
+    "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
+    "QTensor", "Queue", "RagChat", "Regex", "Rng", "Scope", "Sgd", "Spm", "SqliteDb", "Stopwatch", "Task",
+    "TcpListener", "TcpStream", "TcpTransport", "Tensor", "TypeInfo", "UdpSocket", "Var",
+];
+
+/// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.
+pub const STDLIB_STRUCTS: &[&str] = &[
+    "CheckpointInfo", "Example", "GenerationResult", "LoRAConfig", "PackageInfo", "ServeConfig",
+    "ShellResult", "TrainResult",
+];
+

@@ -3,6 +3,7 @@
 //! Consome os `(Token, Span)` do `ayize-lexer` e produz a AST de `ast.rs`.
 
 pub mod ast;
+pub mod builtin_types;
 pub mod name;
 mod expr;
 mod stmt;
@@ -322,6 +323,17 @@ impl Parser {
                 Ok(Type::List(Box::new(t)))
             }
             Some(Token::Dyn) => Ok(Type::Dyn),
+            // `(A, B)` é um tuplo, `()` a ausência de valor, e `(T)` só agrupa.
+            Some(Token::LParen) => {
+                let mut ts = self.parse_type_list()?;
+                Ok(if ts.len() == 1 { ts.remove(0) } else { Type::Tuple(ts) })
+            }
+            Some(Token::Fn) => {
+                self.expect(Token::LParen)?;
+                let params = self.parse_type_list()?;
+                let ret = if self.eat(&Token::Arrow) { Some(Box::new(self.parse_type()?)) } else { None };
+                Ok(Type::Func(params, ret))
+            }
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => {
                 // Argumentos genéricos opcionais: `Result<int, string>`, `Option<T>`,
@@ -342,6 +354,19 @@ impl Parser {
             }
             other => Err(self.error(&format!("expected a type, found {:?}", other))),
         }
+    }
+
+    /// Tipos separados por vírgulas até ao `)`, que consome.
+    fn parse_type_list(&mut self) -> Result<Vec<Type>, ParseError> {
+        let mut ts = Vec::new();
+        while self.peek() != Some(&Token::RParen) {
+            ts.push(self.parse_type()?);
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        Ok(ts)
     }
 
     /// Uma dimensão de tensor: um inteiro literal (`512`) ou um nome simbólico (`d`).
@@ -501,6 +526,13 @@ mod tests {
         }
         // dentro de outros tipos: `?[Int]` (opcional de lista)
         assert!(matches!(pt("?[Int]"), Type::Optional(_)));
+        // tuplos, `()`, agrupamento e funções
+        assert!(matches!(pt("(int, string)"), Type::Tuple(ts) if ts.len() == 2));
+        assert!(matches!(pt("()"), Type::Tuple(ts) if ts.is_empty()));
+        assert_eq!(pt("(int)"), Type::Named("int".into()));
+        assert!(matches!(pt("fn(int, [float]) -> bool"), Type::Func(ps, Some(_)) if ps.len() == 2));
+        assert!(matches!(pt("fn()"), Type::Func(ps, None) if ps.is_empty()));
+        assert!(matches!(pt("?fn(int) -> int"), Type::Optional(t) if matches!(*t, Type::Func(..))));
     }
 
     #[test]

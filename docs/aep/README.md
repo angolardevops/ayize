@@ -54,6 +54,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [40](AEP-0040.md) | `http.serve` multi-núcleo: `opts.workers`, handlers isolados sobre um reactor | Standards Track | Draft |
 | [41](AEP-0041.md) | O tipo `bytes`: buffers compactos com fatias sem cópia | Standards Track | Draft |
 | [42](AEP-0042.md) | `task.guard`: conter um erro de execução sem perder a tarefa | Standards Track | Accepted (F1 e F2: interpretador e `--trace`) |
+| [43](AEP-0043.md) | Tipagem estática com inferência e os tipos de dados de Rust e Go | Standards Track | Accepted (F1) |
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
 > que liga cada um à ADR LE que o decide e ao trabalho em curso.

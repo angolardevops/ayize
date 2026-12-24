@@ -2302,6 +2302,23 @@ mod tests {
         assert_eq!(try_run("struct Tensor { x: int } fn f(t: Tensor) { return t.x } fn main() { return f(Tensor { x: 4 }) }").unwrap(), Value::Int(4));
     }
 
+    /// Tuplos e mapas anotados são verificados por dentro, e a mensagem diz onde (AEP-0043).
+    #[test]
+    fn anotacoes_de_tuplo_mapa_e_funcao_verificadas_por_dentro() {
+        let e = try_run("fn f(t: (int, string)) { return t } fn main() { return f((1, 2)) }").unwrap_err();
+        assert!(e.contains("E0554") && e.contains("tuple whose element [1] is integer"), "veio: {e}");
+        let e = try_run("fn f(t: (int, int)) { return t } fn main() { return f((1, 2, 3)) }").unwrap_err();
+        assert!(e.contains("a tuple of 3 element(s)"), "veio: {e}");
+        let e = try_run("fn f(m: map<string, [int]>) { return m } fn main() { return f({\"k\": [1, \"a\"]}) }").unwrap_err();
+        assert!(e.contains("key `k` is list whose element [1] is string"), "veio: {e}");
+        let e = try_run("fn f(g: fn(int) -> int) { return g } fn main() { return f(1) }").unwrap_err();
+        assert!(e.contains("expects function"), "veio: {e}");
+        assert_eq!(
+            try_run("fn f(g: fn(int) -> int, t: (int, ?int)) -> int { return g(t[0]) } fn main() { return f(fn(x) => x + 1, (1, nil)) }").unwrap(),
+            Value::Int(2)
+        );
+    }
+
     /// A lista de kinds da stdlib não fica para trás da ponte: todo o `obj("Kind", …)`
     /// de `modules.rs` tem de estar em `STDLIB_OBJECTS`.
     #[test]

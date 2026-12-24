@@ -1196,18 +1196,18 @@ continua <strong>exacta</strong> — o broadcasting é regra dos operadores, nã
 <p>Um <code>let x = e</code> (ou <code>let mut</code>) sem anotação fica com o tipo de <code>e</code>
 quando esse tipo é conhecido: um literal, uma chamada a uma função com retorno anotado (genérica
 incluída, com o <code>T</code> já ligado), um construtor de <code>struct</code> ou de <code>enum</code>,
-ou um operador sobre operandos conhecidos. Nesta fase propagam-se os primitivos
+ou um operador sobre operandos conhecidos. Propagam-se os primitivos
 (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>) e os
-<code>struct</code>/<code>enum</code> declarados no módulo; tudo o resto (tensores, listas, mapas,
-<code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
+<code>struct</code>/<code>enum</code> declarados no módulo, e os <a href="#tipos-compostos">tipos
+compostos</a>; o resto (tensores, <code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
 diagnósticos que já existiam: <code>let a = 1</code> seguido de <code>a + "x"</code> é E0510 em
 <code>ayize check</code>, e <code>add(s, 2)</code> com <code>let s = "x"</code> e
 <code>fn add(a: int, b: int)</code> também.</p>
 <p>Sem falsos positivos: o verificador só usa estes tipos onde o runtime falharia de certeza.
 <code>int</code> e <code>float</code> misturam-se como no runtime (<code>a * 0.5</code> é
 <code>float</code>), <code>==</code> entre tipos diferentes dá <code>false</code> e não é erro, um
-<code>struct</code> serve uma anotação de contrato, e os ligadores (<code>for</code>,
-<code>match</code>, <code>if let</code>) sombreiam com <code>dyn</code>. Uma variável reatribuída
+<code>struct</code> serve uma anotação de contrato, e as variáveis de um padrão de
+<code>match</code> são <code>dyn</code>. Uma variável reatribuída
 algures no programa só mantém o tipo se todas as atribuições tiverem esse tipo; uma atribuição
 composta (<code>n += 1</code>) torna-a <code>dyn</code>. Um <code>let mut</code> reatribuído com
 outro tipo conhecido dá o aviso <a href="#errors"><code>W0024</code></a>, que não bloqueia
@@ -1229,6 +1229,36 @@ fn main() {
 <p>Sem o <code>: dyn</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
 <pre><code class="shell">$ ayize check estado.az
 [W0024] warning: `estado` is declared as int, but is reassigned a value of type string; a variable keeps one type (use a new `let`, or declare it `let mut estado: dyn`)</code></pre>
+<h3 id="tipos-compostos">Tipos compostos</h3>
+<table>
+  <tr><th>Anotação</th><th>Valor</th></tr>
+  <tr><td><code>[int]</code> · <code>list&lt;int&gt;</code> · <code>set&lt;int&gt;</code></td><td>lista, conjunto</td></tr>
+  <tr><td><code>map&lt;string, int&gt;</code></td><td>mapa; as chaves são sempre <code>string</code></td></tr>
+  <tr><td><code>(int, string)</code></td><td>tuplo</td></tr>
+  <tr><td><code>fn(int) -&gt; int</code></td><td>função</td></tr>
+  <tr><td><code>?int</code></td><td><code>int</code> ou <code>nil</code></td></tr>
+  <tr><td><code>()</code></td><td>sem valor: só como retorno, e dispensa o <code>return</code></td></tr>
+</table>
+<p>O tipo flui por índices, campos, métodos, compreensões e <code>for</code>: depois de
+<code>let xs = [1, 2]</code>, <code>xs[0]</code> é <code>int</code>, e <code>xs.push("a")</code> é
+<code>E0510</code> em <code>ayize check</code>. Ler um campo que o <code>struct</code> não tem é
+<code>E0541</code>. Uma lista com elementos de tipos diferentes tem elementos <code>dyn</code>, e os
+valores de um mapa sem anotação também. Um nome de tipo que não existe é <code>E0616</code>.</p>
+<pre><code>fn aplica(f: fn(int) -&gt; int, xs: [int]) -&gt; [int] {
+    return [f(x) for x in xs]
+}
+
+fn minmax(xs: [int]) -&gt; (int, int) { return (xs.min(), xs.max()) }
+
+fn main() {
+    let (lo, hi) = minmax([3, 1, 4])
+    print(lo, hi, aplica(fn(x) =&gt; x * hi, [1, 2]))
+    let notas: map&lt;string, [int]&gt; = {"ana": [15, 17]}
+    print(notas["ana"][0] + 1)
+}</code></pre>
+<p>Limites: o corpo de uma closure não é verificado, e os tipos dos parâmetros dela são ignorados; um
+tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
+passar a estática (AEP-0043).</p>
 <h3>Anotações verificadas</h3>
 <p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
 conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
@@ -1245,8 +1275,9 @@ verificação (~0,5 ns por elemento); numa chamada quente que não precise disso
 <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) são verificados pelo
 tipo do objecto; um <code>struct</code> com o mesmo nome declarado no módulo tem precedência.
 <code>tensor&lt;T&gt;[…]</code> aceita um <code>Tensor</code> ou um <code>Var</code>, e a forma e o dtype
-continuam a ser verificados só na análise estática. Limites: <code>map</code>, tuplos e
-<code>Result&lt;…&gt;</code> verificam só a forma exterior, e <code>chan&lt;T&gt;</code> só que é um canal.</p>
+continuam a ser verificados só na análise estática. Um tuplo é verificado posição
+a posição, e um <code>map&lt;string, V&gt;</code> em todos os valores. Limites: <code>Result&lt;…&gt;</code>
+verifica só a forma exterior, uma função só que é uma função, e <code>chan&lt;T&gt;</code> só que é um canal.</p>
 <pre><code>fn soma(xs: [int]) -&gt; int {
     let mut t = 0
     for x in xs { t += x }
@@ -1255,7 +1286,7 @@ continuam a ser verificados só na análise estática. Limites: <code>map</code>
 
 fn main() {
     print(soma([1, 2, 3]))      // 6
-    print(soma([1, "dois"]))    // E0554: expects [int], got list whose element [1] is string
+    print(soma([1, "dois"]))    // E0510 no check: expects list&lt;int&gt;, found a list with an element of type string
 }</code></pre>
 <pre><code>contract Area { fn area(self) -&gt; int }
 struct Rect { w: int  h: int }
@@ -3854,6 +3885,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
   <tr><td><code>E0561</code></td><td>contrato desconhecido num <code>impl C for T</code>, num <code>type T : C</code> ou no bound de um genérico (<code>fn f&lt;T: C&gt;</code>)</td></tr>
   <tr><td><code>E0613</code></td><td>parâmetro de tipo inválido: sombreia um tipo embutido (<code>fn f&lt;int&gt;</code>), ou um <code>impl S&lt;…&gt;</code> não repete os parâmetros do <code>struct S</code></td></tr>
+  <tr><td><code>E0616</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
   <tr><td><code>E0614</code></td><td><code>ffi.open</code> de uma biblioteca nativa que não foi <a href="#ffi-permissao">autorizada</a></td></tr>
   <tr><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>

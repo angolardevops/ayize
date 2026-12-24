@@ -1,0 +1,13 @@
+[E0510] error: return type mismatch: the function is declared to return (int, string), but this returns (int, int)
+[E0510] error: argument 1 of `f` expects int, found string
+[E0510] error: type mismatch: expected int, found string
+[E0510] error: type mismatch: expected string, found int
+[E0541] error: struct `P` has no field `y` (fields: x)
+[E0556] error: field `P.x` expects int, got string
+[E0556] error: struct `P` has no field `z`
+[E0510] error: type mismatch: expected (int, string), found (int, int, int)
+[E0510] error: type mismatch: expected fn(int) -> int, found fn(dyn, dyn) -> dyn
+[E0510] error: argument 1 of `soma` expects list<int>, found a list with an element of type string
+[E0503] error: list<int> is indexed by int, but the index is string
+[E0510] error: `push`: the elements are int, but this is string (for mixed elements declare `list<dyn>`)
+[E0510] error: invalid operation `*` between list<int> and int

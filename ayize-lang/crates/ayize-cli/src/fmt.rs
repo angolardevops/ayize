@@ -833,6 +833,14 @@ fn fmt_type(t: &Type) -> String {
         Type::List(inner) => format!("list<{}>", fmt_type(inner)),
         Type::Set(inner) => format!("set<{}>", fmt_type(inner)),
         Type::Optional(inner) => format!("?{}", fmt_type(inner)),
+        Type::Tuple(ts) => format!("({})", ts.iter().map(fmt_type).collect::<Vec<_>>().join(", ")),
+        Type::Func(ps, r) => {
+            let params = ps.iter().map(fmt_type).collect::<Vec<_>>().join(", ");
+            match r {
+                Some(r) => format!("fn({params}) -> {}", fmt_type(r)),
+                None => format!("fn({params})"),
+            }
+        }
         Type::Dyn => "dyn".to_string(),
     }
 }
