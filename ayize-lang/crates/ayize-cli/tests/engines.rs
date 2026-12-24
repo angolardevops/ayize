@@ -345,10 +345,10 @@ fn as_tarefas_intercalam_se_da_mesma_maneira() {
         r#"
 fn step(x) { return x + 1 }
 fn work(name, n, done) {
-    let t = 0
+    let mut t = 0
     for i in 0..n {
         t = step(t)
-        let j = 0
+        let mut j = 0
         while j < 3 { j += 1 }
         if i % 500 == 0 { print(name, i) }
     }
@@ -365,7 +365,9 @@ fn main() {
 "#,
     )
     .expect("write program");
-    let d = difference(&file);
+    let (t, b) = (run("tree", &file), run("bytecode", &file));
+    let d = compare(&file, &t, &b);
     let _ = std::fs::remove_file(&file);
+    assert_eq!(t.code, Some(0), "{}", t.err);
     assert!(d.is_none(), "{}", d.unwrap_or_default());
 }
