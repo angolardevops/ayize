@@ -757,7 +757,7 @@ impl Gen {
     }
 
     /// Os argumentos, em registos seguidos a partir do próximo. Devolve quantos valores são: os nomeados
-    /// juntam-se num só, no fim, como em `eval::eval_call_args`.
+    /// juntam-se num só, no fim.
     fn args(&mut self, args: &[CallArg]) -> R<u8> {
         let positional = args.iter().filter(|a| matches!(a, CallArg::Positional(_))).count();
         let first = self.next;
@@ -960,7 +960,7 @@ impl Gen {
         (depth..self.blocks.len()).any(|b| self.blocks[b].scope || self.owned(b).is_some())
     }
 
-    /// Sai dos blocos a partir do número `depth`, do mais de dentro para o mais de fora, como o avaliador:
+    /// Sai dos blocos a partir do número `depth`, do mais de dentro para o mais de fora:
     /// corre os `defer` de cada um e larga o que ele tinha. O da função larga-o o `Ret`. Um erro daqui em
     /// diante já não é destes blocos: quem chama repõe o `guard` depois do salto.
     fn leave(&mut self, depth: usize) -> R<()> {
@@ -1051,7 +1051,7 @@ impl Gen {
         Ok(())
     }
 
-    /// O valor de `b` (o da última expressão) para `d`. As regras são as de `eval::eval_block_value`.
+    /// O valor de `b` (o da última expressão) para `d`.
     fn block_value(&mut self, b: &Block, d: u16) -> R<()> {
         let outer = std::mem::replace(&mut self.in_value, true);
         // Um ciclo de fora não se alcança daqui de dentro.
@@ -1069,7 +1069,7 @@ impl Gen {
                     let (n, a, k) = g.spawn_target(e)?;
                     g.emit(I::SpawnTask { n, d, a, k })?;
                 }
-                // O avaliador só corre os `defer` que têm algo a seguir.
+                // Um `defer` sem nada a seguir não corre: é o último passo do bloco.
                 Stmt::Defer(_) => return g.load(Value::Nil, d),
                 _ => {
                     g.stmt(last)?;
@@ -1128,7 +1128,7 @@ impl Gen {
                 }
                 match d {
                     Some(d) => g.block_value(&arm.body, d),
-                    // O avaliador corre o corpo no próprio escopo das ligações.
+                    // O corpo corre no próprio escopo das ligações.
                     None => g.stmts(&arm.body),
                 }
             })?;
@@ -1550,7 +1550,7 @@ impl Gen {
     }
 
     fn select(&mut self, cases: &[ayize_parser::ast::SelectCase], default: Option<&Block>) -> R<()> {
-        // Os canais e os valores a enviar ficam até ao fim do statement, como no avaliador.
+        // Os canais e os valores a enviar ficam até ao fim do statement.
         let a = self.next;
         let mut sends = Vec::with_capacity(cases.len());
         for c in cases {
@@ -1592,7 +1592,7 @@ impl Gen {
         self.patch_all(ends)
     }
 
-    /// `[expr for var in iter if cond]`. Como no avaliador, não cede a vez.
+    /// `[expr for var in iter if cond]`. Não cede a vez.
     fn comprehension(&mut self, expr: &Expr, var: Name, iter: &Expr, cond: Option<&Expr>, d: u16) -> R<()> {
         let outer = self.dirty.take();
         let out = self.temp()?;

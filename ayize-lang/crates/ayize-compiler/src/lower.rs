@@ -2295,7 +2295,7 @@ fn default_value(ctx: &mut Ctx, ty: &Ty) -> MVal {
 /// O valor de um corpo de braço de `match-expr`: baixa os statements que NÃO são a cauda e depois
 /// avalia a expressão final (a "cauda"), devolvendo o seu `MVal`. Um corpo que não termine numa
 /// expressão (ex.: acaba num `return`/`if` sem valor) → `None` (o chamador faz fallback). Espelha
-/// `eval_block_value` do interpretador (o valor de um bloco é o da sua última expressão).
+/// o interpretador (o valor de um bloco é o da sua última expressão).
 fn lower_arm_body_value(ctx: &mut Ctx, body: &Block) -> Option<MVal> {
     let n = body.len();
     if n == 0 {
@@ -3208,7 +3208,7 @@ fn lower_unwrap_or_on(ctx: &mut Ctx, base: MVal, darg: &Expr) -> MVal {
     r
 }
 
-/// `&&`/`||` **EAGER** (sem curto-circuito), espelhando o interpretador tree-walking
+/// `&&`/`||` **EAGER** (sem curto-circuito), espelhando o interpretador
 /// (`apply_binop` em `ayize-interp/src/eval.rs`), que avalia AMBOS os operandos antes de
 /// Baixa `&&`/`||` com **curto-circuito**, espelhando o interpretador: `right` só é
 /// avaliado quando `left` não decide o resultado. Emite um diamante de CFG —

@@ -233,42 +233,6 @@ pub fn child(parent: &Env) -> Env {
     }))
 }
 
-/// O escopo de uma chamada, com os parâmetros já ligados aos argumentos (o mesmo número de cada).
-pub(crate) fn call_scope(parent: &Env, params: &[Name], args: Vec<Value>) -> Env {
-    Rc::new(RefCell::new(Scope {
-        vars: Vars::Local(params.iter().copied().zip(args).collect()),
-        parent: Some(parent.clone()),
-        lazy: None,
-        version: 1,
-    }))
-}
-
-/// O [`call_scope`] do avaliador: `arg(i)` avalia o argumento `i`, por ordem.
-#[inline]
-pub(crate) fn call_scope_with<E>(parent: &Env, params: &[Name], mut arg: impl FnMut(usize) -> Result<Value, E>) -> Result<Env, E> {
-    let mut vars = SmallVec::with_capacity(params.len());
-    for (i, p) in params.iter().enumerate() {
-        vars.push((*p, arg(i)?));
-    }
-    Ok(Rc::new(RefCell::new(Scope { vars: Vars::Local(vars), parent: Some(parent.clone()), lazy: None, version: 1 })))
-}
-
-/// Deixa `scope` (um filho de `parent`) como novo para a volta seguinte de um ciclo.
-///
-/// PORQUÊ: cada volta tem o seu escopo, porque uma closure criada no corpo captura as variáveis daquela
-/// volta. Se ninguém ficou com ele, nem o registo do colector (`Weak`), esvaziá-lo é o mesmo que o largar
-/// e criar outro, sem passar pelo alocador.
-pub(crate) fn recycle(scope: &mut Env, parent: &Env) {
-    match Rc::get_mut(scope) {
-        // `get_mut` só dá o valor se não houver outro `Rc` nem nenhum `Weak`.
-        Some(cell) => match &mut cell.get_mut().vars {
-            Vars::Local(v) => v.clear(),
-            Vars::Map(m) => m.clear(),
-        },
-        None => *scope = child(parent),
-    }
-}
-
 /// Larga `scope`. Devolve-o, vazio, se mais ninguém o tinha: serve para o próximo [`child_in`].
 pub(crate) fn retire(mut scope: Env) -> Option<Env> {
     let cell = Rc::get_mut(&mut scope)?.get_mut();
@@ -494,27 +458,5 @@ mod tests {
         assert_eq!(int(lookup(&e, "v40")), Some(40));
         assert_eq!(locals(&e).len(), names.len());
         assert_eq!(e.borrow_mut().clear().len(), names.len());
-    }
-
-    #[test]
-    fn so_se_reutiliza_um_escopo_que_ninguem_guardou() {
-        let g = global();
-        let x = Name::new("x");
-        let mut e = child(&g);
-        e.borrow_mut().bind(x, Value::Int(1));
-        let p = Rc::as_ptr(&e);
-        recycle(&mut e, &g);
-        assert_eq!(Rc::as_ptr(&e), p, "ninguém o tinha: é o mesmo");
-        assert!(get(&e, x).is_none(), "a volta seguinte começa vazia");
-
-        e.borrow_mut().bind(x, Value::Int(2));
-        let guardado = e.clone(); // uma closure do corpo
-        recycle(&mut e, &g);
-        assert!(get(&e, x).is_none());
-        assert_eq!(int(get(&guardado, x)), Some(2));
-
-        let fraco = Rc::downgrade(&e); // o registo do colector
-        recycle(&mut e, &g);
-        assert!(fraco.upgrade().is_none(), "o colector não pode ver outra volta no mesmo escopo");
     }
 }

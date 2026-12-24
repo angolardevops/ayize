@@ -28,14 +28,6 @@ pub(crate) trait Op: Copy + 'static {
             _ => None,
         }
     }
-    #[inline(always)]
-    #[cfg(feature = "proto")]
-    fn apply(a: &Value, b: &Value) -> EvalResult<Value> {
-        match Self::fast(a, b) {
-            Some(v) => Ok(v),
-            None => slow(&Self::OP, a, b),
-        }
-    }
 }
 
 #[inline(never)]

@@ -86,7 +86,7 @@ grande.
 | 1. Perfilar | feito (2026-12-23) |
 | 2. Slots resolvidos | feito, com outra forma (ver abaixo); **a meta do `fib` não foi atingida** |
 | 3. Protótipo B vs C | feito (2026-12-23); **escolhido: B, bytecode** |
-| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); desenho e resultados das fases abaixo; falta apagar o avaliador e o protótipo |
+| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); feito; desenho e resultados das fases abaixo |
 
 **O perfil** (`sample`, macOS, antes do passo 2), em percentagem do tempo de CPU:
 
@@ -119,13 +119,13 @@ passo 3 tem de atacar.
 
 ### Passo 3: bytecode contra closures
 
-Os dois motores estão em `ayize-interp/src/proto/`, atrás da feature `proto`, que nenhum binário distribuído liga.
+O protótipo foi apagado na fase 3 do passo 4; está no histórico (#569).
 Partilham a resolução de nomes para lugares fixos no frame e o `Value`, e pagam as obrigações do avaliador:
 ceder a vez, limite de memória e de profundidade, linha para o traceback, anotações verificadas. A saída é igual
 à do avaliador nos quatro programas.
 
 Mediana do tempo de CPU, 9 amostras intercaladas
-([dados](../benchmarks/results/2026-12-23-m5pro-prototipo.json), [`prototipo.py`](../benchmarks/prototipo.py)):
+([dados](../benchmarks/results/2026-12-23-m5pro-prototipo.json)):
 
 | | Avaliador | B, bytecode | C, closures | CPython 3.15 | B / CPython |
 |---|---:|---:|---:|---:|---:|
@@ -205,7 +205,7 @@ avaliador, por causa de `spawn` (28), closures (25), `select` (8), expressões d
 compreensões (1).
 
 Mediana do tempo de CPU, o mesmo binário nos dois motores, 9 amostras intercaladas
-([dados](../benchmarks/results/2026-12-23-m5pro-bytecode.json), [`motores.py`](../benchmarks/motores.py)):
+([dados](../benchmarks/results/2026-12-23-m5pro-bytecode.json)):
 
 | | Avaliador | Com bytecode | Ganho | CPython 3.15 |
 |---|---:|---:|---:|---:|
@@ -293,6 +293,23 @@ depois outra variável com esse nome, o `defer` via a nova; a análise estática
 **Desempenho:** contra o binário da fase 2 (13 a 15 amostras intercaladas), nenhum benchmark piora mais de 5 %. O pior é o
 `chan`, com 2 %. O `fib` e o `matmul`, que noutra medição tinham parecido
 perder 5 % na fase 2, foram repetidos com a máquina parada (41 amostras, nas duas ordens) e não perderam.
+
+### Passo 4: resultado da fase 3, segunda parte
+
+O avaliador de árvore e o protótipo foram apagados, e com eles a variável `AYIZE_ENGINE`. Se o bytecode tiver um erro, já
+não há outro motor para onde fugir: só uma versão anterior.
+
+**O que fica no lugar da comparação.** `ayize-cli/tests/bytecode.rs` corre os mesmos casos difíceis contra
+`bytecode.txt`: a saída, os erros com a posição e o código de saída. `vm/tests.rs` faz o mesmo ao momento em que cada
+valor morre (`mortes.txt`). Os dois ficheiros foram gravados com o avaliador, e o bytecode deu o mesmo.
+
+**Desempenho:** contra a fase 2, nenhum benchmark piora mais de 5 %. O `floats` perde o que tinha ganho na primeira parte
+(37 ms, contra 43 ms agora e 42 ms na fase 2). O ciclo dele não mudou: muda a forma como o compilador Rust arruma a
+função do motor.
+
+**Memória por tarefa parada**, em Linux arm64 com `green`: 10,8 KiB num `recv` e 11,0 KiB num `for`, contra 10,1 e 10,3
+na fase 2 (diferença entre 20 000 e 60 000 tarefas). O aumento é o código compilado, que cada tarefa tem para si; já vem
+da primeira parte. O critério do AEP-0029 é 12 KiB.
 
 ## Condições para revisão
 

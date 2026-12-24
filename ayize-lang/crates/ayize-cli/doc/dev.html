@@ -312,26 +312,23 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   </div>
 </div>
 
-<h2 id="eval">Eval e bytecode — os dois motores <span class="src">ayize-interp/src/eval.rs, src/vm/</span></h2>
+<h2 id="eval">O motor de bytecode <span class="src">ayize-interp/src/vm/, src/eval.rs</span></h2>
 <p>
   Todas as funções correm em <strong>bytecode</strong> (<code>vm/</code>), também com o depurador ligado, e as
-  entradas do REPL também. O avaliador de árvore (<code>eval.rs</code>) ficou como saída de emergência.
+  entradas do REPL também. As operações sobre valores estão em <code>eval.rs</code>.
 </p>
 <ul>
   <li><strong>Registos.</strong> Cada variável local tem um lugar fixo. Uma chamada entre funções compiladas não usa a
-  pilha do Rust. O fim de um bloco limpa os registos dele, para um valor morrer quando morreria no avaliador.</li>
+  pilha do Rust. O fim de um bloco limpa os registos dele, para um valor morrer quando o último nome dele acaba.</li>
   <li><strong>Closures.</strong> As variáveis que uma closure usa vivem num escopo (<code>Env</code>), e só essas. As
   closures criadas no mesmo sítio partilham o código compilado.</li>
   <li><strong><code>defer</code>.</strong> O código deles está uma só vez, no fim do bloco, e todas as saídas passam
   por lá. <code>Code::guards</code> diz, para cada instrução, que <code>defer</code> um erro tem de correr.</li>
   <li><strong>Uma operação, um só código.</strong> Indexar, ler um campo ou chamar um método são funções de
-  <code>eval.rs</code> que os dois motores usam. Em <code>vm/ops.rs</code> só estão os caminhos rápidos.</li>
+  <code>eval.rs</code>, que o runtime nativo também usa. Em <code>vm/ops.rs</code> só estão os caminhos rápidos.</li>
   <li><strong>Quando compila.</strong> Na primeira chamada de cada função.</li>
   <li><strong>Depurador.</strong> Com ele ligado, todas as variáveis vivem em escopos, que é onde ele as lê, e cada
   statement começa por uma instrução que pergunta se é para parar.</li>
-  <li><strong><code>AYIZE_ENGINE=tree</code></strong> corre as funções no avaliador. Serve para comparar os dois ou
-  isolar um bug. O resultado é o mesmo, com uma excepção: no avaliador, um <code>defer</code> vê uma variável
-  declarada depois dele no mesmo bloco.</li>
 </ul>
 
 <h2 id="gc">Colector de ciclos <span class="src">ayize-interp/src/gc.rs</span></h2>
@@ -467,9 +464,9 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   ~6 000, o tecto <code>kern.num_taskthreads</code>). Por tarefa parada: uma página de stack de
   16 KiB (usa 7,7 KiB), ~2,5 KiB de heap e, fora do RSS, uma tabela de páginas do kernel de 16 KiB,
   porque cada stack reserva 128 MiB num sítio próprio. Só a stack põe um piso de 1,6 GB em macOS
-  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 10,5 KiB de RSS por tarefa
-  (stack de 8 KiB, duas páginas; heap ~2,5 KiB), mais 4,5 KiB de tabelas de páginas. Parada num
-  <code>recv</code> dentro de um <code>if</code>/<code>while</code>/<code>for</code>: 10,6–10,9 KiB.
+  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 10,8 KiB de RSS por tarefa
+  (stack de 8 KiB, duas páginas; o resto é heap, com o código compilado da tarefa), mais 4,5 KiB de tabelas de páginas. Parada num
+  <code>recv</code> dentro de um <code>for</code>: 11,0 KiB.
   Medido com o colector de ciclos ligado; uma tarefa que guarde closures ou contentores aninhados
   paga também o registo dele (não medido);</li>
   <li>ping-pong de 100 000 idas-e-voltas entre duas tarefas: 0,55 s → 0,07 s;</li>
@@ -486,14 +483,9 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <li>código sem <code>spawn</code>: sem diferença mensurável (fib −0,7%).</li>
 </ul>
 <p>
-  Uma tarefa parada num <code>recv</code> toca 4,9–6,7 KiB de stack (do corpo da função a um
-  <code>for</code>), por isso cabe em duas páginas de 4 KiB. Para isso, os ramos pesados do avaliador
-  ficam fora do caminho de quem espera: o <code>eval_expr</code> só resolve folhas e <code>&lt;-</code>
-  (frame de ~128 B) e manda o resto para o <code>eval_expr_rest</code>; o <code>exec_stmt</code> resolve
-  <code>let</code>/expressão/<code>return</code> e despacha cada bloco (<code>if</code>, <code>while</code>,
-  <code>for</code>, …) para a sua função; o <code>park</code> tem um ramo por backend, e troca o estado da
-  tarefa no lugar. Todos são <code>#[inline(never)]</code>: sem isso, o frame de um <code>match</code> é o
-  do seu ramo mais pesado (~1,5–2 KiB), e pagava-se em cada nível. As páginas que uma tarefa já
+  Uma tarefa parada num <code>recv</code> cabe em duas páginas de stack de 4 KiB. As chamadas entre funções Ayize
+  não gastam essa stack; as instruções raras do motor (<code>vm::create</code>) e o <code>park</code> estão em
+  funções <code>#[inline(never)]</code>, para o frame delas não se pagar enquanto a tarefa espera. As páginas que uma tarefa já
   tocou continuam residentes: uma tarefa que correu código mais fundo antes de esperar fica com mais.
   Cada stack reserva 128 MiB de memória virtual (1 GiB em debug, como <code>EVAL_STACK</code>), com
   uma página de guarda por baixo (<code>green::TaskStack</code>: um <code>mmap</code> já gravável e um
@@ -1378,7 +1370,7 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
   <tr><th>Local</th><th>O que testa</th><th>Comando</th></tr>
   <tr><td><code>ayize-cli/tests/conformance.rs</code></td><td>Testes end-to-end: corre cada <code>conformance/*.az</code> e compara com <code>*.out</code></td><td><code>cargo test -p ayize-cli -- conformance</code></td></tr>
   <tr><td><code>ayize-cli/tests/examples_smoke.rs</code></td><td>Smoke dos exemplos: corre cada <code>examples/stdlib/*.az</code> marcado <code>CORRE: ayize run</code> e exige exit 0 (não compara stdout — guarda doc honesta sem output reproduzível)</td><td><code>cargo test -p ayize-cli --test examples_smoke</code></td></tr>
-  <tr><td><code>ayize-cli/tests/engines.rs</code></td><td>Bytecode ≡ avaliador de árvore: a conformance e casos difíceis, com a mesma saída, os mesmos erros e a mesma posição</td><td><code>cargo test -p ayize-cli --test engines</code></td></tr>
+  <tr><td><code>ayize-cli/tests/bytecode.rs</code></td><td>Casos difíceis do bytecode: a saída, os erros com a posição e o código de saída, contra o que está gravado em <code>bytecode.txt</code></td></tr>
   <tr><td><code>ayize-cli/tests/jit_equivalence.rs</code></td><td>JIT ≡ interpretador (mesma saída para o subset numérico)</td><td><code>cargo test --features jit -p ayize-cli -- jit</code></td></tr>
   <tr><td><code>ayize-compiler/tests/mir_equivalence.rs</code></td><td>eval_mir ≡ interpretador (MIR semântica correcta)</td><td><code>cargo test -p ayize-compiler</code></td></tr>
   <tr><td><code>ayize-stdlib/src/autograd.rs</code> (inline)</td><td>Gradient checking numérico: gradientes analíticos vs diferenças finitas</td><td><code>cargo test -p ayize-stdlib -- gradient</code></td></tr>
