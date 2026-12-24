@@ -334,16 +334,20 @@ const _: () = assert!(YIELD_EVERY.is_power_of_two());
 /// abandonada) — a tarefa deve parar (`?`). Fora do escalonador, sempre `Ok`.
 #[inline]
 pub fn maybe_yield() -> Result<(), String> {
-    let tick = task_ctx::with(|t| {
-        let n = t.yield_ticks.get().wrapping_add(1);
-        t.yield_ticks.set(n);
-        n
-    });
-    // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
-    if tick & (YIELD_EVERY - 1) != 0 {
-        return Ok(());
+    if task_ctx::with(count_tick) {
+        yield_now()
+    } else {
+        Ok(())
     }
-    yield_now()
+}
+
+/// Conta um passo da tarefa; `true` se é altura de ceder a vez.
+#[inline]
+pub(crate) fn count_tick(t: &task_ctx::TaskCtx) -> bool {
+    let n = t.yield_ticks.get().wrapping_add(1);
+    t.yield_ticks.set(n);
+    // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
+    n & (YIELD_EVERY - 1) == 0
 }
 
 /// Cede o token já (ver [`maybe_yield`]). No-op fora do escalonador.
@@ -735,15 +739,18 @@ fn is_stop(ctx: &Ctx, msg: &str) -> bool {
     [Code::E0586, Code::E0587].iter().any(|c| cause.contains(c.as_str())) && ctx.was_stopped()
 }
 
+/// Ver [`defer_guard`].
+pub(crate) struct Deferring(Ctx);
+
+impl Drop for Deferring {
+    fn drop(&mut self) {
+        self.0.deferring(false);
+    }
+}
+
 /// Enquanto existe, a tarefa está a correr `defer`s (ver `sched::StopRequest`). `None` se ninguém a
 /// pode mandar parar.
-pub(crate) fn defer_guard() -> Option<impl Drop> {
-    struct Deferring(Ctx);
-    impl Drop for Deferring {
-        fn drop(&mut self) {
-            self.0.deferring(false);
-        }
-    }
+pub(crate) fn defer_guard() -> Option<Deferring> {
     let ctx = current_exec().map(|x| x.ctx.clone()).filter(|c| c.can_be_stopped())?;
     ctx.deferring(true);
     Some(Deferring(ctx))

@@ -343,6 +343,8 @@ pub struct Closure {
     pub env: Env,
     /// As anotações a verificar em cada chamada (`None` = nenhuma).
     pub(crate) sig: Option<Rc<crate::typing::Sig>>,
+    /// O bytecode dela, quando compensa compilá-la (`vm`).
+    pub(crate) code: crate::vm::Slot,
 }
 
 #[derive(Clone)]

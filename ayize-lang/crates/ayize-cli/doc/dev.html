@@ -1,203 +1,110 @@
 <!doctype html>
-<html lang="pt-PT">
+<html lang="pt">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ayize — Documentação de Desenvolvimento (internals Rust)</title>
-<style>
-  :root {
-    --bg:#0d1117; --fg:#e6edf3; --mut:#9da7b3; --acc:#7ee787; --acc2:#79c0ff;
-    --ai:#d2a8ff; --rs:#f0883e; --card:#161b22; --bd:#30363d; --code:#0b0f14;
-    --az-bg:#1a2620; --az-bd:#2d5a3d;
-  }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg);
-         font:16px/1.7 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; }
-  .layout { display:flex; max-width:1280px; margin:0 auto; }
-  aside { width:270px; flex:none; position:sticky; top:0; align-self:flex-start;
-          height:100vh; overflow:auto; border-right:1px solid var(--bd); padding:22px 14px 60px; }
-  aside h4 { color:var(--mut); font-size:.72rem; text-transform:uppercase; letter-spacing:.08em;
-             margin:18px 0 6px; }
-  aside a { display:block; color:var(--fg); text-decoration:none; font-size:.87rem; padding:2px 0; }
-  aside a:hover { color:var(--acc2); }
-  aside a.rs::before  { content:"🦀 "; font-size:.7em; }
-  aside a.az::before  { content:"⚡ "; font-size:.7em; }
-  aside details { margin:2px 0; }
-  aside details > summary { cursor:pointer; color:var(--fg); font-size:.87rem; padding:2px 0;
-                            list-style:none; }
-  aside details > summary::-webkit-details-marker { display:none; }
-  aside details > summary::before { content:"▸ "; color:var(--mut); }
-  aside details[open] > summary::before { content:"▾ "; }
-  aside details a { padding-left:14px; font-size:.82rem; }
-  main { flex:1; min-width:0; padding:0 30px 90px; }
-  .wrap { max-width:880px; }
-  header { padding:40px 0 8px; }
-  h1 { font-size:2.3rem; margin:0; letter-spacing:-.5px; }
-  h1 .v { color:var(--mut); font-size:1rem; font-weight:400; letter-spacing:0; }
-  .tag { color:var(--mut); margin:8px 0 0; font-size:1.05rem; }
-  .pill { display:inline-block; background:#1f6feb22; color:var(--acc2); border:1px solid #1f6feb55;
-          border-radius:999px; padding:1px 10px; font-size:.78rem; margin:2px 4px 2px 0; }
-  .pill.rs { background:#f0883e22; color:var(--rs); border-color:#f0883e55; }
-  .pill.az { background:#7ee78722; color:var(--acc); border-color:#7ee78755; }
-  h2 { font-size:1.55rem; margin:50px 0 10px; padding-top:16px; border-top:1px solid var(--bd);
-       color:var(--acc); }
-  h3 { font-size:1.15rem; margin:26px 0 6px; color:var(--acc2); }
-  h4 { font-size:1.02rem; margin:18px 0 4px; color:var(--fg); }
-  p, li { color:var(--fg); }
-  code { background:var(--code); padding:1px 5px; border-radius:4px; font-size:.9em;
-         font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#ffa657; }
-  pre { background:var(--code); border:1px solid var(--bd); border-radius:8px;
-        padding:14px 16px; overflow:auto; margin:8px 0; }
-  pre code { background:none; padding:0; color:#d2dae4; font-size:.86rem; }
-
-  /* blocos duplos: Rust à esquerda, .az à direita */
-  .dual { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:10px 0; }
-  .dual .pane-rs { border:1px solid var(--bd); border-radius:8px; overflow:hidden; }
-  .dual .pane-az { border:1px solid var(--az-bd); border-radius:8px; overflow:hidden;
-                   background:var(--az-bg); }
-  .pane-hd { font-size:.75rem; font-weight:700; padding:4px 12px; letter-spacing:.04em; }
-  .pane-rs .pane-hd { background:#f0883e18; color:var(--rs); }
-  .pane-az .pane-hd { background:#7ee78714; color:var(--acc); }
-  .pane-rs pre, .pane-az pre { border:none; border-radius:0; margin:0; }
-
-  /* quando --az não está activo, esconder o painel .az */
-  body:not(.show-az) .pane-az { display:none; }
-  body:not(.show-az) .dual { grid-template-columns:1fr; }
-
-  /* toggle button */
-  #az-toggle { position:fixed; top:14px; right:18px; z-index:100;
-               background:var(--az-bg); border:1px solid var(--az-bd);
-               color:var(--acc); padding:5px 14px; border-radius:6px;
-               font-size:.82rem; cursor:pointer; font-weight:600; }
-  #az-toggle:hover { background:#2d5a3d; }
-
-  .note { background:#1f6feb14; border-left:3px solid var(--acc2); padding:10px 14px;
-          border-radius:0 6px 6px 0; margin:14px 0; }
-  .warn { background:#f0883e14; border-left:3px solid var(--rs); padding:10px 14px;
-          border-radius:0 6px 6px 0; margin:14px 0; }
-  table { border-collapse:collapse; width:100%; margin:10px 0; font-size:.88rem; }
-  th, td { border:1px solid var(--bd); padding:6px 10px; text-align:left; vertical-align:top; }
-  th { background:var(--card); color:var(--acc2); }
-  td code { white-space:nowrap; }
-  a { color:var(--acc2); }
-  footer { color:var(--mut); border-top:1px solid var(--bd); margin-top:54px; padding-top:16px; font-size:.9rem; }
-
-  /* syntax tokens */
-  .t-rs-kw  { color:#ff7b9c; }
-  .t-rs-ty  { color:#79c0ff; }
-  .t-rs-lf  { color:#f0883e; }    /* lifetime */
-  .t-rs-str { color:#7ee787; }
-  .t-rs-num { color:#f0883e; }
-  .t-rs-cmt { color:#6b7785; font-style:italic; }
-  .t-rs-mac { color:#d2a8ff; }    /* macros */
-  .t-az-kw  { color:#ff7b9c; }
-  .t-az-ai  { color:#d2a8ff; font-weight:600; }
-  .t-az-str { color:#7ee787; }
-  .t-az-num { color:#f0883e; }
-  .t-az-cmt { color:#6b7785; font-style:italic; }
-
-  /* crate badges na sidebar */
-  .crate-badge { font-size:.65rem; background:#f0883e18; color:var(--rs);
-                 border:1px solid #f0883e44; border-radius:4px; padding:0 5px;
-                 margin-left:6px; vertical-align:middle; }
-
-  @media (max-width:960px){ aside{display:none;} main{padding:0 18px 80px;} .dual{grid-template-columns:1fr;} }
-</style>
+<title>Ayize — internals em Rust</title>
+<meta name="description" content="Como a Ayize é construída em Rust, com código dos crates.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2317191f'/%3E%3Cpath d='M9 0h14a9 9 0 0 1 9 9v7H0V9a9 9 0 0 1 9-9z' fill='%23cf4146'/%3E%3Ccircle cx='16' cy='16' r='6.2' fill='%23f2b63c'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="doc.css">
+<script>
+// Antes do primeiro desenho, para a página não piscar: tema guardado (ou o do sistema) e modo páginas.
+(function (r) {
+  var t; try { t = localStorage.getItem("ayize-theme"); } catch (e) {}
+  r.dataset.theme = t || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  r.classList.add("js");
+})(document.documentElement);
+</script>
 </head>
 <body>
+<a class="skip" href="#conteudo">Saltar para o conteúdo</a>
+<header class="top">
+  <button class="btn-top" id="menu" type="button" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
+  <a class="brand" href="#intro"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#17191f"/><path d="M9 0h14a9 9 0 0 1 9 9v7H0V9a9 9 0 0 1 9-9z" fill="#cf4146"/><circle cx="16" cy="16" r="6.2" fill="#f2b63c"/></svg>Ayize <small>internals · {{VERSION}}</small></a>
+  <nav aria-label="Principal">
+    <a href="#mapa-crates">Crates</a>
+    <a href="#sched">Scheduler</a>
+    <a href="#mir">Compilador</a>
+    <a href="#autograd">Autograd</a>
+    <a href="#testes">Testes</a>
+  </nav>
+  <button class="btn-top" id="find" type="button" aria-label="Procurar na documentação"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span>Procurar</span><kbd>/</kbd></button>
+  <button class="btn-top" id="az-toggle" type="button" aria-pressed="false" title="Mostrar o código .az ao lado do Rust">.az</button>
+  <button class="btn-top" id="theme" type="button" aria-label="Alternar tema claro e escuro"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
+</header>
 
-<button id="az-toggle" onclick="toggleAz()" title="Mostrar/esconder exemplos .az">⚡ .az</button>
-
-<div class="layout">
-
-<aside>
-  <h4>Início</h4>
+<div class="shell">
+<aside class="side">
+<nav aria-label="Páginas">
+<details open><summary>Começar</summary>
   <a href="#intro">Visão geral</a>
   <a href="#mapa-crates">Mapa de crates</a>
-  <a href="#compilar">Compilar & testar</a>
-  <h4>Pipeline de execução</h4>
-  <a href="#value" class="rs">Value — tipos de runtime</a>
-  <a href="#env" class="rs">Env — escopos</a>
-  <a href="#eval" class="rs">Eval — avaliador</a>
-  <h4>Concorrência (CSP)</h4>
-  <a href="#sched" class="rs">Scheduler M:N</a>
-  <a href="#conc" class="rs">Canais & select</a>
-  <a href="#parallel" class="rs">spawn go (OS-threads)</a>
-  <h4>Backend compilado</h4>
-  <a href="#mir" class="rs">MIR — IR tipada</a>
-  <a href="#lower" class="rs">Lowering AST→MIR</a>
-  <a href="#llvm" class="rs">Codegen LLVM (inkwell)</a>
-  <h4>Hardware (HAL)</h4>
-  <a href="#hal" class="rs">trait Device</a>
-  <a href="#cpu-device" class="rs">CpuDevice</a>
-  <a href="#gpu-wgpu" class="rs">WgpuDevice (GPU portável)</a>
-  <a href="#gpu-cuda" class="rs">CudaDevice (NVIDIA)</a>
-  <h4>Motor AI</h4>
-  <a href="#autograd" class="rs">Autograd reverse-mode</a>
-  <a href="#nn" class="rs">nn — camadas & optimizadores</a>
-  <a href="#gpt" class="rs">GPT — transformer real</a>
-  <h4>Ponte stdlib → interp</h4>
-  <a href="#modules" class="rs">modules.rs — registo</a>
-  <a href="#native-fn" class="rs">NativeFn & NativeClosure</a>
-  <h4>Referência</h4>
+  <a href="#compilar">Compilar e testar</a>
+</details>
+<details open><summary>Execução</summary>
+  <a href="#value">Value</a>
+  <a href="#sched">Scheduler</a>
+</details>
+<details open><summary>Compilação e hardware</summary>
+  <a href="#mir">MIR</a>
+  <a href="#hal">HAL</a>
+</details>
+<details open><summary>Motor de IA</summary>
+  <a href="#autograd">Autograd</a>
+  <a href="#gpt">GPT</a>
+</details>
+<details open><summary>Biblioteca</summary>
+  <a href="#modules">modules.rs</a>
+</details>
+<details open><summary>Referência</summary>
   <a href="#cargo-ws">Cargo workspace</a>
   <a href="#testes">Suite de testes</a>
   <a href="#aeps-dev">AEPs relevantes</a>
+</details>
+</nav>
 </aside>
 
-<main>
-<div class="wrap">
-<header>
-  <h1>Ayize <span class="v">· internals & desenvolvimento · v0.48.0</span></h1>
-  <p class="tag">Como a Ayize é construída em Rust — código real, anotado, com exemplos <code>.az</code> lado a lado.</p>
-  <p>
-    <span class="pill rs">Rust 2021</span>
-    <span class="pill rs">workspace cargo</span>
-    <span class="pill rs">tree-walking interp</span>
-    <span class="pill rs">MIR + LLVM JIT</span>
-    <span class="pill rs">CSP scheduler</span>
-    <span class="pill rs">autograd f64</span>
-    <span class="pill az">ayize serve dev --az</span>
-  </p>
-  <div class="note">
-    <strong>Como ler esta documentação:</strong> o botão <strong>⚡ .az</strong> (canto superior direito)
-    mostra/esconde os exemplos <code>.az</code> lado a lado com o código Rust — active-o para ver a ponte
-    entre a sintaxe da linguagem e a implementação. O código mostrado é o código <strong>real dos crates</strong>,
-    não uma simplificação.
-  </div>
-</header>
+<div class="main">
+<main class="doc" id="conteudo">
+<section class="page" id="intro">
+<p class="eyebrow">Começar</p>
+<h1>Como a Ayize é construída</h1>
+<p class="lead">Um interpretador em Rust, com JIT e AOT opcionais e uma biblioteca de IA. O código Rust mostrado aqui vem dos crates.</p>
 
-<!-- ══════════════════════════════════════════════════════ INTRO ══ -->
-<h2 id="intro">Visão geral</h2>
 <p>
-  A Ayize é um interpretador <em>tree-walking</em> escrito em Rust, com um backend JIT LLVM opcional e
-  uma stdlib completa de IA. O código está organizado num workspace Cargo com 14 crates independentes:
+  A Ayize é um interpretador escrito em Rust (bytecode, e um avaliador <em>tree-walking</em> para o que o
+  bytecode ainda não cobre), com um backend JIT LLVM opcional e
+  uma stdlib completa de IA. O código está organizado num workspace Cargo com 15 crates independentes:
   cada crate tem uma responsabilidade única e as dependências formam um DAG (sem ciclos).
 </p>
 <p>
   O caminho de execução de um programa <code>.az</code> é:
 </p>
-<pre><code>Fonte .az
+<pre><code class="text">Fonte .az
   └→ ayize-lexer   (tokens: Token + Span)
   └→ ayize-parser  (AST: Expr / Stmt / Block)
   └→ ayize-sema    (resolução de nomes, retornos, contratos, avisos)
   └→ ayize-typeck  (inferência gradual + shape-check de tensores)
-  └→ ayize-interp  (avaliador tree-walking + scheduler CSP)
+  └→ ayize-interp  (motor de bytecode + avaliador tree-walking + scheduler CSP)
          └── ayize-stdlib  (módulos de IA e utilitários em Rust)
          └── ayize-hal     (kernels CPU/GPU)
          └── ayize-ffi     (chamadas a bibliotecas C)
   └→ ayize-compiler (opcional: AST → MIR → LLVM JIT)
   └→ ayize-cli     (toolchain: run / repl / fmt / test / serve)</code></pre>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ MAPA ══ -->
-<h2 id="mapa-crates">Mapa de crates</h2>
+<section class="page" id="mapa-crates">
+<p class="eyebrow">Começar</p>
+<h1>Mapa de crates</h1>
+<p class="lead">Cada crate tem uma responsabilidade, e as dependências não têm ciclos.</p>
+
 <table>
   <tr><th>Crate</th><th>Papel</th><th>Ficheiros-chave</th></tr>
   <tr><td><code>ayize-lexer</code></td><td>Tokenização: <code>Token</code> enum + <code>Span</code></td><td><code>lib.rs</code>, <code>token.rs</code>, <code>interp.rs</code> (interpolação <code>${}</code>)</td></tr>
   <tr><td><code>ayize-parser</code></td><td>Parser Pratt + recursive descent → AST</td><td><code>ast.rs</code>, <code>expr.rs</code>, <code>stmt.rs</code></td></tr>
   <tr><td><code>ayize-sema</code></td><td>Análise semântica: resolução de nomes, retornos, contratos, dead code</td><td><code>resolver.rs</code>, <code>returns.rs</code>, <code>contracts.rs</code>, <code>deadcode.rs</code></td></tr>
   <tr><td><code>ayize-typeck</code></td><td>Type-checker gradual + shape-check de tensores</td><td><code>check.rs</code>, <code>infer.rs</code>, <code>shape.rs</code>, <code>ty.rs</code></td></tr>
-  <tr><td><code>ayize-interp</code></td><td>Avaliador tree-walking + CSP scheduler</td><td><code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
+  <tr><td><code>ayize-interp</code></td><td>Motor de bytecode, avaliador tree-walking e CSP scheduler</td><td><code>vm/</code>, <code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
   <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code></td></tr>
   <tr><td><code>ayize-hal</code></td><td>Hardware Abstraction Layer: trait <code>Device</code> + CPU/wgpu/CUDA</td><td><code>lib.rs</code>, <code>wgpu_device.rs</code>, <code>cuda_device.rs</code>, <code>detect.rs</code></td></tr>
   <tr><td><code>ayize-ffi</code></td><td>Chamadas a C (AEP-0037): autorização, <code>dlopen</code> e convenção de chamada. Todo o <code>unsafe</code> do FFI está em <code>unix.rs</code>: três formas de chamada servem qualquer mistura de até 6 argumentos, porque inteiros e decimais vão em registos separados. No código nativo, uma função C é uma <code>AyClosure</code> sem <code>fn_ptr</code>: o <code>ayize_rt_closure_target</code> devolve nulo e a chamada segue pela ponte, com os argumentos num array</td><td><code>lib.rs</code>, <code>policy.rs</code>, <code>unix.rs</code></td></tr>
@@ -207,10 +114,14 @@
   <tr><td><code>ayize-rt</code> / <code>ayize-rt-std</code></td><td>Runtime nativo (AOT): ABI C entre .az e stdlib</td><td><code>lib.rs</code>, <code>tests.rs</code></td></tr>
   <tr><td><code>ayize-driver</code></td><td>Orquestra os passes (lex → parse → sema → interp/compile); <code>list_forms.rs</code> decide o W0028 e a reescrita do <code>ayize fix</code></td><td><code>lib.rs</code></td></tr>
 </table>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ COMPILAR ══ -->
-<h2 id="compilar">Compilar & testar</h2>
-<pre><code># clonar e compilar o interpretador (sempre disponível, sem features extras)
+<section class="page" id="compilar">
+<p class="eyebrow">Começar</p>
+<h1>Compilar e testar</h1>
+<p class="lead">Os comandos do dia-a-dia, a partir de <code>ayize-lang/</code>.</p>
+
+<pre><code class="shell"># clonar e compilar o interpretador (sempre disponível, sem features extras)
 git clone &lt;repo&gt; &amp;&amp; cd ayize-lang
 cargo build --release
 
@@ -231,9 +142,12 @@ cargo build --release --features gpu-wgpu
 
 # GPU CUDA (NVIDIA — requer CUDA toolkit)
 cargo build --release --features gpu-cuda</code></pre>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ VALUE ══ -->
-<h2 id="value">Value — os tipos de runtime <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/value.rs</span></h2>
+<section class="page" id="value">
+<p class="eyebrow">Execução</p>
+<h1>Value: os tipos de runtime <span class="src">ayize-interp/src/value.rs</span></h1>
+
 <p>
   O <code>enum Value</code> é o tipo central do interpretador: <strong>tudo</strong> o que uma expressão
   Ayize pode produzir. É um enum recursivo partilhável via <code>Rc&lt;RefCell&lt;…&gt;&gt;</code> (interior
@@ -242,7 +156,7 @@ cargo build --release --features gpu-cuda</code></pre>
 
 <div class="dual">
   <div class="pane-rs">
-    <div class="pane-hd">🦀 ayize-interp/src/value.rs</div>
+    <div class="pane-hd">ayize-interp/src/value.rs</div>
 <pre><code class="rs">/// Todos os valores de runtime do interpretador Ayize.
 /// `Clone` é barato: os tipos heap-alocados usam Rc (ref-count)
 /// em vez de cópias profundas.
@@ -290,7 +204,7 @@ pub enum Value {
 }</code></pre>
   </div>
   <div class="pane-az">
-    <div class="pane-hd">⚡ O que cada variante representa em .az</div>
+    <div class="pane-hd">O que cada variante representa em .az</div>
 <pre><code class="az">// Int(42)        → let n = 42
 // Float(3.14)    → let pi = 3.14
 // Bool(true)     → let ok = true
@@ -330,7 +244,7 @@ fn parse(s) {
   <code>s.add(s)</code>). Testes: <code>value::cycle_tests</code>.
 </div>
 
-<h3 id="env">Env — cadeia de escopos</h3>
+<h2 id="env">Env — cadeia de escopos</h2>
 <p>
   O <code>Env</code> é uma cadeia de escopos ligados: cada chamada de função, e cada bloco com
   um <code>let</code>, cria um que aponta para o parent. A pesquisa sobe a cadeia até encontrar o nome ou
@@ -339,7 +253,7 @@ fn parse(s) {
 
 <div class="dual">
   <div class="pane-rs">
-    <div class="pane-hd">🦀 ayize-interp/src/env.rs (esqueleto)</div>
+    <div class="pane-hd">ayize-interp/src/env.rs (esqueleto)</div>
 <pre><code class="rs">/// O environment é um ALIAS: um `Scope` partilhado e mutável.
 /// `Rc` porque as closures capturam (clone do Rc); `RefCell`
 /// porque `bind` muta sem &amp;mut no chamador.
@@ -383,7 +297,7 @@ pub fn get(env: &amp;Env, name: Name) -&gt; Option&lt;Value&gt; {
 pub fn assign(env: &amp;Env, name: Name, v: Value) -&gt; bool { /* … */ true }</code></pre>
   </div>
   <div class="pane-az">
-    <div class="pane-hd">⚡ Scoping em .az</div>
+    <div class="pane-hd">Scoping em .az</div>
 <pre><code class="az">let x = 10        // frame global: x=10
 
 fn f() {
@@ -399,7 +313,30 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   </div>
 </div>
 
-<h3 id="gc">Colector de ciclos <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/gc.rs</span></h3>
+<h2 id="eval">Eval e bytecode — os dois motores <span class="src">ayize-interp/src/eval.rs, src/vm/</span></h2>
+<p>
+  Uma função corre em <strong>bytecode</strong> se o compilador (<code>vm/compile.rs</code>) a souber tratar por
+  inteiro. Senão, corre no avaliador de árvore (<code>eval.rs</code>). As que têm expressões de IA, ou um
+  <code>defer</code> que usa uma variável declarada depois dele, ficam por agora no avaliador, e com o depurador
+  ligado ficam todas.
+</p>
+<ul>
+  <li><strong>Registos.</strong> Cada variável local tem um lugar fixo. Uma chamada entre funções compiladas não usa a
+  pilha do Rust. O fim de um bloco limpa os registos dele, para um valor morrer quando morreria no avaliador.</li>
+  <li><strong>Closures.</strong> As variáveis que uma closure usa vivem num escopo (<code>Env</code>), e só essas. As
+  closures criadas no mesmo sítio partilham o código compilado.</li>
+  <li><strong><code>defer</code>.</strong> O código deles está uma só vez, no fim do bloco, e todas as saídas passam
+  por lá. <code>Code::guards</code> diz, para cada instrução, que <code>defer</code> um erro tem de correr.</li>
+  <li><strong>Uma operação, um só código.</strong> Indexar, ler um campo ou chamar um método são funções de
+  <code>eval.rs</code> que os dois motores usam. Em <code>vm/ops.rs</code> só estão os caminhos rápidos.</li>
+  <li><strong>Quando compila.</strong> Uma função com um ciclo, na primeira chamada; as outras, depois de quatro.
+  Numa tarefa <code>spawn</code>, todas depois de quatro. Com <code>ayize test --leaks</code>, todas na primeira.</li>
+  <li><strong><code>AYIZE_ENGINE</code></strong> escolhe o motor: <code>tree</code> corre tudo no avaliador,
+  <code>bytecode</code> compila logo na primeira chamada. Serve para comparar os dois ou isolar um bug; o resultado
+  do programa é o mesmo.</li>
+</ul>
+
+<h2 id="gc">Colector de ciclos <span class="src">ayize-interp/src/gc.rs</span></h2>
 <p>
   AEP-0032, ligado por omissão desde a F2 (<code>AYIZE_GC=0</code> desliga-o). É <em>trial deletion</em>
   à CPython: a partir dos candidatos, descobre o subgrafo de contentores alcançável e calcula, para
@@ -463,9 +400,12 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <code>ayize-interp/tests/net_drop.rs</code> (fds e registo estáveis em 1000 ligações largadas;
   10 000 com <code>--ignored</code>).
 </p>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ SCHEDULER ══ -->
-<h2 id="sched">Scheduler M:N — concorrência CSP <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/sched.rs</span></h2>
+<section class="page" id="sched">
+<p class="eyebrow">Execução</p>
+<h1>O scheduler de tarefas <span class="src">ayize-interp/src/sched.rs</span></h1>
+
 <p>
   O scheduler da Ayize implementa concorrência CSP estilo Go: cada <code>spawn</code> cria uma
   OS-thread, mas um <strong>token</strong> (o campo <code>current</code>, sob um <code>Mutex</code>) garante
@@ -619,7 +559,7 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 
 <div class="dual">
   <div class="pane-rs">
-    <div class="pane-hd">🦀 ayize-interp/src/sched.rs — estrutura central</div>
+    <div class="pane-hd">ayize-interp/src/sched.rs — estrutura central</div>
 <pre><code class="rs">/// Estado interno partilhado entre todas as tarefas.
 struct Sched {
     current: usize,                       // id da tarefa com o token (ou NOBODY)
@@ -697,7 +637,7 @@ impl Scheduler {
 }</code></pre>
   </div>
   <div class="pane-az">
-    <div class="pane-hd">⚡ CSP em .az</div>
+    <div class="pane-hd">CSP em .az</div>
 <pre><code class="az">// spawn cria uma nova tarefa (OS-thread coordenada)
 fn produtor(c, n) {
     for i in 0..n { c &lt;- i * i }   // envia (bloqueia se cheio)
@@ -791,9 +731,12 @@ select {
   handshake TLS). Ver <code>pool_tests</code> em <code>http.rs</code> e
   <code>conformance/63-http-client-pool.az</code>.
 </div>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ MIR ══ -->
-<h2 id="mir">MIR — IR tipada de nível médio <span style="font-size:.8rem;color:var(--rs)">ayize-compiler/src/mir.rs</span></h2>
+<section class="page" id="mir">
+<p class="eyebrow">Compilação e hardware</p>
+<h1>MIR: a representação tipada <span class="src">ayize-compiler/src/mir.rs</span></h1>
+
 <p>
   A MIR (Medium-level IR) é o elo entre o AST e o LLVM. É um CFG de <em>basic blocks</em> em forma
   quasi-SSA: cada instrução produz um <code>ValueId</code> único; as variáveis-fonte vivem em
@@ -804,7 +747,7 @@ select {
 
 <div class="dual">
   <div class="pane-rs">
-    <div class="pane-hd">🦀 ayize-compiler/src/mir.rs — Ty + estrutura</div>
+    <div class="pane-hd">ayize-compiler/src/mir.rs — Ty + estrutura</div>
 <pre><code class="rs">/// Tipo de um valor na MIR (reflecte AEP-0019 §Fase 2).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -883,7 +826,7 @@ pub enum Terminator {
 }</code></pre>
   </div>
   <div class="pane-az">
-    <div class="pane-hd">⚡ Como .az compila para MIR</div>
+    <div class="pane-hd">Como .az compila para MIR</div>
 <pre><code class="az">// Este programa simples:
 fn soma(a: int, b: int) -> int {
     return a + b
@@ -937,7 +880,6 @@ fn dobro(x: int) { // sem anotação de retorno, mas o typeck
   <code>Dynamic</code>) continua a sair dos valores já baixados.
 </div>
 
-<!-- ══════════════════════════════════════════════════════ HAL ══ -->
 <div class="note">
   <strong>Paridade struct+impl no lowering (v0.44):</strong> <code>lower_to_mir</code> regista os
   dois sistemas de records — <code>prog.types</code> E <code>prog.structs</code> — como
@@ -949,8 +891,12 @@ fn dobro(x: int) { // sem anotação de retorno, mas o typeck
   (<code>mir_equivalence.rs</code>). Em sema, <code>check_contracts</code> verifica
   <code>impl Contract for T</code> contra a mesma união (E0560/E0561).
 </div>
+</section>
 
-<h2 id="hal">HAL — Hardware Abstraction Layer <span style="font-size:.8rem;color:var(--rs)">ayize-hal/src/lib.rs</span></h2>
+<section class="page" id="hal">
+<p class="eyebrow">Compilação e hardware</p>
+<h1>HAL: abstracção de hardware <span class="src">ayize-hal/src/lib.rs</span></h1>
+
 <p>
   O <code>trait Device</code> é o contrato que todos os backends de computação implementam.
   A selecção automática (<code>best_device()</code>) devolve o melhor device disponível:
@@ -960,7 +906,7 @@ fn dobro(x: int) { // sem anotação de retorno, mas o typeck
 
 <div class="dual">
   <div class="pane-rs">
-    <div class="pane-hd">🦀 ayize-hal/src/lib.rs — trait Device</div>
+    <div class="pane-hd">ayize-hal/src/lib.rs — trait Device</div>
 <pre><code class="rs">/// Contrato de qualquer device de computação.
 /// `Send + Sync` para viver num `OnceLock` global (singleton GPU).
 pub trait Device: Send + Sync {
@@ -1026,7 +972,7 @@ pub fn best_device() -&gt; Box&lt;dyn Device&gt; {
 }</code></pre>
   </div>
   <div class="pane-az">
-    <div class="pane-hd">⚡ O que o HAL serve em .az</div>
+    <div class="pane-hd">O que o HAL serve em .az</div>
 <pre><code class="az">import linalg
 
 fn main() {
@@ -1048,9 +994,12 @@ fn main() {
 }</code></pre>
   </div>
 </div>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ AUTOGRAD ══ -->
-<h2 id="autograd">Autograd reverse-mode <span style="font-size:.8rem;color:var(--rs)">ayize-stdlib/src/autograd.rs</span></h2>
+<section class="page" id="autograd">
+<p class="eyebrow">Motor de IA</p>
+<h1>Autograd em modo reverso <span class="src">ayize-stdlib/src/autograd.rs</span></h1>
+
 <p>
   O motor de diferenciação automática: cada <code>Var</code> é um nó num grafo acíclico de computação.
   O <strong>forward pass</strong> calcula o valor; o <strong>backward pass</strong> propaga
@@ -1065,7 +1014,7 @@ fn main() {
 
 <div class="dual">
   <div class="pane-rs">
-    <div class="pane-hd">🦀 ayize-stdlib/src/autograd.rs — Var & Node</div>
+    <div class="pane-hd">ayize-stdlib/src/autograd.rs — Var & Node</div>
 <pre><code class="rs">/// Um nó diferenciável (partilhado via Rc, mutável via RefCell).
 #[derive(Clone)]
 pub struct Var(Rc&lt;RefCell&lt;Node&gt;&gt;);
@@ -1127,7 +1076,7 @@ pub fn backward(loss: &amp;Var) {
 }</code></pre>
   </div>
   <div class="pane-az">
-    <div class="pane-hd">⚡ Autograd em .az</div>
+    <div class="pane-hd">Autograd em .az</div>
 <pre><code class="az">import nn
 import linalg
 
@@ -1154,9 +1103,12 @@ fn main() {
 }</code></pre>
   </div>
 </div>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ GPT ══ -->
-<h2 id="gpt">GPT — transformer multi-camada real <span style="font-size:.8rem;color:var(--rs)">ayize-stdlib/src/gpt.rs</span></h2>
+<section class="page" id="gpt">
+<p class="eyebrow">Motor de IA</p>
+<h1>GPT: o transformer <span class="src">ayize-stdlib/src/gpt.rs</span></h1>
+
 <p>
   A partir de v0.3, cada bloco transformer tem projecções Q/K/V <strong>separadas</strong>
   (<code>wq</code>/<code>wk</code>/<code>wv</code>/<code>wo</code> independentes) e
@@ -1167,7 +1119,7 @@ fn main() {
 
 <div class="dual">
   <div class="pane-rs">
-    <div class="pane-hd">🦀 gpt.rs — bloco transformer (v0.3)</div>
+    <div class="pane-hd">gpt.rs — bloco transformer (v0.3)</div>
 <pre><code class="rs">/// Um bloco transformer com Q/K/V separados (correcção v0.3).
 /// Antes: wq=wk=wv (bug silencioso — atenção degenerada).
 /// Agora: cada cabeça tem projecções independentes por bloco.
@@ -1214,7 +1166,7 @@ pub fn cross_entropy(logits: &amp;Var, targets: &amp;[usize]) -&gt; Var {
 }</code></pre>
   </div>
   <div class="pane-az">
-    <div class="pane-hd">⚡ GPT em .az (v0.3)</div>
+    <div class="pane-hd">GPT em .az (v0.3)</div>
 <pre><code class="az">import gpt
 import data
 
@@ -1255,9 +1207,12 @@ fn main() {
   (<code>últimos block_size ids</code>, como o <code>generate</code>) e a ponte valida ids contra o
   vocabulário (<code>check_vocab</code>, E0534) — os dois eram pânicos alcançáveis de .az.
 </div>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ MODULES ══ -->
-<h2 id="modules">modules.rs — ponte stdlib → interpretador <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/modules.rs</span></h2>
+<section class="page" id="modules">
+<p class="eyebrow">Biblioteca</p>
+<h1>modules.rs: da stdlib ao interpretador <span class="src">ayize-interp/src/modules.rs</span></h1>
+
 <p>
   O <code>modules.rs</code> é o ficheiro mais longo da codebase (~7 kloc). É a <strong>ponte</strong>
   entre os valores Rust da stdlib (<code>ayize-stdlib</code>) e os valores Ayize (<code>Value</code>)
@@ -1267,7 +1222,7 @@ fn main() {
 
 <div class="dual">
   <div class="pane-rs">
-    <div class="pane-hd">🦀 ayize-interp/src/modules.rs — padrão de registo</div>
+    <div class="pane-hd">ayize-interp/src/modules.rs — padrão de registo</div>
 <pre><code class="rs">use crate::value::Value;
 use ayize_stdlib::{linalg, json};
 use std::collections::HashMap;
@@ -1338,7 +1293,7 @@ pub fn call_method(
 }</code></pre>
   </div>
   <div class="pane-az">
-    <div class="pane-hd">⚡ O que o registo permite em .az</div>
+    <div class="pane-hd">O que o registo permite em .az</div>
 <pre><code class="az">import linalg   // → make_linalg() → Value::Module
 
 fn main() {
@@ -1382,10 +1337,13 @@ fn main() {
   arranque do programa — a união que o dispatch <code>Tipo#metodo</code> vê), registado como
   <code>Value::NativeClosure</code> porque captura o registo.
 </div>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ CARGO WS ══ -->
-<h2 id="cargo-ws">Cargo workspace</h2>
-<pre><code># Cargo.toml (raiz do workspace)
+<section class="page" id="cargo-ws">
+<p class="eyebrow">Referência</p>
+<h1>Cargo workspace</h1>
+
+<pre data-file="Cargo.toml"><code class="toml"># Cargo.toml (raiz do workspace)
 [workspace]
 members = [
     "crates/ayize-lexer",
@@ -1412,13 +1370,17 @@ clap        = { version = "4", features = ["derive"] }
 inkwell     = { version = "0.4", optional = true }   # feature: jit
 logos       = "0.14"   # lexer derive
 tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ TESTES ══ -->
-<h2 id="testes">Suite de testes</h2>
+<section class="page" id="testes">
+<p class="eyebrow">Referência</p>
+<h1>Suite de testes</h1>
+
 <table>
   <tr><th>Local</th><th>O que testa</th><th>Comando</th></tr>
   <tr><td><code>ayize-cli/tests/conformance.rs</code></td><td>Testes end-to-end: corre cada <code>conformance/*.az</code> e compara com <code>*.out</code></td><td><code>cargo test -p ayize-cli -- conformance</code></td></tr>
   <tr><td><code>ayize-cli/tests/examples_smoke.rs</code></td><td>Smoke dos exemplos: corre cada <code>examples/stdlib/*.az</code> marcado <code>CORRE: ayize run</code> e exige exit 0 (não compara stdout — guarda doc honesta sem output reproduzível)</td><td><code>cargo test -p ayize-cli --test examples_smoke</code></td></tr>
+  <tr><td><code>ayize-cli/tests/engines.rs</code></td><td>Bytecode ≡ avaliador de árvore: a conformance e casos difíceis, com a mesma saída, os mesmos erros e a mesma posição</td><td><code>cargo test -p ayize-cli --test engines</code></td></tr>
   <tr><td><code>ayize-cli/tests/jit_equivalence.rs</code></td><td>JIT ≡ interpretador (mesma saída para o subset numérico)</td><td><code>cargo test --features jit -p ayize-cli -- jit</code></td></tr>
   <tr><td><code>ayize-compiler/tests/mir_equivalence.rs</code></td><td>eval_mir ≡ interpretador (MIR semântica correcta)</td><td><code>cargo test -p ayize-compiler</code></td></tr>
   <tr><td><code>ayize-stdlib/src/autograd.rs</code> (inline)</td><td>Gradient checking numérico: gradientes analíticos vs diferenças finitas</td><td><code>cargo test -p ayize-stdlib -- gradient</code></td></tr>
@@ -1430,9 +1392,12 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
   tem um <code>NN-tema.out</code> correspondente. Adicionar um novo comportamento = adicionar estes
   dois ficheiros. A suite corre em CI e em <code>cargo test --workspace</code>.
 </div>
+</section>
 
-<!-- ══════════════════════════════════════════════════════ AEPs ══ -->
-<h2 id="aeps-dev">AEPs relevantes para desenvolvedores</h2>
+<section class="page" id="aeps-dev">
+<p class="eyebrow">Referência</p>
+<h1>AEPs para quem desenvolve</h1>
+
 <table>
   <tr><th>AEP</th><th>Tema</th><th>Ficheiros principais</th></tr>
   <tr><td>2</td><td>Suite de conformance executável</td><td><code>conformance/*.az</code> + <code>tests/conformance.rs</code></td></tr>
@@ -1446,102 +1411,17 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
   <tr><td>26</td><td>Named arguments</td><td><code>ayize-parser/src/expr.rs</code>, <code>ayize-interp/src/eval.rs</code></td></tr>
   <tr><td>27</td><td>Expressões AI-Native (<code>train</code>/<code>infer</code>)</td><td><code>ayize-interp/src/eval.rs</code> (casos <code>Train</code>/<code>Infer</code>)</td></tr>
 </table>
-
-<footer>
-  Ayize · documentação de desenvolvimento · v0.54.0 · servida por <code>ayize serve dev</code>.
-  Use <strong>⚡ .az</strong> para ver os exemplos Ayize lado a lado com o código Rust.
-  Código canónico sempre nos crates — esta doc embebe os excertos pedagógicos chave.
-</footer>
-</div>
+</section>
+<footer>Ayize {{VERSION}} · internals em Rust · servida por <code>ayize serve dev</code>. O botão <code>.az</code>, no topo, mostra o código Ayize ao lado do Rust.</footer>
 </main>
+<nav class="toc" aria-label="Nesta página"></nav>
+</div>
 </div>
 
-<script>
-// ── toggle do painel .az ──────────────────────────────────────────────────────
-function toggleAz() {
-  const body = document.body;
-  const btn  = document.getElementById('az-toggle');
-  if (body.classList.toggle('show-az')) {
-    btn.textContent = '⚡ .az ✓';
-    btn.style.background = '#2d5a3d';
-    localStorage.setItem('ayize-dev-az', '1');
-  } else {
-    btn.textContent = '⚡ .az';
-    btn.style.background = '';
-    localStorage.removeItem('ayize-dev-az');
-  }
-}
-
-// Restaurar estado do toggle
-if (localStorage.getItem('ayize-dev-az') ||
-    new URLSearchParams(location.search).get('az')) {
-  document.body.classList.add('show-az');
-  document.getElementById('az-toggle').textContent = '⚡ .az ✓';
-  document.getElementById('az-toggle').style.background = '#2d5a3d';
-}
-
-// ── Syntax highlighting ───────────────────────────────────────────────────────
-const RS_KW = /\b(?:pub|fn|let|mut|use|mod|impl|trait|struct|enum|type|where|for|in|if|else|match|return|loop|while|break|continue|self|Self|super|crate|move|async|await|dyn|ref|const|static|unsafe|extern)\b/y;
-const RS_TY  = /\b(?:Arc|Rc|Box|Vec|Option|Result|Ok|Err|Some|None|HashMap|VecDeque|String|str|bool|usize|u8|u32|u64|i32|i64|f32|f64|OnceLock|Mutex|Condvar|RefCell|JoinHandle|PhantomData)\b/y;
-const RS_LF  = /'[a-z_]+/y;
-const RS_STR = /"(?:[^"\\]|\\.)*"/y;
-const RS_NUM = /\b\d+(?:\.\d+)?(?:usize|u8|u32|u64|i32|i64|f32|f64)?\b/y;
-const RS_CMT = /\/\/[^\n]*/y;
-const RS_MAC = /\b\w+!/y;
-
-const AZ_AI  = /\b(?:train|infer|finetune|embed|on)\b/y;
-const AZ_KW  = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|chan|go|true|false|nil|self|struct|impl|model|graph)\b/y;
-const AZ_STR = /"(?:[^"\\]|\\.)*"/y;
-const AZ_NUM = /\b\d+(?:\.\d+)?\b/y;
-const AZ_CMT = /\/\/[^\n]*/y;
-
-const RS_TOKS = [
-  ['rs-cmt', RS_CMT], ['rs-str', RS_STR], ['rs-lf', RS_LF],
-  ['rs-mac', RS_MAC], ['rs-ty', RS_TY], ['rs-kw', RS_KW], ['rs-num', RS_NUM],
-];
-const AZ_TOKS = [
-  ['az-cmt', AZ_CMT], ['az-str', AZ_STR],
-  ['az-ai', AZ_AI], ['az-kw', AZ_KW], ['az-num', AZ_NUM],
-];
-
-function esc(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-}
-function hl(src, toks) {
-  let out = '', i = 0;
-  outer: while (i < src.length) {
-    for (const [cls, re] of toks) {
-      re.lastIndex = i;
-      const m = re.exec(src);
-      if (m && m.index === i) {
-        out += `<span class="t-${cls}">${esc(m[0])}</span>`;
-        i = re.lastIndex;
-        continue outer;
-      }
-    }
-    out += esc(src[i]); i++;
-  }
-  return out;
-}
-
-document.querySelectorAll('pre code').forEach(c => {
-  if (c.classList.contains('rs')) {
-    c.innerHTML = hl(c.textContent, RS_TOKS);
-  } else if (c.classList.contains('az')) {
-    c.innerHTML = hl(c.textContent, AZ_TOKS);
-  }
-});
-
-// Abre o details da sidebar para o id da ancora actual
-function openTarget() {
-  const id = location.hash.slice(1);
-  if (!id) return;
-  document.querySelectorAll('aside details').forEach(d => {
-    if (d.querySelector(`a[href="#${id}"]`)) d.open = true;
-  });
-}
-window.addEventListener('hashchange', openTarget);
-openTarget();
-</script>
+<dialog id="search" aria-label="Procurar">
+  <input type="search" placeholder="Procurar módulos, funções, erros…" aria-label="Procurar" aria-controls="hits" autocomplete="off" spellcheck="false">
+  <div id="hits" role="listbox" aria-label="Resultados"></div>
+</dialog>
+<script src="doc.js"></script>
 </body>
 </html>

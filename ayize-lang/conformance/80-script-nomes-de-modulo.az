@@ -1,0 +1,19 @@
+// Num script, `dataset`, `checkpoint`, `model` e `graph` só declaram algo quando vem um nome a
+// seguir. De resto são módulos e variáveis como os outros, no topo do ficheiro como numa função.
+import checkpoint
+import dataset
+
+checkpoint.info("nao-existe.safetensors")
+print(is_err(checkpoint.info("nao-existe.safetensors")))    // true
+dataset.shard([1, 2, 3, 4], 0, 2)
+
+let mut model = 1
+model = 2
+model += 1
+let graph = [1, 2]
+graph.push(3)
+graph[0] = 9
+print(model, graph)                                          // 3 [9, 2, 3]
+
+struct Ponto { x: int }
+print(Ponto { x: 1 }.x)                                      // 1

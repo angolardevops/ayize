@@ -107,6 +107,15 @@ impl Check {
         }
     }
 
+    /// O [`matches`](Self::matches), com os casos comuns resolvidos em quem chama.
+    #[inline]
+    pub(crate) fn accepts(&self, v: &Value) -> bool {
+        match (self, v) {
+            (Check::Int, Value::Int(_)) | (Check::Float, Value::Float(_)) | (Check::Bool, Value::Bool(_)) => true,
+            _ => self.matches(v),
+        }
+    }
+
     pub(crate) fn matches(&self, v: &Value) -> bool {
         match self {
             Check::Any => true,
