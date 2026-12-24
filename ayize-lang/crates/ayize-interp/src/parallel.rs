@@ -703,14 +703,6 @@ pub(crate) fn captured_names(body: &Block) -> HashSet<String> {
     fa.captured
 }
 
-/// Os nomes que `e` usa e não declara.
-pub(crate) fn names_in(e: &Expr) -> HashSet<String> {
-    let mut fa = FreeAnalysis::new();
-    walk_expr(e, &HashSet::new(), &mut fa);
-    fa.free.extend(fa.bad_mut);
-    fa.free
-}
-
 fn free_analysis(body: &Block, params: &[ayize_parser::name::Name]) -> FreeAnalysis {
     let mut fa = FreeAnalysis::new();
     let bound: HashSet<String> = params.iter().map(|p| p.to_string()).collect();

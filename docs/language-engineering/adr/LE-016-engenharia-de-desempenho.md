@@ -86,7 +86,7 @@ grande.
 | 1. Perfilar | feito (2026-12-23) |
 | 2. Slots resolvidos | feito, com outra forma (ver abaixo); **a meta do `fib` não foi atingida** |
 | 3. Protótipo B vs C | feito (2026-12-23); **escolhido: B, bytecode** |
-| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); desenho e resultados das fases 1 e 2 abaixo; falta a fase 3 |
+| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); desenho e resultados das fases abaixo; falta apagar o avaliador e o protótipo |
 
 **O perfil** (`sample`, macOS, antes do passo 2), em percentagem do tempo de CPU:
 
@@ -202,7 +202,7 @@ de 5 %; mede-se a percentagem de funções da conformance que o motor compila.
 
 O motor está em `ayize-interp/src/vm/`. Compila 192 das 258 funções da conformance (74 %). As outras correm no
 avaliador, por causa de `spawn` (28), closures (25), `select` (8), expressões de IA (2), `defer` (2) e
-compreensões (1); mede-se com `cargo run -p ayize-interp --example cobertura -- conformance/*.az`.
+compreensões (1).
 
 Mediana do tempo de CPU, o mesmo binário nos dois motores, 9 amostras intercaladas
 ([dados](../benchmarks/results/2026-12-23-m5pro-bytecode.json), [`motores.py`](../benchmarks/motores.py)):
@@ -269,6 +269,30 @@ ocupa 461 B (425 B na fase 1).
   tudo na primeira chamada, para o veredicto não depender de quantas vezes uma função correu.
 - Um erro dentro de um `defer` aponta para a linha do `defer`, nos dois motores. Antes apontava para a última linha
   que tinha corrido.
+
+### Passo 4: resultado da fase 3, primeira parte
+
+Todas as funções correm em bytecode, e também o depurador, as expressões de IA, o REPL e os valores de topo. O
+avaliador de árvore só corre com `AYIZE_ENGINE=tree`. Apagá-lo é uma alteração à parte.
+
+**Compila-se na primeira chamada.** O aquecimento de quatro chamadas desapareceu. Medido com o binário da fase 2,
+compilar logo custa 1 a 2 % no `spawn`, que lança 10 000 tarefas e compila em cada uma, e nada nos outros. Em troca, uma
+função deixa de mudar de motor a meio do programa.
+
+**Depurador.** Com ele ligado, todas as variáveis vivem em escopos, como no avaliador, e cada statement começa por uma
+instrução que pergunta se é para parar. Um programa percorrido passo a passo dá as mesmas 80 paragens, com as mesmas
+variáveis e avaliações, que na fase 2.
+
+**Funções enormes.** Os saltos passam a longos quando a função não cabe nos curtos, e um literal grande não gasta um
+registo por elemento. Fica um limite de 65 535 statements, constantes ou registos por função, e de 254 argumentos por
+chamada (E0616). O avaliador não o tinha.
+
+**O que muda de propósito:** o nome num `defer` é o que valia quando ele se escreveu. No avaliador, se o bloco declarasse
+depois outra variável com esse nome, o `defer` via a nova; a análise estática já o lia como o bytecode.
+
+**Desempenho:** contra o binário da fase 2 (13 amostras intercaladas), nenhum benchmark piora mais de 5 %. O pior é o
+`curtas`, um programa de funções chamadas poucas vezes, com 2 %. O `fib` e o `matmul`, que noutra medição tinham parecido
+perder 5 % na fase 2, foram repetidos com a máquina parada (41 amostras, nas duas ordens) e não perderam.
 
 ## Condições para revisão
 

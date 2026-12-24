@@ -210,11 +210,6 @@ pub(crate) fn defers_type(env: &Env, name: &str, is_struct: bool) -> bool {
     }
 }
 
-/// Se `env` é o global de uma tarefa `spawn`.
-pub(crate) fn in_task(env: &Env) -> bool {
-    env.borrow().lazy.as_ref().is_some_and(|l| l.checked)
-}
-
 /// O `LazyGlobal` de `env`, se for um global preguiçoso.
 pub(crate) fn lazy_of(env: &Env) -> Option<Rc<LazyGlobal>> {
     env.borrow().lazy.clone()

@@ -402,10 +402,8 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 
 <h3 id="eval">Eval e bytecode — os dois motores <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/eval.rs, src/vm/</span></h3>
 <p>
-  Uma função corre em <strong>bytecode</strong> se o compilador (<code>vm/compile.rs</code>) a souber tratar por
-  inteiro. Senão, corre no avaliador de árvore (<code>eval.rs</code>). As que têm expressões de IA, ou um
-  <code>defer</code> que usa uma variável declarada depois dele, ficam por agora no avaliador, e com o depurador
-  ligado ficam todas.
+  Todas as funções correm em <strong>bytecode</strong> (<code>vm/</code>), também com o depurador ligado, e as
+  entradas do REPL também. O avaliador de árvore (<code>eval.rs</code>) ficou como saída de emergência.
 </p>
 <ul>
   <li><strong>Registos.</strong> Cada variável local tem um lugar fixo. Uma chamada entre funções compiladas não usa a
@@ -416,11 +414,12 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   por lá. <code>Code::guards</code> diz, para cada instrução, que <code>defer</code> um erro tem de correr.</li>
   <li><strong>Uma operação, um só código.</strong> Indexar, ler um campo ou chamar um método são funções de
   <code>eval.rs</code> que os dois motores usam. Em <code>vm/ops.rs</code> só estão os caminhos rápidos.</li>
-  <li><strong>Quando compila.</strong> Uma função com um ciclo, na primeira chamada; as outras, depois de quatro.
-  Numa tarefa <code>spawn</code>, todas depois de quatro. Com <code>ayize test --leaks</code>, todas na primeira.</li>
-  <li><strong><code>AYIZE_ENGINE</code></strong> escolhe o motor: <code>tree</code> corre tudo no avaliador,
-  <code>bytecode</code> compila logo na primeira chamada. Serve para comparar os dois ou isolar um bug; o resultado
-  do programa é o mesmo.</li>
+  <li><strong>Quando compila.</strong> Na primeira chamada de cada função.</li>
+  <li><strong>Depurador.</strong> Com ele ligado, todas as variáveis vivem em escopos, que é onde ele as lê, e cada
+  statement começa por uma instrução que pergunta se é para parar.</li>
+  <li><strong><code>AYIZE_ENGINE=tree</code></strong> corre as funções no avaliador. Serve para comparar os dois ou
+  isolar um bug. O resultado é o mesmo, com uma excepção: no avaliador, um <code>defer</code> vê uma variável
+  declarada depois dele no mesmo bloco.</li>
 </ul>
 
 <h3 id="gc">Colector de ciclos <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/gc.rs</span></h3>

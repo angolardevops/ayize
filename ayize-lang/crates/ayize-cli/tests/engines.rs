@@ -1,8 +1,7 @@
 //! Os dois motores do interpretador têm de ser indistinguíveis (LE-016, passo 4): a mesma saída, os
 //! mesmos erros com a mesma posição, e o mesmo código de saída.
 //!
-//! `AYIZE_ENGINE=tree` corre tudo no avaliador de árvore; `AYIZE_ENGINE=bytecode` compila logo na primeira
-//! chamada o que souber compilar. A omissão mistura os dois, e por isso não serve para comparar.
+//! `AYIZE_ENGINE=tree` corre as funções no avaliador de árvore; sem ele, correm todas em bytecode.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -297,6 +296,21 @@ const CASES: &[&str] = &[
     "let c = chan(1)\nc <- 7\nlet f = select_in(c)\nprint(f())",
     "select { case v = <- id(3): { print(v) } }",
     "let c = chan()\nselect { case v = <- c: { print(v) } }",
+    // sair de um bloco com valor, e outros erros que só existem se lá se chegar
+    "let v = if id(true) { defer say(1)\n return say(2) } else { 3 }\nprint(v)",
+    "for i in 0..3 { let v = if i == 1 { defer say(i)\n break } else { i }\n print(v) }",
+    "let v = match 1 { 1 => { if id(true) { return 5 }\n 6 }, _ => 0 }\nprint(v)",
+    "let v = if id(false) { return 1 } else { 2 }\nprint(v)",
+    // argumentos nomeados
+    "print(typed(say(1), s: say(\"b\")), pair(b: say(1), a: say(2)))",
+    "let f = id(pair)\nprint(f(b: say(1), say(2)))\nprint(f(a: 1, 2))",
+    "let f = fn(a, b) => [a, b]\nprint(f(b: 1, a: 2), f(1, b: 3))\nprint(f(a: 1))",
+    // a mesma variável, declarada outra vez depois do `defer`
+    "let x = 1\ndefer say(x)\nlet x = 2\nprint(x)",
+    "let x = 1\ndefer say(x)\nlet (x, y) = (2, 3)\nprint(x, y)",
+    "let x = 1\nlet f = fn() => x\ndefer say(x)\nlet (x, y) = (2, 3)\nprint(f(), x, y)",
+    // um literal grande é um valor novo de cada vez
+    "for i in 0..2 { let xs = [1, 2, 3, 4, -5, 6.5, nil, true, \"a\", 10]\n xs.push(i)\n xs[0] = i\n print(xs) }",
     // ordem de avaliação
     "print([say(1), say(2)], say(3) + say(4), say([5])[say(0)], typed(say(6), say(\"z\")))",
     "let mut xs = [0, 0]\nxs[say(1)] = say(5)\nprint(xs, \"${say(1)}-${say(2)}\")",

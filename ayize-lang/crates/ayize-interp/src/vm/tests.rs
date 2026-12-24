@@ -34,23 +34,13 @@ fn mark(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Nil)
 }
 
-/// O diário de `src` com todas as funções num só motor. `compiled` = as que têm de estar compiladas.
-fn diary(src: &str, bytecode: bool) -> Vec<String> {
+/// O que `src` escreve, e quando morre cada valor dele.
+fn diary(src: &str) -> Vec<String> {
     let _mine = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     LOG.lock().expect("the log").clear();
     let g = crate::try_load(src).expect("the program loads");
     g.borrow_mut().define("probe", Value::NativeFn(probe));
     g.borrow_mut().define("mark", Value::NativeFn(mark));
-    for f in &crate::parse_src(src).expect("it parses").functions {
-        let Some(Value::Closure(c)) = crate::lookup(&g, &f.name) else { panic!("`{}` is not a function", f.name) };
-        if bytecode {
-            let code = compile::compile(&c).unwrap_or_else(|why| panic!("`{}` was not compiled: {why}", f.name));
-            assert!(c.code.code.set(Rc::new(code)).is_ok());
-            c.code.state.set(READY);
-        } else {
-            c.code.state.set(REFUSED);
-        }
-    }
     let end = match crate::run_loaded(g) {
         Ok(v) => format!("devolve {}", display(&v)),
         Err(e) => format!("erro {}", e.lines().next().unwrap_or_default()),
@@ -61,8 +51,11 @@ fn diary(src: &str, bytecode: bool) -> Vec<String> {
 
 /// Um ficheiro fecha-se, e um canal larga-se, quando o último nome que o segura acaba: num registo que
 /// ninguém limpasse, isso ficava para o fim da função.
+///
+/// O que se espera está em `mortes.txt`, gravado quando ainda se comparava com o avaliador de árvore. Com
+/// `AYIZE_BLESS=1` escreve-se outra vez: revê a diferença antes de a aceitar.
 #[test]
-fn cada_valor_morre_no_mesmo_momento_nos_dois_motores() {
+fn cada_valor_morre_quando_o_ultimo_nome_dele_acaba() {
     let cases = [
         "if true { let a = probe(1) mark(\"dentro\") } mark(\"fora\")",
         "for i in 0..3 { let a = probe(i) mark(\"volta\", i) } mark(\"fora\")",
@@ -113,12 +106,22 @@ fn cada_valor_morre_no_mesmo_momento_nos_dois_motores() {
                    fn hold(n) { let a = probe(n) let b = 1 return fn() => a }\nfn later(x) { mark(\"visto\") return true }\n\
                    fn cleaned(n) { let a = probe(5) defer mark(\"defer 1\", n) for i in 0..3 { let b = probe(6) defer mark(\"defer 2\", i) if n == 1 { let c = 7 return c } \
                    if n == 2 { let d = Err(n)? } } return n }\n";
+    let mut got = String::new();
     for body in cases {
         let src = format!("{helpers}fn main() {{ {body} }}");
-        let (tree, bytecode) = (diary(&src, false), diary(&src, true));
-        assert!(tree.iter().any(|l| l.starts_with("fim ")), "nothing died in: {body}");
-        assert_eq!(tree, bytecode, "\n{body}");
+        let lines = diary(&src);
+        assert!(lines.iter().any(|l| l.starts_with("fim ")), "nothing died in: {body}");
+        got += &format!("# {body}\n{}\n\n", lines.join("\n"));
     }
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/vm/mortes.txt");
+    if std::env::var_os("AYIZE_BLESS").is_some() {
+        std::fs::write(file, &got).expect("write the expected file");
+    }
+    let want = std::fs::read_to_string(file).expect("the expected file");
+    for (g, w) in got.split("\n\n").zip(want.split("\n\n")) {
+        assert_eq!(g, w);
+    }
+    assert_eq!(got, want);
 }
 
 /// No avaliador, uma closure guardada no escopo que ela própria usa é um ciclo, e espera pelo colector.
@@ -126,7 +129,7 @@ fn cada_valor_morre_no_mesmo_momento_nos_dois_motores() {
 #[test]
 fn uma_closure_guardada_numa_variavel_nao_faz_um_ciclo() {
     let src = "fn main() { for i in 0..2 { let a = probe(i) let f = fn() => a mark(\"volta\", i) } mark(\"fora\") }";
-    assert_eq!(diary(src, true), ["volta 0", "fim 0", "volta 1", "fim 1", "fora", "devolve nil"]);
+    assert_eq!(diary(src), ["volta 0", "fim 0", "volta 1", "fim 1", "fora", "devolve nil"]);
 }
 
 /// Uma função que se chama a si própria não se pode segurar a si própria: o fim da tarefa esvazia o
@@ -138,7 +141,7 @@ fn uma_funcao_compilada_nao_se_segura_a_si_propria() {
     let weak = Rc::downgrade(&f);
     let v = crate::run_loaded(g.clone()).expect("runs");
     assert!(matches!(v, Value::Int(0)));
-    assert_eq!(f.code.state.get(), READY, "`f` ran {WARM_CALLS}+ times and was not compiled");
+    assert!(f.code.code.get().is_some(), "`f` ran and was not compiled");
     drop(f);
     drop(g.borrow_mut().clear());
     assert!(weak.upgrade().is_none(), "the compiled code keeps its own closure alive");
@@ -157,4 +160,62 @@ fn trocar_uma_funcao_no_global_ve_se_logo() {
     let b = crate::lookup(&g, "b").expect("`b`");
     g.borrow_mut().define("a", b);
     assert_eq!(call(), 12);
+}
+
+/// Um programa gerado pode ter uma função enorme: os saltos passam a longos, e um literal grande não gasta
+/// um registo por elemento.
+#[test]
+fn uma_funcao_enorme_tambem_corre() {
+    let run = |src: String| match crate::try_run(&src) {
+        Ok(v) => display(&v),
+        Err(e) => panic!("{e}"),
+    };
+    let body = "if n % 2 == 0 { t += 1 } else { t += 2 }\n".repeat(9_000);
+    let long = format!("fn main() {{ let mut t = 0 let mut out = [] for n in 0..3 {{ defer out.push(n)\n{body} }} return (t, out) }}");
+    assert_eq!(run(long), "(36000, [0, 1, 2])");
+
+    let items: Vec<String> = (0..3_000).map(|i| format!("id({i})")).collect();
+    let items = items.join(", ");
+    let pairs: Vec<String> = (0..3_000).map(|i| format!("\"k{}\": {i}", i % 2_000)).collect();
+    let numbers: Vec<String> = (0..70_000).map(|i| i.to_string()).collect();
+    let big = format!(
+        "fn id(x) {{ return x }}\nfn main() {{ let a = [{items}] let b = set{{{items}, 1, 2}} let c = ({items}) let d = {{{}}} let e = [{}]\n\
+         return (len(a), a[2999], b.len(), c[2999], len(d), d[\"k0\"], len(e), e[69999]) }}",
+        pairs.join(", "),
+        numbers.join(", ")
+    );
+    assert_eq!(run(big), "(3000, 2999, 3000, 2999, 2000, 2000, 70000, 69999)");
+}
+
+/// O nome num `defer` é o que valia quando ele se escreveu, também se o bloco declarar outro depois.
+#[test]
+fn um_defer_nao_ve_uma_variavel_declarada_depois() {
+    let src = "fn main() { let x = 1 let mut out = [] if true { defer out.push(x) let x = 2 out.push(x) } return out }";
+    assert_eq!(crate::try_run(src).map(|v| display(&v)), Ok("[2, 1]".to_string()));
+}
+
+/// Uma entrada do REPL corre no escopo global: o que declara fica, e um `?` com um `Err` é um erro.
+#[test]
+fn uma_entrada_do_repl_corre_no_escopo_global() {
+    let g = crate::repl_env();
+    let eval = |src: &str| match crate::repl_eval(&g, src, None) {
+        Ok(v) => v.map(|v| display(&v)).unwrap_or_default(),
+        Err(e) => e.lines().last().unwrap_or_default().to_string(),
+    };
+    for (src, want) in [
+        ("let mut n = 1", ""),
+        ("let f = fn(y) => y + n", ""),
+        ("n = 10", ""),
+        ("f(1)", "11"),
+        ("let (a, b) = (n, 2)", ""),
+        ("a * b", "20"),
+        ("for i in 0..2 { let z = i  n += z }", ""),
+        ("n", "11"),
+        ("z", "[E0420] name `z` is not defined at runtime"),
+        ("Err(\"mau\")?", "[E0524] error propagated out of the program: mau"),
+        ("let q = Err(\"mau\")?", "[E0524] error propagated out of the program: mau"),
+        ("return 5", ""),
+    ] {
+        assert_eq!(eval(src), want, "{src}");
+    }
 }
