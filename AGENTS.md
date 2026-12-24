@@ -59,8 +59,9 @@ ayize-lang/
 │   ├── ayize-rt-std/     ponte stdlib no runtime nativo
 │   └── ayize-cli/        toolchain: run/repl/fmt/test/serve/completions
 │       └── doc/
-│           ├── index.html  docs da linguagem (ayize serve doc)
-│           └── dev.html    internals Rust (ayize serve dev)
+│           ├── index.html  docs da linguagem (ayize serve doc): uma <section class="page"> por página
+│           ├── dev.html    internals Rust (ayize serve dev)
+│           └── doc.css, doc.js  estilo e navegação, comuns às duas ({{VERSION}} é preenchido ao servir)
 ├── conformance/           *.az + *.out — fonte de verdade dos testes
 └── tools/vscode-extension/ extensão VSCode/Antigravity (VSIX)
 ```
@@ -188,6 +189,14 @@ git diff main...HEAD  # ver o diff
 ### HTML (doc/)
 - Toda a mudança de API → exemplo executável no HTML.
 - Exemplos comentados = blocker (fix #10 do panel review).
+- Todos os exemplos de `doc/index.html` correm em `cargo test -p ayize-cli --test doc_examples`. Um
+  bloco que não possa correr diz porquê em `data-nota="…"`. Com `data-doc="corre|avisa|falha|testa"`,
+  o `<pre class="out">` seguinte é comparado com a saída real; se a mudança for de propósito,
+  `AYIZE_DOC_BLESS=1` reescreve-o (revê o diff: o texto à volta pode ter de mudar).
+- `// => valor` no fim de uma linha promete o que ela escreve, e o mesmo teste confere-o. Um comentário
+  normal (`// …`) explica; não o uses para mostrar um resultado.
+- Cada página tem um papel, e só um: **Aprender** (lições com exercício), **Receitas** (tarefas),
+  **Guia** (explicação por tema), **Biblioteca** (assinaturas) e **Referência** (regras exactas).
 - Keywords v0.3+ no regex do syntax highlighter.
 
 ---

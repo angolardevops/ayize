@@ -20,6 +20,7 @@
 //!   Substitui o antigo W0020 ("consider struct"), agora subsumido pela deprecação.
 //! - W0022: keywords AI inertes DEPRECADAS — `graph`/`dataset`/`checkpoint` (removidas
 //!   na v0.5). Substituições: `|>`, `data.dataset(...)`, `checkpoint.save/load(...)`.
+//! - W0029: instruções fora de `fn main()` num ficheiro que a tem (nunca correm).
 //!
 //! O W0009 (`mut` desnecessário) e o E0434 (re-atribuição de ligação sem `mut`, ex-W0017)
 //! vivem no resolver, que conhece as re-atribuições.
@@ -127,8 +128,39 @@ pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
     // vivem em vecs separados, por isso re-ordenamos pela posição do span.
     ai_warns.sort_by_key(|d| d.span_start.unwrap_or(0));
     out.extend(ai_warns);
+    out.extend(lint_loose_stmts(prog));
 
     out
+}
+
+/// W0029: com `fn main()`, as instruções soltas não correm. PORQUÊ avisar: sem ela o mesmo código corre
+/// (modo script), por isso acrescentar um `main` a um script calava-o sem dizer nada.
+/// Um só aviso por ficheiro, na primeira: a causa é a mesma para todas.
+pub fn lint_loose_stmts(prog: &Program) -> Option<Diagnostic> {
+    let calls_main = |s: &Stmt| {
+        matches!(s, Stmt::Expr(Expr::Call { callee, args, .. })
+            if args.is_empty() && matches!(&**callee, Expr::Ident(name, _) if name == "main"))
+    };
+    // `main()` no fim do ficheiro é um hábito de Python: aqui é só redundante, e diz-se isso.
+    let Some(first) = prog.loose_stmts.iter().find(|s| !calls_main(&s.node)) else {
+        let call = prog.loose_stmts.first()?;
+        return Some(
+            Diagnostic::warn_span("W0029", "this call is ignored: `fn main()` already runs by itself", &call.span)
+                .with_hint("remove the call"),
+        );
+    };
+    let more = match prog.loose_stmts.len() - 1 {
+        0 => String::new(),
+        n => format!(" (and {n} more)"),
+    };
+    Some(
+        Diagnostic::warn_span(
+            "W0029",
+            format!("this statement never runs{more}: the file has a `fn main()`, so only `main` runs"),
+            &first.span,
+        )
+        .with_hint("move it into `fn main()`, or remove `fn main()` to run the file as a script"),
+    )
 }
 
 /// Lints que precisam da FONTE/tokens (não dão para fazer só com a AST).
@@ -1035,6 +1067,29 @@ mod tests {
 
     fn codes(src: &str) -> Vec<&'static str> {
         lint(src).into_iter().map(|d| d.code).collect()
+    }
+
+    // --- W0029 instruções fora de `fn main()` ------------------------------
+    #[test]
+    fn w0029_statements_fora_de_main() {
+        let w = |src: &str| -> Vec<(String, usize)> {
+            let toks = ayize_lexer::tokenize(src).unwrap();
+            run_lints(&Parser::new(toks).parse_script().unwrap())
+                .into_iter()
+                .filter(|d| d.code == "W0029")
+                .map(|d| (d.msg, d.span_start.unwrap()))
+                .collect()
+        };
+        let um = w("print(1)\nfn main() { print(2) }");
+        assert!(um.len() == 1 && um[0].1 == 0 && um[0].0.starts_with("this statement never runs:"), "{um:?}");
+        // Um só aviso, na primeira instrução; `main()` conta mas não é a que se aponta.
+        let varios = w("fn main() {}\nmain()\nlet a = 1\nprint(a)");
+        assert!(varios.len() == 1 && varios[0].1 == 20 && varios[0].0.contains("(and 2 more)"), "{varios:?}");
+        let chamada = w("fn main() {}\nmain()");
+        assert!(chamada.len() == 1 && chamada[0].0.contains("already runs by itself"), "{chamada:?}");
+        // Um script e um ficheiro só com declarações não avisam.
+        assert!(w("fn f() {}\nprint(1)\nf()").is_empty());
+        assert!(w("import math\nfn main() { print(math.pi) }").is_empty());
     }
 
     // --- W0014 needless else after diverging branch ------------------------

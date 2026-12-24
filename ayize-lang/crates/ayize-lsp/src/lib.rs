@@ -35,7 +35,8 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
     };
 
     // 2) Parsing — erro com posição exacta (ParseError carrega span).
-    let prog = match Parser::new(toks).parse_program() {
+    // `parse_script`, como o `run`: senão qualquer script válido aparecia no editor como erro de sintaxe.
+    let prog = match Parser::new(toks).parse_script() {
         Ok(f) => f,
         Err(e) => {
             let (line, col) = ayize_lexer::line_col(src, e.span.start);
@@ -73,6 +74,10 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
                 message: d.msg,
             });
         }
+    }
+    if let Some(d) = ayize_sema::lint_loose_stmts(&prog) {
+        let (line, col) = ayize_lexer::line_col(src, d.span_start.unwrap_or(0));
+        out.push(LspDiag { line, col, severity: "warning", code: d.code.to_string(), message: d.msg });
     }
     out
 }
@@ -692,6 +697,14 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, "PARSE");
         assert!(d[0].message.contains("too deeply nested"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn script_e_valido_e_codigo_solto_avisa() {
+        assert!(diagnostics("let x = 1\nfn f(a) { return a }\nprint(f(x))\n").is_empty());
+        let d = diagnostics("fn main() { print(2) }\n  print(1)\n");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!((d[0].code.as_str(), d[0].severity, d[0].line, d[0].col), ("W0029", "warning", 2, 3));
     }
 
     #[test]

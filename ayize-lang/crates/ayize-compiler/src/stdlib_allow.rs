@@ -364,8 +364,8 @@ pub fn is_ffi_method(method: &str) -> bool {
 /// corre a lógica do interpretador (`map`/`filter`/… chamam o callback por elemento) com o callback
 /// marshalado como um `Value::NativeClosure` (trampolim). Verificado contra `eval.rs::list_method`:
 /// estes são exactamente os métodos de lista que chamam `call(f, …)`. Todos chamam o callback na
-/// MESMA thread (síncronos) — seguro para o trampolim de refcount não-atómico. (`any`/`all` operam
-/// sobre listas de bools sem callback, por isso NÃO entram aqui.)
+/// MESMA thread (síncronos) — seguro para o trampolim de refcount não-atómico. (`any`/`all` têm o
+/// callback opcional e estão em `is_list_value_method`; a ponte é a mesma.)
 pub fn is_list_hof(method: &str) -> bool {
     matches!(
         method,

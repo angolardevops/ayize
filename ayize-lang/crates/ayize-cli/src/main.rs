@@ -239,6 +239,24 @@ enum Cmd {
 #[global_allocator]
 static GLOBAL: ayize_interp::mem::Counting = ayize_interp::mem::Counting;
 
+/// Um `println!` que não consegue escrever entra em pânico, e isso não é um bug nosso.
+///
+/// PORQUÊ: `ayize run x.az | head -1` fecha a saída a meio, e o programa acabava a dizer «internal
+/// interpreter error (this is a bug)». Quem lê já tem o que queria: sai-se em silêncio, com o código
+/// que a shell dá a um `yes` ou `cat` na mesma situação (128 + SIGPIPE). Trata-se aqui, e não
+/// repondo o SIGPIPE, porque esse mataria um servidor cujo cliente fechasse a ligação. Qualquer outra
+/// falha (disco cheio) diz qual foi. A mensagem é a da `std`; `tests/closed_output.rs` guarda-a.
+fn output_failure(panic: Option<&String>) {
+    use std::io::Write;
+    let Some(why) = panic.and_then(|m| m.strip_prefix("failed printing to ")) else { return };
+    // 32 = EPIPE; em Windows, 109 e 232 (`ERROR_BROKEN_PIPE`, `ERROR_NO_DATA`).
+    if ["(os error 32)", "(os error 109)", "(os error 232)"].iter().any(|c| why.ends_with(c)) {
+        std::process::exit(141);
+    }
+    let _ = writeln!(std::io::stderr(), "ayize: cannot write to {why}");
+    std::process::exit(1);
+}
+
 fn main() -> ExitCode {
     ayize_interp::mem::mark_installed();
     if let Err(e) = ayize_interp::mem::init_limit_from_env() {
@@ -249,7 +267,7 @@ fn main() -> ExitCode {
     // interno (`crates/...:linha`) vaze para o utilizador. Os erros do programa
     // Ayize chegam sempre por `RuntimeError` com código; um panic é um bug NOSSO
     // e é reportado de forma limpa (ver `cmd_run`).
-    std::panic::set_hook(Box::new(|_| {}));
+    std::panic::set_hook(Box::new(|p| output_failure(p.payload().downcast_ref::<String>())));
     // Auto-detecção de bundle (deno-compile style): se o binário em execução tem
     // um payload anexado, corre o programa embebido em vez de fazer parse da CLI.
     // Assim `./build/<name>` (e `~/.ayize/bin/<name>`) correm standalone.
@@ -571,6 +589,34 @@ const DOC_HTML: &str = include_str!("../doc/index.html");
 /// Documentação de internals Rust, embebida no binário (servida por `ayize serve dev`).
 const DEV_HTML: &str = include_str!("../doc/dev.html");
 
+/// Estilo e comportamento partilhados pelas duas páginas.
+const DOC_CSS: &str = include_str!("../doc/doc.css");
+const DOC_JS: &str = include_str!("../doc/doc.js");
+
+/// Resposta HTTP completa a um pedido da documentação. `request` é o início do pedido
+/// (basta a primeira linha), `html` a página servida em `/`.
+///
+/// A versão mostrada na página vem do binário (`{{VERSION}}`): escrita à mão no HTML,
+/// ficava para trás a cada release.
+fn doc_response(request: &str, html: &str, az: bool) -> String {
+    let target = request.split_whitespace().nth(1).unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let (status, mime, body) = match path {
+        // `--az`: o doc.js lê o parâmetro e mostra o painel .az.
+        "/" | "/index.html" if az && query.is_empty() => {
+            return "HTTP/1.1 302 Found\r\nLocation: /?az=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
+        }
+        "/" | "/index.html" => ("200 OK", "text/html", html.replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))),
+        "/doc.css" => ("200 OK", "text/css", DOC_CSS.to_string()),
+        "/doc.js" => ("200 OK", "text/javascript", DOC_JS.to_string()),
+        _ => ("404 Not Found", "text/plain", "404: a documentação está em /\n".to_string()),
+    };
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 /// `ayize serve doc|dev [--port N] [--az]`
 ///
 /// Serve documentação num servidor HTTP local mínimo (sem dependências) e mantém-se
@@ -580,14 +626,14 @@ const DEV_HTML: &str = include_str!("../doc/dev.html");
 /// - `doc` → documentação da linguagem (referência + stdlib).
 /// - `dev` → internals Rust (como a Ayize é construída), com código real dos crates.
 /// - `dev --az` → igual mas com o painel de exemplos .az activo por defeito
-///   (injeta `?az=1` no redirect inicial).
+///   (redirecciona `/` para `/?az=1`).
 fn cmd_serve(what: &str, port: u16, az: bool) -> ExitCode {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let (html, label, az_suffix) = match what {
-        "doc" => (DOC_HTML, "linguagem", ""),
-        "dev" => (DEV_HTML, "internals Rust", if az { "?az=1" } else { "" }),
+    let (html, label, az) = match what {
+        "doc" => (DOC_HTML, "linguagem", false),
+        "dev" => (DEV_HTML, "internals Rust", az),
         other => {
             eprintln!("ayize serve: '{other}' não reconhecido. Use `doc` ou `dev`.");
             eprintln!("  ayize serve doc              — documentação da linguagem");
@@ -605,42 +651,22 @@ fn cmd_serve(what: &str, port: u16, az: bool) -> ExitCode {
         }
     };
 
-    // Se `--az` está activo, a primeira resposta é um redirect para `/?az=1`
-    // para que o JS do dev.html detecte o parâmetro e active o painel.
-    let (response_200, response_redirect);
-    let responses: &[&str] = if az && what == "dev" {
-        response_redirect =
-            "HTTP/1.1 302 Found\r\nLocation: /?az=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                .to_string();
-        response_200 = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(), html
-        );
-        &[&response_redirect, &response_200]
-    } else {
-        response_200 = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(), html
-        );
-        &[&response_200, &response_200]
-    };
+    let az_suffix = if az { "?az=1" } else { "" };
+    println!("Ayize {label}  →  http://127.0.0.1:{port}/{az_suffix}   (Ctrl-C para parar)");
 
-    let url = format!("http://127.0.0.1:{port}/{az_suffix}");
-    println!("Ayize {label}  →  {url}   (Ctrl-C para parar)");
-
-    let mut first = true;
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
-        let mut buf = [0u8; 2048];
-        let _ = stream.read(&mut buf);
-        // Primeiro pedido: redirect (se --az); todos os seguintes: 200 com o HTML.
-        let resp = if first && az && what == "dev" {
-            first = false;
-            responses[0]
-        } else {
-            responses[1]
-        };
-        let _ = stream.write_all(resp.as_bytes());
+        // Uma thread por ligação: os browsers abrem ligações de reserva sem mandar nada, e
+        // uma dessas prenderia as outras. O prazo de leitura liberta-as.
+        std::thread::spawn(move || {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+            let mut buf = [0u8; 2048];
+            let Ok(n) = stream.read(&mut buf) else { return };
+            if n > 0 {
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let _ = stream.write_all(doc_response(&request, html, az).as_bytes());
+            }
+        });
     }
     ExitCode::SUCCESS
 }
@@ -2134,6 +2160,39 @@ fn doc_to_html(catalog: &[(String, Vec<String>)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::manifest_add_dep;
+
+    use super::{doc_response, DEV_HTML, DOC_HTML};
+
+    #[test]
+    fn serve_doc_entrega_pagina_estilo_e_script() {
+        let pagina = doc_response("GET / HTTP/1.1\r\n", DOC_HTML, false);
+        assert!(pagina.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html"));
+        assert!(pagina.contains(env!("CARGO_PKG_VERSION")));
+        assert!(!pagina.contains("{{VERSION}}"));
+        let (cabecalho, corpo) = pagina.split_once("\r\n\r\n").expect("cabeçalho e corpo");
+        assert!(cabecalho.contains(&format!("Content-Length: {}\r\n", corpo.len())));
+        assert!(doc_response("GET /doc.css HTTP/1.1", DOC_HTML, false).contains("Content-Type: text/css"));
+        assert!(doc_response("GET /doc.js HTTP/1.1", DOC_HTML, false).contains("Content-Type: text/javascript"));
+        assert!(doc_response("GET /favicon.ico HTTP/1.1", DOC_HTML, false).starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn serve_dev_az_redirecciona_so_sem_parametro() {
+        assert!(doc_response("GET / HTTP/1.1", DEV_HTML, true).contains("Location: /?az=1"));
+        assert!(doc_response("GET /?az=1 HTTP/1.1", DEV_HTML, true).starts_with("HTTP/1.1 200"));
+        assert!(doc_response("GET /doc.js HTTP/1.1", DEV_HTML, true).starts_with("HTTP/1.1 200"));
+    }
+
+    /// Uma ligação interna partida não se vê a olho: numa doc com páginas, leva ao início.
+    #[test]
+    fn doc_sem_ancoras_partidas() {
+        for (nome, html) in [("index.html", DOC_HTML), ("dev.html", DEV_HTML)] {
+            for resto in html.split("href=\"#").skip(1) {
+                let ancora = resto.split('"').next().unwrap_or("");
+                assert!(html.contains(&format!("id=\"{ancora}\"")), "{nome}: #{ancora} não existe");
+            }
+        }
+    }
 
     #[test]
     fn add_dep_cria_seccao_quando_ausente() {
