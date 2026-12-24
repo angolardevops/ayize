@@ -100,7 +100,7 @@ ayize-parser    — AST (Pratt parser)
     ├──▶ ayize-typeck  — verificação de tipos (gradual)
     │
     ▼
-ayize-interp    — avaliador tree-walking (caminho primário)
+ayize-interp    — motor de bytecode (caminho primário)
     │
     └──▶ ayize-compiler / ayize-driver   — backend nativo (subset compilável)
 ```

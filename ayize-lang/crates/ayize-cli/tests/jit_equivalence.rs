@@ -34,6 +34,11 @@ const fn fb(src: &'static str) -> Case {
 }
 
 const CORPUS: &[Case] = &[
+    // ── get com omissão: pode ter outro tipo que o elemento, por isso interpreta-se ──
+    fb("fn main() { let xs = [1, 2]  print(xs.get(9, \"nada\"))  print(xs.get(0, \"nada\")) }\n"),
+    fb("fn main() { let m = { \"a\": 1 }  print(m.get(\"b\", 0))  print(m.get(\"a\", 0)) }\n"),
+    // ── any/all de lista: com a função (que nunca pode ser ignorada) e sem ela ──
+    c("fn main() { let xs = [1, 2, 3]  print(xs.any(fn(x) => x > 2))  print(xs.all(fn(x) => x > 2))  print(xs.any(fn(x) => x > 9))  print([true, false].any())  print([true, false].all()) }\n"),
     // ── argumentos nomeados: reordenados pelos parâmetros, como no interpretador ──
     c("fn transfere(de: string, para: string, valor: int) { print(\"${de} -> ${para}: ${valor}\") }\nfn main() { transfere(valor: 5, de: \"Rui\", para: \"Ana\")  transfere(\"Ana\", valor: 30, para: \"Rui\") }\n"),
     c("fn sub(a: int, b: int) -> int { return a - b }\nfn main() -> int { let x = 10  return sub(b: x * 2, a: 1) }\n"),

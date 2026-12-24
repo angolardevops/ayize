@@ -14,7 +14,7 @@
                                                      │                                   │
                                                      │                            (descartado no build)
                                                      ▼
-                                          interpretador tree-walking  (tier normativo)
+                                          interpretador de bytecode  (tier normativo)
 
  build --native / run --jit:
  fonte .az ─► parse_program (outra vez) ─► lower_to_mir (inferência própria) ─► verify ─► LLVM IR

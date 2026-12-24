@@ -546,7 +546,7 @@ impl Parser {
                 }
                 // Usa o mesmo predicado que at_decl() para que novos construtos
                 // (struct, impl, model, graph, dataset, checkpoint, @) sejam reconhecidos.
-                self.toks.get(lookahead).is_some_and(|(t, _)| self.is_decl_token(t))
+                self.is_decl_at(lookahead)
             } else {
                 false
             };
@@ -580,39 +580,37 @@ impl Parser {
             // Não entra em `item_order`: o formatter reimprime o seu corpo ao nível de
             // topo (sem o wrapper `fn main`), guiado por esta flag.
             prog.synthetic_main = true;
+        } else {
+            prog.loose_stmts = script_stmts;
         }
         Ok(prog)
     }
 
-    /// Helper canónico: devolve `true` se o token `t` inicia uma declaração de topo.
-    /// Fonte única de verdade — usada por `at_decl()` e pelo lookahead de `parse_script`.
-    fn is_decl_token(&self, t: &Token) -> bool {
-        matches!(
-            t,
-            Token::Import | Token::Type | Token::Contract | Token::Enum | Token::Fn
-            | Token::Struct | Token::Impl | Token::Model | Token::Graph
-            | Token::Dataset | Token::Checkpoint | Token::At
-        )
+    /// O token na posição `pos` inicia uma declaração de topo? Fonte única de verdade, usada por
+    /// `at_decl()` e pelo lookahead de `parse_script`.
+    ///
+    /// `model`/`graph`/`dataset`/`checkpoint` só declaram algo quando vem um nome a seguir. PORQUÊ:
+    /// também são módulos da stdlib e nomes de variáveis, e num script `checkpoint.save(m, p)?` ou
+    /// `model = outro` são statements (davam «expected an identifier»).
+    fn is_decl_at(&self, pos: usize) -> bool {
+        let tok = |i: usize| self.toks.get(i).map(|(t, _)| t);
+        match tok(pos) {
+            Some(Token::Model | Token::Graph | Token::Dataset | Token::Checkpoint) => match tok(pos + 1) {
+                Some(Token::Ident(_)) => true,
+                Some(t) => keyword_as_str(t).is_some(),
+                None => false,
+            },
+            Some(
+                Token::Import | Token::Type | Token::Contract | Token::Enum | Token::Fn | Token::Struct
+                | Token::Impl | Token::At, // `@annotation` antes de uma declaração
+            ) => true,
+            _ => false,
+        }
     }
 
-    /// O próximo token inicia uma **declaração de topo**?
-    /// Usado pelo REPL e parse_script.
+    /// O próximo token inicia uma **declaração de topo**? Usado pelo REPL e por `parse_script`.
     pub fn at_decl(&self) -> bool {
-        matches!(
-            self.peek(),
-            Some(Token::Import)
-                | Some(Token::Type)
-                | Some(Token::Contract)
-                | Some(Token::Enum)
-                | Some(Token::Fn)
-                | Some(Token::Struct)
-                | Some(Token::Impl)
-                | Some(Token::Model)
-                | Some(Token::Graph)
-                | Some(Token::Dataset)
-                | Some(Token::Checkpoint)
-                | Some(Token::At)   // `@annotation` antes de uma declaração
-        )
+        self.is_decl_at(self.pos)
     }
 
     /// Colecta anotações `@nome` antes de uma declaração (zero ou mais).
@@ -635,6 +633,20 @@ impl Parser {
     /// Lê **uma** declaração de topo e acumula-a em `prog`. (Extraído de
     /// `parse_program` para o REPL poder intercalar declarações e statements.)
     pub fn parse_item_into(&mut self, prog: &mut Program) -> Result<(), ParseError> {
+        let start = self.cur_span().start;
+        self.members.clear();
+        self.parse_item(prog)?;
+        prog.item_layout.push(ItemLayout { span: start..self.prev_end(), members: std::mem::take(&mut self.members) });
+        Ok(())
+    }
+
+    /// Regista o membro que começou no byte `start` e acaba no último token consumido.
+    fn end_member(&mut self, start: usize) {
+        let end = self.prev_end();
+        self.members.push(start..end);
+    }
+
+    fn parse_item(&mut self, prog: &mut Program) -> Result<(), ParseError> {
         if self.peek() == Some(&Token::Import) {
             // `import nome`, `import pacote.modulo`, `import nome as alias`.
             let start = self.cur_span().start;
@@ -687,6 +699,7 @@ impl Parser {
         self.expect(Token::LBrace)?;
         let mut variants = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let start = self.cur_span().start;
             let vname = self.ident()?;
             let mut fields = Vec::new();
             if self.eat(&Token::LParen) {
@@ -700,6 +713,7 @@ impl Parser {
             }
             variants.push(EnumVariant { name: vname, fields });
             self.eat(&Token::Comma); // separador opcional
+            self.end_member(start);
         }
         self.expect(Token::RBrace)?;
         Ok(EnumDecl { name, name_span, type_params, variants, doc })
@@ -714,7 +728,9 @@ impl Parser {
         let mut methods = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
             let mdoc = self.collect_doc();
+            let start = self.cur_span().start;
             methods.push(self.parse_method_sig(mdoc)?);
+            self.end_member(start);
         }
         self.expect(Token::RBrace)?;
         Ok(Contract { name, name_span, methods, doc })
@@ -765,6 +781,7 @@ impl Parser {
         let mut fields = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
             let _ = self.collect_doc();
+            let start = self.cur_span().start;
             let fname = self.ident()?;
             // Tipo opcional (tipagem gradual): `campo: Tipo` ou apenas `campo`
             let ty = if self.eat(&Token::Colon) {
@@ -774,6 +791,7 @@ impl Parser {
             };
             fields.push(Field { name: fname, ty });
             self.eat(&Token::Comma);
+            self.end_member(start);
         }
         self.expect(Token::RBrace)?;
         Ok(StructDecl { name, name_span, type_params, fields, annotations, doc })
@@ -839,6 +857,7 @@ impl Parser {
                         return Err(self.error_at(&fn_span, &format!("E0611: property `{}`: {msg}", f.name)));
                     }
                 }
+                self.end_member(fn_span.start);
                 methods.push(f);
                 kinds.push(kind);
             } else if kind != MethodKind::Plain {
@@ -864,11 +883,13 @@ impl Parser {
         let mut fields = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
             let _ = self.collect_doc();
+            let start = self.cur_span().start;
             let fname = self.ident()?;
             self.expect(Token::Colon)?;
             let val = self.parse_expr(0)?;
             fields.push((fname, val));
             self.eat(&Token::Comma);
+            self.end_member(start);
         }
         self.expect(Token::RBrace)?;
         Ok(ModelDecl { name, name_span, fields, annotations, doc })
@@ -911,11 +932,13 @@ impl Parser {
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let start = self.cur_span().start;
             let fname = self.ident()?;
             self.expect(Token::Colon)?;
             let val = self.parse_expr(0)?;
             fields.push((fname, val));
             self.eat(&Token::Comma);
+            self.end_member(start);
         }
         self.expect(Token::RBrace)?;
         Ok(DatasetDecl { name, name_span, fields, annotations, doc })
@@ -929,11 +952,13 @@ impl Parser {
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let start = self.cur_span().start;
             let fname = self.ident()?;
             self.expect(Token::Colon)?;
             let val = self.parse_expr(0)?;
             fields.push((fname, val));
             self.eat(&Token::Comma);
+            self.end_member(start);
         }
         self.expect(Token::RBrace)?;
         Ok(CheckpointDecl { name, name_span, fields, doc })
@@ -959,6 +984,7 @@ impl Parser {
         let mut methods = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
             let mdoc = self.collect_doc();
+            let start = self.cur_span().start;
             if self.peek() == Some(&Token::Fn) {
                 methods.push(self.parse_function_with_doc(mdoc)?);
             } else {
@@ -968,6 +994,7 @@ impl Parser {
                 let ty = Some(self.parse_type()?);
                 fields.push(Field { name: fname, ty });
             }
+            self.end_member(start);
         }
         self.expect(Token::RBrace)?;
         Ok(TypeDecl {

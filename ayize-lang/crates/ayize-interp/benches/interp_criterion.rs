@@ -1,4 +1,4 @@
-//! Criterion benchmark for the tree-walking interpreter: end-to-end execution of
+//! Criterion benchmark for the interpreter: end-to-end execution of
 //! small deterministic programs (parse + resolve + eval via the public `try_run`).
 //! Run with:  cargo bench -p ayize-interp --bench interp_criterion
 //! Smoke-compile only (CI gate): cargo bench --no-run

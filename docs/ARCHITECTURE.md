@@ -34,7 +34,7 @@ ayize-lexer   → tokens (logos)
 ayize-parser  → AST (Pratt parser; expr.rs/stmt.rs/ast.rs)
 ayize-sema    → resolução de nomes/escopos (resolver.rs)
 ayize-typeck  → tipos graduais (check.rs/infer.rs/program.rs)
-ayize-interp  → o avaliador tree-walking (eval.rs), valores (value.rs),
+ayize-interp  → o motor de bytecode (vm/), operações (eval.rs), valores (value.rs),
                 a cola da stdlib (modules.rs), concorrência (conc.rs/sched.rs)
 ayize-stdlib  → a biblioteca padrão (~45 módulos Rust, sem deps)
 ayize-cli     → o binário `ayize` (run/fmt/repl/test) + formatter (fmt.rs)
@@ -55,8 +55,8 @@ resolução do `sema` e os tipos do `typeck`, e expõe a `stdlib` via `modules.r
 source (.az) → tokenize → parse → resolve (sema) → typecheck (gradual) → eval (tree-walk)
 ```
 
-O `eval` é um interpretador *tree-walking* determinístico e o backend **por omissão**, onde toda
-a linguagem corre. Existem hoje **três** backends sobre a mesma fronteira de frontend: o
+O interpretador compila cada função para bytecode na primeira chamada (`vm/`). É determinístico e
+o backend **por omissão**, onde toda a linguagem corre. Existem hoje **três** backends sobre a mesma fronteira de frontend: o
 interpretador, um **JIT** LLVM (opt-in `jit`, híbrido com *fallback* para o interpretador) e um
 **AOT nativo** (`ayize build --native`, AEP-0019), que liga o programa a um runtime nativo
 (`ayize-rt`/`ayize-rt-std`) e emite um executável autónomo. Os dois backends compilados cobrem um
@@ -90,7 +90,7 @@ a base partilhada pelos três backends — nenhum deles toca no frontend.
   camada de dados (`Frame`/`dataset`) — interpretador-only. Ver AEP-0019 para a lista canónica.
 
 - **Backend** — três, com a mesma fronteira de entrada:
-  - **`ayize-interp` (default, real):** o avaliador *tree-walking*; o backend de produção
+  - **`ayize-interp` (default, real):** o motor de bytecode; o backend de produção
     atual. Toda a linguagem corre aqui.
   - **`ayize-compiler/llvm.rs` (opt-in `jit`, parcial):** um **JIT** via LLVM/inkwell que
     compila o subset suportado e executa `main`; fora dele devolve `None` e o chamador **cai no
@@ -233,7 +233,7 @@ Implementado e testado é o **algoritmo**; o *runtime* de produção é integra�
 
 | Domínio | Núcleo (implementado + testado) | Produção (roteiro) |
 |---|---|---|
-| Execução | interpretador tree-walking **+ JIT LLVM (subset, testado `jit_equivalence`) + AOT `ayize build --native` (subset, == `ayize run`)** | backend LLVM nativo de **cobertura total** (`ayize-compiler`) — ver §3 e AEP-0019 para o subset já entregue vs o que falta |
+| Execução | interpretador de bytecode **+ JIT LLVM (subset, testado `jit_equivalence`) + AOT `ayize build --native` (subset, == `ayize run`)** | backend LLVM nativo de **cobertura total** (`ayize-compiler`) — ver §3 e AEP-0019 para o subset já entregue vs o que falta |
 | Numérico | CPU `f64` (dupla precisão) **+ kernels GPU `f32` reais (wgpu+CUDA): matmul+bias+act, flash-attn (fwd **+ backward**), softmax+CE, int8 GEMM (plain+4×packed), paged-attn, batched matmul (`bmm` n-d)** | tiling autosintonizado; f16/bf16 |
 | Distribuído | colectivas (`dist`), data-parallel ≡ full-batch, **transporte por sockets TCP (estrela+ring) e MPI (FFI)** | NCCL multi-GPU |
 | Serving | KV-cache paginado + escalonador + **`PagedAttention` (KV físico + decode incremental sobre os blocos == atenção contígua, testado)** + kernel `flash_attention_paged` no HAL | batching contínuo multi-sequência no `decode` |

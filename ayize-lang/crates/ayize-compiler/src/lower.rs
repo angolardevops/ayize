@@ -3818,6 +3818,10 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             //   marshalado como `Value::NativeClosure` (trampolim). Qualquer outro método (`pop`/…)
             //   fica fora desta fatia → fallback.
             if let Ty::List(elem) = &bty {
+                // `get(i, omissão)`: a omissão pode ter outro tipo que o elemento → fallback.
+                if name == "get" && args.len() > 1 {
+                    return ctx.poison();
+                }
                 // HOFs com callback (map/filter/…) E métodos de valor puro (sum/reverse/sort/
                 // contains/min/max/join/…) baixam pela mesma ponte — receptor (escalar ou dinâmico)
                 // marshalado, resultado desboxado ao tipo concreto. `len`/`push` têm caminho nativo

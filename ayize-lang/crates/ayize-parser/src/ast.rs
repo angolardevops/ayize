@@ -713,6 +713,16 @@ pub enum ItemRef {
     Checkpoint(usize),
 }
 
+/// Onde um item de topo está na fonte. PORQUÊ fora das declarações: só o formatter precisa disto, para
+/// deixar cada comentário junto do campo, método ou item a que pertence.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ItemLayout {
+    /// Do primeiro token do item (uma anotação, se a houver) ao último.
+    pub span: Span,
+    /// Os membros entre chavetas (campos, variantes, métodos), pela ordem de fonte.
+    pub members: Vec<Span>,
+}
+
 /// Um programa completo: imports + funções de topo + tipos + contratos.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
@@ -733,10 +743,15 @@ pub struct Program {
     /// a AST é construída sem passar pelo parser (testes com `Default`). O formatter
     /// percorre-a para reemitir os itens na ordem em que foram escritos.
     pub item_order: Vec<ItemRef>,
+    /// A posição de cada item de `item_order` (mesmo comprimento e ordem).
+    pub item_layout: Vec<ItemLayout>,
     /// `true` quando o `main` foi criado sinteticamente pelo modo script (statements de
     /// topo sem `fn main()`). O formatter reimprime o corpo desse `main` ao nível de topo
     /// (sem o envolver em `fn main() { ... }` que a fonte não tinha).
     pub synthetic_main: bool,
+    /// Os statements de topo de um ficheiro que também tem `fn main()`. Não correm; guardam-se para o
+    /// formatter não os apagar do ficheiro.
+    pub loose_stmts: Vec<Spanned<Stmt>>,
 }
 
 /// Declaração de um `enum` (tipo-soma): `enum Shape { Circle(float), Empty }`.

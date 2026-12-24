@@ -1,7 +1,8 @@
-//! Interpretador tree-walking da Ayize (Parte 8).
+//! Interpretador da Ayize: motor de bytecode (Parte 8).
 use crate::codes::{err, Code};
 
 pub mod codes;
+mod arity;
 pub mod bytes;
 pub mod conc;
 pub(crate) mod ds;

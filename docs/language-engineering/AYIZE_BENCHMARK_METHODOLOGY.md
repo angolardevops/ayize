@@ -13,7 +13,7 @@ fixar uma linha de base honesta para que as propostas do roadmap possam mostrar 
 
 Mede:
 
-- custo do interpretador *tree-walking* (`ayize run`) em chamadas, laços, floats, colecções,
+- custo do interpretador (`ayize run`) em chamadas, laços, floats, colecções,
   strings, canais e criação de tarefas;
 - custo do JIT (`ayize run --jit`) e do AOT (`ayize build --native`) no subset compilável;
 - arranque do processo (`hello`);
