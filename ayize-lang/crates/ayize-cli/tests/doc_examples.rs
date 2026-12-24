@@ -94,12 +94,23 @@ fn exemplos(html: &str) -> Vec<Exemplo> {
     out
 }
 
-/// O relatório de `ayize test` traz a duração, que muda a cada corrida.
+/// O relatório de `ayize test` traz a duração, que muda a cada corrida: a do conjunto, e a de cada teste que
+/// demore pelo menos 1 ms.
 fn sem_duracao(s: &str) -> String {
-    match s.split_once(" test(s) in ") {
+    let linha = |l: &str| match l.split_once(" test(s) in ") {
         Some((antes, resto)) => format!("{antes} test(s){}", resto.split_once(" ms").map_or(resto, |(_, r)| r)),
-        None => s.to_string(),
-    }
+        None => match l.strip_suffix(" ms)").and_then(|x| x.rsplit_once(" (")) {
+            Some((antes, n)) if n.bytes().all(|b| b.is_ascii_digit()) => antes.to_string(),
+            _ => l.to_string(),
+        },
+    };
+    s.lines().map(linha).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_duracao_nao_conta() {
+    let s = "✓      test_a (1 ms)\n✓      test_b\n\n2 test(s) in 12 ms: 2 passed\n";
+    assert_eq!(sem_duracao(s), "✓      test_a\n✓      test_b\n\n2 test(s): 2 passed");
 }
 
 const PROMESSA: &str = "// => ";
