@@ -274,6 +274,38 @@ pub(crate) fn recycle(scope: &mut Env, parent: &Env) {
     }
 }
 
+/// Larga `scope`. Devolve-o, vazio, se mais ninguém o tinha: serve para o próximo [`child_in`].
+pub(crate) fn retire(mut scope: Env) -> Option<Env> {
+    let cell = Rc::get_mut(&mut scope)?.get_mut();
+    match &mut cell.vars {
+        Vars::Local(v) => v.clear(),
+        Vars::Map(m) => m.clear(),
+    }
+    // Um escopo por usar não pode contar como mais um dono do pai.
+    cell.parent = None;
+    Some(scope)
+}
+
+/// O [`child`], num escopo que o [`retire`] devolveu, se houver um.
+pub(crate) fn child_in(spare: Option<Env>, parent: &Env) -> Env {
+    match spare {
+        Some(mut scope) => match Rc::get_mut(&mut scope) {
+            Some(cell) => {
+                cell.get_mut().parent = Some(parent.clone());
+                scope
+            }
+            None => child(parent),
+        },
+        None => child(parent),
+    }
+}
+
+/// O valor de `name` neste escopo, sem subir aos de fora.
+#[inline]
+pub(crate) fn own(scope: &Env, name: Name) -> Option<Value> {
+    scope.borrow().vars.get(name).cloned()
+}
+
 impl Scope {
     /// A versão do escopo global (`None` num local): enquanto não mudar, um nome que lá se procurou vale o
     /// mesmo. É o que deixa o bytecode não voltar a procurar uma função em cada chamada (`vm::Global`).

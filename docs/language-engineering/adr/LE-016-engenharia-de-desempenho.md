@@ -86,7 +86,7 @@ grande.
 | 1. Perfilar | feito (2026-12-23) |
 | 2. Slots resolvidos | feito, com outra forma (ver abaixo); **a meta do `fib` não foi atingida** |
 | 3. Protótipo B vs C | feito (2026-12-23); **escolhido: B, bytecode** |
-| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); desenho e resultado da fase 1 abaixo; faltam as fases 2 e 3 |
+| 4. Pôr o motor escolhido no lugar do avaliador | aceite pelo mantenedor (2026-12-23); desenho e resultados das fases 1 e 2 abaixo; falta a fase 3 |
 
 **O perfil** (`sample`, macOS, antes do passo 2), em percentagem do tempo de CPU:
 
@@ -234,6 +234,41 @@ saída, erros com posição e código de saída. `ayize-interp/src/vm/tests.rs` 
 **Numa tarefa `spawn`**, também uma função com um ciclo só se compila ao fim de quatro chamadas: cada tarefa tem as suas
 closures, e uma tarefa curta não recuperaria o custo. Um ciclo longo escrito directamente no corpo de uma tarefa fica,
 por isso, no avaliador; dentro de uma função chamada várias vezes, não.
+
+### Passo 4: resultado da fase 2
+
+O motor compila agora 256 das 258 funções da conformance (99 %). As duas que faltam usam expressões de IA, que são da
+fase 3.
+
+**Closures.** O compilador vê que nomes as closures de uma função usam. Só essas variáveis vão para um escopo; as
+outras ficam em registos. As closures criadas no mesmo sítio partilham o código e a contagem de chamadas: uma lambda
+dentro de um ciclo compila-se uma vez, e não uma por volta.
+
+**`defer`.** O código dos `defer` de um bloco escreve-se uma vez, no fim dele, e todas as saídas passam por lá: o fim
+normal, `return`, `break`, `continue`, `?` e um erro. Um `defer` que usa uma variável declarada depois dele no mesmo
+bloco deixa a função no avaliador.
+
+Mediana do tempo de CPU, nas condições da fase 1 ([dados](../benchmarks/results/2026-12-24-m5pro-bytecode-fase2.json)):
+
+| | Avaliador | Com bytecode | Ganho |
+|---|---:|---:|---:|
+| `closures` (closures, compreensões, `defer`) | 134 ms | **52 ms** | 2,5× |
+| `fib` | 347 ms | **114 ms** | 3,1× |
+| `loop` | 822 ms | **159 ms** | 5,2× |
+| `floats` | 179 ms | **43 ms** | 4,1× |
+| `chan` | 602 ms | 527 ms | 1,1× |
+| `spawn` | 532 ms | 526 ms | 1,0× |
+
+Contra o binário da fase 1, nenhum benchmark piora. O `closures` passa de 115 para 53 ms. Uma chamada em recursão
+ocupa 461 B (425 B na fase 1).
+
+**O que muda em relação ao avaliador, de propósito:**
+
+- Uma closure deixa de segurar as variáveis que não usa: morrem no fim do bloco delas. `let f = fn(x) => x + i` já não
+  é um ciclo à espera do colector, porque a `f` não está no escopo que a closure usa. `ayize test --leaks` compila
+  tudo na primeira chamada, para o veredicto não depender de quantas vezes uma função correu.
+- Um erro dentro de um `defer` aponta para a linha do `defer`, nos dois motores. Antes apontava para a última linha
+  que tinha corrido.
 
 ## Condições para revisão
 
