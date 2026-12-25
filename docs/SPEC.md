@@ -59,6 +59,8 @@ variant     = ident [ '(' type { ',' type } ')' ] ;
 type        = ident [ '<' type { ',' type } '>' ]   (* genéricos: parseados, graduais *)
             | '[' type ']'                            (* lista *)
             | '?' type                                (* opcional *)
+            | '(' [ type { ',' type } ] ')'           (* tuplo; `(T)` só agrupa *)
+            | 'fn' '(' [ type { ',' type } ] ')' [ '->' type ]   (* função *)
             | 'dyn' ;
 
 block       = '{' { ';' | stmt } '}' ;   (* ';' é separador/terminador OPCIONAL *)
@@ -181,7 +183,8 @@ um valor normal): mesmo programa + mesmas *seeds* ⇒ mesmo resultado. Ver
 
 ## 5. Sistema de tipos gradual
 
-Tipos: `τ ::= int | float | bool | string | bytes | nil | [τ] | (τ…) | ?τ | Nome | dyn`. O
+Tipos: `τ ::= int | float | bool | string | bytes | nil | [τ] | set<τ> | map<string, τ> | (τ…) |
+fn(τ…) -> τ | ?τ | Nome | dyn`. `()` é o tuplo vazio: o retorno de quem não devolve valor. O
 tipo desconhecido `dyn` é **consistente** (`~`) com qualquer tipo:
 
 ```

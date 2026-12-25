@@ -494,11 +494,12 @@ exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 <p>Como em Go. Começa o nome por <code>_</code> para dizer que é de propósito.</p>
 <h3 id="vd-soma">Somar texto e números é um erro</h3>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>print("total: " + 5)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 1, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
     print("total: " + 5)
     ^^^^^^^^^^^^^^^^^^^^
-[E0510] invalid operation `+` between string and integer</code></pre>
+[E0510] error: invalid operation `+` between string and int
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Usa <code>"total: ${5}"</code>.</p>
 <h3 id="vd-partilha">Listas, mapas e structs são partilhados</h3>
 <p>Como em Python e JavaScript: atribuir ou passar a uma função não copia.</p>
@@ -1079,11 +1080,12 @@ Fruta { nome: manga, preco: 500, stock: 20 }</code></pre>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>struct Fruta { nome: string, preco: int, stock: int }
 let f = Fruta { nome: "manga", preco: 500 }
 print(f)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 2, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
     let f = Fruta { nome: "manga", preco: 500 }
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-[E0556] struct `Fruta` literal is missing field(s): stock</code></pre>
+[E0556] error: struct `Fruta` literal is missing field(s): stock
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>A mensagem diz que campo falta. Um struct está sempre completo.</p>
 </div>
 <h2 id="a-structs-dar-lhe-accoes">Dar-lhe acções</h2>
@@ -2346,18 +2348,18 @@ fn main() {
 <p>Um <code>let x = e</code> (ou <code>let mut</code>) sem anotação fica com o tipo de <code>e</code>
 quando esse tipo é conhecido: um literal, uma chamada a uma função com retorno anotado (genérica
 incluída, com o <code>T</code> já ligado), um construtor de <code>struct</code> ou de <code>enum</code>,
-ou um operador sobre operandos conhecidos. Nesta fase propagam-se os primitivos
+ou um operador sobre operandos conhecidos. Propagam-se os primitivos
 (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>) e os
-<code>struct</code>/<code>enum</code> declarados no módulo; tudo o resto (tensores, listas, mapas,
-<code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
+<code>struct</code>/<code>enum</code> declarados no módulo, e os <a href="#tipos-compostos">tipos
+compostos</a>; o resto (tensores, <code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
 diagnósticos que já existiam: <code>let a = 1</code> seguido de <code>a + "x"</code> é E0510 em
 <code>ayize check</code>, e <code>add(s, 2)</code> com <code>let s = "x"</code> e
 <code>fn add(a: int, b: int)</code> também.</p>
 <p>Sem falsos positivos: o verificador só usa estes tipos onde o runtime falharia de certeza.
 <code>int</code> e <code>float</code> misturam-se como no runtime (<code>a * 0.5</code> é
 <code>float</code>), <code>==</code> entre tipos diferentes dá <code>false</code> e não é erro, um
-<code>struct</code> serve uma anotação de contrato, e os ligadores (<code>for</code>,
-<code>match</code>, <code>if let</code>) sombreiam com <code>dyn</code>. Uma variável reatribuída
+<code>struct</code> serve uma anotação de contrato, e as variáveis de um padrão de
+<code>match</code> são <code>dyn</code>. Uma variável reatribuída
 algures no programa só mantém o tipo se todas as atribuições tiverem esse tipo; uma atribuição
 composta (<code>n += 1</code>) torna-a <code>dyn</code>. Um <code>let mut</code> reatribuído com
 outro tipo conhecido dá o aviso <a href="#W0024"><code>W0024</code></a>, que não bloqueia
@@ -2379,6 +2381,36 @@ fn main() {
 <p>Sem o <code>: dyn</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
 <pre><code class="shell">$ ayize check estado.az
 [W0024] warning: `estado` is declared as int, but is reassigned a value of type string; a variable keeps one type (use a new `let`, or declare it `let mut estado: dyn`)</code></pre>
+<h2 id="tipos-compostos">Tipos compostos</h2>
+<table>
+  <tr><th>Anotação</th><th>Valor</th></tr>
+  <tr><td><code>[int]</code> · <code>list&lt;int&gt;</code> · <code>set&lt;int&gt;</code></td><td>lista, conjunto</td></tr>
+  <tr><td><code>map&lt;string, int&gt;</code></td><td>mapa; as chaves são sempre <code>string</code></td></tr>
+  <tr><td><code>(int, string)</code></td><td>tuplo</td></tr>
+  <tr><td><code>fn(int) -&gt; int</code></td><td>função</td></tr>
+  <tr><td><code>?int</code></td><td><code>int</code> ou <code>nil</code></td></tr>
+  <tr><td><code>()</code></td><td>sem valor: só como retorno, e dispensa o <code>return</code></td></tr>
+</table>
+<p>O tipo flui por índices, campos, métodos, compreensões e <code>for</code>: depois de
+<code>let xs = [1, 2]</code>, <code>xs[0]</code> é <code>int</code>, e <code>xs.push("a")</code> é
+<code>E0510</code> em <code>ayize check</code>. Ler um campo que o <code>struct</code> não tem é
+<code>E0541</code>. Uma lista com elementos de tipos diferentes tem elementos <code>dyn</code>, e os
+valores de um mapa sem anotação também. Um nome de tipo que não existe é <code>E0617</code>.</p>
+<pre><code>fn aplica(f: fn(int) -&gt; int, xs: [int]) -&gt; [int] {
+    return [f(x) for x in xs]
+}
+
+fn minmax(xs: [int]) -&gt; (int, int) { return (xs.min(), xs.max()) }
+
+fn main() {
+    let (lo, hi) = minmax([3, 1, 4])
+    print(lo, hi, aplica(fn(x) =&gt; x * hi, [1, 2]))
+    let notas: map&lt;string, [int]&gt; = {"ana": [15, 17]}
+    print(notas["ana"][0] + 1)
+}</code></pre>
+<p>Limites: o corpo de uma closure não é verificado, e os tipos dos parâmetros dela são ignorados; um
+tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
+passar a estática (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Anotações verificadas</h2>
 <p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
 conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
@@ -2395,8 +2427,9 @@ verificação (~0,5 ns por elemento); numa chamada quente que não precise disso
 <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) são verificados pelo
 tipo do objecto; um <code>struct</code> com o mesmo nome declarado no módulo tem precedência.
 <code>tensor&lt;T&gt;[…]</code> aceita um <code>Tensor</code> ou um <code>Var</code>, e a forma e o dtype
-continuam a ser verificados só na análise estática. Limites: <code>map</code>, tuplos e
-<code>Result&lt;…&gt;</code> verificam só a forma exterior, e <code>chan&lt;T&gt;</code> só que é um canal.</p>
+continuam a ser verificados só na análise estática. Um tuplo é verificado posição
+a posição, e um <code>map&lt;string, V&gt;</code> em todos os valores. Limites: <code>Result&lt;…&gt;</code>
+verifica só a forma exterior, uma função só que é uma função, e <code>chan&lt;T&gt;</code> só que é um canal.</p>
 <pre data-doc="falha" data-nota="acaba em erro de propósito"><code>fn soma(xs: [int]) -&gt; int {
     let mut t = 0
     for x in xs { t += x }
@@ -2405,14 +2438,17 @@ continuam a ser verificados só na análise estática. Limites: <code>map</code>
 
 fn main() {
     print(soma([1, 2, 3]))
-    print(soma([1, "dois"]))
+    let xs: dyn = [1, "dois"]   // dyn: só se sabe em runtime
+    print(soma(xs))
 }</code></pre>
 <pre class="out bad"><code class="text">6
 Traceback (most recent call last):
-  File "exemplo.az", line 9, in main
-        print(soma([1, "dois"]))
-        ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "exemplo.az", line 10, in main
+        print(soma(xs))
+        ^^^^^^^^^^^^^^^
 [E0554] `soma`: parameter `xs` expects [int], got list whose element [1] is string</code></pre>
+<p>Sem o <code>dyn</code>, <code>soma([1, "dois"])</code> nem chega a correr: é <code>E0510</code> no
+<code>check</code>.</p>
 <pre><code>contract Area { fn area(self) -&gt; int }
 struct Rect { w: int  h: int }
 impl Area for Rect { fn area(self) -&gt; int { return self.w * self.h } }
@@ -2427,8 +2463,8 @@ fn main() {
     print(talvez(0))                    // =&gt; nil  — `?int` aceita nil
 }</code></pre>
 <p class="note">Regras: <code>int</code> alarga para <code>float</code>; <code>?T</code> aceita
-<code>nil</code>; um <code>contract</code> aceita qualquer valor que o implemente. Nomes de tipo que não são primitivos nem tipos, contratos ou
-enums declarados não são verificados.</p>
+<code>nil</code>; um <code>contract</code> aceita qualquer valor que o implemente. Um nome de tipo que não existe é
+<code>E0617</code>.</p>
 </section>
 
 <section class="page" id="errors">
@@ -6081,6 +6117,8 @@ nó           = nome [ "(" [ expressão { "," expressão } [ "," ] ] ")" ] ;
 
 (* Tipos *)
 tipo     = "?" tipo | "[" tipo "]" | "dyn"
+         | "(" [ tipo { "," tipo } [ "," ] ] ")"
+         | "fn" "(" [ tipo { "," tipo } [ "," ] ] ")" [ "-&gt;" tipo ]
          | ( "list" | "set" | "chan" ) "&lt;" tipo "&gt;"
          | "tensor" "&lt;" tipo "&gt;" [ "[" [ dimensão { "," dimensão } [ "," ] ] "]" ]
          | NOME [ "&lt;" tipo { "," tipo } "&gt;" ] ;
@@ -7097,6 +7135,7 @@ selecção dos mais comuns:</p>
   <tr id="E0614"><td><code>E0614</code></td><td><code>ffi.open</code> de uma biblioteca nativa que não foi <a href="#ffi-permissao">autorizada</a></td></tr>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
+  <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
@@ -7188,11 +7227,12 @@ exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 <h2 id="x-E0510">E0510: os tipos não combinam</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = "3"
 print(quilos * 500)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 2, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
     print(quilos * 500)
     ^^^^^^^^^^^^^^^^^^^
-[E0510] invalid operation `*` between string and integer</code></pre>
+[E0510] error: invalid operation `*` between string and int
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p><code>"3"</code> é texto. O que vem de um ficheiro ou do teclado é sempre texto: converte-o com <code>to_int()?</code>. Para juntar um número a um texto, usa <code>"${n}"</code>.</p>
 <h2 id="x-E0502">E0502: a posição não existe</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>let xs = [10, 20, 30]

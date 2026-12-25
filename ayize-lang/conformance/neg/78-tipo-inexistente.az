@@ -1,0 +1,14 @@
+// Um nome de tipo que não existe era aceite e ignorado.
+fn f(x: Foo) { print(x) }
+
+fn g(x: i32) { print(x) }
+
+fn h(m: map<int, string>) { print(m) }
+
+fn main() {
+    f(1)
+    g(2)
+    h({})
+    let s: String = "a"
+    print(s)
+}
