@@ -4,6 +4,8 @@
 
 pub mod ast;
 pub mod name;
+pub mod similar;
+pub mod train;
 mod expr;
 mod stmt;
 

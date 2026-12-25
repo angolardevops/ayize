@@ -33,7 +33,7 @@ todos eles:
 | 2 · pré-treinar | 6) avaliação e geração | loss + `model.generate` | ✅ stdlib |
 | 2 · pré-treinar | 7) gravar/carregar pesos | safetensors | ✅ `model.save`/`model.load` |
 | 3 · finetune | 8) classificação supervisionada | `train clf { ... }` + `infer clf on x` | ✅ v0.2.0 |
-| 3 · finetune | 9) instruction-tuning + LoRA | `finetune_instructions` + `gpt.lora` | ✅ stdlib |
+| 3 · finetune | 9) instruction-tuning + LoRA | `train m { from:, method: gpt.lora(...), data: pares }` | ✅ |
 
 Este guia percorre todos os passos com exemplos `.az` completos e executáveis.
 
@@ -545,7 +545,7 @@ o mesmo mecanismo do Raschka cap. 6.
 
 ### 7.2 Passo 9 — Instruction-tuning com loss mascarada
 
-`model.finetune_instructions` treina pares *(prompt, resposta)* com a **loss
+`train` com pares *(prompt, resposta)* usa a **loss
 mascarada** — só os tokens da resposta contam, por isso o modelo aprende a
 *responder*, não a repetir o prompt. Cada par tem de caber no contexto do modelo
 (`prompt + resposta <= block_size + 1` tokens); um par maior é erro E0534, que diz
@@ -557,37 +557,46 @@ import gpt
 fn main() {
     let model = gpt.new(4, 16, 8, 32, 2, 5)
     let pares = [([0, 1], [2, 3])]                // prompt → resposta
-    let ri    = model.finetune_instructions(pares, 500, 0.02)
-    print("instrução: loss ${ri["first"]} → ${ri["last"]}")
+    let ri    = train model { data: pares, epochs: 500, lr: 0.02 }
+    print("instrução: loss ${ri.first_loss} → ${ri.final_loss}")
     let resposta = model.generate([0, 1], 2, 0.0, 0)
     print("generate([0, 1]) = ${resposta}")        // [0, 1, 2, 3]
 }
 ```
 
+O método `model.finetune_instructions(pares, 500, 0.02)` faz o mesmo treino e devolve um mapa.
+
 ### 7.3 LoRA
 
-LoRA (*Low-Rank Adaptation*) treina apenas matrizes de baixo rank em vez de
-todos os pesos — ideal para fine-tuning eficiente de modelos grandes. A stdlib
-expõe o método `.lora` (posicional ou nomeado):
+LoRA (*Low-Rank Adaptation*) congela os pesos do modelo e treina só matrizes de
+baixo rank somadas a eles. `from:` traz os pesos da base para o modelo a ajustar, e a
+base não muda:
 
 ```ayize
 import gpt
 
 fn main() {
-    let model = gpt.new(4, 16, 8, 32, 2, 5)
+    let base = gpt.new(8, 16, 8, 32, 2, 5)
+    train base { data: [0, 1, 2, 3, 0, 1, 2, 3], epochs: 100, lr: 0.02 }
 
-    // habilita adaptadores LoRA (rank 4) nas projeções de atenção
-    model.lora(rank: 4)
-
-    let pares = [([0, 1], [2, 3])]
-    // finetune com method: lora — só treina os adaptadores
-    let r = model.finetune_instructions(pares, 500, 0.02)
-    print("LoRA: loss ${r["first"]} → ${r["last"]}")
+    let model = gpt.new(8, 16, 8, 32, 2, 1)
+    let r = train model {
+        from:   base,
+        method: gpt.lora(rank: 4, alpha: 8, dropout: 0.05),
+        data:   [([4, 5], [6, 7]), ([5, 4], [7, 6])],
+        val:    [([4, 5], [6, 7])],
+        epochs: 200,
+        lr:     0.02
+    }
+    print("LoRA: loss ${r.first_loss} → ${r.final_loss}, validação ${r.val_loss}")
 }
 ```
 
-Com LoRA, o número de parâmetros treináveis é `2 × rank × d` por camada, em
-vez de `d²` — tipicamente 10–100× menos parâmetros.
+Um adaptador de rank `r` sobre uma projeção `d × d` tem `2 × r × d` parâmetros, em
+vez de `d²`. Compensa quando `r` é muito menor do que `d`: neste modelo de brincar, não é.
+
+O LoRA existe no `Gpt` e no classificador, não no `Llama`. Não há QLoRA, nem forma de
+fundir os adaptadores nos pesos base.
 
 ---
 
