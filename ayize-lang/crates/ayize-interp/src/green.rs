@@ -30,7 +30,7 @@ use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::mpsc::TryRecvError;
-use std::sync::{Arc, Condvar};
+use std::sync::{Arc, Condvar, MutexGuard};
 
 /// A corrotina de uma tarefa: não recebe nem produz valores, só se suspende e termina.
 /// Devolve, ao terminar, a maior profundidade de chamadas que a tarefa atingiu.
@@ -372,43 +372,38 @@ fn start_driver(sched: &Arc<Scheduler>, g: &mut Sched) -> std::io::Result<()> {
 /// `driver_cv` quando o token está com alguém que não é uma corrotina suspensa (uma tarefa
 /// presa numa chamada bloqueante, ou ninguém); termina com o `shutdown`.
 fn drive(sched: Arc<Scheduler>) {
-    {
-        let mut g = sched.lock();
-        g.green.waking = g.green.waking.saturating_sub(1);
-    }
+    let mut g = sched.lock();
+    g.green.waking = g.green.waking.saturating_sub(1);
     loop {
-        let (id, co) = {
-            let mut g = sched.lock();
-            loop {
-                if g.shutdown {
-                    g.green.drivers -= 1;
-                    return;
-                }
-                let cur = if g.procs > 1 {
-                    g.running.iter().find(|t| g.green.parked.contains_key(t)).copied()
-                } else {
-                    Some(g.current)
-                };
-                if let Some((id, co)) = cur.and_then(|t| g.green.parked.remove(&t).map(|co| (t, co))) {
-                    if g.procs > 1 {
-                        // Uma corrotina que voltou a ter lugar antes de se suspender não tinha driver.
-                        sched.wake_drivers(&mut g, 0);
-                    }
-                    break (id, co);
-                }
-                g.green.idle += 1;
-                let cv = g.driver_cv.clone();
-                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
-                g.green.idle -= 1;
-                g.green.waking = g.green.waking.saturating_sub(1);
-            }
+        if g.shutdown {
+            g.green.drivers -= 1;
+            return;
+        }
+        let cur = if g.procs > 1 {
+            g.running.iter().find(|t| g.green.parked.contains_key(t)).copied()
+        } else {
+            Some(g.current)
         };
-        resume(&sched, id, co);
+        if let Some((id, co)) = cur.and_then(|t| g.green.parked.remove(&t).map(|co| (t, co))) {
+            if g.procs > 1 {
+                // Uma corrotina que voltou a ter lugar antes de se suspender não tinha driver.
+                sched.wake_drivers(&mut g, 0);
+            }
+            drop(g);
+            g = resume(&sched, id, co);
+            continue;
+        }
+        g.green.idle += 1;
+        let cv = g.driver_cv.clone();
+        g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        g.green.idle -= 1;
+        g.green.waking = g.green.waking.saturating_sub(1);
     }
 }
 
-/// Retoma a corrotina da tarefa `id` até ela se suspender (volta a `parked`) ou terminar.
-fn resume(sched: &Scheduler, id: usize, mut co: SendCoroutine) {
+/// Retoma a corrotina da tarefa `id` até ela se suspender (volta a `parked`) ou terminar. Devolve o mutex
+/// trancado: quem chama vai logo procurar a seguinte, e largá-lo para o voltar a trancar custava em cada troca.
+fn resume(sched: &Scheduler, id: usize, mut co: SendCoroutine) -> MutexGuard<'_, Sched> {
     // Um pânico dentro da corrotina (um bug do interpretador) já foi contado pelo
     // `FinishGuard` da tarefa; o driver só tem de sobreviver e largar a corrotina.
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| co.0.resume(())));
@@ -421,19 +416,29 @@ fn resume(sched: &Scheduler, id: usize, mut co: SendCoroutine) {
                 // encontrou em `parked`, e os drivers já não a retomam.
                 g.green.main_cv.notify_one();
             }
+            g
         }
         Ok(CoroutineResult::Return(depth)) => {
             let stack = co.0.into_stack();
-            // O `munmap` (pool cheio, ou stack funda) fora do mutex: com páginas
-            // tocadas, custa µs.
-            let excess = sched.lock().green.recycle(stack, depth);
-            drop(excess);
+            let mut g = sched.lock();
+            match g.green.recycle(stack, depth) {
+                None => g,
+                // O `munmap` (pool cheio, ou stack funda) fora do mutex: com páginas
+                // tocadas, custa µs.
+                Some(excess) => {
+                    drop(g);
+                    drop(excess);
+                    sched.lock()
+                }
+            }
         }
         Err(_) => {
             drop(co);
+            let g = sched.lock();
             if id == 0 {
-                sched.lock().green.main_cv.notify_one(); // ver `run_main`
+                g.green.main_cv.notify_one(); // ver `run_main`
             }
+            g
         }
     }
 }
@@ -498,8 +503,7 @@ where
         if g.shutdown {
             if let Some(co) = g.green.parked.remove(&0) {
                 drop(g);
-                resume(sched, 0, co);
-                g = sched.lock();
+                g = resume(sched, 0, co);
                 continue;
             }
         }
