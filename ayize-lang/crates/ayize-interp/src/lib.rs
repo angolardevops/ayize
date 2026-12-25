@@ -844,6 +844,10 @@ fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
     if sibling.is_file() {
         return Some(sibling);
     }
+    // Um teste do projecto (`tests/`) importa os módulos de `src/` como se lá estivesse.
+    if let Some(p) = source_dir_for_test(base).map(|d| d.join(format!("{name}.az"))).filter(|p| p.is_file()) {
+        return Some(p);
+    }
     // Dependências git/path resolvidas pelo `ayize` (lockfile → cache): a CLI
     // exporta `AYIZE_MODULE_PATH` com entradas `nome=caminho` (uma por linha)
     // apontando ao ficheiro de entrada `.az` de cada dependência. Assim um
@@ -868,6 +872,25 @@ fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
         dir = d.parent();
     }
     None
+}
+
+/// Se `base` está dentro de `<projecto>/tests/`, a pasta do ficheiro de entrada desse projecto
+/// (`src/`, por omissão). O projecto é o `Ayize.toml` mais próximo, não o do directório actual: o
+/// resultado não depende de onde se chama o `ayize`.
+fn source_dir_for_test(base: &Path) -> Option<PathBuf> {
+    let base = base.canonicalize().ok()?;
+    let root = base.ancestors().find(|d| d.join("Ayize.toml").is_file())?;
+    if !base.strip_prefix(root).ok()?.starts_with("tests") {
+        return None;
+    }
+    let toml = std::fs::read_to_string(root.join("Ayize.toml")).ok()?;
+    let toml = ayize_stdlib::toml::parse(&toml).ok()?;
+    let field = |k: &str| match toml.get("package").and_then(|p| p.get(k)) {
+        Some(ayize_stdlib::json::Json::Str(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let entry = field("entry").or_else(|| field("lib")).unwrap_or_else(|| "src/main.az".to_string());
+    Some(root.join(entry).parent()?.to_path_buf())
 }
 
 /// Consulta o env-var `AYIZE_MODULE_PATH` (exportado pela CLI `ayize`) por uma
@@ -1146,15 +1169,27 @@ pub struct TestOutcomeV2 {
 /// Compatibilidade retroactiva com código que usa `(String, Result<(), String>)`.
 pub type TestOutcome = (String, Result<(), String>);
 
-/// Corre todas as funções de teste de um ficheiro.
-/// Suporta dois estilos em simultâneo:
-/// - **Clássico**: `fn test_*()` descobertos pelo nome
-/// - **Moderno** (Ayize Test Suite 2.0): `test.describe(...)` / `test.it(...)`
-///   chamados como top-level statements, ou dentro de `main()`/tarefas `spawn`; todos
-///   registam na mesma sessão da corrida.
+/// O que `ayize test` encontrou num ficheiro.
+#[derive(Debug, Clone, Default)]
+pub struct TestRun {
+    pub outcomes: Vec<TestOutcomeV2>,
+    /// O ficheiro importa `test`/`e2e`/`fuzz` e tem uma `fn main()` escrita na fonte: ela não corre,
+    /// e as suites que lá estejam também não. Quem chama tem de o dizer.
+    pub ignored_main: bool,
+    /// O ficheiro importa `test`/`e2e`/`fuzz` e tem instruções de topo ou `main()`: propõe-se registar
+    /// testes, e não registar nenhum é um engano. Um módulo auxiliar, só com funções, não conta.
+    pub is_suite: bool,
+}
+
+/// Corre os testes de um ficheiro (AEP-0067 §2):
+/// - as instruções de topo, se o ficheiro importa `test`, `e2e` ou `fuzz`
+///   (`test.describe(...)`, `test.it(...)`, …);
+/// - cada `fn test_*()`, pela ordem da fonte.
+///
+/// A `fn main()` nunca corre: é o programa, não um teste.
 pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
     let results = try_run_tests_v2(path)?;
-    Ok(results.into_iter().map(|r| {
+    Ok(results.outcomes.into_iter().map(|r| {
         let name = r.path.join(" › ");
         let outcome = if r.passed { Ok(()) } else { Err(r.error.unwrap_or_default()) };
         (name, outcome)
@@ -1162,13 +1197,29 @@ pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
 }
 
 /// Versão rica — devolve `TestOutcomeV2` com timing, kind e nested path.
-pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
+pub fn try_run_tests_v2(path: &Path) -> Result<TestRun, String> {
     let src = std::fs::read_to_string(path)
         .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let prog = parse_src(&src)?;
 
-    // Uma sessão por corrida, partilhada pela `main` e pelas tarefas `spawn` (que herdam
+    let imports_test = prog.imports.iter().any(|i| matches!(i.module.as_str(), "test" | "e2e" | "fuzz"));
+    let has_main = prog.functions.iter().any(|f| f.name == "main");
+    // As instruções de topo são o corpo de uma `main` sintética (modo script).
+    let top_level = imports_test && prog.synthetic_main;
+    let info = TestRun {
+        outcomes: Vec::new(),
+        ignored_main: imports_test && has_main && !prog.synthetic_main,
+        is_suite: imports_test && has_main,
+    };
+    let test_fns: Vec<String> =
+        prog.functions.iter().map(|f| f.name.clone()).filter(|n| n.starts_with("test_")).collect();
+    // Sem nada para correr, nem se carrega: a descoberta passa por todos os ficheiros do projecto.
+    if !top_level && test_fns.is_empty() {
+        return Ok(info);
+    }
+
+    // Uma sessão por corrida, partilhada pelas instruções de topo e pelas tarefas `spawn` (que herdam
     // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
     // `ayize run`: um `spawn` num teste funciona, e as tarefas registam na mesma sessão.
     let session = std::sync::Arc::new(ayize_stdlib::testkit::TestSession::default());
@@ -1190,24 +1241,17 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
             let base = base_buf.as_path();
             let g = try_load_base(&src_owned, Some(base))?;
 
-            // 1. Correr o ficheiro completo em modo script — executa describe/it/fuzz/e2e
-            //    que estejam ao nível de topo (fora de fn test_*). Depois `main()`, se
-            //    existir. Um erro da `main` é uma falha visível (antes era descartado, e
-            //    os testes que ela ainda não tinha corrido sumiam sem aviso).
-            if prog.functions.iter().any(|f| f.name == "main") {
+            // 1. As instruções de topo: registam as suites. Um erro nelas é uma falha visível,
+            //    senão os testes que faltavam registar sumiam sem aviso.
+            if top_level {
                 let main = repl_eval(&g, "main()", Some(base))
                     .and_then(|v| fail_on_err(v.unwrap_or(Value::Nil)));
                 if let Err(e) = main {
-                    testrun::TestState::record("main()".to_string(), false, Some(e), 0, "unit");
+                    testrun::TestState::record(TOP_LEVEL.to_string(), false, Some(e), 0, "unit");
                 }
             }
 
-            // 2. Descobrir e correr funções `fn test_*()` (estilo clássico)
-            let test_fns: Vec<String> = prog.functions.iter()
-                .map(|f| f.name.clone())
-                .filter(|n| n.starts_with("test_"))
-                .collect();
-
+            // 2. As funções `fn test_*()`.
             for name in test_fns {
                 let start = std::time::Instant::now();
                 let run = || match lookup(&g, &name) {
@@ -1233,20 +1277,24 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
         )),
         // O ficheiro nem carregou (erro de tipos, de topo, …): é o erro do comando.
         Ok((Err(e), _)) => return Err(e),
-        Err(deadlock) => session.record(fail("main()", deadlock)),
+        Err(deadlock) => session.record(fail(TOP_LEVEL, deadlock)),
     }
 
     // 3. Drenar todos os resultados (describe/it + fn test_*)
     let raw = session.drain();
-    Ok(raw.into_iter().map(|r| TestOutcomeV2 {
+    let outcomes = raw.into_iter().map(|r| TestOutcomeV2 {
         path: r.path,
         passed: r.passed,
         error: r.error,
         duration_ms: r.duration_ms,
         kind: r.kind.to_string(),
         fuzz_cases: r.fuzz_cases,
-    }).collect())
+    }).collect();
+    Ok(TestRun { outcomes, ..info })
 }
+
+/// O nome, no relatório, de uma falha fora de qualquer teste.
+const TOP_LEVEL: &str = "top level";
 
 /// Chama o corpo de um teste ou de um benchmark. Um `?` que se propagou até ao topo volta
 /// como `Ok(Err(e))`: é uma falha, como numa tarefa `spawn` ou na `main` do `ayize run`.

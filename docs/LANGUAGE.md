@@ -914,7 +914,7 @@ fn test_dobro() {
 
 ```console
 $ ayize test mytests.az
-  ok   test_dobro
+✓      test_dobro
 
-1 test(s): 1 passed, 0 failed
+1 test(s) in 0 ms: 1 passed
 ```

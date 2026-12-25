@@ -308,3 +308,17 @@ fn ciclos_e_formas_antigas_sao_erro() {
     w.fails(&w.app("caret", &w.dep("c", "^1.0.0")), &["run"], &["write `tag = \"v1.0.0\"`"]);
     w.fails(&w.app("latest", &w.dep("c", "latest")), &["run"], &["is not a version"]);
 }
+
+#[test]
+fn mudar_a_tag_vale_logo_no_ayize_test() {
+    let Some(w) = World::new("tag-test") else { return };
+    let app = w.app("app", &w.dep("c", "v1.0.0"));
+    std::fs::create_dir_all(app.join("tests")).unwrap();
+    std::fs::write(app.join("tests/t.az"), "import c\nfn test_v() { assert(c.v() == \"1.2.0\", c.v()) }\n").unwrap();
+    w.fails(&app, &["test"], &["1.0.0"]);
+    // sem um `ayize run` pelo meio.
+    std::fs::write(app.join("Ayize.toml"), read(&app, "Ayize.toml").replace("v1.0.0", "v1.2.0")).unwrap();
+    let o = w.ayize(&app, &["test"]);
+    assert!(o.status.success() && text(&o).contains("1 passed"), "{}", text(&o));
+    assert!(read(&app, "Ayize.lock").contains("v1.2.0"));
+}
