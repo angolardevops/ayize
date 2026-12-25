@@ -1,0 +1,7 @@
+[W0006] warning: comparison `x == x` is true unless NaN is involved (to test for NaN use `math.is_nan`)
+[W0006] warning: comparison `x != x` is false unless NaN is involved (to test for NaN use `math.is_nan`)
+[W0006] warning: comparison `x < x` is always false
+[W0006] warning: comparison `1 == 1` is always true
+[W0010] warning: division by zero (fails at runtime if the dividend is an integer)
+[W0010] warning: division by zero (always fails at runtime)
+[W0010] warning: modulo by zero (always fails at runtime)
