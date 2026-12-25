@@ -99,6 +99,8 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     // Lints estilo `go vet` (W0002, W0004–W0012): avisos ADVISORY — não bloqueiam
     // `run`, surgem em `check`/`lint`. Computados sobre a AST (sem inferência de tipos).
     diags.extend(ayize_sema::run_lints(&prog));
+    // O bloco `train` (AEP-0053): chaves, literais e, com o modelo conhecido, os dados. E o W0030.
+    diags.extend(ayize_sema::check_train(&prog));
     // W0013 (alias de import redundante) precisa dos tokens, não dá só com a AST.
     diags.extend(ayize_sema::run_source_lints(src));
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.

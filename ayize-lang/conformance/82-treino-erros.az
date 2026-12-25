@@ -12,13 +12,14 @@ fn main() {
     let clf = gpt.classifier(4, 8, 8, 16, 2, 2, 7)
     let antes = g.features(ids)
 
-    // `lr` tem de ser finito e positivo
-    print(task.guard(fn() => train g { data: ids, epochs: 2, lr: -1.0 }))
-    print(task.guard(fn() => finetune g { data: ids, epochs: 2, lr: 0.0 }))
+    // `lr` tem de ser finito e positivo (com um literal, já o `check` o recusa: neg/83-*)
+    let (neg, zero) = (-1.0, 0.0)
+    print(task.guard(fn() => train g { data: ids, epochs: 2, lr: neg }))
+    print(task.guard(fn() => finetune g { data: ids, epochs: 2, lr: zero }))
     print(task.guard(fn() => g.train(ids, 2, -1.0)))
     print(task.guard(fn() => m.train(ids, 2, -1.0)))
     print(task.guard(fn() => g.finetune_instructions([([1], [2])], 2, -1.0)))
-    print(task.guard(fn() => train clf { data: [([0, 1], 1)], epochs: 2, lr: -1.0 }))
+    print(task.guard(fn() => train clf { data: [([0, 1], 1)], epochs: 2, lr: neg }))
 
     // um token só não tem seguinte para prever; zero passos não treinam
     print(task.guard(fn() => train g { data: [1], epochs: 2, lr: 0.1 }))

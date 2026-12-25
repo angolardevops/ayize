@@ -2,7 +2,7 @@
 //
 // Assim como SQL tornou bases de dados naturais de programar, o Ayize torna
 // o desenvolvimento de IA expressivo e directo: `train`, `infer`, `embed`,
-// `finetune` são construtos da linguagem, não chamadas de biblioteca.
+// `embed` são construtos da linguagem, não chamadas de biblioteca.
 //
 // CORRE: ayize run ai_native.az
 

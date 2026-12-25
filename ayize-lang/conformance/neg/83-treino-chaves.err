@@ -1,0 +1,10 @@
+[E0581] error: train: `epohcs` is not a training option: did you mean `epochs`?
+[E0581] error: train: `warmup` is not a training option (options: from, method, data, epochs, steps, lr, seed, val)
+[E0581] error: train: `epochs` and `steps` are both given: keep only one
+[E0533] error: train: missing `data`
+[E0533] error: train: missing `epochs` or `steps`: `epochs` counts passes over the data, `steps` counts optimizer steps
+[E0534] error: train: `epochs` must be > 0, got 0
+[E0534] error: train: `steps` must be > 0, got -5
+[E0534] error: train: `lr` must be a finite number > 0, got -0.1: try a small value such as 0.01
+[E0534] error: train: `seed` must be >= 0, got -1
+[E0531] error: train: `from` takes a model, not a path: load it first, `from: gpt.load(path, ...)?`
