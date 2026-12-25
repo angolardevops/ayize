@@ -700,7 +700,7 @@ ficheiro-objecto LLVM + o linker do sistema (`cc`/`clang`/`gcc`) — um executá
 que corre sem qualquer toolchain Ayize.
 
 ```
-Usage: ayize build --native [FICHEIRO] [-o OUT]
+Usage: ayize build --native [FICHEIRO] [-o OUT] [--cpu base|native]
 ```
 
 ```console
@@ -755,10 +755,18 @@ ayize build --native: native build: this program uses features outside the compi
 
 Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
 
+**Para que CPU.** Por omissão (`--cpu=base`), o binário só usa instruções que todas as máquinas da mesma
+arquitectura têm: `x86-64` e ARMv8-A em Linux, M1 em macOS arm64. Com `--cpu=native` usa as desta máquina:
+código numérico pode ficar mais rápido, mas o binário pode não arrancar numa CPU mais antiga.
+
+```console
+$ ayize build --native fib.az --cpu=native
+```
+
 **Builds reprodutíveis.** O mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta de
 trabalho, o nome em `-o`, a pasta temporária ou a pasta onde o `ayize` está instalado. A garantia
 vale para o mesmo `ayize` (com as suas staticlibs), o mesmo linker C e, em macOS, o mesmo SDK: o
-linker faz parte do resultado.
+linker faz parte do resultado. Com `--cpu=native`, a CPU também.
 
 ```console
 $ ayize build --native fib.az -o a

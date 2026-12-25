@@ -182,6 +182,10 @@ enum Cmd {
         /// Caminho de saída do binário (só com `--native`). Default: o nome-base da fonte.
         #[arg(long, short = 'o')]
         output: Option<String>,
+        /// Para que CPU gerar código (só com `--native`): `base` corre em qualquer máquina da mesma
+        /// arquitectura; `native` usa as instruções desta, e o binário pode não correr noutra.
+        #[arg(long, value_enum, default_value = "base", requires = "native")]
+        cpu: CpuArg,
     },
     /// Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`).
     Install {
@@ -361,9 +365,9 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Cmd::Build { native, ficheiro, output } => {
+        Cmd::Build { native, ficheiro, output, cpu } => {
             if native {
-                cmd_build_native(ficheiro, output)
+                cmd_build_native(ficheiro, output, cpu.into())
             } else {
                 cmd_build()
             }
@@ -445,6 +449,22 @@ fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
     let code = cmd_run(&entry.to_string_lossy(), false, None, None);
     let _ = std::fs::remove_dir_all(&dir);
     code
+}
+
+/// Os valores do `--cpu`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CpuArg {
+    Base,
+    Native,
+}
+
+impl From<CpuArg> for ayize_target::Cpu {
+    fn from(c: CpuArg) -> Self {
+        match c {
+            CpuArg::Base => ayize_target::Cpu::Base,
+            CpuArg::Native => ayize_target::Cpu::Native,
+        }
+    }
 }
 
 /// Os valores do `--profile-format`.
@@ -612,7 +632,7 @@ fn cmd_repl() -> ExitCode {
 }
 
 fn dirs_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").map(std::path::PathBuf::from)
+    ayize_target::home_dir()
 }
 
 
@@ -1872,6 +1892,20 @@ fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payl
     Ok((manifest.name, payload))
 }
 
+/// Recusa um programa que declara bibliotecas nativas (`[ffi]`) para um alvo que não as carrega. Sem isto,
+/// o executável era gerado e só falhava na máquina de destino.
+fn check_features(triple: &str, payload: &pkg::payload::Payload) -> Result<(), String> {
+    let allow = match payload.manifest.as_deref().map(String::from_utf8_lossy) {
+        Some(s) => pkg::Manifest::parse(&s)?.ffi_allow,
+        None => Vec::new(),
+    };
+    if allow.is_empty() {
+        return Ok(());
+    }
+    ayize_target::supports(triple, ayize_target::Feature::Ffi)
+        .map_err(|e| format!("{e}\n  Ayize.toml allows native libraries: {}", allow.join(", ")))
+}
+
 /// `ayize build` — produz `./build/<name>` (executável self-contained).
 fn cmd_build() -> ExitCode {
     let root = match pkg::find_project_root() {
@@ -1888,6 +1922,10 @@ fn cmd_build() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(e) = check_features(ayize_target::host_triple(), &payload) {
+        eprintln!("ayize build: {e}");
+        return ExitCode::FAILURE;
+    }
     let runtime = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
@@ -1907,12 +1945,12 @@ fn cmd_build() -> ExitCode {
 /// Compila `src` para um binário nativo em `out`. Sem a feature `jit`, recusa de forma
 /// limpa (igual ao `--jit`), sem cair noutro caminho.
 #[cfg(feature = "jit")]
-fn try_compile_native(src: &str, out: &std::path::Path, ffi_allow: &[String]) -> Result<(), String> {
-    ayize_compiler::llvm::compile_to_native(src, out, ffi_allow)
+fn try_compile_native(src: &str, out: &std::path::Path, ffi_allow: &[String], cpu: ayize_target::Cpu) -> Result<(), String> {
+    ayize_compiler::llvm::compile_to_native(src, out, ffi_allow, cpu)
 }
 
 #[cfg(not(feature = "jit"))]
-fn try_compile_native(_src: &str, _out: &std::path::Path, _ffi_allow: &[String]) -> Result<(), String> {
+fn try_compile_native(_src: &str, _out: &std::path::Path, _ffi_allow: &[String], _cpu: ayize_target::Cpu) -> Result<(), String> {
     Err(
         "native build requires the 'jit' feature (rebuild with --features jit; needs LLVM 18)"
             .to_string(),
@@ -1922,7 +1960,7 @@ fn try_compile_native(_src: &str, _out: &std::path::Path, _ffi_allow: &[String])
 /// `ayize build --native [file] [-o out]` — compilação AOT para um binário nativo
 /// (AEP-0019 Fase 3). Default do ficheiro: o entrypoint do projecto; default do output:
 /// o nome-base da fonte (ex.: `fib.az` → `./fib`).
-fn cmd_build_native(ficheiro: Option<String>, output: Option<String>) -> ExitCode {
+fn cmd_build_native(ficheiro: Option<String>, output: Option<String>, cpu: ayize_target::Cpu) -> ExitCode {
     // resolve a fonte (ficheiro explícito ou o entrypoint do projecto via Ayize.toml).
     let path = match resolve_entry(ficheiro) {
         Ok(p) => std::path::PathBuf::from(p),
@@ -1978,7 +2016,7 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>) -> ExitCod
             return ExitCode::FAILURE;
         }
     };
-    match try_compile_native(&src, &out, &allow) {
+    match try_compile_native(&src, &out, &allow, cpu) {
         Ok(()) => {
             println!("built native binary → {}", out.display());
             ExitCode::SUCCESS
@@ -2498,7 +2536,23 @@ fn doc_to_html(sections: &[DocSection]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::manifest_add_dep;
+    use super::{check_features, manifest_add_dep, pkg};
+
+    /// Um projecto com `[ffi]` não se empacota para um alvo que não carrega bibliotecas (AEP-0034).
+    #[test]
+    fn ffi_num_alvo_sem_dlopen_e_recusado_no_build() {
+        let payload = |ffi: &str| pkg::payload::Payload {
+            entry: "app/main.az".into(),
+            files: vec![],
+            deps: vec![],
+            manifest: Some(format!("[package]\nname = \"x\"\nversion = \"0.1.0\"\n{ffi}").into_bytes()),
+        };
+        let with = payload("[ffi]\nallow = [\"z\"]\n");
+        let e = check_features("x86_64-unknown-linux-musl", &with).unwrap_err();
+        assert!(e.contains("FFI") && e.contains("x86_64-unknown-linux-musl") && e.ends_with(": z"), "{e}");
+        assert_eq!(check_features("x86_64-unknown-linux-gnu", &with), Ok(()));
+        assert_eq!(check_features("x86_64-unknown-linux-musl", &payload("")), Ok(()));
+    }
 
     use super::{doc_response, runtime_hint_for_code, DEV_HTML, DOC_HTML};
 

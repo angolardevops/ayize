@@ -2,7 +2,7 @@
 //!
 //! A biblioteca de teste é compilada aqui com o `cc`, que já é preciso para ligar o próprio teste. O
 //! construtor dela escreve num ficheiro: é assim que se vê se foi carregada, e não só se foi chamada.
-#![cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#![cfg(all(unix, not(all(target_env = "musl", target_feature = "crt-static")), any(target_arch = "x86_64", target_arch = "aarch64")))]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
