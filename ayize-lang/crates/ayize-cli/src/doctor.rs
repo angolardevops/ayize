@@ -182,7 +182,8 @@ fn check_git() -> Check {
 
 #[cfg(feature = "jit")]
 fn check_native() -> Vec<Check> {
-    use ayize_compiler::native_link::{host_triple, installed_lib_dir, runtime_staticlibs};
+    use ayize_target::host_triple;
+    use ayize_compiler::native_link::{installed_lib_dir, runtime_staticlibs};
     let mut v = vec![Check::ok("native backend: LLVM 18 linked into this binary")];
     let dir = installed_lib_dir(host_triple())
         .map(|d| d.display().to_string())
@@ -238,7 +239,7 @@ fn check_self_contained() -> Option<Check> {
 }
 
 fn short(p: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = ayize_target::home_dir() {
         if let Ok(rest) = p.strip_prefix(&home) {
             return format!("~/{}", rest.display());
         }
@@ -251,7 +252,7 @@ pub fn checks() -> Vec<Check> {
     v.push(Check::ok(format!(
         "ayize {} ({}) — features: {}",
         env!("CARGO_PKG_VERSION"),
-        host_triple_name(),
+        ayize_target::host_triple(),
         {
             let f = compiled_features();
             if f.is_empty() {
@@ -266,16 +267,6 @@ pub fn checks() -> Vec<Check> {
     v.push(check_git());
     v.extend(check_self_contained());
     v
-}
-
-#[cfg(feature = "jit")]
-fn host_triple_name() -> &'static str {
-    ayize_compiler::native_link::host_triple()
-}
-
-#[cfg(not(feature = "jit"))]
-fn host_triple_name() -> String {
-    format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
 }
 
 pub fn render(checks: &[Check]) -> String {
