@@ -1199,6 +1199,18 @@ fn main() {
   (<code>últimos block_size ids</code>, como o <code>generate</code>) e a ponte valida ids contra o
   vocabulário (<code>check_vocab</code>, E0534) — os dois eram pânicos alcançáveis de .az.
 </div>
+
+<div class="note">
+  <strong>Um só treino (AEP-0053):</strong> <code>train m { … }</code> e <code>m.train(data: …)</code>
+  chegam os dois a <code>ayize-interp/src/train.rs</code>, que lê as chaves e chama
+  <code>gpt::train::train</code>. Aí, <code>Learner</code> diz qual é o modelo (<code>Gpt</code>,
+  <code>Llama</code> ou <code>Classifier</code>) e <code>Examples</code> qual é a forma dos dados. A ordem é
+  validar, copiar os pesos de <code>from:</code>, aplicar <code>method:</code>, treinar e medir
+  <code>val:</code>; por isso um <code>Err</code> deixa o modelo como estava. Os nomes das chaves e os textos
+  de erro estão em <code>ayize-parser/src/train.rs</code>, que o <code>ayize check</code>
+  (<code>ayize-sema/src/train.rs</code>), o LSP e a execução partilham. O <code>finetune</code> só existe no
+  parser: dá o mesmo nó <code>Expr::Train</code>, marcado com <code>old_word</code>.
+</div>
 </section>
 
 <section class="page" id="modules">

@@ -942,17 +942,17 @@ fn check_field_assign(tn: &str, field: &str, v: &Value) -> EvalResult<()> {
 
 // ── Expressões AI-nativas ──
 
-/// `train`/`finetune`. O bloco de config é um envelope de args NOMEADOS: vem em `KwArgs` (não `Map`), para que
+/// `train`. O bloco de config é um envelope de args NOMEADOS: vem em `KwArgs` (não `Map`), para que
 /// a ponte (`extract_kwargs`) o reconheça como tal.
 #[inline(never)]
-pub(crate) fn ai_train(recv: &Value, config: Value, method: &str) -> EvalResult<Value> {
+pub(crate) fn ai_train(recv: &Value, config: Value) -> EvalResult<Value> {
     match recv {
         Value::Object { type_name: tn, data } => {
-            crate::modules::call_method(tn, method, data, &[config])
-                .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `{method}`")))?
+            crate::modules::call_method(tn, "train", data, &[config])
+                .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `train`")))?
                 .map_err(native_err)
         }
-        other => Err(rt(Code::E0543, format!("cannot `{method}` on {}", type_name(other)))),
+        other => Err(rt(Code::E0543, format!("cannot `train` on {}", type_name(other)))),
     }
 }
 

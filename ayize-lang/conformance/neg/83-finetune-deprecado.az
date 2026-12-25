@@ -1,0 +1,8 @@
+// `finetune` é a grafia antiga do `train`: avisa, e o `ayize fix` troca a palavra.
+import gpt
+
+fn main() {
+    let g = gpt.new(8, 8, 8, 16, 2, 7)
+    let r = finetune g { data: [1, 2, 3], epochs: 2 }
+    print(r.steps)
+}

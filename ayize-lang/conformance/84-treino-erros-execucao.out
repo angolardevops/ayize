@@ -1,0 +1,32 @@
+[E0562] gpt.train: `from` has another architecture: block_size is 4, but the model being trained has 8: build both with the same dimensions
+[E0531] gpt.train: `from` must be a Gpt, like the model being trained, got a Llama
+[E0531] gpt.train: `from` takes a model, not a path: load it first, `from: gpt.load(path, ...)?`
+[E0531] gpt.train: `from` must be a Gpt, like the model being trained, got a Result: unwrap it with `?`
+[E0534] gpt.train: LoRA is already active with rank 2, alpha 2, and this asks for rank 4, alpha 4: use the same configuration to keep training its adapters, or start from a model without LoRA
+[E0534] gpt.train: `method: gpt.full()` cannot train a model with LoRA active (rank 2, alpha 2): its base weights are frozen, and merging the adapters is not supported: use a model without LoRA, or leave `method` out to keep training the adapters
+[E0534] llama.train: LoRA is not available for a Llama: use `method: gpt.full()`, or leave `method` out
+[E0531] gpt.train: `method` must be `gpt.full()` or `gpt.lora(...)`, got string
+[E0534] lora: LoRA is already active with rank 2, alpha 2, and this asks for rank 4, alpha 4: use the same configuration to keep training its adapters, or start from a model without LoRA
+[E0534] gpt.lora: `dropout` must be in [0, 1), got 1
+[E0534] gpt.lora: `alpha` must be a finite number > 0, got 0
+[E0534] gpt.lora: `rank` must be > 0, got 0
+[E0531] gpt.train: `data`: labels are for a Classifier; a Gpt takes (prompt, response) pairs, or a list of token ids
+[E0531] llama.train: `data`: labels are for a Classifier; a Llama takes (prompt, response) pairs, or a list of token ids
+[E0531] classifier.train: `data`: (prompt, response) pairs are for a Gpt or a Llama; a Classifier takes (ids, label) pairs
+[E0531] classifier.train: `data`: a list of token ids is for a Gpt or a Llama; a Classifier takes (ids, label) pairs
+[E0531] gpt.train: `data`: item 1 is an (ids, label) pair, but item 0 is a (prompt, response) pair: every item must have the same shape
+[E0531] gpt.train: `data`: training takes token ids, not text: encode it first with `tok.encode(...)`
+[E0534] gpt.train: `data` needs at least 2 token ids (a token and the next one to predict), got 0: pass a longer sequence
+[E0531] gpt.train: `data`: item 0 is float: expected a token id, a (prompt, response) pair or an (ids, label) pair
+[E0534] gpt.train: `data`: example 0 has 10 tokens (prompt 5 + response 5), but the model sees at most block_size + 1 = 9: shorten it, or build the model with a larger block_size
+[E0531] gpt.train: `val` must have the same shape as `data`
+[E0534] gpt.train: `val`: token id 99 is out of vocabulary (vocab_size = 8)
+[E0534] gpt.train: `val`: item 1 must be >= 0, got -2
+[E0581] gpt.train: `epohcs` is not a training option: did you mean `epochs`?
+[E0533] gpt.train: missing `epochs` or `steps`: `epochs` counts passes over the data, `steps` counts optimizer steps
+[E0581] gpt.train: `epochs` and `steps` are both given: keep only one
+[E0581] gpt.train: `data` is given twice: keep only one
+[E0534] gpt.train: `epochs` must be > 0, got 0
+[E0534] gpt.train: `seed` must be >= 0, got -1
+[E0534] gpt.train: `lr` must be a finite number > 0, got -1: try a small value such as 0.01
+true

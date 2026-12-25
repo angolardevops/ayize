@@ -7,6 +7,7 @@ pub mod edition;
 pub mod lints;
 pub mod resolver;
 pub mod returns;
+pub mod train;
 pub mod type_names;
 
 pub use contracts::{check_contracts, check_generics, methods_of, missing_methods, satisfies, type_satisfies};
@@ -16,6 +17,7 @@ pub use resolver::Resolver;
 pub use type_names::check_type_names;
 pub use returns::{always_returns, check_function};
 pub use deadcode::check_dead_code;
+pub use train::check_train;
 
 #[cfg(test)]
 mod tests {

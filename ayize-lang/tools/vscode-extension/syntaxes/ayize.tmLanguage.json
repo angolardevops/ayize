@@ -78,7 +78,12 @@
       "patterns": [
         {
           "name": "keyword.ai.train.ayize",
-          "match": "\\b(train|finetune)\\b"
+          "match": "\\btrain\\b"
+        },
+        {
+          "comment": "deprecado (W0030): grafia antiga de `train`",
+          "name": "keyword.ai.train.ayize invalid.deprecated.ayize",
+          "match": "\\bfinetune\\b"
         },
         {
           "name": "keyword.ai.infer.ayize",
