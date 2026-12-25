@@ -256,11 +256,6 @@ pub const THREAD_LOCAL_ALLOWLIST: &[(&str, &str, &str)] = &[
         "tabela constante dos tipos numéricos: nunca muda, e é igual em todas as threads",
     ),
     (
-        "ayize-interp/src/num.rs",
-        "TYPES",
-        "tabela constante dos tipos numéricos: nunca muda, e é igual em todas as threads",
-    ),
-    (
         "ayize-interp/src/value.rs",
         "EQ_IN_PROGRESS",
         "guarda de ciclos de `==`, vazia fora de uma comparação; `==` não chama código Ayize",
