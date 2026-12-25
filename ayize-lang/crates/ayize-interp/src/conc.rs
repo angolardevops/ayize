@@ -70,8 +70,8 @@ fn clear_exec() {
 }
 
 /// O `ExecCtx` da tarefa corrente, SEM segurar o `borrow` (é um `Rc`): quem o usa pode
-/// fazer uma operação que passa o token. Antes, `with_ctx` corria a operação de canal
-/// DENTRO do `borrow`, e o `task_ctx::take` do escalonador não podia guardar o estado.
+/// fazer uma operação que passa o token. A operação não pode correr dentro
+/// de `task_ctx::with` (ver a regra lá).
 fn current_exec() -> Option<Rc<ExecCtx>> {
     task_ctx::with(|t| t.exec.borrow().clone())
 }
@@ -815,6 +815,8 @@ struct TaskEnd {
     task: std::sync::OnceLock<usize>,
     /// O `task.scope` a que pertence.
     scope: Option<Arc<ScopeShared>>,
+    /// O teste que a criou: é ele que falha com ela, seja quem for a largar o último handle.
+    case: Option<Arc<crate::testrun::TestCase>>,
 }
 
 /// O que uma tarefa deixou: o `Ok(v)` ou o `Err(e)` que o `wait` devolve.
@@ -843,6 +845,7 @@ impl TaskEnd {
             observed: Default::default(),
             task: Default::default(),
             scope,
+            case: crate::testrun::current_case(),
         })
     }
 
@@ -870,8 +873,8 @@ impl Drop for TaskEnd {
         if let Some(r) = failed {
             // A `main` já terminou: o programa está a sair (ver `run_task`).
             if !self.sched.main_exited() {
-                eprintln!("error in spawned `{}`: {}", self.name, crate::value::display(&from_owned(r.value)));
-                self.sched.record_failure();
+                let msg = crate::value::display(&from_owned(r.value));
+                task_failed(&self.sched, self.case.as_ref(), &self.name, &msg);
             }
         }
     }
@@ -1123,7 +1126,7 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
-        let (test, test_path) = inherited_test(e);
+        let inherited = InheritedTest::of(e);
         let modules = e.modules.clone();
         // Resolve o nome AGORA, no pai: `spawn engano(c)` falha de imediato e com a
         // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
@@ -1135,8 +1138,8 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
         let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
             let end = end.map(|end| EndGuard { ctx: child.clone(), end });
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
-            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test: inherited.session.clone(), modules });
+            let _case = inherited.install();
             // Mandada parar antes de começar (o scope já falhou): não chega a correr.
             if let Some(g) = &end {
                 if let Some(why) = g.ctx.stop_point() {
@@ -1153,12 +1156,14 @@ fn launch(fn_name: &str, args: &[Value], end: Option<Arc<TaskEnd>>) -> Result<()
                 teardown_env(env, &program);
             }
             if let Err(e) = env {
-                eprintln!("error in spawned `{name}`: could not build env: {e}");
-                sched.record_failure();
+                task_failed(&sched, None, &name, &format!("could not build env: {e}"));
             }
             clear_exec();
         })?;
         crate::trace::spawned(e.ctx.id, child, fn_name);
+        if let Some(case) = crate::testrun::current_case() {
+            case.adopt(child, fn_name);
+        }
         if let Some(h) = handle {
             let _ = h.task.set(child);
             e.ctx.sched.adopt(child, h.scope.as_ref().map(|s| s.id));
@@ -1225,34 +1230,35 @@ where
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
-        let (test, test_path) = inherited_test(e);
+        let inherited = InheritedTest::of(e);
         let modules = e.modules.clone();
         if !program.functions.iter().any(|f| f.name == name) {
             return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
         }
         let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
-            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test: inherited.session.clone(), modules });
+            let _case = inherited.install();
             match build_env(&program, base.as_deref(), crate::env::Origin::Task) {
                 Ok(env) => {
                     match crate::lookup(&env, &name) {
                         Some(f) => body(f),
                         None => {
-                            eprintln!("error in task for `{name}`: function not found at run");
-                            sched.record_failure();
+                            task_failed(&sched, None, &name, "function not found at run");
                         }
                     }
                     teardown_env(&env, &program);
                 }
                 Err(e) => {
-                    eprintln!("error in task for `{name}`: could not build env: {e}");
-                    sched.record_failure();
+                    task_failed(&sched, None, &name, &format!("could not build env: {e}"));
                 }
             }
             clear_exec();
         })?;
         crate::trace::spawned(e.ctx.id, child, fn_name);
+        if let Some(case) = crate::testrun::current_case() {
+            case.adopt(child, fn_name);
+        }
         e.ctx.sched.publish(child);
         Ok(())
     })?
@@ -1300,12 +1306,15 @@ fn teardown_env(env: &Env, _program: &Program) {
 /// handle, se houver (`end`), ou em stderr.
 fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, end: Option<&EndGuard>) {
     let Some(f) = crate::lookup(env, name) else {
-        eprintln!("error in spawned `{name}`: function not found at run");
-        sched.record_failure();
+        task_failed(sched, None, name, "function not found at run");
         return;
     };
     let vals: Vec<Value> = owned.into_iter().map(from_owned).collect();
+    let expects = crate::testrun::expect_mark();
     let r = crate::call(f, vals);
+    if let (Err(msg), true) = (crate::testrun::compared_since(expects), r.is_ok() && crate::testrun::current_case().is_some()) {
+        task_failed(sched, None, name, &msg);
+    }
     // `main` já terminou: o processo está a sair e esta tarefa foi abandonada (como
     // uma goroutine no Go) — o erro de "abortada" que a fez parar não é uma falha,
     // nem deve sujar o stderr.
@@ -1335,21 +1344,21 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>, en
         // Erro de controlo directo.
         Err(e) => {
             let msg = e.into_message();
-            eprintln!("error in spawned `{name}`: {msg}");
             crate::trace::failed(current_task_id(), &msg);
             // Um deadlock (E0576) também derruba a `main`, que o reporta — não é
             // contado duas vezes. Tudo o resto é uma falha da tarefa.
-            if !msg.contains(Code::E0576.as_str()) {
-                sched.record_failure();
+            if msg.contains(Code::E0576.as_str()) {
+                eprintln!("error in spawned `{name}`: {msg}");
+            } else {
+                task_failed(sched, None, name, &msg);
             }
         }
         // Um `?` que se propagou até ao topo da tarefa volta como `Result(false, e)`;
         // não-tratado é também um erro a mostrar (não pode cair em silêncio).
         Ok(Value::Result(false, inner)) => {
             let msg = format!("uncaught Err({})", crate::value::display(&inner));
-            eprintln!("error in spawned `{name}`: {msg}");
             crate::trace::failed(current_task_id(), &msg);
-            sched.record_failure();
+            task_failed(sched, None, name, &msg);
         }
         Ok(_) => {}
     }
@@ -1389,13 +1398,84 @@ fn build_env(program: &Arc<Program>, base: Option<&Path>, origin: crate::env::Or
     Ok(g)
 }
 
-/// O que uma tarefa `spawn` herda de `ayize test`: a sessão e o caminho dos `describe`
-/// activos de quem a cria (um `it` na tarefa nova fica sob o mesmo `describe`).
-fn inherited_test(e: &ExecCtx) -> (Option<Arc<ayize_stdlib::testkit::TestSession>>, Vec<String>) {
-    match &e.test {
-        Some(s) => (Some(s.clone()), task_ctx::with(|t| t.test_path.borrow().clone())),
-        None => (None, Vec::new()),
+/// A tarefa `name` falhou. Num teste, a falha é dele (`case`, ou o da tarefa corrente); fora de um
+/// teste, mostra-se já e conta para o código de saída.
+fn task_failed(sched: &Scheduler, case: Option<&Arc<crate::testrun::TestCase>>, name: &str, msg: &str) {
+    if case.cloned().or_else(crate::testrun::current_case).is_some_and(|c| c.task_failed(name, msg)) {
+        return;
     }
+    eprintln!("error in spawned `{name}`: {msg}");
+    sched.record_failure();
+}
+
+/// O que uma tarefa `spawn` herda de `ayize test`: a sessão, o caminho dos `describe` activos de
+/// quem a cria (um `it` na tarefa nova fica sob o mesmo `describe`) e o teste a que pertence.
+struct InheritedTest {
+    session: Option<Arc<ayize_stdlib::testkit::TestSession>>,
+    path: Vec<String>,
+    case: Option<Arc<crate::testrun::TestCase>>,
+}
+
+impl InheritedTest {
+    fn of(e: &ExecCtx) -> InheritedTest {
+        match &e.test {
+            Some(s) => InheritedTest {
+                session: Some(s.clone()),
+                path: task_ctx::with(|t| t.test_path.borrow().clone()),
+                case: crate::testrun::current_case(),
+            },
+            None => InheritedTest { session: None, path: Vec::new(), case: None },
+        }
+    }
+
+    /// Na tarefa nova, depois do `set_exec`. O que devolve vive até ao fim dela.
+    fn install(self) -> crate::testrun::PanicWatch {
+        task_ctx::with(|t| {
+            *t.test_path.borrow_mut() = self.path;
+            *t.test_case.borrow_mut() = self.case.clone();
+        });
+        crate::testrun::PanicWatch(self.case)
+    }
+}
+
+/// Como ficaram as tarefas que um teste deixou (ver [`drain_tasks`]).
+pub(crate) enum Drained {
+    Done,
+    Blocked(Vec<usize>),
+    /// O prazo passou e estas ainda correm.
+    Late(Vec<usize>),
+}
+
+/// Deixa correr as tarefas `ids` até acabarem, até se ver que nunca acabam, ou até passar `limit`.
+/// `ids` volta a ser lido a cada volta: uma tarefa pode criar outras.
+pub(crate) fn drain_tasks(ids: impl Fn() -> Vec<usize>, limit: std::time::Duration) -> Drained {
+    use crate::sched::DrainStep;
+    let Some(ctx) = current_exec().map(|x| x.ctx.clone()) else { return Drained::Done };
+    let start = std::time::Instant::now();
+    let mut pause = std::time::Duration::from_micros(50);
+    loop {
+        let (left, ready) = match ctx.drain_step(&ids()) {
+            DrainStep::Done => return Drained::Done,
+            DrainStep::Blocked(left) => return Drained::Blocked(left),
+            DrainStep::Pending { left, ready } => (left, ready),
+        };
+        if start.elapsed() > limit {
+            ctx.drain_give_up();
+            return Drained::Late(left);
+        }
+        // Com várias tarefas ao mesmo tempo, ceder pode voltar logo: aí dorme-se, para não gastar um
+        // núcleo à espera.
+        let switched = ready && ctx.is_serial() && ctx.yield_now();
+        if !switched {
+            blocking(|| std::thread::sleep(pause));
+            pause = (pause * 2).min(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+/// `true` se o escalonador desta corrida abortou (deadlock): nenhuma operação de canal volta a servir.
+pub(crate) fn scheduler_aborted() -> bool {
+    current_exec().is_some_and(|x| x.ctx.is_shutdown())
 }
 
 /// Corre `body` como `main` de um programa dentro do escalonador, com a sessão de

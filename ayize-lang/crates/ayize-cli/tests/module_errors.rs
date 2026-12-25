@@ -30,7 +30,9 @@ const BROKEN: &str = "// um comentário\nfn f( { return 1 }\n";
 
 #[test]
 fn erro_de_sintaxe_num_modulo_diz_o_ficheiro_e_quem_o_importou() {
-    let dir = project("directo", &[("partido.az", BROKEN), ("main.az", "\nimport partido\nfn main() { print(partido.f()) }\n")]);
+    // O `ayize test` só carrega um ficheiro que tenha testes.
+    let main = "\nimport partido\nfn main() { print(partido.f()) }\nfn test_f() { assert(partido.f() == 1, \"f\") }\n";
+    let dir = project("directo", &[("partido.az", BROKEN), ("main.az", main)]);
     for cmd in ["run", "check", "lint", "test"] {
         let (text, out) = ayize(&dir, &[cmd, "main.az"]);
         assert!(!out.status.success(), "{cmd}: devia falhar\n{text}");
