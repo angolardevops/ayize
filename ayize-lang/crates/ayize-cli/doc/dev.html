@@ -28,12 +28,12 @@
     <a href="#autograd">Autograd</a>
     <a href="#testes">Testes</a>
   </nav>
-  <button class="btn-top" id="find" type="button" aria-label="Procurar na documentação"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span>Procurar</span><kbd>/</kbd></button>
+  <button class="btn-top" id="find" type="button" aria-label="Procurar na documentação"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span>Procurar</span><kbd>Ctrl K</kbd></button>
   <button class="btn-top" id="az-toggle" type="button" aria-pressed="false" title="Mostrar o código .az ao lado do Rust">.az</button>
   <button class="btn-top" id="theme" type="button" aria-label="Alternar tema claro e escuro"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
 </header>
 
-<div class="shell">
+<div class="layout">
 <aside class="side">
 <nav aria-label="Páginas">
 <details open><summary>Começar</summary>
@@ -106,6 +106,7 @@
   <tr><td><code>ayize-interp</code></td><td>Motor de bytecode, operações sobre valores e CSP scheduler</td><td><code>vm/</code>, <code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
   <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code></td></tr>
   <tr><td><code>ayize-hal</code></td><td>Hardware Abstraction Layer: trait <code>Device</code> + CPU/wgpu/CUDA</td><td><code>lib.rs</code>, <code>wgpu_device.rs</code>, <code>cuda_device.rs</code>, <code>detect.rs</code></td></tr>
+  <tr><td><code>ayize-target</code></td><td>Os alvos (AEP-0034): o triple, a CPU base do AOT e o que cada um não tem, com a razão que aparece no erro. É uma tabela em dados, porque um <code>cfg!</code> só descreve a máquina que compilou o <code>ayize</code></td><td><code>lib.rs</code></td></tr>
   <tr><td><code>ayize-ffi</code></td><td>Chamadas a C (AEP-0037): autorização, <code>dlopen</code> e convenção de chamada. Todo o <code>unsafe</code> do FFI está em <code>unix.rs</code>: três formas de chamada servem qualquer mistura de até 6 argumentos, porque inteiros e decimais vão em registos separados. No código nativo, uma função C é uma <code>AyClosure</code> sem <code>fn_ptr</code>: o <code>ayize_rt_closure_target</code> devolve nulo e a chamada segue pela ponte, com os argumentos num array</td><td><code>lib.rs</code>, <code>policy.rs</code>, <code>unix.rs</code></td></tr>
   <tr><td><code>ayize-compiler</code></td><td>MIR tipada + lowering AST→MIR + codegen LLVM (JIT/AOT)</td><td><code>mir.rs</code>, <code>lower.rs</code>, <code>liveness.rs</code>, <code>llvm.rs</code>, <code>eval_mir.rs</code></td></tr>
   <tr><td><code>ayize-cli</code></td><td>Toolchain: todos os subcomandos (<code>run</code>, <code>repl</code>, <code>serve</code>, …)</td><td><code>main.rs</code>, <code>fmt.rs</code>, <code>dap.rs</code> (adaptador DAP do <code>ayize debug --dap</code>), <code>pkg/</code></td></tr>
@@ -414,7 +415,7 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 
 <p>
   O scheduler da Ayize implementa concorrência CSP estilo Go: cada <code>spawn</code> cria uma
-  OS-thread, mas um <strong>token</strong> (o campo <code>current</code>, sob um <code>Mutex</code>) garante
+  corrotina (ou uma OS-thread, com <code>AYIZE_SCHED=threads</code>), e um <strong>token</strong> (o campo <code>current</code>, sob um <code>Mutex</code>) garante
   que <strong>só uma tarefa corre de cada vez</strong>. O escalonamento é round-robin determinista —
   reprodutível com a mesma seed.
 </p>
@@ -429,7 +430,7 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   em todas antes de abortar.
 </p>
 <p>
-  Cada tarefa dorme no <strong>seu</strong> <code>Condvar</code>: passar o token (<code>give_token</code>)
+  No backend <code>threads</code>, cada tarefa dorme no <strong>seu</strong> <code>Condvar</code>: passar o token (<code>give_token</code>)
   acorda só a tarefa que o recebe. Antes havia um <code>Condvar</code> partilhado com
   <code>notify_all</code>: cada troca acordava todas as threads vivas para uma só seguir, e o custo
   crescia com o número de tarefas, mesmo paradas (um ping-pong com 1000 tarefas à espera levava
@@ -449,8 +450,8 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <code>TaskCtx</code>, ou fica em <code>THREAD_LOCAL_ALLOWLIST</code> com a razão.
 </p>
 <p>
-  <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029 F2,
-  opt-in com <code>AYIZE_SCHED=green</code>). Cada tarefa, incluindo a <code>main</code>, é uma corrotina
+  <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029,
+  por omissão). Cada tarefa, incluindo a <code>main</code>, é uma corrotina
   (crate <code>corosensei</code>) com stack própria, em vez de uma OS-thread. O token, o
   <code>pick_next</code> e o detector de deadlock são os mesmos: só muda quem espera. Em
   <code>Scheduler::park</code>, uma corrotina não dorme no <code>Condvar</code>; suspende-se e
@@ -622,7 +623,7 @@ impl Scheduler {
         Ok(r)
     }
 
-    /// Cria uma nova tarefa (OS-thread) com o token RETIDO pelo pai.
+    /// Cria uma nova tarefa com o token RETIDO pelo pai (aqui, só o backend `threads`).
     fn spawn&lt;F&gt;(sched: &amp;Arc&lt;Self&gt;, f: F)
     where F: FnOnce(Ctx) + Send + 'static {
         let s = sched.clone();
@@ -647,7 +648,7 @@ impl Scheduler {
   </div>
   <div class="pane-az">
     <div class="pane-hd">CSP em .az</div>
-<pre><code class="az">// spawn cria uma nova tarefa (OS-thread coordenada)
+<pre><code class="az">// spawn cria uma nova tarefa
 fn produtor(c, n) {
     for i in 0..n { c &lt;- i * i }   // envia (bloqueia se cheio)
     close(c)
@@ -1374,6 +1375,7 @@ members = [
     "crates/ayize-interp",
     "crates/ayize-stdlib",
     "crates/ayize-hal",
+    "crates/ayize-target",
     "crates/ayize-ffi",
     "crates/ayize-compiler",
     "crates/ayize-rt",
@@ -1440,9 +1442,10 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
 </div>
 
 <dialog id="search" aria-label="Procurar">
-  <input type="search" placeholder="Procurar módulos, funções, erros…" aria-label="Procurar" aria-controls="hits" autocomplete="off" spellcheck="false">
+  <input type="search" placeholder="Procurar em toda a documentação…" aria-label="Procurar" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="hits" autocomplete="off" spellcheck="false">
   <div id="hits" role="listbox" aria-label="Resultados"></div>
 </dialog>
+<script src="search.js"></script>
 <script src="doc.js"></script>
 </body>
 </html>
