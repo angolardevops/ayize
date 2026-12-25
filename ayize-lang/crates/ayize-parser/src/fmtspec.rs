@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn como_o_python() {
-        assert_eq!(f(">8.3f", Arg::Float(3.14159)), "   3.142");
+        assert_eq!(f(">8.3f", Arg::Float(1.23456)), "   1.235");
         assert_eq!(f(",", Arg::Int(1234567)), "1,234,567");
         assert_eq!(f("#x", Arg::Int(255)), "0xff");
         assert_eq!(f("^7", Arg::Str("ab")), "  ab   ");
