@@ -958,14 +958,17 @@ Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`
 
 | Método | Descrição |
 |---|---|
-| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda) |
+| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda). Um corpus maior do que `block_size + 1` tokens é partido em janelas, e cada passo treina na seguinte, em ciclo; `last` é a média da última volta ao corpus |
 | `g.generate(prompt_ids: list[int], n_new: int, temperature: float, seed: int) -> Result<list[int]>` | gera tokens (prompt + novos) |
 | `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores) |
-| `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada |
+| `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada. Cada exemplo tem de caber no contexto: `prompt + resposta <= block_size + 1` tokens; um que não cabe (ou com um id fora do vocabulário) é erro E0534, que diz qual é e quanto mede |
 | `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors* (load aceita F64/F32/F16/BF16 — modelos HF reais) |
 
 **`Classifier`** — `finetune(examples: list[(list[int], int)], steps, lr) -> Result<map>`
-(→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`.
+(→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`. Cada exemplo de treino
+(`finetune` ou `train`) tem de ter `1..=block_size` ids, todos no vocabulário, e um rótulo em
+`0..num_classes`; um que não cumpre é erro E0534, que diz qual é e porquê. O `predict` aceita
+uma sequência mais longa e vê os seus últimos `block_size` ids.
 
 ### `llama`
 Arquitetura **moderna** (Llama/Mistral): **RMSNorm + RoPE + SwiGLU**, sem embeddings
@@ -975,7 +978,7 @@ posicionais aprendidos (AEP-12). Mesma superfície de treino/geração do `gpt`.
 |---|---|
 | `llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed: int) -> Result<Llama>` | constrói um Llama de `n_layers` camadas com GQA (`n_kv_heads ≤ n_heads`; `d` divisível por `n_heads`) |
 
-**`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`),
+**`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`, com as janelas do `g.train`),
 `generate(prompt_ids, n_new, temperature, seed) -> Result<list[int]>`,
 `save(path)`/`load(path)` (*safetensors* da Ayize, valida formas),
 **`load_hf(path)`** (carrega um checkpoint **HuggingFace Llama** — mapeia nomes,

@@ -1,0 +1,31 @@
+// `sort`, `sort_desc` e `sort_by` ordenam números, strings ou bytes. Uma lista (ou as chaves
+// de `sort_by`) com tipos que não se comparam é recusada; nunca volta por ordenar.
+import task
+
+fn main() {
+    // ── o que se ordena ──
+    print([1, 2.5, 3].sort_desc())                            // inteiros e floats comparam-se
+    print(["b", "c", "a"].sort_desc())
+    print([b"a", b"c", b"b"].sort_desc())
+    print([].sort_desc(), [].sort_by(fn(x) => x))
+    print(["pêra", "figo", "uva"].sort_by(fn(s) => len(s)))   // chaves iguais: mantêm a ordem
+    print([3, 1, 2].sort_by(fn(x) => if x == 2 { 0.5 } else { x }))
+    print([(2, "b"), (1, "z"), (3, "a")].sort_by(fn(p) => p[1]))
+    print([2, 1, 3].sort_by(fn(x) => if x == 1 { b"z" } else { b"a" }))
+
+    // ── elementos que não se comparam ──
+    let xs = [3, "a", 1, 2]
+    print(task.guard(fn() => xs.sort()))
+    print(task.guard(fn() => xs.sort_desc()))
+    print(task.guard(fn() => [true, false].sort_desc()))
+    print(task.guard(fn() => [1, nil].sort_desc()))
+
+    // ── chaves que não se comparam ──
+    print(task.guard(fn() => xs.sort_by(fn(x) => x)))
+    print(task.guard(fn() => [2, 1].sort_by(fn(x) => x == 1)))
+    print(task.guard(fn() => [2, 1].sort_by(fn(x) => (x, 0))))
+    print(task.guard(fn() => [2, 1].sort_by(fn(_x) => nil)))
+
+    // ── uma recusa não mexe na lista ──
+    print(xs)
+}

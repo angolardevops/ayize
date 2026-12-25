@@ -2599,7 +2599,8 @@ let caras = frutas.sort_by(fn(f) =&gt; 0 - f.preco)
 print(caras[0].nome)</code></pre>
 <pre class="out"><code class="text">[banana, manga, ananás]
 ananás</code></pre>
-<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.</p>
+<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.
+Os valores a comparar têm de ser todos números, todos strings ou todos <code>bytes</code>; misturá-los dá erro <code>E0546</code>.</p>
 <h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Contar e ver os mais frequentes</h2>
 <pre data-doc="corre"><code>import collections
 
@@ -2815,6 +2816,8 @@ de métodos.</p>
 <p>Uma string é uma sequência de caracteres Unicode, guardada em UTF-8. As posições e o comprimento contam caracteres, e não bytes: <code>"ação".len()</code> é 4.</p>
 <p>Uma string não se altera depois de criada. Os métodos que parecem mudá-la, como <code>upper</code> ou <code>replace</code>, devolvem outra. Assim, pode ser partilhada entre nomes, listas e chaves de mapas sem que uma mudança num lado apareça no outro. O preço é que juntar muitos pedaços com <code>+</code> dentro de um ciclo copia o texto todo em cada volta: guarda os pedaços numa lista e usa <code>join</code> no fim.</p>
 <p>A interpolação evita outro problema. Com <code>+</code>, é preciso converter cada valor para texto; dentro de <code>${…}</code>, qualquer valor é convertido sozinho.</p>
+<p>O <code>${...}</code> leva <strong>uma</strong> expressão: <code>"${x y}"</code> é um erro de sintaxe. Ainda não há
+especificações de formato, e <code>"${x:.2f}"</code> é erro em vez de ignorar o <code>:.2f</code>; o AEP-0048 propõe-nas.</p>
 
 <pre><code>let lang = "Ayize"
 print("olá, ${lang}!")                 // =&gt; olá, Ayize!
@@ -4454,9 +4457,9 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <h3 id="gpt-metodos-de-gpt">Métodos de <code>Gpt</code></h3>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>treino next-token (named args) → <code>.loss</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>treino next-token (named args) → <code>.loss</code>. Um corpus maior do que <code>block_size + 1</code> tokens é partido em janelas e cada passo treina na seguinte, em ciclo; <code>epochs</code> conta esses passos, não voltas ao corpus</td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>fine-tuning com named args</td></tr>
-  <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada)</td></tr>
+  <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada). Cada par tem de caber no contexto, <code>prompt + resposta &lt;= block_size + 1</code> tokens; um que não cabe é <code>E0534</code></td></tr>
   <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.tokens, .length</code></td></tr>
   <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens:?, temperature:?) → GenerationResult</code></td><td>text-in text-out</td></tr>
   <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>vector de embedding do último token</td></tr>
@@ -4472,7 +4475,7 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>named args; aceita Dataset ou list</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code>. Em <code>finetune</code> e <code>train</code>, cada exemplo tem <code>1..=block_size</code> ids no vocabulário e um rótulo em <code>0..num_classes</code>; senão, <code>E0534</code></td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>classe predita</td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Exemplo — transformer multi-camada (v0.3)</h3>
@@ -4532,7 +4535,7 @@ epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed)</code></td><td>constrói um Llama (<code>n_kv_heads ≤ n_heads</code>)</td></tr>
 </table>
-<p><code>Llama</code>: <code>train(ids, steps, lr)</code>, <code>generate(prompt, n_new, temp, seed)</code>,
+<p><code>Llama</code>: <code>train(ids, steps, lr)</code> (com as janelas do <code>gpt</code>), <code>generate(prompt, n_new, temp, seed)</code>,
 <code>save(path)</code>/<code>load(path)</code>, <code>load_hf(path)</code> (checkpoint HuggingFace real).</p>
 <pre><code>import llama
 import tokenizer
@@ -6865,7 +6868,7 @@ instrução = se | escolha | selecção
           | "defer" expressão
           | "spawn" !"go" expressão
           | lugar ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expressão
-          | expressão [ "&lt;-" expressão ] ;
+          | !( NOME NOME ( "=" | ":" ) ) expressão [ "&lt;-" expressão ] ;
 se        = "if" ( "let" nome "=" condição | condição ) bloco [ senão ] ;
 senão     = "else" ( se | bloco ) ;
 condição  = expressão ;  (* aqui, NOME "{" abre o bloco: não é um literal_struct *)

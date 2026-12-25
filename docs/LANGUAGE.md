@@ -146,7 +146,9 @@ Ambos os operandos têm de ser `bool`. A semântica é idêntica nos três motor
 ## Strings e interpolação
 
 `${expr}` avalia a expressão e converte para texto. Aspas e chamadas funcionam
-dentro de `${...}`:
+dentro de `${...}`, que leva **uma** expressão: `"${x y}"` é erro de sintaxe. Ainda não há
+especificações de formato, e `"${x:.2f}"` é erro em vez de ignorar o `:.2f` (o
+[AEP-0048](aep/AEP-0048.md) propõe-nas):
 
 ```ayize
 let m = { "lang": "Ayize" }
@@ -230,6 +232,9 @@ Mais métodos de lista (os transformadores devolvem uma **nova** lista — encad
 `enumerate()`, `slice(a, b)`/`take(n)`/`drop(n)`, `index_of(v)`/`count(v)`, `contains(v)`,
 `is_empty()`, `sum()`/`min()`/`max()`/`mean()`, `join(sep)`. Mutam: `push`/`pop`/`insert(i, v)`/
 `remove_at(i)`/`extend(other)`/`clear()`.
+
+`sort()` e `sort_desc()` ordenam uma lista só de números, só de strings ou só de `bytes`, e as chaves
+de `sort_by(f)` seguem a mesma regra; o resto (misturas, tuplos, booleanos, `nil`) dá `E0546`.
 
 ```ayize
 let r = [5, 3, 8, 1].filter(fn(x) => x > 2).sort().reverse()   // [8, 5, 3]

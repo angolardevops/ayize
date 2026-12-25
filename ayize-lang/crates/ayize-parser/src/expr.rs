@@ -552,6 +552,23 @@ impl Parser {
                     // contornaria o limite) e devolve a sua altura ao pai.
                     sub.depth = self.depth;
                     let expr = sub.parse_expr(0)?;
+                    // O `${...}` tem de ser UMA expressão. Antes, o que viesse depois dela era
+                    // deitado fora: `"${x:.2f}"` imprimia `x` por inteiro (AEP-0044, B2).
+                    if !sub.at_end() {
+                        let msg = if sub.peek() == Some(&Token::Colon) {
+                            // o valor é o código até ao `:` (o span do token, menos o deslocamento)
+                            let cut = sub.cur_span().start.saturating_sub(shift).min(code.len());
+                            format!(
+                                "format specifiers are not supported in interpolation: `${{{}}}` \
+                                 (AEP-0048 proposes them); interpolate the value alone, `${{{}}}`",
+                                code.trim(),
+                                code.get(..cut).unwrap_or(&code).trim()
+                            )
+                        } else {
+                            format!("interpolation `${{{}}}` must be a single expression", code.trim())
+                        };
+                        return Err(sub.error(&msg));
+                    }
                     self.height = self.height.max(sub.height);
                     parts.push(InterpPart::Expr(expr));
                 }
