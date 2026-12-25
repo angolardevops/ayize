@@ -160,6 +160,19 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p ayize-cli --test conformance
 
+  # --- Documentation search ---------------------------------------------------
+  # Representative queries against the real documentation (no dependencies). The
+  # examples, anchors and coverage of the docs are checked by `cargo test`.
+  docs-search:
+    name: docs-search
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: node --test crates/ayize-cli/doc/search.test.js
+
   # --- Performance claims (LE-020) -------------------------------------------
   # The CI does NOT measure (shared runners are too noisy; dedicated runners are
   # deferred, see the accepted adjustment in LE-020). It checks every claim in
