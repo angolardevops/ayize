@@ -82,7 +82,7 @@ instruções de topo com `fn main` (**descartadas em silêncio**, B4).
 | Supply chain (Rust) | `deny.toml` (advisories, licenças, fontes) e job `cargo-deny`; 275 pacotes no `Cargo.lock` | [toolchain](evidence/audit-toolchain.md) | Manter; rever `bans` (múltiplas versões só avisam) | P2 |
 | Supply chain (pacotes `.az`) | Lock com SHA de commit; validação de URL e ref (`git.rs:55,94`); sem hash de conteúdo nem assinatura | idem | Hash de conteúdo no lock, assinatura DEFER ([toolchain](AYIZE_TOOLCHAIN_PLAN.md#3-gestor-de-pacotes)) | P2 |
 | Vulnerabilidades em dependências | Cobertas pelo `cargo-deny` | idem | — | — |
-| Código criptográfico | Hashes artesanais; CSPRNG só Unix | `hash.rs`, `crypto.rs:18` | RustCrypto + `getrandom` ([stdlib](AYIZE_STANDARD_LIBRARY_PLAN.md#4-código-sensível-escrito-à-mão)) | P1 |
+| Código criptográfico | **Feito** (LE-010): os hashes eram artesanais e o CSPRNG só Unix | `hash.rs`, `crypto.rs` | RustCrypto + `getrandom` ([stdlib](AYIZE_STANDARD_LIBRARY_PLAN.md#4-código-sensível-escrito-à-mão)) | P1 |
 | Parsers de entrada não confiável | JSON, YAML, TOML, GGUF, ONNX, safetensors, tokenizers, HTTP, SQL wire, todos artesanais; fuzz-smoke LCG | idem | `cargo-fuzz` (§6) | P1 |
 | Rede (SSRF) | Guarda no `http`, não no `net` cru | idem | Manter; documentar o `net` como "capacidade crua" | — |
 | Sandboxing | Nenhum: um programa `.az` tem as permissões do processo | — | Ver a §7 (hipótese) | P3 |

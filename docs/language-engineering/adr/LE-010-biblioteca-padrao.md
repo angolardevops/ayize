@@ -1,6 +1,7 @@
 # LE-010 — Biblioteca padrão: fronteiras claras, criptografia auditada
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-25, pelo mantenedor, com o AEP-0061): ver
+  [Estado da execução](#estado-da-execução)
 - **Data:** 2026-12-21
 - **Revisores:** McKinney (dono), Graydon, Raschka
 - **Relacionados:** [AEP-16](../../aep/AEP-0016.md), [AEP-18](../../aep/AEP-0018.md), [LE-003](LE-003-modelo-de-memoria.md), [plano da stdlib](../AYIZE_STANDARD_LIBRARY_PLAN.md)
@@ -54,6 +55,28 @@ Mais crates no `Cargo.lock` (hoje 275 pacotes) contra criptografia revista por t
    - **ecossistema:** pacotes git.
    Um módulo novo da stdlib exige AEP.
 6. **Sem crescer a superfície ML** sem AEP (o AEP-16 já audita os builtins LLM).
+
+### Estado da execução
+
+| Ponto | Estado |
+|---|---|
+| 1. RustCrypto no `hash.rs` | feito |
+| 2. `getrandom` no `crypto.rs` | feito; em Windows só se confirmou que compila, porque a CI ainda não corre lá |
+| 3. Fecho automático de *handles* | feito (AEP-0032) |
+| 4. `time.after`, `time.tick` e `trace` | feitos |
+| 4. DNS | por fazer (AEP-0064) |
+| 5 e 6. Fronteira e superfície ML | regras em vigor |
+
+| Crate | Versão | Licença | Auditoria |
+|---|---|---|---|
+| `sha2` | 0.11.3 | MIT ou Apache-2.0 | não declarada |
+| `sha1`, `md-5` | 0.11.0 | MIT ou Apache-2.0 | não declarada |
+| `hmac`, `pbkdf2` | 0.13.0 | MIT ou Apache-2.0 | não declarada |
+| `getrandom` | 0.4.4 | MIT ou Apache-2.0 | não declarada |
+
+Antes da troca, o código antigo e os crates deram os mesmos bytes em 7268 casos: todos os tamanhos de 0 a 1099
+bytes, chaves de HMAC de 0 a 199 bytes e PBKDF2 com vários tamanhos e iterações. Num Mac com Apple Silicon, o
+SHA-256 de 256 MiB passou de 833 ms para 92 ms.
 
 ## Justificação
 

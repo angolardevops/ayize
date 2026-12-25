@@ -21,7 +21,7 @@ Há **dois runtimes** que têm de ter a mesma semântica (AEP-5):
 | Pânicos | interpretador: convertidos em `[E0500]` por `thread::join`; AOT: o binário aborta com SIGABRT (B6) | flag de erro thread-local; não há unwind através de FFI |
 | Rastreio de recursos | sockets num registo global, sem fecho automático (B5) | contador `LIVE` para testes |
 | Telemetria / profiling | nada (só `bench train` mede energia e RSS) | nada |
-| Abstracção de plataforma | `cfg(target_os)` dispersos; `/dev/urandom` fixo | `native_link.rs` por SO |
+| Abstracção de plataforma | `cfg(target_os)` dispersos | `native_link.rs` por SO |
 | GPU | `ayize-hal`: CPU, wgpu, CUDA (fora do âmbito deste documento; ver ADR-0006) | — |
 
 ## 2. O que o runtime **tem** de ter (e o que não)

@@ -14,6 +14,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
 - Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
 
+### Stdlib — criptografia por crates mantidos (LE-010)
+
+- **`hash`** usa os crates RustCrypto em vez de código escrito à mão. A API e os resultados são os mesmos, e o
+  SHA-256 fica cerca de 9 vezes mais rápido em Apple Silicon.
+- **`crypto`** pede os bytes aleatórios ao sistema pelo `getrandom`, em vez de abrir `/dev/urandom`.
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),
