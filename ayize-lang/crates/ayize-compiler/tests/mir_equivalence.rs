@@ -449,6 +449,10 @@ const CORPUS: &[(&str, &str)] = &[
         "data: indexação e operadores entre colunas, no Frame e no Lazy",
         "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\", \"a\"], \"v\": [1, 20, 3]})  let v = df[\"v\"]  print((v * 2).to_list())  print((30 - v).to_list())  print((-v).to_list())  print(df.filter((v > 5) | (df[\"k\"] == \"a\")))  print(df.filter(!(v > 5)).nrows())  print(df[\"k\"].upper().contains(\"A\").to_list())  print(data.column([1, 2]) == 2)  let lz = df.lazy()  print(lz.with_column(\"w\", lz[\"v\"] + 1).filter(lz[\"w\"] >= 2).collect()) }\n",
     ),
+    (
+        "data: describe, corr, value_counts, unique e sample",
+        "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\", \"a\"], \"v\": [1, 20, 3], \"w\": [1.5, 2.0, 0.5]})  print(df.describe())  print(df.corr())  let vc = df[\"k\"].value_counts()  print(vc.filter(vc[\"count\"] > 1)[\"value\"].to_list())  print(df[\"k\"].unique().upper().to_list())  print(df.sample(2, 7)) }\n",
+    ),
     // AEP-0025 f2: pop() in-place numa lista DINÂMICA (remove+devolve o último, muta a célula).
     (
         "lista dinâmica: pop() remove+devolve o último, muta in-place",

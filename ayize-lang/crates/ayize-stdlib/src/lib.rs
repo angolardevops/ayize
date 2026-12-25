@@ -23,6 +23,7 @@ pub mod encoding;
 pub mod error;
 pub mod flags;
 pub mod column;
+pub mod explore;
 pub mod frame;
 pub mod fs;
 pub mod gguf;

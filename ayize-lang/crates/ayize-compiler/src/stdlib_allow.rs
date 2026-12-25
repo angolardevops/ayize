@@ -340,7 +340,7 @@ pub fn method_returns_object(method: &str) -> bool {
             // e estes nomes não pertencem a outro tipo de Object (sem falso-positivo entre objectos).
             | "head" | "select" | "shard" | "group_by" | "join" | "sort"
             | "fill_null" | "drop_null" | "with_column" | "rename" | "pivot" | "to_tensor"
-            | "lazy" | "collect"
+            | "lazy" | "collect" | "describe" | "corr" | "sample"
             // (`filter` é também HOF de lista, mas essa via é `lower_list_bridge_method`, não este
             // caminho gated-em-Object; aqui só chega quando o receptor é COMPROVADAMENTE um Frame.)
             | "filter"
@@ -351,7 +351,7 @@ pub fn method_returns_object(method: &str) -> bool {
 pub fn column_method_returns_column(method: &str) -> bool {
     matches!(
         method,
-        "is_null" | "fill_null" | "cast" | "contains" | "lower" | "upper" | "trim" | "replace" | "split_get" | "map"
+        "is_null" | "fill_null" | "cast" | "contains" | "lower" | "upper" | "trim" | "replace" | "split_get" | "map" | "unique"
     )
 }
 

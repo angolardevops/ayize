@@ -202,7 +202,9 @@ pub fn place<'s>(label: &str, sig: &'s Sig, args: &[Option<&str>]) -> Result<Vec
     let absent = |p: &Param| !p.variadic && !placed.iter().any(|q| q.name == p.name);
     match sig.params.iter().find(|p| !p.optional && absent(p)) {
         Some(_) if sig.params.iter().all(|p| !p.optional && !p.variadic) && args.iter().all(Option::is_none) => {
-            return Err(count(sig.params.len()));
+            // Como numa função do utilizador.
+            let missing: Vec<&str> = sig.params.iter().filter(|p| absent(p)).map(|p| p.name.as_str()).collect();
+            return Err(format!("{} (missing: {})", count(sig.params.len()), missing.join(", ")));
         }
         Some(p) => return Err(format!("`{label}` is missing the argument `{}`: {}", p.name, sig.text)),
         None => {}

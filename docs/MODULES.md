@@ -858,6 +858,7 @@ primeiras e as 5 últimas). Dentro de uma lista ou mapa um `Frame` é uma linha:
 
 **`Frame`** — `shape() -> [nrows, ncols]`, `nrows()`, `ncols()`,
 `columns() -> list[string]`, `schema() -> map`, `head(n?: int = 5)`,
+`describe()` (uma linha por coluna), `corr()` (Pearson, só as numéricas), `sample(n, seed)` (sem reposição),
 `df["nome"] -> Column`, `select(cols)`, `filter(mask)`,
 `group_by(keys, aggs)` com `aggs` = `{"qtd": "sum"}` ou `{"qtd": ["sum", "mean"]}`, `join(other, on, how?: string = "inner")`,
 `sort(by, desc?: bool = false)`, `fill_null(value)`, `drop_null()`,
@@ -872,7 +873,7 @@ mais parecido.
 
 **`Column`** — `to_list()`, `len() -> int`; operadores linha a linha, com outra coluna ou um valor
 (AEP-0072): `+ - *` (dois `int` dão `int`), `/` (sempre `float`), `> < >= <= == !=` (coluna de bool), `& | !`
-entre colunas de bool, e `-c`; `is_null()`, `fill_null(v)`; `cast(dtype, strict?: bool = true)`; `map(f)`;
+entre colunas de bool, e `-c`; `unique()`, `value_counts() -> Frame` (`value, count`; o nulo conta); `is_null()`, `fill_null(v)`; `cast(dtype, strict?: bool = true)`; `map(f)`;
 texto com os nomes de `string`: `contains(s)`, `lower()`, `upper()`, `trim()`, `replace(from, to)`,
 `split_get(sep, i)`;
 agregações `sum/mean/min/max/count/median()`, `std/var(sample?: bool = true)` e `quantile(q)`.

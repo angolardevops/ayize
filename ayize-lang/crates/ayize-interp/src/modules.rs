@@ -4855,6 +4855,18 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs.into()))))
         }
         "head" => Ok(frame_val(f.head(head_count(args)?))),
+        "describe" => Ok(frame_val(f.describe())),
+        "corr" => f.corr().map(frame_val),
+        "sample" => {
+            let n = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(crate::codes::err(Code::E0534, "sample expects a non-negative count")),
+            };
+            let seed = opt_seed(args.get(1), "sample")?.ok_or_else(|| {
+                crate::codes::err(Code::E0533, "sample: missing `seed`\n  hint: a fixed seed, as in .sample(100, seed: 42), makes the result repeatable")
+            })?;
+            f.sample(n, seed).map(frame_val)
+        }
         // `df.shard(rank, world)` — partição por linhas para data-parallel (AEP-0023).
         "shard" => {
             let nat = |i: usize| match args.get(i) {
@@ -5368,6 +5380,11 @@ fn column_method_inner(
     match method {
         "to_list" => Ok(cells_list(c)),
         "len" => Ok(Value::Int(c.len() as i64)),
+        "unique" => Ok(column_obj(ayize_stdlib::explore::unique(c), dtype)),
+        "value_counts" => {
+            let dtype = dtype.unwrap_or_else(|| frame::ColDtype::from_cells(c));
+            Ok(obj("Frame", ayize_stdlib::explore::value_counts(c, dtype)))
+        }
         // `map(fn)` — aplica uma closure célula-a-célula; a coluna resultante é
         // re-coagida (int+float → float; mistura → string). Erro da closure → Err
         // com a linha (nunca meia-coluna em silêncio).

@@ -414,7 +414,7 @@ impl Frame {
 
     /// Constrói CARREGANDO dtypes explícitos (o caminho das operações que preservam o
     /// esquema — filter/head/shard/select/…). Invariante: `dtypes.len() == cols.len()`.
-    fn with_dtypes(names: Vec<String>, cols: Vec<Vec<Cell>>, dtypes: Vec<ColDtype>) -> Frame {
+    pub(crate) fn with_dtypes(names: Vec<String>, cols: Vec<Vec<Cell>>, dtypes: Vec<ColDtype>) -> Frame {
         Frame { names, cols, dtypes }
     }
 

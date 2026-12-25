@@ -144,6 +144,9 @@ fn ncols() -> int
 fn columns() -> list<string>
 fn schema() -> map<string, string>
 fn head(n?: int) -> Frame
+fn describe() -> Frame
+fn corr() -> Frame
+fn sample(n: int, seed: int) -> Frame
 fn shard(rank: int, world: int) -> Frame
 fn select(columns: list<string>) -> Frame
 fn to_tensor(columns?: list<string>) -> Tensor
@@ -193,6 +196,8 @@ fn collect() -> Frame
 type Column
 fn to_list() -> list<dyn>
 fn len() -> int
+fn unique() -> Column
+fn value_counts() -> Frame
 fn is_null() -> Column
 fn fill_null(value: float | string | bool | ()) -> Column
 named fn cast(dtype: string, strict?: bool) -> Column

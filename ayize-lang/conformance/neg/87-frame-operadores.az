@@ -11,6 +11,7 @@ fn main() {
     print(df["a"] % 2)
     print(df["a"] + [1])
     print(lz.filter(df["a"] > 1).collect())
+    print(df.sample(2))
     let x: int = df["a"] + 1
     print(x)
 }

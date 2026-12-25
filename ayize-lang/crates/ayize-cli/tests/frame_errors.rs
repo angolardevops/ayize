@@ -60,6 +60,10 @@ fn operacoes_que_falhavam_em_silencio_sao_erros() {
         ("dyn_at(df[\"qtd\"], 0)", "[E0503] a Column cannot be indexed\n  hint: use .to_list()"),
         ("dyn_set(df)", "[E0540] cannot index-assign `Frame[string]`\n  hint: a table does not change"),
         ("dyn_filter(df, df.lazy()[\"qtd\"] > 1)", "[E0531] a LazyColumn (from a Lazy) has no data yet"),
+        ("df.sample(1)", "[E0533] sample: missing `seed`\n  hint: a fixed seed"),
+        ("df.sample(3, seed: 1)", "[E0534] sample: cannot take 3 different rows from a table with 2"),
+        ("df.select([\"loja\"]).corr()", "[E0531] corr needs at least one numeric column"),
+        ("df.rename(\"qtd\", \"column\").corr()", "[E0534] corr: the result has its own column `column`"),
     ];
     for (i, (expr, want)) in cases.iter().enumerate() {
         let err = error_of(&i.to_string(), expr);

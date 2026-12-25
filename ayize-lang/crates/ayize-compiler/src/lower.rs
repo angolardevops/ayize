@@ -3853,8 +3853,12 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                 Some(DynKind::Object) => {}
                 Some(DynKind::Column) => {
                     let r = lower_std_method(ctx, bv, name, args);
-                    let same = crate::stdlib_allow::column_method_returns_column(name) && !ctx.poisoned;
-                    return if same { ctx.mark_kind(r, DynKind::Column) } else { r };
+                    return match name.as_str() {
+                        _ if ctx.poisoned => r,
+                        "value_counts" => ctx.mark_kind(r, DynKind::Object),
+                        n if crate::stdlib_allow::column_method_returns_column(n) => ctx.mark_kind(r, DynKind::Column),
+                        _ => r,
+                    };
                 }
                 Some(DynKind::FfiBuffer) => {
                     let r = lower_std_method(ctx, bv, name, args);
