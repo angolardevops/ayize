@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::semver::Version;
 
@@ -26,6 +27,22 @@ pub fn ayize_home() -> Result<PathBuf, String> {
 /// A raiz da cache git: `~/.ayize/cache/git`.
 pub fn git_cache_root() -> Result<PathBuf, String> {
     Ok(ayize_home()?.join("cache").join("git"))
+}
+
+static OFFLINE: AtomicBool = AtomicBool::new(false);
+
+/// O erro de quando, com `--offline`, falta um commit ou uma tag na cache. Quem conhece o nome da
+/// dependência troca-o por uma mensagem completa.
+pub const NOT_CACHED: &str = "not in the cache, and --offline does not use the network";
+
+/// `--offline`: daqui em diante, o processo só usa o que já está na cache. Vale para todo o processo, e
+/// verifica-se no único sítio que fala com um remoto (`refresh`), para nenhum caminho escapar.
+pub fn set_offline(on: bool) {
+    OFFLINE.store(on, Ordering::Relaxed);
+}
+
+pub fn offline() -> bool {
+    OFFLINE.load(Ordering::Relaxed)
 }
 
 /// Verifica que o binário `git` existe. Erro limpo (inglês) se faltar.
@@ -158,11 +175,16 @@ fn repo_dir(url: &str) -> Result<PathBuf, String> {
 }
 
 /// Traz os ramos e as tags do remoto para o espelho local, uma vez por processo e por URL. As tags
-/// são forçadas: o espelho mostra sempre o estado do remoto, e é o lock que apanha uma tag movida.
+/// são forçadas: o espelho mostra sempre o estado do remoto, e é o lock que apanha uma tag movida. Com
+/// `--offline`, o espelho fica como está.
 fn refresh(url: &str) -> Result<PathBuf, String> {
     static DONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     validate_url(url)?;
     let mirror = repo_dir(url)?.join("_repo.git");
+    if offline() {
+        // o `HEAD` é do `git init`: sem ele, este URL nunca foi descarregado.
+        return if mirror.join("HEAD").is_file() { require_git().map(|()| mirror) } else { Err(NOT_CACHED.into()) };
+    }
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
     if done.iter().any(|u| u == url) {
         return Ok(mirror);
@@ -219,6 +241,7 @@ pub fn find_tag(url: &str, wanted: &str, version: &Version) -> Result<(String, S
     same.sort_by_key(|(name, ..)| (name == wanted, name.clone()));
     match same.last() {
         Some((name, _, sha)) => Ok((name.clone(), sha.clone())),
+        None if offline() => Err(NOT_CACHED.into()),
         None => {
             let mut avail: Vec<_> = tags.iter().map(|(n, v, _)| (v, n.as_str())).collect();
             avail.sort();
@@ -249,7 +272,7 @@ pub fn ensure_checkout(url: &str, sha_or_ref: &str) -> Result<Resolved, String> 
         git().arg("--git-dir").arg(&mirror).args(["rev-parse", "--verify", "--quiet"]).arg(format!("{sha_or_ref}^{{commit}}")),
         "git rev-parse",
     )
-    .map_err(|_| format!("commit `{sha_or_ref}` was not found in `{url}`"))?
+    .map_err(|_| if offline() { NOT_CACHED.into() } else { format!("commit `{sha_or_ref}` was not found in `{url}`") })?
     .trim()
     .to_string();
     if let Some(r) = cached(&sha) {
