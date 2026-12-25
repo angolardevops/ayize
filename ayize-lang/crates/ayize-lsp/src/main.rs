@@ -32,6 +32,12 @@ impl J {
             _ => None,
         }
     }
+    fn as_num(&self) -> Option<f64> {
+        match self {
+            J::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
     fn as_arr(&self) -> Option<&[J]> {
         match self {
             J::Arr(a) => Some(a),
@@ -418,10 +424,16 @@ fn serve() {
                     .and_then(J::as_str)
                     .unwrap_or("");
                 let src = docs.get(uri).map(String::as_str).unwrap_or("");
-                let items: Vec<String> = ayize_lsp::completions(src)
-                    .iter()
-                    .map(|l| format!("{{\"label\":{}}}", qs(l)))
-                    .collect();
+                let num = |k: &str| j.path(&["params", "position", k]).and_then(J::as_num).unwrap_or(0.0) as usize;
+                let pos = ayize_lsp::LspPos { line: num("line"), character: num("character") };
+                // No bloco `train m { ... }` só servem as chaves; 5 é `Field`.
+                let items: Vec<String> = match ayize_lsp::train_key_completions(src, pos) {
+                    Some(keys) => keys
+                        .iter()
+                        .map(|k| format!("{{\"label\":{},\"kind\":5,\"insertText\":{}}}", qs(k), qs(&format!("{k}: "))))
+                        .collect(),
+                    None => ayize_lsp::completions(src).iter().map(|l| format!("{{\"label\":{}}}", qs(l))).collect(),
+                };
                 respond(
                     id,
                     &format!("{{\"isIncomplete\":false,\"items\":[{}]}}", items.join(",")),

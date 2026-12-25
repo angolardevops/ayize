@@ -848,6 +848,14 @@ fn fmt_type(t: &Type) -> String {
         Type::List(inner) => format!("list<{}>", fmt_type(inner)),
         Type::Set(inner) => format!("set<{}>", fmt_type(inner)),
         Type::Optional(inner) => format!("?{}", fmt_type(inner)),
+        Type::Tuple(ts) => format!("({})", ts.iter().map(fmt_type).collect::<Vec<_>>().join(", ")),
+        Type::Func(ps, r) => {
+            let params = ps.iter().map(fmt_type).collect::<Vec<_>>().join(", ");
+            match r {
+                Some(r) => format!("fn({params}) -> {}", fmt_type(r)),
+                None => format!("fn({params})"),
+            }
+        }
         Type::Dyn => "dyn".to_string(),
     }
 }
@@ -1041,10 +1049,10 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Recv(e) => paren_prefix(format!("<- {}", fmt_expr(e, 13)), min_bp),
         Expr::Go(e) => paren_prefix(format!("spawn go {}", fmt_expr(e, 13)), min_bp),
         Expr::Spawn(e) => paren_prefix(format!("spawn {}", fmt_expr(e, 13)), min_bp),
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
-            let kw = if matches!(e, Expr::Train { .. }) { "train" } else { "finetune" };
+        Expr::Train { model, config, old_word, .. } => {
+            let kw = if *old_word { "finetune" } else { "train" };
             let fields: Vec<String> = config.iter()
-                .map(|(k, v)| format!("    {k}: {}", fmt_expr(v, 0)))
+                .map(|(k, v)| format!("    {}: {}", k.name, fmt_expr(v, 0)))
                 .collect();
             format!("{kw} {} {{\n{}\n}}", fmt_expr(model, 14), fields.join(",\n"))
         }

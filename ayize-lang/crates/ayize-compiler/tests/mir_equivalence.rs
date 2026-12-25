@@ -633,9 +633,9 @@ fn propriedades_forcam_fallback_para_o_interpretador() {
 /// (antes eram passados pela ordem da fonte, ignorando os nomes).
 #[test]
 fn argumentos_nomeados_nao_resolvidos_forcam_fallback() {
+    // Um nome dado duas vezes, `f(a: 1, a: 2)`, já não chega aqui: é E0581 no parser.
     for src in [
         "fn f(a: int) -> int { return a }\nfn main() -> int { return f(b: 1) }\n",
-        "fn f(a: int, b: int) -> int { return a }\nfn main() -> int { return f(a: 1, a: 2) }\n",
         "fn f(a: int, b: int) -> int { return a }\nfn main() -> int { return f(a: 1) }\n",
         "fn um() -> int { return 1 }\nfn f(a: int, b: int) -> int { return a - b }\nfn main() -> int { return f(b: um(), a: um() + 1) }\n",
     ] {

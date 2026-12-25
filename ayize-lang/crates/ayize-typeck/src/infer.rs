@@ -51,6 +51,26 @@ impl Infer {
         }
     }
 
+    /// `ty` resolvido até ao fundo; uma variável que ficou livre passa a `Dyn`. Um tipo que
+    /// sai desta inferência (para o ambiente) tem de passar por aqui: as variáveis só têm
+    /// sentido na tabela que as criou.
+    pub fn zonk(&self, ty: &Ty) -> Ty {
+        let z = |t: &Ty| Box::new(self.zonk(t));
+        match self.resolve(ty) {
+            Ty::Var(_) => Ty::Dyn,
+            Ty::Tensor(x, d) => Ty::Tensor(z(&x), d),
+            Ty::Chan(x) => Ty::Chan(z(&x)),
+            Ty::List(x) => Ty::List(z(&x)),
+            Ty::Set(x) => Ty::Set(z(&x)),
+            Ty::Optional(x) => Ty::Optional(z(&x)),
+            Ty::Dict(k, v) => Ty::Dict(z(&k), z(&v)),
+            Ty::Result(a, b) => Ty::Result(z(&a), z(&b)),
+            Ty::Tuple(xs) => Ty::Tuple(xs.iter().map(|x| self.zonk(x)).collect()),
+            Ty::Func(ps, r) => Ty::Func(ps.iter().map(|x| self.zonk(x)).collect(), z(&r)),
+            t => t,
+        }
+    }
+
     /// `var` ocorre dentro de `ty`? (occurs-check, com `resolve` para seguir ligações).
     fn occurs(&self, var: u32, ty: &Ty) -> bool {
         match self.resolve(ty) {
@@ -119,6 +139,9 @@ impl Infer {
             (Ty::Result(t1, e1), Ty::Result(t2, e2)) => {
                 self.unify(t1, t2)?;
                 self.unify(e1, e2)
+            }
+            (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => {
+                xs.iter().zip(ys).try_for_each(|(x, y)| self.unify(x, y))
             }
             (Ty::Func(pa, ra), Ty::Func(pb, rb)) if pa.len() == pb.len() => {
                 for (x, y) in pa.iter().zip(pb) {

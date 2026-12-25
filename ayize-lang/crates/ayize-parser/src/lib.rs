@@ -3,7 +3,10 @@
 //! Consome os `(Token, Span)` do `ayize-lexer` e produz a AST de `ast.rs`.
 
 pub mod ast;
+pub mod builtin_types;
 pub mod name;
+pub mod similar;
+pub mod train;
 mod expr;
 mod stmt;
 
@@ -325,6 +328,17 @@ impl Parser {
                 Ok(Type::List(Box::new(t)))
             }
             Some(Token::Dyn) => Ok(Type::Dyn),
+            // `(A, B)` é um tuplo, `()` a ausência de valor, e `(T)` só agrupa.
+            Some(Token::LParen) => {
+                let mut ts = self.parse_type_list()?;
+                Ok(if ts.len() == 1 { ts.remove(0) } else { Type::Tuple(ts) })
+            }
+            Some(Token::Fn) => {
+                self.expect(Token::LParen)?;
+                let params = self.parse_type_list()?;
+                let ret = if self.eat(&Token::Arrow) { Some(Box::new(self.parse_type()?)) } else { None };
+                Ok(Type::Func(params, ret))
+            }
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => {
                 // Argumentos genéricos opcionais: `Result<int, string>`, `Option<T>`,
@@ -345,6 +359,19 @@ impl Parser {
             }
             other => Err(self.error(&format!("expected a type, found {:?}", other))),
         }
+    }
+
+    /// Tipos separados por vírgulas até ao `)`, que consome.
+    fn parse_type_list(&mut self) -> Result<Vec<Type>, ParseError> {
+        let mut ts = Vec::new();
+        while self.peek() != Some(&Token::RParen) {
+            ts.push(self.parse_type()?);
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        Ok(ts)
     }
 
     /// Uma dimensão de tensor: um inteiro literal (`512`) ou um nome simbólico (`d`).
@@ -372,6 +399,20 @@ mod tests {
         let p = Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_script().unwrap();
         let main = p.functions.iter().find(|f| f.name == "main").map_or(0, |f| f.body.stmts.len());
         (p.item_order.len(), main)
+    }
+
+    #[test]
+    fn um_nome_dado_duas_vezes_e_erro() {
+        let erro = |s: &str| Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_expr(0).map(|_| ()).unwrap_err();
+        for s in ["train m { epochs: 2, epochs: 9 }", "finetune m { lr: 1, lr: 2 }", "f(epochs: 1, epochs: 2)"] {
+            let e = erro(s);
+            assert!(e.msg.starts_with("E0581") && e.msg.contains("given twice"), "{s}: {}", e.msg);
+            // aponta ao segundo nome, não ao primeiro
+            let nome = &s[e.span.clone()];
+            assert_eq!(e.span.start, s.rfind(nome).unwrap(), "{s}");
+        }
+        // o mesmo nome em blocos ou chamadas diferentes não é repetição
+        pe("f(lr: g(lr: 1), x: train m { lr: 2 })");
     }
 
     #[test]
@@ -525,6 +566,13 @@ mod tests {
         }
         // dentro de outros tipos: `?[Int]` (opcional de lista)
         assert!(matches!(pt("?[Int]"), Type::Optional(_)));
+        // tuplos, `()`, agrupamento e funções
+        assert!(matches!(pt("(int, string)"), Type::Tuple(ts) if ts.len() == 2));
+        assert!(matches!(pt("()"), Type::Tuple(ts) if ts.is_empty()));
+        assert_eq!(pt("(int)"), Type::Named("int".into()));
+        assert!(matches!(pt("fn(int, [float]) -> bool"), Type::Func(ps, Some(_)) if ps.len() == 2));
+        assert!(matches!(pt("fn()"), Type::Func(ps, None) if ps.is_empty()));
+        assert!(matches!(pt("?fn(int) -> int"), Type::Optional(t) if matches!(*t, Type::Func(..))));
     }
 
     #[test]
