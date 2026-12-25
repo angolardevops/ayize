@@ -272,7 +272,7 @@ fn main() {
     assert!(!ok && err.contains("changed while it was being read"), "{err}");
     for (e, want) in [
         ("objstore.get(\"s3://balde/nao\")", "no such object"),
-        ("objstore.put(\"s3://balde/n\", 3)", "E0531"),
+        ("objstore.put(\"s3://balde/n\", 3)", "E0510"),
         ("objstore.put(\"s3://balde/\", b\"a\")", "not an object"),
     ] {
         let (ok, _, err) = run(&d, &s, &[], &main(e));
@@ -300,7 +300,8 @@ fn erros_dizem_a_causa_e_um_sink_que_falha_nao_envia_nada() {
         ("data.sink_csv([data.from_cols({\"x\": [1]})], \"s3://BALDE/o.csv\")", &[], "bucket name"),
     ];
     for (expr, env, want) in cases {
-        let (ok, _, err) = run(&d, &s, env, &format!("import data\nfn main() {{ print({expr}) }}\n"));
+        // Num `dyn`, o erro é o da execução, e não o do `check`.
+        let (ok, _, err) = run(&d, &s, env, &format!("import data\nfn main() {{ let data: dyn = data  print({expr}) }}\n"));
         assert!(!ok, "{expr} should fail");
         assert!(err.contains(want), "{expr}: expected `{want}` in:\n{err}");
         assert!(!err.contains(SECRET), "the secret must not be printed:\n{err}");

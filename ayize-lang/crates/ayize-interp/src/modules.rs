@@ -27,23 +27,6 @@ pub const MODULE_NAMES: &[&str] = &[
     "test", "fuzz", "e2e",
 ];
 
-/// Devolve o catálogo `(módulo, [funções])` da stdlib, ordenado, para gerar a
-/// referência da API (`ayize doc`). Lê as funções de topo de cada `Value::Module`.
-pub fn module_catalog() -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
-    for &name in MODULE_NAMES {
-        if let Some(Value::Module { items, .. }) = load_module(name) {
-            // As constantes de texto (os tipos `ffi.i32`, …) não são funções.
-            let mut fns: Vec<String> =
-                items.iter().filter(|(_, v)| !matches!(v, Value::Str(_))).map(|(k, _)| k.clone()).collect();
-            fns.sort();
-            out.push((name.to_string(), fns));
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
 /// Se `name` é um módulo da stdlib deste binário (o `load_module` devolve-o). A resposta
 /// fica guardada por nome: as tarefas `spawn` perguntam-no a cada import, e construir o
@@ -2225,7 +2208,7 @@ fn rng_method(
             }
             _ => Err(crate::codes::err(Code::E0533, "choice expects a list")),
         },
-        _ => Err(format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)")),
+        _ => Err(crate::codes::err(Code::E0542, format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)"))),
     }
 }
 
@@ -8334,7 +8317,7 @@ fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
 /// `deploy.serve(model, port:)` → struct ServeConfig (descritor; não abre sockets).
 fn deploy_serve(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["port"], "deploy.serve")?;
+    kw_check(&kw, &["model", "port"], "deploy.serve")?;
     let _ = pos.first(); // o modelo (referência guardada pelo chamador)
     let port = match kw.get("port").or_else(|| pos.get(1)) {
         Some(v) => as_int(v, "port")?,
@@ -8343,13 +8326,14 @@ fn deploy_serve(args: &[Value]) -> Result<Value, String> {
     Ok(make_struct("ServeConfig", vec![
         ("port", Value::Int(port)),
         ("kind", Value::Str(Rc::new("serve".to_string()))),
+        ("api", Value::Str(Rc::new("native".to_string()))),
     ]))
 }
 
 /// `deploy.package(model, path:)` → struct PackageInfo (descritor de empacotamento).
 fn deploy_package(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["path"], "deploy.package")?;
+    kw_check(&kw, &["model", "path"], "deploy.package")?;
     let path = match kw.get("path").or_else(|| pos.get(1)) {
         Some(Value::Str(s)) => s.as_str().to_string(),
         _ => "model.pkg".to_string(),
@@ -8363,13 +8347,14 @@ fn deploy_package(args: &[Value]) -> Result<Value, String> {
 /// `serve.openai(model, port:)` → struct ServeConfig (compatível OpenAI; descritor).
 fn serve_openai(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["port"], "serve.openai")?;
+    kw_check(&kw, &["model", "port"], "serve.openai")?;
     let port = match kw.get("port").or_else(|| pos.get(1)) {
         Some(v) => as_int(v, "port")?,
         None => 8000,
     };
     Ok(make_struct("ServeConfig", vec![
         ("port", Value::Int(port)),
+        ("kind", Value::Str(Rc::new("serve".to_string()))),
         ("api", Value::Str(Rc::new("openai".to_string()))),
     ]))
 }
@@ -8377,13 +8362,14 @@ fn serve_openai(args: &[Value]) -> Result<Value, String> {
 /// `serve.model(model, port:)` → struct ServeConfig (servidor nativo; descritor).
 fn serve_model(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["port"], "serve.model")?;
+    kw_check(&kw, &["model", "port"], "serve.model")?;
     let port = match kw.get("port").or_else(|| pos.get(1)) {
         Some(v) => as_int(v, "port")?,
         None => 8080,
     };
     Ok(make_struct("ServeConfig", vec![
         ("port", Value::Int(port)),
+        ("kind", Value::Str(Rc::new("serve".to_string()))),
         ("api", Value::Str(Rc::new("native".to_string()))),
     ]))
 }
@@ -8655,7 +8641,7 @@ fn call_gen(gen: &Value, seed: u64) -> Result<Value, String> {
 }
 
 fn gen_method(g: &AyizeGen, method: &str, args: &[Value]) -> Result<Value, String> {
-    if method != "generate" { return Err(crate::codes::err(Code::E0542, "Gen has no method `{method}` (use via fuzz.run)")); }
+    if method != "generate" { return Err(crate::codes::err(Code::E0542, format!("Gen has no method `{method}` (use via fuzz.run)"))); }
     let seed = match args.first() { Some(Value::Int(n)) => *n as u64, _ => 42 };
     let mut rng = ayize_stdlib::testkit::FuzzRng::new(seed);
     match g.kind {
@@ -8740,6 +8726,7 @@ fn gen_tuple2(args: &[Value]) -> Result<Value, String> {
 // ── E2E ───────────────────────────────────────────────────────────────────────
 
 struct AyizeProcess {
+    started: std::time::Instant,
     child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
 }
 
@@ -8782,7 +8769,7 @@ fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
     proc.args(&args_v).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     for (k, v) in &env { proc.env(k, v); }
     let child = proc.spawn().map_err(|e| crate::codes::err(Code::E0536, format!("e2e.spawn: {e}")))?;
-    let handle = AyizeProcess { child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
+    let handle = AyizeProcess { started: std::time::Instant::now(), child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
     Ok(obj("ProcessHandle", handle))
 }
 
@@ -8801,6 +8788,7 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
                         ("stdout",    Value::Str(Rc::new(String::new()))), // stdout lido fora
                         ("stderr",    Value::Str(Rc::new(String::new()))),
                         ("exit_code", Value::Int(status.code().unwrap_or(-1) as i64)),
+                        ("duration_ms", Value::Int(p.started.elapsed().as_millis() as i64)),
                         ("ok",        Value::Bool(status.success())),
                     ])),
                     Err(e) => Err(crate::codes::err(Code::E0536, format!("wait failed: {e}"))),
