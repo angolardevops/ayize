@@ -5,6 +5,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Toolchain — `ayize test` sem falsos verdes
+
+- Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que
+  corria (`E0620`), e os que faltavam correm na mesma.
+- Um teste só acaba quando acabam as tarefas `spawn` que criou. Uma que falhe (`E0583`), fique bloqueada ou não
+  acabe em 5 s (`E0621`) reprova esse teste.
+- **Quebra:** não encontrar nenhum teste é um erro, também num projecto; `--allow-empty` aceita-o. O
+  `ayize publish` continua a aceitar um pacote sem testes.
+- `test.expect(x)` sem comparação também se detecta em tarefas e no topo do ficheiro.
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),

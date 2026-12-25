@@ -337,6 +337,8 @@ Funções nativas, I/O e formatos:
 | `E0615` | uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada | confirma o nome; para uma biblioteca fora das pastas do sistema usa o caminho, com `/` |
 | `E0618` | uma anotação `@nome` desconhecida, ou num sítio onde não tem efeito (uma `fn`, `enum`, `type`, …) | remove-a; só `struct`, `model` e `dataset` aceitam anotações, e só `@model`, `@distributed` e `@checkpoint` |
 | `E0619` | duas `fn test_*` com o mesmo nome no mesmo ficheiro: só a última corria | muda o nome de uma delas |
+| `E0620` | o processo acabou a meio de um teste: um `os.exit`, um sinal ou uma biblioteca nativa que rebentou | para testar um programa que sai, corre-o com `os.exec` |
+| `E0621` | um teste acabou e deixou tarefas `spawn` bloqueadas para sempre, ou ainda a correr 5 s depois | fecha o canal em que esperam, espera por elas com `wait()` ou cancela-as com `cancel()` |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 

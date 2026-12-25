@@ -1189,33 +1189,78 @@ pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
     }).collect())
 }
 
-/// Versão rica — devolve `TestOutcomeV2` com timing, kind e nested path.
-pub fn try_run_tests_v2(path: &Path) -> Result<TestRun, String> {
-    let src = std::fs::read_to_string(path)
-        .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let prog = parse_src(&src)?;
+pub use ayize_stdlib::testkit::TestSession;
 
-    let imports_test = prog.imports.iter().any(|i| matches!(i.module.as_str(), "test" | "e2e" | "fuzz"));
-    let has_main = prog.functions.iter().any(|f| f.name == "main");
-    // As instruções de topo são o corpo de uma `main` sintética (modo script).
-    let top_level = imports_test && prog.synthetic_main;
-    let info = TestRun {
-        outcomes: Vec::new(),
-        ignored_main: imports_test && has_main && !prog.synthetic_main,
-        is_suite: imports_test && has_main,
-    };
-    let test_fns: Vec<String> =
-        prog.functions.iter().map(|f| f.name.clone()).filter(|n| n.starts_with("test_")).collect();
-    // Sem nada para correr, nem se carrega: a descoberta passa por todos os ficheiros do projecto.
-    if !top_level && test_fns.is_empty() {
-        return Ok(info);
+/// O que há para correr num ficheiro, sem correr nada.
+struct TestPlan {
+    program: ayize_parser::ast::Program,
+    info: TestRun,
+    top_level: bool,
+    functions: Vec<String>,
+}
+
+impl TestPlan {
+    fn of(src: &str) -> Result<TestPlan, String> {
+        let program = parse_src(src)?;
+        let imports_test = program.imports.iter().any(|i| matches!(i.module.as_str(), "test" | "e2e" | "fuzz"));
+        let has_main = program.functions.iter().any(|f| f.name == "main");
+        let functions = program.functions.iter().map(|f| f.name.clone()).filter(|n| n.starts_with("test_")).collect();
+        let info = TestRun {
+            outcomes: Vec::new(),
+            ignored_main: imports_test && has_main && !program.synthetic_main,
+            is_suite: imports_test && has_main,
+        };
+        // As instruções de topo são o corpo de uma `main` sintética (modo script).
+        Ok(TestPlan { info, top_level: imports_test && program.synthetic_main, functions, program })
     }
+
+    /// Sem nada para correr, nem se carrega: a descoberta passa por todos os ficheiros do projecto.
+    fn is_empty(&self) -> bool {
+        !self.top_level && self.functions.is_empty()
+    }
+}
+
+fn read_source(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("could not read '{}': {e}", path.display()))
+}
+
+/// O que `ayize test` diz de um ficheiro antes de o correr: o [`TestRun`] ainda sem resultados, e se
+/// há alguma coisa a correr.
+pub fn scan_tests(path: &Path) -> Result<(TestRun, bool), String> {
+    let plan = TestPlan::of(&read_source(path)?)?;
+    let runs = !plan.is_empty();
+    Ok((plan.info, runs))
+}
+
+/// Versão rica — devolve `TestOutcomeV2` com timing, kind e nested path. Corre neste processo: um
+/// `os.exit` num teste termina-o. O `ayize test` usa [`run_tests_reporting`].
+pub fn try_run_tests_v2(path: &Path) -> Result<TestRun, String> {
+    run_tests_in(path, std::sync::Arc::default())
+}
+
+/// Corre os testes de um ficheiro num processo só para ele, e escreve em `session` cada passo.
+pub fn run_tests_reporting(path: &Path, session: TestSession) {
+    use ayize_stdlib::testkit::TestEvent;
+    let session = std::sync::Arc::new(session);
+    let end = match run_tests_in(path, session.clone()) {
+        Ok(_) => TestEvent::End,
+        Err(e) => TestEvent::Error(e),
+    };
+    session.emit(&end);
+}
+
+fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::TestSession>) -> Result<TestRun, String> {
+    let src = read_source(path)?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let plan = TestPlan::of(&src)?;
+    if plan.is_empty() {
+        return Ok(plan.info);
+    }
+    let TestPlan { program, info, top_level, functions } = plan;
 
     // Uma sessão por corrida, partilhada pelas instruções de topo e pelas tarefas `spawn` (que herdam
     // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
     // `ayize run`: um `spawn` num teste funciona, e as tarefas registam na mesma sessão.
-    let session = std::sync::Arc::new(ayize_stdlib::testkit::TestSession::default());
     let fail = |name: &str, error: String| ayize_stdlib::testkit::TestResult {
         path: vec![name.to_string()],
         passed: false,
@@ -1224,70 +1269,70 @@ pub fn try_run_tests_v2(path: &Path) -> Result<TestRun, String> {
         kind: "unit",
         fuzz_cases: None,
     };
-    let src_owned = src.clone();
     let base_buf = base.to_path_buf();
     let run = conc::run_with_test_session(
-        std::sync::Arc::new(prog.clone()),
+        std::sync::Arc::new(program),
         Some(base.to_path_buf()),
         session.clone(),
         move || -> Result<(), String> {
             let base = base_buf.as_path();
-            let g = try_load_base(&src_owned, Some(base))?;
+            let g = try_load_base(&src, Some(base))?;
 
             // 1. As instruções de topo: registam as suites. Um erro nelas é uma falha visível,
             //    senão os testes que faltavam registar sumiam sem aviso.
             if top_level {
-                let main = repl_eval(&g, "main()", Some(base))
-                    .and_then(|v| fail_on_err(v.unwrap_or(Value::Nil)));
-                if let Err(e) = main {
-                    testrun::TestState::record(TOP_LEVEL.to_string(), false, Some(e), 0, "unit");
-                }
+                testrun::run_case(testrun::TOP_LEVEL.to_string(), "unit", || {
+                    let main = testrun::check_expects(|| {
+                        repl_eval(&g, "main()", Some(base)).and_then(|v| fail_on_err(v.unwrap_or(Value::Nil)))
+                    });
+                    (main.map(|_| ()), None)
+                });
             }
 
             // 2. As funções `fn test_*()`.
-            for name in test_fns {
-                let start = std::time::Instant::now();
-                let run = || match lookup(&g, &name) {
-                    Some(f) => call_test(f, vec![]).map(|_| ()),
-                    None => Err("test function vanished".to_string()),
-                };
-                let result = with_leak_check(run);
-                let ms = start.elapsed().as_millis() as u64;
-                let (passed, error) = match result {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(e)),
-                };
-                testrun::TestState::record(name.clone(), passed, error, ms, "unit");
+            for name in functions {
+                testrun::run_case(name.clone(), "unit", || {
+                    let r = match lookup(&g, &name) {
+                        Some(f) => call_test(f, vec![]).map(|_| ()),
+                        None => Err("test function vanished".to_string()),
+                    };
+                    (r, None)
+                });
             }
             Ok(())
         },
     );
+    let mut deadlocked = None;
     match run {
         Ok((Ok(()), 0)) => {}
-        Ok((Ok(()), n)) => session.record(fail(
-            "spawn",
-            codes::err(Code::E0583, conc::failed_tasks_msg(n)),
-        )),
+        // Uma tarefa que falhou depois de o teste dela acabar.
+        Ok((Ok(()), n)) => session.record(fail("spawn", codes::err(Code::E0583, conc::failed_tasks_msg(n)))),
         // O ficheiro nem carregou (erro de tipos, de topo, …): é o erro do comando.
         Ok((Err(e), _)) => return Err(e),
-        Err(deadlock) => session.record(fail(TOP_LEVEL, deadlock)),
+        Err(deadlock) => deadlocked = Some(deadlock),
     }
 
-    // 3. Drenar todos os resultados (describe/it + fn test_*)
-    let raw = session.drain();
-    let outcomes = raw.into_iter().map(|r| TestOutcomeV2 {
-        path: r.path,
-        passed: r.passed,
-        error: r.error,
-        duration_ms: r.duration_ms,
-        kind: r.kind.to_string(),
-        fuzz_cases: r.fuzz_cases,
-    }).collect();
-    Ok(TestRun { outcomes, ..info })
+    // 3. Todos os resultados (describe/it + fn test_*)
+    let mut raw = session.drain();
+    // Um deadlock já está, em regra, no teste em que aconteceu.
+    if let Some(e) = deadlocked.filter(|_| !raw.iter().any(|r| r.error.as_ref().is_some_and(|e| e.contains("E0576")))) {
+        raw.push(fail(testrun::TOP_LEVEL, e));
+    }
+    Ok(TestRun { outcomes: raw.into_iter().map(TestOutcomeV2::from).collect(), ..info })
 }
 
-/// O nome, no relatório, de uma falha fora de qualquer teste.
-const TOP_LEVEL: &str = "top level";
+impl From<ayize_stdlib::testkit::TestResult> for TestOutcomeV2 {
+    fn from(r: ayize_stdlib::testkit::TestResult) -> Self {
+        TestOutcomeV2 {
+            path: r.path,
+            passed: r.passed,
+            error: r.error,
+            duration_ms: r.duration_ms,
+            kind: r.kind.to_string(),
+            fuzz_cases: r.fuzz_cases,
+        }
+    }
+}
 
 /// Chama o corpo de um teste ou de um benchmark. Um `?` que se propagou até ao topo volta
 /// como `Ok(Err(e))`: é uma falha, como numa tarefa `spawn` ou na `main` do `ayize run`.

@@ -11,6 +11,7 @@ Os exemplos correm tal como estão — grava cada bloco num ficheiro `.az`.
 - [`ayize test`: descoberta e asserções](#ayize-test-descoberta-e-asserções)
 - [Que ficheiros correm](#que-ficheiros-correm)
 - [Suites com `test.describe`](#suites-com-testdescribe)
+- [Cada teste é isolado](#cada-teste-é-isolado)
 - [Quando uma asserção falha](#quando-uma-asserção-falha)
 - [Organizar testes e fixtures](#organizar-testes-e-fixtures)
 - [`ayize bench`: medir desempenho](#ayize-bench-medir-desempenho)
@@ -85,7 +86,10 @@ tests/calc_test.az
 - Um ficheiro de `tests/` importa os módulos de `src/` pelo nome (`import calc`), como se lá estivesse.
 - Um ficheiro que não carrega conta como falha, e os outros correm na mesma.
 - Ficam de fora `vendor/`, `ayize_modules/`, `build/`, as pastas escondidas e as ligações simbólicas.
-- Um projecto sem testes sai com `0`. Um ficheiro ou uma pasta pedidos à mão sem testes saem com `1`.
+- Não encontrar nenhum teste é um erro, com saída `1`; `--allow-empty` aceita-o. Conta o total: um ficheiro
+  sem testes ao lado de outros que os têm não é erro.
+- Um ficheiro que importa `test`, `e2e` ou `fuzz`, tem instruções de topo ou `main()` e não regista nenhum
+  teste é sempre um erro, também com `--allow-empty`.
 
 ## Suites com `test.describe`
 
@@ -101,6 +105,54 @@ test.describe("add", fn() {
 ```
 
 Também podem ir dentro de uma `fn test_*()`. Dentro de `fn main()` não correm, e o `ayize test` avisa.
+
+## Cada teste é isolado
+
+**O processo.** Cada ficheiro corre num processo só para ele. Se um teste chamar `os.exit`, ou se o processo
+morrer (uma biblioteca nativa que rebenta, um sinal), esse teste falha com `E0620` e os que faltavam correm
+num processo novo:
+
+```ayize
+import os
+
+fn test_a() { assert(1 == 2, "visto") }
+fn test_b() { os.exit(0) }
+fn test_c() { assert(true, "corre na mesma") }
+```
+
+```console
+$ ayize test sai.az
+✗      test_a
+✗      test_b
+✓      test_c
+
+── Failures ──────────────────────────────────────────
+
+  FAIL test_a
+    [E0550] assertion failed: visto
+      traceback (most recent call last):
+        test_a (line 3)
+
+  FAIL test_b
+    [E0620] `os.exit(0)` ended the process in the middle of the test
+
+3 test(s) in 0 ms: 1 passed, 2 failed
+```
+
+No processo novo, as instruções de topo que ainda não tinham acabado correm outra vez, mas os `test.it` que
+já têm resultado não se repetem. Para testar um programa que sai, corre-o com `os.exec`.
+
+**As tarefas.** Um teste só acaba quando acabam as tarefas `spawn` que criou, também as criadas por outras
+tarefas. O que correr mal nelas reprova esse teste:
+
+| A tarefa | O teste |
+|---|---|
+| falha, e ninguém leu o erro com `wait()` | falha com `E0583` |
+| fica bloqueada para sempre (p.ex. num canal que ninguém fecha) | falha com `E0621` |
+| ainda corre 5 segundos depois de o corpo do teste acabar | falha com `E0621`, e os testes seguintes correm num processo novo |
+
+As tarefas criadas nas instruções de topo pertencem ao resultado `top level`, que só aparece se falhar.
+Um servidor lançado numa tarefa tem de ser parado pelo teste, por exemplo com `t.cancel()`.
 
 ## Quando uma asserção falha
 
@@ -148,8 +200,8 @@ Estes erros davam `✓` sem o teste ter corrido ou verificado alguma coisa:
 | `@test`, `@ignore` ou outra anotação numa `fn` | erro `E0618`: não têm efeito; o nome `test_*` é que faz o teste |
 
 O `E0618` e o `E0619` são erros de sintaxe: o ficheiro não corre, nem com `ayize run`, e o `ayize fmt`
-deixa-o como está. Um `test.expect` por comparar dentro de uma tarefa `spawn`, ou no topo do ficheiro
-fora de um teste, ainda não se detecta.
+deixa-o como está. Um `test.expect` por comparar numa tarefa `spawn` reprova o teste que a criou; no topo
+do ficheiro, fora de um teste, aparece como `top level`.
 
 ## Fugas de memória: `ayize test --leaks`
 

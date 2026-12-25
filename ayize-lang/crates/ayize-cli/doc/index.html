@@ -3315,7 +3315,7 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
-  <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
+  <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
   <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
@@ -3392,17 +3392,39 @@ test.describe("dobro", fn() {
 <pre class="out"><code class="text">  ✓      de 3
 
 1 test(s): 1 passed</code></pre>
-<p>Um ficheiro ou uma pasta pedidos à mão que não tenham testes dão código de saída 1.</p>
+<p>Não encontrar nenhum teste é um erro, com código de saída 1. <code>ayize test --allow-empty</code>
+aceita-o.</p>
+<h2 id="test-isolado">Cada teste é isolado</h2>
+<p>Cada ficheiro corre num processo só para ele. Um teste que chama <code>os.exit</code>, ou durante o qual o
+processo morre, falha com <a href="#E0620"><code>E0620</code></a>, e os que faltavam correm num processo
+novo:</p>
+<pre data-doc="reprova" data-nota="corre com ayize test"><code>import os
+
+fn test_sai() { os.exit(0) }
+fn test_seguinte() { assert(true, "corre na mesma") }</code></pre>
+<pre class="out"><code class="text">✗      test_sai
+✓      test_seguinte
+
+── Failures ──────────────────────────────────────────
+
+  FAIL test_sai
+    [E0620] `os.exit(0)` ended the process in the middle of the test
+
+2 test(s): 1 passed, 1 failed</code></pre>
+<p>No processo novo, as instruções de topo que não tinham acabado correm outra vez, mas os
+<code>test.it</code> que já têm resultado não se repetem.</p>
+<h2 id="test-vazio">Testes que não verificam nada</h2>
 <p>Um <code>test.expect(x)</code> sem comparação, como <code>.to_equal(…)</code>, não verifica nada:
-o teste falha com <code>E0550</code>. Duas <code>fn test_x()</code> com o mesmo nome são o erro
+o teste falha com <code>E0550</code>, também se estiver numa tarefa que ele criou. Duas <code>fn test_x()</code> com o mesmo nome são o erro
 <a href="#E0619"><code>E0619</code></a>, porque só a última corria.</p>
 <h2 id="test-tarefas">Testes com tarefas</h2>
 <p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
 <code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
-tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>). Uma tarefa
-que falha conta como falha (<code>E0583</code>), e um erro nas instruções de topo também
-aparece no relatório, como <code>top level</code>. Os testes de uma tarefa que ainda não correu quando
-o ficheiro termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
+tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>).</p>
+<p>Um teste só acaba quando acabam as tarefas que criou. Se uma delas falhar sem que ninguém leia o erro
+com <code>wait()</code>, o teste falha com <code>E0583</code>. Se ficar bloqueada para sempre, ou ainda correr
+5 segundos depois do corpo do teste, falha com <a href="#E0621"><code>E0621</code></a>. O que corre mal nas
+instruções de topo aparece no relatório como <code>top level</code>.</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>import test
 
 fn verifica(done) {
@@ -7097,6 +7119,8 @@ selecção dos mais comuns:</p>
   <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
   <tr id="E0618"><td><code>E0618</code></td><td>uma <a href="#annotations">anotação</a> desconhecida, ou numa declaração que não as aceita, como uma <code>fn</code></td></tr>
   <tr id="E0619"><td><code>E0619</code></td><td>duas <code>fn test_*</code> com o mesmo nome no mesmo ficheiro: só a última corria</td></tr>
+  <tr id="E0620"><td><code>E0620</code></td><td>o processo acabou a meio de um <a href="#test-isolado">teste</a>: um <code>os.exit</code>, um sinal ou uma biblioteca nativa que rebentou</td></tr>
+  <tr id="E0621"><td><code>E0621</code></td><td>um teste deixou <a href="#test-tarefas">tarefas</a> bloqueadas para sempre, ou ainda a correr 5 segundos depois</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>

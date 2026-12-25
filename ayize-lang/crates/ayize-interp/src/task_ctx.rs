@@ -87,6 +87,8 @@ pub(crate) struct TaskCtx {
     /// Os `test.expect(x)` desta tarefa que ainda não compararam nada: `(id, linha)`. Os que
     /// sobram no fim de um teste fazem-no falhar (ver `testrun::check_expects`).
     pub(crate) open_expects: RefCell<Vec<(u64, u32)>>,
+    /// O teste a que esta tarefa pertence: o que ela está a correr, ou o que a criou.
+    pub(crate) test_case: RefCell<Option<std::sync::Arc<crate::testrun::TestCase>>>,
     /// Endereço do `Yielder` da corrotina desta tarefa (backend `green`, AEP-0029 F2);
     /// `0` se a tarefa não for uma corrotina (`main`, ou o backend `threads`).
     pub(crate) yielder: Cell<usize>,
@@ -121,6 +123,7 @@ impl TaskCtx {
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
             open_expects: RefCell::new(Vec::new()),
+            test_case: RefCell::new(None),
             yielder: Cell::new(0),
             debug_frames: RefCell::new(Vec::new()),
             debug_loading_file: RefCell::new(None),
@@ -203,6 +206,7 @@ pub struct TaskState {
     module: Vec<String>,
     test_path: Vec<String>,
     open_expects: Vec<(u64, u32)>,
+    test_case: Option<std::sync::Arc<crate::testrun::TestCase>>,
     yielder: usize,
     debug_frames: Vec<crate::debug::LocalFrame>,
     debug_loading_file: Option<Rc<str>>,
@@ -252,6 +256,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(module);
     refcell!(test_path);
     refcell!(open_expects);
+    refcell!(test_case);
     refcell!(debug_frames);
     refcell!(debug_loading_file);
     refcell!(debug_body_file);
