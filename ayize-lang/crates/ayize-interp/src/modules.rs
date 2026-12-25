@@ -3306,6 +3306,7 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
         Some(Value::Int(n)) => *n as i32,
         Some(other) => return Err(format!("{}: exit expects an integer code, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
+    crate::testrun::exiting(code);
     // Quem escreve o perfil e o traço é o CLI, depois da `main`; daqui o processo não volta lá.
     report_measurements();
     if let Some(dir) = ON_EXIT.get() {
@@ -8430,8 +8431,10 @@ fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
 // Suporta: describe/it/expect (unit), fuzz (property-based), e2e (CLI/HTTP).
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Expectation interna — armazena o valor sob teste + flag de negação.
+/// Expectation interna — armazena o valor sob teste + flag de negação. O `id` é o do
+/// `test.expect` que a criou, para se saber se chegou a comparar (`testrun::check_expects`).
 struct AyizeExpectation {
+    id: u64,
     value: Value,
     negated: bool,
 }
@@ -8439,6 +8442,9 @@ struct AyizeExpectation {
 fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result<Value, String> {
     let v = &exp.value;
     let neg = exp.negated;
+    if method != "not" {
+        crate::testrun::expect_compared(exp.id);
+    }
 
     macro_rules! assert_eq_like {
         ($cond:expr, $msg:expr) => {{
@@ -8451,7 +8457,7 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
 
     match method {
         "not" => {
-            Ok(obj("Expectation", AyizeExpectation { value: v.clone(), negated: !neg }))
+            Ok(obj("Expectation", AyizeExpectation { id: exp.id, value: v.clone(), negated: !neg }))
         }
         "to_equal" | "to_be" => {
             let expected = args.first().cloned().unwrap_or(Value::Nil);
@@ -8560,31 +8566,21 @@ fn test_describe(args: &[Value]) -> Result<Value, String> {
 }
 
 fn test_it(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
-    use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
-    let (result, ms) = timed(|| {
-        crate::with_leak_check(|| crate::call_test(cb, vec![]).map(|_| ()))
-    });
-    match result {
-        Ok(_) => TestState::record(name, true, None, ms, "unit"),
-        Err(e) => TestState::record(name.clone(), false, Some(e.clone()), ms, "unit"),
-    }
+    crate::testrun::run_case(name, "unit", || (crate::call_test(cb, vec![]).map(|_| ()), None));
     Ok(Value::Nil)
 }
 
 fn test_skip(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.skip")?;
-    TestState::record(format!("⟳ {name}"), true, None, 0, "skip");
+    crate::testrun::TestState::record_unrun(format!("⟳ {name}"), "skip");
     Ok(Value::Nil)
 }
 
 fn test_todo(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.todo")?;
-    TestState::record(format!("○ {name}"), true, None, 0, "todo");
+    crate::testrun::TestState::record_unrun(format!("○ {name}"), "todo");
     Ok(Value::Nil)
 }
 
@@ -8601,7 +8597,7 @@ fn test_after_each(args: &[Value]) -> Result<Value, String> {
 
 fn test_expect(args: &[Value]) -> Result<Value, String> {
     let value = args.first().cloned().unwrap_or(Value::Nil);
-    Ok(obj("Expectation", AyizeExpectation { value, negated: false }))
+    Ok(obj("Expectation", AyizeExpectation { id: crate::testrun::expect_created(), value, negated: false }))
 }
 
 // ── Fuzzing (property-based testing) ─────────────────────────────────────────
@@ -8610,7 +8606,6 @@ fn test_expect(args: &[Value]) -> Result<Value, String> {
 /// Executa a propriedade com inputs aleatórios do gerador.
 /// Ao encontrar uma falha, reporta o input que a causou.
 fn fuzz_run(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
     use ayize_stdlib::testkit::FuzzRng;
 
     let (pos, kw) = extract_kwargs(args);
@@ -8622,41 +8617,34 @@ fn fuzz_run(args: &[Value]) -> Result<Value, String> {
     let seed    = kw.get("seed").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }).or_else(|| pos.get(3).and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None })).unwrap_or(0xdeadbeef);
 
     let mut rng = FuzzRng::new(seed);
-    let start = std::time::Instant::now();
-
-    for i in 0..runs {
-        // Gerar input: chamar o gerador com o rng como seed
-        let rng_seed = rng.next_u64();
-        // Chamar o gerador: se é um Gen object, usa gen_method("generate"); senão eval::call
+    // Gerar um input: chamar o gerador com o rng como seed. Se é um Gen, usa gen_method("generate").
+    let generate = |rng_seed: u64| {
         let seed_val = Value::Int(rng_seed as i64);
-        let generated = match &gen_fn {
-            Value::Object { type_name, data } if type_name.as_str() == "Gen" => {
-                match data.downcast_ref::<AyizeGen>() {
-                    Some(g) => gen_method(g, "generate", &[seed_val])?,
-                    None => return Err(crate::codes::err(Code::E0531, "fuzz: invalid Gen object")),
-                }
-            }
-            _ => crate::eval::call(gen_fn.clone(), vec![seed_val]).map_err(|e| e.into_message())?,
-        };
-
-        // Verificar a propriedade
-        let result = crate::call_test(prop_fn.clone(), vec![generated.clone()]);
-
-        let failed = matches!(&result, Err(_) | Ok(Value::Bool(false)));
-        if failed {
-            let ms = start.elapsed().as_millis() as u64;
-            let input_str = crate::value::display(&generated);
-            let msg = match result { Err(e) => e, _ => "property returned false".into() };
-            TestState::record_fuzz(name.clone(), false,
-                Some(format!("failed on input #{i}: {input_str}\n    {msg}")),
-                ms, i + 1);
-            return Ok(Value::Bool(false));
+        match &gen_fn {
+            Value::Object { type_name, data } if type_name.as_str() == "Gen" => match data.downcast_ref::<AyizeGen>() {
+                Some(g) => gen_method(g, "generate", &[seed_val]),
+                None => Err(crate::codes::err(Code::E0531, "fuzz: invalid Gen object")),
+            },
+            _ => crate::eval::call(gen_fn.clone(), vec![seed_val]).map_err(|e| e.into_message()),
         }
-    }
-
-    let ms = start.elapsed().as_millis() as u64;
-    TestState::record_fuzz(name, true, None, ms, runs);
-    Ok(Value::Bool(true))
+    };
+    let passed = crate::testrun::run_case(name, "fuzz", || {
+        for i in 0..runs {
+            let generated = match generate(rng.next_u64()) {
+                Ok(v) => v,
+                Err(e) => return (Err(format!("the generator failed on input #{i}\n    {e}")), Some(i)),
+            };
+            let msg = match crate::call_test(prop_fn.clone(), vec![generated.clone()]) {
+                Err(e) => e,
+                Ok(Value::Bool(false)) => "property returned false".into(),
+                Ok(_) => continue,
+            };
+            let input = crate::value::display(&generated);
+            return (Err(format!("failed on input #{i}: {input}\n    {msg}")), Some(i + 1));
+        }
+        (Ok(()), Some(runs))
+    });
+    Ok(Value::Bool(passed))
 }
 
 // ── Geradores ─────────────────────────────────────────────────────────────────
@@ -8852,15 +8840,9 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
 }
 
 fn e2e_it(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
-    use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "e2e.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.it: expects a function"))?;
-    let (result, ms) = timed(|| crate::call_test(cb, vec![]));
-    match result {
-        Ok(_) => TestState::record(name, true, None, ms, "e2e"),
-        Err(e) => TestState::record(name, false, Some(e), ms, "e2e"),
-    }
+    crate::testrun::run_case(name, "e2e", || (crate::call_test(cb, vec![]).map(|_| ()), None));
     Ok(Value::Nil)
 }
 
