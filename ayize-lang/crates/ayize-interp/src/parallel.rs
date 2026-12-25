@@ -139,7 +139,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
                 let borrow = xs.borrow();
                 let mut out = Vec::with_capacity(borrow.len());
                 for el in borrow.iter() {
-                    out.push((nc.thunk)(std::slice::from_ref(el)).map_err(err)?);
+                    out.push((nc.thunk)(std::slice::from_ref(el)).map_err(coded_or_err)?);
                 }
                 return Ok(Value::List(Rc::new(std::cell::RefCell::new(out))));
             }
@@ -199,7 +199,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // Reconstrói os valores Ayize (na thread chamadora) pela ordem de entrada.
     let mut out = Vec::with_capacity(n);
     for r in results {
-        out.push(from_send(&r.map_err(err)?));
+        out.push(from_send(&r.map_err(coded_or_err)?));
     }
     Ok(Value::List(Rc::new(std::cell::RefCell::new(out))))
 }
@@ -237,8 +237,13 @@ fn with_ctx(prefix: &str, e: String) -> String {
     }
 }
 
-/// Um erro que já traz código (`E0558: …`) segue intacto; senão leva o E0531.
+/// Um erro que já traz código (`E0558: …`, ou `[E0554] …` se veio da função chamada) segue intacto; senão
+/// leva o E0531.
 fn coded_or_err(e: String) -> String {
+    let inner = e.strip_prefix('[').and_then(|s| s.split_once("] "));
+    if inner.is_some_and(|(code, _)| crate::codes::Code::from_code(code).is_some()) {
+        return e;
+    }
     match e.split_once(": ") {
         Some((code, _)) if crate::codes::Code::from_code(code).is_some() => e,
         _ => err(e),

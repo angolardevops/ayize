@@ -330,6 +330,11 @@ const CORPUS: &[Case] = &[
     c("fn main() { let xs = [3, 1, 2]  print(\"r = ${xs.sort_by(fn(x) => 0 - x)}\") }\n"),
     // ── combinadores (AEP-0060): `try_map`, os métodos de `Result` e o módulo `opt` ──
     c("fn main() { let xs = [1, 2, 3]  let r = xs.try_map(fn(x) => Ok(x * 2))  print(r)  print(r.map(fn(ys) => 7)) }\n"),
+    // ── lambdas anotados (AEP-0054): os escalares conferem-se no nativo; o resto recua ──
+    c("fn main() { let f = fn(x: int, s: string) -> string => \"${s}${x}\"  print(f(1, \"a\"))  let g = fn(x: float) -> float => x  print(g(3)) }\n"),
+    fb("fn d(x) { return x }\nfn main() { print(1)  let f = fn(x: int) => [x]  print(f(d(\"a\"))) }\n"),
+    fb("fn main() { print(1)  let f = fn(x) -> int => x  print(f(\"a\")) }\n"),
+    fb("fn main() { let f = fn(xs: [int]) => xs.len()  print(f([1, 2])) }\n"),
     c("fn main() { print([\"1\", \"x\", \"3\"].try_map(fn(s) => s.to_int())) }\n"),
     c("fn main() { print(\"8\".to_int().map(fn(x) => x + 1).unwrap_or(0)) }\n"),
     c("fn main() { print(\"8\".to_int().and_then(fn(x) => Ok(x + 1))) }\n"),

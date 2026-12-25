@@ -2,10 +2,13 @@
 
 use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, Ty};
-use ayize_parser::ast::{BinOp, CallArg, Expr, InterpPart, Type, UnOp};
+use crate::infer::{LambdaBody, LambdaRet};
+use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, LambdaTypes, Spanned, Stmt, Type, UnOp};
+use ayize_parser::name::Name;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Converte uma anotação de tipo da sintaxe (`ast::Type`) no tipo interno (`Ty`).
 /// Os nomes primitivos conhecidos viram tipos concretos; o resto fica `Named`.
@@ -319,6 +322,30 @@ impl TypeEnv {
     pub fn fn_sig(&self, name: &str) -> Option<&FnSig> {
         self.fns.get(name)
     }
+    /// O tipo do nome de uma função usado como valor: `xs.map(dobro)`. O que não está anotado é `dyn`, e os
+    /// parâmetros de tipo também. Os campos de uma variante de enum ficam `dyn` porque o runtime não os
+    /// verifica (W0026).
+    pub fn func_value(&self, name: &str) -> Option<Ty> {
+        if self.locals.contains(name) {
+            return None;
+        }
+        if let Some(sig) = self.fn_sig(name) {
+            let tps: Vec<String> = sig.generics.iter().map(|(g, _)| g.clone()).collect();
+            let ty = |t: &Option<Ty>| t.as_ref().map_or(Ty::Dyn, |t| erase_generics(t, &tps));
+            return Some(Ty::Func(sig.params.iter().map(ty).collect(), Box::new(ty(&sig.ret))));
+        }
+        match self.ctor_fields(name) {
+            Some((e, fields)) if !fields.is_empty() => {
+                Some(Ty::Func(vec![Ty::Dyn; fields.len()], Box::new(Ty::Named(e.to_string()))))
+            }
+            Some(_) => None,
+            None if matches!(name, "Ok" | "Err") => {
+                let r = Ty::Result(Box::new(Ty::Dyn), Box::new(Ty::Dyn));
+                Some(Ty::Func(vec![Ty::Dyn], Box::new(r)))
+            }
+            None => None,
+        }
+    }
     /// Regista um tipo nominal declarado (struct, `type` ou enum).
     pub fn define_nominal(&mut self, name: &str) {
         Rc::make_mut(&mut self.nominal).insert(name.into());
@@ -413,7 +440,7 @@ impl TypeEnv {
     pub fn uses_new_info(&self, e: &Expr) -> bool {
         match e {
             Expr::Ident(n, _) => {
-                self.propagated.contains(n.as_str()) || self.ctor(n, 0).is_some()
+                self.propagated.contains(n.as_str()) || self.ctor(n, 0).is_some() || self.func_value(n).is_some()
             }
             Expr::StructLit { name, .. } => self.nominal.contains(name),
             Expr::Interp(_)
@@ -451,6 +478,7 @@ impl TypeEnv {
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Interp(_) => true,
             Expr::Ident(n, _) => {
                 self.ctor(n, 0).is_some()
+                    || self.func_value(n).is_some()
                     || (self.locals.contains(n.as_str()) && self.vars.get(n).is_some_and(|t| *t != Ty::Dyn))
                     || (self.soft.get() && self.soft_vars.contains_key(n.as_str()))
             }
@@ -540,11 +568,19 @@ pub fn conflict(expected: &Ty, found: &Ty, env: &TypeEnv) -> bool {
             xs.len() != ys.len() || xs.iter().zip(ys).any(|(x, y)| conflict(x, y, env))
         }
         (Ty::Func(ps, r), Ty::Func(qs, s)) => {
-            ps.len() != qs.len() || ps.iter().zip(qs).any(|(p, q)| conflict(q, p, env)) || conflict(r, s, env)
+            // Onde não se usa o que a função devolve (`fn(int)`), serve uma que devolva alguma coisa.
+            ps.len() != qs.len()
+                || ps.iter().zip(qs).any(|(p, q)| conflict(q, p, env))
+                || !is_unit(r) && conflict(r, s, env)
         }
         (Ty::Float, Ty::Int) | (Ty::Char, Ty::Str) | (Ty::Str, Ty::Char) => false,
         (e, f) => solid(e, env) && solid(f, env) && e != f,
     }
+}
+
+/// `()`, o tipo de quem não devolve valor.
+fn is_unit(t: &Ty) -> bool {
+    matches!(t, Ty::Tuple(ts) if ts.is_empty())
 }
 
 /// `int` e `float` misturam-se como no runtime (`apply_binop` alarga `int` para
@@ -585,6 +621,10 @@ impl Infer {
         value: &Expr,
         env: &TypeEnv,
     ) -> Result<Ty, TypeError> {
+        if let (Some(a), Expr::Lambda { .. }) = (annotation, value) {
+            let t = ty_of_annotation(a);
+            return self.fits(&t, value, env).map(|()| t);
+        }
         let t_val = self.check_expr(value, env)?;
         match annotation {
             Some(a) => {
@@ -608,6 +648,15 @@ impl Infer {
     /// `list<int>`.
     pub fn fits(&mut self, expected: &Ty, value: &Expr, env: &TypeEnv) -> Result<(), TypeError> {
         match (expected, value) {
+            (Ty::Optional(t), v @ Expr::Lambda { .. }) => self.fits(t, v, env),
+            // O tipo esperado entra no lambda.
+            (Ty::Func(ps, r), Expr::Lambda { params, types, body }) => {
+                let found = self.lambda(params, types.as_deref(), body, Some((ps, r)), env);
+                if conflict(expected, &found, env) {
+                    return Err(TypeError::Mismatch { expected: expected.clone(), found });
+                }
+                Ok(())
+            }
             (Ty::Optional(t), v) if !matches!(v, Expr::Nil) => {
                 let found = self.check_expr(v, env)?;
                 match self.zonk(&found) {
@@ -644,6 +693,81 @@ impl Infer {
                 Ok(self.zonk(&t))
             })
             .collect()
+    }
+
+    /// O tipo de um lambda. `expected` é o tipo pedido onde ele está: dá o tipo aos parâmetros sem anotação.
+    ///
+    /// O retorno é o anotado; sem anotação, o da expressão de `fn(x) => e`, se for conhecido. Um corpo com
+    /// chavetas fica `dyn`. O corpo fica em `self.lambdas` para ser verificado.
+    fn lambda(
+        &mut self,
+        params: &[Name],
+        types: Option<&LambdaTypes>,
+        body: &Arc<Block>,
+        expected: Option<(&[Ty], &Ty)>,
+        env: &TypeEnv,
+    ) -> Ty {
+        // Com outro número de parâmetros, nenhum tipo esperado diz respeito a este lambda.
+        let expected = expected.filter(|(ps, _)| ps.len() == params.len());
+        let mut inner = env.clone();
+        let mut changed = crate::program::Assigns::default();
+        crate::program::collect_assigns(body, &mut changed);
+        let mut ps = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            let known = expected.and_then(|(ps, _)| ps.get(i));
+            match types.and_then(|t| t.params[i].as_ref()) {
+                Some(t) => {
+                    let t = ty_of_annotation(t);
+                    inner.bind_annotated(p, t.clone());
+                    ps.push(t);
+                }
+                None => {
+                    match known {
+                        Some(t) if propagable(t, env) && !changed.changes(p) => inner.bind_propagated(p, t.clone()),
+                        _ => inner.bind_dyn(p),
+                    }
+                    ps.push(known.cloned().unwrap_or(Ty::Dyn));
+                }
+            }
+        }
+        let declared = types.and_then(|t| t.ret.as_ref());
+        let ret = match (declared, body.as_slice()) {
+            (Some(t), _) => ty_of_annotation(t),
+            (None, [Spanned { node: Stmt::Return(Some(e)), .. }]) => {
+                // Só o tipo: os erros e os lambdas de dentro aparecem ao verificar o corpo.
+                let mut inf = Infer::new();
+                match inf.check_expr(e, &inner) {
+                    Ok(t) if inner.is_known_expr(e) => reliable(&inf.zonk(&t), &inner),
+                    _ => Ty::Dyn,
+                }
+            }
+            _ => Ty::Dyn,
+        };
+        let ret_check = match (declared, expected) {
+            (Some(t), _) => Some(LambdaRet::Declared(t.clone())),
+            // Se o tipo do retorno se conhece, `fits` compara-o.
+            (None, Some((_, r))) if ret == Ty::Dyn && !is_unit(r) => Some(LambdaRet::Expected(r.clone())),
+            _ => None,
+        };
+        self.lambdas.push(LambdaBody { body: body.clone(), env: inner, ret: ret_check });
+        Ty::Func(ps, Box::new(ret))
+    }
+
+    /// Verifica os argumentos de uma chamada cuja assinatura não se conhece.
+    fn check_args(&mut self, args: &[CallArg], env: &TypeEnv) -> Result<(), TypeError> {
+        args.iter().try_for_each(|a| self.check_expr(a.expr(), env).map(drop))
+    }
+
+    /// Chama um valor de tipo `fn(ps) -> r`.
+    fn call_value(&mut self, name: &str, ps: Vec<Ty>, r: Ty, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        if ps.len() != args.len() {
+            return Err(TypeError::Coded {
+                code: "E0581",
+                msg: format!("`{name}` expects {} argument(s), got {}", ps.len(), args.len()),
+            });
+        }
+        let sig = FnSig { params: ps.into_iter().map(Some).collect(), ret: Some(r), ..FnSig::default() };
+        self.call_sig(name, &sig, args, env)
     }
 
     /// O campo (ou propriedade) `name` de um valor de tipo `base`. `None` se `base` não é um
@@ -718,11 +842,12 @@ impl Infer {
                 return self.call_sig(&label, sig, args, env);
             }
         }
+        if let (Ty::List(t), "push", [CallArg::Positional(v)]) = (&b, name, args) {
+            self.store(base, t, v, env, "`push`")?;
+            return Ok(Ty::Dyn);
+        }
+        self.check_args(args, env)?;
         match (&b, name, args) {
-            (Ty::List(t), "push", [CallArg::Positional(v)]) => {
-                self.store(base, t, v, env, "`push`")?;
-                Ok(Ty::Dyn)
-            }
             (Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Str, "len", []) => Ok(Ty::Int),
             _ => Ok(Ty::Dyn),
         }
@@ -781,7 +906,10 @@ impl Infer {
             // Uma variante sem campos de um enum declarado (`Vazio`) tem o tipo do enum.
             Expr::Ident(n, _) => match env.ctor(n, 0) {
                 Some(e) => Ok(Ty::Named(e.to_string())),
-                None => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.to_string())),
+                None => match env.func_value(n) {
+                    Some(t) => Ok(t),
+                    None => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.to_string())),
+                },
             },
             // Literal de um struct/type declarado: o tipo nominal (o runtime verifica os
             // campos, E0556).
@@ -860,8 +988,7 @@ impl Infer {
                 let t = self.check_expr(expr, &inner)?;
                 Ok(Ty::List(Box::new(reliable(&self.zonk(&t), env))))
             }
-            // O corpo de uma closure ainda não é verificado; a aridade já conta.
-            Expr::Lambda { params, .. } => Ok(Ty::Func(vec![Ty::Dyn; params.len()], Box::new(Ty::Dyn))),
+            Expr::Lambda { params, types, body } => Ok(self.lambda(params, types.as_deref(), body, None, env)),
             Expr::Index { base, index } => self.index_ty(base, index, env),
             Expr::Field { base, name } => {
                 let b = self.check_expr(base, env)?;
@@ -891,6 +1018,16 @@ impl Infer {
                 }
             }
 
+            // `x |> f(y)` é `f(x, y)`, e verifica-se como tal.
+            Expr::Binary { op: BinOp::Pipe, left, right } => {
+                let first = CallArg::Positional((**left).clone());
+                let (callee, rest) = match right.as_ref() {
+                    Expr::Call { callee, args } => (callee.clone(), args.as_slice()),
+                    _ => (right.clone(), &[][..]),
+                };
+                let args = std::iter::once(first).chain(rest.iter().cloned()).collect();
+                self.check_expr(&Expr::Call { callee, args }, env)
+            }
             Expr::Binary { op, left, right } => {
                 let lt = self.check_expr(left, env)?;
                 let rt = self.check_expr(right, env)?;
@@ -1031,8 +1168,7 @@ impl Infer {
                         self.unify(&rt, &Ty::Bool)?;
                         Ok(Ty::Bool)
                     }
-                    // Pipeline: o tipo é o do destino (simplificado nesta fase).
-                    BinOp::Pipe => Ok(self.resolve(&rt)),
+                    BinOp::Pipe => Ok(Ty::Dyn), // tratado acima
                     // `a in b` — pertença; devolve sempre bool (o contentor fica gradual).
                     BinOp::In => Ok(Ty::Bool),
                 }
@@ -1063,25 +1199,22 @@ impl Infer {
                 let Some((fname, sig)) = sig else {
                     // Chamada sem assinatura conhecida (`print(...)`, stdlib, closures):
                     // continua dinâmica, mas os argumentos são verificados.
-                    for arg in args {
-                        self.check_expr(arg.expr(), env)?;
-                    }
                     if let Expr::Field { base, name } = callee.as_ref() {
                         return self.method_call(base, name, args, env);
                     }
                     // Uma variável anotada `fn(A) -> B`.
                     if let Expr::Ident(n, _) = callee.as_ref() {
                         if let Some(Ty::Func(ps, r)) = env.lookup(n).filter(|_| env.locals.contains(n.as_str())) {
-                            if ps.len() != args.len() {
-                                return Err(TypeError::Coded {
-                                    code: "E0581",
-                                    msg: format!("`{n}` expects {} argument(s), got {}", ps.len(), args.len()),
-                                });
-                            }
-                            let sig = FnSig { params: ps.into_iter().map(Some).collect(), ret: Some(*r), ..FnSig::default() };
-                            return self.call_sig(n, &sig, args, env);
+                            return self.call_value(n, ps, *r, args, env);
+                        }
+                    } else {
+                        // `f(1)(2)`, `(fn(x) => x)(3)`, `fs[0](x)`.
+                        let f = self.check_expr(callee, env)?;
+                        if let Ty::Func(ps, r) = self.zonk(&f) {
+                            return self.call_value("<lambda>", ps, *r, args, env);
                         }
                     }
+                    self.check_args(args, env)?;
                     // Construtor de uma variante de enum declarado (`Circulo(2.0)`): a
                     // aridade errada falha sempre em runtime (E0579), por isso é erro;
                     // um campo de tipo conhecido diferente do declarado corre (o runtime
@@ -1128,6 +1261,23 @@ impl Infer {
         }
     }
 
+    /// O argumento `i` de `fname` contra o tipo do parâmetro, se se conhece.
+    fn fit_arg(&mut self, fname: &str, i: usize, params: &[Option<Ty>], e: &Expr, env: &TypeEnv) -> Result<(), TypeError> {
+        let Some(Some(expected)) = params.get(i) else { return Ok(()) };
+        self.fits(expected, e, env).map_err(|err| match err {
+            // `[1, "a"]` onde se pede `list<int>`: o elemento diz mais do que o todo.
+            TypeError::Mismatch { found, .. } => TypeError::Annotated {
+                msg: format!(
+                    "argument {} of `{fname}` expects {}, found {}",
+                    i + 1,
+                    display_ty(expected),
+                    describe_found(expected, &found, e)
+                ),
+            },
+            err => err,
+        })
+    }
+
     /// Verifica os argumentos posicionais contra a assinatura e devolve o tipo do retorno.
     fn call_sig(&mut self, fname: &str, sig: &FnSig, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
         let FnSig { params, ret, generics, ret_result } = sig;
@@ -1137,6 +1287,12 @@ impl Infer {
         let mut bound: HashMap<String, Ty> = HashMap::new();
         for (i, arg) in positional.enumerate() {
             let CallArg::Positional(e) = arg else { break };
+            // Um lambda verifica-se uma vez, já com o tipo que se espera dele (em `fits`).
+            let fits = generics.is_empty() && matches!(params.get(i), Some(Some(_)));
+            if fits && matches!(e, Expr::Lambda { .. }) {
+                self.fit_arg(fname, i, params, e, env)?;
+                continue;
+            }
             let found = self.check_expr(e, env)?;
             let found = self.resolve(&found);
             if !generics.is_empty() {
@@ -1169,22 +1325,16 @@ impl Infer {
                 }
                 continue;
             }
-            if let Some(Some(expected)) = params.get(i) {
-                self.fits(expected, e, env).map_err(|err| match err {
-                    TypeError::Mismatch { found, .. } => {
-                        // `[1, "a"]` onde se pede `list<int>`: o elemento diz mais do que o todo.
-                        TypeError::Annotated {
-                            msg: format!(
-                                "argument {} of `{fname}` expects {}, found {}",
-                                i + 1,
-                                display_ty(expected),
-                                describe_found(expected, &found, e)
-                            ),
-                        }
-                    }
-                    err => err,
-                })?;
+            // Só um literal de contentor diz mais do que o seu tipo; voltar a verificar o resto custava o dobro
+            // por cada nível de `f(f(f(x)))`.
+            let literal = matches!(e, Expr::List(_) | Expr::SetLit(_) | Expr::Map(_) | Expr::Tuple(_));
+            if literal || matches!(params.get(i), Some(Some(t)) if conflict(t, &self.zonk(&found), env)) {
+                self.fit_arg(fname, i, params, e, env)?;
             }
+        }
+        // Os argumentos por nome ainda não se comparam com a assinatura.
+        for a in args.iter().filter(|a| matches!(a, CallArg::Named(..))) {
+            self.check_expr(a.expr(), env)?;
         }
         let ret = match (ret, generics.is_empty()) {
             (Some(r), false) => Some(instantiate(r, &bound)),

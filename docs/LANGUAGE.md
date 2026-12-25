@@ -316,6 +316,8 @@ Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
 
 `fn(params) => expr` (forma concisa) ou `fn(params) { ... }` (bloco, com `return`) é um
 **valor**: captura o ambiente onde é criada e pode ser passada, devolvida ou guardada.
+Pode ter anotações, `fn(x: int) -> int => x + 1`, verificadas em cada chamada como as de uma
+função com nome. O seu tipo escreve-se `fn(int) -> int`.
 
 ```ayize
 let base = 100

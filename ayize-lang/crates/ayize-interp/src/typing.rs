@@ -61,7 +61,8 @@ pub(crate) enum Check {
     TupleOf(Vec<Check>),
     /// `map<string, V>` com `V` verificável (as chaves são sempre strings, E0548).
     MapOf(Box<Check>),
-    Fn,
+    /// Com `fn(A, B)`, o número de parâmetros. Os tipos são verificados pela própria função, ao ser chamada.
+    Fn(Option<usize>),
     Result,
     Chan,
     /// `tensor<T>[…]`: um `Tensor` ou um `Var` (a forma/dtype é verificada estaticamente
@@ -103,7 +104,8 @@ impl Check {
                 format!("({})", cs.iter().map(Check::describe).collect::<Vec<_>>().join(", "))
             }
             Check::MapOf(c) => format!("map<string, {}>", c.describe()),
-            Check::Fn => "function".into(),
+            Check::Fn(None) => "function".into(),
+            Check::Fn(Some(n)) => format!("function of {n} parameter(s)"),
             Check::Result => "Result".into(),
             Check::Chan => "chan".into(),
             Check::Tensor => "tensor".into(),
@@ -155,7 +157,8 @@ impl Check {
                 Value::Map(m) => all_match(c, m.borrow().iter().map(|(_, x)| x)),
                 _ => false,
             },
-            Check::Fn => matches!(
+            Check::Fn(Some(n)) if matches!(v, Value::Closure(_) | Value::EnumCtor { .. }) => arity(v) == Some(*n),
+            Check::Fn(_) => matches!(
                 v,
                 Value::Closure { .. }
                     | Value::Native(_)
@@ -185,6 +188,15 @@ impl Check {
             Check::Optional(c) => matches!(v, Value::Nil) || c.matches(v),
             Check::AllOf(cs) => cs.iter().all(|c| c.matches(v)),
         }
+    }
+}
+
+/// O número de parâmetros de uma função escrita em Ayize, ou de campos de uma variante.
+fn arity(v: &Value) -> Option<usize> {
+    match v {
+        Value::Closure(c) => Some(c.params.len()),
+        Value::EnumCtor { arity, .. } => Some(*arity),
+        _ => None,
     }
 }
 
@@ -237,6 +249,9 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
             .find(|(_, (c, x))| !c.matches(x))
             .map(|(i, (c, x))| format!("tuple whose element [{i}] is {}", explain_mismatch(c, x)))
             .unwrap_or_else(|| describe_value(v)),
+        (Check::Fn(Some(_)), _) if arity(v).is_some() => {
+            format!("a function of {} parameter(s)", arity(v).unwrap_or_default())
+        }
         (Check::MapOf(c), Value::Map(m)) => m
             .borrow()
             .iter()
@@ -299,8 +314,7 @@ impl NameCtx {
             }
             Type::Tuple(ts) if ts.is_empty() => Check::Nil,
             Type::Tuple(ts) => Check::TupleOf(ts.iter().map(|t| self.resolve(t)).collect()),
-            // Uma closure não guarda os seus tipos: a assinatura é verificada pelo typeck.
-            Type::Func(..) => Check::Fn,
+            Type::Func(ps, _) => Check::Fn(Some(ps.len())),
             // Genéricos apagados: `Caixa<int>` verifica-se como `Caixa`.
             Type::Applied(n, _) => self.resolve(&Type::Named(n.clone())),
             Type::Named(n) => match n.as_str() {
@@ -314,7 +328,7 @@ impl NameCtx {
                 "map" | "dict" => Check::Map,
                 "set" => Check::Set,
                 "tuple" => Check::Tuple,
-                "fn" | "function" => Check::Fn,
+                "fn" | "function" => Check::Fn(None),
                 "Result" => Check::Result,
                 other => match self.names.get(other) {
                     Some(c) => c.clone(),

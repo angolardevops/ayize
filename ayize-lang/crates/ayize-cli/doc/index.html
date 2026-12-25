@@ -2408,7 +2408,27 @@ fn main() {
     let notas: map&lt;string, [int]&gt; = {"ana": [15, 17]}
     print(notas["ana"][0] + 1)
 }</code></pre>
-<p>Limites: o corpo de uma closure não é verificado, e os tipos dos parâmetros dela são ignorados; um
+<h3 id="tipos-de-funcao">O tipo de uma função</h3>
+<p>Uma função anónima verifica as suas anotações em cada chamada, como uma com nome. Onde se pede
+<code>fn(int) -&gt; int</code>, os parâmetros sem anotação recebem o tipo pedido: em
+<code>aplica(fn(n) =&gt; n + "a", xs)</code>, <code>n</code> é <code>int</code> e a soma é
+<code>E0510</code> no <code>check</code>. O nome de uma função também é um valor com tipo.</p>
+<pre data-doc="corre"><code>fn dobro(x: int) -&gt; int { return x * 2 }
+fn aplica(f: fn(int) -&gt; int, x: int) -&gt; int { return f(x) }
+
+fn main() {
+    let soma = fn(a: int, b: int) -&gt; int =&gt; a + b
+    print(soma(1, 2))
+    print(aplica(dobro, 5), aplica(fn(n) =&gt; n - 1, 5))
+}</code></pre>
+<pre class="out"><code class="text">3
+10 4</code></pre>
+<p>Uma função serve onde se pede outra se tiver o mesmo número de parâmetros, aceitar o que lhe vão passar e
+devolver o que se espera. Se o tipo pedido não diz o que ela devolve (<code>fn(int)</code>), pode devolver
+qualquer coisa. Um <code>let</code> sem anotação não generaliza: para uma função que serve vários tipos,
+escreve <code>fn id&lt;T&gt;(x: T) -&gt; T</code>.</p>
+<p>Limites: os métodos da biblioteca (<code>map</code>, <code>filter</code>…) ainda não dizem ao lambda o tipo
+dos elementos; o corpo de um <code>if</code> ou <code>match</code> usado como expressão não é verificado; um
 tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
 passar a estática (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Anotações verificadas</h2>
@@ -5994,6 +6014,8 @@ modelo     = "model" nome "{" { nome ":" expressão [ "," ] } "}" ;</code></pre>
      | "[" tipo "]" | "list" "&lt;" tipo "&gt;"  (* lista *)
      | "set" "&lt;" tipo "&gt;" | "chan" "&lt;" tipo "&gt;"
      | "?" tipo  (* pode ser nil *)
+     | "(" [ tipo { "," tipo } ] ")"  (* tuplo; () é não devolver valor *)
+     | "fn" "(" [ tipo { "," tipo } ] ")" [ "-&gt;" tipo ]
      | "tensor" "&lt;" tipo "&gt;" [ "[" dimensão { "," dimensão } "]" ]
      | "dyn" ;  (* qualquer valor *)
 dimensão = inteiro | nome ;</code></pre>

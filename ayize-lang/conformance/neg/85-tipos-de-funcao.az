@@ -1,0 +1,32 @@
+// AEP-0054: cada linha com um erro passava o `check`; algumas até corriam.
+struct Ponto { x: int }
+
+fn aplica(f: fn(int) -> int, x: int) -> int { return f(x) }
+fn texto(x: string) -> string { return x }
+fn dobro(x: int) -> int { return x * 2 }
+
+fn main() {
+    let a = 1
+    let corpo = fn() => a + "x"
+    print("${a + "x"}")
+    let lista = fn(x: int) => [x]
+    print(lista("a"))
+    print(aplica(texto, 2))
+    print(aplica(fn(n) => n + "a", 3))
+    print(aplica(fn(n) => "a${n}", 3))
+    print(aplica(fn(n) {
+        if n > 1 { return "a" }
+        return n
+    }, 3))
+    print(aplica(fn(u, v) => u + v, 3))
+    let nome = dobro
+    print(nome("a"), nome(1, 2))
+    print("a" |> dobro)
+    let soma = fn(u: int) => fn(v: int) => u + v
+    print(soma(1)("a"))
+    let f: fn(int) -> int = fn(x: string) => 1
+    let g = fn(x: int) -> string => x
+    let campo = fn(p: Ponto) => p.y
+    let tipo = fn(x: Inexistente) => x
+    print(corpo, f, g, campo, tipo)
+}

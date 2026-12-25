@@ -1,0 +1,16 @@
+[W0001] warning: parameter `x` is never used (prefix with `_` if intentional)
+[E0617] error: unknown type `Inexistente`
+[E0510] error: invalid operation `+` between int and string
+[E0510] error: invalid operation `+` between int and string
+[E0510] error: argument 1 of `lista` expects int, found string
+[E0510] error: argument 1 of `aplica` expects fn(int) -> int, found fn(string) -> string
+[E0510] error: invalid operation `+` between int and string
+[E0510] error: argument 1 of `aplica` expects fn(int) -> int, found fn(int) -> string
+[E0510] error: return type mismatch: the function is declared to return int, but this returns string
+[E0510] error: argument 1 of `aplica` expects fn(int) -> int, found fn(dyn, dyn) -> dyn
+[E0510] error: argument 1 of `nome` expects int, found string
+[E0510] error: argument 1 of `dobro` expects int, found string
+[E0510] error: argument 1 of `<lambda>` expects int, found string
+[E0510] error: type mismatch: expected fn(int) -> int, found fn(string) -> int
+[E0510] error: return type mismatch: the function is declared to return string, but this returns int
+[E0541] error: struct `Ponto` has no field `y` (fields: x)
