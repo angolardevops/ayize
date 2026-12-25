@@ -60,9 +60,11 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
         // `Result<int, string>` / `Caixa<int>`: como o nome sozinho (o `Result` é sempre
         // `Dynamic`; um struct genérico já tem os campos envenenados).
         Some(Type::Applied(n, _)) => resolve_ty(struct_idx, Some(&Type::Named(n.clone()))),
-        Some(Type::Named(n)) if n == "float" || n == "f64" || n == "f32" => Some(Ty::F64),
+        Some(Type::Named(n)) if n == "float" => Some(Ty::F64),
         Some(Type::Named(n)) if n == "int" => Some(Ty::I64),
         Some(Type::Named(n)) if n == "bool" => Some(Ty::Bool),
+        // Os números de tamanho fixo só correm no interpretador, até à F5 do AEP-0043.
+        Some(t @ Type::Named(_)) if ayize_parser::num::in_type(t) => Some(Ty::Unsupported),
         // Strings nativas: `string`/`str` → `Ty::Str` (refcontada no runtime).
         Some(Type::Named(n)) if n == "string" || n == "str" => Some(Ty::Str),
         // `Result` (com ou sem parâmetro de tipo) → o `AyValue` dinâmico de primeira classe
@@ -261,7 +263,7 @@ fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
     match e {
         Expr::Ident(n, _) => record_free(n, bound, out),
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Unary { expr, .. } => free_in_expr(expr, bound, out),
         Expr::Binary { left, right, .. } => {
             free_in_expr(left, bound, out);
@@ -491,7 +493,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
 
 fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
     match e {
-        Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
+        Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
         | Expr::Nil => {}
         Expr::Unary { expr, .. } => assigned_names_in_expr(expr, out),
         Expr::Binary { left, right, .. } => {

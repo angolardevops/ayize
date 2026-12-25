@@ -29,7 +29,7 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
                 col,
                 severity: "error",
                 code: "LEX".into(),
-                message: format!("caractere inesperado: {:?}", e.text),
+                message: e.message(),
             }];
         }
     };
@@ -260,7 +260,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
                 collect_uses_expr(v, out);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
