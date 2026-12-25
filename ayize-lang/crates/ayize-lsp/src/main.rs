@@ -1,9 +1,11 @@
 //! Servidor LSP da Ayize (`ayize-lsp`): JSON-RPC sobre stdio, sem dependências
 //! externas (só `std` + o motor de análise em `ayize_lsp`). Implementa o mínimo
-//! útil: diagnósticos ao abrir/editar `.az` e completação básica de palavras-chave.
+//! útil: diagnósticos ao abrir/editar `.az` e completação, e as
+//! assinaturas da biblioteca (hover e ajuda ao escrever uma chamada).
 //!
 //! O parsing/serialização de JSON é feito à mão (estilo do projeto: zero deps).
 
+use ayize_lsp::{library, LspPos};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
@@ -364,6 +366,29 @@ fn main() {
     }
 }
 
+/// `params.position` de um pedido.
+fn position(j: &J) -> Option<LspPos> {
+    let num = |k: &str| j.path(&["params", "position", k]).and_then(J::as_num).map(|n| n as usize);
+    Some(LspPos { line: num("line")?, character: num("character")? })
+}
+
+fn item_json(i: &library::Item) -> String {
+    let detail = i.detail.as_ref().map_or(String::new(), |d| format!(",\"detail\":{}", qs(d)));
+    format!("{{\"label\":{}{detail}}}", qs(&i.label))
+}
+
+fn help_json(h: &library::SignatureHelp) -> String {
+    let sigs: Vec<String> = h
+        .signatures
+        .iter()
+        .map(|s| {
+            let params: Vec<String> = s.params.iter().map(|p| format!("{{\"label\":{}}}", qs(p))).collect();
+            format!("{{\"label\":{},\"parameters\":[{}]}}", qs(&s.label), params.join(","))
+        })
+        .collect();
+    format!("{{\"signatures\":[{}],\"activeSignature\":0,\"activeParameter\":{}}}", sigs.join(","), h.active_parameter)
+}
+
 fn serve() {
     let stdin = std::io::stdin();
     let mut r = stdin.lock();
@@ -377,7 +402,8 @@ fn serve() {
         match method {
             "initialize" => respond(
                 id,
-                "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{},\
+                "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\
+                 \"hoverProvider\":true,\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\
                  \"codeActionProvider\":true},\
                  \"serverInfo\":{\"name\":\"ayize-lsp\",\"version\":\"0.1.3\"}}",
             ),
@@ -424,20 +450,32 @@ fn serve() {
                     .and_then(J::as_str)
                     .unwrap_or("");
                 let src = docs.get(uri).map(String::as_str).unwrap_or("");
-                let num = |k: &str| j.path(&["params", "position", k]).and_then(J::as_num).unwrap_or(0.0) as usize;
-                let pos = ayize_lsp::LspPos { line: num("line"), character: num("character") };
                 // No bloco `train m { ... }` só servem as chaves; 5 é `Field`.
-                let items: Vec<String> = match ayize_lsp::train_key_completions(src, pos) {
-                    Some(keys) => keys
-                        .iter()
+                let keys = position(&j).and_then(|p| ayize_lsp::train_key_completions(src, p));
+                let members = || position(&j).and_then(|p| library::members(src, p));
+                let items: Vec<String> = if let Some(keys) = keys {
+                    keys.iter()
                         .map(|k| format!("{{\"label\":{},\"kind\":5,\"insertText\":{}}}", qs(k), qs(&format!("{k}: "))))
-                        .collect(),
-                    None => ayize_lsp::completions(src).iter().map(|l| format!("{{\"label\":{}}}", qs(l))).collect(),
+                        .collect()
+                } else if let Some(members) = members() {
+                    members.iter().map(item_json).collect()
+                } else {
+                    ayize_lsp::completions(src).iter().map(|l| format!("{{\"label\":{}}}", qs(l))).collect()
                 };
                 respond(
                     id,
                     &format!("{{\"isIncomplete\":false,\"items\":[{}]}}", items.join(",")),
                 );
+            }
+            "textDocument/hover" | "textDocument/signatureHelp" => {
+                let uri = j.path(&["params", "textDocument", "uri"]).and_then(J::as_str).unwrap_or("");
+                let src = docs.get(uri).map(String::as_str).unwrap_or("");
+                let json = position(&j).and_then(|p| match method {
+                    "textDocument/hover" => library::hover(src, p)
+                        .map(|t| format!("{{\"contents\":{{\"kind\":\"markdown\",\"value\":{}}}}}", qs(&t))),
+                    _ => library::signature_help(src, p).map(|h| help_json(&h)),
+                });
+                respond(id, json.as_deref().unwrap_or("null"));
             }
             "textDocument/codeAction" => {
                 let uri = j
