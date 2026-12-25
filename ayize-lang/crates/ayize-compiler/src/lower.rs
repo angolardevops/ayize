@@ -330,7 +330,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
             }
         }
         Expr::Recv(e) | Expr::Go(e) | Expr::Spawn(e) => free_in_expr(e, bound, out),
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             free_in_expr(model, bound, out);
             for (_, e) in config { free_in_expr(e, bound, out); }
         }
@@ -549,7 +549,7 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
             }
         }
         Expr::Recv(e) | Expr::Go(e) | Expr::Spawn(e) => assigned_names_in_expr(e, out),
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             assigned_names_in_expr(model, out);
             for (_, e) in config { assigned_names_in_expr(e, out); }
         }

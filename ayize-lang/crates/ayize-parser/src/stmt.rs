@@ -497,6 +497,35 @@ impl Parser {
                         )),
                     }
                 } else {
+                    // `const N = 3`, `var x: int = 1`: um nome solto seguido de `nome =` / `nome :`.
+                    // Sem isto, liam-se dois statements (o nome solto e `N = 3`) e, no topo de um
+                    // ficheiro com `main`, a linha era descartada com um aviso que não dizia porquê
+                    // (AEP-0044, B6). Um nome solto nunca faz nada, por isso é sempre erro aqui, numa
+                    // linha ou em duas. A gramática publicada tem a mesma regra.
+                    if let Expr::Ident(word, sp) = &e {
+                        let next_is_decl = matches!(self.toks.get(self.pos), Some((Token::Ident(_), _)))
+                            && matches!(self.toks.get(self.pos + 1), Some((Token::Eq | Token::Colon, _)));
+                        if next_is_decl {
+                            let name = match self.toks.get(self.pos) {
+                                Some((Token::Ident(n), _)) => n.to_string(),
+                                _ => String::new(),
+                            };
+                            let msg = if &**word == "const" {
+                                format!(
+                                    "`const` is not a keyword yet (AEP-0048 proposes it): \
+                                     declare the name with `let {name} = ...`"
+                                )
+                            } else if &**word == "self" {
+                                format!("`self` must be followed by `.` here: `self.{name}`")
+                            } else {
+                                format!(
+                                    "`{word}` is not a keyword, and a name alone is not a statement: \
+                                     to declare `{name}`, write `let {name} = ...`"
+                                )
+                            };
+                            return Err(self.error_at(sp, &msg));
+                        }
+                    }
                     Ok(Stmt::Expr(e))
                 }
             }

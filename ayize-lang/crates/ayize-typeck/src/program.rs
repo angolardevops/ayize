@@ -622,7 +622,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
         Expr::Ident(n, _) => {
             names.insert(n.to_string());
         }
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             collect_names_expr(model, names);
             for (_, e) in config { collect_names_expr(e, names); }
         }
@@ -1079,7 +1079,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
                 collect_assigns(&arm.body, acc);
             }
         }
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             assigns_expr(model, acc);
             for (_, e) in config {
                 assigns_expr(e, acc);

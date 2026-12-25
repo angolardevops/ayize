@@ -7,6 +7,8 @@ pub mod builtin_types;
 pub mod name;
 pub mod num;
 pub mod stdlib;
+pub mod similar;
+pub mod train;
 mod expr;
 mod stmt;
 
@@ -443,6 +445,20 @@ mod tests {
         let p = Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_script().unwrap();
         let main = p.functions.iter().find(|f| f.name == "main").map_or(0, |f| f.body.stmts.len());
         (p.item_order.len(), main)
+    }
+
+    #[test]
+    fn um_nome_dado_duas_vezes_e_erro() {
+        let erro = |s: &str| Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_expr(0).map(|_| ()).unwrap_err();
+        for s in ["train m { epochs: 2, epochs: 9 }", "finetune m { lr: 1, lr: 2 }", "f(epochs: 1, epochs: 2)"] {
+            let e = erro(s);
+            assert!(e.msg.starts_with("E0581") && e.msg.contains("given twice"), "{s}: {}", e.msg);
+            // aponta ao segundo nome, não ao primeiro
+            let nome = &s[e.span.clone()];
+            assert_eq!(e.span.start, s.rfind(nome).unwrap(), "{s}");
+        }
+        // o mesmo nome em blocos ou chamadas diferentes não é repetição
+        pe("f(lr: g(lr: 1), x: train m { lr: 2 })");
     }
 
     #[test]

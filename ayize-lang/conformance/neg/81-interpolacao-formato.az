@@ -1,0 +1,6 @@
+// Um `${...}` é UMA expressão: o que vem depois é erro, não é deitado fora.
+// Antes, `"${x:.2f}"` imprimia `x` por inteiro (AEP-0044, B2).
+fn main() {
+    let x = 3.14159
+    print("${x:.2f}")
+}

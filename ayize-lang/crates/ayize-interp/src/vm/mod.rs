@@ -248,7 +248,6 @@ pub(crate) enum Pack {
 #[derive(Clone, Copy)]
 pub(crate) enum Ai {
     Train,
-    Finetune,
     Infer,
     Embed,
 }
@@ -1473,8 +1472,7 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
             let mut args = args(2, a).into_iter();
             let (Some(model), Some(with)) = (args.next(), args.next()) else { return Err(broken()) };
             let v = match what {
-                Ai::Train => eval::ai_train(&model, with, "train")?,
-                Ai::Finetune => eval::ai_train(&model, with, "finetune")?,
+                Ai::Train => eval::ai_train(&model, with)?,
                 Ai::Infer => eval::ai_infer(&model, with)?,
                 Ai::Embed => eval::ai_embed(&model, with)?,
             };

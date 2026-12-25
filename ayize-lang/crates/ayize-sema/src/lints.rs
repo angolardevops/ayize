@@ -1036,7 +1036,7 @@ pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Field { base, .. } => f(base),
         Expr::Try { expr } => f(expr),
         Expr::Recv(sub) | Expr::Go(sub) | Expr::Spawn(sub) => f(sub),
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             f(model);
             for (_, e) in config { f(e); }
         }
