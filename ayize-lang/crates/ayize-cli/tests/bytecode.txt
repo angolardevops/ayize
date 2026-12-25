@@ -45,7 +45,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut a = "x"
+let mut a: dyn = "x"
 print(a - 1)
 --- output ---
 Traceback (most recent call last):
@@ -56,7 +56,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut a = [1]
+let mut a: dyn = [1]
 print(-a)
 --- output ---
 Traceback (most recent call last):
@@ -67,7 +67,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut a = 3
+let mut a: dyn = 3
 print(!a)
 --- output ---
 Traceback (most recent call last):
@@ -110,7 +110,7 @@ nil
 exit 0
 
 === case ===
-let mut x = 1
+let mut x: dyn = 1
 print(true && x)
 --- output ---
 Traceback (most recent call last):
@@ -121,7 +121,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut x = 1
+let mut x: dyn = 1
 print(x && say(true))
 --- output ---
 say true
@@ -174,7 +174,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut x = [1]
+let mut x: dyn = [1]
 if x < 2 { print(1) }
 --- output ---
 Traceback (most recent call last):
@@ -630,7 +630,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut xs = [1]
+let mut xs: dyn = [1]
 print(xs["a"])
 --- output ---
 Traceback (most recent call last):
@@ -652,7 +652,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut m = {"a": 1}
+let mut m: dyn = {"a": 1}
 print(m[1])
 --- output ---
 Traceback (most recent call last):
@@ -674,7 +674,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut xs = [1, 2, 3]
+let mut xs: dyn = [1, 2, 3]
 xs[0] = "a"
 xs[-1] = 9
 xs[1] += 5
@@ -764,7 +764,7 @@ nil
 exit 0
 
 === case ===
-let mut k = 1
+let mut k: dyn = 1
 print({"a": say(1), k: say(2)})
 --- output ---
 say 1
@@ -807,7 +807,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut xs = [1, 2, 3]
+let mut xs: dyn = [1, 2, 3]
 print(xs[0..2])
 --- output ---
 Traceback (most recent call last):
@@ -885,7 +885,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let mut p = P { x: 3, tag: "t" }
+let mut p: dyn = P { x: 3, tag: "t" }
 p.x = "s"
 --- output ---
 Traceback (most recent call last):
@@ -1334,7 +1334,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let f = fn(x) => x
+let f: dyn = fn(x) => x
 print(f(1, 2))
 --- output ---
 Traceback (most recent call last):
@@ -1838,7 +1838,7 @@ Traceback (most recent call last):
 exit 1
 
 === case ===
-let f = fn(a, b) => [a, b]
+let f: dyn = fn(a, b) => [a, b]
 print(f(b: 1, a: 2), f(1, b: 3))
 print(f(a: 1))
 --- output ---
