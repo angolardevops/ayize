@@ -2410,7 +2410,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The instants <code>task.spawn</code> and <code>task.end</code> mark the start and the end of tasks, with the error of the ones that failed. To mark parts of your own program, use <a href="#trace-mod"><code>trace.span</code></a>. The trace keeps the first 524,288 events and says how many were left out. It cannot be combined with <code>--jit</code>. A <code>task.guard</code> marks an error that it contained.</p>
 </section>
 
-<section class="page" id="pkgs" data-src="decb3f5356487250">
+<section class="page" id="pkgs" data-src="232c857891b24cce">
 <p class="eyebrow">Tools</p>
 <h1>Packages</h1>
 <p class="lead">A dependency is a git repository, pinned by the commit and by the hash of its content.</p>
@@ -2419,6 +2419,9 @@ task B:             reads 10                writes 11</code></pre>
 <p>The <code>tag</code> is a <strong>minimum</strong> version. If several packages ask for the same one, the highest of the versions asked for is used, never one that nobody asked for. Different majors are incompatible and give an error, with the path to each request; in <code>0.x</code>, so does a different minor. <code>ayize update</code> raises the minimums in <code>Ayize.toml</code>:</p>
 <pre data-n="2"></pre>
 <p>On every resolution the checksum is computed again; if the cache or a copy in <code>vendor/</code> changed after the lock, <code>run</code> refuses with <code>checksum mismatch for dependency …</code>. After <code>ayize vendor</code>, with the lock present, dependencies are resolved from the copies without calling <code>git</code>.</p>
+<p>Two flags make this a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from <code>vendor/</code> and from the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In a CI, use <code>--locked</code>:</p>
+<pre data-n="3"></pre>
+<p>Neither of them stops your program from using the network.</p>
 <p><strong>Limits today.</strong></p>
 <ul>
 <li>ayize does not ship with an embedded git: resolving (<code>add</code>, <code>update</code>, or a lock on a machine with neither a cache nor <code>vendor/</code>) needs the <code>git</code> command on the <code>PATH</code>.</li>
