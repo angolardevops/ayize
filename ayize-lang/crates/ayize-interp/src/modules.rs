@@ -43,23 +43,6 @@ pub fn removed_module(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Devolve o catálogo `(módulo, [funções])` da stdlib, ordenado, para gerar a
-/// referência da API (`ayize doc`). Lê as funções de topo de cada `Value::Module`.
-pub fn module_catalog() -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
-    for &name in MODULE_NAMES {
-        if let Some(Value::Module { items, .. }) = load_module(name) {
-            // As constantes de texto (os tipos `ffi.i32`, …) não são funções.
-            let mut fns: Vec<String> =
-                items.iter().filter(|(_, v)| !matches!(v, Value::Str(_))).map(|(k, _)| k.clone()).collect();
-            fns.sort();
-            out.push((name.to_string(), fns));
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
 /// Se `name` é um módulo da stdlib deste binário (o `load_module` devolve-o). A resposta
 /// fica guardada por nome: as tarefas `spawn` perguntam-no a cada import, e construir o
@@ -2277,7 +2260,7 @@ fn rng_method(
             }
             _ => Err(crate::codes::err(Code::E0533, "choice expects a list")),
         },
-        _ => Err(format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)")),
+        _ => Err(crate::codes::err(Code::E0542, format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)"))),
     }
 }
 
@@ -8663,7 +8646,7 @@ fn call_gen(gen: &Value, seed: u64) -> Result<Value, String> {
 }
 
 fn gen_method(g: &AyizeGen, method: &str, args: &[Value]) -> Result<Value, String> {
-    if method != "generate" { return Err(crate::codes::err(Code::E0542, "Gen has no method `{method}` (use via fuzz.run)")); }
+    if method != "generate" { return Err(crate::codes::err(Code::E0542, format!("Gen has no method `{method}` (use via fuzz.run)"))); }
     let seed = match args.first() { Some(Value::Int(n)) => *n as u64, _ => 42 };
     let mut rng = ayize_stdlib::testkit::FuzzRng::new(seed);
     match g.kind {
@@ -8748,6 +8731,7 @@ fn gen_tuple2(args: &[Value]) -> Result<Value, String> {
 // ── E2E ───────────────────────────────────────────────────────────────────────
 
 struct AyizeProcess {
+    started: std::time::Instant,
     child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
 }
 
@@ -8790,7 +8774,7 @@ fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
     proc.args(&args_v).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     for (k, v) in &env { proc.env(k, v); }
     let child = proc.spawn().map_err(|e| crate::codes::err(Code::E0536, format!("e2e.spawn: {e}")))?;
-    let handle = AyizeProcess { child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
+    let handle = AyizeProcess { started: std::time::Instant::now(), child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
     Ok(obj("ProcessHandle", handle))
 }
 
@@ -8809,6 +8793,7 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
                         ("stdout",    Value::Str(Rc::new(String::new()))), // stdout lido fora
                         ("stderr",    Value::Str(Rc::new(String::new()))),
                         ("exit_code", Value::Int(status.code().unwrap_or(-1) as i64)),
+                        ("duration_ms", Value::Int(p.started.elapsed().as_millis() as i64)),
                         ("ok",        Value::Bool(status.success())),
                     ])),
                     Err(e) => Err(crate::codes::err(Code::E0536, format!("wait failed: {e}"))),

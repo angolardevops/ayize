@@ -2,7 +2,10 @@
 use crate::codes::{err, Code};
 
 pub mod codes;
+pub(crate) mod named;
 pub(crate) mod num;
+#[cfg(debug_assertions)]
+pub(crate) mod sigcheck;
 mod arity;
 pub mod bytes;
 pub mod conc;
@@ -25,6 +28,7 @@ pub mod queue;
 mod ready;
 pub mod sched;
 pub(crate) mod stats;
+mod turn;
 pub mod trace;
 pub mod task_ctx;
 mod testrun;
