@@ -42,7 +42,7 @@ Err([E0534] classifier.train: `data`: example 0: token id 9 is out of vocabulary
   traceback (most recent call last):
     main (line 31)
     <lambda> (line 31))
-Err([E0534] classifier: example 0 has 9 tokens, but the model sees at most block_size = 8: shorten it, or build the model with a larger block_size
+Err([E0534] classifier finetune: example 0 has 9 tokens, but the model sees at most block_size = 8: shorten it, or build the model with a larger block_size
   traceback (most recent call last):
     main (line 32)
     <lambda> (line 32))

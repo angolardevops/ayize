@@ -968,7 +968,10 @@ Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`
 | `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors* (load aceita F64/F32/F16/BF16 — modelos HF reais) |
 
 **`Classifier`** — `finetune(examples: list[(list[int], int)], steps, lr) -> Result<map>`
-(→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`.
+(→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`. Cada exemplo de treino
+(`finetune` ou `train`) tem de ter `1..=block_size` ids, todos no vocabulário, e um rótulo em
+`0..num_classes`; um que não cumpre é erro E0534, que diz qual é e porquê. O `predict` aceita
+uma sequência mais longa e vê os seus últimos `block_size` ids.
 
 ### `llama`
 Arquitetura **moderna** (Llama/Mistral): **RMSNorm + RoPE + SwiGLU**, sem embeddings

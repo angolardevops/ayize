@@ -1137,9 +1137,12 @@ impl Classifier {
 /// Finetune supervisionado de classificação. Cada exemplo é `(ids, rótulo)`.
 /// Devolve (loss_inicial, loss_final, exatidão no conjunto de treino).
 ///
-/// Os exemplos validam-se antes do primeiro passo: um rótulo fora de `0..num_classes`, um id fora
-/// do vocabulário ou uma sequência maior do que o `block_size` rebentavam no `forward` ou na loss
-/// e chegavam ao `.az` como E0500. Um `Err` (E0534) deixa os pesos intactos.
+/// Cada exemplo tem de caber no contexto do modelo (`1..=block_size` ids), com os ids no
+/// vocabulário e o rótulo em `0..num_classes`. Antes, um exemplo fora disto rebentava no
+/// `forward` ou na perda e chegava ao `.az` como E0500, «erro interno». O `predict` vê os
+/// últimos `block_size` ids de uma sequência longa, mas o treino não corta: um exemplo
+/// recortado em silêncio treinaria com dados que o utilizador não escolheu, por isso é `Err`
+/// (E0534) a dizer qual exemplo e porquê, antes do primeiro passo.
 pub fn finetune_classifier(
     clf: &Classifier,
     examples: &[(Vec<usize>, usize)],
@@ -1147,7 +1150,7 @@ pub fn finetune_classifier(
     lr: f64,
 ) -> Result<(f64, f64, f64), String> {
     let (m, data) = (Learner::Classifier(clf), Examples::Labels(examples.to_vec()));
-    m.check_data(&data, "classifier")?;
+    m.check_data(&data, "classifier finetune")?;
     let (first, last) = m.run(&data, steps, lr, DEFAULT_SEED);
     let right = examples.iter().filter(|(ids, label)| clf.predict(ids) == *label).count();
     Ok((first, last, right as f64 / examples.len() as f64))
@@ -1426,6 +1429,26 @@ mod tests {
     }
 
     #[test]
+    fn finetune_classifier_recusa_um_exemplo_invalido() {
+        // Antes: pânico no forward ou na perda (E0500 no `.az`). Agora: Err E0534 a dizer qual
+        // exemplo e porquê, antes do primeiro passo — os pesos ficam intactos.
+        let mut rng = Rng::new(3);
+        let clf = Classifier::new(16, 16, 4, 32, 2, 2, &mut rng);
+        let antes = clf.body_features_for_test(&[1, 2]);
+        let ok = (vec![1, 2], 0usize);
+        let erro = |ex: (Vec<usize>, usize)| finetune_classifier(&clf, &[ok.clone(), ex], 2, 0.01).unwrap_err();
+        let e = erro((vec![1, 2, 3, 4, 5], 1));
+        assert!(e.starts_with("E0534") && e.contains("example 1 has 5 tokens") && e.contains("block_size = 4"), "{e}");
+        assert!(erro((vec![1, 16], 1)).contains("token id 16 is out of vocabulary"));
+        let e = erro((vec![1, 2], 2));
+        assert!(e.contains("label 2 is out of range") && e.contains("num_classes = 2"), "{e}");
+        assert!(erro((vec![], 1)).contains("must not be empty"));
+        assert_eq!(antes, clf.body_features_for_test(&[1, 2]), "um Err não pode ter treinado");
+        // no limite (block_size ids) treina
+        assert!(finetune_classifier(&clf, &[(vec![1, 2, 3, 4], 1)], 2, 0.01).is_ok());
+    }
+
+    #[test]
     fn finetune_classifier_aprende_a_separar_classes() {
         // Passo 8: duas classes distinguidas pelo 1º token. O classificador finetuna
         // a representação do último token e atinge 100% de exatidão.
@@ -1462,27 +1485,6 @@ mod tests {
         assert_eq!(antes, gpt.features(&[1, 2]), "um Err não pode ter treinado");
         // no limite (9 = block_size + 1) treina
         assert!(finetune_instruction(&gpt, &[(vec![1, 2, 3, 4], vec![5, 6, 7, 8, 9])], 2, 0.01).is_ok());
-    }
-
-    #[test]
-    fn finetune_classifier_recusa_exemplos_invalidos() {
-        // Antes: pânico (E0500 no `.az`). Agora: Err E0534 antes do primeiro passo.
-        let mut rng = Rng::new(5);
-        let clf = Classifier::new(4, 8, 3, 16, 2, 2, &mut rng);
-        let pesos = || clf.params().iter().map(|p| p.value().data).collect::<Vec<_>>();
-        let antes = pesos();
-        let ok = (vec![0, 1], 0);
-        for (mau, frag) in [
-            ((vec![0, 1], 2), "example 1: label 2 is out of range"),
-            ((vec![0, 9], 1), "example 1: token id 9 is out of vocabulary"),
-            ((vec![0, 1, 2, 3], 1), "example 1 has 4 tokens"),
-        ] {
-            let e = finetune_classifier(&clf, &[ok.clone(), mau], 2, 0.01).unwrap_err();
-            assert!(e.starts_with("E0534") && e.contains(frag), "{e}");
-        }
-        assert_eq!(antes, pesos(), "um Err não pode ter treinado");
-        // nos limites (block_size tokens, último rótulo) treina
-        assert!(finetune_classifier(&clf, &[(vec![0, 1, 2], 1)], 2, 0.01).is_ok());
     }
 
     #[test]

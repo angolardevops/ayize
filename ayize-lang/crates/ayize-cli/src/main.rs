@@ -97,7 +97,8 @@ enum Cmd {
     },
     /// Migra `type` de registo (deprecado, W0021) para `struct` + `impl`, preservando
     /// os spans (reescrita textual, não reimpressão), e as formas que devolvem listas de
-    /// bytes (W0028) para `bytes`. Com `--check`, só mostra o diff.
+    /// bytes (W0028) para `bytes`. Troca `finetune m { ... }` por `train m { ... }` (W0030).
+    /// Com `--check`, só mostra o diff.
     Fix {
         ficheiro: Option<String>,
         /// Não escreve: mostra o diff do que seria reescrito (dry-run).

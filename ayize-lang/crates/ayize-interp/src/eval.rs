@@ -1110,8 +1110,8 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
 /// Ordem TOTAL para `sort`/`sort_by`/`sort_desc`: `NaN` vai SEMPRE para o fim (em
 /// ambos os sentidos, como o `na_position="last"` do pandas). Antes, um `NaN` dava
 /// `Equal` contra tudo — uma relação não-transitiva que deixava a lista meio-ordenada
-/// conforme a posição do `NaN` (auditoria 2026-12). Pares não comparáveis (tipos
-/// mistos em `sort_by`) continuam `Equal` (o sort é estável: mantêm a ordem).
+/// conforme a posição do `NaN` (auditoria 2026-12). Pares não comparáveis dariam `Equal`
+/// e deixariam a lista por ordenar em silêncio: quem chama recusa-os antes, com [`sortable`].
 fn sort_cmp(a: &Value, b: &Value, desc: bool) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let is_nan = |v: &Value| matches!(v, Value::Float(f) if f.is_nan());
@@ -1124,6 +1124,14 @@ fn sort_cmp(a: &Value, b: &Value, desc: bool) -> std::cmp::Ordering {
             if desc { o.reverse() } else { o }
         }
     }
+}
+
+/// `true` se [`cmp_values`] ordena todos estes valores entre si: só números, só strings ou só
+/// bytes. É a condição de `sort` e `sort_desc` (nos elementos) e de `sort_by` (nas chaves).
+fn sortable<'a>(vals: impl Iterator<Item = &'a Value> + Clone) -> bool {
+    vals.clone().all(|v| matches!(v, Value::Int(_) | Value::Float(_)))
+        || vals.clone().all(|v| matches!(v, Value::Str(_)))
+        || vals.clone().all(|v| matches!(v, Value::Bytes(_)))
 }
 
 /// Métodos built-in de lista: `push`/`pop`/`contains`/`get`/`sort`/`reverse`/… (E0542 se
@@ -1229,16 +1237,14 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             items.reverse();
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
-        // `sort()` → nova lista ordenada (lista toda de números, de strings ou de bytes).
-        "sort" => {
+        // `sort()` → nova lista ordenada (lista toda de números, de strings ou de bytes);
+        // `sort_desc()` → o mesmo, por ordem decrescente.
+        "sort" | "sort_desc" => {
             let mut items: Vec<Value> = xs.borrow().clone();
-            let all_num = items.iter().all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
-            let all_str = items.iter().all(|v| matches!(v, Value::Str(_)));
-            let all_bytes = items.iter().all(|v| matches!(v, Value::Bytes(_)));
-            if !all_num && !all_str && !all_bytes {
-                return Err(rt(Code::E0546, "`sort` needs a list of all-numbers, all-strings or all-bytes"));
+            if !sortable(items.iter()) {
+                return Err(rt(Code::E0546, format!("`{name}` needs a list of all-numbers, all-strings or all-bytes")));
             }
-            items.sort_by(|a, b| sort_cmp(a, b, false));
+            items.sort_by(|a, b| sort_cmp(a, b, name == "sort_desc"));
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
         // `index_of(v)` → índice da 1ª ocorrência, ou -1 se não existir.
@@ -1388,7 +1394,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             Ok(Value::Int(xs.borrow().iter().filter(|x| *x == v).count() as i64))
         }
         "is_empty" => Ok(Value::Bool(xs.borrow().is_empty())),
-        // `sort_by(f)` → ordena pela chave `f(x)`; `sort_desc()` → ordem decrescente.
+        // `sort_by(f)` → ordena pela chave `f(x)`; as chaves têm de se comparar entre si.
         "sort_by" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`sort_by` needs a key function"))?;
             let mut keyed: Vec<(Value, Value)> = Vec::new();
@@ -1397,13 +1403,11 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 let k = call(f.clone(), vec![x.clone()])?;
                 keyed.push((k, x));
             }
+            if !sortable(keyed.iter().map(|(k, _)| k)) {
+                return Err(rt(Code::E0546, "`sort_by` needs a key function that returns all-numbers, all-strings or all-bytes"));
+            }
             keyed.sort_by(|a, b| sort_cmp(&a.0, &b.0, false));
             Ok(Value::List(Rc::new(RefCell::new(keyed.into_iter().map(|(_, x)| x).collect()))))
-        }
-        "sort_desc" => {
-            let mut items: Vec<Value> = xs.borrow().clone();
-            items.sort_by(|a, b| sort_cmp(a, b, true));
-            Ok(Value::List(Rc::new(RefCell::new(items))))
         }
         // `unique()` → remove duplicados preservando a ordem.
         "unique" => {
