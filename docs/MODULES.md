@@ -632,7 +632,7 @@ Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
 | Função | Descrição |
 |---|---|
 | `json.parse(text) -> Result<any>` | JSON → nil/bool/int/float/string/list/map |
-| `json.to_string(v) -> string` | serializa compacto; um valor não serializável (uma função) é `E0535` |
+| `json.to_string(v) -> string` | serializa compacto; um valor não serializável (uma função, um infinito ou `NaN`) é `E0535` |
 | `json.jq(v, indent?: int = 2) -> string` | *pretty-print* com indentação |
 | `json.repair(s: string) -> Result<string>` | repara JSON quase-válido de um LLM (*code fences*, prosa, vírgulas finais) → JSON canónico |
 

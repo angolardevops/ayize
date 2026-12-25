@@ -1,0 +1,10 @@
+[E0535] inf cannot be serialized to JSON, which has no infinity or NaN
+[E0535] -inf cannot be serialized to JSON, which has no infinity or NaN
+[E0535] NaN cannot be serialized to JSON, which has no infinity or NaN
+[E0535] NaN cannot be serialized to JSON, which has no infinity or NaN
+[E0535] inf cannot be serialized to JSON, which has no infinity or NaN
+{"a":null,"b":1.5}
+a = inf
+b = nan
+a: -.inf
+b: .nan

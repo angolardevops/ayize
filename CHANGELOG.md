@@ -5,6 +5,11 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Stdlib — JSON sem perdas em silêncio (AEP-0061)
+
+- **Quebra:** `json.to_string`, `json.jq` e o `body` de uma resposta HTTP recusam um infinito ou `NaN` com
+  `E0535`. Antes escreviam `null`. Quem quer `null` põe `nil` no valor.
+
 ### Diagnósticos — módulos importados (AEP-0061)
 
 - Um erro de sintaxe num módulo importado mostra o ficheiro e a linha do módulo e o `import` que o pediu, em

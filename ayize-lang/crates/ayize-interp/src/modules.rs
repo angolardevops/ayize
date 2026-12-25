@@ -2358,6 +2358,26 @@ pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
     value_to_json_guarded(v, &mut Vec::new())
 }
 
+/// Como [`value_to_json`], para escrever texto JSON: o JSON não tem infinito nem NaN, e um
+/// `null` no lugar deles perdia o valor sem ninguém dar por isso. O TOML e o YAML, que partem
+/// da mesma árvore, têm-nos.
+pub(crate) fn value_to_json_text(v: &Value) -> Result<Json, String> {
+    fn check(j: &Json) -> Result<(), String> {
+        match j {
+            Json::Num(n) if !n.is_finite() => Err(crate::codes::err(
+                Code::E0535,
+                format!("{} cannot be serialized to JSON, which has no infinity or NaN", crate::value::display(&Value::Float(*n))),
+            )),
+            Json::Array(xs) => xs.iter().try_for_each(check),
+            Json::Object(kv) => kv.iter().try_for_each(|(_, x)| check(x)),
+            _ => Ok(()),
+        }
+    }
+    let j = value_to_json(v)?;
+    check(&j)?;
+    Ok(j)
+}
+
 /// `seen`: os contentores que estão a ser convertidos, de fora para dentro.
 fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, String> {
     let container = match v {
@@ -2929,7 +2949,7 @@ fn ds_shard(args: &[Value]) -> Result<Value, String> {
 }
 
 fn json_to_string(args: &[Value]) -> Result<Value, String> {
-    let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a value"))?)?;
+    let j = value_to_json_text(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a value"))?)?;
     Ok(Value::Str(Rc::new(ayize_stdlib::json::to_string(&j))))
 }
 
@@ -3020,7 +3040,7 @@ fn json_repair(args: &[Value]) -> Result<Value, String> {
 }
 
 fn json_jq(args: &[Value]) -> Result<Value, String> {
-    let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "jq expects a value"))?)?;
+    let j = value_to_json_text(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "jq expects a value"))?)?;
     let indent = match args.get(1) {
         Some(Value::Int(n)) if *n >= 0 => *n as usize,
         None => 2,

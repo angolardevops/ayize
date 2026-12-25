@@ -320,7 +320,7 @@ Funções nativas, I/O e formatos:
 | `E0531` | tipo de argumento errado a uma função nativa | passa o tipo esperado |
 | `E0533` | falta um argumento a uma função nativa (aridade) | fornece todos os argumentos |
 | `E0534` | argumento fora do intervalo/domínio válido | usa um valor no domínio |
-| `E0535` | valor não serializável para JSON | remove o valor não-serializável |
+| `E0535` | valor não serializável para JSON (uma função, bytes, um infinito ou `NaN`) | remove-o ou converte-o; usa `nil` para escrever `null` |
 | `E0536` | erro de leitura/escrita de ficheiro (I/O) | confirma caminho/permissões |
 | `E0537` | erro de transporte distribuído/rede (connect/bind/accept/timeout) | confirma que o rank 0 está a escutar, a porta livre, e os peers acessíveis |
 | `E0538` | erro de serving / KV-cache paginado (vLLM): sem blocos, sequência inválida, dimensão errada | aumenta `num_blocks`, confirma o `seq_id`/`head_dim` |

@@ -4469,7 +4469,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code>, e um infinito ou <code>NaN</code> também</td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -4478,6 +4478,10 @@ fn main() {
 última</strong>, como no <code>encoding/json</code> do Go e no serde_json (<code>{"role": "admin",
 "role": "user"}</code> dá <code>role = "user"</code>). <code>json.to_string</code> escapa todos os
 caracteres de controlo e U+2028/U+2029.</p>
+<p class="note">O JSON não tem infinito nem <code>NaN</code>. <code>json.to_string</code>,
+<code>json.jq</code> e o <code>body</code> de uma resposta HTTP recusam-nos com <code>E0535</code>, em vez
+de escreverem <code>null</code>. Se é <code>null</code> que queres, põe <code>nil</code> no valor.
+<a href="#yaml">YAML e TOML</a> têm os dois e escrevem-nos.</p>
 <pre><code>import json
 fn main() {
     let d = json.parse("{\"n\": 1}")?
