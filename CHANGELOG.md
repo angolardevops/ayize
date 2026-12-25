@@ -9,6 +9,10 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 - Com `AYIZE_SCHED=green`, a `main` também é uma corrotina: trocar mensagens entre ela e uma tarefa deixa de
   acordar uma thread do sistema (100 000 mensagens sem buffer: 494 → 55 ms de CPU).
+- Escolher a próxima tarefa já não depende de quantas estão paradas. A ordem é a mesma. 100 000 mensagens com
+  2 000 tarefas paradas, em `green`: 374 → 50 ms de CPU. Com poucas tarefas, cada troca custa 5 a 8 % mais.
+- Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
+- Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
 
 ### Language — ajuste fino no `train` (AEP-0053)
 
