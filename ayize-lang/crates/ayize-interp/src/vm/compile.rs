@@ -5,11 +5,15 @@
 
 use super::{Ai, Bop, Code, Pack, Pad, Select, Site, I};
 use crate::codes::Code as Err_;
+use crate::env::Env;
 use crate::eval;
+use crate::num;
+use crate::typing::Check;
 use crate::value::{Closure, Value};
 use ayize_lexer::Span;
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
 use ayize_parser::name::Name;
+use ayize_parser::num::{keeps_type, untyped, NumKind};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -38,6 +42,8 @@ struct Local {
     home: Home,
     /// Só guarda números, booleanos ou `nil`: não há nada para largar no fim do bloco.
     plain: bool,
+    /// O tipo, se se souber: é a ele que um literal se adapta.
+    ty: Option<Check>,
 }
 
 /// Um bloco aberto.
@@ -96,12 +102,19 @@ struct Gen {
     debug: bool,
     /// Usa saltos longos.
     long: bool,
+    /// O escopo da função, para achar a assinatura do que ela chama.
+    env: Env,
+    /// O tipo do retorno, se tiver números de tamanho fixo.
+    ret: Option<Check>,
+    /// O tipo que se espera da expressão que o próximo [`Gen::value`] vai avaliar.
+    want: Option<Check>,
 }
 
 /// Se `e` é um literal que se pode copiar de um modelo.
 fn literal(e: &Expr) -> Option<Value> {
     Some(match e {
         Expr::Int(n) => Value::Int(*n),
+        Expr::Big(n) => Value::Num(NumKind::U64, *n),
         Expr::Float(f) => Value::Float(*f),
         Expr::Bool(b) => Value::Bool(*b),
         Expr::Nil => Value::Nil,
@@ -163,6 +176,9 @@ fn generate(f: &Closure, top: bool, long: bool) -> R<Code> {
         top,
         debug: crate::debug::enabled(),
         long,
+        env: f.env.clone(),
+        ret: f.sig.as_ref().and_then(|s| s.ret.clone()).filter(Check::has_num),
+        want: None,
     };
     g.c.top = top;
     g.c.places.push((0, 0..0));
@@ -187,6 +203,8 @@ fn generate(f: &Closure, top: bool, long: bool) -> R<Code> {
     }
     for (i, p) in f.params.iter().enumerate() {
         g.own(*p, idx(i)?, false)?;
+        let ty = f.sig.as_ref().and_then(|s| s.params.iter().find(|(n, _)| n == p)).map(|(_, c)| c.clone());
+        g.typed(*p, ty);
     }
     g.stmts(&f.body)?;
     g.emit(I::RetNil)?;
@@ -249,7 +267,7 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
 /// Um numérico, se `me` também o for.
 fn numeric(e: &Expr, me: Name) -> bool {
     match e {
-        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil => true,
+        Expr::Int(_) | Expr::Big(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil => true,
         Expr::Ident(n, _) => *n == me,
         Expr::Binary { op, left, right } => {
             !matches!(op, BinOp::Pipe | BinOp::In | BinOp::MatMul) && numeric(left, me) && numeric(right, me)
@@ -312,8 +330,8 @@ impl Gen {
     }
 
     /// O erro que o programa dá se chegar aqui.
-    fn fail(&mut self, code: Err_, msg: &'static str) -> R<()> {
-        self.c.fails.push((code, msg));
+    fn fail(&mut self, code: Err_, msg: impl Into<std::borrow::Cow<'static, str>>) -> R<()> {
+        self.c.fails.push((code, msg.into()));
         let k = idx(self.c.fails.len() - 1)?;
         self.emit(I::Fail { k }).map(drop)
     }
@@ -329,6 +347,7 @@ impl Gen {
         let same = |k: &Value| match (k, &v) {
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+            (Value::Num(j, a), Value::Num(k, b)) => j == k && a == b,
             _ => false,
         };
         if let Some(i) = self.c.consts.iter().position(same) {
@@ -366,6 +385,10 @@ impl Gen {
         }
     }
 
+    fn local_ty(&self, n: Name) -> Option<Check> {
+        self.locals.iter().rev().find(|l| l.name == n)?.ty.clone().filter(Check::has_num)
+    }
+
     fn is_captured(&self, n: Name) -> bool {
         self.debug || self.captured.contains(n.as_str())
     }
@@ -383,8 +406,135 @@ impl Gen {
         } else {
             Home::Reg(reg)
         };
-        self.locals.push(Local { name, home, plain: plain && matches!(home, Home::Reg(_)) });
+        self.locals.push(Local { name, home, plain: plain && matches!(home, Home::Reg(_)), ty: None });
         Ok(())
+    }
+
+    /// O tipo da variável `name`, acabada de declarar.
+    fn typed(&mut self, name: Name, ty: Option<Check>) {
+        if let Some(l) = self.locals.iter_mut().rev().find(|l| l.name == name) {
+            l.ty = ty;
+        }
+    }
+
+    // ── Os tipos que se sabem ──
+    //
+    // Só servem para um literal tomar o tipo certo (AEP-0043). O que aqui não se souber resolve-se a correr,
+    // com o tipo do outro operando (`Code::lits`); e um valor que não é um literal nunca muda de tipo.
+
+    /// O tipo de `e`, se se souber sem o avaliar.
+    fn ty(&self, e: &Expr) -> Option<Check> {
+        match e {
+            Expr::Big(_) => Some(Check::Num(NumKind::U64)),
+            Expr::Ident(n, _) => self.locals.iter().rev().find(|l| l.name == *n)?.ty.clone(),
+            Expr::Index { base, index } => match (self.ty(base)?, index.as_ref()) {
+                (Check::ListOf(c) | Check::MapOf(c), _) => Some(*c),
+                (Check::TupleOf(cs), Expr::Int(i)) => cs.into_iter().nth(usize::try_from(*i).ok()?),
+                _ => None,
+            },
+            Expr::Field { base, name } => self.field_ty(self.ty(base)?, name),
+            Expr::Unary { op: UnOp::Neg | UnOp::BitNot, expr } => self.ty(expr),
+            Expr::Binary { op: BinOp::Shl | BinOp::Shr | BinOp::Pow, left, .. } => self.ty(left),
+            Expr::Binary { op, left, right } if keeps_type(op) => self.kind(left).or_else(|| self.kind(right)).map(Check::Num),
+            Expr::StructLit { name, .. } => Some(self.struct_ty(name)),
+            Expr::Call { callee, .. } => self.call_ty(callee),
+            _ => None,
+        }
+    }
+
+    /// O tipo de `e`, se for um número de tamanho fixo.
+    fn kind(&self, e: &Expr) -> Option<NumKind> {
+        match self.ty(e) {
+            Some(Check::Num(k)) => Some(k),
+            _ => None,
+        }
+    }
+
+    fn struct_ty(&self, name: &str) -> Check {
+        Check::Struct(std::sync::Arc::from(eval::struct_name(name, &self.env).as_str()))
+    }
+
+    fn field_ty(&self, base: Check, name: &str) -> Option<Check> {
+        let Check::Struct(q) = base else { return None };
+        crate::typing::type_info(&q)?.fields.iter().find(|(f, _)| f == name).map(|(_, c)| c.clone())
+    }
+
+    /// A função que `callee` chama, e se o receptor é o primeiro argumento dela.
+    fn target(&self, callee: &Expr) -> Option<(Value, bool)> {
+        match callee {
+            Expr::Ident(n, _) if self.home(*n).is_none() => Some((crate::env::get(&self.env, *n)?, false)),
+            Expr::Field { base, name } => match (self.target(base), base.as_ref()) {
+                (Some((Value::Module { items, .. }, _)), Expr::Ident(..)) => Some((items.get(name)?.clone(), false)),
+                _ => match self.ty(base)? {
+                    Check::Struct(q) => Some((eval::find_method(&q, name, &self.env)?, true)),
+                    _ => None,
+                },
+            },
+            _ => None,
+        }
+    }
+
+    fn call_ty(&self, callee: &Expr) -> Option<Check> {
+        if let Expr::Field { base, name } = callee {
+            if name.starts_with("wrapping_") {
+                return self.ty(base);
+            }
+            if name == "wrapping" {
+                return num::converts_to(&self.target(base)?.0);
+            }
+        }
+        match self.target(callee)?.0 {
+            Value::Closure(f) => f.sig.as_ref()?.ret.clone(),
+            f => num::converts_to(&f),
+        }
+    }
+
+    /// O tipo que cada argumento de `callee(args)` tem de ter. `skip`: quantos já lá estão (`x |> f(args)`).
+    fn arg_types(&self, callee: &Expr, args: &[CallArg], skip: usize) -> Vec<Option<Check>> {
+        let none = || vec![None; args.len()];
+        if !args.iter().any(|a| adapts(a.expr())) {
+            return none();
+        }
+        if let Expr::Field { base, name } = callee {
+            let elem = match (self.ty(base), name.as_str(), args.len()) {
+                (Some(Check::ListOf(c)), "push", 1) | (Some(Check::SetOf(c)), "add" | "contains" | "remove", 1) => Some(*c),
+                (Some(c @ Check::Num(_)), _, 1) if name.starts_with("wrapping_") => Some(c),
+                _ => None,
+            };
+            if elem.is_some() {
+                return vec![elem];
+            }
+        }
+        let Some((Value::Closure(f), method)) = self.target(callee) else { return none() };
+        let Some(sig) = &f.sig else { return none() };
+        let first = skip + usize::from(method);
+        args.iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let named = |n: &str| sig.params.iter().find(|(p, _)| p.as_str() == n).map(|(_, c)| c.clone());
+                match a {
+                    CallArg::Positional(_) => named(f.params.get(i + first)?.as_str()),
+                    CallArg::Named(n, _) => named(n),
+                }
+            })
+            .collect()
+    }
+
+    /// O literal `e`, com o tipo de `other`, se se souber qual é e ele couber.
+    fn adapted(&self, e: &Expr, other: &Expr) -> Option<Value> {
+        let v = literal(e)?;
+        if !untyped(e) {
+            return None;
+        }
+        num::literal(&v, self.kind(other)?)?.ok()
+    }
+
+    /// Os lados da próxima instrução que são literais, para ela os adaptar se for preciso.
+    fn mark(&mut self, left: Option<&Expr>, right: &Expr) {
+        let sides = u8::from(left.is_some_and(untyped)) | u8::from(untyped(right)) << 1;
+        if sides == 1 || sides == 2 {
+            self.c.lits.push((self.here(), sides));
+        }
     }
 
     fn is_tainted(&self, n: Name) -> bool {
@@ -441,13 +591,13 @@ impl Gen {
     /// Se o valor de `e` é de certeza um número, um booleano ou `nil`.
     fn plain(&self, e: &Expr) -> bool {
         match e {
-            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil => true,
+            Expr::Int(_) | Expr::Big(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil => true,
             Expr::Ident(n, _) => self.locals.iter().rev().find(|l| l.name == *n).is_some_and(|l| l.plain),
             Expr::Unary { op: UnOp::Not, .. } => true,
             Expr::Unary { expr, .. } => self.plain(expr),
             Expr::Binary { op, left, right } => match op {
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::And | BinOp::Or => true,
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow => self.plain(left) && self.plain(right),
+                op if keeps_type(op) => self.plain(left) && self.plain(right),
                 _ => false,
             },
             _ => false,
@@ -472,6 +622,78 @@ impl Gen {
             self.soil(t);
         }
         Ok(t)
+    }
+
+    /// Como [`Self::reg`], para um operando: um literal toma o tipo de `other`.
+    fn operand(&mut self, op: &BinOp, e: &Expr, other: &Expr, later: &[&Expr]) -> R<u16> {
+        let count = matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Pow);
+        // `x == 300` com um `u8` é falso, e não um erro: decide-se a correr.
+        let equality = matches!(op, BinOp::Eq | BinOp::Ne);
+        if untyped(e) && !count && (!equality || self.adapted(e, other).is_some()) {
+            if let Some(k) = self.kind(other) {
+                let t = self.temp()?;
+                self.fill_as(e, t, Some(&Check::Num(k)))?;
+                return Ok(t);
+            }
+        }
+        self.reg(e, later)
+    }
+
+    /// [`Self::into`], onde se espera um `want`.
+    fn fill_as(&mut self, e: &Expr, d: u16, want: Option<&Check>) -> R<()> {
+        self.want = want.filter(|c| c.has_num()).cloned();
+        self.into(e, d)
+    }
+
+    /// [`Self::reg`], onde se espera um `want`.
+    fn reg_as(&mut self, e: &Expr, want: Option<&Check>) -> R<u16> {
+        if !want.is_some_and(Check::has_num) || !adapts(e) {
+            return self.reg(e, &[]);
+        }
+        let t = self.temp()?;
+        self.fill_as(e, t, want)?;
+        self.soil(t);
+        Ok(t)
+    }
+
+    /// Avalia uma conta onde se espera um `k`, se houver literais nela. Devolve se o fez.
+    fn number(&mut self, e: &Expr, k: NumKind, d: u16) -> R<bool> {
+        if let Some(v) = literal(e).filter(|_| untyped(e)) {
+            match num::literal(&v, k) {
+                Some(Ok(v)) => self.load(v, d)?,
+                Some(Err(_)) => {
+                    let n = num::as_int(&v).unwrap_or_default();
+                    self.fail(Err_::E0521, k.does_not_fit(n))?;
+                }
+                // Um inteiro onde se espera um decimal, ou o contrário: fica o erro de tipos.
+                None => return Ok(false),
+            }
+            return Ok(true);
+        }
+        if !adapts(e) {
+            return Ok(false);
+        }
+        let want = Check::Num(k);
+        match e {
+            Expr::Unary { op: op @ (UnOp::Neg | UnOp::BitNot), expr } => {
+                let a = self.temp()?;
+                self.fill_as(expr, a, Some(&want))?;
+                self.soil(a);
+                self.emit(if *op == UnOp::Neg { I::Unary { neg: true, d, a } } else { I::BitNot { d, a } })?;
+            }
+            Expr::Binary { op, left, right } if keeps_type(op) => {
+                let count = matches!(op, BinOp::Shl | BinOp::Shr) || *op == BinOp::Pow && k.is_int();
+                let a = self.temp()?;
+                self.fill_as(left, a, Some(&want))?;
+                let b = self.temp()?;
+                self.fill_as(right, b, (!count).then_some(&want))?;
+                self.soil(a);
+                self.soil(b);
+                self.emit(Self::arith_rr(op, d, a, b))?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// Avalia `e` para a local `d`, que `e` também pode ler.
@@ -504,7 +726,22 @@ impl Gen {
     }
 
     fn value(&mut self, e: &Expr, d: u16) -> R<()> {
+        let mut want = self.want.take();
+        while let Some(Check::Optional(c)) = want {
+            want = Some(*c);
+        }
+        if let Some(Check::Num(k)) = want {
+            if self.number(e, k, d)? {
+                return Ok(());
+            }
+        }
+        let elem = match &want {
+            Some(Check::ListOf(c) | Check::SetOf(c) | Check::MapOf(c)) => Some(c.as_ref()),
+            _ => None,
+        };
         let i = match e {
+            Expr::Big(n) => return self.load(Value::Num(NumKind::U64, *n), d),
+            Expr::Spelled(_, e) => return self.value(e, d),
             Expr::Int(n) => return self.load(Value::Int(*n), d),
             Expr::Float(f) => return self.load(Value::Float(*f), d),
             Expr::Bool(b) => return self.load(Value::Bool(*b), d),
@@ -535,7 +772,7 @@ impl Gen {
             }
             Expr::Unary { op, expr } => {
                 let a = self.reg(expr, &[])?;
-                I::Unary { neg: matches!(op, UnOp::Neg), d, a }
+                if *op == UnOp::BitNot { I::BitNot { d, a } } else { I::Unary { neg: *op == UnOp::Neg, d, a } }
             }
             Expr::Binary { op: BinOp::Pipe, left, right } => return self.pipe(left, right, d),
             Expr::Binary { op: BinOp::In, left, right } => {
@@ -551,8 +788,8 @@ impl Gen {
                 return self.patch(j);
             }
             Expr::Binary { op, left, right } => {
-                let a = self.reg(left, &[right])?;
-                self.arith(op, d, a, right)?
+                let a = self.operand(op, left, right, &[right])?;
+                self.arith(op, d, a, left, right)?
             }
             Expr::Range { start, end, inclusive } => {
                 let a = self.temp()?;
@@ -581,13 +818,17 @@ impl Gen {
                     I::Index { d, a, b }
                 }
             }
-            Expr::List(xs) if xs.len() > 8 && xs.iter().all(|x| literal(x).is_some()) => {
+            Expr::List(xs) if xs.len() > 8 && xs.iter().all(|x| literal_as(x, elem).is_some()) => {
                 // Uma tabela de números: um modelo que se copia, em vez de um registo por elemento.
-                self.c.consts.push(Value::List(Rc::new(RefCell::new(xs.iter().filter_map(literal).collect()))));
+                self.c.consts.push(Value::List(Rc::new(RefCell::new(xs.iter().filter_map(|x| literal_as(x, elem)).collect()))));
                 I::CopyList { d, k: idx(self.c.consts.len() - 1)? }
             }
             Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) if xs.len() > MAX_WINDOW => {
-                let a = self.gather(xs.iter())?;
+                let wants = |i: usize| match &want {
+                    Some(Check::TupleOf(cs)) => cs.get(i),
+                    _ => elem,
+                };
+                let a = self.gather(xs.iter().enumerate().map(|(i, x)| (x, wants(i))))?;
                 match e {
                     Expr::List(_) => I::Take { d, a },
                     Expr::SetLit(_) => I::Pack { what: Pack::Set, d, a },
@@ -595,20 +836,23 @@ impl Gen {
                 }
             }
             Expr::List(xs) => {
-                let a = self.window(xs)?;
+                let a = self.window(xs, |_| elem)?;
                 I::List { d, a, n: idx(xs.len())? }
             }
             Expr::SetLit(xs) => {
-                let a = self.window(xs)?;
+                let a = self.window(xs, |_| elem)?;
                 I::Set { d, a, n: idx(xs.len())? }
             }
             Expr::Tuple(xs) => {
-                let a = self.window(xs)?;
+                let a = self.window(xs, |i| match &want {
+                    Some(Check::TupleOf(cs)) => cs.get(i),
+                    _ => None,
+                })?;
                 I::Tuple { d, a, n: idx(xs.len())? }
             }
             Expr::Map(xs) => {
                 if xs.len() > MAX_WINDOW / 2 {
-                    let a = self.gather(xs.iter().flat_map(|(k, v)| [k, v]))?;
+                    let a = self.gather(xs.iter().flat_map(|(k, v)| [(k, None), (v, elem)]))?;
                     return self.emit(I::Pack { what: Pack::Map, d, a }).map(drop);
                 }
                 let a = self.next;
@@ -619,15 +863,17 @@ impl Gen {
                         self.emit(I::CheckKey { a: kr })?;
                     }
                     let vr = self.temp()?;
-                    self.into(v, vr)?;
+                    self.fill_as(v, vr, elem)?;
                 }
                 I::Map { d, a, n: idx(xs.len())? }
             }
             Expr::StructLit { name, fields } => {
                 let a = self.next;
-                for (_, e) in fields {
+                let ty = fields.iter().any(|(_, e)| adapts(e)).then(|| self.struct_ty(name));
+                for (f, e) in fields {
                     let t = self.temp()?;
-                    self.into(e, t)?;
+                    let want = ty.clone().and_then(|ty| self.field_ty(ty, f));
+                    self.fill_as(e, t, want.as_ref())?;
                 }
                 self.c.structs.push((name.clone(), fields.iter().map(|(f, _)| f.clone()).collect()));
                 I::Struct { d, a, k: idx(self.c.structs.len() - 1)? }
@@ -671,8 +917,8 @@ impl Gen {
                 let a = self.reg(e, &[])?;
                 I::Recv { d, a }
             }
-            Expr::If { cond, then_block, else_block } => return self.if_value(cond, then_block, else_block.as_ref(), d),
-            Expr::Match { scrutinee, arms } => return self.matches(scrutinee, arms, Some(d)),
+            Expr::If { cond, then_block, else_block } => return self.if_value(cond, then_block, else_block.as_ref(), d, want.as_ref()),
+            Expr::Match { scrutinee, arms } => return self.matches(scrutinee, arms, Some(d), want.as_ref()),
             Expr::Lambda { params, types, body, def } => {
                 let name = def.as_ref().map_or(crate::typing::LAMBDA, |d| d.name.as_str());
                 let sig = types.as_ref().and_then(|t| crate::typing::lambda_sig(name, params, t));
@@ -681,7 +927,7 @@ impl Gen {
                 self.c.sites[usize::from(k)].me = me;
                 I::Lambda { d, k }
             }
-            Expr::ListComp { expr, pattern, iter, cond } => return self.comprehension(expr, pattern, iter, cond.as_deref(), d),
+            Expr::ListComp { expr, pattern, iter, cond } => return self.comprehension((expr, elem), pattern, iter, cond.as_deref(), d),
             Expr::Go(e) => {
                 let k = self.site(eval::GO_NAME, Vec::new().into(), eval::go_body(e), None)?;
                 I::Go { d, k }
@@ -717,13 +963,13 @@ impl Gen {
     }
 
     /// Os elementos de um literal grande, um a um para uma lista. Devolve o registo dela.
-    fn gather<'a>(&mut self, xs: impl Iterator<Item = &'a Expr>) -> R<u16> {
+    fn gather<'a>(&mut self, xs: impl Iterator<Item = (&'a Expr, Option<&'a Check>)>) -> R<u16> {
         let out = self.temp()?;
         self.emit(I::List { d: out, a: out, n: 0 })?;
-        for x in xs {
+        for (x, want) in xs {
             let saved = self.next;
             let t = self.temp()?;
-            self.into(x, t)?;
+            self.fill_as(x, t, want)?;
             self.emit(I::Push { d: out, a: t })?;
             self.next = saved;
         }
@@ -731,23 +977,24 @@ impl Gen {
     }
 
     /// Os elementos de um literal, em registos seguidos.
-    fn window(&mut self, xs: &[Expr]) -> R<u16> {
+    fn window<'a>(&mut self, xs: &[Expr], want: impl Fn(usize) -> Option<&'a Check>) -> R<u16> {
         let a = self.next;
-        for x in xs {
+        for (i, x) in xs.iter().enumerate() {
             let t = self.temp()?;
-            self.into(x, t)?;
+            self.fill_as(x, t, want(i))?;
         }
         Ok(a)
     }
 
-    fn arith(&mut self, op: &BinOp, d: u16, a: u16, right: &Expr) -> R<I> {
+    /// `left` já está em `a`. A instrução que se devolve tem de ser a próxima a escrever-se (ver [`Self::mark`]).
+    fn arith(&mut self, op: &BinOp, d: u16, a: u16, left: &Expr, right: &Expr) -> R<I> {
         let k = match right {
-            Expr::Int(n) => Some(Value::Int(*n)),
-            Expr::Float(f) => Some(Value::Float(*f)),
+            Expr::Int(_) | Expr::Float(_) => self.adapted(right, left).or_else(|| literal(right)),
             _ => None,
         };
         if let (Some(k), BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod) = (k, op) {
             let k = self.konst(k)?;
+            self.mark(Some(left), right);
             return Ok(match op {
                 BinOp::Add => I::AddK { d, a, k },
                 BinOp::Sub => I::SubK { d, a, k },
@@ -756,7 +1003,8 @@ impl Gen {
                 _ => I::ModK { d, a, k },
             });
         }
-        let b = self.reg(right, &[])?;
+        let b = self.operand(op, right, left, &[])?;
+        self.mark(Some(left), right);
         Ok(Self::arith_rr(op, d, a, b))
     }
 
@@ -773,12 +1021,13 @@ impl Gen {
 
     /// Os argumentos, em registos seguidos a partir do próximo. Devolve quantos valores são: os nomeados
     /// juntam-se num só, no fim.
-    fn args(&mut self, args: &[CallArg]) -> R<u8> {
+    /// `types` são os tipos deles (ver [`Self::arg_types`]).
+    fn args(&mut self, args: &[CallArg], types: &[Option<Check>]) -> R<u8> {
         let positional = args.iter().filter(|a| matches!(a, CallArg::Positional(_))).count();
         let first = self.next;
-        for a in args {
+        for (i, a) in args.iter().enumerate() {
             let t = self.temp()?;
-            self.into(a.expr(), t)?;
+            self.fill_as(a.expr(), t, types.get(i).and_then(Option::as_ref))?;
         }
         let mut n = args.len();
         if positional < args.len() {
@@ -811,33 +1060,52 @@ impl Gen {
         let i = match callee {
             Expr::Field { base, name } => {
                 let a = self.temp()?;
+                let types = self.arg_types(callee, args, 0);
                 self.into(base, a)?;
-                let n = self.args(args)?;
+                let n = self.args(args, &types)?;
+                self.mark_args(args, 0);
                 I::Method { n, d, a, k: self.text(name)? }
             }
             Expr::Ident(name, _) if self.home(*name).is_none() => {
                 let a = self.next;
-                let n = self.args(args)?;
+                let types = self.arg_types(callee, args, 0);
+                let n = self.args(args, &types)?;
+                self.mark_args(args, 0);
                 I::CallName { n, d, a, k: self.name(*name)? }
             }
             callee => {
                 let f = self.reg(callee, &args.iter().map(CallArg::expr).collect::<Vec<_>>())?;
                 let a = self.next;
-                let n = self.args(args)?;
+                let n = self.args(args, &[])?;
+                self.mark_args(args, 0);
                 I::Call { n, d, a, f }
             }
         };
         self.emit(i).map(drop)
     }
 
+    /// Os argumentos da próxima chamada que são literais: se a função pedir outro tipo de número, tomam-no.
+    fn mark_args(&mut self, args: &[CallArg], skip: usize) {
+        if args.len() > 64 || args.iter().any(|a| matches!(a, CallArg::Named(..))) {
+            return;
+        }
+        let bits = args.iter().enumerate().filter(|(_, a)| untyped(a.expr())).fold(0u64, |m, (i, _)| m | 1 << (i + skip));
+        if bits != 0 {
+            self.c.lit_args.push((self.here(), bits));
+        }
+    }
+
     /// `left |> f(args)`: o valor da esquerda é o 1.º argumento, e a função avalia-se no fim.
     fn pipe(&mut self, left: &Expr, right: &Expr, d: u16) -> R<()> {
         let a = self.temp()?;
-        self.into(left, a)?;
-        let (callee, n) = match right {
-            Expr::Call { callee, args } => (callee.as_ref(), self.args(args)?),
-            other => (other, 0),
+        let (callee, args) = match right {
+            Expr::Call { callee, args } => (callee.as_ref(), args.as_slice()),
+            other => (other, &[][..]),
         };
+        let first = if adapts(left) { self.arg_types(callee, &[CallArg::Positional(left.clone())], 0).pop().flatten() } else { None };
+        self.fill_as(left, a, first.as_ref())?;
+        let types = self.arg_types(callee, args, 1);
+        let n = self.args(args, &types)?;
         let n = n.checked_add(1).ok_or(TOO_BIG)?;
         // Os argumentos ocupam `n` registos; os que sobram dos nomeados já estão vazios.
         let i = match callee {
@@ -861,16 +1129,16 @@ impl Gen {
                 js
             }
             Expr::Binary { op, left, right } if comparison(op) => {
-                let a = self.reg(left, &[right])?;
+                let a = self.operand(op, left, right, &[right])?;
                 let k = match right.as_ref() {
-                    Expr::Int(n) => Some(Value::Int(*n)),
-                    Expr::Float(f) => Some(Value::Float(*f)),
+                    Expr::Int(_) | Expr::Float(_) => self.adapted(right, left).or_else(|| literal(right)),
                     _ => None,
                 };
                 let to = 0;
                 let i = match k {
                     Some(k) => {
                         let k = self.konst(k)?;
+                        self.mark(Some(left), right);
                         match op {
                             BinOp::Eq => I::JEqK { a, k, to },
                             BinOp::Ne => I::JNeK { a, k, to },
@@ -881,7 +1149,8 @@ impl Gen {
                         }
                     }
                     None => {
-                        let b = self.reg(right, &[])?;
+                        let b = self.operand(op, right, left, &[])?;
+                        self.mark(Some(left), right);
                         match op {
                             BinOp::Eq => I::JEq { a, b, to },
                             BinOp::Ne => I::JNe { a, b, to },
@@ -1067,7 +1336,7 @@ impl Gen {
     }
 
     /// O valor de `b` (o da última expressão) para `d`.
-    fn block_value(&mut self, b: &Block, d: u16) -> R<()> {
+    fn block_value(&mut self, b: &Block, d: u16, want: Option<&Check>) -> R<()> {
         let outer = std::mem::replace(&mut self.in_value, true);
         // Um ciclo de fora não se alcança daqui de dentro.
         let loops = std::mem::take(&mut self.loops);
@@ -1077,11 +1346,11 @@ impl Gen {
             g.stmts(init)?;
             g.at(last.line, &last.span)?;
             match &last.node {
-                Stmt::Expr(e) => g.into(e, d)?,
-                Stmt::If { cond, then_block, else_block } => g.if_value(cond, then_block, else_block.as_ref(), d)?,
-                Stmt::Match { scrutinee, arms } => g.matches(scrutinee, arms, Some(d))?,
+                Stmt::Expr(e) => g.fill_as(e, d, want)?,
+                Stmt::If { cond, then_block, else_block } => g.if_value(cond, then_block, else_block.as_ref(), d, want)?,
+                Stmt::Match { scrutinee, arms } => g.matches(scrutinee, arms, Some(d), want)?,
                 Stmt::IfLet { name, expr, then_block, else_block } => {
-                    g.if_let(*name, expr, then_block, else_block.as_ref(), Some(d))?;
+                    g.if_let(*name, expr, then_block, else_block.as_ref(), Some(d), want)?;
                 }
                 Stmt::Spawn(e) => {
                     let (n, a, k) = g.spawn_target(e)?;
@@ -1103,17 +1372,17 @@ impl Gen {
         r
     }
 
-    fn if_value(&mut self, cond: &Expr, then: &Block, other: Option<&Block>, d: u16) -> R<()> {
+    fn if_value(&mut self, cond: &Expr, then: &Block, other: Option<&Block>, d: u16, want: Option<&Check>) -> R<()> {
         let outer = self.dirty.take();
         let js = self.unless(cond)?;
         let dirty = self.dirty.take();
         self.clear(dirty)?;
-        self.block_value(then, d)?;
+        self.block_value(then, d, want)?;
         let end = self.emit(I::Jmp { to: 0 })?;
         self.patch_all(js)?;
         self.clear(dirty)?;
         match other {
-            Some(b) => self.block_value(b, d)?,
+            Some(b) => self.block_value(b, d, want)?,
             None => self.load(Value::Nil, d)?,
         }
         self.dirty = outer;
@@ -1121,18 +1390,23 @@ impl Gen {
     }
 
     /// Um `if let`, com valor (para `d`) ou sem ele.
-    fn if_let(&mut self, name: Name, e: &Expr, then: &Block, other: Option<&Block>, d: Option<u16>) -> R<()> {
+    fn if_let(&mut self, name: Name, e: &Expr, then: &Block, other: Option<&Block>, d: Option<u16>, want: Option<&Check>) -> R<()> {
         let outer = self.dirty.take();
         let saved = self.next;
         let v = self.temp()?;
+        let ty = match self.ty(e) {
+            Some(Check::Optional(c)) => Some(*c),
+            _ => None,
+        };
         self.into(e, v)?;
         let dirty = self.dirty.take();
         self.clear(dirty)?;
         let j = self.emit(I::JNil { a: v, to: 0 })?;
         self.scoped(&[name], if d.is_some() { &[] } else { then }, |g| {
             g.own(name, v, false)?;
+            g.typed(name, ty);
             match d {
-                Some(d) => g.block_value(then, d),
+                Some(d) => g.block_value(then, d, want),
                 None => g.stmts(then),
             }
         })?;
@@ -1142,7 +1416,7 @@ impl Gen {
         };
         self.patch(j)?;
         match (other, d) {
-            (Some(b), Some(d)) => self.block_value(b, d)?,
+            (Some(b), Some(d)) => self.block_value(b, d, want)?,
             (Some(b), None) => self.block(b)?,
             (None, Some(d)) => self.load(Value::Nil, d)?,
             (None, None) => {}
@@ -1156,7 +1430,7 @@ impl Gen {
     }
 
     /// Um `match`, com valor (para `d`) ou sem ele.
-    fn matches(&mut self, scrutinee: &Expr, arms: &[MatchArm], d: Option<u16>) -> R<()> {
+    fn matches(&mut self, scrutinee: &Expr, arms: &[MatchArm], d: Option<u16>, want: Option<&Check>) -> R<()> {
         let outer = self.dirty.take();
         let saved = self.next;
         let place = self.place;
@@ -1185,7 +1459,7 @@ impl Gen {
                     g.clear(tested)?;
                 }
                 match d {
-                    Some(d) => g.block_value(&arm.body, d),
+                    Some(d) => g.block_value(&arm.body, d, want),
                     // O corpo corre no próprio escopo das ligações.
                     None => g.stmts(&arm.body),
                 }
@@ -1277,22 +1551,31 @@ impl Gen {
         match s {
             Stmt::Let { name, ty, value, .. } => {
                 let plain = self.plain(value);
+                let check = ty.as_ref().and_then(|t| crate::typing::let_check(s, t));
+                let known = match &check {
+                    Some(c) => Some((**c).clone()),
+                    // `let d: dyn = u8(1)`: o tipo do primeiro valor não é o da variável.
+                    None if ty.is_some() => None,
+                    None => self.ty(value),
+                };
                 let (reg, new) = self.declare(*name, plain)?;
+                self.want = check.as_ref().filter(|c| c.has_num()).map(|c| (**c).clone());
                 if new {
                     self.into(value, reg)?;
                 } else {
                     self.assign(value, reg)?;
                 }
-                if let Some(t) = ty {
-                    if let Some(check) = crate::typing::let_check(s, t) {
-                        self.c.lets.push((*name, check));
-                        let k = idx(self.c.lets.len() - 1)?;
-                        self.emit(I::CheckLet { a: reg, k })?;
-                    }
+                if let Some(check) = check {
+                    self.c.lets.push((*name, check));
+                    let k = idx(self.c.lets.len() - 1)?;
+                    self.emit(I::CheckLet { a: reg, k })?;
                 }
                 if new {
                     let plain = plain && !self.is_tainted(*name);
                     self.own(*name, reg, plain)?;
+                }
+                if !(self.top && self.blocks.len() == 1) {
+                    self.typed(*name, known);
                 }
                 // O valor de uma variável de escopo saiu do registo.
                 return Ok(new && self.local(*name).is_some());
@@ -1300,20 +1583,26 @@ impl Gen {
             Stmt::LetPat { pattern, ty, value } => {
                 let check = ty.as_ref().and_then(|t| crate::typing::let_check(s, t));
                 // Os valores ficam em registos seguidos; um nome repetido no bloco passa a ser o novo.
+                let types = match check.as_deref().cloned().or_else(|| self.ty(value)) {
+                    Some(Check::TupleOf(cs)) if pattern.flat().is_some_and(|ns| ns.len() == cs.len()) => {
+                        cs.into_iter().map(Some).collect()
+                    }
+                    _ => vec![None; pattern.names().len()],
+                };
                 let (a, names) = match pattern.flat() {
                     Some(names) if names.len() > 1 => {
                         let a = self.next;
                         for _ in 0..names.len() {
                             self.temp()?;
                         }
-                        self.into(value, a)?;
+                        self.fill_as(value, a, check.as_deref())?;
                         self.check_let(pattern, check, a)?;
                         self.emit(I::Unpack { who_let: true, a, n: idx(names.len())? })?;
                         (a, names)
                     }
                     _ => {
                         let v = self.temp()?;
-                        self.into(value, v)?;
+                        self.fill_as(value, v, check.as_deref())?;
                         self.check_let(pattern, check, v)?;
                         (self.fit(pattern, v)?, pattern.names().into_iter().map(Some).collect())
                     }
@@ -1335,12 +1624,19 @@ impl Gen {
                         _ => self.own(*n, from, false)?,
                     }
                 }
+                if !(self.top && self.blocks.len() == 1) {
+                    names.iter().zip(types).for_each(|(n, ty)| n.iter().for_each(|n| self.typed(*n, ty.clone())));
+                }
                 return Ok(true);
             }
             Stmt::Assign { name, value } => match self.home(*name) {
-                Some(Home::Reg(d)) => self.assign(value, d)?,
+                Some(Home::Reg(d)) => {
+                    self.want = self.local_ty(*name);
+                    self.assign(value, d)?;
+                }
                 Some(Home::Scope(s)) => {
                     let a = self.temp()?;
+                    self.want = self.local_ty(*name);
                     self.into(value, a)?;
                     let k = self.name(*name)?;
                     self.emit(I::SetOwn { a, s, k })?;
@@ -1349,6 +1645,9 @@ impl Gen {
                     let a = self.temp()?;
                     self.into(value, a)?;
                     let k = self.name(*name)?;
+                    if untyped(value) {
+                        self.c.lits.push((self.here(), 1));
+                    }
                     self.emit(I::SetName { a, k })?;
                 }
             },
@@ -1356,7 +1655,8 @@ impl Gen {
             Stmt::SetField { object, field, value } => {
                 let a = self.reg(object, &[value])?;
                 let v = self.temp()?;
-                self.into(value, v)?;
+                let want = self.ty(object).and_then(|t| self.field_ty(t, field));
+                self.fill_as(value, v, want.as_ref())?;
                 let k = self.text(field)?;
                 self.emit(I::SetField { a, k, v })?;
             }
@@ -1364,7 +1664,11 @@ impl Gen {
                 let a = self.reg(base, &[index, value])?;
                 let i = self.reg(index, &[value])?;
                 let v = self.temp()?;
-                self.into(value, v)?;
+                let want = match self.ty(base) {
+                    Some(Check::ListOf(c) | Check::MapOf(c)) => Some(*c),
+                    _ => None,
+                };
+                self.fill_as(value, v, want.as_ref())?;
                 self.emit(I::SetIndex { a, i, v })?;
             }
             Stmt::Expr(e) => {
@@ -1394,7 +1698,8 @@ impl Gen {
                     Some(a) => a,
                     None => return Err("internal: no register for the result"),
                 };
-                self.into(e, a)?;
+                let want = self.ret.clone();
+                self.fill_as(e, a, want.as_ref())?;
                 let dirty = self.dirty.take();
                 self.clear(dirty)?;
                 let guard = self.guard;
@@ -1403,7 +1708,8 @@ impl Gen {
                 self.guard = guard;
             }
             Stmt::Return(Some(e)) => {
-                let mut a = self.reg(e, &[])?;
+                let want = self.ret.clone();
+                let mut a = self.reg_as(e, want.as_ref())?;
                 self.dirty = None; // o `Ret` limpa tudo
                 if self.holds(1) {
                     // O resultado pode ser uma das variáveis que morrem agora.
@@ -1432,9 +1738,9 @@ impl Gen {
                 }
             }
             Stmt::IfLet { name, expr, then_block, else_block } => {
-                self.if_let(*name, expr, then_block, else_block.as_ref(), None)?;
+                self.if_let(*name, expr, then_block, else_block.as_ref(), None, None)?;
             }
-            Stmt::Match { scrutinee, arms } => self.matches(scrutinee, arms, None)?,
+            Stmt::Match { scrutinee, arms } => self.matches(scrutinee, arms, None, None)?,
             Stmt::While { cond, body } => {
                 let top = self.here();
                 let js = self.unless(cond)?;
@@ -1493,14 +1799,14 @@ impl Gen {
             Expr::Ident(name, _) => match self.home(*name) {
                 Some(Home::Reg(d)) => {
                     let a = self.reg(target, &[value])?;
-                    let i = self.arith(op, d, a, value)?;
+                    let i = self.arith(op, d, a, target, value)?;
                     self.emit(i)?;
                 }
                 Some(Home::Scope(s)) => {
                     let k = self.name(*name)?;
                     let a = self.temp()?;
                     self.emit(I::GetOwn { d: a, s, k })?;
-                    let i = self.arith(op, a, a, value)?;
+                    let i = self.arith(op, a, a, target, value)?;
                     self.emit(i)?;
                     self.emit(I::SetOwn { a, s, k })?;
                 }
@@ -1508,7 +1814,7 @@ impl Gen {
                     let k = self.name(*name)?;
                     let a = self.temp()?;
                     self.emit(I::GetName { d: a, k })?;
-                    let i = self.arith(op, a, a, value)?;
+                    let i = self.arith(op, a, a, target, value)?;
                     self.emit(i)?;
                     self.emit(I::SetName { a, k })?;
                 }
@@ -1519,7 +1825,7 @@ impl Gen {
                 let d = self.temp()?;
                 self.temp()?; // o setter, se for uma propriedade
                 self.emit(I::ReadPlace { d, a, k })?;
-                let i = self.arith(op, d, d, value)?;
+                let i = self.arith(op, d, d, target, value)?;
                 self.emit(i)?;
                 self.emit(I::WritePlace { d, a, k })?;
             }
@@ -1529,7 +1835,7 @@ impl Gen {
                 let d = self.temp()?;
                 self.temp()?; // a posição
                 self.emit(I::ReadSlot { d, a, i })?;
-                let op = self.arith(op, d, d, value)?;
+                let op = self.arith(op, d, d, target, value)?;
                 self.emit(op)?;
                 self.emit(I::WriteSlot { d, a, i })?;
             }
@@ -1554,10 +1860,24 @@ impl Gen {
         Ok(l.breaks)
     }
 
+    /// O tipo de cada variável de um `for` sobre `iter`.
+    fn item_types(&self, iter: &Expr, vars: usize) -> Vec<Option<Check>> {
+        match (self.ty(iter), vars) {
+            (Some(Check::ListOf(c) | Check::SetOf(c)), 1) => vec![Some(*c)],
+            (Some(Check::ListOf(c)), _) => match *c {
+                Check::TupleOf(cs) if cs.len() == vars => cs.into_iter().map(Some).collect(),
+                _ => Vec::new(),
+            },
+            (Some(Check::MapOf(c)), 2) => vec![None, Some(*c)],
+            _ => Vec::new(),
+        }
+    }
+
     fn for_loop(&mut self, vars: &[Name], iter: &Expr, body: &Block) -> R<()> {
         // `a` é o contador, `a + 1` o limite ou o iterável, e a seguir vêm as variáveis.
         let a = self.temp()?;
         let state = self.temp()?;
+        let types = self.item_types(iter, vars.len());
         let lazy = if let Expr::Range { start, end, inclusive } = iter {
             self.into(start, a)?;
             self.emit(I::CheckInt { a, role: eval::RANGE_START })?;
@@ -1592,6 +1912,7 @@ impl Gen {
                     for (i, v) in vars.iter().enumerate() {
                         let plain = lazy && one && !g.is_tainted(*v);
                         g.own(*v, from + idx(i)?, plain)?;
+                        g.typed(*v, types.get(i).cloned().flatten());
                     }
                     // O corpo corre no escopo das variáveis (um `let` com o nome de uma substitui-a).
                     g.stmts(body)
@@ -1642,7 +1963,8 @@ impl Gen {
                 return Ok((0, a, 0));
             }
         };
-        let n = self.args(args)?;
+        let types = self.arg_types(&Expr::Ident(*name, 0..0), args, 0);
+        let n = self.args(args, &types)?;
         Ok((n, a, self.text(name.as_str())?))
     }
 
@@ -1690,12 +2012,13 @@ impl Gen {
     }
 
     /// `[expr for var in iter if cond]`. Não cede a vez.
-    fn comprehension(&mut self, expr: &Expr, pattern: &Pattern, iter: &Expr, cond: Option<&Expr>, d: u16) -> R<()> {
+    fn comprehension(&mut self, (expr, want): (&Expr, Option<&Check>), pattern: &Pattern, iter: &Expr, cond: Option<&Expr>, d: u16) -> R<()> {
         let outer = self.dirty.take();
         let out = self.temp()?;
         self.emit(I::List { d: out, a: out, n: 0 })?;
         let a = self.temp()?;
         let state = self.temp()?;
+        let ty = self.item_types(iter, 1).pop().flatten();
         let ints = if let Expr::Range { start, end, inclusive } = iter {
             self.into(start, a)?;
             self.emit(I::CheckInt { a, role: eval::RANGE_START })?;
@@ -1720,6 +2043,7 @@ impl Gen {
                 Pattern::Binding(var) => {
                     let plain = ints && !g.is_tainted(*var);
                     g.own(*var, reg, plain)?;
+                    g.typed(*var, ty);
                 }
                 p => {
                     let first = g.fit(p, reg)?;
@@ -1734,7 +2058,7 @@ impl Gen {
             };
             g.clear(tested)?;
             let t = g.temp()?;
-            g.into(expr, t)?;
+            g.fill_as(expr, t, want)?;
             let dirty = g.dirty.take();
             g.clear(dirty)?;
             g.emit(I::Push { d: out, a: t })?;
@@ -1747,6 +2071,27 @@ impl Gen {
         self.emit(I::Take { d, a: out })?;
         self.dirty = outer;
         Ok(())
+    }
+}
+
+/// Se há em `e` um literal que o contexto possa mudar de tipo.
+fn adapts(e: &Expr) -> bool {
+    match e {
+        Expr::Int(_) | Expr::Float(_) => true,
+        Expr::Unary { op: UnOp::Neg | UnOp::BitNot, expr } => adapts(expr),
+        Expr::Binary { op, left, right } => keeps_type(op) && (adapts(left) || adapts(right)),
+        Expr::List(_) | Expr::SetLit(_) | Expr::Tuple(_) | Expr::Map(_) => true,
+        Expr::ListComp { .. } | Expr::If { .. } | Expr::Match { .. } => true,
+        _ => false,
+    }
+}
+
+/// O literal `e` onde se espera um `want`. `None` se não é um literal, ou se não cabe.
+fn literal_as(e: &Expr, want: Option<&Check>) -> Option<Value> {
+    let v = literal(e)?;
+    match want.filter(|_| untyped(e)).and_then(|c| num::adapt(&v, c)) {
+        Some(r) => r.ok(),
+        None => Some(v),
     }
 }
 

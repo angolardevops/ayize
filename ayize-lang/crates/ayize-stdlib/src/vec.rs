@@ -8,7 +8,7 @@
 /// Produto interno `a · b`. `Err` se as dimensões diferirem.
 pub fn dot(a: &[f64], b: &[f64]) -> Result<f64, String> {
     if a.len() != b.len() {
-        return Err(format!("vec: dimensões diferentes ({} vs {})", a.len(), b.len()));
+        return Err(format!("vec: the vectors have different lengths ({} vs {})", a.len(), b.len()));
     }
     Ok(a.iter().zip(b).map(|(x, y)| x * y).sum())
 }

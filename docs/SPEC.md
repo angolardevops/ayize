@@ -22,8 +22,10 @@ block_comment= '/*' { any } '*/' ;          (* não-aninhado *)
 doc_comment  = '///' { ¬newline } ;          (* anexa-se ao item seguinte *)
 
 ident        = (letter | '_') { letter | digit | '_' } ;
-int_lit      = digit { digit | '_' } ;
-float_lit    = digit { digit } '.' digit { digit } [ exponent ] ;
+int_lit      = digits | '0x' hex { hex | '_' } | '0o' octal { octal | '_' } | '0b' bit { bit | '_' } ;
+digits       = digit { digit | '_' } ;
+float_lit    = digits '.' digits [ exponent ] | digits exponent ;
+char_lit     = "'" ( char | escape ) "'" ;    (* o mesmo que a string de um carácter *)
 string_lit   = '"' { string_char | interpolation } '"' ;
 bytes_lit    = 'b"' { ascii_char | '\' ('n'|'t'|'r'|'0'|'\'|'"'|"'"|'x' hex hex) } '"' ;
 interpolation= '${' expr '}' ;               (* interpolação de expressões *)
@@ -96,10 +98,14 @@ ternary     = or [ 'if' or 'else' or ] ;                 (* if/match também sã
 or          = and { '||' and } ;
 and         = cmp { '&&' cmp } ;
 cmp         = range { ('==' | '!=' | '<' | '<=' | '>' | '>=' | 'is') range } ;
-range       = add [ ( '..' | '..=' ) add ] ;
+range       = bit_or [ ( '..' | '..=' ) bit_or ] ;
+bit_or      = bit_xor { '|' bit_xor } ;
+bit_xor     = bit_and { '^' bit_and } ;
+bit_and     = shift { '&' shift } ;
+shift       = add { ('<<' | '>>') add } ;
 add         = mul { ('+' | '-') mul } ;
 mul         = unary { ('*' | '/' | '%' | '@') unary } ;   (* '@' = matmul *)
-unary       = ('!' | '-') unary | go_expr | power ;
+unary       = ('!' | '-' | '~') unary | go_expr | power ;
 go_expr     = 'spawn' [ 'go' ] unary ;                   (* → Task; com 'go', paralela M:N *)
 power       = postfix [ '**' unary ] ;                    (* associativo à direita *)
 postfix     = primary { call | index | field | method } ;
@@ -123,6 +129,7 @@ entry       = expr ':' expr ;
 
 ```
 v ::= n            (inteiro i64)        | r  (float f64)   | b (bool)
+    | n:T          (T em i8 i16 i32 u8 u16 u32 u64)        | r:f32
     | s (string)   | nil                | b"…" (bytes: imutável)
     | [v…]         (lista)              | (v…) (tuplo)     | {k:v…} (map)
     | set{v…}      | Ok(v) | Err(v)
@@ -130,7 +137,8 @@ v ::= n            (inteiro i64)        | r  (float f64)   | b (bool)
     | struct       | enum               | obj            (objecto da stdlib)
 ```
 
-Inteiros são `i64` com **aritmética verificada**; `float` é IEEE-754 `f64`. A
+`int` é um `i64` e `float` um IEEE-754 `f64`; os de tamanho fixo têm a largura do nome. Toda a
+**aritmética inteira é verificada**, e não há conversões implícitas entre larguras. A
 igualdade estrutural compara valores por forma e conteúdo. Listas/maps/structs têm
 **semântica de referência** partilhada (mutação visível através de aliases).
 
@@ -152,6 +160,8 @@ avaliação **estrita**, esquerda-para-direita.)
 ```
 n₁ + n₂ → n        se n = n₁ + n₂ não transborda i64
 n₁ + n₂ → Err(E0521)  se transborda                  (nunca *wrap* silencioso)
+a:T + b:T → Err(E0521)  se a + b não cabe em T        (idem para as outras larguras)
+a:T + b:U → Err(E0510)  se T ≠ U                      (um literal toma o tipo do outro operando)
 n / 0  → Err(E0501)                                  (divisão por zero é erro)
 ```
 
@@ -187,7 +197,7 @@ um valor normal): mesmo programa + mesmas *seeds* ⇒ mesmo resultado. Ver
 
 ## 5. Sistema de tipos gradual
 
-Tipos: `τ ::= int | float | bool | string | bytes | nil | [τ] | set<τ> | map<string, τ> | (τ…) |
+Tipos: `τ ::= int | float | i8 | i16 | i32 | u8 | u16 | u32 | u64 | f32 | bool | string | bytes | nil | [τ] | set<τ> | map<string, τ> | (τ…) |
 fn(τ…) -> τ | ?τ | Nome | dyn`. `()` é o tuplo vazio: o retorno de quem não devolve valor. O
 tipo desconhecido `dyn` é **consistente** (`~`) com qualquer tipo:
 

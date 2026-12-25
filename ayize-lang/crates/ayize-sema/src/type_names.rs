@@ -265,8 +265,16 @@ impl<'a> Checker<'a> {
 /// O que escrever em vez de `n`.
 fn hint(n: &str) -> String {
     let same = match n {
-        "Int" | "Integer" | "integer" | "i64" | "int64" | "isize" => Some("int"),
-        "Float" | "f64" | "float64" | "double" => Some("float"),
+        "Int" | "Integer" | "integer" | "int64" => Some("int"),
+        "Float" | "float64" | "double" => Some("float"),
+        "float32" => Some("f32"),
+        "int8" => Some("i8"),
+        "int16" => Some("i16"),
+        "int32" => Some("i32"),
+        "uint8" => Some("u8"),
+        "uint16" => Some("u16"),
+        "uint32" => Some("u32"),
+        "uint64" => Some("u64"),
         "String" => Some("string"),
         "Bool" | "boolean" => Some("bool"),
         "Map" | "HashMap" => Some("map"),
@@ -276,10 +284,11 @@ fn hint(n: &str) -> String {
     if let Some(t) = same {
         return format!("did you mean `{t}`?");
     }
-    if DTYPES.contains(&n) || matches!(n, "usize" | "uint" | "byte" | "rune" | "i128" | "u128") {
-        return "fixed-size numbers are not supported yet: use `int` or `float` (`f32` and the like exist only as \
-                `tensor<f32>`)"
-            .into();
+    if matches!(n, "i128" | "u128") {
+        return "the widest integers are `int` and `u64` (64 bits)".into();
+    }
+    if DTYPES.contains(&n) {
+        return format!("`{n}` exists only as the element type of a tensor (`tensor<{n}>`): use `f32` or `float`");
     }
     "declare it (`struct`, `enum` or `contract`), or use `dyn` for a type of an imported module".into()
 }

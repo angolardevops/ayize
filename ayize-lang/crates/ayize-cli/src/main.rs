@@ -172,7 +172,8 @@ enum Cmd {
         /// Caminho de um projecto a instalar (default: o projecto actual).
         path: Option<String>,
     },
-    /// Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`.
+    /// Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra
+    /// o que mudou e actualiza o `Ayize.lock`.
     Update,
     /// Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do
     /// conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede.
@@ -450,7 +451,7 @@ fn with_project_run(
             // resolve só se houver dependências git/path declaradas (evita custo à toa).
             if let Ok(manifest) = pkg::Manifest::load(&root.join("Ayize.toml")) {
                 if !manifest.dependencies.is_empty() {
-                    match pkg::resolve_and_lock(&root, true) {
+                    match pkg::resolve_and_lock(&root) {
                         Ok(res) => {
                             std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res));
                             resolved = Some(res);
@@ -720,7 +721,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:subir versões das deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -756,7 +757,7 @@ complete -c ayize -n __fish_use_subcommand -a lint        -d 'linter estático'
 complete -c ayize -n __fish_use_subcommand -a doc         -d 'gerar referência'
 complete -c ayize -n __fish_use_subcommand -a build       -d 'executável self-contained'
 complete -c ayize -n __fish_use_subcommand -a install     -d 'instalar binário'
-complete -c ayize -n __fish_use_subcommand -a update      -d 're-resolver deps'
+complete -c ayize -n __fish_use_subcommand -a update      -d 'subir versões das deps'
 complete -c ayize -n __fish_use_subcommand -a vendor      -d 'copiar deps para vendor/'
 complete -c ayize -n __fish_use_subcommand -a doctor      -d 'verificar a instalação'
 complete -c ayize -n __fish_use_subcommand -a tree        -d 'grafo de deps'
@@ -1491,16 +1492,23 @@ fn cmd_add(
             (format!("{nome} = {{ path = \"{p}\" }}"), format!("path = \"{p}\""))
         }
         (None, Some(url), None) => {
-            let line = match (&tag, &rev) {
-                (Some(t), None) => format!("{nome} = {{ git = \"{url}\", tag = \"{t}\" }}"),
-                (None, Some(r)) => format!("{nome} = {{ git = \"{url}\", rev = \"{r}\" }}"),
-                (None, None) => format!("{nome} = {{ git = \"{url}\" }}"),
+            let pin = match (&tag, &rev) {
                 (Some(_), Some(_)) => {
                     eprintln!("ayize add: pick either --tag or --rev, not both");
                     return ExitCode::FAILURE;
                 }
+                (None, Some(r)) => format!("rev = \"{r}\""),
+                (Some(t), None) => format!("tag = \"{t}\""),
+                // sem versão: procura a mais alta e escreve-a, para o manifesto dizer o que se usa.
+                (None, None) => match pkg::newest_tag(url) {
+                    Ok(t) => format!("tag = \"{t}\""),
+                    Err(e) => {
+                        eprintln!("ayize add: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                },
             };
-            (line, format!("git = \"{url}\""))
+            (format!("{nome} = {{ git = \"{url}\", {pin} }}"), format!("git = \"{url}\", {pin}"))
         }
         (None, None, Some(s)) => {
             // `<url>@<tag>`
@@ -1523,23 +1531,17 @@ fn cmd_add(
         }
     };
 
-    // (1) escreve a dependência no manifesto.
-    let content = fs::read_to_string(manifest).unwrap_or_default();
-    let updated = manifest_add_dep(&content, nome, &dep_line);
-    if fs::write(manifest, updated).is_err() {
-        eprintln!("ayize add: could not update Ayize.toml");
-        return ExitCode::FAILURE;
-    }
-
-    // (2) resolve o grafo, escreve o lock e materializa em ayize_modules/.
-    let root = match pkg::find_project_root() {
-        Some(r) => r,
-        None => std::env::current_dir().unwrap_or_default(),
-    };
-    match pkg::resolve_and_lock(&root, false) {
-        Ok(res) => {
+    // Resolve primeiro e só depois escreve: uma versão que não existe não estraga o manifesto.
+    let result = fs::read_to_string(manifest)
+        .map_err(|e| format!("could not read Ayize.toml: {e}"))
+        .and_then(|content| pkg::apply_manifest(Path::new("."), &manifest_add_dep(&content, nome, &dep_line), pkg::Mode::Normal));
+    match result {
+        Ok((res, changes)) => {
             println!("added '{nome}'  ({kind_msg})  →  import {nome}");
-            print_ffi_requests(&root, &res);
+            for (_, line) in changes.iter().filter(|(name, _)| name != nome) {
+                println!("  {line}");
+            }
+            print_ffi_requests(Path::new("."), &res);
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -1618,7 +1620,7 @@ fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payl
     let entry = collect_dir(&root.join(manifest.entry_file()), "app", &mut files)?;
     let mut deps = Vec::new();
     if !manifest.dependencies.is_empty() {
-        let res = pkg::resolve_and_lock(root, true)?;
+        let res = pkg::resolve_and_lock(root)?;
         for (i, (name, path)) in res.module_paths().into_iter().enumerate() {
             let path = collect_dir(&path, &format!("deps/{i}"), &mut files).map_err(|e| format!("module `{name}`: {e}"))?;
             deps.push((name, path));
@@ -1794,7 +1796,7 @@ fn cmd_install(path: Option<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `ayize update` — re-resolve sem o lock e reescreve `Ayize.lock`.
+/// `ayize update` — sobe os mínimos do `Ayize.toml` (ver `pkg::upgrades`) e resolve de novo.
 fn cmd_update() -> ExitCode {
     let root = match pkg::find_project_root() {
         Some(r) => r,
@@ -1803,9 +1805,28 @@ fn cmd_update() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match pkg::resolve_and_lock(&root, false) {
-        Ok(res) => {
-            println!("updated {} dependency(ies); wrote Ayize.lock", res.deps.len());
+    let result = std::fs::read_to_string(root.join("Ayize.toml"))
+        .map_err(|e| format!("could not read Ayize.toml: {e}"))
+        .and_then(|content| pkg::upgrades(&content))
+        .and_then(|(content, list)| Ok((list, pkg::apply_manifest(&root, &content, pkg::Mode::Refresh)?)));
+    match result {
+        Ok((list, (res, changes))) => {
+            for u in &list {
+                let newer = u.incompatible.as_ref().map(|v| format!("{v} exists, not compatible"));
+                match (&u.to, newer) {
+                    (Some(to), None) => println!("{}  {} → {to}", u.name, u.from),
+                    (Some(to), Some(n)) => println!("{}  {} → {to}  ({n})", u.name, u.from),
+                    (None, None) => println!("{}  {} (up to date)", u.name, u.from),
+                    (None, Some(n)) => println!("{}  {} (up to date; {n})", u.name, u.from),
+                }
+            }
+            // as transitivas que mudaram por arrasto.
+            for (_, line) in changes.iter().filter(|(name, _)| !list.iter().any(|u| u.name == *name)) {
+                println!("{line}");
+            }
+            if list.is_empty() {
+                println!("no dependencies with a `tag` in Ayize.toml");
+            }
             print_ffi_requests(&root, &res);
             ExitCode::SUCCESS
         }
@@ -1846,7 +1867,7 @@ fn cmd_tree() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let res = match pkg::resolve_and_lock(&root, true) {
+    let res = match pkg::resolve_and_lock(&root) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("ayize tree: {e}");

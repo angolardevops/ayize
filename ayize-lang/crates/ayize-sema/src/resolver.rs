@@ -371,6 +371,9 @@ impl Resolver {
         for &builtin in BUILTINS {
             self.declare_kind(builtin, SymKind::Global, 0..0); // funções nativas embutidas
         }
+        for &conversion in ayize_parser::num::CONVERSIONS {
+            self.declare_kind(conversion, SymKind::Global, 0..0); // `u8(x)`, `int(x)`
+        }
         for imp in &prog.imports {
             // `import log` põe `log` (ou o alias `as`) em scope. O não-uso de imports
             // é tratado no driver (E0432), não aqui — por isso é Global.
@@ -794,7 +797,7 @@ impl Resolver {
                 }
             }
             // literais: nada a resolver
-            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+            Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         }
     }
 }
