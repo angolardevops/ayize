@@ -7,6 +7,30 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [0.55.0] — 2026-12-25
 
+### Language — tipos verificados antes de correr (AEP-0043)
+
+- Anotações compostas (`(int, string)`, `fn(int) -> int`) e tipos que passam pelos contentores. Um nome de
+  tipo que não existe é `E0617`.
+- Números de tamanho fixo (`i8` a `u64`, `f32`), operadores de bits e literais `0xFF`, `0b1010` e `1_000`.
+- Toda a stdlib tem assinaturas: `ayize check` recusa argumentos errados, a mais ou com nomes que não existem.
+- **Quebra:** `"${x:.2f}"` e `const N = 3` são erros de sintaxe; `sort_desc` e `sort_by` recusam valores que não
+  se comparam; argumentos a mais nos métodos de base e nomes de argumentos repetidos são `E0581`.
+
+### Runtime — bytecode (LE-016)
+
+- Todas as funções correm em bytecode; o avaliador de árvore e `AYIZE_ENGINE` saem. Limites por função: `E0616`.
+- Num `defer`, um nome é a variável que existia quando ele se escreveu.
+
+### Toolchain — projectos e pacotes (AEP-0067, AEP-0068)
+
+- Versões mínimas, `Ayize.lock` v2 e `ayize update` a subir o manifesto. **Quebra:** `^`, `=`, `*` e `latest`
+  deixam de ser aceites, e versões incompatíveis do mesmo pacote dão erro.
+- `ayize new .`, `ayize remove`, `ayize clean`, `--offline` e `--locked`. **Quebra:** uma chave desconhecida no
+  `Ayize.toml` é erro.
+- `ayize test` procura em `src/` e `tests/`. **Quebra:** deixa de correr a `fn main()`.
+- **Quebra:** saem os módulos `serve` e `deploy`, que não faziam nada.
+- `ayize build --native` usa a CPU base do alvo; `--cpu=native` repõe a da máquina.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que
