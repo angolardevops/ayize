@@ -81,7 +81,7 @@ fn typed(n: int, s: string) -> string { return "${s}${n}" }
 fn liar(n) -> int { return n }
 fn half(n: int) { if n % 2 == 0 { return Ok(n / 2) } return Err("odd ${n}") }
 fn quarter(n: int) { let mut h = half(n)? return Ok(half(h)?) }
-fn forever(n) { return forever(n + 1) }
+fn forever(n) { return 1 + forever(n + 1) }
 fn ping(n) { return [n].map(fn(x) => pong(x + 1)) }
 fn pong(n) { return ping(n + 1) }
 fn sender(c, n) {

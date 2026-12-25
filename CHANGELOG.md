@@ -5,6 +5,15 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — chamadas em cauda (AEP-0059)
+
+- Uma chamada em posição de cauda não gasta pilha nem conta para o limite de recursão: à própria função, a
+  outra, a um método ou a uma closure, no interpretador, no JIT e no AOT.
+- `ayize build --native` recusa, com a linha, um ciclo de chamadas em cauda que passe pelo `main`.
+- **Muda:** uma recursão em cauda sem caso base corre sem parar, em vez de dar `E0522`. Os tracebacks dizem
+  quantas funções saíram da pilha (`… 41736 tail calls not shown`).
+- O `E0522` de uma função que se chama a si própria diz porque é que a chamada não está em posição de cauda.
+
 ### Language — dados sem mutação (AEP-0057)
 
 - `P { ..p, x: 1 }`, `xs + ys` em listas, `with`/`without` em listas, mapas e conjuntos, `with_all` em

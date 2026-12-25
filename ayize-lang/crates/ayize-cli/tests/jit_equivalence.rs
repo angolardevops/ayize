@@ -398,6 +398,22 @@ const CORPUS: &[Case] = &[
     fb("struct P { x: int }\nimpl P { fn m(self) -> int => self.x }\nfn main() { let f = P { x: 3 }.m  print(f()) }\n"),
     fb("struct P { x: int }\nimpl P { fn m(self) -> int => self.x }\nfn main() { print([P { x: 3 }].map(P.m)) }\n"),
     fb("struct P { x: int }\nimpl P { fn m(self) -> int => self.x }\nfn f(p) { return p.m }\nfn main() { print(f(P { x: 3 })()) }\n"),
+    // Chamadas em posição de cauda (AEP-0059): a si própria, com argumentos trocados.
+    c("fn soma(n: int, acc: int) -> int { if n == 0 { return acc }  soma(n - 1, acc + n) }\nfn troca(n: int, a: string, b: string) -> string { if n == 0 { return a + \"|\" + b }  return troca(n - 1, b, a) }\nfn main() { print(soma(100000, 0))  print(troca(100001, \"um\" + \"x\", \"do\" + \"is\")) }\n"),
+    // Mútua, com assinaturas diferentes e argumentos que não cabem nos registos.
+    c("fn par(n: int) -> bool { if n == 0 { return true }  return impar(n - 1) }\nfn impar(n: int) -> bool { if n == 0 { return false }  return par(n - 1) }\nfn um(n: int, s: string) -> string { if n == 0 { return s }  return dois(n - 1, 2.5, s, n, 7, 8, 9, 10, 11, 12) }\nfn dois(n: int, _x: float, s: string, _a: int, _b: int, _c: int, _d: int, _e: int, _f: int, g: int) -> string { if n == 0 { return s + \"${g}\" }  return um(n - 1, s) }\nfn main() { print(par(100000))  print(um(100001, \"oi\")) }\n"),
+    // Closures: continuações, uma fn local anotada, e ida e volta por uma função do topo.
+    c("fn soma(n, k) { if n == 0 { return k(0) }  return soma(n - 1, fn(r) => k((r + n) % 1000003)) }\nfn aplica(f, x) { return f(x) }\nfn main() {\n    print(soma(100000, fn(r) => r))\n    fn local(n: int, s: string) -> string { if n == 0 { return s }  return local(n - 1, s) }\n    print(local(100000, \"fim\" + \"!\"))\n    let base = 5\n    fn ping(n) { if n == 0 { return base }  return aplica(ping, n - 1) }\n    print(ping(100000))\n    print([1, 2].map(fn(x) => aplica(ping, x)))\n}\n"),
+    // Um struct de números que vive no frame: como estado, como receptor e só dentro da função.
+    c("struct Estado { i: int, soma: int }\nstruct C { passo: int }\nimpl C { fn desce(self, n: int) -> int { if n <= 0 { return self.passo }  return self.desce(n - self.passo) } }\nfn corre(e: Estado) -> int { if e.i == 0 { return e.soma }  return corre(Estado { i: e.i - 1, soma: e.soma + e.i }) }\nfn tmp(n: int, acc: int) -> int { if n == 0 { return acc }  let p = Estado { i: n, soma: acc }  return tmp(p.i - 1, p.soma + 1) }\nfn main() { print(corre(Estado { i: 100000, soma: 0 }))  print(C { passo: 1 }.desce(100000))  print(tmp(100000, 0)) }\n"),
+    // Pelo resultado de um `match`.
+    c("enum Op { Mais(int), Menos(int), Fim }\nfn op(n) { if n <= 0 { return Fim }  if n % 2 == 0 { return Mais(2) }  return Menos(1) }\nfn corre(o, n, acc) { return match o { Mais(k) => corre(op(n), n - 1, acc + k), Menos(k) => corre(op(n), n - 1, acc - k), Fim => acc } }\nfn main() { print(corre(Mais(2), 100000, 0)) }\n"),
+    // O retorno anotado do lambda é conferido por quem devolve, no fim da cadeia.
+    c("fn duas(f, g) { return fn(x: int) -> int => g(f(x)) }\nfn main() { print(duas(fn(x) => x + 1, fn(x) => x * 2)(5)) }\n"),
+    c("fn main() { fn h(n: int) -> int { let g = fn(k) { if k == 0 { 0 } else { h(k - 1) } }  g(n) }  print(h(100000)) }\n"),
+    fb("fn main() { fn h(n: int) -> int { let g = fn(k) { if k == 0 { \"texto\" } else { h(k - 1) } }  let r = g(n)  r }  let xs = [h(9)]  print(xs) }\n"),
+    fb("fn main() { fn h(n: int) -> int { let g = fn(k) { if k == 0 { \"texto\" } else { h(k - 1) } }  g(n) }  let xs = [h(9)]  print(xs) }\n"),
+    c("fn duas(f, g) { return fn(x) => g(f(x)) }\nfn main() { print(duas(fn(x) => x + 1, fn(x) => x * 2)(5))  print([1, 2].map(duas(fn(x) => x + 1, fn(x) => x * 2))) }\n"),
     c("import linalg\nfn main() { let a = linalg.ones([2])  print(a + a)  print(a == a) }\n"),
     // um método do programa com o nome de um de `bytes`: o receptor pode ser o struct.
     fb("struct P { n: string }\nimpl P { fn hex(self) -> string { return \"p\" } }\nfn f(x) { print(x.hex()) }\nfn main() { f(P { n: \"a\" }) }\n"),

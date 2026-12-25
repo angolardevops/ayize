@@ -4,7 +4,7 @@
 // o processo inteiro (SIGABRT; o limite E0522 nunca disparava).
 fn rec(n) {
     if n == 0 { return 0 }
-    return rec(n - 1)
+    return rec(n - 1) + 0     // fora da cauda, para gastar mesmo a pilha
 }
 fn worker(c) {
     c <- rec(9000)

@@ -9,6 +9,7 @@
 //! traceback e verifica-se o `AYIZE_MEMLIMIT`.
 
 mod compile;
+mod kept;
 mod last_use;
 pub(crate) use compile::reuse;
 pub(crate) mod ops;
@@ -17,6 +18,7 @@ use crate::codes::Code as Err_;
 use crate::env::Env;
 use crate::eval::{self, native_err, rt, Callee, Control, EvalResult, Unpack};
 use crate::task_ctx;
+use crate::typing::Sig;
 use crate::value::{display, Closure, Value};
 use ayize_lexer::Span;
 use ayize_parser::ast::{BinOp, Pattern, UnOp};
@@ -127,9 +129,14 @@ pub(crate) enum I {
     /// Chama o nome `k` com `n` argumentos.
     CallName { n: u8, d: u16, a: u16, k: u16 },
     Call { n: u8, d: u16, a: u16, f: u16 },
-    /// Chama o método `k` do valor em `a`, com `n` argumentos a seguir.
+    /// As mesmas chamadas em posição de cauda (AEP-0059): a função chamada toma o lugar desta. Se for nativa,
+    /// o resultado fica em `d`, e segue-se o `Ret` de sempre.
+    TailName { n: u8, d: u16, a: u16, k: u16 },
+    TailCall { n: u8, d: u16, a: u16, f: u16 },
+    TailMethod { n: u8, d: u16, a: u16, k: u16 },
     /// O `Method` a seguir, se for `with`, `without` ou `with_all` de um contentor. Se o fez, salta-o.
     Update { n: u8, d: u16, a: u16, k: u16 },
+    /// Chama o método `k` do valor em `a`, com `n` argumentos a seguir.
     Method { n: u8, d: u16, a: u16, k: u16 },
     /// `?`: o valor de um `Ok`, ou sai da função com o `Err`.
     Try { d: u16, a: u16 },
@@ -488,6 +495,8 @@ struct Frame {
     d: u16,
     /// Onde começam os escopos dele em `Side::scopes`.
     scopes: usize,
+    /// Onde começam as verificações dele em `Side::checks`.
+    checks: usize,
 }
 
 /// O que os frames de uma entrada no motor têm além dos registos.
@@ -498,6 +507,11 @@ struct Side {
     spare: Option<Env>,
     /// Os `defer` que estão a correr.
     defers: Vec<Running>,
+    /// Os retornos por verificar das funções que saíram pela cauda, da mais antiga para a mais recente: o
+    /// resultado de quem lhes tomou o lugar também tem de lhes servir (AEP-0059).
+    checks: Vec<std::sync::Arc<Sig>>,
+    /// Onde começam as do frame actual.
+    own_checks: usize,
 }
 
 /// Os `defer` de um bloco, enquanto correm.
@@ -512,6 +526,27 @@ struct Running {
 }
 
 impl Side {
+    /// `f` dá o lugar a `g`: o que se verificava no retorno dela fica por verificar, se `g` não o verificar já.
+    fn owe(&mut self, f: &Closure, g: &Closure) {
+        let Some((sig, ret)) = f.sig.as_ref().and_then(|s| Some((s, s.ret.as_ref()?))) else { return };
+        if g.sig.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, sig) || s.ret.as_ref() == Some(ret)) {
+            return;
+        }
+        // Uma só por função, e a ordem é a da última vez que cada uma correu: a memória não cresce com a cadeia.
+        let same = |s: &std::sync::Arc<Sig>| std::sync::Arc::ptr_eq(s, sig) || s.fn_name == sig.fn_name && s.ret == sig.ret;
+        match self.checks[self.own_checks..].iter().position(same) {
+            Some(i) => self.checks[self.own_checks + i..].rotate_left(1),
+            None => self.checks.push(sig.clone()),
+        }
+    }
+
+    /// O frame actual acabou, e volta-se a um que tinha as verificações a partir de `checks`.
+    #[inline]
+    fn back_to(&mut self, checks: usize) {
+        self.checks.truncate(self.own_checks);
+        self.own_checks = checks;
+    }
+
     /// Fica só com `n` escopos, do de dentro para o de fora.
     #[inline]
     fn keep(&mut self, n: usize) {
@@ -539,6 +574,8 @@ impl Drop for Side {
 enum Next {
     /// Chamar uma função compilada, com os argumentos a partir do registo `a`.
     Call { f: Rc<Closure>, a: usize, d: u16 },
+    /// Como `Call`, mas `f`, com `n` argumentos, toma o lugar da função actual.
+    Tail { f: Rc<Closure>, a: usize, n: usize },
     Return(Value),
     /// Continuar neste frame, noutra instrução.
     Goto,
@@ -607,7 +644,7 @@ pub(crate) fn run(f: Rc<Closure>, mut regs: Regs) -> EvalResult<Value> {
         crate::profile::tick(t);
         let mut frames = t.frames.borrow_mut();
         let u = Unwind { frames: frames.len(), depth: t.call_depth.get(), debug };
-        frames.push((f.name.clone(), 0, 0..0));
+        frames.push((f.name.clone(), 0, 0..0, 0));
         u
     });
     exec(f, &mut regs)
@@ -703,7 +740,7 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> E
         let ok = depth <= eval::MAX_CALL_DEPTH;
         let due = ok && crate::conc::count_tick(t);
         if ok && !due && bad.is_none() {
-            frames.push((f.name.clone(), 0, 0..0));
+            frames.push((f.name.clone(), 0, 0..0, 0));
         }
         (depth, due)
     });
@@ -713,7 +750,7 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> E
         e
     };
     if depth > eval::MAX_CALL_DEPTH {
-        return Err(refused(eval::too_deep()));
+        return Err(refused(too_deep_in(f)));
     }
     if due {
         crate::conc::yield_now().map_err(|e| refused(native_err(e)))?;
@@ -722,7 +759,7 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> E
         return Err(refused(e()));
     }
     if due {
-        task_ctx::with(|t| t.frames.borrow_mut().push((f.name.clone(), 0, 0..0)));
+        task_ctx::with(|t| t.frames.borrow_mut().push((f.name.clone(), 0, 0..0, 0)));
     }
     if crate::debug::enabled() {
         crate::debug::push_frame(&f.name, &f.body);
@@ -732,6 +769,46 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> E
         pop_call();
         e
     })
+}
+
+/// O E0522 numa chamada a `f`. Se foi `f` a chamar-se a si própria, diz porque é que a pilha cresceu.
+#[cold]
+fn too_deep_in(f: &Closure) -> Control {
+    let e = eval::too_deep();
+    let direct = task_ctx::with(|t| t.frames.borrow().last().is_some_and(|top| top.0 == f.name));
+    match kept::why(&f.name, &f.body).filter(|_| direct && !f.name.is_empty()) {
+        Some(why) => e.with_context(&format!("this call to `{}` is not a tail call: {why}", f.name)),
+        None => e,
+    }
+}
+
+/// `f` toma o lugar da função que está a correr. Como [`enter`], mas a pilha não cresce, e por isso não há
+/// limite de profundidade: conta como uma volta de um ciclo.
+#[inline(never)]
+fn enter_tail(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> EvalResult<()> {
+    // Um argumento errado é um erro de quem chama, que ainda está na pilha.
+    if f.code.code.get().is_some_and(|code| bad_param(f, code, args).is_some()) {
+        adapt_args(c, pc, f, args, recv)?;
+    }
+    if let Some(e) = f.code.code.get().and_then(|code| bad_param(f, code, args)) {
+        set_place(c, pc);
+        return Err(e());
+    }
+    tick(c, pc)?;
+    task_ctx::with(|t| {
+        if let Some(top) = t.frames.borrow_mut().last_mut() {
+            if !Rc::ptr_eq(&top.0, &f.name) {
+                top.0 = f.name.clone();
+            }
+            (top.1, top.2) = (0, 0..0);
+            top.3 += 1;
+        }
+    });
+    if crate::debug::enabled() && crate::conc::in_scheduler() {
+        crate::debug::pop_frame();
+        crate::debug::push_frame(&f.name, &f.body);
+    }
+    Ok(())
 }
 
 /// Guarda `v` em `slot`. Um número não tem nada para largar, e perguntá-lo ao `Drop` geral era um quinto
@@ -772,6 +849,7 @@ fn exec(mut cur: Rc<Closure>, regs: &mut Regs) -> EvalResult<Value> {
                 // Esta função acabou: os `defer` de quem a chamou ainda podem ter de correr.
                 let Some(fr) = frames.pop() else { return Err(e) };
                 side.keep(scopes);
+                side.back_to(fr.checks);
                 clear(&mut regs.0[base..]);
                 pop_call();
                 (cur, base, pc, scopes) = (fr.f, fr.base, fr.pc, fr.scopes);
@@ -780,14 +858,30 @@ fn exec(mut cur: Rc<Closure>, regs: &mut Regs) -> EvalResult<Value> {
         match next {
             Next::Goto => {}
             Next::Call { f, a, d } => {
-                frames.push(Frame { f: std::mem::replace(&mut cur, f), pc, base, d, scopes });
+                frames.push(Frame { f: std::mem::replace(&mut cur, f), pc, base, d, scopes, checks: side.own_checks });
+                side.own_checks = side.checks.len();
                 base += a;
                 pc = 0;
                 scopes = side.scopes.len();
             }
+            Next::Tail { f, a, n } => {
+                side.owe(&cur, &f);
+                side.keep(scopes);
+                // Os argumentos vão para o início do frame, que nunca está depois deles.
+                let r = &mut regs.0[base..];
+                for i in 0..n {
+                    let v = take(&mut r[a + i]);
+                    put(&mut r[i], v);
+                }
+                let used = cur.code.code.get().map_or(n, |c| usize::from(c.regs));
+                clear(&mut r[n..used.max(n)]);
+                cur = f;
+                pc = 0;
+            }
             Next::Return(v) => {
                 side.keep(scopes);
                 let Some(fr) = frames.pop() else { return Ok(v) };
+                side.back_to(fr.checks);
                 pop_call();
                 (cur, base, pc, scopes) = (fr.f, fr.base, fr.pc, fr.scopes);
                 put(&mut regs.0[base + usize::from(fr.d)], v);
@@ -831,7 +925,7 @@ fn recover(e: Control, f: &Closure, r: &mut [Value], pc: &mut usize, side: &mut 
     match e {
         Control::Propagate(v) if !c.top => {
             let at = (*pc).max(1);
-            finish(f, c, at, r, Value::Result(false, Rc::new(v))).map(Next::Return)
+            finish(f, c, at, r, side, Value::Result(false, Rc::new(v))).map(Next::Return)
         }
         e => Err(e),
     }
@@ -930,6 +1024,25 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     let args = take_all(&mut r[a..a + n]);
                     r!($d) = eval::call(f, args)?;
                 }
+            }
+        }};
+    }
+
+    /// Como `call!`, em posição de cauda.
+    macro_rules! tail {
+        ($f:expr, $a:expr, $n:expr, $d:expr, $recv:expr) => {{
+            let (f, a, n): (Value, usize, usize) = ($f, $a, $n);
+            match f {
+                Value::Closure(g) if n == g.params.len() && !matches!(r[a..a + n].last(), Some(Value::KwArgs(_))) => {
+                    *at = pc;
+                    if g.code.code.get().is_none() {
+                        place!();
+                        prepare(&g)?;
+                    }
+                    enter_tail(c, pc, &g, &mut r[a..a + n], $recv)?;
+                    return Ok(Next::Tail { f: g, a, n });
+                }
+                f => call!(f, a, n, $d, $recv),
             }
         }};
     }
@@ -1304,6 +1417,18 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let f = r!(f).clone();
                 call!(f, usize::from(a), usize::from(n), d);
             }
+            I::TailName { n, d, a, k } => {
+                let g = &c.names[usize::from(k)];
+                let Some(f) = g.get(env) else {
+                    place!();
+                    return Err(eval::ident_not_defined(&g.name));
+                };
+                tail!(f, usize::from(a), usize::from(n), d, 0);
+            }
+            I::TailCall { n, d, a, f } => {
+                let f = r!(f).clone();
+                tail!(f, usize::from(a), usize::from(n), d, 0);
+            }
             // `with` e companhia: se não for uma cópia alterada, segue-se o `Method` de sempre.
             I::Update { n, d, a, k } => {
                 let (a, n) = (usize::from(a), usize::from(n));
@@ -1316,7 +1441,8 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     pc += 1;
                 }
             }
-            I::Method { n, d, a, k } => {
+            I::Method { n, d, a, k } | I::TailMethod { n, d, a, k } => {
+                let last = matches!(i, I::TailMethod { .. });
                 leave!();
                 let (a, n) = (usize::from(a), usize::from(n));
                 if n == 1 && matches!(r[a], Value::Num(..)) && c.literal_args(pc) == 1 {
@@ -1334,19 +1460,24 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                         clear(&mut r[a..=a + n]);
                         r!(d) = v;
                     }
+                    Callee::Method(m) if last => tail!(m, a, n + 1, d, 1),
                     Callee::Method(m) => call!(m, a, n + 1, d, 1),
                     Callee::Member(f) => {
                         // O módulo sai da frente dos argumentos.
                         r[a] = Value::Nil;
                         r[a..=a + n].rotate_left(1);
-                        call!(f, a, n, d)
+                        if last {
+                            tail!(f, a, n, d, 0)
+                        } else {
+                            call!(f, a, n, d)
+                        }
                     }
                 }
             }
             I::Try { d, a } => match take(&mut r!(a)) {
                 Value::Result(true, v) => r!(d) = Rc::try_unwrap(v).unwrap_or_else(|v| (*v).clone()),
                 e @ Value::Result(false, _) => {
-                    let v = finish(f, c, pc, r, e)?;
+                    let v = finish(f, c, pc, r, side, e)?;
                     return Ok(Next::Return(v));
                 }
                 v => {
@@ -1522,11 +1653,11 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             }
             I::Ret { a } => {
                 let v = take(&mut r!(a));
-                let v = finish(f, c, pc, r, v)?;
+                let v = finish(f, c, pc, r, side, v)?;
                 return Ok(Next::Return(v));
             }
             I::RetNil => {
-                let v = finish(f, c, pc, r, Value::Nil)?;
+                let v = finish(f, c, pc, r, side, Value::Nil)?;
                 return Ok(Next::Return(v));
             }
         }
@@ -1535,7 +1666,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
 
 /// O fim de uma chamada: larga o que a função tinha e verifica o que ela devolve.
 #[inline]
-fn finish(f: &Closure, c: &Code, pc: usize, r: &mut [Value], v: Value) -> EvalResult<Value> {
+fn finish(f: &Closure, c: &Code, pc: usize, r: &mut [Value], side: &Side, v: Value) -> EvalResult<Value> {
     clear(r);
     if let Some((sig, check)) = f.sig.as_deref().and_then(|s| Some((s, s.ret.as_ref()?))) {
         if !check.accepts(&v) {
@@ -1543,7 +1674,22 @@ fn finish(f: &Closure, c: &Code, pc: usize, r: &mut [Value], v: Value) -> EvalRe
             return Err(eval::bad_ret(sig, check, &v));
         }
     }
+    if side.checks.len() > side.own_checks {
+        settle(&side.checks[side.own_checks..], c, pc, &v)?;
+    }
     Ok(v)
+}
+
+/// Os retornos das funções que saíram pela cauda, da mais recente para a mais antiga.
+#[inline(never)]
+fn settle(owed: &[std::sync::Arc<Sig>], c: &Code, pc: usize, v: &Value) -> EvalResult<()> {
+    for sig in owed.iter().rev() {
+        if let Some(check) = sig.ret.as_ref().filter(|check| !check.accepts(v)) {
+            set_place(c, pc);
+            return Err(eval::bad_ret(sig, check, v));
+        }
+    }
+    Ok(())
 }
 
 /// As instruções que criam closures, tarefas e listas. Fora do ciclo do motor, que com elas lá dentro fica

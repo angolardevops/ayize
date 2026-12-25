@@ -161,15 +161,58 @@ pub fn eval_mir(program: &MirProgram) -> Result<MirValue, String> {
     eval_function(program, main, Vec::new(), &[])
 }
 
-/// Avalia uma função da MIR com os argumentos dados (já no tipo dos parâmetros). `captures` são as
+/// Como acaba o corpo de uma função.
+enum Exit {
+    Value(MirValue),
+    /// Outra vez a mesma função, com estes argumentos.
+    Again(Vec<MirValue>),
+    /// Outra função no lugar desta: índice, argumentos, capturas e o retorno que ficou por conferir.
+    Tail(u32, Vec<MirValue>, Rc<Vec<MirValue>>, Option<Ty>),
+}
+
+/// Avalia uma função da MIR e as que lhe tomarem o lugar em posição de cauda. Ver [`eval_body`].
+fn eval_function(program: &MirProgram, f: &MirFunction, args: Vec<MirValue>, captures: &[MirValue]) -> Result<MirValue, String> {
+    let mut exit = eval_body(program, f, args, captures)?;
+    let mut now: Option<(&MirFunction, Rc<Vec<MirValue>>)> = None;
+    let mut owed: Vec<Ty> = Vec::new();
+    loop {
+        exit = match exit {
+            Exit::Value(v) => {
+                owed.iter().try_for_each(|t| unbox_check(v.clone(), t).map(drop))?;
+                return Ok(v);
+            }
+            Exit::Again(args) => match &now {
+                Some((g, caps)) => eval_body(program, g, args, caps)?,
+                None => eval_body(program, f, args, captures)?,
+            },
+            Exit::Tail(g, args, caps, owes) => {
+                owed.extend(owes.filter(|t| !owed.contains(t)));
+                let g = &program.functions[g as usize];
+                let next = eval_body(program, g, args, &caps)?;
+                now = Some((g, caps));
+                next
+            }
+        };
+    }
+}
+
+/// Chama uma função que a stdlib devolveu (`lib.fn` do `ffi`). `None` se `callee` não for uma.
+fn call_foreign(program: &MirProgram, callee: &MirValue, args: &[MirValue]) -> Option<Result<MirValue, String>> {
+    let MirValue::Object(o) = callee else { return None };
+    let ayize_interp::Value::NativeClosure(f) = &**o else { return None };
+    let argv: Vec<_> = args.iter().map(|a| mir_arg_to_value(program, a)).collect();
+    Some((f.thunk)(&argv).and_then(|v| value_to_mir(&v)))
+}
+
+/// Avalia o corpo de uma função da MIR com os argumentos dados (já no tipo dos parâmetros). `captures` são as
 /// capturas do ambiente (vazio para funções normais; preenchido para uma função ICADA de uma
 /// lambda, lidas por `Inst::Capture`).
-fn eval_function(
+fn eval_body(
     program: &MirProgram,
     f: &MirFunction,
     args: Vec<MirValue>,
     captures: &[MirValue],
-) -> Result<MirValue, String> {
+) -> Result<Exit, String> {
     // os valores SSA produzidos (indexados por ValueId.0).
     let mut values: Vec<Option<MirValue>> = vec![None; f.value_types.len()];
     // os locais (indexados por LocalId.0). Numa função ICADA, os primeiros `n_captures` locais são
@@ -417,19 +460,10 @@ fn eval_function(
                 ),
                 Inst::ClosureCall { callee, args } => {
                     let callee = get(&values, *callee)?;
-                    // uma função que a stdlib devolveu (`lib.fn` do `ffi`).
-                    let foreign = match &callee {
-                        MirValue::Object(o) => match &**o {
-                            ayize_interp::Value::NativeClosure(f) => Some(f.clone()),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
                     let argv: Vec<MirValue> =
                         args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
-                    if let Some(f) = foreign {
-                        let argv: Vec<_> = argv.iter().map(|a| mir_arg_to_value(program, a)).collect();
-                        Some(value_to_mir(&(f.thunk)(&argv)?)?)
+                    if let Some(r) = call_foreign(program, &callee, &argv) {
+                        Some(r?)
                     } else {
                         let MirValue::Closure { lifted_fn, captures: caps } = callee else {
                             // não-closure → erro de runtime (como E0530 do interpretador).
@@ -913,10 +947,33 @@ fn eval_function(
             }
             Terminator::Ret(v) => {
                 return match v {
-                    Some(v) => get(&values, *v),
+                    Some(v) => get(&values, *v).map(Exit::Value),
                     // `Ret(None)` = retorno de unidade (função sem valor, ex.: só `print`).
-                    None => Ok(MirValue::Unit),
+                    None => Ok(Exit::Value(MirValue::Unit)),
                 };
+            }
+            Terminator::Again { args } => {
+                let argv = args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                return Ok(Exit::Again(argv));
+            }
+            Terminator::TailCall { func, args, owes } => {
+                let argv = args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                return Ok(Exit::Tail(*func, argv, Rc::default(), owes.clone()));
+            }
+            Terminator::TailClosure { callee, args, owes } => {
+                let callee = get(&values, *callee)?;
+                let argv: Vec<MirValue> = args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                if let Some(r) = call_foreign(program, &callee, &argv) {
+                    let v = r?;
+                    if let Some(t) = owes {
+                        unbox_check(v.clone(), t)?;
+                    }
+                    return Ok(Exit::Value(v));
+                }
+                let MirValue::Closure { lifted_fn, captures } = callee else {
+                    return Err("cannot call a non-closure value".to_string());
+                };
+                return Ok(Exit::Tail(lifted_fn, argv, captures, owes.clone()));
             }
             Terminator::Unset => return Err("reached block without terminator".to_string()),
         }

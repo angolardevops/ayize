@@ -70,7 +70,7 @@ impl Run {
 fn a_funcao_quente_fica_com_as_amostras() {
     let r = profile(
         "hot",
-        "fn hot() -> int { return busy(450) }\nfn cold() -> int { return busy(50) }\nfn main() { print(hot() > 0)  print(cold() > 0) }\n",
+        "fn hot() -> int { let r = busy(450)  return r }\nfn cold() -> int { let r = busy(50)  return r }\nfn main() { print(hot() > 0)  print(cold() > 0) }\n",
     );
     assert!(r.out.status.success(), "{}", r.stderr());
     assert_eq!(String::from_utf8_lossy(&r.out.stdout), "true\ntrue\n", "o perfil não muda o stdout");

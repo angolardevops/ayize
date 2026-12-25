@@ -829,6 +829,51 @@ fn native_deep_recursion_is_e0522_not_sigsegv() {
     }
 }
 
+/// Uma chamada em cauda que o nativo não garante é um erro de compilação, com a linha: em silêncio, gastava
+/// a pilha só no binário (AEP-0059).
+#[test]
+fn native_build_rejects_a_tail_call_it_cannot_guarantee() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let src = std::env::temp_dir().join(format!("ayize_aot_cauda_{}.az", std::process::id()));
+    std::fs::write(&src, "fn f(n: int) -> int {\n    if n > 0 { return 0 }\n    return main()\n}\nfn main() -> int { return f(1) }\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_ayize")).args(["build", "--native"]).arg(&src).arg("-o").arg(src.with_extension("bin")).output().unwrap();
+    let _ = std::fs::remove_file(&src);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("line 3: the tail call in"), "{err}");
+}
+
+/// A pilha principal tem 8 MiB: um milhão de passos só acaba se não gastar nenhuma por passo.
+#[test]
+fn native_tail_calls_use_constant_stack() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let src = std::env::temp_dir().join(format!("ayize_aot_cauda_ok_{}.az", std::process::id()));
+    std::fs::write(
+        &src,
+        "struct E { i: int, s: int }\n\
+         fn estado(e: E) -> int { if e.i == 0 { return e.s }  return estado(E { i: e.i - 1, s: e.s + 1 }) }\n\
+         fn soma(n: int, acc: int) -> int { if n == 0 { acc } else { soma(n - 1, acc + n) } }\n\
+         fn par(n: int) -> bool { if n == 0 { return true }  return impar(n - 1, 0.5) }\n\
+         fn impar(n: int, _x: float) -> bool { if n == 0 { return false }  return par(n - 1) }\n\
+         fn cont(n, k) { if n == 0 { return k(0) }  return cont(n - 1, fn(r) => k(r + 1)) }\n\
+         fn conferida(n, k) { if n == 0 { return k(0) }  return conferida(n - 1, fn(r: int) -> int => k(r + 1)) }\n\
+         fn main() { print(conferida(1000000, fn(r) => r))  print(soma(10000000, 0))  print(par(1000000))  print(cont(1000000, fn(r) => r))  print(estado(E { i: 1000000, s: 0 })) }\n",
+    )
+    .unwrap();
+    let bin = src.with_extension("bin");
+    let o = Command::new(env!("CARGO_BIN_EXE_ayize")).args(["build", "--native"]).arg(&src).arg("-o").arg(&bin).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = Command::new(&bin).output().unwrap();
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&bin);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "1000000\n50000005000000\ntrue\n1000000\n1000000\n", "{:?}", o.status);
+}
+
 /// Builds reprodutíveis (AEP-0034 F2): o mesmo código dá o mesmo binário, byte a byte, com outro nome
 /// de saída, noutra pasta, com outra pasta temporária e com a toolchain instalada noutro sítio.
 #[cfg(feature = "jit")] // o crate do compilador só existe com a feature

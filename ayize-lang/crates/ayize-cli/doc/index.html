@@ -2141,6 +2141,38 @@ print(total([1, 2, 3, 4]))</code></pre>
 <p>Existe da declaração até ao fim do bloco. Um <code>let f = fn(n) =&gt; … f(n - 1)</code> não se vê a si próprio
 (<code>E0425</code>): usa <code>fn f(n)</code>. Duas funções que se chamam uma à outra ficam no topo do ficheiro.
 <code>spawn f(…)</code> só aceita funções do topo.</p>
+<h2 id="fn-cauda">Recursão em cauda</h2>
+<p>Uma chamada que é a última coisa que a função faz não gasta pilha: a função chamada toma o lugar da que a
+chamou. É uma garantia, e por isso uma função recursiva destas pode substituir um ciclo:</p>
+<pre data-doc="corre"><code>fn soma(n: int, acc: int) -&gt; int {
+    if n == 0 { acc } else { soma(n - 1, acc + n) }
+}
+fn par(n: int) -&gt; bool =&gt; if n == 0 { true } else { impar(n - 1) }
+fn impar(n: int) -&gt; bool =&gt; if n == 0 { false } else { par(n - 1) }
+
+print(soma(1_000_000, 0))
+print(par(100_000))</code></pre>
+<pre class="out"><code class="text">500000500000
+true</code></pre>
+<p>Vale para a própria função, para outra, para métodos e para closures. A chamada está em posição de cauda quando
+o resultado dela é o da função, sem mais nada: num <code>return f(…)</code>, num corpo <code>=&gt; f(…)</code>, ou no fim de
+um ramo de <code>if</code> ou de <code>match</code> que dá o resultado. Não está em <code>n * f(n - 1)</code>, em
+<code>f(x)?</code>, em <code>a &amp;&amp; f(x)</code>, nem numa função com um <code>defer</code> por correr. Essas gastam pilha, e
+ao fim de 10 000 chamadas o erro diz o que falta fazer ao resultado:</p>
+<pre data-doc="falha"><code>fn fact(n: int) -&gt; int {
+    if n &lt; 2 { return 1 }
+    return n * fact(n - 1)
+}
+print(fact(20_000))</code></pre>
+<pre class="out"><code class="text">Traceback (most recent call last):
+  File "exemplo.az", line 3, in fact
+        return n * fact(n - 1)
+        ^^^^^^^^^^^^^^^^^^^^^^
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `fact` is not a tail call: `*` still needs its result</code></pre>
+<p>Leva o que falta num acumulador, como em <code>soma</code>, para a chamada passar para a cauda. Um erro mostra quantas
+funções já saíram da pilha (<code>… 41736 tail calls not shown</code>). Uma recursão em cauda sem caso base não dá erro:
+corre sem parar, como <code>while true</code>.</p>
 <h2 id="fn-closures">Capturar e encadear</h2>
 <pre><code>let base = 100
 let mais = fn(x) =&gt; x + base          // captura `base`

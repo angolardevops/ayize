@@ -940,6 +940,22 @@ pub extern "C" fn ayize_rt_unbox_str(v: AyValue) -> *mut AyStr {
         unsafe { ayize_rt_str_from(b"".as_ptr(), 0) }
     }
 }
+/// Confere `v` com os retornos que ficaram por conferir numa cadeia de chamadas em cauda (AEP-0059): um bit
+/// por tipo, `int` 1, `float` 2 (aceita `int`), `bool` 4, `string` 8. Se algum não servir → E0510, como os
+/// `ayize_rt_unbox_*`.
+#[no_mangle]
+pub extern "C" fn ayize_rt_check_owed(v: AyValue, owed: i64) {
+    let ok = match v.tag {
+        TAG_INT => 1 | 2,
+        TAG_FLOAT => 2,
+        TAG_BOOL => 4,
+        TAG_STR => 8,
+        _ => 0,
+    };
+    if owed & !ok != 0 {
+        set_dyn_error(ERR_TYPE);
+    }
+}
 /// Desembrulha uma `List` → ponteiro `AyList` (*borrow*). Tag errado → E0510 + uma lista VAZIA
 /// (sentinela seguro, NÃO null): o modelo do backend é "acende o flag, devolve sentinela seguro,
 /// aborta no fim do programa" — um null faria os acessores (`dyn_list_len`/`get`) derefenciar null e
@@ -2594,6 +2610,9 @@ pub struct AyClosure {
     /// `-1` = desconhecida (célula construída sem a fixar, ex.: testes do runtime). A ponte usa-a para
     /// rejeitar uma chamada com nº de argumentos errado (E0581) em vez de chamar a ABI errada (UB).
     arity: i64,
+    /// O corpo com a convenção das chamadas em cauda (AEP-0059), ou NULL se o programa não a usa. Só o
+    /// código gerado o chama; o runtime chama sempre `fn_ptr`.
+    body: *const (),
 }
 
 /// Cria uma célula de closure com `fn_ptr` e capacidade para `n_captures` capturas (por preencher).
@@ -2613,6 +2632,7 @@ pub unsafe extern "C" fn ayize_rt_closure_new(fn_ptr: *const (), n_captures: i64
     (*p).fn_ptr = fn_ptr;
     let cap = if n_captures < 0 { 0 } else { n_captures as usize };
     (*p).captures = Box::into_raw(Box::new(Vec::with_capacity(cap)));
+    (*p).body = std::ptr::null();
     (*p).arity = -1; // desconhecida até o codegen a fixar (ver `ayize_rt_closure_set_arity`)
     LIVE.fetch_add(1, Ordering::Relaxed);
     AyValue { tag: TAG_CLOSURE, payload: p as usize as i64 }
@@ -2740,6 +2760,31 @@ pub unsafe extern "C" fn ayize_rt_closure_target(v: AyValue, nargs: i64) -> *con
         return std::ptr::null();
     }
     (*c).fn_ptr
+}
+
+/// Guarda o corpo que as chamadas em cauda usam (ver `AyClosure::body`).
+///
+/// # Safety
+/// `v` tem de ser um `AyValue` `TAG_CLOSURE` válido, e `body` o corpo da função içada dela.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_set_body(v: AyValue, body: *const ()) {
+    if v.tag != TAG_CLOSURE {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    (*(v.as_ptr() as *mut AyClosure)).body = body;
+}
+
+/// Como [`ayize_rt_closure_target`], mas dá o corpo com a convenção das chamadas em cauda.
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_body(v: AyValue, nargs: i64) -> *const () {
+    if ayize_rt_closure_target(v, nargs).is_null() {
+        return std::ptr::null();
+    }
+    (*(v.as_ptr() as *const AyClosure)).body
 }
 
 /// A chamada que [`ayize_rt_closure_target`] recusou: chama a função estrangeira, ou acende o erro do

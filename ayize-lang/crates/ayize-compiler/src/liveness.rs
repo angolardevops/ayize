@@ -49,8 +49,14 @@ impl CrossBlock {
             for inst in &b.insts {
                 for_each_operand(inst, &mut note);
             }
-            if let Terminator::Ret(Some(v)) = &b.term {
-                note(*v);
+            match &b.term {
+                Terminator::Ret(Some(v)) => note(*v),
+                Terminator::Again { args } | Terminator::TailCall { args, .. } => args.iter().for_each(|v| note(*v)),
+                Terminator::TailClosure { callee, args, .. } => {
+                    note(*callee);
+                    args.iter().for_each(|v| note(*v));
+                }
+                _ => {}
             }
         }
 
@@ -115,6 +121,8 @@ fn successors(t: &Terminator) -> Vec<usize> {
         Terminator::Switch { cases, default, .. } => {
             cases.iter().map(|(_, b)| ix(b)).chain([ix(default)]).collect()
         }
+        // O início não vê nada do que estava vivo: `Again` recomeça com tudo largado.
+        Terminator::Again { .. } | Terminator::TailCall { .. } | Terminator::TailClosure { .. } => Vec::new(),
         Terminator::Ret(_) | Terminator::Unset => Vec::new(),
     }
 }

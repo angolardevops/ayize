@@ -708,6 +708,7 @@ ayize build --native: native build: this program uses features outside the compi
   omissão, menos 1 MiB de folga), por isso a profundidade máxima depende do tamanho das
   frames. Uma função escalar simples passa largamente os 10 000 níveis em que o interpretador
   pára. A verificação custa uma comparação por chamada e não tem custo mensurável no `fib`.
+  As chamadas em posição de cauda não gastam pilha, como no interpretador (AEP-0059).
 - **Erro interno do runtime** (um bug nosso): o binário sai com `[E0500]` e exit 1, em vez de
   abortar com SIGABRT.
 

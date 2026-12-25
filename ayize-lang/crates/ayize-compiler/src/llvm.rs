@@ -121,7 +121,7 @@ fn jit_prepare_mir(src: &str) -> Option<crate::mir::MirProgram> {
     let mir = crate::lower::lower_to_mir(&prog);
     // (1) decisão de fallback ÚNICA e localizada: qualquer `Unsupported` → interpretador.
     // Nós `Dynamic` (AyValue) NÃO caem aqui — são compilados nativamente (esta fatia).
-    if mir.has_unsupported() {
+    if mir.has_unsupported() || mir.tail_refused.is_some() {
         return None;
     }
     // (2) a MIR tem de passar o verificador de tipos (defensivo; não devia falhar aqui).
@@ -172,6 +172,15 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[Str
                 .to_string(),
         );
     }
+    // (1b) uma chamada em cauda que gastasse pilha faria o programa falhar só no nativo (AEP-0059).
+    if let Some(r) = &mir.tail_refused {
+        let line = 1 + src.as_bytes()[..r.at.min(src.len())].iter().filter(|b| **b == b'\n').count();
+        return Err(format!(
+            "native build: line {line}: the tail call in `{}` cannot be guaranteed to use constant stack: {}. \
+             Run the program with `ayize run`, or keep the call out of the cycle.",
+            r.func, r.why
+        ));
+    }
     crate::mir::verify(&mir).map_err(|e| format!("internal: MIR failed verification: {e:?}"))?;
 
     // (2) `main` tem de existir, não ter parâmetros e devolver um ESCALAR (sem runtime
@@ -208,6 +217,33 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[Str
     cg.emit_native(out_path, main_ret, ffi_allow)
 }
 
+/// A convenção de chamada `tailcc` do LLVM: a única em que `musttail` aceita assinaturas diferentes.
+const TAILCC: u32 = 18;
+
+/// O que é preciso para sair de uma função, além do que está nos locais dela.
+struct Exits<'ctx> {
+    /// O env de que a função é dona (só nas içadas com `tail`).
+    env: Option<PointerValue<'ctx>>,
+    /// O ponteiro da pilha no início do corpo, se este reserva memória nela.
+    sp: Option<BasicValueEnum<'ctx>>,
+    /// O local do primeiro parâmetro.
+    param_base: usize,
+    /// Os retornos por conferir que a função recebeu (ver `MirFunction::takes_owed`).
+    owed: Option<IntValue<'ctx>>,
+}
+
+/// O tipo de uma função içada com `n` parâmetros: `(env: ptr, AyValue...) -> AyValue`. `owed`: com a
+/// convenção das chamadas em cauda, recebe também os retornos por conferir.
+fn lifted_ty(ctx: &Context, n: usize, owed: bool) -> inkwell::types::FunctionType<'_> {
+    let ayv = ayval_ty(ctx);
+    let mut params: Vec<inkwell::types::BasicMetadataTypeEnum> = vec![ctx.ptr_type(AddressSpace::default()).into()];
+    params.resize(n + 1, ayv.into());
+    if owed {
+        params.push(ctx.i64_type().into());
+    }
+    ayv.fn_type(&params, false)
+}
+
 /// O tipo de retorno de `main` para a entrada C-ABI: escalar (formatado e impresso, como
 /// na Fase 3) ou unidade (`main` só corre — os `print` já produziram a saída).
 #[derive(Clone, Copy)]
@@ -225,6 +261,8 @@ struct Codegen<'ctx> {
     builder: Builder<'ctx>,
     mir: &'ctx MirProgram,
     funcs: Vec<FunctionValue<'ctx>>,
+    /// Com `tail_closures`: por função içada, a entrada com a convenção de C, para o runtime a chamar.
+    thunks: Vec<Option<FunctionValue<'ctx>>>,
     /// O tipo LLVM agregado de cada struct registado na MIR (mesmo índice).
     struct_tys: Vec<StructType<'ctx>>,
     /// Flag global `i32` de overflow/erro de divisão (ver `checked`/`checked_div`).
@@ -339,6 +377,9 @@ impl<'ctx> Codegen<'ctx> {
             for t in &f.params {
                 params.push(llvm_ty(ctx, &struct_tys, t).map(Into::into)?);
             }
+            if f.takes_owed() {
+                params.push(ctx.i64_type().into());
+            }
             // `Unit` → função `void` (ex.: `fn main() { print(...) }`); o resto tem um
             // tipo de retorno por valor.
             let fty = if matches!(f.ret, Ty::Unit) {
@@ -346,8 +387,17 @@ impl<'ctx> Codegen<'ctx> {
             } else {
                 llvm_ty(ctx, &struct_tys, &f.ret)?.fn_type(&params, false)
             };
-            funcs.push(module.add_function(&f.name, fty, None));
+            let fv = module.add_function(&f.name, fty, None);
+            if f.tail {
+                fv.set_call_conventions(TAILCC);
+            }
+            funcs.push(fv);
         }
+        let thunks = mir
+            .functions
+            .iter()
+            .map(|f| (f.tail && f.lifted_captures.is_some()).then(|| module.add_function(&format!("{}.c", f.name), lifted_ty(ctx, f.params.len(), false), None)))
+            .collect();
 
         // 1b) declara os símbolos do runtime nativo (`ayize_rt_*`). No JIT são resolvidos
         //     por `add_global_mapping` (ver `bind_runtime`); no AOT ligam contra
@@ -374,6 +424,7 @@ impl<'ctx> Codegen<'ctx> {
             builder,
             mir,
             funcs,
+            thunks,
             struct_tys,
             overflow,
             trap_on_error,
@@ -382,6 +433,7 @@ impl<'ctx> Codegen<'ctx> {
         // 2) gera os corpos.
         for (i, f) in mir.functions.iter().enumerate() {
             cg.gen_function(cg.funcs[i], f)?;
+            cg.gen_thunk(i)?;
         }
 
         cg.module.verify().ok()?;
@@ -435,6 +487,28 @@ impl<'ctx> Codegen<'ctx> {
     /// O tipo LLVM de um struct (por índice).
     fn struct_ty(&self, idx: u32) -> StructType<'ctx> {
         self.struct_tys[idx as usize]
+    }
+
+    /// O corpo da entrada com a convenção de C de uma função içada: chama a outra.
+    fn gen_thunk(&self, i: usize) -> Option<()> {
+        let Some(thunk) = self.thunks[i] else { return Some(()) };
+        self.builder.position_at_end(self.ctx.append_basic_block(thunk, "entry"));
+        // O corpo fica dono do env, e quem chama a entrada só o empresta.
+        self.rt_retain(thunk.get_nth_param(0)?)?;
+        let mut args: Vec<_> = thunk.get_param_iter().map(Into::into).collect();
+        args.push(self.ctx.i64_type().const_zero().into());
+        let call = self.builder.build_call(self.funcs[i], &args, "body").ok()?;
+        call.set_call_convention(TAILCC);
+        let r = call.try_as_basic_value().left()?;
+        self.builder.build_return(Some(&r)).ok()?;
+        Some(())
+    }
+
+    /// Chama um intrínseco do LLVM que mexe no ponteiro da pilha.
+    fn stack_intrinsic(&self, name: &str, args: &[inkwell::values::BasicMetadataValueEnum<'ctx>]) -> Option<inkwell::values::CallSiteValue<'ctx>> {
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let f = inkwell::intrinsics::Intrinsic::find(name)?.get_declaration(&self.module, &[ptr.into()])?;
+        self.builder.build_call(f, args, "sp").ok()
     }
 
     /// Gera o corpo de uma função MIR: aloca locais, faz store dos parâmetros, baixa os
@@ -518,6 +592,22 @@ impl<'ctx> Codegen<'ctx> {
         if self.trap_on_error {
             blocks[0] = self.emit_stack_check(fv)?;
         }
+        // Uma chamada em cauda à própria função volta aqui.
+        let again = f.blocks.iter().any(|b| matches!(b.term, Terminator::Again { .. }));
+        let mut sp = None;
+        if again {
+            // Os agregados reservados a meio do corpo só se largam com o frame, que agora não acaba.
+            let grows = |i: &Inst| matches!(i, Inst::StructMake { .. } | Inst::TupleMake { .. } | Inst::Binary { op: BinOp::Pow, .. });
+            if f.blocks.iter().flat_map(|b| &b.insts).any(grows) {
+                sp = Some(self.stack_intrinsic("llvm.stacksave", &[])?.try_as_basic_value().left()?);
+            }
+            // O LLVM não deixa saltar para o bloco de entrada.
+            let start = self.ctx.append_basic_block(fv, "bb0.start");
+            self.builder.build_unconditional_branch(start).ok()?;
+            blocks[0] = start;
+        }
+        let owed = if f.takes_owed() { Some(fv.get_last_param()?.into_int_value()) } else { None };
+        let exits = Exits { env: env_ptr.filter(|_| f.tail), sp, param_base, owed };
 
         // mapa ValueId → valor LLVM produzido.
         let mut values: Vec<Option<BasicValueEnum>> = vec![None; f.value_types.len()];
@@ -552,7 +642,7 @@ impl<'ctx> Codegen<'ctx> {
                 }
             }
             let dying = &cross.at_exit[bi];
-            self.gen_block_exit(f, &block.term, &values, &blocks, &local_ptrs, &owned_tmps, dying, &cross_slots)?;
+            self.gen_block_exit(f, &block.term, &values, &blocks, &local_ptrs, &owned_tmps, dying, &cross_slots, &exits)?;
         }
         Some(())
     }
@@ -581,18 +671,32 @@ impl<'ctx> Codegen<'ctx> {
         owned_tmps: &[(BasicValueEnum<'ctx>, Ty)],
         dying: &[ValueId],
         cross_slots: &HashMap<ValueId, PointerValue<'ctx>>,
+        exits: &Exits<'ctx>,
     ) -> Option<()> {
+        if let (Terminator::Ret(Some(v)), Some(owed)) = (term, exits.owed) {
+            self.check_owed(self.val(values, *v)?, owed)?;
+        }
+        // Numa chamada em cauda, os argumentos (e a closure) ganham a sua +1 antes de se largar o resto.
+        let handed: &[ValueId] = match term {
+            Terminator::Again { args } | Terminator::TailCall { args, .. } | Terminator::TailClosure { args, .. } => args,
+            _ => &[],
+        };
+        for a in handed {
+            if is_ref_ty(self.mir, f.type_of(*a)) {
+                self.retain_ty(f.type_of(*a), self.val(values, *a)?)?;
+            }
+        }
+        if let Terminator::TailClosure { callee, .. } = term {
+            self.retain_ty(&Ty::Dynamic, self.val(values, *callee)?)?;
+        }
         // (1) retain do valor devolvido + (2) release dos slots refcontados — só num `Ret`.
-        if let Terminator::Ret(ret) = term {
-            let returned = match ret {
-                Some(v) if is_ref_ty(self.mir, f.type_of(*v)) => {
-                    let rty = f.type_of(*v).clone();
-                    let rv = self.val(values, *v)?;
-                    self.retain_ty(&rty, rv)?; // o chamador passa a deter +1
-                    Some(rv)
+        if !matches!(term, Terminator::Br(_) | Terminator::CondBr { .. } | Terminator::Switch { .. } | Terminator::Unset) {
+            if let Terminator::Ret(Some(v)) = term {
+                let rty = f.type_of(*v).clone();
+                if is_ref_ty(self.mir, &rty) {
+                    self.retain_ty(&rty, self.val(values, *v)?)?; // o chamador passa a deter +1
                 }
-                _ => None,
-            };
+            }
             // (2) liberta o valor de cada slot de local refcontado (Str/List/Dynamic). O valor
             // devolvido já foi retido em (1), por isso libertar o slot que o contém deixa-o
             // em +1 (do chamador) — nunca a 0.
@@ -606,7 +710,6 @@ impl<'ctx> Codegen<'ctx> {
                     self.release_ty(&l.ty, slot)?;
                 }
             }
-            let _ = returned;
         }
         // (3) liberta os temporários-donos criados neste bloco (toda a saída).
         for (t, ty) in owned_tmps {
@@ -615,8 +718,113 @@ impl<'ctx> Codegen<'ctx> {
         for v in dying {
             self.release_cross(f, *v, cross_slots)?;
         }
+        if let (Some(env), Terminator::Ret(_) | Terminator::TailCall { .. } | Terminator::TailClosure { .. }) = (exits.env, term) {
+            self.rt_release(env.into())?;
+        }
         // (4) o terminador.
-        self.gen_terminator(term, values, blocks)
+        match term {
+            Terminator::Again { args } => {
+                for (i, l) in f.locals.iter().enumerate() {
+                    match i.checked_sub(exits.param_base).and_then(|p| args.get(p)) {
+                        Some(a) => self.builder.build_store(local_ptrs[i], self.val(values, *a)?).ok()?,
+                        // como no prólogo: o primeiro `Store` larga o que lá estiver.
+                        None if is_ref_ty(self.mir, &l.ty) => self.builder.build_store(local_ptrs[i], self.empty_ref(&l.ty)).ok()?,
+                        None => continue,
+                    };
+                }
+                if let Some(sp) = exits.sp {
+                    self.stack_intrinsic("llvm.stackrestore", &[sp.into()])?;
+                }
+                self.builder.build_unconditional_branch(blocks[0]).ok()?;
+                Some(())
+            }
+            Terminator::TailCall { func, args, owes } => {
+                let mut argv: Vec<_> = args.iter().map(|a| self.val(values, *a).map(Into::into)).collect::<Option<_>>()?;
+                if let Some(owed) = exits.owed {
+                    argv.push(self.owing(owed, owes.as_ref())?.into());
+                }
+                let call = self.builder.build_call(self.funcs[*func as usize], &argv, "tail").ok()?;
+                self.finish_tail(call)
+            }
+            Terminator::TailClosure { callee, args, owes } => {
+                let owed = self.owing(exits.owed?, owes.as_ref())?;
+                self.gen_tail_closure(values, *callee, args, owed)
+            }
+            _ => self.gen_terminator(term, values, blocks),
+        }
+    }
+
+    /// `owed` mais o retorno `t`, que esta função deixa por conferir. Ver `ayize_rt_check_owed`.
+    fn owing(&self, owed: IntValue<'ctx>, t: Option<&Ty>) -> Option<IntValue<'ctx>> {
+        let bit = match t {
+            None => return Some(owed),
+            Some(Ty::I64) => 1,
+            Some(Ty::F64) => 2,
+            Some(Ty::Bool) => 4,
+            Some(Ty::Str) => 8,
+            Some(_) => return None,
+        };
+        self.builder.build_or(owed, self.ctx.i64_type().const_int(bit, false), "owed").ok()
+    }
+
+    /// Confere `v` com o que ficou por conferir. Quase nunca há nada: só então se chama o runtime.
+    fn check_owed(&self, v: BasicValueEnum<'ctx>, owed: IntValue<'ctx>) -> Option<()> {
+        let bd = &self.builder;
+        let none = bd.build_int_compare(IntPredicate::EQ, owed, self.ctx.i64_type().const_zero(), "owednone").ok()?;
+        let (_, join) = self.skip_access_if(none, "owed")?;
+        let f = self.module.get_function("ayize_rt_check_owed")?;
+        bd.build_call(f, &[v.into(), owed.into()], "").ok()?;
+        self.trap_if_error(ErrorSite::Dynamic, 0)?;
+        self.end_access(join).map(drop)
+    }
+
+    /// Faz de `call` uma chamada em cauda garantida e devolve o resultado dela.
+    fn finish_tail(&self, call: inkwell::values::CallSiteValue<'ctx>) -> Option<()> {
+        call.set_call_convention(TAILCC);
+        call.set_tail_call_kind(inkwell::values::LLVMTailCallKind::LLVMTailCallKindMustTail);
+        match call.try_as_basic_value().left() {
+            Some(r) => self.builder.build_return(Some(&r)).ok()?,
+            None => self.builder.build_return(None).ok()?,
+        };
+        Some(())
+    }
+
+    /// Uma closure no lugar desta função. O corpo dela fica dono do env e dos argumentos.
+    fn gen_tail_closure(&self, values: &[Option<BasicValueEnum<'ctx>>], callee: ValueId, args: &[ValueId], owed: IntValue<'ctx>) -> Option<()> {
+        let bd = &self.builder;
+        let cv = self.val(values, callee)?;
+        let nargs = self.ctx.i64_type().const_int(args.len() as u64, false);
+        let bodyf = self.module.get_function("ayize_rt_closure_body")?;
+        let body = bd.build_call(bodyf, &[cv.into(), nargs.into()], "closbody").ok()?.try_as_basic_value().left()?.into_pointer_value();
+        let func = bd.get_insert_block()?.get_parent()?;
+        let direct_bb = self.ctx.append_basic_block(func, "tail.direct");
+        let rt_bb = self.ctx.append_basic_block(func, "tail.rt");
+        let none = bd.build_is_null(body, "closnone").ok()?;
+        bd.build_conditional_branch(none, rt_bb, direct_bb).ok()?;
+
+        // Não é código nosso, ou é um erro: chama-se pelo runtime, que só pede os valores emprestados.
+        bd.position_at_end(rt_bb);
+        let args_ptr = self.stack_args(values, args)?;
+        self.note_checked_flag()?;
+        let callf = self.module.get_function("ayize_rt_closure_call")?;
+        let r = bd.build_call(callf, &[cv.into(), args_ptr.into(), nargs.into()], "closrt").ok()?.try_as_basic_value().left()?;
+        for a in args {
+            self.release_ty(&Ty::Dynamic, self.val(values, *a)?)?;
+        }
+        self.release_ty(&Ty::Dynamic, cv)?;
+        self.trap_if_error(ErrorSite::Dynamic, 0)?;
+        self.check_owed(r, owed)?;
+        bd.build_return(Some(&r)).ok()?;
+
+        bd.position_at_end(direct_bb);
+        let ptr_ty = self.ctx.ptr_type(AddressSpace::default());
+        let env = bd.build_extract_value(cv.into_struct_value(), 1, "clospay").ok()?.into_int_value();
+        let mut argv: Vec<inkwell::values::BasicMetadataValueEnum> = vec![bd.build_int_to_ptr(env, ptr_ty, "closenv").ok()?.into()];
+        for a in args {
+            argv.push(self.val(values, *a)?.into());
+        }
+        argv.push(owed.into());
+        self.finish_tail(bd.build_indirect_call(lifted_ty(self.ctx, args.len(), true), body, &argv, "tail").ok()?)
     }
 
     /// O valor "vazio" de um tipo refcontado: libertá-lo é um no-op.
@@ -755,11 +963,15 @@ impl<'ctx> Codegen<'ctx> {
                         self.retain_ty(&aty, av)?;
                     }
                 }
-                let argv: Vec<inkwell::values::BasicMetadataValueEnum> = args
+                let mut argv: Vec<inkwell::values::BasicMetadataValueEnum> = args
                     .iter()
                     .map(|a| self.val(values, *a).map(Into::into))
                     .collect::<Option<Vec<_>>>()?;
+                if self.mir.functions[*func as usize].takes_owed() {
+                    argv.push(self.ctx.i64_type().const_zero().into());
+                }
                 let call = self.builder.build_call(fv, &argv, "call").ok()?;
+                call.set_call_convention(fv.get_call_conventions());
                 // funções `Unit` (ex.: `print`-only) não devolvem valor legível.
                 if matches!(ret_ty, Ty::Unit) {
                     return Some(None);
@@ -1608,7 +1820,9 @@ impl<'ctx> Codegen<'ctx> {
                 // captura (que RETÉM o payload de heap de cada uma). O `fn_ptr` é o endereço da
                 // função LLVM içada.
                 let i64t = self.ctx.i64_type();
-                let fn_ptr = self.funcs[*lifted_fn as usize].as_global_value().as_pointer_value();
+                let body = self.funcs[*lifted_fn as usize];
+                let thunk = self.thunks[*lifted_fn as usize];
+                let fn_ptr = thunk.unwrap_or(body).as_global_value().as_pointer_value();
                 let new = self.module.get_function("ayize_rt_closure_new")?;
                 let cv = self
                     .builder
@@ -1629,11 +1843,16 @@ impl<'ctx> Codegen<'ctx> {
                 }
                 // Fixa a aridade declarada da lambda (params da função içada SEM o `env` = param 0),
                 // para a ponte rejeitar um callback chamado com nº de argumentos errado (E0581).
-                let arity = self.funcs[*lifted_fn as usize].count_params().saturating_sub(1);
+                let arity = self.mir.functions[*lifted_fn as usize].params.len();
                 let seta = self.module.get_function("ayize_rt_closure_set_arity")?;
                 self.builder
                     .build_call(seta, &[cv.into(), i64t.const_int(arity as u64, false).into()], "closarity")
                     .ok()?;
+                if thunk.is_some() {
+                    let setb = self.module.get_function("ayize_rt_closure_set_body")?;
+                    let body = body.as_global_value().as_pointer_value();
+                    self.builder.build_call(setb, &[cv.into(), body.into()], "closbody").ok()?;
+                }
                 some(cv)
             }
             Inst::Capture { index } => {
@@ -1683,7 +1902,8 @@ impl<'ctx> Codegen<'ctx> {
                 let ayv = ayval_ty(self.ctx);
                 let cv = self.val(values, *callee)?; // AyValue Closure
                 let nargs = i64t.const_int(args.len() as u64, false);
-                let targetf = self.module.get_function("ayize_rt_closure_target")?;
+                let tail = self.mir.tail_closures;
+                let targetf = self.module.get_function(if tail { "ayize_rt_closure_body" } else { "ayize_rt_closure_target" })?;
                 let fn_ptr = bd
                     .build_call(targetf, &[cv.into(), nargs.into()], "closfn")
                     .ok()?
@@ -1715,10 +1935,6 @@ impl<'ctx> Codegen<'ctx> {
                     .ok()?
                     .into_int_value();
                 let env = bd.build_int_to_ptr(payload, ptr_ty, "closenv").ok()?;
-                // o tipo da função içada: (env: ptr, AyValue...) -> AyValue.
-                let mut param_tys: Vec<inkwell::types::BasicMetadataTypeEnum> = vec![ptr_ty.into()];
-                param_tys.resize(args.len() + 1, ayv.into());
-                let fty = ayv.fn_type(&param_tys, false);
                 // Cada arg refcontado recebe a sua PRÓPRIA +1 (o callee guarda-a no slot do param e
                 // liberta-a no Ret).
                 let mut argv: Vec<inkwell::values::BasicMetadataValueEnum> = vec![env.into()];
@@ -1727,11 +1943,15 @@ impl<'ctx> Codegen<'ctx> {
                     self.retain_ty(&Ty::Dynamic, av)?;
                     argv.push(av.into());
                 }
-                let fast = bd
-                    .build_indirect_call(fty, fn_ptr, &argv, "closcall")
-                    .ok()?
-                    .try_as_basic_value()
-                    .left()?;
+                if tail {
+                    self.rt_retain(env.into())?; // o corpo fica dono dele
+                    argv.push(i64t.const_zero().into());
+                }
+                let call = bd.build_indirect_call(lifted_ty(self.ctx, args.len(), tail), fn_ptr, &argv, "closcall").ok()?;
+                if tail {
+                    call.set_call_convention(TAILCC);
+                }
+                let fast = call.try_as_basic_value().left()?;
                 let direct_end = bd.get_insert_block()?;
                 bd.build_unconditional_branch(join_bb).ok()?;
 
@@ -2351,6 +2571,8 @@ impl<'ctx> Codegen<'ctx> {
                     self.builder.build_return(None).ok()?;
                 }
             },
+            // `gen_block_exit` trata-os.
+            Terminator::Again { .. } | Terminator::TailCall { .. } | Terminator::TailClosure { .. } => return None,
             Terminator::Unset => return None,
         }
         Some(())
@@ -3395,6 +3617,9 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_closure_set_capture", ayize_rt::ayize_rt_closure_set_capture as *const () as usize),
         ("ayize_rt_closure_set_arity", ayize_rt::ayize_rt_closure_set_arity as *const () as usize),
         ("ayize_rt_closure_target", ayize_rt::ayize_rt_closure_target as *const () as usize),
+        ("ayize_rt_check_owed", ayize_rt::ayize_rt_check_owed as *const () as usize),
+        ("ayize_rt_closure_set_body", ayize_rt::ayize_rt_closure_set_body as *const () as usize),
+        ("ayize_rt_closure_body", ayize_rt::ayize_rt_closure_body as *const () as usize),
         ("ayize_rt_closure_call", ayize_rt::ayize_rt_closure_call as *const () as usize),
         ("ayize_rt_closure_capture", ayize_rt::ayize_rt_closure_capture as *const () as usize),
         ("ayize_rt_struct_new", ayize_rt::ayize_rt_struct_new as *const () as usize),
@@ -3595,6 +3820,9 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_closure_set_capture", void.fn_type(&[ayvt.into(), ayvt.into()], false));
     decl("ayize_rt_closure_set_arity", void.fn_type(&[ayvt.into(), i64t.into()], false));
     decl("ayize_rt_closure_target", ptr.fn_type(&[ayvt.into(), i64t.into()], false));
+    decl("ayize_rt_check_owed", void.fn_type(&[ayvt.into(), i64t.into()], false));
+    decl("ayize_rt_closure_set_body", void.fn_type(&[ayvt.into(), ptr.into()], false));
+    decl("ayize_rt_closure_body", ptr.fn_type(&[ayvt.into(), i64t.into()], false));
     decl("ayize_rt_closure_call", ayv.fn_type(&[ayvt.into(), ptr.into(), i64t.into()], false));
     decl("ayize_rt_closure_capture", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
     // ── Structs com campos de heap/dinâmicos (AEP-0019 Fase 4) ──
@@ -4259,6 +4487,27 @@ mod tests {
                    while i < 500 { if is_ok(t(i % 3)) { k = k + 1 } i = i + 1 } return k }";
         assert_eq!(live_delta(src), 0);
         assert_eq!(int(src), Some(334));
+    }
+
+    #[test]
+    fn leakfree_chamadas_em_cauda() {
+        // A chamada larga os locais antes de saltar: nem fuga por passo, nem um argumento morto.
+        let own = "fn f(n: int, a: string, b: string) -> string { let c = a + \"${n}\" if n == 0 { return c } return f(n - 1, b, \"x\" + \"y\") } \
+                   fn main() -> int { return f(300, \"a\" + \"b\", \"c\" + \"d\").len() }";
+        let mutual = "fn f(n: int, xs: [int], s: string) -> [int] { if n == 0 { return xs } return g(s + \"!\", n - 1, [n, xs[0]]) } \
+                      fn g(s: string, n: int, xs: [int]) -> [int] { if n == 0 { return xs } return f(n - 1, xs, s) } \
+                      fn main() -> int { return f(300, [1, 2], \"a\" + \"b\").len() }";
+        let closures = "fn soma(n, k) { let s = \"n\" + \"${n}\" if n == 0 { return k(s) } return soma(n - 1, fn(r) => k(\"${r}${s}\")) } \
+                        fn aplica(f, x) { return f(x) } \
+                        fn main() -> int { let s = soma(200, fn(r) => r) print(s) let b = \"b\" + \"c\" \
+                        fn ping(n) { if n == 0 { return b } return aplica(ping, n - 1) } print(ping(300)) print([1, 2].map(ping)) return 1 }";
+        let structs = "struct E { i: int, s: int } fn f(e: E) -> int { if e.i == 0 { return e.s } return f(E { i: e.i - 1, s: e.s + 1 }) } \
+                       fn main() -> int { return f(E { i: 300, s: 0 }) }";
+        for src in [own, mutual, closures, structs] {
+            assert_eq!(live_delta(src), 0, "{src}");
+        }
+        assert_eq!(int(own), Some(3));
+        assert_eq!(int(structs), Some(300));
     }
 
     #[test]

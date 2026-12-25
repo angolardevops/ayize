@@ -24,13 +24,13 @@ Verde
   traceback (most recent call last):
     main (line 48)
     falha (line 17)
-    <lambda> (line 48)
+    … 1 tail call not shown
     <lambda> (line 47)
 [E0566] `let p` is annotated as Ponto, but the value is integer
   traceback (most recent call last):
     main (line 53)
     falha (line 17)
-    <lambda> (line 53)
+    … 1 tail call not shown
     <lambda> (line 50)
 [E0554] `aplica`: parameter `f` expects function of 1 parameter(s), got a function of 2 parameter(s)
   traceback (most recent call last):

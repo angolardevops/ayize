@@ -1346,6 +1346,13 @@ fn fmt_runtime_error(file: &str, src: &str, e: &ayize_interp::RunError) -> Strin
     // não a heurística do primeiro `.` da linha (apagada).
     let inner_fn: Option<&str> = e.trace.iter().rev().find(|(_, l, _)| *l > 0).map(|(n, _, _)| n.as_str());
 
+    // As funções que saíram pela cauda, antes da que falhou (AEP-0059).
+    if let [.., (note, 0, _), _] = &e.trace[..] {
+        if note.starts_with('…') {
+            out.push_str(&format!("  {note}\n"));
+        }
+    }
+
     let (s, e_end) = e.span;
     if e_end > s {
         // Contexto de fonte + caret vindos do span real (o mesmo renderer dos

@@ -38,7 +38,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// O que um valor tem de ser para satisfazer uma anotação (resolvida na definição).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Check {
     Any,
     Int,

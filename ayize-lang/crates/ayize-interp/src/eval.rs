@@ -65,6 +65,11 @@ fn current_span() -> ayize_lexer::Span {
     task_ctx::with(|t| t.frames.borrow().last().map(|f| f.2.clone()).unwrap_or(0..0))
 }
 
+/// O que o traceback mostra no lugar das funções que saíram pela cauda (AEP-0059).
+fn tail_note(n: u64) -> String {
+    format!("… {n} tail call{} not shown", if n == 1 { "" } else { "s" })
+}
+
 /// Fotografa a pilha de chamadas actual (do mais externo ao mais interno —
 /// "most recent call last") para anexar a um erro: `(função, linha, span)`.
 fn snapshot_trace() -> Vec<(String, u32, ayize_lexer::Span)> {
@@ -72,7 +77,10 @@ fn snapshot_trace() -> Vec<(String, u32, ayize_lexer::Span)> {
         t.frames
             .borrow()
             .iter()
-            .map(|(n, l, s)| (n.to_string(), *l, s.clone()))
+            .flat_map(|(n, l, s, tails)| {
+                let hidden = (*tails > 0).then(|| (tail_note(*tails), 0, 0..0));
+                hidden.into_iter().chain([(n.to_string(), *l, s.clone())])
+            })
             .collect()
     })
 }
@@ -88,7 +96,8 @@ pub struct RuntimeError {
     /// O caret do CLI vem daqui; o traceback usa os spans por frame.
     pub span: ayize_lexer::Span,
     /// A pilha de chamadas no momento do erro: `(função, linha, span do statement)`,
-    /// do mais externo ao mais interno. Vazia quando o erro ocorre fora de qualquer
+    /// do mais externo ao mais interno. Uma entrada com a linha 0 pode ser a nota das chamadas em cauda que
+    /// não se mostram ([`tail_note`]). Vazia quando o erro ocorre fora de qualquer
     /// função (ex.: testes que invocam o avaliador directamente, sem fonte associada).
     pub trace: Vec<(String, u32, ayize_lexer::Span)>,
 }

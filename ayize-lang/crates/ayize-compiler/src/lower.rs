@@ -577,6 +577,20 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
 /// Baixa um `Program` para a `MirProgram`. Sempre devolve um programa (nunca falha):
 /// o que não compila vira `Dynamic`, registado na MIR — a decisão é localizada.
 pub fn lower_to_mir(prog: &Program) -> MirProgram {
+    let mut heap = std::collections::HashSet::new();
+    loop {
+        let mut mir = lower_program(prog, &heap);
+        // Cada volta acrescenta pelo menos um struct: os que já lá estão não voltam a ser pedidos.
+        let more = crate::tail::lower(&mut mir);
+        if more.is_empty() {
+            return mir;
+        }
+        heap.extend(more);
+    }
+}
+
+/// `heap`: os structs só com escalares que mesmo assim têm de ir para o heap (ver `tail`).
+fn lower_program(prog: &Program, heap: &std::collections::HashSet<u32>) -> MirProgram {
     let mut out = MirProgram::default();
     // Os factos de tipo certos do typeck (AEP-0039 F4): o retorno inferido das funções sem
     // anotação e o tipo de cada `let` certo. Ver `ayize_typeck::table`.
@@ -618,6 +632,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
             })
             .collect();
         out.structs.push(MirStruct {
+            boxed: heap.contains(&(out.structs.len() as u32)),
             name: name.clone(),
             fields,
         });
@@ -2505,7 +2520,7 @@ fn lower_match_enum_value(
     let unified = if all_same { first_ty.clone() } else { Ty::Dynamic };
 
     // cria o slot de resultado e, em cada bloco-de-saída do braço, boxa (se preciso) + store + Br.
-    let result_slot = ctx.b.new_local("__mv_r", unified.clone());
+    let result_slot = ctx.b.new_local(crate::tail::MATCH_RESULT, unified.clone());
     for (bb, v) in &results {
         ctx.b.switch_to(*bb);
         let stored = if ctx.ty_of(*v) == unified {
@@ -4072,14 +4087,16 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         argv.push(arg);
     }
 
-    ctx.b.emit(
+    let v = ctx.b.emit(
         MInst::Call {
             func: fidx,
             args: argv,
             ret_ty: ret_ty.clone(),
         },
         ret_ty,
-    )
+    );
+    ctx.b.call_at.push((v, ctx.span.0));
+    v
 }
 
 /// Os literais que só têm tipo onde são recebidos: `nil` e `[]`. Como argumento de uma chamada
@@ -4431,7 +4448,9 @@ fn lower_closure_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         }
         argv.push(boxed);
     }
-    ctx.b.emit(MInst::ClosureCall { callee: cv, args: argv }, Ty::Dynamic)
+    let v = ctx.b.emit(MInst::ClosureCall { callee: cv, args: argv }, Ty::Dynamic);
+    ctx.b.call_at.push((v, ctx.span.0));
+    v
 }
 
 /// Baixa uma lambda `fn(params) body` (closure). Estratégia (AEP-0019 Fase 4):
@@ -4616,6 +4635,7 @@ fn lower_lifted_lambda(
         let v = ctx.b.emit(MInst::ClosureNew { lifted_fn: lifted_idx, captures }, Ty::Dynamic);
         let l = ctx.b.new_local(me, Ty::Dynamic);
         ctx.b.emit_store(l, v);
+        ctx.b.me = Some(l);
         ctx.define(me, l, Ty::Dynamic); // um parâmetro com o mesmo nome esconde-a, a seguir
     }
     for (i, (p, l)) in params.iter().zip(param_locals).enumerate() {

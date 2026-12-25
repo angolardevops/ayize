@@ -139,6 +139,15 @@ fn h(x) => x * 2               // ok: a forma concisa
 let k = fn(x) { x * 2 }        // ok: um lambda devolve-a sempre
 ```
 
+Uma chamada em **posição de cauda** (o resultado dela é, sem mais nada, o da função) não gasta pilha, seja à
+própria função, a outra, a um método ou a uma closure. É uma garantia nos três motores (AEP-0059):
+
+```ayize
+fn soma(n: int, acc: int) -> int {
+    if n == 0 { acc } else { soma(n - 1, acc + n) }   // um milhão de passos, pilha constante
+}
+```
+
 ## Operadores
 
 ```text

@@ -160,27 +160,32 @@ error running 'index.az': [E0502] index 5 out of range: the list has 3 elements
 ### `E0522` — limite de recursão excedido
 
 Causa: recursão demasiado profunda (provável recursão infinita — anti-DoS, em vez de
-um *stack overflow* que abortaria o processo). Remediação: adiciona um caso base, ou
-converte para iteração. O traceback mostra a mesma função repetida — o sinal claro.
+um *stack overflow* que abortaria o processo). Remediação: adiciona um caso base, ou passa a
+chamada para a posição de cauda, que não gasta pilha nem conta para o limite. A nota diz o que
+falta fazer ao resultado da chamada. O traceback mostra a mesma função repetida — o sinal claro.
 
 ```ayize
-fn loop_forever(n) {
-    return loop_forever(n + 1)     // sem caso base
+fn conta(n) {
+    return 1 + conta(n + 1)     // sem caso base
 }
 fn main() {
-    return loop_forever(0)
+    return conta(0)
 }
 ```
 
 ```console
 $ ayize run recursion.az
 error running 'recursion.az': [E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `conta` is not a tail call: `+` still needs its result
   traceback (most recent call last):
     main (line 5)
-    loop_forever (line 2)
-    loop_forever (line 2)
+    conta (line 2)
+    conta (line 2)
     ... (repetido até ao limite)
 ```
+
+Uma recursão infinita **em cauda** (`return conta(n + 1)`) não dá este erro: corre sem parar, como
+`while true`.
 
 Num binário de `ayize build --native`, a mesma recursão dá `runtime error [E0522]: recursion too
 deep: the native stack limit was reached` e exit 1. O limite é a pilha real da thread principal
@@ -289,7 +294,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0511` | operador unário (`-`/`!`) no tipo errado | aplica ao tipo certo |
 | `E0512` | expoente negativo numa potência inteira | usa floats (`2.0 ** -1.0`) |
 | `E0521` | um número que não cabe no seu tipo | um tipo mais largo, `T.try_from(x)` ou `wrapping_*` |
-| `E0522` | limite de recursão excedido | adiciona caso base / itera |
+| `E0522` | limite de recursão excedido | adiciona caso base / passa a chamada para a cauda |
 | `E0523` | `?` num valor que não é `Result` | devolve sempre `Result` |
 | `E0524` | um `Err` propagou para fora do programa | trata o `Err` no topo (`match`/`unwrap_or`) |
 | `E0530` | valor não é chamável (não é função) | chama apenas funções |

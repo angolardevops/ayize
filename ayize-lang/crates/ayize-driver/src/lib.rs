@@ -952,7 +952,7 @@ mod tests {
     fn recursao_infinita_e_erro_limpo_nao_stack_overflow() {
         // Hardening H2: corre na stack grande; o limite de profundidade dispara
         // antes do overflow do SO → [E0522], em vez de abortar o processo.
-        let src = "fn r(n) { return r(n) } fn main() { return r(0) }";
+        let src = "fn r(n) { return 1 + r(n) } fn main() { return r(0) }";
         let err = run_str_display(src).unwrap_err();
         assert!(err.contains("E0522"), "veio: {err}");
         assert!(err.contains("recursion limit"));
@@ -964,11 +964,11 @@ mod tests {
         // Um overflow do SO abortaria todo o binário de testes, por isso basta chegar
         // ao fim; no parallel o erro propaga-se e verifica-se o código.
         let _ = run_str_display(
-            "fn r(n) { return r(n) } fn w(c) { c <- r(0) } \
+            "fn r(n) { return 1 + r(n) } fn w(c) { c <- r(0) } \
              fn main() { let c = chan(1) spawn w(c) return <- c }",
         );
         let err = run_str_display(
-            "import parallel fn r(n) { return r(n) } \
+            "import parallel fn r(n) { return 1 + r(n) } \
              fn main() { return parallel.map([1, 2], r) }",
         )
         .unwrap_err();
@@ -1003,10 +1003,10 @@ fn divide(a, b) {
     return a / b
 }
 fn calcula(x) {
-    return divide(x, 0)
+    return divide(x, 0) + 1
 }
 fn main() {
-    return calcula(10)
+    return calcula(10) + 1
 }";
         let err = run_str_display(src).unwrap_err();
         assert!(err.contains("E0501"), "veio: {err}");

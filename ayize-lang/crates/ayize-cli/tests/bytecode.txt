@@ -1178,18 +1178,20 @@ print(forever(0))
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 20, in forever
-    fn forever(n) { return forever(n + 1) }
-                    ^^^^^^^^^^^^^^^^^^^^^
+    fn forever(n) { return 1 + forever(n + 1) }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `forever` is not a tail call: `+` still needs its result
 exit 1
 
 === case ===
 print(ping(0))
 --- output ---
 Traceback (most recent call last):
-  File "<case>", line 21, in <lambda>
+  … 2 tail calls not shown
+  File "<case>", line 21, in ping
     fn ping(n) { return [n].map(fn(x) => pong(x + 1)) }
-                                         ^^^^^^^^^^^
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0522] recursion limit exceeded (10000); possible infinite recursion
 exit 1
 
@@ -1616,9 +1618,10 @@ print(forever(0))
 say d
 Traceback (most recent call last):
   File "<case>", line 20, in forever
-    fn forever(n) { return forever(n + 1) }
-                    ^^^^^^^^^^^^^^^^^^^^^
+    fn forever(n) { return 1 + forever(n + 1) }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `forever` is not a tail call: `+` still needs its result
 exit 1
 
 === case ===

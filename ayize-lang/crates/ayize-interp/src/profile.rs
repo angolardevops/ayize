@@ -193,13 +193,13 @@ mod tests {
     use super::*;
 
     fn frames(n: usize) -> Vec<Frame> {
-        (0..n).map(|i| (std::rc::Rc::from(format!("f{i}")), 1, 0..0)).collect()
+        (0..n).map(|i| (std::rc::Rc::from(format!("f{i}")), 1, 0..0, 0)).collect()
     }
 
     #[test]
     fn pilha_em_folded_stacks() {
         assert_eq!(folded(&[]), "<startup>");
-        assert_eq!(folded(&[("main".into(), 3, 0..0), ("".into(), 4, 0..0)]), "main;<lambda>");
+        assert_eq!(folded(&[("main".into(), 3, 0..0, 0), ("".into(), 4, 0..0, 0)]), "main;<lambda>");
         assert_eq!(folded(&frames(200)).split(';').count(), 200);
         let deep = folded(&frames(10_000));
         assert_eq!(deep.split(';').count(), 201);

@@ -62,6 +62,15 @@ struct Open {
     guard: u16,
 }
 
+/// Para onde vai o valor de um bloco, de um `if` ou de um `match`.
+#[derive(Clone, Copy)]
+struct To<'a> {
+    d: u16,
+    want: Option<&'a Check>,
+    /// Se é, sem mais nada, o resultado da função: uma chamada que o dê está em posição de cauda (AEP-0059).
+    tail: bool,
+}
+
 struct Loop {
     /// Os registos a limpar em cada volta: daqui até ao que estiver em uso no `continue`.
     from: u16,
@@ -800,7 +809,7 @@ impl Gen {
                 let a = self.reg(expr, &[])?;
                 if *op == UnOp::BitNot { I::BitNot { d, a } } else { I::Unary { neg: *op == UnOp::Neg, d, a } }
             }
-            Expr::Binary { op: BinOp::Pipe, left, right } => return self.pipe(left, right, d),
+            Expr::Binary { op: BinOp::Pipe, left, right } => return self.pipe(left, right, d, false),
             Expr::Binary { op: BinOp::In, left, right } => {
                 let a = self.reg(right, &[left])?;
                 let b = self.reg(left, &[])?;
@@ -946,7 +955,7 @@ impl Gen {
                     I::Try { d, a }
                 }
             }
-            Expr::Call { callee, args } => return self.call(callee, args, d),
+            Expr::Call { callee, args } => return self.call(callee, args, d, false),
             Expr::MakeChan(None) => I::MakeChan { cap: false, d, a: 0 },
             Expr::MakeChan(Some(e)) => {
                 let a = self.reg(e, &[])?;
@@ -956,8 +965,12 @@ impl Gen {
                 let a = self.reg(e, &[])?;
                 I::Recv { d, a }
             }
-            Expr::If { cond, then_block, else_block } => return self.if_value(cond, then_block, else_block.as_ref(), d, want.as_ref()),
-            Expr::Match { scrutinee, arms } => return self.matches(scrutinee, arms, Some(d), want.as_ref()),
+            Expr::If { cond, then_block, else_block } => {
+                return self.if_value(cond, then_block, else_block.as_ref(), To { d, want: want.as_ref(), tail: false })
+            }
+            Expr::Match { scrutinee, arms } => {
+                return self.matches(scrutinee, arms, Some(To { d, want: want.as_ref(), tail: false }))
+            }
             Expr::Lambda { params, types, body, def } => {
                 let name = def.as_ref().map_or(crate::typing::LAMBDA, |d| d.name.as_str());
                 let sig = types.as_ref().and_then(|t| crate::typing::lambda_sig(name, params, t));
@@ -1110,7 +1123,21 @@ impl Gen {
         u8::try_from(n).map_err(|_| TOO_BIG)
     }
 
-    fn call(&mut self, callee: &Expr, args: &[CallArg], d: u16) -> R<()> {
+    /// O resultado de um bloco. Uma chamada em posição de cauda, sem `defer` por correr, toma o lugar da função.
+    fn give(&mut self, e: &Expr, to: To) -> R<()> {
+        let saved = self.next;
+        match e {
+            Expr::If { cond, then_block, else_block } => self.if_value(cond, then_block, else_block.as_ref(), to)?,
+            Expr::Match { scrutinee, arms } => self.matches(scrutinee, arms, Some(to))?,
+            Expr::Call { callee, args } if to.tail && self.guard == 0 => self.call(callee, args, to.d, true)?,
+            Expr::Binary { op: BinOp::Pipe, left, right } if to.tail && self.guard == 0 => self.pipe(left, right, to.d, true)?,
+            e => self.fill_as(e, to.d, to.want)?,
+        }
+        self.next = saved;
+        Ok(())
+    }
+
+    fn call(&mut self, callee: &Expr, args: &[CallArg], d: u16, tail: bool) -> R<()> {
         let i = match callee {
             Expr::Field { base, name } => {
                 let a = self.temp()?;
@@ -1122,21 +1149,22 @@ impl Gen {
                     self.emit(I::Update { n, d, a, k })?;
                 }
                 self.mark_args(args, 0);
-                I::Method { n, d, a, k }
+                if tail { I::TailMethod { n, d, a, k } } else { I::Method { n, d, a, k } }
             }
             Expr::Ident(name, _) if self.home(*name).is_none() => {
                 let a = self.next;
                 let types = self.arg_types(callee, args, 0);
                 let n = self.args(args, &types)?;
                 self.mark_args(args, 0);
-                I::CallName { n, d, a, k: self.name(*name)? }
+                let k = self.name(*name)?;
+                if tail { I::TailName { n, d, a, k } } else { I::CallName { n, d, a, k } }
             }
             callee => {
                 let f = self.reg(callee, &args.iter().map(CallArg::expr).collect::<Vec<_>>())?;
                 let a = self.next;
                 let n = self.args(args, &[])?;
                 self.mark_args(args, 0);
-                I::Call { n, d, a, f }
+                if tail { I::TailCall { n, d, a, f } } else { I::Call { n, d, a, f } }
             }
         };
         self.emit(i).map(drop)
@@ -1154,7 +1182,7 @@ impl Gen {
     }
 
     /// `left |> f(args)`: o valor da esquerda é o 1.º argumento, e a função avalia-se no fim.
-    fn pipe(&mut self, left: &Expr, right: &Expr, d: u16) -> R<()> {
+    fn pipe(&mut self, left: &Expr, right: &Expr, d: u16, tail: bool) -> R<()> {
         let a = self.temp()?;
         let (callee, args) = match right {
             Expr::Call { callee, args } => (callee.as_ref(), args.as_slice()),
@@ -1167,10 +1195,13 @@ impl Gen {
         let n = n.checked_add(1).ok_or(TOO_BIG)?;
         // Os argumentos ocupam `n` registos; os que sobram dos nomeados já estão vazios.
         let i = match callee {
-            Expr::Ident(name, _) if self.home(*name).is_none() => I::CallName { n, d, a, k: self.name(*name)? },
+            Expr::Ident(name, _) if self.home(*name).is_none() => {
+                let k = self.name(*name)?;
+                if tail { I::TailName { n, d, a, k } } else { I::CallName { n, d, a, k } }
+            }
             callee => {
                 let f = self.reg(callee, &[])?;
-                I::Call { n, d, a, f }
+                if tail { I::TailCall { n, d, a, f } } else { I::Call { n, d, a, f } }
             }
         };
         self.emit(i).map(drop)
@@ -1393,8 +1424,9 @@ impl Gen {
         Ok(())
     }
 
-    /// O valor de `b` (o da última expressão) para `d`.
-    fn block_value(&mut self, b: &Block, d: u16, want: Option<&Check>) -> R<()> {
+    /// O valor de `b` (o da última expressão) para `to`.
+    fn block_value(&mut self, b: &Block, to: To) -> R<()> {
+        let d = to.d;
         let outer = std::mem::replace(&mut self.in_value, true);
         // Um ciclo de fora não se alcança daqui de dentro.
         let loops = std::mem::take(&mut self.loops);
@@ -1404,11 +1436,11 @@ impl Gen {
             g.stmts(init)?;
             g.at(last.line, &last.span)?;
             match &last.node {
-                Stmt::Expr(e) => g.fill_as(e, d, want)?,
-                Stmt::If { cond, then_block, else_block } => g.if_value(cond, then_block, else_block.as_ref(), d, want)?,
-                Stmt::Match { scrutinee, arms } => g.matches(scrutinee, arms, Some(d), want)?,
+                Stmt::Expr(e) => g.give(e, to)?,
+                Stmt::If { cond, then_block, else_block } => g.if_value(cond, then_block, else_block.as_ref(), to)?,
+                Stmt::Match { scrutinee, arms } => g.matches(scrutinee, arms, Some(to))?,
                 Stmt::IfLet { name, expr, then_block, else_block } => {
-                    g.if_let(*name, expr, then_block, else_block.as_ref(), Some(d), want)?;
+                    g.if_let(*name, expr, then_block, else_block.as_ref(), Some(to))?;
                 }
                 Stmt::Spawn(e) => {
                     let (n, a, k) = g.spawn_target(e)?;
@@ -1430,25 +1462,25 @@ impl Gen {
         r
     }
 
-    fn if_value(&mut self, cond: &Expr, then: &Block, other: Option<&Block>, d: u16, want: Option<&Check>) -> R<()> {
+    fn if_value(&mut self, cond: &Expr, then: &Block, other: Option<&Block>, to: To) -> R<()> {
         let outer = self.dirty.take();
         let js = self.unless(cond)?;
         let dirty = self.dirty.take();
         self.clear(dirty)?;
-        self.block_value(then, d, want)?;
+        self.block_value(then, to)?;
         let end = self.emit(I::Jmp { to: 0 })?;
         self.patch_all(js)?;
         self.clear(dirty)?;
         match other {
-            Some(b) => self.block_value(b, d, want)?,
-            None => self.load(Value::Nil, d)?,
+            Some(b) => self.block_value(b, to)?,
+            None => self.load(Value::Nil, to.d)?,
         }
         self.dirty = outer;
         self.patch(end)
     }
 
-    /// Um `if let`, com valor (para `d`) ou sem ele.
-    fn if_let(&mut self, name: Name, e: &Expr, then: &Block, other: Option<&Block>, d: Option<u16>, want: Option<&Check>) -> R<()> {
+    /// Um `if let`, com valor (para `to`) ou sem ele.
+    fn if_let(&mut self, name: Name, e: &Expr, then: &Block, other: Option<&Block>, to: Option<To>) -> R<()> {
         let outer = self.dirty.take();
         let saved = self.next;
         let v = self.temp()?;
@@ -1460,23 +1492,23 @@ impl Gen {
         let dirty = self.dirty.take();
         self.clear(dirty)?;
         let j = self.emit(I::JNil { a: v, to: 0 })?;
-        self.scoped(&[name], if d.is_some() { &[] } else { then }, |g| {
+        self.scoped(&[name], if to.is_some() { &[] } else { then }, |g| {
             g.own(name, v, false)?;
             g.typed(name, ty);
-            match d {
-                Some(d) => g.block_value(then, d, want),
+            match to {
+                Some(to) => g.block_value(then, to),
                 None => g.stmts(then),
             }
         })?;
-        let end = match (other, d) {
+        let end = match (other, to) {
             (None, None) => None,
             _ => Some(self.emit(I::Jmp { to: 0 })?),
         };
         self.patch(j)?;
-        match (other, d) {
-            (Some(b), Some(d)) => self.block_value(b, d, want)?,
+        match (other, to) {
+            (Some(b), Some(to)) => self.block_value(b, to)?,
             (Some(b), None) => self.block(b)?,
-            (None, Some(d)) => self.load(Value::Nil, d)?,
+            (None, Some(to)) => self.load(Value::Nil, to.d)?,
             (None, None) => {}
         }
         if let Some(end) = end {
@@ -1487,8 +1519,8 @@ impl Gen {
         Ok(())
     }
 
-    /// Um `match`, com valor (para `d`) ou sem ele.
-    fn matches(&mut self, scrutinee: &Expr, arms: &[MatchArm], d: Option<u16>, want: Option<&Check>) -> R<()> {
+    /// Um `match`, com valor (para `to`) ou sem ele.
+    fn matches(&mut self, scrutinee: &Expr, arms: &[MatchArm], to: Option<To>) -> R<()> {
         let outer = self.dirty.take();
         let saved = self.next;
         let place = self.place;
@@ -1504,7 +1536,7 @@ impl Gen {
             let k = idx(self.c.patterns.len() - 1)?;
             let miss = self.emit(I::Match { a: v, k, to: 0 })?;
             let mut refused = (Vec::new(), false);
-            self.scoped(&names, if d.is_some() { &[] } else { &arm.body }, |g| {
+            self.scoped(&names, if to.is_some() { &[] } else { &arm.body }, |g| {
                 for _ in &names {
                     g.temp()?;
                 }
@@ -1516,8 +1548,8 @@ impl Gen {
                     let tested = g.dirty.take();
                     g.clear(tested)?;
                 }
-                match d {
-                    Some(d) => g.block_value(&arm.body, d, want),
+                match to {
+                    Some(to) => g.block_value(&arm.body, to),
                     // O corpo corre no próprio escopo das ligações.
                     None => g.stmts(&arm.body),
                 }
@@ -1767,7 +1799,14 @@ impl Gen {
             }
             Stmt::Return(Some(e)) => {
                 let want = self.ret.clone();
-                let mut a = self.reg_as(e, want.as_ref())?;
+                let gives = matches!(e, Expr::Call { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Binary { op: BinOp::Pipe, .. });
+                let mut a = if gives && !self.top {
+                    let d = self.temp()?;
+                    self.give(e, To { d, want: want.as_ref(), tail: true })?;
+                    d
+                } else {
+                    self.reg_as(e, want.as_ref())?
+                };
                 self.dirty = None; // o `Ret` limpa tudo
                 if self.holds(1) {
                     // O resultado pode ser uma das variáveis que morrem agora.
@@ -1796,9 +1835,9 @@ impl Gen {
                 }
             }
             Stmt::IfLet { name, expr, then_block, else_block } => {
-                self.if_let(*name, expr, then_block, else_block.as_ref(), None, None)?;
+                self.if_let(*name, expr, then_block, else_block.as_ref(), None)?;
             }
-            Stmt::Match { scrutinee, arms } => self.matches(scrutinee, arms, None, None)?,
+            Stmt::Match { scrutinee, arms } => self.matches(scrutinee, arms, None)?,
             Stmt::While { cond, body } => {
                 let top = self.here();
                 let js = self.unless(cond)?;

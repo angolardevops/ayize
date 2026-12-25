@@ -28,8 +28,9 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, DefaultHasher};
 use std::rc::Rc;
 
-/// Um frame da pilha de chamadas Ayize: `(função, última linha, span do statement)`.
-pub(crate) type Frame = (Rc<str>, u32, ayize_lexer::Span);
+/// Um frame da pilha de chamadas Ayize: `(função, última linha, span do statement, quantas
+/// funções saíram deste lugar por uma chamada em cauda)`.
+pub(crate) type Frame = (Rc<str>, u32, ayize_lexer::Span, u64);
 
 /// `HashMap` com hasher fixo, para o [`TaskCtx`] poder ser inicializado em `const`
 /// (um `thread_local!` `const` evita a verificação de inicialização preguiçosa em cada
@@ -176,7 +177,7 @@ pub(crate) fn with<R>(f: impl FnOnce(&TaskCtx) -> R) -> R {
 pub(crate) fn frames_if_readable() -> Vec<(String, u32)> {
     let read = |t: &TaskCtx| {
         let frames = t.frames.try_borrow().ok()?;
-        Some(frames.iter().map(|(n, l, _)| (n.to_string(), *l)).collect())
+        Some(frames.iter().map(|(n, l, ..)| (n.to_string(), *l)).collect())
     };
     let t = CURRENT.get();
     if t.is_null() {
@@ -421,7 +422,7 @@ mod tests {
             with(|t| {
                 assert_eq!(t.call_depth.get(), 0);
                 t.call_depth.set(99);
-                t.frames.borrow_mut().push((Rc::from("g"), 1, 0..1));
+                t.frames.borrow_mut().push((Rc::from("g"), 1, 0..1, 0));
             });
             assert_eq!(frames_if_readable(), [("g".to_string(), 1)]);
             let suspended = leave();
