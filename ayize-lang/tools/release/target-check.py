@@ -24,6 +24,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 SUITE = pathlib.Path(__file__).resolve().parents[2] / "conformance"
 CONCURRENT = ("spawn", "http.serve")
+# O que só existe em Unix: em Windows, estes casos geram-se mas não se correm (e o `run` diz quantos foram).
+UNIX_ONLY = ("context.with_signal", "e2e.shell", "cpu_seconds")
 # Alguns programas chegam a cada alvo vindos de cada máquina, e correm.
 SAMPLE = 3
 # Um sinal entregue a sério, que a conformance não pode ter: precisa de alguém de fora que o envie.
@@ -119,6 +121,8 @@ def run(target: str, folder: pathlib.Path, need_all: bool, prefix: list[str]) ->
     if missing := sorted(f for f in expected_files if not (folder / f).exists()):
         sys.exit(f"missing programs: {', '.join(missing)}")
 
+    skipped: list[str] = []
+
     def run_case(case: tuple[str, str, pathlib.Path]) -> list[str | None]:
         """Um resultado por corrida: `None` se passou, ou a falha."""
         name, _, path = case
@@ -129,6 +133,9 @@ def run(target: str, folder: pathlib.Path, need_all: bool, prefix: list[str]) ->
             return [f"{name}: the file does not match hashes.json"]
         expected = expected_output(path)
         source = path.read_text(encoding="utf-8")
+        if target.startswith("windows") and any(call in source for call in UNIX_ONLY):
+            skipped.append(name)
+            return []
         results: list[str | None] = []
         for sched in ("threads", "green") if any(w in source for w in CONCURRENT) else ("threads",):
             env = {k: v for k, v in os.environ.items() if not k.startswith("AYIZE_")}
@@ -154,6 +161,8 @@ def run(target: str, folder: pathlib.Path, need_all: bool, prefix: list[str]) ->
         results.append(check_signal((folder / f"{SIGNAL}{suffix}").resolve()))
     failures, ran = [r for r in results if r], len(results)
     print(f"{ran} runs, {len(failures)} failures")
+    if skipped:
+        print(f"skipped, Unix only: {', '.join(sorted(skipped))}")
     if failures or ran == 0:
         sys.exit("\n\n".join(failures) or "nothing ran")
 
