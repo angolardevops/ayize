@@ -958,7 +958,7 @@ Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`
 
 | Método | Descrição |
 |---|---|
-| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda) |
+| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda). Um corpus maior do que `block_size + 1` tokens é partido em janelas, e cada passo treina na seguinte, em ciclo; `last` é a média da última volta ao corpus |
 | `g.generate(prompt_ids: list[int], n_new: int, temperature: float, seed: int) -> Result<list[int]>` | gera tokens (prompt + novos) |
 | `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores) |
 | `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada |
@@ -975,7 +975,7 @@ posicionais aprendidos (AEP-12). Mesma superfície de treino/geração do `gpt`.
 |---|---|
 | `llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed: int) -> Result<Llama>` | constrói um Llama de `n_layers` camadas com GQA (`n_kv_heads ≤ n_heads`; `d` divisível por `n_heads`) |
 
-**`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`),
+**`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`, com as janelas do `g.train`),
 `generate(prompt_ids, n_new, temperature, seed) -> Result<list[int]>`,
 `save(path)`/`load(path)` (*safetensors* da Ayize, valida formas),
 **`load_hf(path)`** (carrega um checkpoint **HuggingFace Llama** — mapeia nomes,

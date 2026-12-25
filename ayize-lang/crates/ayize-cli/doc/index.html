@@ -3547,7 +3547,7 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <h3 id="gpt-metodos-de-gpt">Métodos de <code>Gpt</code></h3>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>treino next-token (named args) → <code>.loss</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>treino next-token (named args) → <code>.loss</code>. Um corpus maior do que <code>block_size + 1</code> tokens é partido em janelas e cada passo treina na seguinte, em ciclo; <code>epochs</code> conta esses passos, não voltas ao corpus</td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>fine-tuning com named args</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada)</td></tr>
   <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.tokens, .length</code></td></tr>
@@ -3625,7 +3625,7 @@ epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed)</code></td><td>constrói um Llama (<code>n_kv_heads ≤ n_heads</code>)</td></tr>
 </table>
-<p><code>Llama</code>: <code>train(ids, steps, lr)</code>, <code>generate(prompt, n_new, temp, seed)</code>,
+<p><code>Llama</code>: <code>train(ids, steps, lr)</code> (com as janelas do <code>gpt</code>), <code>generate(prompt, n_new, temp, seed)</code>,
 <code>save(path)</code>/<code>load(path)</code>, <code>load_hf(path)</code> (checkpoint HuggingFace real).</p>
 <pre><code>import llama
 import tokenizer

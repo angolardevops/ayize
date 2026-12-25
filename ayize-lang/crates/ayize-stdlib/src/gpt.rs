@@ -583,34 +583,77 @@ fn sample(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
     logits.len() - 1
 }
 
+/// Parte um corpus em janelas de `block + 1` tokens (`block` entradas + o alvo seguinte) que,
+/// juntas, cobrem TODOS os tokens como alvo. As janelas começam em `0, block, 2·block, …`
+/// (cada uma partilha um token com a seguinte: o último alvo de uma é a primeira entrada da
+/// outra); se o fim do corpus ficar de fora, uma última janela alinhada ao fim apanha-o.
+/// Um corpus que já cabe (`<= block + 1` tokens) é uma janela só, ele próprio.
+///
+/// Porquê: antes, um corpus maior do que o `block_size` era cortado aos últimos `block + 1`
+/// tokens, em silêncio — `g.train` sobre 4009 tokens aprendia só os 9 do fim (AEP-0044, B1).
+pub fn windows(ids: &[usize], block: usize) -> Vec<&[usize]> {
+    let w = block + 1;
+    if ids.len() <= w || block == 0 {
+        return vec![ids];
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start + w <= ids.len() {
+        out.push(&ids[start..start + w]);
+        start += block;
+    }
+    // `start` é o início da próxima janela; o último alvo coberto é `start` (= fim da
+    // anterior). Se ainda há tokens depois dele, uma janela alinhada ao fim cobre-os.
+    if start < ids.len() - 1 {
+        out.push(&ids[ids.len() - w..]);
+    }
+    out
+}
+
 /// Treina o GPT a prever o próximo token de `ids` (uma sequência) por `steps`
 /// passos de Adam. Devolve (loss_inicial, loss_final). Conveniência para demos/testes.
+///
+/// Um corpus maior do que `block_size + 1` tokens é partido em janelas ([`windows`]) e cada
+/// passo treina na janela seguinte, em ciclo e por ordem — todos os tokens contam. A loss
+/// inicial é a do primeiro passo; a final é a MÉDIA dos últimos `min(steps, nº de janelas)`
+/// passos, isto é, da última volta ao corpus (com uma janela só, é a do último passo).
 pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
-    // Truncar ao block_size: o modelo só vê no máximo `block_size` tokens por vez.
-    // Se ids tiver mais tokens, usar os últimos `block_size + 1` (inputs + target final).
-    let ids = if ids.len() > gpt.block_size + 1 {
-        &ids[ids.len() - (gpt.block_size + 1)..]
-    } else {
-        ids
-    };
     if ids.len() < 2 { return (0.0, 0.0); }
-    let inputs = &ids[..ids.len() - 1];
-    let targets: Vec<usize> = ids[1..].to_vec();
+    let wins = windows(ids, gpt.block_size);
     let mut opt = Adam::new(gpt.params(), lr);
     let mut rng = Rng::new(1234); // dropout do treino (se gpt.dropout > 0)
-    let (mut first, mut last) = (0.0, 0.0);
+    train_windows(&wins, steps, &mut opt, |w| {
+        let targets: Vec<usize> = w[1..].to_vec();
+        ag::cross_entropy(&gpt.forward_train(&w[..w.len() - 1], &mut rng), &targets)
+    })
+}
+
+/// O ciclo comum a [`train_next_token`] e [`train_next_token_llama`]: o passo `k` treina na
+/// janela `k mod n`. Devolve (loss do 1.º passo, média da última volta ao corpus).
+fn train_windows(
+    wins: &[&[usize]],
+    steps: usize,
+    opt: &mut crate::optim::Adam,
+    mut loss_of: impl FnMut(&[usize]) -> Var,
+) -> (f64, f64) {
+    let n = wins.len().max(1);
+    let tail = steps.min(n);
+    let (mut first, mut tail_sum) = (0.0, 0.0);
     for k in 0..steps {
         opt.zero_grad();
-        let loss = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
-        last = loss.value().data[0];
+        let loss = loss_of(wins[k % n]);
+        let v = loss.value().data[0];
         if k == 0 {
-            first = last;
+            first = v;
+        }
+        if k + tail >= steps {
+            tail_sum += v;
         }
         ag::backward(&loss);
         opt.step();
     }
-    (first, last)
+    if steps == 0 { (0.0, 0.0) } else { (first, tail_sum / tail as f64) }
 }
 
 /// Treina sobre um **lote** de sequências (mini-batch SGD). Por passo: soma as
@@ -636,12 +679,10 @@ pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f
         // soma as loss das sequências do lote num único grafo
         let mut total: Option<Var> = None;
         let mut contrib = 0usize; // sequências que REALMENTE contribuíram (>= 2 tokens)
-        for ids in batch {
-            // Cada sequência deve ter >= 2 tokens e caber no block_size.
+        // Uma sequência maior do que o `block_size` entra no lote como as suas janelas
+        // (todas contam), em vez de ser cortada ao fim (AEP-0044, B1).
+        for ids in batch.iter().flat_map(|s| windows(s, gpt.block_size)) {
             if ids.len() < 2 { continue; }
-            let ids = if ids.len() > gpt.block_size + 1 {
-                &ids[ids.len() - (gpt.block_size + 1)..]
-            } else { ids };
             let inputs = &ids[..ids.len() - 1];
             let targets: Vec<usize> = ids[1..].to_vec();
             let ce = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
@@ -685,7 +726,9 @@ pub fn train_batch_distributed<T: crate::transport::Transport>(
     if local_batch.is_empty() {
         return Err("E0411: local training batch must not be empty".to_string());
     }
-    let b = local_batch.len() as f64;
+    // O divisor conta as JANELAS (uma sequência que cabe é uma janela): com sub-lotes do mesmo
+    // número de janelas, a média entre ranks continua a ser o gradiente do lote completo.
+    let b = local_batch.iter().map(|s| windows(s, gpt.block_size).len()).sum::<usize>() as f64;
     let params = gpt.params();
     let mut opt = Adam::new(params.clone(), lr);
     let mut rng = Rng::new(1234);
@@ -693,11 +736,8 @@ pub fn train_batch_distributed<T: crate::transport::Transport>(
     for k in 0..steps {
         opt.zero_grad();
         let mut total: Option<Var> = None;
-        for ids in local_batch {
-            if ids.len() < 2 { continue; }
-            let ids_slice = if ids.len() > gpt.block_size + 1 {
-                &ids[ids.len() - (gpt.block_size + 1)..]
-            } else { ids.as_slice() };
+        for ids_slice in local_batch.iter().flat_map(|s| windows(s, gpt.block_size)) {
+            if ids_slice.len() < 2 { continue; }
             let inputs = &ids_slice[..ids_slice.len() - 1];
             let targets: Vec<usize> = ids_slice[1..].to_vec();
             let ce = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
@@ -974,29 +1014,17 @@ impl Llama {
     }
 }
 
-/// Treina o `Llama` a prever o próximo token (Adam). Devolve (loss_inicial, final).
+/// Treina o `Llama` a prever o próximo token (Adam). Devolve (loss_inicial, final), com as
+/// janelas e a loss final de [`train_next_token`].
 pub fn train_next_token_llama(m: &Llama, ids: &[usize], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
-    // Mesmo guard que train_next_token: truncar ao block_size e garantir >= 2 tokens.
     if ids.len() < 2 { return (0.0, 0.0); }
-    let ids = if ids.len() > m.block_size + 1 {
-        &ids[ids.len() - (m.block_size + 1)..]
-    } else { ids };
-    let inputs = &ids[..ids.len() - 1];
-    let targets: Vec<usize> = ids[1..].to_vec();
+    let wins = windows(ids, m.block_size);
     let mut opt = Adam::new(m.params(), lr);
-    let (mut first, mut last) = (0.0, 0.0);
-    for k in 0..steps {
-        opt.zero_grad();
-        let loss = ag::cross_entropy(&m.forward(inputs), &targets);
-        last = loss.value().data[0];
-        if k == 0 {
-            first = last;
-        }
-        ag::backward(&loss);
-        opt.step();
-    }
-    (first, last)
+    train_windows(&wins, steps, &mut opt, |w| {
+        let targets: Vec<usize> = w[1..].to_vec();
+        ag::cross_entropy(&m.forward(&w[..w.len() - 1]), &targets)
+    })
 }
 
 /// Um classificador de sequências (passo 8 da pipeline): o modelo-base como extrator
@@ -1205,6 +1233,44 @@ impl ChatSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_cobrem_todos_os_alvos() {
+        // AEP-0044, B1: cada token (menos o 1.º) é alvo de alguma janela, e nenhuma passa do bloco.
+        for n in 0..40usize {
+            for block in 1..9usize {
+                let ids: Vec<usize> = (0..n).collect();
+                let ws = windows(&ids, block);
+                assert!(ws.iter().all(|w| w.len() <= block + 1), "n={n} block={block}");
+                let mut alvo = vec![false; n];
+                for w in ws.iter().filter(|w| !w.is_empty()) {
+                    let start = w[0];
+                    for k in 1..w.len() {
+                        alvo[start + k] = true;
+                    }
+                }
+                assert!(alvo.iter().skip(1).all(|&a| a), "n={n} block={block}: {ws:?}");
+            }
+        }
+        let ids: Vec<usize> = (0..10).collect();
+        assert_eq!(windows(&ids, 4), vec![&ids[0..5], &ids[4..9], &ids[5..10]]);
+        assert_eq!(windows(&ids[..5], 4), vec![&ids[0..5]]);
+    }
+
+    #[test]
+    fn train_aprende_o_corpus_todo_e_nao_so_o_fim() {
+        // AEP-0044, B1: antes, só os últimos `block_size + 1` tokens entravam no treino; com um
+        // fim de `3 3 3…`, o modelo previa sempre 3. Agora o ciclo 0..6 é aprendido.
+        let mut ids: Vec<usize> = (0..400).map(|i| i % 7).collect();
+        ids.extend([3usize; 9]);
+        let mut rng = Rng::new(1);
+        let g = Gpt::new(8, 16, 8, 32, 2, 1, &mut rng);
+        let (first, last) = train_next_token(&g, &ids, 400, 0.02);
+        assert!(last < first, "{first} -> {last}");
+        let mut grng = Rng::new(1);
+        let out = g.generate(&[0, 1, 2], 4, 0.0, &mut grng);
+        assert_eq!(&out[3..], &[3, 4, 5, 6], "{out:?}");
+    }
 
     #[test]
     fn lora_scaling_sobrevive_ao_round_trip_com_alpha_diferente_do_rank() {
