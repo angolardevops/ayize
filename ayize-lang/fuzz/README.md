@@ -19,6 +19,11 @@ Este crate é só de dev/CI: não é membro do workspace e o binário `ayize` n�
 | `spm` | SentencePiece `tokenizer.model` + encode/decode |
 | `bpe` | HuggingFace `tokenizer.json` (BPE byte-level) + encode/decode |
 | `sqlite` | leitor SQLite: `open`, `tables`, `columns`, `rows` |
+| `http_request` | pedidos que o `http.serve` recebe (`RequestParser`): o mesmo resultado seja qual for o corte das leituras, e reescrever→reler |
+| `http_response` | respostas que o cliente recebe, incluindo `chunked` e SSE: idem, e servidor→cliente |
+
+Nos dois alvos HTTP, os 2 primeiros bytes do input são controlo (o modo e o tamanho de cada leitura) e o resto é
+o que vem da rede.
 
 ## Correr
 
