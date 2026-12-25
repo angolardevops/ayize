@@ -20,6 +20,31 @@ pub struct LexError {
     pub text: String,
 }
 
+impl LexError {
+    /// A mensagem para o utilizador.
+    pub fn message(&self) -> String {
+        let text = &self.text;
+        if text.starts_with(|c: char| c.is_ascii_digit()) {
+            let (base, digits) = match text.get(..2) {
+                Some("0x") => (16, &text[2..]),
+                Some("0o") => (8, &text[2..]),
+                Some("0b") => (2, &text[2..]),
+                _ => (10, text.as_str()),
+            };
+            let valid = |c: char| c == '_' || c.is_digit(base);
+            return if digits.chars().all(valid) && digits.contains(|c: char| c != '_') {
+                format!("the number {text} is too big: the largest integer is 18446744073709551615 (`u64`)")
+            } else {
+                format!("`{text}` is not a valid number in base {base}")
+            };
+        }
+        if text.starts_with('\'') {
+            return "a character literal is one character between single quotes (`'a'`); a string takes double quotes".into();
+        }
+        format!("unexpected character {text:?}")
+    }
+}
+
 /// Transforma o código-fonte numa lista de `(token, span)`.
 ///
 /// Pára no primeiro caractere não reconhecido e devolve `Err`. Os comentários normais
@@ -35,6 +60,10 @@ pub fn tokenize(src: &str) -> Result<Vec<(Token, Span)>, LexError> {
             Ok(Token::LineComment(_)) | Ok(Token::BlockComment(_)) => {} // trivia: descartado
             Ok(tok) => out.push((tok, lex.span())),
             Err(()) => {
+                if let Some(big) = Token::big(lex.slice()) {
+                    out.push((big, lex.span()));
+                    continue;
+                }
                 return Err(LexError {
                     span: lex.span(),
                     text: lex.slice().to_string(),
@@ -61,6 +90,10 @@ pub fn tokenize_with_comments(
             Ok(Token::BlockComment(s)) => comments.push((lex.span(), canonical_block_comment(&s))),
             Ok(tok) => toks.push((tok, lex.span())),
             Err(()) => {
+                if let Some(big) = Token::big(lex.slice()) {
+                    toks.push((big, lex.span()));
+                    continue;
+                }
                 return Err(LexError {
                     span: lex.span(),
                     text: lex.slice().to_string(),

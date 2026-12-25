@@ -65,12 +65,21 @@ fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
         OrOr => (5, 6),
         AndAnd => (7, 8),
         EqEq | NotEq | Lt | Gt | Le | Ge | In => (9, 10), // `in` = pertença (membership)
-        Plus | Minus => (11, 12),
-        Star | Slash | Percent | At => (13, 14),   // @ junto a * e /
-        Power => (16, 15),                          // **  — mais forte e à direita
+        // Como no Rust: `x & MASK == 0` é `(x & MASK) == 0`, e não a armadilha do C.
+        Pipe => (11, 12),
+        Caret => (13, 14),
+        Amp => (15, 16),
+        Shl => SHIFT_BP,                           // `>>` são dois tokens: ver `at_shr`
+        Plus | Minus => (19, 20),
+        Star | Slash | Percent | At => (23, 24),   // @ junto a * e /
+        Power => (26, 25),                          // **  — mais forte e à direita
         _ => return None,
     })
 }
+
+const SHIFT_BP: (u8, u8) = (17, 18);
+/// O operando de um prefixo (`-x`, `<- c`): apanha o que liga como o `*` ou mais.
+const PREFIX_BP: u8 = 23;
 
 /// Remove as aspas exteriores de um literal de string e processa os escapes.
 fn unquote(raw: &str) -> String {
@@ -162,6 +171,10 @@ fn to_binop(t: &Token) -> BinOp {
         AndAnd => BinOp::And,
         OrOr => BinOp::Or,
         PipeOp => BinOp::Pipe,
+        Pipe => BinOp::BitOr,
+        Caret => BinOp::BitXor,
+        Amp => BinOp::BitAnd,
+        Shl => BinOp::Shl,
         _ => unreachable!("not a binary operator: {:?}", t),
     }
 }
@@ -196,6 +209,17 @@ impl Parser {
                 continue;
             }
 
+            if self.at_shr() {
+                if SHIFT_BP.0 < min_bp {
+                    break;
+                }
+                self.advance();
+                self.advance();
+                let right = self.parse_expr(SHIFT_BP.1)?;
+                left = Expr::Binary { op: BinOp::Shr, left: Box::new(left), right: Box::new(right) };
+                h = self.wrap_height(h)?;
+                continue;
+            }
             let (l_bp, r_bp) = match infix_bp(&tok) {
                 Some(bp) if bp.0 >= min_bp => bp,
                 _ => break,
@@ -229,6 +253,11 @@ impl Parser {
         }
         self.height = h;
         Ok(left)
+    }
+
+    /// `>>`: dois `>` sem nada no meio.
+    fn at_shr(&self) -> bool {
+        matches!(self.toks.get(self.pos..self.pos + 2), Some([(Token::Gt, a), (Token::Gt, b)]) if a.end == b.start)
     }
 
     /// Um nó novo embrulha `left` (altura `h`) e os filhos parseados desde então
@@ -278,9 +307,15 @@ impl Parser {
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
         match self.advance() {
-            Some(Token::Int(i64::MIN)) => Err(self.error_prev(crate::INT_LITERAL_TOO_BIG)),
-            Some(Token::Int(n)) => Ok(Expr::Int(n)),
-            Some(Token::Float(f)) => Ok(Expr::Float(f)),
+            Some(Token::Int(i64::MIN)) => Ok(self.spelled(Expr::Big(i64::MIN.unsigned_abs()))),
+            Some(Token::Int(n)) => Ok(self.spelled(Expr::Int(n))),
+            Some(Token::Big(n)) => Ok(self.spelled(Expr::Big(n))),
+            Some(Token::Float(f)) => Ok(self.spelled(Expr::Float(f))),
+            // Um `char` é uma string de um carácter.
+            Some(Token::Char(c)) => {
+                let s = unescape(&c[1..c.len() - 1]);
+                Ok(self.spelled(Expr::Str(s)))
+            }
             Some(Token::Str(s)) => self.parse_string(&s),
             Some(Token::Bytes(s)) => unescape_bytes(&s).map(Expr::Bytes).map_err(|m| self.error(&m)),
             Some(Token::True) => Ok(Expr::Bool(true)),
@@ -313,11 +348,15 @@ impl Parser {
             }
             Some(Token::Minus) => Ok(Expr::Unary {
                 op: UnOp::Neg,
-                expr: Box::new(self.parse_expr(13)?),
+                expr: Box::new(self.parse_expr(PREFIX_BP)?),
+            }),
+            Some(Token::Tilde) => Ok(Expr::Unary {
+                op: UnOp::BitNot,
+                expr: Box::new(self.parse_expr(PREFIX_BP)?),
             }),
             Some(Token::Bang) => Ok(Expr::Unary {
                 op: UnOp::Not,
-                expr: Box::new(self.parse_expr(13)?),
+                expr: Box::new(self.parse_expr(PREFIX_BP)?),
             }),
             // `if`/`match` em posição de EXPRESSÃO: produzem valor (o da última
             // expressão de cada ramo). Em posição de statement, são tratados pelo
@@ -334,15 +373,15 @@ impl Parser {
                 Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms })
             }
             // `<- c` — recebe de um canal (prefixo, liga forte ao operando).
-            Some(Token::ChanOp) => Ok(Expr::Recv(Box::new(self.parse_expr(13)?))),
+            Some(Token::ChanOp) => Ok(Expr::Recv(Box::new(self.parse_expr(PREFIX_BP)?))),
             // `spawn go <chamada>` — tarefa paralela (M:N); `spawn <chamada>` — tarefa
             // cooperativa. As duas produzem uma `Task`. Ligam forte ao operando.
             Some(Token::Spawn) => {
                 if matches!(self.peek(), Some(Token::Ident(g)) if g == "go") {
                     self.advance();
-                    Ok(Expr::Go(Box::new(self.parse_expr(13)?)))
+                    Ok(Expr::Go(Box::new(self.parse_expr(PREFIX_BP)?)))
                 } else {
-                    Ok(Expr::Spawn(Box::new(self.parse_expr(13)?)))
+                    Ok(Expr::Spawn(Box::new(self.parse_expr(PREFIX_BP)?)))
                 }
             }
             // ── Expressões AI-nativas ─────────────────────────────────────────
@@ -354,14 +393,14 @@ impl Parser {
                 // não um literal de struct `Model { ... }`.
                 let saved = self.no_struct_literal;
                 self.no_struct_literal = true;
-                let model = self.parse_expr(14)?;
+                let model = self.parse_expr(24)?;
                 self.no_struct_literal = saved;
                 let config = self.parse_ai_config()?;
                 Ok(Expr::Train { model: Box::new(model), config, word, old_word })
             }
             // `infer <model> on <input>` — inferência.
             Some(Token::Infer) => {
-                let model = self.parse_expr(14)?;
+                let model = self.parse_expr(24)?;
                 // `on` é Token::On (hard keyword desde v0.2). O path Ident("on") foi removido
                 // porque Token::On tem prioridade no léxico — o branch Ident nunca disparava.
                 if !self.eat(&Token::On) {
@@ -372,7 +411,7 @@ impl Parser {
             }
             // `embed <model> on <input>` — extracção de embedding.
             Some(Token::Embed) => {
-                let model = self.parse_expr(14)?;
+                let model = self.parse_expr(24)?;
                 if !self.eat(&Token::On) {
                     return Err(self.error("expected `on` after model in `embed`"));
                 }
@@ -546,6 +585,7 @@ impl Parser {
                     // A sub-expressão herda a profundidade (senão `"${ "${ … }" }"`
                     // contornaria o limite) e devolve a sua altura ao pai.
                     sub.depth = self.depth;
+                    sub.spelling = self.spelling.clone();
                     let expr = sub.parse_expr(0)?;
                     // O `${...}` tem de ser UMA expressão. Antes, o que viesse depois dela era
                     // deitado fora: `"${x:.2f}"` imprimia `x` por inteiro (AEP-0044, B2).

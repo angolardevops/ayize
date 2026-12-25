@@ -173,7 +173,8 @@ impl Checker<'_> {
 
     fn expr(&mut self, e: &Expr) {
         match e {
-            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+            Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) => {}
+            Expr::Bool(_) | Expr::Nil => {}
             Expr::Ident(..) | Expr::MakeChan(None) => {}
             Expr::Unary { expr, .. } | Expr::Try { expr } => self.expr(expr),
             Expr::Recv(e) | Expr::Go(e) | Expr::Spawn(e) | Expr::MakeChan(Some(e)) => self.expr(e),

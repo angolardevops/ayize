@@ -32,6 +32,7 @@ use crate::task_ctx;
 use crate::value::{type_name, Value};
 use ayize_parser::ast::{Block, CallArg, Expr, InterpPart, LambdaTypes, Program, SelectOp, Stmt, Type};
 use ayize_parser::name::Name;
+use ayize_parser::num::NumKind;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -43,6 +44,8 @@ pub(crate) enum Check {
     Int,
     /// `float` aceita também `int` (alargamento numérico sem perda de sentido).
     Float,
+    /// Um número de tamanho fixo. Não há alargamento: `u8` não serve um `u32`.
+    Num(NumKind),
     Str,
     Bytes,
     /// `char`: uma string de exactamente 1 carácter.
@@ -89,6 +92,7 @@ impl Check {
             Check::Any => "any".into(),
             Check::Int => "int".into(),
             Check::Float => "float".into(),
+            Check::Num(k) => k.name().into(),
             Check::Str => "string".into(),
             Check::Bytes => "bytes".into(),
             Check::Char => "char".into(),
@@ -127,11 +131,22 @@ impl Check {
         }
     }
 
+    /// Se é, ou guarda, um número de tamanho fixo: só então um literal tem de se adaptar.
+    pub(crate) fn has_num(&self) -> bool {
+        match self {
+            Check::Num(_) => true,
+            Check::ListOf(c) | Check::SetOf(c) | Check::MapOf(c) | Check::Optional(c) => c.has_num(),
+            Check::TupleOf(cs) => cs.iter().any(Check::has_num),
+            _ => false,
+        }
+    }
+
     pub(crate) fn matches(&self, v: &Value) -> bool {
         match self {
             Check::Any => true,
             Check::Int => matches!(v, Value::Int(_)),
             Check::Float => matches!(v, Value::Float(_) | Value::Int(_)),
+            Check::Num(k) => matches!(v, Value::Num(j, _) if j == k),
             Check::Str => matches!(v, Value::Str(_)),
             Check::Bytes => matches!(v, Value::Bytes(_)),
             Check::Char => matches!(v, Value::Str(s) if s.chars().count() == 1),
@@ -165,7 +180,7 @@ impl Check {
                     | Value::NativeFn(_)
                     | Value::NativeClosure(_)
                     | Value::EnumCtor { .. }
-            ),
+            ) || crate::num::callable(v).is_some(),
             Check::Result => matches!(v, Value::Result(..)),
             Check::Chan => match v {
                 Value::Channel(_) => true,
@@ -335,7 +350,7 @@ impl NameCtx {
                     None if other == "bytes" => Check::Bytes,
                     None if STDLIB_OBJECTS.contains(&other) => Check::Object(Arc::from(other)),
                     None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Arc::from(other)),
-                    None => Check::Any,
+                    None => NumKind::from_name(other).map_or(Check::Any, Check::Num),
                 },
             },
             Type::List(inner) => match self.resolve(inner) {
@@ -671,7 +686,7 @@ fn walk_stmt<'a>(st: &'a Stmt, out: &mut Annotated<'a>) {
 fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
     let mut w = |x: &'a Expr| walk_expr(x, out);
     match e {
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
         Expr::Lambda { params, types, body } => {
             if let Some(types) = types {
                 out.lambdas.push((params, types));

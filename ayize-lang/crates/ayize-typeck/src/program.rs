@@ -149,7 +149,20 @@ fn check_all(prog: &Program) -> Vec<TypeDiag> {
     ] {
         names.insert(b.to_string());
     }
+    let own: HashSet<&str> = prog
+        .types
+        .iter()
+        .map(|t| &t.name)
+        .chain(prog.structs.iter().map(|s| &s.name))
+        .chain(prog.functions.iter().map(|f| &f.name))
+        .chain(prog.enums.iter().flat_map(|e| e.variants.iter().map(|v| &v.name)))
+        .map(String::as_str)
+        .collect();
+    let conversions: HashSet<&'static str> =
+        ayize_parser::num::CONVERSIONS.iter().copied().filter(|c| !own.contains(c)).collect();
+    names.extend(conversions.iter().map(|c| c.to_string()));
     let mut env = TypeEnv::new();
+    env.set_conversions(conversions);
     for n in &names {
         env.define(n, Ty::Dyn);
     }
@@ -460,9 +473,14 @@ fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv, inf: &mut Inf
         }
         return Ok(found);
     }
+    if let (Some(expected), Some(e)) = (ret, e) {
+        if let Err(err @ TypeError::Coded { .. }) = inf.fits(expected, e, env) {
+            return Err(err);
+        }
+    }
     match ret {
         Some(expected)
-            if crate::check::conflict(expected, &found, env)
+            if !e.is_some_and(ayize_parser::num::untyped) && crate::check::conflict(expected, &found, env)
                 || e.is_some_and(|e| matches!(inf.fits(expected, e, env), Err(TypeError::Mismatch { .. }))) =>
         {
             Err(TypeError::Annotated {
@@ -685,7 +703,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(v, names);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -781,7 +799,14 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                     });
                 }
                 if let (Some(t), Some(decl)) = (found, scope.mut_type(name)) {
-                    if scope.is_known_expr(value) && propagable(&t, &scope) && retyped(decl, &t, &scope) {
+                    let fits = Infer::new().fits(decl, value, &scope);
+                    if let Err(e @ TypeError::Coded { code: "E0521", .. }) = fits {
+                        record(Err(e), sp, out);
+                    } else if fits.is_err()
+                        && scope.is_known_expr(value)
+                        && propagable(&t, &scope)
+                        && retyped(decl, &t, &scope)
+                    {
                         out.push(TypeDiag {
                             code: "W0024",
                             msg: format!(
@@ -800,7 +825,10 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 let mut inf = Infer::new();
                 match inf.field_ty(&t, field, &scope) {
                     Ok(Some(decl)) => {
-                        if let Err(TypeError::Mismatch { expected, found }) = inf.fits(&decl, value, &scope) {
+                        let r = inf.fits(&decl, value, &scope);
+                        if let Err(e @ TypeError::Coded { code: "E0521", .. }) = r {
+                            record(Err(e), sp, out);
+                        } else if let Err(TypeError::Mismatch { expected, found }) = r {
                             out.push(TypeDiag {
                                 code: "E0556",
                                 msg: format!(
@@ -824,16 +852,21 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 if let Ty::List(elem) | Ty::Dict(_, elem) = &t {
                     let r = Infer::new().store(base, elem, value, &scope, "index assignment");
                     // Os outros erros de `value` já saíram acima.
-                    if let Err(e @ TypeError::Annotated { .. }) = r {
+                    if let Err(e @ (TypeError::Annotated { .. } | TypeError::Coded { code: "E0521", .. })) = r {
                         if !out.last().is_some_and(|d| d.span == span_of(sp)) {
                             record(Err(e), sp, out);
                         }
                     }
                 }
             }
-            Stmt::CompoundAssign { target, value, .. } => {
-                check_one(target, sp, &scope, ctx, out);
-                check_one(value, sp, &scope, ctx, out);
+            Stmt::CompoundAssign { target, op, value } => {
+                let t = check_typed(target, sp, &scope, ctx, out);
+                if matches!(t, Ty::Num(_)) {
+                    let sum = Expr::Binary { op: op.clone(), left: Box::new(target.clone()), right: Box::new(value.clone()) };
+                    check_one(&sum, sp, &scope, ctx, out);
+                } else {
+                    check_one(value, sp, &scope, ctx, out);
+                }
             }
             Stmt::Return(e) => {
                 if let Some(e) = e {
@@ -1131,7 +1164,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
                 assigns_expr(v, acc);
             }
         }
-        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 

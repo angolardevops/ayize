@@ -498,7 +498,7 @@ fn may_reach(v: &Value, target: usize, budget: &mut usize) -> bool {
 /// Um valor que não guarda outros (os casos comuns; os raros caem no `key_of`).
 #[inline(always)]
 fn is_leaf(v: &Value) -> bool {
-    matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Bytes(_) | Value::Nil)
+    matches!(v, Value::Int(_) | Value::Float(_) | Value::Num(..) | Value::Bool(_) | Value::Str(_) | Value::Bytes(_) | Value::Nil)
 }
 
 /// Hasher para as chaves de nó (endereços): o SipHash da std é caro e aqui não há entrada

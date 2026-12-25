@@ -6,6 +6,7 @@ pub mod ast;
 pub mod builtin_types;
 pub mod cover;
 pub mod name;
+pub mod num;
 pub mod pattern;
 pub mod similar;
 pub mod train;
@@ -13,6 +14,7 @@ mod expr;
 mod stmt;
 
 use ast::*;
+use std::sync::Arc;
 use ayize_lexer::{Span, Token};
 
 /// Profundidade máxima de aninhamento aceite pelo parser: níveis de expressões
@@ -24,7 +26,7 @@ use ayize_lexer::{Span, Token};
 /// parser do Go: código real fica muito abaixo de 1000 níveis.
 pub const MAX_NESTING: usize = 256;
 
-/// O literal `9223372036854775808` (2^63) só existe como `-9223372036854775808`.
+/// Num padrão ou numa dimensão, `9223372036854775808` (2^63) só existe como `-9223372036854775808`.
 const INT_LITERAL_TOO_BIG: &str =
     "integer literal 9223372036854775808 is out of range: the maximum is 9223372036854775807, \
      and only `-9223372036854775808` = i64::MIN is valid";
@@ -52,11 +54,26 @@ pub struct Parser {
     height: usize,
     /// Os membros do item de topo em curso (`ItemLayout::members`).
     members: Vec<Span>,
+    /// A fonte, só para o formatter (ver [`Parser::keep_spelling`]).
+    spelling: Option<Arc<str>>,
+    /// Tipos declarados neste ficheiro com o nome de um alias (`struct byte`): ganham ao alias.
+    shadowed: Vec<String>,
 }
 
 impl Parser {
     pub fn new(toks: Vec<(Token, Span)>) -> Self {
+        let shadowed = toks
+            .windows(2)
+            .filter_map(|w| match (&w[0].0, &w[1].0) {
+                (Token::Struct | Token::Enum | Token::Type | Token::Contract, Token::Ident(n)) if num::canonical(n) != n => {
+                    Some(n.clone())
+                }
+                _ => None,
+            })
+            .collect();
         Self {
+            spelling: None,
+            shadowed,
             toks,
             pos: 0,
             no_struct_literal: false,
@@ -64,6 +81,24 @@ impl Parser {
             depth: 0,
             height: 0,
             members: Vec::new(),
+        }
+    }
+
+    /// Guarda como cada número e cada tipo foi escrito (`0xFF`, `1_000`, `byte`): o formatter não pode
+    /// trocar `0xFF` por `255`. Só ele pede isto, e por isso só ele vê um [`Expr::Spelled`].
+    pub fn keep_spelling(mut self, src: &str) -> Self {
+        self.spelling = Some(src.into());
+        self
+    }
+
+    /// `e`, com o texto do literal que o parser acabou de ler, se não for o que o formatter escreveria.
+    fn spelled(&self, e: Expr) -> Expr {
+        let Some(text) = self.spelling.as_ref().and_then(|s| s.get(self.prev_span())) else { return e };
+        let plain = text.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'));
+        if plain {
+            e
+        } else {
+            Expr::Spelled(text.to_string(), Box::new(e))
         }
     }
 
@@ -286,7 +321,14 @@ impl Parser {
         match self.advance() {
             Some(Token::Tensor) => {
                 self.expect(Token::Lt)?;
-                let t = self.parse_type()?;
+                // Aqui o nome é um dtype, e os dtypes têm os nomes deles (`tensor<f64>`).
+                let t = match self.peek().cloned() {
+                    Some(Token::Ident(n)) => {
+                        self.advance();
+                        Type::Named(n)
+                    }
+                    _ => self.parse_type()?,
+                };
                 self.expect(Token::Gt)?;
                 // forma opcional: `tensor<T>[d1, d2, ...]`
                 let shape = if self.eat(&Token::LBracket) {
@@ -356,6 +398,9 @@ impl Parser {
                     }
                     self.expect(Token::Gt)?;
                     return Ok(Type::Applied(s, args));
+                }
+                if self.spelling.is_none() && !self.shadowed.contains(&s) {
+                    return Ok(Type::Named(num::canonical(&s).to_string()));
                 }
                 Ok(Type::Named(s))
             }
