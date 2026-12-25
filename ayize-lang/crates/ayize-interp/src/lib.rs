@@ -598,6 +598,8 @@ pub(crate) fn define_program_into(
         } else if let Some(base) = base {
             let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
             env.borrow_mut().define(binding, m);
+        } else if let Some(why) = modules::removed_module(module) {
+            return Err(format!("{}: module `{module}` was removed: {why}", Code::E0426.as_str()));
         } else {
             return Err(format!("{}: unknown module `{module}` (a stdlib module, or run from a file for local `.az` imports)", Code::E0426.as_str()
             ));
@@ -948,6 +950,9 @@ fn read_user_module(
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(PathBuf, ayize_parser::ast::Program), String> {
     let path = resolve_module_file(name, base).ok_or_else(|| {
+        if let Some(why) = modules::removed_module(name) {
+            return format!("{}: module `{name}` was removed: {why}", Code::E0426.as_str());
+        }
         format!(
             "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
              and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
