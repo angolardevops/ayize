@@ -1,0 +1,1 @@
+SyntaxError: invalid format `.2q` in `${x:.2q}`: unknown format type `q` (the types are d f e % x X o b s ?)

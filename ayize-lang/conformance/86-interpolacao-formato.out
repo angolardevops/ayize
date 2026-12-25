@@ -1,0 +1,89 @@
+[   3.142]
+[3.14]
+[-0003.50]
+[2.67]
+[0]
+[2]
+[1,234,567.89]
+[1,234.5]
+[1.23e+03]
+[1.230e-04]
+[-1.000000e+10]
+[25.6%]
+[100.000000%]
+[-0.00]
+[+3.0]
+[ 3.0]
+[2.]
+[7.00    ]
+[   7.0   ]
+[*****7.000]
+[1,234,567]
+[00,001,234]
+[0,001,234]
+[ff]
+[0xff]
+[FF]
+[0XFF]
+[10]
+[0o10]
+[101]
+[0b00000101]
+[-0xff]
+[+42]
+[ 42]
+[-00042]
+[42    ]
+[  42  ]
+[____42]
+[7.00]
+[3.0e+00]
+[  ab   ]
+[   ab]
+[ab   ]
+[**ab**]
+[abc]
+[abc     ]
+[  olá  ]
+2 7
+[''ab''] [7] [  nil] [true  ]
+2
+"a\"b"
+["a", 1, 2.5] {"k": "v"} ("t", nil)
+[   "x"] [?????x]
+0xc8 11001000 0.100 0.1
+Err([E0531] format `.2f` does not apply to a string
+  traceback (most recent call last):
+    main (line 101)
+    erros (line 87)
+    <lambda> (line 87))
+Err([E0531] format `d` is for ints; a float is not truncated (use `.0f`, or convert with `int(x)`)
+  traceback (most recent call last):
+    main (line 101)
+    erros (line 88)
+    <lambda> (line 88))
+Err([E0531] format `.2`: a float with a precision needs a type, `.2f` or `.2e`
+  traceback (most recent call last):
+    main (line 101)
+    erros (line 89)
+    <lambda> (line 89))
+Err([E0531] format `+` does not apply to a boolean (only fill, align and width; or `?`)
+  traceback (most recent call last):
+    main (line 101)
+    erros (line 90)
+    <lambda> (line 90))
+Err([E0531] format `.2`: an int has no precision (use `.2f` for decimals)
+  traceback (most recent call last):
+    main (line 101)
+    erros (line 91)
+    <lambda> (line 91))
+Err([E0531] format `#` does not apply to an int in base 10 (`#` is for x, o and b)
+  traceback (most recent call last):
+    main (line 101)
+    erros (line 92)
+    <lambda> (line 92))
+Err([E0531] format `05` does not apply to a string (sign, `#`, `0` and `,` are for numbers)
+  traceback (most recent call last):
+    main (line 101)
+    erros (line 93)
+    <lambda> (line 93))

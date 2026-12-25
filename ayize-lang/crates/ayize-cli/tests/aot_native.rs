@@ -53,6 +53,8 @@ fn native_binary_matches_interpreter() {
         "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n",
         "fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n",
         "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
+        // formato na interpolação (AEP-0048, §1): a mesma função do interpretador, pela ponte.
+        "fn main() { let pi = 3.14159  let n = 1234567  print(\"pi=[${pi:>8.3f}] ${n:,} ${255:#x} [${\"ab\":^6}] ${[1, 2]:?}\")\n  let mut i = 0\n  while i < 50 { print(\"${i:03d} ${i * 0.5:.1f}\")  i = i + 1 } }\n",
         // interpolação num laço (smoke test de refcount — sem double-free, memória limitada).
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    print(\"i = ${i}, double = ${i * 2}\")\n    i = i + 1\n  }\n}\n",
         // ── listas escalares (AEP-0019 Fase 4): índice, len, for, float, passar/retornar ──

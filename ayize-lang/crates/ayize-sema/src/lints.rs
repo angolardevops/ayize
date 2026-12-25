@@ -1028,7 +1028,7 @@ pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(sub) = p {
+                if let ayize_parser::ast::InterpPart::Expr(sub, _) = p {
                     f(sub);
                 }
             }

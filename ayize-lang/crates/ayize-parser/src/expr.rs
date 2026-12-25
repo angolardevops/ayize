@@ -568,8 +568,22 @@ impl Parser {
             match part {
                 StrPart::Text(t) => parts.push(InterpPart::Text(unescape(&t))),
                 StrPart::Expr(code) => {
-                    let mut toks = ayize_lexer::tokenize(&code)
-                        .map_err(|e| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?;
+                    // Um formato pode ter caracteres que não são tokens (`${s:'^9}`, `${x:?}`): se a
+                    // interpolação não se lê inteira, lê-se até ao primeiro `:` que deixa uma
+                    // expressão inteira para trás, e o resto é o formato.
+                    let mut toks = match ayize_lexer::tokenize(&code) {
+                        Ok(t) => t,
+                        Err(e) => code
+                            .match_indices(':')
+                            .find_map(|(k, _)| {
+                                let mut t = ayize_lexer::tokenize(&code[..k]).ok()?;
+                                let mut probe = Parser::new(t.clone());
+                                probe.parse_expr(0).ok().filter(|_| probe.at_end())?;
+                                t.push((Token::Colon, k..k + 1));
+                                Some(t)
+                            })
+                            .ok_or_else(|| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?,
+                    };
                     // O trecho foi lexado à parte: os spans saem relativos ao `${`. Desloca-os
                     // para a posição REAL na fonte, para que um diagnóstico sobre um nome dentro
                     // de `"${...}"` aponte à linha/coluna certas (antes: linha 1, coluna 0) e o
@@ -585,25 +599,30 @@ impl Parser {
                     sub.depth = self.depth;
                     sub.spelling = self.spelling.clone();
                     let expr = sub.parse_expr(0)?;
-                    // O `${...}` tem de ser UMA expressão. Antes, o que viesse depois dela era
-                    // deitado fora: `"${x:.2f}"` imprimia `x` por inteiro (AEP-0044, B2).
+                    // O `${...}` é UMA expressão, e depois dela só pode vir o `:` do formato
+                    // (AEP-0048, §1). O `:` é o primeiro fora de `()`, `[]`, `{}` e de strings,
+                    // porque o sub-parser pára nele: `"${f(x: 1)}"` continua a ser só uma chamada.
+                    let mut spec = None;
                     if !sub.at_end() {
-                        let msg = if sub.peek() == Some(&Token::Colon) {
-                            // o valor é o código até ao `:` (o span do token, menos o deslocamento)
-                            let cut = sub.cur_span().start.saturating_sub(shift).min(code.len());
-                            format!(
-                                "format specifiers are not supported in interpolation: `${{{}}}` \
-                                 (AEP-0048 proposes them); interpolate the value alone, `${{{}}}`",
-                                code.trim(),
-                                code.get(..cut).unwrap_or(&code).trim()
-                            )
-                        } else {
-                            format!("interpolation `${{{}}}` must be a single expression", code.trim())
-                        };
-                        return Err(sub.error(&msg));
+                        if sub.peek() != Some(&Token::Colon) {
+                            let msg = format!("interpolation `${{{}}}` must be a single expression", code.trim());
+                            return Err(sub.error(&msg));
+                        }
+                        // o formato é o texto depois do `:`, tal como foi escrito
+                        let colon = sub.cur_span().start.saturating_sub(shift).min(code.len());
+                        let raw = code.get(colon + 1..).unwrap_or("");
+                        match crate::fmtspec::parse(raw) {
+                            Ok(f) => spec = Some(f),
+                            Err((at, why)) => {
+                                let col: usize = raw.chars().take(at).map(char::len_utf8).sum();
+                                let pos = shift + colon + 1 + col;
+                                let msg = format!("invalid format `{raw}` in `${{{}}}`: {why}", code.trim());
+                                return Err(self.error_at(&(pos..pos + 1), &msg));
+                            }
+                        }
                     }
                     self.height = self.height.max(sub.height);
-                    parts.push(InterpPart::Expr(expr));
+                    parts.push(InterpPart::Expr(expr, spec));
                 }
             }
         }

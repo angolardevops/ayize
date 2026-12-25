@@ -183,7 +183,7 @@ impl Checker<'_> {
             Expr::StructLit { fields, .. } => self.all(fields.iter().map(|(_, v)| v)),
             Expr::Interp(parts) => {
                 for p in parts {
-                    if let InterpPart::Expr(e) = p {
+                    if let InterpPart::Expr(e, _) = p {
                         self.expr(e);
                     }
                 }

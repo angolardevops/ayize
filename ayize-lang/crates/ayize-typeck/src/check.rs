@@ -929,8 +929,26 @@ impl Infer {
             // Uma string interpolada é uma string, mas as partes têm de ser válidas.
             Expr::Interp(parts) => {
                 for p in parts {
-                    if let InterpPart::Expr(e) = p {
-                        self.check_expr(e, env)?;
+                    if let InterpPart::Expr(e, spec) = p {
+                        let t = self.check_expr(e, env)?;
+                        // `${s:.2f}` com `s` uma string é erro já aqui (AEP-0048, §1). Só os
+                        // tipos que o runtime não alarga: um `float` pode chegar como `int`,
+                        // e esse caso fica para a execução (E0531).
+                        use ayize_parser::fmtspec::Kind;
+                        let kind = match self.zonk(&t) {
+                            Ty::Str => Some(Kind::Str),
+                            Ty::Bool | Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) => Some(Kind::Other),
+                            _ => None,
+                        };
+                        if let (Some(f), Some(k)) = (spec, kind) {
+                            if let Err(msg) = f.accepts(k) {
+                                let msg = match k {
+                                    Kind::Other => msg.replace("this value", &format!("a {}", display_ty(&self.zonk(&t)))),
+                                    _ => msg,
+                                };
+                                return Err(TypeError::Coded { code: "E0531", msg });
+                            }
+                        }
                     }
                 }
                 Ok(Ty::Str)

@@ -674,7 +674,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let InterpPart::Expr(x) = p {
+                if let InterpPart::Expr(x, _) = p {
                     w(x);
                 }
             }

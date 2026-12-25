@@ -86,6 +86,9 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("gc", runtime_gc), ("prometheus", runtime_prometheus), ("stats", runtime_stats)],
         )),
         "trace" => Some(module("trace", &[("span", trace_span)])),
+        // O formato de `"${x:.2f}"` no executável nativo (a ponte chama-o pelo nome; não é
+        // para importar).
+        "__fmt" => Some(module("__fmt", &[("format", fmt_format)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "task" => Some(module("task", &[("guard", task_guard), ("scope", task_scope)])),
         "context" => Some(module(
@@ -1180,6 +1183,16 @@ fn emit(level: ayize_stdlib::log::Level, args: &[Value]) -> Result<Value, String
     let refs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     ayize_stdlib::log::log(level, msg, &refs);
     Ok(Value::Nil)
+}
+
+/// `__fmt.format(v, spec)`: o `"${v:spec}"` compilado (AEP-0048, §1).
+fn fmt_format(args: &[Value]) -> Result<Value, String> {
+    let [v, Value::Str(raw)] = args else {
+        return Err(crate::codes::err(Code::E0533, "__fmt.format(value, spec)"));
+    };
+    let spec = ayize_parser::fmtspec::parse(raw)
+        .map_err(|(_, why)| crate::codes::err(Code::E0562, format!("invalid format `{raw}`: {why}")))?;
+    crate::value::format_with(v, &spec).map(|s| Value::Str(Rc::new(s))).map_err(|m| crate::codes::err(Code::E0531, m))
 }
 
 fn log_info(args: &[Value]) -> Result<Value, String> {

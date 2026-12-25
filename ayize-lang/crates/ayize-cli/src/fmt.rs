@@ -957,9 +957,13 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             for part in parts {
                 match part {
                     InterpPart::Text(t) => out.push_str(&escape(t)),
-                    InterpPart::Expr(e) => {
+                    InterpPart::Expr(e, spec) => {
                         out.push_str("${");
                         out.push_str(&fmt_expr(e, 0));
+                        if let Some(f) = spec {
+                            out.push(':');
+                            out.push_str(&f.raw);
+                        }
                         out.push('}');
                     }
                 }

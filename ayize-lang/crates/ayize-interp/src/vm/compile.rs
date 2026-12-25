@@ -3,7 +3,7 @@
 //! Aceita qualquer função. O que só é um erro se o programa lá chegar vira uma instrução que o levanta
 //! (`I::Fail`); só uma função grande de mais para as tabelas não se compila (E0616).
 
-use super::{Ai, Bop, Code, Pack, Pad, Select, Site, I};
+use super::{Ai, Bop, Code, Pack, Pad, Piece, Select, Site, I};
 use crate::codes::Code as Err_;
 use crate::env::Env;
 use crate::eval;
@@ -288,7 +288,7 @@ fn may_assign(e: &Expr) -> bool {
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().any(may_assign),
         Expr::Map(xs) => xs.iter().any(|(k, v)| may_assign(k) || may_assign(v)),
         Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| may_assign(e)),
-        Expr::Interp(ps) => ps.iter().any(|p| matches!(p, InterpPart::Expr(e) if may_assign(e))),
+        Expr::Interp(ps) => ps.iter().any(|p| matches!(p, InterpPart::Expr(e, _) if may_assign(e))),
         Expr::Train { model, config, .. } => {
             may_assign(model) || config.iter().any(|(_, e)| may_assign(e))
         }
@@ -760,11 +760,11 @@ impl Gen {
                 let a = self.next;
                 for p in parts {
                     text.push(match p {
-                        InterpPart::Text(t) => Some(t.clone()),
-                        InterpPart::Expr(e) => {
+                        InterpPart::Text(t) => Piece::Text(t.clone()),
+                        InterpPart::Expr(e, spec) => {
                             let t = self.temp()?;
                             self.into(e, t)?;
-                            None
+                            Piece::Val(spec.clone())
                         }
                     });
                 }

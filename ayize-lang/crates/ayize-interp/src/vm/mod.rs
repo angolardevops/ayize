@@ -20,6 +20,13 @@ use ayize_lexer::Span;
 use ayize_parser::ast::{BinOp, Pattern, UnOp};
 use ayize_parser::name::Name;
 use ops::*;
+
+/// Um pedaço de uma string interpolada: texto, ou o valor seguinte (com o formato de
+/// `${x:.2f}`, se o tiver).
+pub(crate) enum Piece {
+    Text(String),
+    Val(Option<ayize_parser::fmtspec::FormatSpec>),
+}
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -195,7 +202,7 @@ pub(crate) struct Code {
     names: Vec<Global>,
     texts: Vec<Rc<str>>,
     /// O texto de cada parte de uma string interpolada (`None` = o registo seguinte).
-    interps: Vec<Vec<Option<String>>>,
+    interps: Vec<Vec<Piece>>,
     kwargs: Vec<Vec<String>>,
     structs: Vec<(String, Vec<String>)>,
     /// O padrão e o primeiro registo das ligações dele.
@@ -1216,10 +1223,14 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let mut vals = r[usize::from(a)..].iter_mut();
                 for part in &c.interps[usize::from(k)] {
                     match part {
-                        Some(t) => out.push_str(t),
-                        None => {
+                        Piece::Text(t) => out.push_str(t),
+                        Piece::Val(spec) => {
                             if let Some(v) = vals.next() {
-                                out.push_str(&display(&take(v)));
+                                let v = take(v);
+                                match spec {
+                                    None => out.push_str(&display(&v)),
+                                    Some(f) => out.push_str(&crate::value::format_with(&v, f).map_err(|m| rt(Err_::E0531, m))?),
+                                }
                             }
                         }
                     }
