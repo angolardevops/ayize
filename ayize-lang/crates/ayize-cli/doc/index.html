@@ -2554,32 +2554,32 @@ fn main() {
 <pre data-doc="corre"><code>import io
 
 fn main() {
-    io.write("notas.txt", "primeira\nsegunda\n")?
-    for (i, linha) in io.read_lines("notas.txt")?.enumerate() {
-        print("${i + 1}: ${linha}")
+    io.write("notes.txt", "first\nsecond\n")?
+    for (i, line) in io.read_lines("notes.txt")?.enumerate() {
+        print("${i + 1}: ${line}")
     }
 }</code></pre>
-<pre class="out"><code class="text">1: primeira
-2: segunda</code></pre>
+<pre class="out"><code class="text">1: first
+2: second</code></pre>
 <p><code>read_lines</code> lê o ficheiro inteiro para a memória. Para dados tabulares maiores do que a memória, vê <a href="#data"><code>data.scan</code></a>.</p>
 <h2 id="r-ficheiros-continuar-quando-o-ficheiro-nao-existe">Continuar quando o ficheiro não existe</h2>
 <pre data-doc="corre"><code>import io
 
 fn main() {
-    let texto = match io.read_to_string("config.txt") {
+    let text = match io.read_to_string("config.txt") {
         Ok(t)  =&gt; t
-        Err(_) =&gt; "valores por omissão"
+        Err(_) =&gt; "default values"
     }
-    print(texto)
+    print(text)
 }</code></pre>
-<pre class="out"><code class="text">valores por omissão</code></pre>
+<pre class="out"><code class="text">default values</code></pre>
 <h2 id="r-ficheiros-somar-uma-coluna-de-um-csv">Somar uma coluna de um CSV</h2>
 <pre data-doc="corre"><code>import csv
 
 fn main() {
-    let linhas = csv.parse_with_header("fruta,kg\nmanga,3\nbanana,2\n")?
+    let rows = csv.parse_with_header("fruit,kg\nmango,3\nbanana,2\n")?
     let mut total = 0
-    for l in linhas { total += l["kg"].to_int()? }
+    for l in rows { total += l["kg"].to_int()? }
     print(total)
 }</code></pre>
 <pre class="out"><code class="text">5</code></pre>
@@ -2588,48 +2588,48 @@ fn main() {
 <pre data-doc="corre"><code>import json
 
 fn main() {
-    let d = json.parse("{\"nome\": \"Ana\", \"notas\": [14, 17]}")?
-    print(d["nome"], d["notas"].max())
+    let d = json.parse("{\"name\": \"Ana\", \"scores\": [14, 17]}")?
+    print(d["name"], d["scores"].max())
 
-    d["aprovada"] = true
+    d["passed"] = true
     print(json.to_string(d))
 }</code></pre>
 <pre class="out"><code class="text">Ana 17
-{"nome":"Ana","notas":[14,17],"aprovada":true}</code></pre>
+{"name":"Ana","scores":[14,17],"passed":true}</code></pre>
 <p><code>json.jq(d)</code> escreve o mesmo com linhas e espaços, para pessoas lerem.</p>
 <h2 id="r-ficheiros-ordenar-por-um-campo">Ordenar por um campo</h2>
-<pre data-doc="corre"><code>struct Fruta { nome: string, preco: int }
+<pre data-doc="corre"><code>struct Fruit { name: string, price: int }
 
-let frutas = [
-    Fruta { nome: "manga", preco: 500 },
-    Fruta { nome: "banana", preco: 300 },
-    Fruta { nome: "ananás", preco: 800 },
+let fruits = [
+    Fruit { name: "mango", price: 500 },
+    Fruit { name: "banana", price: 300 },
+    Fruit { name: "pineapple", price: 800 },
 ]
-let baratas = frutas.sort_by(fn(f) =&gt; f.preco)
-print(baratas.map(fn(f) =&gt; f.nome))
+let cheapest = fruits.sort_by(fn(f) =&gt; f.price)
+print(cheapest.map(fn(f) =&gt; f.name))
 
-let caras = frutas.sort_by(fn(f) =&gt; 0 - f.preco)
-print(caras[0].nome)</code></pre>
-<pre class="out"><code class="text">[banana, manga, ananás]
-ananás</code></pre>
+let priciest = fruits.sort_by(fn(f) =&gt; 0 - f.price)
+print(priciest[0].name)</code></pre>
+<pre class="out"><code class="text">[banana, mango, pineapple]
+pineapple</code></pre>
 <p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.</p>
 <h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Contar e ver os mais frequentes</h2>
 <pre data-doc="corre"><code>import collections
 
-let palavras = "a banca vende a manga e a banana".split(" ")
-print(collections.most_common(palavras, 1))</code></pre>
-<pre class="out"><code class="text">[(a, 3)]</code></pre>
+let words = "the stall sells the mango and the banana".split(" ")
+print(collections.most_common(words, 1))</code></pre>
+<pre class="out"><code class="text">[(the, 3)]</code></pre>
 <h2 id="r-ficheiros-guardar-numa-base-de-dados">Guardar numa base de dados</h2>
 <pre data-doc="corre"><code>import sql
 
 fn main() {
-    sql.sqlite_exec("banca.db", "CREATE TABLE vendas (fruta TEXT, kg INTEGER)")?
-    let db = sql.sqlite("banca.db")?
-    db.exec("INSERT INTO vendas VALUES (?, ?)", ["manga", 3])?
-    print(db.query("SELECT fruta, kg FROM vendas WHERE kg &gt; ?", [1])?)
+    sql.sqlite_exec("stall.db", "CREATE TABLE sales (fruit TEXT, kg INTEGER)")?
+    let db = sql.sqlite("stall.db")?
+    db.exec("INSERT INTO sales VALUES (?, ?)", ["mango", 3])?
+    print(db.query("SELECT fruit, kg FROM sales WHERE kg &gt; ?", [1])?)
     db.close()
 }</code></pre>
-<pre class="out"><code class="text">[{fruta: manga, kg: 3}]</code></pre>
+<pre class="out"><code class="text">[{fruit: mango, kg: 3}]</code></pre>
 <p>Passa sempre os valores pela lista de parâmetros. Juntá-los ao texto do SQL com <code>${...}</code> abre a porta a injecção de SQL.</p>
 </section>
 <section class="page" id="r-programas">
@@ -2641,88 +2641,88 @@ fn main() {
 
 fn main() {
     let args = os.args()
-    let nome = if args.len() &gt; 1 { args[1] } else { "mundo" }
-    print("olá, ${nome}")
+    let name = if args.len() &gt; 1 { args[1] } else { "world" }
+    print("hello, ${name}")
 }</code></pre>
 <p>O <code>ayize run</code> não passa argumentos ao programa. Constrói-o e corre-o directamente, dentro de um projecto criado com <a href="#first"><code>ayize new</code></a>:</p>
 <pre><code class="shell">$ ayize build
-$ ./build/saudar Ana
-olá, Ana</code></pre>
+$ ./build/greet Ana
+hello, Ana</code></pre>
 <p><code>args[0]</code> é o caminho do programa, por isso os argumentos começam em <code>args[1]</code>.</p>
-<p>Para configurar sem construir, lê uma variável de ambiente com <code>os.env("NOME")</code>, que dá <code>nil</code> se ela não existir.</p>
+<p>Para configurar sem construir, lê uma variável de ambiente com <code>os.env("NAME")</code>, que dá <code>nil</code> se ela não existir.</p>
 <h2 id="r-programas-correr-outro-programa">Correr outro programa</h2>
 <pre data-doc="corre"><code>import os
 
 fn main() {
-    let r = os.exec("echo", ["olá"])?
-    if r["ok"] { print(r["stdout"].trim()) } else { print("falhou: ${r["stderr"]}") }
+    let r = os.exec("echo", ["hello"])?
+    if r["ok"] { print(r["stdout"].trim()) } else { print("failed: ${r["stderr"]}") }
 }</code></pre>
-<pre class="out"><code class="text">olá</code></pre>
+<pre class="out"><code class="text">hello</code></pre>
 <p>O <code>?</code> trata de não conseguir lançar o programa. <code>r["ok"]</code> diz se ele terminou bem.</p>
 <h2 id="r-programas-medir-quanto-tempo-demora">Medir quanto tempo demora</h2>
 <pre data-doc="corre"><code>import time
 
 fn main() {
-    let relogio = time.Stopwatch.start()
+    let watch = time.Stopwatch.start()
     time.sleep(0.02)
-    let ms = relogio.elapsed().millis()
+    let ms = watch.elapsed().millis()
     print(ms &gt;= 20)
 }</code></pre>
 <pre class="out"><code class="text">true</code></pre>
 <h2 id="r-programas-desistir-ao-fim-de-um-prazo">Desistir ao fim de um prazo</h2>
 <pre data-doc="corre"><code>import time
 
-fn lento(c) {
+fn slow(c) {
     time.sleep(2.0)
-    c &lt;- "resposta"
+    c &lt;- "answer"
 }
 
 fn main() {
     let c = chan(1)
-    spawn lento(c)
+    spawn slow(c)
     select {
         case r = &lt;- c: print(r)
-        case &lt;- time.after(0.05): print("demorou demais")
+        case &lt;- time.after(0.05): print("took too long")
     }
 }</code></pre>
-<pre class="out"><code class="text">demorou demais</code></pre>
+<pre class="out"><code class="text">took too long</code></pre>
 <p><code>select</code> espera por vários canais e segue com o primeiro que tiver um valor.</p>
 <h2 id="r-programas-usar-todos-os-nucleos">Usar todos os núcleos</h2>
 <pre data-doc="corre"><code>import parallel
 
-fn pesado(n) {
-    let mut soma = 0
-    for i in 0..n { soma += i }
-    return soma
+fn heavy(n) {
+    let mut total = 0
+    for i in 0..n { total += i }
+    return total
 }
 
 fn main() {
-    print(parallel.map([10, 100, 1000], pesado))
+    print(parallel.map([10, 100, 1000], heavy))
 }</code></pre>
 <pre class="out"><code class="text">[45, 4950, 499500]</code></pre>
 <p>Os resultados vêm pela ordem dos dados. Compensa quando cada elemento dá muito trabalho; para contas rápidas, um <code>map</code> normal é melhor.</p>
 <h2 id="r-programas-tentar-outra-vez">Tentar outra vez</h2>
 <pre data-doc="corre"><code>import retry
 
-fn pedido() { return Ok("feito") }
+fn request() { return Ok("done") }
 
 fn main() {
-    print(retry.run(3, 100, pedido)?)
+    print(retry.run(3, 100, request)?)
 }</code></pre>
-<pre class="out"><code class="text">feito</code></pre>
+<pre class="out"><code class="text">done</code></pre>
 <p>Faz até 3 tentativas. A espera começa em 100 ms e aumenta a cada falha. Só o deves usar em acções que se possam repetir sem estragos.</p>
 <h2 id="r-programas-libertar-um-recurso-aconteca-o-que-acontecer">Libertar um recurso, aconteça o que acontecer</h2>
-<pre data-doc="corre"><code>fn trabalha(falha) {
-    defer print("arrumado")
-    if falha { return Err("correu mal") }
-    return Ok("feito")
+<pre data-doc="corre"><code>fn work(fail) {
+    defer print("tidied")
+    if fail { return Err("went wrong") }
+    return Ok("done")
 }
-print(trabalha(false))
-print(trabalha(true))</code></pre>
-<pre class="out"><code class="text">arrumado
-Ok(feito)
-arrumado
-Err(correu mal)</code></pre>
+print(work(false))
+print(work(true))</code></pre>
+<pre class="out"><code class="text">tidied
+Ok(done)
+tidied
+Err(went wrong)</code></pre>
 <p><code>defer</code> corre quando o bloco termina, também quando se sai por um erro.</p>
 <h2 id="r-programas-numeros-ao-acaso-mas-repetiveis">Números ao acaso, mas repetíveis</h2>
 <pre data-doc="corre"><code>import random

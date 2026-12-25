@@ -1989,3 +1989,74 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="f-decisoes-propor">I want to propose a change</h2>
 <p>Changes to the language go through a document, the <a href="#aeps">AEP</a>, which describes the problem, the alternatives and the price. It is the same order as these answers, and the best way to prepare a good proposal.</p>
 </section>
+<section class="page" id="r-ficheiros" data-src="2c09f950cad27cd9">
+<p class="eyebrow">How-to</p>
+<h1>Files and data</h1>
+<p class="lead">Short solutions for everyday tasks. Copy, run and adapt.</p>
+<p>Each recipe is a complete program. The ones that read a file create it first, so that you can run them right away.</p>
+<h2 id="r-ficheiros-ler-um-ficheiro-linha-a-linha">Read a file line by line</h2>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p><code>read_lines</code> reads the whole file into memory. For tabular data larger than memory, see <a href="#data"><code>data.scan</code></a>.</p>
+<h2 id="r-ficheiros-continuar-quando-o-ficheiro-nao-existe">Carry on when the file does not exist</h2>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="r-ficheiros-somar-uma-coluna-de-um-csv">Add up a column of a CSV</h2>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>In a CSV every cell is text: convert the ones that are numbers. To group, join and filter tables, <a href="#data"><code>Frame</code></a> does more with less code.</p>
+<h2 id="r-ficheiros-ler-e-escrever-json">Read and write JSON</h2>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p><code>json.jq(d)</code> writes the same thing with line breaks and spaces, for people to read.</p>
+<h2 id="r-ficheiros-ordenar-por-um-campo">Sort by a field</h2>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p><code>sort_by</code> takes a function that says which value to compare. For the reverse order, flip the sign.</p>
+<h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Count and see the most frequent</h2>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<h2 id="r-ficheiros-guardar-numa-base-de-dados">Store in a database</h2>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
+<p>Always pass values through the parameter list. Joining them to the SQL text with <code>${...}</code> opens the door to SQL injection.</p>
+</section>
+
+<section class="page" id="r-programas" data-src="11ba3605fd5793b5">
+<p class="eyebrow">How-to</p>
+<h1>Programs, tasks and time</h1>
+<p class="lead">Arguments, commands, deadlines and work in parallel.</p>
+<h2 id="r-programas-receber-argumentos">Receive arguments</h2>
+<pre data-n="1"></pre>
+<p><code>ayize run</code> does not pass arguments to the program. Build it and run it directly, inside a project created with <a href="#first"><code>ayize new</code></a>:</p>
+<pre data-n="2"></pre>
+<p><code>args[0]</code> is the path of the program, so the arguments start at <code>args[1]</code>.</p>
+<p>To configure without building, read an environment variable with <code>os.env("NAME")</code>, which gives <code>nil</code> if it does not exist.</p>
+<h2 id="r-programas-correr-outro-programa">Run another program</h2>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>The <code>?</code> deals with not being able to start the program. <code>r["ok"]</code> says whether it finished well.</p>
+<h2 id="r-programas-medir-quanto-tempo-demora">Measure how long something takes</h2>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<h2 id="r-programas-desistir-ao-fim-de-um-prazo">Give up after a deadline</h2>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p><code>select</code> waits on several channels and goes on with the first one that has a value.</p>
+<h2 id="r-programas-usar-todos-os-nucleos">Use every core</h2>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p>The results come in the order of the data. It pays off when each element takes a lot of work; for quick calculations, a normal <code>map</code> is better.</p>
+<h2 id="r-programas-tentar-outra-vez">Try again</h2>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<p>It makes up to 3 attempts. The wait starts at 100 ms and grows with each failure. Only use it for actions that can be repeated without harm.</p>
+<h2 id="r-programas-libertar-um-recurso-aconteca-o-que-acontecer">Release a resource, whatever happens</h2>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
+<p><code>defer</code> runs when the block ends, also when it is left because of an error.</p>
+<h2 id="r-programas-numeros-ao-acaso-mas-repetiveis">Random numbers, but repeatable</h2>
+<pre data-n="15"></pre>
+<pre data-n="16"></pre>
+<p>The same seed gives the same sequence. That is what lets you repeat an experiment and get the same result.</p>
+</section>
