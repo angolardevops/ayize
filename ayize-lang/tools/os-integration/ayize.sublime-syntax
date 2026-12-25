@@ -62,8 +62,11 @@ contexts:
 
   # ── AI-native keywords (train/infer/finetune/embed/on) ──────────────────
   ai-keywords:
-    - match: '\b(train|finetune)\b'
+    - match: '\btrain\b'
       scope: keyword.ai.train.ayize
+    # deprecado (W0030): grafia antiga de `train`
+    - match: '\bfinetune\b'
+      scope: keyword.ai.train.ayize invalid.deprecated.ayize
     - match: '\b(infer|embed)\b'
       scope: keyword.ai.infer.ayize
     - match: '\bon\b'
