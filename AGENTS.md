@@ -195,7 +195,8 @@ git diff main...HEAD  # ver o diff
   `AYIZE_DOC_BLESS=1` reescreve-o (revê o diff: o texto à volta pode ter de mudar).
 - `// => valor` no fim de uma linha promete o que ela escreve, e o mesmo teste confere-o. Um comentário
   normal (`// …`) explica; não o uses para mostrar um resultado.
-- Cada página tem um papel, e só um: **Aprender** (lições com exercício), **Receitas** (tarefas),
+- Cada página tem um papel, e só um: **Fundamentos** (o conceito e o porquê, antes do código; o
+  desenho só se justifica com o que está num LE/ADR/AEP), **Aprender** (lições com exercício), **Receitas** (tarefas),
   **Guia** (explicação por tema), **Biblioteca** (assinaturas) e **Referência** (regras exactas).
 - Keywords v0.3+ no regex do syntax highlighter.
 
