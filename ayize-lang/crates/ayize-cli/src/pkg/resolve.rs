@@ -97,6 +97,13 @@ pub fn resolve_project(project_dir: &Path, manifest: &Manifest, mode: Mode) -> R
     }
     let direct: Vec<String> = manifest.dependencies.iter().map(|d| d.name.clone()).collect();
     check_cycles(&direct, &deps)?;
+    for (name, dep) in &deps {
+        let man = Manifest::load(&dep.root.join("Ayize.toml"))?;
+        if let Some(min) = &man.ayize {
+            let who = format!("`{name}` v{}", man.version);
+            super::manifest::check_toolchain(&who, min, &format!("update ayize, or ask for an older version of `{name}`"))?;
+        }
+    }
     Ok(Resolution { root_name: manifest.name.clone(), deps, direct, requirements })
 }
 
@@ -481,6 +488,13 @@ pub fn materialize_modules(project_dir: &Path, res: &Resolution) -> Result<(), S
     let modules = project_dir.join("ayize_modules");
     std::fs::create_dir_all(&modules)
         .map_err(|e| format!("could not create ayize_modules/: {e}"))?;
+    // as ligações de dependências que já não existem: senão, um `import` delas continuava a funcionar.
+    for old in std::fs::read_dir(&modules).map_err(|e| format!("could not read ayize_modules/: {e}"))?.flatten() {
+        let is_link = old.file_type().is_ok_and(|t| t.is_symlink());
+        if is_link && !res.deps.contains_key(old.file_name().to_string_lossy().as_ref()) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
     for (name, dep) in &res.deps {
         let link = modules.join(name);
         let _ = std::fs::remove_file(&link);

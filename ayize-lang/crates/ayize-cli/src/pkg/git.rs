@@ -14,13 +14,10 @@ use super::semver::Version;
 
 /// O diretório `~/.ayize` (raiz da cache e dos binários instalados).
 pub fn ayize_home() -> Result<PathBuf, String> {
-    if let Ok(h) = std::env::var("AYIZE_HOME") {
-        return Ok(PathBuf::from(h));
-    }
-    let home = std::env::var("HOME").map_err(|_| {
-        "cannot locate home directory (set HOME or AYIZE_HOME)".to_string()
-    })?;
-    Ok(PathBuf::from(home).join(".ayize"))
+    ayize_target::ayize_home().ok_or_else(|| {
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        format!("cannot locate home directory (set {var} or AYIZE_HOME)")
+    })
 }
 
 /// A raiz da cache git: `~/.ayize/cache/git`.
@@ -291,6 +288,20 @@ fn is_full_sha(s: &str) -> bool {
 /// `true` se `dir` é um repositório git (tem `.git`).
 pub fn is_git_repo(dir: &Path) -> bool {
     dir.join(".git").exists()
+}
+
+/// O que está por submeter em `dir` (o `git status --porcelain`); vazio se nada.
+pub fn uncommitted(dir: &Path) -> Result<String, String> {
+    let out = git()
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain", "--", "."])
+        .output()
+        .map_err(|e| format!("git status failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git status failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
 /// Cria uma tag anotada `tag` no repositório em `dir`.

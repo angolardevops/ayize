@@ -87,6 +87,20 @@ fn program(body: &str, gc: bool, n: usize) -> String {
     )
 }
 
+/// Os bytes vivos, depois de as threads da corrida acabarem de libertar o que é delas: com
+/// `AYIZE_SCHED=green`, a `main` corre noutra thread, que ainda está a sair quando a corrida devolve.
+fn live_when_settled() -> isize {
+    let mut last = LIVE.load(Ordering::Relaxed);
+    let mut same = 0;
+    while same < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let now = LIVE.load(Ordering::Relaxed);
+        same = if now == last { same + 1 } else { 0 };
+        last = now;
+    }
+    last
+}
+
 /// Bytes que uma corrida de `src` deixa vivos (depois de uma corrida de aquecimento).
 fn leaked(src: &str) -> isize {
     let run = || {
@@ -96,9 +110,9 @@ fn leaked(src: &str) -> isize {
         ayize_interp::gc::collect();
     };
     run();
-    let before = LIVE.load(Ordering::Relaxed);
+    let before = live_when_settled();
     run();
-    LIVE.load(Ordering::Relaxed) - before
+    live_when_settled() - before
 }
 
 /// Bytes vivos que as `N` iterações a mais acrescentam: corrida com `2N` menos corrida com `N`.

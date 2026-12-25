@@ -1,0 +1,46 @@
+// Os ficheiros de `dataset` devolvem Result; um `seed` ou um `shuffle` de outro tipo, e um argumento
+// a mais, são erros: antes eram ignorados, e a divisão saía diferente da pedida.
+import data
+import dataset
+import fs
+import io
+import metrics
+import sql
+import task
+
+fn main() {
+    let f = "/tmp/az_conf86.jsonl"
+    io.write(f, "{\"a\": 1}\n\n{\"a\": 2}\n")?
+    print(dataset.text(f)?.len(), dataset.lines(f)?.len(), dataset.jsonl(f)?)
+    io.write(f, "{\"a\": 1}\nnope\n")?
+    print(dataset.jsonl(f))
+    print(dataset.text("/nao/existe"))
+    print(dataset.lines("/nao/existe").is_err())
+    print(task.guard(fn() => dataset.text(3)))
+
+    let xs = [1, 2, 3, 4, 5]
+    print(dataset.split(xs, 0.6))
+    print(task.guard(fn() => dataset.split(xs, 0.6, "x")))
+    print(task.guard(fn() => dataset.split(xs, 0.6, 1, 2)))
+
+    let d = data.dataset(xs)
+    print(d.shuffle(seed: 7).items() == d.shuffle(7).items(), d.shuffle().items() == d.shuffle(0).items())
+    print(d.shuffle(-3).items() == d.shuffle(0).items())
+    print(task.guard(fn() => d.shuffle("x")))
+    print(task.guard(fn() => d.split(0.6, shuffle: "nao")))
+    print(task.guard(fn() => d.split(0.6, seed: 2.5)))
+    let (a, b) = d.split(0.6, shuffle: false)
+    print(a.items(), b.items())
+    print(task.guard(fn() => d.take(1, 2)))
+
+    // primeiro os rótulos verdadeiros, depois as previsões
+    let y_true = [1, 1, 0, 0]
+    let y_pred = [1, 0, 0, 0]
+    print(metrics.precision(y_true, y_pred), metrics.recall(y_true, y_pred), metrics.precision(y_true, y_pred, 0))
+    print(task.guard(fn() => metrics.accuracy(y_true, y_pred, 1)))
+
+    // as mensagens são em inglês
+    print(sql.sqlite(f))
+    print(sql.sqlite_query(f, "SELECT 1 FROM t"))
+    fs.remove_file(f)?
+}
