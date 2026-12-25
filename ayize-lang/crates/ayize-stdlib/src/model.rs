@@ -117,6 +117,11 @@ impl LoraAdapter {
     pub fn delta(&self, x: &Var) -> Var {
         ag::scale(&ag::matmul(&ag::matmul(x, &self.a), &self.b), self.scaling)
     }
+    /// [`LoraAdapter::delta`] com *dropout* `p` na entrada, só em treino (Hu et al. 2021): a base
+    /// vê o `x` inteiro, o adaptador vê-o com elementos a zero e os outros escalados por `1/(1-p)`.
+    pub fn delta_train(&self, x: &Var, p: f64, training: bool, rng: &mut Rng) -> Var {
+        self.delta(&ag::dropout(x, p, training, rng))
+    }
     pub fn params(&self) -> Vec<Var> {
         vec![self.a.clone(), self.b.clone()]
     }
@@ -399,6 +404,40 @@ mod tests {
         // A base NÃO mudou (congelada) — o treino só mexeu em A/B.
         let w_after = lora.base.w.value().data.clone();
         assert_eq!(w_before, w_after, "a base do LoRA devia ficar congelada");
+    }
+
+    #[test]
+    fn gradcheck_lora_dropout() {
+        // Com a mesma seed a máscara é a mesma, e as diferenças finitas valem: ∂/∂A, ∂/∂B e ∂/∂x.
+        use crate::autograd as ag;
+        let x0 = vec![0.5, -1.0, 1.0, 0.2, -0.3, 0.8];
+        let a0 = vec![0.3, -0.2, 0.1, 0.4, -0.5, 0.2]; // [in=3, r=2]
+        let b0 = vec![0.7, -0.1, 0.2, 0.5]; // [r=2, out=2]
+        let run = |p: &[Vec<f64>; 3]| {
+            let mut l = LoraAdapter::new(3, 2, 2, 4.0, &mut Rng::new(0));
+            l.a = Var::new(Tensor::matrix(3, 2, p[0].clone()).unwrap());
+            l.b = Var::new(Tensor::matrix(2, 2, p[1].clone()).unwrap());
+            let x = Var::new(Tensor::matrix(2, 3, p[2].clone()).unwrap());
+            let out = ag::sum(&l.delta_train(&x, 0.5, true, &mut Rng::new(3)));
+            (out, [l.a, l.b, x])
+        };
+        let p0 = [a0, b0, x0];
+        let (loss, vars) = run(&p0);
+        ag::backward(&loss);
+        let dx = vars[2].grad().data;
+        assert!(dx.contains(&0.0) && dx.iter().any(|g| *g != 0.0), "a máscara tem de cortar uma parte: {dx:?}");
+        let eps = 1e-4;
+        for (which, var) in vars.iter().enumerate() {
+            for (i, g) in var.grad().data.iter().enumerate() {
+                let at = |d: f64| {
+                    let mut p = p0.clone();
+                    p[which][i] += d;
+                    run(&p).0.value().data[0]
+                };
+                let num = (at(eps) - at(-eps)) / (2.0 * eps);
+                assert!((g - num).abs() < 1e-7, "param {which}[{i}]: {g} vs {num}");
+            }
+        }
     }
 
     #[test]
