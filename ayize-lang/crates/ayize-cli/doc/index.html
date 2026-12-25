@@ -3514,6 +3514,12 @@ O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de for
 <pre><code class="shell">ayize add greet --git https://github.com/u/greet --tag v1.0.0
 ayize run       # import greet — resolve pelo lock e verifica o checksum
 ayize vendor    # copia as deps git para vendor/ (verificadas)</code></pre>
+<p>A <code>tag</code> é uma versão <strong>mínima</strong>. Se vários pacotes pedirem o mesmo, usa-se a
+mais alta das versões pedidas, nunca uma que ninguém pediu. Majors diferentes são incompatíveis e dão
+erro, com o caminho até cada pedido; em <code>0.x</code>, também um minor diferente.
+<code>ayize update</code> sobe os mínimos no <code>Ayize.toml</code>:</p>
+<pre><code class="shell">$ ayize update
+greet  v1.0.0 → v1.5.3  (v2.0.0 exists, not compatible)</code></pre>
 <p>Em cada resolução o checksum é recalculado; se a cache ou uma cópia em <code>vendor/</code>
 mudou depois do lock, o <code>run</code> recusa com <code>checksum mismatch for dependency …</code>.
 Depois de <code>ayize vendor</code>, com o lock presente, as dependências resolvem-se das cópias
