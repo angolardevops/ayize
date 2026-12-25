@@ -355,6 +355,23 @@ mod tests {
     }
 
     #[test]
+    fn modulos_removidos_dizem_a_alternativa() {
+        let dir = std::env::temp_dir().join(format!("ayize_removidos_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("main.az");
+        for m in ["serve", "deploy"] {
+            std::fs::write(&main, format!("import {m}\nfn main() {{ return 0 }}\n")).unwrap();
+            let err = run_file_display(main.to_str().unwrap()).unwrap_err();
+            assert!(err.contains("E0426") && err.contains("was removed") && err.contains("http.serve"), "veio: {err}");
+        }
+        // um `serve.az` do utilizador é um módulo como outro qualquer.
+        std::fs::write(dir.join("serve.az"), "fn porta() { return 42 }\n").unwrap();
+        std::fs::write(&main, "import serve\nfn main() { return serve.porta() }\n").unwrap();
+        assert_eq!(run_file_display(main.to_str().unwrap()).unwrap(), "Int(42)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn run_path_renders_com_display_nao_debug() {
         // O caminho do CLI (`run_file_diag`) rende o retorno de `main` com
         // `value::display`, não com `{:?}` (Debug do enum): uma lista imprime

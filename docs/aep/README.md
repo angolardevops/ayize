@@ -70,6 +70,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [63](AEP-0063.md) | Rede e criptografia, fase 2: API de criptografia por tarefas, com pós-quântica | Standards Track | Accepted |
 | [64](AEP-0064.md) | Rede e criptografia, fase 3: TLS pós-quântico no `net`, opções de socket e codificações | Standards Track | Accepted |
 | [65](AEP-0065.md) | Rede e criptografia, fase 4: módulo `packet`, sockets raw e TUN/TAP | Standards Track | Accepted |
+| [67](AEP-0067.md) | Correcções da toolchain: versões mínimas (MVS), `ayize test` sem `main()`, fim dos descritores `deploy`/`serve` | Standards Track | Accepted |
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
 > que liga cada um à ADR LE que o decide e ao trabalho em curso.
