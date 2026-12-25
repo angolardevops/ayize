@@ -880,6 +880,12 @@ O tipo de um valor flui por listas, tuplos, índices, campos, métodos e `for`: 
 | `?int` | `int` ou `nil` |
 | `()` | sem valor (só como retorno: dispensa o `return`) |
 
+As funções e os métodos da biblioteca têm assinaturas, e cada chamada é verificada contra a sua:
+`math.sqrt("4")` é `E0510`, `fs.existe(p)` é `E0544`, `"a".upperr()` é `E0542`, e um argumento a mais ou
+um nome que a função não tem é `E0581`. Os argumentos também se passam por nome
+(`stats.var(xs, sample: true)`). São `dyn` os resultados que só se conhecem a correr, como o de
+`json.parse`, e os que podem ser `nil` ou ter um tipo ou outro. `ayize doc` escreve todas as assinaturas.
+
 A linguagem está a passar a estática ([AEP-0043](aep/AEP-0043.md)): as anotações vão deixar de ser
 opcionais nas assinaturas.
 

@@ -1,0 +1,22 @@
+// AEP-0043 (F3): uma função nativa aceita os argumentos por nome, como uma escrita em Ayize.
+import iter
+import stats
+import task
+
+fn main() {
+    let xs = [1.0, 2.0, 3.0, 4.0]
+    // O nome não desaparece: a variância da amostra não é a da população.
+    print(stats.var(xs), stats.var(xs, sample: true) == stats.var(xs, true))
+    print("a-b-c".replace(to: "+", from: "-"))
+    print("7".pad_start(width: 3, fill: "0"))
+    print(xs.reduce(fn(a, x) => a + x, init: 10.0))
+    print({"a": 1}.get("b", default: 0))
+    print(iter.range(start: 2, end: 6, step: 2).collect())
+
+    // Um nome que não existe, um repetido e um buraco no meio são erros.
+    let s: dyn = "abc"
+    print(task.guard(fn() => s.replace("a", para: "b")))
+    print(task.guard(fn() => s.replace("a", from: "b")))
+    let i: dyn = iter
+    print(task.guard(fn() => i.count(step: 2)))
+}

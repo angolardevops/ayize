@@ -24,6 +24,15 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - Uma função cujo `match` devolve em todos os braços já não é `E0317`.
 - `ayize fmt` já não tira os parênteses de `(fn(x) => x)(1)`, que mudavam o programa.
 
+### Runtime — a `main` como corrotina (AEP-0029)
+
+- Com `AYIZE_SCHED=green`, a `main` também é uma corrotina: trocar mensagens entre ela e uma tarefa deixa de
+  acordar uma thread do sistema (100 000 mensagens sem buffer: 494 → 55 ms de CPU).
+- Escolher a próxima tarefa já não depende de quantas estão paradas. A ordem é a mesma. 100 000 mensagens com
+  2 000 tarefas paradas, em `green`: 374 → 50 ms de CPU. Com poucas tarefas, cada troca custa 5 a 8 % mais.
+- Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
+- Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),
@@ -38,6 +47,10 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 - **`objstore.*`**, **`uuid.v4`** e **`uuid.v7`** devolvem `Result` (junta `?`).
 - **`checkpoint.save`/`load`** levam os adaptadores LoRA, como `Gpt.save`; carregá-los exige `.lora(rank)` antes.
+- **`dataset.text`**, **`lines`** e **`jsonl`** devolvem `Result`, como a documentação já dizia (junta `?`).
+- `Dataset.shuffle` e `split` recusam um `seed` ou um `shuffle` do tipo errado, e `shuffle(seed: 7)` passa a
+  usar o `seed`. Argumentos a mais em `dataset.*`, `metrics.*` e nos métodos do `Dataset` são erro.
+- As mensagens de erro da stdlib e do lexer que estavam em português passam a inglês.
 - Formas, tamanhos e números inválidos em `nn`, `quant`, `kvcache`, `linalg`, `math`, `sample` e `gpt` dão um
   erro com a causa, e não `E0500`.
 - `nn.mse` com formas diferentes, `metrics.confusion` com rótulos negativos, argumentos a mais em `path.*` e

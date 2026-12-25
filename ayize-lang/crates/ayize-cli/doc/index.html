@@ -1289,11 +1289,12 @@ print(quilos)</code></pre>
 <div class="box erro"><p class="box-t"><span>Erro comum</span>Usar o Result como se fosse o valor</p>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = "3".to_int()
 print(quilos * 500)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 2, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
     print(quilos * 500)
     ^^^^^^^^^^^^^^^^^^^
-[E0510] invalid operation `*` between result and integer</code></pre>
+[E0510] error: invalid operation `*` between Result&lt;int, string&gt; and int: take the value out of the Result first, with `?`, `match` or `unwrap_or`
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p><code>quilos</code> não é <code>3</code>, é <code>Ok(3)</code>. Falta decidir o que acontece se falhar, e a Ayize obriga-te a decidir: <code>?</code>, <code>match</code> ou <code>unwrap_or</code>.</p>
 </div>
 <div class="box porque"><p class="box-t"><span>Porquê</span>Porque não há excepções</p>
@@ -2613,8 +2614,54 @@ fn main() {
 devolver o que se espera. Se o tipo pedido não diz o que ela devolve (<code>fn(int)</code>), pode devolver
 qualquer coisa. Um <code>let</code> sem anotação não generaliza: para uma função que serve vários tipos,
 escreve <code>fn id&lt;T&gt;(x: T) -&gt; T</code>.</p>
-<p>Limites: os métodos da biblioteca (<code>map</code>, <code>filter</code>…) ainda não dizem ao lambda o tipo
-dos elementos; o corpo de um <code>if</code> ou <code>match</code> usado como expressão não é verificado; um
+<h2 id="tipos-biblioteca">Os tipos da biblioteca</h2>
+<p>Cada função e cada método da <a href="#stdlib">biblioteca</a> tem uma assinatura, e uma chamada é
+verificada contra ela antes de correr: o tipo e o número dos argumentos, os nomes, e o que se faz com o
+resultado. Assim <code>"a,b".split(",")</code> é <code>list&lt;string&gt;</code>, e
+<code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code> também. A assinatura diz ainda ao lambda o
+que ele recebe: em <code>[1, 2].map(fn(x) =&gt; x + "a")</code>, <code>x</code> é <code>int</code> e a soma é
+<code>E0510</code>.</p>
+<pre data-doc="falha" data-nota="com erros de propósito"><code>import fs
+import math
+
+fn main() {
+    print(math.sqrt("4"))
+    print(fs.existe("notas.txt"))
+    let n: string = "abc".len()
+    print(n.upperr())
+}</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 5
+        print(math.sqrt("4"))
+        ^^^^^^^^^^^^^^^^^^^^^
+[E0510] error: argument 1 of `math.sqrt` expects float, found string
+  File "exemplo.az", line 6
+        print(fs.existe("notas.txt"))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0544] error: module `fs` has no member `existe`
+  File "exemplo.az", line 7
+        let n: string = "abc".len()
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0510] error: type mismatch: expected string, found int
+  File "exemplo.az", line 8
+        print(n.upperr())
+        ^^^^^^^^^^^^^^^^^
+[E0542] error: string has no method `upperr`
+
+exemplo.az: 4 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Uma função da biblioteca aceita os argumentos por nome, como uma escrita em Ayize. Um nome que ela não
+tem é <code>E0581</code>.</p>
+<pre><code>import stats
+
+fn main() {
+    print("a-b-c".replace(to: "+", from: "-"))        // =&gt; a+b+c
+    print(stats.var([1.0, 2.0, 3.0], sample: true))   // =&gt; 1.0
+}</code></pre>
+<p>Ficam <code>dyn</code> os resultados que só se conhecem a correr: o que vem de <code>json.parse</code>,
+o que pode ser <code>nil</code> (<code>?T</code>), e o que tem um tipo ou outro (<code>A | B</code>). Para
+ver as assinaturas, passa o rato por cima do nome no editor, abre o parêntesis da chamada, ou corre
+<code>ayize doc</code>.</p>
+<h2 id="tipos-limites">Limites</h2>
+<p>O corpo de um <code>if</code> ou <code>match</code> usado como expressão não é verificado; um
 tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
 passar a estática (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Anotações verificadas</h2>
@@ -3589,7 +3636,7 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
-  <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML</td></tr>
+  <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
   <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completar para <code>bash</code>, <code>zsh</code> ou <code>fish</code></td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
@@ -3639,7 +3686,7 @@ função devolve um erro, guarda o resultado sem <code>?</code>:</p>
     let r = "abc".to_int()
     assert(is_err(r), "abc não é um inteiro")
 }</code></pre>
-<pre class="out"><code class="text">✓      test_entrada_invalida
+<pre class="out bad"><code class="text">✓      test_entrada_invalida
 
 1 test(s): 1 passed</code></pre>
 <h2 id="test-ficheiros">Que ficheiros correm</h2>
@@ -3953,8 +4000,8 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
   <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train g { … }</code></a>. A forma posicional, <code>train(ids, steps, lr)</code>, treina o próximo token e devolve um mapa <code>{first, last}</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>o mesmo que <code>train</code> com nomes</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada). Cada par tem de caber no contexto, <code>prompt + resposta &lt;= block_size + 1</code> tokens; um que não cabe é <code>E0534</code></td></tr>
-  <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.tokens, .length</code></td></tr>
-  <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens:?, temperature:?) → GenerationResult</code></td><td>text-in text-out</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → GenerationResult</code></td><td><code>.tokens, .length</code>; sem nomes, <code>generate(ids, n, temperatura, seed)</code> devolve só a lista de ids</td></tr>
+  <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens: int, temperature:?, seed:?) → string</code></td><td>só o texto gerado, sem o prompt</td></tr>
   <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>vector de embedding do último token</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>sessão conversacional com histórico</td></tr>
   <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>cabeça de classificação</td></tr>
@@ -4249,22 +4296,23 @@ fn main() {
 <h1>metrics</h1>
 <p class="lead">Exactidão, precisão, revocação, F1, perplexidade e matriz de confusão.</p>
 
-<p>Métricas de avaliação de modelos sobre listas de predições/alvos. Semântica de Null completa: <code>eq(nil)</code> ≡ <code>isnull()</code>; uma célula Null PASSA um filtro <code>ne(x)</code> (estilo pandas); <code>gt/lt/ge/le</code> dão <code>false</code> para Null; chaves de <em>join</em> seguem SQL (Null nunca casa). <code>strict:</code> e <code>sample:</code> têm de ser booleanos — qualquer outro tipo é erro, nunca ignorado.</p>
+<p>Métricas de avaliação de modelos. O primeiro argumento são sempre os rótulos verdadeiros e o segundo as previsões: trocá-los troca a precisão com a revocação.</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>metrics.accuracy</code></td><td><code>(preds: list[int], targets: list[int]) -&gt; float</code></td><td>fração de acertos</td></tr>
-  <tr><td><code>metrics.precision</code> / <code>recall</code> / <code>f1</code></td><td><code>(preds, targets) -&gt; float</code></td><td>precisão / revocação / F1</td></tr>
-  <tr><td><code>metrics.perplexity</code></td><td><code>(logprobs: list[float]) -&gt; float</code></td><td>perplexidade de um modelo de linguagem</td></tr>
-  <tr><td><code>metrics.confusion</code></td><td><code>(preds, targets) -&gt; list[list[int]]</code></td><td>matriz de confusão; os rótulos são índices de classe (≥ 0)</td></tr>
+  <tr><td><code>metrics.accuracy</code></td><td><code>(y_true: list[int], y_pred: list[int]) -&gt; float</code></td><td>fração de acertos</td></tr>
+  <tr><td><code>metrics.precision</code> / <code>recall</code> / <code>f1</code></td><td><code>(y_true, y_pred, positive?: int = 1) -&gt; float</code></td><td>precisão / revocação / F1 da classe <code>positive</code></td></tr>
+  <tr><td><code>metrics.perplexity</code></td><td><code>(loss: float) -&gt; float</code></td><td>perplexidade a partir da <em>loss</em> média: <code>exp(loss)</code></td></tr>
+  <tr><td><code>metrics.confusion</code></td><td><code>(y_true, y_pred) -&gt; list[list[int]]</code></td><td>matriz de confusão: a linha é o rótulo verdadeiro e a coluna a previsão; os rótulos são índices de classe (≥ 0)</td></tr>
 </table>
 <pre><code>import metrics
 
 fn main() {
-    let preds   = [0, 1, 1, 0]
-    let targets = [0, 1, 0, 0]
-    print(metrics.accuracy(preds, targets))   // =&gt; 0.75
-    print(metrics.f1(preds, targets))         // 0.666…: F1 da classe positiva
-    print(metrics.confusion(preds, targets))  // =&gt; [[2, 0], [1, 1]]  (matriz de confusão)
+    let y_true = [0, 1, 0, 0]
+    let y_pred = [0, 1, 1, 0]
+    print(metrics.accuracy(y_true, y_pred))    // =&gt; 0.75
+    print(metrics.precision(y_true, y_pred))   // =&gt; 0.5
+    print(metrics.recall(y_true, y_pred))      // =&gt; 1.0
+    print(metrics.confusion(y_true, y_pred))   // =&gt; [[2, 1], [0, 1]]
 }</code></pre>
 </section>
 
@@ -4279,13 +4327,12 @@ Assenta no módulo <a href="#vec"><code>vec</code></a> (cosseno/top-k).</p>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>rag.index</code></td><td><code>(docs: list[string]) -&gt; KnowledgeBase</code></td><td>indexa documentos numa base de conhecimento</td></tr>
   <tr><td><code>rag.search</code></td><td><code>(kb: KnowledgeBase, query: string, k: int) -&gt; list[string]</code></td><td>os <code>k</code> documentos mais relevantes</td></tr>
-  <tr><td><code>rag.chat</code></td><td><code>(kb: KnowledgeBase, model) -&gt; RagChat</code></td><td>cria um chat com recuperação</td></tr>
+  <tr><td><code>rag.chat</code></td><td><code>(kb: KnowledgeBase, system?: string) -&gt; RagChat</code></td><td>cria um chat com recuperação; <code>system</code> é o texto com que cada resposta começa</td></tr>
 </table>
 <p><code>KnowledgeBase</code>: <code>search(query, k) -&gt; list[string]</code>,
 <code>docs() -&gt; list[string]</code>, <code>len() -&gt; int</code>. <code>RagChat</code>:
 <code>ask(question: string) -&gt; string</code> (procura + responde com contexto).</p>
 <pre><code>import rag
-import gpt
 
 fn main() {
     let kb = rag.index([
@@ -4296,9 +4343,7 @@ fn main() {
     print(rag.search(kb, "matrizes", 1))     // =&gt; [O operador @ é multiplicação de matrizes.]
 
     // chat com recuperação: a resposta usa os docs relevantes como contexto
-    let modelo = gpt.model(vocab_size: 64, seq_len: 16, embedding_dim: 32,
-                           hidden_dim: 64, heads: 2, layers: 1).generator()
-    let chat = rag.chat(kb, modelo)
+    let chat = rag.chat(kb, system: "Responde em português.")
     print(chat.ask("o que é o operador @?"))
 }</code></pre>
 </section>
@@ -4711,7 +4756,7 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>dataset.text(path)</code> · <code>dataset.lines(path)</code> · <code>dataset.jsonl(path)</code></td><td>carrega dados de treino de ficheiros</td></tr>
+  <tr><td><code>dataset.text(path)</code> · <code>dataset.lines(path)</code> · <code>dataset.jsonl(path)</code></td><td>carrega dados de treino de ficheiros; devolvem <code>Result</code></td></tr>
   <tr><td><code>dataset.split(items, frac, seed?) -&gt; (list, list)</code></td><td>corte (treino, validação)</td></tr>
   <tr><td><code>image.new(w, h)</code> · <code>image.from_ppm(bytes)</code></td><td>tela RGB com I/O PPM/PNG</td></tr>
 </table>
@@ -7503,11 +7548,12 @@ print(total(3))</code></pre>
 [E0581] `total` expects 2 argument(s), got 1 (missing: preco)</code></pre>
 <p>A mensagem diz que parâmetro falta. O mesmo erro aparece quando passas a um método embutido um argumento que ele não usa:</p>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>print(["pêra", "figo"].sort(fn(f) =&gt; f.len()))</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 1, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
     print(["pêra", "figo"].sort(fn(f) =&gt; f.len()))
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-[E0581] `sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`</code></pre>
+[E0581] error: `list.sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Ignorar a função daria uma lista ordenada por outra regra, sem aviso. A mensagem indica o método certo.</p>
 <p>Um argumento com nome, ou uma chave de <code>train</code>, dado duas vezes também é <code>E0581</code>. O programa nem começa a correr:</p>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos, preco) { return quilos * preco }

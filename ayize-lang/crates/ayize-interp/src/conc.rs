@@ -70,8 +70,8 @@ fn clear_exec() {
 }
 
 /// O `ExecCtx` da tarefa corrente, SEM segurar o `borrow` (é um `Rc`): quem o usa pode
-/// fazer uma operação que passa o token. Antes, `with_ctx` corria a operação de canal
-/// DENTRO do `borrow`, e o `task_ctx::take` do escalonador não podia guardar o estado.
+/// fazer uma operação que passa o token. A operação não pode correr dentro
+/// de `task_ctx::with` (ver a regra lá).
 fn current_exec() -> Option<Rc<ExecCtx>> {
     task_ctx::with(|t| t.exec.borrow().clone())
 }
@@ -1896,6 +1896,14 @@ mod tests {
             let seen = run(b, "let _r = _t.wait()");
             assert!(matches!(seen, Ok(Value::Int(7))), "{b:?}: {seen:?}");
         }
+    }
+
+    /// No `green`, a `main` corre numa corrotina: a recursão a mais tem de dar E0522 antes de a stack acabar.
+    #[test]
+    fn green_main_recursion_is_a_clean_error() {
+        let src = "fn f(n) { return 1 + f(n + 1) } fn main() { return f(0) }";
+        let r = super::run_program_with(crate::sched::Backend::Green, src, None);
+        assert!(r.as_ref().is_err_and(|e| e.contains("E0522")), "{r:?}");
     }
 
     /// Esperar por uma tarefa presa é um deadlock, e não um `Err` que o programa possa ignorar.
