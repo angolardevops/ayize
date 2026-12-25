@@ -178,7 +178,7 @@ no git remote configured; add one and `git push --tags` to publish
 ```
 
 Com um remote real, seria `ayize publish --push` (ou `git push --tags`). A versão
-da tag vem da chave `version` do manifesto (ou de `--tag`).
+da tag é a `version` do manifesto.
 
 ### 4.3 Criar o consumidor e adicionar a dependência
 
@@ -323,7 +323,7 @@ dois caminhos (diamante) é permitido.
 | `ayize run` | corre o `entry` do `Ayize.toml` (resolve deps via lock+cache) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |
 | `ayize install [path]` | constrói e instala em `~/.ayize/bin/<nome>` |
-| `ayize publish [--tag vX.Y.Z] [--push]` | valida e cria a tag git (publicação Go-style) |
+| `ayize publish [--push]` | valida (análise, testes, tudo submetido) e cria a tag git (publicação Go-style) |
 
 ---
 

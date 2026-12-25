@@ -306,11 +306,13 @@ dirty.az: 0 error(s), 2 warning(s)
 
 ### `test`
 
-Corre as funções `fn test_*()` do ficheiro (usa o builtin `assert`). Reporta
-cada teste e o sumário; sai com código ≠ 0 se algum falhar.
+Corre os testes: as funções `fn test_*()` e as suites `test.describe`/`test.it` do topo do ficheiro.
+Sem argumento, os de todos os ficheiros de `src/` e `tests/` do projecto. A `fn main()` não corre. Sai com
+código ≠ 0 se um teste falhar ou um ficheiro não carregar. As regras estão no
+[TESTING.md](TESTING.md#que-ficheiros-correm).
 
 ```
-Usage: ayize test [OPTIONS] [FICHEIRO]
+Usage: ayize test [OPTIONS] [FICHEIRO|PASTA]
 
 Options:
       --leaks  Falha um teste que deixe contentores vivos em ciclos (E0584)
@@ -321,17 +323,14 @@ inalcançáveis (ver [TESTING.md](TESTING.md#fugas-de-memória-ayize-test---leak
 
 ```console
 $ ayize test calc.az
-  ok   test_add_positive
-  ok   test_add_zero
+✓      test_add_positive
+✓      test_add_zero
 
-2 test(s): 2 passed, 0 failed
+2 test(s) in 0 ms: 2 passed
 ```
 
-Sem testes no ficheiro, imprime uma nota e sai com `0`:
-
-```
-no tests found in calc.az (name test functions `fn test_…()`)
-```
+Sem testes, escreve `no tests found`. Num projecto sai com `0`; num ficheiro ou pasta pedidos à mão, com
+`1`, para que um caminho errado na CI não passe por sucesso.
 
 ### `bench`
 
@@ -752,9 +751,13 @@ installed app → /home/<user>/.ayize/bin/app
 
 ### `publish`
 
-"Publicação" estilo Go (sem registo central): valida o manifesto (nome + versão
-semver), confirma a análise estática + testes do *entry*, e cria uma **tag git
-anotada** `vX.Y.Z`. Com `--push`, faz `git push --tags`.
+"Publicação" estilo Go (sem registo central): valida o pacote e cria uma **tag git
+anotada** `vX.Y.Z`. Com `--push`, faz `git push --tags`. Recusa criar a tag se:
+
+- algum ficheiro de `src/` ou `tests/` tiver erros de sintaxe ou de análise;
+- `ayize test` falhar;
+- houver alterações por submeter, que a tag não incluiria;
+- a `--tag` não for a `version` do manifesto.
 
 ```
 Usage: ayize publish [OPTIONS]

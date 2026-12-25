@@ -160,7 +160,7 @@ enum Cmd {
 cd meu-llm
 ayize run                   # corre o entry (resolve deps via lock+cache)
 ayize check                 # análise estática (CI)
-ayize test                  # corre as fn test_*()
+ayize test                  # corre os testes de src/ e tests/
 ayize fmt                   # formata (canónico)
 ayize lint                  # avisos: imports/variáveis não usados, código morto
 ayize add greet <url>@v1.2.0  # dependência git, fixada no Ayize.lock
@@ -351,10 +351,10 @@ $ ayize check bad.az
 [E0425] error: name `undefined_name` is not in scope     # exit 1
 
 $ ayize test calc.az
-  ok   test_add_positive
-  ok   test_add_zero
+✓      test_add_positive
+✓      test_add_zero
 
-2 test(s): 2 passed, 0 failed
+2 test(s) in 0 ms: 2 passed
 
 $ ayize bench bn.az
   bench_fib10  64611 ns/iter  (1000 iters)
