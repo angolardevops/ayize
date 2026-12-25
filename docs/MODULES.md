@@ -943,7 +943,17 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.backward(loss: Var) -> Result<nil>` | retropropaga; erra se a perda não for finita |
 | `nn.sgd(params: list[Var], lr: float) -> Result<Sgd>` · `nn.adam(params, lr) -> Result<Adam>` | optimizadores |
 
-**`Var`** — `value() -> Tensor`, `grad() -> Tensor`, `zero_grad() -> nil`.
+| `nn.embedding(tabela: Var, ids: list[int]) -> Var` | `[len(ids), d]`; a linha `i` é `tabela[ids[i]]`, ids repetidos somam o gradiente; um id fora da tabela é E0562 |
+| `nn.layernorm(x: Var, gamma: Var, beta: Var, eps?: float = 1e-5) -> Var` | normaliza cada linha; `gamma`/`beta` com forma `[d]` ou `[1, d]` |
+| `nn.attention(q, k, v: Var, causal?: bool = true, scale?: float = 1/√d) -> Var` | `softmax(q kᵀ · scale) v`; com `causal`, a posição `i` só vê `j ≤ i` |
+| `nn.attention_masked(q, k, v, key_mask: list[bool], causal?: bool = true, scale?: float) -> Var` | as chaves com `false` não recebem atenção; uma linha sem chave visível é E0562 |
+| `nn.dropout(x: Var, p: float, rng: Rng, training?: bool = true) -> Var` | zera com probabilidade `p` e escala por `1/(1-p)`; a máscara sai do `random.Rng` dado (mesmo `seed`, mesma máscara); `p` fora de `[0, 1)` é E0562 |
+| `nn.cat(partes: list[Var], axis: int) -> Var` | concatena; por agora só `axis: 1` (colunas), outro eixo é E0562 |
+| `nn.slice(x: Var, start: int, end: int, axis?: int = 1) -> Var` | colunas (ou, com `axis: 0`, linhas) `start..end`; o gradiente volta só à fatia |
+| `nn.scale(x: Var, s: float) -> Var` | `x · s` |
+
+**`Var`** — `value() -> Tensor`, `grad() -> Tensor`, `zero_grad() -> nil`, `set_value(t: Tensor) -> nil`
+(mesma forma, senão E0562; apaga o gradiente), `numel() -> int`.
 **`Sgd` / `Adam`** — `step() -> nil` (uma actualização), `zero_grad() -> nil`.
 
 ### `gpt`
