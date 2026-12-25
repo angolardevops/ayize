@@ -51,6 +51,7 @@ ayize-lang/
 │   ├── ayize-stdlib/     stdlib de IA e utilitários (~45 módulos)
 │   │   └── autograd.rs   reverse-mode autograd (gradient-checked)
 │   ├── ayize-hal/        trait Device + CpuDevice + wgpu + CUDA
+│   ├── ayize-target/     os alvos: triple, CPU base, funcionalidades em falta (AEP-0034)
 │   ├── ayize-ffi/        chamadas a bibliotecas C: autorização, dlopen, ABI (AEP-0037)
 │   ├── ayize-compiler/   MIR tipada + lowering AST→MIR + LLVM JIT/AOT
 │   ├── ayize-driver/     orquestra os passes (lex→parse→sema→interp/compile)
