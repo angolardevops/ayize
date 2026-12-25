@@ -5,6 +5,11 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Runtime — a `main` como corrotina (AEP-0029)
+
+- Com `AYIZE_SCHED=green`, a `main` também é uma corrotina: trocar mensagens entre ela e uma tarefa deixa de
+  acordar uma thread do sistema (100 000 mensagens sem buffer: 494 → 55 ms de CPU).
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),
@@ -19,6 +24,10 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 - **`objstore.*`**, **`uuid.v4`** e **`uuid.v7`** devolvem `Result` (junta `?`).
 - **`checkpoint.save`/`load`** levam os adaptadores LoRA, como `Gpt.save`; carregá-los exige `.lora(rank)` antes.
+- **`dataset.text`**, **`lines`** e **`jsonl`** devolvem `Result`, como a documentação já dizia (junta `?`).
+- `Dataset.shuffle` e `split` recusam um `seed` ou um `shuffle` do tipo errado, e `shuffle(seed: 7)` passa a
+  usar o `seed`. Argumentos a mais em `dataset.*`, `metrics.*` e nos métodos do `Dataset` são erro.
+- As mensagens de erro da stdlib e do lexer que estavam em português passam a inglês.
 - Formas, tamanhos e números inválidos em `nn`, `quant`, `kvcache`, `linalg`, `math`, `sample` e `gpt` dão um
   erro com a causa, e não `E0500`.
 - `nn.mse` com formas diferentes, `metrics.confusion` com rótulos negativos, argumentos a mais em `path.*` e

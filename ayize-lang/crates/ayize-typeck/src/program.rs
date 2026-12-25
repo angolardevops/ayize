@@ -162,6 +162,13 @@ fn check_all(prog: &Program) -> Vec<TypeDiag> {
     names.extend(conversions.iter().map(|c| c.to_string()));
     let mut env = TypeEnv::new();
     env.set_conversions(conversions);
+    let library = &ayize_parser::stdlib::stdlib().modules;
+    let modules = prog.imports.iter().filter(|i| library.contains_key(&i.module));
+    let declared = own.iter().map(|n| n.to_string()).chain(prog.contracts.iter().map(|c| c.name.clone()));
+    env.set_library(
+        modules.map(|i| (i.binding.clone(), i.module.clone())).collect(),
+        declared.chain(prog.enums.iter().map(|e| e.name.clone())).chain(prog.models.iter().map(|m| m.name.clone())).collect(),
+    );
     for n in &names {
         env.define(n, Ty::Dyn);
     }
@@ -435,7 +442,7 @@ fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv, inf: &mut Inf
     // sempre em runtime (E0555), por isso é erro; o interior de `Ok(..)`/`Err(..)` não é
     // verificado pelo runtime, por isso um conflito com `T`/`E` é o aviso W0026.
     if let Some(Ty::Result(ok, err)) = ret {
-        if propagable(&found, env) && e.is_some_and(|e| env.is_known_expr(e)) {
+        if propagable(&found, env) && !matches!(found, Ty::Result(..)) && e.is_some_and(|e| env.is_known_expr(e)) {
             return Err(TypeError::Annotated {
                 msg: format!(
                     "return type mismatch: the function is declared to return {}, but this returns {}",

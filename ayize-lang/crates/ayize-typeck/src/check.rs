@@ -4,8 +4,10 @@ use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, NumKind, Ty};
 use crate::infer::{LambdaBody, LambdaRet};
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, LambdaTypes, Spanned, Stmt, Type, UnOp};
+use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
 use ayize_parser::name::Name;
 use ayize_parser::num;
+use ayize_parser::stdlib::{stdlib, Sig};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -130,6 +132,10 @@ pub struct TypeEnv {
     /// Enums declarados → as suas variantes `(nome, nº de campos)`, pela ordem da
     /// declaração (exaustividade de `match`, AEP-0039 F2).
     enums: Rc<HashMap<String, Vec<(String, usize)>>>,
+    /// Os módulos da biblioteca importados: o nome a que cada um ficou ligado → o módulo.
+    modules: Rc<HashMap<String, String>>,
+    /// Os nomes que o programa declara no topo: escondem os da biblioteca.
+    declared: Rc<HashSet<String>>,
     /// Structs declarados → campos, propriedades e métodos (AEP-0043 F1).
     structs: Rc<HashMap<String, StructInfo>>,
     /// Modo "soft" (AEP-0039 F3): o `T` de um `Result<T, E>` anotado e as variáveis
@@ -265,6 +271,32 @@ impl TypeEnv {
             return None;
         }
         Some(ty_of_annotation(&Type::Named(num::canonical(name).into())))
+    }
+    /// Os módulos da biblioteca que o programa importa, e os nomes que ele próprio declara.
+    pub fn set_library(&mut self, modules: HashMap<String, String>, declared: HashSet<String>) {
+        self.modules = Rc::new(modules);
+        self.declared = Rc::new(declared);
+    }
+    /// O módulo da biblioteca a que `name` está ligado.
+    pub fn module(&self, name: &str) -> Option<&str> {
+        if self.locals.contains(name) {
+            return None;
+        }
+        self.modules.get(name).map(String::as_str)
+    }
+    pub fn is_declared(&self, name: &str) -> bool {
+        self.declared.contains(name)
+    }
+    /// `true` se `name` é um objecto ou struct da biblioteca (`Frame`, `ShellResult`).
+    pub fn is_native(&self, name: &str) -> bool {
+        (STDLIB_OBJECTS.contains(&name) || STDLIB_STRUCTS.contains(&name)) && !self.is_declared(name)
+    }
+    /// As assinaturas da função global `name`, se nada no programa a esconde.
+    pub fn builtin(&self, name: &str) -> Option<&'static [Sig]> {
+        if self.locals.contains(name) || self.is_declared(name) || self.modules.contains_key(name) {
+            return None;
+        }
+        stdlib().modules.get("builtins")?.fns.get(name).map(Vec::as_slice)
     }
     pub fn define(&mut self, name: &str, ty: Ty) {
         self.vars.insert(name, ty);
@@ -490,6 +522,14 @@ impl TypeEnv {
             _ => false,
         }
     }
+    /// `true` se `e` nomeia um módulo da biblioteca.
+    fn in_module(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(n, _) => self.module(n).is_some(),
+            Expr::Field { base, .. } => self.in_module(base),
+            _ => false,
+        }
+    }
     /// `true` se o tipo de `e` é conhecido no sentido do AEP-0039 F1: um literal, uma
     /// chamada a uma função com retorno anotado (genérica incluída), um construtor de
     /// struct ou enum, um `let` já propagado, ou um operador sobre operandos conhecidos.
@@ -509,7 +549,10 @@ impl TypeEnv {
                     || (self.soft.get() && self.soft_vars.contains_key(n.as_str()))
             }
             // `f()?` com `-> Result<T, E>`: o `T`, só em modo "soft".
-            Expr::Try { expr } => self.soft.get() && self.result_call(expr).is_some(),
+            Expr::Try { expr } => match self.result_call(expr) {
+                Some(_) => self.soft.get(),
+                None => self.is_known_expr(expr),
+            },
             Expr::StructLit { name, .. } => self.nominal.contains(name),
             Expr::List(_)
             | Expr::SetLit(_)
@@ -518,12 +561,12 @@ impl TypeEnv {
             | Expr::ListComp { .. }
             | Expr::Range { .. }
             | Expr::Lambda { .. } => true,
-            Expr::Index { base, .. } | Expr::Field { base, .. } => self.is_known_expr(base),
+            Expr::Index { base, .. } | Expr::Field { base, .. } => self.is_known_expr(base) || self.in_module(base),
             Expr::Call { callee, args } => match callee.as_ref() {
-                Expr::Field { base, .. } => self.is_known_expr(base),
+                Expr::Field { base, .. } => self.is_known_expr(base) || self.in_module(base),
                 Expr::Ident(n, _) => match self.fn_sig(n) {
                     Some(sig) => sig.ret.is_some(),
-                    None => self.ctor(n, args.len()).is_some() || self.conversion(n).is_some(),
+                    None => self.ctor(n, args.len()).is_some() || self.conversion(n).is_some() || self.builtin(n).is_some(),
                 },
                 _ => false,
             },
@@ -549,8 +592,8 @@ pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
 fn solid(t: &Ty, env: &TypeEnv) -> bool {
     match t {
         Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_) => true,
-        Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) => true,
-        Ty::Named(n) => n == "bytes" || env.is_nominal(t),
+        Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) | Ty::Result(..) => true,
+        Ty::Named(n) => n == "bytes" || env.is_nominal(t) || env.is_native(n),
         _ => false,
     }
 }
@@ -599,6 +642,7 @@ pub fn conflict(expected: &Ty, found: &Ty, env: &TypeEnv) -> bool {
                 || ps.iter().zip(qs).any(|(p, q)| conflict(q, p, env))
                 || !is_unit(r) && conflict(r, s, env)
         }
+        (Ty::Result(a, b), Ty::Result(c, d)) => conflict(a, c, env) || conflict(b, d, env),
         (Ty::Float, Ty::Int) | (Ty::Char, Ty::Str) | (Ty::Str, Ty::Char) => false,
         (e, f) => solid(e, env) && solid(f, env) && e != f,
     }
@@ -713,13 +757,17 @@ impl Infer {
                 self.literal_fits(expected, v)
             }
             (Ty::Optional(t), v) if !matches!(v, Expr::Nil) => {
+                let mark = self.lambdas.len();
                 let found = self.check_expr(v, env)?;
                 match self.zonk(&found) {
                     Ty::Optional(f) if conflict(t, &f, env) => {
                         Err(TypeError::Mismatch { expected: expected.clone(), found: Ty::Optional(f) })
                     }
                     Ty::Optional(_) => Ok(()),
-                    _ => self.fits(t, v, env),
+                    _ => {
+                        self.lambdas.truncate(mark); // `fits` volta a encontrá-los
+                        self.fits(t, v, env)
+                    }
                 }
             }
             (Ty::List(t), Expr::List(xs)) | (Ty::Set(t), Expr::SetLit(xs)) => {
@@ -900,7 +948,7 @@ impl Infer {
     }
 
     /// Verifica os argumentos de uma chamada cuja assinatura não se conhece.
-    fn check_args(&mut self, args: &[CallArg], env: &TypeEnv) -> Result<(), TypeError> {
+    pub(crate) fn check_args(&mut self, args: &[CallArg], env: &TypeEnv) -> Result<(), TypeError> {
         args.iter().try_for_each(|a| self.check_expr(a.expr(), env).map(drop))
     }
 
@@ -993,13 +1041,11 @@ impl Infer {
                 return self.call_sig(&label, sig, args, env);
             }
         }
-        if let (Ty::List(t), "push", [CallArg::Positional(v)]) = (&b, name, args) {
-            self.store(base, t, v, env, "`push`")?;
-            return Ok(Ty::Dyn);
+        if let Some(t) = self.native_method(base, &b, name, args, env)? {
+            return Ok(t);
         }
         self.check_args(args, env)?;
         match (&b, name, args) {
-            (Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Str, "len", []) => Ok(Ty::Int),
             (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", [CallArg::Positional(v)]) if is_integer(t) => {
                 self.fits(t, v, env)?;
                 Ok(b)
@@ -1155,7 +1201,11 @@ impl Infer {
             Expr::Index { base, index } => self.index_ty(base, index, env),
             Expr::Field { base, name } => {
                 let b = self.check_expr(base, env)?;
-                let t = self.field_ty(&self.zonk(&b), name, env)?;
+                let b = self.zonk(&b);
+                let t = match self.field_ty(&b, name, env)? {
+                    None => self.native_field(base, &b, name, env)?,
+                    t => t,
+                };
                 Ok(t.map_or(Ty::Dyn, |t| reliable(&t, env)))
             }
 
@@ -1167,6 +1217,7 @@ impl Infer {
                     UnOp::Neg => {
                         let r = self.resolve(&t);
                         match r {
+                            Ty::Named(n) if env.is_native(&n) => Ok(Ty::Dyn),
                             Ty::Int | Ty::Float | Ty::Dyn | Ty::Var(_) | Ty::Tensor(..) => Ok(r),
                             Ty::Num(k) if k.range().0 != 0 || !k.is_int() => Ok(r),
                             Ty::Num(k) => Err(TypeError::Annotated {
@@ -1184,6 +1235,7 @@ impl Infer {
                     }
                     UnOp::BitNot => match self.resolve(&t) {
                         t if is_integer(&t) => Ok(t),
+                        Ty::Named(n) if env.is_native(&n) => Ok(Ty::Dyn),
                         t if solid(&t, env) => {
                             Err(TypeError::Annotated { msg: format!("invalid operation: `~` on {}", display_ty(&t)) })
                         }
@@ -1208,6 +1260,11 @@ impl Infer {
                 // Um `char` é, em runtime, uma string.
                 let as_str = |t: Ty| if t == Ty::Char { Ty::Str } else { t };
                 let (lt, rt) = (as_str(self.resolve(&lt)), as_str(self.resolve(&rt)));
+                // `Tensor`, `Column` e os outros têm operadores próprios.
+                let own_operators = |t: &Ty| matches!(t, Ty::Named(n) if env.is_native(n));
+                if (own_operators(&lt) || own_operators(&rt)) && !matches!(op, BinOp::And | BinOp::Or | BinOp::In) {
+                    return Ok(Ty::Dyn);
+                }
                 if let Some(t) = self.num_op(op, (&lt, left), (&rt, right), env)? {
                     return Ok(t);
                 }
@@ -1239,6 +1296,23 @@ impl Infer {
                                 display_ty(&rt)
                             ),
                         });
+                    }
+                }
+                // `"3".to_int() * 2`: o que falta é abrir o `Result`.
+                if !matches!(op, BinOp::Eq | BinOp::Ne) {
+                    let (l, r) = (self.zonk(&lt), self.zonk(&rt));
+                    let other = match (&l, &r) {
+                        (Ty::Result(..), o) | (o, Ty::Result(..)) => Some(o),
+                        _ => None,
+                    };
+                    if other.is_some_and(|o| !matches!(o, Ty::Dyn | Ty::Var(_))) {
+                        let msg = format!(
+                            "invalid operation `{}` between {} and {}: take the value out of the Result first, with `?`, `match` or `unwrap_or`",
+                            op_symbol(op),
+                            display_ty(&l),
+                            display_ty(&r)
+                        );
+                        return Err(TypeError::Annotated { msg });
                     }
                 }
                 match op {
@@ -1399,6 +1473,14 @@ impl Infer {
                             return self.call_value("<lambda>", ps, *r, args, env);
                         }
                     }
+                    // As assinaturas da biblioteca verificam os argumentos elas próprias.
+                    if let Expr::Ident(n, _) = callee.as_ref() {
+                        if env.ctor_fields(n).is_none() {
+                            if let Some(t) = self.builtin_call(n, args, env)? {
+                                return Ok(t);
+                            }
+                        }
+                    }
                     self.check_args(args, env)?;
                     // Construtor de uma variante de enum declarado (`Circulo(2.0)`): a
                     // aridade errada falha sempre em runtime (E0579), por isso é erro;
@@ -1540,7 +1622,7 @@ impl Infer {
 }
 
 /// O tipo encontrado num argumento: para um literal de contentor, o do elemento errado.
-fn describe_found(expected: &Ty, found: &Ty, arg: &Expr) -> String {
+pub(crate) fn describe_found(expected: &Ty, found: &Ty, arg: &Expr) -> String {
     let what = match (expected, arg) {
         (Ty::List(_), Expr::List(_)) => "a list with an element of type ",
         (Ty::Set(_), Expr::SetLit(_)) => "a set with an element of type ",

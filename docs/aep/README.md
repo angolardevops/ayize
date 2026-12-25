@@ -54,7 +54,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [40](AEP-0040.md) | `http.serve` multi-núcleo: `opts.workers`, handlers isolados sobre um reactor | Standards Track | Draft |
 | [41](AEP-0041.md) | O tipo `bytes`: buffers compactos com fatias sem cópia | Standards Track | Draft |
 | [42](AEP-0042.md) | `task.guard`: conter um erro de execução sem perder a tarefa | Standards Track | Accepted (F1 e F2: interpretador e `--trace`) |
-| [43](AEP-0043.md) | Tipagem estática com inferência e os tipos de dados de Rust e Go | Standards Track | Accepted (F1, F2) |
+| [43](AEP-0043.md) | Tipagem estática com inferência e os tipos de dados de Rust e Go | Standards Track | Accepted (F1, F2, F3) |
 | [44](AEP-0044.md) | Roteiro — o que falta para treinar LLMs e para serviços cloud native | Process | Draft |
 | [45](AEP-0045.md) | `nn` completo: camadas, optimizadores, *clipping*, *schedules*, checkpoint de tensores | Standards Track | Draft |
 | [46](AEP-0046.md) | O ciclo de treino escrito na linguagem: `data.loader`, `nn.params`, `train` configurável | Standards Track | Draft |
@@ -65,6 +65,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [51](AEP-0051.md) | Protocolos: HTTP/2, protobuf, WebSocket, sockets Unix, DNS, mTLS | Standards Track | Draft |
 | [52](AEP-0052.md) | Operação em cloud: logs JSON, OTLP e `traceparent`, criptografia, credenciais, cgroups | Standards Track | Draft |
 | [53](AEP-0053.md) | Ajuste fino no `train`: `from:`, `method:`, `data:`, `epochs` e `steps` | Standards Track | Accepted |
+| [68](AEP-0068.md) | Gerir um projecto: `remove`, `clean`, `--offline`, `--locked`, workspaces, `ayize ci`, JSON | Standards Track | Accepted |
 | [67](AEP-0067.md) | Correcções da toolchain: versões mínimas (MVS), `ayize test` sem `main()`, fim dos descritores `deploy`/`serve` | Standards Track | Accepted |
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
