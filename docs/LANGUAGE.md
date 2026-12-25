@@ -146,7 +146,9 @@ Ambos os operandos têm de ser `bool`. A semântica é idêntica nos três motor
 ## Strings e interpolação
 
 `${expr}` avalia a expressão e converte para texto. Aspas e chamadas funcionam
-dentro de `${...}`:
+dentro de `${...}`, que leva **uma** expressão: `"${x y}"` é erro de sintaxe. Ainda não há
+especificações de formato, e `"${x:.2f}"` é erro em vez de ignorar o `:.2f` (o
+[AEP-0048](aep/AEP-0048.md) propõe-nas):
 
 ```ayize
 let m = { "lang": "Ayize" }

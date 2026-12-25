@@ -1923,6 +1923,8 @@ print(n, pi, ok, s, xs, par, m)    // =&gt; 42 3.14159 true Ana [10, 20, 30] (1,
 <h1>Strings e interpolação</h1>
 <p class="lead">As strings suportam interpolação com <code>${expr}</code> (qualquer expressão) e um conjunto rico
 de métodos.</p>
+<p>O <code>${...}</code> leva <strong>uma</strong> expressão: <code>"${x y}"</code> é um erro de sintaxe. Ainda não há
+especificações de formato, e <code>"${x:.2f}"</code> é erro em vez de ignorar o <code>:.2f</code>; o AEP-0048 propõe-nas.</p>
 <p class="see"><a href="#a-valores">Aprender passo a passo: lição 1</a> <a href="#gramatica-elementos-lexicos">Regra exacta</a></p>
 
 <pre><code>let lang = "Ayize"
