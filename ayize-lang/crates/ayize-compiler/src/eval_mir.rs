@@ -2,7 +2,7 @@
 //!
 //! Executa o CFG bloco-a-bloco: um ciclo que avalia as instruções de um bloco, mantém
 //! os locais num mapa e segue o terminador para o bloco seguinte. Devolve o resultado
-//! de `main`, num `MirValue` comparável com a saída do interpretador tree-walking
+//! de `main`, num `MirValue` comparável com a saída do interpretador
 //! (`ayize_interp`).
 //!
 //! **Semântica idêntica ao interpretador** (a fonte de verdade do AEP-5):
@@ -1298,7 +1298,7 @@ fn dyn_unary(op: UnOp, v: MirValue) -> Result<MirValue, String> {
 
 // ── Ponte da stdlib no interpretador da MIR (AEP-0022 Fase 1) ───────────────────────────────
 //
-// `eval_std_call`/`eval_std_method` reutilizam o MESMO despacho que o interpretador tree-walking
+// `eval_std_call`/`eval_std_method` reutilizam o MESMO despacho que o interpretador
 // (`ayize_interp::modules`), convertendo `MirValue ↔ ayize_interp::Value` na fronteira. Assim a
 // avaliação da MIR de uma chamada à stdlib é, byte-a-byte, a do interpretador — `MIR ≡ interp`.
 

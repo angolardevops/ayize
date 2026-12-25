@@ -1,13 +1,12 @@
 //! O motor de bytecode (LE-016, passo 4).
 //!
-//! Todas as funções correm aqui, compiladas na primeira chamada. Só com `AYIZE_ENGINE=tree` correm no
-//! avaliador de árvore (`eval`). As operações sobre valores são as MESMAS funções nos dois
-//! (`eval::index_value`, …): os erros e as mensagens não se escrevem duas vezes. Aqui só há código próprio
-//! para os caminhos rápidos.
+//! Todas as funções correm aqui, compiladas na primeira chamada. As operações sobre valores estão em `eval`
+//! (`eval::index_value`, …), que o runtime nativo também usa: os erros e as mensagens não se escrevem duas
+//! vezes. Aqui só há código próprio para os caminhos rápidos.
 //!
 //! Cada variável local tem um registo fixo no frame, e uma chamada entre funções compiladas não usa a
-//! pilha do Rust. O que o avaliador garante em cada statement garante-se aqui antes de qualquer operação
-//! que possa falhar ou sair do motor: a posição para o traceback e o `AYIZE_MEMLIMIT`.
+//! pilha do Rust. Antes de qualquer operação que possa falhar ou sair do motor, guarda-se a posição para o
+//! traceback e verifica-se o `AYIZE_MEMLIMIT`.
 
 mod compile;
 pub(crate) mod ops;
@@ -45,7 +44,7 @@ impl Bop {
 /// Uma instrução. `d` é o registo do resultado; `a`, `b`, `v`, `i` e `f` são registos; `k` é um índice
 /// numa tabela da função; `to` é um salto, contado a partir da instrução seguinte; `n` é uma quantidade
 /// de registos seguidos a partir de `a`. Os valores nesses registos seguidos são MOVIDOS: um temporário
-/// morre quando o avaliador o largaria.
+/// morre assim que a operação que o usa acaba.
 #[derive(Clone, Copy)]
 pub(crate) enum I {
     Const { d: u16, k: u16 },
@@ -345,12 +344,6 @@ pub(crate) struct Slot {
     site: Option<Rc<Slot>>,
 }
 
-/// `AYIZE_ENGINE=tree`: corre tudo no avaliador de árvore. É a saída de emergência, e o que serve para comparar.
-pub(crate) fn tree() -> bool {
-    static TREE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TREE.get_or_init(|| std::env::var("AYIZE_ENGINE").is_ok_and(|v| v == "tree"))
-}
-
 /// Compila `c`, se ainda não o foi.
 #[inline]
 fn prepare(c: &Closure) -> EvalResult<()> {
@@ -599,7 +592,7 @@ fn leave(c: &Code, pc: usize) -> EvalResult<()> {
     crate::mem::check().map_err(|m| rt(Err_::E0585, m))
 }
 
-/// O que o avaliador faz em cada volta de um ciclo.
+/// O que se faz em cada volta de um ciclo: ceder a vez e verificar a memória.
 #[inline]
 fn tick(c: &Code, pc: usize) -> EvalResult<()> {
     let due = task_ctx::with(|t| {
@@ -617,7 +610,7 @@ fn tick(c: &Code, pc: usize) -> EvalResult<()> {
 }
 
 /// Entra numa função compilada: conta a chamada, cede a vez, verifica os argumentos (em `args`) e empilha
-/// o frame, pela ordem do avaliador (`eval::enter_call` e `run_closure`).
+/// o frame, por esta ordem: é ela que decide que erro sai primeiro.
 #[inline]
 fn enter(c: &Code, pc: usize, f: &Closure, args: &[Value]) -> EvalResult<()> {
     let bad = f.code.code.get().and_then(|code| bad_param(f, code, args));
@@ -848,7 +841,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
         ($f:expr, $a:expr, $n:expr, $d:expr) => {{
             let (f, a, n): (Value, usize, usize) = ($f, $a, $n);
             match f {
-                Value::Closure(g) if n == g.params.len() && !matches!(r[a..a + n].last(), Some(Value::KwArgs(_))) && !tree() => {
+                Value::Closure(g) if n == g.params.len() && !matches!(r[a..a + n].last(), Some(Value::KwArgs(_))) => {
                     *at = pc;
                     if g.code.code.get().is_none() {
                         place!();

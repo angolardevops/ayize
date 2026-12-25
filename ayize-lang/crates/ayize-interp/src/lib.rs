@@ -20,8 +20,6 @@ pub mod modules;
 pub mod parallel;
 mod pprof;
 pub mod profile;
-#[cfg(feature = "proto")]
-pub mod proto;
 pub mod queue;
 mod ready;
 pub mod sched;
@@ -625,7 +623,7 @@ pub(crate) fn define_program_into(
         env.borrow_mut().define(&f.name, cl);
     }
     // Métodos de cada `type` ficam no env sob a chave "Tipo#metodo" (ver o despacho
-    // de `obj.metodo(...)` em eval::eval_expr).
+    // de `obj.metodo(...)` em `eval::find_callee`).
     // O tipo em si é registado como um struct vazio (`Type { }`) para permitir
     // chamadas estáticas `Tipo.metodo(args)` — o recv é o proxy, 1º param = self.
     for t in &prog.types {

@@ -124,8 +124,7 @@ fn cada_valor_morre_quando_o_ultimo_nome_dele_acaba() {
     assert_eq!(got, want);
 }
 
-/// No avaliador, uma closure guardada no escopo que ela própria usa é um ciclo, e espera pelo colector.
-/// Aqui só vai para o escopo o que uma closure usa: a `f` fica num registo, e não há ciclo.
+/// Uma closure guardada no escopo que ela própria usa seria um ciclo, e esperava pelo colector. Só vai para o escopo o que uma closure usa: a `f` fica num registo, e não há ciclo.
 #[test]
 fn uma_closure_guardada_numa_variavel_nao_faz_um_ciclo() {
     let src = "fn main() { for i in 0..2 { let a = probe(i) let f = fn() => a mark(\"volta\", i) } mark(\"fora\") }";

@@ -1,82 +1,64 @@
-//! Os dois motores do interpretador têm de ser indistinguíveis (LE-016, passo 4): a mesma saída, os
-//! mesmos erros com a mesma posição, e o mesmo código de saída.
+//! Casos difíceis do motor de bytecode (LE-016, passo 4): a saída, os erros com a sua posição, e o código
+//! de saída.
 //!
-//! `AYIZE_ENGINE=tree` corre as funções no avaliador de árvore; sem ele, correm todas em bytecode.
+//! O que se espera está em `bytecode.txt`. Foi gravado com o avaliador de árvore, antes de ele ser apagado,
+//! e é por isso uma segunda opinião sobre o bytecode. Com `AYIZE_BLESS=1` escreve-se outra vez: revê a
+//! diferença antes de a aceitar.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-#[derive(PartialEq)]
-struct Ran {
-    out: String,
-    err: String,
-    code: Option<i32>,
-}
-
-fn run(engine: &str, file: &Path) -> Ran {
+/// O que `file` escreve e com que código sai, com `<case>` em vez do caminho dele.
+fn run(file: &Path) -> String {
     let o = Command::new(env!("CARGO_BIN_EXE_ayize"))
         .arg("run")
         .arg(file)
-        .env("AYIZE_ENGINE", engine)
         .env_remove("AYIZE_GC")
         .env_remove("AYIZE_LANG")
         .output()
         .unwrap_or_else(|e| panic!("failed to launch {}: {e}", file.display()));
-    Ran {
-        out: String::from_utf8_lossy(&o.stdout).into_owned(),
-        err: String::from_utf8_lossy(&o.stderr).into_owned(),
-        code: o.status.code(),
+    let text = |b: &[u8]| String::from_utf8_lossy(b).replace(&file.display().to_string(), "<case>");
+    format!("{}{}exit {}\n", text(&o.stdout), without_warnings(&text(&o.stderr)), o.status.code().unwrap_or(-1))
+}
+
+/// Sem os avisos da análise: um lint novo não pode mudar o que se espera do motor.
+fn without_warnings(err: &str) -> String {
+    let (mut out, mut place, mut skip_hint) = (String::new(), String::new(), false);
+    for line in err.lines() {
+        if skip_hint && line.trim_start().starts_with("hint:") {
+            continue;
+        }
+        skip_hint = line.starts_with("[W");
+        if skip_hint {
+            place.clear();
+            continue;
+        }
+        place += line;
+        place.push('\n');
+        if !line.starts_with(' ') {
+            out += &std::mem::take(&mut place);
+        }
     }
+    out + &place
 }
 
-fn difference(file: &Path) -> Option<String> {
-    compare(file, &run("tree", file), &run("bytecode", file))
-}
-
-fn compare(file: &Path, t: &Ran, b: &Ran) -> Option<String> {
-    (t != b).then(|| {
-        format!(
-            "{}\n--- tree ({:?}) ---\n{}{}\n--- bytecode ({:?}) ---\n{}{}",
-            file.display(),
-            t.code,
-            t.out,
-            t.err,
-            b.code,
-            b.out,
-            b.err
-        )
-    })
-}
-
-/// `f` sobre cada item, em oito threads: quase todo o tempo é o de lançar processos.
+/// `f` sobre cada item, pela ordem deles, em oito threads: quase todo o tempo é o de lançar processos.
 fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..8 {
-            s.spawn(|| {
-                while let Some(x) = items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    let r = f(x);
-                    out.lock().expect("a worker panicked").push(r);
-                }
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(x) = items.get(i) else { break };
+                let r = f(x);
+                out.lock().expect("a worker panicked").push((i, r));
             });
         }
     });
-    out.into_inner().expect("a worker panicked")
-}
-
-#[test]
-fn a_conformance_e_igual_nos_dois_motores() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("conformance dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "az"))
-        .collect();
-    files.sort();
-    assert!(files.len() > 50, "only {} conformance programs", files.len());
-    let bad: Vec<String> = in_parallel(&files, |f| difference(f)).into_iter().flatten().collect();
-    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+    let mut out = out.into_inner().expect("a worker panicked");
+    out.sort_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, r)| r).collect()
 }
 
 /// Definições comuns aos casos.
@@ -316,33 +298,8 @@ const CASES: &[&str] = &[
     "let mut xs = [0, 0]\nxs[say(1)] = say(5)\nprint(xs, \"${say(1)}-${say(2)}\")",
 ];
 
-#[test]
-fn os_casos_dificeis_sao_iguais_nos_dois_motores() {
-    let dir = std::env::temp_dir().join(format!("ayize-engines-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let cases: Vec<(usize, &str)> = CASES.iter().copied().enumerate().collect();
-    let results = in_parallel(&cases, |(i, body)| {
-        let file = dir.join(format!("{i}.az"));
-        std::fs::write(&file, format!("{PRELUDE}\nfn body() {{\n{body}\n}}\nfn main() {{ print(body()) }}\n")).expect("write case");
-        let (t, b) = (run("tree", &file), run("bytecode", &file));
-        // Um caso que nem passa na análise não prova nada sobre os motores.
-        let rejected = t.err.contains("cannot run the program").then(|| format!("{body}\n{}", t.err));
-        (rejected, compare(&file, &t, &b).map(|d| format!("{body}\n{d}")))
-    });
-    let rejected: Vec<String> = results.iter().filter_map(|r| r.0.clone()).collect();
-    let bad: Vec<String> = results.into_iter().filter_map(|r| r.1).collect();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(rejected.is_empty(), "{} rejected before running:\n{}", rejected.len(), rejected.join("\n\n"));
-    assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n\n"));
-}
-
-/// A intercalação das tarefas depende de quantas vezes cada uma cede a vez: tem de ser a mesma.
-#[test]
-fn as_tarefas_intercalam_se_da_mesma_maneira() {
-    let file = std::env::temp_dir().join(format!("ayize-engines-tasks-{}.az", std::process::id()));
-    std::fs::write(
-        &file,
-        r#"
+/// A intercalação das tarefas depende de quantas vezes cada uma cede a vez.
+const TASKS: &str = r#"
 fn step(x) { return x + 1 }
 fn work(name, n, done) {
     let mut t = 0
@@ -362,12 +319,35 @@ fn main() {
     spawn work("c", 2000, done)
     for _ in 0..3 { print(<- done) }
 }
-"#,
-    )
-    .expect("write program");
-    let (t, b) = (run("tree", &file), run("bytecode", &file));
-    let d = compare(&file, &t, &b);
-    let _ = std::fs::remove_file(&file);
-    assert_eq!(t.code, Some(0), "{}", t.err);
-    assert!(d.is_none(), "{}", d.unwrap_or_default());
+"#;
+
+#[test]
+fn os_casos_dificeis_dao_o_que_esta_gravado() {
+    let dir = std::env::temp_dir().join(format!("ayize-bytecode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let mut programs: Vec<(&str, String)> =
+        CASES.iter().map(|b| (*b, format!("{PRELUDE}\nfn body() {{\n{b}\n}}\nfn main() {{ print(body()) }}\n"))).collect();
+    programs.push(("tasks", TASKS.to_string()));
+    let numbered: Vec<(usize, &(&str, String))> = programs.iter().enumerate().collect();
+    let got = in_parallel(&numbered, |(i, (name, src))| {
+        let file = dir.join(format!("{i}.az"));
+        std::fs::write(&file, src).expect("write case");
+        format!("{name}\n--- output ---\n{}", run(&file))
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    // Um caso que nem passa na análise não prova nada sobre o motor.
+    let rejected: Vec<&String> = got.iter().filter(|g| g.contains("cannot run the program")).collect();
+    assert!(rejected.is_empty(), "rejected before running: {rejected:#?}");
+
+    const SEP: &str = "\n=== case ===\n";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bytecode.txt");
+    if std::env::var_os("AYIZE_BLESS").is_some() {
+        std::fs::write(&path, got.join(SEP)).expect("write the expected file");
+    }
+    let want = std::fs::read_to_string(&path).expect("the expected file");
+    let want: Vec<&str> = want.split(SEP).collect();
+    let bad: Vec<String> =
+        got.iter().zip(&want).filter(|(g, w)| g != *w).map(|(g, w)| format!("{g}\n--- expected ---\n{w}")).collect();
+    assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n\n"));
+    assert_eq!(got.len(), want.len(), "the number of cases changed: record them again with AYIZE_BLESS=1");
 }
