@@ -45,7 +45,7 @@ impl SpmTokenizer {
             }
         }
         if pieces.is_empty() {
-            return Err("spm: nenhum piece no modelo".into());
+            return Err("spm: the model has no pieces".into());
         }
         let mut vocab = HashMap::with_capacity(pieces.len());
         let mut byte_id: [Option<i32>; 256] = [None; 256];
@@ -122,7 +122,7 @@ impl SpmTokenizer {
         let mut bytes: Vec<u8> = Vec::new();
         for &id in ids {
             if id < 0 || id as usize >= self.pieces.len() {
-                return Err(format!("spm: id {id} fora do vocabulário"));
+                return Err(format!("spm: id {id} is out of vocabulary"));
             }
             // se for um piece de byte, emite o byte cru; senão, os bytes do piece.
             if let Some(b) = parse_byte_piece(&self.pieces[id as usize].0) {
@@ -192,7 +192,7 @@ impl<'a> Pb<'a> {
             }
             shift += 7;
             if shift >= 64 {
-                return Err("spm: varint demasiado longo".into());
+                return Err("spm: varint is too long".into());
             }
         }
     }
@@ -226,7 +226,7 @@ impl<'a> Pb<'a> {
                 self.bytes()?;
             }
             5 => self.pos = self.pos.checked_add(4).filter(|&e| e <= self.b.len()).ok_or("spm: eof")?,
-            other => return Err(format!("spm: wire type {other} não suportado")),
+            other => return Err(format!("spm: unsupported wire type {other}")),
         }
         Ok(())
     }
