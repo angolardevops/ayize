@@ -3,6 +3,7 @@
 //! Comandos reais: `run`, `check`, `fmt`, `test`, `new`, `add`, `repl`, `serve`,
 //! `completions`. Assenta no `ayize-driver`.
 
+mod doc_i18n;
 mod bench_compare;
 mod dap;
 mod doctor;
@@ -645,6 +646,7 @@ const DEV_HTML: &str = include_str!("../doc/dev.html");
 /// Estilo e comportamento partilhados pelas duas páginas.
 const DOC_CSS: &str = include_str!("../doc/doc.css");
 const DOC_JS: &str = include_str!("../doc/doc.js");
+const DOC_SEARCH: &str = include_str!("../doc/search.js");
 
 /// Resposta HTTP completa a um pedido da documentação. `request` é o início do pedido
 /// (basta a primeira linha), `html` a página servida em `/`.
@@ -662,6 +664,15 @@ fn doc_response(request: &str, html: &str, az: bool) -> String {
         "/" | "/index.html" => ("200 OK", "text/html", html.replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))),
         "/doc.css" => ("200 OK", "text/css", DOC_CSS.to_string()),
         "/doc.js" => ("200 OK", "text/javascript", DOC_JS.to_string()),
+        "/search.js" => ("200 OK", "text/javascript", DOC_SEARCH.to_string()),
+        // `/en/`: a documentação da linguagem noutro idioma. Os internals só existem em português.
+        p if html == DOC_HTML && doc_i18n::page(html, p.trim_matches('/')).is_some() => {
+            if !p.ends_with('/') {
+                return format!("HTTP/1.1 302 Found\r\nLocation: {p}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+            let page = doc_i18n::page(html, p.trim_matches('/')).unwrap_or(html);
+            ("200 OK", "text/html", page.replace("{{VERSION}}", env!("CARGO_PKG_VERSION")))
+        }
         _ => ("404 Not Found", "text/plain", "404: a documentação está em /\n".to_string()),
     };
     format!(
@@ -2579,6 +2590,10 @@ mod tests {
         assert!(cabecalho.contains(&format!("Content-Length: {}\r\n", corpo.len())));
         assert!(doc_response("GET /doc.css HTTP/1.1", DOC_HTML, false).contains("Content-Type: text/css"));
         assert!(doc_response("GET /doc.js HTTP/1.1", DOC_HTML, false).contains("Content-Type: text/javascript"));
+        assert!(doc_response("GET /search.js HTTP/1.1", DOC_HTML, false).contains("Content-Type: text/javascript"));
+        assert!(doc_response("GET /en HTTP/1.1", DOC_HTML, false).contains("Location: /en/"));
+        assert!(doc_response("GET /en/ HTTP/1.1", DOC_HTML, false).contains("<html lang=\"en\">"));
+        assert!(doc_response("GET /en/ HTTP/1.1", DEV_HTML, false).starts_with("HTTP/1.1 404"));
         assert!(doc_response("GET /favicon.ico HTTP/1.1", DOC_HTML, false).starts_with("HTTP/1.1 404"));
     }
 
