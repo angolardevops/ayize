@@ -4338,7 +4338,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="b1db8ed5202c0d5f">
+<section class="page" id="aeps" data-src="97cbb204dc86409a">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
@@ -4400,12 +4400,19 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="aep-51"><td>51</td><td>Network protocols: HTTP/2, protobuf, WebSocket, Unix sockets, DNS and mTLS</td><td>Draft</td></tr>
   <tr id="aep-52"><td>52</td><td>Cloud operations: JSON logs, OTLP, cryptography, credentials and container limits</td><td>Draft</td></tr>
   <tr id="aep-53"><td>53</td><td>Fine-tuning in <code>train</code>, with <code>from:</code> and <code>method:</code></td><td>Accepted</td></tr>
+  <tr id="aep-54"><td>54</td><td>Function types</td><td>Accepted</td></tr>
+  <tr id="aep-55"><td>55</td><td>Patterns: tuple, struct, list with rest, alternatives, <code>nil</code> and guards</td><td>Accepted</td></tr>
+  <tr id="aep-56"><td>56</td><td>Functions: local <code>fn</code>, methods as values and the value of a body</td><td>Accepted</td></tr>
+  <tr id="aep-57"><td>57</td><td>Data without mutation</td><td>Accepted</td></tr>
+  <tr id="aep-58"><td>58</td><td>Checked purity: <code>@pure</code> and <code>@file:pure</code></td><td>Accepted</td></tr>
+  <tr id="aep-59"><td>59</td><td>Guaranteed tail calls</td><td>Accepted</td></tr>
+  <tr id="aep-60"><td>60</td><td>Combinators: <code>Result</code>, optionals, lists and iterators</td><td>Accepted</td></tr>
   <tr id="aep-67"><td>67</td><td>Toolchain fixes: minimal versions, <code>ayize test</code> without <code>main()</code> and the end of the <code>deploy</code>/<code>serve</code> descriptors</td><td>Accepted</td></tr>
   <tr id="aep-68"><td>68</td><td>Managing a project: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces and <code>ayize ci</code></td><td>Accepted</td></tr>
 </table>
 </section>
 
-<section class="page" id="roadmap" data-src="b8322fec356a6b28">
+<section class="page" id="roadmap" data-src="3a0ed0af4690a5d1">
 <p class="eyebrow">Reference</p>
 <h1>Roadmap</h1>
 <p class="lead">What is done and tested, and what is still a plan.</p>
@@ -4429,8 +4436,8 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><strong>Tasks</strong></td><td>Each <code>spawn</code> is a coroutine; <code>task.scope</code> and <code>task.guard</code>. <code>AYIZE_PROCS</code> turns on several cores.</td><td>Using several cores by default.</td><td>29, 30, 31, 42</td></tr>
   <tr><td><strong>GPU</strong></td><td>Matrix multiplication, attention and its gradient on wgpu and CUDA; <code>f16</code> and <code>bf16</code> on CUDA.</td><td>Blocks tuned to each GPU, <code>f16</code> on wgpu and a padding mask on the GPU.</td><td>20, 24</td></tr>
   <tr><td><strong>Several machines</strong></td><td>Collective operations over TCP, and over MPI in a build with the <code>mpi</code> feature; <code>shuffle</code> and <code>gather</code> of the Frame over TCP.</td><td>NCCL, for several GPUs, and the Frame over MPI. The tests use several processes on the same machine.</td><td>21, 23, 36</td></tr>
-  <tr><td><strong>Toolchain</strong></td><td>Reproducible native builds without installing LLVM, <code>ayize doctor</code>, minimal versions, <code>--offline</code> and <code>--locked</code>.</td><td>Compiling for other platforms with <code>--target</code>, workspaces and <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
-  <tr><td><strong>Training and services</strong></td><td>Fine-tuning in <code>train</code>.</td><td>The proposals of AEPs 44 to 52, still under discussion.</td><td>44 to 53</td></tr>
+  <tr><td><strong>Toolchain</strong></td><td>Reproducible native builds without installing LLVM, <code>ayize doctor</code>, minimal versions, <code>--offline</code> and <code>--locked</code>. <code>ayize build --target</code> makes the executable for another platform, with the interpreter inside.</td><td>Publishing the runtimes that <code>--target</code> uses, compiling native code for other platforms, workspaces and <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
+  <tr><td><strong>Training and services</strong></td><td>Fine-tuning in <code>train</code>.</td><td>The rest of AEPs 44 to 52, still in <code>Draft</code>.</td><td>44 to 53</td></tr>
 </table>
 <p>Each delivered item has a PR + tests. The correctness of the scale algorithms is what the tests guarantee (for example, data-parallel ≡ full-batch; ZeRO-1 ≡ the reference Adam). See the AEPs for details.</p>
 <p class="note"><strong>Performance and energy that are measured, not estimated.</strong> <code>ayize bench train</code> trains a reference GPT and returns a JSON with tokens/s, MFU, peak memory and <strong>joules per token</strong> (IOReport on macOS; RAPL and NVML on Linux; without a sensor, the field is <code>null</code> with the reason). On 20 December 2026, on an Apple M5 Pro using only the <code>f64</code> CPU, a GPT with 12 M parameters trained at 808–814 tokens/s and used 40–44 mJ/token, in three runs. It is the starting point for measuring later improvements; the machine, the commit and the data are in <a href="https://github.com/angolardevops/ayize/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>.</p>
