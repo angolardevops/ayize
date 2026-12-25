@@ -110,7 +110,8 @@ go_expr     = 'spawn' [ 'go' ] unary ;                   (* → Task; com 'go', 
 power       = postfix [ '**' unary ] ;                    (* associativo à direita *)
 postfix     = primary { call | index | field | method } ;
 call        = '(' [ args ] ')' ;
-index       = '[' expr ']' ;
+index       = '[' ( expr | slice ) ']' ;
+slice       = [ expr ] '..' [ expr ] | [ expr ] '..=' expr ;  (* lista, string ou bytes; E0502 fora dos limites *)
 field       = '.' ident ;
 method      = '.' ident '(' [ args ] ')' ;
 primary     = literal | ident | '(' expr ')' | list_lit | map_lit | set_lit
@@ -119,7 +120,8 @@ lambda      = 'fn' '(' [ params ] ')' [ '->' type ] ( '=>' expr | block ) ;
 list_lit    = '[' [ expr { ',' expr } ] ']'
             | '[' expr 'for' pattern 'in' expr [ 'if' expr ] ']' ; (* comprehension *)
 set_lit     = 'set' '{' [ expr { ',' expr } ] '}' ;
-map_lit     = '{' [ entry { ',' entry } ] '}' ;
+map_lit     = '{' [ entry { ',' entry } ] '}'
+            | '{' entry 'for' pattern 'in' expr [ 'if' expr ] '}' ;
 entry       = expr ':' expr ;
 ```
 

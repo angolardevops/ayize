@@ -728,7 +728,7 @@ impl Resolver {
             }
             // Comprehension: `iter` resolve-se no escopo exterior; depois um novo escopo
             // com `var` ligado, onde `cond` e `expr` se resolvem.
-            Expr::ListComp { expr, pattern, iter, cond } => {
+            Expr::ListComp { expr, pattern, iter, cond, .. } => {
                 self.resolve_expr(iter);
                 self.begin();
                 self.declare_irrefutable(pattern, &(0..0));
@@ -790,14 +790,15 @@ impl Resolver {
                     self.end();
                 }
             }
-            Expr::StructLit { fields, .. } => {
+            Expr::StructLit { base, fields, .. } => {
+                base.iter().for_each(|b| self.resolve_expr(b));
                 // o nome do tipo não é um valor; só resolvemos os valores dos campos.
                 for (_, v) in fields {
                     self.resolve_expr(v);
                 }
             }
             // literais: nada a resolver
-            Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+            Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
         }
     }
 }

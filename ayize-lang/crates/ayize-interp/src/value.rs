@@ -1,6 +1,7 @@
 //! Os valores de runtime do interpretador.
 
 use crate::env::Env;
+use crate::items::Items;
 use ayize_parser::num::NumKind;
 use ayize_parser::ast::Block;
 use std::cell::RefCell;
@@ -362,7 +363,7 @@ pub enum Value {
     /// Bytes imutáveis, com fatias sem cópia (LE-021). Literal `b"..."`.
     Bytes(crate::bytes::Bytes),
     Nil,
-    List(Rc<RefCell<Vec<Value>>>),
+    List(Rc<RefCell<Items>>),
     /// Conjunto de elementos únicos (por igualdade), ordem de inserção preservada.
     /// Literal `set{...}`; partilhado e mutável (interior mutability).
     Set(Rc<RefCell<OrderedSet>>),
@@ -493,6 +494,13 @@ pub fn call_native_dispatch(fn_ptr: usize, captures: &[Value], args: &[Value]) -
     match NATIVE_DISPATCH.get() {
         Some(f) => f(fn_ptr, captures, args),
         None => Err("native dispatch not registered".to_string()),
+    }
+}
+
+impl Value {
+    /// Uma lista nova.
+    pub fn list(xs: Vec<Value>) -> Value {
+        Value::List(Rc::new(RefCell::new(xs.into())))
     }
 }
 
@@ -794,7 +802,7 @@ mod cycle_tests {
     use super::*;
 
     fn lista(vals: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(vals)))
+        Value::list(vals)
     }
 
     #[test]
@@ -890,7 +898,7 @@ mod cycle_tests {
         assert!(!s.insert(Value::Float(0.0))); // -0.0 == 0.0
         assert!(s.insert(Value::Float(f64::NAN)));
         assert!(s.insert(Value::Float(f64::NAN))); // NaN != NaN (como antes)
-        let l = || Value::List(Rc::new(RefCell::new(vec![Value::Int(1)])));
+        let l = || Value::list(vec![Value::Int(1)]);
         assert!(s.insert(l()));
         assert!(!s.insert(l())); // listas por conteúdo (caminho linear)
         let t = Value::Tuple(Rc::new(vec![Value::Str(Rc::new("a".into())), Value::Int(2)]));

@@ -1022,7 +1022,8 @@ pub(crate) fn walk_subexprs<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
             f(input);
         }
         Expr::MakeChan(Some(c)) => f(c),
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| f(b));
             for (_, v) in fields {
                 f(v);
             }

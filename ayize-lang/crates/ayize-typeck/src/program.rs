@@ -676,7 +676,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(it, names);
             }
         }
-        Expr::ListComp { expr, pattern, iter, cond } => {
+        Expr::ListComp { expr, pattern, iter, cond, .. } => {
             names.extend(pattern.names().iter().map(|n| n.to_string()));
             collect_names_expr(iter, names);
             if let Some(c) = cond {
@@ -698,13 +698,14 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             }
         }
         Expr::Field { base, .. } => collect_names_expr(base, names),
-        Expr::StructLit { name, fields } => {
+        Expr::StructLit { name, base, fields } => {
             names.insert(name.clone());
+            base.iter().for_each(|b| collect_names_expr(b, names));
             for (_, v) in fields {
                 collect_names_expr(v, names);
             }
         }
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
     }
 }
 
@@ -1160,12 +1161,13 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
             }
         }
         Expr::Field { base, .. } => assigns_expr(base, acc),
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| assigns_expr(b, acc));
             for (_, v) in fields {
                 assigns_expr(v, acc);
             }
         }
-        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
     }
 }
 
@@ -1236,7 +1238,8 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
                 scan_matches(v, env, sp, out);
             }
         }
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| scan_matches(b, env, sp, out));
             for (_, v) in fields {
                 scan_matches(v, env, sp, out);
             }

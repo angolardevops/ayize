@@ -481,7 +481,7 @@ mod tests {
     fn candidatos_do_colector_viajam_com_a_tarefa() {
         crate::gc::collect();
         let antes = crate::gc::stats().candidates;
-        let xs = crate::value::Value::List(Rc::new(RefCell::new(Vec::new())));
+        let xs = crate::value::Value::list(Vec::new());
         crate::gc::note_container(&xs);
         assert_eq!(crate::gc::stats().candidates, antes + 1);
         let a = take();

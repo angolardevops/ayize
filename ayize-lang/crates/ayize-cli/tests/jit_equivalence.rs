@@ -34,6 +34,15 @@ const fn fb(src: &'static str) -> Case {
 }
 
 const CORPUS: &[Case] = &[
+    // ── AEP-0057: soma de listas e cópias alteradas de `[int]` baixam; o resto interpreta-se ──
+    c("fn main() { let xs = [1, 2]  let ys = xs + [3]  print(xs)  print(ys)  print(xs + xs) }\n"),
+    c("fn main() { let xs = [1, 2, 3]  print(xs.with(0, 9))  print(xs.with(-1, 9))  print(xs.without(1))  print(xs) }\n"),
+    c("fn main() { let xs = [1.5, 2.5]  print(xs.with(0, 9.5))  print(xs.without(-1))  print(xs) }\n"),
+    fb("struct P { x: int, y: int }\nfn main() { let p = P { x: 1, y: 2 }  print(P { ..p, x: 9 }, p) }\n"),
+    fb("fn main() { let xs = [1, 2, 3]  print(xs[1..], xs[..=1], \"olá\"[1..]) }\n"),
+    fb("fn main() { let xs = [\"a\", \"b\"]  print({k: k + k for k in xs}, xs.with(0, \"c\")) }\n"),
+    fb("fn main() { let m = {\"a\": 1}  print(m.with(\"b\", 2), m.without(\"a\"), m.with_all({\"c\": 3}), m) }\n"),
+    fb("fn main() { let s = set{1, 2}  print(s.with(3), s.without(1), s) }\n"),
     // ── get com omissão: pode ter outro tipo que o elemento, por isso interpreta-se ──
     fb("fn main() { let xs = [1, 2]  print(xs.get(9, \"nada\"))  print(xs.get(0, \"nada\")) }\n"),
     fb("fn main() { let m = { \"a\": 1 }  print(m.get(\"b\", 0))  print(m.get(\"a\", 0)) }\n"),

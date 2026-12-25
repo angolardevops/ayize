@@ -596,6 +596,14 @@ fn common(ts: &[Ty], env: &TypeEnv) -> Ty {
     }
 }
 
+/// As chaves de um mapa são strings.
+fn map_key(t: &Ty, env: &TypeEnv) -> Result<(), TypeError> {
+    if conflict(&Ty::Str, t, env) {
+        return Err(TypeError::Coded { code: "E0548", msg: format!("map keys must be strings, got {}", display_ty(t)) });
+    }
+    Ok(())
+}
+
 /// O tipo de cada elemento ao iterar `t` com uma variável (um mapa dá as chaves).
 pub fn item_ty(t: &Ty, env: &TypeEnv) -> Ty {
     match t {
@@ -751,6 +759,12 @@ impl Infer {
             }
             (Ty::List(t), Expr::List(xs)) | (Ty::Set(t), Expr::SetLit(xs)) => {
                 xs.iter().try_for_each(|x| self.fits(t, x, env))
+            }
+            // `xs + [1]`: os literais dos dois lados tomam o tipo pedido.
+            (Ty::List(t), Expr::Binary { op: BinOp::Add, left, right }) if has_num(t) => {
+                self.check_expr(value, env)?;
+                self.fits(expected, left, env)?;
+                self.fits(expected, right, env)
             }
             (Ty::Dict(_, t), Expr::Map(kvs)) => kvs.iter().try_for_each(|(_, v)| self.fits(t, v, env)),
             (Ty::Tuple(ts), Expr::Tuple(xs)) if ts.len() == xs.len() => {
@@ -977,9 +991,25 @@ impl Infer {
         let b = self.zonk(&b);
         let i = self.check_expr(index, env)?;
         let i = self.zonk(&i);
-        // `b[i..j]` é uma fatia de `bytes`; nos outros tipos, um intervalo não é um índice.
-        if matches!(&b, Ty::Named(n) if n == "bytes") && matches!(i, Ty::List(_)) {
-            return Ok(b);
+        if let Expr::Range { start, end, .. } = index {
+            for bound in [start, end] {
+                let t = self.check_expr(bound, env)?;
+                let t = self.zonk(&t);
+                if conflict(&Ty::Int, &t, env) {
+                    let msg = format!("slice bounds must be integers, got {}", display_ty(&t));
+                    return Err(TypeError::Coded { code: "E0503", msg });
+                }
+            }
+            return match b {
+                Ty::List(t) => Ok(Ty::List(Box::new(reliable(&t, env)))),
+                Ty::Str => Ok(b),
+                Ty::Named(ref n) if n == "bytes" => Ok(b),
+                b if solid(&b, env) => Err(TypeError::Coded {
+                    code: "E0503",
+                    msg: format!("only a list, string or bytes can be sliced, but this is {}", display_ty(&b)),
+                }),
+                _ => Ok(Ty::Dyn),
+            };
         }
         let want = match &b {
             Ty::Dict(..) => Ty::Str,
@@ -1037,6 +1067,33 @@ impl Infer {
         }
         self.check_args(args, env)?;
         match (&b, name, args) {
+            // As cópias alteradas (AEP-0057). Um valor de outro tipo dá um contentor misto.
+            (Ty::List(t) | Ty::Dict(_, t), "with", [_, CallArg::Positional(v)]) => {
+                if has_num(t) {
+                    return self.fits(t, v, env).map(|()| b);
+                }
+                let v = self.check_expr(v, env)?;
+                let t = Box::new(common(&[(**t).clone(), self.zonk(&v)], env));
+                Ok(if matches!(b, Ty::List(_)) { Ty::List(t) } else { Ty::Dict(Box::new(Ty::Str), t) })
+            }
+            (Ty::Set(t), "with", [CallArg::Positional(v)]) => {
+                if has_num(t) {
+                    return self.fits(t, v, env).map(|()| b);
+                }
+                let v = self.check_expr(v, env)?;
+                Ok(Ty::Set(Box::new(common(&[(**t).clone(), self.zonk(&v)], env))))
+            }
+            (Ty::Dict(_, t), "with_all", [CallArg::Positional(v)]) => {
+                if has_num(t) {
+                    return self.fits(&b, v, env).map(|()| b);
+                }
+                let v = self.check_expr(v, env)?;
+                Ok(match self.zonk(&v) {
+                    Ty::Dict(k, u) => Ty::Dict(k, Box::new(common(&[(**t).clone(), *u], env))),
+                    _ => Ty::Dyn,
+                })
+            }
+            (Ty::List(_) | Ty::Dict(..) | Ty::Set(_), "without", [_]) => Ok(b),
             (Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Str, "len", []) => Ok(Ty::Int),
             (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", [CallArg::Positional(v)]) if is_integer(t) => {
                 self.fits(t, v, env)?;
@@ -1108,9 +1165,17 @@ impl Infer {
             },
             // Literal de um struct/type declarado: o tipo nominal (o runtime verifica os
             // campos, E0556).
-            Expr::StructLit { name, fields } if env.nominal.contains(name) => {
+            Expr::StructLit { name, base, fields } if env.nominal.contains(name) => {
                 let t = Ty::Named(name.clone());
                 let coded = |msg| TypeError::Coded { code: "E0556", msg };
+                if let Some(b) = base {
+                    let found = self.check_expr(b, env)?;
+                    let found = self.zonk(&found);
+                    if conflict(&t, &found, env) {
+                        let found = display_ty(&found);
+                        return Err(coded(format!("`{name} {{ ..base }}` needs a `{name}` as base, got {found}")));
+                    }
+                }
                 let Some((_, info)) = env.struct_of(&t) else { return Ok(t) };
                 for (f, v) in fields {
                     let Some((_, decl)) = info.fields.iter().find(|(n, _)| n == f) else {
@@ -1131,7 +1196,7 @@ impl Infer {
                     .filter(|(n, _)| !fields.iter().any(|(f, _)| f == n))
                     .map(|(n, _)| n.as_str())
                     .collect();
-                if !missing.is_empty() {
+                if base.is_none() && !missing.is_empty() {
                     return Err(coded(format!("struct `{name}` literal is missing field(s): {}", missing.join(", "))));
                 }
                 Ok(t)
@@ -1154,13 +1219,7 @@ impl Infer {
             Expr::Map(kvs) => {
                 for (k, v) in kvs {
                     let t = self.check_expr(k, env)?;
-                    let t = self.zonk(&t);
-                    if conflict(&Ty::Str, &t, env) {
-                        return Err(TypeError::Coded {
-                            code: "E0548",
-                            msg: format!("map keys must be strings, got {}", display_ty(&t)),
-                        });
-                    }
+                    map_key(&self.zonk(&t), env)?;
                     self.check_expr(v, env)?;
                 }
                 Ok(Ty::Dict(Box::new(Ty::Str), Box::new(Ty::Dyn)))
@@ -1176,7 +1235,8 @@ impl Infer {
                 }
                 Ok(Ty::List(Box::new(Ty::Int)))
             }
-            Expr::ListComp { expr, pattern, iter, cond } => {
+            Expr::Open => Ok(Ty::Int),
+            Expr::ListComp { map, expr, pattern, iter, cond } => {
                 let it = self.check_expr(iter, env)?;
                 let mut inner = env.clone();
                 let item = match (self.zonk(&it), pattern) {
@@ -1196,7 +1256,13 @@ impl Infer {
                     self.check_expr(c, &inner)?;
                 }
                 let t = self.check_expr(expr, &inner)?;
-                Ok(Ty::List(Box::new(reliable(&self.zonk(&t), env))))
+                match (self.zonk(&t), map) {
+                    (Ty::Tuple(kv), true) if kv.len() == 2 => {
+                        map_key(&kv[0], env)?;
+                        Ok(Ty::Dict(Box::new(Ty::Str), Box::new(reliable(&kv[1], env))))
+                    }
+                    (t, _) => Ok(Ty::List(Box::new(reliable(&t, env)))),
+                }
             }
             Expr::Lambda { params, types, body, def } => {
                 Ok(self.lambda(params, types.as_deref(), body, def.as_deref(), None, env))
@@ -1266,6 +1332,15 @@ impl Infer {
                 }
                 let arith = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow);
                 let order = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
+                // `xs + ys`: a lista das duas.
+                if let (BinOp::Add, Ty::List(a), Ty::List(b)) = (op, &lt, &rt) {
+                    for (ours, t, other) in [(&lt, a, right), (&rt, b, left)] {
+                        if has_num(t) && a != b && num::adapts(other) {
+                            return self.fits(ours, other, env).map(|()| ours.clone());
+                        }
+                    }
+                    return Ok(Ty::List(Box::new(common(&[(**a).clone(), (**b).clone()], env))));
+                }
                 if (arith || order) && (no_operators(&lt) || no_operators(&rt)) {
                     // Um lado `Dyn` pode ser um objecto da stdlib com aritmética própria.
                     if [&lt, &rt].iter().all(|t| solid(t, env)) {

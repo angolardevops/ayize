@@ -165,6 +165,7 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[Str
              (Tensor/Frame/Regex/… — Phase 2), synchronous stdlib callbacks (list map/filter/\
              reduce/…, retry, http dispatch/serve — Phase 3/4), and effectful modules \
              (io/fs/os/net/http/sql/ffi — Phase 4) all compile to native; what stays in fallback: fixed-size numbers (`u8`, `i32`, `f32`, …) and bit operators, \
+             `P { ..p }`, slices, map comprehensions, `with`/`without` outside lists of int or float, \
              multi-thread parallel callbacks (parallel.map/go), and boundaries that need a Tuple \
              tag (TcpListener.accept/UdpSocket.recv, methods on SQL connection handles). AOT is \
              opt-in — run it with `ayize run` (interpreter) instead."

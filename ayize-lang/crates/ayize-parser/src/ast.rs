@@ -229,14 +229,18 @@ pub enum Expr {
         base: Box<Expr>,
         index: Box<Expr>,
     },
+    /// O limite omitido de uma fatia: `xs[a..]`, `xs[..b]`. Só existe num `Range` dentro de um `Index`.
+    Open,
     /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
     List(Vec<Expr>),
     /// Literal de conjunto: `set{e1, e2, ...}` (a keyword `set` desambigua do mapa
     /// `{...}`). Elementos únicos (por igualdade); a ordem é a de inserção.
     SetLit(Vec<Expr>),
-    /// List comprehension: `[expr for padrão in iter (if cond)?]`. Avalia `expr` para
+    /// Compreensão: `[expr for padrão in iter (if cond)?]`. Avalia `expr` para
     /// cada elemento de `iter` (dos que passam o `cond`, se presente).
     ListComp {
+        /// `{k: v for …}` (AEP-0057): `expr` é o par `(k, v)`, e o resultado é um mapa.
+        map: bool,
         expr: Box<Expr>,
         pattern: Pattern,
         iter: Box<Expr>,
@@ -258,9 +262,11 @@ pub enum Expr {
     Try {
         expr: Box<Expr>,
     },
-    /// Literal de struct: `Nome { campo: valor, ... }`.
+    /// Literal de struct: `Nome { campo: valor, ... }`, ou `Nome { ..base, campo: valor }`.
     StructLit {
         name: String,
+        /// Os campos que não estão em `fields` vêm deste valor (AEP-0057).
+        base: Option<Box<Expr>>,
         fields: Vec<(String, Expr)>,
     },
     /// Cria um canal: `chan()` ou `chan(capacidade)`.

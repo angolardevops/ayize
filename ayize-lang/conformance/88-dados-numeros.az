@@ -1,0 +1,15 @@
+// AEP-0057: as cópias alteradas mantêm o tamanho fixo dos números (AEP-0052).
+fn junta(acc: [u8], n: u8) -> [u8] => if n == 0 { acc } else { junta(acc + [n], n - 1) }
+fn main() {
+    let a: [u8] = [1, 2]
+    print((a + [250])[2].wrapping_add(10), ([7] + a)[0].wrapping_add(250), junta([], 3))
+    let b: [u8] = [1] + [2]
+    print(b[1].wrapping_add(255), a.with(0, 255)[0].wrapping_add(1), a[..1][0].wrapping_sub(2))
+    let m: map<string, u8> = {"a": 1}
+    print(m.with("b", 255)["b"].wrapping_add(1), m.with_all({"c": 255})["c"].wrapping_add(1))
+    let s: set<u8> = set{1}
+    print(s.with(2).contains(2), s.without(1).len())
+    let mut c = a
+    c += [9]
+    print(c, a)
+}

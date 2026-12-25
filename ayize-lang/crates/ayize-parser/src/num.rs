@@ -113,6 +113,18 @@ pub fn untyped(e: &Expr) -> bool {
     }
 }
 
+/// Se há em `e` um literal que o contexto possa mudar de tipo.
+pub fn adapts(e: &Expr) -> bool {
+    match e {
+        Expr::Int(_) | Expr::Float(_) => true,
+        Expr::Unary { op: UnOp::Neg | UnOp::BitNot, expr } => adapts(expr),
+        Expr::Binary { op, left, right } => keeps_type(op) && (adapts(left) || adapts(right)),
+        Expr::List(_) | Expr::SetLit(_) | Expr::Tuple(_) | Expr::Map(_) => true,
+        Expr::ListComp { .. } | Expr::If { .. } | Expr::Match { .. } => true,
+        _ => false,
+    }
+}
+
 /// Os operadores cujo resultado tem o tipo dos operandos.
 pub fn keeps_type(op: &BinOp) -> bool {
     use BinOp::*;

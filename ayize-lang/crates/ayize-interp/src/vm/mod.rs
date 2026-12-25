@@ -9,6 +9,8 @@
 //! traceback e verifica-se o `AYIZE_MEMLIMIT`.
 
 mod compile;
+mod last_use;
+pub(crate) use compile::reuse;
 pub(crate) mod ops;
 
 use crate::codes::Code as Err_;
@@ -53,9 +55,13 @@ pub(crate) enum I {
     Move { d: u16, a: u16 },
     /// Tira o valor de um temporário.
     Take { d: u16, a: u16 },
+    /// A última leitura de uma variável: um contentor sai dela, o resto copia-se.
+    Last { d: u16, a: u16 },
     Clear { a: u16, n: u16 },
     GetName { d: u16, k: u16 },
     SetName { a: u16, k: u16 },
+    /// Uma soma em que `a` não volta a ser lido: uma lista só dele cresce no sítio.
+    AddOwn { d: u16, a: u16, b: u16 },
     Add { d: u16, a: u16, b: u16 }, AddK { d: u16, a: u16, k: u16 },
     Sub { d: u16, a: u16, b: u16 }, SubK { d: u16, a: u16, k: u16 },
     Mul { d: u16, a: u16, b: u16 }, MulK { d: u16, a: u16, k: u16 },
@@ -83,7 +89,7 @@ pub(crate) enum I {
     /// `role` é o de `eval::int_or`.
     CheckInt { a: u16, role: u16 },
     /// Um limite de `base[a..b]`: a mensagem depende de `base` ser `bytes`.
-    CheckBound { base: u16, a: u16 },
+    CheckBound { a: u16 },
     PastEnd { a: u16 },
     RangeList { inclusive: bool, d: u16, a: u16 },
     /// `a[a+1 .. a+2]`.
@@ -111,6 +117,10 @@ pub(crate) enum I {
     /// `n` pares chave, valor.
     Map { d: u16, a: u16, n: u16 },
     Struct { d: u16, a: u16, k: u16 },
+    /// `P { ..base, campos }`: a base em `a`, os campos a seguir.
+    StructFrom { d: u16, a: u16, k: u16 },
+    /// `d[a] = a+1`, num mapa que se está a construir.
+    Put { d: u16, a: u16 },
     Interp { d: u16, a: u16, k: u16 },
     Contains { d: u16, a: u16, b: u16 },
     KwArgs { a: u16, k: u16 },
@@ -118,6 +128,8 @@ pub(crate) enum I {
     CallName { n: u8, d: u16, a: u16, k: u16 },
     Call { n: u8, d: u16, a: u16, f: u16 },
     /// Chama o método `k` do valor em `a`, com `n` argumentos a seguir.
+    /// O `Method` a seguir, se for `with`, `without` ou `with_all` de um contentor. Se o fez, salta-o.
+    Update { n: u8, d: u16, a: u16, k: u16 },
     Method { n: u8, d: u16, a: u16, k: u16 },
     /// `?`: o valor de um `Ok`, ou sai da função com o `Err`.
     Try { d: u16, a: u16 },
@@ -204,8 +216,9 @@ pub(crate) struct Code {
     interps: Vec<Vec<Option<String>>>,
     kwargs: Vec<Vec<String>>,
     structs: Vec<(String, Vec<String>)>,
-    /// O padrão e o primeiro registo das ligações dele.
-    patterns: Vec<(Pattern, u16)>,
+    /// O padrão, o primeiro registo das ligações dele, e se casar é a última leitura do valor (um braço com
+    /// guarda ainda pode passar o valor ao seguinte).
+    patterns: Vec<(Pattern, u16, bool)>,
     lets: Vec<(Name, Rc<crate::typing::Check>)>,
     /// Os parâmetros anotados: `(registo, índice em `Sig::params`)`.
     checks: Vec<(u16, u16)>,
@@ -930,6 +943,13 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let v = copy(&r!(a));
                 put(&mut r!(d), v);
             }
+            I::Last { d, a } => {
+                let v = match &r!(a) {
+                    Value::List(_) | Value::Map(_) | Value::Set(_) | Value::Struct { .. } | Value::Tuple(_) => take(&mut r!(a)),
+                    v => copy(v),
+                };
+                put(&mut r!(d), v);
+            }
             I::Take { d, a } => {
                 let v = take(&mut r!(a));
                 put(&mut r!(d), v);
@@ -962,6 +982,23 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 }
             }
             I::Add { d, a, b } => bin!(OpAdd, d, a, &r!(b)),
+            I::AddOwn { d, a, b } => {
+                let v = match OpAdd::fast(&r!(a), &r!(b)) {
+                    Some(v) => v,
+                    None if a != b && matches!((&r!(a), &r!(b)), (Value::List(_), Value::List(_))) => {
+                        if crate::profile::on() {
+                            place!();
+                        }
+                        let xs = take(&mut r!(a));
+                        eval::concat(xs, &r!(b))
+                    }
+                    None => {
+                        place!();
+                        slow(c, pc, &OpAdd::OP, &r!(a), &r!(b))?
+                    }
+                };
+                put(&mut r!(d), v);
+            }
             I::AddK { d, a, k } => bin!(OpAdd, d, a, &c.consts[usize::from(k)]),
             I::Sub { d, a, b } => bin!(OpSub, d, a, &r!(b)),
             I::SubK { d, a, k } => bin!(OpSub, d, a, &c.consts[usize::from(k)]),
@@ -1030,11 +1067,10 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     eval::int_or(take(&mut r!(a)), role)?;
                 }
             }
-            I::CheckBound { base, a } => {
+            I::CheckBound { a } => {
                 if !matches!(r!(a), Value::Int(_)) {
                     place!();
-                    let role = if matches!(r!(base), Value::Bytes(_)) { eval::SLICE_BOUNDS } else { eval::RANGE_BOUNDS };
-                    eval::int_or(take(&mut r!(a)), role)?;
+                    eval::int_or(take(&mut r!(a)), eval::SLICE_BOUNDS)?;
                 }
             }
             I::PastEnd { a } => {
@@ -1051,11 +1087,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Slice { inclusive, d, a } => {
                 leave!();
                 let b = take(&mut r!(a));
-                let (Value::Int(lo), Value::Int(hi)) = (&r!(a + 1), &r!(a + 2)) else { return Err(broken()) };
-                r!(d) = match &b {
-                    Value::Bytes(bs) => crate::bytes::index_range(bs, *lo, *hi, inclusive).map_err(native_err)?,
-                    b => eval::index_value(b, &eval::range_list(*lo, *hi, inclusive)?)?,
-                };
+                r!(d) = eval::slice_value(&b, &r!(a + 1), &r!(a + 2), inclusive)?;
             }
             I::NextInt { a, to } => {
                 let a = usize::from(a);
@@ -1077,7 +1109,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 r[a + 1] = if streams(&it) {
                     it
                 } else {
-                    Value::List(Rc::new(RefCell::new(eval::for_items(it, usize::from(vars))?)))
+                    Value::list(eval::for_items(it, usize::from(vars))?)
                 };
                 r[a] = Value::Int(0);
             }
@@ -1198,7 +1230,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             }
             I::List { d, a, n } => {
                 let a = usize::from(a);
-                r!(d) = Value::List(Rc::new(RefCell::new(take_all(&mut r[a..a + usize::from(n)]))));
+                r!(d) = Value::list(take_all(&mut r[a..a + usize::from(n)]));
             }
             I::Set { d, a, n } => {
                 leave!();
@@ -1271,6 +1303,18 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Call { n, d, a, f } => {
                 let f = r!(f).clone();
                 call!(f, usize::from(a), usize::from(n), d);
+            }
+            // `with` e companhia: se não for uma cópia alterada, segue-se o `Method` de sempre.
+            I::Update { n, d, a, k } => {
+                let (a, n) = (usize::from(a), usize::from(n));
+                if eval::updates(&r[a], &c.texts[usize::from(k)], &r[a + 1..=a + n]) {
+                    leave!();
+                    let v = take(&mut r[a]);
+                    let v = eval::update(v, &c.texts[usize::from(k)], &r[a + 1..=a + n])?;
+                    clear(&mut r[a..=a + n]);
+                    r!(d) = v;
+                    pc += 1;
+                }
             }
             I::Method { n, d, a, k } => {
                 leave!();
@@ -1401,6 +1445,18 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     None => jump!(to),
                 }
             }
+            I::StructFrom { d, a, k } => {
+                leave!();
+                let (name, fields) = &c.structs[usize::from(k)];
+                let base = take(&mut r!(a));
+                let new = fields.iter().cloned().zip(r[usize::from(a) + 1..].iter_mut().map(take)).collect();
+                r!(d) = eval::struct_from(name, base, new, env)?;
+            }
+            I::Put { d, a } => {
+                let (k, v) = (eval::map_key(&take(&mut r!(a)))?, take(&mut r!(a + 1)));
+                let Value::Map(m) = &r!(d) else { return Err(broken()) };
+                m.borrow_mut().insert(k, v);
+            }
             I::Push { d, a } => {
                 let v = take(&mut r!(a));
                 let Value::List(xs) = &r!(d) else { return Err(broken()) };
@@ -1412,8 +1468,12 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 }
             }
             I::Match { a, k, to } => {
-                let (p, first) = &c.patterns[usize::from(k)];
-                match eval::pattern_match(p, &r!(a), false) {
+                let (p, first, last) = &c.patterns[usize::from(k)];
+                if crate::profile::on() {
+                    place!();
+                }
+                let binds = if *last { eval::pattern_take(p, &mut r!(a), false) } else { eval::pattern_match(p, &r!(a), false) };
+                match binds {
                     Some(binds) => {
                         for (slot, v) in r[usize::from(*first)..].iter_mut().zip(binds) {
                             *slot = v;
@@ -1423,9 +1483,9 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 }
             }
             I::Fit { a, k } => {
-                let (p, first) = &c.patterns[usize::from(k)];
-                let v = take(&mut r!(a));
-                match eval::pattern_match(p, &v, true) {
+                let (p, first, _) = &c.patterns[usize::from(k)];
+                let mut v = take(&mut r!(a));
+                match eval::pattern_take(p, &mut v, true) {
                     Some(binds) => {
                         for (slot, v) in r[usize::from(*first)..].iter_mut().zip(binds) {
                             *slot = v;
@@ -1507,15 +1567,15 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
                 from => eval::comp_values(&from)?,
             };
             r[usize::from(a)] = Value::Int(0);
-            (a + 1, Value::List(Rc::new(RefCell::new(items))))
+            (a + 1, Value::list(items))
         }
         I::CopyList { d, k } => match &c.consts[usize::from(k)] {
-            Value::List(xs) => (d, Value::List(Rc::new(RefCell::new(xs.borrow().clone())))),
+            Value::List(xs) => (d, Value::list(xs.borrow().to_vec())),
             _ => return Err(broken()),
         },
         I::Pack { what, d, a } => {
             let Value::List(xs) = take(&mut r[usize::from(a)]) else { return Err(broken()) };
-            (d, pack(what, xs.take())?)
+            (d, pack(what, xs.take().into())?)
         }
         I::Ai { what, d, a } => {
             let mut args = args(2, a).into_iter();

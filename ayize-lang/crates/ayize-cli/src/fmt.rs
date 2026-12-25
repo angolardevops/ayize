@@ -1041,12 +1041,16 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("set{{{}}}", parts.join(", "))
         }
-        Expr::ListComp { expr, pattern, iter, cond } => {
-            let base = format!("[{} for {} in {}", fmt_expr(expr, 0), pattern, fmt_expr(iter, 0));
-            match cond {
-                Some(c) => format!("{base} if {}]", fmt_expr(c, 0)),
-                None => format!("{base}]"),
-            }
+        Expr::Open => String::new(),
+        Expr::ListComp { map, expr, pattern, iter, cond } => {
+            let (open, item, close) = match expr.as_ref() {
+                Expr::Tuple(kv) if *map && kv.len() == 2 => {
+                    ("{", format!("{}: {}", fmt_expr(&kv[0], 0), fmt_expr(&kv[1], 0)), "}")
+                }
+                e => ("[", fmt_expr(e, 0), "]"),
+            };
+            let cond = cond.as_ref().map_or(String::new(), |c| format!(" if {}", fmt_expr(c, 0)));
+            format!("{open}{item} for {pattern} in {}{cond}{close}", fmt_expr(iter, 0))
         }
         Expr::Tuple(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
@@ -1099,11 +1103,10 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 .collect();
             format!("match {} {{ {} }}", fmt_expr(scrutinee, 0), parts.join(", "))
         }
-        Expr::StructLit { name, fields } => {
-            let parts: Vec<String> = fields
-                .iter()
-                .map(|(k, v)| format!("{k}: {}", fmt_expr(v, 0)))
-                .collect();
+        Expr::StructLit { name, base, fields } => {
+            let base = base.iter().map(|b| format!("..{}", fmt_expr(b, 0)));
+            let parts: Vec<String> =
+                base.chain(fields.iter().map(|(k, v)| format!("{k}: {}", fmt_expr(v, 0)))).collect();
             format!("{name} {{ {} }}", parts.join(", "))
         }
     }

@@ -145,14 +145,14 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
                 for el in borrow.iter() {
                     out.push((nc.thunk)(std::slice::from_ref(el)).map_err(coded_or_err)?);
                 }
-                return Ok(Value::List(Rc::new(std::cell::RefCell::new(out))));
+                return Ok(Value::list(out));
             }
             return Err(coded_or_err(e));
         }
     };
     let n = elems.len();
     if n == 0 {
-        return Ok(Value::List(Rc::new(std::cell::RefCell::new(Vec::new()))));
+        return Ok(Value::list(Vec::new()));
     }
 
     // Reparte por worker (≤ cores), cada um com o seu interpretador.
@@ -205,7 +205,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     for r in results {
         out.push(from_send(&r.map_err(coded_or_err)?));
     }
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(out))))
+    Ok(Value::list(out))
 }
 
 /// Corre `f` sobre uma fatia de elementos, num worker, com um interpretador próprio.
@@ -421,7 +421,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
         SendValue::Str(s) => Value::Str(Rc::new(s.clone())),
         SendValue::Bytes(b) => Value::Bytes(b.clone()),
         SendValue::Nil => Value::Nil,
-        SendValue::List(xs) => Value::List(rc_cell(xs.iter().map(from_send).collect())),
+        SendValue::List(xs) => Value::list(xs.iter().map(from_send).collect()),
         SendValue::Set(xs) => Value::Set(Rc::new(std::cell::RefCell::new(xs.iter().map(from_send).collect()))),
         SendValue::Tuple(xs) => Value::Tuple(Rc::new(xs.iter().map(from_send).collect())),
         SendValue::Map(m) => {
@@ -572,10 +572,6 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
         }
     }
     Ok(SendValue::Closure { name: f.name.to_string(), params: f.params.clone(), body: Box::new((*f.body).clone()), sig: f.sig.clone(), me: f.code.me, data, defs })
-}
-
-fn rc_cell(v: Vec<Value>) -> Rc<std::cell::RefCell<Vec<Value>>> {
-    Rc::new(std::cell::RefCell::new(v))
 }
 
 // ── go: tarefas paralelas M:N (estilo Go), isoladas ──────────────────────────
@@ -883,7 +879,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
 
 fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
     match e {
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
         Expr::Range { start, end, .. } => {
             walk_expr(start, bound, fa);
             walk_expr(end, bound, fa);
@@ -924,7 +920,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
                 walk_expr(x, bound, fa);
             }
         }
-        Expr::ListComp { expr, pattern, iter, cond } => {
+        Expr::ListComp { expr, pattern, iter, cond, .. } => {
             walk_expr(iter, bound, fa);
             let mut b = bound.clone();
             bind_pattern(pattern, &mut b);
@@ -948,7 +944,8 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
         }
         Expr::Field { base, .. } => walk_expr(base, bound, fa),
         Expr::Try { expr } => walk_expr(expr, bound, fa),
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| walk_expr(b, bound, fa));
             for (_, fe) in fields {
                 walk_expr(fe, bound, fa);
             }
@@ -997,7 +994,7 @@ mod tests {
     use super::*;
 
     fn ilist(xs: &[i64]) -> Value {
-        Value::List(rc_cell(xs.iter().map(|&n| Value::Int(n)).collect()))
+        Value::list(xs.iter().map(|&n| Value::Int(n)).collect())
     }
     fn as_ints(v: &Value) -> Vec<i64> {
         match v {
@@ -1099,7 +1096,7 @@ mod tests {
         let v = Value::Tuple(Rc::new(vec![
             Value::Int(7),
             Value::Str(Rc::new("oi".into())),
-            Value::List(rc_cell(vec![Value::Float(1.5), Value::Bool(true), Value::Nil])),
+            Value::list(vec![Value::Float(1.5), Value::Bool(true), Value::Nil]),
         ]));
         let back = from_send(&to_send(&v).unwrap());
         assert_eq!(v, back);

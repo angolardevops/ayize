@@ -295,7 +295,7 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
         return Ok(it);
     }
     let items: Vec<Value> = match v {
-        Value::List(xs) => xs.borrow().clone(),
+        Value::List(xs) => xs.borrow().to_vec(),
         Value::Tuple(xs) => xs.as_ref().clone(),
         Value::Set(s) => s.borrow().to_vec(),
         // Como o `for`: um mapa itera as chaves.
@@ -611,7 +611,7 @@ pub(crate) fn iter_method(
                     Err(e) => return Ok(e),
                 }
             }
-            Ok(Value::Result(true, Rc::new(Value::List(Rc::new(RefCell::new(out))))))
+            Ok(Value::Result(true, Rc::new(Value::list(out))))
         }
         "next" => Ok(it.next()?.unwrap_or(Value::Nil)),
         "collect" | "to_list" => {
@@ -628,7 +628,7 @@ pub(crate) fn iter_method(
                 crate::conc::maybe_yield()?;
                 out.push(x);
             }
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
         }
         "count" => {
             refuse_infinite(&it, method)?;

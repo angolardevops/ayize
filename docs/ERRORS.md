@@ -281,8 +281,8 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0427` | import circular de um módulo | quebra o ciclo de imports |
 | `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |
 | `E0501` | divisão ou resto por zero | valida o divisor |
-| `E0502` | índice fora do alcance (lista/tuplo/string/bytes) | testa o índice / usa `.get(i)` |
-| `E0503` | índice de mapa não é uma string | usa uma chave string |
+| `E0502` | índice ou fatia fora do alcance (lista/tuplo/string/bytes) | testa o índice / usa `.get(i)` |
+| `E0503` | índice de mapa não é uma string, ou fatia com limites que não são inteiros ou de um valor que não se corta | usa uma chave string / limites inteiros |
 | `E0504` | não dá para desempacotar nesse nº de nomes | iguala a aridade do destructuring |
 | `E0505` | a condição (de `if`/`while`) não é um booleano | usa uma expressão `bool` |
 | `E0510` | operação inválida entre dois tipos | corrige os tipos |
@@ -313,7 +313,7 @@ Structs, mapas, métodos e módulos:
 | `E0553` | chave/coluna ausente num mapa/frame | testa com `.contains(k)` / `.get(k)` |
 | `E0554` | argumento não corresponde ao tipo anotado do parâmetro (verificado em runtime quando a análise estática não o sabe) | passa um valor do tipo anotado, ou corrige a anotação |
 | `E0555` | o valor devolvido não corresponde ao tipo de retorno anotado | corrige o `return`, ou a anotação |
-| `E0556` | literal de `struct` ou atribuição `p.x = …` não corresponde à declaração (campo desconhecido, em falta ou de tipo errado) | usa os campos e tipos declarados |
+| `E0556` | literal de `struct` ou atribuição `p.x = …` não corresponde à declaração (campo desconhecido, em falta ou de tipo errado, ou `P { ..base }` com uma base que não é um `P`) | usa os campos e tipos declarados |
 | `E0557` | membro `_`-prefixado de um módulo é privado (não exportado) | expõe uma função pública no módulo |
 
 Funções nativas, I/O e formatos:

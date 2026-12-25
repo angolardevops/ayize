@@ -460,6 +460,13 @@ impl Parser {
                     let key = self.parse_expr(0)?;
                     self.expect(Token::Colon)?;
                     let value = self.parse_expr(0)?;
+                    if pairs.is_empty() && self.peek() == Some(&Token::For) {
+                        let pair = Expr::Tuple(vec![key, value]);
+                        let comp = self.parse_comprehension(pair, true)?;
+                        self.no_struct_literal = saved;
+                        self.expect(Token::RBrace)?;
+                        return Ok(comp);
+                    }
                     pairs.push((key, value));
                     if !self.eat(&Token::Comma) {
                         break;
@@ -483,23 +490,10 @@ impl Parser {
                 let first = self.parse_expr(0)?;
                 // Comprehension: `[expr for var in iter (if cond)?]`.
                 if self.peek() == Some(&Token::For) {
-                    self.advance();
-                    let pattern = self.parse_comp_pattern()?;
-                    self.expect(Token::In)?;
-                    let iter = self.parse_expr(0)?;
-                    let cond = if self.eat(&Token::If) {
-                        Some(Box::new(self.parse_expr(0)?))
-                    } else {
-                        None
-                    };
+                    let comp = self.parse_comprehension(first, false)?;
                     self.no_struct_literal = saved;
                     self.expect(Token::RBracket)?;
-                    return Ok(Expr::ListComp {
-                        expr: Box::new(first),
-                        pattern,
-                        iter: Box::new(iter),
-                        cond,
-                    });
+                    return Ok(comp);
                 }
                 // Literal de lista normal `[e1, e2, ...]` (vírgula final opcional).
                 let mut items = vec![first];
@@ -634,13 +628,50 @@ impl Parser {
         self.error_prev(&format!("E0581: `{name}` is given twice: keep only one"))
     }
 
-    /// `Nome { campo: valor, ... }` — o `Nome` já foi consumido.
+    /// `for padrão in iter [if cond]`, com o que está antes já lido.
+    fn parse_comprehension(&mut self, expr: Expr, map: bool) -> Result<Expr, ParseError> {
+        self.expect(Token::For)?;
+        let pattern = self.parse_comp_pattern()?;
+        self.expect(Token::In)?;
+        let iter = Box::new(self.parse_expr(0)?);
+        let cond = if self.eat(&Token::If) { Some(Box::new(self.parse_expr(0)?)) } else { None };
+        Ok(Expr::ListComp { map, expr: Box::new(expr), pattern, iter, cond })
+    }
+
+    /// O que está entre `[` e `]` a seguir a um valor: um índice, ou um intervalo a que podem faltar os
+    /// limites (`a..`, `..b`, `..`).
+    fn parse_index(&mut self) -> Result<Expr, ParseError> {
+        let dots = |p: &Self| matches!(p.peek(), Some(Token::DotDot | Token::DotDotEq));
+        let from = self.pos;
+        // Acima do `..` (ver `infix_bp`), para ele ficar por ler.
+        let start = if dots(self) { Expr::Open } else { self.parse_expr(4)? };
+        if !dots(self) {
+            if self.peek() == Some(&Token::RBracket) {
+                return Ok(start);
+            }
+            self.pos = from; // há um operador mais fraco do que `..`
+            return self.parse_expr(0);
+        }
+        let inclusive = self.advance() == Some(Token::DotDotEq);
+        let end = if self.peek() == Some(&Token::RBracket) { Expr::Open } else { self.parse_expr(4)? };
+        if inclusive && matches!(end, Expr::Open) {
+            return Err(self.error("`..=` needs an end: write `xs[a..]` to go to the end"));
+        }
+        Ok(Expr::Range { start: Box::new(start), end: Box::new(end), inclusive })
+    }
+
+    /// `Nome { campo: valor, ... }` ou `Nome { ..base, campo: valor }` — o `Nome` já foi consumido.
     fn parse_struct_lit(&mut self, name: String) -> Result<Expr, ParseError> {
         self.expect(Token::LBrace)?;
         let saved = self.no_struct_literal;
         self.no_struct_literal = false; // valores dos campos permitem literais de struct
-        let mut fields = Vec::new();
-        while self.peek() != Some(&Token::RBrace) {
+        let mut fields: Vec<(String, Expr)> = Vec::new();
+        let base = if self.eat(&Token::DotDot) { Some(Box::new(self.parse_expr(0)?)) } else { None };
+        let more = base.is_none() || self.eat(&Token::Comma);
+        while more && self.peek() != Some(&Token::RBrace) {
+            if self.peek() == Some(&Token::DotDot) {
+                return Err(self.error("`..base` comes first: `P { ..p, x: 1 }`"));
+            }
             let fname = self.ident()?;
             self.expect(Token::Colon)?;
             let value = self.parse_expr(0)?;
@@ -651,7 +682,7 @@ impl Parser {
         }
         self.no_struct_literal = saved;
         self.expect(Token::RBrace)?;
-        Ok(Expr::StructLit { name, fields })
+        Ok(Expr::StructLit { name, base, fields })
     }
 
     /// Trata `()` `[]` `.` `?`. Devolve `true` se consumiu algo.
@@ -708,7 +739,7 @@ impl Parser {
             }
             Token::LBracket => {
                 self.advance();
-                let index = self.parse_expr(0)?;
+                let index = self.parse_index()?;
                 self.expect(Token::RBracket)?;
                 *left = Expr::Index {
                     base: Box::new(std::mem::replace(left, Expr::Nil)),

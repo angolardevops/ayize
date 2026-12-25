@@ -270,6 +270,11 @@ let mais_novo = pessoas.sort_by(fn(p) => p["idade"]).first()    // {n: Bo, …}
 for (i, x) in ["a", "b"].enumerate() { print("${i}: ${x}") }    // 0: a / 1: b
 ```
 
+**Sem mudar o original:** `xs + ys`, `xs.with(i, v)`, `xs.without(i)`, `xs[a..b]`, `m.with(k, v)`,
+`m.without(k)`, `m.with_all(outro)`, `s.with(v)`, `s.without(v)`, `P { ..p, x: 1 }` e
+`{k: v for (k, v) in m}` dão um valor novo. Só se copia se mais alguém vir o valor antigo, por isso
+`acc = acc + [x]` num ciclo é linear. `ayize run --profile` mostra as linhas que mais copiam.
+
 Mapas: `keys()`, `values()`, `entries()` (lista de tuplos), `get(k)`, `contains(k)`,
 `remove(k)`, `merge(other)`, `is_empty()`.
 

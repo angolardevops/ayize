@@ -538,7 +538,7 @@ unsafe fn ayvalue_to_value(v: AyValue) -> Result<Value, i64> {
             for i in 0..n {
                 out.push(ayvalue_to_value(ayize_rt_dyn_list_get(l, i))?);
             }
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
         }
         TAG_MAP => {
             let m = v.payload as usize as *const ayize_rt::AyMap;

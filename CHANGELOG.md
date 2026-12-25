@@ -5,6 +5,15 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — dados sem mutação (AEP-0057)
+
+- `P { ..p, x: 1 }`, `xs + ys` em listas, `with`/`without` em listas, mapas e conjuntos, `with_all` em
+  mapas, `{k: v for … in …}`, e fatias `xs[a..b]`, `xs[a..]`, `xs[..b]` de listas, strings e `bytes`.
+- Estas operações só copiam se alguém mais vir o valor: `acc = acc + [x]` e percorrer uma lista com
+  `[x, ..r]` são lineares. Uma lista (ou mapa, conjunto, struct, tuplo) larga-se na última leitura da
+  variável, que pode vir antes do fim do bloco. `AYIZE_REUSE=0` desliga a reutilização.
+- `ayize run --profile` mostra as linhas que mais bytes copiaram.
+
 ### Language — funções (AEP-0056)
 
 - **Quebra:** um lambda com chavetas, e uma função com `->`, devolvem a sua última expressão. Um lambda (ou

@@ -149,7 +149,7 @@ pub(crate) fn method(b: &Bytes, name: &str, args: &[Value]) -> Result<Value, Str
         }
         "to_list" => {
             arity(args, 0, name)?;
-            Ok(Value::List(Rc::new(RefCell::new(b.iter().map(|x| Value::Int(*x as i64)).collect()))))
+            Ok(Value::list(b.iter().map(|x| Value::Int(*x as i64)).collect()))
         }
         "hex" => {
             arity(args, 0, name)?;

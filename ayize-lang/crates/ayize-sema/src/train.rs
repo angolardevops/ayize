@@ -174,7 +174,7 @@ impl Checker<'_> {
     fn expr(&mut self, e: &Expr) {
         match e {
             Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) => {}
-            Expr::Bool(_) | Expr::Nil => {}
+            Expr::Bool(_) | Expr::Nil | Expr::Open => {}
             Expr::Ident(..) | Expr::MakeChan(None) => {}
             Expr::Unary { expr, .. } | Expr::Try { expr } => self.expr(expr),
             Expr::Recv(e) | Expr::Go(e) | Expr::Spawn(e) | Expr::MakeChan(Some(e)) => self.expr(e),
@@ -184,7 +184,9 @@ impl Checker<'_> {
             Expr::Infer { model, input } | Expr::Embed { model, input } => self.all([&**model, &**input]),
             Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => self.all(xs),
             Expr::Map(pairs) => pairs.iter().for_each(|(k, v)| self.all([k, v])),
-            Expr::StructLit { fields, .. } => self.all(fields.iter().map(|(_, v)| v)),
+            Expr::StructLit { base, fields, .. } => {
+                self.all(base.iter().map(|b| &**b).chain(fields.iter().map(|(_, v)| v)))
+            }
             Expr::Interp(parts) => {
                 for p in parts {
                     if let InterpPart::Expr(e) = p {
@@ -211,7 +213,7 @@ impl Checker<'_> {
                 let names = params.iter().copied().chain(def.iter().map(|d| d.name));
                 self.block_with(body, unknown(names.map(|p| p.to_string())));
             }
-            Expr::ListComp { expr, pattern, iter, cond } => {
+            Expr::ListComp { expr, pattern, iter, cond, .. } => {
                 self.expr(iter);
                 self.scopes.push(pattern_names(pattern));
                 self.expr(expr);

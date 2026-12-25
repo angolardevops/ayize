@@ -254,7 +254,7 @@ fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
     match e {
         Expr::Ident(n, _) => record_free(n, bound, out),
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
         Expr::Unary { expr, .. } => free_in_expr(expr, bound, out),
         Expr::Binary { left, right, .. } => {
             free_in_expr(left, bound, out);
@@ -286,7 +286,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(e, bound, out);
             }
         }
-        Expr::ListComp { expr, pattern, iter, cond } => {
+        Expr::ListComp { expr, pattern, iter, cond, .. } => {
             free_in_expr(iter, bound, out);
             let mark = bound.len();
             pattern_bindings(pattern, bound);
@@ -311,7 +311,8 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
         }
         Expr::Field { base, .. } => free_in_expr(base, bound, out),
         Expr::Try { expr } => free_in_expr(expr, bound, out),
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| free_in_expr(b, bound, out));
             for (_, v) in fields {
                 free_in_expr(v, bound, out);
             }
@@ -488,7 +489,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
 fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
     match e {
         Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
-        | Expr::Nil => {}
+        | Expr::Nil | Expr::Open => {}
         Expr::Unary { expr, .. } => assigned_names_in_expr(expr, out),
         Expr::Binary { left, right, .. } => {
             assigned_names_in_expr(left, out);
@@ -532,7 +533,8 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
         }
         Expr::Field { base, .. } => assigned_names_in_expr(base, out),
         Expr::Try { expr } => assigned_names_in_expr(expr, out),
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| assigned_names_in_expr(b, out));
             for (_, v) in fields {
                 assigned_names_in_expr(v, out);
             }
@@ -2677,7 +2679,9 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             let b = lower_expr_mir(ctx, right);
             lower_binop(ctx, op, a, b)
         }
-        Expr::StructLit { name, fields } => {
+        // `P { ..p, x: 1 }` (AEP-0057) ainda não baixa.
+        Expr::StructLit { base: Some(_), .. } => ctx.poison(),
+        Expr::StructLit { name, fields, .. } => {
             let Some(&sidx) = ctx.struct_idx.get(name) else {
                 return ctx.poison();
             };
@@ -3405,6 +3409,16 @@ fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
         return ctx.poison();
     }
 
+    // `xs + ys` (AEP-0057): uma lista nova, pela soma dinâmica.
+    if let (BinOp::Add, Ty::List(_), Ty::List(_)) = (op, &aty, &bty) {
+        let (a, b) = (list_to_dynamic(ctx, a, &aty), list_to_dynamic(ctx, b, &bty));
+        if ctx.poisoned {
+            return b;
+        }
+        let r = ctx.b.emit(MInst::DynBinary { op: MBin::Add, lhs: a, rhs: b }, Ty::Dynamic);
+        return ctx.unbox_from_dynamic(r, &Ty::List(Box::new(Ty::Dynamic)));
+    }
+
     // Strings (AEP-0019 Fase 4): `+` concatena; `==`/`!=` comparam byte-a-byte. Qualquer
     // outro operador entre strings é erro no interpretador (E0510) → fallback.
     if matches!(aty, Ty::Str) && matches!(bty, Ty::Str) {
@@ -3882,6 +3896,11 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                 if crate::stdlib_allow::is_list_hof(name)
                     || crate::stdlib_allow::is_list_value_method(name)
                 {
+                    return lower_list_bridge_method(ctx, bv, &bty, name, args);
+                }
+                // `with`/`without` (AEP-0057): a ponte copia o que está dentro dos elementos, e a cópia da
+                // linguagem partilha-o. Só com números não há diferença.
+                if matches!(**elem, Ty::I64 | Ty::F64) && matches!((name.as_str(), args.len()), ("with", 2) | ("without", 1)) {
                     return lower_list_bridge_method(ctx, bv, &bty, name, args);
                 }
                 let elem_ty = (**elem).clone();

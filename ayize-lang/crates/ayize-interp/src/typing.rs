@@ -695,7 +695,7 @@ fn walk_stmt<'a>(st: &'a Stmt, out: &mut Annotated<'a>) {
 fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
     let mut w = |x: &'a Expr| walk_expr(x, out);
     match e {
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open | Expr::Ident(..) => {}
         Expr::Lambda { params, types, body, def } => {
             if let Some(types) = types {
                 out.lambdas.push((def.as_ref().map_or(LAMBDA, |d| d.name.as_str()), params, types));
@@ -745,7 +745,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
             }
         }
         Expr::Field { base, .. } => w(base),
-        Expr::StructLit { fields, .. } => fields.iter().for_each(|(_, x)| w(x)),
+        Expr::StructLit { base, fields, .. } => base.iter().map(|b| &**b).chain(fields.iter().map(|(_, x)| x)).for_each(w),
         Expr::MakeChan(c) => {
             if let Some(c) = c {
                 w(c);

@@ -1210,6 +1210,17 @@ unsafe fn dyn_arith(op: i64, a: AyValue, b: AyValue) -> AyValue {
             ayize_rt_release(s as *mut u8);
             v
         }
+        // `xs + ys`: uma lista nova, que partilha os elementos.
+        (TAG_LIST, TAG_LIST) if op == 0 => {
+            let out = ayize_rt_dyn_list_new(0);
+            for l in [a, b] {
+                let l = l.as_ptr() as *const AyList;
+                for i in 0..ayize_rt_dyn_list_len(l) {
+                    ayize_rt_dyn_list_push(out, ayize_rt_dyn_list_get(l, i));
+                }
+            }
+            AyValue { tag: TAG_LIST, payload: out as usize as i64 }
+        }
         (TAG_OBJECT, _) | (_, TAG_OBJECT) => object_binop(op, a, b),
         _ => {
             set_dyn_error(ERR_TYPE);

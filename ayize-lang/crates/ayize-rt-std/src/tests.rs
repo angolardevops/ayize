@@ -60,11 +60,11 @@ fn marshal_str_roundtrip() {
 fn marshal_list_and_map_roundtrip() {
     unsafe {
         // Value::List([1, 2.5, "x"]) → AyValue → Value
-        let val = Value::List(Rc::new(RefCell::new(vec![
+        let val = Value::list(vec![
             Value::Int(1),
             Value::Float(2.5),
             Value::Str(Rc::new("x".to_string())),
-        ])));
+        ]);
         let av = value_to_ayvalue(&val);
         let back = ayvalue_to_value(av).unwrap();
         match &back {
@@ -131,11 +131,11 @@ fn call_math_pow() {
 #[test]
 fn call_stats_mean() {
     unsafe {
-        let list = Value::List(Rc::new(RefCell::new(vec![
+        let list = Value::list(vec![
             Value::Float(1.0),
             Value::Float(2.0),
             Value::Float(3.0),
-        ])));
+        ]);
         let av = value_to_ayvalue(&list);
         let r = call("stats", "mean", &[av]);
         assert_eq!(ayize_rt_dyn_error(), 0);
@@ -197,7 +197,7 @@ fn marshal_tuple_roundtrip() {
         let val = Value::Tuple(Rc::new(vec![
             Value::Int(1),
             Value::Str(Rc::new("x".to_string())),
-            Value::List(Rc::new(RefCell::new(vec![Value::Int(2), Value::Int(3)]))),
+            Value::list(vec![Value::Int(2), Value::Int(3)]),
         ]));
         let av = value_to_ayvalue(&val);
         assert_eq!(ayize_rt_dyn_error(), 0);
@@ -248,7 +248,7 @@ fn tuple_leak_free_loop() {
                 let val = Value::Tuple(Rc::new(vec![
                     Value::Int(7),
                     Value::Str(Rc::new("peer:1234".to_string())),
-                    Value::List(Rc::new(RefCell::new(vec![Value::Int(1), Value::Int(2)]))),
+                    Value::list(vec![Value::Int(1), Value::Int(2)]),
                 ]));
                 let av = value_to_ayvalue(&val);
                 let back = ayvalue_to_value(av).unwrap();
@@ -266,9 +266,9 @@ fn tuple_leak_free_loop() {
 
 /// Constrói um `AyValue` lista de byte-ints (`encoding`/`hash` esperam uma byte-list).
 unsafe fn byte_list(bytes: &[u8]) -> AyValue {
-    let v = Value::List(Rc::new(RefCell::new(
+    let v = Value::list(
         bytes.iter().map(|b| Value::Int(i64::from(*b))).collect(),
-    )));
+    );
     value_to_ayvalue(&v)
 }
 

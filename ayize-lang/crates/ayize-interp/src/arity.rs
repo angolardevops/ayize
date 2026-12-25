@@ -14,8 +14,8 @@ fn list(method: &str) -> Option<usize> {
         | "unique" | "flatten" | "enumerate" | "clear" => 0,
         "push" | "contains" | "index_of" | "join" | "map" | "any" | "all" | "filter" | "find" | "position"
         | "count" | "sort_by" | "flat_map" | "try_map" | "group_by" | "partition" | "zip" | "take" | "drop"
-        | "remove_at" | "extend" => 1,
-        "get" | "reduce" | "slice" | "insert" => 2,
+        | "remove_at" | "extend" | "without" => 1,
+        "get" | "reduce" | "slice" | "insert" | "with" => 2,
         _ => return None,
     })
 }
@@ -23,7 +23,7 @@ fn list(method: &str) -> Option<usize> {
 fn set(method: &str) -> Option<usize> {
     Some(match method {
         "clear" | "is_empty" | "to_list" => 0,
-        "add" | "remove" | "contains" | "union" | "inter" | "diff" => 1,
+        "add" | "remove" | "contains" | "union" | "inter" | "diff" | "with" | "without" => 1,
         _ => return None,
     })
 }
@@ -31,8 +31,8 @@ fn set(method: &str) -> Option<usize> {
 fn map(method: &str) -> Option<usize> {
     Some(match method {
         "keys" | "values" | "entries" | "is_empty" => 0,
-        "contains" | "remove" | "merge" => 1,
-        "get" => 2,
+        "contains" | "remove" | "merge" | "without" | "with_all" => 1,
+        "get" | "with" => 2,
         _ => return None,
     })
 }
