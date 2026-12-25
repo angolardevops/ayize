@@ -2924,6 +2924,14 @@ fn main() {
     let a = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
     print((a @ a).to_list())        // =&gt; [7.0, 10.0, 15.0, 22.0]
 }</code></pre>
+<h2 id="ops-strings">Ordem entre strings</h2>
+<p>Duas strings comparam-se carácter a carácter, pelo número de cada um no Unicode. É a ordem do <code>sort</code>, e é igual em todas as máquinas:</p>
+<pre><code>print("ana" &lt; "bela")                  // =&gt; true
+print("ana" &lt; "anabela")               // =&gt; true   o mais curto vem antes
+print("Zé" &lt; "ana")                    // =&gt; true   as maiúsculas vêm antes das minúsculas
+print("é" &lt; "z")                       // =&gt; false  os acentos vêm depois do z
+print("10" &lt; "9")                      // =&gt; true   são letras, não números</code></pre>
+<p>Não é a ordem de um dicionário, que muda com a língua. Comparar uma string com um número é o erro <code>E0510</code>.</p>
 <h2 id="ops-bits">Bits</h2>
 <p>Os operadores de bits só aceitam inteiros. Escreve os números em base 16, 8 ou 2 quando for mais claro, e separa os algarismos com <code>_</code>:</p>
 <pre><code>print(0xFF, 0o17, 0b1010, 1_000_000)    // =&gt; 255 15 10 1000000

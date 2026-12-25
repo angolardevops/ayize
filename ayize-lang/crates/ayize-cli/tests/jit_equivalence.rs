@@ -111,6 +111,11 @@ const CORPUS: &[Case] = &[
     // string num parâmetro/retorno + igualdade.
     c("fn echo(s: string) -> string { return s }\nfn main() { print(echo(\"x\" + \"y\")) }\n"),
     c("fn main() {\n  if \"abc\" == \"abc\" { print(\"eq\") }\n  if \"a\" != \"b\" { print(\"ne\") }\n}\n"),
+    // ordem entre strings (AEP-0061 §3), com tipos conhecidos, num laço, e com valores dinâmicos.
+    c("fn main() { print(\"a\" < \"b\")  print(\"b\" <= \"a\")  print(\"Z\" > \"a\")  print(\"z\" >= \"é\")  print(\"\" < \"a\") }\n"),
+    c("fn menor(a: string, b: string) -> bool { return a < b }\nfn main() {\n  let mut n = 0\n  let mut i = 0\n  while i < 50 { if menor(\"k\" + \"${i}\", \"k3\") { n = n + 1 }  i = i + 1 }\n  print(n)\n}\n"),
+    c("fn main() { let xs = [\"b\", 1, \"a\"]  print(xs[0] < xs[2])  print(xs[0] >= xs[2]) }\n"),
+    fb("fn main() { let xs = [\"b\", 1]  print(xs[0] < xs[1]) }\n"),
     // ── string interpolação (AEP-0019 Fase 4): compila pelo JIT (fold StrConcat + ToStr) ──
     c("fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n"),
     // float interpolado == forma curta de round-trip do interpretador (não `%g`).

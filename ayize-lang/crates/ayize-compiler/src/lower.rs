@@ -3354,9 +3354,21 @@ fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
         return ctx.poison();
     }
 
-    // Strings (AEP-0019 Fase 4): `+` concatena; `==`/`!=` comparam byte-a-byte. Qualquer
-    // outro operador entre strings é erro no interpretador (E0510) → fallback.
+    // Strings (AEP-0019 Fase 4): `+` concatena; `==`/`!=` comparam byte-a-byte; a ordem vai
+    // pela comparação dinâmica. Qualquer outro operador entre strings é erro no interpretador
+    // (E0510) → fallback.
     if matches!(aty, Ty::Str) && matches!(bty, Ty::Str) {
+        let order = match op {
+            BinOp::Lt => Some(CmpOp::Lt),
+            BinOp::Gt => Some(CmpOp::Gt),
+            BinOp::Le => Some(CmpOp::Le),
+            BinOp::Ge => Some(CmpOp::Ge),
+            _ => None,
+        };
+        if let Some(op) = order {
+            let (lhs, rhs) = (ctx.box_to_dynamic(a), ctx.box_to_dynamic(b));
+            return if ctx.poisoned { rhs } else { ctx.b.emit(MInst::DynCmp { op, lhs, rhs }, Ty::Bool) };
+        }
         return match op {
             BinOp::Add => ctx.b.emit(MInst::StrConcat { lhs: a, rhs: b }, Ty::Str),
             BinOp::Eq => ctx

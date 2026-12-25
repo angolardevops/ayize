@@ -1121,7 +1121,15 @@ fn dyn_cmp(op: CmpOp, a: MirValue, b: MirValue) -> Result<bool, String> {
         let r = ayize_interp::eval::dispatch_binop(&op, mir_to_value(&a), mir_to_value(&b))?;
         return Ok(matches!(r, ayize_interp::Value::Bool(true)));
     }
-    // ordem: só numéricos (com coerção).
+    if let (Str(x), Str(y)) = (&a, &b) {
+        return Ok(match op {
+            CmpOp::Lt => x < y,
+            CmpOp::Le => x <= y,
+            CmpOp::Gt => x > y,
+            _ => x >= y,
+        });
+    }
+    // De resto, só há ordem entre numéricos (com coerção).
     let pair: Option<(f64, f64)> = match (&a, &b) {
         (Int(x), Int(y)) => Some((*x as f64, *y as f64)),
         (Float(x), Float(y)) => Some((*x, *y)),

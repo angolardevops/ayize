@@ -182,6 +182,8 @@ fn native_binary_matches_interpreter() {
         // `bytes` (AEP-0041 F4): o mesmo `.out` do interpretador, e um programa SEM stdlib, que tem na
         // mesma de ligar a ponte.
         include_str!("../../../conformance/67-bytes-nativo.az"),
+        // ordem entre strings (AEP-0061 §3).
+        "fn ordenada(xs: [string]) -> bool {\n  let mut ok = true\n  for i in 1..xs.len() { if !(xs[i - 1] <= xs[i]) { ok = false } }\n  return ok\n}\nfn main() {\n  let a = \"a\"\n  print(a < \"b\")\n  print(a > \"b\")\n  print(a <= a + \"\")\n  print(\"\" >= a)\n  print(\"ana\" < \"anabela\")\n  print(\"Z\" < \"a\")\n  print(\"z\" < \"é\")\n  print(\"€\" < \"🙂\")\n  print(\"10\" < \"9\")\n  print(ordenada([\"\", \"10\", \"9\", \"Zé\", \"ana\", \"é\", \"🙂\"]))\n  print(ordenada([\"b\", \"a\"]))\n  let m = [\"b\", 1, \"a\"]\n  print(m[2] < m[0])\n}\n",
         // temporários vivos através dos blocos abertos a meio de uma expressão (ver o `.az`).
         include_str!("../../../conformance/68-temporarios-entre-blocos.az"),
         "fn main() { let b = b\"ab\\xff\"  print(b)  print(b[1..3] == b\"b\\xff\") }\n",

@@ -149,6 +149,9 @@ tensor        @           (multiplicação de matrizes — ver Tensores)
 propagação    ?           (sufixo, em Result — ver Erros)
 ```
 
+Duas strings comparam-se com `<`, `<=`, `>` e `>=` por ponto de código, a mesma ordem do `sort`: `"Z" < "a"` e
+`"z" < "é"` são verdade. Não depende da língua.
+
 `&&` e `||` **curto-circuitam**, como em qualquer linguagem mainstream: o lado
 direito só é avaliado quando o esquerdo não decide o resultado.
 
