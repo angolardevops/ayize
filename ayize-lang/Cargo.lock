@@ -325,6 +325,7 @@ dependencies = [
  "ayize-parser",
  "ayize-sema",
  "ayize-stdlib",
+ "ayize-target",
  "clap",
  "rustyline",
 ]
@@ -338,6 +339,7 @@ dependencies = [
  "ayize-parser",
  "ayize-rt",
  "ayize-rt-std",
+ "ayize-target",
  "ayize-typeck",
  "inkwell",
 ]
@@ -357,6 +359,7 @@ dependencies = [
 name = "ayize-ffi"
 version = "0.43.0"
 dependencies = [
+ "ayize-target",
  "libc",
 ]
 
@@ -447,11 +450,17 @@ version = "0.43.0"
 dependencies = [
  "arrow",
  "ayize-hal",
+ "ayize-target",
  "bytes",
  "parquet",
+ "ring",
  "rustls",
  "rustls-native-certs",
 ]
+
+[[package]]
+name = "ayize-target"
+version = "0.43.0"
 
 [[package]]
 name = "ayize-typeck"
