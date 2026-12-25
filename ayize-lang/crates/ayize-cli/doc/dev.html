@@ -431,13 +431,15 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 </p>
 <p>
   <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029 F2,
-  opt-in com <code>AYIZE_SCHED=green</code>). Cada tarefa <code>spawn</code> é uma corrotina
+  opt-in com <code>AYIZE_SCHED=green</code>). Cada tarefa, incluindo a <code>main</code>, é uma corrotina
   (crate <code>corosensei</code>) com stack própria, em vez de uma OS-thread. O token, o
   <code>pick_next</code> e o detector de deadlock são os mesmos: só muda quem espera. Em
   <code>Scheduler::park</code>, uma corrotina não dorme no <code>Condvar</code>; suspende-se e
   volta ao seu <em>driver</em> (uma OS-thread), que retoma logo a corrotina que tem o token.
-  Passar o token entre duas tarefas fica assim sem syscall. A <code>main</code> continua presa à
-  sua thread, e passar-lhe o token ainda custa um acordar do SO. Uma corrotina que entra numa
+  Passar o token entre duas tarefas fica assim sem syscall. A thread do programa não corre tarefas:
+  <code>green::run_main</code> espera nela que a <code>main</code> termine, para o programa acabar logo,
+  mesmo com outra tarefa presa num <code>sleep</code>. Depois de um <code>shutdown</code> os drivers saem,
+  e é essa thread que retoma a <code>main</code>, para ela devolver o erro. Uma corrotina que entra numa
   espera externa (<code>sleep</code>, I/O) fica com o driver; <code>wake_driver_for_current</code>
   acorda ou cria outro driver para quem recebeu o token. O ponteiro do <code>Yielder</code> viaja
   no <code>TaskCtx</code>, e <code>task_ctx::current()</code> é <code>#[inline(never)]</code>. Uma
@@ -587,19 +589,15 @@ enum Wait {
 }
 
 impl Scheduler {
-    /// Corre `main` como tarefa 0 NA thread atual.
-    /// As filhas correm em OS-threads separadas mas coordenadas.
+    /// Corre `main` como tarefa 0. Quando ela termina, as outras tarefas são abandonadas.
     pub fn run&lt;F, R&gt;(main: F) -&gt; Result&lt;R, String&gt;
     where F: FnOnce(Ctx) -&gt; R {
         let sched = Arc::new(Scheduler { /* … */ });
-        let r = main(Ctx { sched: sched.clone(), id: 0 });
-        sched.finish(0);
-        // join todas as filhas em vagas
-        loop {
-            let hs = std::mem::take(&amp;mut *sched.handles.lock().unwrap());
-            if hs.is_empty() { break; }
-            for h in hs { let _ = h.join(); }
-        }
+        let r = match backend {
+            Backend::Green =&gt; green::run_main(&amp;sched, main)?,          // numa corrotina
+            Backend::Threads =&gt; main(Ctx { sched: sched.clone(), id: 0 }), // na thread atual
+        };
+        sched.lock().shut_down();
         Ok(r)
     }
 

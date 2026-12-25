@@ -5,6 +5,11 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Runtime — a `main` como corrotina (AEP-0029)
+
+- Com `AYIZE_SCHED=green`, a `main` também é uma corrotina: trocar mensagens entre ela e uma tarefa deixa de
+  acordar uma thread do sistema (100 000 mensagens sem buffer: 494 → 55 ms de CPU).
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),

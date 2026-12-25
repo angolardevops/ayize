@@ -85,7 +85,7 @@ pub(crate) struct TaskCtx {
     /// `spawn` começa com o caminho de quem a criou.
     pub(crate) test_path: RefCell<Vec<String>>,
     /// Endereço do `Yielder` da corrotina desta tarefa (backend `green`, AEP-0029 F2);
-    /// `0` se a tarefa não for uma corrotina (`main`, ou o backend `threads`).
+    /// `0` no backend `threads`.
     pub(crate) yielder: Cell<usize>,
     /// Depurador (`ayize debug`): a pilha desta tarefa, o ficheiro em carregamento, os
     /// corpos que o env dela registou, e se o cliente está a avaliar uma expressão.
