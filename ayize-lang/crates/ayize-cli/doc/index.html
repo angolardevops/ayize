@@ -4442,10 +4442,10 @@ aceita-o.</p>
 
 test.describe("add", fn() {
     test.it("zeros", fn() { test.expect(0 + 0).to_equal(0) })
-    test.it("muitos", fn() { test.expect(1 + 1).to_equal(2) }, tags: ["slow"])
+    test.it("many", fn() { test.expect(1 + 1).to_equal(2) }, tags: ["slow"])
 }, tags: ["math"])</code></pre>
 <pre class="out"><code class="text">  ✓      zeros
-  ✓      muitos
+  ✓      many
 
 2 test(s): 2 passed</code></pre>
 <p>Com <code>--tag slow</code> só corre o segundo. <code>--filter</code> e <code>--tag</code> podem
@@ -4456,8 +4456,8 @@ um erro. As partes do <code>--shard</code> não se sobrepõem, e juntas são tod
 testes correm um a um, e o relatório sai sempre pela ordem dos ficheiros. Se um teste usa algo que outro
 ficheiro também usa, como uma porta, marca-o com <code>@serial</code>: o ficheiro dele corre sozinho.</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>@serial
-fn test_porta() { assert(true, "mais nenhum ficheiro corre agora") }</code></pre>
-<pre class="out"><code class="text">✓      test_porta
+fn test_port() { assert(true, "no other file runs now") }</code></pre>
+<pre class="out"><code class="text">✓      test_port
 
 1 test(s): 1 passed</code></pre>
 <h2 id="test-limites">Limites, repetições e <code>--watch</code></h2>
