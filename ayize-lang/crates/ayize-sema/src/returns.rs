@@ -1,7 +1,7 @@
 //! Verificação de que todos os caminhos de uma função retornam.
 
 use crate::diag::Diagnostic;
-use ayize_parser::ast::{Block, Function, Stmt};
+use ayize_parser::ast::{Block, Function, Stmt, Type};
 
 /// Será que ESTE bloco garante um `return` em todos os caminhos?
 pub fn always_returns(block: &Block) -> bool {
@@ -50,7 +50,9 @@ fn has_break(block: &Block) -> bool {
 /// Se a função declara um tipo de retorno, todos os caminhos têm de retornar.
 /// O E0317 aponta ao NOME da função (o contrato quebrado está na assinatura).
 pub fn check_function(f: &Function) -> Option<Diagnostic> {
-    if f.ret.is_some() && !always_returns(&f.body) {
+    // `-> ()` diz que não há valor: chegar ao fim do corpo é o normal.
+    let unit = matches!(&f.ret, Some(Type::Tuple(ts)) if ts.is_empty());
+    if f.ret.is_some() && !unit && !always_returns(&f.body) {
         Some(Diagnostic::error_span(
             "E0317",
             format!("function `{}` may finish without returning a value", f.name),
@@ -75,5 +77,12 @@ mod tests {
         assert_eq!(d.code, "E0317");
         let (s, e) = (d.span_start.unwrap(), d.span_end.unwrap());
         assert_eq!(&src[s..e], "f");
+    }
+
+    #[test]
+    fn retorno_vazio_dispensa_o_return() {
+        let toks = ayize_lexer::tokenize("fn f() -> () { print(1) }").unwrap();
+        let prog = Parser::new(toks).parse_program().unwrap();
+        assert!(check_function(&prog.functions[0]).is_none());
     }
 }

@@ -93,16 +93,18 @@
     "description": "Treina um modelo — construto nativo da linguagem"
   },
 
-  "finetune (AI-native)": {
+  "finetune (train com from e LoRA)": {
     "prefix": "finetune",
     "body": [
-      "let ${1:result} = finetune ${2:model} {",
-      "\tdata: ${3:ds},",
-      "\tepochs: ${4:3},",
-      "\tlr: ${5:2e-4}",
+      "let ${1:result} = train ${2:model} {",
+      "\tfrom: ${3:base},",
+      "\tmethod: gpt.lora(rank: ${4:8}),",
+      "\tdata: ${5:pares},",
+      "\tepochs: ${6:3},",
+      "\tlr: ${7:2e-4}",
       "}"
     ],
-    "description": "Ajusta finamente um modelo pré-treinado"
+    "description": "Ajuste fino com LoRA, a partir dos pesos de outro modelo"
   },
 
   "infer (AI-native)": {

@@ -46,6 +46,7 @@ execução.
 | `E0560` | o tipo não satisfaz um contrato: falta um método | implementa o método em falta |
 | `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
 | `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
+| `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
 
 Exemplo (`E0317`):
 
@@ -289,7 +290,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0523` | `?` num valor que não é `Result` | devolve sempre `Result` |
 | `E0524` | um `Err` propagou para fora do programa | trata o `Err` no topo (`match`/`unwrap_or`) |
 | `E0530` | valor não é chamável (não é função) | chama apenas funções |
-| `E0581` | nº de argumentos errado numa função, argumentos que um método embutido não usa, ou um nome dado duas vezes (numa chamada ou num bloco `train`) | passa o nº certo, cada nome uma vez |
+| `E0581` | nº de argumentos errado numa função, argumentos que um método embutido não usa, um nome dado duas vezes (numa chamada ou num bloco `train`), ou uma chave que o `train` não tem | passa o nº certo, cada nome uma vez |
 
 Structs, mapas, métodos e módulos:
 
@@ -385,6 +386,7 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0027` | `nil` atribuído a uma variável `let mut` de tipo conhecido não-opcional (`let mut a = 1` e depois `a = nil`). Só um `?T` (ou `dyn`) deve guardar `nil` (GAP R11, AEP-0039 F3); aviso na edição 2026, erro na seguinte | declara `let mut a: ?int = 1`, ou usa outro valor |
 | `W0028` | uma forma que devolve uma **lista** de bytes, com par no tipo `bytes` (AEP-0041 F3): `s.bytes()`, `bytes(s)`, `io.read_bytes(p)`. Só avisa quando é certo: `x.bytes()` exige que `x` seja um literal ou um nome de tipo `string` conhecido e nunca reatribuído (`QTensor.bytes()` é outro método). `conn.recv` e `r["bytes"]` têm par mas não avisam, porque o tipo do receptor não se conhece. Aviso na edição 2026, erro numa seguinte | `ayize fix` reescreve as duas primeiras; `io.read_bytes` passa à mão para `bytes.read`. |
 | `W0029` | instruções fora de `fn main()` num ficheiro que a tem: só o `main` corre, e elas são ignoradas. Um aviso por ficheiro, na primeira. Uma chamada solta a `main()` também conta: o `main` já corre sozinho | passa-as para dentro de `fn main()`, ou tira o `fn main()` para o ficheiro correr como script |
+| `W0030` | **`finetune` deprecado**: `finetune m { ... }` é a grafia antiga de `train m { ... }`, com as mesmas chaves e o mesmo resultado (AEP-0053); sai da linguagem na edição seguinte | `ayize fix <ficheiro>` troca a palavra |
 | `W0025` | `match` sobre um enum de tipo conhecido sem cobrir todas as variantes, nem `_` nem uma ligação; a mensagem lista as que faltam (um braço com payload refutável, `Circulo(0)`, cobre só em parte). O programa corre enquanto essas variantes não chegarem ao `match` (aí é `E0547`); aviso na edição 2026, erro na seguinte (AEP-0038, AEP-0039 F2) | acrescenta os braços em falta, ou `_ =>` |
 | `W0024` | um `let mut` com tipo conhecido (propagado do valor, AEP-0039 F1, ou anotado) é reatribuído com um valor de **outro** tipo conhecido (`let mut x = 0` e depois `x = "s"`). `int` ↔ `float` não conta (o runtime alarga). Depois do aviso a variável é `dyn`. É aviso na edição 2026; passa a erro na edição seguinte (AEP-0038) | usa uma ligação nova (`let s = "s"`), ou declara `let mut x: dyn = 0` se a mudança de tipo é de propósito |
 | `W0021` | **`type` de registo deprecado** — um `type N { campos … métodos }` (com campos e/ou métodos inline). O `struct`+`impl` atingiu paridade total (contratos, proxy estático, JIT/AOT, LSP); **em v0.5 o `type` de registo passa a erro** | `ayize fix <ficheiro>` reescreve `type` em `struct N { campos }` + `impl N { métodos }` (+ um `impl C for N {}` por contrato) automaticamente |
