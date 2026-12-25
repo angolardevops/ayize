@@ -12,11 +12,12 @@ fn dyn_at(t, i) { return t[i] }
 fn dyn_set(t) { t[\"x\"] = 1  return t }
 fn dyn_filter(t, m) { return t.filter(m) }";
 
-/// Corre `expr` sobre uma tabela com texto, inteiros e um nulo, e devolve a saída de erro.
+/// Corre `expr` sobre uma tabela com texto, inteiros e um nulo, e devolve a saída de erro. O `df` chega
+/// por um parâmetro sem anotação: sabendo o tipo, o `check` recusava vários destes casos antes de correr.
 fn error_of(name: &str, expr: &str) -> String {
     let path = std::env::temp_dir().join(format!("ayize_frame_{}_{name}.az", std::process::id()));
     let src = format!(
-        "import data\n{DYN}\nfn main() {{\n  let df = data.from_csv(\"loja,qtd\\nA,3\\nB,\\n\")\n  let r = {expr}\n  print(df.nrows(), r)\n}}\n"
+        "import data\n{DYN}\nfn main() {{\n  let df = data.from_csv(\"loja,qtd\\nA,3\\nB,\\n\")\n  print(probe(df))\n}}\nfn probe(df) {{\n  return {expr}\n}}\n"
     );
     std::fs::write(&path, src).expect("write");
     let out = Command::new(env!("CARGO_BIN_EXE_ayize")).arg("run").arg(&path).output().expect("run");
@@ -45,7 +46,7 @@ fn operacoes_que_falhavam_em_silencio_sao_erros() {
         ("data.from_rows([{\"a\": [1]}])", "[E0531] from_rows: row 0, column `a`: expected a scalar"),
         ("df.fill_null(\"?\")", "[E0531] fill_null: column `qtd` is int, and cannot be filled with string `?`"),
         ("df.rename(\"qtd\", \"loja\")", "[E0534] rename: the frame already has a column `loja`"),
-        ("df.sort(\"qtd\", desk: true)", "[E0581] `sort` has no parameter `desk`"),
+        ("df.sort(\"qtd\", desk: true)", "[E0581] `Frame.sort` has no parameter `desk`"),
         ("df.lazy().filter(df.lazy()[\"loja\"] > 1).collect()", "[E0531] `>`: row 0 compares string `A` with int `1`"),
         ("df.lazy().filter(df.lazy()[\"qtdd\"] > 1).collect()", "[E0553] no column `qtdd` in frame\n  hint: did you mean `qtd`?"),
         ("df[\"qtd\"] * 9223372036854775807", "[E0521] integer overflow in row 0"),

@@ -4533,7 +4533,11 @@ fn main() {
     let vendas = df.with_column("total", df["qtd"] * df["preco"])
     print(vendas.filter((vendas["qtd"] &gt; 2) &amp; (vendas["loja"] == "A")))
 }</code></pre>
-<pre class="out"><code class="text"></code></pre>
+<pre class="out"><code class="text">loja    qtd  preco  total
+string  int  float  float
+A         3    1.5    4.5
+A         8    0.5    4.0
+[2 rows × 4 columns]</code></pre>
 <table>
   <tr><th>Operador</th><th>Dá</th></tr>
   <tr><td><code>+ - *</code> e <code>-c</code></td><td><code>int</code> entre dois <code>int</code> (com <code>E0521</code> se transbordar), senão <code>float</code>; texto ou bool é <code>E0531</code></td></tr>
@@ -4549,7 +4553,13 @@ fn main() {
     let df = data.from_csv("loja,qtd\nA,3\n")
     print(df.filter(df["qtd"] &gt; 2 &amp;&amp; df["loja"] == "A"))
 }</code></pre>
-<pre class="out"><code class="text"></code></pre>
+<pre class="out"><code class="text">  File "exemplo.az", line 5
+        print(df.filter(df["qtd"] &gt; 2 &amp;&amp; df["loja"] == "A"))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0510] error: invalid operation `&amp;&amp;` between Column and Column
+  hint: use `&amp;` to combine columns, with each comparison in parentheses
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <h3 id="data-lazy"><code>Lazy</code>: o mesmo código, adiado</h3>
 <p><code>df.lazy()</code> guarda os passos e só os executa no <code>collect()</code>. <code>lz["qtd"]</code> é uma
 <code>LazyColumn</code>: tem os mesmos operadores e métodos de limpeza da <code>Column</code>, e lê a tabela tal como
@@ -4566,7 +4576,11 @@ fn main() {
         .collect()
     print(caras)
 }</code></pre>
-<pre class="out"><code class="text"></code></pre>
+<pre class="out"><code class="text">loja    qtd  preco  total
+string  int  float  float
+B         6    2.0   12.0
+A         3    1.5    4.5
+[2 rows × 4 columns]</code></pre>
 <h3 id="data-metodos-de-column">Métodos de <code>Column</code></h3>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
@@ -4609,7 +4623,7 @@ fn main() {
 <pre class="out"><code class="text">Traceback (most recent call last):
   File "exemplo.az", line 5, in main
         print(df["qtdd"].sum())
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        ^^^^^^^^^^^^^^^^^^^^^^^
 [E0553] no column `qtdd` in frame
   hint: did you mean `qtd`?</code></pre>
 <pre><code>import data

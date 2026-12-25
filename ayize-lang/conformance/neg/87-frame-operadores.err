@@ -1,0 +1,10 @@
+[E0510] error: invalid operation `&&` between Column and Column
+  hint: use `&` to combine columns, with each comparison in parentheses
+[E0510] error: invalid operation `&` between int and Column
+  hint: put each comparison in parentheses: (a > 1) & (b == 2)
+[E0503] error: Frame is indexed by string, but the index is int
+[E0542] error: Column has no method `gt`
+[E0510] error: invalid operation `%` between Column and int
+[E0510] error: invalid operation `+` between Column and list<int>
+[E0510] error: argument 1 of `Lazy.filter` expects LazyColumn, found Column
+[E0510] error: type mismatch: expected int, found Column

@@ -681,6 +681,17 @@ fn native_stops_at_the_error_point() {
             "fn main() {\n  let xs = [3, 1, 2]\n  print(\"antes\")\n  print(xs.sort_by(fn(x) => x == 1))\n}\n",
             "E0546",
         ),
+        // sem o tipo de `x`, o nativo esperava um `bool`: uma coluna é um erro, e não `false` (AEP-0072).
+        (
+            "coluna_dyn_ordem",
+            "import data\nfn f(x, n) { return x > n }\nfn main() {\n  let c = data.column([1, 9])\n  print(\"antes\")\n  print(f(c, 5))\n}\n",
+            "E0510",
+        ),
+        (
+            "coluna_dyn_igual",
+            "import data\nfn f(x, n) { return x != n }\nfn main() {\n  let c = data.column([1, 9])\n  print(\"antes\")\n  print(f(c, 5))\n}\n",
+            "E0510",
+        ),
         // chamar o que não é uma função saltava para o endereço 0 (SIGSEGV).
         (
             "chama_int",

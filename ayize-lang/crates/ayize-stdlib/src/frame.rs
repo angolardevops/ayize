@@ -1124,7 +1124,7 @@ impl Frame {
     }
 
     /// Como `with_column`, mas com uma DICA de dtype (ex.: vinda de `cast("float")`
-    /// ou de `frame.col()`). A resolução do dtype persistido é:
+    /// ou de `df["coluna"]`). A resolução do dtype persistido é:
     ///   1. a dica explícita (o utilizador declarou a intenção — `cast` carimba-a);
     ///   2. senão, se ESTÁ a substituir uma coluna existente e o conteúdo novo
     ///      infere `Null` (dados todos vazios), PRESERVA o dtype anterior — sem isto,

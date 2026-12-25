@@ -1,0 +1,16 @@
+// O `check` conhece os operadores entre colunas (AEP-0072), e diz como corrigir.
+import data
+
+fn main() {
+    let df = data.from_csv("a,b\n1,x\n")
+    let lz = df.lazy()
+    print(df.filter(df["a"] > 1 && df["b"] == "x"))
+    print(df.filter(df["a"] > 1 & df["b"] == "x"))
+    print(df[0])
+    print(df["a"].gt(1))
+    print(df["a"] % 2)
+    print(df["a"] + [1])
+    print(lz.filter(df["a"] > 1).collect())
+    let x: int = df["a"] + 1
+    print(x)
+}
