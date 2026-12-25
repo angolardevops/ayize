@@ -5,6 +5,9 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+const EXE: &str = std::env::consts::EXE_SUFFIX;
+const BIN: &str = if cfg!(windows) { "bin.exe" } else { "bin" };
+
 /// O binário `ayize` compilado por este crate (injectado pelo Cargo nos testes).
 fn ayize_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_ayize"))
@@ -38,8 +41,8 @@ fn build_produz_binario_self_contained() {
     // move o binário para fora e APAGA a árvore de fontes. Não se copia: enquanto este processo tivesse a
     // cópia aberta para escrita, um programa lançado por outro teste herdava-a, e o Linux recusava
     // executá-la ("Text file busy").
-    let bin = work.join("hello-bin");
-    std::fs::rename(proj.join("build").join("hello"), &bin).unwrap();
+    let bin = work.join(format!("hello-bin{EXE}"));
+    std::fs::rename(proj.join("build").join(format!("hello{EXE}")), &bin).unwrap();
     std::fs::remove_dir_all(&proj).unwrap();
 
     // corre o binário standalone — sem fontes presentes.
@@ -74,14 +77,14 @@ impl Bundle {
         let built = ayize("build");
         assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
         // Mover, não copiar: ver `build_produz_binario_self_contained`.
-        std::fs::rename(app.join("build/app"), work.join("bin")).unwrap();
+        std::fs::rename(app.join(format!("build/app{EXE}")), work.join(BIN)).unwrap();
         std::fs::remove_dir_all(work.join("src")).unwrap();
         Bundle { work, expected: (ran.status.code(), String::from_utf8_lossy(&ran.stdout).into_owned()) }
     }
 
     /// (código de saída, stdout, stderr); os dois primeiros têm de ser os do `ayize run`.
     fn run(&self) -> (Option<i32>, String, String) {
-        let o = Command::new(self.work.join("bin"))
+        let o = Command::new(self.work.join(BIN))
             .current_dir(&self.work)
             .env("TMPDIR", self.work.join("tmp"))
             .env("TMP", self.work.join("tmp"))
@@ -153,10 +156,9 @@ fn o_ficheiro_ao_lado_ganha_a_dependencia() {
     assert_eq!(b.run().1.trim(), "local");
 }
 
-/// Um `os.exit` não volta à `main`: a pasta temporária tem de desaparecer na mesma. E a entry pode ter
-/// qualquer nome, com um `main.az` ao lado.
+/// A entry pode ter qualquer nome, com um `main.az` ao lado, e o código do `os.exit` chega cá fora.
 #[test]
-fn o_exit_apaga_a_pasta_temporaria() {
+fn a_entry_e_o_codigo_de_saida() {
     let manifest = app("").replace("src/main.az", "src/start.az");
     let b = Bundle::build(
         "exit",
@@ -169,7 +171,94 @@ fn o_exit_apaga_a_pasta_temporaria() {
     );
     let (code, out, err) = b.run();
     assert_eq!((code, out.trim()), (Some(3), "beside"), "{err}");
-    assert_eq!(b.left_behind(), 0);
+}
+
+/// Corre onde não se pode escrever (um contentor `scratch` ou só de leitura): sem pasta temporária, e sem
+/// ligar ao `AYIZE_MODULE_PATH` nem aos módulos da pasta de quem o corre. Os erros dizem o ficheiro.
+#[test]
+fn corre_sem_pasta_temporaria() {
+    let b = Bundle::build(
+        "sem-tmp",
+        &[
+            ("app/Ayize.toml", &app("two = { path = \"../two\" }\n")),
+            ("app/src/main.az", "import two\nfn main() {\n  print(two.word())\n  let xs = [1]\n  print(xs[5])\n}\n"),
+            ("two/Ayize.toml", &library("two", "")),
+            ("two/src/two.az", "fn word() { return \"embedded\" }\n"),
+        ],
+    );
+    std::fs::create_dir_all(b.work.join("ayize_modules")).unwrap();
+    std::fs::write(b.work.join("ayize_modules/two.az"), "fn word() { return \"outside\" }\n").unwrap();
+    let o = Command::new(b.work.join(BIN))
+        .current_dir(&b.work)
+        .env("TMPDIR", "/does-not-exist")
+        .env("TMP", "/does-not-exist")
+        .env("AYIZE_MODULE_PATH", format!("two={}", b.work.join("ayize_modules/two.az").display()))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "embedded", "{err}");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err.contains("<bundle>") && err.contains("main.az"), "{err}");
+}
+
+/// Um `.az` que não é UTF-8 e que ninguém importa não impede o programa de correr, como no `ayize run`.
+/// Importado, é um erro que diz o ficheiro.
+#[test]
+fn ficheiro_que_nao_e_utf8() {
+    let work = std::env::temp_dir().join(format!("ayize-latin1-e2e-{}", std::process::id()));
+    let run = |main: &str| {
+        std::fs::create_dir_all(work.join("src")).unwrap();
+        std::fs::write(work.join("Ayize.toml"), app("")).unwrap();
+        std::fs::write(work.join("src/main.az"), main).unwrap();
+        std::fs::write(work.join("src/antigo.az"), b"// ol\xe1\nfn f() { return 1 }\n").unwrap();
+        let o = Command::new(ayize_bin()).arg("build").current_dir(&work).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        Command::new(work.join(format!("build/app{EXE}"))).output().unwrap()
+    };
+    let o = run("fn main() { print(\"ok\") }\n");
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "ok", "{}", String::from_utf8_lossy(&o.stderr));
+    let o = run("import antigo\nfn main() { print(antigo.f()) }\n");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("antigo.az") && err.contains("valid UTF-8"), "{err}");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Em macOS, o executável passa na verificação estrita do `codesign` e pode voltar a ser assinado, o que
+/// a notarização exige. Reconstruir por cima do que já correu também funciona.
+#[cfg(target_os = "macos")]
+#[test]
+fn o_executavel_de_macos_pode_ser_assinado() {
+    let manifest = app("");
+    let b = Bundle::build("codesign", &[("app/Ayize.toml", &manifest), ("app/src/main.az", "fn main() { print(\"ok\") }\n")]);
+    let codesign = |args: &[&str]| Command::new("codesign").args(args).arg(b.work.join(BIN)).output().unwrap();
+    for args in [&["-v", "--strict"][..], &["-f", "-s", "-"], &["-v", "--strict"]] {
+        let o = codesign(args);
+        assert!(o.status.success(), "codesign {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(b.run().1.trim(), "ok");
+    }
+}
+
+/// O `--target` diz o que falta: o alvo não existe, ou não está instalado, ou ainda não se junta ao AOT.
+#[test]
+fn erros_do_target() {
+    let work = std::env::temp_dir().join(format!("ayize-target-e2e-{}", std::process::id()));
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("Ayize.toml"), app("")).unwrap();
+    std::fs::write(work.join("src/main.az"), "fn main() { print(1) }\n").unwrap();
+    std::fs::write(work.join("fake.aytc"), "not a package").unwrap();
+    let fails = |args: &[&str], want: &str| {
+        let o = Command::new(ayize_bin()).args(args).current_dir(&work).env("AYIZE_HOME", work.join("home")).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains(want), "{args:?}: {err}");
+    };
+    fails(&["build", "--target", "amiga"], "unknown target `amiga` (supported: linux-x64,");
+    fails(&["build", "--target", "linux-arm64"], "fix: ayize toolchain add linux-arm64");
+    fails(&["build", "--all-targets"], "no targets are installed");
+    fails(&["build", "--native", "--target", "linux-x64"], "`--native` only builds for this machine");
+    fails(&["toolchain", "add", "--file", "fake.aytc"], "not an ayize runtime package");
+    fails(&["toolchain", "remove", "linux-x64"], "linux-x64 is not installed");
+    assert!(!work.join("home").exists(), "uma recusa não deixa nada");
+    let _ = std::fs::remove_dir_all(&work);
 }
 
 /// O mesmo projecto dá o mesmo executável, byte a byte.
@@ -182,5 +271,5 @@ fn o_build_e_reprodutivel() {
     let a = Bundle::build("repro-a", &all);
     all[2..].reverse();
     let b = Bundle::build("repro-b", &all);
-    assert!(std::fs::read(a.work.join("bin")).unwrap() == std::fs::read(b.work.join("bin")).unwrap());
+    assert!(std::fs::read(a.work.join(BIN)).unwrap() == std::fs::read(b.work.join(BIN)).unwrap());
 }
