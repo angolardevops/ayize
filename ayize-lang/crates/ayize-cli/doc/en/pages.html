@@ -856,7 +856,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#errors">Errors as values</a> · <a href="#erros-explicados">Errors explained</a></p>
 </section>
 
-<section class="page" id="a-tarefas" data-src="a319e55fbae9751c">
+<section class="page" id="a-tarefas" data-src="de03788eb2520fc4">
 <p class="eyebrow">Learn · lesson 10</p>
 <h1>Several things at once</h1>
 <p class="lead">Start tasks, wait for them and pass values between them.</p>
@@ -866,7 +866,7 @@
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 <p><code>wait</code> waits for the end and returns a <code>Result</code>, because the task may have failed. Both waits happen at the same time: the program takes as long as one parcel, not two.</p>
-<p><code>spawn</code> always takes a call to a named function, defined outside other functions.</p>
+<p><code>spawn</code> always takes a call to a named function, defined outside other functions. It can come from a module of yours: <code>spawn shop.parcel("mango")</code>.</p>
 <h2 id="a-tarefas-conversar-por-um-canal">Talking through a channel</h2>
 <p>When a task produces many values, it sends them through a <strong>channel</strong>. <code>c &lt;- v</code> sends and <code>&lt;- c</code> receives:</p>
 <pre data-n="3"></pre>
@@ -1248,7 +1248,7 @@
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="conc" data-src="7fb7cb5ee8c422c0">
+<section class="page" id="conc" data-src="dd9e0b3c240dee94">
 <p class="eyebrow">Language</p>
 <h1>Concurrency</h1>
 <p class="lead">Lightweight tasks that communicate through channels, as in Go. By default, the order is always the same.</p>
@@ -1256,7 +1256,7 @@
 <p>Ayize has <strong>CSP</strong> concurrency (in the style of Go) with a <strong>cooperative and deterministic</strong> scheduler. What travels through channels is <strong>data</strong>, not shared memory: <em>"share by communicating"</em>. By default one task runs at a time; tasks can also run <a href="#procs">on several cores</a>.</p>
 <ul>
 <li><code>chan()</code> / <code>chan(n)</code>: creates a channel (optionally with a buffer).</li>
-<li><code>spawn f(args)</code>: runs <code>f</code> in a concurrent task. Stored in a variable, it gives a <code>Task</code> that lets you <a href="#spawn-task">wait for the result</a>.</li>
+<li><code>spawn f(args)</code>: runs <code>f</code> in a concurrent task. Stored in a variable, it gives a <code>Task</code> that lets you <a href="#spawn-task">wait for the result</a>. <code>f</code> is a top-level function of the file, or of an imported <code>.az</code> module: <code>spawn m.f(args)</code>.</li>
 <li><code>c &lt;- v</code> sends; <code>&lt;- c</code> receives; <code>close(c)</code> closes (closing twice is <code>E0565</code>, like the panic in Go).</li>
 <li><code>for v in c</code>: iterates over the channel as a stream, until it is closed.</li>
 </ul>
@@ -1269,7 +1269,7 @@
 <h2 id="task-scope">A group of tasks that ends together</h2>
 <p><code>task.scope(fn(s) { … })</code> only returns when every task created with <code>s.spawn(f, x)</code> has finished. The first one to fail tells the others and the block itself to stop, and the scope returns that error. With <code>timeout: secs</code>, reaching the deadline does the same:</p>
 <pre data-n="3"></pre>
-<p>If nothing fails, the result is that of the block: <code>Ok(value)</code>, or the <code>Result</code> it returns. A runtime error in the block itself rises as an error, after the tasks finish. Only the first error is returned; those of the other tasks are lost. <code>s.spawn</code> only accepts top-level functions of the main program: to run one from another module, call it from inside a function of yours.</p>
+<p>If nothing fails, the result is that of the block: <code>Ok(value)</code>, or the <code>Result</code> it returns. A runtime error in the block itself rises as an error, after the tasks finish. Only the first error is returned; those of the other tasks are lost. <code>s.spawn</code> accepts the same functions as <code>spawn</code>, including those of an imported module: <code>s.spawn(m.f, x)</code>.</p>
 <h2 id="task-cancel">Stopping a task</h2>
 <p><code>t.cancel()</code> asks a task to stop, and its <code>t.wait()</code> gives an <code>Err</code> with <code>E0586</code>. It is a request: the task receives an error the next time it uses a channel, a <code>select</code>, a <code>wait</code>, a <code>queue</code> or a <code>time.sleep</code>, even if it is already stopped there, and its <code>defer</code> blocks run. A loop that does none of this also stops. In a <code>defer</code>, you can still use a channel as long as the operation does not wait. What does <strong>not</strong> stop halfway is the rest of the I/O (network, files, <code>os.exec</code>) and a long native computation: the task only stops once they finish, and the scope waits for it. On the network, give the operation a deadline with a <a href="#context"><code>Context</code></a>.</p>
 <h2 id="task-guard">An error that does not end the task</h2>

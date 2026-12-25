@@ -2259,7 +2259,7 @@ print(b.wait()?)</code></pre>
 arrived: mango
 arrived: banana</code></pre>
 <p><code>wait</code> espera pelo fim e devolve um <code>Result</code>, porque a tarefa pode ter falhado. As duas esperas acontecem ao mesmo tempo: o programa demora o tempo de uma encomenda, não de duas.</p>
-<p><code>spawn</code> recebe sempre uma chamada a uma função com nome, definida fora de outras funções. Pode ser de um módulo teu: <code>spawn loja.encomenda("manga")</code>.</p>
+<p><code>spawn</code> recebe sempre uma chamada a uma função com nome, definida fora de outras funções. Pode ser de um módulo teu: <code>spawn shop.parcel("mango")</code>.</p>
 <h2 id="a-tarefas-conversar-por-um-canal">Conversar por um canal</h2>
 <p>Quando uma tarefa produz muitos valores, envia-os por um <strong>canal</strong>. <code>c &lt;- v</code> envia e <code>&lt;- c</code> recebe:</p>
 <pre data-file="channel.az" data-doc="corre"><code>fn harvest(c) {
