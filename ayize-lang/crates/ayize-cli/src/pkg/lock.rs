@@ -37,7 +37,7 @@ pub struct LockedDep {
 }
 
 /// O lockfile completo.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lockfile {
     /// O hash dos pedidos dos manifestos (`resolve::requirements`). Se não bater com os manifestos
     /// de agora, o lock já não os descreve e resolve-se de novo. `None`: lock `version = 1`.
