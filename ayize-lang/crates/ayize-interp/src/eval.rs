@@ -66,22 +66,25 @@ fn current_span() -> ayize_lexer::Span {
 }
 
 /// O que o traceback mostra no lugar das funções que saíram pela cauda (AEP-0059).
-fn tail_note(n: u64) -> String {
-    format!("… {n} tail call{} not shown", if n == 1 { "" } else { "s" })
+fn tail_note(n: u32) -> String {
+    // O contador pára no máximo de um `u32`: com 64 bits, o frame crescia e cada chamada ficava mais lenta.
+    let at_least = if n == u32::MAX { "at least " } else { "" };
+    format!("… {at_least}{n} tail call{} not shown", if n == 1 { "" } else { "s" })
 }
 
 /// Fotografa a pilha de chamadas actual (do mais externo ao mais interno —
 /// "most recent call last") para anexar a um erro: `(função, linha, span)`.
 fn snapshot_trace() -> Vec<(String, u32, ayize_lexer::Span)> {
     task_ctx::with(|t| {
-        t.frames
-            .borrow()
-            .iter()
-            .flat_map(|(n, l, s, tails)| {
-                let hidden = (*tails > 0).then(|| (tail_note(*tails), 0, 0..0));
-                hidden.into_iter().chain([(n.to_string(), *l, s.clone())])
-            })
-            .collect()
+        let frames = t.frames.borrow();
+        let mut trace = Vec::with_capacity(frames.len());
+        for (n, l, s, tails) in frames.iter() {
+            if *tails > 0 {
+                trace.push((tail_note(*tails), 0, 0..0));
+            }
+            trace.push((n.to_string(), *l, s.clone()));
+        }
+        trace
     })
 }
 

@@ -495,8 +495,6 @@ struct Frame {
     d: u16,
     /// Onde começam os escopos dele em `Side::scopes`.
     scopes: usize,
-    /// Onde começam as verificações dele em `Side::checks`.
-    checks: usize,
 }
 
 /// O que os frames de uma entrada no motor têm além dos registos.
@@ -508,10 +506,9 @@ struct Side {
     /// Os `defer` que estão a correr.
     defers: Vec<Running>,
     /// Os retornos por verificar das funções que saíram pela cauda, da mais antiga para a mais recente: o
-    /// resultado de quem lhes tomou o lugar também tem de lhes servir (AEP-0059).
-    checks: Vec<std::sync::Arc<Sig>>,
-    /// Onde começam as do frame actual.
-    own_checks: usize,
+    /// resultado de quem lhes tomou o lugar também tem de lhes servir (AEP-0059). Com cada uma, quantos frames
+    /// há por baixo do dela: assim uma chamada normal não tem nada para guardar nem repor.
+    owed: Vec<(usize, std::sync::Arc<Sig>)>,
 }
 
 /// Os `defer` de um bloco, enquanto correm.
@@ -527,24 +524,40 @@ struct Running {
 
 impl Side {
     /// `f` dá o lugar a `g`: o que se verificava no retorno dela fica por verificar, se `g` não o verificar já.
-    fn owe(&mut self, f: &Closure, g: &Closure) {
+    fn owe(&mut self, depth: usize, f: &Closure, g: &Closure) {
         let Some((sig, ret)) = f.sig.as_ref().and_then(|s| Some((s, s.ret.as_ref()?))) else { return };
         if g.sig.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, sig) || s.ret.as_ref() == Some(ret)) {
             return;
         }
         // Uma só por função, e a ordem é a da última vez que cada uma correu: a memória não cresce com a cadeia.
         let same = |s: &std::sync::Arc<Sig>| std::sync::Arc::ptr_eq(s, sig) || s.fn_name == sig.fn_name && s.ret == sig.ret;
-        match self.checks[self.own_checks..].iter().position(same) {
-            Some(i) => self.checks[self.own_checks + i..].rotate_left(1),
-            None => self.checks.push(sig.clone()),
+        let own = self.owed.partition_point(|(d, _)| *d < depth);
+        match self.owed[own..].iter().position(|(_, s)| same(s)) {
+            Some(i) => self.owed[own + i..].rotate_left(1),
+            None => self.owed.push((depth, sig.clone())),
         }
     }
 
-    /// O frame actual acabou, e volta-se a um que tinha as verificações a partir de `checks`.
-    #[inline]
-    fn back_to(&mut self, checks: usize) {
-        self.checks.truncate(self.own_checks);
-        self.own_checks = checks;
+    /// Confere o valor que `f` devolve com os retornos que o frame dela deve, do mais recente para o mais antigo.
+    #[cold]
+    #[inline(never)]
+    fn settle(&mut self, depth: usize, f: &Closure, pc: usize, next: Next) -> EvalResult<Next> {
+        let Next::Return(v) = &next else { return Ok(next) };
+        for (_, sig) in self.owed.iter().rev().take_while(|(d, _)| *d == depth) {
+            if let Some(check) = sig.ret.as_ref().filter(|check| !check.accepts(v)) {
+                if let Some(c) = f.code.code.get() {
+                    set_place(c, pc);
+                }
+                return Err(eval::bad_ret(sig, check, v));
+            }
+        }
+        self.forget(depth);
+        Ok(next)
+    }
+
+    /// O frame com `depth` por baixo acabou.
+    fn forget(&mut self, depth: usize) {
+        self.owed.truncate(self.owed.partition_point(|(d, _)| *d < depth));
     }
 
     /// Fica só com `n` escopos, do de dentro para o de fora.
@@ -801,7 +814,7 @@ fn enter_tail(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize)
                 top.0 = f.name.clone();
             }
             (top.1, top.2) = (0, 0..0);
-            top.3 += 1;
+            top.3 = top.3.saturating_add(1);
         }
     });
     if crate::debug::enabled() && crate::conc::in_scheduler() {
@@ -834,38 +847,72 @@ fn take_all(r: &mut [Value]) -> Vec<Value> {
     r.iter_mut().map(take).collect()
 }
 
+/// A função que está a correr, e onde vai.
+struct At {
+    f: Rc<Closure>,
+    pc: usize,
+    base: usize,
+    scopes: usize,
+}
+
+/// Um erro acaba com as funções da pilha, uma a uma, até a uma que tenha o que fazer com ele. À parte do
+/// ciclo de [`exec`], que com isto lá dentro fica mais lento em cada chamada.
+#[cold]
+#[inline(never)]
+fn unwind(mut e: Control, at: &mut At, frames: &mut Vec<Frame>, regs: &mut Regs, side: &mut Side) -> EvalResult<Next> {
+    let mut end = regs.0.len();
+    loop {
+        let next = match recover(e, &at.f, &mut regs.0[at.base..], &mut at.pc, side, at.scopes) {
+            Ok(next) => side.settle(frames.len(), &at.f, at.pc, next),
+            Err(e) => Err(e),
+        };
+        e = match next {
+            Ok(next) => return Ok(next),
+            Err(same) => same,
+        };
+        // Esta função acabou: os `defer` de quem a chamou ainda podem ter de correr.
+        let Some(fr) = frames.pop() else { return Err(e) };
+        side.keep(at.scopes);
+        side.forget(frames.len() + 1);
+        // O que está por cima já foi limpo: limpá-lo em cada nível era quadrático.
+        clear(&mut regs.0[at.base..end]);
+        end = at.base;
+        pop_call();
+        *at = At { f: fr.f, pc: fr.pc, base: fr.base, scopes: fr.scopes };
+    }
+}
+
 fn exec(mut cur: Rc<Closure>, regs: &mut Regs) -> EvalResult<Value> {
     let mut frames: Vec<Frame> = Vec::new();
     let mut side = Side::default();
     let (mut base, mut pc, mut scopes) = (0usize, 0usize, 0usize);
+    macro_rules! unwind {
+        ($e:expr) => {{
+            let mut at = At { f: cur, pc, base, scopes };
+            let next = unwind($e, &mut at, &mut frames, regs, &mut side)?;
+            (cur, pc, base, scopes) = (at.f, at.pc, at.base, at.scopes);
+            next
+        }};
+    }
     loop {
         let next = match run_frame(&cur, regs, base, &mut pc, &mut side, scopes) {
-            Ok(next) => next,
-            Err(mut e) => loop {
-                match recover(e, &cur, &mut regs.0[base..], &mut pc, &mut side, scopes) {
-                    Ok(next) => break next,
-                    Err(same) => e = same,
-                }
-                // Esta função acabou: os `defer` de quem a chamou ainda podem ter de correr.
-                let Some(fr) = frames.pop() else { return Err(e) };
-                side.keep(scopes);
-                side.back_to(fr.checks);
-                clear(&mut regs.0[base..]);
-                pop_call();
-                (cur, base, pc, scopes) = (fr.f, fr.base, fr.pc, fr.scopes);
+            Ok(next) if side.owed.is_empty() => next,
+            Ok(next) => match side.settle(frames.len(), &cur, pc, next) {
+                Ok(next) => next,
+                Err(e) => unwind!(e),
             },
+            Err(e) => unwind!(e),
         };
         match next {
             Next::Goto => {}
             Next::Call { f, a, d } => {
-                frames.push(Frame { f: std::mem::replace(&mut cur, f), pc, base, d, scopes, checks: side.own_checks });
-                side.own_checks = side.checks.len();
+                frames.push(Frame { f: std::mem::replace(&mut cur, f), pc, base, d, scopes });
                 base += a;
                 pc = 0;
                 scopes = side.scopes.len();
             }
             Next::Tail { f, a, n } => {
-                side.owe(&cur, &f);
+                side.owe(frames.len(), &cur, &f);
                 side.keep(scopes);
                 // Os argumentos vão para o início do frame, que nunca está depois deles.
                 let r = &mut regs.0[base..];
@@ -881,7 +928,6 @@ fn exec(mut cur: Rc<Closure>, regs: &mut Regs) -> EvalResult<Value> {
             Next::Return(v) => {
                 side.keep(scopes);
                 let Some(fr) = frames.pop() else { return Ok(v) };
-                side.back_to(fr.checks);
                 pop_call();
                 (cur, base, pc, scopes) = (fr.f, fr.base, fr.pc, fr.scopes);
                 put(&mut regs.0[base + usize::from(fr.d)], v);
@@ -925,7 +971,7 @@ fn recover(e: Control, f: &Closure, r: &mut [Value], pc: &mut usize, side: &mut 
     match e {
         Control::Propagate(v) if !c.top => {
             let at = (*pc).max(1);
-            finish(f, c, at, r, side, Value::Result(false, Rc::new(v))).map(Next::Return)
+            finish(f, c, at, r, Value::Result(false, Rc::new(v))).map(Next::Return)
         }
         e => Err(e),
     }
@@ -1477,7 +1523,8 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Try { d, a } => match take(&mut r!(a)) {
                 Value::Result(true, v) => r!(d) = Rc::try_unwrap(v).unwrap_or_else(|v| (*v).clone()),
                 e @ Value::Result(false, _) => {
-                    let v = finish(f, c, pc, r, side, e)?;
+                    let v = finish(f, c, pc, r, e)?;
+                    *at = pc;
                     return Ok(Next::Return(v));
                 }
                 v => {
@@ -1653,11 +1700,13 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             }
             I::Ret { a } => {
                 let v = take(&mut r!(a));
-                let v = finish(f, c, pc, r, side, v)?;
+                let v = finish(f, c, pc, r, v)?;
+                *at = pc;
                 return Ok(Next::Return(v));
             }
             I::RetNil => {
-                let v = finish(f, c, pc, r, side, Value::Nil)?;
+                let v = finish(f, c, pc, r, Value::Nil)?;
+                *at = pc;
                 return Ok(Next::Return(v));
             }
         }
@@ -1666,7 +1715,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
 
 /// O fim de uma chamada: larga o que a função tinha e verifica o que ela devolve.
 #[inline]
-fn finish(f: &Closure, c: &Code, pc: usize, r: &mut [Value], side: &Side, v: Value) -> EvalResult<Value> {
+fn finish(f: &Closure, c: &Code, pc: usize, r: &mut [Value], v: Value) -> EvalResult<Value> {
     clear(r);
     if let Some((sig, check)) = f.sig.as_deref().and_then(|s| Some((s, s.ret.as_ref()?))) {
         if !check.accepts(&v) {
@@ -1674,22 +1723,7 @@ fn finish(f: &Closure, c: &Code, pc: usize, r: &mut [Value], side: &Side, v: Val
             return Err(eval::bad_ret(sig, check, &v));
         }
     }
-    if side.checks.len() > side.own_checks {
-        settle(&side.checks[side.own_checks..], c, pc, &v)?;
-    }
     Ok(v)
-}
-
-/// Os retornos das funções que saíram pela cauda, da mais recente para a mais antiga.
-#[inline(never)]
-fn settle(owed: &[std::sync::Arc<Sig>], c: &Code, pc: usize, v: &Value) -> EvalResult<()> {
-    for sig in owed.iter().rev() {
-        if let Some(check) = sig.ret.as_ref().filter(|check| !check.accepts(v)) {
-            set_place(c, pc);
-            return Err(eval::bad_ret(sig, check, v));
-        }
-    }
-    Ok(())
 }
 
 /// As instruções que criam closures, tarefas e listas. Fora do ciclo do motor, que com elas lá dentro fica

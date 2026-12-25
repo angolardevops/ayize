@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 /// Um frame da pilha de chamadas Ayize: `(função, última linha, span do statement, quantas
 /// funções saíram deste lugar por uma chamada em cauda)`.
-pub(crate) type Frame = (Rc<str>, u32, ayize_lexer::Span, u64);
+pub(crate) type Frame = (Rc<str>, u32, ayize_lexer::Span, u32);
 
 /// `HashMap` com hasher fixo, para o [`TaskCtx`] poder ser inicializado em `const`
 /// (um `thread_local!` `const` evita a verificação de inicialização preguiçosa em cada
