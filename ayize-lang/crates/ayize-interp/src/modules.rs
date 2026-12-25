@@ -5019,6 +5019,22 @@ fn head_count(args: &[Value]) -> Result<usize, String> {
     }
 }
 
+/// A tabela de um `Frame` ou de uma `Column` (o `print`); `None` para outro objecto.
+pub(crate) fn table_text(data: &std::rc::Rc<dyn std::any::Any>) -> Option<String> {
+    if let Some(f) = data.downcast_ref::<Frame>() {
+        return Some(ayize_stdlib::table::frame(f));
+    }
+    column_cells(data).map(|c| ayize_stdlib::table::column(c, column_dtype(data)))
+}
+
+/// O mesmo numa linha, para dentro de listas e mapas: `Frame[1000 × 4]`, `Column[1000]`.
+pub(crate) fn table_summary(data: &std::rc::Rc<dyn std::any::Any>) -> Option<String> {
+    if let Some(f) = data.downcast_ref::<Frame>() {
+        return Some(format!("Frame[{} × {}]", f.nrows(), f.ncols()));
+    }
+    column_cells(data).map(|c| format!("Column[{}]", c.len()))
+}
+
 type ColumnPayload = (Vec<ayize_stdlib::frame::Cell>, Option<ayize_stdlib::frame::ColDtype>);
 
 /// Constrói um valor `Column` com um dtype OPCIONAL carregado (de `cast`/`frame.col`;
