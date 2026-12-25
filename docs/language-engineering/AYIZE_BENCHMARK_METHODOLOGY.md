@@ -41,14 +41,34 @@ cross-platform. Estão no plano da §7.
 Todos os programas imprimem o mesmo resultado; o runner guarda o stdout e a comparação é feita
 na tabela de resultados.
 
+**Python.** Os sete programas de CPU e o `hello` têm versão em `py/` (`collections` está em
+`py/collections_bench.py`, para não tapar o módulo `collections`). O `tensor` tem também uma versão numpy em
+`py_numpy/`. Correm com `python3 -I`.
+
+### 2.0 Três categorias, que nunca se misturam
+
+O `ayize bench compare` só dá veredictos dentro de uma categoria:
+
+| Categoria | Par | Workloads |
+|---|---|---|
+| interpretador | `ayize run` e Python | todos os de CPU menos o `tensor` |
+| nativo | `ayize build --native` e Rust ou Go | `hello`, `fib`, `loop`, `floats` (os que o compilador aceita) |
+| biblioteca | kernels e servidores das duas bibliotecas | `tensor` (o par justo é o numpy) e a suite `net` |
+
+O arranque mede-se à parte: em cada ronda corre o programa vazio da mesma implementação, e a execução é a
+diferença. O `chan` e o `spawn` não têm par na mesma categoria: ficam os tempos, sem veredicto.
+
 ### 2.1 Assimetrias declaradas
 
 - **`tensor`** compara a forma idiomática Ayize ("batch > loops", princípio de McKinney: um
   kernel Rust multi-núcleo da stdlib) com uma implementação **ingénua** em Rust e Go. Não é uma
   comparação de linguagens; mostra o que um utilizador Ayize obtém ao escrever o código óbvio.
-  Uma comparação justa de kernels exigiria BLAS/`gonum`/`ndarray`, o que fica para a Fase 7.
+  A comparação justa é com o numpy (`--against numpy`); BLAS em Rust e Go fica para a Fase 7.
 - **`spawn`** em Rust usa OS-threads porque a biblioteca padrão não tem tarefas leves.
   Comparar com `tokio` seria comparar com um runtime externo; fica registado como trabalho futuro.
+- **`loop` em Python** corria no topo do ficheiro, onde as variáveis são globais, e levava mais do dobro do
+  tempo. Está agora dentro de uma função. Os rácios contra Python medidos antes de 2026-12-25 favorecem a
+  Ayize e não devem ser citados.
 - **AOT/JIT** só correm `fib`, `loop` e `floats`: o subset compilável exige `main` a devolver um
   escalar e não suporta strings, listas dinâmicas, mapas nem canais (ver
   [auditoria do compilador](evidence/audit-compiler.md)). O binário AOT imprime o valor de retorno

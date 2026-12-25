@@ -4,6 +4,7 @@
 //! `completions`. Assenta no `ayize-driver`.
 
 mod bench_compare;
+mod bench_init;
 mod bench_run;
 mod dap;
 mod doctor;
@@ -210,10 +211,10 @@ enum Cmd {
     },
     /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`; com
     /// `ayize bench train`, o benchmark de treino de referência (ADR-0010); com
-    /// `ayize bench compare`, a suite contra Rust e Go (LE-020); com `ayize bench claims`,
-    /// verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
+    /// `ayize bench compare`, a suite contra Rust, Go e Python (LE-020); com `ayize bench init`,
+    /// cria uma suite no projecto; com `ayize bench claims`, verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
     Bench {
-        /// Ficheiro `.az`, ou `train`, `compare` ou `claims`.
+        /// Ficheiro `.az`, ou `train`, `compare`, `init` ou `claims`.
         ficheiro: Option<String>,
         #[command(flatten)]
         opts: Box<BenchArgs>,
@@ -259,13 +260,17 @@ struct BenchArgs {
     /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc`, `net` ou `all`.
     #[arg(long, value_delimiter = ',')]
     suite: Vec<String>,
-    /// [compare] referências: `rust`, `go` (por omissão as duas).
+    /// [compare] referências: `rust`, `go`, `python` (por omissão as três) e `numpy`.
     #[arg(long, value_delimiter = ',')]
     against: Vec<String>,
+    /// [compare] o Python das referências `python` e `numpy` (por omissão `python3`).
+    #[arg(long)]
+    python: Option<String>,
     /// [compare] só estes workloads (por nome).
     #[arg(long, value_delimiter = ',')]
     workloads: Vec<String>,
-    /// [compare] directório da suite (por omissão `docs/language-engineering/benchmarks`).
+    /// [compare, init] directório da suite (por omissão `bench`; no repositório da Ayize, o compare usa
+    /// `docs/language-engineering/benchmarks`).
     #[arg(long)]
     dir: Option<String>,
     /// [claims] ficheiro de afirmações (por omissão `docs/claims.toml`).
@@ -292,7 +297,7 @@ impl BenchArgs {
     /// Recusa as opções de outro modo: ignorá-las deixava quem as passou a julgar que valeram.
     fn reject_foreign(&self, mode: &str) -> Result<(), String> {
         const FILE: &str = "<file>";
-        let given: [(&str, bool, &[&str]); 16] = [
+        let given: [(&str, bool, &[&str]); 17] = [
             ("--filter", self.filter.is_some(), &[FILE]),
             ("--sizes", !self.sizes.is_empty(), &[FILE]),
             ("--target-ms", self.target_ms.is_some(), &[FILE]),
@@ -304,7 +309,8 @@ impl BenchArgs {
             ("--suite", !self.suite.is_empty(), &["compare"]),
             ("--against", !self.against.is_empty(), &["compare"]),
             ("--workloads", !self.workloads.is_empty(), &["compare"]),
-            ("--dir", self.dir.is_some(), &["compare"]),
+            ("--python", self.python.is_some(), &["compare"]),
+            ("--dir", self.dir.is_some(), &["compare", "init"]),
             ("--file", self.file.is_some(), &["claims"]),
             ("--preset", self.preset.is_some(), &["train"]),
             ("--steps", self.steps.is_some(), &["train"]),
@@ -321,7 +327,7 @@ impl BenchArgs {
 }
 
 fn cmd_bench(ficheiro: Option<String>, o: BenchArgs) -> ExitCode {
-    let mode = ficheiro.as_deref().filter(|m| matches!(*m, "compare" | "claims" | "train")).unwrap_or("<file>");
+    let mode = ficheiro.as_deref().filter(|m| matches!(*m, "compare" | "init" | "claims" | "train")).unwrap_or("<file>");
     if let Err(e) = o.reject_foreign(mode) {
         eprintln!("error: {e}");
         return ExitCode::FAILURE;
@@ -330,15 +336,13 @@ fn cmd_bench(ficheiro: Option<String>, o: BenchArgs) -> ExitCode {
         "compare" => bench_compare::cmd_compare(bench_compare::CompareOpts {
             dir: o.dir,
             suites: o.suite,
-            against: if o.against.is_empty() {
-                bench_compare::REFERENCES.map(String::from).to_vec()
-            } else {
-                o.against
-            },
+            against: o.against,
+            python: o.python.unwrap_or_else(|| "python3".into()),
             workloads: o.workloads,
             rounds: o.rounds.unwrap_or(10),
             out: o.out,
         }),
+        "init" => bench_init::cmd_init(o.dir.as_deref()),
         "claims" => bench_compare::cmd_claims(o.file.as_deref()),
         "train" => cmd_bench_train(o.preset.as_deref(), o.steps, o.peak_tflops, o.out.as_deref()),
         _ => with_entry(ficheiro, |path| {

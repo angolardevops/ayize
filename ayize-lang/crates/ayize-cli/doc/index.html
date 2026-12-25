@@ -4500,6 +4500,14 @@ $ ayize bench ordena.az --baseline antes</code></pre>
 <code>--threshold</code>) e os dois intervalos não se sobrepuserem. A baseline fica em
 <code>.ayize/bench/</code> e só vale na máquina onde foi medida. Mede com a máquina parada: há um aviso
 se ela tiver carga, ou se a medição for instável.</p>
+
+<h3>Comparar com outras linguagens</h3>
+<pre><code class="shell">$ ayize bench init
+$ ayize bench compare --against python</code></pre>
+<p>O <code>init</code> cria a pasta <code>bench/</code> com um exemplo em Ayize, Python, Rust e Go, e o
+<code>compare</code> corre-o. Troca o exemplo pelo teu programa: mesmo algoritmo e mesma saída em todas as
+linguagens. O relatório separa o arranque da execução e só dá veredicto entre pares do mesmo tipo: o
+interpretador com o Python, e o binário nativo com o Rust e o Go.</p>
 </section>
 
 <section class="page" id="debug">
@@ -8451,11 +8459,12 @@ pico de memória e <strong>joules por token</strong> (IOReport em macOS; RAPL e 
 o campo é <code>null</code> com a razão). Linha de base actual, CPU <code>f64</code> num Apple
 M5 Pro: ~810 tokens/s e ~40–44 mJ/token para um GPT de 12 M parâmetros — o ponto de partida contra
 o qual as melhorias do núcleo numérico se vão medir (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
-<p class="note"><strong>Comparações com Rust e Go reproduzíveis.</strong>
-<code>ayize bench compare</code> compila as referências Rust e Go a partir das fontes do repositório e
-corre-as ao lado da Ayize (CPU, concorrência e um servidor HTTP com <code>http.serve</code>):
-10 rondas com ordem rotativa, mediana com intervalo de confiança de 95 %,
-e "melhor" só quando os intervalos não se sobrepõem. <code>ayize bench claims</code> verifica cada
+<p class="note"><strong>Comparações com Rust, Go e Python reproduzíveis.</strong>
+<code>ayize bench compare</code> corre os mesmos programas em cada linguagem, a partir das fontes do
+repositório (CPU, concorrência e um servidor HTTP com <code>http.serve</code>):
+10 rondas com ordem rotativa, mediana com intervalo de confiança de 95 %, arranque separado da execução,
+e "melhor" só quando os intervalos não se sobrepõem. O interpretador compara-se com o Python, e o binário
+nativo com o Rust e o Go. <code>ayize bench claims</code> verifica cada
 afirmação de desempenho publicada (<code>docs/claims.toml</code>) contra esses resultados; a CI falha
 se uma deixar de ser verdade (LE-020, <code>docs/CLI.md</code>).</p>
 </section>

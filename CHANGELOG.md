@@ -16,6 +16,15 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - O formato do texto mudou: quem o lia deve passar a usar o JSON do `--out`.
 - `ayize bench compare --against` recusa uma linguagem que não conhece, em vez de a ignorar.
 
+### Toolchain — `ayize bench compare` contra Python
+
+- **`--against python`** (também por omissão) e **`--against numpy`**; `--python` escolhe o interpretador.
+- O relatório separa o arranque da execução e só dá veredicto entre pares do mesmo tipo: interpretador com
+  Python, nativo com Rust e Go, biblioteca com biblioteca. A nota de um par assimétrico sai junto dele.
+- **`ayize bench init`** cria uma suite no projecto, com um exemplo que corre logo.
+- **Quebra:** o JSON passa ao schema 2: `comparisons` deixa de ter o interpretador contra Rust e Go. Uma chave
+  desconhecida na `suite.toml` é um erro.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que

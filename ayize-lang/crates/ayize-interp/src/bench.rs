@@ -175,13 +175,20 @@ fn time(f: &Value, arg: Option<&Value>, target: Duration) -> Result<(f64, u64), 
     let warmup = target / 5;
     let start = Instant::now();
     let mut n = 1u64;
-    let per_iter = loop {
-        let t = batch(f, arg, n)?;
+    // O lote mais rápido, e não o último: uma interrupção do sistema num só lote fazia o corpo parecer
+    // lentíssimo, e media-se uma única iteração.
+    let mut per_iter = f64::MAX;
+    loop {
+        per_iter = per_iter.min(batch(f, arg, n)?.as_nanos().max(1) as f64 / n as f64);
         if start.elapsed() >= warmup {
-            break t.as_nanos().max(1) as f64 / n as f64;
+            break;
         }
         n = n.saturating_mul(2);
-    };
+    }
+    if n == 1 {
+        // Só houve um lote, de uma iteração: ou o corpo é lento, ou foi interrompido. O segundo diz qual.
+        per_iter = per_iter.min(batch(f, arg, n)?.as_nanos().max(1) as f64);
+    }
     let iters = ((target.as_nanos() as f64 / per_iter) as u64).max(1);
     let batches = iters.min(BATCHES);
     let n = iters / batches;

@@ -335,6 +335,22 @@ Num Mac parado, o ensaio não deu falsas diferenças em 60 comparações e detet
 Mac, com outros testes a correr, deu diferença em 19 de 60 comparações do mesmo código e detetou só 38 de
 60 atrasos. Não uses o exit 1 como porta de CI numa máquina partilhada.
 
+### Contra Python, Rust e Go
+
+```bash
+ayize bench init
+ayize bench compare --against python
+```
+
+O primeiro comando cria `bench/`, com um exemplo que podes trocar pelo teu programa. O segundo corre-o nas
+duas linguagens. Para a comparação ser justa:
+
+- usa o mesmo algoritmo em todas, escrito como quem conhece a linguagem o escreveria. Em Python, põe o código
+  numa função: no topo do ficheiro as variáveis são globais, e um laço leva mais do dobro do tempo;
+- compara o `run` para saber o que custa o programa, e o `total` para saber o que espera quem o corre;
+- um laço em Python contra uma função nativa da Ayize não compara linguagens. Marca-o com `asymmetric` e uma
+  `note`, ou compara com numpy (`--against numpy`).
+
 Todas as opções: [CLI.md](CLI.md#bench).
 
 ## Correr em CI

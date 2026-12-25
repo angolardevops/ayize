@@ -387,6 +387,10 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <code>ayize-cli/src/bench_run.rs</code> lança um processo por ronda (<code>--worker</code>, escondido),
   junta os valores e faz a estatística. Contar alocações partilha o átomo (<code>MODE</code>) que o
   alocador já lia, para não custar nada a um programa normal.</li>
+  <li><strong><code>ayize bench compare</code>:</strong> <code>ayize-cli/src/bench_compare.rs</code> prepara
+  cada implementação, corre-as em ordem rotativa e mede também o programa vazio de cada uma, na mesma ronda.
+  A função <code>category</code> decide que pares podem ter veredicto. <code>bench_init.rs</code> guarda o
+  exemplo do <code>ayize bench init</code>.</li>
   <li><strong>Métricas:</strong> <code>ayize-interp/src/stats.rs</code> define cada métrica uma vez, para
   <code>runtime.stats()</code> e <code>runtime.prometheus()</code>. São do processo inteiro: as do colector
   somam-se em <code>gc::totals()</code> e as das tarefas vêm de <code>Scheduler::counts()</code>.</li>
