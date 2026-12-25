@@ -29,7 +29,7 @@ Exemplos de comportamento inaceitável:
 ## Aplicação
 
 Comportamentos abusivos, de assédio ou de outra forma inaceitáveis podem ser
-reportados aos responsáveis do projeto em **angolar.devops@gamil.com**. Todas as
+reportados aos responsáveis do projeto em **angolar.devops@gmail.com**. Todas as
 queixas serão analisadas e investigadas de forma justa e atempada. Os responsáveis
 têm o dever de respeitar a privacidade e a segurança de quem reporta.
 
