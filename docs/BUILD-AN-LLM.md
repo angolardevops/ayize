@@ -547,7 +547,9 @@ o mesmo mecanismo do Raschka cap. 6.
 
 `model.finetune_instructions` treina pares *(prompt, resposta)* com a **loss
 mascarada** — só os tokens da resposta contam, por isso o modelo aprende a
-*responder*, não a repetir o prompt:
+*responder*, não a repetir o prompt. Cada par tem de caber no contexto do modelo
+(`prompt + resposta <= block_size + 1` tokens); um par maior é erro E0534, que diz
+qual é e quanto mede:
 
 ```ayize
 import gpt

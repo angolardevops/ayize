@@ -54,6 +54,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [40](AEP-0040.md) | `http.serve` multi-núcleo: `opts.workers`, handlers isolados sobre um reactor | Standards Track | Draft |
 | [41](AEP-0041.md) | O tipo `bytes`: buffers compactos com fatias sem cópia | Standards Track | Draft |
 | [42](AEP-0042.md) | `task.guard`: conter um erro de execução sem perder a tarefa | Standards Track | Accepted (F1 e F2: interpretador e `--trace`) |
+| [53](AEP-0053.md) | Ajuste fino no `train`: `from:`, `method:`, `data:`, `epochs` e `steps` | Standards Track | Accepted |
 | [54](AEP-0054.md) | Tipos de função: closures anotadas e verificadas, tipos que chegam aos lambdas | Standards Track | Accepted |
 | [55](AEP-0055.md) | Padrões: tuplo, struct, lista com resto, alternativa, `nil` e guardas | Standards Track | Accepted |
 | [56](AEP-0056.md) | Funções: `fn` local, métodos como valores, `=>` com nome e o valor de um corpo | Standards Track | Accepted |

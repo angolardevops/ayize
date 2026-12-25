@@ -1,0 +1,8 @@
+// Antes ganhava a última, em silêncio: treinava 9 épocas.
+import gpt
+
+fn main() {
+    let g = gpt.new(8, 8, 8, 16, 2, 7)
+    let r = train g { data: [1, 2, 3, 4], epochs: 2, epochs: 9, lr: 0.05 }
+    print(r.loss)
+}
