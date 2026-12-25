@@ -372,11 +372,11 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0002` | código inalcançável (depois de `return`, `break` ou `continue`) | remove o código morto |
 | `W0004` | uma variável faz *shadow* de uma ligação anterior (de um escopo exterior ou re-`let` no mesmo escopo) | renomeia uma das ligações, ou usa `_` se o descarte for intencional |
 | `W0005` | auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`) | remove a atribuição, ou corrige o lado direito |
-| `W0006` | comparação redundante de um valor consigo próprio (`e == e` é sempre verdadeiro; `e != e` sempre falso; etc.) | compara valores diferentes, ou remove a comparação |
+| `W0006` | comparação redundante de um valor consigo próprio (`e == e` só é falso com NaN; `e < e` é sempre falso; etc.) | compara valores diferentes, ou remove a comparação; para detectar NaN, usa `math.is_nan(e)` |
 | `W0007` | braço de `match` inalcançável (depois de um curinga `_`/ligação, ou literal duplicado) | remove o braço, ou reordena os braços |
 | `W0008` | resultado `Result` de uma função do utilizador, ou do `task.guard`, é ignorado (analogia ao errcheck do Go) | trata-o, liga-o (`let r = f()`), usa `?`, ou descarta com `_ = f()` |
 | `W0009` | variável declarada `mut` mas nunca re-atribuída — em Ayize a mutação de contentores (`xs.push(..)`, `m[k] = v`) passa por `Rc<RefCell>` e **não** exige `mut`; só a re-atribuição da ligação (`x = ..`) o exige | troca `let mut x` por `let x` |
-| `W0010` | divisão ou módulo por zero literal (`a / 0`, `a % 0`, `a / 0.0`) — falha sempre em runtime (`E0501`) | corrige o divisor, ou trata o zero antes da operação |
+| `W0010` | divisão ou módulo por zero literal (`a / 0`, `a % 0`) — com inteiros falha em runtime (`E0501`); a divisão de decimais dá `inf` ou `NaN` e não dispara (`1.0 / 0`, `a / 0.0`) | corrige o divisor, ou trata o zero antes da operação |
 | `W0011` | condição constante (`if true`/`if false`, `while false`) — ramo redundante ou ciclo morto (`while true` é o ciclo infinito idiomático e **não** dispara) | remove o `if`/ciclo, ou usa uma condição real |
 | `W0012` | comparação com um literal booleano (`x == true`, `x != false`, …) | simplifica para `x` ou `!x` |
 | `W0013` | alias de import redundante (`import x as x` é igual a `import x`) | remove o `as x` |
@@ -438,14 +438,14 @@ $ ayize lint selfassign.az
 
 ```ayize
 fn check(x) {
-    if x == x { return 1 }   // sempre verdadeiro → aviso
+    if x == x { return 1 }   // só é falso com NaN → aviso
     return 0
 }
 ```
 
 ```console
 $ ayize lint selfcompare.az
-[W0006] warning: comparison `x == x` is always true
+[W0006] warning: comparison `x == x` is true unless NaN is involved (to test for NaN use `math.is_nan`)
 ```
 
 (Operandos com chamadas — `g() == g()` — são ignorados: podem ter efeitos.)
@@ -510,13 +510,13 @@ forma seria o erro de runtime `E0501`.
 ```ayize
 fn main() {
     let n = 10
-    return n / 0          // divisão por zero → aviso (falha sempre em runtime)
+    return n / 0          // divisão por zero → aviso (`n` é inteiro: falha em runtime)
 }
 ```
 
 ```console
 $ ayize lint divzero.az
-[W0010] warning: division or modulo by zero (always fails at runtime)
+[W0010] warning: division by zero (fails at runtime if the dividend is an integer)
 ```
 
 `W0011` — condição constante: `if true`/`if false` (ramo redundante) e `while false`
