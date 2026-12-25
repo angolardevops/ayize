@@ -7,7 +7,7 @@
 //! o runtime lê o seu próprio ficheiro e, se detectar o *trailer* mágico, executa
 //! o programa embebido em vez de fazer o parse normal da CLI.
 //!
-//! Formato do container (anexado ao fim do binário):
+//! Formato do bloco (em ELF e PE, anexado ao fim do binário; em Mach-O, numa secção: ver `container.rs`):
 //! ```text
 //!   [ binário runtime original ]
 //!   [ bytes do payload         ]   ← formato definido em `serialize`
@@ -19,17 +19,18 @@
 //! O payload em si é uma lista de registos: para cada um, `name_len u32 | name |
 //! data_len u64 | data`. O nome diz o que é: `@entry` (o caminho da entry), `@manifest`,
 //! `file:<caminho>` (um ficheiro) ou `dep:<nome>` (o caminho do ficheiro de entrada de uma
-//! dependência). Os caminhos são relativos à pasta onde o programa se desempacota.
+//! dependência). Os caminhos são relativos à raiz do programa, que se lê da memória: nada se escreve no disco.
 //!
 //! Cada pacote fica na sua pasta, como no disco: `import x` procura primeiro ao lado de quem importa,
 //! e duas bibliotecas podem ter ficheiros internos com o mesmo nome.
 
-use std::path::{Path, PathBuf};
+use super::container;
+use std::path::Path;
 
 /// Magic do trailer (8 bytes).
 pub const MAGIC: &[u8; 8] = b"AYZBNDL1";
 const TRAILER_LEN: usize = 24; // magic(8) + payload_len(8) + version(8)
-const FORMAT_VERSION: u64 = 2;
+pub const FORMAT_VERSION: u64 = 2;
 
 /// Um ficheiro do payload: caminho relativo + conteúdo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,13 +98,13 @@ impl Payload {
         let text = |data: Vec<u8>| String::from_utf8(data).map_err(|_| "corrupt payload (path is not UTF-8)".to_string());
         for _ in 0..count {
             let name_len = read_u32(bytes, &mut pos)? as usize;
-            if pos + name_len > bytes.len() {
+            if name_len > bytes.len() - pos {
                 return Err("corrupt payload (truncated name)".to_string());
             }
             let name = String::from_utf8_lossy(&bytes[pos..pos + name_len]).into_owned();
             pos += name_len;
-            let data_len = read_u64(bytes, &mut pos)? as usize;
-            if pos + data_len > bytes.len() {
+            let data_len = usize::try_from(read_u64(bytes, &mut pos)?).unwrap_or(usize::MAX);
+            if data_len > bytes.len() - pos {
                 return Err("corrupt payload (truncated data)".to_string());
             }
             let data = bytes[pos..pos + data_len].to_vec();
@@ -122,31 +123,6 @@ impl Payload {
         let entry = entry.ok_or_else(|| "corrupt payload (no entry)".to_string())?;
         Ok(Payload { entry, files, deps, manifest })
     }
-
-    /// Escreve os ficheiros numa pasta nova dentro de `parent` e devolve-a.
-    ///
-    /// A pasta nunca é uma que já existisse: um processo antigo com o mesmo pid pode ter deixado a sua,
-    /// e os módulos dela misturavam-se com os deste programa.
-    pub fn unpack(&self, parent: &Path) -> std::io::Result<PathBuf> {
-        let mut n = 0;
-        let dir = loop {
-            let dir = parent.join(format!("ayize-bundle-{}-{n}", std::process::id()));
-            match std::fs::create_dir(&dir) {
-                Ok(()) => break dir,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-                Err(e) => return Err(e),
-            }
-        };
-        for f in &self.files {
-            let path = dir.join(&f.name);
-            let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, &f.data));
-            if let Err(e) = written {
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(e);
-            }
-        }
-        Ok(dir)
-    }
 }
 
 /// Constrói o trailer para um payload de `payload_len` bytes.
@@ -158,44 +134,27 @@ fn trailer(payload_len: usize) -> Vec<u8> {
     t
 }
 
-/// Escreve um executável self-contained em `out_path`: o runtime atual + o payload
-/// + o trailer. Marca o ficheiro como executável (Unix).
-pub fn write_bundle(runtime: &Path, payload: &Payload, out_path: &Path) -> Result<(), String> {
-    let mut bin = std::fs::read(runtime)
-        .map_err(|e| format!("could not read runtime `{}`: {e}", runtime.display()))?;
+/// Os bytes de um executável self-contained: o `runtime` com o payload no sítio próprio do seu formato
+/// (ver `container.rs`). `name` identifica o programa na assinatura de macOS.
+pub fn bundle(mut runtime: Vec<u8>, payload: &Payload, name: &str) -> Result<Vec<u8>, String> {
     // se o runtime JÁ for um bundle (ex.: re-build), remove o payload antigo primeiro.
-    if let Some((base, _)) = detect_in_bytes(&bin) {
-        bin.truncate(base);
+    if let Some((base, _)) = detect_in_bytes(&runtime) {
+        runtime.truncate(base);
     }
-    let body = payload.serialize();
-    let trail = trailer(body.len());
-    bin.extend_from_slice(&body);
-    bin.extend_from_slice(&trail);
-
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-    }
-    std::fs::write(out_path, &bin)
-        .map_err(|e| format!("could not write `{}`: {e}", out_path.display()))?;
-    make_executable(out_path)?;
-    Ok(())
+    let mut block = payload.serialize();
+    let trail = trailer(block.len());
+    block.extend_from_slice(&trail);
+    container::embed(runtime, &block, name)
 }
 
-#[cfg(unix)]
-fn make_executable(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(path)
-        .map_err(|e| format!("could not stat `{}`: {e}", path.display()))?
-        .permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(path, perms)
-        .map_err(|e| format!("could not set permissions on `{}`: {e}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn make_executable(_path: &Path) -> Result<(), String> {
-    Ok(())
+/// Escreve o executável em `out`, com permissão para correr. Substitui o ficheiro em vez de o reescrever:
+/// em macOS, o kernel guarda a assinatura por ficheiro e matava o programa novo ao arrancar.
+pub fn write_executable(bytes: &[u8], out: &Path) -> Result<(), String> {
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+    }
+    ayize_stdlib::io::atomic_replace(out, bytes, Some(0o755))
+        .map_err(|e| format!("could not write `{}`: {e}", out.display()))
 }
 
 /// Se `trail` (os últimos bytes de um ficheiro com `file_len`) é um trailer válido, devolve
@@ -220,28 +179,36 @@ fn detect_in_bytes(bytes: &[u8]) -> Option<(usize, usize)> {
     Some((start as usize, len as usize))
 }
 
-/// O payload anexado ao executável em execução (`current_exe`). `None` = é o runtime normal (sem
-/// payload).
+/// O payload do executável em execução (`current_exe`). `None` = é o runtime normal (sem payload). Um
+/// payload estragado é um erro: sem isso, a aplicação do utilizador abria o REPL do `ayize`.
 ///
 /// Lê só o fim do ficheiro. Corre em todos os arranques, e o executável tem dezenas de MB: lê-lo
 /// inteiro custava esse tempo e essa memória a cada `ayize run`, e bastava para passar um
 /// `AYIZE_MEMLIMIT` pequeno antes de o programa começar.
-pub fn detect_self() -> Option<Payload> {
-    let mut exe = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
-    read_payload(&mut exe)
+pub fn detect_self() -> Result<Option<Payload>, String> {
+    match std::env::current_exe().and_then(std::fs::File::open) {
+        Ok(mut exe) => read_payload(&mut exe),
+        Err(_) => Ok(None),
+    }
 }
 
-fn read_payload(f: &mut (impl std::io::Read + std::io::Seek)) -> Option<Payload> {
+fn read_payload(f: &mut (impl std::io::Read + std::io::Seek)) -> Result<Option<Payload>, String> {
     use std::io::SeekFrom;
-    let file_len = f.seek(SeekFrom::End(0)).ok()?;
     let mut trail = [0u8; TRAILER_LEN];
-    f.seek(SeekFrom::Start(file_len.checked_sub(TRAILER_LEN as u64)?)).ok()?;
-    f.read_exact(&mut trail).ok()?;
-    let (start, len) = payload_range(&trail, file_len)?;
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = vec![0u8; usize::try_from(len).ok()?];
-    f.read_exact(&mut bytes).ok()?;
-    Payload::deserialize(&bytes).ok()
+    let mut read_trailer = || {
+        let zone = container::block_zone(f)?;
+        f.seek(SeekFrom::Start(zone.end.checked_sub(TRAILER_LEN as u64)?)).ok()?;
+        f.read_exact(&mut trail).ok()?;
+        trail.starts_with(MAGIC).then_some(zone)
+    };
+    let Some(zone) = read_trailer() else { return Ok(None) };
+    // Daqui para a frente há um programa: o que falhar é um ficheiro estragado.
+    let (start, len) = payload_range(&trail, zone.end)
+        .filter(|(start, _)| *start >= zone.start)
+        .ok_or("corrupt payload (trailer)")?;
+    let mut bytes = vec![0u8; usize::try_from(len).map_err(|_| "corrupt payload (size)")?];
+    f.seek(SeekFrom::Start(start)).and_then(|_| f.read_exact(&mut bytes)).map_err(|e| format!("could not read the payload: {e}"))?;
+    Payload::deserialize(&bytes).map(Some)
 }
 
 #[cfg(test)]
@@ -263,15 +230,18 @@ mod tests {
         assert_eq!(Payload::deserialize(&p.serialize()).unwrap(), p);
     }
 
+    /// Nenhum byte trocado e nenhum corte faz o `deserialize` entrar em pânico.
     #[test]
-    fn unpack_nunca_usa_uma_pasta_que_ja_existe() {
-        let parent = std::env::temp_dir().join(format!("ayize-unpack-{}", std::process::id()));
-        std::fs::create_dir_all(&parent).unwrap();
-        let p = Payload { entry: "app/a.az".into(), files: vec![file("app/a.az", "1")], deps: vec![], manifest: None };
-        let (a, b) = (p.unpack(&parent).unwrap(), p.unpack(&parent).unwrap());
-        assert_ne!(a, b);
-        assert_eq!(std::fs::read(b.join("app/a.az")).unwrap(), b"1");
-        let _ = std::fs::remove_dir_all(&parent);
+    fn payload_estragado_nao_entra_em_panico() {
+        let good = Payload { entry: "a".into(), files: vec![file("a", "x")], deps: vec![], manifest: None }.serialize();
+        for i in 0..good.len() {
+            let _ = Payload::deserialize(&good[..i]);
+            let mut bad = good.clone();
+            for b in &mut bad[i..(i + 8).min(good.len())] {
+                *b = 0xff;
+            }
+            let _ = Payload::deserialize(&bad);
+        }
     }
 
     #[test]
@@ -298,14 +268,14 @@ mod tests {
         assert!(detect_in_bytes(b"curto").is_none());
         // ler só o fim do ficheiro dá o mesmo
         let read = |b: &[u8]| read_payload(&mut std::io::Cursor::new(b.to_vec()));
-        assert_eq!(read(&bin).unwrap(), p);
-        assert!(read(b"just a normal binary, long enough").is_none());
-        assert!(read(b"").is_none());
-        // um tamanho impossível no trailer não é um payload
+        assert_eq!(read(&bin).unwrap().unwrap(), p);
+        assert!(read(b"just a normal binary, long enough").unwrap().is_none());
+        assert!(read(b"").unwrap().is_none());
+        // um tamanho impossível no trailer é um erro, não um runtime sem programa
         for len in [bin.len(), usize::MAX] {
             let mut bad = b"FAKE".to_vec();
             bad.extend_from_slice(&trailer(len));
-            assert!(detect_in_bytes(&bad).is_none() && read(&bad).is_none());
+            assert!(detect_in_bytes(&bad).is_none() && read(&bad).is_err());
         }
     }
 

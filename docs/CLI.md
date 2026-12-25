@@ -35,6 +35,7 @@ Commands:
   clean        Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
+  toolchain    Instala, lista e remove os runtimes que o `ayize build --target` usa
   doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
@@ -78,7 +79,7 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 - **Projecto:** [`new`](#new) · [`clean`](#clean)
 - **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
 - **Dependências:** [`add`](#add) · [`remove`](#remove) · [`update`](#update) · [`tree`](#tree)
-- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`doctor`](#doctor)
+- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`toolchain`](#toolchain) · [`doctor`](#doctor)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
 
 ---
@@ -675,6 +676,33 @@ app
 
 ## Distribuir
 
+### `toolchain`
+
+Gere os runtimes que o [`build --target`](#build-target) usa, um por alvo.
+
+```
+Usage: ayize toolchain add <ALVO>
+       ayize toolchain add --file <PACOTE>
+       ayize toolchain list
+       ayize toolchain remove <ALVO>
+```
+
+> **Ainda não há runtimes publicados.** A v0.54.0 não os traz, e falta a chave que os assina. Até à primeira
+> release que os inclua, o `toolchain add` dá erro.
+
+`add <alvo>` descarrega da release desta versão do `ayize`. `add --file` instala um pacote `.aytc` já
+descarregado, sem rede. Fica em `~/.ayize/lib/<triple>/runtime.aytc`.
+
+```console
+$ ayize toolchain list
+linux-x64    x86_64-unknown-linux-musl    not installed
+linux-arm64  aarch64-unknown-linux-musl   installed, ayize 0.54.0
+```
+
+Cada pacote é assinado (Ed25519) e verificado ao instalar **e em cada `build`**. É recusado se foi alterado, se
+não foi assinado pela chave das releases, ou se é de outra versão do `ayize`. Não há opção para saltar a
+verificação. Um `ayize` compilado da fonte só aceita os runtimes da release com a mesma versão.
+
 ### `doctor`
 
 Verifica o que esta instalação consegue fazer e, para o que falta, mostra o comando que o
@@ -716,7 +744,7 @@ ficheiros internos. O binário corre sem o código-fonte e sem a `ayize` instala
 `import` resolvem-se como no `ayize run`.
 
 ```
-Usage: ayize build
+Usage: ayize build [--target <ALVO> | --all-targets]
 ```
 
 ```console
@@ -736,6 +764,34 @@ $ /tmp/app-standalone
 hello, world, from greet!
 HELLO, AYIZE!
 ```
+
+O programa lê-se da memória: o executável não escreve em disco, e corre num contentor só de leitura. Só
+importa os módulos que traz.
+
+#### `build --target`
+
+Gera o executável para outra plataforma, com o runtime dela instalado pelo [`toolchain`](#toolchain):
+
+```console
+$ ayize toolchain add linux-arm64
+$ ayize build --target linux-arm64
+built app for linux-arm64 → /tmp/ayize-pkg-demo/app/build/linux-arm64/app
+```
+
+- Alvos: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, ou o triple. O estado de cada um
+  está no [README](../README.md#construir-para-outras-plataformas).
+- O resultado fica em `build/<alvo>/<nome>`, com `.exe` em Windows.
+- `--all-targets` gera um por cada alvo instalado. Se um falhar, os outros geram-se na mesma, e o comando sai
+  com erro e diz quais falharam.
+- O mesmo projecto dá os mesmos bytes, seja qual for a máquina que o constrói.
+- **Linux:** o executável é estático (musl) e corre em qualquer distribuição. Por isso não carrega bibliotecas
+  nativas: um projecto com `[ffi]` é recusado. HTTPS precisa dos certificados do sistema, que uma imagem
+  `scratch` não tem: copia-os, ou indica o ficheiro em `SSL_CERT_FILE`.
+- **macOS:** a assinatura é ad-hoc. Chega para correr, mas um programa descarregado pelo browser é bloqueado
+  até o assinares com o teu Developer ID (`codesign -f -s …`) e o notarizares.
+- **Windows:** o executável não vem assinado. O `signtool` pode assiná-lo depois. `[ffi]` também é recusado, e
+  `os.signal` tem `INT` (Ctrl-C) e `TERM` (fecho da janela da consola).
+- Com `--native` ainda não se junta: esse compila só para a própria máquina.
 
 #### `build --native` (AOT)
 

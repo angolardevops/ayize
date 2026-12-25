@@ -4356,12 +4356,33 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, retirar, subir versões, copiar para o projecto, ver o grafo</td></tr>
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
+  <tr><td><code>ayize build --target linux-arm64</code></td><td>o mesmo executável, para outra plataforma, em <code>build/linux-arm64/</code>; <code>--all-targets</code> gera um por alvo instalado (<a href="#build-target">ver abaixo</a>)</td></tr>
+  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes desses alvos</td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
   <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completar para <code>bash</code>, <code>zsh</code> ou <code>fish</code></td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
+<h2 id="build-target">Construir para outra plataforma</h2>
+<p>O <code>ayize build</code> junta o programa a um <em>runtime</em>: o próprio <code>ayize</code>. Com o runtime de
+outro alvo, o executável corre lá, sem instalar mais nada:</p>
+<pre><code class="shell">ayize toolchain add linux-arm64          # descarrega e verifica
+ayize build --target linux-arm64         # → build/linux-arm64/&lt;nome&gt;
+ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
+<p><strong>Ainda não há runtimes publicados:</strong> até à primeira release que os traga, o
+<code>toolchain add</code> dá erro.</p>
+<p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> e
+<code>windows-x64</code>. O README mostra quais a CI gera e corre com sucesso.</p>
+<ul>
+  <li>O runtime é <strong>assinado</strong>, e verifica-se ao instalar e em cada <code>build</code>. Tem de ser da
+  mesma versão do <code>ayize</code>.</li>
+  <li>Em Linux o executável é estático: corre em qualquer distribuição e até numa imagem vazia, só de leitura.</li>
+  <li>Um projecto com <code>[ffi]</code> é recusado para Linux e Windows: esses executáveis não carregam
+  bibliotecas nativas.</li>
+  <li>Em macOS, o executável corre, mas para o distribuir pela Internet tens de o assinar com o teu Developer ID.</li>
+</ul>
+
 <h2 id="build-native">Binário nativo</h2>
 <p>O <code>ayize build --native</code> precisa de um <code>ayize</code> com o backend LLVM e das
 staticlibs do runtime, que a instalação nativa (<code>tools/release/install-native.sh</code>) põe em
@@ -5904,7 +5925,7 @@ fn main() {
   <tr><td><code>os.exec(cmd, args?, timeout?) -&gt; Result&lt;map&gt;</code></td><td>subprocesso → {code, stdout, stderr, ok}</td></tr>
   <tr><td><code>os.exit(code?: int)</code></td><td>termina o processo</td></tr>
   <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>canal que recebe o nome de cada sinal pedido
-  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; só Unix). Enquanto alguém guardar o canal, esses
+  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; em Windows não há <code>"HUP"</code>). Enquanto alguém guardar o canal, esses
   sinais já não terminam o processo; esperar por ele não é deadlock</td></tr>
 </table>
 <pre><code>import os
@@ -6202,7 +6223,7 @@ fn main() {
 <p>Um <code>Context</code> leva um <strong>prazo</strong> e um <strong>cancelamento</strong> a quem está à
 espera, como no Go. <code>context.background()</code> nunca expira por si; <code>context.with_timeout(secs)</code>
 termina ao fim de <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> cancela-se no primeiro
-desses sinais (só Unix), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
+desses sinais (em Windows, sem <code>"HUP"</code>), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
 <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> ou
 <code>"context cancelled"</code>) e <code>done() -&gt; chan</code>, um canal que <strong>fecha</strong> quando o
 contexto termina (quem recebe dele recebe <code>nil</code>). É sempre o mesmo canal, por isso pode ficar
