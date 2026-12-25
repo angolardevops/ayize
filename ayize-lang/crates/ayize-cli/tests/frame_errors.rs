@@ -4,11 +4,12 @@
 
 use std::process::Command;
 
-/// Corre `expr` sobre uma tabela com texto, inteiros e um nulo, e devolve a saída de erro.
+/// Corre `expr` sobre uma tabela com texto, inteiros e um nulo, e devolve a saída de erro. O `df` chega
+/// por um parâmetro sem anotação: sabendo o tipo, o `check` recusava vários destes casos antes de correr.
 fn error_of(name: &str, expr: &str) -> String {
     let path = std::env::temp_dir().join(format!("ayize_frame_{}_{name}.az", std::process::id()));
     let src = format!(
-        "import data\nfn main() {{\n  let df = data.from_csv(\"loja,qtd\\nA,3\\nB,\\n\")\n  let r = {expr}\n  print(df.nrows(), r)\n}}\n"
+        "import data\nfn main() {{\n  let df = data.from_csv(\"loja,qtd\\nA,3\\nB,\\n\")\n  print(probe(df))\n}}\nfn probe(df) {{\n  return {expr}\n}}\n"
     );
     std::fs::write(&path, src).expect("write");
     let out = Command::new(env!("CARGO_BIN_EXE_ayize")).arg("run").arg(&path).output().expect("run");
@@ -39,7 +40,7 @@ fn operacoes_que_falhavam_em_silencio_sao_erros() {
         ("data.from_rows([{\"a\": [1]}])", "[E0531] from_rows: row 0, column `a`: expected a scalar"),
         ("df.fillna(\"?\")", "[E0531] fillna: column `qtd` is int, and cannot be filled with string `?`"),
         ("df.rename(\"qtd\", \"loja\")", "[E0534] rename: the frame already has a column `loja`"),
-        ("df.sort(\"qtd\", desk: true)", "[E0581] `sort` has no parameter `desk`"),
+        ("df.sort(\"qtd\", desk: true)", "[E0581] `Frame.sort` has no parameter `desk`"),
         ("df.lazy().filter(\"qtd\", \">\", 1).collect()", "[E0534] unknown comparison `>`"),
         ("df.lazy().filter(\"loja\", \"gt\", 1).collect()", "[E0531] gt: row 0 compares string `A` with int `1`"),
     ];
