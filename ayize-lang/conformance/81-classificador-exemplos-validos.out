@@ -1,0 +1,13 @@
+Err([E0534] classifier finetune: example 1 has 5 tokens, but the model sees at most block_size = 4: shorten it, or build the model with a larger block_size
+  traceback (most recent call last):
+    main (line 11)
+    <lambda> (line 11))
+Err([E0534] classifier finetune: example 1: token id 99 is out of vocabulary (vocab_size = 16)
+  traceback (most recent call last):
+    main (line 12)
+    <lambda> (line 12))
+Err([E0534] classifier finetune: example 1: label 7 is out of range (num_classes = 2)
+  traceback (most recent call last):
+    main (line 13)
+    <lambda> (line 13))
+true

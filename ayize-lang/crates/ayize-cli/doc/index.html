@@ -1712,7 +1712,8 @@ let caras = frutas.sort_by(fn(f) =&gt; 0 - f.preco)
 print(caras[0].nome)</code></pre>
 <pre class="out"><code class="text">[banana, manga, ananás]
 ananás</code></pre>
-<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.</p>
+<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.
+Os valores a comparar têm de ser todos números, todos strings ou todos <code>bytes</code>; misturá-los dá erro <code>E0546</code>.</p>
 <h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Contar e ver os mais frequentes</h2>
 <pre data-doc="corre"><code>import collections
 
@@ -3575,7 +3576,7 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>named args; aceita Dataset ou list</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code>. Com <code>data:, epochs:, lr:</code> (ou <code>finetune clf { … }</code>) é o mesmo que <code>train</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code>. Com <code>data:, epochs:, lr:</code> (ou <code>finetune clf { … }</code>) é o mesmo que <code>train</code>. Nos dois, cada exemplo tem <code>1..=block_size</code> ids no vocabulário e um rótulo em <code>0..num_classes</code>; senão, <code>E0534</code></td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>classe predita</td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Exemplo — transformer multi-camada (v0.3)</h3>
