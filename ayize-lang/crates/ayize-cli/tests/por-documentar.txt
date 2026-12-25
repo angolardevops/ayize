@@ -38,7 +38,6 @@ nn.transpose
 os.vars
 sample.multinomial
 sci.from_rows
-sql.sqlite_query
 sql.sqlite_vacuum
 stats.mode
 stats.normal_cdf

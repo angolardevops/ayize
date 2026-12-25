@@ -5614,6 +5614,7 @@ PostgreSQL (wire protocol v3) e MySQL/MariaDB. Os três clientes partilham os me
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>abre um ficheiro SQLite EXISTENTE (usa <code>sql.sqlite_exec</code> para criar). Uma BD com um <code>-wal</code> não-vazio ao lado é recusada (<code>E0536</code>): faz primeiro <code>PRAGMA wal_checkpoint(TRUNCATE)</code></td></tr>
+  <tr><td><code>sql.sqlite_query(path, sql [, params]) -&gt; Result&lt;list[map]&gt;</code></td><td>uma leitura num só passo: o mesmo que <code>sql.sqlite(path)?.query(sql, params)</code></td></tr>
   <tr><td><code>sql.postgres(url) -&gt; Result&lt;PgConn&gt;</code></td><td>liga a postgres://...</td></tr>
   <tr><td><code>sql.mysql(url) -&gt; Result&lt;MyConn&gt;</code></td><td>liga a mysql://... (MySQL/MariaDB)</td></tr>
 </table>
@@ -5638,15 +5639,15 @@ só esse statement vem com <code>ok: false</code> e <code>rows</code> vazio. O S
 aparece: um <code>INSERT … RETURNING</code> com colunas repetidas já escreveu.</p>
 <pre><code>import sql
 fn main() {
-    sql.sqlite_exec("loja.db", "CREATE TABLE clientes (id INTEGER, nome TEXT)")?
-    sql.sqlite_exec("loja.db", "CREATE TABLE pedidos (id INTEGER, cliente INTEGER)")?
-    sql.sqlite_exec("loja.db", "INSERT INTO clientes VALUES (1, 'Ana')")?
-    sql.sqlite_exec("loja.db", "INSERT INTO pedidos VALUES (7, 1)")?
-    let db = sql.sqlite("loja.db")?
-    let juncao = "FROM clientes c JOIN pedidos p ON p.cliente = c.id"
-    print(db.query("SELECT c.id, p.id " + juncao).is_err())               // =&gt; true
-    print(db.query("SELECT c.id AS cliente, p.id AS pedido " + juncao)?)   // =&gt; [{cliente: 1, pedido: 7}]
-    print(db.rows("SELECT c.id, p.id " + juncao)?)                        // =&gt; [[1, 7]]
+    sql.sqlite_exec("shop.db", "CREATE TABLE customers (id INTEGER, name TEXT)")?
+    sql.sqlite_exec("shop.db", "CREATE TABLE orders (id INTEGER, customer INTEGER)")?
+    sql.sqlite_exec("shop.db", "INSERT INTO customers VALUES (1, 'Ana')")?
+    sql.sqlite_exec("shop.db", "INSERT INTO orders VALUES (7, 1)")?
+    let db = sql.sqlite("shop.db")?
+    let joined = "FROM customers c JOIN orders o ON o.customer = c.id"
+    print(db.query("SELECT c.id, o.id " + joined).is_err())                  // =&gt; true
+    print(db.query("SELECT c.id AS customer, o.id AS order_id " + joined)?)   // =&gt; [{customer: 1, order_id: 7}]
+    print(db.rows("SELECT c.id, o.id " + joined)?)                           // =&gt; [[1, 7]]
 }</code></pre>
 <p class="note"><strong>Escrita SQLite: o que é garantido e o que é recusado.</strong>
 Cada escrita reescreve o ficheiro inteiro de forma atómica (temporário exclusivo 0600 → <code>fsync</code>
