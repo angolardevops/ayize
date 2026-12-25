@@ -73,7 +73,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         // Erro de léxico: caractere não reconhecido
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-        DriverError::Lex(format!("{ctx}\nLexError: caractere inesperado {:?}", e.text))
+        DriverError::Lex(format!("{ctx}\nLexError: {}", e.message()))
     })?;
     let prog = Parser::new(toks.clone())
         .parse_script()
@@ -117,6 +117,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
     diags.extend(ayize_sema::check_contracts(&prog));
     diags.extend(ayize_sema::check_generics(&prog));
+    diags.extend(ayize_sema::check_type_names(&prog));
     // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
     // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:

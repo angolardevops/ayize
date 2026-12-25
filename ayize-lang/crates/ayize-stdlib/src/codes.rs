@@ -106,6 +106,7 @@ define_codes! {
     (E0614, "ffi: the native library is not allowed (`[ffi] allow` in Ayize.toml, or `--allow-ffi`)"),
     (E0615, "ffi: the native library or function cannot be loaded, or its signature is not supported"),
     (E0616, "the function is too large (more than 65,535 statements, constants or registers)"),
+    (E0617, "unknown type name in an annotation"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),

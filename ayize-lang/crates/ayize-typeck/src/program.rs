@@ -75,7 +75,7 @@ impl Ctx<'_> {
             }
             let mut inf = Infer::new();
             match inf.check_expr(v, &self.global) {
-                Ok(found) => inf.resolve(&found) == *t,
+                Ok(found) => inf.zonk(&found) == *t,
                 Err(_) => false,
             }
         })
@@ -141,7 +141,20 @@ fn check_all(prog: &Program) -> Vec<TypeDiag> {
     ] {
         names.insert(b.to_string());
     }
+    let own: HashSet<&str> = prog
+        .types
+        .iter()
+        .map(|t| &t.name)
+        .chain(prog.structs.iter().map(|s| &s.name))
+        .chain(prog.functions.iter().map(|f| &f.name))
+        .chain(prog.enums.iter().flat_map(|e| e.variants.iter().map(|v| &v.name)))
+        .map(String::as_str)
+        .collect();
+    let conversions: HashSet<&'static str> =
+        ayize_parser::num::CONVERSIONS.iter().copied().filter(|c| !own.contains(c)).collect();
+    names.extend(conversions.iter().map(|c| c.to_string()));
     let mut env = TypeEnv::new();
+    env.set_conversions(conversions);
     for n in &names {
         env.define(n, Ty::Dyn);
     }
@@ -211,6 +224,7 @@ fn check_all(prog: &Program) -> Vec<TypeDiag> {
         }
     }
 
+    define_structs(prog, &mut env);
     env.share_globals();
 
     // 2) percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
@@ -254,6 +268,65 @@ fn check_all(prog: &Program) -> Vec<TypeDiag> {
         }
     }
     out
+}
+
+/// Regista os campos, propriedades e métodos de cada struct e `type` do módulo.
+fn define_structs(prog: &Program, env: &mut TypeEnv) {
+    use crate::check::{erase_generics, ty_of_annotation, FnSig, StructInfo};
+    use ayize_parser::ast::{Field, MethodKind, TypeParam};
+    let ty = |t: Option<&ayize_parser::ast::Type>, tps: &[String]| {
+        t.map_or(Ty::Dyn, |t| erase_generics(&ty_of_annotation(t), tps))
+    };
+    let names = |tps: &[TypeParam]| tps.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    let fields = |fs: &[Field], tps: &[String]| {
+        fs.iter().map(|f| (f.name.clone(), ty(f.ty.as_ref(), tps))).collect::<Vec<_>>()
+    };
+    let sig = |m: &Function, outer: &[String]| {
+        let mut tps = names(&m.type_params);
+        tps.extend_from_slice(outer);
+        let params = m.params.iter().filter(|p| p.name.as_str() != "self");
+        FnSig {
+            params: params.map(|p| p.ty.as_ref().map(|t| ty(Some(t), &tps))).collect(),
+            ret: m.ret.as_ref().map(|t| ty(Some(t), &tps)),
+            ret_result: result_args(m.ret.as_ref(), &tps),
+            ..FnSig::default()
+        }
+    };
+    let mut infos: HashMap<&str, StructInfo> = HashMap::new();
+    let mut twice: HashSet<&str> = HashSet::new();
+    for s in &prog.structs {
+        let info = StructInfo { fields: fields(&s.fields, &names(&s.type_params)), ..StructInfo::default() };
+        if infos.insert(&s.name, info).is_some() {
+            twice.insert(&s.name);
+        }
+    }
+    for t in &prog.types {
+        let methods = t.methods.iter().map(|m| (m.name.clone(), sig(m, &[]))).collect();
+        let info = StructInfo { fields: fields(&t.fields, &[]), methods, ..StructInfo::default() };
+        if infos.insert(&t.name, info).is_some() {
+            twice.insert(&t.name);
+        }
+    }
+    for blk in &prog.impl_blocks {
+        let Some(info) = infos.get_mut(blk.for_type.as_str()) else { continue };
+        let tps = names(&blk.type_params);
+        for (i, m) in blk.methods.iter().enumerate() {
+            match blk.kind(i) {
+                MethodKind::Plain => {
+                    info.methods.insert(m.name.clone(), sig(m, &tps));
+                }
+                MethodKind::Getter => {
+                    info.props.insert(m.name.clone(), ty(m.ret.as_ref(), &tps));
+                }
+                MethodKind::Setter => {}
+            }
+        }
+    }
+    for (name, info) in infos {
+        if !twice.contains(name) {
+            env.define_struct(name, info);
+        }
+    }
 }
 
 /// Ambiente de uma função: o global (tudo `Dyn`) + os parâmetros com o seu tipo
@@ -311,7 +384,7 @@ fn checked(
 ) -> Option<Ty> {
     let mut inf = Infer::new();
     let r = f(&mut inf, env);
-    let t = r.as_ref().ok().map(|t| inf.resolve(t));
+    let t = r.as_ref().ok().map(|t| inf.zonk(t));
     for (code, msg) in &inf.warns {
         out.push(TypeDiag { code, msg: msg.clone(), span: span_of(sp) });
     }
@@ -338,7 +411,7 @@ fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv, inf: &mut Inf
     let found = match e {
         Some(e) => {
             let t = inf.check_expr(e, env)?;
-            inf.resolve(&t)
+            inf.zonk(&t)
         }
         None => Ty::Optional(Box::new(Ty::Dyn)), // `return` sem valor devolve nil
     };
@@ -364,9 +437,9 @@ fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv, inf: &mut Inf
                 };
                 if let Some(decl) = decl.filter(|_| env.fn_sig(c).is_none() && env.is_known_expr(v)) {
                     if let Ok(t) = inf.check_expr(v, env) {
-                        let t = inf.resolve(&t);
+                        let t = inf.zonk(&t);
                         if propagable(&t, env)
-                            && (crate::check::prim_conflict(decl, &t) || crate::check::nominal_conflict(decl, &t, env))
+                            && crate::check::conflict(decl, &t, env)
                         {
                             inf.warns.push((
                                 "W0026",
@@ -383,10 +456,15 @@ fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv, inf: &mut Inf
         }
         return Ok(found);
     }
+    if let (Some(expected), Some(e)) = (ret, e) {
+        if let Err(err @ TypeError::Coded { .. }) = inf.fits(expected, e, env) {
+            return Err(err);
+        }
+    }
     match ret {
         Some(expected)
-            if crate::check::prim_conflict(expected, &found)
-                || crate::check::nominal_conflict(expected, &found, env) =>
+            if !e.is_some_and(ayize_parser::num::untyped) && crate::check::conflict(expected, &found, env)
+                || e.is_some_and(|e| matches!(inf.fits(expected, e, env), Err(TypeError::Mismatch { .. }))) =>
         {
             Err(TypeError::Annotated {
             msg: format!(
@@ -624,7 +702,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(v, names);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -659,7 +737,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                         let mut inf = Infer::new();
                         inf.check_expr(value, soft)
                             .ok()
-                            .map(|t| inf.resolve(&t))
+                            .map(|t| inf.zonk(&t))
                             .filter(|t| soft.is_known_expr(value) && propagable(t, soft) && ctx.keeps_type(name, t))
                     })
                 } else {
@@ -691,13 +769,12 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                     },
                 }
             }
-            // O valor de um destructuring é dinâmico (tuplo/lista) — sem anotação, só
-            // se verifica a expressão (a aridade é validada em runtime).
+            // Um tuplo de tipo conhecido dá o tipo a cada nome; o resto é dinâmico (a
+            // aridade é validada em runtime).
             Stmt::LetTuple { names, value } => {
-                check_one(value, sp, &scope, out);
-                for n in names {
-                    scope.bind_dyn(n);
-                }
+                let t = check_typed(value, sp, &scope, out);
+                let names: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+                bind_items(&names, &t, &mut scope, ctx);
             }
             Stmt::Assign { name, value } => {
                 scan_matches(value, &scope, sp, out);
@@ -717,7 +794,14 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                     });
                 }
                 if let (Some(t), Some(decl)) = (found, scope.mut_type(name)) {
-                    if scope.is_known_expr(value) && propagable(&t, &scope) && retyped(decl, &t) {
+                    let fits = Infer::new().fits(decl, value, &scope);
+                    if let Err(e @ TypeError::Coded { code: "E0521", .. }) = fits {
+                        record(Err(e), sp, out);
+                    } else if fits.is_err()
+                        && scope.is_known_expr(value)
+                        && propagable(&t, &scope)
+                        && retyped(decl, &t, &scope)
+                    {
                         out.push(TypeDiag {
                             code: "W0024",
                             msg: format!(
@@ -730,18 +814,54 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                     }
                 }
             }
-            Stmt::SetField { object, value, .. } => {
-                check_one(object, sp, &scope, out);
+            Stmt::SetField { object, field, value } => {
+                let t = check_typed(object, sp, &scope, out);
                 check_one(value, sp, &scope, out);
+                let mut inf = Infer::new();
+                match inf.field_ty(&t, field, &scope) {
+                    Ok(Some(decl)) => {
+                        let r = inf.fits(&decl, value, &scope);
+                        if let Err(e @ TypeError::Coded { code: "E0521", .. }) = r {
+                            record(Err(e), sp, out);
+                        } else if let Err(TypeError::Mismatch { expected, found }) = r {
+                            out.push(TypeDiag {
+                                code: "E0556",
+                                msg: format!(
+                                    "field `{}.{field}` expects {}, got {}",
+                                    display_ty(&t),
+                                    display_ty(&expected),
+                                    display_ty(&found)
+                                ),
+                                span: span_of(sp),
+                            });
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => record(Err(e), sp, out),
+                }
             }
             Stmt::SetIndex { base, index, value } => {
-                check_one(base, sp, &scope, out);
+                let t = check_typed(base, sp, &scope, out);
                 check_one(index, sp, &scope, out);
                 check_one(value, sp, &scope, out);
+                if let Ty::List(elem) | Ty::Dict(_, elem) = &t {
+                    let r = Infer::new().store(base, elem, value, &scope, "index assignment");
+                    // Os outros erros de `value` já saíram acima.
+                    if let Err(e @ (TypeError::Annotated { .. } | TypeError::Coded { code: "E0521", .. })) = r {
+                        if !out.last().is_some_and(|d| d.span == span_of(sp)) {
+                            record(Err(e), sp, out);
+                        }
+                    }
+                }
             }
-            Stmt::CompoundAssign { target, value, .. } => {
-                check_one(target, sp, &scope, out);
-                check_one(value, sp, &scope, out);
+            Stmt::CompoundAssign { target, op, value } => {
+                let t = check_typed(target, sp, &scope, out);
+                if matches!(t, Ty::Num(_)) {
+                    let sum = Expr::Binary { op: op.clone(), left: Box::new(target.clone()), right: Box::new(value.clone()) };
+                    check_one(&sum, sp, &scope, out);
+                } else {
+                    check_one(value, sp, &scope, out);
+                }
             }
             Stmt::Return(e) => {
                 if let Some(e) = e {
@@ -791,16 +911,28 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 then_block,
                 else_block,
             } => {
-                check_one(expr, sp, &scope, out);
-                check_block_with(then_block, &scope, &[name.as_str()], ret, ctx, out);
+                let mut inner = scope.clone();
+                match check_typed(expr, sp, &scope, out) {
+                    Ty::Optional(t) => bind_items(&[name.as_str()], &Ty::Tuple(vec![*t]), &mut inner, ctx),
+                    _ => inner.bind_dyn(name),
+                }
+                check_block(then_block, &inner, ret, ctx, out);
                 if let Some(eb) = else_block {
                     check_block(eb, &scope, ret, ctx, out);
                 }
             }
             Stmt::For { vars, iter, body } => {
-                check_one(iter, sp, &scope, out);
-                let binders: Vec<&str> = vars.iter().map(|v| v.as_str()).collect();
-                check_block_with(body, &scope, &binders, ret, ctx, out);
+                let t = check_typed(iter, sp, &scope, out);
+                let names: Vec<&str> = vars.iter().map(|v| v.as_str()).collect();
+                let item = match (&t, names.len()) {
+                    (_, 1) => Ty::Tuple(vec![crate::check::item_ty(&t, &scope)]),
+                    (Ty::Dict(k, v), 2) => Ty::Tuple(vec![(**k).clone(), (**v).clone()]),
+                    (Ty::List(x), _) => (**x).clone(),
+                    _ => Ty::Dyn,
+                };
+                let mut inner = scope.clone();
+                bind_items(&names, &item, &mut inner, ctx);
+                check_block(body, &inner, ret, ctx, out);
             }
             Stmt::While { cond, body } => {
                 check_one(cond, sp, &scope, out);
@@ -823,8 +955,24 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
 
 /// `true` se reatribuir um valor de tipo `now` a um `let mut` de tipo `decl` muda o
 /// tipo da variável. `int` ↔ `float` não conta: o runtime alarga sem perda de sentido.
-fn retyped(decl: &Ty, now: &Ty) -> bool {
-    decl != now && !matches!((decl, now), (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int))
+fn retyped(decl: &Ty, now: &Ty, env: &TypeEnv) -> bool {
+    // Nos dois sentidos: `[int]` ↔ `[float]` também não conta.
+    crate::check::conflict(decl, now, env) && crate::check::conflict(now, decl, env)
+}
+
+/// Liga cada nome à posição correspondente do tuplo `t` (`Dyn` se não se conhece, ou se o
+/// nome é reatribuído com outro tipo).
+fn bind_items(names: &[&str], t: &Ty, scope: &mut TypeEnv, ctx: &Ctx) {
+    let items: &[Ty] = match t {
+        Ty::Tuple(ts) if ts.len() == names.len() => ts,
+        _ => &[],
+    };
+    for (i, n) in names.iter().enumerate() {
+        match items.get(i) {
+            Some(t) if propagable(t, scope) && ctx.keeps_type(n, t) => scope.bind_propagated(n, t.clone()),
+            _ => scope.bind_dyn(n),
+        }
+    }
 }
 
 /// Recolhe as reatribuições de um bloco, incluindo as que estão dentro de closures e
@@ -989,7 +1137,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
                 assigns_expr(v, acc);
             }
         }
-        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -999,8 +1147,13 @@ fn span_of(sp: &Span) -> Option<Span> {
 }
 
 fn check_one(e: &Expr, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
+    check_typed(e, sp, env, out);
+}
+
+/// [`check_one`] que devolve o tipo de `e` (`Dyn` se não se conhece ou houve erro).
+fn check_typed(e: &Expr, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) -> Ty {
     scan_matches(e, env, sp, out);
-    checked(Some(e), env, sp, out, |inf, env| inf.check_expr(e, env));
+    checked(Some(e), env, sp, out, |inf, env| inf.check_expr(e, env)).unwrap_or(Ty::Dyn)
 }
 
 /// Procura `match` em expressão dentro de `e` e verifica-os com o escopo do statement.
@@ -1202,6 +1355,31 @@ mod tests {
     fn let_int_igual_nil_e_erro() {
         let d = diags("fn main() { let t: int = nil return t }");
         assert!(d.iter().any(|x| x.code == "E0510"), "esperava mismatch");
+    }
+
+    #[test]
+    fn um_nome_reatribuido_com_outro_tipo_nao_mantem_o_do_contentor() {
+        // `x` do `for` e os nomes de um destructuring seguem a mesma regra dos `let`.
+        let ok = "fn main() { let mut xs = [1] xs = [\"a\"] let s: string = xs[0] return s }";
+        assert!(diags(ok).iter().all(|d| d.is_warning()), "{:?}", diags(ok));
+        let bad = "fn main() { let (a, _b) = (1, 2) let s: string = a return s }";
+        assert_eq!(diags(bad).len(), 1, "{:?}", diags(bad));
+    }
+
+    #[test]
+    fn campos_genericos_e_propriedades_nao_dao_falsos_positivos() {
+        let src = "struct C<T> { v: T } \
+                   impl C<T> { fn get(self) -> T { return self.v } @property fn dobro(self) { return 2 } } \
+                   fn main() { let c = C { v: 1 } let s: string = c.v let t: string = c.get() \
+                   return [s, t, c.dobro] }";
+        assert!(diags(src).is_empty(), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn variaveis_por_resolver_nao_passam_para_o_statement_seguinte() {
+        // `[]` tem uma variável de tipo que só existe na inferência do seu statement.
+        let src = "fn main() { let xs = [] let ys = [nil, xs] for y in ys { print(y) } return xs[0] + 1 }";
+        assert!(diags(src).is_empty(), "{:?}", diags(src));
     }
 
     #[test]

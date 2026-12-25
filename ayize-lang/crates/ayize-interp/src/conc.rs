@@ -393,6 +393,7 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
     Ok(match v {
         Value::Nil => OwnedValue::Nil,
         Value::Int(n) => OwnedValue::Int(*n),
+        Value::Num(k, bits) => OwnedValue::Num(*k, *bits),
         Value::Float(x) => OwnedValue::Float(*x),
         Value::Bool(b) => OwnedValue::Bool(*b),
         Value::Str(s) => OwnedValue::Str((**s).clone()),
@@ -467,6 +468,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
     match o {
         OwnedValue::Nil => Value::Nil,
         OwnedValue::Int(n) => Value::Int(n),
+        OwnedValue::Num(k, bits) => Value::Num(k, bits),
         OwnedValue::Float(x) => Value::Float(x),
         OwnedValue::Bool(b) => Value::Bool(b),
         OwnedValue::Str(s) => Value::Str(Rc::new(s)),
