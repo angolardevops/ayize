@@ -95,15 +95,15 @@ impl Bpe {
     /// Carrega de uma string `tokenizer.json` (HuggingFace fast tokenizer, modelo BPE).
     pub fn from_json(src: &str) -> Result<Self, String> {
         let j = json::parse(src)?;
-        let model = j.get("model").ok_or("tokenizer.json: falta `model`")?;
+        let model = j.get("model").ok_or("tokenizer.json: missing `model`")?;
         if let Some(Json::Str(t)) = model.get("type") {
             if t != "BPE" {
-                return Err(format!("tokenizer: só o modelo BPE é suportado (este é `{t}`)"));
+                return Err(format!("tokenizer: only the BPE model is supported (this one is `{t}`)"));
             }
         }
         let vocab_obj = match model.get("vocab") {
             Some(Json::Object(o)) => o,
-            _ => return Err("tokenizer.json: falta `model.vocab`".into()),
+            _ => return Err("tokenizer.json: missing `model.vocab`".into()),
         };
         let mut vocab = HashMap::with_capacity(vocab_obj.len());
         let mut decoder = HashMap::with_capacity(vocab_obj.len());
@@ -118,7 +118,7 @@ impl Bpe {
         }
         let merges = match model.get("merges") {
             Some(Json::Array(a)) => a,
-            _ => return Err("tokenizer.json: falta `model.merges`".into()),
+            _ => return Err("tokenizer.json: missing `model.merges`".into()),
         };
         for k in ["continuing_subword_prefix", "end_of_word_suffix", "dropout"] {
             // `""` é o mesmo que ausente (o `save_pretrained` do GPT-2 grava assim).
@@ -217,7 +217,7 @@ impl Bpe {
             for sym in symbols {
                 match self.vocab.get(&sym) {
                     Some(&id) => ids.push(id),
-                    None => return Err(format!("tokenizer: token `{sym}` não está no vocabulário")),
+                    None => return Err(format!("tokenizer: token `{sym}` is not in the vocabulary")),
                 }
             }
         }
@@ -228,7 +228,7 @@ impl Bpe {
     pub fn decode(&self, ids: &[u32]) -> Result<String, String> {
         let mut bytes = Vec::new();
         for &id in ids {
-            let s = self.decoder.get(&id).ok_or_else(|| format!("tokenizer: id {id} fora do vocabulário"))?;
+            let s = self.decoder.get(&id).ok_or_else(|| format!("tokenizer: id {id} is out of vocabulary"))?;
             for ch in s.chars() {
                 let b = *self.char_to_byte.get(&ch).ok_or("tokenizer: char inesperado no decode")?;
                 bytes.push(b);
@@ -298,7 +298,7 @@ impl Bpe {
 fn json_str(j: &Json) -> Result<String, String> {
     match j {
         Json::Str(s) => Ok(s.clone()),
-        _ => Err("tokenizer: merge não é uma string".into()),
+        _ => Err("tokenizer: a merge is not a string".into()),
     }
 }
 
@@ -319,7 +319,7 @@ fn byte_level_maps() -> ([char; 256], HashMap<char, u8>) {
     let mut b2c = ['\0'; 256];
     let mut c2b = HashMap::with_capacity(256);
     for (b, c) in bs.iter().zip(cs.iter()) {
-        let ch = char::from_u32(*c).expect("ponto de código válido");
+        let ch = char::from_u32(*c).expect("valid code point");
         b2c[*b as usize] = ch;
         c2b.insert(ch, *b as u8);
     }

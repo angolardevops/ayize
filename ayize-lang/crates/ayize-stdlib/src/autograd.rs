@@ -141,14 +141,14 @@ impl Var {
         {
             let t = {
                 let dt = node.dev.borrow();
-                let d = dt.as_ref().expect("Var sem valor no CPU nem na GPU");
+                let d = dt.as_ref().expect("Var has no value on the CPU or the GPU");
                 download(d)
             };
             *node.value.borrow_mut() = Some(t.clone());
             t
         }
         #[cfg(not(feature = "gpu-resident"))]
-        unreachable!("Var sem valor no CPU — impossível sem a feature gpu")
+        unreachable!("Var has no value on the CPU: impossible without the gpu feature")
     }
 
     /// O gradiente acumulado (após `backward`). Materializa no CPU (descarrega se residente).
@@ -683,7 +683,7 @@ fn ensure_resident(dev: &'static linalg::GpuDev, v: &Var) -> bool {
     let node = v.0.borrow();
     if node.dev.borrow().is_none() {
         let vb = node.value.borrow();
-        let t = vb.as_ref().expect("ensure_resident: nó sem valor no CPU nem na GPU");
+        let t = vb.as_ref().expect("ensure_resident: node has no value on the CPU or the GPU");
         match dev_ok(dev.tensor(&host_to_f32(&t.data), t.shape[0], t.shape[1])) {
             Some(dt) => *node.dev.borrow_mut() = Some(dt),
             None => return false,

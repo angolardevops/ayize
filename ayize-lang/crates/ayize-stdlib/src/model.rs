@@ -246,7 +246,7 @@ pub fn causal_attention(q: &Var, k: &Var, v: &Var) -> Var {
 /// `q,k,v`: `[s, d]` (com `d` divisível por `heads`) → `[s, d]`.
 pub fn multi_head_attention(q: &Var, k: &Var, v: &Var, heads: usize) -> Var {
     let d = q.value().shape[1];
-    assert!(d.is_multiple_of(heads), "d ({d}) tem de ser divisível por heads ({heads})");
+    assert!(d.is_multiple_of(heads), "d ({d}) must be divisible by heads ({heads})");
     let dh = d / heads;
     let outs: Vec<Var> = (0..heads)
         .map(|h| {
@@ -272,7 +272,7 @@ pub fn causal_attention_masked(q: &Var, k: &Var, v: &Var, key_mask: Vec<bool>) -
 /// de sequência, independente da cabeça) aplica-se a todas as cabeças. `q,k,v`: `[s, d]` → `[s, d]`.
 pub fn multi_head_attention_masked(q: &Var, k: &Var, v: &Var, heads: usize, key_mask: Vec<bool>) -> Var {
     let d = q.value().shape[1];
-    assert!(d.is_multiple_of(heads), "d ({d}) tem de ser divisível por heads ({heads})");
+    assert!(d.is_multiple_of(heads), "d ({d}) must be divisible by heads ({heads})");
     let dh = d / heads;
     let outs: Vec<Var> = (0..heads)
         .map(|h| {
@@ -291,7 +291,7 @@ pub fn multi_head_attention_masked(q: &Var, k: &Var, v: &Var, heads: usize, key_
 /// base das frequências (10000 no Llama). `q,k,v`: `[s, d]` → `[s, d]`.
 pub fn multi_head_attention_rope(q: &Var, k: &Var, v: &Var, heads: usize, base: f64) -> Var {
     let d = q.value().shape[1];
-    assert!(d.is_multiple_of(heads), "d ({d}) tem de ser divisível por heads ({heads})");
+    assert!(d.is_multiple_of(heads), "d ({d}) must be divisible by heads ({heads})");
     let dh = d / heads;
     let outs: Vec<Var> = (0..heads)
         .map(|h| {
@@ -313,7 +313,7 @@ pub fn multi_head_attention_rope(q: &Var, k: &Var, v: &Var, heads: usize, base: 
 pub fn grouped_query_attention_rope(
     q: &Var, k: &Var, v: &Var, n_heads: usize, n_kv_heads: usize, head_dim: usize, base: f64,
 ) -> Var {
-    assert!(n_heads.is_multiple_of(n_kv_heads), "n_heads ({n_heads}) tem de ser múltiplo de n_kv_heads ({n_kv_heads})");
+    assert!(n_heads.is_multiple_of(n_kv_heads), "n_heads ({n_heads}) must be a multiple of n_kv_heads ({n_kv_heads})");
     let group = n_heads / n_kv_heads;
     let outs: Vec<Var> = (0..n_heads)
         .map(|h| {

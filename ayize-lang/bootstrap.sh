@@ -272,9 +272,8 @@ if $OPT_VLLM; then
   │  let r = http.post("http://localhost:8001/v1/chat/completions", │
   │    { "model": "llama3", "messages": [...] })?                   │
   │                                                                 │
-  │  # 3. Or use the Ayize serve module (in-process)                │
-  │  import serve                                                   │
-  │  serve.openai(model, "0.0.0.0:8000")                            │
+  │  # 3. Or serve your own model with http.serve                   │
+  │  #    (see examples/stdlib/serve.az)                            │
   └─────────────────────────────────────────────────────────────────┘
 
   # In-process vLLM simulation (no Python server needed):

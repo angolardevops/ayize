@@ -73,9 +73,9 @@ fn cosine(a: list<float>, b: list<float>) -> float
 fn top_k(query: list<float>, matrix: list<list<float>>, k: int) -> list<(int, float)>
 
 module dataset
-fn text(path: string) -> string
-fn lines(path: string) -> list<string>
-fn jsonl(path: string) -> list<dyn>
+fn text(path: string) -> Result<string, string>
+fn lines(path: string) -> Result<list<string>, string>
+fn jsonl(path: string) -> Result<list<dyn>, string>
 fn split<T>(items: list<T>, frac: float, seed?: int) -> (list<T>, list<T>)
 fn shard<T>(items: list<T>, rank: int, world: int) -> list<T>
 

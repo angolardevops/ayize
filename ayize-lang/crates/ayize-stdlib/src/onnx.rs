@@ -395,7 +395,7 @@ pub fn run(model: &Model, inputs: &HashMap<String, Tensor>) -> Result<HashMap<St
 
     for node in &model.nodes {
         let out = eval_node(node, &env, model)
-            .map_err(|m| e(format!("op `{}` ({}): {m}", node.op_type, if node.name.is_empty() { "<anón>" } else { &node.name })))?;
+            .map_err(|m| e(format!("op `{}` ({}): {m}", node.op_type, if node.name.is_empty() { "<anon>" } else { &node.name })))?;
         for (name, t) in node.outputs.iter().zip(out) {
             env.insert(name.clone(), t);
         }
@@ -439,7 +439,7 @@ fn eval_node(node: &Node, env: &HashMap<String, Tensor>, model: &Model) -> Resul
             }
             vec![op_concat(&ts, node.attr_int("axis", 0))?]
         }
-        other => return Err(format!("operador não suportado (Fase-1): `{other}`")),
+        other => return Err(format!("unsupported operator (phase 1): `{other}`")),
     })
 }
 
@@ -494,7 +494,7 @@ fn broadcast_shape(a: &[usize], b: &[usize]) -> Result<Vec<usize>, String> {
         } else if da == 1 {
             db
         } else {
-            return Err(format!("shapes não são broadcast-compatíveis: {a:?} vs {b:?}"));
+            return Err(format!("shapes are not broadcast-compatible: {a:?} vs {b:?}"));
         };
     }
     Ok(out)
@@ -535,11 +535,11 @@ fn op_gemm(node: &Node, a: &Tensor, b: &Tensor, c: Option<&Tensor>) -> Result<Te
 
 fn op_softmax(t: &Tensor, axis: i64) -> Result<Tensor, String> {
     if t.shape.len() != 2 {
-        return Err("Softmax (Fase-1) só suporta tensores 2-D".to_string());
+        return Err("Softmax (phase 1) only supports 2-D tensors".to_string());
     }
     let ax = norm_axis(axis, 2)?;
     if ax != 1 {
-        return Err("Softmax (Fase-1) só suporta axis=-1 (última dimensão)".to_string());
+        return Err("Softmax (phase 1) only supports axis=-1 (the last dimension)".to_string());
     }
     let (r, c) = (t.shape[0], t.shape[1]);
     let mut data = vec![0.0f64; r * c];
@@ -567,19 +567,19 @@ fn op_reshape(t: &Tensor, target: Vec<i64>) -> Result<Tensor, String> {
     for (i, &d) in target.iter().enumerate() {
         if d == -1 {
             if infer.is_some() {
-                return Err("Reshape: no máximo um -1".to_string());
+                return Err("Reshape: at most one -1".to_string());
             }
             infer = Some(i);
         } else if d == 0 {
             // 0 = copia a dimensão correspondente da entrada (semântica ONNX).
-            let dim = *t.shape.get(i).ok_or_else(|| "Reshape: 0 sem dimensão correspondente".to_string())?;
+            let dim = *t.shape.get(i).ok_or_else(|| "Reshape: 0 has no matching dimension".to_string())?;
             dims[i] = dim;
             known = known.checked_mul(dim).ok_or_else(|| format!("Reshape: forma {target:?} transborda"))?;
         } else if d < 0 {
             // Só `-1` (inferir) é uma dimensão negativa legal em ONNX. Um `d < -1`
             // vindo de um modelo não-confiável faria `d as usize` dar a volta para um
             // `usize` gigantesco → bomba de alocação a jusante. Recusa explícita.
-            return Err(format!("Reshape: dimensão inválida {d} (só -1 é permitido para inferir)"));
+            return Err(format!("Reshape: invalid dimension {d} (only -1 can be inferred)"));
         } else {
             dims[i] = d as usize;
             // verificado: um modelo não-confiável com dimensões enormes fazia `known`
@@ -589,11 +589,11 @@ fn op_reshape(t: &Tensor, target: Vec<i64>) -> Result<Tensor, String> {
     }
     if let Some(i) = infer {
         if known == 0 || !total.is_multiple_of(known) {
-            return Err(format!("Reshape: não consigo inferir -1 ({total} elementos, resto {known})"));
+            return Err(format!("Reshape: cannot infer -1 ({total} elements, the other dimensions multiply to {known})"));
         }
         dims[i] = total / known;
     } else if known != total {
-        return Err(format!("Reshape: forma {target:?} ({known}) não bate com {total} elementos"));
+        return Err(format!("Reshape: shape {target:?} ({known}) does not match {total} elements"));
     }
     Ok(Tensor { shape: dims, data: t.data.clone() })
 }
@@ -604,7 +604,7 @@ fn op_flatten(t: &Tensor, axis: i64) -> Result<Tensor, String> {
     // `axis` vem de atributos não-confiáveis: `ax > rank` fatiaria `t.shape` fora dos
     // limites (OOB → pânico). A semântica do Flatten exige 0 <= axis <= rank.
     if ax > t.shape.len() {
-        return Err(format!("Flatten: axis {axis} fora do intervalo para rank {rank}"));
+        return Err(format!("Flatten: axis {axis} is out of range for rank {rank}"));
     }
     let rows: usize = t.shape[..ax].iter().product::<usize>().max(1);
     let cols: usize = t.shape[ax..].iter().product::<usize>().max(1);
@@ -618,12 +618,12 @@ fn op_transpose(t: &Tensor, perm: Option<Vec<i64>>) -> Result<Tensor, String> {
         None => (0..rank).rev().collect(),
     };
     if perm.len() != rank {
-        return Err(format!("Transpose: perm de tamanho {} para tensor de rank {rank}", perm.len()));
+        return Err(format!("Transpose: perm has {} entries for a tensor of rank {rank}", perm.len()));
     }
     // `perm` vem de atributos não-confiáveis: um índice fora do intervalo indexaria
     // `t.shape`/`in_strides` fora dos limites (OOB → pânico).
     if perm.iter().any(|&p| p >= rank) {
-        return Err(format!("Transpose: perm {perm:?} tem índice fora do intervalo para rank {rank}"));
+        return Err(format!("Transpose: perm {perm:?} has an index out of range for rank {rank}"));
     }
     let out_shape: Vec<usize> = perm.iter().map(|&p| t.shape[p]).collect();
     let in_strides = row_major_strides(&t.shape);
@@ -643,7 +643,7 @@ fn op_transpose(t: &Tensor, perm: Option<Vec<i64>>) -> Result<Tensor, String> {
 }
 
 fn op_concat(ts: &[Tensor], axis: i64) -> Result<Tensor, String> {
-    let first = ts.first().ok_or_else(|| "Concat: sem inputs".to_string())?;
+    let first = ts.first().ok_or_else(|| "Concat: no inputs".to_string())?;
     let rank = first.shape.len();
     let ax = norm_axis(axis, rank)?;
     // forma de saída: soma na dimensão `ax`, igual nas restantes.
@@ -655,7 +655,7 @@ fn op_concat(ts: &[Tensor], axis: i64) -> Result<Tensor, String> {
         }
         for (d, (&x, &y)) in t.shape.iter().zip(&first.shape).enumerate() {
             if d != ax && x != y {
-                return Err(format!("Concat: dimensão {d} difere ({x} vs {y})"));
+                return Err(format!("Concat: dimension {d} differs ({x} vs {y})"));
             }
         }
         concat_dim += t.shape[ax];
@@ -694,7 +694,7 @@ fn norm_axis(axis: i64, rank: usize) -> Result<usize, String> {
     let r = rank as i64;
     let a = if axis < 0 { axis + r } else { axis };
     if a < 0 || a >= r {
-        return Err(format!("axis {axis} fora do intervalo para rank {rank}"));
+        return Err(format!("axis {axis} is out of range for rank {rank}"));
     }
     Ok(a as usize)
 }
@@ -898,7 +898,7 @@ mod tests {
         inputs.insert("X".to_string(), Tensor { shape: vec![1], data: vec![1.0] });
         let err = run(&m, &inputs).unwrap_err();
         assert!(err.contains("Conv"), "erro devia nomear o op: {err}");
-        assert!(err.contains("não suportado"));
+        assert!(err.contains("unsupported operator"));
     }
 
     #[test]
@@ -958,7 +958,7 @@ mod tests {
         // para um `usize` gigante → bomba de alocação. Só `-1` (inferir) é legal.
         let t = Tensor { shape: vec![2, 3], data: (0..6).map(|x| x as f64).collect() };
         let err = op_reshape(&t, vec![-5, 2]).unwrap_err();
-        assert!(err.contains("dimensão inválida"), "veio: {err}");
+        assert!(err.contains("invalid dimension"), "veio: {err}");
         // `-1` continua a funcionar (inferência normal).
         assert!(op_reshape(&t, vec![-1, 2]).is_ok());
     }

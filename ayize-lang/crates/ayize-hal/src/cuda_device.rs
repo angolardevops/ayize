@@ -487,10 +487,10 @@ fn strict_cuda() -> bool {
 /// passo pós-`cuInit` possa desativar a GPU em silêncio (a falha-silenciosa que motivou este código).
 fn cuda_defect_warn(reason: &str) {
     eprintln!(
-        "ayize: CUDA driver presente mas o backend não inicializou — {reason}. A cair no backend CPU/wgpu."
+        "ayize: the CUDA driver is present but the backend did not start: {reason}. Falling back to CPU/wgpu."
     );
     if strict_cuda() {
-        panic!("AYIZE_REQUIRE_CUDA definido mas o backend CUDA não inicializou — {reason}");
+        panic!("AYIZE_REQUIRE_CUDA is set but the CUDA backend did not start: {reason}");
     }
 }
 
@@ -556,7 +556,7 @@ impl CudaDevice {
                 // Ausência legítima de driver/GPU → skip silencioso (a rota cai p/ wgpu/CPU). MAS se o
                 // utilizador EXIGIU CUDA (`AYIZE_REQUIRE_CUDA`), é um erro duro — não mascarar.
                 if strict_cuda() {
-                    panic!("AYIZE_REQUIRE_CUDA definido mas não há driver CUDA (cuInit falhou)");
+                    panic!("AYIZE_REQUIRE_CUDA is set but there is no CUDA driver (cuInit failed)");
                 }
                 return None;
             }
@@ -583,11 +583,11 @@ impl CudaDevice {
             // Falar ALTO em vez de degradar para CPU em silêncio (a falha-silenciosa que este arco caça).
             let ptx = match compile_ptx(KERNELS) {
                 Some(p) => p,
-                None => return cuda_defect("os kernels NVRTC não compilaram (cuda_fp16.h/cuda_bf16.h não encontrados? define CUDA_HOME/CUDA_PATH ou instala o CUDA toolkit)"),
+                None => return cuda_defect("the NVRTC kernels did not compile (cuda_fp16.h/cuda_bf16.h not found? set CUDA_HOME/CUDA_PATH or install the CUDA toolkit)"),
             };
             let mut module: CUmodule = ptr::null_mut();
             if cuModuleLoadData(&mut module, ptx.as_ptr() as *const c_void) != 0 {
-                return cuda_defect("cuModuleLoadData falhou (PTX inválido para o device?)");
+                return cuda_defect("cuModuleLoadData failed (PTX not valid for this device?)");
             }
             let matmul_fn = get_function(module, "matmul")?;
             let mm_f16_fn = get_function(module, "matmul_f16")?;
@@ -1666,7 +1666,7 @@ unsafe fn get_function(module: CUmodule, name: &str) -> Option<CUfunction> {
         // O módulo já compilou+carregou — um símbolo de kernel ausente é um DEFEITO de build, não
         // ausência de hardware. Rota ÚNICA de falha-silenciosa: mesmo aviso/estrito que
         // `compile_ptx`/`cuModuleLoadData` acima, via a fonte partilhada.
-        cuda_defect_warn(&format!("kernel '{name}' ausente no módulo compilado (defeito de build)"));
+        cuda_defect_warn(&format!("kernel '{name}' is missing from the compiled module (build defect)"));
         return None;
     }
     Some(f)

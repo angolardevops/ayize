@@ -171,12 +171,12 @@ impl Db {
     /// Abre uma BD a partir dos bytes do ficheiro. `Err` se o cabeçalho não for SQLite.
     pub fn open(bytes: Vec<u8>) -> Result<Db, String> {
         if bytes.len() < 100 || &bytes[..16] != b"SQLite format 3\0" {
-            return Err("sqlite: não é um ficheiro SQLite válido".to_string());
+            return Err("sqlite: not a valid SQLite file".to_string());
         }
         let ps = u16::from_be_bytes([bytes[16], bytes[17]]) as usize;
         let page_size = if ps == 1 { 65536 } else { ps };
         if page_size < 512 || !page_size.is_power_of_two() {
-            return Err(format!("sqlite: page size inválido ({page_size})"));
+            return Err(format!("sqlite: invalid page size ({page_size})"));
         }
         let reserved = bytes[20] as usize;
         let usable = page_size - reserved;
@@ -224,7 +224,7 @@ impl Db {
                 return Ok(column_affinities(&sql));
             }
         }
-        Err(format!("sqlite: tabela `{table}` não existe"))
+        Err(format!("sqlite: no such table `{table}`"))
     }
 
     /// Todas as linhas de `table` (cada linha = vetor de células, por ordem de coluna).
@@ -401,11 +401,11 @@ impl Db {
         &self, pageno: usize, out: &mut Vec<Vec<Cell>>, seen: &mut std::collections::HashSet<usize>, depth: usize,
     ) -> Result<(), String> {
         if depth > 100_000 || !seen.insert(pageno) {
-            return Err("sqlite: B-tree cíclica ou demasiado profunda".to_string());
+            return Err("sqlite: B-tree is cyclic or too deep".to_string());
         }
         let page = self.page(pageno)?;
         let hoff = if pageno == 1 { 100 } else { 0 };
-        let ptype = *page.get(hoff).ok_or("sqlite: página truncada")?;
+        let ptype = *page.get(hoff).ok_or("sqlite: truncated page")?;
         let ncells = u16::from_be_bytes([page[hoff + 3], page[hoff + 4]]) as usize;
         let rec_at = |start: usize| -> Result<Vec<Cell>, String> {
             let (payload_len, n1) = varint(page, start)?;
@@ -426,7 +426,7 @@ impl Db {
                 for i in 0..ncells {
                     let off = ptr(hoff + 12, i)?;
                     if off + 4 > page.len() {
-                        return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
+                        return Err("sqlite: interior cell pointer out of bounds".to_string());
                     }
                     let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
                     self.walk_index_raw(child, out, seen, depth + 1)?;
@@ -435,7 +435,7 @@ impl Db {
                 let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
                 self.walk_index_raw(right, out, seen, depth + 1)?;
             }
-            _ => return Err(format!("sqlite: tipo de página {ptype} não é de índice")),
+            _ => return Err(format!("sqlite: page type {ptype} is not an index page")),
         }
         Ok(())
     }
@@ -462,11 +462,11 @@ impl Db {
         out: &mut Vec<(i64, Vec<Cell>)>, seen: &mut std::collections::HashSet<usize>, depth: usize,
     ) -> Result<(), String> {
         if depth > 100_000 || !seen.insert(pageno) {
-            return Err("sqlite: B-tree cíclica ou demasiado profunda".to_string());
+            return Err("sqlite: B-tree is cyclic or too deep".to_string());
         }
         let page = self.page(pageno)?;
         let hoff = if pageno == 1 { 100 } else { 0 };
-        let ptype = *page.get(hoff).ok_or("sqlite: página truncada")?;
+        let ptype = *page.get(hoff).ok_or("sqlite: truncated page")?;
         let ncells = u16::from_be_bytes([page[hoff + 3], page[hoff + 4]]) as usize;
         match ptype {
             0x0d => {
@@ -486,7 +486,7 @@ impl Db {
                     let p = ptr_base + i * 2;
                     let off = u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize;
                     if off + 4 > page.len() {
-                        return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
+                        return Err("sqlite: interior cell pointer out of bounds".to_string());
                     }
                     let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
                     self.walk_rowid(child, ipk, cols, real, defaults, out, seen, depth + 1)?;
@@ -494,7 +494,7 @@ impl Db {
                 let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
                 self.walk_rowid(right, ipk, cols, real, defaults, out, seen, depth + 1)?;
             }
-            _ => return Err(format!("sqlite: tipo de página {ptype} não suportado")),
+            _ => return Err(format!("sqlite: unsupported page type {ptype}")),
         }
         Ok(())
     }
@@ -509,11 +509,11 @@ impl Db {
         out: &mut Vec<Vec<Cell>>, seen: &mut std::collections::HashSet<usize>, depth: usize,
     ) -> Result<(), String> {
         if depth > 100_000 || !seen.insert(pageno) {
-            return Err("sqlite: B-tree cíclica ou demasiado profunda".to_string());
+            return Err("sqlite: B-tree is cyclic or too deep".to_string());
         }
         let page = self.page(pageno)?;
         let hoff = if pageno == 1 { 100 } else { 0 };
-        let ptype = *page.get(hoff).ok_or("sqlite: página truncada")?;
+        let ptype = *page.get(hoff).ok_or("sqlite: truncated page")?;
         let ncells = u16::from_be_bytes([page[hoff + 3], page[hoff + 4]]) as usize;
         match ptype {
             0x0a => {
@@ -531,7 +531,7 @@ impl Db {
                     let p = ptr_base + i * 2;
                     let off = u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize;
                     if off + 4 > page.len() {
-                        return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
+                        return Err("sqlite: interior cell pointer out of bounds".to_string());
                     }
                     let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
                     self.walk_index_rows(child, order, cols, real, defaults, out, seen, depth + 1)?;
@@ -543,7 +543,7 @@ impl Db {
                 let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
                 self.walk_index_rows(right, order, cols, real, defaults, out, seen, depth + 1)?;
             }
-            _ => return Err(format!("sqlite: tipo de página {ptype} não suportado para WITHOUT ROWID")),
+            _ => return Err(format!("sqlite: unsupported page type {ptype} for WITHOUT ROWID")),
         }
         Ok(())
     }
@@ -593,7 +593,7 @@ impl Db {
     fn check_payload_total(&self, total: usize) -> Result<(), String> {
         if total > self.bytes.len() {
             return Err(format!(
-                "sqlite: payload declara {total} bytes, mais do que o ficheiro ({} bytes) — ficheiro corrompido",
+                "sqlite: payload declares {total} bytes, more than the file has ({} bytes): the file is corrupt",
                 self.bytes.len()
             ));
         }
@@ -621,7 +621,7 @@ impl Db {
         while next != 0 && data.len() < total {
             guard += 1;
             if guard > 1_000_000 {
-                return Err("sqlite: cadeia de overflow demasiado longa".to_string());
+                return Err("sqlite: overflow chain is too long".to_string());
             }
             let opg = self.page(next)?;
             next = u32::from_be_bytes([opg[0], opg[1], opg[2], opg[3]]) as usize;
@@ -651,7 +651,7 @@ impl Db {
                 return Ok(Table { rootpage, columns, ipk, real, without_rowid, defaults });
             }
         }
-        Err(format!("sqlite: tabela `{table}` não existe"))
+        Err(format!("sqlite: no such table `{table}`"))
     }
 
     /// Lê `sqlite_master` (B-tree na página 1): por entrada, `(name, (type, rootpage, sql))`.
@@ -677,10 +677,10 @@ impl Db {
 
     fn page(&self, n: usize) -> Result<&[u8], String> {
         if n == 0 {
-            return Err("sqlite: página 0 inválida".to_string());
+            return Err("sqlite: page 0 is invalid".to_string());
         }
-        let start = (n - 1).checked_mul(self.page_size).ok_or("sqlite: nº de página fora dos limites")?;
-        let end = start.checked_add(self.page_size).filter(|&e| e <= self.bytes.len()).ok_or("sqlite: página fora dos limites")?;
+        let start = (n - 1).checked_mul(self.page_size).ok_or("sqlite: page number out of bounds")?;
+        let end = start.checked_add(self.page_size).filter(|&e| e <= self.bytes.len()).ok_or("sqlite: page out of bounds")?;
         Ok(&self.bytes[start..end])
     }
 
@@ -692,12 +692,12 @@ impl Db {
         out: &mut Vec<Vec<Cell>>, seen: &mut std::collections::HashSet<usize>, depth: usize,
     ) -> Result<(), String> {
         if depth > 100_000 || !seen.insert(pageno) {
-            return Err("sqlite: B-tree cíclica ou demasiado profunda".to_string());
+            return Err("sqlite: B-tree is cyclic or too deep".to_string());
         }
         let page = self.page(pageno)?;
         // Na página 1, o cabeçalho da B-tree começa no offset 100.
         let hoff = if pageno == 1 { 100 } else { 0 };
-        let ptype = *page.get(hoff).ok_or("sqlite: página truncada")?;
+        let ptype = *page.get(hoff).ok_or("sqlite: truncated page")?;
         let ncells = u16::from_be_bytes([page[hoff + 3], page[hoff + 4]]) as usize;
         match ptype {
             0x0d => {
@@ -717,7 +717,7 @@ impl Db {
                     let p = ptr_base + i * 2;
                     let off = u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize;
                     if off + 4 > page.len() {
-                        return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
+                        return Err("sqlite: interior cell pointer out of bounds".to_string());
                     }
                     let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
                     self.walk_table(child, ipk, cols, real, defaults, out, seen, depth + 1)?;
@@ -725,7 +725,7 @@ impl Db {
                 let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
                 self.walk_table(right, ipk, cols, real, defaults, out, seen, depth + 1)?;
             }
-            _ => return Err(format!("sqlite: tipo de página {ptype} não suportado (índices/overflow não são tabelas)")),
+            _ => return Err(format!("sqlite: unsupported page type {ptype} (index and overflow pages are not tables)")),
         }
         Ok(())
     }
@@ -795,7 +795,7 @@ impl Db {
         while next != 0 && data.len() < total {
             guard += 1;
             if guard > 1_000_000 {
-                return Err("sqlite: cadeia de overflow demasiado longa".to_string());
+                return Err("sqlite: overflow chain is too long".to_string());
             }
             let opg = self.page(next)?;
             next = u32::from_be_bytes([opg[0], opg[1], opg[2], opg[3]]) as usize;
@@ -833,7 +833,7 @@ fn decode_record(rec: &[u8]) -> Result<Vec<Cell>, String> {
     let (header_len, n) = varint(rec, 0)?;
     let header_len = header_len as usize;
     if header_len > rec.len() {
-        return Err("sqlite: header de registo inválido".to_string());
+        return Err("sqlite: invalid record header".to_string());
     }
     let mut serials = Vec::new();
     let mut p = n;
@@ -855,7 +855,7 @@ fn decode_record(rec: &[u8]) -> Result<Vec<Cell>, String> {
 /// Lê um valor pelo seu *serial type*. Devolve (célula, nº de bytes consumidos no corpo).
 fn read_serial(st: u64, rec: &[u8], pos: usize) -> Result<(Cell, usize), String> {
     let int_be = |n: usize| -> Result<i64, String> {
-        let end = pos.checked_add(n).filter(|&e| e <= rec.len()).ok_or("sqlite: valor truncado")?;
+        let end = pos.checked_add(n).filter(|&e| e <= rec.len()).ok_or("sqlite: truncated value")?;
         let mut v: i64 = 0;
         for &byte in &rec[pos..end] {
             v = (v << 8) | byte as i64;
@@ -890,7 +890,7 @@ fn read_serial(st: u64, rec: &[u8], pos: usize) -> Result<(Cell, usize), String>
         }
         n if n >= 13 => {
             let len = ((n - 13) / 2) as usize;
-            let end = pos.checked_add(len).filter(|&e| e <= rec.len()).ok_or("sqlite: texto truncado")?;
+            let end = pos.checked_add(len).filter(|&e| e <= rec.len()).ok_or("sqlite: truncated text")?;
             (Cell::Text(String::from_utf8_lossy(&rec[pos..end]).into_owned()), len)
         }
         _ => return Err(format!("sqlite: serial type reservado {st}")),

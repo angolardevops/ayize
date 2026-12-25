@@ -1,0 +1,43 @@
+19 3 [{a: 1}, {a: 2}]
+Err(E0563: dataset.jsonl: '/tmp/az_conf86.jsonl', line 2: expected 'null' at line 1:1)
+Err(E0536: dataset.text: could not read '/nao/existe': No such file or directory (os error 2))
+true
+Err([E0531] expected a string for dataset.text, got integer
+  traceback (most recent call last):
+    main (line 19)
+    <lambda> (line 19))
+([1, 2, 3], [4, 5])
+Err([E0531] dataset.split: `seed` must be an integer, got string
+  traceback (most recent call last):
+    main (line 23)
+    <lambda> (line 23))
+Err([E0581] dataset.split takes 3 arguments, got 4
+  traceback (most recent call last):
+    main (line 24)
+    <lambda> (line 24))
+true true
+false
+Err([E0531] Dataset.shuffle: `seed` must be an integer, got string
+  traceback (most recent call last):
+    main (line 29)
+    <lambda> (line 29))
+Err([E0531] Dataset.split: `shuffle` must be a bool, got string
+  traceback (most recent call last):
+    main (line 30)
+    <lambda> (line 30))
+Err([E0531] Dataset.split: `seed` must be an integer, got float
+  traceback (most recent call last):
+    main (line 31)
+    <lambda> (line 31))
+[1, 2, 3] [4, 5]
+Err([E0581] Dataset.take takes 1 argument, got 2
+  traceback (most recent call last):
+    main (line 34)
+    <lambda> (line 34))
+1.0 0.5 0.6666666666666666
+Err([E0581] metrics.accuracy takes 2 arguments, got 3
+  traceback (most recent call last):
+    main (line 40)
+    <lambda> (line 40))
+Err(sqlite: not a valid SQLite file)
+Err(sqlite: not a valid SQLite file)

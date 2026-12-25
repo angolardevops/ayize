@@ -1,8 +1,8 @@
 //! Quem pode correr a seguir, com vários lugares (`AYIZE_PROCS` > 1, AEP-0031 F1).
 //!
-//! PORQUÊ não percorrer as tarefas, como o round-robin de um só lugar: com vários, a pergunta faz-se em
-//! cada mensagem e não só em cada bloqueio. 4 000 tarefas paradas tornavam um programa de trocas quase 5
-//! vezes mais lento.
+//! PORQUÊ não percorrer as tarefas: com vários lugares, a pergunta faz-se em cada mensagem e não só em cada
+//! bloqueio. 4 000 tarefas paradas tornavam um programa de trocas quase 5 vezes mais lento. PORQUÊ não o
+//! índice de um só lugar ([`crate::turn`]): esse serve a ordem de criação, que aqui não se promete.
 //!
 //! Uma fila FIFO com duas espécies de entradas: tarefas que podem correr já, e canais que mudaram e podem
 //! ter desbloqueado alguém. Cada canal sabe quem espera nele, por ordem de chegada, por isso tirar uma

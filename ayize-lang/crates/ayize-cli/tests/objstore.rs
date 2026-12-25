@@ -282,7 +282,7 @@ fn main() {
         let (ok, out, err) = run(&d, &s, env, &main(e));
         assert!(ok && out.starts_with("Err(") && out.contains(want), "{e}: {out}{err}");
     }
-    // Um argumento do tipo errado é erro de quem chama, e termina.
+    // Um argumento do tipo errado é erro de quem chama: o `check` recusa-o antes de correr.
     let (ok, _, err) = run(&d, &s, &[], &main("objstore.put(\"s3://balde/n\", 3)"));
     assert!(!ok && err.contains("E0510"), "{err}");
 }

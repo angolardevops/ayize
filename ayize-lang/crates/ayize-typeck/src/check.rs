@@ -1,8 +1,8 @@
 //! Verificação de tipos das expressões, sobre a AST do `ayize-parser`.
 
 use crate::infer::{Infer, TypeError};
-use crate::infer::{LambdaBody, LambdaRet};
 use crate::ty::{display_ty, NumKind, Ty};
+use crate::infer::{LambdaBody, LambdaRet};
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, LambdaTypes, Pattern, Spanned, Stmt, Type, UnOp};
 use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
 use ayize_parser::name::Name;
@@ -750,10 +750,6 @@ impl Infer {
     /// `list<int>`.
     pub fn fits(&mut self, expected: &Ty, value: &Expr, env: &TypeEnv) -> Result<(), TypeError> {
         match (expected, value) {
-            (Ty::Num(_), v) if num::untyped(v) => {
-                self.check_expr(v, env)?;
-                self.literal_fits(expected, v)
-            }
             (Ty::Optional(t), v @ Expr::Lambda { .. }) => self.fits(t, v, env),
             // O tipo esperado entra no lambda.
             (Ty::Func(ps, r), Expr::Lambda { params, types, body }) => {
@@ -763,14 +759,22 @@ impl Infer {
                 }
                 Ok(())
             }
+            (Ty::Num(_), v) if num::untyped(v) => {
+                self.check_expr(v, env)?;
+                self.literal_fits(expected, v)
+            }
             (Ty::Optional(t), v) if !matches!(v, Expr::Nil) => {
+                let mark = self.lambdas.len();
                 let found = self.check_expr(v, env)?;
                 match self.zonk(&found) {
                     Ty::Optional(f) if conflict(t, &f, env) => {
                         Err(TypeError::Mismatch { expected: expected.clone(), found: Ty::Optional(f) })
                     }
                     Ty::Optional(_) => Ok(()),
-                    _ => self.fits(t, v, env),
+                    _ => {
+                        self.lambdas.truncate(mark); // `fits` volta a encontrá-los
+                        self.fits(t, v, env)
+                    }
                 }
             }
             (Ty::List(t), Expr::List(xs)) | (Ty::Set(t), Expr::SetLit(xs)) => {
@@ -951,7 +955,7 @@ impl Infer {
     }
 
     /// Verifica os argumentos de uma chamada cuja assinatura não se conhece.
-    fn check_args(&mut self, args: &[CallArg], env: &TypeEnv) -> Result<(), TypeError> {
+    pub(crate) fn check_args(&mut self, args: &[CallArg], env: &TypeEnv) -> Result<(), TypeError> {
         args.iter().try_for_each(|a| self.check_expr(a.expr(), env).map(drop))
     }
 
@@ -1047,6 +1051,7 @@ impl Infer {
         if let Some(t) = self.native_method(base, &b, name, args, env)? {
             return Ok(t);
         }
+        self.check_args(args, env)?;
         match (&b, name, args) {
             (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", [CallArg::Positional(v)]) if is_integer(t) => {
                 self.fits(t, v, env)?;
@@ -1465,6 +1470,7 @@ impl Infer {
                     // continua dinâmica, mas os argumentos são verificados.
                     if let Expr::Ident(n, _) = callee.as_ref() {
                         if let Some(to) = env.conversion(n) {
+                            self.check_args(args, env)?;
                             return self.convert(&to, "", args, env);
                         }
                     }
@@ -1481,6 +1487,14 @@ impl Infer {
                         let f = self.check_expr(callee, env)?;
                         if let Ty::Func(ps, r) = self.zonk(&f) {
                             return self.call_value("<lambda>", ps, *r, args, env);
+                        }
+                    }
+                    // As assinaturas da biblioteca verificam os argumentos elas próprias.
+                    if let Expr::Ident(n, _) = callee.as_ref() {
+                        if env.ctor_fields(n).is_none() {
+                            if let Some(t) = self.builtin_call(n, args, env)? {
+                                return Ok(t);
+                            }
                         }
                     }
                     self.check_args(args, env)?;
@@ -1520,9 +1534,6 @@ impl Infer {
                                 }
                             }
                             return Ok(Ty::Named(ename.to_string()));
-                        }
-                        if let Some(t) = self.builtin_call(n, args, env)? {
-                            return Ok(t);
                         }
                     }
                     return Ok(Ty::Dyn);

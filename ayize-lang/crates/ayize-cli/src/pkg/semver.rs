@@ -1,45 +1,67 @@
-//! Semver mínimo (sem dependências) — tipo, ordenação e *matching* de constraints.
+//! Semver mínimo (sem dependências): leitura, ordenação e compatibilidade de versões.
 //!
-//! Cobre o que o ecossistema Ayize precisa: `MAJOR.MINOR.PATCH` (com prefixo `v`
-//! opcional nas tags git) e constraints simples (exacta `=X.Y.Z`, caret `^X.Y.Z`,
-//! e `latest`/`*`). Determinístico, à imagem do `go.mod` (Go-style): prefere a tag
-//! EXACTA; caso contrário, a MAIS ALTA compatível.
+//! PORQUÊ não há operadores (`^`, `=`, `latest`): com versões mínimas (MVS, LE-011 e AEP-0067)
+//! uma versão no manifesto já quer dizer «esta ou superior compatível». Uma segunda forma de o
+//! dizer só acrescentaria casos.
 
 use std::cmp::Ordering;
 use std::fmt;
 
-/// Uma versão semântica `MAJOR.MINOR.PATCH`. Pre-release/build são ignorados (a
-/// parte a seguir a `-` ou `+`) — suficiente para tags git de bibliotecas.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Uma versão semântica `MAJOR.MINOR.PATCH[-pre]`. Os metadados de build (`+…`) são ignorados,
+/// como o semver manda na ordenação.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Version {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
+    /// A pré-release, sem o `-` (`rc1`); vazia numa versão estável.
+    pub pre: String,
 }
 
+/// Classe de compatibilidade: duas versões da mesma classe podem substituir-se (a mais alta serve
+/// quem pediu a mais baixa).
+pub type Compat = (u64, u64);
+
 impl Version {
-    /// Faz o parse de `"1.2.3"` ou `"v1.2.3"` (prefixo `v` tolerado). Componentes
-    /// em falta assumem 0 (`"1"` → `1.0.0`, `"1.2"` → `1.2.0`).
+    /// Lê `"1.2.3"` ou `"v1.2.3"`. Componentes em falta valem 0 (`"1.2"` → `1.2.0`).
     pub fn parse(s: &str) -> Option<Version> {
         let s = s.trim();
         let s = s.strip_prefix('v').unwrap_or(s);
-        // descarta pre-release/build (`1.2.3-rc1`, `1.2.3+meta`)
-        let core = s.split(['-', '+']).next().unwrap_or(s);
+        let s = s.split('+').next().unwrap_or(s);
+        let (core, pre) = match s.split_once('-') {
+            Some((_, "")) => return None,
+            Some((core, pre)) => (core, pre),
+            None => (s, ""),
+        };
         let mut it = core.split('.');
         let major = it.next()?.parse().ok()?;
-        let minor = it.next().map(|x| x.parse().ok()).unwrap_or(Some(0))?;
-        let patch = it.next().map(|x| x.parse().ok()).unwrap_or(Some(0))?;
-        // não pode sobrar mais componentes
+        let minor = it.next().map_or(Some(0), |x| x.parse().ok())?;
+        let patch = it.next().map_or(Some(0), |x| x.parse().ok())?;
         if it.next().is_some() {
             return None;
         }
-        Some(Version { major, minor, patch })
+        Some(Version { major, minor, patch, pre: pre.to_string() })
     }
+
+    /// O mesmo major; em `0.x`, também o mesmo minor.
+    pub fn compat(&self) -> Compat {
+        if self.major > 0 { (self.major, 0) } else { (0, self.minor) }
+    }
+
+    pub fn is_stable(&self) -> bool {
+        self.pre.is_empty()
+    }
+}
+
+/// `1.x` ou `0.2.x`: como se escreve uma classe numa mensagem.
+pub fn compat_name(c: Compat) -> String {
+    if c.0 > 0 { format!("{}.x", c.0) } else { format!("0.{}.x", c.1) }
 }
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if self.pre.is_empty() { Ok(()) } else { write!(f, "-{}", self.pre) }
     }
 }
 
@@ -51,51 +73,37 @@ impl PartialOrd for Version {
 
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch))
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| cmp_pre(&self.pre, &other.pre))
     }
 }
 
-/// Uma constraint de versão pedida no manifesto.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Constraint {
-    /// `latest` / `*` — a tag semver mais alta disponível.
-    Latest,
-    /// `=X.Y.Z` ou `X.Y.Z` (sem operador) — exactamente esta versão.
-    Exact(Version),
-    /// `^X.Y.Z` — compatível: mesma `MAJOR` e `>=` (Go/cargo-style).
-    Caret(Version),
-}
-
-impl Constraint {
-    /// Faz o parse de uma string de constraint. Aceita `latest`, `*`, `^X.Y.Z`,
-    /// `=X.Y.Z` ou `X.Y.Z` (exacta por omissão). Devolve `None` se inválida.
-    pub fn parse(s: &str) -> Option<Constraint> {
-        let s = s.trim();
-        if s.eq_ignore_ascii_case("latest") || s == "*" {
-            return Some(Constraint::Latest);
-        }
-        if let Some(rest) = s.strip_prefix('^') {
-            return Version::parse(rest).map(Constraint::Caret);
-        }
-        if let Some(rest) = s.strip_prefix('=') {
-            return Version::parse(rest).map(Constraint::Exact);
-        }
-        Version::parse(s).map(Constraint::Exact)
+/// Precedência das pré-releases (semver §11): estável > pré-release; identificadores numéricos
+/// comparam-se como números e valem menos do que os alfanuméricos; em empate, ganha o mais longo.
+fn cmp_pre(a: &str, b: &str) -> Ordering {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        _ => {}
     }
-
-    /// `true` se `v` satisfaz a constraint.
-    pub fn matches(&self, v: &Version) -> bool {
-        match self {
-            Constraint::Latest => true,
-            Constraint::Exact(want) => v == want,
-            Constraint::Caret(base) => v.major == base.major && v >= base,
+    let (mut x, mut y) = (a.split('.'), b.split('.'));
+    loop {
+        let o = match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => match (p.parse::<u64>(), q.parse::<u64>()) {
+                (Ok(m), Ok(n)) => m.cmp(&n).then_with(|| p.cmp(q)),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                _ => p.cmp(q),
+            },
+        };
+        if o != Ordering::Equal {
+            return o;
         }
-    }
-
-    /// Escolhe a versão a usar de entre `candidates` (tags git já parseadas):
-    /// a MAIS ALTA que satisfaz a constraint. Determinístico. `None` se nenhuma.
-    pub fn select<'a>(&self, candidates: &'a [Version]) -> Option<&'a Version> {
-        candidates.iter().filter(|v| self.matches(v)).max()
     }
 }
 
@@ -103,54 +111,38 @@ impl Constraint {
 mod tests {
     use super::*;
 
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap_or_else(|| panic!("versão inválida: {s}"))
+    }
+
     #[test]
     fn parse_com_e_sem_prefixo_v() {
-        assert_eq!(Version::parse("1.2.3"), Some(Version { major: 1, minor: 2, patch: 3 }));
-        assert_eq!(Version::parse("v1.2.3"), Some(Version { major: 1, minor: 2, patch: 3 }));
-        assert_eq!(Version::parse("v2"), Some(Version { major: 2, minor: 0, patch: 0 }));
-        assert_eq!(Version::parse("1.4"), Some(Version { major: 1, minor: 4, patch: 0 }));
-        assert_eq!(Version::parse("1.2.3-rc1"), Some(Version { major: 1, minor: 2, patch: 3 }));
-        assert_eq!(Version::parse("nope"), None);
-        assert_eq!(Version::parse("1.2.3.4"), None);
+        assert_eq!(v("1.2.3"), v("v1.2.3"));
+        assert_eq!(v("v2").to_string(), "2.0.0");
+        assert_eq!(v("1.4").to_string(), "1.4.0");
+        assert_eq!(v("1.2.3-rc1+meta").to_string(), "1.2.3-rc1");
+        for mau in ["nope", "1.2.3.4", "^1.2.0", "=1.2.0", "latest", "*", "1.2.3-", ""] {
+            assert_eq!(Version::parse(mau), None, "{mau}");
+        }
     }
 
     #[test]
-    fn ordenacao() {
-        let mut v = [
-            Version::parse("1.0.0").unwrap(),
-            Version::parse("1.2.0").unwrap(),
-            Version::parse("1.1.9").unwrap(),
-            Version::parse("2.0.0").unwrap(),
-        ];
-        v.sort();
-        assert_eq!(v.last().unwrap().to_string(), "2.0.0");
-        assert!(Version::parse("1.2.0").unwrap() > Version::parse("1.1.9").unwrap());
+    fn ordenacao_com_pre_releases() {
+        // a sequência de exemplo do semver §11.
+        let s = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
+                 "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.1.9", "1.2.0", "2.0.0"];
+        for w in s.windows(2) {
+            assert!(v(w[0]) < v(w[1]), "{} < {}", w[0], w[1]);
+        }
     }
 
     #[test]
-    fn constraints_e_seleccao() {
-        let cands = vec![
-            Version::parse("1.0.0").unwrap(),
-            Version::parse("1.2.0").unwrap(),
-            Version::parse("1.5.3").unwrap(),
-            Version::parse("2.0.0").unwrap(),
-        ];
-        // exacta
-        assert_eq!(
-            Constraint::parse("1.2.0").unwrap().select(&cands).map(|v| v.to_string()),
-            Some("1.2.0".to_string())
-        );
-        // caret: mesma major, mais alta
-        assert_eq!(
-            Constraint::parse("^1.0.0").unwrap().select(&cands).map(|v| v.to_string()),
-            Some("1.5.3".to_string())
-        );
-        // latest: a mais alta de todas
-        assert_eq!(
-            Constraint::parse("latest").unwrap().select(&cands).map(|v| v.to_string()),
-            Some("2.0.0".to_string())
-        );
-        // exacta inexistente → None
-        assert_eq!(Constraint::parse("9.9.9").unwrap().select(&cands), None);
+    fn compatibilidade() {
+        assert_eq!(v("1.0.0").compat(), v("1.9.3").compat());
+        assert_ne!(v("1.0.0").compat(), v("2.0.0").compat());
+        assert_eq!(v("0.1.0").compat(), v("0.1.7").compat());
+        assert_ne!(v("0.1.0").compat(), v("0.2.0").compat());
+        assert_ne!(v("0.1.0").compat(), v("1.1.0").compat());
+        assert_eq!(compat_name(v("0.2.1").compat()), "0.2.x");
     }
 }

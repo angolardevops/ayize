@@ -908,9 +908,7 @@ impl Gen {
                 let sig = types.as_ref().and_then(|t| crate::typing::lambda_sig(params, t));
                 I::Lambda { d, k: self.site(crate::typing::LAMBDA, params.clone(), body.clone(), sig)? }
             }
-            Expr::ListComp { expr, pattern, iter, cond } => {
-                return self.comprehension((expr, elem), pattern, iter, cond.as_deref(), d)
-            }
+            Expr::ListComp { expr, pattern, iter, cond } => return self.comprehension((expr, elem), pattern, iter, cond.as_deref(), d),
             Expr::Go(e) => {
                 let k = self.site(eval::GO_NAME, Vec::new().into(), eval::go_body(e), None)?;
                 I::Go { d, k }
@@ -1523,31 +1521,29 @@ impl Gen {
             Stmt::LetPat { pattern, ty, value } => {
                 let check = ty.as_ref().and_then(|t| crate::typing::let_check(s, t));
                 // Os valores ficam em registos seguidos; um nome repetido no bloco passa a ser o novo.
-                let found = check.as_deref().cloned().or_else(|| self.ty(value));
+                let types = match check.as_deref().cloned().or_else(|| self.ty(value)) {
+                    Some(Check::TupleOf(cs)) if pattern.flat().is_some_and(|ns| ns.len() == cs.len()) => {
+                        cs.into_iter().map(Some).collect()
+                    }
+                    _ => vec![None; pattern.names().len()],
+                };
                 let (a, names) = match pattern.flat() {
                     Some(names) if names.len() > 1 => {
                         let a = self.next;
                         for _ in 0..names.len() {
                             self.temp()?;
                         }
-                        self.into(value, a)?;
+                        self.fill_as(value, a, check.as_deref())?;
                         self.check_let(pattern, check, a)?;
                         self.emit(I::Unpack { who_let: true, a, n: idx(names.len())? })?;
                         (a, names)
                     }
                     _ => {
                         let v = self.temp()?;
-                        self.into(value, v)?;
+                        self.fill_as(value, v, check.as_deref())?;
                         self.check_let(pattern, check, v)?;
                         (self.fit(pattern, v)?, pattern.names().into_iter().map(Some).collect())
                     }
-                };
-                // Só um tuplo simples dá o tipo a cada nome.
-                let types = match found {
-                    Some(Check::TupleOf(cs)) if pattern.flat().is_some() && cs.len() == names.len() => {
-                        cs.into_iter().map(Some).collect()
-                    }
-                    _ => vec![None; names.len()],
                 };
                 let first = self.blocks.last().map_or(0, |b| b.first);
                 for (i, n) in names.iter().enumerate() {
@@ -1567,11 +1563,7 @@ impl Gen {
                     }
                 }
                 if !(self.top && self.blocks.len() == 1) {
-                    for (n, ty) in names.iter().zip(types) {
-                        if let Some(n) = n {
-                            self.typed(*n, ty);
-                        }
-                    }
+                    names.iter().zip(types).for_each(|(n, ty)| n.iter().for_each(|n| self.typed(*n, ty.clone())));
                 }
                 return Ok(true);
             }
@@ -1980,14 +1972,7 @@ impl Gen {
     }
 
     /// `[expr for var in iter if cond]`. Não cede a vez.
-    fn comprehension(
-        &mut self,
-        (expr, want): (&Expr, Option<&Check>),
-        pattern: &Pattern,
-        iter: &Expr,
-        cond: Option<&Expr>,
-        d: u16,
-    ) -> R<()> {
+    fn comprehension(&mut self, (expr, want): (&Expr, Option<&Check>), pattern: &Pattern, iter: &Expr, cond: Option<&Expr>, d: u16) -> R<()> {
         let outer = self.dirty.take();
         let out = self.temp()?;
         self.emit(I::List { d: out, a: out, n: 0 })?;

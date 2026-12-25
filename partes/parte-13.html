@@ -117,7 +117,7 @@ pub fn diagnostics(src: &amp;str) -> Vec&lt;LspDiag&gt; {
         Err(e) =&gt; {
             let (line, col) = ayize_lexer::line_col(src, e.span.start);
             return vec![LspDiag { line, col, severity: "error", code: "LEX".into(),
-                                  message: format!("caractere inesperado: {:?}", e.text) }];
+                                  message: format!("unexpected character: {:?}", e.text) }];
         }
     };
     // 2) Parsing — erro com posição exacta (ParseError carrega span).

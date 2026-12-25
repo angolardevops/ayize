@@ -29,7 +29,7 @@ Estados como na [GAP analysis](AYIZE_RUST_GO_GAP_ANALYSIS.md#0-como-ler).
 | IO | `io` | PARTIAL | Lê e escreve ficheiros inteiros; não há streams nem handles abertos |
 | FS | `fs`, `path` | IMPLEMENTED | |
 | Net | `net` (TCP dial/listen, UDP), `netsec` (guarda SSRF e limites) | PARTIAL | Sem API DNS. Sockets sem fecho automático (B5). O `net` cru não passa pela guarda SSRF (documentado) |
-| HTTP | `http` (cliente get/post/request/stream SSE e servidor HTTP/1.1 artesanal, `http.rs` 702 LOC), `serve` (compatível com OpenAI) | PARTIAL | O servidor herda o défice do escalonador (B2) |
+| HTTP | `http` (cliente get/post/request/stream SSE e servidor HTTP/1.1 artesanal, `http.rs` 702 LOC) | PARTIAL | O servidor herda o défice do escalonador (B2) |
 | TLS | `tls` (rustls 0.23 com ring, rustls-native-certs) | IMPLEMENTED | Certificado expirado rejeitado (testado) |
 | Crypto | `crypto` (CSPRNG, `token_hex`), `hash` (SHA-1/256/512, HMAC-SHA256, PBKDF2, MD5) | PARTIAL | Os hashes são **artesanais** (`hash.rs`). O CSPRNG lê `/dev/urandom` incondicionalmente (`crypto.rs:18`) e por isso falha em Windows (B12). Sem AEAD nem assinaturas |
 | Time | `time` | PARTIAL | Não há `after`/`tick`/timers utilizáveis em `select` ([concorrência](evidence/audit-concurrency.md)) |

@@ -35,7 +35,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 fn nf() -> io::Error {
-    io::Error::new(io::ErrorKind::NotFound, "socket handle inválido (fechado?)")
+    io::Error::new(io::ErrorKind::NotFound, "invalid socket handle (closed?)")
 }
 
 fn put<T>(reg: &Mutex<Vec<Option<T>>>, v: T) -> usize {

@@ -234,7 +234,7 @@ unsafe { std::mem::transmute(x) }  // sem comentário a explicar porquê
 
 ```ayize
 // ✗ em exemplos de doc: código comentado
-// serve.openai(m, "127.0.0.1:8000")   ← BLOCKER
+// m.generate(ids, 16, 0.0, 0)   ← BLOCKER
 
 // ✗ API desactualizada
 gpt.new(vocab, d, block, hidden, heads, seed)   // falta n_layers ← BLOCKER

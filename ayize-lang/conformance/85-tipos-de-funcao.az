@@ -55,5 +55,8 @@ fn main() {
     falha(fn() => aplica(dyn_(fn(a, b) => a + b), 1))
     // nos métodos de lista e nos workers também
     falha(fn() => dyn_(["a"]).map(fn(x: int) => x))
-    falha(fn() => parallel.map([1, 2], fn(x: string) => x))
+    falha(fn() => dinamico(parallel.map)([1, 2], fn(x: string) => x))
 }
+
+// Sem tipo conhecido, o erro só aparece ao correr: é esse que este caso mostra.
+fn dinamico(v: dyn) -> dyn { return v }

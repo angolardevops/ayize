@@ -116,6 +116,8 @@ pub fn never(p: &Pattern, t: &Ty, env: &TypeEnv, loose: bool) -> Option<String> 
         (Pattern::Struct { name, .. }, _) if env.struct_of(&Ty::Named(name.clone())).is_none() => None,
         // Um `float` pode guardar um `int`.
         (Pattern::Int(_), Ty::Int | Ty::Float) | (Pattern::Bool(_), Ty::Bool) => None,
+        // Um literal fora do alcance do tipo não casa.
+        (Pattern::Int(n), Ty::Num(k)) if !k.is_int() || k.fits((*n).into()) => None,
         (Pattern::Str(_), Ty::Str | Ty::Char) => None,
         _ if solid(t, env) || matches!(t, Ty::Result(..)) => wrong(),
         _ => None,
