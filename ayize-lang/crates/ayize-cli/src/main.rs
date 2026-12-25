@@ -29,6 +29,23 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// As flags dos comandos que resolvem dependências (AEP-0068 §3).
+#[derive(clap::Args, Clone, Copy, Default)]
+struct DepFlags {
+    /// Não usa a rede para as dependências: só `vendor/` e a cache. Falha se faltar alguma.
+    #[arg(long)]
+    offline: bool,
+    /// Não muda o `Ayize.lock`: falha se ele não existir ou não corresponder ao `Ayize.toml`.
+    #[arg(long)]
+    locked: bool,
+}
+
+impl DepFlags {
+    fn any(self) -> bool {
+        self.offline || self.locked
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Cria um novo projecto Ayize. Com --lib, cria uma biblioteca (módulo importável).
@@ -59,6 +76,9 @@ enum Cmd {
         /// Commit git exacto (full ou short SHA).
         #[arg(long)]
         rev: Option<String>,
+        /// Não usa a rede: a versão pedida tem de já estar na cache.
+        #[arg(long)]
+        offline: bool,
     },
     /// Tira uma dependência do `Ayize.toml` e volta a resolver. Avisa se algum ficheiro ainda a importa.
     Remove {
@@ -94,9 +114,15 @@ enum Cmd {
         /// `[ffi] allow` do `Ayize.toml` já autoriza. Várias: `--allow-ffi=z,./libgeo.so`.
         #[arg(long, value_name = "BIBLIOTECA", require_equals = true, value_delimiter = ',')]
         allow_ffi: Vec<String>,
+        #[command(flatten)]
+        deps: DepFlags,
     },
     /// Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr.
-    Check { ficheiro: Option<String> },
+    Check {
+        ficheiro: Option<String>,
+        #[command(flatten)]
+        deps: DepFlags,
+    },
     /// Formata um ficheiro .az (canónico). Com --check, só verifica.
     Fmt {
         ficheiro: Option<String>,
@@ -134,6 +160,8 @@ enum Cmd {
         /// Não encontrar nenhum teste deixa de ser um erro.
         #[arg(long)]
         allow_empty: bool,
+        #[command(flatten)]
+        deps: DepFlags,
     },
     /// O processo de um ficheiro do `ayize test` (ver `testproc`).
     #[command(name = testproc::WORKER, hide = true)]
@@ -183,22 +211,36 @@ enum Cmd {
         /// arquitectura; `native` usa as instruções desta, e o binário pode não correr noutra.
         #[arg(long, value_enum, default_value = "base", requires = "native")]
         cpu: CpuArg,
+        #[command(flatten)]
+        deps: DepFlags,
     },
     /// Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`).
     Install {
         /// Caminho de um projecto a instalar (default: o projecto actual).
         path: Option<String>,
+        #[command(flatten)]
+        deps: DepFlags,
     },
     /// Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra
     /// o que mudou e actualiza o `Ayize.lock`.
-    Update,
+    Update {
+        // aceite só para o erro dizer porquê.
+        #[arg(long, hide = true)]
+        offline: bool,
+    },
     /// Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`.
     Clean,
     /// Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do
     /// conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede.
-    Vendor,
+    Vendor {
+        #[command(flatten)]
+        deps: DepFlags,
+    },
     /// Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`.
-    Tree,
+    Tree {
+        #[command(flatten)]
+        deps: DepFlags,
+    },
     /// Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz
     /// o comando para resolver o que falta (AEP-0034).
     Doctor,
@@ -249,9 +291,15 @@ enum Cmd {
         /// [train, compare] grava o JSON neste ficheiro.
         #[arg(long)]
         out: Option<String>,
+        #[command(flatten)]
+        deps: DepFlags,
     },
     /// Linter estático: avisos de imports/variáveis não usados, código morto, shadowing.
-    Lint { ficheiro: Option<String> },
+    Lint {
+        ficheiro: Option<String>,
+        #[command(flatten)]
+        deps: DepFlags,
+    },
     /// Gera a referência da API (stdlib + pacote actual) em markdown e HTML.
     Doc {
         /// Diretório de saída (default: `./doc`).
@@ -316,8 +364,11 @@ fn main() -> ExitCode {
         Cmd::New { nome, lib } => report("new", cmd_new(&nome, lib)),
         Cmd::Remove { nome } => report("remove", cmd_remove(&nome)),
         Cmd::Clean => report("clean", cmd_clean()),
-        Cmd::Add { nome, spec, path, git, tag, rev } => cmd_add(&nome, spec, path, git, tag, rev),
-        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, allow_ffi } => {
+        Cmd::Add { nome, spec, path, git, tag, rev, offline } => {
+            pkg::git::set_offline(offline);
+            cmd_add(&nome, spec, path, git, tag, rev)
+        }
+        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, allow_ffi, deps } => {
             let profile = profile.map(|out| {
                 let (format, default) = match profile_format {
                     ProfileFormat::Folded => (ayize_interp::profile::Format::Folded, "perfil.folded"),
@@ -325,15 +376,15 @@ fn main() -> ExitCode {
                 };
                 Profile { out: out.unwrap_or_else(|| default.into()), hz: profile_hz, format }
             });
-            with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref(), allow_ffi)
+            with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref(), allow_ffi, deps)
         }
-        Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
+        Cmd::Check { ficheiro, deps } => with_deps(false, deps, || with_entry(ficheiro, cmd_check)),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
         Cmd::TestFile { dir } => testproc::worker(&dir),
-        Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty } => {
+        Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty, deps } => {
             // As dependências vêm do lock, como no `run`: um clone limpo também testa.
-            let deps = match resolve_deps() {
+            let deps = match resolve_deps(deps) {
                 Ok(d) => d,
                 Err(e) => {
                     eprintln!("ayize: {e}");
@@ -362,17 +413,17 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Cmd::Build { native, ficheiro, output, cpu } => {
+        Cmd::Build { native, ficheiro, output, cpu, deps } => {
             if native {
-                cmd_build_native(ficheiro, output, cpu.into())
+                with_deps(false, deps, || cmd_build_native(ficheiro, output, cpu.into()))
             } else {
-                cmd_build()
+                cmd_build(deps)
             }
         }
-        Cmd::Install { path } => cmd_install(path),
-        Cmd::Update => cmd_update(),
-        Cmd::Vendor => cmd_vendor(),
-        Cmd::Tree => cmd_tree(),
+        Cmd::Install { path, deps } => cmd_install(path, deps),
+        Cmd::Update { offline } => cmd_update(offline),
+        Cmd::Vendor { deps } => cmd_vendor(deps),
+        Cmd::Tree { deps } => cmd_tree(deps),
         Cmd::Doctor => doctor::cmd_doctor(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
         Cmd::Bench {
@@ -387,8 +438,12 @@ fn main() -> ExitCode {
             rounds,
             dir,
             file,
+            deps,
         } => {
-            if ficheiro.as_deref() == Some("compare") {
+            if deps.any() && matches!(ficheiro.as_deref(), Some("train" | "compare" | "claims")) {
+                eprintln!("error: --offline/--locked only apply to the benchmarks of a project");
+                ExitCode::FAILURE
+            } else if ficheiro.as_deref() == Some("compare") {
                 bench_compare::cmd_compare(bench_compare::CompareOpts {
                     dir,
                     suites: suite,
@@ -408,10 +463,10 @@ fn main() -> ExitCode {
                 );
                 ExitCode::FAILURE
             } else {
-                with_entry(ficheiro, cmd_bench)
+                with_deps(ficheiro.is_none(), deps, || with_entry(ficheiro, cmd_bench))
             }
         }
-        Cmd::Lint { ficheiro } => with_entry(ficheiro, cmd_lint),
+        Cmd::Lint { ficheiro, deps } => with_deps(false, deps, || with_entry(ficheiro, cmd_lint)),
         Cmd::Doc { out } => cmd_doc(&out),
     }
 }
@@ -487,8 +542,9 @@ fn with_project_run(
     profile: Option<&Profile>,
     trace: Option<&std::path::Path>,
     allow_ffi: Vec<String>,
+    flags: DepFlags,
 ) -> ExitCode {
-    let resolved = if ficheiro.is_none() { resolve_deps() } else { Ok(None) };
+    let resolved = if ficheiro.is_none() || flags.any() { resolve_deps(flags) } else { Ok(None) };
     let resolved = match resolved {
         Ok(r) => r,
         Err(e) => {
@@ -505,15 +561,28 @@ fn with_project_run(
 
 /// Resolve as dependências do projecto onde se está e diz ao interpretador onde estão
 /// (`AYIZE_MODULE_PATH`). `None` fora de um projecto, ou se ele não tiver dependências.
-fn resolve_deps() -> Result<Option<pkg::Resolution>, String> {
+fn resolve_deps(flags: DepFlags) -> Result<Option<pkg::Resolution>, String> {
     let Some(root) = pkg::find_project_root() else { return Ok(None) };
     let manifest = pkg::Manifest::load_project(&root.join("Ayize.toml"))?;
-    if manifest.dependencies.is_empty() {
+    if !pkg::has_deps(&root, &manifest) {
         return Ok(None);
     }
-    let res = pkg::resolve_and_lock(&root).map_err(|e| format!("dependency resolution failed: {e}"))?;
+    pkg::git::set_offline(flags.offline);
+    let res = pkg::resolve_and_lock(&root, flags.locked).map_err(|e| format!("dependency resolution failed: {e}"))?;
     std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res));
     Ok(Some(res))
+}
+
+/// Corre um comando que não precisa sempre das dependências: resolve-as antes se `needed`, ou se uma das
+/// flags pedir uma garantia sobre elas (que assim vale também com um ficheiro explícito).
+fn with_deps(needed: bool, flags: DepFlags, run: impl FnOnce() -> ExitCode) -> ExitCode {
+    if needed || flags.any() {
+        if let Err(e) = resolve_deps(flags) {
+            eprintln!("ayize: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    run()
 }
 
 /// Fixa que bibliotecas nativas o programa pode carregar (AEP-0037): as do `[ffi] allow` do projecto
@@ -757,11 +826,12 @@ _ayize() {
     fi
     case "${COMP_WORDS[1]}" in
         new)         COMPREPLY=( $(compgen -W "--lib" -- "$cur") ) ;;
-        add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev" -- "$cur") ) ;;
-        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
-        build)       COMPREPLY=( $(compgen -W "--native -o --output" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev --offline" -- "$cur") ) ;;
+        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        build)       COMPREPLY=( $(compgen -W "--native -o --output --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fmt|fix)     COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
-        check|test|bench|lint) COMPREPLY=( $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        install|vendor|tree) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") ) ;;
+        check|test|bench|lint) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         publish)     COMPREPLY=( $(compgen -W "--tag --push" -- "$cur") ) ;;
         doc)         COMPREPLY=( $(compgen -W "--out" -- "$cur") ) ;;
         serve)       COMPREPLY=( $(compgen -W "doc --port" -- "$cur") ) ;;
@@ -782,12 +852,13 @@ if (( CURRENT == 2 )); then
 fi
 case ${words[2]} in
     new)         _arguments '--lib[criar biblioteca]' ;;
-    add)         _arguments '--path[caminho local]:dir:_files -/' '--git[url git]:' '--tag[tag semver]:' '--rev[commit]:' ;;
-    run)         _arguments '--jit[backend JIT]' '*:ficheiro:_files -g "*.az"' ;;
-    build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '*:ficheiro:_files -g "*.az"' ;;
+    add)         _arguments '--path[caminho local]:dir:_files -/' '--git[url git]:' '--tag[tag semver]:' '--rev[commit]:' '--offline[sem rede]' ;;
+    run)         _arguments '--jit[backend JIT]' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
     fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
     fix)         _arguments '--check[só mostra o diff]' '*:ficheiro:_files -g "*.az"' ;;
-    check|test|bench|lint) _arguments '*:ficheiro:_files -g "*.az"' ;;
+    install|vendor|tree) _arguments '--offline[sem rede]' '--locked[lock fixo]' ;;
+    check|test|bench|lint) _arguments '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
     publish)     _arguments '--tag[tag]:' '--push[empurra]' ;;
     doc)         _arguments '--out[diretório]:dir:_files -/' ;;
     serve)       _arguments '1:alvo:(doc)' '--port[porta]:porta:' ;;
@@ -825,6 +896,8 @@ complete -c ayize -n '__fish_seen_subcommand_from add' -l path   -d 'caminho loc
 complete -c ayize -n '__fish_seen_subcommand_from add' -l git    -d 'url git'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l tag    -d 'tag semver'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l rev    -d 'commit'
+complete -c ayize -n '__fish_seen_subcommand_from add run test check lint build install vendor tree bench' -l offline -d 'sem rede'
+complete -c ayize -n '__fish_seen_subcommand_from run test check lint build install vendor tree bench' -l locked -d 'não muda o Ayize.lock'
 complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -l native -d 'binário nativo AOT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -s o -l output -d 'output' -r
@@ -1855,14 +1928,15 @@ fn collect_dir(
 
 /// Reúne o payload de um projecto: os ficheiros do programa e os de cada dependência (git/path, também
 /// as transitivas, resolvidas pelo lock+cache), cada pacote na sua pasta, e o manifesto.
-fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payload), String> {
+fn collect_payload(root: &std::path::Path, flags: DepFlags) -> Result<(String, pkg::payload::Payload), String> {
     let manifest_path = root.join("Ayize.toml");
     let manifest = pkg::Manifest::load_project(&manifest_path)?;
     let mut files = Vec::new();
     let entry = collect_dir(&root.join(manifest.entry_file()), "app", &mut files)?;
     let mut deps = Vec::new();
-    if !manifest.dependencies.is_empty() {
-        let res = pkg::resolve_and_lock(root)?;
+    if pkg::has_deps(root, &manifest) {
+        pkg::git::set_offline(flags.offline);
+        let res = pkg::resolve_and_lock(root, flags.locked)?;
         for (i, (name, path)) in res.module_paths().into_iter().enumerate() {
             let path = collect_dir(&path, &format!("deps/{i}"), &mut files).map_err(|e| format!("module `{name}`: {e}"))?;
             deps.push((name, path));
@@ -1887,7 +1961,7 @@ fn check_features(triple: &str, payload: &pkg::payload::Payload) -> Result<(), S
 }
 
 /// `ayize build` — produz `./build/<name>` (executável self-contained).
-fn cmd_build() -> ExitCode {
+fn cmd_build(flags: DepFlags) -> ExitCode {
     let root = match pkg::find_project_root() {
         Some(r) => r,
         None => {
@@ -1895,7 +1969,7 @@ fn cmd_build() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (name, payload) = match collect_payload(&root) {
+    let (name, payload) = match collect_payload(&root, flags) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("ayize build: {e}");
@@ -2009,7 +2083,7 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>, cpu: ayize
 }
 
 /// `ayize install [path]` — constrói e instala em `~/.ayize/bin/<name>`.
-fn cmd_install(path: Option<String>) -> ExitCode {
+fn cmd_install(path: Option<String>, flags: DepFlags) -> ExitCode {
     let root = match path {
         Some(p) => match std::path::PathBuf::from(&p).canonicalize() {
             Ok(r) => r,
@@ -2026,7 +2100,7 @@ fn cmd_install(path: Option<String>) -> ExitCode {
             }
         },
     };
-    let (name, payload) = match collect_payload(&root) {
+    let (name, payload) = match collect_payload(&root, flags) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("ayize install: {e}");
@@ -2057,7 +2131,11 @@ fn cmd_install(path: Option<String>) -> ExitCode {
 }
 
 /// `ayize update` — sobe os mínimos do `Ayize.toml` (ver `pkg::upgrades`) e resolve de novo.
-fn cmd_update() -> ExitCode {
+fn cmd_update(offline: bool) -> ExitCode {
+    if offline {
+        eprintln!("ayize update: it looks for new versions, and --offline does not use the network\n  hint: run it with network access; the other commands accept --offline");
+        return ExitCode::FAILURE;
+    }
     let root = match pkg::find_project_root() {
         Some(r) => r,
         None => {
@@ -2098,12 +2176,13 @@ fn cmd_update() -> ExitCode {
 }
 
 /// `ayize vendor` — copia as deps git para `vendor/` (ver `pkg::vendor`).
-fn cmd_vendor() -> ExitCode {
+fn cmd_vendor(flags: DepFlags) -> ExitCode {
     let Some(root) = pkg::find_project_root() else {
         eprintln!("ayize vendor: not inside a project (no Ayize.toml)");
         return ExitCode::FAILURE;
     };
-    match pkg::vendor(&root) {
+    pkg::git::set_offline(flags.offline);
+    match pkg::vendor(&root, flags.locked) {
         Ok((n, skipped)) => {
             println!("vendored {n} git dependency(ies) into vendor/ (content hashes verified)");
             if !skipped.is_empty() {
@@ -2119,7 +2198,7 @@ fn cmd_vendor() -> ExitCode {
 }
 
 /// `ayize tree` — imprime o grafo de dependências (indentado).
-fn cmd_tree() -> ExitCode {
+fn cmd_tree(flags: DepFlags) -> ExitCode {
     let root = match pkg::find_project_root() {
         Some(r) => r,
         None => {
@@ -2127,7 +2206,8 @@ fn cmd_tree() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let res = match pkg::resolve_and_lock(&root) {
+    pkg::git::set_offline(flags.offline);
+    let res = match pkg::resolve_and_lock(&root, flags.locked) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("ayize tree: {e}");
@@ -2207,7 +2287,7 @@ fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str
     if errors > 0 {
         return Err(format!("package has {errors} error(s); fix them first"));
     }
-    let deps = resolve_deps()?;
+    let deps = resolve_deps(DepFlags::default())?;
     set_ffi_policy(Vec::new(), deps.as_ref())?;
     if !run_test_files(&files, "this package", TestOptions { procs: None, allow_empty: true }) {
         return Err("tests failing; fix them first".to_string());
