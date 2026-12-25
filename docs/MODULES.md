@@ -240,6 +240,15 @@ Result<list[string]>`, `columns(t) -> Result<list[string]>`. Despejo de uma tabe
 > é nativa de cada backend: `?` no SQLite e MySQL, `$1` no Postgres — só a assinatura ao nível
 > da Ayize (`verbo(sql [, params])`) é que é idêntica.
 
+**Colunas com o mesmo nome** — uma linha de `query` é um mapa, que só guarda um valor por
+chave. Se o resultado tiver duas colunas com o mesmo nome (`SELECT * FROM a JOIN b …` com um
+`id` em cada tabela; no Postgres, também `SELECT 1, 2`, que chama `?column?` às duas), o
+resultado é `Err` (`E0534`), mesmo que não haja linhas. Dá um nome a cada uma com `AS`
+(`SELECT a.id AS a_id, b.id AS b_id …`) ou usa `rows`, que lê por posição e as devolve todas.
+Vale para `query` nos três clientes, `sql.sqlite_query`, `query_cursor` (MySQL) e `pipeline`
+(Postgres). `id` e `ID` são chaves diferentes e não dão erro. O `Err` só aparece depois de o
+servidor correr o SQL: um `INSERT … RETURNING` com colunas repetidas já escreveu.
+
 **Parâmetros (`?`) no SQLite** — `query`/`rows`/`exec` (e as free fns `sqlite_query`/
 `sqlite_exec`) aceitam uma lista `params` opcional. Cada `?` é ligado **ao nível do token**
 ao valor correspondente (tipado: int/float/string/bool/`nil`/blob como lista de bytes) — o
@@ -311,7 +320,9 @@ Devolve uma lista de mapas, um por statement, na ordem: `{ok: bool, command_tag,
 rows}` (`rows` como `.query`). Se um statement falhar (`ErrorResponse`), o Postgres salta
 os restantes até ao `Sync`: esse statement vem com `ok=false` e o erro no `command_tag`, e
 os seguintes com `ok=false` e `command_tag` a começar por `SKIPPED` — o chamador recebe
-sempre **um resultado por statement** (nunca falha em silêncio). Validado contra Postgres 15
+sempre **um resultado por statement** (nunca falha em silêncio). Um statement com **colunas
+repetidas** vem também com `ok=false`, `rows` vazio e o `E0534` no `command_tag`, mas o servidor
+executou-o: `affected` é o valor real e os outros statements mantêm os seus resultados. Validado contra Postgres 15
 (100 INSERTs numa só ida-e-volta; erro a meio reportado + restantes saltados).
 
 Com `params` (lista) usa *prepared statements* `$1, $2, …` — **defesa contra
@@ -359,7 +370,9 @@ o equivalente MySQL ao `COPY` do Postgres; ver abaixo),
 (protocolo binário) — **defesa contra injeção**. Autenticação `mysql_native_password` (SHA-1)
 e `caching_sha2_password` (SHA-256 *fast-auth*, default do MySQL 8); cripto via módulo `hash`,
 sem deps. Tipos: int/float/`nil`/texto; BLOB/VARBINARY → lista de bytes; decimal/datetime/json
-como texto fiel.
+como texto fiel. Os inteiros `UNSIGNED` leem-se sem sinal, com e sem `params`. Um `BIGINT
+UNSIGNED` acima de `9223372036854775807` não cabe num `int` e vem como **string** com todos os
+dígitos (`"18446744073709551615"`), igual em `query`, `rows` e `query_cursor`.
 **`load_data(table, rows [, opts])`** — *bulk load* que faz *stream* das linhas para o
 servidor via `LOAD DATA LOCAL INFILE`, **muito** mais rápido do que N `INSERT`s (validado:
 50 000 linhas em ~157 ms vs ~2.4 s para 5 000 `INSERT`s linha-a-linha — ~160× por linha).

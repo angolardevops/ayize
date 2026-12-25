@@ -4608,6 +4608,25 @@ fn main() {
     db.exec("INSERT INTO t VALUES (?, ?)", [1, "Ana"])?
     print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // =&gt; [{id: 1, nome: Ana}]
 }</code></pre>
+<p><strong>Colunas com o mesmo nome.</strong> Uma linha de <code>query</code> é um mapa, que só guarda um
+valor por chave. Se o resultado tiver duas colunas com o mesmo nome, como num <code>SELECT *</code> sobre
+uma junção, <code>query</code> devolve <code>Err</code> (<code>E0534</code>), mesmo sem linhas. Dá um nome a
+cada uma com <code>AS</code>, ou usa <code>rows</code>, que lê por posição. É igual nos três clientes, em
+<code>sql.sqlite_query</code> e no <code>query_cursor</code> do MySQL. No <code>pipeline</code> do PostgreSQL,
+só esse statement vem com <code>ok: false</code> e <code>rows</code> vazio. O SQL já correu quando o erro
+aparece: um <code>INSERT … RETURNING</code> com colunas repetidas já escreveu.</p>
+<pre><code>import sql
+fn main() {
+    sql.sqlite_exec("loja.db", "CREATE TABLE clientes (id INTEGER, nome TEXT)")?
+    sql.sqlite_exec("loja.db", "CREATE TABLE pedidos (id INTEGER, cliente INTEGER)")?
+    sql.sqlite_exec("loja.db", "INSERT INTO clientes VALUES (1, 'Ana')")?
+    sql.sqlite_exec("loja.db", "INSERT INTO pedidos VALUES (7, 1)")?
+    let db = sql.sqlite("loja.db")?
+    let juncao = "FROM clientes c JOIN pedidos p ON p.cliente = c.id"
+    print(db.query("SELECT c.id, p.id " + juncao).is_err())               // =&gt; true
+    print(db.query("SELECT c.id AS cliente, p.id AS pedido " + juncao)?)   // =&gt; [{cliente: 1, pedido: 7}]
+    print(db.rows("SELECT c.id, p.id " + juncao)?)                        // =&gt; [[1, 7]]
+}</code></pre>
 <p class="note"><strong>Escrita SQLite: o que é garantido e o que é recusado.</strong>
 Cada escrita reescreve o ficheiro inteiro de forma atómica (temporário exclusivo 0600 → <code>fsync</code>
 → <code>rename</code> → <code>fsync</code> do directório), preservando o modo, o alvo de um symlink e o
@@ -4644,6 +4663,9 @@ fn main() {
     print(pg.query("SELECT * FROM users WHERE id = $1", [1])?)
     pg.close()
 }</code></pre>
+<p>No MySQL/MariaDB, os inteiros <code>UNSIGNED</code> leem-se sem sinal, com e sem parâmetros. Um
+<code>BIGINT UNSIGNED</code> acima de <code>9223372036854775807</code> não cabe num <code>int</code> e vem
+como <code>string</code> com todos os dígitos.</p>
 </section>
 
 <section class="page" id="bytes">
