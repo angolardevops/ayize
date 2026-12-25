@@ -1078,7 +1078,7 @@
 <p>All the methods, with cost and examples: <a href="#m-string">string methods</a>.</p>
 </section>
 
-<section class="page" id="ops" data-src="06af6317926cc28c">
+<section class="page" id="ops" data-src="f526b1b5b2d76f4e">
 <p class="eyebrow">Language</p>
 <h1>Operators</h1>
 <p class="lead">Arithmetic, comparison, pipeline and, for tensors, matrix multiplication.</p>
@@ -1098,9 +1098,13 @@
 <tr><td>membership</td><td><code>in</code>, on a list, string or map</td></tr>
 </table>
 <pre data-n="1"></pre>
+<h2 id="ops-strings">Order between strings</h2>
+<p>Two strings are compared character by character, by the number each one has in Unicode. It is the order <code>sort</code> uses, and it is the same on every machine:</p>
+<pre data-n="2"></pre>
+<p>It is not dictionary order, which changes with the language. Comparing a string with a number is the error <code>E0510</code>.</p>
 <h2 id="ops-bits">Bits</h2>
 <p>The bit operators only accept integers. Write the numbers in base 16, 8 or 2 when that is clearer, and separate the digits with <code>_</code>:</p>
-<pre data-n="2"></pre>
+<pre data-n="3"></pre>
 <p><code>&lt;&lt;</code> loses the bits that go out on the left. Shifting by as many bits as the type has, or more, is the error <code>E0521</code>. On a signed integer, <code>&gt;&gt;</code> keeps the sign.</p>
 <p>These operators bind tighter than comparisons: <code>x &amp; 1 == 0</code> is read as <code>(x &amp; 1) == 0</code>, as in Rust and Go.</p>
 </section>
