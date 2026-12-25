@@ -5,6 +5,18 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Toolchain — o executor do `ayize test`
+
+- **Quebra:** os ficheiros de testes correm em paralelo, tantos quantos os núcleos (`--jobs N`). O de um teste
+  marcado com `@serial` corre sozinho. O relatório sai pela ordem dos ficheiros. 200 ficheiros com 2 000 testes:
+  2,5 → 0,3 s, em 18 núcleos.
+- `--filter`, `--tag` e `--shard I/N` escolhem os testes, e o comando aceita vários ficheiros e pastas. Não
+  escolher nenhum teste é um erro. As etiquetas dão-se com `tags:` em `test.it`, `test.describe`, `e2e.it` e
+  `fuzz.run`.
+- `--timeout` reprova um teste preso (`E0622`), `--fail-fast` pára no primeiro que falhe, `--retries N` repete os
+  que falham e marca como instáveis os que passam, e `--watch` volta a correr tudo quando um ficheiro muda.
+- O tempo do sumário passa a ser o que o comando demorou, e não a soma dos testes.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que

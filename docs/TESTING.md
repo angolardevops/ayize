@@ -11,6 +11,9 @@ Os exemplos correm tal como estão — grava cada bloco num ficheiro `.az`.
 - [`ayize test`: descoberta e asserções](#ayize-test-descoberta-e-asserções)
 - [Que ficheiros correm](#que-ficheiros-correm)
 - [Suites com `test.describe`](#suites-com-testdescribe)
+- [Escolher que testes correm](#escolher-que-testes-correm)
+- [Vários ficheiros ao mesmo tempo](#vários-ficheiros-ao-mesmo-tempo)
+- [Limites, repetições e `--watch`](#limites-repetições-e---watch)
 - [Cada teste é isolado](#cada-teste-é-isolado)
 - [Quando uma asserção falha](#quando-uma-asserção-falha)
 - [Organizar testes e fixtures](#organizar-testes-e-fixtures)
@@ -71,6 +74,7 @@ sem `?`: `assert(is_err("abc".to_int()), "should fail")`.
 | `ayize test` | todos os `.az` de `src/` e de `tests/` do projecto, e das suas subpastas |
 | `ayize test <pasta>` | todos os `.az` da pasta |
 | `ayize test <ficheiro>` | esse ficheiro |
+| `ayize test a.az tests/ …` | todos os pedidos, cada um uma só vez |
 
 ```console
 $ ayize test
@@ -105,6 +109,92 @@ test.describe("add", fn() {
 ```
 
 Também podem ir dentro de uma `fn test_*()`. Dentro de `fn main()` não correm, e o `ayize test` avisa.
+
+## Escolher que testes correm
+
+| Opção | Que testes correm |
+|---|---|
+| `--filter TEXTO` | os que têm este texto no nome completo, com os `describe` (`add › zeros`) |
+| `--tag ETIQUETA` | os que têm esta etiqueta |
+| `--shard I/N` | a parte `I` de `N`, para dividir os testes por várias máquinas |
+
+`--filter` e `--tag` podem repetir-se: basta que uma das vezes sirva. Usados juntos, o teste tem de servir aos
+dois. O `--filter` distingue maiúsculas de minúsculas.
+
+A etiqueta dá-se com `tags:` em `test.it`, `e2e.it`, `fuzz.run` ou `test.describe`. Os testes herdam as do seu
+`describe`. Uma `fn test_*()` ainda não tem forma de receber etiquetas.
+
+```ayize
+import test
+
+test.describe("add", fn() {
+    test.it("zeros", fn() { test.expect(0 + 0).to_equal(0) })
+    test.it("muitos", fn() { test.expect(1 + 1).to_equal(2) }, tags: ["slow"])
+}, tags: ["math"])
+```
+
+```console
+$ ayize test add_test.az --tag slow
+  ✓      muitos
+
+1 test(s) in 0 ms: 1 passed, 1 not selected
+```
+
+- Se nenhum teste servir, é um erro, com saída `1`: um nome mal escrito não dá sucesso na CI.
+- As instruções de topo correm sempre, porque é nelas que os testes se registam. Se falharem, vê-se.
+- Um `test.it` dentro de uma `fn test_*()` corre com ela: escolhe-se pelo nome da função.
+- As partes do `--shard` não se sobrepõem, e juntas são todos os testes. A parte de um teste só depende do nome
+  dele e do nome do ficheiro, por isso um teste novo não muda os outros de parte. Uma parte sem testes não é um
+  erro.
+
+## Vários ficheiros ao mesmo tempo
+
+Os ficheiros correm em paralelo, tantos quantos os núcleos da máquina, ou `--jobs N` (`-j N`). Dentro de um
+ficheiro, os testes correm um a um, pela ordem em que estão. O relatório e o que os programas escrevem saem
+pela ordem dos ficheiros, com qualquer `--jobs`.
+
+Dois ficheiros que usem a mesma porta, ou o mesmo ficheiro em disco, atrapalham-se. Marca o teste com `@serial`,
+e o ficheiro dele corre sozinho, depois dos outros:
+
+```ayize
+import io
+
+@serial
+fn test_escreve() {
+    io.write("/tmp/ayize-serial.txt", "x")?
+    assert(io.read_to_string("/tmp/ayize-serial.txt")? == "x", "lê o que escreveu")
+}
+```
+
+O `@serial` só se aceita numa `fn test_*()`. Com `--jobs 1`, os ficheiros correm um a um, e o que os programas
+escrevem aparece logo. Com vários, aparece quando o ficheiro acaba, e o stdin deles está vazio.
+
+## Limites, repetições e `--watch`
+
+| Opção | O que faz |
+|---|---|
+| `--timeout 30s` | reprova com `E0622` um teste que demore mais (`500ms`, `30s`, `2m`). Os seguintes correm num processo novo. Sem esta opção não há limite |
+| `--fail-fast` | pára no primeiro teste que falhe. Os outros ficheiros que estavam a correr são interrompidos |
+| `--retries N` | repete até `N` vezes, num processo novo, cada teste que falhe |
+| `--watch` | volta a correr os testes quando muda um `.az` ou o `Ayize.toml`. Ctrl-C para sair |
+
+Um teste que falha e passa ao repetir é **instável** (*flaky*). Não reprova a corrida, mas aparece marcado, com a
+primeira falha:
+
+```console
+$ ayize test rede_test.az --retries 2
+⚠      flaky, passed on attempt 2: test_liga
+
+── Flaky ─────────────────────────────────────────────
+
+  FLAKY test_liga
+    [E0550] assertion failed: connection refused
+
+1 test(s) in 31 ms: 1 passed (1 flaky)
+```
+
+As instruções de topo não se repetem: se pararam a meio, há testes que não chegaram a registar-se. Também não se
+repete um `test.it` que falhe dentro de uma `fn test_*()`.
 
 ## Cada teste é isolado
 
@@ -197,7 +287,7 @@ Estes erros davam `✓` sem o teste ter corrido ou verificado alguma coisa:
 |---|---|
 | `test.expect(x)` sem comparação, como `.to_equal(…)` | o teste falha com `E0550` e a linha do `expect` |
 | duas `fn test_x()` com o mesmo nome | erro `E0619`: só a última corria |
-| `@test`, `@ignore` ou outra anotação numa `fn` | erro `E0618`: não têm efeito; o nome `test_*` é que faz o teste |
+| `@test`, `@ignore` ou outra anotação numa `fn` | erro `E0618`: não têm efeito; o nome `test_*` é que faz o teste. A excepção é `@serial`, num teste |
 
 O `E0618` e o `E0619` são erros de sintaxe: o ficheiro não corre, nem com `ayize run`, e o `ayize fmt`
 deixa-o como está. Um `test.expect` por comparar numa tarefa `spawn` reprova o teste que a criou; no topo
@@ -230,7 +320,7 @@ colector mesmo com `AYIZE_GC=0`.
 
 ## Organizar testes e fixtures
 
-Não há um runner separado nem anotações: um teste é só uma função `test_*` no mesmo
+Não há um runner separado: um teste é só uma função `test_*` no mesmo
 ficheiro do código (ou num ficheiro de teste dedicado que importa o módulo). Para
 preparar dados reutilizáveis (*fixtures*), escreve uma função auxiliar normal — não
 começa por `test_`, por isso não é corrida como teste — e chama-a dentro dos testes.
@@ -303,8 +393,10 @@ Como `ayize test` devolve **exit ≠ 0** quando algum teste falha, integra-se
 diretamente num pipeline. Exemplo (passo de CI):
 
 ```bash
-# corre todos os testes do projecto; falha o build se algum reprovar
-ayize test
+# corre todos os testes do projecto; falha o build se algum reprovar ou ficar preso
+ayize test --timeout 2m
+# dividido por quatro máquinas, cada uma com o seu número
+ayize test --timeout 2m --shard 1/4
 # (opcional) regista benchmarks como artefacto, sem reprovar o build
 ayize bench bench/hot_path.az | tee bench-report.txt
 ```

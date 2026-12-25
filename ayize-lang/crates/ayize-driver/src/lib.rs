@@ -275,7 +275,7 @@ pub fn scan_tests(path: &str) -> Result<(ayize_interp::TestRun, bool), String> {
 }
 
 /// Corre os testes de um ficheiro num processo que é só dele, a escrever cada passo na sessão.
-pub fn run_tests_reporting(path: &str, session: ayize_interp::TestSession) -> Result<(), String> {
+pub fn run_tests_reporting(path: &str, session: std::sync::Arc<ayize_interp::TestSession>) -> Result<(), String> {
     let p = std::path::PathBuf::from(path);
     on_big_stack("test-runner", move || {
         ayize_interp::run_tests_reporting(&p, session);

@@ -81,6 +81,8 @@ pub(crate) struct TaskCtx {
     /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
     /// `spawn` começa com o caminho de quem a criou.
     pub(crate) test_path: RefCell<Vec<String>>,
+    /// As etiquetas desses `test.describe`, todas juntas.
+    pub(crate) test_tags: RefCell<Vec<String>>,
     /// Os `test.expect(x)` desta tarefa que ainda não compararam nada: `(id, linha)`. Os que
     /// sobram no fim de um teste fazem-no falhar (ver `testrun::check_expects`).
     pub(crate) open_expects: RefCell<Vec<(u64, u32)>>,
@@ -119,6 +121,7 @@ impl TaskCtx {
             lazy_types: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
+            test_tags: RefCell::new(Vec::new()),
             open_expects: RefCell::new(Vec::new()),
             test_case: RefCell::new(None),
             yielder: Cell::new(0),

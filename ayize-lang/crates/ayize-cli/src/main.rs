@@ -13,6 +13,7 @@ mod testproc;
 
 use ayize_driver::{analyse, run_benches, run_file_diag, DriverError};
 use ayize_interp::TestOutcomeV2;
+use ayize_stdlib::testkit::Selection;
 use ayize_sema::{Diagnostic, Severity};
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -115,9 +116,33 @@ enum Cmd {
     /// Corre os testes: as funções `fn test_*()` e as suites `test.describe`/`test.it`. Sem
     /// argumento, os de todos os ficheiros de `src/` e `tests/` do projecto. Não corre a `main()`.
     Test {
-        /// Um ficheiro `.az` ou uma pasta.
+        /// Ficheiros `.az` ou pastas.
         #[arg(value_name = "FICHEIRO|PASTA")]
-        alvo: Option<String>,
+        alvos: Vec<String>,
+        /// Só os testes cujo nome, com os `describe`, tenha este texto. Repetida: qualquer um deles.
+        #[arg(long, value_name = "TEXTO")]
+        filter: Vec<String>,
+        /// Só os testes com esta etiqueta (`test.it(…, tags: ["…"])`). Repetida: qualquer uma delas.
+        #[arg(long, value_name = "ETIQUETA")]
+        tag: Vec<String>,
+        /// Só a parte I de N. As partes não se sobrepõem, e juntas são todos os testes.
+        #[arg(long, value_name = "I/N", value_parser = parse_shard)]
+        shard: Option<(u32, u32)>,
+        /// Corre até N ficheiros ao mesmo tempo. Por omissão, tantos quantos os núcleos.
+        #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u16).range(1..=1024))]
+        jobs: Option<u16>,
+        /// Reprova um teste que demore mais do que isto (`500ms`, `30s`, `2m`). Por omissão, não há limite.
+        #[arg(long, value_name = "TEMPO", value_parser = ayize_stdlib::testkit::parse_duration)]
+        timeout: Option<std::time::Duration>,
+        /// Pára no primeiro teste que falhe.
+        #[arg(long)]
+        fail_fast: bool,
+        /// Repete até N vezes um teste que falhe. Se passar, conta como instável (flaky), não como falha.
+        #[arg(long, value_name = "N", default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=100))]
+        retries: u32,
+        /// Volta a correr os testes sempre que um ficheiro `.az` muda. Ctrl-C para sair.
+        #[arg(long)]
+        watch: bool,
         /// Falha um teste que deixe contentores vivos em ciclos (inalcançáveis) quando acaba
         /// (AEP-0032; erro E0584). Liga o colector de ciclos mesmo com `AYIZE_GC=0`.
         #[arg(long)]
@@ -326,7 +351,7 @@ fn main() -> ExitCode {
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
         Cmd::TestFile { dir } => testproc::worker(&dir),
-        Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty } => {
+        Cmd::Test { alvos, filter, tag, shard, jobs, timeout, fail_fast, retries, watch, leaks, procs, allow_ffi, allow_empty } => {
             // As dependências vêm do lock, como no `run`: um clone limpo também testa.
             let deps = match resolve_deps() {
                 Ok(d) => d,
@@ -340,7 +365,15 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             ayize_interp::gc::set_leak_check(leaks);
-            cmd_test(alvo.as_deref(), TestOptions { procs, allow_empty })
+            let run = testproc::RunOptions {
+                procs,
+                jobs: jobs.map_or_else(|| testproc::RunOptions::default().jobs, usize::from),
+                select: Selection { filters: filter, tags: tag, shard },
+                timeout,
+                fail_fast,
+                retries,
+            };
+            cmd_test(&alvos, &TestOptions { run, allow_empty }, watch)
         }
         Cmd::Serve { what, port, az } => cmd_serve(&what, port, az),
         Cmd::Completions { shell } => cmd_completions(&shell),
@@ -841,71 +874,134 @@ fn project_sources(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, St
     Ok(files)
 }
 
-#[derive(Clone, Copy)]
 struct TestOptions {
-    procs: Option<u16>,
+    run: testproc::RunOptions,
     /// Não encontrar testes é sucesso.
     allow_empty: bool,
 }
 
-fn cmd_test(target: Option<&str>, opts: TestOptions) -> ExitCode {
-    let files = match target {
-        Some(t) if std::path::Path::new(t).is_dir() => {
-            let mut files = Vec::new();
-            collect_az(std::path::Path::new(t), &mut files).map(|()| files)
+/// `I/N`, com `1 <= I <= N`.
+fn parse_shard(s: &str) -> Result<(u32, u32), String> {
+    let parts = s.split_once('/').and_then(|(i, n)| Some((i.parse().ok()?, n.parse().ok()?)));
+    match parts {
+        Some((i, n)) if (1..=n).contains(&i) => Ok((i, n)),
+        _ => Err("write it as I/N, with I from 1 to N, e.g. `1/4`".to_string()),
+    }
+}
+
+/// Os ficheiros de `ayize test`, sem repetidos e pela ordem pedida. Sem `targets`, os do projecto.
+fn test_files(targets: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
+    if targets.is_empty() {
+        return project_sources(std::path::Path::new(""));
+    }
+    let mut files = Vec::new();
+    for t in targets.iter().map(std::path::Path::new) {
+        if t.is_dir() {
+            collect_az(t, &mut files)?;
+        } else {
+            files.push(t.to_path_buf());
         }
-        Some(t) => Ok(vec![std::path::PathBuf::from(t)]),
-        None => match pkg::find_project_root() {
-            // Da raiz, para que os caminhos que os testes abrem não dependam de onde se chama.
-            Some(root) => std::env::set_current_dir(&root)
-                .map_err(|e| format!("could not enter `{}`: {e}", root.display()))
-                .and_then(|()| project_sources(std::path::Path::new(""))),
-            None => Err("no file given and no Ayize.toml here or above\n  \
-                         → pass a file or a folder (e.g. `ayize test tests/`) or run inside a project"
-                .to_string()),
-        },
-    };
-    match files {
-        Ok(files) => {
-            if run_test_files(&files, target.unwrap_or("this project"), opts) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
-        Err(e) => {
+    }
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|f| seen.insert(f.canonicalize().unwrap_or_else(|_| f.clone())));
+    Ok(files)
+}
+
+fn cmd_test(targets: &[String], opts: &TestOptions, watch: bool) -> ExitCode {
+    if targets.is_empty() {
+        // Da raiz, para que os caminhos que os testes abrem não dependam de onde se chama.
+        let root = pkg::find_project_root().ok_or_else(|| {
+            "no file given and no Ayize.toml here or above\n  \
+             → pass a file or a folder (e.g. `ayize test tests/`) or run inside a project"
+                .to_string()
+        });
+        let entered = root.and_then(|r| std::env::set_current_dir(&r).map_err(|e| format!("could not enter `{}`: {e}", r.display())));
+        if let Err(e) = entered {
             eprintln!("{e}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
+        }
+    }
+    let what = if targets.is_empty() { "this project".to_string() } else { targets.join(", ") };
+    loop {
+        // Antes de correr: o que mudar durante os testes também conta.
+        let before = watch.then(|| watched(targets));
+        let ok = match test_files(targets) {
+            Ok(files) => run_test_files(&files, &what, opts),
+            Err(e) => {
+                eprintln!("{e}");
+                false
+            }
+        };
+        let Some(before) = before else {
+            return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        };
+        eprintln!("\nwaiting for changes (Ctrl-C to stop)");
+        while watched(targets) == before {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        if stderr_is_tty() {
+            eprint!("\x1b[2J\x1b[H");
         }
     }
 }
 
+/// O que o `--watch` vigia: a data e o tamanho dos `.az` pedidos, dos de `src/` e `tests/` do projecto (os
+/// testes importam-nos) e do `Ayize.toml`.
+fn watched(targets: &[String]) -> Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)> {
+    let mut files = test_files(targets).unwrap_or_default();
+    if let Some(root) = pkg::find_project_root() {
+        files.push(root.join("Ayize.toml"));
+        for dir in ["src", "tests"].map(|d| root.join(d)).iter().filter(|d| d.is_dir()) {
+            // Uma pasta que desapareça a meio da leitura vê-se na volta seguinte.
+            let _ = collect_az(dir, &mut files);
+        }
+    }
+    // Um ficheiro solto importa os módulos da sua pasta.
+    for dir in targets.iter().map(std::path::Path::new).filter(|t| !t.is_dir()).filter_map(|t| t.parent()) {
+        let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            files.extend(Some(e.path()).filter(|p| p.extension().is_some_and(|x| x == "az")));
+        }
+    }
+    files.sort();
+    files.dedup();
+    let stamp = |f: &std::path::Path| std::fs::metadata(f).and_then(|m| Ok((m.modified()?, m.len()))).ok();
+    files.into_iter().map(|f| { let s = stamp(&f); (f, s) }).collect()
+}
+
 /// Corre os testes de cada ficheiro e escreve o relatório; `true` se nada falhou. Um ficheiro que não
 /// carrega é uma falha, e os outros correm na mesma.
-fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -> bool {
+fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: &TestOptions) -> bool {
+    let start = std::time::Instant::now();
     let mut results: Vec<TestOutcomeV2> = Vec::new();
     // (primeiro resultado do ficheiro, caminho): os cabeçalhos do relatório.
     let mut headers: Vec<(usize, String)> = Vec::new();
     let mut broken = 0usize;
-    for file in files {
+    let (mut filtered, mut other_shards, mut stopped) = (0usize, 0usize, false);
+    let not_run = testproc::run_files(files, &opts.run, |file, run| {
         let path = file.to_string_lossy();
-        let run = match testproc::run_file(&path, opts.procs) {
+        let mut file_run = match run {
             Ok(r) => r,
             Err(e) => {
                 // os erros de sintaxe já trazem o ficheiro; os de carregamento (E0426, …) não.
                 let msg = fmt_driver_error(&path, DriverError::Parse(e));
                 eprintln!("{}", if msg.contains(&*path) { msg } else { format!("{path}: {msg}") });
                 broken += 1;
-                continue;
+                return;
             }
         };
+        file_run.print_output();
+        filtered += file_run.filtered;
+        other_shards += file_run.other_shards;
+        stopped |= file_run.stopped;
+        let run = file_run.run;
         if run.ignored_main {
             eprintln!(
                 "warning: {path}: `fn main()` is not run by `ayize test`\n  hint: move its `test.*` calls to the \
                  top level of a file without `main`, or into a `fn test_*()`"
             );
         }
-        if run.is_suite && run.outcomes.is_empty() {
+        if run.is_suite && run.outcomes.is_empty() && file_run.filtered + file_run.other_shards == 0 && !file_run.stopped {
             eprintln!("{path}: imports a test module but registers no tests");
             broken += 1;
         }
@@ -913,17 +1009,37 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -
             headers.push((results.len(), path.into_owned()));
             results.extend(run.outcomes);
         }
-    }
+    });
+    stopped |= not_run > 0;
 
-    if results.is_empty() {
-        if broken == 0 {
+    if results.is_empty() && broken == 0 {
+        let select = &opts.run.select;
+        if let (Some((i, n)), true) = (select.shard, other_shards > 0) {
+            // Com mais partes do que testes, há partes vazias: os testes correm nas outras.
+            eprintln!("no tests in shard {i}/{n} ({other_shards} in the others)");
+            return true;
+        }
+        if filtered > 0 {
+            let flag = |name: &str, xs: &[String]| xs.iter().map(|x| format!(" {name} \"{x}\"")).collect::<String>();
+            let flags = flag("--filter", &select.filters) + &flag("--tag", &select.tags);
+            eprintln!("no test in {what} matches{flags} ({filtered} test(s) left out)");
+            if !select.filters.is_empty() {
+                eprintln!("  → `--filter` looks for the text, as written, in the full name of the test (e.g. `suite › test`)");
+            }
+            if !select.tags.is_empty() {
+                eprintln!("  → a test gets a tag with `test.it(name, f, tags: [\"…\"])`, or from its `test.describe`");
+            }
+        } else {
             eprintln!("no tests found in {what}");
             if !opts.allow_empty {
                 eprintln!("  → write `fn test_*()`, or `import test` and call `test.it(…)` at the top level of a file");
                 eprintln!("    (`--allow-empty` accepts a run without tests)");
             }
         }
-        return broken == 0 && opts.allow_empty;
+        return opts.allow_empty;
+    }
+    if results.is_empty() {
+        return false;
     }
 
     let tty = stderr_is_tty();
@@ -936,7 +1052,7 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -
     let mut n_passed = 0usize;
     let mut n_failed = 0usize;
     let mut n_skipped = 0usize;
-    let mut total_ms = 0u64;
+    let mut n_flaky = 0usize;
     let mut failures: Vec<&TestOutcomeV2> = Vec::new();
 
     for (i, r) in results.iter().enumerate() {
@@ -945,7 +1061,6 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -
                 eprintln!("{}", bold(path));
             }
         }
-        total_ms += r.duration_ms;
         let label = r.path.last().cloned().unwrap_or_default();
         let indent = "  ".repeat(r.path.len().saturating_sub(1));
         let timing = if r.duration_ms > 0 { dim(&format!(" ({} ms)", r.duration_ms)) } else { String::new() };
@@ -956,6 +1071,12 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -
                 eprintln!("{indent}{} {label}", yellow("⟳"));
             }
             _ => {
+                if let Some(f) = &r.flaky {
+                    n_passed += 1;
+                    n_flaky += 1;
+                    eprintln!("{indent}{} {label}{timing}", yellow(&format!("⚠      flaky, passed on attempt {}:", f.attempt)));
+                    continue;
+                }
                 let fuzz_info = r.fuzz_cases.map(|n| dim(&format!(" [{n} cases]"))).unwrap_or_default();
                 if r.passed {
                     n_passed += 1;
@@ -979,6 +1100,17 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -
         }
     }
 
+    // Um teste instável passou, mas a primeira falha dele não se esconde.
+    if n_flaky > 0 {
+        eprintln!("\n{}", bold("── Flaky ─────────────────────────────────────────────"));
+        for (r, f) in results.iter().filter_map(|r| r.flaky.as_ref().map(|f| (r, f))) {
+            eprintln!("\n  {} {}", yellow("FLAKY"), bold(&r.path.join(" › ")));
+            for line in f.error.lines() {
+                eprintln!("    {line}");
+            }
+        }
+    }
+
     // Mostrar falhas com contexto completo
     if !failures.is_empty() {
         eprintln!("\n{}", bold("── Failures ──────────────────────────────────────────"));
@@ -996,7 +1128,8 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -
     // Sumário final
     let total = results.len();
     let summary = format!("\n{} test(s) in {} ms: {} passed",
-        total, total_ms, n_passed);
+        total, start.elapsed().as_millis(), n_passed);
+    let summary = if n_flaky > 0 { format!("{summary} ({n_flaky} {})", yellow("flaky")) } else { summary };
     let summary = if n_failed > 0 {
         format!("{summary}, {} {}", n_failed, red("failed"))
     } else {
@@ -1008,6 +1141,13 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -
         summary
     };
     let summary = if broken > 0 { format!("{summary}, {broken} file(s) not tested") } else { summary };
+    let left_out = filtered + other_shards;
+    let summary = if left_out > 0 { format!("{summary}, {left_out} not selected") } else { summary };
+    let summary = match (stopped, not_run) {
+        (false, _) => summary,
+        (true, 0) => format!("{summary}; stopped at the first failure"),
+        (true, n) => format!("{summary}; stopped at the first failure, {n} file(s) not run"),
+    };
     let ok = n_failed == 0 && broken == 0;
     eprintln!("{}", if ok { green(&summary) } else { red(&summary) });
     ok
@@ -2160,7 +2300,7 @@ fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str
     }
     let deps = resolve_deps()?;
     set_ffi_policy(Vec::new(), deps.as_ref())?;
-    if !run_test_files(&files, "this package", TestOptions { procs: None, allow_empty: true }) {
+    if !run_test_files(&files, "this package", &TestOptions { run: testproc::RunOptions::default(), allow_empty: true }) {
         return Err("tests failing; fix them first".to_string());
     }
     // No fim: a resolução pode ter mudado o lock, e os testes podem ter escrito ficheiros.

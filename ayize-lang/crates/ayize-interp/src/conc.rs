@@ -1413,6 +1413,7 @@ fn task_failed(sched: &Scheduler, case: Option<&Arc<crate::testrun::TestCase>>, 
 struct InheritedTest {
     session: Option<Arc<ayize_stdlib::testkit::TestSession>>,
     path: Vec<String>,
+    tags: Vec<String>,
     case: Option<Arc<crate::testrun::TestCase>>,
 }
 
@@ -1422,9 +1423,10 @@ impl InheritedTest {
             Some(s) => InheritedTest {
                 session: Some(s.clone()),
                 path: task_ctx::with(|t| t.test_path.borrow().clone()),
+                tags: task_ctx::with(|t| t.test_tags.borrow().clone()),
                 case: crate::testrun::current_case(),
             },
-            None => InheritedTest { session: None, path: Vec::new(), case: None },
+            None => InheritedTest { session: None, path: Vec::new(), tags: Vec::new(), case: None },
         }
     }
 
@@ -1432,6 +1434,7 @@ impl InheritedTest {
     fn install(self) -> crate::testrun::PanicWatch {
         task_ctx::with(|t| {
             *t.test_path.borrow_mut() = self.path;
+            *t.test_tags.borrow_mut() = self.tags;
             *t.test_case.borrow_mut() = self.case.clone();
         });
         crate::testrun::PanicWatch(self.case)
@@ -1490,7 +1493,10 @@ pub fn run_with_test_session<R>(
 ) -> Result<(R, usize), String> {
     Scheduler::run_checked(move |ctx| {
         set_exec(ExecCtx { ctx, program, base, test: Some(test), modules: Arc::default() });
-        task_ctx::with(|t| t.test_path.borrow_mut().clear());
+        task_ctx::with(|t| {
+            t.test_path.borrow_mut().clear();
+            t.test_tags.borrow_mut().clear();
+        });
         let r = body();
         clear_exec();
         r

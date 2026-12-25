@@ -301,8 +301,8 @@ fn shuffle(items: list<dyn>)
 fn choice<T>(items: list<T>) -> ?T
 
 module test
-fn describe(name: string, f: fn() -> dyn)
-fn it(name: string, f: fn() -> dyn)
+named fn describe(name: string, f: fn() -> dyn, *, tags?: list<string>)
+named fn it(name: string, f: fn() -> dyn, *, tags?: list<string>)
 fn before_each(f: fn() -> dyn)
 fn after_each(f: fn() -> dyn)
 fn expect(value: dyn) -> Expectation
@@ -332,7 +332,7 @@ fn to_be_err() -> bool
 
 module fuzz
 // `generator` é um `Gen`, ou uma função que recebe a semente.
-named fn run(generator: Gen | fn(int) -> dyn, property: fn(dyn) -> dyn, runs?: int, seed?: int, *, name?: string) -> bool
+named fn run(generator: Gen | fn(int) -> dyn, property: fn(dyn) -> dyn, runs?: int, seed?: int, *, name?: string, tags?: list<string>) -> bool
 named fn int(min?: int, max?: int) -> Gen
 named fn float(min?: float, max?: float) -> Gen
 fn bool() -> Gen
@@ -347,7 +347,7 @@ fn generate(seed?: int) -> dyn
 module e2e
 named fn shell(command: string, *, env?: map<string, dyn>, timeout_ms?: int) -> ShellResult
 named fn spawn(command: string, *, env?: map<string, dyn>) -> ProcessHandle
-fn it(name: string, f: fn() -> dyn)
+named fn it(name: string, f: fn() -> dyn, *, tags?: list<string>)
 
 type ProcessHandle
 fn wait() -> ShellResult

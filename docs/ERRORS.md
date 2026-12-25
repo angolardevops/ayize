@@ -336,10 +336,11 @@ Funções nativas, I/O e formatos:
 | `E0612` | mau uso de uma propriedade: atribuir uma só de leitura (sem `@setter`), chamá-la como método (`x.p()`), ou o setter devolveu `Err` (uma atribuição não tem onde o devolver) | lê-a sem parênteses (`x.p`); acrescenta o `@setter`; para erros que quem chama deve tratar, usa um método (`x.set_p(v)?`) |
 | `E0614` | `ffi.open` de uma biblioteca nativa que não foi autorizada | acrescenta-a a `[ffi] allow` no `Ayize.toml`, ou corre com `--allow-ffi=<nome>` |
 | `E0615` | uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada | confirma o nome; para uma biblioteca fora das pastas do sistema usa o caminho, com `/` |
-| `E0618` | uma anotação `@nome` desconhecida, ou num sítio onde não tem efeito (uma `fn`, `enum`, `type`, …) | remove-a; só `struct`, `model` e `dataset` aceitam anotações, e só `@model`, `@distributed` e `@checkpoint` |
+| `E0618` | uma anotação `@nome` desconhecida, ou num sítio onde não tem efeito (uma `fn`, `enum`, `type`, …) | remove-a; só `struct`, `model` e `dataset` aceitam anotações, e só `@model`, `@distributed` e `@checkpoint`; numa `fn test_*`, só `@serial` |
 | `E0619` | duas `fn test_*` com o mesmo nome no mesmo ficheiro: só a última corria | muda o nome de uma delas |
 | `E0620` | o processo acabou a meio de um teste: um `os.exit`, um sinal ou uma biblioteca nativa que rebentou | para testar um programa que sai, corre-o com `os.exec` |
 | `E0621` | um teste acabou e deixou tarefas `spawn` bloqueadas para sempre, ou ainda a correr 5 s depois | fecha o canal em que esperam, espera por elas com `wait()` ou cancela-as com `cancel()` |
+| `E0622` | um teste demorou mais do que o `--timeout` do `ayize test` | vê em que espera (um ciclo sem fim, um canal, a rede), ou aumenta o limite |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 

@@ -111,6 +111,7 @@ define_codes! {
     (E0619, "two `fn test_*` with the same name in one file"),
     (E0620, "the process ended in the middle of a test (`os.exit`, a crash, or a memory limit)"),
     (E0621, "a test left spawned tasks blocked or still running"),
+    (E0622, "a test took longer than the `--timeout` of `ayize test`"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),

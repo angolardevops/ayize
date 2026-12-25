@@ -4315,8 +4315,9 @@ fn main() {
 ferramentas, mas não geram código. Qualquer geração automática futura (train/predict, data-parallel)
 será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
 <p>Só <code>struct</code>, <code>model</code> e <code>dataset</code> aceitam anotações, e só
-<code>@model</code>, <code>@distributed</code> e <code>@checkpoint</code>. Qualquer outra, ou uma
-anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></a>. Os métodos de um
+<code>@model</code>, <code>@distributed</code> e <code>@checkpoint</code>. Uma <code>fn test_*</code> aceita
+<a href="#test-paralelo"><code>@serial</code></a>. Qualquer outra anotação é o erro
+<a href="#E0618"><code>E0618</code></a>. Os métodos de um
 <code>impl</code> têm as suas: <code>@property</code> e <code>@setter</code>.</p>
 </section>
 
@@ -4335,7 +4336,7 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize clean</code></td><td>apaga <code>build/</code> e <code>ayize_modules/</code>, que o <code>ayize</code> volta a criar</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
-  <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
+  <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou dos ficheiros e pastas pedidos; <a href="#test-escolher"><code>--filter</code>, <code>--tag</code> e <code>--shard</code></a> escolhem os testes; <a href="#test-paralelo"><code>--jobs</code></a> diz quantos ficheiros correm ao mesmo tempo; <a href="#test-limites"><code>--timeout</code>, <code>--fail-fast</code>, <code>--retries</code> e <code>--watch</code></a>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
   <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
@@ -4414,6 +4415,46 @@ test.describe("dobro", fn() {
 1 test(s): 1 passed</code></pre>
 <p>Não encontrar nenhum teste é um erro, com código de saída 1. <code>ayize test --allow-empty</code>
 aceita-o.</p>
+<h2 id="test-escolher">Escolher que testes correm</h2>
+<table>
+  <tr><th>Opção</th><th>Que testes correm</th></tr>
+  <tr><td><code>--filter TEXTO</code></td><td>os que têm este texto no nome completo, com os <code>describe</code> (<code>add › zeros</code>)</td></tr>
+  <tr><td><code>--tag ETIQUETA</code></td><td>os que têm esta etiqueta</td></tr>
+  <tr><td><code>--shard I/N</code></td><td>a parte <code>I</code> de <code>N</code>, para dividir os testes por várias máquinas</td></tr>
+</table>
+<p>A etiqueta dá-se com <code>tags:</code> em <code>test.it</code>, <code>e2e.it</code>,
+<code>fuzz.run</code> ou <code>test.describe</code>, e os testes herdam as do seu <code>describe</code>:</p>
+<pre data-doc="testa" data-nota="corre com ayize test"><code>import test
+
+test.describe("add", fn() {
+    test.it("zeros", fn() { test.expect(0 + 0).to_equal(0) })
+    test.it("muitos", fn() { test.expect(1 + 1).to_equal(2) }, tags: ["slow"])
+}, tags: ["math"])</code></pre>
+<pre class="out"><code class="text">  ✓      zeros
+  ✓      muitos
+
+2 test(s): 2 passed</code></pre>
+<p>Com <code>--tag slow</code> só corre o segundo. <code>--filter</code> e <code>--tag</code> podem
+repetir-se, e basta que uma das vezes sirva; juntos, o teste tem de servir aos dois. Se nenhum teste servir, é
+um erro. As partes do <code>--shard</code> não se sobrepõem, e juntas são todos os testes.</p>
+<h2 id="test-paralelo">Vários ficheiros ao mesmo tempo</h2>
+<p>Os ficheiros correm em paralelo, tantos quantos os núcleos, ou <code>--jobs N</code>. Dentro de cada um, os
+testes correm um a um, e o relatório sai sempre pela ordem dos ficheiros. Se um teste usa algo que outro
+ficheiro também usa, como uma porta, marca-o com <code>@serial</code>: o ficheiro dele corre sozinho.</p>
+<pre data-doc="testa" data-nota="corre com ayize test"><code>@serial
+fn test_porta() { assert(true, "mais nenhum ficheiro corre agora") }</code></pre>
+<pre class="out"><code class="text">✓      test_porta
+
+1 test(s): 1 passed</code></pre>
+<h2 id="test-limites">Limites, repetições e <code>--watch</code></h2>
+<table>
+  <tr><th>Opção</th><th>O que faz</th></tr>
+  <tr><td><code>--timeout 30s</code></td><td>reprova com <a href="#E0622"><code>E0622</code></a> um teste que demore mais (<code>500ms</code>, <code>30s</code>, <code>2m</code>); sem ela, não há limite</td></tr>
+  <tr><td><code>--fail-fast</code></td><td>pára no primeiro teste que falhe</td></tr>
+  <tr><td><code>--retries N</code></td><td>repete até <code>N</code> vezes cada teste que falhe; um que passe ao repetir não reprova, mas aparece como instável (<em>flaky</em>), com a primeira falha</td></tr>
+  <tr><td><code>--watch</code></td><td>volta a correr os testes quando um ficheiro muda</td></tr>
+</table>
+<p>As instruções de topo não se repetem: se pararam a meio, há testes que não chegaram a registar-se.</p>
 <h2 id="test-isolado">Cada teste é isolado</h2>
 <p>Cada ficheiro corre num processo só para ele. Um teste que chama <code>os.exit</code>, ou durante o qual o
 processo morre, falha com <a href="#E0620"><code>E0620</code></a>, e os que faltavam correm num processo
@@ -8104,10 +8145,11 @@ selecção dos mais comuns:</p>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
-  <tr id="E0618"><td><code>E0618</code></td><td>uma <a href="#annotations">anotação</a> desconhecida, ou numa declaração que não as aceita, como uma <code>fn</code></td></tr>
+  <tr id="E0618"><td><code>E0618</code></td><td>uma <a href="#annotations">anotação</a> desconhecida, ou numa declaração que não as aceita</td></tr>
   <tr id="E0619"><td><code>E0619</code></td><td>duas <code>fn test_*</code> com o mesmo nome no mesmo ficheiro: só a última corria</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>o processo acabou a meio de um <a href="#test-isolado">teste</a>: um <code>os.exit</code>, um sinal ou uma biblioteca nativa que rebentou</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>um teste deixou <a href="#test-tarefas">tarefas</a> bloqueadas para sempre, ou ainda a correr 5 segundos depois</td></tr>
+  <tr id="E0622"><td><code>E0622</code></td><td>um teste demorou mais do que o <a href="#test-limites"><code>--timeout</code></a> do <code>ayize test</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
