@@ -1174,7 +1174,7 @@ pub struct TestRun {
     pub is_suite: bool,
 }
 
-/// Corre os testes de um ficheiro (AEP-0061 §2):
+/// Corre os testes de um ficheiro (AEP-0067 §2):
 /// - as instruções de topo, se o ficheiro importa `test`, `e2e` ou `fuzz`
 ///   (`test.describe(...)`, `test.it(...)`, …);
 /// - cada `fn test_*()`, pela ordem da fonte.

@@ -28,7 +28,7 @@ Subcomandos reais (`ayize --help`): `new`, `add`, `run`, `check`, `fmt`, `fix`, 
 | `build` | PARTIAL: bundle; `--native` exige `--features jit` | **Melhorar:** AOT distribuível ([compilador](AYIZE_COMPILER_ARCHITECTURE.md)); perfis `--profile dev\|release` só quando houver perfis reais | O AOT existe mas não chega aos utilizadores | ver LE-007 | P1 |
 | `run` | IMPLEMENTED (`--jit` com fallback) | Manter; acrescentar `--profile`/`--trace` (ver `profile`/`trace`) | | — | — |
 | `check` | IMPLEMENTED | Manter | | — | — |
-| `test` | IMPLEMENTED; não corre `main()` e descobre `src/` e `tests/` (AEP-0061) | **Feito** | Efeito lateral inesperado; o `go test` não corre `main` | 0,5 p-s | **P1** |
+| `test` | IMPLEMENTED; não corre `main()` e descobre `src/` e `tests/` (AEP-0067) | **Feito** | Efeito lateral inesperado; o `go test` não corre `main` | 0,5 p-s | **P1** |
 | `bench` | PARTIAL (1000 iterações fixas) | **Melhorar** (§5) | | 1–2 p-s | P2 |
 | `fuzz` | Módulo `.az` sem subcomando, sem shrinking | **Não acrescentar subcomando:** `ayize test` já corre os casos `fuzz`; acrescentar shrinking e `--fuzz-time` | Evita um comando duplicado | 1–2 p-s | P2 |
 | `fmt` | IMPLEMENTED, idempotente | Manter | | — | — |
@@ -107,7 +107,7 @@ DWARF ([compilador](AYIZE_COMPILER_ARCHITECTURE.md)).
 
 | Item | Hoje | Proposta | Prio |
 |---|---|---|---|
-| `ayize test` corre `main()` | corrigido (AEP-0061) | **Feito** (`tests/test_runner.rs`) | P1 |
+| `ayize test` corre `main()` | corrigido (AEP-0067) | **Feito** (`tests/test_runner.rs`) | P1 |
 | `ayize bench` | 1000 iterações fixas, um ns/iter | Calibração ao estilo `testing.B` (aumentar N até ≥ 1 s), mediana, CV, `--count`, saída JSON compatível com `bench train` | P2 |
 | Fuzz `.az` | sem shrinking, seed fixa | Shrinking para listas, strings e inteiros; seed impressa na falha; `--fuzz-time` | P2 |
 | Fuzz Rust | 13 testes LCG artesanais | `cargo-fuzz` nos parsers não confiáveis ([segurança](AYIZE_SECURITY_MODEL.md#6-fuzzing)) | P1 |

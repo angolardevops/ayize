@@ -295,6 +295,10 @@ fn publish_recusa_o_que_a_tag_nao_cumpriria() {
     }
     let p = Project::new("publish", "lib = \"src/p.az\"\n", &[(".gitignore", ".home/\n"), ("src/p.az", "fn f( {\n")]);
     p.git(&["init", "-q"]);
+    // o `ayize publish` cria a tag com a identidade de quem publica; a máquina da CI não tem nenhuma.
+    p.git(&["config", "user.name", "t"]);
+    p.git(&["config", "user.email", "t@example.invalid"]);
+    p.git(&["config", "tag.gpgsign", "false"]);
     let commit = || {
         p.git(&["add", "."]);
         p.git(&["commit", "-q", "-m", "x"]);
