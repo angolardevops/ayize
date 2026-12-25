@@ -61,7 +61,7 @@ Mais crates no `Cargo.lock` (hoje 275 pacotes) contra criptografia revista por t
 | Ponto | Estado |
 |---|---|
 | 1. RustCrypto no `hash.rs` | feito |
-| 2. `getrandom` no `crypto.rs` | feito; em Windows só se confirmou que compila, porque a CI ainda não corre lá |
+| 2. `getrandom` no `crypto.rs` | feito; a CI corre-o em Linux musl, macOS e Windows (job `targets`, AEP-0034) |
 | 3. Fecho automático de *handles* | feito (AEP-0032) |
 | 4. `time.after`, `time.tick` e `trace` | feitos |
 | 4. DNS | por fazer (AEP-0064) |

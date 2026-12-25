@@ -45,6 +45,7 @@ md-5 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 getrandom = { version = "0.4", features = ["std"] }
+ayize-target = { path = "../ayize-target" }
 ayize-hal = { path = "../ayize-hal", optional = true }
 # Interop colunar (feature `parquet`). default-features=false p/ evitar arrastar tudo.
 arrow = { version = "60", optional = true, default-features = false, features = ["ipc"] }

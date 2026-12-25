@@ -5,6 +5,7 @@
 //! Princípio (auditoria Graydon): *nunca inventar cripto*. A entropia vem do
 //! CSPRNG do sistema operativo, pelo crate `getrandom`: `getrandom(2)` no Linux,
 //! `getentropy` no macOS e `ProcessPrng` no Windows (LE-010).
+//! Não se abre `/dev/urandom` à mão: não existe em Windows, e pode faltar num contentor mínimo.
 //!
 //! ⚠️ Não usar `random` para segredos: a sua sequência é previsível a partir da
 //! seed. Usa SEMPRE `crypto` para qualquer valor com implicações de segurança.

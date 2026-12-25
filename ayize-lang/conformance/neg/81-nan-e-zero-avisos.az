@@ -1,0 +1,12 @@
+// O que o lint afirma tem de ser o que o programa faz: "always" só quando é certo.
+fn f(x) {
+    print(x == x, x != x, x < x)
+    print(1 == 1)
+    return x / 0
+}
+
+fn main() {
+    print(f(1.0))
+    print(1 / 0)
+    print(1 % 0)
+}
