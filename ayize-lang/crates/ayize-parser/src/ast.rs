@@ -187,11 +187,11 @@ pub enum Expr {
     /// Literal de conjunto: `set{e1, e2, ...}` (a keyword `set` desambigua do mapa
     /// `{...}`). Elementos únicos (por igualdade); a ordem é a de inserção.
     SetLit(Vec<Expr>),
-    /// List comprehension: `[expr for var in iter (if cond)?]`. Avalia `expr` para
-    /// cada `var` de `iter` (cujos elementos passam o `cond`, se presente).
+    /// List comprehension: `[expr for padrão in iter (if cond)?]`. Avalia `expr` para
+    /// cada elemento de `iter` (dos que passam o `cond`, se presente).
     ListComp {
         expr: Box<Expr>,
-        var: Name,
+        pattern: Pattern,
         iter: Box<Expr>,
         cond: Option<Box<Expr>>,
     },
@@ -348,10 +348,12 @@ pub enum Stmt {
         ty: Option<Type>,
         value: Expr,
     },
-    /// `let (a, b, ...) = expr` — desempacota um tuplo/lista nas variáveis nomeadas.
-    /// O número de nomes tem de bater com o tamanho do valor (verificado em runtime).
-    LetTuple {
-        names: Vec<Name>,
+    /// `let (a, b) = expr`, `let P { x, .. } = expr`: desfaz um valor. O padrão casa sempre (E0620),
+    /// mas o tamanho do valor só se confere em runtime. É também como o corpo desfaz um parâmetro ou uma
+    /// variável de `for` escritos como padrão ([`crate::pattern::from_pattern`]).
+    LetPat {
+        pattern: Pattern,
+        ty: Option<Type>,
         value: Expr,
     },
     Assign {
@@ -458,6 +460,8 @@ pub enum SelectOp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatchArm {
     pub pattern: Pattern,
+    /// `if` depois do padrão: avaliada com os nomes dele.
+    pub guard: Option<Expr>,
     pub body: Block,
 }
 
@@ -474,6 +478,15 @@ pub enum Pattern {
     /// Padrão de construtor: `Ok(x)`, `Err(e)`, ou uma variante de `enum`
     /// (`Circle(r)`, `Empty`). Casa pela identidade do construtor e liga os campos.
     Ctor(String, Vec<Pattern>),
+    Nil,
+    /// `(p, q)`: um tuplo com este número de elementos.
+    Tuple(Vec<Pattern>),
+    /// `[p, ..r, q]`. `rest`: `None` sem `..`; `Some(None)` é `..`; `Some(Some(r))` liga uma lista nova.
+    List { before: Vec<Pattern>, rest: Option<Option<Name>>, after: Vec<Pattern> },
+    /// `P { x, y: p, .. }`: cada campo com o seu padrão, e se há `..`.
+    Struct { name: String, fields: Vec<(String, Pattern)>, rest: bool },
+    /// `p | q`: pelo menos dois.
+    Or(Vec<Pattern>),
 }
 
 /// Uma dimensão de um tensor na anotação de tipo: simbólica (`s`, `d`, `k` — uma
@@ -806,6 +819,23 @@ pub struct Function {
     /// de cada tarefa copiar a árvore (AEP-0029).
     pub body: Arc<Block>,
     pub doc: Option<String>,
+}
+
+/// O interior de um literal `"..."` que dá este texto (o inverso do parser).
+pub fn escape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// O interior de um literal `b"..."` que dá estes bytes (o inverso do parser).

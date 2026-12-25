@@ -3,6 +3,7 @@
 pub mod ty;
 pub mod infer;
 pub mod check;
+pub mod patterns;
 pub mod program;
 pub mod shape;
 pub mod table;

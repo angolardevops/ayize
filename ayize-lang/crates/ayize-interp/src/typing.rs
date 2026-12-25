@@ -588,13 +588,13 @@ fn walk_block<'a>(b: &'a Block, out: &mut Annotated<'a>) {
 
 fn walk_stmt<'a>(st: &'a Stmt, out: &mut Annotated<'a>) {
     match st {
-        Stmt::Let { ty, value, .. } => {
+        Stmt::Let { ty, value, .. } | Stmt::LetPat { ty, value, .. } => {
             if let Some(t) = ty {
                 out.lets.push((st as *const Stmt as usize, t));
             }
             walk_expr(value, out);
         }
-        Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => walk_expr(value, out),
+        Stmt::Assign { value, .. } => walk_expr(value, out),
         Stmt::CompoundAssign { target, value, .. } => {
             walk_expr(target, out);
             walk_expr(value, out);
@@ -639,6 +639,7 @@ fn walk_stmt<'a>(st: &'a Stmt, out: &mut Annotated<'a>) {
         Stmt::Match { scrutinee, arms } => {
             walk_expr(scrutinee, out);
             for a in arms {
+                a.guard.iter().for_each(|g| walk_expr(g, out));
                 walk_block(&a.body, out);
             }
         }
@@ -737,6 +738,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
         Expr::Match { scrutinee, arms } => {
             walk_expr(scrutinee, out);
             for a in arms {
+                a.guard.iter().for_each(|g| walk_expr(g, out));
                 walk_block(&a.body, out);
             }
         }

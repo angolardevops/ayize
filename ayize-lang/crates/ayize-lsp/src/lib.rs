@@ -250,6 +250,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         Expr::Match { scrutinee, arms } => {
             collect_uses_expr(scrutinee, out);
             for arm in arms {
+                arm.guard.iter().for_each(|g| collect_uses_expr(g, out));
                 for s in &arm.body {
                     collect_uses_stmt(&s.node, out);
                 }
@@ -268,7 +269,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
 fn collect_uses_stmt(s: &ayize_parser::ast::Stmt, out: &mut std::collections::HashSet<String>) {
     use ayize_parser::ast::{SelectOp, Stmt};
     match s {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => collect_uses_expr(value, out),
+        Stmt::Let { value, .. } | Stmt::LetPat { value, .. } => collect_uses_expr(value, out),
         Stmt::Assign { name, value } => {
             out.insert(name.to_string());
             collect_uses_expr(value, out);
@@ -321,6 +322,7 @@ fn collect_uses_stmt(s: &ayize_parser::ast::Stmt, out: &mut std::collections::Ha
         Stmt::Match { scrutinee, arms } => {
             collect_uses_expr(scrutinee, out);
             for arm in arms {
+                arm.guard.iter().for_each(|g| collect_uses_expr(g, out));
                 for s in &arm.body {
                     collect_uses_stmt(&s.node, out);
                 }

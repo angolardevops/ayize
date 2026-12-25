@@ -246,10 +246,12 @@ impl Parser {
     /// consumido. As anotações são opcionais e verificadas em cada chamada, como numa função com nome.
     fn parse_lambda(&mut self) -> Result<Expr, ParseError> {
         self.expect(Token::LParen)?;
-        let mut params = Vec::new();
+        let mut params: Vec<String> = Vec::new();
         let mut types = Vec::new();
+        let mut opens = Vec::new();
         while self.peek() != Some(&Token::RParen) {
-            params.push(self.ident()?);
+            let name = self.parse_param_name(&|n| params.iter().any(|p| p == n), &mut opens)?;
+            params.push(name);
             types.push(if self.eat(&Token::Colon) { Some(self.parse_type()?) } else { None });
             if !self.eat(&Token::Comma) {
                 break;
@@ -259,7 +261,7 @@ impl Parser {
         let ret = if self.eat(&Token::Arrow) { Some(self.parse_type()?) } else { None };
         let types = (ret.is_some() || types.iter().any(Option::is_some))
             .then(|| std::sync::Arc::new(crate::ast::LambdaTypes { params: types, ret }));
-        let body = if self.eat(&Token::FatArrow) {
+        let mut body: crate::ast::Block = if self.eat(&Token::FatArrow) {
             // `=> expr` ≡ `{ return expr }`
             let line = self.cur_line();
             let start = self.cur_span().start;
@@ -270,6 +272,7 @@ impl Parser {
         } else {
             self.parse_block()?
         };
+        body.stmts.splice(0..0, opens);
         Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), types, body: std::sync::Arc::new(body) })
     }
 
@@ -452,7 +455,7 @@ impl Parser {
                 // Comprehension: `[expr for var in iter (if cond)?]`.
                 if self.peek() == Some(&Token::For) {
                     self.advance();
-                    let var = self.ident()?;
+                    let pattern = self.parse_comp_pattern()?;
                     self.expect(Token::In)?;
                     let iter = self.parse_expr(0)?;
                     let cond = if self.eat(&Token::If) {
@@ -464,7 +467,7 @@ impl Parser {
                     self.expect(Token::RBracket)?;
                     return Ok(Expr::ListComp {
                         expr: Box::new(first),
-                        var: var.into(),
+                        pattern,
                         iter: Box::new(iter),
                         cond,
                     });

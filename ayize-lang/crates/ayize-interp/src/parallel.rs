@@ -740,17 +740,7 @@ fn root_ident(e: &Expr) -> Option<&str> {
 }
 
 fn bind_pattern(p: &Pattern, b: &mut HashSet<String>) {
-    match p {
-        Pattern::Binding(n) => {
-            b.insert(n.to_string());
-        }
-        Pattern::Ctor(_, subs) => {
-            for s in subs {
-                bind_pattern(s, b);
-            }
-        }
-        _ => {}
-    }
+    b.extend(p.names().iter().map(|n| n.to_string()));
 }
 
 fn walk_block(block: &Block, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
@@ -766,11 +756,9 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(value, bound, fa);
             bound.insert(name.to_string());
         }
-        Stmt::LetTuple { names, value } => {
+        Stmt::LetPat { pattern, value, .. } => {
             walk_expr(value, bound, fa);
-            for n in names {
-                bound.insert(n.to_string());
-            }
+            bind_pattern(pattern, bound);
         }
         Stmt::Assign { name, value } => {
             walk_expr(value, bound, fa);
@@ -845,6 +833,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
             for arm in arms {
                 let mut b = bound.clone();
                 bind_pattern(&arm.pattern, &mut b);
+                arm.guard.iter().for_each(|g| walk_expr(g, &b, fa));
                 walk_block(&arm.body, &b, fa);
             }
         }
@@ -920,10 +909,10 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
                 walk_expr(x, bound, fa);
             }
         }
-        Expr::ListComp { expr, var, iter, cond } => {
+        Expr::ListComp { expr, pattern, iter, cond } => {
             walk_expr(iter, bound, fa);
             let mut b = bound.clone();
-            b.insert(var.to_string());
+            bind_pattern(pattern, &mut b);
             walk_expr(expr, &b, fa);
             if let Some(c) = cond {
                 walk_expr(c, &b, fa);
@@ -981,6 +970,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             for arm in arms {
                 let mut b = bound.clone();
                 bind_pattern(&arm.pattern, &mut b);
+                arm.guard.iter().for_each(|g| walk_expr(g, &b, fa));
                 walk_block(&arm.body, &b, fa);
             }
         }

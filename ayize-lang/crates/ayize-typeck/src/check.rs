@@ -3,7 +3,7 @@
 use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, Ty};
 use crate::infer::{LambdaBody, LambdaRet};
-use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, LambdaTypes, Spanned, Stmt, Type, UnOp};
+use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, LambdaTypes, Pattern, Spanned, Stmt, Type, UnOp};
 use ayize_parser::name::Name;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -383,6 +383,13 @@ impl TypeEnv {
             _ => None,
         }
     }
+    /// Os tipos dos campos da variante `v` do enum `e` (`Dyn` se não se conhecem).
+    pub fn variant_fields(&self, e: &str, v: &str, arity: usize) -> Vec<Ty> {
+        match self.ctors.get(v) {
+            Some((n, fs)) if n == e && fs.len() == arity => fs.clone(),
+            _ => vec![Ty::Dyn; arity],
+        }
+    }
     /// `true` se `t` é um struct/enum declarado (um tipo que o runtime verifica).
     pub fn is_nominal(&self, t: &Ty) -> bool {
         matches!(t, Ty::Named(n) if self.nominal.contains(n))
@@ -520,7 +527,7 @@ pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
 }
 
 /// Um tipo que o runtime distingue de todos os outros tipos sólidos.
-fn solid(t: &Ty, env: &TypeEnv) -> bool {
+pub(crate) fn solid(t: &Ty, env: &TypeEnv) -> bool {
     match t {
         Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char => true,
         Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) => true,
@@ -531,7 +538,7 @@ fn solid(t: &Ty, env: &TypeEnv) -> bool {
 
 /// O tipo `t` se for propagável; senão `Dyn`. Aplica-se ao que se lê de dentro de um valor
 /// (campo, elemento, retorno).
-fn reliable(t: &Ty, env: &TypeEnv) -> Ty {
+pub(crate) fn reliable(t: &Ty, env: &TypeEnv) -> Ty {
     if propagable(t, env) { t.clone() } else { Ty::Dyn }
 }
 
@@ -975,12 +982,21 @@ impl Infer {
                 self.check_expr(end, env)?;
                 Ok(Ty::List(Box::new(Ty::Int)))
             }
-            Expr::ListComp { expr, var, iter, cond } => {
+            Expr::ListComp { expr, pattern, iter, cond } => {
                 let it = self.check_expr(iter, env)?;
                 let mut inner = env.clone();
-                match item_ty(&self.zonk(&it), env) {
-                    Ty::Dyn => inner.bind_dyn(var),
-                    t => inner.bind_propagated(var, t),
+                let item = match (self.zonk(&it), pattern) {
+                    (Ty::Dict(k, v), Pattern::Tuple(_)) => Ty::Tuple(vec![*k, *v]),
+                    (t, _) => item_ty(&t, env),
+                };
+                if let Some(msg) = crate::patterns::never(pattern, &item, env, true) {
+                    return Err(TypeError::Coded { code: "E0515", msg });
+                }
+                for (n, t) in crate::patterns::bindings(pattern, &item, env).unwrap_or_default() {
+                    match t {
+                        Ty::Dyn => inner.bind_dyn(&n),
+                        t => inner.bind_propagated(&n, t),
+                    }
                 }
                 if let Some(c) = cond {
                     self.check_expr(c, &inner)?;

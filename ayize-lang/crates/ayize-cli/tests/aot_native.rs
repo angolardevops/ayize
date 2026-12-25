@@ -455,6 +455,41 @@ fn native_build_rejects_out_of_subset() {
     let _ = std::fs::remove_file(&src_path);
 }
 
+/// Os padrões que o nativo ainda não baixa (AEP-0055) recusam-se; nunca dão outro resultado.
+#[test]
+fn native_build_rejects_the_new_patterns() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let dir = std::env::temp_dir();
+    let programs = [
+        "fn main() { match 3 { n if n > 2 => print(1), _ => print(2) } }",
+        "fn main() { match 3 { 1 | 3 => print(1), _ => print(2) } }",
+        "fn main() { match [1, 2] { [] => print(0), [x, ..r] => print(x, r) } }",
+        "fn f(x: ?int) -> int { return match x { nil => 0, n => n } }\nfn main() { print(f(nil)) }",
+        "struct P { x: int }\nfn main() { let P { x } = P { x: 4 }  print(x) }",
+        "fn main() { print([(1, 2)].map(fn((a, b)) => a + b)) }",
+    ];
+    for (i, src) in programs.iter().enumerate() {
+        let src_path = dir.join(format!("ayize_aot_pattern_{i}.az"));
+        let bin_path = dir.join(format!("ayize_aot_pattern_{i}.bin"));
+        let _ = std::fs::remove_file(&bin_path);
+        std::fs::write(&src_path, src).expect("write the program");
+        let out = Command::new(env!("CARGO_BIN_EXE_ayize"))
+            .args(["build", "--native"])
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .expect("failed to launch ayize build --native");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && !bin_path.exists(), "built: {src}");
+        assert!(stderr.contains("outside the compiled subset"), "{src}\n{stderr}");
+        let _ = std::fs::remove_file(&src_path);
+    }
+}
+
 /// AEP-0022 Fase 5 (gestão de tamanho): o binário nativo é *stripped* + `--gc-sections` por
 /// defeito. Um programa CORE (sem stdlib) liga só `libayize_rt.a` e fica PEQUENO — bem abaixo do
 /// binário não-stripped de ~6 MB. Guarda o ganho (core medido ≈ 0,34 MB; teto folgado de 3 MB).

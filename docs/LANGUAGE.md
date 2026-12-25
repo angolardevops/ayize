@@ -407,6 +407,21 @@ Convenção: variantes/construtores são **PascalCase** (`Circle`, `Empty`); um 
 **snake_case** num padrão é uma ligação. Se nenhum braço casar (e não houver `_`),
 é erro (`E0547`) — nunca um resultado errado em silêncio.
 
+Há também padrões de tuplo, lista com resto, struct, `nil`, alternativa (`|`) e guardas (`if`):
+
+```ayize
+match (a, b) {
+    ([], ys) => ys,
+    ([x, ..], [y, ..]) if x == y => [x],
+    (_, [_, ..resto]) => resto,
+    _ => [],
+}
+let Ponto { x, .. } = p                     // também em parâmetros, `for` e compreensões
+pares.map(fn((k, v)) => "${k}=${v}")
+```
+
+Com o tipo do alvo conhecido, `ayize check` avisa do que falta cobrir (`W0025`).
+
 ## Erros como valores
 
 Não há exceções. Um `Result` é `Ok(v)` ou `Err(e)`. O operador sufixo `?`

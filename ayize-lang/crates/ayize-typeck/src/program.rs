@@ -20,6 +20,7 @@
 //! em runtime dá `false`) não dispara sobre eles.
 
 use crate::check::{propagable, TypeEnv};
+use crate::patterns;
 use crate::infer::{Infer, LambdaBody, LambdaRet, TypeError};
 use crate::ty::{display_ty, Ty};
 use ayize_lexer::Span;
@@ -490,10 +491,8 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                 names.insert(name.to_string());
                 collect_names_expr(value, names);
             }
-            Stmt::LetTuple { names: ns, value } => {
-                for n in ns {
-                    names.insert(n.to_string());
-                }
+            Stmt::LetPat { pattern, value, .. } => {
+                names.extend(pattern.names().iter().map(|n| n.to_string()));
                 collect_names_expr(value, names);
             }
             Stmt::Assign { name, value } => {
@@ -584,27 +583,12 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
             Stmt::Match { scrutinee, arms } => {
                 collect_names_expr(scrutinee, names);
                 for arm in arms {
-                    collect_pattern_names(&arm.pattern, names);
+                    names.extend(arm.pattern.names().iter().map(|n| n.to_string()));
+                    arm.guard.iter().for_each(|g| collect_names_expr(g, names));
                     collect_names_block(&arm.body, names);
                 }
             }
         }
-    }
-}
-
-/// Recolhe as ligações de um padrão (incl. os campos de um construtor).
-fn collect_pattern_names(pat: &ayize_parser::ast::Pattern, names: &mut HashSet<String>) {
-    use ayize_parser::ast::Pattern;
-    match pat {
-        Pattern::Binding(n) => {
-            names.insert(n.to_string());
-        }
-        Pattern::Ctor(_, args) => {
-            for a in args {
-                collect_pattern_names(a, names);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -639,7 +623,8 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
         Expr::Match { scrutinee, arms } => {
             collect_names_expr(scrutinee, names);
             for arm in arms {
-                collect_pattern_names(&arm.pattern, names);
+                names.extend(arm.pattern.names().iter().map(|n| n.to_string()));
+                arm.guard.iter().for_each(|g| collect_names_expr(g, names));
                 collect_names_block(&arm.body, names);
             }
         }
@@ -672,8 +657,8 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(it, names);
             }
         }
-        Expr::ListComp { expr, var, iter, cond } => {
-            names.insert(var.to_string());
+        Expr::ListComp { expr, pattern, iter, cond } => {
+            names.extend(pattern.names().iter().map(|n| n.to_string()));
             collect_names_expr(iter, names);
             if let Some(c) = cond {
                 collect_names_expr(c, names);
@@ -769,10 +754,14 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
             }
             // Um tuplo de tipo conhecido dá o tipo a cada nome; o resto é dinâmico (a
             // aridade é validada em runtime).
-            Stmt::LetTuple { names, value } => {
-                let t = check_typed(value, sp, &scope, ctx, out);
-                let names: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
-                bind_items(&names, &t, &mut scope, ctx);
+            Stmt::LetPat { pattern, ty, value } => {
+                scan_matches(value, &scope, sp, out);
+                let found = checked(Some(value), &scope, sp, ctx, out, |inf, env| inf.check_let(ty.as_ref(), value, env));
+                let t = ty.as_ref().map(crate::check::ty_of_annotation).or(found).unwrap_or(Ty::Dyn);
+                if let Some(msg) = patterns::never(pattern, &t, &scope, true) {
+                    out.push(TypeDiag { code: "E0515", msg, span: span_of(sp) });
+                }
+                bind_pattern(pattern, &t, sp, &mut scope, ctx, out);
             }
             Stmt::Assign { name, value } => {
                 scan_matches(value, &scope, sp, out);
@@ -908,6 +897,9 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 let t = check_typed(iter, sp, &scope, ctx, out);
                 let names: Vec<&str> = vars.iter().map(|v| v.as_str()).collect();
                 let item = match (&t, names.len()) {
+                    (Ty::Dict(k, v), 1) if ayize_parser::pattern::takes_pairs(vars) => {
+                        Ty::Tuple(vec![Ty::Tuple(vec![(**k).clone(), (**v).clone()])])
+                    }
                     (_, 1) => Ty::Tuple(vec![crate::check::item_ty(&t, &scope)]),
                     (Ty::Dict(k, v), 2) => Ty::Tuple(vec![(**k).clone(), (**v).clone()]),
                     (Ty::List(x), _) => (**x).clone(),
@@ -923,13 +915,20 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
             }
             Stmt::Loop { body } => check_block(body, &scope, ret, ctx, out),
             Stmt::Match { scrutinee, arms } => {
-                check_one(scrutinee, sp, &scope, ctx, out);
+                let mut t = check_typed(scrutinee, sp, &scope, ctx, out);
                 check_match(scrutinee, arms, &scope, sp, out);
                 for arm in arms {
-                    let mut bound = HashSet::new();
-                    collect_pattern_names(&arm.pattern, &mut bound);
-                    let binders: Vec<&str> = bound.iter().map(String::as_str).collect();
-                    check_block_with(&arm.body, &scope, &binders, ret, ctx, out);
+                    let mut inner = scope.clone();
+                    // Depois de um braço `nil`, um nome já não pode ser `nil`.
+                    let seen = if matches!(t, Ty::Optional(_)) { &Ty::Dyn } else { &t };
+                    bind_pattern(&arm.pattern, seen, sp, &mut inner, ctx, out);
+                    if let Some(g) = &arm.guard {
+                        check_one(g, sp, &inner, ctx, out);
+                    }
+                    check_block(&arm.body, &inner, ret, ctx, out);
+                    if let (Ty::Optional(some), true) = (&t, arm.guard.is_none() && patterns::takes_nil(&arm.pattern)) {
+                        t = (**some).clone();
+                    }
                 }
             }
         }
@@ -941,6 +940,16 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
 fn retyped(decl: &Ty, now: &Ty, env: &TypeEnv) -> bool {
     // Nos dois sentidos: `[int]` ↔ `[float]` também não conta.
     crate::check::conflict(decl, now, env) && crate::check::conflict(now, decl, env)
+}
+
+/// Liga os nomes de um padrão com os tipos que o valor lhes dá.
+fn bind_pattern(p: &Pattern, t: &Ty, sp: &Span, scope: &mut TypeEnv, ctx: &Ctx, out: &mut Vec<TypeDiag>) {
+    let bound = patterns::bindings(p, t, scope).unwrap_or_else(|msg| {
+        out.push(TypeDiag { code: "E0621", msg, span: span_of(sp) });
+        p.names().into_iter().map(|n| (n, Ty::Dyn)).collect()
+    });
+    let (names, ts): (Vec<&str>, Vec<Ty>) = bound.into_iter().map(|(n, t)| (n.as_str(), t)).unzip();
+    bind_items(&names, &Ty::Tuple(ts), scope, ctx);
 }
 
 /// Liga cada nome à posição correspondente do tuplo `t` (`Dyn` se não se conhece, ou se o
@@ -963,7 +972,7 @@ fn bind_items(names: &[&str], t: &Ty, scope: &mut TypeEnv, ctx: &Ctx) {
 pub(crate) fn collect_assigns<'a>(b: &'a Block, acc: &mut Assigns<'a>) {
     for s in b {
         match &s.node {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => assigns_expr(value, acc),
+            Stmt::Let { value, .. } | Stmt::LetPat { value, .. } => assigns_expr(value, acc),
             Stmt::Assign { name, value } => {
                 acc.values.entry(name.to_string()).or_default().push(value);
                 assigns_expr(value, acc);
@@ -1031,6 +1040,7 @@ pub(crate) fn collect_assigns<'a>(b: &'a Block, acc: &mut Assigns<'a>) {
             Stmt::Match { scrutinee, arms } => {
                 assigns_expr(scrutinee, acc);
                 for arm in arms {
+                    arm.guard.iter().for_each(|g| assigns_expr(g, acc));
                     collect_assigns(&arm.body, acc);
                 }
             }
@@ -1052,6 +1062,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
         Expr::Match { scrutinee, arms } => {
             assigns_expr(scrutinee, acc);
             for arm in arms {
+                arm.guard.iter().for_each(|g| assigns_expr(g, acc));
                 collect_assigns(&arm.body, acc);
             }
         }
@@ -1200,79 +1211,35 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
     }
 }
 
-/// Exaustividade de um `match` sobre um enum conhecido (AEP-0039 F2). Alvo `Dyn`: nada
-/// (o runtime dá E0547 se nenhum braço casar).
-/// - um braço com uma variante que o enum não tem, ou com o nº de campos errado, nunca
-///   casa: erro E0515;
-/// - sem `_` nem ligação, variantes por cobrir: aviso W0025 (o programa corre enquanto
-///   essas variantes não chegarem ao `match`; a regra gradual não o deixa ser erro).
+/// Exaustividade de um `match` sobre um tipo conhecido (AEP-0055 §3). Alvo `Dyn`: nada (o runtime dá
+/// E0547 se nenhum braço casar).
+/// - um braço que nunca casa com o tipo: erro E0515;
+/// - casos por cobrir: aviso W0025, com exemplos (o programa corre enquanto eles não chegarem ao `match`).
 fn check_match(scrutinee: &Expr, arms: &[MatchArm], env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
     let mut inf = Infer::new();
     let Ok(t) = inf.check_expr(scrutinee, env) else { return };
-    let t = inf.resolve(&t);
-    let Some((ename, variants)) = env.enum_of(&t) else { return };
-    let irrefutable = |p: &Pattern| matches!(p, Pattern::Wildcard | Pattern::Binding(_));
-    let mut catch_all = false;
-    let mut full: HashSet<&str> = HashSet::new();
-    let mut partial: HashSet<&str> = HashSet::new();
+    let t = inf.zonk(&t);
     for arm in arms {
-        match &arm.pattern {
-            Pattern::Wildcard | Pattern::Binding(_) => catch_all = true,
-            Pattern::Ctor(n, args) => match variants.iter().find(|(v, _)| v == n) {
-                None => out.push(TypeDiag {
-                    code: "E0515",
-                    msg: format!(
-                        "`{n}` is not a variant of enum `{ename}`, so this arm never matches (variants: {})",
-                        variants.iter().map(|(v, a)| show_variant(v, *a)).collect::<Vec<_>>().join(", ")
-                    ),
-                    span: span_of(sp),
-                }),
-                Some((_, arity)) if *arity != args.len() => out.push(TypeDiag {
-                    code: "E0515",
-                    msg: format!(
-                        "variant `{n}` of enum `{ename}` has {arity} field(s), but the pattern has {}, so this arm never matches (use `{}`)",
-                        args.len(),
-                        show_variant(n, *arity)
-                    ),
-                    span: span_of(sp),
-                }),
-                Some(_) if args.iter().all(irrefutable) => {
-                    full.insert(n);
-                }
-                Some(_) => {
-                    partial.insert(n);
-                }
-            },
-            // Literais sobre um enum nunca casam, mas isso é da F3 (padrões tipados).
-            Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) => {}
+        if let Some(msg) = patterns::never(&arm.pattern, &t, env, false) {
+            out.push(TypeDiag { code: "E0515", msg, span: span_of(sp) });
         }
     }
-    if catch_all {
+    let missing = patterns::missing(&t, arms, env);
+    if missing.is_empty() {
         return;
     }
-    let missing: Vec<String> = variants
-        .iter()
-        .filter(|(v, _)| !full.contains(v.as_str()))
-        .map(|(v, a)| {
-            let shown = show_variant(v, *a);
-            if partial.contains(v.as_str()) { format!("{shown} (only some payloads)") } else { shown }
-        })
-        .collect();
-    if !missing.is_empty() {
-        out.push(TypeDiag {
-            code: "W0025",
-            msg: format!(
-                "non-exhaustive match on enum `{ename}`: not covered: {} (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)",
-                missing.join(", ")
-            ),
-            span: span_of(sp),
-        });
-    }
-}
-
-/// `Vazio`, `Circulo(_)`, `Rect(_, _)`.
-fn show_variant(name: &str, arity: usize) -> String {
-    if arity == 0 { name.to_string() } else { format!("{name}({})", vec!["_"; arity].join(", ")) }
+    let on = match env.enum_of(&t) {
+        Some((e, _)) => format!("enum `{e}`"),
+        None => display_ty(&t),
+    };
+    out.push(TypeDiag {
+        code: "W0025",
+        msg: format!(
+            "non-exhaustive match on {on}: not covered: {} (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)",
+            missing.join(", ")
+        ),
+        span: span_of(sp),
+    });
 }
 
 /// Converte um erro de tipo num diagnóstico ancorado ao span do statement corrente
@@ -1456,7 +1423,7 @@ mod tests {
             let x = 1
             for x in ["a"] { print(x + "b") }
             if let x = nil { let y = x + "c" }
-            match 3 { x => { let z = x + "d" } }
+            match "m" { x => { let z = x + "d" } }
             return x
         }"#;
         assert!(!codes(src).contains(&"E0510"), "{:?}", diags(src));
@@ -1564,7 +1531,7 @@ mod tests {
         let src = "enum F { L(int), V } fn f(x: F) -> int { return match x { L(0) => 0 V => 1 } }";
         let d = diags(src);
         assert_eq!(codes(src), ["W0025"], "{d:?}");
-        assert!(d[0].msg.contains("L(_) (only some payloads)"), "{}", d[0].msg);
+        assert!(d[0].msg.contains("not covered: L(_)"), "{}", d[0].msg);
     }
 
     #[test]

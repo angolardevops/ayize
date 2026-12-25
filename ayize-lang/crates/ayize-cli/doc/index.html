@@ -2213,16 +2213,116 @@ fn area(s) {
 print(area(Rect(2.0, 3.0)))                // =&gt; 6.0</code></pre>
 <p>Convenção: variantes são <strong>PascalCase</strong>; um nome snake_case num padrão é uma ligação.
 Sem braço a casar (e sem <code>_</code>) é erro E0547 — nunca um resultado errado em silêncio.</p>
+<h2 id="padroes">Padrões</h2>
+<p>Um padrão descreve a forma de um valor e dá nome às partes. Pode ter outros dentro.</p>
+<table>
+  <tr><th>Padrão</th><th>Casa com</th></tr>
+  <tr><td><code>3</code> <code>"sim"</code> <code>true</code> <code>nil</code></td><td>esse valor</td></tr>
+  <tr><td><code>_</code>, <code>nome</code></td><td>qualquer valor; o nome fica com ele</td></tr>
+  <tr><td><code>Rect(w, h)</code>, <code>Ok(v)</code></td><td>essa variante, com os campos a casar</td></tr>
+  <tr><td><code>(p, q)</code></td><td>um tuplo com esse número de elementos</td></tr>
+  <tr><td><code>[p, q]</code></td><td>uma lista com esse tamanho exacto</td></tr>
+  <tr><td><code>[p, ..r]</code>, <code>[..r, q]</code>, <code>[p, .., q]</code></td><td>uma lista com pelo menos esses elementos; <code>r</code> é uma lista nova com os restantes</td></tr>
+  <tr><td><code>P { x, y: 0, .. }</code></td><td>um <code>P</code> com <code>y</code> a zero; <code>x</code> dá nome ao campo</td></tr>
+  <tr><td><code>p | q</code></td><td>um deles, da esquerda para a direita</td></tr>
+  <tr><td><code>p if condição</code></td><td>o que casa com <code>p</code>, se a condição for verdadeira</td></tr>
+</table>
+<pre data-doc="corre"><code>struct Ponto { x: int, y: int }
+
+fn soma(xs: [int]) -&gt; int {
+    return match xs {
+        [] =&gt; 0,
+        [x, ..resto] =&gt; x + soma(resto),
+    }
+}
+
+fn lugar(p: Ponto) -&gt; string {
+    return match p {
+        Ponto { x: 0, y: 0 } =&gt; "origem",
+        Ponto { x: 0, .. } | Ponto { y: 0, .. } =&gt; "num eixo",
+        Ponto { x, y } if x == y =&gt; "na diagonal, em ${x}",
+        Ponto { x, .. } =&gt; "em x=${x}",
+    }
+}
+
+fn nome(id: ?string) -&gt; string {
+    return match id {
+        nil =&gt; "sem nome",
+        s =&gt; s.upper(),
+    }
+}
+
+fn main() {
+    print(soma([1, 2, 3]))
+    print(lugar(Ponto { x: 0, y: 4 }), "/", lugar(Ponto { x: 2, y: 2 }))
+    print(nome(nil), "/", nome("ana"))
+}</code></pre>
+<pre class="out"><code class="text">6
+num eixo / na diagonal, em 2
+sem nome / ANA</code></pre>
+<ul>
+  <li>Num struct, os campos que o padrão não menciona só se omitem com <code>..</code> (senão é
+    <code>E0541</code>). Assim, um campo novo assinala os sítios que o ignoravam.</li>
+  <li>As alternativas de <code>|</code> ligam os mesmos nomes, com o mesmo tipo, e um nome só aparece uma vez
+    em cada padrão: <a href="#E0621"><code>E0621</code></a>.</li>
+  <li>Entre braços a vírgula é opcional, menos antes de um padrão que comece por <code>(</code> ou
+    <code>[</code>: sem ela, <code>1 =&gt; f</code> seguido de <code>(a, b) =&gt; …</code> lia-se
+    <code>f(a, b)</code>. A Ayize diz onde falta.</li>
+  <li>Os padrões não têm intervalos nem constantes: usa uma guarda, <code>n if n &gt; 3</code>.</li>
+</ul>
+<h3 id="padroes-fora-do-match">Fora do <code>match</code></h3>
+<p>Um padrão que casa sempre serve também num <code>let</code>, num parâmetro, num <code>for</code> e numa
+compreensão. Percorrer um mapa com um padrão de tuplo dá pares <code>(chave, valor)</code>.</p>
+<pre data-doc="corre"><code>struct Ponto { x: int, y: int }
+
+fn main() {
+    let (nome, (dia, mes)) = ("Ana", (3, 12))
+    let Ponto { x, .. } = Ponto { x: 7, y: 8 }
+    print(nome, dia, mes, x)
+    print([("a", 1), ("b", 2)].map(fn((k, v)) =&gt; "${k}=${v}"))
+    print([k for (k, v) in { "pão": 3, "sal": 0 } if v &gt; 0])
+}</code></pre>
+<pre class="out"><code class="text">Ana 3 12 7
+[a=1, b=2]
+[pão]</code></pre>
+<p>Um padrão que pode falhar nesses sítios é <a href="#E0620"><code>E0620</code></a>. Uma lista pode sempre
+falhar, porque o tamanho não faz parte do tipo. Se o valor não tiver a forma do padrão, é
+<code>E0551</code> ou <code>E0552</code> em execução. Aí, <code>(a, b)</code> também desfaz uma lista de dois
+elementos; num <code>match</code>, só um tuplo.</p>
+<p>No código nativo só baixam os literais, os nomes, as variantes simples e <code>let (a, b) = …</code>. Com os
+outros padrões, <code>--jit</code> corre o programa no interpretador e <code>build --native</code> recusa-o.</p>
 <h2 id="match-exaustivo">Exaustividade verificada antes de correr</h2>
-<p>Quando o alvo do <code>match</code> tem um tipo <code>enum</code> conhecido (um parâmetro anotado
+<p>Quando se conhece o tipo do alvo do <code>match</code> (um parâmetro anotado
 <code>s: Shape</code>, uma variável com <a href="#tipos-locais">tipo propagado</a>, um construtor), o
-<code>ayize check</code> verifica os braços. Um braço com uma variante que o enum não tem
-(<code>Circel(r)</code>), ou com o número de campos errado (<code>Rect(w)</code>), nunca casa: é o
-erro <a href="#E0515"><code>E0515</code></a>, com a lista das variantes. Faltar uma variante sem
-<code>_</code> nem ligação é o aviso <a href="#W0025"><code>W0025</code></a>, com as que faltam: o
-programa corre enquanto elas não chegarem ao <code>match</code>, por isso não é erro nesta edição.
-Um braço como <code>Circle(0.0)</code> cobre a variante só em parte. Com o alvo <code>dyn</code>
-(parâmetro sem anotação, como o <code>area(s)</code> acima) fica tudo para o runtime, como antes.</p>
+<code>ayize check</code> verifica os braços. Um braço que nunca casa com esse tipo, como uma variante que o
+enum não tem (<code>Circel(r)</code>), é o erro <a href="#E0515"><code>E0515</code></a>. Um caso por cobrir é o aviso
+<a href="#W0025"><code>W0025</code></a>, com exemplos do que falta: o
+programa corre enquanto eles não chegarem ao <code>match</code>, por isso não é erro nesta edição.
+Um braço como <code>Circle(0.0)</code> cobre a variante só em parte, e um braço com guarda não conta. Com o alvo
+<code>dyn</code> (parâmetro sem anotação, como o <code>area(s)</code> acima) fica tudo para o runtime.</p>
+<table>
+  <tr><th>Tipo</th><th>Está coberto quando há</th></tr>
+  <tr><td><code>bool</code></td><td><code>true</code> e <code>false</code></td></tr>
+  <tr><td>enum, <code>Result</code></td><td>todas as variantes, com os campos cobertos</td></tr>
+  <tr><td><code>?T</code></td><td><code>nil</code> e os casos de <code>T</code></td></tr>
+  <tr><td>tuplo, struct</td><td>todas as combinações das partes</td></tr>
+  <tr><td>lista</td><td>todos os tamanhos: <code>[]</code> e <code>[_, ..]</code>, por exemplo</td></tr>
+  <tr><td><code>int</code>, <code>float</code>, <code>string</code></td><td><code>_</code> ou um nome</td></tr>
+</table>
+<pre data-file="junta.az" data-doc="avisa" data-nota="dá um aviso"><code>fn junta(a: [int], b: [int]) -&gt; string {
+    return match (a, b) {
+        ([], _) =&gt; "a vazia",
+        ([_, ..], [_, ..]) =&gt; "nenhuma vazia",
+    }
+}
+
+print(junta([1], [2]))</code></pre>
+<pre class="out"><code class="text">  File "junta.az", line 2
+        return match (a, b) {
+        ^^^^^^^^^^^^^^^^^^^^^
+[W0025] warning: non-exhaustive match on (list&lt;int&gt;, list&lt;int&gt;): not covered: ([_], []), ([_, _, ..], []) (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)
+nenhuma vazia</code></pre>
+<p>Com um enum é igual:</p>
 <pre><code>enum Shape {
     Circle(float),
     Rect(float, float),
@@ -5999,7 +6099,7 @@ declaração = função | struct | impl | contract | enum | modelo ;
 
 função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
 parâmetros = parâmetro { "," parâmetro } ;
-parâmetro  = nome [ ":" tipo ] ;
+parâmetro  = ( desfaz | nome ) [ ":" tipo ] ;
 genéricos  = "&lt;" nome [ ":" nome { "+" nome } ] { "," … } "&gt;" ;
 
 struct     = "struct" nome [ genéricos ] "{" { nome [ ":" tipo ] [ "," ] } "}" ;
@@ -6022,11 +6122,11 @@ dimensão = inteiro | nome ;</code></pre>
 <h2 id="gramatica-instrucoes">Instruções</h2>
 <pre data-file="EBNF"><code class="ebnf">bloco      = "{" { instrução [ ";" ] } "}" ;
 instrução  = "let" [ "mut" ] nome [ ":" tipo ] "=" expressão
-           | "let" "(" nome "," nome { "," nome } ")" "=" expressão
+           | "let" desfaz [ ":" tipo ] "=" expressão
            | lugar ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expressão
            | "return" [ expressão ] | "break" | "continue"
            | se | "match" expressão "{" { ramo } "}"
-           | "for" ( nome | "(" nome { "," nome } ")" ) "in" expressão bloco
+           | "for" ( nome | desfaz ) "in" expressão bloco
            | "while" expressão bloco | "loop" bloco
            | "defer" expressão
            | expressão "&lt;-" expressão  (* enviar para um canal *)
@@ -6037,17 +6137,23 @@ se         = "if" ( expressão | "let" nome "=" expressão ) bloco [ "else" ( se
 caso       = "case" ( [ nome "=" ] "&lt;-" expressão | expressão "&lt;-" expressão ) ":" corpo ;
 corpo      = bloco | { instrução } ;
 
-ramo       = padrão "=&gt;" ( bloco | instrução ) [ "," ] ;
-padrão     = "_" | nome | [ "-" ] inteiro | string | "true" | "false"
-           | Variante [ "(" padrão { "," padrão } ")" ] ;</code></pre>
-<p>Num padrão, um nome que comece por maiúscula é uma variante. Em minúsculas, aceita qualquer valor e dá-lhe esse nome.</p>
+ramo       = padrão [ "if" expressão ] "=&gt;" ( bloco | instrução ) [ "," ] ;
+padrão     = simples { "|" simples } ;
+simples    = "_" | nome | [ "-" ] inteiro | string | "true" | "false" | "nil"
+           | Variante [ "(" padrão { "," padrão } ")" ]
+           | "[" [ elemento { "," elemento } ] "]"
+           | desfaz ;
+elemento   = padrão | ".." [ nome ] ;  (* no máximo um ".." *)
+desfaz     = "(" padrão "," [ padrão { "," padrão } ] ")"
+           | Struct "{" [ nome [ ":" padrão ] { "," nome [ ":" padrão ] } ] [ "," ".." ] "}" ;</code></pre>
+<p>Num padrão, um nome que comece por maiúscula é uma variante. Em minúsculas, aceita qualquer valor e dá-lhe esse nome. A vírgula entre ramos é obrigatória antes de <code>(</code> e <code>[</code>, se o ramo anterior não acabar em bloco.</p>
 <h2 id="gramatica-expressoes">Expressões</h2>
 <pre data-file="EBNF"><code class="ebnf">expressão  = operações, segundo a tabela de precedência ;
 primária   = inteiro | decimal | string | bytes | "true" | "false" | "nil" | nome
            | "(" expressão ")"
            | "(" ")" | "(" expressão "," [ expressão { "," expressão } ] ")"  (* tuplo *)
            | "[" [ expressão { "," expressão } [ "," ] ] "]"  (* lista *)
-           | "[" expressão "for" nome "in" expressão [ "if" expressão ] "]"
+           | "[" expressão "for" ( nome | desfaz ) "in" expressão [ "if" expressão ] "]"
            | "{" [ expressão ":" expressão { "," … } ] "}"  (* mapa *)
            | "set" "{" [ expressão { "," expressão } ] "}"
            | nome "{" [ nome ":" expressão { "," … } ] "}"  (* struct *)
@@ -6118,14 +6224,14 @@ início_de_declaração = "import" | "fn" | "struct" | "impl" | "contract" | "en
 declaração = { "@" membro } ( função | struct | impl | contract | enum | model | forma_antiga ) ;
 função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
 parâmetros = parâmetro { "," parâmetro } [ "," ] ;
-parâmetro  = nome [ ":" tipo ] ;
+parâmetro  = ( desfaz | nome ) [ ":" tipo ] ;
 genéricos  = "&lt;" genérico { "," genérico } [ "," ] "&gt;" ;
 genérico   = nome [ ":" nome { "+" nome } ] ;
 struct     = "struct" nome [ genéricos ] "{" { nome [ ":" tipo ] [ "," ] } "}" ;
 impl       = "impl" nome [ "for" nome ] [ genéricos ] "{" { método } "}" ;
 método     = [ "@" ( "property" | "setter" ) ] função ;
 contract   = "contract" nome "{" { assinatura } "}" ;
-assinatura = "fn" nome "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ;
+assinatura = "fn" nome "(" [ nome [ ":" tipo ] { "," nome [ ":" tipo ] } [ "," ] ] ")" [ "-&gt;" tipo ] ;
 enum       = "enum" nome [ genéricos ] "{" { variante [ "," ] } "}" ;
 variante   = nome [ "(" [ tipo { "," tipo } [ "," ] ] ")" ] ;
 model      = "model" nome "{" { campo [ "," ] } "}" ;
@@ -6149,12 +6255,12 @@ dimensão = INTEIRO | NOME ;
 (* Instruções *)
 bloco     = "{" { ";" | instrução } "}" ;
 instrução = se | escolha | selecção
-          | "for" ( "(" nome { "," nome } ")" | nome ) "in" condição bloco
+          | "for" ( desfaz | "(" nome ")" | nome ) "in" condição bloco
           | "while" condição bloco
           | "loop" bloco
           | "break" | "continue"
           | "return" ( &amp;"}" | &amp;FIM | expressão )
-          | "let" "(" nome "," nome { "," nome } [ "," ] ")" "=" expressão
+          | "let" desfaz [ ":" tipo ] "=" expressão
           | "let" [ "mut" ] nome [ ":" tipo ] "=" expressão
           | "defer" expressão
           | "spawn" !"go" expressão
@@ -6166,9 +6272,15 @@ condição  = expressão ;  (* aqui, NOME "{" abre o bloco: não é um literal_s
 lugar     = átomo { sufixo &amp;( "(" | "[" | "." | "?" ) } ( "." membro | "[" expressão "]" )
           | variável ;
 
-escolha   = "match" condição "{" { padrão "=&gt;" ( bloco | !"{" instrução ) [ "," ] } "}" ;
-padrão    = [ "-" ] INTEIRO | STRING | "true" | "false"
+escolha   = "match" condição "{" { padrão [ "if" expressão ] "=&gt;" ( bloco | !"{" instrução ) [ "," ] } "}" ;
+padrão    = simples { "|" simples } ;
+simples   = [ "-" ] INTEIRO | STRING | "true" | "false" | "nil"
+          | desfaz
+          | "[" [ elemento { "," elemento } [ "," ] ] "]"
           | NOME [ "(" [ padrão { "," padrão } [ "," ] ] ")" ] ;
+elemento  = ".." [ NOME ] | padrão ;  (* no máximo um ".." *)
+desfaz    = "(" padrão "," [ padrão { "," padrão } [ "," ] ] ")"
+          | NOME "{" { nome [ ":" padrão ] "," } [ ".." [ "," ] | nome [ ":" padrão ] ] "}" ;
 
 selecção  = "select" "{" { "case" operação ":" corpo | "default" ":" corpo } "}" ;
 operação  = "&lt;-" expressão | variável "=" "&lt;-" expressão | expressão "&lt;-" expressão ;
@@ -6198,7 +6310,7 @@ argumento  = [ membro ":" ] expressão ;
 
 literal_struct = NOME "{" [ campo { "," campo } [ "," ] ] "}" ;
 grupo          = "(" [ expressão { "," expressão } [ "," ] ] ")" ;  (* com vírgula é um tuplo *)
-lista          = "[" [ expressão ( "for" nome "in" expressão [ "if" expressão ]
+lista          = "[" [ expressão ( "for" ( desfaz | nome ) "in" expressão [ "if" expressão ]
                                  | { "," expressão } [ "," ] ) ] "]" ;
 mapa           = "{" [ par { "," par } [ "," ] ] "}" ;
 par            = expressão ":" expressão ;
@@ -6223,6 +6335,7 @@ palavra_reservada = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while
 <ul>
 <li>um inteiro que não cabe em 64 bits, ou mais de 256 níveis de código uns dentro dos outros;</li>
 <li><code>${…}</code> num texto usado como padrão de <code>match</code>;</li>
+<li>um padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão (<code>E0620</code>), ou dois <code>..</code> na mesma lista;</li>
 <li>dois parâmetros de tipo com o mesmo nome, ou um <code>@property</code> com os parâmetros errados;</li>
 <li>um <code>///</code> num sítio onde não há nada para documentar, como dentro de uma lista;</li>
 <li>nomes por definir, variáveis por usar e tipos que não batem certo: são as verificações seguintes, com os seus <a href="#error-codes">códigos de erro</a>.</li>
@@ -7129,7 +7242,7 @@ selecção dos mais comuns:</p>
   <tr id="E0434"><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
   <tr id="E0510"><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>, ou <code>a + "x"</code> depois de <code>let a = 1</code>)</td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
-  <tr id="E0515"><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
+  <tr id="E0515"><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, número de campos errado, ou um padrão de outro tipo (só quando o tipo do alvo é conhecido)</td></tr>
   <tr id="E0521"><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
   <tr id="E0547"><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr id="E0554"><td><code>E0554</code></td><td>argumento não corresponde ao tipo anotado do parâmetro (runtime)</td></tr>
@@ -7158,11 +7271,13 @@ selecção dos mais comuns:</p>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
+  <tr id="E0620"><td><code>E0620</code></td><td>padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão: usa <code>match</code></td></tr>
+  <tr id="E0621"><td><code>E0621</code></td><td>nomes de um padrão: repetidos, ou diferentes (nome ou tipo) entre as alternativas de <code>|</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
-  <tr id="W0025"><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um enum conhecido sem todas as variantes, nem <code>_</code> (lista as que faltam)</td></tr>
+  <tr id="W0025"><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um tipo conhecido sem cobrir todos os casos, nem <code>_</code> (dá exemplos do que falta)</td></tr>
   <tr id="W0026"><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
   <tr id="W0027"><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
   <tr id="W0028"><td><code>W0028</code></td><td>aviso: <code>s.bytes()</code> (com <code>s</code> comprovadamente string), <code>bytes(s)</code> ou <code>io.read_bytes(p)</code> devolvem uma lista de inteiros; usa <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>

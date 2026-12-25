@@ -2092,54 +2092,92 @@ fn norm_index(idx: i64, len: usize) -> Option<usize> {
     }
 }
 
-/// Casa um padrão com um valor. `Some(binding)` = casa, com `binding = Some(nome)` para um
-/// padrão de ligação e `None` para os restantes; `None` (externo) = não casa.
-/// Casa um padrão com um valor. Devolve `None` se não casa, ou `Some(bindings)` com
-/// os pares `(nome, valor)` a ligar no corpo do braço (vários, para construtores).
-pub(crate) fn pattern_match(pat: &Pattern, v: &Value) -> Option<Vec<(Name, Value)>> {
-    match pat {
-        Pattern::Wildcard => Some(Vec::new()),
-        Pattern::Binding(name) => Some(vec![(*name, v.clone())]),
-        Pattern::Int(n) => match v {
-            Value::Int(m) if m == n => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Bool(b) => match v {
-            Value::Bool(m) if m == b => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Str(s) => match v {
-            Value::Str(m) if m.as_str() == s => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Ctor(name, args) => match_ctor(name, args, v),
+/// Casa um padrão com um valor. Devolve `None` se não casa, ou os valores a ligar, pela ordem de
+/// [`Pattern::names`]. `loose`: fora de um `match`, em que `(a, b)` também desfaz uma lista de dois, como
+/// sempre fez o `let`.
+pub(crate) fn pattern_match(pat: &Pattern, v: &Value, loose: bool) -> Option<Vec<Value>> {
+    let mut out = Vec::new();
+    matches(pat, v, loose, &mut out).then_some(out)
+}
+
+fn matches(pat: &Pattern, v: &Value, loose: bool, out: &mut Vec<Value>) -> bool {
+    let all = |ps: &[Pattern], vs: &[Value], out: &mut Vec<Value>| {
+        ps.len() == vs.len() && ps.iter().zip(vs).all(|(p, v)| matches(p, v, loose, out))
+    };
+    match (pat, v) {
+        (Pattern::Wildcard, _) | (Pattern::Nil, Value::Nil) => true,
+        (Pattern::Binding(_), v) => {
+            out.push(v.clone());
+            true
+        }
+        (Pattern::Int(n), Value::Int(m)) => n == m,
+        (Pattern::Bool(b), Value::Bool(m)) => b == m,
+        (Pattern::Str(s), Value::Str(m)) => s == m.as_str(),
+        (Pattern::Ctor(name, ps), Value::Result(ok, inner)) => {
+            name == (if *ok { "Ok" } else { "Err" }) && all(ps, std::slice::from_ref(&**inner), out)
+        }
+        (Pattern::Ctor(name, ps), Value::Enum { variant, payload, .. }) => {
+            variant.as_str() == name && all(ps, payload, out)
+        }
+        (Pattern::Tuple(ps), Value::Tuple(vs)) => all(ps, vs, out),
+        (Pattern::Tuple(ps), Value::List(vs)) if loose => all(ps, &vs.borrow(), out),
+        (Pattern::List { before, rest, after }, Value::List(vs)) => {
+            let vs = vs.borrow();
+            let (b, a) = (before.len(), after.len());
+            if vs.len() < b + a || (rest.is_none() && vs.len() != b + a) {
+                return false;
+            }
+            let end = vs.len() - a;
+            if !all(before, &vs[..b], out) {
+                return false;
+            }
+            if let Some(Some(_)) = rest {
+                out.push(Value::List(Rc::new(RefCell::new(vs[b..end].to_vec()))));
+            }
+            all(after, &vs[end..], out)
+        }
+        (Pattern::Struct { name, fields, .. }, Value::Struct { type_name, fields: vs }) => {
+            let vs = vs.borrow();
+            type_name.as_str() == name
+                && fields.iter().all(|(f, p)| vs.get(f).is_some_and(|v| matches(p, v, loose, out)))
+        }
+        (Pattern::Or(ps), v) => {
+            let start = out.len();
+            for p in ps {
+                if matches(p, v, loose, out) {
+                    return in_order(p, &ps[0], &mut out[start..]);
+                }
+                out.truncate(start);
+            }
+            false
+        }
+        _ => false,
     }
 }
 
-/// Casa um padrão de construtor: `Ok(p)`/`Err(p)` (o `Result` embutido) ou uma
-/// variante de `enum` (`Variant(p, ...)` / `Variant`).
-fn match_ctor(name: &str, args: &[Pattern], v: &Value) -> Option<Vec<(Name, Value)>> {
-    // Result embutido.
-    match (name, v) {
-        ("Ok", Value::Result(true, inner)) if args.len() == 1 => {
-            return pattern_match(&args[0], inner);
-        }
-        ("Err", Value::Result(false, inner)) if args.len() == 1 => {
-            return pattern_match(&args[0], inner);
-        }
-        _ => {}
+/// Põe os valores que `p` ligou na ordem em que `first` liga os mesmos nomes.
+fn in_order(p: &Pattern, first: &Pattern, vs: &mut [Value]) -> bool {
+    let (mut have, want) = (p.names(), first.names());
+    if have.len() != want.len() {
+        return false; // a análise recusa-o (E0621)
     }
-    // Variante de enum.
-    if let Value::Enum { variant, payload, .. } = v {
-        if variant.as_str() == name && payload.len() == args.len() {
-            let mut binds = Vec::new();
-            for (p, val) in args.iter().zip(payload.iter()) {
-                binds.extend(pattern_match(p, val)?);
+    for (i, n) in want.iter().enumerate() {
+        match have[i..].iter().position(|h| h == n) {
+            Some(j) => {
+                have.swap(i, i + j);
+                vs.swap(i, i + j);
             }
-            return Some(binds);
+            None => return false,
         }
     }
-    None
+    true
+}
+
+/// O erro de um valor que não tem a forma do padrão de um `let`, parâmetro, `for` ou compreensão.
+#[cold]
+#[inline(never)]
+pub(crate) fn no_fit(pat: &Pattern, v: &Value) -> Control {
+    rt(Code::E0551, format!("cannot destructure {} into `{pat}`: the value does not have that shape", type_name(v)))
 }
 
 /// `needle in container`.

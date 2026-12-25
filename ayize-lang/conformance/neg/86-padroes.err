@@ -1,0 +1,24 @@
+[E0620] error: the pattern `[a, b]` may not match; use `match`
+[E0620] error: the pattern `(1, a)` may not match; use `match`
+[E0620] error: the pattern `Ok(b)` may not match; use `match`
+[E0620] error: the pattern `[c, ..]` may not match; use `match`
+[E0620] error: the pattern `(d, nil)` may not match; use `match`
+[E0621] error: name `x` is bound more than once in the same pattern
+[E0621] error: the alternatives of `[e] | [e, _h] | [_, _, h]` must bind the same names (`[e]` and `[e, _h]` do not)
+[E0621] error: field `x` appears more than once in the same pattern
+[E0541] error: this `Ponto` pattern does not mention: y (add `..` to ignore the other fields)
+[E0541] error: struct `Ponto` has no field `z` (fields: x, y)
+[W0007] warning: unreachable match arm (a previous arm always matches)
+[E0617] error: unknown type `Pont`
+[W0025] warning: non-exhaustive match on Ponto: not covered: Ponto { .. } (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)
+[E0515] error: the pattern `(a, b, c)` never matches a value of type (bool, Cor)
+[E0515] error: the pattern `"um"` never matches a value of type int
+[E0515] error: the pattern `(a, _)` never matches a value of type int
+[E0515] error: the pattern `1` never matches a value of type string
+[E0621] error: the alternatives of `(j, 1) | (1, j)` bind `j` with different types (int and string)
+[E0621] error: the alternatives of `(1, j) | (j, "a")` bind `j` with different types (string and int)
+[W0025] warning: non-exhaustive match on list<int>: not covered: [_] (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)
+[W0025] warning: non-exhaustive match on (bool, Cor): not covered: (true, Verde) (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)
+[W0025] warning: non-exhaustive match on ?int: not covered: any other value (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)
+[W0025] warning: non-exhaustive match on Ponto: not covered: Ponto { .. } (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)
+[W0025] warning: non-exhaustive match on int: not covered: any other value (add the missing arms, or `_ =>`; otherwise E0547 at runtime when one of them arrives)

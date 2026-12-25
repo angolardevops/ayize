@@ -142,11 +142,9 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
             free_in_expr(value, bound, out);
             bound.push(name.to_string());
         }
-        Stmt::LetTuple { names, value } => {
+        Stmt::LetPat { pattern, value, .. } => {
             free_in_expr(value, bound, out);
-            for n in names {
-                bound.push(n.to_string());
-            }
+            pattern_bindings(pattern, bound);
         }
         Stmt::Assign { name, value } => {
             // O alvo de uma atribuição a um nome NÃO-local é uma referência livre (lê+escreve a
@@ -211,6 +209,7 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
             for a in arms {
                 let mark = bound.len();
                 pattern_bindings(&a.pattern, bound);
+                a.guard.iter().for_each(|g| free_in_expr(g, bound, out));
                 free_in_block(&a.body, bound, out);
                 bound.truncate(mark);
             }
@@ -245,17 +244,9 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
     }
 }
 
-/// Acrescenta a `bound` os nomes que um padrão de `match` liga (variantes ligam os seus campos).
+/// Acrescenta a `bound` os nomes que um padrão liga.
 fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
-    match p {
-        Pattern::Binding(n) => bound.push(n.to_string()),
-        Pattern::Ctor(_, fields) => {
-            for f in fields {
-                pattern_bindings(f, bound);
-            }
-        }
-        Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) | Pattern::Wildcard => {}
-    }
+    bound.extend(p.names().iter().map(|n| n.to_string()));
 }
 
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
@@ -292,10 +283,10 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(e, bound, out);
             }
         }
-        Expr::ListComp { expr, var, iter, cond } => {
+        Expr::ListComp { expr, pattern, iter, cond } => {
             free_in_expr(iter, bound, out);
             let mark = bound.len();
-            bound.push(var.to_string());
+            pattern_bindings(pattern, bound);
             free_in_expr(expr, bound, out);
             if let Some(c) = cond {
                 free_in_expr(c, bound, out);
@@ -352,6 +343,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
             for a in arms {
                 let mark = bound.len();
                 pattern_bindings(&a.pattern, bound);
+                a.guard.iter().for_each(|g| free_in_expr(g, bound, out));
                 free_in_block(&a.body, bound, out);
                 bound.truncate(mark);
             }
@@ -414,7 +406,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
             assigned_names_in_expr(value, out);
         }
         Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
+        | Stmt::LetPat { value, .. }
         | Stmt::Return(Some(value))
         | Stmt::Defer(value)
         | Stmt::Spawn(value)
@@ -464,6 +456,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
         Stmt::Match { scrutinee, arms } => {
             assigned_names_in_expr(scrutinee, out);
             for a in arms {
+                a.guard.iter().for_each(|g| assigned_names_in_expr(g, out));
                 assigned_names_in_block(&a.body, out);
             }
         }
@@ -569,6 +562,7 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
         Expr::Match { scrutinee, arms } => {
             assigned_names_in_expr(scrutinee, out);
             for a in arms {
+                a.guard.iter().for_each(|g| assigned_names_in_expr(g, out));
                 assigned_names_in_block(&a.body, out);
             }
         }
@@ -845,7 +839,7 @@ fn stmt_returns_result(s: &Stmt) -> bool {
         Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
             expr_has_try(value)
         }
-        Stmt::LetTuple { value, .. } => expr_has_try(value),
+        Stmt::LetPat { value, .. } => expr_has_try(value),
         Stmt::SetField { value, .. } | Stmt::SetIndex { value, .. } => expr_has_try(value),
         Stmt::If {
             cond,
@@ -1352,12 +1346,18 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             ctx.define(name, l, vty);
             false
         }
-        Stmt::LetTuple { names, value } => {
+        Stmt::LetPat { pattern, ty, value } => {
+            // Só `let (a, _, c) = …` baixa; as outras formas ficam no interpretador (o AOT recusa-as).
+            let Some(names) = pattern.flat().filter(|n| n.len() > 1 && ty.is_none()) else {
+                ctx.poison();
+                return false;
+            };
             let v = lower_expr_mir(ctx, value);
             let vty = ctx.b.value_types[v.0 as usize].clone();
             match vty {
                 Ty::Tuple(elems) if elems.len() == names.len() => {
                     for (i, name) in names.iter().enumerate() {
+                        let Some(name) = name else { continue };
                         let elem_ty = elems[i].clone();
                         let ev = ctx.b.emit(
                             MInst::TupleExtract {
@@ -1376,9 +1376,10 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 // `let (stream, peer) = listener.accept()`). A aridade real só se conhece em runtime;
                 // extraímos por POSIÇÃO via `DynTupleGet` (cada elemento fica `Dynamic`). Aridade
                 // errada → `ayize_rt_tuple_get` acende o flag de erro → fallback/abort (a rede de
-                // segurança), nunca resultado errado — espelha o `Stmt::LetTuple` do interpretador.
+                // segurança), nunca resultado errado — espelha o `Stmt::LetPat` do interpretador.
                 Ty::Dynamic => {
                     for (i, name) in names.iter().enumerate() {
+                        let name = name.as_ref().map_or("_", |n| n.as_str());
                         let ev = ctx.b.emit(
                             MInst::DynTupleGet { base: v, index: i },
                             Ty::Dynamic,
@@ -2034,6 +2035,11 @@ fn lower_match_result(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast
 }
 
 fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::MatchArm]) -> bool {
+    // As guardas ficam no interpretador (o AOT recusa o programa).
+    if arms.iter().any(|a| a.guard.is_some()) {
+        ctx.poison();
+        return false;
+    }
     // `match r { Ok(x) => ..., Err(e) => ... }` sobre um Result (AEP-0019 Fase 4): se algum
     // braço é um construtor `Ok`/`Err`, este é um match de Result → caminho dedicado.
     if arms
@@ -2056,7 +2062,7 @@ fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::Match
         .iter()
         .any(|a| matches!(a.pattern, Pattern::Wildcard | Pattern::Binding(_)));
     let unsupported = arms.iter().any(|a| {
-        matches!(a.pattern, Pattern::Str(_) | Pattern::Ctor(_, _))
+        !matches!(a.pattern, Pattern::Int(_) | Pattern::Bool(_) | Pattern::Wildcard | Pattern::Binding(_))
     });
     if !has_catchall || unsupported {
         ctx.poison();
@@ -2098,7 +2104,7 @@ fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::Match
                 arm_plan.push((bb, &arm.body, Some(name)));
                 break;
             }
-            Pattern::Str(_) | Pattern::Ctor(_, _) => unreachable!("filtrado acima"),
+            _ => unreachable!("filtrado acima"),
         }
     }
 
@@ -2961,7 +2967,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 Pattern::Ctor(n, _) => ctx.variant_idx.contains_key(n.as_str()),
                 _ => false,
             });
-            if is_enum {
+            if is_enum && arms.iter().all(|a| a.guard.is_none()) {
                 lower_match_enum_value(ctx, scrutinee, arms)
             } else {
                 ctx.poison()

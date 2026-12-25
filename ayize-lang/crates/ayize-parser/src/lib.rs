@@ -4,7 +4,9 @@
 
 pub mod ast;
 pub mod builtin_types;
+pub mod cover;
 pub mod name;
+pub mod pattern;
 pub mod similar;
 pub mod train;
 mod expr;
