@@ -46,7 +46,7 @@ fn threshold_from_env(raw: Option<&str>) -> usize {
             Ok(n) => n,
             Err(_) => {
                 eprintln!(
-                    "aviso: {GPU_THRESHOLD_ENV}={s:?} não é um inteiro ≥ 0; a usar o limiar por omissão {DEFAULT_GPU_MATMUL_THRESHOLD}"
+                    "warning: {GPU_THRESHOLD_ENV}={s:?} is not an integer >= 0; using the default threshold {DEFAULT_GPU_MATMUL_THRESHOLD}"
                 );
                 DEFAULT_GPU_MATMUL_THRESHOLD
             }
