@@ -665,10 +665,13 @@ impl Gen {
             }
             Expr::If { cond, then_block, else_block } => return self.if_value(cond, then_block, else_block.as_ref(), d),
             Expr::Match { scrutinee, arms } => return self.matches(scrutinee, arms, Some(d)),
-            Expr::Lambda { params, body } => I::Lambda { d, k: self.site("<lambda>", params.clone(), body.clone())? },
+            Expr::Lambda { params, types, body } => {
+                let sig = types.as_ref().and_then(|t| crate::typing::lambda_sig(params, t));
+                I::Lambda { d, k: self.site(crate::typing::LAMBDA, params.clone(), body.clone(), sig)? }
+            }
             Expr::ListComp { expr, var, iter, cond } => return self.comprehension(expr, *var, iter, cond.as_deref(), d),
             Expr::Go(e) => {
-                let k = self.site(eval::GO_NAME, Vec::new().into(), eval::go_body(e))?;
+                let k = self.site(eval::GO_NAME, Vec::new().into(), eval::go_body(e), None)?;
                 I::Go { d, k }
             }
             Expr::Spawn(e) => {
@@ -1519,8 +1522,14 @@ impl Gen {
     // ── Closures, tarefas, `select` e comprehensions ──
 
     /// Um sítio do programa onde se cria uma closure.
-    fn site(&mut self, name: &str, params: std::sync::Arc<[Name]>, body: std::sync::Arc<Block>) -> R<u16> {
-        self.c.sites.push(Site { name: Rc::from(name), params, body, code: Rc::default() });
+    fn site(
+        &mut self,
+        name: &str,
+        params: std::sync::Arc<[Name]>,
+        body: std::sync::Arc<Block>,
+        sig: Option<std::sync::Arc<crate::typing::Sig>>,
+    ) -> R<u16> {
+        self.c.sites.push(Site { name: Rc::from(name), params, body, sig, code: Rc::default() });
         idx(self.c.sites.len() - 1)
     }
 

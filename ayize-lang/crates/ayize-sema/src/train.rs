@@ -202,7 +202,7 @@ impl Checker<'_> {
                     self.error("E0541", table::unknown_result_field(name), &at);
                 }
             }
-            Expr::Lambda { params, body } => {
+            Expr::Lambda { params, body, .. } => {
                 self.block_with(body, unknown(params.iter().map(|p| p.to_string())));
             }
             Expr::ListComp { expr, var, iter, cond } => {

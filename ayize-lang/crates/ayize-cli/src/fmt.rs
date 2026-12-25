@@ -1002,15 +1002,25 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             }).collect();
             format!("{}({})", fmt_expr(callee, 15), a.join(", "))
         }
-        Expr::Lambda { params, body } => {
-            let ps = params.join(", ");
+        Expr::Lambda { params, types, body } => {
+            let ps = match types {
+                None => params.join(", "),
+                Some(t) => {
+                    let one = |(p, t): (&ayize_parser::name::Name, &Option<Type>)| match t {
+                        Some(t) => format!("{p}: {}", fmt_type(t)),
+                        None => p.to_string(),
+                    };
+                    params.iter().zip(&t.params).map(one).collect::<Vec<_>>().join(", ")
+                }
+            };
+            let ret = types.as_ref().and_then(|t| t.ret.as_ref()).map_or(String::new(), |t| format!(" -> {}", fmt_type(t)));
             // corpo = um único `return e` → forma concisa `fn(p) => e`.
             match body.as_slice() {
                 [only] => match &only.node {
-                    Stmt::Return(Some(e)) => format!("fn({ps}) => {}", fmt_expr(e, 0)),
-                    _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
+                    Stmt::Return(Some(e)) => format!("fn({ps}){ret} => {}", fmt_expr(e, 0)),
+                    _ => format!("fn({ps}){ret} {{\n{}}}", fmt_block(body, 1)),
                 },
-                _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
+                _ => format!("fn({ps}){ret} {{\n{}}}", fmt_block(body, 1)),
             }
         }
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 15), fmt_expr(index, 0)),

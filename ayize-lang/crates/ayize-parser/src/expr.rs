@@ -243,23 +243,22 @@ impl Parser {
     }
 
     /// `fn(params) { ... }` ou `fn(params) => expr` — função anónima. O `fn` já foi
-    /// consumido. Tipos de parâmetro/retorno são opcionais e ignorados (a Ayize é gradual).
+    /// consumido. As anotações são opcionais e verificadas em cada chamada, como numa função com nome.
     fn parse_lambda(&mut self) -> Result<Expr, ParseError> {
         self.expect(Token::LParen)?;
         let mut params = Vec::new();
+        let mut types = Vec::new();
         while self.peek() != Some(&Token::RParen) {
             params.push(self.ident()?);
-            if self.eat(&Token::Colon) {
-                let _ = self.parse_type()?; // anotação ignorada
-            }
+            types.push(if self.eat(&Token::Colon) { Some(self.parse_type()?) } else { None });
             if !self.eat(&Token::Comma) {
                 break;
             }
         }
         self.expect(Token::RParen)?;
-        if self.eat(&Token::Arrow) {
-            let _ = self.parse_type()?; // tipo de retorno ignorado
-        }
+        let ret = if self.eat(&Token::Arrow) { Some(self.parse_type()?) } else { None };
+        let types = (ret.is_some() || types.iter().any(Option::is_some))
+            .then(|| std::sync::Arc::new(crate::ast::LambdaTypes { params: types, ret }));
         let body = if self.eat(&Token::FatArrow) {
             // `=> expr` ≡ `{ return expr }`
             let line = self.cur_line();
@@ -271,7 +270,7 @@ impl Parser {
         } else {
             self.parse_block()?
         };
-        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), body: std::sync::Arc::new(body) })
+        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), types, body: std::sync::Arc::new(body) })
     }
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
