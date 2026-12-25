@@ -1446,15 +1446,13 @@ pub(crate) fn run_program_with(
 /// deadlock (que vêm como `String`) são embrulhados num `RunError` sem span (a sua
 /// posição já foi mostrada, ou não é de statement).
 pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::RunError> {
-    let program = Arc::new(crate::parse_src(src).map_err(|m| crate::RunError {
-        code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new(),
-    })?);
+    let program = Arc::new(crate::parse_src(src).map_err(crate::RunError::from_load)?);
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
         set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None, modules: Arc::default() });
         let r = build_env(&prog, base_buf.as_deref(), crate::env::Origin::Main)
-            .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
+            .map_err(crate::RunError::from_load)
             .and_then(crate::run_loaded_diag);
         clear_exec();
         r

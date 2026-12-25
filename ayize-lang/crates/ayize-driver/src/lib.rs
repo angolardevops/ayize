@@ -58,6 +58,17 @@ pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     on_big_stack("analysis", move || analyse_inner(&s))
 }
 
+/// Como [`analyse`], para o programa do ficheiro `path`: analisa também os módulos `.az` que
+/// ele importa. Um módulo com um erro de sintaxe é um erro do programa, que não pode correr.
+pub fn analyse_file(path: &std::path::Path, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    let (p, s) = (path.to_path_buf(), src.to_string());
+    on_big_stack("analysis", move || {
+        let diags = analyse_inner(&s)?;
+        ayize_interp::check_imports(&s, &p).map_err(DriverError::Parse)?;
+        Ok(diags)
+    })
+}
+
 fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         // Erro de léxico: caractere não reconhecido

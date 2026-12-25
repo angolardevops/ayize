@@ -212,7 +212,7 @@ trace: 1204 events → traco.json
 
 ### `check`
 
-Análise estática (resolução de nomes, retornos) **sem correr**. Imprime
+Análise estática (resolução de nomes, retornos, e a sintaxe dos módulos importados) **sem correr**. Imprime
 diagnósticos; sai com código ≠ 0 se houver erros. Ideal para CI.
 
 ```

@@ -5,6 +5,13 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Diagnósticos — módulos importados (AEP-0061)
+
+- Um erro de sintaxe num módulo importado mostra o ficheiro e a linha do módulo e o `import` que o pediu, em
+  vez de `[E0500] … <source>`.
+- **`ayize check`** e `ayize lint` analisam os módulos importados. Antes diziam «no problems».
+- Um módulo inexistente é `[E0426]` e um ciclo é `[E0427]`, em vez de `[E0500] E0426: …`.
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),

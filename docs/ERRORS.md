@@ -273,6 +273,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | Código | Causa | Remediação |
 |---|---|---|
 | `E0420` | nome não definido em runtime | declara-o antes de usar |
+| *(sem código)* | erro de sintaxe num módulo importado: `SyntaxError: …` com o ficheiro do módulo, e `imported from` com a linha do `import` | corrige o módulo; o `ayize check` do programa também o apanha |
 | `E0426` | módulo desconhecido, ou atribuição a nome não declarado | usa `let`; confirma o nome do módulo |
 | `E0427` | import circular de um módulo | quebra o ciclo de imports |
 | `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |

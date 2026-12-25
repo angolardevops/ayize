@@ -377,15 +377,20 @@ use std::path::{Path, PathBuf};
 /// são automaticamente envolvidos num `fn main() { ... }` sintético, exactamente
 /// como o Python. Um ficheiro com `fn main()` explícito funciona como antes.
 pub(crate) fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String> {
+    parse_named(src, "<source>")
+}
+
+/// Como [`parse_src`], com o nome do ficheiro que aparece no erro.
+fn parse_named(src: &str, file: &str) -> Result<ayize_parser::ast::Program, String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
-        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, file);
         format!("{ctx}\nLexError: caractere inesperado {:?}", e.text)
     })?;
     Parser::new(toks)
         .with_src(src)
         .parse_script()
         .map_err(|e| {
-            let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+            let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, file);
             let msg = ayize_lexer::improve_parse_msg(&e.msg);
             format!("{ctx}\nSyntaxError: {msg}")
         })
@@ -964,8 +969,39 @@ fn read_user_module(
     }
     let src = std::fs::read_to_string(&canon)
         .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
-    let prog = parse_src(&src)?;
+    let prog = parse_named(&src, &path.display().to_string())?;
     Ok((canon, prog))
+}
+
+/// Analisa os módulos `.az` que `src` (o ficheiro `path`) importa, directa e indirectamente,
+/// sem os correr. O primeiro erro de sintaxe volta com o ficheiro do módulo e a linha do
+/// `import` que o pediu (AEP-0061 §4).
+///
+/// Só vê a sintaxe: um módulo que não existe (E0426) ou um ciclo (E0427) são erros do
+/// carregamento, com o seu código, e aqui passam à frente.
+pub fn check_imports(src: &str, path: &Path) -> Result<(), String> {
+    let mut seen: HashSet<PathBuf> = path.canonicalize().into_iter().collect();
+    let mut pending = vec![(path.to_path_buf(), src.to_string(), parse_named(src, &path.display().to_string())?)];
+    while let Some((file, src, prog)) = pending.pop() {
+        let base = file.parent().unwrap_or_else(|| Path::new("."));
+        for imp in &prog.imports {
+            if modules::is_stdlib_module(&imp.module) || modules::feature_gated_module(&imp.module).is_some() {
+                continue;
+            }
+            let Some(found) = resolve_module_file(&imp.module, base) else { continue };
+            let Ok(canon) = found.canonicalize() else { continue };
+            if !seen.insert(canon) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&found).map_err(|e| format!("could not read `{}`: {e}", found.display()))?;
+            let module = parse_named(&text, &found.display().to_string()).map_err(|e| {
+                let line = ayize_lexer::line_col(&src, imp.span.start).0;
+                format!("{e}\n  imported from \"{}\", line {line}", file.display())
+            })?;
+            pending.push((found, text, module));
+        }
+    }
+    Ok(())
 }
 
 /// Carrega um programa num environment global (com nativos + imports). `base`, se
@@ -1160,6 +1196,7 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
         .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let prog = parse_src(&src)?;
+    check_imports(&src, path)?;
 
     // Uma sessão por corrida, partilhada pela `main` e pelas tarefas `spawn` (que herdam
     // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
@@ -1278,6 +1315,7 @@ pub fn try_run_benches(path: &Path, iters: u32) -> Result<Vec<BenchOutcome>, Str
         .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let prog = parse_src(&src)?;
+    check_imports(&src, path)?;
     let names: Vec<String> = prog
         .functions
         .iter()

@@ -7218,6 +7218,13 @@ Traceback (most recent call last):
     ^
 SyntaxError: missing `}` to close the block — check that every `{` has a matching `}`</code></pre>
 <p>A mensagem indica o que falta e onde abriu. Se a linha indicada parecer certa, olha para a anterior.</p>
+<p>O erro pode estar num módulo que o teu programa importa. A mensagem mostra então o ficheiro do módulo e,
+no fim, a linha do <code>import</code>. O <code>ayize check</code> também analisa os módulos importados:</p>
+<pre class="out bad"><code class="text">  File "contas.az", line 1
+    fn soma( { return 1 }
+               ^^^^^^
+SyntaxError: expected `an identifier` here
+  imported from "main.az", line 1</code></pre>
 </section>
 <section class="page" id="glossario">
 <p class="eyebrow">Referência</p>

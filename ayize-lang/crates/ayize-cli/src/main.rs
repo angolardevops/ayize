@@ -10,7 +10,7 @@ mod fix;
 mod fmt;
 mod pkg;
 
-use ayize_driver::{analyse, run_benches, run_file_diag, run_tests, run_tests_v2, DriverError};
+use ayize_driver::{analyse, analyse_file, run_benches, run_file_diag, run_tests, run_tests_v2, DriverError};
 use ayize_interp::TestOutcomeV2;
 use ayize_sema::{Diagnostic, Severity};
 use clap::{Parser, Subcommand};
@@ -988,7 +988,7 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
         }
     };
     // Análise estática primeiro: recusa correr se houver ERROS (avisos não bloqueiam).
-    match analyse(&src) {
+    match analyse_file(path.as_ref(), &src) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -1077,7 +1077,7 @@ fn cmd_check(path: &str) -> ExitCode {
         }
     };
     // Usa o mesmo formato Python-style que cmd_run — File/line/caret/[Exxxx] error/hint.
-    match analyse(&src) {
+    match analyse_file(path.as_ref(), &src) {
         Ok(diags) if diags.is_empty() => {
             eprintln!("✓ {path}: no problems");
             ExitCode::SUCCESS
@@ -1220,6 +1220,10 @@ fn fmt_driver_error(file: &str, e: DriverError) -> String {
 ///
 /// Transforma em Python-style com a linha do código extraída do source.
 fn fmt_runtime_error(file: &str, src: &str, e: &ayize_interp::RunError) -> String {
+    // Um erro de sintaxe ao carregar não tem código nem traceback: o texto já traz o contexto.
+    if e.code.is_empty() {
+        return e.msg.replace("<source>", file);
+    }
     let mut out = String::from("Traceback (most recent call last):\n");
 
     // O frame mais interno com posição conhecida dá o nome da função (para o cabeçalho
@@ -1280,6 +1284,8 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
                 None
             }
         }
+        // Um módulo que não existe: a mensagem já diz onde se procurou.
+        "E0426" if msg.starts_with("module `") => None,
         // Nome desconhecido em runtime.
         "E0420" | "E0425" | "E0426" =>
             Some(if pt { "verifica se a variável foi declarada com `let nome = valor` antes de ser usada" }
@@ -1671,7 +1677,7 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>) -> ExitCod
         }
     };
     // análise estática primeiro: recusa compilar se houver ERROS (avisos não bloqueiam).
-    match analyse(&src) {
+    match analyse_file(&path, &src) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -1683,7 +1689,7 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>) -> ExitCod
             }
         }
         Err(e) => {
-            eprintln!("{e:?}");
+            eprintln!("{}", fmt_driver_error(&path.display().to_string(), e));
             return ExitCode::FAILURE;
         }
     }
@@ -2040,10 +2046,10 @@ fn cmd_lint(path: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let diags = match analyse(&src) {
+    let diags = match analyse_file(path.as_ref(), &src) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("{e:?}");
+            eprintln!("{}", fmt_driver_error(path, e));
             return ExitCode::FAILURE;
         }
     };
