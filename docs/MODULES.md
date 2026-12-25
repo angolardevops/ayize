@@ -888,7 +888,7 @@ Objectos em armazenamento compatível com S3. Os `data.scan_*`/`data.sink_*` ace
 | `objstore.upload(caminho, "s3://bucket/chave") -> Result<int>` | envia num só `PUT` (até 5 GB, lido para memória); devolve os bytes |
 
 ### `dataset`
-Carrega dados de treino de ficheiros. Todas devolvem **`Result`**.
+Carrega e divide dados de treino. As que lêem um ficheiro devolvem **`Result`**.
 
 | Função | Descrição |
 |---|---|

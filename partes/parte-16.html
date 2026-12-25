@@ -84,13 +84,13 @@
 import tokenizer
 
 fn main() {
-    let corpus = dataset.text("corpus.txt")   // lê o ficheiro
+    let corpus = dataset.text("corpus.txt")?  // lê o ficheiro
     let tok = tokenizer.char(corpus)          // alfabeto -> ids
     let ids = tok.encode(corpus)
     print("vocab=${tok.vocab_size()} tokens=${ids.len()}")
 
     // instruções em JSONL → registos:
-    let exemplos = dataset.jsonl("instrucoes.jsonl")
+    let exemplos = dataset.jsonl("instrucoes.jsonl")?
     let (treino, val) = dataset.split(exemplos, 0.9)
 }</code></pre>
         </div>
@@ -111,7 +111,7 @@ import gpt
 import tokenizer
 
 fn main() {
-    let corpus = dataset.text("corpus.txt")   // "ayize treina llms. ..."
+    let corpus = dataset.text("corpus.txt")?  // "ayize treina llms. ..."
     let tok = tokenizer.char(corpus)
     let ids = tok.encode(corpus)
     // vocab=13 tokens=56
