@@ -11,12 +11,14 @@
 //! - [`payload`]  — empacotamento self-contained (`ayize build`/`install`).
 
 pub mod checksum;
+mod container;
 pub mod git;
 pub mod lock;
 pub mod manifest;
 pub mod payload;
 pub mod resolve;
 pub mod semver;
+pub mod toolchain;
 
 use std::path::{Path, PathBuf};
 

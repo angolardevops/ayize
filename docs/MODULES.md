@@ -609,7 +609,7 @@ Variáveis de ambiente, argumentos, directoria actual e subprocessos.
 | `os.cwd() -> Result<string>` | directoria de trabalho actual |
 | `os.exec(cmd: string, args?: list[string], timeout?: float) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}`; com `timeout` (segundos) mata o processo e devolve erro se exceder |
 | `os.exit(code?: int) -> nunca` | termina o processo (0 = sucesso) |
-| `os.signal(names...: string) -> chan` | canal que recebe o nome de cada sinal pedido (`"INT"`, `"TERM"`, `"HUP"`; só Unix); enquanto alguém guardar o canal, esses sinais não terminam o processo |
+| `os.signal(names...: string) -> chan` | canal que recebe o nome de cada sinal pedido (`"INT"`, `"TERM"`, `"HUP"`; em Windows, `INT` é o Ctrl-C, `TERM` é o fecho da janela da consola, e `HUP` não existe); enquanto alguém guardar o canal, esses sinais não terminam o processo |
 
 ### `flags`
 Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
@@ -695,7 +695,7 @@ Um contexto atravessa `spawn` e canais a partilhar o estado. O I/O de rede aceit
 `TcpStream.send(bytes, ctx)`, `UdpSocket.recv(max, ctx)`, `http.*` com `opts.ctx` e o
 `http.serve` com `opts.ctx` (paragem limpa). Um contexto que termina pára a espera com `Err` (o
 cancelamento chega em até 50 ms); a ligação continua utilizável.
-`context.with_signal(names...)` dá um contexto que se cancela no primeiro desses sinais (só Unix);
+`context.with_signal(names...)` dá um contexto que se cancela no primeiro desses sinais (em Windows, sem `HUP`);
 depois disso, um segundo sinal termina o processo.
 
 Exemplo: [`examples/stdlib/errors_context.az`](../ayize-lang/examples/stdlib/errors_context.az).
@@ -938,11 +938,15 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.rope(x: Var, base?: float = 10000) -> Var` | RoPE — posição rotativa (preserva a norma) |
 | `nn.silu(x: Var) -> Var` · `nn.mul(a: Var, b: Var) -> Var` | SiLU/swish e produto elemento-a-elemento (SwiGLU; broadcasting) |
 | `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio; as duas formas têm de ser iguais |
-| `nn.cross_entropy(logits: Var, targets: list[int]) -> Result<Var>` | entropia cruzada |
-| `nn.seq_logprob(logits, targets) -> Result<Var>` | log-probabilidade da sequência |
-| `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Result<Var>` | perda DPO |
-| `nn.backward(loss: Var) -> Result<nil>` | retropropaga; erra se a perda não for finita |
-| `nn.sgd(params: list[Var], lr: float) -> Result<Sgd>` · `nn.adam(params, lr) -> Result<Adam>` | optimizadores |
+| `nn.cross_entropy(logits: Var, targets: list[int]) -> Var` | entropia cruzada; um alvo fora do vocabulário é erro E0534 |
+| `nn.seq_logprob(logits, targets) -> Var` | log-probabilidade da sequência |
+| `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Var` | perda DPO |
+| `nn.backward(loss: Var) -> nil` | retropropaga; uma perda que não é escalar (E0562) ou não é finita (E0549) é erro |
+| `nn.sgd(params: list[Var], lr: float) -> Sgd` · `nn.adam(params, lr) -> Adam` | optimizadores |
+
+Estas funções devolvem o valor, não um `Result`: `nn.adam([w], 0.1)?` dá E0523. Um argumento
+errado é um erro de execução com o código indicado, que pára o programa (ou a tarefa, dentro de um
+`task.guard`).
 
 **`Var`** — `value() -> Tensor`, `grad() -> Tensor`, `zero_grad() -> nil`.
 **`Sgd` / `Adam`** — `step() -> nil` (uma actualização), `zero_grad() -> nil`.
