@@ -826,6 +826,36 @@ fn native_deep_recursion_is_e0522_not_sigsegv() {
     }
 }
 
+/// `--cpu` só muda as instruções: a base (a omissão) e a desta máquina dão a mesma saída. Um valor
+/// desconhecido, ou a opção sem `--native`, é recusado.
+#[test]
+fn native_cpu_option() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ayize-cpu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("p.az"),
+        "fn main() {\n  let mut s = 0.0\n  let mut i = 0\n  while i < 1000 { s = s * 0.5 + 1.25  i = i + 1 }\n  print(s)\n}\n",
+    )
+    .unwrap();
+    let ayize = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ayize")).current_dir(&dir).args(args).output().unwrap();
+    for (out, cpu) in [("omissao", None), ("base", Some("--cpu=base")), ("nativo", Some("--cpu=native"))] {
+        let mut args = vec!["build", "--native", "p.az", "-o", out];
+        args.extend(cpu);
+        let o = ayize(&args);
+        assert!(o.status.success(), "{out}: {}", String::from_utf8_lossy(&o.stderr));
+        let run = Command::new(dir.join(out)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "2.5\n", "{out}");
+    }
+    assert!(std::fs::read(dir.join("omissao")).unwrap() == std::fs::read(dir.join("base")).unwrap());
+    assert!(!ayize(&["build", "--native", "p.az", "--cpu=z80"]).status.success());
+    assert!(!ayize(&["build", "--cpu=native"]).status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Builds reprodutíveis (AEP-0034 F2): o mesmo código dá o mesmo binário, byte a byte, com outro nome
 /// de saída, noutra pasta, com outra pasta temporária e com a toolchain instalada noutro sítio.
 #[cfg(feature = "jit")] // o crate do compilador só existe com a feature
@@ -851,7 +881,7 @@ fn native_build_is_reproducible() {
             std::fs::write(d.join("p.az"), src).unwrap();
             let home = d.join("home");
             if tag == "core" {
-                let libs = home.join("lib").join(ayize_compiler::native_link::host_triple());
+                let libs = home.join("lib").join(ayize_target::host_triple());
                 std::fs::create_dir_all(&libs).unwrap();
                 std::fs::copy(&lib, libs.join("libayize_rt.a")).unwrap();
             }
