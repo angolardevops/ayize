@@ -31,7 +31,6 @@ execução.
 | `E0317` | a função declara tipo de retorno mas um caminho não retorna | garante um `return` em todos os ramos (incl. o `else`) |
 | `E0410` | `dropout` fora de `[0, 1)` | usa uma probabilidade válida |
 | `E0411` | conjunto de treino vazio (batch/classificação/instrução) | fornece pelo menos um exemplo |
-| `E0412` | `quantize_q4` espera um tensor 2D | passa uma matriz (2 dimensões) |
 | `E0425` | nome não está em scope | declara-o com `let`/`fn`, ou corrige o typo |
 | `E0431` | variável local nunca usada (`let`/`for`/`match`) — estilo Go | usa-a, remove-a, ou prefixa com `_` (`let _x = ...`) |
 | `E0432` | módulo importado nunca usado — estilo Go | remove o `import`, ou usa-o (`mod.fn(...)`) |
@@ -46,6 +45,7 @@ execução.
 | `E0560` | o tipo não satisfaz um contrato: falta um método | implementa o método em falta |
 | `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
 | `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
+| `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
 
 Exemplo (`E0317`):
 
@@ -116,9 +116,11 @@ error running 'divzero.az': [E0501] division by zero: 10 / 0
 
 ### `E0521` — overflow de inteiros
 
-Causa: uma operação inteira excede os 64 bits (a aritmética é **verificada** — sem
-*wrap-around* silencioso). Remediação: usa `float` para grandezas grandes, ou
-reformula o cálculo.
+Causa: um valor não cabe no seu tipo (a aritmética é **verificada** — sem *wrap-around*
+silencioso). Vale para o `int` (64 bits) e para os de tamanho fixo: uma conta, um literal
+(`let x: u8 = 300`), uma conversão (`u8(300)`), ou um deslocamento maior do que o tipo (`1 << 64`).
+Remediação: um tipo mais largo, `float` para grandezas grandes, `T.try_from(x)` para tratar o caso,
+ou `wrapping_add`/`T.wrapping(x)` se queres mesmo dar a volta.
 
 ```ayize
 fn main() {
@@ -234,6 +236,9 @@ error running 'try.az': [E0523] `?` applied to a non-Result value (got integer)
 Causa: `assert(cond, msg)` com `cond` falsa. É o erro que `ayize test` reporta numa
 falha. Remediação: a mensagem diz o que era esperado (ver [TESTING.md](TESTING.md)).
 
+Um teste que chama `test.expect(x)` sem comparar nada (falta o `.to_equal(…)`) também falha com
+este código: não verificou coisa nenhuma.
+
 ```ayize
 fn main() {
     assert(1 + 1 == 3, "math is broken")
@@ -284,7 +289,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0510` | operação inválida entre dois tipos | corrige os tipos |
 | `E0511` | operador unário (`-`/`!`) no tipo errado | aplica ao tipo certo |
 | `E0512` | expoente negativo numa potência inteira | usa floats (`2.0 ** -1.0`) |
-| `E0521` | overflow de inteiros | usa `float` ou reformula |
+| `E0521` | um número que não cabe no seu tipo | um tipo mais largo, `T.try_from(x)` ou `wrapping_*` |
 | `E0522` | limite de recursão excedido | adiciona caso base / itera |
 | `E0523` | `?` num valor que não é `Result` | devolve sempre `Result` |
 | `E0524` | um `Err` propagou para fora do programa | trata o `Err` no topo (`match`/`unwrap_or`) |
@@ -331,6 +336,10 @@ Funções nativas, I/O e formatos:
 | `E0612` | mau uso de uma propriedade: atribuir uma só de leitura (sem `@setter`), chamá-la como método (`x.p()`), ou o setter devolveu `Err` (uma atribuição não tem onde o devolver) | lê-a sem parênteses (`x.p`); acrescenta o `@setter`; para erros que quem chama deve tratar, usa um método (`x.set_p(v)?`) |
 | `E0614` | `ffi.open` de uma biblioteca nativa que não foi autorizada | acrescenta-a a `[ffi] allow` no `Ayize.toml`, ou corre com `--allow-ffi=<nome>` |
 | `E0615` | uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada | confirma o nome; para uma biblioteca fora das pastas do sistema usa o caminho, com `/` |
+| `E0618` | uma anotação `@nome` desconhecida, ou num sítio onde não tem efeito (uma `fn`, `enum`, `type`, …) | remove-a; só `struct`, `model` e `dataset` aceitam anotações, e só `@model`, `@distributed` e `@checkpoint` |
+| `E0619` | duas `fn test_*` com o mesmo nome no mesmo ficheiro: só a última corria | muda o nome de uma delas |
+| `E0620` | o processo acabou a meio de um teste: um `os.exit`, um sinal ou uma biblioteca nativa que rebentou | para testar um programa que sai, corre-o com `os.exec` |
+| `E0621` | um teste acabou e deixou tarefas `spawn` bloqueadas para sempre, ou ainda a correr 5 s depois | fecha o canal em que esperam, espera por elas com `wait()` ou cancela-as com `cancel()` |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 
@@ -370,11 +379,11 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0002` | código inalcançável (depois de `return`, `break` ou `continue`) | remove o código morto |
 | `W0004` | uma variável faz *shadow* de uma ligação anterior (de um escopo exterior ou re-`let` no mesmo escopo) | renomeia uma das ligações, ou usa `_` se o descarte for intencional |
 | `W0005` | auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`) | remove a atribuição, ou corrige o lado direito |
-| `W0006` | comparação redundante de um valor consigo próprio (`e == e` é sempre verdadeiro; `e != e` sempre falso; etc.) | compara valores diferentes, ou remove a comparação |
+| `W0006` | comparação redundante de um valor consigo próprio (`e == e` só é falso com NaN; `e < e` é sempre falso; etc.) | compara valores diferentes, ou remove a comparação; para detectar NaN, usa `math.is_nan(e)` |
 | `W0007` | braço de `match` inalcançável (depois de um curinga `_`/ligação, ou literal duplicado) | remove o braço, ou reordena os braços |
 | `W0008` | resultado `Result` de uma função do utilizador, ou do `task.guard`, é ignorado (analogia ao errcheck do Go) | trata-o, liga-o (`let r = f()`), usa `?`, ou descarta com `_ = f()` |
 | `W0009` | variável declarada `mut` mas nunca re-atribuída — em Ayize a mutação de contentores (`xs.push(..)`, `m[k] = v`) passa por `Rc<RefCell>` e **não** exige `mut`; só a re-atribuição da ligação (`x = ..`) o exige | troca `let mut x` por `let x` |
-| `W0010` | divisão ou módulo por zero literal (`a / 0`, `a % 0`, `a / 0.0`) — falha sempre em runtime (`E0501`) | corrige o divisor, ou trata o zero antes da operação |
+| `W0010` | divisão ou módulo por zero literal (`a / 0`, `a % 0`) — com inteiros falha em runtime (`E0501`); a divisão de decimais dá `inf` ou `NaN` e não dispara (`1.0 / 0`, `a / 0.0`) | corrige o divisor, ou trata o zero antes da operação |
 | `W0011` | condição constante (`if true`/`if false`, `while false`) — ramo redundante ou ciclo morto (`while true` é o ciclo infinito idiomático e **não** dispara) | remove o `if`/ciclo, ou usa uma condição real |
 | `W0012` | comparação com um literal booleano (`x == true`, `x != false`, …) | simplifica para `x` ou `!x` |
 | `W0013` | alias de import redundante (`import x as x` é igual a `import x`) | remove o `as x` |
@@ -436,14 +445,14 @@ $ ayize lint selfassign.az
 
 ```ayize
 fn check(x) {
-    if x == x { return 1 }   // sempre verdadeiro → aviso
+    if x == x { return 1 }   // só é falso com NaN → aviso
     return 0
 }
 ```
 
 ```console
 $ ayize lint selfcompare.az
-[W0006] warning: comparison `x == x` is always true
+[W0006] warning: comparison `x == x` is true unless NaN is involved (to test for NaN use `math.is_nan`)
 ```
 
 (Operandos com chamadas — `g() == g()` — são ignorados: podem ter efeitos.)
@@ -508,13 +517,13 @@ forma seria o erro de runtime `E0501`.
 ```ayize
 fn main() {
     let n = 10
-    return n / 0          // divisão por zero → aviso (falha sempre em runtime)
+    return n / 0          // divisão por zero → aviso (`n` é inteiro: falha em runtime)
 }
 ```
 
 ```console
 $ ayize lint divzero.az
-[W0010] warning: division or modulo by zero (always fails at runtime)
+[W0010] warning: division by zero (fails at runtime if the dividend is an integer)
 ```
 
 `W0011` — condição constante: `if true`/`if false` (ramo redundante) e `while false`

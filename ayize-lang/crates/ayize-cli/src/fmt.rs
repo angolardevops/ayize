@@ -328,7 +328,7 @@ fn format_program_inner(src: &str) -> Result<String, String> {
     let parse = |toks| {
         // `with_src`: os statements ficam anotados com a sua linha — necessário para
         // ancorar os comentários (leading/trailing) por linha.
-        Parser::new(toks).with_src(src).parse_script().map_err(|e| format!("parsing error: {e:?}"))
+        Parser::new(toks).with_src(src).keep_spelling(src).parse_script().map_err(|e| format!("parsing error: {e:?}"))
     };
     // Os `///` seguem pelo caminho dos outros comentários. PORQUÊ: a AST só guarda os das declarações,
     // e os restantes (antes de um statement, num campo, no fim de um bloco) apagavam-se do ficheiro.
@@ -683,10 +683,10 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             field,
             value,
         } => {
-            format!("{}.{field} = {}", fmt_expr(object, 15), fmt_expr(value, 0))
+            format!("{}.{field} = {}", fmt_expr(object, 19), fmt_expr(value, 0))
         }
         Stmt::SetIndex { base, index, value } => {
-            format!("{}[{}] = {}", fmt_expr(base, 15), fmt_expr(index, 0), fmt_expr(value, 0))
+            format!("{}[{}] = {}", fmt_expr(base, 19), fmt_expr(index, 0), fmt_expr(value, 0))
         }
         // `alvo op= valor` — impresso como foi escrito (`+=`, `-=`, …), sem re-desugarar.
         Stmt::CompoundAssign { target, op, value } => {
@@ -848,6 +848,14 @@ fn fmt_type(t: &Type) -> String {
         Type::List(inner) => format!("list<{}>", fmt_type(inner)),
         Type::Set(inner) => format!("set<{}>", fmt_type(inner)),
         Type::Optional(inner) => format!("?{}", fmt_type(inner)),
+        Type::Tuple(ts) => format!("({})", ts.iter().map(fmt_type).collect::<Vec<_>>().join(", ")),
+        Type::Func(ps, r) => {
+            let params = ps.iter().map(fmt_type).collect::<Vec<_>>().join(", ");
+            match r {
+                Some(r) => format!("fn({params}) -> {}", fmt_type(r)),
+                None => format!("fn({params})"),
+            }
+        }
         Type::Dyn => "dyn".to_string(),
     }
 }
@@ -862,7 +870,7 @@ fn fmt_dim(d: &Dim) -> String {
 /// Precedência para decidir parêntesis (igual à do parser).
 /// Envolve em parêntesis um prefixo (`<-`, `spawn go`) num contexto que liga mais forte do que ele.
 fn paren_prefix(inner: String, min_bp: u8) -> String {
-    const PREFIX_BP: u8 = 10; // como `UNARY_BP`: acima de `+`/comparações, abaixo de `*` e pós-fixos
+    const PREFIX_BP: u8 = 14; // como `UNARY_BP`: acima de `+`/comparações, abaixo de `*` e pós-fixos
     if PREFIX_BP < min_bp {
         format!("({inner})")
     } else {
@@ -877,9 +885,13 @@ fn op_bp(op: &BinOp) -> u8 {
         Or => 3,
         And => 5,
         Eq | Ne | Lt | Gt | Le | Ge | In => 7,
-        Add | Sub => 9,
-        Mul | Div | Mod | MatMul => 11,
-        Pow => 13,
+        BitOr => 8,
+        BitXor => 9,
+        BitAnd => 10,
+        Shl | Shr => 11,
+        Add | Sub => 13,
+        Mul | Div | Mod | MatMul => 15,
+        Pow => 17,
     }
 }
 
@@ -903,6 +915,11 @@ fn op_sym(op: &BinOp) -> &'static str {
         Or => "||",
         Pipe => "|>",
         In => "in",
+        BitAnd => "&",
+        BitOr => "|",
+        BitXor => "^",
+        Shl => "<<",
+        Shr => ">>",
     }
 }
 
@@ -927,6 +944,8 @@ fn escape(s: &str) -> String {
 fn fmt_expr(e: &Expr, min_bp: u8) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Big(n) => n.to_string(),
+        Expr::Spelled(text, _) => text.clone(),
         // `{:?}` dá a representação mais curta que faz round-trip e mantém SEMPRE o ponto
         // decimal (3.0 → "3.0", não "3"), preservando o tipo float (pilar: sem perdas).
         Expr::Float(x) => format!("{x:?}"),
@@ -955,14 +974,15 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let s = match op {
                 UnOp::Neg => "-",
                 UnOp::Not => "!",
+                UnOp::BitNot => "~",
             };
-            // O unário liga mais forte que `+`/`-`/comparações (bp 9-, na escala do
+            // O unário liga mais forte que `+`/`-`/comparações (bp 13-, na escala do
             // formatter) mas mais fraco que `*`/`@`/`**` e que os pós-fixos (call/index/
-            // field/`?`, min_bp 15). Se aparecer num contexto que exige mais força do
+            // field/`?`, min_bp 19). Se aparecer num contexto que exige mais força do
             // que a sua, precisa de parêntesis — senão `(-x).f()` viraria `-x.f()`
             // (que reparsearia como `-(x.f())`, mudando a associatividade).
-            const UNARY_BP: u8 = 10;
-            let inner = format!("{s}{}", fmt_expr(expr, 14));
+            const UNARY_BP: u8 = 14;
+            let inner = format!("{s}{}", fmt_expr(expr, 18));
             if UNARY_BP < min_bp {
                 format!("({inner})")
             } else {
@@ -992,7 +1012,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 ayize_parser::ast::CallArg::Positional(e) => fmt_expr(e, 0),
                 ayize_parser::ast::CallArg::Named(n, e) => format!("{n}: {}", fmt_expr(e, 0)),
             }).collect();
-            format!("{}({})", fmt_expr(callee, 15), a.join(", "))
+            format!("{}({})", fmt_expr(callee, 19), a.join(", "))
         }
         Expr::Lambda { params, body } => {
             let ps = params.join(", ");
@@ -1005,7 +1025,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
             }
         }
-        Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 15), fmt_expr(index, 0)),
+        Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 19), fmt_expr(index, 0)),
         Expr::List(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("[{}]", parts.join(", "))
@@ -1032,27 +1052,27 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
-        Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
-        Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
+        Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 19)),
+        Expr::Try { expr } => format!("{}?", fmt_expr(expr, 19)),
         // `<- x`/`spawn go x` são prefixos cujo operando o parser lê com bp 13 (nível de `*`/`@`,
-        // = 11 na escala do formatter). Como o unário, ficam ABAIXO de `*` e dos pós-fixos: se
+        // = 15 na escala do formatter). Como o unário, ficam ABAIXO de `*` e dos pós-fixos: se
         // aparecerem num contexto mais forte, precisam de parêntesis — senão `(<- c)[0]` virava
         // `<- c[0]` (= `<- (c[0])`) e `(<- c) * 2` virava `<- c * 2` (auditoria 2026-12).
-        Expr::Recv(e) => paren_prefix(format!("<- {}", fmt_expr(e, 13)), min_bp),
-        Expr::Go(e) => paren_prefix(format!("spawn go {}", fmt_expr(e, 13)), min_bp),
-        Expr::Spawn(e) => paren_prefix(format!("spawn {}", fmt_expr(e, 13)), min_bp),
+        Expr::Recv(e) => paren_prefix(format!("<- {}", fmt_expr(e, 17)), min_bp),
+        Expr::Go(e) => paren_prefix(format!("spawn go {}", fmt_expr(e, 17)), min_bp),
+        Expr::Spawn(e) => paren_prefix(format!("spawn {}", fmt_expr(e, 17)), min_bp),
         Expr::Train { model, config, old_word, .. } => {
             let kw = if *old_word { "finetune" } else { "train" };
             let fields: Vec<String> = config.iter()
                 .map(|(k, v)| format!("    {}: {}", k.name, fmt_expr(v, 0)))
                 .collect();
-            format!("{kw} {} {{\n{}\n}}", fmt_expr(model, 14), fields.join(",\n"))
+            format!("{kw} {} {{\n{}\n}}", fmt_expr(model, 18), fields.join(",\n"))
         }
         Expr::Infer { model, input } => {
-            format!("infer {} on {}", fmt_expr(model, 14), fmt_expr(input, 0))
+            format!("infer {} on {}", fmt_expr(model, 18), fmt_expr(input, 0))
         }
         Expr::Embed { model, input } => {
-            format!("embed {} on {}", fmt_expr(model, 14), fmt_expr(input, 0))
+            format!("embed {} on {}", fmt_expr(model, 18), fmt_expr(input, 0))
         }
         Expr::MakeChan(cap) => match cap {
             Some(c) => format!("chan({})", fmt_expr(c, 0)),
@@ -1523,7 +1543,7 @@ mod tests {
             // Ao lado dos `//`, pela ordem em que foram escritos; uma linha vazia não ganha espaços.
             ("// n\n/// a\n///\n/// b\n// m\nfn f() {\n}\n", "// n\n/// a\n///\n/// b\n// m\nfn f() {\n}\n"),
             // Depois das anotações: antes delas a linguagem não o aceita.
-            ("// n\n@x\n/// a\nstruct P { x: int }\n", "// n\n@x\n/// a\nstruct P {\n    x: int\n}\n"),
+            ("// n\n@model\n/// a\nstruct P { x: int }\n", "// n\n@model\n/// a\nstruct P {\n    x: int\n}\n"),
         ]);
         // E continua a recusar um `///` onde a linguagem o recusa.
         assert!(format_program("let xs = [\n/// a\n1]\n").is_err());

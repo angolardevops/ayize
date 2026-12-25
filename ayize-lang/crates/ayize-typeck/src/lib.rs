@@ -3,6 +3,7 @@
 pub mod ty;
 pub mod infer;
 pub mod check;
+mod native;
 pub mod program;
 pub mod shape;
 pub mod table;
@@ -50,12 +51,18 @@ mod tests {
         assert_eq!(check("true && false").unwrap(), Ty::Bool);
     }
 
+    /// `==` entre tipos diferentes é `false` em runtime, e por isso não é um erro.
+    #[test]
+    fn igualdade_entre_tipos_diferentes_da_bool() {
+        for src in ["\"a\" == 1", "1 != nil", "[1] == [\"a\"]", "(1, 2) == 3"] {
+            assert_eq!(check(src).unwrap(), Ty::Bool, "{src}");
+        }
+    }
+
     #[test]
     fn mismatch_soma_int_str() {
-        assert!(matches!(
-            check("1 + \"a\""),
-            Err(TypeError::Mismatch { .. })
-        ));
+        let e = format!("{:?}", check("1 + \"a\"").unwrap_err());
+        assert!(e.contains("invalid operation `+` between int and string"), "veio: {e}");
     }
 
     #[test]

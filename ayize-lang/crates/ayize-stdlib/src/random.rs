@@ -46,7 +46,7 @@ impl Rng {
 
     /// Inteiro uniforme em `[lo, hi)`.
     pub fn range(&mut self, lo: i64, hi: i64) -> i64 {
-        assert!(hi > lo, "range vazio");
+        assert!(hi > lo, "empty range");
         let span = (hi - lo) as u64;
         lo + (self.next_u64() % span) as i64
     }

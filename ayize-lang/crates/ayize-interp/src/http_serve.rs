@@ -834,7 +834,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                 for (hk, hv) in hm.borrow().iter() {
                     let hv = match hv {
                         Value::Str(t) => (**t).clone(),
-                        Value::Int(_) | Value::Float(_) | Value::Bool(_) => crate::value::display(hv),
+                        Value::Int(_) | Value::Float(_) | Value::Num(..) | Value::Bool(_) => crate::value::display(hv),
                         other => return Err(format!("response header `{hk}` must be a string, got {}", type_name(other))),
                     };
                     hs::check_response_header(hk, &hv)?;
@@ -858,6 +858,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                     for b in xs.borrow().iter() {
                         match b {
                             Value::Int(n) if (0..=255).contains(n) => out.push(*n as u8),
+                            Value::Num(ayize_parser::num::NumKind::U8, n) => out.push(*n as u8),
                             _ => return Err(format!("response bytes must be integers 0..=255, got {}", crate::value::display(b))),
                         }
                     }

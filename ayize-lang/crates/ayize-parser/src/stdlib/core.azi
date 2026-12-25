@@ -1,0 +1,354 @@
+// Os globais, os métodos dos tipos da linguagem, e os módulos de iteração, concorrência e testes.
+
+module builtins
+fn print(*values: dyn)
+fn Ok<T>(value?: T) -> Result<T, dyn>
+fn Err<E>(error?: E) -> Result<dyn, E>
+fn is_ok(r: Result<dyn, dyn>) -> bool
+fn is_err(r: Result<dyn, dyn>) -> bool
+fn unwrap_or<T, U>(r: Result<T, dyn>, default: U) -> T | U
+fn assert(condition: bool, message?: string)
+fn len(value: list<dyn> | string | bytes | tuple | map<string, dyn> | set<dyn>) -> int
+fn str(value: dyn) -> string
+fn bytes(text: string) -> list<int>
+fn from_bytes(data: bytes | list<int> | list<u8>) -> Result<string, string>
+fn close(channel: chan<dyn> | Queue)
+// `(valor, true)`, ou `(nil, false)` se o canal está fechado e vazio.
+fn recv_ok<T>(channel: chan<T>) -> (?T, bool)
+fn reflect(value: dyn) -> TypeInfo
+
+type TypeInfo
+let name: string
+let fields: list<string>
+let methods: list<string>
+let properties: list<string>
+
+type list<T>
+fn len() -> int
+fn is_empty() -> bool
+fn push(value: T)
+fn pop() -> ?T
+fn first() -> ?T
+fn last() -> ?T
+fn get(index: integer) -> ?T
+fn get<U>(index: integer, default: U) -> T | U
+fn insert(index: int, value: T)
+fn remove_at(index: int) -> T
+fn extend(other: list<T>)
+fn clear()
+fn contains(value: T) -> bool
+fn index_of(value: T) -> int
+fn count(value: T) -> int
+fn reverse() -> list<T>
+fn sort() -> list<T>
+fn sort_desc() -> list<T>
+fn sort_by<K>(key: fn(T) -> K) -> list<T>
+fn unique() -> list<T>
+fn slice(start: int, end: int) -> list<T>
+fn take(n: int) -> list<T>
+fn drop(n: int) -> list<T>
+fn map<U>(f: fn(T) -> U) -> list<U>
+fn filter(f: fn(T) -> bool) -> list<T>
+fn reduce<A>(f: fn(A, T) -> A, init: A) -> A
+fn find(f: fn(T) -> bool) -> ?T
+fn position(f: fn(T) -> bool) -> int
+// Sem função, a lista é ela própria de booleanos.
+fn any(f?: fn(T) -> bool) -> bool
+fn all(f?: fn(T) -> bool) -> bool
+// Um elemento, ou resultado de `f`, que não seja uma lista entra tal como está.
+fn flatten() -> list<dyn>
+fn flat_map<U>(f: fn(T) -> list<U>) -> list<U>
+fn flat_map(f: fn(T) -> dyn) -> list<dyn>
+fn zip<U>(other: list<U>) -> list<(T, U)>
+fn enumerate() -> list<(int, T)>
+fn join(separator: string) -> string
+fn sum() -> T
+fn min() -> ?T
+fn max() -> ?T
+fn mean() -> ?float
+
+type set<T>
+fn len() -> int
+fn is_empty() -> bool
+fn add(value: T) -> bool
+fn remove(value: T) -> bool
+fn contains(value: T) -> bool
+fn clear()
+fn to_list() -> list<T>
+fn union(other: set<T>) -> set<T>
+fn inter(other: set<T>) -> set<T>
+fn diff(other: set<T>) -> set<T>
+
+type map<K, V>
+fn len() -> int
+fn is_empty() -> bool
+fn keys() -> list<string>
+fn values() -> list<V>
+fn entries() -> list<(string, V)>
+fn contains(key: string) -> bool
+fn get(key: string) -> ?V
+fn get<U>(key: string, default: U) -> V | U
+fn remove(key: string) -> ?V
+fn merge(other: map<string, V>)
+
+type string
+fn len() -> int
+fn is_empty() -> bool
+fn bytes() -> list<int>
+fn to_bytes() -> bytes
+fn chars() -> list<string>
+fn lines() -> list<string>
+fn upper() -> string
+fn lower() -> string
+fn capitalize() -> string
+fn trim() -> string
+fn trim_start() -> string
+fn trim_end() -> string
+fn reverse() -> string
+fn contains(text: string) -> bool
+fn starts_with(prefix: string) -> bool
+fn ends_with(suffix: string) -> bool
+fn index_of(text: string) -> int
+fn rfind(text: string) -> int
+fn count(text: string) -> int
+fn replace(from: string, to: string) -> string
+fn split(separator: string) -> list<string>
+fn slice(start: int, end: int) -> string
+fn repeat(n: int) -> string
+fn pad_start(width: int, fill?: string) -> string
+fn pad_end(width: int, fill?: string) -> string
+fn to_int() -> Result<int, string>
+fn to_float() -> Result<float, string>
+
+type tuple
+fn len() -> int
+
+type Result<T, E>
+fn is_ok() -> bool
+fn is_err() -> bool
+fn unwrap_or<U>(default: U) -> T | U
+
+type bytes
+fn len() -> int
+fn is_empty() -> bool
+fn slice(start: int, end: int) -> bytes
+fn copy() -> bytes
+// `int`: um só byte, de 0 a 255.
+fn contains(needle: bytes | int) -> bool
+fn index_of(needle: bytes | int) -> int
+fn starts_with(prefix: bytes | int) -> bool
+fn ends_with(suffix: bytes | int) -> bool
+fn to_str() -> Result<string, string>
+fn to_list() -> list<int>
+fn hex() -> string
+fn base64() -> string
+
+module bytes
+fn from(data: bytes | string | list<int>) -> bytes
+fn read(path: string) -> Result<bytes, string>
+fn builder() -> BytesBuilder
+
+type BytesBuilder
+fn push(byte: int)
+fn extend(data: bytes | string | list<int>)
+fn len() -> int
+fn build() -> bytes
+
+module deque
+named fn new(items?: list<dyn> | tuple | set<dyn> | Deque, *, maxlen?: ?int) -> Deque
+
+type Deque
+// `push_*` devolve o elemento que saiu por causa de `maxlen`, ou nil.
+fn push_back(value: dyn) -> dyn
+fn push_front(value: dyn) -> dyn
+fn pop_back() -> dyn
+fn pop_front() -> dyn
+fn front() -> dyn
+fn back() -> dyn
+fn get(index: int) -> dyn
+fn extend(items: list<dyn> | tuple | set<dyn> | Deque)
+fn rotate(n?: int)
+fn clear()
+fn contains(value: dyn) -> bool
+fn len() -> int
+fn is_empty() -> bool
+fn maxlen() -> ?int
+fn to_list() -> list<dyn>
+
+module heap
+fn min(key?: ?fn(dyn) -> dyn) -> Heap
+fn max(key?: ?fn(dyn) -> dyn) -> Heap
+
+type Heap
+fn push(value: dyn, priority?: dyn)
+fn pop() -> dyn
+fn pop_with_priority() -> ?(dyn, dyn)
+fn peek() -> dyn
+fn peek_priority() -> dyn
+fn len() -> int
+fn is_empty() -> bool
+fn clear()
+fn contains(value: dyn) -> bool
+fn to_list() -> list<dyn>
+
+module queue
+fn new() -> Queue
+
+type Queue
+fn push(value: dyn, priority?: int) -> Result<(), string>
+// Espera por um elemento; nil se a fila está fechada e vazia.
+fn pop() -> dyn
+fn try_pop() -> dyn
+fn peek() -> dyn
+fn len() -> int
+fn close()
+fn is_closed() -> bool
+
+module collections
+fn counter(items: list<dyn>) -> map<string, int>
+fn most_common(items: list<dyn>, n?: int) -> list<(string, int)>
+
+module iter
+fn from<T>(items: list<T> | set<T>) -> Iter<T>
+fn from(items: string | map<string, dyn>) -> Iter<string>
+fn from(items: bytes) -> Iter<int>
+fn from(items: tuple | Deque | Iter<dyn>) -> Iter<dyn>
+fn count(start?: int, step?: int) -> Iter<int>
+fn range(end: int) -> Iter<int>
+fn range(start: int, end: int, step?: int) -> Iter<int>
+fn repeat<T>(value: T, times?: int) -> Iter<T>
+
+type Iter<T>
+fn map<U>(f: fn(T) -> U) -> Iter<U>
+fn filter(f: fn(T) -> bool) -> Iter<T>
+fn take(n: int) -> Iter<T>
+fn skip(n: int) -> Iter<T>
+fn take_while(f: fn(T) -> bool) -> Iter<T>
+fn enumerate() -> Iter<(int, T)>
+fn zip(other: list<dyn> | tuple | set<dyn> | map<string, dyn> | string | bytes | Deque | Iter<dyn>) -> Iter<(T, dyn)>
+fn chain(other: list<dyn> | tuple | set<dyn> | map<string, dyn> | string | bytes | Deque | Iter<dyn>) -> Iter<dyn>
+fn next() -> ?T
+fn first() -> ?T
+fn collect() -> list<T>
+fn to_list() -> list<T>
+fn count() -> int
+fn reduce<A>(f: fn(A, T) -> A, init?: A) -> A
+fn find(f: fn(T) -> bool) -> ?T
+fn any(f: fn(T) -> bool) -> bool
+fn all(f: fn(T) -> bool) -> bool
+
+module func
+fn compose(*functions: function) -> function
+// O que se fixa pode ter nome: `func.partial(f, a, k: v)`.
+named fn partial(f: function, *args: dyn) -> function
+
+module error
+fn new(message: string) -> Error
+fn wrap(message: string, cause: Error) -> Error
+
+type Error
+fn message() -> string
+fn chain() -> list<string>
+fn root() -> Error
+fn is(message: string) -> bool
+fn cause() -> ?Error
+fn to_string() -> string
+
+module task
+// Se `f` já devolve um `Result`, é esse que se recebe, e não um dentro do outro.
+fn guard(f: fn() -> dyn) -> Result<dyn, dyn>
+named fn scope(f: fn(Scope) -> dyn, *, timeout?: float) -> Result<dyn, dyn>
+
+type Scope
+fn spawn(f: function, *args: dyn) -> Task
+
+type Task
+// `Result` numa tarefa de `spawn f(x)`; o próprio valor numa de `spawn go` ou `parallel.go`.
+fn wait() -> dyn
+fn done() -> bool
+fn cancel()
+
+module context
+fn background() -> Context
+fn with_timeout(seconds: float) -> Context
+fn with_signal(*signals: string) -> Context
+fn with_signal(signals: list<string>) -> Context
+
+type Context
+fn cancel()
+fn is_done() -> bool
+fn err() -> ?string
+fn done() -> chan<dyn>
+
+module parallel
+fn map<T, U>(items: list<T>, f: fn(T) -> U) -> list<U>
+fn go(f: fn() -> dyn) -> Task
+
+module retry
+// Repete enquanto `f` devolver `Err`; o último é o que se recebe.
+fn run<T>(attempts: int, base_ms: int, f: fn() -> T) -> T
+
+module random
+fn Rng(seed: int) -> Rng
+
+type Rng
+fn next_u64() -> int
+fn next_f64() -> float
+fn uniform(low: float, high: float) -> float
+fn normal(mean: float, std: float) -> float
+fn range(low: int, high: int) -> int
+fn shuffle(items: list<dyn>)
+fn choice<T>(items: list<T>) -> ?T
+
+module test
+fn describe(name: string, f: fn() -> dyn)
+fn it(name: string, f: fn() -> dyn)
+fn before_each(f: fn() -> dyn)
+fn after_each(f: fn() -> dyn)
+fn expect(value: dyn) -> Expectation
+// O corpo de um teste saltado não corre.
+fn skip(name: string, f?: dyn)
+fn todo(name: string, f?: dyn)
+
+type Expectation
+fn not() -> Expectation
+fn to_equal(expected: dyn) -> bool
+fn to_be(expected: dyn) -> bool
+fn to_be_truthy() -> bool
+fn to_be_falsy() -> bool
+fn to_be_nil() -> bool
+fn to_be_greater_than(n: number) -> bool
+fn to_be_less_than(n: number) -> bool
+fn to_be_between(low: number, high: number) -> bool
+fn to_contain(item: dyn) -> bool
+fn to_start_with(prefix: string) -> bool
+fn to_end_with(suffix: string) -> bool
+fn to_have_length(n: int) -> bool
+fn to_be_empty() -> bool
+fn to_be_one_of(options: list<dyn>) -> bool
+fn to_match(text: string) -> bool
+fn to_be_ok() -> bool
+fn to_be_err() -> bool
+
+module fuzz
+// `generator` é um `Gen`, ou uma função que recebe a semente.
+named fn run(generator: Gen | fn(int) -> dyn, property: fn(dyn) -> dyn, runs?: int, seed?: int, *, name?: string) -> bool
+named fn int(min?: int, max?: int) -> Gen
+named fn float(min?: float, max?: float) -> Gen
+fn bool() -> Gen
+named fn str(min_len?: int, max_len?: int) -> Gen
+fn list(element: Gen | fn(int) -> dyn, min_len?: int, max_len?: int) -> Gen
+fn one_of(choices: list<dyn>) -> Gen
+fn tuple2(first: Gen | fn(int) -> dyn, second: Gen | fn(int) -> dyn) -> Gen
+
+type Gen
+fn generate(seed?: int) -> dyn
+
+module e2e
+named fn shell(command: string, *, env?: map<string, dyn>, timeout_ms?: int) -> ShellResult
+named fn spawn(command: string, *, env?: map<string, dyn>) -> ProcessHandle
+fn it(name: string, f: fn() -> dyn)
+
+type ProcessHandle
+fn wait() -> ShellResult
+fn kill()
