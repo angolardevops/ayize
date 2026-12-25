@@ -22,6 +22,7 @@ mod pprof;
 pub mod profile;
 pub mod queue;
 mod ready;
+pub mod sources;
 pub mod sched;
 pub(crate) mod stats;
 pub mod trace;
@@ -836,8 +837,13 @@ pub(crate) fn define_program_into(
 /// o pacote em `ayize_modules/`.
 fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
     let sibling = base.join(format!("{name}.az"));
-    if sibling.is_file() {
+    if sources::is_file(&sibling) {
         return Some(sibling);
+    }
+    // Um executável do `ayize build` só importa o que traz: nem o ambiente nem a pasta actual de quem o
+    // corre lhe mudam os módulos.
+    if sources::mounted() {
+        return sources::dependency(name);
     }
     // Dependências git/path resolvidas pelo `ayize` (lockfile → cache): a CLI
     // exporta `AYIZE_MODULE_PATH` com entradas `nome=caminho` (uma por linha)
@@ -953,7 +959,7 @@ fn read_user_module(
             Code::E0426.as_str()
         )
     })?;
-    let canon = path.canonicalize().map_err(|_| {
+    let canon = sources::canonicalize(&path).map_err(|_| {
         format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
             path.display()
         )
@@ -961,7 +967,7 @@ fn read_user_module(
     if !visited.insert(canon.clone()) {
         return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
     }
-    let src = std::fs::read_to_string(&canon)
+    let src = sources::read(&canon)
         .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
     let prog = parse_src(&src)?;
     Ok((canon, prog))
@@ -1022,7 +1028,7 @@ pub fn try_run_diag(src: &str) -> Result<Value, RunError> {
 
 /// Como `try_run_file`, mas com o erro ESTRUTURADO (`RunError`).
 pub fn try_run_file_diag(path: &Path) -> Result<Value, RunError> {
-    let src = std::fs::read_to_string(path).map_err(|e| RunError {
+    let src = sources::read(path).map_err(|e| RunError {
         code: "E0536".to_string(),
         msg: format!("could not read '{}': {e}", path.display()),
         span: (0, 0),

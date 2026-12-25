@@ -63,6 +63,7 @@ ayize-lang/
 │           ├── index.html  docs da linguagem (ayize serve doc): uma <section class="page"> por página
 │           ├── dev.html    internals Rust (ayize serve dev)
 │           └── doc.css, doc.js  estilo e navegação, comuns às duas ({{VERSION}} é preenchido ao servir)
+├── tools/release/          runtimes do `build --target`: construir, assinar e provar em cada alvo (AEP-0034)
 ├── conformance/           *.az + *.out — fonte de verdade dos testes
 └── tools/vscode-extension/ extensão VSCode/Antigravity (VSIX)
 ```

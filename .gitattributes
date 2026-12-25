@@ -1,0 +1,6 @@
+# Byte a byte em todas as plataformas. Em Windows, o git trocava as mudanças de linha: a conformance compara
+# o stdout exacto (há casos com `\r\n` de propósito), e o mesmo programa tem de dar o mesmo executável.
+*.az -text
+*.out -text
+*.err -text
+*.sh text eol=lf
