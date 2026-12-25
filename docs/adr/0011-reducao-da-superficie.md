@@ -57,7 +57,7 @@ O dono do projecto aceitou **a fusão do `finetune` no `train`**, e só ela:
 - `finetune` funciona durante um ciclo, com aviso de deprecação, e `ayize fix` reescreve-o;
 - não volta a ser proposto como construto com semântica própria.
 
-A especificação está no [AEP-0053](../aep/AEP-0053.md) (*Draft*), que fixa a semântica de cada chave e
+A especificação está no [AEP-0053](../aep/AEP-0053.md) (aceite a 2026-12-25), que fixa a semântica de cada chave e
 o código do aviso: o `W0023` indicado acima já é usado por `[workspace]` no `Ayize.toml`.
 
 Continuam **propostos**: o resto do S3 (`embed` e o despacho do `infer`), S1, S2, S4 e S5.
