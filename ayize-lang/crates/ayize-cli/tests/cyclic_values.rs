@@ -19,7 +19,7 @@ fn dados_ciclicos_dao_um_erro() {
     let cases = [
         ("json", "import json", "let m = {\"a\": 1}\n m[\"eu\"] = [m]\n print(json.to_string(m))", "[E0535]"),
         ("yaml", "import yaml", "let m = {\"a\": 1}\n m[\"eu\"] = m\n print(yaml.to_string(m))", "[E0535]"),
-        ("queue", "import queue", "let a = [1]\n a.push({\"x\": a})\n let q = queue.new()\n q <- a", "E0571"),
+        ("queue", "import queue", "let a: list<dyn> = [1]\n a.push({\"x\": a})\n let q = queue.new()\n q <- a", "E0571"),
         ("fundo", "import json", "let mut a = []\n for _i in 0..5000 { a = [a] }\n print(json.to_string(a))", "deeper than 256"),
     ];
     for (tag, import, body, want) in cases {
