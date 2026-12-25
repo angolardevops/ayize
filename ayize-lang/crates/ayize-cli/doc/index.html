@@ -5640,7 +5640,8 @@ fn main() {
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>math.sqrt / exp / ln / log10 / log2 / log(x, base) / pow(x, y) / cbrt</code></td><td>raiz, exponencial, logaritmos, potência</td></tr>
   <tr><td><code>math.sin / cos / tan / asin / acos / atan / atan2(y, x)</code></td><td>trigonometria</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos; o <code>round</code> leva a metade para longe de zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 a 22) casas decimais, com a mesma regra, sobre o valor exacto do <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude e limites</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>máximo divisor comum / mínimo múltiplo comum</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constantes (float)</td></tr>
@@ -5652,7 +5653,9 @@ fn main() {
     print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (ou usa o operador **)
     print(math.clamp(15, 0, 10))        // =&gt; 10.0
     print(math.gcd(12, 18))             // =&gt; 6
+    print(math.round(3.14159, 2))       // =&gt; 3.14
 }</code></pre>
+<p>Um argumento a mais ou a menos é erro <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> não ignora o <code>9</code>.</p>
 </section>
 
 <section class="page" id="random">

@@ -43,7 +43,7 @@ ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
 ## Núcleo & sistema
 
 ### `math`
-Funções numéricas escalares (aceitam `int` ou `float`).
+Funções numéricas escalares (aceitam `int` ou `float`). Um argumento a mais ou a menos é erro E0533.
 
 | Função | Descrição |
 |---|---|
@@ -54,7 +54,7 @@ Funções numéricas escalares (aceitam `int` ou `float`).
 | `math.sin/cos/tan(x: number) -> float` | trigonometria |
 | `math.floor(x: number) -> int` | arredonda para baixo |
 | `math.ceil(x: number) -> int` | arredonda para cima |
-| `math.round(x: number) -> int` | arredonda ao mais próximo |
+| `math.round(x: number) -> int` · `math.round(x: number, digits: int) -> float` | arredonda ao mais próximo, a metade para longe de zero (`2.5 → 3`); com `digits` (0 a 22), a essas casas decimais, sobre o valor exacto do `float` (`math.round(2.675, 2)` dá `2.67`, porque `2.675` é `2.67499…`) |
 | `math.abs(x: number) -> number` | valor absoluto (preserva int/float) |
 | `math.pow(x: number, y: number) -> float` | `x^y` |
 | `math.min(a, b)` / `math.max(a, b)` | menor / maior (tipo preservado) |
