@@ -2000,9 +2000,6 @@ impl Scheduler {
             g.candidates.insert(me);
             g.returning.insert(me);
         }
-        // A tarefa não corre enquanto espera pela vez: o seu estado sai da thread (ver
-        // `park`) e volta quando a retoma.
-        let saved = crate::task_ctx::take();
         let out = loop {
             if g.shutdown {
                 break ExternalWaitOutcome::Shutdown;
@@ -2019,7 +2016,6 @@ impl Scheduler {
         };
         g.returning.remove(&me);
         drop(g);
-        drop(crate::task_ctx::install(saved));
         crate::profile::resume();
         crate::trace::run(me);
         out
@@ -2027,16 +2023,9 @@ impl Scheduler {
 
     /// Espera até a tarefa `me` voltar a ter o token (ou haver `shutdown`).
     ///
-    /// Enquanto espera, o seu estado de avaliador (`TaskCtx`) sai da thread e volta no
-    /// fim (AEP-0029 F1): é a troca de contexto que as green threads (F2) vão fazer, já
-    /// exercitada em cada passagem do token. Sobre OS-threads a tarefa volta à mesma
-    /// thread, por isso o resultado é o mesmo; o ganho é provar desde já que nenhum
-    /// `borrow` desse estado atravessa uma passagem do token (`task_ctx::take`).
-    ///
     /// No backend `green`, uma corrotina não dorme na OS-thread: suspende-se e volta ao
     /// seu driver, que retoma logo quem tem o token.
     fn park<'a>(&'a self, g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
-        // O `Yielder` lê-se ANTES de o estado sair da thread (viaja nele).
         let yielder = crate::task_ctx::yielder();
         crate::profile::flush();
         if crate::trace::on() {
@@ -2058,8 +2047,6 @@ impl Scheduler {
     /// suspensão, e o `park` com os dois ramos inlinados tinha ~1 KiB (AEP-0029).
     #[inline(never)]
     fn park_green<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize, yielder: usize) -> MutexGuard<'a, Sched> {
-        let mut saved = crate::task_ctx::TaskState::default();
-        crate::task_ctx::take_into(&mut saved);
         while !g.holds(me) && !g.shutdown {
             // O driver devolve esta corrotina a `parked` depois de ela se suspender,
             // e retoma-a (ele ou outro) quando `current == me`.
@@ -2072,11 +2059,6 @@ impl Scheduler {
             // este driver precisa de um.
             self.wake_drivers(&mut g, 0);
         }
-        // O estado que a thread tinha enquanto a tarefa esperou é o de outra tarefa que
-        // já se suspendeu ou terminou, ou o de uma tarefa nova: descartá-lo é largar
-        // valores vazios.
-        crate::task_ctx::install_from(&mut saved);
-        drop(saved);
         g
     }
 
@@ -2085,14 +2067,10 @@ impl Scheduler {
     /// stack das corrotinas.
     #[inline(never)]
     fn park_thread<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
-        let saved = crate::task_ctx::take();
         let cv = g.cv_of(me);
         while !g.holds(me) && !g.shutdown {
             g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
-        // O estado que a thread tinha enquanto a tarefa esperou é o de uma tarefa nova
-        // (nada corre nesta thread entretanto): descartá-lo é largar valores vazios.
-        drop(crate::task_ctx::install(saved));
         g
     }
 

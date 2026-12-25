@@ -70,8 +70,8 @@ fn clear_exec() {
 }
 
 /// O `ExecCtx` da tarefa corrente, SEM segurar o `borrow` (é um `Rc`): quem o usa pode
-/// fazer uma operação que passa o token. Antes, `with_ctx` corria a operação de canal
-/// DENTRO do `borrow`, e o `task_ctx::take` do escalonador não podia guardar o estado.
+/// fazer uma operação que passa o token. A operação não pode correr dentro
+/// de `task_ctx::with` (ver a regra lá).
 fn current_exec() -> Option<Rc<ExecCtx>> {
     task_ctx::with(|t| t.exec.borrow().clone())
 }

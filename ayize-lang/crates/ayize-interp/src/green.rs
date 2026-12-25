@@ -25,6 +25,7 @@
 //! ([`run_main`]), e as stacks. A justificação está em cada um.
 
 use crate::sched::{Ctx, Sched, Scheduler};
+use crate::task_ctx::TaskCtx;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -49,7 +50,7 @@ type TaskCoroutine = Coroutine<(), (), usize, TaskStack>;
 ///   os valores entram como `OwnedValue`), por isso nenhuma outra thread lhes toca, nem
 ///   em paralelo com uma chamada bloqueante que corra fora do token;
 /// - **thread-locals:** o estado do avaliador que pertence à tarefa viaja com ela no
-///   `TaskState` (`task_ctx::take`/`install`). O acesso ao `TaskCtx` não é cacheado entre
+///   `TaskCtx` dela, que está na sua stack (`task_ctx::enter`). O acesso ao `TaskCtx` não é cacheado entre
 ///   uma suspensão e a retoma (ver `task_ctx::with`). Os restantes thread-locals do
 ///   workspace estão no `THREAD_LOCAL_ALLOWLIST`, com a prova de que nenhuma suspensão
 ///   acontece dentro do seu escopo.
@@ -310,29 +311,27 @@ pub(crate) fn new_task(
     f: Box<dyn FnOnce(Ctx) + Send>,
 ) -> SendCoroutine {
     let co = Coroutine::with_stack(stack, move |yielder: &Yielder<(), ()>, ()| {
-        // A thread do driver tem o estado de uma tarefa nova; a partir daqui é desta.
-        crate::task_ctx::set_yielder(yielder as *const Yielder<(), ()> as usize);
-        {
+        let state = TaskCtx::new();
+        crate::task_ctx::enter(&state, || {
+            crate::task_ctx::set_yielder(yielder as *const Yielder<(), ()> as usize);
             let _fin = crate::sched::FinishGuard::new(sched.clone(), id);
             f(Ctx { sched, id });
-        }
-        let depth = crate::task_ctx::with(|t| t.max_call_depth.get());
-        // O estado da tarefa larga-se aqui, na stack dela, e não no driver.
-        drop(crate::task_ctx::take());
-        depth
+        });
+        state.max_call_depth.get()
     });
     SendCoroutine(co)
 }
 
-/// Suspende a corrotina corrente (o seu `Yielder` é `y`, lido com
-/// `task_ctx::yielder` ANTES de o estado da tarefa sair da thread): volta ao driver que a
+/// Suspende a corrotina corrente (o seu `Yielder` é `y`, de `task_ctx::yielder`): volta ao driver que a
 /// retomou. Devolve quando um driver a retomar, talvez outro, noutra OS-thread.
 pub(crate) fn suspend(y: usize) {
     // SAFETY: `y` foi posto em `new_task` a partir do `&Yielder` que a corosensei dá à
     // corrotina, válido durante toda a vida dela; e só a própria corrotina o lê, de dentro
     // da sua stack, enquanto corre.
     let yielder = unsafe { &*(y as *const Yielder<(), ()>) };
+    let state = crate::task_ctx::leave();
     yielder.suspend(());
+    crate::task_ctx::resume(state);
 }
 
 /// Garante que há um driver para retomar a corrotina que acabou de receber o token,
@@ -431,9 +430,6 @@ fn resume(sched: &Scheduler, id: usize, mut co: SendCoroutine) {
             drop(excess);
         }
         Err(_) => {
-            // A corrotina terminou em pânico: o estado dela ficou na thread do
-            // driver; larga-o para o driver continuar limpo.
-            drop(crate::task_ctx::take());
             drop(co);
             if id == 0 {
                 sched.lock().green.main_cv.notify_one(); // ver `run_main`
@@ -457,16 +453,19 @@ where
     // A mesma stack que `main` tem no backend `threads`.
     let stack = TaskStack::new(crate::eval::EVAL_STACK).map_err(|e| refused(&e, "no virtual memory for its stack: "))?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    // O estado que esta thread já tinha vai com `main`, e volta no fim.
-    let state = crate::task_ctx::take();
+    // `main` continua com o estado que esta thread já tinha.
+    let state = crate::task_ctx::with(std::ptr::from_ref::<TaskCtx>);
     let s = sched.clone();
     let body = move |yielder: &Yielder<(), ()>, ()| {
-        drop(crate::task_ctx::install(state));
-        crate::task_ctx::set_yielder(yielder as *const Yielder<(), ()> as usize);
-        let ctx = Ctx { sched: s.clone(), id: 0 };
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main(ctx)));
-        crate::task_ctx::set_yielder(0);
-        let _ = tx.send((r, crate::task_ctx::take()));
+        // SAFETY: o estado é o de quem chama, que está parado até receber o resultado.
+        let r = crate::task_ctx::enter(unsafe { &*state }, || {
+            crate::task_ctx::set_yielder(yielder as *const Yielder<(), ()> as usize);
+            let ctx = Ctx { sched: s.clone(), id: 0 };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main(ctx)));
+            crate::task_ctx::set_yielder(0);
+            r
+        });
+        let _ = tx.send(r);
         s.lock().green.main_cv.notify_one(); // sob o mutex: quem espera não o perde
         usize::MAX // esta stack é maior do que as das tarefas: não vai para o pool
     };
@@ -487,7 +486,7 @@ where
         drop(unstarted);
         return Err(refused(&e, "no thread for its driver: "));
     }
-    let (r, state) = loop {
+    let r = loop {
         match rx.try_recv() {
             Ok(done) => break done,
             Err(TryRecvError::Empty) => {}
@@ -508,7 +507,6 @@ where
         g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
     };
     drop(g);
-    drop(crate::task_ctx::install(state));
     r.map_err(|p| std::panic::resume_unwind(p))
 }
 
