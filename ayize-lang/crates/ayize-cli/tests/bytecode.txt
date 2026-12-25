@@ -416,12 +416,13 @@ nil
 exit 0
 
 === case ===
-for x in [1, 2, 3].iter().map(fn(x) => x * x) { print(x) }
+let xs: dyn = [1, 2, 3]
+for x in xs.iter().map(fn(x) => x * x) { print(x) }
 --- output ---
 Traceback (most recent call last):
-  File "<case>", line 34, in body
-    for x in [1, 2, 3].iter().map(fn(x) => x * x) { print(x) }
-    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<case>", line 35, in body
+    for x in xs.iter().map(fn(x) => x * x) { print(x) }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0542] list has no method `iter`
   hint: available list methods: len, push, pop, map, filter, find, sort, contains, join
 exit 1
@@ -1164,12 +1165,13 @@ nil
 exit 0
 
 === case ===
-print([3, 1, 2].sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))
+let xs: dyn = [3, 1, 2]
+print(xs.sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))
 --- output ---
 Traceback (most recent call last):
-  File "<case>", line 34, in body
-    print([3, 1, 2].sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))
-    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<case>", line 35, in body
+    print(xs.sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0581] `<lambda>` expects 2 argument(s), got 1 (missing: b)
 exit 1
 

@@ -8,6 +8,7 @@ pub mod cover;
 pub mod name;
 pub mod num;
 pub mod pattern;
+pub mod stdlib;
 pub mod similar;
 pub mod train;
 mod expr;

@@ -45,7 +45,7 @@ impl Parser {
     /// Como `parse_function`, mas com o doc-comment já recolhido pelo chamador.
     /// `<T, U: Show + Eq>` opcional depois do nome de uma declaração. Vazio se não houver
     /// `<`. Nomes repetidos são erro (dois `T` na mesma lista seriam ambíguos).
-    fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, ParseError> {
+    pub(crate) fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, ParseError> {
         let mut out: Vec<TypeParam> = Vec::new();
         if !self.eat(&Token::Lt) {
             return Ok(out);
