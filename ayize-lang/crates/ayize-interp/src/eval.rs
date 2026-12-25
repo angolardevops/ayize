@@ -2160,6 +2160,12 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         {
             crate::modules::tensor_scalar_binop(op, &l, &r).map_err(|m| rt(Code::E0510, m))
         }
+        // Uma `Column` ou um `Frame` não têm igualdade estrutural: `==` daria sempre `false`, e um
+        // `if` ou um `filter` seguiria em frente com a resposta errada.
+        (l, r) if matches!(op, BinOp::Eq | BinOp::Ne) && table_eq_hint(l, r).is_some() => Err(rt(
+            Code::E0510,
+            format!("`{}` does not compare tables{}", op_sym(op), table_eq_hint(l, r).unwrap_or_default()),
+        )),
         // `==`/`!=` estruturais para QUALQUER par (listas, tuplos, mapas, nil, tipos
         // mistos) — usa a igualdade do `Value`. Tipos diferentes ⇒ `!=` (não erro).
         _ if matches!(op, BinOp::Eq | BinOp::Ne) => {
@@ -2175,6 +2181,18 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
             ),
         )),
     }
+}
+
+/// A sugestão para um `==` com uma `Column`, um `Frame` ou um `Lazy`; `None` se nenhum lado o é. Um
+/// `Frame` compara-se com `nil` (o `gather` devolve-o fora da raiz).
+fn table_eq_hint(l: &Value, r: &Value) -> Option<&'static str> {
+    let is = |v: &Value, t: &str| matches!(v, Value::Object { type_name, .. } if type_name.as_str() == t);
+    if is(l, "Column") || is(r, "Column") {
+        return Some("\n  hint: use .eq(…) or .ne(…) for a column of booleans, .isnull() to test for nil");
+    }
+    let frame = |v: &Value| is(v, "Frame") || is(v, "Lazy");
+    ((frame(l) || frame(r)) && !matches!((l, r), (Value::Nil, _) | (_, Value::Nil)))
+        .then_some("\n  hint: compare their rows: a.to_rows() == b.to_rows()")
 }
 
 fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {

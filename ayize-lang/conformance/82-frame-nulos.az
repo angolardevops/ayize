@@ -1,0 +1,36 @@
+// A regra dos valores em falta: contas e comparações propagam o nulo, o filter só guarda as linhas
+// `true`, e fillna mantém o esquema coerente com as células. Eager e Lazy dão o mesmo.
+import data
+
+fn main() {
+    let df = data.from_csv("loja,qtd\nA,3\nB,\nC,5\n")
+    let q = df.col("qtd")
+
+    print(q.gt(3).to_list())
+    print(q.gt(3).not().to_list())
+    print(q.ne(3).to_list())
+    print(q.eq(q).to_list())
+    print(q.mul(2).to_list())
+
+    // Uma linha com nulo não passa num filtro nem na sua negação.
+    print(df.filter(q.gt(3)).col("loja").to_list())
+    print(df.filter(q.gt(3).not()).col("loja").to_list())
+    print(df.filter(q.isnull()).col("loja").to_list())
+    print(df.lazy().filter("qtd", "ne", 3).collect().col("loja").to_list())
+
+    // fillna por coluna: um float promove uma coluna int, e o esquema acompanha.
+    print(q.fillna(0).to_list())
+    print(df.with_column("qtd", q.fillna(0.5)).schema())
+    print(df.fillna(0).to_rows())
+
+    // desc por nome, no Frame e no Lazy (era ignorado).
+    print(df.sort("qtd", desc: true).col("qtd").to_list())
+    print(df.lazy().sort("qtd", desc: true).collect().col("qtd").to_list())
+
+    // cast: estrito por omissão; o nulo só com strict: false.
+    print(data.column(["1", "x"]).cast("int", strict: false).to_list())
+
+    // Um Frame compara-se com nil, e as linhas comparam-se por conteúdo.
+    print(df != nil)
+    print(df.to_rows() == df.head(3).to_rows())
+}

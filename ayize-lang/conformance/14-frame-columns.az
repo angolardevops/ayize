@@ -11,7 +11,7 @@ fn main() {
     print(raw.schema())
 
     // Limpeza encadeada: "$1,234" → 1234.0 ("n/a" → null, sem derrubar o pipeline).
-    let price = raw.col("price").str_replace("$", "").str_replace(",", "").cast("float")
+    let price = raw.col("price").str_replace("$", "").str_replace(",", "").cast("float", strict: false)
     let df = raw.with_column("price", price)
     print(df.col("price").to_list())
 
