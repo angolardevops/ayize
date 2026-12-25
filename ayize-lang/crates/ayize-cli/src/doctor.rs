@@ -247,6 +247,22 @@ fn short(p: &Path) -> String {
     p.display().to_string()
 }
 
+/// Os alvos do `ayize build --target` instalados. Um que não passa na verificação não faz falhar o
+/// `doctor`: não impede nada nesta máquina.
+fn check_targets() -> Vec<Check> {
+    let mut v = Vec::new();
+    for t in ayize_target::build_targets() {
+        match crate::pkg::toolchain::installed(t) {
+            None => {}
+            Some(Ok(version)) => v.push(Check::ok(format!("target {}: runtime for ayize {version}, verified", t.name()))),
+            Some(Err(e)) => {
+                v.push(Check::warn(format!("target {}: {e}", t.name()), format!("ayize toolchain add {}", t.name())));
+            }
+        }
+    }
+    v
+}
+
 pub fn checks() -> Vec<Check> {
     let mut v = Vec::new();
     v.push(Check::ok(format!(
@@ -263,6 +279,7 @@ pub fn checks() -> Vec<Check> {
         }
     )));
     v.extend(check_native());
+    v.extend(check_targets());
     v.push(check_linker());
     v.push(check_git());
     v.extend(check_self_contained());

@@ -67,6 +67,29 @@ Isto instala o binário `ayize`. Confirma com `ayize --help`.
 > **Reinstalar:** usa sempre `--force`. Sem ele, o `cargo install` considera o pacote "já
 > instalado" enquanto a versão não mudar e **mantém o binário antigo** (mesmo com código novo).
 
+## Construir para outras plataformas
+
+O `ayize build --target` gera, a partir de qualquer máquina, um executável que corre no alvo sem instalar
+mais nada:
+
+```console
+$ ayize toolchain add linux-arm64
+$ ayize build --target linux-arm64     # → build/linux-arm64/<nome>
+```
+
+> **Ainda não há runtimes publicados:** até à primeira release que os traga, o `toolchain add` dá erro.
+
+| Alvo | Plataforma | Tier | A CI gera e corre |
+|---|---|---|---|
+| `linux-x64` | Linux x86-64, estático (musl) | 1 | [![linux-x64](https://github.com/angolardevops/ayize/actions/workflows/target-linux-x64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-linux-x64.yml) |
+| `linux-arm64` | Linux arm64, estático (musl) | 1 | [![linux-arm64](https://github.com/angolardevops/ayize/actions/workflows/target-linux-arm64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-linux-arm64.yml) |
+| `macos-arm64` | macOS Apple Silicon | 1 | [![macos-arm64](https://github.com/angolardevops/ayize/actions/workflows/target-macos-arm64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-macos-arm64.yml) |
+| `macos-x64` | macOS Intel | 2 | [![macos-x64](https://github.com/angolardevops/ayize/actions/workflows/target-macos-x64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-macos-x64.yml) |
+| `windows-x64` | Windows x86-64 | 2 | [![windows-x64](https://github.com/angolardevops/ayize/actions/workflows/target-windows-x64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-windows-x64.yml) |
+
+O distintivo é a prova: só fica verde se a CI gerar a conformance para esse alvo e a **correr nele**, com o
+mesmo stdout. Tier 1 gera-se em cada um dos três hosts Tier 1; Tier 2, só em Linux. Se não estiver verde, conta com esse alvo como não suportado. Detalhes em [docs/CLI.md](docs/CLI.md#build).
+
 ## Primeiro projecto
 
 ```console
@@ -95,7 +118,8 @@ como o `cargo` usa o `Cargo.toml`.
 | `ayize test [ficheiro\|pasta]` | corre os testes de `src/` e `tests/` (sem a `main()`); exit ≠ 0 em falha |
 | `ayize bench [ficheiro]` | corre as funções `fn bench_*()` e mede `ns/iter` |
 | `ayize bench train` | benchmark de treino de referência: tokens/s, MFU, memória e J/token em JSON; presets `tiny`, `small` e `gpt2-124m` ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)) |
-| `ayize build` | constrói um executável self-contained em `./build/<nome>` |
+| `ayize build` | constrói um executável self-contained em `./build/<nome>`; com `--target <alvo>`, para outra plataforma |
+| `ayize toolchain` | instala, lista e remove os runtimes que o `build --target` usa |
 | `ayize install` | constrói e instala em `~/.ayize/bin/<nome>` (estilo `go install`) |
 | `ayize add <nome> …` | adiciona uma dependência local (`--path`) ou git (`--git …@<tag>`) |
 | `ayize update` · `ayize tree` · `ayize publish` | re-resolve deps · grafo de deps · publica (tag git) |
