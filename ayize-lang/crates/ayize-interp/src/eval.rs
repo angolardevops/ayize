@@ -485,6 +485,14 @@ pub(crate) enum Callee {
 }
 
 pub(crate) fn find_callee(recv: &Value, name: &str, args: &[Value], env: &Env) -> EvalResult<Callee> {
+    let placed;
+    let args = match crate::value::methods_of(recv) {
+        Some(ty) if crate::named::has_names(args) => {
+            placed = crate::named::method(ty, name, args).map_err(native_err)?;
+            &placed[..]
+        }
+        _ => args,
+    };
     match recv {
         Value::Module { name: mname, items } => {
             return match items.get(name) {
@@ -494,7 +502,12 @@ pub(crate) fn find_callee(recv: &Value, name: &str, args: &[Value], env: &Env) -
         }
         // Métodos de objeto opaco da stdlib (ex.: `dt.millis()`).
         Value::Object { type_name, data } => {
-            return match crate::modules::call_method(type_name, name, data, args) {
+            let r = crate::modules::call_method(type_name, name, data, args);
+            #[cfg(debug_assertions)]
+            if let Some(r) = &r {
+                crate::sigcheck::method(recv, name, args, r.as_ref().map_err(String::as_str));
+            }
+            return match r {
                 Some(r) => r.map(Callee::Done).map_err(native_err),
                 None => Err(rt(Code::E0542, format!("`{type_name}` has no method `{name}`"))),
             }
@@ -503,6 +516,12 @@ pub(crate) fn find_callee(recv: &Value, name: &str, args: &[Value], env: &Env) -
     }
     // Métodos built-in sobre tipos nativos (ex.: `xs.len()`).
     if let Some(r) = builtin_method(recv, name, args) {
+        #[cfg(debug_assertions)]
+        match &r {
+            Ok(v) => crate::sigcheck::method(recv, name, args, Ok(v)),
+            Err(Control::Error(e)) => crate::sigcheck::method(recv, name, args, Err(&e.to_string())),
+            Err(_) => {}
+        }
         return r.map(Callee::Done);
     }
     // Métodos de `type` (struct): despacha por "Tipo#metodo".
@@ -1851,6 +1870,11 @@ pub(crate) fn too_deep() -> Control {
 pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     let _guard = enter_call()?;
     let f = num::callable(&f).cloned().unwrap_or(f);
+    let args = if crate::named::has_names(&args) && matches!(f, Value::NativeFn(_) | Value::Native(_)) {
+        crate::named::function(&f, args).map_err(native_err)?
+    } else {
+        args
+    };
     match f {
         Value::Closure(c) => {
             let who = if c.name.is_empty() { "<lambda>" } else { &*c.name };
@@ -1865,17 +1889,25 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             args.into_iter().enumerate().for_each(|(i, a)| regs.set(i, a));
             crate::vm::run(c, regs)
         }
-        Value::Native(nf) => Ok(nf(&args)),
+        Value::Native(nf) => {
+            let v = nf(&args);
+            #[cfg(debug_assertions)]
+            crate::sigcheck::function(&Value::Native(nf), &args, Ok(&v));
+            Ok(v)
+        }
         // Funções de módulo e builtins falíveis: a regra GERAL (`conc::native`) — sobre dados
         // grandes, e sem nada que possa chamar código `.az`, correm fora do token do escalonador.
         // Ficam sempre no token os builtins O(1) e os de concorrência (`len`, `close`, …).
         Value::NativeFn(nf) => {
-            if crate::is_token_bound_builtin(nf) {
-                nf(&args).map_err(native_err)
+            let r = if crate::is_token_bound_builtin(nf) {
+                nf(&args)
             } else {
                 let inputs: Vec<&Value> = args.iter().collect();
-                crate::conc::native(&inputs, || nf(&args)).map_err(native_err)
-            }
+                crate::conc::native(&inputs, || nf(&args))
+            };
+            #[cfg(debug_assertions)]
+            crate::sigcheck::function(&Value::NativeFn(nf), &args, r.as_ref().map_err(String::as_str));
+            r.map_err(native_err)
         }
         // Callback nativo (trampolim, AEP-0022 Fase 3): invoca o thunk, que marshala os args
         // para o `fn_ptr` nativo (despachando pela aridade real, 1 ou 2) e de volta. A função

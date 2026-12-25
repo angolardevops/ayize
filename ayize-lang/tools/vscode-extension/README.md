@@ -1,7 +1,7 @@
 # Ayize para VSCode
 
 Suporte para a linguagem **Ayize** (`.az`): syntax highlighting (TextMate),
-language server (diagnósticos, autocomplete, code actions), depurador e snippets.
+language server (diagnósticos, autocomplete, assinaturas da biblioteca ao passar o rato e ao escrever uma chamada, code actions), depurador e snippets.
 
 ## Depurar (F5)
 
