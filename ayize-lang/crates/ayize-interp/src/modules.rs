@@ -171,6 +171,8 @@ pub fn load_module(name: &str) -> Option<Value> {
             "csv",
             &[("parse", csv_parse), ("parse_with_header", csv_parse_with_header), ("write", csv_write)],
         )),
+        // Escondido (não se importa): a ponte das fatias de listas e strings no nativo (AEP-0048 §3).
+        "__slice" => Some(module("__slice", &[("range", slice_range)])),
         "json" => Some(module(
             "json",
             &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq), ("repair", json_repair)],
@@ -3057,6 +3059,17 @@ fn yaml_write(args: &[Value]) -> Result<Value, String> {
     crate::conc::blocking(|| ayize_stdlib::io::write(&path, &s))
         .map_err(|e| crate::codes::err(Code::E0536, format!("could not write '{path}': {e}")))?;
     Ok(Value::Nil)
+}
+
+/// `__slice.range(base, início, fim, modo)`: `base[início..fim]` para o nativo, pelas regras do
+/// interpretador. O `modo` diz em bits o que o programa escreveu: 1 = um início, 2 = um fim, 4 = `..=`.
+fn slice_range(args: &[Value]) -> Result<Value, String> {
+    let [b, Value::Int(lo), Value::Int(hi), Value::Int(mode)] = args else {
+        return Err(crate::codes::err(Code::E0533, "__slice.range expects (base, start, end, mode)"));
+    };
+    let lo = (mode & 1 != 0).then_some(*lo);
+    let hi = (mode & 2 != 0).then_some(*hi);
+    crate::eval::slice_of(b, lo, hi, mode & 4 != 0).map_err(|(code, m)| crate::codes::err(code, m))
 }
 
 fn json_repair(args: &[Value]) -> Result<Value, String> {

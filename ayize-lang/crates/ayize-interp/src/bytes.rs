@@ -190,15 +190,9 @@ pub(crate) fn method(b: &Bytes, name: &str, args: &[Value]) -> Result<Value, Str
 
 /// `b[a..c]`/`b[a..=c]`: estrito.
 pub fn index_range(b: &Bytes, a: i64, end: i64, inclusive: bool) -> Result<Value, String> {
-    let to = if inclusive { end.checked_add(1) } else { Some(end) };
-    let r = match (usize::try_from(a), to.map(usize::try_from)) {
-        (Ok(x), Some(Ok(y))) => b.slice(x, y),
-        _ => None,
-    };
-    r.map(Value::Bytes).ok_or_else(|| {
-        let dots = if inclusive { "..=" } else { ".." };
-        err(Code::E0502, format!("slice {a}{dots}{end} out of range: the bytes have {} elements", b.len()))
-    })
+    let unit = format!("the bytes have {} elements", b.len());
+    let r = crate::eval::slice_bounds(b.len(), Some(a), Some(end), inclusive, &unit).map_err(|m| err(Code::E0502, m))?;
+    b.slice(r.start, r.end).map(Value::Bytes).ok_or_else(|| err(Code::E0502, format!("slice out of range: {unit}")))
 }
 
 // ── módulo `bytes` ───────────────────────────────────────────────────────────

@@ -1922,6 +1922,43 @@ let par = (1, "um", true)  // tuplo
 let m   = { "a": 1, "b": 2 }  // mapa
 print(n, pi, ok, s, xs, par, m)    // =&gt; 42 3.14159 true Ana [10, 20, 30] (1, um, true) {a: 1, b: 2}</code></pre>
 
+<h2 id="types-fatias">Fatias</h2>
+<p>Uma <strong>fatia</strong> é um pedaço de uma lista, de uma string ou de <code>bytes</code>, com um intervalo
+dentro dos <code>[]</code>. <code>xs[a..b]</code> vai de <code>a</code> até antes de <code>b</code>; <code>xs[a..=b]</code>
+inclui o <code>b</code>. Sem o início, começa no princípio; sem o fim, vai até ao fim.</p>
+<pre data-doc="corre"><code>let xs = [10, 20, 30, 40, 50]
+print(xs[1..3])
+print(xs[1..=3])
+print(xs[3..])
+print(xs[..2])
+print(xs[..])
+print("olá, mundo"[5..])
+print(b"abcdef"[..3])</code></pre>
+<pre class="out"><code class="text">[20, 30]
+[20, 30, 40]
+[40, 50]
+[10, 20]
+[10, 20, 30, 40, 50]
+mundo
+b"abc"</code></pre>
+<ul>
+  <li>Uma lista dá uma <strong>lista nova</strong>, com os mesmos elementos (uma cópia superficial): um
+    <code>push</code> na fatia não muda a original, mas um elemento que seja uma lista é o mesmo nas duas.</li>
+  <li>Uma string corta em caracteres, como <code>s[i]</code>, e não em bytes.</li>
+  <li>Os <code>bytes</code> dão uma vista <strong>sem cópia</strong> do mesmo buffer (ver <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>Os limites são <code>int</code>. Um limite fora de <code>0..=len</code>, negativo incluído, ou um início
+    depois do fim, é o erro <code>E0502</code>: a fatia <strong>não se corta em silêncio</strong>, ao contrário do
+    Python. Quem quer cortar ao tamanho usa <code>xs.slice(a, b)</code>.</li>
+  <li>As formas abertas (<code>a..</code>, <code>..b</code>, <code>..</code>) só existem dentro de <code>[]</code>:
+    num <code>for</code>, um intervalo tem os dois limites. <code>..=</code> tem sempre fim.</li>
+  <li>Uma fatia é um valor, não um lugar: <code>xs[0..2] = ys</code> é um erro de sintaxe.</li>
+</ul>
+<div class="note"><p><strong>Os limites de hoje.</strong> Uma fatia de um tuplo, de um mapa ou de um tensor é o
+erro <code>E0503</code> (os tensores são do AEP-0047). No nativo (<code>build --native</code>), as fatias de
+<code>bytes</code> são instruções próprias e as de strings e listas passam pela ponte da biblioteca, com as
+mesmas regras; um <code>for</code> ou um índice sobre a fatia de uma lista de números ainda põe o programa no
+interpretador.</p></div>
+
 <h2 id="types-tamanho-fixo">Números de tamanho fixo</h2>
 <p>Para a maioria dos programas bastam <code>int</code> e <code>float</code>. Os outros servem quando o tamanho importa: um formato binário, uma cor, um contador que tem de caber em 32 bits.</p>
 <p>Um número escrito no código toma o tipo do sítio onde está. Pode vir de uma anotação, de um campo, de um parâmetro ou do outro lado da conta:</p>
@@ -1989,6 +2026,7 @@ let s = "  Ayize  ".trim().upper()     // "AYIZE"
 print(s.contains("YI"))                // =&gt; true
 print("a,b,c".split(",").join("-"))    // =&gt; a-b-c
 print("ayize"[0])                      // =&gt; a  (índice por carácter)
+print("ayize"[1..3])                   // =&gt; yi  (uma fatia, também por carácter)
 print(s)                               // =&gt; AYIZE
 let n = unwrap_or("42".to_int(), 0)    // to_int/to_float devolvem Result
 print(n)                               // =&gt; 42</code></pre>
@@ -4721,7 +4759,7 @@ um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>,
 <table>
   <tr><th>Operação</th><th>Resultado</th></tr>
   <tr><td><code>b[i]</code></td><td>o byte, como <code>int</code> (negativos contam do fim)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>uma fatia <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>uma <a href="#types-fatias">fatia</a> <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>o mesmo, mas os limites a mais são cortados ao tamanho</td></tr>
   <tr><td><code>b.copy()</code></td><td>uma cópia própria (uma fatia mantém vivo o buffer de onde veio)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenar, comparar, procurar, iterar (inteiros)</td></tr>
@@ -6066,7 +6104,7 @@ argumento  = [ nome ":" ] expressão ;</code></pre>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparação e pertença</td><td>à esquerda</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>e</td><td>à esquerda</td></tr>
 <tr><td><code>||</code></td><td>ou</td><td>à esquerda</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>intervalo</td><td>à esquerda</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>intervalo; dentro de <code>[]</code>, uma <a href="#types-fatias">fatia</a></td><td>à esquerda</td></tr>
 <tr><td><code>|&gt;</code></td><td>passar para uma função</td><td>à esquerda</td></tr>
 </table>
 <div class="note warn"><p><strong>Um sinal a meio de uma conta abrange os produtos que vêm a seguir.</strong> <code>10 / -2 * 5</code> lê-se <code>10 / -(2 * 5)</code>. Põe o número negativo entre parênteses:</p></div>
@@ -6186,7 +6224,8 @@ prefixo    = ( "-" | "!" | "~" | "&lt;-" | "spawn" [ "go" ] ) produto ;
 potência   = unidade [ "**" operando ] ;
 unidade    = átomo { sufixo } !( "(" | "[" ) ;
 sufixo     = "(" [ argumento { "," argumento } [ "," ] ] ")"
-           | "[" expressão "]" | "." membro | "?" ;
+           | "[" ( fatia | expressão ) "]" | "." membro | "?" ;
+fatia      = [ ou ] ".." [ ou ] &amp;"]" | [ ou ] "..=" ou &amp;"]" ;  (* só aqui um limite pode faltar *)
 argumento  = [ membro ":" ] expressão ;
 
 átomo = INTEIRO | DECIMAL | CARÁCTER | STRING | BYTES | "true" | "false" | "nil"

@@ -82,11 +82,9 @@ pub(crate) enum I {
     Tick,
     /// `role` é o de `eval::int_or`.
     CheckInt { a: u16, role: u16 },
-    /// Um limite de `base[a..b]`: a mensagem depende de `base` ser `bytes`.
-    CheckBound { base: u16, a: u16 },
     PastEnd { a: u16 },
     RangeList { inclusive: bool, d: u16, a: u16 },
-    /// `a[a+1 .. a+2]`.
+    /// `a[a+1 .. a+2]`; um limite `nil` é omisso (`xs[..b]`, `xs[a..]`).
     Slice { inclusive: bool, d: u16, a: u16 },
     /// O contador está em `a`, o limite em `a + 1` e a variável em `a + 2`.
     NextInt { a: u16, to: i16 },
@@ -1005,13 +1003,6 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     eval::int_or(take(&mut r!(a)), role)?;
                 }
             }
-            I::CheckBound { base, a } => {
-                if !matches!(r!(a), Value::Int(_)) {
-                    place!();
-                    let role = if matches!(r!(base), Value::Bytes(_)) { eval::SLICE_BOUNDS } else { eval::RANGE_BOUNDS };
-                    eval::int_or(take(&mut r!(a)), role)?;
-                }
-            }
             I::PastEnd { a } => {
                 if let Value::Int(n) = r!(a) {
                     place!();
@@ -1026,11 +1017,13 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Slice { inclusive, d, a } => {
                 leave!();
                 let b = take(&mut r!(a));
-                let (Value::Int(lo), Value::Int(hi)) = (&r!(a + 1), &r!(a + 2)) else { return Err(broken()) };
-                r!(d) = match &b {
-                    Value::Bytes(bs) => crate::bytes::index_range(bs, *lo, *hi, inclusive).map_err(native_err)?,
-                    b => eval::index_value(b, &eval::range_list(*lo, *hi, inclusive)?)?,
+                let bound = |v: &Value| match v {
+                    Value::Int(n) => Ok(Some(*n)),
+                    Value::Nil => Ok(None),
+                    _ => Err(broken()),
                 };
+                let (lo, hi) = (bound(&r!(a + 1))?, bound(&r!(a + 2))?);
+                r!(d) = eval::slice_value(&b, lo, hi, inclusive)?;
             }
             I::NextInt { a, to } => {
                 let a = usize::from(a);

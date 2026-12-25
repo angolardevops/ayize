@@ -658,6 +658,10 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
             w(base);
             w(index);
         }
+        Expr::Slice { base, start, end, .. } => {
+            w(base);
+            [start, end].into_iter().flatten().for_each(|e| w(e));
+        }
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().for_each(w),
         Expr::ListComp { expr, iter, cond, .. } => {
             w(expr);
