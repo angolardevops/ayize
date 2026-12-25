@@ -1,0 +1,27 @@
+// Cada linha com um erro passava o `check` antes do AEP-0043 (F1) e falhava em runtime.
+struct P { x: int }
+
+fn soma(xs: list<int>) -> int { return xs[0] }
+
+fn par() -> (int, string) { return (1, 2) }
+
+fn aplica(f: fn(int) -> int) -> int { return f("x") }
+
+fn main() {
+    let a: list<int> = ["a"]
+    let xs = [1, 2]
+    let b: string = xs[0]
+    let p = P { x: 1 }
+    print(p.y)
+    p.x = "a"
+    print(P { x: 1, z: 2 })
+    let m: map<string, int> = {"k": "v"}
+    let t: (int, string) = (1, 2, 3)
+    let f: fn(int) -> int = fn(u, v) { return u + v }
+    print(soma([1, "dois"]))
+    print(xs["a"])
+    for x in xs { print(x + "a") }
+    xs.push("a")
+    print(xs * 2)
+    print(a, b, m, t, f(1), par(), aplica(fn(z) => z))
+}
