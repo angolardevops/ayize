@@ -1,0 +1,46 @@
+// AEP-0050 F1: o `Err` de `json.parse(texto, T)` diz o caminho, o esperado e o recebido.
+// Nada se converte em silêncio: nem texto para número, nem número para texto.
+import json
+
+enum Forma { Vazio, Circulo(float), Rect(float, float) }
+struct Item { nome: string, preco: float, qtd: int }
+struct Pedido { id: int, items: list<Item>, nota: ?string }
+struct Flags { ativo: bool, letra: char }
+struct Par { v: tuple<int, string> }
+struct Medidas { v: map<string, float> }
+struct Desenho { forma: Forma }
+
+fn main() {
+    // int: só um inteiro JSON que caiba em 64 bits
+    print(json.parse("{\"id\": 1.5, \"items\": []}", Pedido))
+    print(json.parse("{\"id\": \"1\", \"items\": []}", Pedido))
+    print(json.parse("{\"id\": 1e30, \"items\": []}", Pedido))
+    // float: qualquer número, mas não texto
+    print(json.parse("{\"id\": 1, \"items\": [{\"nome\": \"a\", \"preco\": 1, \"qtd\": 1}, {\"nome\": \"b\", \"preco\": 2.5, \"qtd\": 1}, {\"nome\": \"c\", \"preco\": \"12\", \"qtd\": 1}]}", Pedido))
+    // bool e string: o mesmo tipo JSON
+    print(json.parse("{\"ativo\": 1, \"letra\": \"a\"}", Flags))
+    print(json.parse("{\"id\": 1, \"items\": [{\"nome\": 7, \"preco\": 1.0, \"qtd\": 1}]}", Pedido))
+    print(json.parse("{\"ativo\": true, \"letra\": \"ab\"}", Flags))
+    // campo obrigatório em falta; `?T` em falta é nil
+    print(json.parse("{\"id\": 1}", Pedido))
+    print(json.parse("{\"id\": 1, \"items\": [], \"nota\": null}", Pedido))
+    // list, map e tuplo
+    print(json.parse("{\"id\": 1, \"items\": {}}", Pedido))
+    print(json.parse("{\"v\": {\"altura\": 1.8, \"peso\": \"70\"}}", Medidas))
+    print(json.parse("{\"v\": [1, \"um\", 3]}", Par))
+    print(json.parse("{\"v\": [\"um\", 1]}", Par))
+    // enum
+    print(json.parse("{\"forma\": \"Triangulo\"}", Desenho))
+    print(json.parse("{\"forma\": \"Circulo\"}", Desenho))
+    print(json.parse("{\"forma\": {\"Vazio\": 1}}", Desenho))
+    print(json.parse("{\"forma\": {\"Rect\": [1.0]}}", Desenho))
+    print(json.parse("{\"forma\": {\"Rect\": [1.0, \"2\"]}}", Desenho))
+    print(json.parse("{\"forma\": 3}", Desenho))
+    // o topo
+    print(json.parse("[1, 2]", Item))
+    print(json.parse_list("{\"nome\": \"a\"}", Item))
+    // um texto que não é JSON continua a ser o Err do parser
+    print(json.parse("{\"id\":", Pedido).is_err())
+    // um nome de chave que não é identificador aparece entre aspas no caminho
+    print(json.parse("{\"v\": {\"a b\": true}}", Medidas))
+}

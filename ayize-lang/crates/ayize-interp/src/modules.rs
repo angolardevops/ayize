@@ -174,7 +174,13 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "json" => Some(module(
             "json",
-            &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq), ("repair", json_repair)],
+            &[
+                ("parse", json_parse),
+                ("parse_list", json_parse_list),
+                ("to_string", json_to_string),
+                ("jq", json_jq),
+                ("repair", json_repair),
+            ],
         )),
         "toml" => Some(module(
             "toml",
@@ -2307,7 +2313,7 @@ fn csv_write(args: &[Value]) -> Result<Value, String> {
 use ayize_stdlib::json::Json;
 
 /// Converte uma árvore `Json` num `Value` do interpretador (Object→Map, Array→List).
-fn json_to_value(j: Json) -> Value {
+pub(crate) fn json_to_value(j: Json) -> Value {
     match j {
         Json::Null => Value::Nil,
         Json::Bool(b) => Value::Bool(b),
@@ -2337,6 +2343,10 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
         Value::Set(xs) => Rc::as_ptr(xs) as *const (),
         Value::Tuple(xs) => Rc::as_ptr(xs) as *const (),
         Value::Map(m) => Rc::as_ptr(m) as *const (),
+        // AEP-0050: um struct é um objecto com os campos pela ordem da declaração; uma
+        // variante de enum é `"Nome"`, `{"Nome": v}` ou `{"Nome": [a, b]}`.
+        Value::Struct { fields, .. } => Rc::as_ptr(fields) as *const (),
+        Value::Enum { payload, .. } => Rc::as_ptr(payload) as *const (),
         Value::Nil => return Ok(Json::Null),
         Value::Bool(b) => return Ok(Json::Bool(*b)),
         Value::Int(n) => return Ok(Json::Int(*n)),
@@ -2373,16 +2383,85 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
             .map(|(k, v)| Ok((k.clone(), value_to_json_guarded(v, seen)?)))
             .collect::<Result<_, String>>()
             .map(Json::Object),
+        Value::Struct { type_name, fields } => {
+            let ordered = crate::typed_json::struct_fields_in_order(type_name, &fields.borrow());
+            ordered.and_then(|fs| {
+                fs.iter()
+                    .map(|(k, v)| Ok((k.clone(), value_to_json_guarded(v, seen)?)))
+                    .collect::<Result<_, String>>()
+                    .map(Json::Object)
+            })
+        }
+        Value::Enum { variant, payload, .. } => match payload.as_slice() {
+            [] => Ok(Json::Str(variant.to_string())),
+            [one] => value_to_json_guarded(one, seen).map(|j| Json::Object(vec![(variant.to_string(), j)])),
+            many => array(&mut many.iter()).map(|a| Json::Object(vec![(variant.to_string(), a)])),
+        },
         _ => Ok(Json::Null), // só contentores chegam aqui
     };
     seen.pop();
     r
 }
 
+/// `json.parse(texto)` → o valor dinâmico; `json.parse(texto, T, strict: false)` → um `T`
+/// (struct ou enum declarado), com as regras do AEP-0050. Os dois devolvem `Result`: um
+/// texto que não é JSON, ou que não é um `T`, é `Err` com o caminho do erro.
 fn json_parse(args: &[Value]) -> Result<Value, String> {
-    let text = arg_str(args, 0, "parse")?;
-    Ok(match ayize_stdlib::json::parse(&text) {
-        Ok(j) => ok(json_to_value(j)),
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["strict"], "json.parse")?;
+    let text = arg_str(pos, 0, "parse")?;
+    let target = match pos.get(1) {
+        None => {
+            if kw.contains_key("strict") {
+                return Err(crate::codes::err(Code::E0531, "json.parse: `strict` needs a type: json.parse(text, User, strict: true)"));
+            }
+            None
+        }
+        Some(t) => Some(crate::typed_json::Target::from_value(t, "json.parse")?),
+    };
+    let strict = json_strict(&kw, "json.parse")?;
+    let j = match ayize_stdlib::json::parse(&text) {
+        Ok(j) => j,
+        Err(e) => return Ok(err(e)),
+    };
+    Ok(match target {
+        None => ok(json_to_value(j)),
+        Some(t) => match crate::typed_json::decode(&j, &t.shape(), &mut "$".to_string(), strict) {
+            Ok(v) => ok(v),
+            Err(e) => err(e),
+        },
+    })
+}
+
+/// O `strict:` de `json.parse`/`parse_list` (omisso: `false`).
+fn json_strict(kw: &std::collections::HashMap<String, Value>, what: &str) -> Result<bool, String> {
+    match kw.get("strict") {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: `strict` must be a bool, got {}", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// `json.parse_list(texto, T, strict: false)` → `Result<list<T>>`: um array JSON de `T`.
+fn json_parse_list(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["strict"], "json.parse_list")?;
+    let text = arg_str(pos, 0, "parse_list")?;
+    let t = crate::typed_json::Target::from_value(
+        pos.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "json.parse_list expects a type: json.parse_list(text, User)"))?,
+        "json.parse_list",
+    )?;
+    let strict = json_strict(&kw, "json.parse_list")?;
+    let j = match ayize_stdlib::json::parse(&text) {
+        Ok(j) => j,
+        Err(e) => return Ok(err(e)),
+    };
+    let shape = crate::typing::Shape::List(Box::new(t.shape()));
+    Ok(match crate::typed_json::decode(&j, &shape, &mut "$".to_string(), strict) {
+        Ok(v) => ok(v),
         Err(e) => err(e),
     })
 }

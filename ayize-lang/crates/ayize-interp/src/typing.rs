@@ -273,6 +273,50 @@ impl NameCtx {
         NameCtx { names }
     }
 
+    /// A [`Shape`] de uma anotação (AEP-0050). Chama-se no módulo que declara o tipo,
+    /// para os nomes saírem qualificados como os valores.
+    pub(crate) fn shape(&self, t: &Type) -> Shape {
+        let unsupported = |t: &Type| Shape::Unsupported(Rc::from(format!("{t:?}").as_str()));
+        match t {
+            Type::Applied(n, args) => match (n.as_str(), args.as_slice()) {
+                ("list", [inner]) => Shape::List(Box::new(self.shape(inner))),
+                ("map" | "dict", [k, v]) => match self.shape(k) {
+                    Shape::Str | Shape::Any => Shape::Map(Box::new(self.shape(v))),
+                    other => Shape::Unsupported(Rc::from(
+                        format!("map<{}, …> (JSON keys are strings)", other.describe()).as_str(),
+                    )),
+                },
+                ("tuple", ts) => Shape::Tuple(Some(ts.iter().map(|t| self.shape(t)).collect())),
+                // Os outros genéricos são apagados, como no `resolve`.
+                (other, _) => self.shape(&Type::Named(other.to_string())),
+            },
+            Type::Named(n) => match n.as_str() {
+                "int" => Shape::Int,
+                "float" => Shape::Float,
+                "string" | "str" => Shape::Str,
+                "char" => Shape::Char,
+                "bool" => Shape::Bool,
+                "nil" => Shape::Nil,
+                "list" => Shape::List(Box::new(Shape::Any)),
+                "map" | "dict" => Shape::Map(Box::new(Shape::Any)),
+                "tuple" => Shape::Tuple(None),
+                _ => match self.resolve(t) {
+                    Check::Any => Shape::Any,
+                    Check::Struct(q) => Shape::Struct(q),
+                    Check::Enum(n) => Shape::Enum(Rc::from(qualify(&n).as_str())),
+                    other => Shape::Unsupported(Rc::from(other.describe().as_str())),
+                },
+            },
+            Type::List(inner) => Shape::List(Box::new(self.shape(inner))),
+            Type::Optional(inner) => match self.shape(inner) {
+                Shape::Any => Shape::Any,
+                s => Shape::Optional(Box::new(s)),
+            },
+            Type::Dyn => Shape::Any,
+            Type::Set(_) | Type::Chan(_) | Type::Tensor(..) => unsupported(t),
+        }
+    }
+
     pub(crate) fn resolve(&self, t: &Type) -> Check {
         match t {
             // Genéricos apagados: `Caixa<int>` verifica-se como `Caixa`.
@@ -396,6 +440,64 @@ pub(crate) struct TypeInfo {
     pub methods: HashSet<String>,
     /// Os nomes das propriedades (`@property`), pela ordem de declaração.
     pub properties: Vec<String>,
+    /// A forma de cada campo (pela ordem de `fields`) para ler um valor de fora, como o
+    /// `json.parse(texto, T)` (AEP-0050). Ao contrário do [`Check`], guarda o interior de
+    /// `map<string, T>` e de `tuple<…>`.
+    pub shapes: Vec<Shape>,
+}
+
+/// Um `enum` declarado: as variantes, pela ordem, com a forma de cada campo (AEP-0050).
+pub(crate) struct EnumInfo {
+    /// O nome como declarado: o `enum_name` dos valores (`Value::Enum`).
+    pub bare: String,
+    pub variants: Vec<(String, Vec<Shape>)>,
+}
+
+/// A forma que um valor lido de fora (JSON) tem de ter para um campo anotado (AEP-0050).
+/// Resolve-se da anotação, como o [`Check`], mas sem apagar o interior dos genéricos que
+/// a leitura precisa: o tipo dos valores de um `map` e dos elementos de um tuplo.
+#[derive(Debug, Clone)]
+pub(crate) enum Shape {
+    /// Sem anotação (ou um parâmetro de tipo sem bounds): o valor dinâmico.
+    Any,
+    Int,
+    Float,
+    Str,
+    Char,
+    Bool,
+    Nil,
+    List(Box<Shape>),
+    /// `map<string, T>`; um `map` sem argumentos é `Map(Any)`.
+    Map(Box<Shape>),
+    /// `tuple<A, B>` com o comprimento certo; `tuple` sem argumentos aceita qualquer array.
+    Tuple(Option<Vec<Shape>>),
+    Optional(Box<Shape>),
+    /// Um struct/type declarado, pela identidade qualificada.
+    Struct(Rc<str>),
+    /// Um enum declarado, pela identidade qualificada.
+    Enum(Rc<str>),
+    /// Um tipo que não tem leitura a partir de JSON (tensor, canal, função, contrato, …).
+    Unsupported(Rc<str>),
+}
+
+impl Shape {
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Shape::Any => "any".into(),
+            Shape::Int => "int".into(),
+            Shape::Float => "float".into(),
+            Shape::Str => "string".into(),
+            Shape::Char => "char".into(),
+            Shape::Bool => "bool".into(),
+            Shape::Nil => "nil".into(),
+            Shape::List(s) => format!("list<{}>", s.describe()),
+            Shape::Map(s) => format!("map<string, {}>", s.describe()),
+            Shape::Tuple(None) => "tuple".into(),
+            Shape::Tuple(Some(ts)) => format!("tuple<{}>", ts.iter().map(Shape::describe).collect::<Vec<_>>().join(", ")),
+            Shape::Optional(s) => format!("?{}", s.describe()),
+            Shape::Struct(q) | Shape::Enum(q) | Shape::Unsupported(q) => q.to_string(),
+        }
+    }
 }
 
 /// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `TaskCtx::lets`).
@@ -672,6 +774,22 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
     }
 }
 
+/// Regista um `enum` declarado (construção imediata do env).
+pub(crate) fn register_enum(qualified: String, info: EnumInfo) {
+    task_ctx::with(|t| t.enums.borrow_mut().insert(qualified, Some(Rc::new(info))));
+}
+
+/// O `enum` `qualified` (`E`, ou `lib.E` no módulo `lib`), como [`type_info`].
+pub(crate) fn enum_info(qualified: &str) -> Option<Rc<EnumInfo>> {
+    if let Some(known) = task_ctx::with(|t| t.enums.borrow().get(qualified).cloned()) {
+        return known;
+    }
+    let pending = task_ctx::with(|t| t.lazy_types.borrow().iter().rev().cloned().collect::<Vec<_>>());
+    let found = pending.iter().find_map(|(lz, _)| crate::lazy_enum_info(lz, qualified)).map(Rc::new);
+    task_ctx::with(|t| t.enums.borrow_mut().insert(qualified.to_string(), found.clone()));
+    found
+}
+
 pub(crate) fn register_type(qualified: String, info: TypeInfo) {
     task_ctx::with(|t| t.types.borrow_mut().insert(qualified, Some(Rc::new(info))));
 }
@@ -688,12 +806,15 @@ pub(crate) fn register_lazy_types(lz: Rc<crate::env::LazyGlobal>, env: Env) {
     task_ctx::with(|t| {
         let mut types = t.types.borrow_mut();
         let mut lazy = t.lazy_types.borrow_mut();
+        let mut enums = t.enums.borrow_mut();
         if lz.module.is_none() {
             types.clear();
+            enums.clear();
             lazy.clear();
         } else {
             // Um tipo que faltava pode ser deste programa: esquece as ausências.
             types.retain(|_, info| info.is_some());
+            enums.retain(|_, info| info.is_some());
         }
         lazy.push((lz, Rc::downgrade(&env)));
     });
