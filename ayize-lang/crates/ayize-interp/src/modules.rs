@@ -43,23 +43,6 @@ pub fn removed_module(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Devolve o catálogo `(módulo, [funções])` da stdlib, ordenado, para gerar a
-/// referência da API (`ayize doc`). Lê as funções de topo de cada `Value::Module`.
-pub fn module_catalog() -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
-    for &name in MODULE_NAMES {
-        if let Some(Value::Module { items, .. }) = load_module(name) {
-            // As constantes de texto (os tipos `ffi.i32`, …) não são funções.
-            let mut fns: Vec<String> =
-                items.iter().filter(|(_, v)| !matches!(v, Value::Str(_))).map(|(k, _)| k.clone()).collect();
-            fns.sort();
-            out.push((name.to_string(), fns));
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
 /// Se `name` é um módulo da stdlib deste binário (o `load_module` devolve-o). A resposta
 /// fica guardada por nome: as tarefas `spawn` perguntam-no a cada import, e construir o
@@ -2277,7 +2260,7 @@ fn rng_method(
             }
             _ => Err(crate::codes::err(Code::E0533, "choice expects a list")),
         },
-        _ => Err(format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)")),
+        _ => Err(crate::codes::err(Code::E0542, format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)"))),
     }
 }
 
@@ -2891,38 +2874,56 @@ fn read_file(path: &str, what: &str) -> Result<String, String> {
         .map_err(|e| crate::codes::err(Code::E0536, format!("{what}: could not read '{path}': {e}")))
 }
 
-/// `dataset.text(path)` → conteúdo do ficheiro (para tokenizar e treinar).
+/// `dataset.text(path)` → `Result` com o conteúdo do ficheiro (para tokenizar e treinar).
 fn ds_text(args: &[Value]) -> Result<Value, String> {
-    Ok(Value::Str(Rc::new(read_file(&arg_str(args, 0, "text")?, "text")?)))
+    at_most(args, 1, "dataset.text")?;
+    let path = arg_str(args, 0, "dataset.text")?;
+    Ok(as_result(read_file(&path, "dataset.text").map(|t| Value::Str(Rc::new(t)))))
 }
 
-/// `dataset.lines(path)` → lista de linhas (sem o `\n`).
+/// `dataset.lines(path)` → `Result` com a lista de linhas (sem o `\n`).
 fn ds_lines(args: &[Value]) -> Result<Value, String> {
-    let text = read_file(&arg_str(args, 0, "lines")?, "lines")?;
-    let lines = text.lines().map(|l| Value::Str(Rc::new(l.to_string()))).collect();
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(lines))))
+    at_most(args, 1, "dataset.lines")?;
+    let path = arg_str(args, 0, "dataset.lines")?;
+    let lines = |t: String| list_v(t.lines().map(|l| Value::Str(Rc::new(l.to_string()))).collect());
+    Ok(as_result(read_file(&path, "dataset.lines").map(lines)))
 }
 
-/// `dataset.jsonl(path)` → lista de valores (uma linha JSON por registo; ignora vazias).
+/// `dataset.jsonl(path)` → `Result` com a lista de valores (uma linha JSON por registo; ignora vazias).
 fn ds_jsonl(args: &[Value]) -> Result<Value, String> {
-    let text = read_file(&arg_str(args, 0, "jsonl")?, "jsonl")?;
-    let mut out = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match ayize_stdlib::json::parse(line) {
-            Ok(j) => out.push(json_to_value(j)),
-            Err(e) => return Err(crate::codes::err(Code::E0563, format!("jsonl line {}: {e}", i + 1))),
-        }
+    at_most(args, 1, "dataset.jsonl")?;
+    let path = arg_str(args, 0, "dataset.jsonl")?;
+    Ok(as_result(read_file(&path, "dataset.jsonl").and_then(|text| {
+        let rows = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
+        let rows = rows.map(|(i, line)| {
+            ayize_stdlib::json::parse(line).map(json_to_value).map_err(|e| {
+                // O erro do parser já traz o código: não se repete a meio da frase.
+                let e = e.to_string();
+                let cause = e.strip_prefix("E0563: ").unwrap_or(&e);
+                crate::codes::err(Code::E0563, format!("dataset.jsonl: '{path}', line {}: {cause}", i + 1))
+            })
+        });
+        Ok(list_v(rows.collect::<Result<Vec<_>, String>>()?))
+    })))
+}
+
+/// Um `seed` opcional: um valor de outro tipo é erro, e não «sem seed».
+fn opt_seed(v: Option<&Value>, what: &str) -> Result<Option<u64>, String> {
+    match v {
+        None => Ok(None),
+        Some(Value::Int(s)) => Ok(Some(*s as u64)),
+        Some(v) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: `seed` must be an integer, got {}", crate::value::type_name(v)),
+        )),
     }
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(out))))
 }
 
 /// `dataset.split(list, frac, [seed])` → `(treino, validação)`: as primeiras `frac` (0..1)
 /// para treino, o resto para validação. Sem `seed`, o corte é determinista e **não baralha**
 /// (cuidado com dados ordenados!); com `seed`, baralha de forma reprodutível antes de cortar.
 fn ds_split(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "dataset.split")?;
     let mut items: Vec<Value> = match args.first() {
         Some(Value::List(xs)) => xs.borrow().clone(),
         _ => return Err(crate::codes::err(Code::E0533, "split expects a list")),
@@ -2934,8 +2935,8 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
     // `seed` opcional: baralha de forma reprodutível ANTES de cortar — recomendado para
     // dados ordenados (por classe/tempo), senão treino e validação ficam com distribuições
     // disjuntas (o erro clássico do split contíguo).
-    if let Some(Value::Int(s)) = args.get(2) {
-        ayize_stdlib::random::Rng::new(*s as u64).shuffle(&mut items);
+    if let Some(seed) = opt_seed(args.get(2), "dataset.split")? {
+        ayize_stdlib::random::Rng::new(seed).shuffle(&mut items);
     }
     let cut = (items.len() as f64 * frac).round() as usize;
     let cut = cut.min(items.len());
@@ -2948,6 +2949,7 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
 /// O par de dados-paralelo: cada rank treina sobre `shard(dados, rank, world)` e os gradientes são
 /// reduzidos (`dist.all_reduce`). Partição contígua quase-igual (resto distribuído pelos primeiros).
 fn ds_shard(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "dataset.shard")?;
     let items: Vec<Value> = match args.first() {
         Some(Value::List(xs)) => xs.borrow().clone(),
         _ => return Err(crate::codes::err(Code::E0533, "shard expects a list")),
@@ -7758,6 +7760,11 @@ fn dataset_row(item: &Value, i: usize) -> Result<Vec<(String, Cell)>, String> {
 }
 
 fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "len" | "items" | "first" | "to_frame" => at_most(args, 0, &format!("Dataset.{method}"))?,
+        "take" | "map" | "filter" | "batch" => at_most(args, 1, &format!("Dataset.{method}"))?,
+        _ => {} // `shuffle` e `split` também aceitam nomes, e verificam-se adiante
+    }
     let items = d.items.borrow();
     match method {
         "len" => Ok(Value::Int(items.len() as i64)),
@@ -7790,10 +7797,10 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
         }
         // .shuffle([seed]) → novo Dataset baralhado deterministicamente.
         "shuffle" => {
-            let seed = match args.first() {
-                Some(Value::Int(s)) if *s >= 0 => *s as u64,
-                _ => 0,
-            };
+            let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["seed"], "Dataset.shuffle")?;
+            at_most(pos, 1, "Dataset.shuffle")?;
+            let seed = opt_seed(kw.get("seed").or_else(|| pos.first()), "Dataset.shuffle")?.unwrap_or(0);
             let mut rng = ayize_stdlib::random::Rng::new(seed);
             let mut v = items.clone();
             // Fisher-Yates com o Rng da stdlib.
@@ -7813,13 +7820,16 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             if !(0.0..=1.0).contains(&frac) {
                 return Err(crate::codes::err(Code::E0534, "split fraction must be in [0, 1]"));
             }
-            let do_shuffle = kw.get("shuffle")
-                .map(|v| matches!(v, Value::Bool(true)))
-                .or_else(|| pos.get(1).map(|v| matches!(v, Value::Bool(true))))
-                .unwrap_or(true); // true por defeito — prevenir splits enviesados
-            let seed = kw.get("seed").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None })
-                .or_else(|| pos.get(2).and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }))
-                .unwrap_or(42);
+            at_most(pos, 3, "Dataset.split")?;
+            let do_shuffle = match kw.get("shuffle").or_else(|| pos.get(1)) {
+                None => true, // por omissão baralha: evita divisões enviesadas
+                Some(Value::Bool(b)) => *b,
+                Some(v) => return Err(crate::codes::err(Code::E0531, format!(
+                    "Dataset.split: `shuffle` must be a bool, got {}",
+                    crate::value::type_name(v)
+                ))),
+            };
+            let seed = opt_seed(kw.get("seed").or_else(|| pos.get(2)), "Dataset.split")?.unwrap_or(42);
             let mut work = items.clone();
             if do_shuffle {
                 let mut rng = ayize_stdlib::random::Rng::new(seed);
@@ -8185,6 +8195,7 @@ fn metric_pair(args: &[Value]) -> Result<(Vec<i64>, Vec<i64>), String> {
 }
 
 fn metrics_accuracy(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 2, "metrics.accuracy")?;
     let (t, p) = metric_pair(args)?;
     let correct = t.iter().zip(&p).filter(|(a, b)| a == b).count();
     Ok(Value::Float(correct as f64 / t.len() as f64))
@@ -8192,6 +8203,7 @@ fn metrics_accuracy(args: &[Value]) -> Result<Value, String> {
 
 /// Precisão para a classe positiva `pos` (default 1): TP / (TP + FP).
 fn metrics_precision(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "metrics.precision")?;
     let (t, p) = metric_pair(args)?;
     let pos = match args.get(2) {
         Some(v) => as_int(v, "positive class")?,
@@ -8205,6 +8217,7 @@ fn metrics_precision(args: &[Value]) -> Result<Value, String> {
 
 /// Recall para a classe positiva `pos` (default 1): TP / (TP + FN).
 fn metrics_recall(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "metrics.recall")?;
     let (t, p) = metric_pair(args)?;
     let pos = match args.get(2) {
         Some(v) => as_int(v, "positive class")?,
@@ -8217,6 +8230,7 @@ fn metrics_recall(args: &[Value]) -> Result<Value, String> {
 }
 
 fn metrics_f1(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "metrics.f1")?;
     let prec = match metrics_precision(args)? { Value::Float(x) => x, _ => 0.0 };
     let rec = match metrics_recall(args)? { Value::Float(x) => x, _ => 0.0 };
     let denom = prec + rec;
@@ -8225,6 +8239,7 @@ fn metrics_f1(args: &[Value]) -> Result<Value, String> {
 
 /// `metrics.perplexity(loss)` → exp(loss) (perplexidade a partir da cross-entropy média).
 fn metrics_perplexity(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "metrics.perplexity")?;
     let loss = as_float(args, 0, "perplexity")?;
     Ok(Value::Float(loss.exp()))
 }
@@ -8235,6 +8250,7 @@ const MAX_CONFUSION_CLASSES: i64 = 10_000;
 /// `metrics.confusion(y_true, y_pred)` → matriz de confusão como List[List[int]]
 /// (indexada por classe; tamanho = max label + 1).
 fn metrics_confusion(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 2, "metrics.confusion")?;
     let (t, p) = metric_pair(args)?;
     // As classes são índices da matriz. Um rótulo negativo (o -1 de «sem classe») era saltado, e a
     // matriz somava menos do que os exemplos.
@@ -8625,7 +8641,7 @@ fn call_gen(gen: &Value, seed: u64) -> Result<Value, String> {
 }
 
 fn gen_method(g: &AyizeGen, method: &str, args: &[Value]) -> Result<Value, String> {
-    if method != "generate" { return Err(crate::codes::err(Code::E0542, "Gen has no method `{method}` (use via fuzz.run)")); }
+    if method != "generate" { return Err(crate::codes::err(Code::E0542, format!("Gen has no method `{method}` (use via fuzz.run)"))); }
     let seed = match args.first() { Some(Value::Int(n)) => *n as u64, _ => 42 };
     let mut rng = ayize_stdlib::testkit::FuzzRng::new(seed);
     match g.kind {
@@ -8710,6 +8726,7 @@ fn gen_tuple2(args: &[Value]) -> Result<Value, String> {
 // ── E2E ───────────────────────────────────────────────────────────────────────
 
 struct AyizeProcess {
+    started: std::time::Instant,
     child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
 }
 
@@ -8752,7 +8769,7 @@ fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
     proc.args(&args_v).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     for (k, v) in &env { proc.env(k, v); }
     let child = proc.spawn().map_err(|e| crate::codes::err(Code::E0536, format!("e2e.spawn: {e}")))?;
-    let handle = AyizeProcess { child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
+    let handle = AyizeProcess { started: std::time::Instant::now(), child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
     Ok(obj("ProcessHandle", handle))
 }
 
@@ -8771,6 +8788,7 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
                         ("stdout",    Value::Str(Rc::new(String::new()))), // stdout lido fora
                         ("stderr",    Value::Str(Rc::new(String::new()))),
                         ("exit_code", Value::Int(status.code().unwrap_or(-1) as i64)),
+                        ("duration_ms", Value::Int(p.started.elapsed().as_millis() as i64)),
                         ("ok",        Value::Bool(status.success())),
                     ])),
                     Err(e) => Err(crate::codes::err(Code::E0536, format!("wait failed: {e}"))),
