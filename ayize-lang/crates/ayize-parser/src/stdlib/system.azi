@@ -180,8 +180,8 @@ fn dispatch<R>(handler: fn(dyn) -> R, request: dyn) -> R
 fn serve(addr: string | TcpListener, handler: dyn, opts?: ?map<string, dyn>) -> Result<(), string>
 
 module uuid
-fn v4() -> string
-fn v7() -> string
+fn v4() -> Result<string, string>
+fn v7() -> Result<string, string>
 fn nil() -> string
 fn parse(text: string) -> Result<string, string>
 fn is_valid(text: string) -> bool
@@ -219,12 +219,11 @@ type FfiPtr
 fn close()
 
 module objstore
-// Uma falha de rede ou de S3 termina o programa: não há `Result`.
-fn list(url: string) -> list<map<string, dyn>>
-fn get(url: string) -> bytes
-fn put(url: string, data: bytes | string | list<int>) -> int
-fn download(url: string, path: string) -> int
-fn upload(path: string, url: string) -> int
+fn list(url: string) -> Result<list<map<string, dyn>>, string>
+fn get(url: string) -> Result<bytes, string>
+fn put(url: string, data: bytes | string | list<int>) -> Result<int, string>
+fn download(url: string, path: string) -> Result<int, string>
+fn upload(path: string, url: string) -> Result<int, string>
 
 module sql
 fn sqlite(path: string) -> Result<SqliteDb, string>

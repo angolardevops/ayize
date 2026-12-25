@@ -3879,7 +3879,7 @@ fn main() {
   <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>elemento-a-elemento (broadcasting NumPy) — ou os operadores <code>+ - * /</code></td></tr>
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>redução a escalar (a loss de <code>nn.backward</code>, que exige escalar)</td></tr>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
-  <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio</td></tr>
+  <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio; as duas formas têm de ser iguais</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>entropia cruzada</td></tr>
   <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga (erra/raise se a loss não for finita)</td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
@@ -4080,7 +4080,7 @@ fn main() {
   <tr><td><code>metrics.accuracy</code></td><td><code>(preds: list[int], targets: list[int]) -&gt; float</code></td><td>fração de acertos</td></tr>
   <tr><td><code>metrics.precision</code> / <code>recall</code> / <code>f1</code></td><td><code>(preds, targets) -&gt; float</code></td><td>precisão / revocação / F1</td></tr>
   <tr><td><code>metrics.perplexity</code></td><td><code>(logprobs: list[float]) -&gt; float</code></td><td>perplexidade de um modelo de linguagem</td></tr>
-  <tr><td><code>metrics.confusion</code></td><td><code>(preds, targets) -&gt; list[list[int]]</code></td><td>matriz de confusão</td></tr>
+  <tr><td><code>metrics.confusion</code></td><td><code>(preds, targets) -&gt; list[list[int]]</code></td><td>matriz de confusão; os rótulos são índices de classe (≥ 0)</td></tr>
 </table>
 <pre><code>import metrics
 
@@ -4164,8 +4164,8 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava o modelo (safetensors)</td></tr>
-  <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restaura os pesos</td></tr>
+  <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava o modelo (safetensors), com os adaptadores LoRA se estiverem activos</td></tr>
+  <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restaura os pesos; um ficheiro com adaptadores exige <code>.lora(rank)</code> antes</td></tr>
   <tr><td><code>checkpoint.info</code></td><td><code>(path: string) -&gt; Result&lt;CheckpointInfo&gt;</code></td><td>metadados: <code>bytes</code>, <code>path</code> e o número de <code>tensors</code></td></tr>
 </table>
 <pre><code>import checkpoint
@@ -4207,8 +4207,8 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>quant.quantize(t: Tensor) -&gt; QTensor</code> · <code>quant.dequantize(q) -&gt; Tensor</code></td><td>Q8 ida/volta</td></tr>
-  <tr><td><code>quant.quantize_q4(t)</code> · <code>quant.dequantize_q4(q)</code></td><td>Q4 ida/volta</td></tr>
+  <tr><td><code>quant.quantize(t: Tensor) -&gt; QTensor</code> · <code>quant.dequantize(q) -&gt; Tensor</code></td><td>Q8 ida/volta (<code>t</code> é uma matriz)</td></tr>
+  <tr><td><code>quant.quantize_q4(t)</code> · <code>quant.dequantize_q4(q)</code></td><td>Q4 ida/volta (<code>t</code> é uma matriz)</td></tr>
   <tr><td><code>quant.qmatmul(a, b: QTensor) -&gt; Result&lt;Tensor&gt;</code></td><td>matmul com operando direito Q8</td></tr>
   <tr><td><code>quant.q4matmul(a, b: Q4Tensor) -&gt; Result&lt;Tensor&gt;</code></td><td>matmul com operando direito Q4</td></tr>
 </table>
@@ -4233,7 +4233,7 @@ fn main() {
 
 <table>
   <tr><th>Função / Método</th><th>Descrição</th></tr>
-  <tr><td><code>kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -&gt; KvAttention</code></td><td>cria a atenção com cache</td></tr>
+  <tr><td><code>kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -&gt; KvAttention</code></td><td>cria a atenção com cache; as três matrizes são <code>[d, d]</code></td></tr>
   <tr><td><code>kv.step(x: list[float]) -&gt; list[float]</code></td><td>processa um token, acrescenta ao cache (put + get)</td></tr>
   <tr><td><code>kv.cache_len() -&gt; int</code></td><td>tokens em cache</td></tr>
 </table>
@@ -4820,11 +4820,11 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; list[map]</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
-  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; bytes</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
-  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; int</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
-  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; int</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
-  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; int</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
+  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; Result&lt;list[map]&gt;</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
+  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; Result&lt;bytes&gt;</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
+  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; Result&lt;int&gt;</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
+  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; Result&lt;int&gt;</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
+  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; Result&lt;int&gt;</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
 </table>
 <p><strong>Configuração:</strong> só pelo ambiente. <code>AWS_ACCESS_KEY_ID</code> e
 <code>AWS_SECRET_ACCESS_KEY</code> são obrigatórias; <code>AWS_SESSION_TOKEN</code> é opcional;
@@ -4837,8 +4837,12 @@ esse host fica autorizado mesmo que seja interno. Não há IAM, STS nem perfis d
 <code>where:</code> não exclui. Um objecto que muda enquanto se lê é um erro, em vez de uma mistura
 de duas versões. <strong>O que se escreve:</strong> um <code>sink_*</code> escreve primeiro num
 temporário local e envia-o no fim, por isso precisa de espaço em disco e, durante o envio, de
-memória para o ficheiro inteiro; se falhar a meio, não envia nada. Os erros do servidor são
-<code>E0536</code>, com o código e a mensagem do S3.</p>
+memória para o ficheiro inteiro; se falhar a meio, não envia nada.</p>
+<p><strong>Erros.</strong> As funções do <code>objstore</code> devolvem <code>Result</code>: a rede, as
+credenciais em falta, um URL inválido e a recusa do servidor são um <code>Err</code>, que podes tratar
+com <code>?</code>, <code>match</code> ou <code>retry.run</code>. Os do servidor são <code>E0536</code>, com
+o código e a mensagem do S3. Nos <code>data.scan_*</code> e <code>data.sink_*</code>, o mesmo erro termina
+o programa.</p>
 <pre data-nota="precisa de credenciais S3"><code>import data
 import objstore
 
@@ -4846,9 +4850,9 @@ fn main() {
     // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY e AWS_REGION no ambiente
     let n = data.sink_csv([data.from_cols({"id": [1, 2, 3]})], "s3://meu-bucket/ids/a.csv")
     print(n)                                                    // 3
-    objstore.put("s3://meu-bucket/nota.txt", "olá")
-    print(objstore.get("s3://meu-bucket/nota.txt").to_str()?)    // olá
-    print(objstore.list("s3://meu-bucket/ids/").map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
+    objstore.put("s3://meu-bucket/nota.txt", "olá")?
+    print(objstore.get("s3://meu-bucket/nota.txt")?.to_str()?)   // olá
+    print(objstore.list("s3://meu-bucket/ids/")?.map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
     print(data.scan_csv("s3://meu-bucket/ids/*.csv")
         .map(fn(df) =&gt; df.col("id").sum())
         .reduce(fn(a, b) =&gt; a + b))                             // 6.0
