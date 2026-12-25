@@ -723,7 +723,7 @@ impl WgpuDevice {
         // Um shader que não compila já não faz `panic!` (o handler acima captura-o): um device com
         // pipelines inválidos não serve — avisa ALTO e degrada para o CPU, como o backend CUDA.
         if let Some(e) = pending.lock().unwrap_or_else(|p| p.into_inner()).take() {
-            eprintln!("ayize: wgpu adapter presente mas os kernels não compilaram — {e}. A cair no backend CPU.");
+            eprintln!("ayize: the wgpu adapter is present but the kernels did not compile: {e}. Falling back to CPU.");
             return None;
         }
 

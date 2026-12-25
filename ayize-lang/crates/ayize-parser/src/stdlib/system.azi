@@ -1,0 +1,285 @@
+// O sistema: registo, tempo, rede, ficheiros, processos, HTTP, SQL e FFI.
+
+module log
+fn info(message: string, fields?: list<(string, string)>)
+fn warn(message: string, fields?: list<(string, string)>)
+fn error(message: string, fields?: list<(string, string)>)
+
+module runtime
+fn gc() -> int
+fn prometheus() -> string
+// Uma métrica que este processo não sabe medir vem a `nil`.
+fn stats() -> map<string, dyn>
+
+module trace
+named fn span<T>(name: string, f: fn() -> T, *, attrs?: map<string, dyn>) -> T
+
+module net
+fn dial(addr: string, ctx?: ?Context) -> Result<TcpStream, string>
+fn listen(addr: string) -> Result<TcpListener, string>
+fn udp_bind(addr: string) -> Result<UdpSocket, string>
+
+type TcpStream
+fn send(data: bytes | list<int>, ctx?: ?Context) -> Result<(), string>
+fn recv(max: int, ctx?: ?Context) -> Result<list<int>, string>
+fn recv_bytes(max: int, ctx?: ?Context) -> Result<bytes, string>
+fn local_addr() -> Result<string, string>
+fn peer_addr() -> Result<string, string>
+fn set_nodelay(on?: bool) -> Result<(), string>
+fn set_timeout(ms: int) -> Result<(), string>
+fn close()
+
+type TcpListener
+fn accept(ctx?: ?Context) -> Result<(TcpStream, string), string>
+fn local_addr() -> Result<string, string>
+fn close()
+
+type UdpSocket
+fn send_to(data: bytes | list<int>, addr: string) -> Result<int, string>
+fn recv(max: int, ctx?: ?Context) -> Result<(list<int>, string), string>
+fn recv_bytes(max: int, ctx?: ?Context) -> Result<(bytes, string), string>
+fn local_addr() -> Result<string, string>
+fn set_timeout(ms: int) -> Result<(), string>
+fn close()
+
+module crypto
+fn rand_bytes(n: int) -> Result<list<int>, string>
+fn rand_u64() -> Result<int, string>
+fn rand_below(max: int) -> Result<int, string>
+fn token_hex(n: int) -> Result<string, string>
+
+module hash
+fn sha256_hex(data: bytes | list<int>) -> string
+fn sha256(data: bytes | list<int>) -> list<int>
+fn sha512_hex(data: bytes | list<int>) -> string
+fn sha512(data: bytes | list<int>) -> list<int>
+fn hmac_sha256_hex(key: bytes | list<int>, message: bytes | list<int>) -> string
+fn hmac_sha256(key: bytes | list<int>, message: bytes | list<int>) -> list<int>
+
+module encoding
+fn base64_encode(data: bytes | list<int>) -> string
+fn base64_decode(text: string) -> Result<list<int>, string>
+fn hex_encode(data: bytes | list<int>) -> string
+fn hex_decode(text: string) -> Result<list<int>, string>
+fn url_encode(text: string) -> string
+fn url_decode(text: string) -> Result<string, string>
+
+module path
+fn join(base: string, part: string) -> string
+fn parent(path: string) -> ?string
+fn basename(path: string) -> ?string
+fn ext(path: string) -> ?string
+fn stem(path: string) -> ?string
+fn is_absolute(path: string) -> bool
+
+module time
+fn unix_secs() -> int
+fn unix_millis() -> int
+// Ao contrário de `after` e `tick`, não aceita um `Duration`.
+fn sleep(secs: float)
+fn after(secs: float | Duration) -> chan<float>
+fn tick(secs: float | Duration) -> chan<float>
+fn civil(unix: int) -> map<string, int>
+fn timestamp(year: int, month: int, day: int, hour?: int, minute?: int, second?: int) -> int
+fn iso8601(unix: int) -> string
+
+module time.Duration
+fn from_secs(n: int) -> Duration
+fn from_millis(n: int) -> Duration
+fn from_micros(n: int) -> Duration
+fn from_nanos(n: int) -> Duration
+
+module time.Stopwatch
+fn start() -> Stopwatch
+
+module time.Instant
+fn now() -> Instant
+
+type Duration
+fn millis() -> int
+fn micros() -> int
+fn nanos() -> int
+fn secs_f64() -> float
+fn add(other: Duration) -> Duration
+
+type Stopwatch
+fn elapsed() -> Duration
+
+type Instant
+fn elapsed() -> Duration
+fn since(earlier: Instant) -> Duration
+
+module regex
+fn new(pattern: string) -> Result<Regex, string>
+
+type Regex
+fn is_match(text: string) -> bool
+fn find(text: string) -> ?string
+fn find_all(text: string) -> list<string>
+// O grupo 0 é tudo o que casou; um grupo opcional que não casou é `nil`.
+fn captures(text: string) -> ?list<?string>
+fn replace_all(text: string, replacement: string) -> string
+fn split(text: string) -> list<string>
+
+module flags
+// O que não for texto é convertido.
+fn parse(argv: list<dyn>) -> Args
+
+type Args
+fn get(name: string) -> ?string
+fn has(name: string) -> bool
+fn contains(name: string) -> bool
+fn positionals() -> list<string>
+
+module fs
+fn exists(path: string) -> bool
+fn is_dir(path: string) -> bool
+fn is_file(path: string) -> bool
+fn size(path: string) -> Result<int, string>
+fn read_dir(path: string) -> Result<list<string>, string>
+fn create_dir_all(path: string) -> Result<(), string>
+fn remove_file(path: string) -> Result<(), string>
+fn remove_dir_all(path: string) -> Result<(), string>
+// Passado por posição, `follow_links` seria ignorado.
+named fn walk(path: string, *, follow_links?: bool) -> Result<list<string>, string>
+
+module io
+fn read_to_string(path: string) -> Result<string, string>
+fn write(path: string, content: string) -> Result<(), string>
+fn read_lines(path: string) -> Result<list<string>, string>
+fn read_bytes(path: string) -> Result<list<int>, string>
+fn write_bytes(path: string, data: bytes | list<int>) -> Result<(), string>
+fn append(path: string, text: string) -> Result<(), string>
+// `Ok(nil)` no fim da entrada.
+fn read_line() -> Result<?string, string>
+
+module os
+fn env(name: string) -> ?string
+fn set_env(name: string, value: string)
+fn vars() -> map<string, string>
+fn args() -> list<string>
+fn cwd() -> Result<string, string>
+// O mapa tem `code: int`, `stdout: string`, `stderr: string` e `ok: bool`.
+fn exec(cmd: string, args?: list<string>, timeout?: float) -> Result<map<string, dyn>, string>
+// Não volta: `dyn` deixa-o acabar uma função de qualquer tipo.
+fn exit(code?: int) -> dyn
+fn signal(names: list<string>) -> chan<string>
+fn signal(name: string, *names: string) -> chan<string>
+
+module http
+// A resposta é um mapa: `status`, `headers`, `body`, `bytes`, `ok` e, com `raw: true`, `raw`.
+fn get(url: string, opts?: ?map<string, dyn>) -> Result<map<string, dyn>, string>
+fn post(url: string, body: string | bytes | list<int>, opts?: ?map<string, dyn>) -> Result<map<string, dyn>, string>
+fn request(method: string, url: string, opts?: ?map<string, dyn>) -> Result<map<string, dyn>, string>
+fn put(url: string, body: string | bytes | list<int>, opts?: ?map<string, dyn>) -> Result<map<string, dyn>, string>
+fn delete(url: string, opts?: ?map<string, dyn>) -> Result<map<string, dyn>, string>
+// `callback` devolve `false` para parar.
+fn stream(url: string, opts: ?map<string, dyn>, callback: fn(string) -> dyn) -> Result<int, string>
+fn dispatch<R>(handler: fn(dyn) -> R, request: dyn) -> R
+// `handler` recebe o pedido e mais um argumento por cada valor de `opts.args`: o número não é fixo.
+fn serve(addr: string | TcpListener, handler: dyn, opts?: ?map<string, dyn>) -> Result<(), string>
+
+module uuid
+fn v4() -> Result<string, string>
+fn v7() -> Result<string, string>
+fn nil() -> string
+fn parse(text: string) -> Result<string, string>
+fn is_valid(text: string) -> bool
+fn version(text: string) -> Result<int, string>
+
+module ffi
+// Os tipos são strings com o seu nome.
+let i32: string
+let i64: string
+let u32: string
+let u64: string
+let f32: string
+let f64: string
+let bool: string
+let str: string
+let bytes: string
+let ptr: string
+let void: string
+fn open(name: string, opts?: map<string, dyn>) -> Result<FfiLib, string>
+fn buffer(init: int | bytes) -> FfiBuffer
+
+type FfiLib
+// O `Ok` é uma função com os parâmetros de `types`.
+fn fn(name: string, types: list<string>, ret: string) -> Result<dyn, string>
+// Um ponteiro nulo (`nil`) é um `Err`.
+fn handle(p: ?FfiPtr, free: string) -> Result<FfiPtr, string>
+
+type FfiBuffer
+fn len() -> int
+fn bytes(n?: int) -> bytes
+fn get(type: string, at: int) -> dyn
+fn set(type: string, at: int, value: dyn)
+
+type FfiPtr
+fn close()
+
+module objstore
+fn list(url: string) -> Result<list<map<string, dyn>>, string>
+fn get(url: string) -> Result<bytes, string>
+fn put(url: string, data: bytes | string | list<int>) -> Result<int, string>
+fn download(url: string, path: string) -> Result<int, string>
+fn upload(path: string, url: string) -> Result<int, string>
+
+module sql
+fn sqlite(path: string) -> Result<SqliteDb, string>
+fn sqlite_exec(path: string, sql: string, params?: ?list<dyn>) -> Result<int, string>
+fn sqlite_exec_many(path: string, sql: string, rows: list<list<dyn>>) -> Result<int, string>
+fn sqlite_query(path: string, sql: string, params?: ?list<dyn>) -> Result<list<map<string, dyn>>, string>
+fn sqlite_vacuum(path: string) -> Result<(), string>
+fn postgres(target: string | map<string, dyn>) -> Result<PgConn, string>
+fn mysql(target: string | map<string, dyn>) -> Result<MyConn, string>
+
+type SqliteDb
+fn tables() -> Result<list<string>, string>
+fn columns(table: string) -> Result<list<string>, string>
+fn read_table(table: string) -> Result<list<map<string, dyn>>, string>
+fn query(sql: string, params?: ?list<dyn>) -> Result<list<map<string, dyn>>, string>
+fn rows(sql: string, params?: ?list<dyn>) -> Result<list<list<dyn>>, string>
+fn exec(sql: string, params?: ?list<dyn>) -> Result<int, string>
+fn vacuum() -> Result<(), string>
+fn close()
+
+// Ao contrário do SQLite, `params` não pode ser `nil`.
+type PgConn
+fn query(sql: string, params?: list<dyn>) -> Result<list<map<string, dyn>>, string>
+fn rows(sql: string, params?: list<dyn>) -> Result<list<list<dyn>>, string>
+fn exec(sql: string, params?: list<dyn>) -> Result<int, string>
+fn param(name: string) -> ?string
+// `type_oids` só conta com `WITH (FORMAT binary)`.
+fn copy_in(sql: string, rows: list<list<dyn>>, type_oids?: ?list<int>) -> Result<int, string>
+fn copy_out(sql: string, type_oids?: ?list<int>) -> Result<list<list<dyn>>, string>
+// Cada elemento é `[sql]`, `[sql, params]` ou só a string.
+fn pipeline(statements: list<dyn>) -> Result<list<map<string, dyn>>, string>
+fn close()
+
+type MyConn
+fn query(sql: string, params?: list<dyn>) -> Result<list<map<string, dyn>>, string>
+fn rows(sql: string, params?: list<dyn>) -> Result<list<list<dyn>>, string>
+fn exec(sql: string, params?: list<dyn>) -> Result<int, string>
+fn insert(sql: string, params?: list<dyn>) -> Result<int, string>
+fn load_data(table: string, rows: list<list<dyn>>, opts?: ?map<string, dyn>) -> Result<int, string>
+fn query_cursor(sql: string, params: list<dyn>, batch: int) -> Result<list<map<string, dyn>>, string>
+fn server_version() -> string
+fn close()
+
+// `duration_ms` só vem do `e2e.shell`, e não do `wait` de um processo.
+type ShellResult
+let stdout: string
+let stderr: string
+let exit_code: int
+let duration_ms: int
+let ok: bool
+
+module text
+fn nfc(text: string) -> string
+fn nfd(text: string) -> string
+fn nfkc(text: string) -> string
+fn nfkd(text: string) -> string
+fn levenshtein(a: string, b: string) -> int
+fn similarity(a: string, b: string) -> float
+fn wrap(text: string, width: int) -> string

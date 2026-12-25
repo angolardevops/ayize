@@ -97,8 +97,8 @@ fn main() {
 #[test]
 fn argumentos_errados_dao_erros_claros() {
     for (call, want) in [
-        ("f.shuffle(transport: t)", "shuffle is missing `by`"),
-        ("f.shuffle(\"k\", [t])", "must come from dist.tcp"),
+        ("f.shuffle(transport: t)", "is missing the argument `by`"),
+        ("f.shuffle(\"k\", [t])", "expects TcpTransport or MpiTransport"),
         ("f.shuffle(bi: \"k\", transport: t)", "has no parameter `bi`"),
         ("f.shuffle(\"nada\", t)", "nada"),
         ("f.gather(1, t)", "root 1 out of range"),
