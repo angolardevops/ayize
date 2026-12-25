@@ -992,6 +992,8 @@ struct Ctx<'a> {
     field_mutated: std::collections::HashSet<String>,
     /// O span (bytes) do statement a baixar: a chave da side-table de tipos.
     span: (usize, usize),
+    /// O span do primeiro statement (o mais interior) em que `poisoned` passou a `true`.
+    first_poison: Option<(usize, usize)>,
     /// O tipo que cada `return` de um lambda anotado tem de devolver.
     ret_check: Option<Ty>,
 }
@@ -1221,6 +1223,7 @@ fn lower_function(
         field_mutated,
         span: (0, 0),
         ret_check: None,
+        first_poison: None,
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1257,6 +1260,7 @@ fn lower_function(
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
         mf.ret = Ty::Unsupported;
+        mf.unsupported_at = Some(ctx.first_poison.unwrap_or((0, 0)));
     }
     mf
 }
@@ -1273,7 +1277,14 @@ fn lower_block(ctx: &mut Ctx, block: &Block) -> bool {
             break;
         }
         ctx.span = (sp.span.start, sp.span.end);
-        if lower_stmt(ctx, &sp.node) {
+        let was_poisoned = ctx.poisoned;
+        let ends = lower_stmt(ctx, &sp.node);
+        // o primeiro statement que envenena; os aninhados (corpo de `if`/`for`) registam-se
+        // antes do statement que os contém, por isso fica o mais interior.
+        if ctx.poisoned && !was_poisoned && ctx.first_poison.is_none() {
+            ctx.first_poison = Some((sp.span.start, sp.span.end));
+        }
+        if ends {
             terminated = true;
             break;
         }
@@ -2652,6 +2663,25 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             }
             // Uma variante NULÁRIA de enum (`Empty`) resolve directamente para o valor de enum
             // (como o interpretador, que define `Empty` no env como `Value::Enum{payload: []}`).
+            // Uma função de TOPO usada como valor (`http.serve(addr, h)`, `xs.map(dobro)`) é a
+            // lambda que lhe reencaminha os argumentos, `fn(a0, …) { return h(a0, …) }` — o
+            // caminho das closures já compila. Antes caía fora do subset, e um `http.serve` com
+            // um handler com nome não tinha build nativo (AEP-0044, B5).
+            None if ctx.prog.func_idx.contains_key(name.as_str()) => {
+                let idx = ctx.prog.func_idx[name.as_str()] as usize;
+                let arity = ctx.sigs.get(idx).map(|(p, _)| p.len()).unwrap_or(0);
+                let params: Vec<ayize_parser::name::Name> =
+                    (0..arity).map(|i| ayize_parser::name::Name::new(&format!("__fnref{i}"))).collect();
+                let call = Expr::Call {
+                    callee: Box::new(Expr::Ident(*name, 0..0)),
+                    args: params
+                        .iter()
+                        .map(|p| ayize_parser::ast::CallArg::Positional(Expr::Ident(*p, 0..0)))
+                        .collect(),
+                };
+                let body = Block::new(vec![ayize_parser::ast::Spanned::no_span(0, Stmt::Return(Some(call)))], 0);
+                lower_lambda(ctx, &texts(&params), None, &body, None)
+            }
             None => match ctx.variant_idx.get(name.as_str()).copied() {
                 Some((type_id, variant_id, 0)) => {
                     lower_enum_ctor(ctx, type_id, variant_id, 0, &[])
@@ -4685,6 +4715,7 @@ fn lower_lifted_lambda(
         field_mutated,
         span: (0, 0),
         ret_check: checks.ret,
+        first_poison: None,
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.
@@ -4725,6 +4756,7 @@ fn lower_lifted_lambda(
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
         mf.ret = Ty::Unsupported;
+        mf.unsupported_at = Some(ctx.first_poison.unwrap_or((0, 0)));
     }
     mf
 }
