@@ -102,7 +102,8 @@ fn run_suite(edition: Edition) {
 
 /// Conformance NEGATIVA: cada `conformance/neg/*.az` é corrido com `ayize check` e o
 /// output tem de conter cada linha do `.err` homónimo (o diagnóstico esperado, com o
-/// código). Um `.err` com uma linha `error:` exige saída de falha; só avisos, sucesso.
+/// código). Um `.err` com uma linha `error:` ou `SyntaxError:` exige saída de falha; só avisos,
+/// sucesso.
 #[test]
 fn conformance_negative_suite() {
     for &edition in SUPPORTED {
@@ -134,7 +135,8 @@ fn run_negative_suite(edition: Edition) {
             .unwrap_or_else(|e| panic!("failed to launch {}: {e}", az.display()));
         let got = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let lines: Vec<&str> = expected.lines().filter(|l| !l.trim().is_empty()).collect();
-        let wants_error = lines.iter().any(|l| l.contains("] error:"));
+        // um erro de análise sai como `SyntaxError: …` (sem código), e também é uma falha
+        let wants_error = lines.iter().any(|l| l.contains("] error:") || l.starts_with("SyntaxError:"));
         if wants_error == out.status.success() {
             failures.push(format!(
                 "{}: expected {} exit\n{got}",
