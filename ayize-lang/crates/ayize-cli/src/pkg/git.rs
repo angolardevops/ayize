@@ -14,13 +14,10 @@ use super::semver::Version;
 
 /// O diretório `~/.ayize` (raiz da cache e dos binários instalados).
 pub fn ayize_home() -> Result<PathBuf, String> {
-    if let Ok(h) = std::env::var("AYIZE_HOME") {
-        return Ok(PathBuf::from(h));
-    }
-    let home = std::env::var("HOME").map_err(|_| {
-        "cannot locate home directory (set HOME or AYIZE_HOME)".to_string()
-    })?;
-    Ok(PathBuf::from(home).join(".ayize"))
+    ayize_target::ayize_home().ok_or_else(|| {
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        format!("cannot locate home directory (set {var} or AYIZE_HOME)")
+    })
 }
 
 /// A raiz da cache git: `~/.ayize/cache/git`.
