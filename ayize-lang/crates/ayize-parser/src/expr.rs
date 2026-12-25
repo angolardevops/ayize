@@ -592,6 +592,23 @@ impl Parser {
                     sub.depth = self.depth;
                     sub.spelling = self.spelling.clone();
                     let expr = sub.parse_expr(0)?;
+                    // O `${...}` tem de ser UMA expressão. Antes, o que viesse depois dela era
+                    // deitado fora: `"${x:.2f}"` imprimia `x` por inteiro (AEP-0044, B2).
+                    if !sub.at_end() {
+                        let msg = if sub.peek() == Some(&Token::Colon) {
+                            // o valor é o código até ao `:` (o span do token, menos o deslocamento)
+                            let cut = sub.cur_span().start.saturating_sub(shift).min(code.len());
+                            format!(
+                                "format specifiers are not supported in interpolation: `${{{}}}` \
+                                 (AEP-0048 proposes them); interpolate the value alone, `${{{}}}`",
+                                code.trim(),
+                                code.get(..cut).unwrap_or(&code).trim()
+                            )
+                        } else {
+                            format!("interpolation `${{{}}}` must be a single expression", code.trim())
+                        };
+                        return Err(sub.error(&msg));
+                    }
                     self.height = self.height.max(sub.height);
                     parts.push(InterpPart::Expr(expr));
                 }
@@ -610,6 +627,9 @@ impl Parser {
         let mut fields = Vec::new();
         while self.peek() != Some(&Token::RBrace) {
             let fname = self.ident()?;
+            if fields.iter().any(|(f, _)| *f == fname) {
+                return Err(self.given_twice(&fname));
+            }
             self.expect(Token::Colon)?;
             let value = self.parse_expr(0)?;
             fields.push((fname, value));
@@ -620,6 +640,13 @@ impl Parser {
         self.no_struct_literal = saved;
         self.expect(Token::RBrace)?;
         Ok(fields)
+    }
+
+    /// Um nome dado duas vezes no mesmo bloco `train`/`finetune` ou na mesma chamada. Antes
+    /// ganhava o último, em silêncio: `epochs: 2, epochs: 9` treinava 9. Chama-se com o nome
+    /// repetido acabado de consumir, para o erro apontar a ele.
+    fn given_twice(&self, name: &str) -> ParseError {
+        self.error_prev(&format!("E0581: `{name}` is given twice: keep only one"))
     }
 
     fn parse_struct_lit(&mut self, name: String) -> Result<Expr, ParseError> {
@@ -671,6 +698,9 @@ impl Parser {
                             Some(ref t) => keyword_text(t).unwrap_or("").to_string(),
                             None => String::new(),
                         };
+                        if args.iter().any(|a| matches!(a, CallArg::Named(n, _) if *n == label)) {
+                            return Err(self.given_twice(&label));
+                        }
                         self.advance(); // consume ':'
                         let val = self.parse_expr(0)?;
                         CallArg::Named(label, val)

@@ -64,6 +64,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [50](AEP-0050.md) | Serviços HTTP: (de)serialização tipada de structs e `http.router` | Standards Track | Draft |
 | [51](AEP-0051.md) | Protocolos: HTTP/2, protobuf, WebSocket, sockets Unix, DNS, mTLS | Standards Track | Draft |
 | [52](AEP-0052.md) | Operação em cloud: logs JSON, OTLP e `traceparent`, criptografia, credenciais, cgroups | Standards Track | Draft |
+| [53](AEP-0053.md) | Ajuste fino no `train`: `from:`, `method:`, `data:`, `epochs` e `steps` | Standards Track | Accepted |
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
 > que liga cada um à ADR LE que o decide e ao trabalho em curso.

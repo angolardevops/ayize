@@ -73,6 +73,7 @@ fn main() {
     let xs: list<u8> = [3, 1, 2]
     print(u8(5) == 5, u8(5) != u32(5), u64(1) < 2, u8(5) == 300)
     print(xs.sort(), xs.max(), xs.min(), xs.sum(), xs.mean(), xs.contains(2), xs[u8(1)], xs[i32(-1)])
+    print(xs.sort_desc(), xs.sort_by(fn(x) => x % u8(3)))
     print(set{u8(1), u8(1), u8(2)}.len(), len(xs))
 
     // Divisão, resto e potência ficam na largura.

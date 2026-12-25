@@ -445,6 +445,20 @@ mod tests {
     }
 
     #[test]
+    fn um_nome_dado_duas_vezes_e_erro() {
+        let erro = |s: &str| Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_expr(0).map(|_| ()).unwrap_err();
+        for s in ["train m { epochs: 2, epochs: 9 }", "finetune m { lr: 1, lr: 2 }", "f(epochs: 1, epochs: 2)"] {
+            let e = erro(s);
+            assert!(e.msg.starts_with("E0581") && e.msg.contains("given twice"), "{s}: {}", e.msg);
+            // aponta ao segundo nome, não ao primeiro
+            let nome = &s[e.span.clone()];
+            assert_eq!(e.span.start, s.rfind(nome).unwrap(), "{s}");
+        }
+        // o mesmo nome em blocos ou chamadas diferentes não é repetição
+        pe("f(lr: g(lr: 1), x: train m { lr: 2 })");
+    }
+
+    #[test]
     fn nomes_de_modulo_no_topo_de_um_script() {
         for k in ["model", "graph", "dataset", "checkpoint"] {
             assert_eq!(script(&format!("{k}.f(1)")), (0, 1), "{k}.f(1)");
