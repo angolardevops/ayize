@@ -140,7 +140,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: node --test ayize-lang/crates/ayize-cli/doc/search.test.js
+      - run: node --test crates/ayize-cli/doc/search.test.js
 
   # --- Performance claims (LE-020) -------------------------------------------
   # The CI does NOT measure (shared runners are too noisy; dedicated runners are
