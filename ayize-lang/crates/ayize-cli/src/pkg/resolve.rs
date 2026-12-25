@@ -107,6 +107,16 @@ pub fn resolve_project(project_dir: &Path, manifest: &Manifest, mode: Mode) -> R
     Ok(Resolution { root_name: manifest.name.clone(), deps, direct, requirements })
 }
 
+/// `true` se o lock responde aos pedidos que os manifestos fazem agora.
+pub fn lock_answers(project_dir: &Path, manifest: &Manifest, lock: &Lockfile) -> bool {
+    requirements(project_dir, manifest).is_ok_and(|r| lock.requirements == Some(r))
+}
+
+/// A mensagem do `--offline` quando `wants` (uma versão ou um commit) de `name` não está na cache.
+fn not_cached(name: &str, wants: &str) -> String {
+    format!("`{name}` {wants} is {}\n  hint: run `ayize vendor` once with network access, and commit vendor/", git::NOT_CACHED)
+}
+
 /// O hash dos pedidos que os manifestos editáveis fazem: o do projecto e os das dependências `path`
 /// (também as transitivas). Os manifestos dos pacotes git não entram: são imutáveis, e o checksum
 /// já os fixa.
@@ -174,7 +184,14 @@ fn from_lock(
                 let copy = vendor.map(|v| v.join(&dep.name)).filter(|c| pin.checksum.is_some() && c.join("Ayize.toml").is_file());
                 let (root, what) = match copy {
                     Some(c) => (c, "vendor/ copy"),
-                    None => (git::ensure_checkout(url, rev)?.path, "cached checkout"),
+                    None => {
+                        let co = git::ensure_checkout(url, rev).map_err(|e| match &pin.tag {
+                            _ if e != git::NOT_CACHED => e,
+                            Some(tag) => not_cached(&dep.name, tag),
+                            None => not_cached(&dep.name, &format!("rev {rev}")),
+                        })?;
+                        (co.path, "cached checkout")
+                    }
                 };
                 let sum = verified_hash(&dep.name, &root, pin.checksum.as_deref(), what)?;
                 (root, LockedDep { checksum: Some(sum), ..pin.clone() })
@@ -289,11 +306,14 @@ impl Mvs<'_> {
 
     fn git(&mut self, name: &str, url: &str, reference: &GitRef) -> Result<(usize, String), String> {
         let id = git::normalize_url(url).to_string();
-        let fail = |e: String| format!("dependency `{name}`: {e}");
-        let (tag, rev, wants) = match reference {
-            GitRef::Rev(r) => (None, r.clone(), format!("rev {r}")),
+        let wants = match reference {
+            GitRef::Rev(r) => format!("rev {r}"),
+            GitRef::Tag { version, .. } => format!("v{version}"),
+        };
+        let fail = |e: String| if e == git::NOT_CACHED { not_cached(name, &wants) } else { format!("dependency `{name}`: {e}") };
+        let (tag, rev) = match reference {
+            GitRef::Rev(r) => (None, r.clone()),
             GitRef::Tag { text, version } => {
-                let wants = format!("v{version}");
                 if let Some(i) = self.index.get(&(id.clone(), wants.clone())) {
                     return Ok((*i, wants));
                 }
@@ -317,7 +337,7 @@ impl Mvs<'_> {
                         now
                     }
                 };
-                (Some(tag), rev, wants)
+                (Some(tag), rev)
             }
         };
         let co = git::ensure_checkout(url, &rev).map_err(fail)?;
