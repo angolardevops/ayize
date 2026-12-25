@@ -190,7 +190,7 @@ git diff main...HEAD  # ver o diff
 - Toda a mudança de API → exemplo executável no HTML.
 - Exemplos comentados = blocker (fix #10 do panel review).
 - Todos os exemplos de `doc/index.html` correm em `cargo test -p ayize-cli --test doc_examples`. Um
-  bloco que não possa correr diz porquê em `data-nota="…"`. Com `data-doc="corre|avisa|falha|testa"`,
+  bloco que não possa correr diz porquê em `data-nota="…"`. Com `data-doc="corre|avisa|falha|testa|reprova"`,
   o `<pre class="out">` seguinte é comparado com a saída real; se a mudança for de propósito,
   `AYIZE_DOC_BLESS=1` reescreve-o (revê o diff: o texto à volta pode ter de mudar).
 - `// => valor` no fim de uma linha promete o que ela escreve, e o mesmo teste confere-o. Um comentário

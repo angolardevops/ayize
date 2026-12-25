@@ -339,8 +339,14 @@ código ≠ 0 se um teste falhar ou um ficheiro não carregar. As regras estão 
 Usage: ayize test [OPTIONS] [FICHEIRO|PASTA]
 
 Options:
-      --leaks  Falha um teste que deixe contentores vivos em ciclos (E0584)
+      --leaks        Falha um teste que deixe contentores vivos em ciclos (E0584)
+      --procs <N>    Corre até N tarefas `spawn` ao mesmo tempo
+      --allow-ffi=…  Autoriza uma biblioteca nativa, além das do `Ayize.toml`
+      --allow-empty  Não encontrar nenhum teste deixa de ser um erro
 ```
+
+Cada ficheiro corre num processo só para ele, e cada teste só acaba quando acabam as tarefas que criou
+(ver [TESTING.md](TESTING.md#cada-teste-é-isolado)).
 
 `--leaks` recolhe os ciclos antes e depois de cada teste e falha o que deixou contentores
 inalcançáveis (ver [TESTING.md](TESTING.md#fugas-de-memória-ayize-test---leaks)).
@@ -353,8 +359,8 @@ $ ayize test calc.az
 2 test(s) in 0 ms: 2 passed
 ```
 
-Sem testes, escreve `no tests found`. Num projecto sai com `0`; num ficheiro ou pasta pedidos à mão, com
-`1`, para que um caminho errado na CI não passe por sucesso.
+Sem testes, escreve `no tests found` e sai com `1`, para que um caminho errado ou uma pasta apagada não
+passem por sucesso na CI. Com `--allow-empty`, sai com `0`.
 
 ### `bench`
 
