@@ -328,6 +328,16 @@ const CORPUS: &[Case] = &[
     c("fn main() { let xs = [1, 2, 3, 4]  print(xs.find(fn(x) => x > 2)) }\n"),
     // `sort_by(f)` → ordena por chave decrescente.
     c("fn main() { let xs = [3, 1, 2]  print(\"r = ${xs.sort_by(fn(x) => 0 - x)}\") }\n"),
+    // ── combinadores (AEP-0060): `try_map`, os métodos de `Result` e o módulo `opt` ──
+    c("fn main() { let xs = [1, 2, 3]  let r = xs.try_map(fn(x) => Ok(x * 2))  print(r)  print(r.map(fn(ys) => 7)) }\n"),
+    c("fn main() { print([\"1\", \"x\", \"3\"].try_map(fn(s) => s.to_int())) }\n"),
+    c("fn main() { print(\"8\".to_int().map(fn(x) => x + 1).unwrap_or(0)) }\n"),
+    c("fn main() { print(\"8\".to_int().and_then(fn(x) => Ok(x + 1))) }\n"),
+    c("fn main() { print(\"z\".to_int().map_err(fn(e) => \"x: ${e}\")) }\n"),
+    c("import opt\nfn main() { let xs = [1, 2, 3]  print(opt.map(xs.find(fn(x) => x > 1), fn(x) => x * 2)) }\n"),
+    c("import opt\nfn main() { let xs = [1, 2, 3]  print(opt.unwrap_or(xs.find(fn(x) => x > 5), 0))  print(opt.ok_or(nil, \"nada\")) }\n"),
+    c("fn main() { print([1, 2, 3].partition(fn(x) => x > 1)) }\n"),
+    c("fn main() { print([1, 2, 3].group_by(fn(x) => x % 2)) }\n"),
     // `flat_map(f)` → map + flatten.
     c("fn main() { let xs = [1, 2, 3]  print(\"r = ${xs.flat_map(fn(x) => [x, x * 10])}\") }\n"),
     // `retry.run(attempts, base_ms, f)` — callback de MÓDULO (aridade 0), síncrono → Ok(42).

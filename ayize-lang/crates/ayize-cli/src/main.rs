@@ -1264,6 +1264,9 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
     match code {
         // "has no method" — o tipo do receptor está na mensagem; escolhe a lista. Os
         // objectos da stdlib e o `bytes` já listam os métodos deles na própria mensagem.
+        "E0542" if msg.contains("no method `fold`") =>
+            Some(if pt { "usa `reduce(f, inicial)`: é a mesma operação" }
+                 else   { "use `reduce(f, init)`: it is the same operation" }),
         "E0542" | "E0543" => match method_receiver(msg) {
             Some("map") =>
                 Some(if pt { "métodos de mapa disponíveis: get, keys, values, len, remove" }
@@ -1275,8 +1278,8 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
                 Some(if pt { "métodos de string: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" }
                      else   { "string methods: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" }),
             Some("result") =>
-                Some(if pt { "métodos de Result: is_ok, is_err, unwrap_or; para chegar ao valor usa `match` ou `?`" }
-                     else   { "Result methods: is_ok, is_err, unwrap_or; to reach the value use `match` or `?`" }),
+                Some(if pt { "métodos de Result: map, and_then, map_err, is_ok, is_err, unwrap_or; para chegar ao valor usa `match` ou `?`" }
+                     else   { "Result methods: map, and_then, map_err, is_ok, is_err, unwrap_or; to reach the value use `match` or `?`" }),
             _ => None,
         },
         // Nome desconhecido em runtime.

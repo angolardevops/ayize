@@ -58,6 +58,7 @@ pub fn is_value_pure_fn(module: &str, func: &str) -> bool {
             "argmax", "softmax", "top_k", "top_p", "multinomial", "repetition_penalty",
         ],
         "bytes" => &["from"],
+        "opt" => &["unwrap_or", "ok_or"],
         _ => return false,
     };
     allowed.contains(&func)
@@ -78,6 +79,7 @@ pub fn is_callback_fn(module: &str, func: &str) -> bool {
     matches!(
         (module, func),
         ("retry", "run")
+            | ("opt", "map")
             | ("http", "dispatch")
             | ("http", "stream")
             | ("http", "serve")
@@ -369,8 +371,15 @@ pub fn is_ffi_method(method: &str) -> bool {
 pub fn is_list_hof(method: &str) -> bool {
     matches!(
         method,
-        "map" | "filter" | "reduce" | "find" | "position" | "sort_by" | "flat_map"
+        "map" | "filter" | "reduce" | "find" | "position" | "sort_by" | "flat_map" | "try_map"
+            | "group_by" | "partition"
     )
+}
+
+/// `true` se `method` é um método de `Result` que recebe um callback e que só o `Result` tem (o `map`
+/// está em `is_list_hof`). Vai pela mesma ponte.
+pub fn is_result_hof(method: &str) -> bool {
+    matches!(method, "and_then" | "map_err")
 }
 
 /// `true` se `method` é um método de lista de **valor-puro SEM callback** (não-mutante): devolve um

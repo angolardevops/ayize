@@ -230,7 +230,8 @@ let ultimo = xs.pop()               // 4   (remove e devolve; nil se vazia)
 
 Mais métodos de lista (os transformadores devolvem uma **nova** lista — encadeáveis):
 `map(f)`, `filter(f)`, `reduce(f, init)`, `find(f)`, `position(f)`, `sort()`, `sort_by(f)`,
-`sort_desc()`, `reverse()`, `unique()`, `flatten()`, `flat_map(f)`, `zip(other)`,
+`sort_desc()`, `reverse()`, `unique()`, `flatten()`, `flat_map(f)`, `try_map(f)` (`f` devolve
+`Result`; pára no primeiro `Err`), `group_by(f)` (pares `(chave, elementos)`), `partition(f)`, `zip(other)`,
 `enumerate()`, `slice(a, b)`/`take(n)`/`drop(n)`, `index_of(v)`/`count(v)`, `contains(v)`,
 `is_empty()`, `sum()`/`min()`/`max()`/`mean()`, `join(sep)`. Mutam: `push`/`pop`/`insert(i, v)`/
 `remove_at(i)`/`extend(other)`/`clear()`.
@@ -422,7 +423,8 @@ fn main() {
 }
 ```
 
-Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`.
+Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`. Métodos de `Result`: `map(f)`,
+`and_then(f)`, `map_err(f)`, `is_ok()`, `is_err()`, `unwrap_or(d)`.
 
 ## Concorrência
 

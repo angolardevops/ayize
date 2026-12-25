@@ -3915,6 +3915,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     // runtime verifica o tipo real. Mutantes (push/pop) continuam em fallback. (Pike)
                     (m, _)
                         if crate::stdlib_allow::is_list_hof(m)
+                            || crate::stdlib_allow::is_result_hof(m)
                             || crate::stdlib_allow::is_list_value_method(m) =>
                     {
                         return lower_dyn_bridge_method(ctx, bv, name, args);
@@ -4321,6 +4322,11 @@ fn lower_dyn_bridge_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr
         },
         Ty::Dynamic,
     );
+    // Sobre um `Dynamic`, `map` tanto pode ser o da lista como o do `Result` (AEP-0060): desboxar a
+    // lista fazia `"8".to_int().map(f)` falhar com E0510 no nativo. Fica `Dynamic`.
+    if method == "map" {
+        return result;
+    }
     // Receptor `Dynamic` → o tipo do elemento é desconhecido; os métodos dependentes do elemento
     // ficam `Dynamic` (fallback honesto se um tipo concreto for exigido).
     unbox_list_bridge_result(ctx, result, method, None)

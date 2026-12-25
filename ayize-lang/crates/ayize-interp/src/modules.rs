@@ -19,7 +19,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
     "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
-    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
+    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "opt", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
@@ -437,9 +437,18 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("count", crate::fp::iter_count),
                 ("range", crate::fp::iter_range),
                 ("repeat", crate::fp::iter_repeat),
+                ("iterate", crate::fp::iter_iterate),
             ],
         )),
         "func" => Some(module("func", &[("compose", crate::fp::func_compose), ("partial", crate::fp::func_partial)])),
+        "opt" => Some(module(
+            "opt",
+            &[
+                ("map", crate::fp::opt_map),
+                ("unwrap_or", crate::fp::opt_unwrap_or),
+                ("ok_or", crate::fp::opt_ok_or),
+            ],
+        )),
         "heap" => Some(module("heap", &[("min", crate::ds::heap_min), ("max", crate::ds::heap_max)])),
         // O módulo `sql` só existe quando o crate é compilado com a feature `sql`.
         // Sem ela, o `load_module` devolve `None` para `"sql"`, mas o interpretador
