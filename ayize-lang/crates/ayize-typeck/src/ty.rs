@@ -43,7 +43,7 @@ pub fn display_ty(t: &Ty) -> String {
         Ty::Chan(e) => format!("chan<{}>", display_ty(e)),
         Ty::List(e) => format!("list<{}>", display_ty(e)),
         Ty::Set(e) => format!("set<{}>", display_ty(e)),
-        Ty::Dict(k, v) => format!("dict<{}, {}>", display_ty(k), display_ty(v)),
+        Ty::Dict(k, v) => format!("map<{}, {}>", display_ty(k), display_ty(v)),
         Ty::Tuple(ts) => {
             let parts: Vec<String> = ts.iter().map(display_ty).collect();
             format!("({})", parts.join(", "))

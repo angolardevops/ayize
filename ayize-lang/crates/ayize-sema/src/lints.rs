@@ -983,7 +983,7 @@ fn render(e: &Expr) -> String {
 }
 
 /// Aplica `f` a cada sub-expressão directa de `e` (para descer a árvore).
-fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match e {
         Expr::Unary { expr, .. } => f(expr),
         Expr::Binary { left, right, .. } => {
