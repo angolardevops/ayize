@@ -256,7 +256,7 @@ fn conversoes_e_erros_do_programa() {
         ("c.fn(\"abs\", [\"int\"], ffi.i32)", "E0534"),
         ("c.fn(\"abs\", ffi.i32, ffi.i32)", "E0531"),
         ("c.nada()", "E0542"),
-        ("ffi.open(1)", "E0531"),
+        ("ffi.open(1)", "E0510"),
         ("ffi.open(\"c\", {\"x\": 1})", "E0534"),
     ] {
         let (ok, t) = p.run(&format!(
@@ -360,7 +360,7 @@ fn um_buffer_recebe_parametros_de_saida_e_estruturas() {
         ("b.nada()", "E0542"),
         ("ffi.buffer(-1)", "E0534"),
         ("ffi.buffer(9000000000000000000)", "E0534"),
-        ("ffi.buffer(\"a\")", "E0531"),
+        ("ffi.buffer(\"a\")", "E0510"),
     ] {
         let (ok, t) = p.run(&format!("import ffi\nfn main() {{\n    let b = ffi.buffer(8)\n    print(b.len())\n    print({mau})\n}}\n"));
         assert!(!ok && t.contains(codigo), "{mau}: {t}");

@@ -3,6 +3,41 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [Por lançar]
+
+### Runtime — a `main` como corrotina (AEP-0029)
+
+- Com `AYIZE_SCHED=green`, a `main` também é uma corrotina: trocar mensagens entre ela e uma tarefa deixa de
+  acordar uma thread do sistema (100 000 mensagens sem buffer: 494 → 55 ms de CPU).
+- Escolher a próxima tarefa já não depende de quantas estão paradas. A ordem é a mesma. 100 000 mensagens com
+  2 000 tarefas paradas, em `green`: 374 → 50 ms de CPU. Com poucas tarefas, cada troca custa 5 a 8 % mais.
+- Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
+- Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
+
+### Language — ajuste fino no `train` (AEP-0053)
+
+- **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),
+  `steps:`, `seed:` e `val:`, e aceita pares (prompt, resposta). Serve o `Gpt`, o `Llama` e o `Classifier`.
+- **`finetune m { ... }`** fica deprecado (`W0030`): é o mesmo que `train`. `ayize fix` troca a palavra.
+- **`epochs`** são voltas aos dados. Para contar passos do optimizador, `steps`.
+- **`TrainResult`** tem sempre os mesmos campos; o que não se aplica é `nil`.
+- O `dropout` do `gpt.lora` passa a aplicar-se.
+- `ayize check` apanha as chaves e os literais errados do bloco, e, com o modelo conhecido, os dados.
+
+### Stdlib — erros com causa
+
+- **`objstore.*`**, **`uuid.v4`** e **`uuid.v7`** devolvem `Result` (junta `?`).
+- **`checkpoint.save`/`load`** levam os adaptadores LoRA, como `Gpt.save`; carregá-los exige `.lora(rank)` antes.
+- **`dataset.text`**, **`lines`** e **`jsonl`** devolvem `Result`, como a documentação já dizia (junta `?`).
+- `Dataset.shuffle` e `split` recusam um `seed` ou um `shuffle` do tipo errado, e `shuffle(seed: 7)` passa a
+  usar o `seed`. Argumentos a mais em `dataset.*`, `metrics.*` e nos métodos do `Dataset` são erro.
+- As mensagens de erro da stdlib e do lexer que estavam em português passam a inglês.
+- Formas, tamanhos e números inválidos em `nn`, `quant`, `kvcache`, `linalg`, `math`, `sample` e `gpt` dão um
+  erro com a causa, e não `E0500`.
+- `nn.mse` com formas diferentes, `metrics.confusion` com rótulos negativos, argumentos a mais em `path.*` e
+  `fs.*`, e um item de `Dataset.to_frame` que não cabe numa célula são erros; antes davam um resultado errado.
+- `Prompt.fill` lê o modelo uma só vez: um valor com `{{outra}}` fica como está.
+
 ## [0.2.0] — 2026-06-26
 
 **Ayize AI-Native** — marco que define a identidade da linguagem: IA é agora um conceito
@@ -14,9 +49,8 @@ e AEP-0027 (expressões AI-nativas).
 - **`train <model> { data: ds, epochs: n, lr: f }`** — novo construto da linguagem para
   treino de modelos. Devolve `TrainResult` tipado com `.accuracy` e `.loss` acessíveis
   como campos de struct — sem `r["accuracy"]`.
-- **`finetune <model> { data: ds, method: lora(rank:8), epochs: n, lr: f }`** — ajuste
-  fino de modelos pré-treinados. Semânticamente distinto de `train`; o runtime
-  seleciona o método de adaptação (LoRA, instruction-tuning).
+- **`finetune <model> { data: ds, epochs: n, lr: f }`** — ajuste fino de modelos
+  pré-treinados. (Esta entrada anunciava `method: lora(rank:8)`, que esta versão não tinha.)
 - **`infer <model> on <input>`** — inferência nativa. O runtime despacha para `.predict()`
   (classificadores), `.generate()` (geradores) ou `.embed()` (embedders) consoante o tipo
   do modelo.

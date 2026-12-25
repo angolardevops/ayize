@@ -6,7 +6,7 @@ Err([E0534] classifier finetune: example 1: token id 99 is out of vocabulary (vo
   traceback (most recent call last):
     main (line 12)
     <lambda> (line 12))
-Err([E0534] classifier finetune: example 1: label 7 is out of range (num_classes = 2)
+Err([E0534] classifier.train: `data`: example 1: label 7 is out of range: the model has num_classes = 2 (labels 0 to 1): fix the label, or build the classifier with more classes
   traceback (most recent call last):
     main (line 13)
     <lambda> (line 13))

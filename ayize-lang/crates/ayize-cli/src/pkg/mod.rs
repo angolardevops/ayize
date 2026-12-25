@@ -23,21 +23,125 @@ pub mod toolchain;
 use std::path::{Path, PathBuf};
 
 pub use manifest::Manifest;
-pub use resolve::Resolution;
+use manifest::{DepSource, GitRef};
+pub use resolve::{Mode, Resolution};
 
 /// Nome do env-var que a CLI usa para dizer ao interpretador onde estão os módulos
 /// resolvidos (deps git/path do lock → caminho na cache). Formato: entradas
 /// `nome=caminho` separadas por `\n`. O interpretador consulta-o em `import`.
 pub const MODULE_PATH_ENV: &str = "AYIZE_MODULE_PATH";
 
-/// Resolve as dependências de um projecto e escreve/actualiza o `Ayize.lock` +
-/// materializa em `ayize_modules/`. Devolve a `Resolution`.
-pub fn resolve_and_lock(project_dir: &Path, use_lock: bool) -> Result<Resolution, String> {
+/// Resolve as dependências de um projecto, escreve o `Ayize.lock` e liga-as em `ayize_modules/`.
+/// Se um lock que já existia mudar, diz o que mudou em stderr.
+pub fn resolve_and_lock(project_dir: &Path) -> Result<Resolution, String> {
     let manifest = Manifest::load(&project_dir.join("Ayize.toml"))?;
-    let res = resolve::resolve_project(project_dir, &manifest, use_lock, true)?;
-    res.to_lockfile().write(project_dir)?;
-    resolve::materialize_modules(project_dir, &res)?;
+    let res = resolve::resolve_project(project_dir, &manifest, Mode::Normal)?;
+    let had_lock = project_dir.join("Ayize.lock").is_file();
+    let changes = commit(project_dir, &res)?;
+    if had_lock && !changes.is_empty() {
+        eprintln!("Ayize.lock updated to match Ayize.toml:");
+        for (_, line) in changes {
+            eprintln!("  {line}");
+        }
+    }
     Ok(res)
+}
+
+/// Escreve o lock e as ligações de uma resolução; devolve o que mudou no lock, `(pacote, linha)`.
+fn commit(project_dir: &Path, res: &Resolution) -> Result<Vec<(String, String)>, String> {
+    let old = lock::Lockfile::load(project_dir)?.unwrap_or_default();
+    let new = res.to_lockfile();
+    new.write(project_dir)?;
+    resolve::materialize_modules(project_dir, res)?;
+    Ok(resolve::lock_changes(&old, &new))
+}
+
+/// Resolve com um `Ayize.toml` novo e só depois o escreve: se a resolução falhar, o projecto fica
+/// como estava. É o caminho do `ayize add` e do `ayize update`.
+pub fn apply_manifest(project_dir: &Path, content: &str, mode: Mode) -> Result<(Resolution, Vec<(String, String)>), String> {
+    let manifest = Manifest::parse(content)?;
+    let res = resolve::resolve_project(project_dir, &manifest, mode)?;
+    let path = project_dir.join("Ayize.toml");
+    std::fs::write(&path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    let changes = commit(project_dir, &res)?;
+    Ok((res, changes))
+}
+
+/// A tag estável mais alta de um repositório: o que `ayize add --git <url>` escreve no manifesto.
+pub fn newest_tag(url: &str) -> Result<String, String> {
+    git::remote_tags(url)?
+        .into_iter()
+        .filter(|(_, v, _)| v.is_stable())
+        .max_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)))
+        .map(|t| t.0)
+        .ok_or_else(|| format!("`{url}` has no stable version tag (vX.Y.Z)\n  hint: ask for a pre-release with --tag, or for a commit with --rev"))
+}
+
+/// O que o `ayize update` encontrou para uma dependência directa.
+pub struct Upgrade {
+    pub name: String,
+    /// A tag escrita no manifesto.
+    pub from: String,
+    /// A versão compatível mais alta, se for superior.
+    pub to: Option<String>,
+    /// A versão estável mais alta, se não for compatível com a do manifesto.
+    pub incompatible: Option<String>,
+}
+
+/// Sobe a versão mínima de cada dependência directa com `tag` para a compatível mais alta. Devolve o
+/// `Ayize.toml` novo; não o escreve.
+pub fn upgrades(content: &str) -> Result<(String, Vec<Upgrade>), String> {
+    let mut out = content.to_string();
+    let mut list = Vec::new();
+    for dep in Manifest::parse(content)?.dependencies {
+        let DepSource::Git { url, reference: GitRef::Tag { text, version } } = dep.source else { continue };
+        let tags = git::remote_tags(&url).map_err(|e| format!("dependency `{}`: {e}", dep.name))?;
+        let newest = |compatible: bool| {
+            tags.iter()
+                .filter(|(_, v, _)| v.is_stable() && *v > version && (v.compat() == version.compat()) == compatible)
+                .max_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)))
+                .map(|t| t.0.clone())
+        };
+        let (to, incompatible) = (newest(true), newest(false));
+        if let Some(to) = &to {
+            out = set_tag(&out, &dep.name, &text, to)?;
+        }
+        list.push(Upgrade { name: dep.name, from: text, to, incompatible });
+    }
+    Ok((out, list))
+}
+
+/// Troca só o valor da `tag` de uma dependência, na forma `c = { … }` ou `[dependencies.c]`; o resto
+/// do ficheiro (comentários, ordem) fica igual.
+fn set_tag(content: &str, name: &str, old: &str, new: &str) -> Result<String, String> {
+    let (mut section, mut done) = (String::new(), false);
+    let mut out = String::with_capacity(content.len());
+    for line in content.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with('[') {
+            section = t.trim_matches(['[', ']']).replace(['"', ' '], "");
+        }
+        let key = t.split('=').next().unwrap_or("").trim().trim_matches('"');
+        let here = (section == "dependencies" && key == name) || (section == format!("dependencies.{name}") && key == "tag");
+        let quoted = ['"', '\''].map(|q| format!("{q}{old}{q}")).into_iter().find(|q| line.contains(q.as_str()));
+        match quoted {
+            Some(q) if here && !done => {
+                // a última ocorrência: um URL igual à versão, se existisse, viria antes.
+                let at = line.rfind(&q).unwrap_or(0);
+                out.push_str(&line[..at]);
+                out.push_str(&format!("\"{new}\""));
+                out.push_str(&line[at + q.len()..]);
+                done = true;
+            }
+            _ => out.push_str(line),
+        }
+    }
+    let ok = done && Manifest::parse(&out).is_ok_and(|m| {
+        m.dependencies.iter().any(|d| {
+            d.name == name && matches!(&d.source, DepSource::Git { reference: GitRef::Tag { text, .. }, .. } if text == new)
+        })
+    });
+    if ok { Ok(out) } else { Err(format!("could not rewrite the version of `{name}` in Ayize.toml: write `tag = \"{new}\"` by hand")) }
 }
 
 /// `ayize vendor`: copia cada dependência git resolvida (pelo lock, a partir da cache —
@@ -48,7 +152,7 @@ pub fn resolve_and_lock(project_dir: &Path, use_lock: bool) -> Result<Resolution
 pub fn vendor(project_dir: &Path) -> Result<(usize, Vec<String>), String> {
     use resolve::{VENDOR_DIR, VENDOR_MARKER};
     let manifest = Manifest::load(&project_dir.join("Ayize.toml"))?;
-    let res = resolve::resolve_project(project_dir, &manifest, true, false)?;
+    let res = resolve::resolve_project(project_dir, &manifest, Mode::IgnoreVendor)?;
     let dir = project_dir.join(VENDOR_DIR);
     if dir.exists() {
         let managed = dir.join(VENDOR_MARKER).is_file();
@@ -86,7 +190,7 @@ pub fn vendor(project_dir: &Path) -> Result<(usize, Vec<String>), String> {
         .map_err(|e| format!("cannot write {VENDOR_DIR}/{VENDOR_MARKER}: {e}"))?;
     res.to_lockfile().write(project_dir)?;
     // As ligações de `ayize_modules/` passam a apontar para as cópias.
-    resolve_and_lock(project_dir, true)?;
+    resolve_and_lock(project_dir)?;
     Ok((copied, skipped))
 }
 
@@ -112,5 +216,21 @@ pub fn find_project_root() -> Option<PathBuf> {
         if !dir.pop() {
             return None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_tag_so_muda_a_versao() {
+        let base = "[package]\nname = \"x\"  # v1.0.0\n\n[dependencies]\n";
+        let inline = format!("{base}b = {{ git = \"file:///b\", tag = \"v1.0.0\" }}\nc = {{ git = \"file:///c\", tag = \"v1.0.0\" }} # fixo\n");
+        let out = set_tag(&inline, "c", "v1.0.0", "v1.4.0").unwrap();
+        assert_eq!(out, inline.replace("c\", tag = \"v1.0.0\"", "c\", tag = \"v1.4.0\""));
+        let table = "[package]\nname = \"x\"\n[dependencies.c]\ngit = \"file:///c\"\ntag = \"v1.0.0\"\n";
+        assert_eq!(set_tag(table, "c", "v1.0.0", "v1.4.0").unwrap(), table.replace("v1.0.0", "v1.4.0"));
+        assert!(set_tag(table, "d", "v1.0.0", "v1.4.0").is_err());
     }
 }

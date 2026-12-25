@@ -4,6 +4,8 @@
 //! O servidor LSP (tower-lsp, JSON-RPC sobre stdio) é uma camada fina que chama
 //! estas funções e converte os resultados para os tipos do protocolo LSP.
 
+pub mod library;
+
 use ayize_parser::Parser;
 
 /// Um diagnóstico no formato que o LSP consome (posição 1-based + severidade).
@@ -29,7 +31,7 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
                 col,
                 severity: "error",
                 code: "LEX".into(),
-                message: format!("caractere inesperado: {:?}", e.text),
+                message: e.message(),
             }];
         }
     };
@@ -78,6 +80,11 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
     if let Some(d) = ayize_sema::lint_loose_stmts(&prog) {
         let (line, col) = ayize_lexer::line_col(src, d.span_start.unwrap_or(0));
         out.push(LspDiag { line, col, severity: "warning", code: d.code.to_string(), message: d.msg });
+    }
+    for d in ayize_sema::check_train(&prog) {
+        let (line, col) = ayize_lexer::line_col(src, d.span_start.unwrap_or(0));
+        let severity = if d.is_error() { "error" } else { "warning" };
+        out.push(LspDiag { line, col, severity, code: d.code.to_string(), message: d.msg });
     }
     out
 }
@@ -166,7 +173,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         Expr::Ident(n, _) => {
             out.insert(n.to_string());
         }
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             collect_uses_expr(model, out);
             for (_, e) in config { collect_uses_expr(e, out); }
         }
@@ -255,7 +262,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
                 collect_uses_expr(v, out);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -679,9 +686,109 @@ pub fn completions(src: &str) -> Vec<String> {
     items
 }
 
+/// O offset (bytes) de uma posição LSP: o inverso de [`offset_to_pos`]. Uma posição para lá do fim
+/// da linha fica no fim dela.
+pub fn pos_to_offset(src: &str, pos: LspPos) -> usize {
+    let mut start = 0;
+    for _ in 0..pos.line {
+        match src[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return src.len(),
+        }
+    }
+    let mut units = 0;
+    for (i, ch) in src[start..].char_indices() {
+        if ch == '\n' || units >= pos.character {
+            return start + i;
+        }
+        units += ch.len_utf16();
+    }
+    src.len()
+}
+
+/// As chaves que faltam no bloco `train m { ... }` onde o cursor está, se estiver no sítio de uma
+/// chave. `None` em qualquer outro sítio, onde valem as [`completions`].
+///
+/// Olha só para os tokens antes do cursor: enquanto se escreve, o documento quase nunca parseia.
+pub fn train_key_completions(src: &str, pos: LspPos) -> Option<Vec<&'static str>> {
+    use ayize_lexer::Token;
+    let end = pos_to_offset(src, pos);
+    let mut toks = ayize_lexer::tokenize(src.get(..end)?).ok()?;
+    // A palavra a meio, encostada ao cursor, é a que se está a completar.
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if src[..end].ends_with(is_word) {
+        toks.pop();
+    }
+    if !matches!(toks.last()?.0, Token::LBrace | Token::Comma) {
+        return None;
+    }
+    // Recua até à chaveta aberta, juntando as chaves já dadas (`nome :` ao nível do bloco).
+    let mut depth = 0;
+    let mut given = Vec::new();
+    let mut i = toks.len();
+    let open = loop {
+        i = i.checked_sub(1)?;
+        match &toks[i].0 {
+            Token::RBrace | Token::RParen | Token::RBracket => depth += 1,
+            Token::LBrace if depth == 0 => break i,
+            Token::LParen | Token::LBracket if depth == 0 => return None,
+            Token::LBrace | Token::LParen | Token::LBracket => depth -= 1,
+            Token::Colon if depth == 0 && i > 0 => given.push(&src[toks[i - 1].1.clone()]),
+            _ => {}
+        }
+    };
+    // Antes da chaveta: `train <modelo>`. O modelo não tem chavetas nem é um statement.
+    let mut depth = 0;
+    for i in (0..open).rev() {
+        match &toks[i].0 {
+            Token::RParen | Token::RBracket => depth += 1,
+            Token::LParen | Token::LBracket if depth > 0 => depth -= 1,
+            _ if depth > 0 => {}
+            Token::Train | Token::Finetune if i + 1 < open => {
+                // `m.train(x) {` e `fn train(x) {` não são o bloco.
+                let named = i > 0 && matches!(toks[i - 1].0, Token::Dot | Token::Fn);
+                let keys = ayize_parser::train::KEYS.into_iter();
+                return (!named).then(|| keys.filter(|k| !given.contains(k)).collect());
+            }
+            Token::Ident(_) | Token::Dot | Token::Question => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completa_as_chaves_do_train_so_no_sitio_de_uma_chave() {
+        // `|` marca o cursor.
+        let at = |s: &str| {
+            let i = s.find('|').unwrap();
+            let src = s.replacen('|', "", 1);
+            train_key_completions(&src, offset_to_pos(&src, i))
+        };
+        let todas = Some(ayize_parser::train::KEYS.to_vec());
+        assert_eq!(at("let r = train m { | }"), todas);
+        assert_eq!(at("let s = \"é\"\nlet r = [\"😀\", train ms[0].x { ep|"), todas);
+        assert_eq!(at("train f(1) {|"), todas);
+        assert_eq!(at("train m { // os dados\n  |"), todas);
+        let r = at("train m { data: [(a, b)], epochs: 3, l| }").unwrap();
+        assert_eq!(r, ["from", "method", "steps", "lr", "seed", "val"]);
+        for fora in [
+            "train m { data: | }",
+            "train m { data: [1, |] }",
+            "train m { method: gpt.lora(rank: 2, |) }",
+            "fn train(x) { |",
+            "if m.train(x) { |",
+            "let x = 1 |",
+            "P { |",
+            "train m { data: d, steps: 1 }\nif x { |",
+        ] {
+            assert_eq!(at(fora), None, "{fora}");
+        }
+    }
 
     /// Regressão (auditoria 2026-12): um documento com 2M de `[` aninhados abortava o
     /// servidor (stack overflow no parser). Agora é um diagnóstico PARSE normal.

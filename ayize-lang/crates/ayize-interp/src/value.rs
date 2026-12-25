@@ -1,6 +1,7 @@
 //! Os valores de runtime do interpretador.
 
 use crate::env::Env;
+use ayize_parser::num::NumKind;
 use ayize_parser::ast::Block;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -180,7 +181,8 @@ impl<'a, V> IntoIterator for &'a OrderedMap<V> {
 /// discriminante da chave preserva isso.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum SetKey {
-    Int(i64),
+    /// O valor, seja qual for o tipo inteiro (`u8(1) == 1`). `i128` porque o `u64` não cabe em 64 bits com sinal.
+    Int(i128),
     Bool(bool),
     Nil,
     Str(Rc<String>),
@@ -194,7 +196,9 @@ enum SetKey {
 
 fn set_key(v: &Value) -> Option<SetKey> {
     Some(match v {
-        Value::Int(i) => SetKey::Int(*i),
+        Value::Int(i) => SetKey::Int((*i).into()),
+        Value::Num(k, _) if k.is_int() => SetKey::Int(crate::num::as_int(v)?),
+        Value::Num(..) => return set_key(&Value::Float(crate::num::as_f64(v)?)),
         Value::Bool(b) => SetKey::Bool(*b),
         Value::Nil => SetKey::Nil,
         Value::Str(s) => SetKey::Str(s.clone()),
@@ -351,6 +355,8 @@ pub struct Closure {
 pub enum Value {
     Int(i64),
     Float(f64),
+    /// Um número de tamanho fixo (`u8`, `i32`, `f32`…): os bits lêem-se com `crate::num`.
+    Num(NumKind, u64),
     Bool(bool),
     Str(Rc<String>),
     /// Bytes imutáveis, com fatias sem cópia (LE-021). Literal `b"..."`.
@@ -490,12 +496,28 @@ pub fn call_native_dispatch(fn_ptr: usize, captures: &[Value], args: &[Value]) -
     }
 }
 
+/// O tipo da biblioteca cujos métodos `v` tem, como `ayize_parser::stdlib` o nomeia.
+pub(crate) fn methods_of(v: &Value) -> Option<&str> {
+    Some(match v {
+        Value::List(_) => "list",
+        Value::Set(_) => "set",
+        Value::Map(_) => "map",
+        Value::Str(_) => "string",
+        Value::Tuple(_) => "tuple",
+        Value::Bytes(_) => "bytes",
+        Value::Result(..) => "Result",
+        Value::Object { type_name, .. } => type_name,
+        _ => return None,
+    })
+}
+
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
 /// (ex.: "operação `+` inválida entre inteiro e booleano").
 pub fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Int(_) => "integer",
         Value::Float(_) => "float",
+        Value::Num(k, _) => k.name(),
         Value::Bool(_) => "boolean",
         Value::Str(_) => "string",
         Value::Bytes(_) => "bytes",
@@ -510,6 +532,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Closure(_) => "function",
         Value::Native(_) | Value::NativeFn(_) => "native function",
         Value::NativeClosure(_) => "function",
+        Value::Module { .. } if crate::num::callable(v).is_some() => "type",
         Value::Module { .. } => "module",
         Value::Object { .. } => "object",
         Value::Channel(_) => "channel",
@@ -555,6 +578,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
                 x.to_string()
             }
         }
+        Value::Num(k, bits) => crate::num::text(*k, *bits),
         Value::Bool(b) => b.to_string(),
         Value::Str(s) => s.to_string(),
         Value::Bytes(b) => b.to_string(),
@@ -607,6 +631,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
         // Um callback nativo (trampolim) imprime como uma função (`<fn>`) — espelha o
         // `Display` de uma closure `.az`, que é o que ele representa do lado nativo.
         Value::NativeClosure(_) => "<fn>".to_string(),
+        Value::Module { name, .. } if crate::num::callable(v).is_some() => format!("<type {name}>"),
         Value::Module { name, .. } => format!("<module {name}>"),
         Value::Set(s) => {
             let Some(()) = enter(seen, Rc::as_ptr(s) as *const ()) else {
@@ -694,6 +719,7 @@ impl PartialEq for Value {
         match (self, other) {
             (Int(a), Int(b)) => a == b,
             (Float(a), Float(b)) => a == b,
+            (Num(..), Int(_) | Float(_) | Num(..)) | (Int(_) | Float(_), Num(..)) => crate::num::same(self, other),
             (Bool(a), Bool(b)) => a == b,
             (Str(a), Str(b)) => a == b,
             (Bytes(a), Bytes(b)) => a == b,
@@ -753,6 +779,7 @@ impl std::fmt::Debug for Value {
         match self {
             Int(n) => write!(f, "Int({n})"),
             Float(x) => write!(f, "Float({x})"),
+            Num(k, bits) => write!(f, "{}({})", k.name(), crate::num::text(*k, *bits)),
             Bool(b) => write!(f, "Bool({b})"),
             Str(s) => write!(f, "Str({s:?})"),
             Bytes(b) => write!(f, "Bytes({b})"),
@@ -783,6 +810,12 @@ mod cycle_tests {
 
     fn lista(vals: Vec<Value>) -> Value {
         Value::List(Rc::new(RefCell::new(vals)))
+    }
+
+    #[test]
+    fn um_valor_nao_cresce() {
+        // A etiqueta e três `Rc` (um enum), como antes dos números de tamanho fixo (AEP-0043, F2).
+        assert_eq!(std::mem::size_of::<Value>(), 32);
     }
 
     #[test]

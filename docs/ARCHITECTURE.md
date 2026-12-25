@@ -182,7 +182,7 @@ O registo global das tarefas M:N (`parallel.rs`) é um `HashMap<id, JoinHandle>`
 
 ### Sistema & rede (Parte 14)
 `io` · `fs` · `os` · `path` · `net` · `http` · `netsec` (eBPF/netfilter) · `crypto` · `hash`
-· `serve` (endpoint compatível com OpenAI) · `log` · `image` · `time` · `context` · `flags`
+· `log` · `image` · `time` · `context` · `flags`
 · `error` · `regex`.
 
 ### Dados & analytics (Parte 15)

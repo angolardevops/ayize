@@ -1,0 +1,520 @@
+//! Os números de tamanho fixo em runtime (AEP-0043, F2): `u8`, `i32`, `f32`…
+//!
+//! Cada valor é um [`Value::Num`]: o tipo e 64 bits (um inteiro com o sinal estendido, ou os bits do `f32`),
+//! para o `Value` não crescer. As contas fazem-se em `i128`, onde nenhuma de 64 bits transborda, e só depois
+//! se pergunta se o resultado cabe. O `int` e o `float` não passam por aqui: têm o caminho rápido deles (`vm::ops`).
+
+use crate::codes::{err, Code};
+use crate::eval::{op_sym, rt, EvalResult};
+use crate::typing::Check;
+use crate::value::{display, type_name, Value};
+use ayize_parser::ast::BinOp;
+use ayize_parser::num::{self, NumKind};
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// `n` como `k`, se couber.
+pub(crate) fn int(k: NumKind, n: i128) -> Option<Value> {
+    k.fits(n).then_some(Value::Num(k, n as u64))
+}
+
+pub(crate) fn f32(x: f32) -> Value {
+    Value::Num(NumKind::F32, x.to_bits().into())
+}
+
+fn int_bits(k: NumKind, bits: u64) -> i128 {
+    if k == NumKind::U64 { bits.into() } else { (bits as i64).into() }
+}
+
+fn f32_bits(bits: u64) -> f32 {
+    f32::from_bits(bits as u32)
+}
+
+/// O valor de um inteiro de qualquer tipo.
+pub(crate) fn as_int(v: &Value) -> Option<i128> {
+    match v {
+        Value::Int(n) => Some((*n).into()),
+        Value::Num(k, bits) if k.is_int() => Some(int_bits(*k, *bits)),
+        _ => None,
+    }
+}
+
+/// O valor de qualquer número, arredondado se for preciso.
+pub(crate) fn as_f64(v: &Value) -> Option<f64> {
+    match v {
+        Value::Float(x) => Some(*x),
+        Value::Num(NumKind::F32, bits) => Some(f32_bits(*bits).into()),
+        v => as_int(v).map(|n| n as f64),
+    }
+}
+
+/// O `float` que se escreve como `x`: `0.1`, e não `0.10000000149011612`.
+pub(crate) fn shortest(x: f32) -> f64 {
+    x.to_string().parse().unwrap_or(x.into())
+}
+
+pub(crate) fn text(k: NumKind, bits: u64) -> String {
+    if k.is_int() {
+        return int_bits(k, bits).to_string();
+    }
+    let x = f32_bits(bits);
+    if x.is_finite() && x.fract() == 0.0 { format!("{x:.1}") } else { x.to_string() }
+}
+
+/// Um índice de qualquer tipo inteiro, como `int`. Um que não caiba está fora de qualquer lista.
+pub(crate) fn index(v: &Value) -> Option<Value> {
+    match v {
+        Value::Num(..) => as_int(v).map(|n| Value::Int(n.try_into().unwrap_or(i64::MAX))),
+        _ => None,
+    }
+}
+
+/// A igualdade de dois números de que um, pelo menos, tem tamanho fixo. Entre inteiros conta o valor; um
+/// inteiro nunca é igual a um decimal, como dentro das listas (`[1] != [1.0]`).
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
+    match (as_int(a), as_int(b)) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => matches!((as_f64(a), as_f64(b)), (Some(a), Some(b)) if a == b),
+        _ => false,
+    }
+}
+
+pub(crate) fn cmp(a: &Value, b: &Value) -> Option<Ordering> {
+    match (as_int(a), as_int(b)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        _ => as_f64(a)?.partial_cmp(&as_f64(b)?),
+    }
+}
+
+/// `v` é o valor de um literal: passa ao tipo que `want` pede. `None` se `want` não pede outro tipo de
+/// número, ou se um inteiro e um decimal se trocaram (quem chama dá o erro de tipos).
+pub(crate) fn adapt(v: &Value, want: &Check) -> Option<EvalResult<Value>> {
+    match (want, v) {
+        (Check::Optional(c), v) => adapt(v, c),
+        (Check::Num(k), v) => literal(v, *k),
+        (Check::Int, Value::Num(..)) => as_int(v).and_then(|n| i64::try_from(n).ok()).map(|n| Ok(Value::Int(n))),
+        (Check::Float, Value::Num(NumKind::F32, bits)) => Some(Ok(Value::Float(shortest(f32_bits(*bits))))),
+        _ => None,
+    }
+}
+
+/// O valor de um literal, como `k`.
+pub(crate) fn literal(v: &Value, k: NumKind) -> Option<EvalResult<Value>> {
+    match v {
+        Value::Float(x) if !k.is_int() => Some(Ok(f32(*x as f32))),
+        v if k.is_int() => as_int(v).map(|n| int(k, n).ok_or_else(|| rt(Code::E0521, k.does_not_fit(n)))),
+        _ => None,
+    }
+}
+
+/// O tipo de um número.
+pub(crate) fn check_of(v: &Value) -> Check {
+    match v {
+        Value::Int(_) => Check::Int,
+        Value::Float(_) => Check::Float,
+        Value::Num(k, _) => Check::Num(*k),
+        _ => Check::Any,
+    }
+}
+
+/// O operando literal `v`, com o tipo do outro. `None` se fica como está.
+pub(crate) fn operand(op: &BinOp, v: &Value, other: &Value, left: bool) -> Option<EvalResult<Value>> {
+    // Um deslocamento é uma contagem, e o expoente de um inteiro também.
+    let count = matches!(op, BinOp::Shl | BinOp::Shr) || *op == BinOp::Pow && as_int(if left { v } else { other }).is_some();
+    if count {
+        return None;
+    }
+    let r = adapt(v, &check_of(other))?;
+    // `x == 300` com um `u8` é falso, e não um erro.
+    if r.is_err() && matches!(op, BinOp::Eq | BinOp::Ne) { None } else { Some(r) }
+}
+
+fn mixed(op: &BinOp, a: &Value, b: &Value) -> crate::eval::Control {
+    rt(
+        Code::E0510,
+        format!(
+            "invalid operation `{}` between {} and {} (convert one of them: `{}(x)`)",
+            op_sym(op),
+            type_name(a),
+            type_name(b),
+            match a {
+                Value::Num(k, _) => k.name(),
+                Value::Float(_) => "float",
+                _ => "int",
+            }
+        ),
+    )
+}
+
+/// Uma operação entre dois números de que um, pelo menos, tem tamanho fixo.
+pub(crate) fn binop(op: &BinOp, a: &Value, b: &Value) -> EvalResult<Value> {
+    match op {
+        BinOp::Eq => Ok(Value::Bool(cmp(a, b) == Some(Ordering::Equal))),
+        BinOp::Ne => Ok(Value::Bool(cmp(a, b) != Some(Ordering::Equal))),
+        BinOp::Shl | BinOp::Shr | BinOp::Pow if as_int(a).is_some() => match (a, as_int(a), as_int(b)) {
+            (Value::Num(k, _), Some(x), Some(y)) => ints(op, Width::Num(*k), x, y),
+            (_, Some(x), Some(y)) => ints(op, Width::Int, x, y),
+            _ => Err(mixed(op, a, b)),
+        },
+        _ => match (a, b) {
+            (Value::Num(NumKind::F32, x), Value::Num(NumKind::F32, y)) => floats(op, f32_bits(*x), f32_bits(*y)),
+            (Value::Num(k, x), Value::Num(j, y)) if k == j => ints(op, Width::Num(*k), int_bits(*k, *x), int_bits(*j, *y)),
+            _ => Err(mixed(op, a, b)),
+        },
+    }
+}
+
+/// `min`, `max`, `sum` e `mean` de uma lista cujo primeiro elemento é um `k`. Os outros têm de o ser também.
+pub(crate) fn aggregate(xs: &[Value], k: NumKind, op: &str) -> EvalResult<Value> {
+    if let Some(v) = xs.iter().find(|v| !matches!(v, Value::Num(j, _) if *j == k)) {
+        return Err(rt(Code::E0546, format!("`{op}` needs numbers of one type: found {} in a list of {}", type_name(v), k.name())));
+    }
+    let nan = |v: &&Value| as_f64(v).is_some_and(f64::is_nan);
+    let best = |want: Ordering| {
+        // Como numa lista de `float`, um NaN propaga-se.
+        let v = xs.iter().find(nan).or_else(|| xs.iter().reduce(|a, b| if cmp(b, a) == Some(want) { b } else { a }));
+        Ok(v.cloned().unwrap_or(Value::Nil))
+    };
+    match op {
+        "min" => best(Ordering::Less),
+        "max" => best(Ordering::Greater),
+        "sum" => xs.iter().skip(1).try_fold(xs.first().cloned().unwrap_or(Value::Nil), |a, b| binop(&BinOp::Add, &a, b)),
+        _ => Ok(Value::Float(xs.iter().filter_map(as_f64).sum::<f64>() / xs.len() as f64)),
+    }
+}
+
+/// O tipo inteiro de uma conta.
+#[derive(Clone, Copy)]
+enum Width {
+    Int,
+    Num(NumKind),
+}
+
+impl Width {
+    fn name(self) -> &'static str {
+        match self {
+            Width::Int => "int",
+            Width::Num(k) => k.name(),
+        }
+    }
+
+    fn bits(self) -> u32 {
+        match self {
+            Width::Int | Width::Num(NumKind::U64) => 64,
+            Width::Num(NumKind::I8 | NumKind::U8) => 8,
+            Width::Num(NumKind::I16 | NumKind::U16) => 16,
+            Width::Num(_) => 32,
+        }
+    }
+
+    fn make(self, n: i128) -> Option<Value> {
+        match self {
+            Width::Int => i64::try_from(n).ok().map(Value::Int),
+            Width::Num(k) => int(k, n),
+        }
+    }
+
+    /// Só os bits que cabem.
+    fn wrap(self, n: i128) -> Value {
+        let k = match self {
+            Width::Int => return Value::Int(n as i64),
+            Width::Num(k) => k,
+        };
+        let bits = match k {
+            NumKind::I8 => n as i8 as u64,
+            NumKind::I16 => n as i16 as u64,
+            NumKind::I32 => n as i32 as u64,
+            NumKind::U8 => n as u8 as u64,
+            NumKind::U16 => n as u16 as u64,
+            NumKind::U32 => n as u32 as u64,
+            NumKind::U64 | NumKind::F32 => n as u64,
+        };
+        Value::Num(k, bits)
+    }
+}
+
+/// Os operadores de bits do `int`.
+pub(crate) fn int_bitwise(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
+    ints(op, Width::Int, a.into(), b.into())
+}
+
+fn ints(op: &BinOp, w: Width, a: i128, b: i128) -> EvalResult<Value> {
+    let sym = op_sym(op);
+    let overflow = || rt(Code::E0521, format!("integer overflow: {a} {sym} {b} does not fit in {}", w.name()));
+    let by_zero = |what: &str| rt(Code::E0501, format!("{what} by zero: {a} {sym} 0"));
+    let n = match op {
+        BinOp::Add => a.checked_add(b),
+        BinOp::Sub => a.checked_sub(b),
+        BinOp::Mul => a.checked_mul(b),
+        BinOp::Div if b == 0 => return Err(by_zero("division")),
+        BinOp::Mod if b == 0 => return Err(by_zero("modulo")),
+        BinOp::Div => a.checked_div(b),
+        // Como no `int`: o resto do mínimo por -1 é um overflow, porque a divisão também o é.
+        BinOp::Mod => a.checked_div(b).filter(|q| w.make(*q).is_some()).and_then(|_| a.checked_rem(b)),
+        BinOp::Pow if b < 0 => {
+            return Err(rt(
+                Code::E0512,
+                format!("negative exponent ({b}) in an integer power: use floats (e.g. {a}.0 ** {b}.0)"),
+            ))
+        }
+        BinOp::Pow => u32::try_from(b).ok().and_then(|e| a.checked_pow(e)),
+        BinOp::BitAnd => Some(a & b),
+        BinOp::BitOr => Some(a | b),
+        BinOp::BitXor => Some(a ^ b),
+        BinOp::Shl | BinOp::Shr => {
+            let by = u32::try_from(b).ok().filter(|b| *b < w.bits()).ok_or_else(|| {
+                rt(Code::E0521, format!("shift out of range: {a} {sym} {b} ({} has {} bits)", w.name(), w.bits()))
+            })?;
+            // Os bits que saem pela esquerda perdem-se, como no Rust e no Go.
+            return Ok(if *op == BinOp::Shl { w.wrap(a << by) } else { w.wrap(a >> by) });
+        }
+        BinOp::Lt => return Ok(Value::Bool(a < b)),
+        BinOp::Gt => return Ok(Value::Bool(a > b)),
+        BinOp::Le => return Ok(Value::Bool(a <= b)),
+        BinOp::Ge => return Ok(Value::Bool(a >= b)),
+        _ => return Err(rt(Code::E0510, format!("invalid operation `{sym}` between {}s", w.name()))),
+    };
+    n.and_then(|n| w.make(n)).ok_or_else(overflow)
+}
+
+fn floats(op: &BinOp, a: f32, b: f32) -> EvalResult<Value> {
+    Ok(match op {
+        BinOp::Add => f32(a + b),
+        BinOp::Sub => f32(a - b),
+        BinOp::Mul => f32(a * b),
+        BinOp::Div => f32(a / b),
+        BinOp::Pow => f32(a.powf(b)),
+        BinOp::Lt => Value::Bool(a < b),
+        BinOp::Gt => Value::Bool(a > b),
+        BinOp::Le => Value::Bool(a <= b),
+        BinOp::Ge => Value::Bool(a >= b),
+        _ => return Err(rt(Code::E0510, format!("invalid operation `{}` between f32s", op_sym(op)))),
+    })
+}
+
+/// `-x`.
+pub(crate) fn neg(k: NumKind, bits: u64) -> EvalResult<Value> {
+    if !k.is_int() {
+        return Ok(f32(-f32_bits(bits)));
+    }
+    if k.range().0 == 0 {
+        return Err(rt(Code::E0511, format!("cannot negate (`-`) a value of type {}, which has no negative values", k.name())));
+    }
+    let n = int_bits(k, bits);
+    int(k, -n).ok_or_else(|| rt(Code::E0521, format!("integer overflow: -({n}) does not fit in {}", k.name())))
+}
+
+/// `~x`.
+pub(crate) fn not(v: &Value) -> EvalResult<Value> {
+    match v {
+        Value::Int(n) => Ok(Value::Int(!n)),
+        Value::Num(k, bits) if k.is_int() => Ok(Width::Num(*k).wrap(!int_bits(*k, *bits))),
+        other => Err(rt(Code::E0511, format!("`~` expects an integer, but received {}", type_name(other)))),
+    }
+}
+
+/// `x.wrapping_add(y)` e os irmãos: a mesma conta, sem erro quando transborda.
+pub(crate) fn method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
+    let w = match recv {
+        Value::Int(_) => Width::Int,
+        Value::Num(k, _) if k.is_int() => Width::Num(*k),
+        _ => return None,
+    };
+    if !matches!(name, "wrapping_add" | "wrapping_sub" | "wrapping_mul") {
+        return None;
+    }
+    let same_type = |v: &Value| match (w, v) {
+        (Width::Int, Value::Int(_)) => true,
+        (Width::Num(k), Value::Num(j, _)) => k == *j,
+        _ => false,
+    };
+    let (a, b) = match args {
+        [v] if same_type(v) => (as_int(recv)?, as_int(v)?),
+        [v] => {
+            return Some(Err(rt(Code::E0546, format!("`{name}` on {} expects {}, got {}", w.name(), w.name(), type_name(v)))))
+        }
+        _ => return Some(Err(rt(Code::E0546, format!("`{name}` expects 1 argument(s), got {}", args.len())))),
+    };
+    Some(Ok(w.wrap(match name {
+        "wrapping_add" => a.wrapping_add(b),
+        "wrapping_sub" => a.wrapping_sub(b),
+        _ => a.wrapping_mul(b),
+    })))
+}
+
+// ── Os tipos como funções: `u8(x)`, `u8.try_from(x)`, `u8.wrapping(x)` ──
+
+/// A chave da função que um módulo é, quando se chama. Não é um nome que se possa escrever.
+pub(crate) const CALL: &str = "()";
+
+/// Para onde se converte.
+#[derive(Clone, Copy, PartialEq)]
+enum To {
+    Int,
+    Float,
+    Num(NumKind),
+}
+
+impl To {
+    fn name(self) -> &'static str {
+        match self {
+            To::Int => "int",
+            To::Float => "float",
+            To::Num(k) => k.name(),
+        }
+    }
+
+    fn width(self) -> Option<Width> {
+        match self {
+            To::Int => Some(Width::Int),
+            To::Num(k) if k.is_int() => Some(Width::Num(k)),
+            _ => None,
+        }
+    }
+
+    fn only<'a>(self, args: &'a [Value], how: &str) -> Result<&'a Value, String> {
+        match args {
+            [v] if !matches!(v, Value::KwArgs(_)) => Ok(v),
+            _ => Err(err(Code::E0533, format!("{}{how} expects 1 argument, got {}", self.name(), args.len()))),
+        }
+    }
+
+    /// Um inteiro, de um número inteiro. Só o `u32` aceita um carácter, e dá o código dele: `u8("5")` parece
+    /// ler o número 5.
+    fn whole(self, v: &Value) -> Result<i128, String> {
+        let wrong = |hint: &str| {
+            err(Code::E0531, format!("{} expects a number, got {} {}{hint}", self.name(), type_name(v), display(v)))
+        };
+        match v {
+            Value::Str(s) => {
+                let mut cs = s.chars();
+                match (self, cs.next(), cs.next()) {
+                    (To::Num(NumKind::U32), Some(c), None) => Ok(u32::from(c).into()),
+                    (_, Some(_), None) => Err(wrong(" (the code of a character is `u32(c)`)")),
+                    _ => Err(wrong("")),
+                }
+            }
+            v => as_int(v).map_or_else(
+                || {
+                    let x = as_f64(v).ok_or_else(|| wrong(""))?;
+                    // Acima disto nenhum inteiro da linguagem serve, e o `as` saturava.
+                    if x.fract() == 0.0 && x.abs() < 1e30 {
+                        Ok(x as i128)
+                    } else {
+                        Err(err(Code::E0521, format!("{} is not an integer: round it first (`math.floor`, `math.round`)", display(v))))
+                    }
+                },
+                Ok,
+            ),
+        }
+    }
+
+    fn convert(self, args: &[Value]) -> Result<Value, String> {
+        let v = self.only(args, "")?;
+        if let Some(w) = self.width() {
+            let n = self.whole(v)?;
+            return w.make(n).ok_or_else(|| {
+                err(
+                    Code::E0521,
+                    match w {
+                        Width::Num(k) => k.does_not_fit(n),
+                        Width::Int => format!("{n} does not fit in int ({} to {})", i64::MIN, i64::MAX),
+                    },
+                )
+            });
+        }
+        let x = as_f64(v).ok_or_else(|| err(Code::E0531, format!("{} expects a number, got {}", self.name(), type_name(v))))?;
+        if self == To::Float {
+            return Ok(Value::Float(x));
+        }
+        // Arredonda, mas não passa em silêncio de um número para infinito.
+        let y = match as_int(v) {
+            Some(n) => n as f32,
+            None => x as f32,
+        };
+        if x.is_finite() && !y.is_finite() {
+            return Err(err(Code::E0521, format!("{} does not fit in f32", display(v))));
+        }
+        Ok(f32(y))
+    }
+
+    fn try_from(self, args: &[Value]) -> Result<Value, String> {
+        self.only(args, ".try_from")?;
+        Ok(match self.convert(args) {
+            Ok(v) => Value::Result(true, Rc::new(v)),
+            Err(m) => Value::Result(false, Rc::new(Value::Str(Rc::new(m)))),
+        })
+    }
+
+    fn wrapping(self, args: &[Value]) -> Result<Value, String> {
+        let v = self.only(args, ".wrapping")?;
+        let n = self.whole(v)?;
+        self.width().map(|w| w.wrap(n)).ok_or_else(|| err(Code::E0531, format!("{} does not wrap", self.name())))
+    }
+}
+
+type Native = fn(&[Value]) -> Result<Value, String>;
+
+/// As três funções de um tipo. São ponteiros, e não closures, para poderem ir para outra thread.
+macro_rules! natives {
+    ($to:expr) => {{
+        let f: [Native; 3] = [|a| $to.convert(a), |a| $to.try_from(a), |a| $to.wrapping(a)];
+        ($to, f)
+    }};
+}
+
+thread_local! {
+    /// Os mesmos valores em todas as procuras: fazê-los de novo era um mapa por conversão.
+    static TYPES: HashMap<&'static str, Value> = [
+        natives!(To::Int),
+        natives!(To::Float),
+        natives!(To::Num(NumKind::I8)),
+        natives!(To::Num(NumKind::I16)),
+        natives!(To::Num(NumKind::I32)),
+        natives!(To::Num(NumKind::U8)),
+        natives!(To::Num(NumKind::U16)),
+        natives!(To::Num(NumKind::U32)),
+        natives!(To::Num(NumKind::U64)),
+        natives!(To::Num(NumKind::F32)),
+    ]
+    .into_iter()
+    .map(|(to, [convert, try_from, wrapping])| {
+        let mut items = HashMap::from([
+            (CALL.to_string(), Value::NativeFn(convert)),
+            ("try_from".to_string(), Value::NativeFn(try_from)),
+        ]);
+        if to.width().is_some() {
+            items.insert("wrapping".to_string(), Value::NativeFn(wrapping));
+        }
+        (to.name(), Value::Module { name: Rc::new(to.name().to_string()), items: Rc::new(items) })
+    })
+    .collect();
+}
+
+/// O tipo `name`, como valor.
+pub(crate) fn conversion(name: &str) -> Option<Value> {
+    if !num::is_conversion(name) {
+        return None;
+    }
+    TYPES.with(|t| t.get(num::canonical(name)).cloned())
+}
+
+/// A função que `v` é, se for um tipo numérico.
+pub(crate) fn callable(v: &Value) -> Option<&Value> {
+    match v {
+        Value::Module { items, .. } => items.get(CALL),
+        _ => None,
+    }
+}
+
+/// O tipo de `v(x)`, se `v` for um tipo numérico.
+pub(crate) fn converts_to(v: &Value) -> Option<Check> {
+    callable(v)?;
+    let Value::Module { name, .. } = v else { return None };
+    Some(match NumKind::from_name(name) {
+        Some(k) => Check::Num(k),
+        None if name.as_str() == "int" => Check::Int,
+        None => Check::Float,
+    })
+}

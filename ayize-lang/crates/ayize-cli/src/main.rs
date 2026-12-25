@@ -10,7 +10,7 @@ mod fix;
 mod fmt;
 mod pkg;
 
-use ayize_driver::{analyse, run_benches, run_file_diag, run_tests, run_tests_v2, DriverError};
+use ayize_driver::{analyse, run_benches, run_file_diag, run_tests_v2, DriverError};
 use ayize_interp::TestOutcomeV2;
 use ayize_sema::{Diagnostic, Severity};
 use clap::{Parser, Subcommand};
@@ -97,16 +97,20 @@ enum Cmd {
     },
     /// Migra `type` de registo (deprecado, W0021) para `struct` + `impl`, preservando
     /// os spans (reescrita textual, não reimpressão), e as formas que devolvem listas de
-    /// bytes (W0028) para `bytes`. Com `--check`, só mostra o diff.
+    /// bytes (W0028) para `bytes`. Troca `finetune m { ... }` por `train m { ... }` (W0030).
+    /// Com `--check`, só mostra o diff.
     Fix {
         ficheiro: Option<String>,
         /// Não escreve: mostra o diff do que seria reescrito (dry-run).
         #[arg(long)]
         check: bool,
     },
-    /// Corre as funções `fn test_*()` de um ficheiro .az.
+    /// Corre os testes: as funções `fn test_*()` e as suites `test.describe`/`test.it`. Sem
+    /// argumento, os de todos os ficheiros de `src/` e `tests/` do projecto. Não corre a `main()`.
     Test {
-        ficheiro: Option<String>,
+        /// Um ficheiro `.az` ou uma pasta.
+        #[arg(value_name = "FICHEIRO|PASTA")]
+        alvo: Option<String>,
         /// Falha um teste que deixe contentores vivos em ciclos (inalcançáveis) quando acaba
         /// (AEP-0032; erro E0584). Liga o colector de ciclos mesmo com `AYIZE_GC=0`.
         #[arg(long)]
@@ -183,7 +187,8 @@ enum Cmd {
         /// Caminho de um projecto a instalar (default: o projecto actual).
         path: Option<String>,
     },
-    /// Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`.
+    /// Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra
+    /// o que mudou e actualiza o `Ayize.lock`.
     Update,
     /// Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do
     /// conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede.
@@ -324,8 +329,16 @@ fn main() -> ExitCode {
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
-        Cmd::Test { ficheiro, leaks, procs, allow_ffi } => {
-            if let Err(e) = set_ffi_policy(allow_ffi, None) {
+        Cmd::Test { alvo, leaks, procs, allow_ffi } => {
+            // As dependências vêm do lock, como no `run`: um clone limpo também testa.
+            let deps = match resolve_deps() {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("ayize: dependency resolution failed: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Err(e) = set_ffi_policy(allow_ffi, deps.as_ref()) {
                 eprintln!("ayize: {e}");
                 return ExitCode::FAILURE;
             }
@@ -333,7 +346,7 @@ fn main() -> ExitCode {
                 ayize_interp::sched::set_procs(n.into());
             }
             ayize_interp::gc::set_leak_check(leaks);
-            with_entry(ficheiro, cmd_test)
+            cmd_test(alvo.as_deref())
         }
         Cmd::Serve { what, port, az } => cmd_serve(&what, port, az),
         Cmd::Completions { shell } => cmd_completions(&shell),
@@ -472,31 +485,33 @@ fn with_project_run(
     trace: Option<&std::path::Path>,
     allow_ffi: Vec<String>,
 ) -> ExitCode {
-    let mut resolved = None;
-    if ficheiro.is_none() {
-        if let Some(root) = pkg::find_project_root() {
-            // resolve só se houver dependências git/path declaradas (evita custo à toa).
-            if let Ok(manifest) = pkg::Manifest::load(&root.join("Ayize.toml")) {
-                if !manifest.dependencies.is_empty() {
-                    match pkg::resolve_and_lock(&root, true) {
-                        Ok(res) => {
-                            std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res));
-                            resolved = Some(res);
-                        }
-                        Err(e) => {
-                            eprintln!("ayize: dependency resolution failed: {e}");
-                            return ExitCode::FAILURE;
-                        }
-                    }
-                }
-            }
+    let resolved = if ficheiro.is_none() { resolve_deps() } else { Ok(None) };
+    let resolved = match resolved {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("ayize: dependency resolution failed: {e}");
+            return ExitCode::FAILURE;
         }
-    }
+    };
     if let Err(e) = set_ffi_policy(allow_ffi, resolved.as_ref()) {
         eprintln!("ayize: {e}");
         return ExitCode::FAILURE;
     }
     with_entry(ficheiro, |p| cmd_run(p, jit, profile, trace))
+}
+
+/// Resolve as dependências do projecto onde se está e diz ao interpretador onde estão
+/// (`AYIZE_MODULE_PATH`). `None` fora de um projecto, ou se ele não tiver dependências.
+fn resolve_deps() -> Result<Option<pkg::Resolution>, String> {
+    let Some(root) = pkg::find_project_root() else { return Ok(None) };
+    // Um manifesto ilegível é reportado por quem precisa dele (`resolve_entry`).
+    let Ok(manifest) = pkg::Manifest::load(&root.join("Ayize.toml")) else { return Ok(None) };
+    if manifest.dependencies.is_empty() {
+        return Ok(None);
+    }
+    let res = pkg::resolve_and_lock(&root)?;
+    std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res));
+    Ok(Some(res))
 }
 
 /// Fixa que bibliotecas nativas o programa pode carregar (AEP-0037): as do `[ffi] allow` do projecto
@@ -748,7 +763,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:subir versões das deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -784,7 +799,7 @@ complete -c ayize -n __fish_use_subcommand -a lint        -d 'linter estático'
 complete -c ayize -n __fish_use_subcommand -a doc         -d 'gerar referência'
 complete -c ayize -n __fish_use_subcommand -a build       -d 'executável self-contained'
 complete -c ayize -n __fish_use_subcommand -a install     -d 'instalar binário'
-complete -c ayize -n __fish_use_subcommand -a update      -d 're-resolver deps'
+complete -c ayize -n __fish_use_subcommand -a update      -d 'subir versões das deps'
 complete -c ayize -n __fish_use_subcommand -a vendor      -d 'copiar deps para vendor/'
 complete -c ayize -n __fish_use_subcommand -a doctor      -d 'verificar a instalação'
 complete -c ayize -n __fish_use_subcommand -a tree        -d 'grafo de deps'
@@ -809,19 +824,114 @@ complete -c ayize -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish
 complete -c ayize -n '__fish_seen_subcommand_from run check test fmt fix bench lint' -a '(__fish_complete_suffix .az)'
 "#;
 
-fn cmd_test(path: &str) -> ExitCode {
-    let results: Vec<TestOutcomeV2> = match run_tests_v2(path) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("{}", fmt_driver_error(path, DriverError::Parse(e)));
-            return ExitCode::FAILURE;
+/// Os `.az` de uma pasta, recursivamente, pela ordem do caminho (o `read_dir` não tem ordem). Ficam de
+/// fora as dependências, os artefactos, o que está escondido e as ligações simbólicas.
+fn collect_az(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("could not read `{}`: {e}", dir.display());
+    let mut entries = std::fs::read_dir(dir).map_err(fail)?.collect::<Result<Vec<_>, _>>().map_err(fail)?;
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let kind = e.file_type().map_err(fail)?;
+        if kind.is_dir() && !name.starts_with('.') && !["ayize_modules", "vendor", "build"].contains(&name.as_str()) {
+            collect_az(&e.path(), out)?;
+        } else if kind.is_file() && name.ends_with(".az") {
+            out.push(e.path());
         }
+    }
+    Ok(())
+}
+
+/// Os ficheiros `.az` de um projecto: `src/` (ou a pasta do ficheiro de entrada) e `tests/`.
+fn project_sources(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut files = Vec::new();
+    for dir in ["src", "tests"] {
+        if root.join(dir).is_dir() {
+            collect_az(&root.join(dir), &mut files)?;
+        }
+    }
+    // um projecto pode ter a entrada fora de `src/`.
+    let entry = root.join(pkg::Manifest::load(&root.join("Ayize.toml"))?.entry_file());
+    if entry.is_file() && !files.contains(&entry) {
+        files.insert(0, entry);
+    }
+    Ok(files)
+}
+
+fn cmd_test(target: Option<&str>) -> ExitCode {
+    let files = match target {
+        Some(t) if std::path::Path::new(t).is_dir() => {
+            let mut files = Vec::new();
+            collect_az(std::path::Path::new(t), &mut files).map(|()| files)
+        }
+        Some(t) => Ok(vec![std::path::PathBuf::from(t)]),
+        None => match pkg::find_project_root() {
+            // Da raiz, para que os caminhos que os testes abrem não dependam de onde se chama.
+            Some(root) => std::env::set_current_dir(&root)
+                .map_err(|e| format!("could not enter `{}`: {e}", root.display()))
+                .and_then(|()| project_sources(std::path::Path::new(""))),
+            None => Err("no file given and no Ayize.toml here or above\n  \
+                         → pass a file or a folder (e.g. `ayize test tests/`) or run inside a project"
+                .to_string()),
+        },
     };
+    match files {
+        Ok(files) => {
+            if run_test_files(&files, target.unwrap_or("this project"), target.is_some()) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Corre os testes de cada ficheiro e escreve o relatório; `true` se nada falhou. Um ficheiro que não
+/// carrega é uma falha, e os outros correm na mesma. `must_find`: não encontrar testes é falha (foram
+/// pedidos à mão).
+fn run_test_files(files: &[std::path::PathBuf], what: &str, must_find: bool) -> bool {
+    let mut results: Vec<TestOutcomeV2> = Vec::new();
+    // (primeiro resultado do ficheiro, caminho): os cabeçalhos do relatório.
+    let mut headers: Vec<(usize, String)> = Vec::new();
+    let mut broken = 0usize;
+    for file in files {
+        let path = file.to_string_lossy();
+        let run = match run_tests_v2(&path) {
+            Ok(r) => r,
+            Err(e) => {
+                // os erros de sintaxe já trazem o ficheiro; os de carregamento (E0426, …) não.
+                let msg = fmt_driver_error(&path, DriverError::Parse(e));
+                eprintln!("{}", if msg.contains(&*path) { msg } else { format!("{path}: {msg}") });
+                broken += 1;
+                continue;
+            }
+        };
+        if run.ignored_main {
+            eprintln!(
+                "warning: {path}: `fn main()` is not run by `ayize test`\n  hint: move its `test.*` calls to the \
+                 top level of a file without `main`, or into a `fn test_*()`"
+            );
+        }
+        if run.is_suite && run.outcomes.is_empty() {
+            eprintln!("{path}: imports a test module but registers no tests");
+            broken += 1;
+        }
+        if !run.outcomes.is_empty() {
+            headers.push((results.len(), path.into_owned()));
+            results.extend(run.outcomes);
+        }
+    }
 
     if results.is_empty() {
-        eprintln!("no tests found in {path}");
-        eprintln!("  → name functions `fn test_*()`, or use `test.describe(…)` / `test.it(…)` (modern style)");
-        return ExitCode::SUCCESS;
+        if broken == 0 {
+            eprintln!("no tests found in {what}");
+            eprintln!("  → write `fn test_*()`, or `import test` and call `test.it(…)` at the top level of a file");
+        }
+        return broken == 0 && !must_find;
     }
 
     let tty = stderr_is_tty();
@@ -837,7 +947,12 @@ fn cmd_test(path: &str) -> ExitCode {
     let mut total_ms = 0u64;
     let mut failures: Vec<&TestOutcomeV2> = Vec::new();
 
-    for r in &results {
+    for (i, r) in results.iter().enumerate() {
+        if files.len() > 1 {
+            if let Some((_, path)) = headers.iter().find(|(first, _)| *first == i) {
+                eprintln!("{}", bold(path));
+            }
+        }
         total_ms += r.duration_ms;
         let label = r.path.last().cloned().unwrap_or_default();
         let indent = "  ".repeat(r.path.len().saturating_sub(1));
@@ -900,9 +1015,10 @@ fn cmd_test(path: &str) -> ExitCode {
     } else {
         summary
     };
-    eprintln!("{}", if n_failed == 0 { green(&summary) } else { red(&summary) });
-
-    if n_failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    let summary = if broken > 0 { format!("{summary}, {broken} file(s) not tested") } else { summary };
+    let ok = n_failed == 0 && broken == 0;
+    eprintln!("{}", if ok { green(&summary) } else { red(&summary) });
+    ok
 }
 
 /// Resolve o ficheiro-alvo e despacha. Sem `ficheiro` explícito, descobre o
@@ -1376,8 +1492,11 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
         }
     };
     let done = fix::rewrite_source(&src)
-        .and_then(|(s, types)| fix::rewrite_bytes(&s).map(|(s, bytes, manual)| (s, types, bytes, manual)));
-    let (fixed, types, bytes, manual) = match done {
+        .and_then(|(s, types)| fix::rewrite_finetune(&s).map(|(s, trains)| (s, types, trains)))
+        .and_then(|(s, types, trains)| {
+            fix::rewrite_bytes(&s).map(|(s, bytes, manual)| (s, types, trains, bytes, manual))
+        });
+    let (fixed, types, trains, bytes, manual) = match done {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -1387,13 +1506,16 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
     if manual > 0 {
         eprintln!("{path}: {manual} byte-list form(s) left for you to migrate by hand (see W0028 in `ayize check {path}`)");
     }
-    if types + bytes == 0 {
+    if types + trains + bytes == 0 {
         println!("{path}: nothing to migrate automatically");
         return ExitCode::SUCCESS;
     }
     let mut what = Vec::new();
     if types > 0 {
         what.push(format!("{types} record `type` → `struct` + `impl`"));
+    }
+    if trains > 0 {
+        what.push(format!("{trains} `finetune` → `train`"));
     }
     if bytes > 0 {
         what.push(format!("{bytes} byte list(s) → `bytes`"));
@@ -1493,16 +1615,23 @@ fn cmd_add(
             (format!("{nome} = {{ path = \"{p}\" }}"), format!("path = \"{p}\""))
         }
         (None, Some(url), None) => {
-            let line = match (&tag, &rev) {
-                (Some(t), None) => format!("{nome} = {{ git = \"{url}\", tag = \"{t}\" }}"),
-                (None, Some(r)) => format!("{nome} = {{ git = \"{url}\", rev = \"{r}\" }}"),
-                (None, None) => format!("{nome} = {{ git = \"{url}\" }}"),
+            let pin = match (&tag, &rev) {
                 (Some(_), Some(_)) => {
                     eprintln!("ayize add: pick either --tag or --rev, not both");
                     return ExitCode::FAILURE;
                 }
+                (None, Some(r)) => format!("rev = \"{r}\""),
+                (Some(t), None) => format!("tag = \"{t}\""),
+                // sem versão: procura a mais alta e escreve-a, para o manifesto dizer o que se usa.
+                (None, None) => match pkg::newest_tag(url) {
+                    Ok(t) => format!("tag = \"{t}\""),
+                    Err(e) => {
+                        eprintln!("ayize add: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                },
             };
-            (line, format!("git = \"{url}\""))
+            (format!("{nome} = {{ git = \"{url}\", {pin} }}"), format!("git = \"{url}\", {pin}"))
         }
         (None, None, Some(s)) => {
             // `<url>@<tag>`
@@ -1525,23 +1654,17 @@ fn cmd_add(
         }
     };
 
-    // (1) escreve a dependência no manifesto.
-    let content = fs::read_to_string(manifest).unwrap_or_default();
-    let updated = manifest_add_dep(&content, nome, &dep_line);
-    if fs::write(manifest, updated).is_err() {
-        eprintln!("ayize add: could not update Ayize.toml");
-        return ExitCode::FAILURE;
-    }
-
-    // (2) resolve o grafo, escreve o lock e materializa em ayize_modules/.
-    let root = match pkg::find_project_root() {
-        Some(r) => r,
-        None => std::env::current_dir().unwrap_or_default(),
-    };
-    match pkg::resolve_and_lock(&root, false) {
-        Ok(res) => {
+    // Resolve primeiro e só depois escreve: uma versão que não existe não estraga o manifesto.
+    let result = fs::read_to_string(manifest)
+        .map_err(|e| format!("could not read Ayize.toml: {e}"))
+        .and_then(|content| pkg::apply_manifest(Path::new("."), &manifest_add_dep(&content, nome, &dep_line), pkg::Mode::Normal));
+    match result {
+        Ok((res, changes)) => {
             println!("added '{nome}'  ({kind_msg})  →  import {nome}");
-            print_ffi_requests(&root, &res);
+            for (_, line) in changes.iter().filter(|(name, _)| name != nome) {
+                println!("  {line}");
+            }
+            print_ffi_requests(Path::new("."), &res);
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -1620,7 +1743,7 @@ fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payl
     let entry = collect_dir(&root.join(manifest.entry_file()), "app", &mut files)?;
     let mut deps = Vec::new();
     if !manifest.dependencies.is_empty() {
-        let res = pkg::resolve_and_lock(root, true)?;
+        let res = pkg::resolve_and_lock(root)?;
         for (i, (name, path)) in res.module_paths().into_iter().enumerate() {
             let path = collect_dir(&path, &format!("deps/{i}"), &mut files).map_err(|e| format!("module `{name}`: {e}"))?;
             deps.push((name, path));
@@ -1924,7 +2047,7 @@ fn cmd_install(path: Option<String>) -> ExitCode {
     }
 }
 
-/// `ayize update` — re-resolve sem o lock e reescreve `Ayize.lock`.
+/// `ayize update` — sobe os mínimos do `Ayize.toml` (ver `pkg::upgrades`) e resolve de novo.
 fn cmd_update() -> ExitCode {
     let root = match pkg::find_project_root() {
         Some(r) => r,
@@ -1933,9 +2056,28 @@ fn cmd_update() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match pkg::resolve_and_lock(&root, false) {
-        Ok(res) => {
-            println!("updated {} dependency(ies); wrote Ayize.lock", res.deps.len());
+    let result = std::fs::read_to_string(root.join("Ayize.toml"))
+        .map_err(|e| format!("could not read Ayize.toml: {e}"))
+        .and_then(|content| pkg::upgrades(&content))
+        .and_then(|(content, list)| Ok((list, pkg::apply_manifest(&root, &content, pkg::Mode::Refresh)?)));
+    match result {
+        Ok((list, (res, changes))) => {
+            for u in &list {
+                let newer = u.incompatible.as_ref().map(|v| format!("{v} exists, not compatible"));
+                match (&u.to, newer) {
+                    (Some(to), None) => println!("{}  {} → {to}", u.name, u.from),
+                    (Some(to), Some(n)) => println!("{}  {} → {to}  ({n})", u.name, u.from),
+                    (None, None) => println!("{}  {} (up to date)", u.name, u.from),
+                    (None, Some(n)) => println!("{}  {} (up to date; {n})", u.name, u.from),
+                }
+            }
+            // as transitivas que mudaram por arrasto.
+            for (_, line) in changes.iter().filter(|(name, _)| !list.iter().any(|u| u.name == *name)) {
+                println!("{line}");
+            }
+            if list.is_empty() {
+                println!("no dependencies with a `tag` in Ayize.toml");
+            }
             print_ffi_requests(&root, &res);
             ExitCode::SUCCESS
         }
@@ -1976,7 +2118,7 @@ fn cmd_tree() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let res = match pkg::resolve_and_lock(&root, true) {
+    let res = match pkg::resolve_and_lock(&root) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("ayize tree: {e}");
@@ -2022,6 +2164,55 @@ fn print_tree_node(
     }
 }
 
+/// O que tem de ser verdade antes de criar a tag, que não se pode mudar depois: diz a versão do
+/// manifesto, tudo passa na análise e nos testes, e o que se validou é o que está no commit.
+fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str) -> Result<(), String> {
+    if pkg::semver::Version::parse(tag) != pkg::semver::Version::parse(&manifest.version) {
+        return Err(format!(
+            "tag `{tag}` does not match the package version `{}`\n  hint: change `version` in Ayize.toml and commit it",
+            manifest.version
+        ));
+    }
+    std::env::set_current_dir(root).map_err(|e| format!("could not enter `{}`: {e}", root.display()))?;
+    let files = project_sources(std::path::Path::new(""))?;
+    if files.is_empty() {
+        return Err("the package has no .az files in src/".to_string());
+    }
+    let mut errors = 0;
+    for f in &files {
+        let path = f.to_string_lossy();
+        let src = std::fs::read_to_string(f).map_err(|e| format!("could not read `{path}`: {e}"))?;
+        match analyse(&src) {
+            Ok(diags) => {
+                for d in diags.iter().filter(|d| d.is_error()) {
+                    eprintln!("{}", fmt_diag_python(&path, &src, d));
+                    errors += 1;
+                }
+            }
+            Err(e) => {
+                eprintln!("{}", fmt_driver_error(&path, e));
+                errors += 1;
+            }
+        }
+    }
+    if errors > 0 {
+        return Err(format!("package has {errors} error(s); fix them first"));
+    }
+    let deps = resolve_deps().map_err(|e| format!("dependency resolution failed: {e}"))?;
+    set_ffi_policy(Vec::new(), deps.as_ref())?;
+    if !run_test_files(&files, "this package", false) {
+        return Err("tests failing; fix them first".to_string());
+    }
+    // No fim: a resolução pode ter mudado o lock, e os testes podem ter escrito ficheiros.
+    let dirty = pkg::git::uncommitted(root)?;
+    if !dirty.is_empty() {
+        return Err(format!(
+            "there are uncommitted changes, and the tag would not include them:\n{dirty}\n  hint: commit them, or add them to .gitignore"
+        ));
+    }
+    Ok(())
+}
+
 /// `ayize publish [--tag vX.Y.Z] [--push]` — modelo Go: valida e cria uma tag git.
 fn cmd_publish(tag: Option<String>, push: bool) -> ExitCode {
     let root = match pkg::find_project_root() {
@@ -2052,24 +2243,9 @@ fn cmd_publish(tag: Option<String>, push: bool) -> ExitCode {
         eprintln!("ayize publish: not a git repository (run `git init` and commit first)");
         return ExitCode::FAILURE;
     }
-    // valida que o pacote constrói (análise estática) + testes passam.
-    let entry = root.join(manifest.entry_file());
-    if let Ok(src) = std::fs::read_to_string(&entry) {
-        if let Ok(diags) = analyse(&src) {
-            let errs: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
-            if !errs.is_empty() {
-                eprintln!("ayize publish: package has {} error(s); fix them first", errs.len());
-                return ExitCode::FAILURE;
-            }
-        }
-        // testes do entry, se houver.
-        if let Ok(results) = run_tests(entry.to_str().unwrap_or_default()) {
-            let failed = results.iter().filter(|(_, o)| o.is_err()).count();
-            if failed > 0 {
-                eprintln!("ayize publish: {failed} test(s) failing; fix them first");
-                return ExitCode::FAILURE;
-            }
-        }
+    if let Err(e) = check_publishable(&root, &manifest, &tag) {
+        eprintln!("ayize publish: {e}");
+        return ExitCode::FAILURE;
     }
     let msg = format!("{} {}", manifest.name, tag);
     if let Err(e) = pkg::git::create_annotated_tag(&root, &tag, &msg) {
@@ -2234,25 +2410,14 @@ fn cmd_doc(out: &str) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let catalog = ayize_interp::modules::module_catalog();
-
-    // markdown da stdlib.
-    let mut md = String::from("# Ayize — Standard Library Reference\n\n");
-    md.push_str(&format!(
-        "Auto-generated by `ayize doc`. {} builtin modules.\n\n",
-        catalog.len()
-    ));
-    md.push_str("| Module | Functions |\n|---|---|\n");
-    for (name, fns) in &catalog {
-        md.push_str(&format!("| `{}` | {} |\n", name, fns.len()));
-    }
-    md.push('\n');
-    for (name, fns) in &catalog {
-        md.push_str(&format!("## `{}`\n\nImport with `import {}`.\n\n", name, name));
-        for f in fns {
-            md.push_str(&format!("- `{}.{}(...)`\n", name, f));
+    let sections = doc_sections();
+    let mut md = format!("# Ayize — Standard Library Reference\n\nGenerated by `ayize doc` (ayize {}).\n\n", env!("CARGO_PKG_VERSION"));
+    for (title, note, lines) in &sections {
+        md.push_str(&format!("## {title}\n\n"));
+        if !note.is_empty() {
+            md.push_str(&format!("Import with `{note}`.\n\n"));
         }
-        md.push('\n');
+        md.push_str(&format!("```ayize\n{}\n```\n\n", lines.join("\n")));
     }
 
     // documentação do pacote actual (outline das funções de topo), se houver.
@@ -2281,7 +2446,7 @@ fn cmd_doc(out: &str) -> ExitCode {
     }
 
     // HTML simples (consumível por browser / serve doc).
-    let html = doc_to_html(&catalog);
+    let html = doc_to_html(&sections);
     let html_path = out_dir.join("reference.html");
     if let Err(e) = std::fs::write(&html_path, &html) {
         eprintln!("ayize doc: could not write `{}`: {e}", html_path.display());
@@ -2296,24 +2461,46 @@ fn cmd_doc(out: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Uma secção da referência: o título, o `import` que a traz (vazio se não precisa), e as assinaturas.
+type DocSection = (String, String, Vec<String>);
+
+/// As funções globais, os módulos e os tipos da biblioteca, das mesmas assinaturas que o `ayize check` usa.
+fn doc_sections() -> Vec<DocSection> {
+    let lib = ayize_parser::stdlib::stdlib();
+    let lines = |prefix: &str, g: &ayize_parser::stdlib::Group| -> Vec<String> {
+        let lets = g.lets.values().map(|c| &c.text);
+        lets.chain(g.fns.values().flatten().map(|s| &s.text)).map(|t| format!("{prefix}{t}")).collect()
+    };
+    let mut out: Vec<DocSection> = Vec::new();
+    if let Some(g) = lib.modules.get("builtins") {
+        out.push(("Global functions".to_string(), String::new(), lines("", g)));
+    }
+    for (name, g) in lib.modules.iter().filter(|(n, _)| *n != "builtins") {
+        let module = name.split('.').next().unwrap_or(name);
+        out.push((format!("Module {name}"), format!("import {module}"), lines(&format!("{name}."), g)));
+    }
+    for (name, g) in &lib.types {
+        out.push((format!("Type {}", g.title(name)), String::new(), lines(".", g)));
+    }
+    out
+}
+
 /// Gera o HTML da referência (página única, sem dependências).
-fn doc_to_html(catalog: &[(String, Vec<String>)]) -> String {
-    let mut body = String::new();
-    body.push_str("<h1>Ayize — Standard Library Reference</h1>\n");
-    body.push_str(&format!("<p>{} builtin modules. Generated by <code>ayize doc</code>.</p>\n", catalog.len()));
-    for (name, fns) in catalog {
-        body.push_str(&format!("<h2 id=\"{name}\">{name}</h2>\n"));
-        body.push_str(&format!("<p>Import with <code>import {name}</code>.</p>\n<ul>\n"));
-        for f in fns {
-            body.push_str(&format!("<li><code>{name}.{f}(...)</code></li>\n"));
+fn doc_to_html(sections: &[DocSection]) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut body = String::from("<h1>Ayize — Standard Library Reference</h1>\n<p>Generated by <code>ayize doc</code>.</p>\n");
+    for (title, note, lines) in sections {
+        body.push_str(&format!("<h2>{}</h2>\n", esc(title)));
+        if !note.is_empty() {
+            body.push_str(&format!("<p>Import with <code>{note}</code>.</p>\n"));
         }
-        body.push_str("</ul>\n");
+        body.push_str(&format!("<pre>{}</pre>\n", esc(&lines.join("\n"))));
     }
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <title>Ayize — API Reference</title>\
          <style>body{{font:16px/1.6 -apple-system,Segoe UI,Roboto,sans-serif;max-width:860px;margin:40px auto;padding:0 20px;color:#e6edf3;background:#0d1117}}\
-         code{{background:#161b22;padding:1px 5px;border-radius:4px}}h2{{color:#7ee787;border-top:1px solid #30363d;padding-top:14px}}a{{color:#79c0ff}}</style>\
+         code,pre{{background:#161b22;padding:1px 5px;border-radius:4px}}pre{{padding:10px 14px;overflow-x:auto}}h2{{color:#7ee787;border-top:1px solid #30363d;padding-top:14px}}a{{color:#79c0ff}}</style>\
          </head><body>\n{body}</body></html>\n"
     )
 }
