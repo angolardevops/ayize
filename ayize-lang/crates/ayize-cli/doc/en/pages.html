@@ -1,5 +1,5 @@
 <!-- Páginas traduzidas. <pre data-n="k"> é o k-ésimo bloco de código da página portuguesa (ver src/doc_i18n.rs). -->
-<section class="page" id="home" data-src="976492e433f3dc80">
+<section class="page" id="home" data-src="54d0b40d93f077e1">
 <div class="hero">
 <p class="eyebrow">Programming language · a single binary · no dependencies</p>
 <h1>One language. <span>With AI in its grammar.</span></h1>
@@ -13,7 +13,7 @@
 <p class="eyebrow">Why Ayize</p>
 <h2>Small, predictable, with AI included</h2>
 <div class="cards">
-  <a class="card" href="#ai-native"><b>AI in the language</b><code>train</code>, <code>infer</code>, <code>finetune</code> and <code>embed</code> are words of the grammar. Gradients are checked by tests.</a>
+  <a class="card" href="#ai-native"><b>AI in the language</b><code>train</code>, <code>infer</code> and <code>embed</code> are words of the grammar. Gradients are checked by tests.</a>
   <a class="card" href="#errors"><b>Errors as values</b>There are no exceptions. A function that can fail returns a <code>Result</code>, and <code>?</code> hands the error to its caller.</a>
   <a class="card" href="#conc"><b>Concurrency without surprises</b>Tasks and channels in the style of Go. By default, the order of execution is always the same.</a>
 </div>
@@ -53,13 +53,13 @@
 </div>
 </section>
 
-<section class="page" id="intro" data-src="0796a97a8a2a0c51">
+<section class="page" id="intro" data-src="6e66dc8b33754024">
 <p class="eyebrow">Getting started</p>
 <h1>What Ayize is</h1>
 <p class="lead"><strong>Ayize</strong> is a general-purpose programming language designed for the age of language models. Programs live in <code>.az</code> files and run with a single command: <code>ayize run</code>. The syntax is deliberately simple and readable, for people <em>and</em> for LLMs.</p>
-<p>The central idea is to treat AI as a <strong>first-class concept of the language</strong>. SQL made database operations constructs of a language (<code>SELECT</code>, <code>INSERT</code>, <code>UPDATE</code>) rather than calls to a library. In the same way, Ayize has <code>train</code>, <code>finetune</code>, <code>infer</code> and <code>embed</code> as <em>expressions of its own grammar</em>.</p>
+<p>The central idea is to treat AI as a <strong>first-class concept of the language</strong>. SQL made database operations constructs of a language (<code>SELECT</code>, <code>INSERT</code>, <code>UPDATE</code>) rather than calls to a library. In the same way, Ayize has <code>train</code>, <code>infer</code> and <code>embed</code> as <em>expressions of its own grammar</em>.</p>
 <p>What it focuses on:</p>
-<ul><li><strong>AI in the language</strong>: <code>train</code>, <code>infer</code>, <code>embed</code> and <code>finetune</code> are constructs of the grammar, not APIs added on top.</li><li><strong>AI in the standard library</strong>: tensors, reverse-mode autograd, a transformer, optimisers, tokenizers and GPU training, validated by <em>gradient checking</em>.</li><li><strong>Errors as values</strong>: there are no exceptions; a function that can fail returns a <code>Result</code>. <code>nil</code> does exist, and is what <code>pop()</code> gives on an empty list.</li><li><strong>Determinism</strong>: explicit seeds, maps that keep insertion order, checked integer arithmetic.</li><li><strong>Gradual typing</strong>: you annotate types when you want more guarantees; the rest runs as dynamic code.</li><li><strong>Portable</strong>: a single binary, with no external dependencies to install.</li></ul>
+<ul><li><strong>AI in the language</strong>: <code>train</code>, <code>infer</code> and <code>embed</code> are constructs of the grammar, not APIs added on top.</li><li><strong>AI in the standard library</strong>: tensors, reverse-mode autograd, a transformer, optimisers, tokenizers and GPU training, validated by <em>gradient checking</em>.</li><li><strong>Errors as values</strong>: there are no exceptions; a function that can fail returns a <code>Result</code>. <code>nil</code> does exist, and is what <code>pop()</code> gives on an empty list.</li><li><strong>Determinism</strong>: explicit seeds, maps that keep insertion order, checked integer arithmetic.</li><li><strong>Gradual typing</strong>: you annotate types when you want more guarantees; the rest runs as dynamic code.</li><li><strong>Portable</strong>: a single binary, with no external dependencies to install.</li></ul>
 <h2 id="intro-comparacao-com-python-go-e-rust">Compared with Python, Go and Rust</h2>
 <p>Every language has its place. The table shows where they differ, and is not a ranking:</p>
 <table>
@@ -178,7 +178,7 @@
 <p>Do <a href="#a-erros">lesson 9</a>, on errors, and <a href="#a-tarefas">lesson 10</a>, on tasks. They are where Ayize differs most from Python and JavaScript. Then the <a href="#vars">guide</a> covers each topic in depth.</p>
 </section>
 
-<section class="page" id="m-lista" data-src="76093ba9e0db19ea">
+<section class="page" id="m-lista" data-src="9bc2ea925febda1e">
 <p class="eyebrow">Library · built-in types</p>
 <h1>List methods</h1>
 <p class="lead">A list is a contiguous block of values: reaching a position is immediate, making room in the middle means moving the rest.</p>
@@ -247,7 +247,7 @@
 </table>
 <pre data-n="7"></pre>
 <pre data-n="8"></pre>
-<div class="note warn"><p><strong>Mixed types.</strong> <code>sort</code> refuses a list with numbers and strings. <code>sort_desc</code> and <code>sort_by</code> do not yet: they return a meaningless order and give no warning. Make sure the values, or the keys, all have the same type.</p></div>
+<div class="note warn"><p><strong>Mixed types.</strong> <code>sort</code>, <code>sort_desc</code> and <code>sort_by</code> refuse values, or keys, that cannot be compared with one another, such as numbers with strings: that is the error <code>E0546</code>.</p></div>
 <pre data-n="9"></pre>
 <pre data-n="10"></pre>
 <h2 id="m-lista-escolher">When not to use one</h2>
@@ -1039,7 +1039,7 @@
 <p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a>.</p>
 </section>
 
-<section class="page" id="strings" data-src="df287c4de15f1322">
+<section class="page" id="strings" data-src="0d3380fd0654fae6">
 <p class="eyebrow">Language</p>
 <h1>Strings and interpolation</h1>
 <p class="lead">Strings support interpolation with <code>${expr}</code> (any expression) and a rich set of methods.</p>
@@ -1047,6 +1047,7 @@
 <p>A string is a sequence of Unicode characters, stored as UTF-8. Positions and length count characters, not bytes: <code>"café".len()</code> is 4.</p>
 <p>A string is never altered once created. Methods that seem to change it, such as <code>upper</code> or <code>replace</code>, return another one. So it can be shared between names, lists and map keys without a change on one side appearing on the other. The price is that joining many pieces with <code>+</code> inside a loop copies the whole text on every pass: keep the pieces in a list and use <code>join</code> at the end.</p>
 <p>Interpolation avoids another problem. With <code>+</code>, you have to convert each value to text; inside <code>${…}</code>, any value is converted for you.</p>
+<p><code>${...}</code> takes <strong>one</strong> expression: <code>"${x y}"</code> is a syntax error. There are no format specifications yet, and <code>"${x:.2f}"</code> is an error instead of ignoring the <code>:.2f</code>; AEP-0048 proposes them.</p>
 <pre data-n="1"></pre>
 <p>All the methods, with cost and examples: <a href="#m-string">string methods</a>.</p>
 </section>
@@ -1989,7 +1990,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="f-decisoes-propor">I want to propose a change</h2>
 <p>Changes to the language go through a document, the <a href="#aeps">AEP</a>, which describes the problem, the alternatives and the price. It is the same order as these answers, and the best way to prepare a good proposal.</p>
 </section>
-<section class="page" id="r-ficheiros" data-src="2c09f950cad27cd9">
+<section class="page" id="r-ficheiros" data-src="4b2a785cc9c29a67">
 <p class="eyebrow">How-to</p>
 <h1>Files and data</h1>
 <p class="lead">Short solutions for everyday tasks. Copy, run and adapt.</p>
@@ -2012,7 +2013,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="r-ficheiros-ordenar-por-um-campo">Sort by a field</h2>
 <pre data-n="9"></pre>
 <pre data-n="10"></pre>
-<p><code>sort_by</code> takes a function that says which value to compare. For the reverse order, flip the sign.</p>
+<p><code>sort_by</code> takes a function that says which value to compare. For the reverse order, flip the sign. The values to compare have to be all numbers, all strings or all <code>bytes</code>; mixing them gives the error <code>E0546</code>.</p>
 <h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Count and see the most frequent</h2>
 <pre data-n="11"></pre>
 <pre data-n="12"></pre>
@@ -2060,51 +2061,99 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="16"></pre>
 <p>The same seed gives the same sequence. That is what lets you repeat an experiment and get the same result.</p>
 </section>
-<section class="page" id="ai-native" data-src="ac739d238f539869">
+<section class="page" id="ai-native" data-src="0374390277bc010e">
 <p class="eyebrow">AI in the language</p>
 <h1>AI-native expressions</h1>
-<p class="lead"><code>train</code>, <code>finetune</code>, <code>infer</code> and <code>embed</code> are part of the grammar.</p>
+<p class="lead"><code>train</code>, <code>infer</code> and <code>embed</code> are part of the grammar.</p>
 <p class="see"><a href="#f-aprender">The concept behind it</a> <a href="#a-modelo">Learn step by step: lesson 12</a> <a href="#gramatica-expressoes">Exact rule</a></p>
-<p>Ayize treats AI as a first-class concept. Just as SQL has <code>SELECT</code>/<code>INSERT</code>/<code>UPDATE</code> as constructs of the language (and not method calls), Ayize has <span class="t-ai">train</span>, <span class="t-ai">finetune</span>, <span class="t-ai">infer</span> and <span class="t-ai">embed</span> (AEP-0027). The keyword <code>on</code> connects the model to the input.</p>
-<h2 id="ai-native-train-treino-de-raiz-trainresult"><span class="t-ai">train</span> — training from scratch → <code>TrainResult</code></h2>
-<p>The <code>{ ... }</code> block is a <strong>training configuration</strong> of its own in the language (not a map or a struct literal). It returns a typed struct, <code>TrainResult</code>, with the fields <code>.accuracy</code>, <code>.loss</code> and <code>.epochs</code>, so there are no maps to index.</p>
+<p>Ayize treats AI as a first-class concept. Just as SQL has <code>SELECT</code>/<code>INSERT</code>/<code>UPDATE</code> as constructs of the language (and not method calls), Ayize has <span class="t-ai">train</span>, <span class="t-ai">infer</span> and <span class="t-ai">embed</span> (AEP-0027). The keyword <code>on</code> connects the model to the input.</p>
+<h2 id="ai-native-train-treino-de-raiz-trainresult"><span class="t-ai">train</span> — training a model → <code>TrainResult</code></h2>
+<p>The <code>{ ... }</code> block is a <strong>training configuration</strong> of its own in the language (not a map or a struct literal). Training starts from the weights that the model already has and changes them. It returns a <code>TrainResult</code>, with the measurements in fields.</p>
 <pre data-n="1"></pre>
+<h3 id="ai-native-chaves">The keys</h3>
+<p>Each key appears at most once, in any order. The method with names, <code>m.train(data: …, epochs: …)</code>, accepts the same ones.</p>
+<table>
+<tr><th>Key</th><th>What it is</th><th>Default</th></tr>
+<tr><td><code>data</code></td><td>the training data (next table)</td><td>required</td></tr>
+<tr><td><code>epochs</code></td><td>complete passes over the data</td><td rowspan="2">one of the two is required, and only one</td></tr>
+<tr><td><code>steps</code></td><td>steps of the optimizer</td></tr>
+<tr><td><code>lr</code></td><td>learning rate</td><td><code>0.01</code>; in the classifier, <code>0.02</code></td></tr>
+<tr><td><code>from</code></td><td>another model, from which to copy the weights before training</td><td>the current weights of the model</td></tr>
+<tr><td><code>method</code></td><td><code>gpt.full()</code> (all the weights) or <code>gpt.lora(...)</code> (adapters only)</td><td>whatever the model has active</td></tr>
+<tr><td><code>val</code></td><td>validation data, in the form of <code>data</code>, measured at the end</td><td>no validation</td></tr>
+<tr><td><code>seed</code></td><td>seed of the randomness of training, which is the <em>dropout</em></td><td><code>1234</code></td></tr>
+</table>
+<h3 id="ai-native-dados">The data</h3>
+<p>The type of the model and the form of the first element decide the training. All the elements have the same form.</p>
+<table>
+<tr><th>Model</th><th><code>data</code></th><th>What it learns</th><th>Steps per epoch</th></tr>
+<tr><td><code>Gpt</code>, <code>Llama</code></td><td>a list of ids</td><td>to predict the next token</td><td>one per window of <code>block_size + 1</code> tokens</td></tr>
+<tr><td><code>Gpt</code>, <code>Llama</code></td><td><code>(prompt, response)</code> pairs, both in ids</td><td>to answer: only the tokens of the response count in the loss</td><td>1, with all the pairs</td></tr>
+<tr><td><code>Classifier</code></td><td><code>(ids, label)</code> pairs</td><td>to classify</td><td>1, with all the examples</td></tr>
+</table>
+<p>Instead of a list of pairs, a <code>data.dataset</code> of <code>data.example(input: …, label: …)</code> also works.</p>
 <h3 id="ai-native-campos-de-trainresult">Fields of <code>TrainResult</code></h3>
+<p>The fields are always the same. What does not apply is <code>nil</code>.</p>
 <table>
 <tr><th>Field</th><th>Type</th><th>Description</th></tr>
-<tr><td><code>.accuracy</code></td><td><code>float</code></td><td>final accuracy on the training data (only for classification heads; the generative training <code>gpt.train</code> returns just <code>.loss</code>/<code>.epochs</code>)</td></tr>
-<tr><td><code>.loss</code></td><td><code>float</code></td><td>final loss</td></tr>
-<tr><td><code>.epochs</code></td><td><code>int</code></td><td>epochs actually run</td></tr>
+<tr><td><code>.loss</code>, <code>.final_loss</code></td><td>float</td><td>average loss of the last pass over the data</td></tr>
+<tr><td><code>.first_loss</code></td><td>float</td><td>loss of the first step</td></tr>
+<tr><td><code>.steps</code></td><td>int</td><td>steps of the optimizer</td></tr>
+<tr><td><code>.epochs</code></td><td>int</td><td>complete passes over the data</td></tr>
+<tr><td><code>.accuracy</code></td><td>?float</td><td>accuracy on the <strong>training</strong> data; only in the classifier</td></tr>
+<tr><td><code>.val_loss</code></td><td>?float</td><td>loss on the <code>val</code> data</td></tr>
+<tr><td><code>.val_accuracy</code></td><td>?float</td><td>accuracy on the <code>val</code> data; only in the classifier. This is the measurement to quote: the training one does not say how the model behaves with new data</td></tr>
 </table>
+<h3 id="ai-native-erros">Errors</h3>
+<p>An invalid configuration is an error before the first step, and the model stays as it was.</p>
+<table>
+<tr><th>Configuration</th><th>Error</th><th>In <code>ayize check</code>?</th></tr>
+<tr><td>unknown or repeated key; <code>epochs</code> and <code>steps</code> together</td><td><code>E0581</code></td><td>always</td></tr>
+<tr><td><code>data</code> is missing, or both <code>epochs</code> and <code>steps</code> are</td><td><code>E0533</code></td><td>always</td></tr>
+<tr><td><code>lr</code>, <code>epochs</code> or <code>steps</code> not greater than zero; negative <code>seed</code></td><td><code>E0534</code></td><td>if it is a literal</td></tr>
+<tr><td><code>from</code> with a path instead of a model</td><td><code>E0531</code></td><td>if it is a literal</td></tr>
+<tr><td>data in a form that the model does not accept</td><td><code>E0531</code></td><td>with a known model and the data written in the block</td></tr>
+<tr><td><code>from</code> with another type of model</td><td><code>E0531</code></td><td>with both models known</td></tr>
+<tr><td><code>from</code> with another architecture</td><td><code>E0562</code></td><td>no</td></tr>
+<tr><td>LoRA on a <code>Llama</code>, which does not have it</td><td><code>E0534</code></td><td>with a known model</td></tr>
+<tr><td>LoRA already active with another <code>rank</code> or <code>alpha</code>, or <code>gpt.full()</code> with LoRA active</td><td><code>E0534</code></td><td>no</td></tr>
+<tr><td>id outside the vocabulary, label outside <code>0..num_classes</code>, example larger than the context, corpus with fewer than 2 ids</td><td><code>E0534</code>, with the number of the example</td><td>no</td></tr>
+</table>
+<p>The model is known when it comes from <code>gpt.new</code>, <code>gpt.model</code>, <code>gpt.load(…)?</code>, <code>gpt.classifier</code>, <code>m.classifier</code> or <code>llama.new</code> into a <code>let</code> without <code>mut</code>, or when the parameter states the type (<code>g: Gpt</code>).</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
 <h2 id="ai-native-infer-inferencia-nativa-on"><span class="t-ai">infer</span> — native inference (<code>... on ...</code>)</h2>
 <p>The runtime dispatches to <code>.predict()</code> (Classifier) or, if there is none, to <code>.generate()</code> (Generator), according to the type of the model, with no manual cast. For generators, <code>infer</code> uses deterministic defaults: <code>max_tokens=64</code>, <code>temperature=0.0</code> (greedy), <code>seed=0</code>. For finer control, call <code>.generate(...)</code> directly. The input is always <em>token ids</em> (use <code>tok.encode(...)</code> for text). It works in <code>map</code> and in <code>|&gt;</code> pipelines.</p>
-<pre data-n="2"></pre>
-<p>A complete NLP pipeline: tokenize → infer → decode, all with <code>infer</code> and <code>|&gt;</code>:</p>
-<pre data-n="3"></pre>
-<h2 id="ai-native-finetune-ajuste-fino-de-modelos-pre-treinados"><span class="t-ai">finetune</span> — adapting pre-trained models</h2>
-<p>It means something different from <code>train</code>: it assumes that weights already exist and applies adaptation methods (LoRA, instruction tuning). It also returns a <code>TrainResult</code>.</p>
 <pre data-n="4"></pre>
+<p>A complete NLP pipeline: tokenize → infer → decode, all with <code>infer</code> and <code>|&gt;</code>:</p>
+<pre data-n="5"></pre>
+<h2 id="ai-native-ajuste-fino">Fine-tuning: <code>from:</code> and <code>method:</code></h2>
+<p>Fine-tuning a model is training it from weights that are already trained. <code>from:</code> copies the weights of a model with the same architecture, and that model does not change. <code>method: gpt.lora(...)</code> freezes the copied weights and trains only some small adapters.</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
+<p>To start from a file, load it first, where a read failure is handled with <code>?</code>: <code>let base = gpt.load(path, …)?</code>.</p>
+<p>A second <code>train</code> on a model with LoRA keeps training the adapters. There is no way yet to merge them into the base weights, so <code>gpt.full()</code> on a model with LoRA is an error. LoRA exists in <code>Gpt</code> and in the classifier (where the head is trained too), but not in <code>Llama</code>.</p>
 <h2 id="ai-native-embed-extracao-de-embeddings-on"><span class="t-ai">embed</span> — extracting embeddings (<code>... on ...</code>)</h2>
 <p>It dispatches to <code>.embed()</code> or, if there is none, to <code>.features()</code> (the features of the <strong>last token</strong>, the right choice for causal models). As with <code>infer</code>, the input is token ids.</p>
-<pre data-n="5"></pre>
+<pre data-n="8"></pre>
 <h2 id="ai-native-named-arguments-aep-0026">Named arguments (AEP-0026)</h2>
 <p>Any call to a function, method or constructor accepts <code>label: value</code> instead of a position, and reads like a declarative configuration. You can mix positional arguments (first) and named ones.</p>
-<pre data-n="6"></pre>
+<pre data-n="9"></pre>
 <p>Named arguments are bound by the name of the parameter (in Ayize functions) or collected into a map available through <code>extract_kwargs</code> (in native functions of the standard library), so the existing positional API keeps working in full. They work in any function or method call; to build types and structs, use the literal <code>Name { field: value }</code>.</p>
-<pre data-n="7"></pre>
+<pre data-n="10"></pre>
 <h2 id="ai-native-cabecas-de-tarefa-e-o-dataset-semantico">Task heads and the semantic dataset</h2>
 <p>The base model and the task head are separate, so the same backbone can be reused:</p>
-<pre data-n="8"></pre>
+<pre data-n="11"></pre>
 <p><code>data.dataset([...])</code> and <code>data.example(input:, label:)</code> are semantic abstractions over lists: they say that the data is for supervised training. <code>data.example(input: v, label: l)</code> is equivalent to the tuple <code>(v, l)</code>.</p>
 <p class="note">The AI-native forms are typed sugar over the existing method API (<code>clf.train(...)</code>, <code>clf.predict(...)</code>). Calling the methods directly still works, unchanged.</p>
 <h2 id="ai-native-exemplo-completo-ponta-a-ponta">Complete example, end to end</h2>
 <p>Semantic dataset → model with named arguments → classification head → <code>train</code> → <code>infer</code> in batch. It runs exactly as written:</p>
-<pre data-n="9"></pre>
-<pre data-n="10"></pre>
-<p class="note">The four keywords in short: <code class="t-ai">train model { ... }</code> and <code class="t-ai">finetune model { ... }</code> take a configuration block and return a <code>TrainResult</code>; <code class="t-ai">infer model on input</code> and <code class="t-ai">embed model on input</code> use the word <code class="t-ai">on</code> to connect the model to the input and return the prediction or the vector. The runtime picks the right method (<code>.predict</code>/<code>.generate</code>/<code>.embed</code>) from the type of the head.</p>
+<pre data-n="12"></pre>
+<pre data-n="13"></pre>
+<p class="note">In short: <code class="t-ai">train model { ... }</code> takes a configuration block and returns a <code>TrainResult</code>; <code class="t-ai">infer model on input</code> and <code class="t-ai">embed model on input</code> use the word <code class="t-ai">on</code> to connect the model to the input and return the prediction or the vector. The runtime picks the right method (<code>.predict</code>/<code>.generate</code>/<code>.embed</code>) from the type of the head.</p>
 </section>
 
-<section class="page" id="llm" data-src="5d398c6df0e1aa86">
+<section class="page" id="llm" data-src="3ed64365e62cee1c">
 <p class="eyebrow">AI in the language</p>
 <h1>Building an LLM</h1>
 <p class="lead">The five stages of a language model, all from <code>.az</code>: text → tokenizer → training → generation → fine-tuning. Each piece has its real, <em>gradient-checked</em> implementation in the standard library.</p>
@@ -2128,7 +2177,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="llm-4-gerar">4 · Generate</h2>
 <p>With <code>temperature: 0.0</code> generation is greedy and always gives the same result.</p>
 <h2 id="llm-5-avaliar-fine-tune">5 · Evaluate / fine-tune</h2>
-<p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <code>finetune</code> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
+<p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
 <section class="page" id="v03" data-src="3988b9b1e9d3f0c3">
@@ -2360,7 +2409,7 @@ task B:             reads 10                writes 11</code></pre>
 </div>
 </section>
 
-<section class="page" id="gpt" data-src="68ee15585ee91dac">
+<section class="page" id="gpt" data-src="86603a1b032c7491">
 <p class="eyebrow">Library · models and training</p>
 <h1>gpt</h1>
 <p class="lead">An N-block transformer, with training, generation, classification, embeddings and LoRA.</p>
@@ -2373,22 +2422,23 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>gpt.model</code></td><td><code>(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:) → Gpt</code></td><td><strong>preferred</strong> — named arguments</td></tr>
   <tr><td><code>gpt.classifier</code></td><td><code>(vocab, d, block, hidden, heads, num_classes, seed) → Classifier</code></td><td>base + linear head</td></tr>
   <tr><td><code>gpt.load</code></td><td><code>(path, vocab_size:, seq_len:, ...) → Result&lt;Gpt&gt;</code></td><td>loads weights from a file (I/O — <code>?</code>)</td></tr>
-  <tr><td><code>gpt.lora</code></td><td><code>(rank:, alpha:?, dropout:?) → LoRAConfig</code></td><td>LoRA/PEFT configuration</td></tr>
+  <tr><td><code>gpt.lora</code></td><td><code>(rank:, alpha:?, dropout:?, seed:?) → LoRAConfig</code></td><td>for the <code>method:</code> of <code>train</code>. <code>alpha</code> defaults to <code>rank</code>; <code>dropout</code>, in <code>[0, 1)</code>, is applied to the input of the adapters, only in training; <code>seed</code> seeds the initialization</td></tr>
+  <tr><td><code>gpt.full</code></td><td><code>() → FullConfig</code></td><td>for the <code>method:</code> of <code>train</code>: trains all the weights</td></tr>
   <tr><td><code>gpt.prompt</code></td><td><code>("template {{var}}") → Prompt</code></td><td>prompt template</td></tr>
 </table>
 <h3 id="gpt-metodos-de-gpt">Methods of <code>Gpt</code></h3>
 <table>
   <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>next-token training (named arguments) → <code>.loss</code></td></tr>
-  <tr><td><code>finetune</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>fine-tuning with named arguments</td></tr>
-  <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction tuning (masked loss)</td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train g { … }</code></a>. The positional form, <code>train(ids, steps, lr)</code>, trains the next token and returns a map <code>{first, last}</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>the same as <code>train</code> with names</td></tr>
+  <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction tuning (masked loss). Each pair has to fit in the context, <code>prompt + response &lt;= block_size + 1</code> tokens; one that does not fit is <code>E0534</code></td></tr>
   <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.tokens, .length</code></td></tr>
   <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens:?, temperature:?) → GenerationResult</code></td><td>text-in text-out</td></tr>
   <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>embedding vector of the last token</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>conversation session with history</td></tr>
   <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>classification head</td></tr>
   <tr><td><code>generator</code> / <code>embedder</code></td><td><code>() → Gpt</code></td><td>copies the model with its weights (for generation/embedding)</td></tr>
-  <tr><td><code>lora</code></td><td><code>(rank, alpha, seed) → bool</code></td><td>enables LoRA in all N blocks</td></tr>
+  <tr><td><code>lora</code></td><td><code>(rank, alpha:?, seed:?) → bool</code></td><td>enables LoRA in all N blocks. With LoRA already active, the same configuration keeps the adapters; another one is <code>E0534</code></td></tr>
   <tr><td><code>save</code> / <code>load</code></td><td><code>(path) → nil</code></td><td>safetensors checkpoint</td></tr>
   <tr><td><code>n_layers</code> / <code>layers</code></td><td><code>() → int</code></td><td>number of transformer blocks</td></tr>
   <tr><td><code>vocab</code> / <code>heads</code> / <code>block_size</code> / <code>embedding_dim</code></td><td><code>() → int</code></td><td>architecture parameters</td></tr>
@@ -2396,8 +2446,8 @@ task B:             reads 10                writes 11</code></pre>
 <h3 id="gpt-metodos-de-classifier">Methods of <code>Classifier</code></h3>
 <table>
   <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>named arguments; accepts a Dataset or a list</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>positional API (compat.) → <code>{first,last,accuracy}</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train clf { … }</code></a>; <code>data</code> is a list of <code>(ids, label)</code> or a Dataset</td></tr>
+  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>positional API (compat.) → <code>{first,last,accuracy}</code>. With names it is the same as <code>train</code></td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>predicted class</td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Example — multi-layer transformer (v0.3)</h3>
@@ -2407,7 +2457,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">The same operations can be written in AI-native form: <code>train clf { data: ds, epochs: 400, lr: 0.02 }</code> instead of <code>clf.train(...)</code>, and <code>infer clf on [1, 2, 2]</code> instead of <code>clf.predict(...)</code>. See <a href="#ai-native">AI-native expressions</a>.</p>
 </section>
 
-<section class="page" id="llama" data-src="ab67e9e50597e4b6">
+<section class="page" id="llama" data-src="f9231dbbc55ef099">
 <p class="eyebrow">Library · models and training</p>
 <h1>llama</h1>
 <p class="lead">Modern architecture (Llama/Mistral): <strong>RMSNorm + RoPE + SwiGLU</strong>, GQA, N layers (AEP-0012). The same training and generation surface as <code>gpt</code>.</p>
@@ -2416,7 +2466,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed)</code></td><td>builds a Llama (<code>n_kv_heads ≤ n_heads</code>)</td></tr>
 </table>
-<p><code>Llama</code>: <code>train(ids, steps, lr)</code>, <code>generate(prompt, n_new, temp, seed)</code>, <code>save(path)</code>/<code>load(path)</code>, <code>load_hf(path)</code> (a real HuggingFace checkpoint).</p>
+<p><code>Llama</code>: <code>train(ids, steps, lr)</code> (with the windows of <code>gpt</code>), <code>generate(prompt, n_new, temp, seed)</code>, <code>save(path)</code>/<code>load(path)</code>, <code>load_hf(path)</code> (a real HuggingFace checkpoint).</p>
 <pre data-n="1"></pre>
 </section>
 
@@ -3524,7 +3574,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="b02bfc7f1350cef3">
+<section class="page" id="gramatica-completa" data-src="6e9081c72594e2d9">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>
@@ -3608,7 +3658,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>By default, only one <code>spawn</code> task runs at a time, and the order is always the same for the same program. The program ends when <code>main</code> ends, even with tasks left to finish. The details are in <a href="#conc">Concurrency</a>.</p>
 </section>
 
-<section class="page" id="keywords" data-src="8381ab8f31b22684">
+<section class="page" id="keywords" data-src="cd86b7c3eec4d6a4">
 <p class="eyebrow">Reference</p>
 <h1>Reserved words, operators and builtins</h1>
 <p class="lead">Everything that the language reserves and everything that is always available without <code>import</code>.</p>
@@ -3653,8 +3703,8 @@ task B:             reads 10                writes 11</code></pre>
 <h3 id="keywords-inteligencia-artificial">Artificial intelligence</h3>
 <table>
   <tr><th>Word</th><th>What it is for</th></tr>
-  <tr><td><a href="#kw-train"><code class="t-ai">train</code></a></td><td>trains a model from scratch</td></tr>
-  <tr><td><a href="#kw-finetune"><code class="t-ai">finetune</code></a></td><td>adjusts a model that already has weights</td></tr>
+  <tr><td><a href="#kw-train"><code class="t-ai">train</code></a></td><td>trains a model, from the weights it has or from those of another</td></tr>
+  <tr><td><a href="#kw-finetune"><code class="t-ai">finetune</code></a></td><td>old spelling of <code>train</code> (<a href="#W0030"><code>W0030</code></a>)</td></tr>
   <tr><td><a href="#kw-infer"><code class="t-ai">infer</code></a></td><td>asks a model for an answer</td></tr>
   <tr><td><a href="#kw-embed"><code class="t-ai">embed</code></a></td><td>turns an input into a vector</td></tr>
   <tr><td><a href="#kw-on"><code class="t-ai">on</code></a></td><td>separates the model from the input</td></tr>
@@ -3752,7 +3802,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="14ae7b6ae62b6831">
+<section class="page" id="error-codes" data-src="fb7ef55ca9312f8c">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -3808,12 +3858,13 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="W0027"><td><code>W0027</code></td><td>warning: <code>nil</code> assigned to a variable of a known non-optional type (use <code>?T</code>)</td></tr>
   <tr id="W0028"><td><code>W0028</code></td><td>warning: <code>s.bytes()</code> (with <code>s</code> provably a string), <code>bytes(s)</code> or <code>io.read_bytes(p)</code> return a list of integers; use <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
   <tr id="W0029"><td><code>W0029</code></td><td>warning: statements outside <code>fn main()</code>, which never run (see <a href="#script-mode-com-main">Script mode</a>)</td></tr>
+  <tr id="W0030"><td><code>W0030</code></td><td>warning: <code>finetune m { … }</code> is the old spelling of <a href="#kw-train"><code>train m { … }</code></a> (<code>ayize fix</code> replaces the word)</td></tr>
 </table>
 <p class="note">The diagnostics of static analysis now carry <strong>real spans</strong> from the AST: the caret (<code>^^^</code>) points at the exact identifier (at the place of the <em>use</em> for <code>E0425</code>, of the <em>declaration</em> for <code>E0431</code>/<code>E0434</code>/<code>W0001</code>/<code>W0009</code>, at the <code>import</code> for <code>E0432</code>) instead of being guessed by searching the source text. <code>E0425</code> also brings a <em>did-you-mean</em> suggestion (<code>hint: did you mean &#96;count&#96;?</code>), computed by Damerau-Levenshtein distance over the names in scope, with a deterministic tie-break. Honest rendering: a diagnostic whose position the AST does not store yet (for example, <code>impl</code> blocks in <code>E0560</code>/<code>E0561</code>) comes out <em>without</em> a caret, never with an invented one.</p>
 <p class="note"><strong>Runtime</strong> errors share the same renderer: the traceback brings <code>line:column</code> and a caret under the exact statement (from the real span of each frame), and the hint is chosen by the <strong>code</strong> of the error, no longer by the old heuristic that underlined the first <code>.</code> of the line. The header names the inner function (<code>File "…", line 2, in inner</code>).</p>
 </section>
 
-<section class="page" id="palavras" data-src="0431eea08c0538f3">
+<section class="page" id="palavras" data-src="a9591a696f70b120">
 <p class="eyebrow">Reference</p>
 <h1>Glossary of reserved words</h1>
 <p class="lead">Each word of the language: what it is for, a complete program that you can copy and the words it usually goes with.</p>
@@ -3943,10 +3994,10 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="48"></pre>
 <p>Goes with <a href="#kw-infer"><code class="t-ai">infer</code></a>, <a href="#kw-on"><code class="t-ai">on</code></a> and <a href="#kw-let"><code>let</code></a>.</p>
 <h3 id="kw-finetune"><code>finetune</code></h3>
-<p>Has the form of <code>train</code>, but starts from an existing model. With <code>lora</code>, only the adapters change.</p>
+<p>The old spelling of <a href="#kw-train"><code class="t-ai">train</code></a>: it accepts the same keys and does the same training. It gives the warning <a href="#W0030"><code>W0030</code></a>, and <code>ayize fix</code> replaces the word. It leaves the language in the next edition.</p>
 <pre data-n="49"></pre>
 <pre data-n="50"></pre>
-<p>Goes with <a href="#kw-train"><code class="t-ai">train</code></a> and <a href="#kw-infer"><code class="t-ai">infer</code></a>.</p>
+<p>To adjust a model, see <a href="#ai-native-ajuste-fino">Fine-tuning</a>.</p>
 <h3 id="kw-infer"><code>infer</code></h3>
 <p><code>infer model on input</code>. A classifier returns the class; a generator returns the generated tokens.</p>
 <pre data-n="51"></pre>
@@ -4098,7 +4149,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 
-<section class="page" id="erros-explicados" data-src="17d7b2f7f95db0fe">
+<section class="page" id="erros-explicados" data-src="a06c045e6b2d462b">
 <p class="eyebrow">Reference</p>
 <h1>Errors explained</h1>
 <p class="lead">The errors that beginners meet most often: what they mean, why they happen and how to solve them.</p>
@@ -4144,17 +4195,20 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="19"></pre>
 <pre data-n="20"></pre>
 <p>Ignoring the function would give a list sorted by another rule, without telling you. The message points at the right method.</p>
-<h2 id="x-E0524">E0524: an error reached the end</h2>
+<p>A named argument, or a key of <code>train</code>, given twice is also <code>E0581</code>. The program does not even start running:</p>
 <pre data-n="21"></pre>
 <pre data-n="22"></pre>
-<p>The <code>?</code> passed the error up, and up there nobody was left. In a small program that may be what you want. To give a better message, handle it with <code>match</code>.</p>
-<h2 id="x-E0576">E0576: everyone is waiting</h2>
+<h2 id="x-E0524">E0524: an error reached the end</h2>
 <pre data-n="23"></pre>
 <pre data-n="24"></pre>
-<p>The <code>for</code> waits for more values, but nobody is going to send them. A <code>close(c)</code> is missing at the end of <code>count</code>.</p>
-<h2 id="x-sintaxe">SyntaxError: a symbol is missing</h2>
+<p>The <code>?</code> passed the error up, and up there nobody was left. In a small program that may be what you want. To give a better message, handle it with <code>match</code>.</p>
+<h2 id="x-E0576">E0576: everyone is waiting</h2>
 <pre data-n="25"></pre>
 <pre data-n="26"></pre>
+<p>The <code>for</code> waits for more values, but nobody is going to send them. A <code>close(c)</code> is missing at the end of <code>count</code>.</p>
+<h2 id="x-sintaxe">SyntaxError: a symbol is missing</h2>
+<pre data-n="27"></pre>
+<pre data-n="28"></pre>
 <p>The message says what is missing and where it was opened. If the line it gives looks right, look at the one before it.</p>
 </section>
 

@@ -870,16 +870,25 @@ mod tests {
         assert!(!re.is_match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!").unwrap());
     }
 
+    /// Passos que uma procura gasta sobre `n` vezes "a".
+    fn passos_de_uma_procura(re: &Regex, n: usize) -> u64 {
+        let mut budget = Budget { left: u64::MAX };
+        re.search(&vec!['a'; n], 0, 2, &mut budget).unwrap();
+        u64::MAX - budget.left
+    }
+
     #[test]
     fn audit_tempo_linear() {
         // antes: reinício do NFA em cada posição ⇒ quadrático (2.9 s para n=8000).
         let re = Regex::new("a*b").unwrap();
         let text = "a".repeat(100_000);
-        let t = std::time::Instant::now();
         assert!(!re.is_match(&text).unwrap());
         assert_eq!(re.find(&text).unwrap(), None);
         assert!(re.captures(&text).unwrap().is_none());
-        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+        // Conta passos, não segundos: um limite de tempo depende da carga da máquina. O dobro do
+        // texto custa o dobro dos passos (num custo quadrático seria o quádruplo).
+        let (um, dois) = (passos_de_uma_procura(&re, 50_000), passos_de_uma_procura(&re, 100_000));
+        assert!(um >= 50_000 && dois <= 2 * um, "{um} -> {dois}");
         let ok = format!("{text}b");
         assert_eq!(re.find(&ok).unwrap().map(str::len), Some(100_001));
     }
@@ -949,12 +958,17 @@ mod tests {
         // carácter ⇒ O(n²·m) passos. Antes: ~10¹¹ passos para n = 200 000 (horas).
         let re = Regex::new(".*b|a").unwrap();
         let text = "a".repeat(200_000);
-        let t = std::time::Instant::now();
+        // O orçamento é o máximo de passos de uma operação: proporcional ao texto, e milhares de
+        // vezes abaixo dos ~n² que a operação gastaria. É ele que limita o tempo; um limite em
+        // segundos dependia da carga da máquina.
+        let n = text.len() as u64;
+        let budget = Budget::for_input(text.len(), re.prog.len()).left;
+        assert!(budget <= BUDGET_FACTOR * (n + 1) * re.prog.len() as u64, "{budget}");
+        assert!(budget < n * n / 1_000, "{budget}");
         let e = re.find_all(&text).unwrap_err();
         assert!(e.starts_with("E0588") && e.contains("budget"), "{e}");
         assert!(re.replace_all(&text, "#").unwrap_err().starts_with("E0588"));
         assert!(re.split(&text).unwrap_err().starts_with("E0588"));
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
         // a MESMA procura feita uma só vez é linear e cabe à vontade no orçamento.
         assert_eq!(re.find(&text).unwrap(), Some("a"));
         assert!(re.is_match(&text).unwrap());

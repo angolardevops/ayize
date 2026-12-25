@@ -1,0 +1,21 @@
+// Com o tipo do modelo conhecido, o `check` vê também os dados, o `from:`, o método e o resultado.
+import gpt
+import llama
+
+fn afina(clf: Classifier) {
+    train clf { data: [([1, 2], [3])], steps: 1 }
+}
+
+fn main() {
+    let g = gpt.new(8, 8, 8, 16, 2, 7)
+    let l = llama.new(8, 8, 8, 16, 2, 1, 1, 7)
+    train g { data: [([1, 2], 0)], steps: 1 }
+    train g { data: "texto", steps: 1 }
+    train g { data: [1, 2], val: [([1], 0)], steps: 1 }
+    train g { data: [([1], [2]), ([1], 0)], steps: 1 }
+    train g { from: l, data: [1, 2], steps: 1 }
+    train l { method: gpt.lora(rank: 2), data: [1, 2], steps: 1 }
+    let r = train g { data: [1, 2], steps: 1 }
+    print(r.acuracy)
+    afina(gpt.classifier(8, 8, 8, 16, 2, 2, 7))
+}

@@ -1,0 +1,1 @@
+SyntaxError: `var` is not a keyword, and a name alone is not a statement: to declare `total`, write `let total = ...`
