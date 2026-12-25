@@ -366,6 +366,9 @@ numa edição nova, por isso um projecto fica com o comportamento que tinha até
 Sem campo, vale a edição mais antiga suportada; num ficheiro solto, a mais recente; com
 <code>--edition</code> escolhes à mão (<code>ayize run --edition 2026 main.az</code>). Uma edição
 desconhecida é um erro. Hoje só existe a <code>2026</code>.</p>
+<p>O campo <code>ayize = "0.55.0"</code> diz a versão mínima da toolchain de que o projecto precisa: com
+uma mais antiga, os comandos recusam e dizem porquê. Uma chave mal escrita no <code>Ayize.toml</code> é
+erro, com a chave parecida. O que é de ferramentas externas vai em <code>[tool.&lt;nome&gt;]</code>.</p>
 <p><strong>Workspaces ainda não existem.</strong> Uma secção <code>[workspace]</code> no
 <code>Ayize.toml</code> dá o aviso <a href="#W0023"><code>W0023</code></a> e não faz nada (antes
 era ignorada em silêncio). Na release seguinte passa a erro, até a funcionalidade existir.</p>
@@ -4324,7 +4327,8 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
   <tr><td><code>ayize run --trace</code></td><td>corre e regista o que cada tarefa fez, e à espera de quê esteve (<a href="#trace">traço</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
-  <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
+  <tr><td><code>ayize new &lt;pasta&gt;</code></td><td>cria um projecto novo; <code>ayize new .</code> usa a pasta actual</td></tr>
+  <tr><td><code>ayize clean</code></td><td>apaga <code>build/</code> e <code>ayize_modules/</code>, que o <code>ayize</code> volta a criar</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
   <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
@@ -4332,7 +4336,7 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
-  <tr><td><code>ayize add</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, re-resolver, copiar para o projecto, ver o grafo</td></tr>
+  <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, retirar, subir versões, copiar para o projecto, ver o grafo</td></tr>
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
@@ -4542,6 +4546,7 @@ O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de for
 (<code>checksum = "sha256:…"</code>):</p>
 <pre><code class="shell">ayize add greet --git https://github.com/u/greet --tag v1.0.0
 ayize run       # import greet — resolve pelo lock e verifica o checksum
+ayize remove greet   # tira-a do Ayize.toml e do lock
 ayize vendor    # copia as deps git para vendor/ (verificadas)</code></pre>
 <p>A <code>tag</code> é uma versão <strong>mínima</strong>. Se vários pacotes pedirem o mesmo, usa-se a
 mais alta das versões pedidas, nunca uma que ninguém pediu. Majors diferentes são incompatíveis e dão
