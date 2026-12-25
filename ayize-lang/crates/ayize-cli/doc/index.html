@@ -109,8 +109,6 @@
   <a href="#kvcache">kvcache</a>
   <a href="#dist">dist</a>
   <a href="#zero">zero · vllm</a>
-  <a href="#serve">serve</a>
-  <a href="#deploy">deploy</a>
 </details>
 <details><summary>Dados</summary>
   <a href="#data">data</a>
@@ -3655,8 +3653,6 @@ fn main() {
   <a class="card" href="#kvcache"><b class="m">kvcache</b>Atenção causal incremental com KV-cache (geração O(n) por token) — para inferência de LLM.</a>
   <a class="card" href="#dist"><b class="m">dist</b>Operações colectivas de treino distribuído — a espinha do data-parallel.</a>
   <a class="card" href="#zero"><b class="m">zero · vllm</b>Partilha do estado do optimizador por workers (ZeRO) e simulação de serving paginado (vLLM).</a>
-  <a class="card" href="#serve"><b class="m">serve</b>O descritor de um servidor compatível com a API da OpenAI.</a>
-  <a class="card" href="#deploy"><b class="m">deploy</b>Os descritores de empacotamento e de serving de um modelo treinado.</a>
 </div>
 <h2 id="stdlib-dados">Dados</h2>
 <div class="cards">
@@ -4302,65 +4298,6 @@ fn main() {
     // 6 blocos de 2 tokens; 3 pedidos (prompt_len, gen_len)
     print(vllm.simulate(6, 2, [[3, 4], [3, 5], [3, 6]]))
     // {completed: 3, steps: 11, peak_concurrent: 2, peak_blocks_used: 6}
-}</code></pre>
-</section>
-
-<section class="page" id="serve">
-<p class="eyebrow">Biblioteca · modelos e treino</p>
-<h1>serve</h1>
-<p class="lead">O descritor de um servidor compatível com a API da OpenAI.</p>
-
-<p>Monta um <strong>descritor</strong> de servidor <strong>compatível com OpenAI</strong>
-(<code>/v1/chat/completions</code> + <code>/v1/models</code>) a partir de um modelo. A
-superfície <code>.az</code> devolve a configuração (<code>ServeConfig</code>, sem abrir
-sockets); o servidor HTTP real (HTTP/1.1 + protocolo OpenAI, streaming SSE) vive em
-<code>crates/ayize-stdlib/src/serve.rs</code> (Rust), testado por integração TCP.</p>
-<table>
-  <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>serve.openai</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor compat OpenAI (campos <code>.api</code>, <code>.port</code>)</td></tr>
-  <tr><td><code>serve.model</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor do servidor nativo</td></tr>
-</table>
-<pre><code>import serve
-import gpt
-
-fn main() {
-    let m = gpt.model(vocab_size: 13, seq_len: 8, embedding_dim: 32,
-                      hidden_dim: 64, heads: 2, layers: 1)
-
-    let app = serve.openai(m, port: 8080)   // descritor — não abre sockets
-    print("api:  ${app.api}")               // =&gt; api:  openai
-    print("port: ${app.port}")              // =&gt; port: 8080
-}</code></pre>
-<p><strong>Ainda não se arranca este servidor a partir de um programa <code>.az</code></strong>, nem
-da linha de comandos: o descritor guarda a configuração e mais nada. Para servir um modelo hoje, escreve o handler
-com <a href="#http-serve"><code>http.serve</code></a> e chama lá o modelo.</p>
-</section>
-
-<section class="page" id="deploy">
-<p class="eyebrow">Biblioteca · modelos e treino</p>
-<h1>deploy</h1>
-<p class="lead">Os descritores de empacotamento e de serving de um modelo treinado.</p>
-
-<p>Monta os <strong>descritores</strong> de empacotamento e de serving de um modelo
-treinado. A superfície <code>.az</code> devolve a configuração (<code>PackageInfo</code> /
-<code>ServeConfig</code>, sem escrever ficheiros nem abrir sockets); o empacotamento e o
-servidor HTTP reais vivem em <code>crates/ayize-stdlib</code> (Rust).</p>
-<table>
-  <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>deploy.serve</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor do endpoint HTTP (campos <code>.port</code>, <code>.kind</code>)</td></tr>
-  <tr><td><code>deploy.package</code></td><td><code>(model, path: string) -&gt; PackageInfo</code></td><td>descritor do artefacto (campos <code>.path</code>, <code>.kind</code>)</td></tr>
-</table>
-<pre><code>import deploy
-import gpt
-
-fn main() {
-    let m = gpt.new(13, 32, 56, 64, 4, 7)
-
-    let pkg = deploy.package(m, path: "dist/modelo.azpkg")   // descritor do artefacto
-    print("package: ${pkg.path} (${pkg.kind})")             // =&gt; package: dist/modelo.azpkg (package)
-
-    let svc = deploy.serve(m, port: 8099)                    // descritor do endpoint
-    print("serve:   porta ${svc.port} (${svc.kind})")       // =&gt; serve:   porta 8099 (serve)
 }</code></pre>
 </section>
 
@@ -5150,6 +5087,9 @@ fn main() {
 }</code></pre>
 <p>Noutro terminal: <code>curl "http://127.0.0.1:8099/ola?nome=Ana"</code> e
 <code>curl http://127.0.0.1:8099/visitas</code>.</p>
+<p>Um modelo serve-se da mesma maneira: não passa de uma tarefa para outra (<code>E0571</code>), por isso
+fica na tarefa que o treinou ou carregou, e os handlers mandam-lhe os pedidos por um canal. O
+<code>examples/stdlib/serve.az</code> é um servidor de geração completo.</p>
 </section>
 
 <section class="page" id="net">
