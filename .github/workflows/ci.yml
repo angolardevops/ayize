@@ -129,6 +129,32 @@ jobs:
       - name: cargo test conformance
         run: cargo test -p ayize-cli --test conformance
 
+  # --- Escalonador (AEP-0029) ------------------------------------------------
+  # `green` (corrotinas, por omissão) troca de stack em assembly próprio de cada plataforma: tem de correr
+  # nas três. Em Linux já o corre o job `test`; aqui fica o outro backend, `threads`.
+  sched:
+    name: sched (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: "green, macos arm64", os: macos-latest, backend: green }
+          - { label: "green, windows x86-64", os: windows-latest, backend: green }
+          - { label: "threads, linux x86-64", os: ubuntu-latest, backend: threads }
+    env:
+      AYIZE_SCHED: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: cargo test (interpretador)
+        run: cargo test -p ayize-interp
+      - name: cargo test (conformance)
+        run: cargo test -p ayize-cli --test conformance
+
   # --- Performance claims (LE-020) -------------------------------------------
   # The CI does NOT measure (shared runners are too noisy; dedicated runners are
   # deferred, see the accepted adjustment in LE-020). It checks every claim in

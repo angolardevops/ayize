@@ -923,24 +923,24 @@ impl Sched {
 /// mesma ordem, mesmos erros, mesmo output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
-    /// Uma OS-thread por tarefa (por omissão).
+    /// Uma OS-thread por tarefa (`AYIZE_SCHED=threads`).
     Threads,
-    /// Uma corrotina com stack própria por tarefa (`AYIZE_SCHED=green`): sem o tecto de
+    /// Uma corrotina com stack própria por tarefa (por omissão): sem o tecto de
     /// threads por processo, e passagens do token entre tarefas sem syscall.
     Green,
 }
 
 impl Backend {
-    /// O backend escolhido em `AYIZE_SCHED` (`threads` ou `green`; por omissão
-    /// `threads`). Um valor desconhecido avisa uma vez e usa `threads`.
+    /// O backend escolhido em `AYIZE_SCHED` (`green`, por omissão, ou `threads`). Um valor desconhecido
+    /// avisa uma vez e usa `green`.
     pub fn from_env() -> Backend {
         static CHOSEN: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
         *CHOSEN.get_or_init(|| match std::env::var("AYIZE_SCHED").as_deref() {
-            Ok("green") => Backend::Green,
-            Ok("threads") | Ok("") | Err(_) => Backend::Threads,
+            Ok("threads") => Backend::Threads,
+            Ok("green") | Ok("") | Err(_) => Backend::Green,
             Ok(other) => {
-                eprintln!("warning: AYIZE_SCHED={other:?} is not `threads` or `green`; using `threads`");
-                Backend::Threads
+                eprintln!("warning: AYIZE_SCHED={other:?} is not `green` or `threads`; using `green`");
+                Backend::Green
             }
         })
     }
@@ -1621,7 +1621,7 @@ impl Scheduler {
                 // Só para o `spawn` (não `parallel.map`/`spawn go`): o backend `green` não
                 // usa uma thread por tarefa, por isso o tecto de threads deixa de existir.
                 let green_hint = if e.kind() == std::io::ErrorKind::WouldBlock {
-                    "; or run with `AYIZE_SCHED=green`, where tasks are not OS threads"
+                    "; or run without `AYIZE_SCHED=threads`: by default tasks are not OS threads"
                 } else {
                     ""
                 };

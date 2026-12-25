@@ -14,6 +14,11 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
 - Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
 
+### Runtime — `green` por omissão (AEP-0029, F3)
+
+- As tarefas `spawn` passam a ser corrotinas, e não threads do sistema. A ordem, o output e os erros são os
+  mesmos; acaba o tecto de ~6 000 tarefas vivas em macOS. `AYIZE_SCHED=threads` volta ao modo anterior.
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),
