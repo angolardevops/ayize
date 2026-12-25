@@ -881,11 +881,11 @@ Objectos em armazenamento compatível com S3. Os `data.scan_*`/`data.sink_*` ace
 
 | Função | Descrição |
 |---|---|
-| `objstore.list("s3://bucket/prefixo") -> list[map]` | `{url, key, size}` de cada objecto, por ordem de chave |
-| `objstore.get("s3://bucket/chave") -> bytes` | o objecto inteiro em memória |
-| `objstore.put("s3://bucket/chave", dados: bytes \| string \| list[int]) -> int` | escreve num só `PUT`; devolve os bytes |
-| `objstore.download("s3://bucket/chave", caminho) -> int` | copia para um ficheiro, 8 MiB de cada vez; devolve os bytes |
-| `objstore.upload(caminho, "s3://bucket/chave") -> int` | envia num só `PUT` (até 5 GB, lido para memória); devolve os bytes |
+| `objstore.list("s3://bucket/prefixo") -> Result<list[map]>` | `{url, key, size}` de cada objecto, por ordem de chave |
+| `objstore.get("s3://bucket/chave") -> Result<bytes>` | o objecto inteiro em memória |
+| `objstore.put("s3://bucket/chave", dados: bytes \| string \| list[int]) -> Result<int>` | escreve num só `PUT`; devolve os bytes |
+| `objstore.download("s3://bucket/chave", caminho) -> Result<int>` | copia para um ficheiro, 8 MiB de cada vez; devolve os bytes |
+| `objstore.upload(caminho, "s3://bucket/chave") -> Result<int>` | envia num só `PUT` (até 5 GB, lido para memória); devolve os bytes |
 
 ### `dataset`
 Carrega dados de treino de ficheiros. Todas devolvem **`Result`**.
@@ -936,7 +936,7 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.rms_norm(x: Var, gamma: Var, eps?: float = 1e-5) -> Var` | RMSNorm (Llama/Mistral) |
 | `nn.rope(x: Var, base?: float = 10000) -> Var` | RoPE — posição rotativa (preserva a norma) |
 | `nn.silu(x: Var) -> Var` · `nn.mul(a: Var, b: Var) -> Var` | SiLU/swish e produto elemento-a-elemento (SwiGLU; broadcasting) |
-| `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio |
+| `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio; as duas formas têm de ser iguais |
 | `nn.cross_entropy(logits: Var, targets: list[int]) -> Var` | entropia cruzada; um alvo fora do vocabulário é erro E0534 |
 | `nn.seq_logprob(logits, targets) -> Var` | log-probabilidade da sequência |
 | `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Var` | perda DPO |
@@ -957,19 +957,25 @@ Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`
 |---|---|
 | `gpt.new(vocab, d, block_size, hidden, heads, seed: int) -> Result<Gpt>` | constrói um GPT |
 | `gpt.classifier(vocab, d, block_size, hidden, heads, num_classes, seed: int) -> Result<Classifier>` | modelo de classificação (base + cabeça linear) |
+| `gpt.lora(rank: int, alpha?: float, dropout?: float, seed?: int) -> LoRAConfig` | para o `method:` do `train`. `alpha` vale `rank` por omissão; `dropout` em `[0, 1)`, na entrada dos adaptadores, só em treino |
+| `gpt.full() -> FullConfig` | para o `method:` do `train`: treina todos os pesos |
 
 **`Gpt`**
 
 | Método | Descrição |
 |---|---|
-| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda) |
+| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda). Um corpus maior do que `block_size + 1` tokens é partido em janelas, e cada passo treina na seguinte, em ciclo; `last` é a média da última volta ao corpus. `lr <= 0` (ou não finito), `steps = 0` e menos de 2 ids são E0534 |
+| `g.train(data:, epochs: ou steps:, lr?:, from?:, method?:, val?:, seed?:) -> TrainResult` | o mesmo que `train g { ... }` ([LANGUAGE.md](LANGUAGE.md)); serve também o `Llama` (sem LoRA) e o `Classifier` |
 | `g.generate(prompt_ids: list[int], n_new: int, temperature: float, seed: int) -> Result<list[int]>` | gera tokens (prompt + novos) |
-| `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores) |
-| `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada |
+| `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores). Com LoRA já activo, a mesma configuração mantém os adaptadores e outra é E0534 |
+| `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada. Cada exemplo tem de caber no contexto: `prompt + resposta <= block_size + 1` tokens; um que não cabe (ou com um id fora do vocabulário) é erro E0534, que diz qual é e quanto mede |
 | `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors* (load aceita F64/F32/F16/BF16 — modelos HF reais) |
 
 **`Classifier`** — `finetune(examples: list[(list[int], int)], steps, lr) -> Result<map>`
-(→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`.
+(→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`. Cada exemplo de treino
+(`finetune` ou `train`) tem de ter `1..=block_size` ids, todos no vocabulário, e um rótulo em
+`0..num_classes`; um que não cumpre é erro E0534, que diz qual é e porquê. O `predict` aceita
+uma sequência mais longa e vê os seus últimos `block_size` ids.
 
 ### `llama`
 Arquitetura **moderna** (Llama/Mistral): **RMSNorm + RoPE + SwiGLU**, sem embeddings
@@ -979,7 +985,7 @@ posicionais aprendidos (AEP-12). Mesma superfície de treino/geração do `gpt`.
 |---|---|
 | `llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed: int) -> Result<Llama>` | constrói um Llama de `n_layers` camadas com GQA (`n_kv_heads ≤ n_heads`; `d` divisível por `n_heads`) |
 
-**`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`),
+**`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`, com as janelas do `g.train`),
 `generate(prompt_ids, n_new, temperature, seed) -> Result<list[int]>`,
 `save(path)`/`load(path)` (*safetensors* da Ayize, valida formas),
 **`load_hf(path)`** (carrega um checkpoint **HuggingFace Llama** — mapeia nomes,
@@ -1040,8 +1046,8 @@ Quantização Q8/Q4 de pesos + matmul quantizado.
 
 | Função | Descrição |
 |---|---|
-| `quant.quantize(t: Tensor) -> QTensor` · `quant.dequantize(q) -> Tensor` | Q8 ida/volta |
-| `quant.quantize_q4(t) -> Q4Tensor` · `quant.dequantize_q4(q) -> Tensor` | Q4 ida/volta |
+| `quant.quantize(t: Tensor) -> QTensor` · `quant.dequantize(q) -> Tensor` | Q8 ida/volta (`t` é uma matriz) |
+| `quant.quantize_q4(t) -> Q4Tensor` · `quant.dequantize_q4(q) -> Tensor` | Q4 ida/volta (`t` é uma matriz) |
 | `quant.qmatmul(a: Tensor, b: QTensor) -> Result<Tensor>` | matmul com operando direito Q8 |
 | `quant.q4matmul(a: Tensor, b: Q4Tensor) -> Result<Tensor>` | matmul com operando direito Q4 |
 
@@ -1049,7 +1055,7 @@ Quantização Q8/Q4 de pesos + matmul quantizado.
 
 ### `kvcache`
 Atenção causal incremental com *KV-cache* (geração O(n) por token).
-`kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -> KvAttention`.
+`kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -> KvAttention` (as três `[d, d]`).
 
 **`KvAttention`** — `step(x: list[float]) -> list[float]` (processa um token,
 acrescenta ao cache), `cache_len() -> int`.

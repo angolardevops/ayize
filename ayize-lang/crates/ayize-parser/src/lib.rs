@@ -3,11 +3,16 @@
 //! Consome os `(Token, Span)` do `ayize-lexer` e produz a AST de `ast.rs`.
 
 pub mod ast;
+pub mod builtin_types;
 pub mod name;
+pub mod num;
+pub mod similar;
+pub mod train;
 mod expr;
 mod stmt;
 
 use ast::*;
+use std::sync::Arc;
 use ayize_lexer::{Span, Token};
 
 /// Profundidade máxima de aninhamento aceite pelo parser: níveis de expressões
@@ -19,7 +24,7 @@ use ayize_lexer::{Span, Token};
 /// parser do Go: código real fica muito abaixo de 1000 níveis.
 pub const MAX_NESTING: usize = 256;
 
-/// O literal `9223372036854775808` (2^63) só existe como `-9223372036854775808`.
+/// Num padrão ou numa dimensão, `9223372036854775808` (2^63) só existe como `-9223372036854775808`.
 const INT_LITERAL_TOO_BIG: &str =
     "integer literal 9223372036854775808 is out of range: the maximum is 9223372036854775807, \
      and only `-9223372036854775808` = i64::MIN is valid";
@@ -47,11 +52,26 @@ pub struct Parser {
     height: usize,
     /// Os membros do item de topo em curso (`ItemLayout::members`).
     members: Vec<Span>,
+    /// A fonte, só para o formatter (ver [`Parser::keep_spelling`]).
+    spelling: Option<Arc<str>>,
+    /// Tipos declarados neste ficheiro com o nome de um alias (`struct byte`): ganham ao alias.
+    shadowed: Vec<String>,
 }
 
 impl Parser {
     pub fn new(toks: Vec<(Token, Span)>) -> Self {
+        let shadowed = toks
+            .windows(2)
+            .filter_map(|w| match (&w[0].0, &w[1].0) {
+                (Token::Struct | Token::Enum | Token::Type | Token::Contract, Token::Ident(n)) if num::canonical(n) != n => {
+                    Some(n.clone())
+                }
+                _ => None,
+            })
+            .collect();
         Self {
+            spelling: None,
+            shadowed,
             toks,
             pos: 0,
             no_struct_literal: false,
@@ -59,6 +79,24 @@ impl Parser {
             depth: 0,
             height: 0,
             members: Vec::new(),
+        }
+    }
+
+    /// Guarda como cada número e cada tipo foi escrito (`0xFF`, `1_000`, `byte`): o formatter não pode
+    /// trocar `0xFF` por `255`. Só ele pede isto, e por isso só ele vê um [`Expr::Spelled`].
+    pub fn keep_spelling(mut self, src: &str) -> Self {
+        self.spelling = Some(src.into());
+        self
+    }
+
+    /// `e`, com o texto do literal que o parser acabou de ler, se não for o que o formatter escreveria.
+    fn spelled(&self, e: Expr) -> Expr {
+        let Some(text) = self.spelling.as_ref().and_then(|s| s.get(self.prev_span())) else { return e };
+        let plain = text.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'));
+        if plain {
+            e
+        } else {
+            Expr::Spelled(text.to_string(), Box::new(e))
         }
     }
 
@@ -281,7 +319,14 @@ impl Parser {
         match self.advance() {
             Some(Token::Tensor) => {
                 self.expect(Token::Lt)?;
-                let t = self.parse_type()?;
+                // Aqui o nome é um dtype, e os dtypes têm os nomes deles (`tensor<f64>`).
+                let t = match self.peek().cloned() {
+                    Some(Token::Ident(n)) => {
+                        self.advance();
+                        Type::Named(n)
+                    }
+                    _ => self.parse_type()?,
+                };
                 self.expect(Token::Gt)?;
                 // forma opcional: `tensor<T>[d1, d2, ...]`
                 let shape = if self.eat(&Token::LBracket) {
@@ -325,6 +370,17 @@ impl Parser {
                 Ok(Type::List(Box::new(t)))
             }
             Some(Token::Dyn) => Ok(Type::Dyn),
+            // `(A, B)` é um tuplo, `()` a ausência de valor, e `(T)` só agrupa.
+            Some(Token::LParen) => {
+                let mut ts = self.parse_type_list()?;
+                Ok(if ts.len() == 1 { ts.remove(0) } else { Type::Tuple(ts) })
+            }
+            Some(Token::Fn) => {
+                self.expect(Token::LParen)?;
+                let params = self.parse_type_list()?;
+                let ret = if self.eat(&Token::Arrow) { Some(Box::new(self.parse_type()?)) } else { None };
+                Ok(Type::Func(params, ret))
+            }
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => {
                 // Argumentos genéricos opcionais: `Result<int, string>`, `Option<T>`,
@@ -341,10 +397,26 @@ impl Parser {
                     self.expect(Token::Gt)?;
                     return Ok(Type::Applied(s, args));
                 }
+                if self.spelling.is_none() && !self.shadowed.contains(&s) {
+                    return Ok(Type::Named(num::canonical(&s).to_string()));
+                }
                 Ok(Type::Named(s))
             }
             other => Err(self.error(&format!("expected a type, found {:?}", other))),
         }
+    }
+
+    /// Tipos separados por vírgulas até ao `)`, que consome.
+    fn parse_type_list(&mut self) -> Result<Vec<Type>, ParseError> {
+        let mut ts = Vec::new();
+        while self.peek() != Some(&Token::RParen) {
+            ts.push(self.parse_type()?);
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        Ok(ts)
     }
 
     /// Uma dimensão de tensor: um inteiro literal (`512`) ou um nome simbólico (`d`).
@@ -372,6 +444,20 @@ mod tests {
         let p = Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_script().unwrap();
         let main = p.functions.iter().find(|f| f.name == "main").map_or(0, |f| f.body.stmts.len());
         (p.item_order.len(), main)
+    }
+
+    #[test]
+    fn um_nome_dado_duas_vezes_e_erro() {
+        let erro = |s: &str| Parser::new(ayize_lexer::tokenize(s).unwrap()).parse_expr(0).map(|_| ()).unwrap_err();
+        for s in ["train m { epochs: 2, epochs: 9 }", "finetune m { lr: 1, lr: 2 }", "f(epochs: 1, epochs: 2)"] {
+            let e = erro(s);
+            assert!(e.msg.starts_with("E0581") && e.msg.contains("given twice"), "{s}: {}", e.msg);
+            // aponta ao segundo nome, não ao primeiro
+            let nome = &s[e.span.clone()];
+            assert_eq!(e.span.start, s.rfind(nome).unwrap(), "{s}");
+        }
+        // o mesmo nome em blocos ou chamadas diferentes não é repetição
+        pe("f(lr: g(lr: 1), x: train m { lr: 2 })");
     }
 
     #[test]
@@ -525,6 +611,13 @@ mod tests {
         }
         // dentro de outros tipos: `?[Int]` (opcional de lista)
         assert!(matches!(pt("?[Int]"), Type::Optional(_)));
+        // tuplos, `()`, agrupamento e funções
+        assert!(matches!(pt("(int, string)"), Type::Tuple(ts) if ts.len() == 2));
+        assert!(matches!(pt("()"), Type::Tuple(ts) if ts.is_empty()));
+        assert_eq!(pt("(int)"), Type::Named("int".into()));
+        assert!(matches!(pt("fn(int, [float]) -> bool"), Type::Func(ps, Some(_)) if ps.len() == 2));
+        assert!(matches!(pt("fn()"), Type::Func(ps, None) if ps.is_empty()));
+        assert!(matches!(pt("?fn(int) -> int"), Type::Optional(t) if matches!(*t, Type::Func(..))));
     }
 
     #[test]

@@ -109,8 +109,6 @@
   <a href="#kvcache">kvcache</a>
   <a href="#dist">dist</a>
   <a href="#zero">zero · vllm</a>
-  <a href="#serve">serve</a>
-  <a href="#deploy">deploy</a>
 </details>
 <details><summary>Dados</summary>
   <a href="#data">data</a>
@@ -190,7 +188,7 @@
 <p class="eyebrow">Porquê a Ayize</p>
 <h2>Pequena, previsível e com a IA incluída</h2>
 <div class="cards">
-  <a class="card" href="#ai-native"><b>IA na linguagem</b><code>train</code>, <code>infer</code>, <code>finetune</code> e <code>embed</code> são palavras da gramática. Os gradientes são verificados por testes.</a>
+  <a class="card" href="#ai-native"><b>IA na linguagem</b><code>train</code>, <code>infer</code> e <code>embed</code> são palavras da gramática. Os gradientes são verificados por testes.</a>
   <a class="card" href="#errors"><b>Erros como valores</b>Não há excepções. Uma função que pode falhar devolve um <code>Result</code>, e o <code>?</code> passa o erro a quem a chamou.</a>
   <a class="card" href="#conc"><b>Concorrência sem surpresas</b>Tarefas e canais ao estilo do Go. Por omissão, a ordem de execução é sempre a mesma.</a>
 </div>
@@ -263,12 +261,12 @@ classe: 1</code></pre></li>
   A grande ideia é tratar a IA como um <strong>conceito de primeira classe da linguagem</strong>.
   Tal como o SQL transformou as bases de dados em construtos da linguagem
   (<code>SELECT</code>, <code>INSERT</code>, <code>UPDATE</code>) em vez de chamadas a uma biblioteca,
-  o Ayize tem <code>train</code>, <code>finetune</code>, <code>infer</code> e <code>embed</code> como
+  o Ayize tem <code>train</code>, <code>infer</code> e <code>embed</code> como
   <em>expressões da própria gramática</em>. Treinar um modelo é tão natural como abrir um ficheiro.
 </p>
 <p>Em que se foca:</p>
 <ul>
-  <li><strong>IA na linguagem</strong> — <code>train</code>/<code>infer</code>/<code>embed</code>/<code>finetune</code> são construtos da gramática, não APIs coladas.</li>
+  <li><strong>IA na linguagem</strong> — <code>train</code>/<code>infer</code>/<code>embed</code> são construtos da gramática, não APIs coladas.</li>
   <li><strong>IA na stdlib</strong> — tensores, autograd reverse-mode, transformer, otimizadores, tokenizers e treino na GPU, validados por <em>gradient checking</em>.</li>
   <li><strong>Erros como valores</strong> — sem excepções nem <code>null</code> solto; um <code>Result</code> obriga a tratar a falha.</li>
   <li><strong>Determinismo</strong> — sementes explícitas, ordem de inserção preservada nos mapas, aritmética inteira verificada.</li>
@@ -494,11 +492,12 @@ exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 <p>Como em Go. Começa o nome por <code>_</code> para dizer que é de propósito.</p>
 <h3 id="vd-soma">Somar texto e números é um erro</h3>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>print("total: " + 5)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 1, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
     print("total: " + 5)
     ^^^^^^^^^^^^^^^^^^^^
-[E0510] invalid operation `+` between string and integer</code></pre>
+[E0510] error: invalid operation `+` between string and int
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Usa <code>"total: ${5}"</code>.</p>
 <h3 id="vd-partilha">Listas, mapas e structs são partilhados</h3>
 <p>Como em Python e JavaScript: atribuir ou passar a uma função não copia.</p>
@@ -1079,11 +1078,12 @@ Fruta { nome: manga, preco: 500, stock: 20 }</code></pre>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>struct Fruta { nome: string, preco: int, stock: int }
 let f = Fruta { nome: "manga", preco: 500 }
 print(f)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 2, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
     let f = Fruta { nome: "manga", preco: 500 }
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-[E0556] struct `Fruta` literal is missing field(s): stock</code></pre>
+[E0556] error: struct `Fruta` literal is missing field(s): stock
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>A mensagem diz que campo falta. Um struct está sempre completo.</p>
 </div>
 <h2 id="a-structs-dar-lhe-accoes">Dar-lhe acções</h2>
@@ -1712,7 +1712,8 @@ let caras = frutas.sort_by(fn(f) =&gt; 0 - f.preco)
 print(caras[0].nome)</code></pre>
 <pre class="out"><code class="text">[banana, manga, ananás]
 ananás</code></pre>
-<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.</p>
+<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.
+Os valores a comparar têm de ser todos números, todos strings ou todos <code>bytes</code>; misturá-los dá erro <code>E0546</code>.</p>
 <h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Contar e ver os mais frequentes</h2>
 <pre data-doc="corre"><code>import collections
 
@@ -1899,7 +1900,10 @@ fn main() {
 <table>
   <tr><th>Tipo</th><th>Exemplos</th><th>Notas</th></tr>
   <tr><td><code>int</code></td><td><code>42</code>, <code>-7</code></td><td>inteiro de 64 bits, aritmética verificada (overflow → E0521); <code>-9223372036854775808</code> é um literal válido</td></tr>
+  <tr><td><code>i8</code> <code>i16</code> <code>i32</code></td><td><code>let x: i8 = -5</code></td><td>inteiros com sinal de 8, 16 e 32 bits</td></tr>
+  <tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code></td><td><code>u8(200)</code></td><td>inteiros sem sinal, de 8 a 64 bits (ver <a href="#types-tamanho-fixo">números de tamanho fixo</a>)</td></tr>
   <tr><td><code>float</code></td><td><code>3.14</code> · <code>2e-4</code> · <code>1.5E+10</code></td><td>vírgula flutuante de 64 bits (notação científica incluída)</td></tr>
+  <tr><td><code>f32</code></td><td><code>let p: f32 = 0.5</code></td><td>vírgula flutuante de 32 bits</td></tr>
   <tr><td><code>bool</code></td><td><code>true</code>, <code>false</code></td><td> </td></tr>
   <tr><td><code>string</code></td><td><code>"olá"</code></td><td>interpolação <code>${...}</code> e escapes <code>\n \t \" \\</code>; <code>s[i]</code> é O(1); <code>s.repeat(n)</code> acima de 1 GiB é <code>E0559</code></td></tr>
   <tr><td>lista</td><td><code>[1, 2, 3]</code></td><td>homogénea, indexável, iterável; <code>sort()</code> é uma ordem total (<code>NaN</code> fica no fim) e <code>min()</code>/<code>max()</code> devolvem <code>NaN</code> se algum elemento o for</td></tr>
@@ -1916,6 +1920,55 @@ let xs  = [10, 20, 30]     // lista
 let par = (1, "um", true)  // tuplo
 let m   = { "a": 1, "b": 2 }  // mapa
 print(n, pi, ok, s, xs, par, m)    // =&gt; 42 3.14159 true Ana [10, 20, 30] (1, um, true) {a: 1, b: 2}</code></pre>
+
+<h2 id="types-tamanho-fixo">Números de tamanho fixo</h2>
+<p>Para a maioria dos programas bastam <code>int</code> e <code>float</code>. Os outros servem quando o tamanho importa: um formato binário, uma cor, um contador que tem de caber em 32 bits.</p>
+<p>Um número escrito no código toma o tipo do sítio onde está. Pode vir de uma anotação, de um campo, de um parâmetro ou do outro lado da conta:</p>
+<pre data-doc="corre"><code>struct Cor { r: u8, g: u8, b: u8 }
+
+fn clareia(c: u8) -&gt; u8 { return c + 10 }
+
+let c = Cor { r: 200, g: 100, b: 0 }
+print(clareia(c.r), c.g / 3)
+let pesos: list&lt;f32&gt; = [0.5, 0.25]
+print(pesos.sum())</code></pre>
+<pre class="out"><code class="text">210 33
+0.75</code></pre>
+<p>Sem contexto, um inteiro é <code>int</code> e um decimal é <code>float</code>. Um inteiro acima do máximo do <code>int</code> é um <code>u64</code>. Um inteiro nunca passa sozinho a <code>f32</code>: escreve <code>5.0</code>.</p>
+<p>Dois tipos diferentes não se misturam numa conta. Converte um deles:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let a = u8(200)
+let b = u16(1000)
+print(u16(a) + b)
+print(a + b)</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 4
+    print(a + b)
+    ^^^^^^^^^^^^
+[E0510] error: invalid operation `+` between u8 and u16
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<table>
+  <tr><th>Conversão</th><th>Se o valor não couber</th></tr>
+  <tr><td><code>u8(x)</code></td><td>erro <code>E0521</code></td></tr>
+  <tr><td><code>u8.try_from(x)</code></td><td>devolve <code>Err</code>; se couber, <code>Ok(valor)</code></td></tr>
+  <tr><td><code>u8.wrapping(x)</code></td><td>fica com os 8 bits de baixo</td></tr>
+</table>
+<pre><code>print(u8.try_from(300))             // =&gt; Err(E0521: 300 does not fit in u8 (0 to 255))
+print(u8.wrapping(300))             // =&gt; 44
+print(i32(7.0), float(i32(7)))      // =&gt; 7 7.0
+print(u32('a'))                     // =&gt; 97  o código do carácter</code></pre>
+<p>As mesmas três formas existem em todos os tipos inteiros, <code>int</code> incluído. <code>float</code> e <code>f32</code> só não têm <code>wrapping</code>. Um decimal com parte fraccionária não se converte num inteiro: arredonda-o primeiro.</p>
+<p>Uma conta que passe do limite é o erro <code>E0521</code>, em qualquer tamanho. Se queres que dê a volta, como num <em>hash</em>, usa <code>wrapping_add</code>, <code>wrapping_sub</code> ou <code>wrapping_mul</code>:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let x: u8 = 255
+print(x.wrapping_add(1))
+print(x + 1)</code></pre>
+<pre class="out bad"><code class="text">0
+Traceback (most recent call last):
+  File "exemplo.az", line 3, in main
+    print(x + 1)
+    ^^^^^^^^^^^^
+[E0521] integer overflow: 255 + 1 does not fit in u8</code></pre>
+<p>Os nomes do Rust e do Go também servem: <code>i64</code> e <code>isize</code> são <code>int</code>, <code>f64</code> é <code>float</code>, <code>byte</code> é <code>u8</code>, <code>uint</code> e <code>usize</code> são <code>u64</code>.</p>
+<div class="note"><p><strong>Os limites de hoje.</strong> Um índice pode ser de qualquer tipo inteiro, mas os extremos de um intervalo (<code>0..n</code>) e quase todas as funções da biblioteca pedem <code>int</code> ou <code>float</code>: passa-lhes <code>int(n)</code> ou <code>float(x)</code>. Um programa com estes tipos ainda não compila com <code>build --native</code>, e o <code>--jit</code> corre-o no interpretador.</p></div>
 </section>
 
 <section class="page" id="strings">
@@ -1923,6 +1976,8 @@ print(n, pi, ok, s, xs, par, m)    // =&gt; 42 3.14159 true Ana [10, 20, 30] (1,
 <h1>Strings e interpolação</h1>
 <p class="lead">As strings suportam interpolação com <code>${expr}</code> (qualquer expressão) e um conjunto rico
 de métodos.</p>
+<p>O <code>${...}</code> leva <strong>uma</strong> expressão: <code>"${x y}"</code> é um erro de sintaxe. Ainda não há
+especificações de formato, e <code>"${x:.2f}"</code> é erro em vez de ignorar o <code>:.2f</code>; o AEP-0048 propõe-nas.</p>
 <p class="see"><a href="#a-valores">Aprender passo a passo: lição 1</a> <a href="#gramatica-elementos-lexicos">Regra exacta</a></p>
 
 <pre><code>let lang = "Ayize"
@@ -1951,6 +2006,7 @@ print(n)                               // =&gt; 42</code></pre>
 <table>
   <tr><th>Grupo</th><th>Operadores</th></tr>
   <tr><td>aritméticos</td><td><code>+ - * / %</code> e <code>**</code> (potência)</td></tr>
+  <tr><td>bits (inteiros)</td><td><code>&amp; | ^ ~ &lt;&lt; &gt;&gt;</code></td></tr>
   <tr><td>comparação</td><td><code>== != &lt; &gt; &lt;= &gt;=</code></td></tr>
   <tr><td>lógicos</td><td><code>&amp;&amp; || !</code> (curto-circuito)</td></tr>
   <tr><td>atribuição</td><td><code>= += -= *= /= %=</code></td></tr>
@@ -1970,6 +2026,17 @@ fn main() {
     let a = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
     print((a @ a).to_list())        // =&gt; [7.0, 10.0, 15.0, 22.0]
 }</code></pre>
+<h2 id="ops-bits">Bits</h2>
+<p>Os operadores de bits só aceitam inteiros. Escreve os números em base 16, 8 ou 2 quando for mais claro, e separa os algarismos com <code>_</code>:</p>
+<pre><code>print(0xFF, 0o17, 0b1010, 1_000_000)    // =&gt; 255 15 10 1000000
+let cor = 0x33_66_99
+print(cor &gt;&gt; 8 &amp; 0xFF)                  // =&gt; 102  o verde
+print(1 &lt;&lt; 4 | 1)                       // =&gt; 17
+print(6 ^ 3, ~0)                        // =&gt; 5 -1
+let m: u8 = 0b1010_0000
+print(~m)                               // =&gt; 95  os 8 bits ao contrário</code></pre>
+<p><code>&lt;&lt;</code> perde os bits que saem pela esquerda. Deslocar tantos bits como os do tipo, ou mais, é o erro <code>E0521</code>. Num inteiro com sinal, <code>&gt;&gt;</code> mantém o sinal.</p>
+<p>Estes operadores ligam mais forte do que as comparações: <code>x &amp; 1 == 0</code> lê-se <code>(x &amp; 1) == 0</code>, como no Rust e no Go.</p>
 </section>
 
 <section class="page" id="flow">
@@ -2330,18 +2397,18 @@ fn main() {
 <p>Um <code>let x = e</code> (ou <code>let mut</code>) sem anotação fica com o tipo de <code>e</code>
 quando esse tipo é conhecido: um literal, uma chamada a uma função com retorno anotado (genérica
 incluída, com o <code>T</code> já ligado), um construtor de <code>struct</code> ou de <code>enum</code>,
-ou um operador sobre operandos conhecidos. Nesta fase propagam-se os primitivos
+ou um operador sobre operandos conhecidos. Propagam-se os primitivos
 (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>) e os
-<code>struct</code>/<code>enum</code> declarados no módulo; tudo o resto (tensores, listas, mapas,
-<code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
+<code>struct</code>/<code>enum</code> declarados no módulo, e os <a href="#tipos-compostos">tipos
+compostos</a>; o resto (tensores, <code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
 diagnósticos que já existiam: <code>let a = 1</code> seguido de <code>a + "x"</code> é E0510 em
 <code>ayize check</code>, e <code>add(s, 2)</code> com <code>let s = "x"</code> e
 <code>fn add(a: int, b: int)</code> também.</p>
 <p>Sem falsos positivos: o verificador só usa estes tipos onde o runtime falharia de certeza.
 <code>int</code> e <code>float</code> misturam-se como no runtime (<code>a * 0.5</code> é
 <code>float</code>), <code>==</code> entre tipos diferentes dá <code>false</code> e não é erro, um
-<code>struct</code> serve uma anotação de contrato, e os ligadores (<code>for</code>,
-<code>match</code>, <code>if let</code>) sombreiam com <code>dyn</code>. Uma variável reatribuída
+<code>struct</code> serve uma anotação de contrato, e as variáveis de um padrão de
+<code>match</code> são <code>dyn</code>. Uma variável reatribuída
 algures no programa só mantém o tipo se todas as atribuições tiverem esse tipo; uma atribuição
 composta (<code>n += 1</code>) torna-a <code>dyn</code>. Um <code>let mut</code> reatribuído com
 outro tipo conhecido dá o aviso <a href="#W0024"><code>W0024</code></a>, que não bloqueia
@@ -2363,6 +2430,36 @@ fn main() {
 <p>Sem o <code>: dyn</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
 <pre><code class="shell">$ ayize check estado.az
 [W0024] warning: `estado` is declared as int, but is reassigned a value of type string; a variable keeps one type (use a new `let`, or declare it `let mut estado: dyn`)</code></pre>
+<h2 id="tipos-compostos">Tipos compostos</h2>
+<table>
+  <tr><th>Anotação</th><th>Valor</th></tr>
+  <tr><td><code>[int]</code> · <code>list&lt;int&gt;</code> · <code>set&lt;int&gt;</code></td><td>lista, conjunto</td></tr>
+  <tr><td><code>map&lt;string, int&gt;</code></td><td>mapa; as chaves são sempre <code>string</code></td></tr>
+  <tr><td><code>(int, string)</code></td><td>tuplo</td></tr>
+  <tr><td><code>fn(int) -&gt; int</code></td><td>função</td></tr>
+  <tr><td><code>?int</code></td><td><code>int</code> ou <code>nil</code></td></tr>
+  <tr><td><code>()</code></td><td>sem valor: só como retorno, e dispensa o <code>return</code></td></tr>
+</table>
+<p>O tipo flui por índices, campos, métodos, compreensões e <code>for</code>: depois de
+<code>let xs = [1, 2]</code>, <code>xs[0]</code> é <code>int</code>, e <code>xs.push("a")</code> é
+<code>E0510</code> em <code>ayize check</code>. Ler um campo que o <code>struct</code> não tem é
+<code>E0541</code>. Uma lista com elementos de tipos diferentes tem elementos <code>dyn</code>, e os
+valores de um mapa sem anotação também. Um nome de tipo que não existe é <code>E0617</code>.</p>
+<pre><code>fn aplica(f: fn(int) -&gt; int, xs: [int]) -&gt; [int] {
+    return [f(x) for x in xs]
+}
+
+fn minmax(xs: [int]) -&gt; (int, int) { return (xs.min(), xs.max()) }
+
+fn main() {
+    let (lo, hi) = minmax([3, 1, 4])
+    print(lo, hi, aplica(fn(x) =&gt; x * hi, [1, 2]))
+    let notas: map&lt;string, [int]&gt; = {"ana": [15, 17]}
+    print(notas["ana"][0] + 1)
+}</code></pre>
+<p>Limites: o corpo de uma closure não é verificado, e os tipos dos parâmetros dela são ignorados; um
+tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
+passar a estática (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Anotações verificadas</h2>
 <p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
 conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
@@ -2379,8 +2476,9 @@ verificação (~0,5 ns por elemento); numa chamada quente que não precise disso
 <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) são verificados pelo
 tipo do objecto; um <code>struct</code> com o mesmo nome declarado no módulo tem precedência.
 <code>tensor&lt;T&gt;[…]</code> aceita um <code>Tensor</code> ou um <code>Var</code>, e a forma e o dtype
-continuam a ser verificados só na análise estática. Limites: <code>map</code>, tuplos e
-<code>Result&lt;…&gt;</code> verificam só a forma exterior, e <code>chan&lt;T&gt;</code> só que é um canal.</p>
+continuam a ser verificados só na análise estática. Um tuplo é verificado posição
+a posição, e um <code>map&lt;string, V&gt;</code> em todos os valores. Limites: <code>Result&lt;…&gt;</code>
+verifica só a forma exterior, uma função só que é uma função, e <code>chan&lt;T&gt;</code> só que é um canal.</p>
 <pre data-doc="falha" data-nota="acaba em erro de propósito"><code>fn soma(xs: [int]) -&gt; int {
     let mut t = 0
     for x in xs { t += x }
@@ -2389,14 +2487,17 @@ continuam a ser verificados só na análise estática. Limites: <code>map</code>
 
 fn main() {
     print(soma([1, 2, 3]))
-    print(soma([1, "dois"]))
+    let xs: dyn = [1, "dois"]   // dyn: só se sabe em runtime
+    print(soma(xs))
 }</code></pre>
 <pre class="out bad"><code class="text">6
 Traceback (most recent call last):
-  File "exemplo.az", line 9, in main
-        print(soma([1, "dois"]))
-        ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "exemplo.az", line 10, in main
+        print(soma(xs))
+        ^^^^^^^^^^^^^^^
 [E0554] `soma`: parameter `xs` expects [int], got list whose element [1] is string</code></pre>
+<p>Sem o <code>dyn</code>, <code>soma([1, "dois"])</code> nem chega a correr: é <code>E0510</code> no
+<code>check</code>.</p>
 <pre><code>contract Area { fn area(self) -&gt; int }
 struct Rect { w: int  h: int }
 impl Area for Rect { fn area(self) -&gt; int { return self.w * self.h } }
@@ -2411,8 +2512,8 @@ fn main() {
     print(talvez(0))                    // =&gt; nil  — `?int` aceita nil
 }</code></pre>
 <p class="note">Regras: <code>int</code> alarga para <code>float</code>; <code>?T</code> aceita
-<code>nil</code>; um <code>contract</code> aceita qualquer valor que o implemente. Nomes de tipo que não são primitivos nem tipos, contratos ou
-enums declarados não são verificados.</p>
+<code>nil</code>; um <code>contract</code> aceita qualquer valor que o implemente. Um nome de tipo que não existe é
+<code>E0617</code>.</p>
 </section>
 
 <section class="page" id="errors">
@@ -2818,21 +2919,21 @@ fn main() {
 <section class="page" id="ai-native">
 <p class="eyebrow">IA na linguagem</p>
 <h1>Expressões AI-native</h1>
-<p class="lead"><code>train</code>, <code>finetune</code>, <code>infer</code> e <code>embed</code> fazem parte da gramática.</p>
+<p class="lead"><code>train</code>, <code>infer</code> e <code>embed</code> fazem parte da gramática.</p>
 <p class="see"><a href="#a-modelo">Aprender passo a passo: lição 12</a> <a href="#gramatica-expressoes">Regra exacta</a></p>
 
 <p>
   Ayize trata a IA como um conceito de primeira classe — tal como o SQL tem
   <code>SELECT</code>/<code>INSERT</code>/<code>UPDATE</code> como construtos da linguagem (não chamadas
-  de método), Ayize tem <span class="t-ai">train</span>, <span class="t-ai">finetune</span>,
+  de método), Ayize tem <span class="t-ai">train</span>,
   <span class="t-ai">infer</span> e <span class="t-ai">embed</span> (AEP-0027). A palavra-chave
   <code>on</code> liga o modelo ao input.
 </p>
 
-<h2 id="ai-native-train-treino-de-raiz-trainresult"><span class="t-ai">train</span> — treino de raiz → <code>TrainResult</code></h2>
+<h2 id="ai-native-train-treino-de-raiz-trainresult"><span class="t-ai">train</span> — treinar um modelo → <code>TrainResult</code></h2>
 <p>O bloco <code>{ ... }</code> é uma <strong>configuração de treino</strong> dedicada da linguagem (não
-um mapa nem um struct literal). Devolve uma struct tipada <code>TrainResult</code> com os campos
-<code>.accuracy</code>, <code>.loss</code> e <code>.epochs</code> — sem indexar mapas.</p>
+um mapa nem um struct literal). O treino parte dos pesos que o modelo já tem e altera-os. Devolve um
+<code>TrainResult</code>, com as medidas em campos.</p>
 <pre><code>import gpt
 import data
 
@@ -2861,13 +2962,77 @@ fn main() {
     print("epochs   = ${result.epochs}")
 }</code></pre>
 
+<h3 id="ai-native-chaves">As chaves</h3>
+<p>Cada chave aparece no máximo uma vez, por qualquer ordem. O método com nomes,
+<code>m.train(data: …, epochs: …)</code>, aceita as mesmas.</p>
+<table>
+  <tr><th>Chave</th><th>O que é</th><th>Por omissão</th></tr>
+  <tr><td><code>data</code></td><td>os dados de treino (tabela seguinte)</td><td>obrigatória</td></tr>
+  <tr><td><code>epochs</code></td><td>voltas completas aos dados</td><td rowspan="2">obrigatória uma das duas, e só uma</td></tr>
+  <tr><td><code>steps</code></td><td>passos do optimizador</td></tr>
+  <tr><td><code>lr</code></td><td>taxa de aprendizagem</td><td><code>0.01</code>; no classificador, <code>0.02</code></td></tr>
+  <tr><td><code>from</code></td><td>outro modelo, de onde copiar os pesos antes de treinar</td><td>os pesos actuais do modelo</td></tr>
+  <tr><td><code>method</code></td><td><code>gpt.full()</code> (todos os pesos) ou <code>gpt.lora(...)</code> (só adaptadores)</td><td>o que o modelo tem activo</td></tr>
+  <tr><td><code>val</code></td><td>dados de validação, com a forma de <code>data</code>, medidos no fim</td><td>sem validação</td></tr>
+  <tr><td><code>seed</code></td><td>semente do acaso do treino, que é o <em>dropout</em></td><td><code>1234</code></td></tr>
+</table>
+
+<h3 id="ai-native-dados">Os dados</h3>
+<p>O tipo do modelo e a forma do primeiro elemento decidem o treino. Todos os elementos têm a mesma forma.</p>
+<table>
+  <tr><th>Modelo</th><th><code>data</code></th><th>O que aprende</th><th>Passos por época</th></tr>
+  <tr><td><code>Gpt</code>, <code>Llama</code></td><td>uma lista de ids</td><td>a prever o próximo token</td><td>um por janela de <code>block_size + 1</code> tokens</td></tr>
+  <tr><td><code>Gpt</code>, <code>Llama</code></td><td>pares <code>(prompt, resposta)</code>, os dois em ids</td><td>a responder: só os tokens da resposta contam na loss</td><td>1, com todos os pares</td></tr>
+  <tr><td><code>Classifier</code></td><td>pares <code>(ids, rótulo)</code></td><td>a classificar</td><td>1, com todos os exemplos</td></tr>
+</table>
+<p>Em vez de uma lista de pares, serve um <code>data.dataset</code> de <code>data.example(input: …, label: …)</code>.</p>
+
 <h3 id="ai-native-campos-de-trainresult">Campos de <code>TrainResult</code></h3>
+<p>Os campos são sempre os mesmos. O que não se aplica é <code>nil</code>.</p>
 <table>
   <tr><th>Campo</th><th>Tipo</th><th>Descrição</th></tr>
-  <tr><td><code>.accuracy</code></td><td>Float</td><td>exatidão final no treino (só em cabeças de classificação; o treino generativo <code>gpt.train</code> devolve só <code>.loss</code>/<code>.epochs</code>)</td></tr>
-  <tr><td><code>.loss</code></td><td>Float</td><td>loss final</td></tr>
-  <tr><td><code>.epochs</code></td><td>Int</td><td>épocas efectivamente corridas</td></tr>
+  <tr><td><code>.loss</code>, <code>.final_loss</code></td><td>float</td><td>loss média da última volta aos dados</td></tr>
+  <tr><td><code>.first_loss</code></td><td>float</td><td>loss do primeiro passo</td></tr>
+  <tr><td><code>.steps</code></td><td>int</td><td>passos do optimizador</td></tr>
+  <tr><td><code>.epochs</code></td><td>int</td><td>voltas completas aos dados</td></tr>
+  <tr><td><code>.accuracy</code></td><td>?float</td><td>exactidão nos dados de <strong>treino</strong>; só no classificador</td></tr>
+  <tr><td><code>.val_loss</code></td><td>?float</td><td>loss nos dados de <code>val</code></td></tr>
+  <tr><td><code>.val_accuracy</code></td><td>?float</td><td>exactidão nos dados de <code>val</code>; só no classificador. É esta a medida a citar: a de treino não diz como o modelo se porta com dados novos</td></tr>
 </table>
+
+<h3 id="ai-native-erros">Erros</h3>
+<p>Uma configuração inválida é erro antes do primeiro passo, e o modelo fica como estava.</p>
+<table>
+  <tr><th>Configuração</th><th>Erro</th><th>No <code>ayize check</code>?</th></tr>
+  <tr><td>chave desconhecida ou repetida; <code>epochs</code> e <code>steps</code> juntos</td><td><code>E0581</code></td><td>sempre</td></tr>
+  <tr><td>falta <code>data</code>, ou faltam <code>epochs</code> e <code>steps</code></td><td><code>E0533</code></td><td>sempre</td></tr>
+  <tr><td><code>lr</code>, <code>epochs</code> ou <code>steps</code> que não sejam maiores do que zero; <code>seed</code> negativa</td><td><code>E0534</code></td><td>se for um literal</td></tr>
+  <tr><td><code>from</code> com um caminho em vez de um modelo</td><td><code>E0531</code></td><td>se for um literal</td></tr>
+  <tr><td>dados com uma forma que o modelo não aceita</td><td><code>E0531</code></td><td>com o modelo conhecido e os dados escritos no bloco</td></tr>
+  <tr><td><code>from</code> com outro tipo de modelo</td><td><code>E0531</code></td><td>com os dois modelos conhecidos</td></tr>
+  <tr><td><code>from</code> com outra arquitectura</td><td><code>E0562</code></td><td>não</td></tr>
+  <tr><td>LoRA num <code>Llama</code>, que não o tem</td><td><code>E0534</code></td><td>com o modelo conhecido</td></tr>
+  <tr><td>LoRA já activo com outro <code>rank</code> ou <code>alpha</code>, ou <code>gpt.full()</code> com LoRA activo</td><td><code>E0534</code></td><td>não</td></tr>
+  <tr><td>id fora do vocabulário, rótulo fora de <code>0..num_classes</code>, exemplo maior do que o contexto, corpus com menos de 2 ids</td><td><code>E0534</code>, com o número do exemplo</td><td>não</td></tr>
+</table>
+<p>O modelo é conhecido quando vem de <code>gpt.new</code>, <code>gpt.model</code>, <code>gpt.load(…)?</code>,
+<code>gpt.classifier</code>, <code>m.classifier</code> ou <code>llama.new</code> para um <code>let</code> sem <code>mut</code>, ou
+quando o parâmetro diz o tipo (<code>g: Gpt</code>).</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>import gpt
+
+let g = gpt.new(8, 16, 8, 32, 2, 7)
+let r = train g { data: [([1, 2], 0)], epohcs: 3 }
+print(r.loss)</code></pre>
+<pre class="out"><code class="text">  File "exemplo.az", line 4
+    let r = train g { data: [([1, 2], 0)], epohcs: 3 }
+                      ^^^^
+[E0531] error: train: `data`: labels are for a Classifier; a Gpt takes (prompt, response) pairs, or a list of token ids
+  File "exemplo.az", line 4
+    let r = train g { data: [([1, 2], 0)], epohcs: 3 }
+                                           ^^^^^^
+[E0581] error: train: `epohcs` is not a training option: did you mean `epochs`?
+
+exemplo.az: 2 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 
 <h2 id="ai-native-infer-inferencia-nativa-on"><span class="t-ai">infer</span> — inferência nativa (<code>... on ...</code>)</h2>
 <p>O runtime despacha para <code>.predict()</code> (Classifier) ou, na sua ausência, para
@@ -2891,23 +3056,38 @@ fn main() {
     print(tok.decode(saida))
 }</code></pre>
 
-<h2 id="ai-native-finetune-ajuste-fino-de-modelos-pre-treinados"><span class="t-ai">finetune</span> — ajuste fino de modelos pré-treinados</h2>
-<p>Semanticamente distinto de <code>train</code>: pressupõe pesos pré-existentes e aplica métodos de
-adaptação (LoRA, instruction-tuning). Também devolve um <code>TrainResult</code>.</p>
-<pre><code>import gpt
+<h2 id="ai-native-ajuste-fino">Ajuste fino: <code>from:</code> e <code>method:</code></h2>
+<p>Ajustar um modelo é treiná-lo a partir de pesos já treinados. <code>from:</code> copia os pesos de um
+modelo com a mesma arquitectura, e esse modelo não muda. <code>method: gpt.lora(...)</code> congela os
+pesos copiados e treina só uns adaptadores pequenos.</p>
+<pre data-doc="corre"><code>import gpt
 
 fn main() {
-    let model = gpt.new(4, 16, 8, 32, 2, 5)
-    model.lora(rank: 4)                 // congela a base, treina só os adaptadores
+    let base = gpt.new(8, 16, 8, 32, 2, 7)
+    train base { data: [0, 1, 2, 3, 0, 1, 2, 3], epochs: 100, lr: 0.02 }
 
-    let ds = [0, 1, 2, 3, 0, 1, 2, 3]   // ids de treino (toy)
-    let result = finetune model {
-        data:   ds,
-        epochs: 3,
-        lr:     2e-4
+    // ensinar a cópia a responder, sem mexer na base
+    let m = gpt.new(8, 16, 8, 32, 2, 1)
+    let r = train m {
+        from:   base,
+        method: gpt.lora(rank: 4, alpha: 8),
+        data:   [([4, 5], [6, 7]), ([5, 4], [7, 6])],
+        val:    [([4, 5], [6, 7])],
+        epochs: 150,
+        lr:     0.02
     }
-    print(result.loss)
+    print(r.val_loss &lt; r.first_loss)
+    print(m.generate([4, 5], 2, 0.0, 0))
+    print(base.generate([0, 1], 2, 0.0, 0))   // a base continua a saber o que sabia
 }</code></pre>
+<pre class="out"><code class="text">true
+[4, 5, 6, 7]
+[0, 1, 2, 3]</code></pre>
+<p>Para partir de um ficheiro, carrega-o primeiro, onde uma falha de leitura se trata com <code>?</code>:
+<code>let base = gpt.load(path, …)?</code>.</p>
+<p>Um segundo <code>train</code> sobre um modelo com LoRA continua a treinar os adaptadores. Não há ainda forma de
+os fundir nos pesos base, e por isso <code>gpt.full()</code> num modelo com LoRA é erro. O LoRA existe no
+<code>Gpt</code> e no classificador (onde a cabeça também treina), mas não no <code>Llama</code>.</p>
 
 <h2 id="ai-native-embed-extracao-de-embeddings-on"><span class="t-ai">embed</span> — extração de embeddings (<code>... on ...</code>)</h2>
 <p>Despacha para <code>.embed()</code> ou, na sua ausência, <code>.features()</code> (as
@@ -3015,8 +3195,7 @@ loss     = 0.0001...
 infer [0,3,2] → 0 ; infer [1,2,2] → 1
 lote = [0, 0, 1, 1]</code></pre>
 
-<p class="note">Resumo das quatro keywords: <code class="t-ai">train model { ... }</code> e
-<code class="t-ai">finetune model { ... }</code> recebem um bloco de configuração e devolvem um
+<p class="note">Resumo: <code class="t-ai">train model { ... }</code> recebe um bloco de configuração e devolve um
 <code>TrainResult</code>; <code class="t-ai">infer model on input</code> e
 <code class="t-ai">embed model on input</code> usam a palavra <code class="t-ai">on</code> para ligar o
 modelo ao input e devolvem a predição / o vetor. O runtime escolhe o método certo
@@ -3071,7 +3250,7 @@ fn main() {
 <h2 id="llm-4-gerar">4 · Gerar</h2>
 <p>Com <code>temperature: 0.0</code> a geração é gulosa e dá sempre o mesmo resultado.</p>
 <h2 id="llm-5-avaliar-fine-tune">5 · Avaliar / fine-tune</h2>
-<p>Use <a href="#metrics"><code>metrics</code></a> para avaliar, <code>finetune</code> para adaptar e
+<p>Use <a href="#metrics"><code>metrics</code></a> para avaliar, <a href="#ai-native-ajuste-fino"><code>train</code> com <code>from:</code></a> para adaptar e
 <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> para persistir.
 Arquiteturas modernas (RMSNorm + RoPE + SwiGLU) estão no módulo <code>llama</code>, com a mesma
 superfície de treino/geração do <code>gpt</code> (AEP-0012).</p>
@@ -3397,6 +3576,12 @@ O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de for
 <pre><code class="shell">ayize add greet --git https://github.com/u/greet --tag v1.0.0
 ayize run       # import greet — resolve pelo lock e verifica o checksum
 ayize vendor    # copia as deps git para vendor/ (verificadas)</code></pre>
+<p>A <code>tag</code> é uma versão <strong>mínima</strong>. Se vários pacotes pedirem o mesmo, usa-se a
+mais alta das versões pedidas, nunca uma que ninguém pediu. Majors diferentes são incompatíveis e dão
+erro, com o caminho até cada pedido; em <code>0.x</code>, também um minor diferente.
+<code>ayize update</code> sobe os mínimos no <code>Ayize.toml</code>:</p>
+<pre><code class="shell">$ ayize update
+greet  v1.0.0 → v1.5.3  (v2.0.0 exists, not compatible)</code></pre>
 <p>Em cada resolução o checksum é recalculado; se a cache ou uma cópia em <code>vendor/</code>
 mudou depois do lock, o <code>run</code> recusa com <code>checksum mismatch for dependency …</code>.
 Depois de <code>ayize vendor</code>, com o lock presente, as dependências resolvem-se das cópias
@@ -3468,8 +3653,6 @@ fn main() {
   <a class="card" href="#kvcache"><b class="m">kvcache</b>Atenção causal incremental com KV-cache (geração O(n) por token) — para inferência de LLM.</a>
   <a class="card" href="#dist"><b class="m">dist</b>Operações colectivas de treino distribuído — a espinha do data-parallel.</a>
   <a class="card" href="#zero"><b class="m">zero · vllm</b>Partilha do estado do optimizador por workers (ZeRO) e simulação de serving paginado (vLLM).</a>
-  <a class="card" href="#serve"><b class="m">serve</b>O descritor de um servidor compatível com a API da OpenAI.</a>
-  <a class="card" href="#deploy"><b class="m">deploy</b>Os descritores de empacotamento e de serving de um modelo treinado.</a>
 </div>
 <h2 id="stdlib-dados">Dados</h2>
 <div class="cards">
@@ -3541,22 +3724,23 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
   <tr><td><code>gpt.model</code></td><td><code>(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:) → Gpt</code></td><td><strong>preferido</strong> — named args</td></tr>
   <tr><td><code>gpt.classifier</code></td><td><code>(vocab, d, block, hidden, heads, num_classes, seed) → Classifier</code></td><td>base + cabeça linear</td></tr>
   <tr><td><code>gpt.load</code></td><td><code>(path, vocab_size:, seq_len:, ...) → Result&lt;Gpt&gt;</code></td><td>carrega pesos de ficheiro (I/O — <code>?</code>)</td></tr>
-  <tr><td><code>gpt.lora</code></td><td><code>(rank:, alpha:?, dropout:?) → LoRAConfig</code></td><td>config de LoRA/PEFT</td></tr>
+  <tr><td><code>gpt.lora</code></td><td><code>(rank:, alpha:?, dropout:?, seed:?) → LoRAConfig</code></td><td>para o <code>method:</code> do <code>train</code>. <code>alpha</code> vale <code>rank</code> por omissão; <code>dropout</code>, em <code>[0, 1)</code>, aplica-se à entrada dos adaptadores, só em treino; <code>seed</code> semeia a inicialização</td></tr>
+  <tr><td><code>gpt.full</code></td><td><code>() → FullConfig</code></td><td>para o <code>method:</code> do <code>train</code>: treina todos os pesos</td></tr>
   <tr><td><code>gpt.prompt</code></td><td><code>("template {{var}}") → Prompt</code></td><td>template de prompt</td></tr>
 </table>
 <h3 id="gpt-metodos-de-gpt">Métodos de <code>Gpt</code></h3>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>treino next-token (named args) → <code>.loss</code></td></tr>
-  <tr><td><code>finetune</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>fine-tuning com named args</td></tr>
-  <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada)</td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train g { … }</code></a>. A forma posicional, <code>train(ids, steps, lr)</code>, treina o próximo token e devolve um mapa <code>{first, last}</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>o mesmo que <code>train</code> com nomes</td></tr>
+  <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada). Cada par tem de caber no contexto, <code>prompt + resposta &lt;= block_size + 1</code> tokens; um que não cabe é <code>E0534</code></td></tr>
   <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.tokens, .length</code></td></tr>
   <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens:?, temperature:?) → GenerationResult</code></td><td>text-in text-out</td></tr>
   <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>vector de embedding do último token</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>sessão conversacional com histórico</td></tr>
   <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>cabeça de classificação</td></tr>
   <tr><td><code>generator</code> / <code>embedder</code></td><td><code>() → Gpt</code></td><td>copia o modelo com pesos (para geração/embedding)</td></tr>
-  <tr><td><code>lora</code></td><td><code>(rank, alpha, seed) → bool</code></td><td>ativa LoRA em todos os N blocos</td></tr>
+  <tr><td><code>lora</code></td><td><code>(rank, alpha:?, seed:?) → bool</code></td><td>ativa LoRA em todos os N blocos. Com LoRA já activo, a mesma configuração mantém os adaptadores; outra é <code>E0534</code></td></tr>
   <tr><td><code>save</code> / <code>load</code></td><td><code>(path) → nil</code></td><td>checkpoint safetensors</td></tr>
   <tr><td><code>n_layers</code> / <code>layers</code></td><td><code>() → int</code></td><td>número de blocos transformer</td></tr>
   <tr><td><code>vocab</code> / <code>heads</code> / <code>block_size</code> / <code>embedding_dim</code></td><td><code>() → int</code></td><td>parâmetros de arquitectura</td></tr>
@@ -3564,8 +3748,8 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <h3 id="gpt-metodos-de-classifier">Métodos de <code>Classifier</code></h3>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>named args; aceita Dataset ou list</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train clf { … }</code></a>; <code>data</code> é uma lista de <code>(ids, rótulo)</code> ou um Dataset</td></tr>
+  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code>. Com nomes é o mesmo que <code>train</code></td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>classe predita</td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Exemplo — transformer multi-camada (v0.3)</h3>
@@ -3625,7 +3809,7 @@ epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed)</code></td><td>constrói um Llama (<code>n_kv_heads ≤ n_heads</code>)</td></tr>
 </table>
-<p><code>Llama</code>: <code>train(ids, steps, lr)</code>, <code>generate(prompt, n_new, temp, seed)</code>,
+<p><code>Llama</code>: <code>train(ids, steps, lr)</code> (com as janelas do <code>gpt</code>), <code>generate(prompt, n_new, temp, seed)</code>,
 <code>save(path)</code>/<code>load(path)</code>, <code>load_hf(path)</code> (checkpoint HuggingFace real).</p>
 <pre><code>import llama
 import tokenizer
@@ -3651,7 +3835,7 @@ fn main() {
   <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>elemento-a-elemento (broadcasting NumPy) — ou os operadores <code>+ - * /</code></td></tr>
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>redução a escalar (a loss de <code>nn.backward</code>, que exige escalar)</td></tr>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
-  <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio</td></tr>
+  <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio; as duas formas têm de ser iguais</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>entropia cruzada</td></tr>
   <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga (erra/raise se a loss não for finita)</td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
@@ -3852,7 +4036,7 @@ fn main() {
   <tr><td><code>metrics.accuracy</code></td><td><code>(preds: list[int], targets: list[int]) -&gt; float</code></td><td>fração de acertos</td></tr>
   <tr><td><code>metrics.precision</code> / <code>recall</code> / <code>f1</code></td><td><code>(preds, targets) -&gt; float</code></td><td>precisão / revocação / F1</td></tr>
   <tr><td><code>metrics.perplexity</code></td><td><code>(logprobs: list[float]) -&gt; float</code></td><td>perplexidade de um modelo de linguagem</td></tr>
-  <tr><td><code>metrics.confusion</code></td><td><code>(preds, targets) -&gt; list[list[int]]</code></td><td>matriz de confusão</td></tr>
+  <tr><td><code>metrics.confusion</code></td><td><code>(preds, targets) -&gt; list[list[int]]</code></td><td>matriz de confusão; os rótulos são índices de classe (≥ 0)</td></tr>
 </table>
 <pre><code>import metrics
 
@@ -3939,8 +4123,8 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava o modelo (safetensors)</td></tr>
-  <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restaura os pesos</td></tr>
+  <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava o modelo (safetensors), com os adaptadores LoRA se estiverem activos</td></tr>
+  <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restaura os pesos; um ficheiro com adaptadores exige <code>.lora(rank)</code> antes</td></tr>
   <tr><td><code>checkpoint.info</code></td><td><code>(path: string) -&gt; Result&lt;CheckpointInfo&gt;</code></td><td>metadados: <code>bytes</code>, <code>path</code> e o número de <code>tensors</code></td></tr>
 </table>
 <pre><code>import checkpoint
@@ -3982,8 +4166,8 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>quant.quantize(t: Tensor) -&gt; QTensor</code> · <code>quant.dequantize(q) -&gt; Tensor</code></td><td>Q8 ida/volta</td></tr>
-  <tr><td><code>quant.quantize_q4(t)</code> · <code>quant.dequantize_q4(q)</code></td><td>Q4 ida/volta</td></tr>
+  <tr><td><code>quant.quantize(t: Tensor) -&gt; QTensor</code> · <code>quant.dequantize(q) -&gt; Tensor</code></td><td>Q8 ida/volta (<code>t</code> é uma matriz)</td></tr>
+  <tr><td><code>quant.quantize_q4(t)</code> · <code>quant.dequantize_q4(q)</code></td><td>Q4 ida/volta (<code>t</code> é uma matriz)</td></tr>
   <tr><td><code>quant.qmatmul(a, b: QTensor) -&gt; Result&lt;Tensor&gt;</code></td><td>matmul com operando direito Q8</td></tr>
   <tr><td><code>quant.q4matmul(a, b: Q4Tensor) -&gt; Result&lt;Tensor&gt;</code></td><td>matmul com operando direito Q4</td></tr>
 </table>
@@ -4008,7 +4192,7 @@ fn main() {
 
 <table>
   <tr><th>Função / Método</th><th>Descrição</th></tr>
-  <tr><td><code>kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -&gt; KvAttention</code></td><td>cria a atenção com cache</td></tr>
+  <tr><td><code>kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -&gt; KvAttention</code></td><td>cria a atenção com cache; as três matrizes são <code>[d, d]</code></td></tr>
   <tr><td><code>kv.step(x: list[float]) -&gt; list[float]</code></td><td>processa um token, acrescenta ao cache (put + get)</td></tr>
   <tr><td><code>kv.cache_len() -&gt; int</code></td><td>tokens em cache</td></tr>
 </table>
@@ -4114,65 +4298,6 @@ fn main() {
     // 6 blocos de 2 tokens; 3 pedidos (prompt_len, gen_len)
     print(vllm.simulate(6, 2, [[3, 4], [3, 5], [3, 6]]))
     // {completed: 3, steps: 11, peak_concurrent: 2, peak_blocks_used: 6}
-}</code></pre>
-</section>
-
-<section class="page" id="serve">
-<p class="eyebrow">Biblioteca · modelos e treino</p>
-<h1>serve</h1>
-<p class="lead">O descritor de um servidor compatível com a API da OpenAI.</p>
-
-<p>Monta um <strong>descritor</strong> de servidor <strong>compatível com OpenAI</strong>
-(<code>/v1/chat/completions</code> + <code>/v1/models</code>) a partir de um modelo. A
-superfície <code>.az</code> devolve a configuração (<code>ServeConfig</code>, sem abrir
-sockets); o servidor HTTP real (HTTP/1.1 + protocolo OpenAI, streaming SSE) vive em
-<code>crates/ayize-stdlib/src/serve.rs</code> (Rust), testado por integração TCP.</p>
-<table>
-  <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>serve.openai</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor compat OpenAI (campos <code>.api</code>, <code>.port</code>)</td></tr>
-  <tr><td><code>serve.model</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor do servidor nativo</td></tr>
-</table>
-<pre><code>import serve
-import gpt
-
-fn main() {
-    let m = gpt.model(vocab_size: 13, seq_len: 8, embedding_dim: 32,
-                      hidden_dim: 64, heads: 2, layers: 1)
-
-    let app = serve.openai(m, port: 8080)   // descritor — não abre sockets
-    print("api:  ${app.api}")               // =&gt; api:  openai
-    print("port: ${app.port}")              // =&gt; port: 8080
-}</code></pre>
-<p><strong>Ainda não se arranca este servidor a partir de um programa <code>.az</code></strong>, nem
-da linha de comandos: o descritor guarda a configuração e mais nada. Para servir um modelo hoje, escreve o handler
-com <a href="#http-serve"><code>http.serve</code></a> e chama lá o modelo.</p>
-</section>
-
-<section class="page" id="deploy">
-<p class="eyebrow">Biblioteca · modelos e treino</p>
-<h1>deploy</h1>
-<p class="lead">Os descritores de empacotamento e de serving de um modelo treinado.</p>
-
-<p>Monta os <strong>descritores</strong> de empacotamento e de serving de um modelo
-treinado. A superfície <code>.az</code> devolve a configuração (<code>PackageInfo</code> /
-<code>ServeConfig</code>, sem escrever ficheiros nem abrir sockets); o empacotamento e o
-servidor HTTP reais vivem em <code>crates/ayize-stdlib</code> (Rust).</p>
-<table>
-  <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>deploy.serve</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor do endpoint HTTP (campos <code>.port</code>, <code>.kind</code>)</td></tr>
-  <tr><td><code>deploy.package</code></td><td><code>(model, path: string) -&gt; PackageInfo</code></td><td>descritor do artefacto (campos <code>.path</code>, <code>.kind</code>)</td></tr>
-</table>
-<pre><code>import deploy
-import gpt
-
-fn main() {
-    let m = gpt.new(13, 32, 56, 64, 4, 7)
-
-    let pkg = deploy.package(m, path: "dist/modelo.azpkg")   // descritor do artefacto
-    print("package: ${pkg.path} (${pkg.kind})")             // =&gt; package: dist/modelo.azpkg (package)
-
-    let svc = deploy.serve(m, port: 8099)                    // descritor do endpoint
-    print("serve:   porta ${svc.port} (${svc.kind})")       // =&gt; serve:   porta 8099 (serve)
 }</code></pre>
 </section>
 
@@ -4595,11 +4720,11 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; list[map]</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
-  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; bytes</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
-  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; int</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
-  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; int</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
-  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; int</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
+  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; Result&lt;list[map]&gt;</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
+  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; Result&lt;bytes&gt;</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
+  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; Result&lt;int&gt;</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
+  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; Result&lt;int&gt;</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
+  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; Result&lt;int&gt;</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
 </table>
 <p><strong>Configuração:</strong> só pelo ambiente. <code>AWS_ACCESS_KEY_ID</code> e
 <code>AWS_SECRET_ACCESS_KEY</code> são obrigatórias; <code>AWS_SESSION_TOKEN</code> é opcional;
@@ -4612,8 +4737,12 @@ esse host fica autorizado mesmo que seja interno. Não há IAM, STS nem perfis d
 <code>where:</code> não exclui. Um objecto que muda enquanto se lê é um erro, em vez de uma mistura
 de duas versões. <strong>O que se escreve:</strong> um <code>sink_*</code> escreve primeiro num
 temporário local e envia-o no fim, por isso precisa de espaço em disco e, durante o envio, de
-memória para o ficheiro inteiro; se falhar a meio, não envia nada. Os erros do servidor são
-<code>E0536</code>, com o código e a mensagem do S3.</p>
+memória para o ficheiro inteiro; se falhar a meio, não envia nada.</p>
+<p><strong>Erros.</strong> As funções do <code>objstore</code> devolvem <code>Result</code>: a rede, as
+credenciais em falta, um URL inválido e a recusa do servidor são um <code>Err</code>, que podes tratar
+com <code>?</code>, <code>match</code> ou <code>retry.run</code>. Os do servidor são <code>E0536</code>, com
+o código e a mensagem do S3. Nos <code>data.scan_*</code> e <code>data.sink_*</code>, o mesmo erro termina
+o programa.</p>
 <pre data-nota="precisa de credenciais S3"><code>import data
 import objstore
 
@@ -4621,9 +4750,9 @@ fn main() {
     // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY e AWS_REGION no ambiente
     let n = data.sink_csv([data.from_cols({"id": [1, 2, 3]})], "s3://meu-bucket/ids/a.csv")
     print(n)                                                    // 3
-    objstore.put("s3://meu-bucket/nota.txt", "olá")
-    print(objstore.get("s3://meu-bucket/nota.txt").to_str()?)    // olá
-    print(objstore.list("s3://meu-bucket/ids/").map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
+    objstore.put("s3://meu-bucket/nota.txt", "olá")?
+    print(objstore.get("s3://meu-bucket/nota.txt")?.to_str()?)   // olá
+    print(objstore.list("s3://meu-bucket/ids/")?.map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
     print(data.scan_csv("s3://meu-bucket/ids/*.csv")
         .map(fn(df) =&gt; df.col("id").sum())
         .reduce(fn(a, b) =&gt; a + b))                             // 6.0
@@ -4958,6 +5087,9 @@ fn main() {
 }</code></pre>
 <p>Noutro terminal: <code>curl "http://127.0.0.1:8099/ola?nome=Ana"</code> e
 <code>curl http://127.0.0.1:8099/visitas</code>.</p>
+<p>Um modelo serve-se da mesma maneira: não passa de uma tarefa para outra (<code>E0571</code>), por isso
+fica na tarefa que o treinou ou carregou, e os handlers mandam-lhe os pedidos por um canal. O
+<code>examples/stdlib/serve.az</code> é um servidor de geração completo.</p>
 </section>
 
 <section class="page" id="net">
@@ -5775,10 +5907,13 @@ fn main() {
 documentação = "///" até ao fim da linha ;  (* pertence à declaração seguinte *)
 
 nome     = ( letra | "_" ) { letra | dígito | "_" } ;  (* letras ASCII: a–z, A–Z *)
-inteiro  = dígito { dígito } ;
-decimal  = inteiro "." inteiro [ expoente ] | inteiro expoente ;
-expoente = ( "e" | "E" ) [ "+" | "-" ] inteiro ;
-string   = '"' { carácter | escape | "${" expressão "}" } '"' ;
+inteiro  = dígito { dígito | "_" }
+         | "0x" hex { hex | "_" } | "0o" octal { octal | "_" } | "0b" bit { bit | "_" } ;
+decimal  = dígitos "." dígitos [ expoente ] | dígitos expoente ;
+dígitos  = dígito { dígito | "_" } ;
+expoente = ( "e" | "E" ) [ "+" | "-" ] dígito { dígito } ;
+carácter = "'" ( um carácter | escape ) "'" ;  (* 'a' é o mesmo que "a" *)
+string   = '"' { letra, algarismo ou sinal | escape | "${" expressão "}" } '"' ;
 bytes    = 'b"' { ascii | escape | "\x" hex hex } '"' ;
 escape   = "\n" | "\t" | "\r" | "\0" | "\\" | '\"' | "\'" ;</code></pre>
 <p>Espaços e mudanças de linha só separam elementos: não terminam instruções. O <code>;</code> é opcional. Por isso, uma linha que comece por <code>(</code>, <code>[</code> ou <code>-</code> continua a expressão anterior:</p>
@@ -5842,7 +5977,7 @@ padrão     = "_" | nome | [ "-" ] inteiro | string | "true" | "false"
 <p>Num padrão, um nome que comece por maiúscula é uma variante. Em minúsculas, aceita qualquer valor e dá-lhe esse nome.</p>
 <h2 id="gramatica-expressoes">Expressões</h2>
 <pre data-file="EBNF"><code class="ebnf">expressão  = operações, segundo a tabela de precedência ;
-primária   = inteiro | decimal | string | bytes | "true" | "false" | "nil" | nome
+primária   = inteiro | decimal | carácter | string | bytes | "true" | "false" | "nil" | nome
            | "(" expressão ")"
            | "(" ")" | "(" expressão "," [ expressão { "," expressão } ] ")"  (* tuplo *)
            | "[" [ expressão { "," expressão } [ "," ] ] "]"  (* lista *)
@@ -5865,8 +6000,12 @@ argumento  = [ nome ":" ] expressão ;</code></pre>
 <tr><td><code>f()</code> <code>a[i]</code> <code>a.b</code> <code>x?</code></td><td>chamada, posição, campo, propagação</td><td>à esquerda</td></tr>
 <tr><td><code>**</code></td><td>potência</td><td>à direita</td></tr>
 <tr><td><code>*</code> <code>/</code> <code>%</code> <code>@</code></td><td>produto, divisão, resto, produto de matrizes</td><td>à esquerda</td></tr>
-<tr><td><code>-x</code> <code>!x</code> <code>&lt;- c</code></td><td>sinal, negação, receber</td><td>—</td></tr>
+<tr><td><code>-x</code> <code>!x</code> <code>~x</code> <code>&lt;- c</code></td><td>sinal, negação, bits ao contrário, receber</td><td>—</td></tr>
 <tr><td><code>+</code> <code>-</code></td><td>soma, subtracção</td><td>à esquerda</td></tr>
+<tr><td><code>&lt;&lt;</code> <code>&gt;&gt;</code></td><td>deslocar bits</td><td>à esquerda</td></tr>
+<tr><td><code>&amp;</code></td><td>e, bit a bit</td><td>à esquerda</td></tr>
+<tr><td><code>^</code></td><td>ou exclusivo, bit a bit</td><td>à esquerda</td></tr>
+<tr><td><code>|</code></td><td>ou, bit a bit</td><td>à esquerda</td></tr>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparação e pertença</td><td>à esquerda</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>e</td><td>à esquerda</td></tr>
 <tr><td><code>||</code></td><td>ou</td><td>à esquerda</td></tr>
@@ -5902,7 +6041,7 @@ true</code></pre>
 <tr><td><code>{ a }</code></td><td>zero ou mais vezes, tantas quantas for possível</td></tr>
 <tr><td><code>( a )</code></td><td>agrupa</td></tr>
 <tr><td><code>&amp;a</code> <code>!a</code></td><td>espreita: só continua se vier <code>a</code>, ou se não vier. Não consome nada</td></tr>
-<tr><td><code>NOME</code> <code>INTEIRO</code> <code>DECIMAL</code> <code>STRING</code> <code>BYTES</code></td><td>os <a href="#gramatica-elementos-lexicos">elementos léxicos</a>. Uma palavra reservada nunca é um <code>NOME</code></td></tr>
+<tr><td><code>NOME</code> <code>INTEIRO</code> <code>DECIMAL</code> <code>CARÁCTER</code> <code>STRING</code> <code>BYTES</code></td><td>os <a href="#gramatica-elementos-lexicos">elementos léxicos</a>. Uma palavra reservada nunca é um <code>NOME</code></td></tr>
 <tr><td><code>FIM</code></td><td>o fim do ficheiro</td></tr>
 </table>
 <p>É a notação de uma PEG, a mesma família de gramáticas que o Python usa. Os espaços, as mudanças de linha e os comentários podem aparecer entre quaisquer dois elementos.</p>
@@ -5938,6 +6077,8 @@ nó           = nome [ "(" [ expressão { "," expressão } [ "," ] ] ")" ] ;
 
 (* Tipos *)
 tipo     = "?" tipo | "[" tipo "]" | "dyn"
+         | "(" [ tipo { "," tipo } [ "," ] ] ")"
+         | "fn" "(" [ tipo { "," tipo } [ "," ] ] ")" [ "-&gt;" tipo ]
          | ( "list" | "set" | "chan" ) "&lt;" tipo "&gt;"
          | "tensor" "&lt;" tipo "&gt;" [ "[" [ dimensão { "," dimensão } [ "," ] ] "]" ]
          | NOME [ "&lt;" tipo { "," tipo } "&gt;" ] ;
@@ -5956,7 +6097,7 @@ instrução = se | escolha | selecção
           | "defer" expressão
           | "spawn" !"go" expressão
           | lugar ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expressão
-          | expressão [ "&lt;-" expressão ] ;
+          | !( NOME NOME ( "=" | ":" ) ) expressão [ "&lt;-" expressão ] ;
 se        = "if" ( "let" nome "=" condição | condição ) bloco [ senão ] ;
 senão     = "else" ( se | bloco ) ;
 condição  = expressão ;  (* aqui, NOME "{" abre o bloco: não é um literal_struct *)
@@ -5976,18 +6117,22 @@ expressão  = intervalo { "|&gt;" intervalo } ;
 intervalo  = ou { ( "..=" | ".." ) ou } ;
 ou         = e { "||" e } ;
 e          = comparação { "&amp;&amp;" comparação } ;
-comparação = soma { ( "==" | "!=" | "&lt;=" | "&gt;=" | "&lt;" | "&gt;" | "in" ) soma } ;
+comparação = ou_bits { ( "==" | "!=" | "&lt;=" | "&gt;=" | "&lt;" | "&gt;" | "in" ) ou_bits } ;
+ou_bits    = xor_bits { "|" xor_bits } ;
+xor_bits   = e_bits { "^" e_bits } ;
+e_bits     = desvio { "&amp;" desvio } ;
+desvio     = soma { ( "&lt;&lt;" | "&gt;&gt;" ) soma } ;  (* os dois "&gt;" sem espaço *)
 soma       = produto { ( "+" | "-" ) produto } ;
 produto    = operando { ( "*" | "/" | "%" | "@" ) operando } ;
 operando   = prefixo | potência ;
-prefixo    = ( "-" | "!" | "&lt;-" | "spawn" [ "go" ] ) produto ;
+prefixo    = ( "-" | "!" | "~" | "&lt;-" | "spawn" [ "go" ] ) produto ;
 potência   = unidade [ "**" operando ] ;
 unidade    = átomo { sufixo } !( "(" | "[" ) ;
 sufixo     = "(" [ argumento { "," argumento } [ "," ] ] ")"
            | "[" expressão "]" | "." membro | "?" ;
 argumento  = [ membro ":" ] expressão ;
 
-átomo = INTEIRO | DECIMAL | STRING | BYTES | "true" | "false" | "nil"
+átomo = INTEIRO | DECIMAL | CARÁCTER | STRING | BYTES | "true" | "false" | "nil"
       | literal_struct | variável
       | grupo | lista | mapa | conjunto | canal
       | função_anónima | "if" condição bloco [ senão ] | escolha
@@ -6018,7 +6163,7 @@ palavra_reservada = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while
 <h2 id="gramatica-completa-fora">O que a gramática não diz</h2>
 <p>Um programa que cumpre estas regras ainda pode ser recusado:</p>
 <ul>
-<li>um inteiro que não cabe em 64 bits, ou mais de 256 níveis de código uns dentro dos outros;</li>
+<li>um inteiro que não cabe em 64 bits (o maior é <code>18446744073709551615</code>, um <code>u64</code>; num padrão, é o máximo do <code>int</code>), ou mais de 256 níveis de código uns dentro dos outros;</li>
 <li><code>${…}</code> num texto usado como padrão de <code>match</code>;</li>
 <li>dois parâmetros de tipo com o mesmo nome, ou um <code>@property</code> com os parâmetros errados;</li>
 <li>um <code>///</code> num sítio onde não há nada para documentar, como dentro de uma lista;</li>
@@ -6051,7 +6196,9 @@ comparo 20
 true</code></pre>
 <h2 id="semantica-aritmetica">Aritmética</h2>
 <ul>
-<li><code>int</code> tem 64 bits. Um resultado que não cabe é o erro <code>E0521</code>, nunca um número errado.</li>
+<li><code>int</code> tem 64 bits; os outros inteiros têm o <a href="#types-tamanho-fixo">tamanho do nome</a>. Um resultado que não cabe é o erro <code>E0521</code>, nunca um número errado.</li>
+<li>Os números de tamanho fixo não se misturam: <code>u8</code> com <code>int</code> é o erro <code>E0510</code>, mas um número escrito no código toma o tipo do outro operando.</li>
+<li>Dois inteiros comparam-se pelo valor com <code>==</code>, seja qual for o tipo: <code>u8(1) == 1</code>.</li>
 <li><code>/</code> entre inteiros corta a parte decimal em direcção a zero. <code>%</code> fica com o sinal do primeiro operando.</li>
 <li>Um <code>int</code> com um <code>float</code> dá um <code>float</code>.</li>
 <li>Dividir um inteiro por zero é o erro <code>E0501</code>.</li>
@@ -6159,8 +6306,8 @@ print(n)</code></pre>
 <h3 id="keywords-inteligencia-artificial">Inteligência artificial</h3>
 <table>
   <tr><th>Palavra</th><th>Para que serve</th></tr>
-  <tr><td><a href="#kw-train"><code class="t-ai">train</code></a></td><td>treina um modelo do início</td></tr>
-  <tr><td><a href="#kw-finetune"><code class="t-ai">finetune</code></a></td><td>ajusta um modelo que já tem pesos</td></tr>
+  <tr><td><a href="#kw-train"><code class="t-ai">train</code></a></td><td>treina um modelo, a partir dos pesos que tem ou dos de outro</td></tr>
+  <tr><td><a href="#kw-finetune"><code class="t-ai">finetune</code></a></td><td>grafia antiga de <code>train</code> (<a href="#W0030"><code>W0030</code></a>)</td></tr>
   <tr><td><a href="#kw-infer"><code class="t-ai">infer</code></a></td><td>pede uma resposta a um modelo</td></tr>
   <tr><td><a href="#kw-embed"><code class="t-ai">embed</code></a></td><td>transforma uma entrada num vector</td></tr>
   <tr><td><a href="#kw-on"><code class="t-ai">on</code></a></td><td>separa o modelo da entrada</td></tr>
@@ -6537,15 +6684,18 @@ print(r.epochs)</code></pre>
 <pre class="out"><code class="text">3</code></pre>
 <p>Combina com <a href="#kw-infer"><code class="t-ai">infer</code></a>, <a href="#kw-on"><code class="t-ai">on</code></a> e <a href="#kw-let"><code>let</code></a>.</p>
 <h3 id="kw-finetune"><code>finetune</code></h3>
-<p>Tem a forma do <code>train</code>, mas parte de um modelo existente. Com <code>lora</code>, só os adaptadores mudam.</p>
-<pre data-doc="corre"><code>import gpt
+<p>É a grafia antiga do <a href="#kw-train"><code class="t-ai">train</code></a>: aceita as mesmas chaves e faz o mesmo treino. Dá o aviso <a href="#W0030"><code>W0030</code></a>, e <code>ayize fix</code> troca a palavra. Sai da linguagem na próxima edição.</p>
+<pre data-doc="avisa"><code>import gpt
 
 let m = gpt.new(4, 16, 8, 32, 2, 5)
-m.lora(rank: 4)
 let r = finetune m { data: [0, 1, 2, 3, 0, 1, 2, 3], epochs: 2, lr: 0.001 }
 print(r.epochs)</code></pre>
-<pre class="out"><code class="text">2</code></pre>
-<p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a> e <a href="#kw-infer"><code class="t-ai">infer</code></a>.</p>
+<pre class="out"><code class="text">  File "exemplo.az", line 4
+    let r = finetune m { data: [0, 1, 2, 3, 0, 1, 2, 3], epochs: 2, lr: 0.001 }
+            ^^^^^^^^
+[W0030] warning: `finetune` is deprecated: use `train m { ... }` (run `ayize fix &lt;file&gt;`)
+2</code></pre>
+<p>Para ajustar um modelo, vê <a href="#ai-native-ajuste-fino">Ajuste fino</a>.</p>
 <h3 id="kw-infer"><code>infer</code></h3>
 <p><code>infer modelo on entrada</code>. Um classificador devolve a classe; um gerador devolve os tokens gerados.</p>
 <pre data-doc="corre"><code>import gpt
@@ -6924,7 +7074,7 @@ selecção dos mais comuns:</p>
   <tr id="E0510"><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>, ou <code>a + "x"</code> depois de <code>let a = 1</code>)</td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr id="E0515"><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
-  <tr id="E0521"><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
+  <tr id="E0521"><td><code>E0521</code></td><td>um número que não cabe no seu tipo: overflow numa conta, <code>let x: u8 = 300</code>, uma conversão, ou um deslocamento de bits maior do que o tipo</td></tr>
   <tr id="E0547"><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr id="E0554"><td><code>E0554</code></td><td>argumento não corresponde ao tipo anotado do parâmetro (runtime)</td></tr>
   <tr id="E0555"><td><code>E0555</code></td><td>valor devolvido não corresponde ao tipo de retorno anotado</td></tr>
@@ -6951,6 +7101,7 @@ selecção dos mais comuns:</p>
   <tr id="E0614"><td><code>E0614</code></td><td><code>ffi.open</code> de uma biblioteca nativa que não foi <a href="#ffi-permissao">autorizada</a></td></tr>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
+  <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
@@ -6960,6 +7111,7 @@ selecção dos mais comuns:</p>
   <tr id="W0027"><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
   <tr id="W0028"><td><code>W0028</code></td><td>aviso: <code>s.bytes()</code> (com <code>s</code> comprovadamente string), <code>bytes(s)</code> ou <code>io.read_bytes(p)</code> devolvem uma lista de inteiros; usa <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
   <tr id="W0029"><td><code>W0029</code></td><td>aviso: instruções fora de <code>fn main()</code>, que nunca correm (ver <a href="#script-mode-com-main">Modo script</a>)</td></tr>
+  <tr id="W0030"><td><code>W0030</code></td><td>aviso: <code>finetune m { … }</code> é a grafia antiga de <a href="#kw-train"><code>train m { … }</code></a> (<code>ayize fix</code> troca a palavra)</td></tr>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
 da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio do <em>uso</em> para
@@ -7041,11 +7193,12 @@ exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 <h2 id="x-E0510">E0510: os tipos não combinam</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = "3"
 print(quilos * 500)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 2, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
     print(quilos * 500)
     ^^^^^^^^^^^^^^^^^^^
-[E0510] invalid operation `*` between string and integer</code></pre>
+[E0510] error: invalid operation `*` between string and int
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p><code>"3"</code> é texto. O que vem de um ficheiro ou do teclado é sempre texto: converte-o com <code>to_int()?</code>. Para juntar um número a um texto, usa <code>"${n}"</code>.</p>
 <h2 id="x-E0502">E0502: a posição não existe</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>let xs = [10, 20, 30]
@@ -7096,6 +7249,13 @@ print(total(3))</code></pre>
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0581] `sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`</code></pre>
 <p>Ignorar a função daria uma lista ordenada por outra regra, sem aviso. A mensagem indica o método certo.</p>
+<p>Um argumento com nome, ou uma chave de <code>train</code>, dado duas vezes também é <code>E0581</code>. O programa nem começa a correr:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos, preco) { return quilos * preco }
+print(total(quilos: 3, preco: 2, quilos: 5))</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
+    print(total(quilos: 3, preco: 2, quilos: 5))
+                                     ^^^^^^
+SyntaxError: E0581: `quilos` is given twice: keep only one</code></pre>
 <h2 id="x-E0524">E0524: um erro chegou ao fim</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>import io
 let texto = io.read_to_string("nao-existe.txt")?
@@ -7214,6 +7374,7 @@ referência + testes antes de passar a <code>Final</code>.</p>
   <tr id="aep-40"><td>40</td><td><code>http.serve</code> multi-núcleo com <code>opts.workers</code></td><td>Draft</td></tr>
   <tr id="aep-41"><td>41</td><td>O tipo <code>bytes</code>: buffers compactos com fatias sem cópia</td><td>Draft</td></tr>
   <tr id="aep-42"><td>42</td><td><code>task.guard</code>: conter um erro de execução sem perder a tarefa</td><td>Accepted</td></tr>
+  <tr id="aep-43"><td>43</td><td>Tipagem estática com inferência e os tipos de Rust e Go</td><td>Accepted</td></tr>
 </table>
 </section>
 

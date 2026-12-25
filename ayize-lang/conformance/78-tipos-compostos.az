@@ -1,0 +1,54 @@
+// Anotações de tuplo, função e mapa, e tipos que fluem por listas, índices e campos
+// (AEP-0043 F1).
+struct No { valor: int, prox: ?No }
+
+impl No {
+    fn vezes(self, n: int) -> int { return self.valor * n }
+    @property
+    fn rotulo(self) -> string { return "no" }
+}
+
+fn par(n: int) -> (int, string) { return (n, "par") }
+
+fn aplica(f: fn(int) -> int, xs: list<int>) -> list<int> {
+    return [f(x) for x in xs]
+}
+
+// `()`: sem valor de retorno, por isso não precisa de `return`.
+fn mostra(m: map<string, [int]>) -> () {
+    for (k, v) in m { print(k, v[0] + 1) }
+}
+
+// Um parâmetro `Result<…>` pode levar `?`.
+fn soma_um(r: Result<int, string>) -> Result<int, string> {
+    let n = r?
+    return Ok(n + 1)
+}
+
+fn main() {
+    let (n, nome) = par(3)
+    print(n + 1, nome + "!")
+    print(aplica(fn(x) => x * 2, [1, 2, 3]))
+    mostra({"a": [1, 2], "b": [3]})
+    print(soma_um(Ok(1)), soma_um(Err("nada")))
+
+    let fim = No { valor: 1, prox: nil }
+    let topo = No { valor: 2, prox: fim }
+    if let p = topo.prox { print(p.valor + 1, p.rotulo + "!") }
+    print(topo.vezes(4) + 1)
+
+    // `int` serve onde se pede `float`, também dentro de um contentor.
+    let pesos: list<float> = [1, 2.5]
+    print(pesos[1])
+    // Um literal de mapa sem anotação aceita valores de tipos diferentes.
+    let registo = {"nome": "Ana"}
+    registo["idade"] = 30
+    print(registo["idade"] + 1)
+    // Uma lista vazia aceita tudo.
+    let mut ys = []
+    ys = [1]
+    ys.push("dois")
+    print(ys)
+    let g: ?fn(int) -> int = nil
+    print(g)
+}

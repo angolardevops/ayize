@@ -41,6 +41,17 @@ Uma quebra passa por três passos:
 3. A edição nova transforma o aviso em erro. O `ayize fix --edition N` há-de reescrever o que for mecânico;
    ainda não existe.
 
+## Quebras feitas sem edição
+
+A Ayize ainda não tem utilizadores em produção, e algumas correcções entraram sem passar por uma edição:
+
+- **`epochs` no treino do próximo token** ([AEP-0053](aep/AEP-0053.md)). `train g { data: ids, epochs: n }`
+  passa a dar `n` voltas aos dados. Antes dava `n` passos do optimizador, o que só era o mesmo com um corpus
+  até `block_size + 1` tokens. Para o número antigo, escreve `steps: n`.
+- **`g.lora(...)` com LoRA já activo** e outra configuração é E0534 (AEP-0053). Antes deitava fora os
+  adaptadores treinados.
+- **`gpt.lora(dropout: p)`** passa a aplicar o *dropout*, e um valor fora de `[0, 1)` é E0534 (AEP-0053).
+
 ## Como se verifica
 
 Cada edição tem uma suite de programas com o resultado esperado (`ayize-lang/conformance/`), que a CI corre
