@@ -3719,21 +3719,23 @@ listas, strings, conjuntos e mapas (<code>sort</code>, <code>join</code>, <code>
   dados (uma fila, uma tarefa, um servidor, …).</li>
 </ul>
 <p>O resultado nunca muda; muda só o quanto as outras tarefas avançam durante a operação.</p>
-<h2 id="sched-green">Muitas tarefas vivas: <code>AYIZE_SCHED=green</code></h2>
-<p>Por omissão
-cada tarefa <code>spawn</code> é uma OS-thread, e o sistema limita quantas pode haver por processo
-(no macOS ~6 000): acima disso o <code>spawn</code> falha com <code>E0575</code>. Com
-<code>AYIZE_SCHED=green</code> cada tarefa é uma corrotina leve, e 100 000 tarefas vivas cabem.
-Criar e trocar de tarefa fica também muito mais barato: 100 000 <code>spawn</code> seguidos de
-tarefas curtas levam ~0,1 s (com OS-threads, ~3 s). O output, a ordem de execução e os erros
-são os mesmos nos dois modos. Cada tarefa reserva 128 MiB de memória <em>virtual</em> para a stack
-(só a que usa conta como memória real): uns 11 KiB de memória real por tarefa parada em Linux, 19 KiB
-em macOS arm64 (páginas de 16 KiB). Se o espaço de
-endereços acabar, o <code>spawn</code> falha com <code>E0575</code>. Em Linux cada tarefa gasta também
-dois mapeamentos de memória, e o kernel limita-os por processo (<code>vm.max_map_count</code>: 65 530
-por omissão no kernel, ~32 000 tarefas vivas; algumas distribuições recentes já trazem 1 048 576). O <code>E0575</code> diz quando é esse o limite; sobe-se
-com <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
-<pre><code class="shell">AYIZE_SCHED=green ayize run server.az</code></pre>
+<h2 id="sched-green">Muitas tarefas vivas</h2>
+<p>Cada tarefa <code>spawn</code> é uma corrotina leve, e não uma thread do sistema: 100 000 tarefas vivas cabem
+num programa, e criar 100 000 tarefas curtas leva ~0,1 s. Uma tarefa parada gasta uns 11 KiB de memória real em
+Linux e 19 KiB em macOS arm64 (páginas de 16 KiB).</p>
+<p>Há dois limites, e o <code>spawn</code> que os passa falha com <code>E0575</code>:</p>
+<ul>
+  <li><strong>Memória virtual.</strong> Cada tarefa reserva 128 MiB para a stack. Só a parte que usa conta como
+  memória real.</li>
+  <li><strong>Mapeamentos, em Linux.</strong> Cada tarefa gasta dois, e o kernel limita-os por processo
+  (<code>vm.max_map_count</code>: 65 530 por omissão no kernel, ~32 000 tarefas vivas; algumas distribuições
+  recentes já trazem 1 048 576). Sobe-se com <code>sudo sysctl -w vm.max_map_count=262144</code>.</li>
+</ul>
+<p>Com <code>AYIZE_SCHED=threads</code>, cada tarefa é uma thread do sistema. O output, a ordem de execução e os
+erros são os mesmos, mas criar e trocar de tarefa custa muito mais, e o sistema limita quantas pode haver (no
+macOS ~6 000). Serve para comparar, ou para uma biblioteca C que exija que uma tarefa fique sempre na mesma
+thread.</p>
+<pre><code class="shell">AYIZE_SCHED=threads ayize run server.az</code></pre>
 <h2 id="select">Esperar por vários canais: <code>select</code></h2>
 <pre><code>import time
 
@@ -5875,7 +5877,7 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>path.join(a, b) -&gt; string</code></td><td>junta dois segmentos</td></tr>
+  <tr><td><code>path.join(a, b) -&gt; string</code></td><td>junta dois segmentos com o separador do sistema (<code>\</code> em Windows)</td></tr>
   <tr><td><code>path.parent(p) -&gt; string?</code> · <code>path.basename(p) -&gt; string?</code></td><td>directoria-pai / componente final</td></tr>
   <tr><td><code>path.ext(p) -&gt; string?</code> · <code>path.stem(p) -&gt; string?</code></td><td>extensão / nome sem extensão</td></tr>
   <tr><td><code>path.is_absolute(p) -&gt; bool</code></td><td>se é absoluto</td></tr>

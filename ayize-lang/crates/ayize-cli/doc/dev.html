@@ -406,7 +406,7 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 
 <p>
   O scheduler da Ayize implementa concorrência CSP estilo Go: cada <code>spawn</code> cria uma
-  OS-thread, mas um <strong>token</strong> (o campo <code>current</code>, sob um <code>Mutex</code>) garante
+  corrotina (ou uma OS-thread, com <code>AYIZE_SCHED=threads</code>), e um <strong>token</strong> (o campo <code>current</code>, sob um <code>Mutex</code>) garante
   que <strong>só uma tarefa corre de cada vez</strong>. O escalonamento é round-robin determinista —
   reprodutível com a mesma seed.
 </p>
@@ -421,7 +421,7 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   em todas antes de abortar.
 </p>
 <p>
-  Cada tarefa dorme no <strong>seu</strong> <code>Condvar</code>: passar o token (<code>give_token</code>)
+  No backend <code>threads</code>, cada tarefa dorme no <strong>seu</strong> <code>Condvar</code>: passar o token (<code>give_token</code>)
   acorda só a tarefa que o recebe. Antes havia um <code>Condvar</code> partilhado com
   <code>notify_all</code>: cada troca acordava todas as threads vivas para uma só seguir, e o custo
   crescia com o número de tarefas, mesmo paradas (um ping-pong com 1000 tarefas à espera levava
@@ -441,8 +441,8 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <code>TaskCtx</code>, ou fica em <code>THREAD_LOCAL_ALLOWLIST</code> com a razão.
 </p>
 <p>
-  <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029 F2,
-  opt-in com <code>AYIZE_SCHED=green</code>). Cada tarefa, incluindo a <code>main</code>, é uma corrotina
+  <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029,
+  por omissão). Cada tarefa, incluindo a <code>main</code>, é uma corrotina
   (crate <code>corosensei</code>) com stack própria, em vez de uma OS-thread. O token, o
   <code>pick_next</code> e o detector de deadlock são os mesmos: só muda quem espera. Em
   <code>Scheduler::park</code>, uma corrotina não dorme no <code>Condvar</code>; suspende-se e
@@ -622,7 +622,7 @@ impl Scheduler {
         Ok(r)
     }
 
-    /// Cria uma nova tarefa (OS-thread) com o token RETIDO pelo pai.
+    /// Cria uma nova tarefa com o token RETIDO pelo pai (aqui, só o backend `threads`).
     fn spawn&lt;F&gt;(sched: &amp;Arc&lt;Self&gt;, f: F)
     where F: FnOnce(Ctx) + Send + 'static {
         let s = sched.clone();
@@ -647,7 +647,7 @@ impl Scheduler {
   </div>
   <div class="pane-az">
     <div class="pane-hd">CSP em .az</div>
-<pre><code class="az">// spawn cria uma nova tarefa (OS-thread coordenada)
+<pre><code class="az">// spawn cria uma nova tarefa
 fn produtor(c, n) {
     for i in 0..n { c &lt;- i * i }   // envia (bloqueia se cheio)
     close(c)
