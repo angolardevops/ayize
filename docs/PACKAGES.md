@@ -82,7 +82,7 @@ fast  = { git = "https://github.com/u/fast", rev = "7a4cccb25d15" }
 ### 2.1 Que versão se usa
 
 Uma `tag` é uma versão **mínima**. Quando vários pacotes pedem o mesmo, o ayize escolhe a **mais alta
-das versões pedidas** (*minimal version selection*, como o Go; [AEP-0061](aep/AEP-0061.md)):
+das versões pedidas** (*minimal version selection*, como o Go; [AEP-0067](aep/AEP-0067.md)):
 
 | `a` pede `c` | `b` pede `c` | Usa-se |
 |---|---|---|

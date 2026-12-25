@@ -1,5 +1,5 @@
 //! O resolver: a partir do manifesto de um projecto, escolhe UMA versão de cada pacote por
-//! *minimal version selection* (LE-011, AEP-0061) e produz: (1) o `Ayize.lock`, (2) o mapa
+//! *minimal version selection* (LE-011, AEP-0067) e produz: (1) o `Ayize.lock`, (2) o mapa
 //! `nome → caminho .az` para a resolução de `import`, e (3) as ligações em `ayize_modules/`.
 //!
 //! PORQUÊ MVS: a versão escolhida é a mais alta das que alguém pediu, nunca uma que ninguém pediu.

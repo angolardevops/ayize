@@ -41,7 +41,7 @@ pub enum DepSource {
 /// A referência git pedida.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitRef {
-    /// `tag = "vX.Y.Z"`: esta versão ou superior compatível (MVS, AEP-0061).
+    /// `tag = "vX.Y.Z"`: esta versão ou superior compatível (MVS, AEP-0067).
     Tag { text: String, version: Version },
     /// `rev = "<sha>"` — commit exacto (full ou short).
     Rev(String),

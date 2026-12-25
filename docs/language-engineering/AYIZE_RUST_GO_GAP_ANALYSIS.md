@@ -88,7 +88,7 @@ não é o dela.
 | G19 | gofmt | rustfmt | gofmt | IMPLEMENTED, idempotente, sem knobs | `ayize fmt` | — | **ADOPT** (manter) | — |
 | G20 | go test | cargo test | go test | IMPLEMENTED; **também corre `main()`** | `main.rs:528` | Efeito lateral inesperado | **IMPROVE** | P1 |
 | G21 | go vet | clippy | vet | IMPLEMENTED (`ayize lint`) | — | — | **IMPROVE** | P3 |
-| G22 | Go modules | — | MVS + sumdb | PARTIAL: git/path, MVS, lock com SHA e checksum ([AEP-0061](../aep/AEP-0061.md)); sem sumdb | `pkg/resolve.rs` | Sem base pública de checksums | **Feito:** MVS + hash de conteúdo no lock | P2 |
+| G22 | Go modules | — | MVS + sumdb | PARTIAL: git/path, MVS, lock com SHA e checksum ([AEP-0067](../aep/AEP-0067.md)); sem sumdb | `pkg/resolve.rs` | Sem base pública de checksums | **Feito:** MVS + hash de conteúdo no lock | P2 |
 | G23 | Genéricos | — | Sim (1.18+) | MISSING | = R13 | | = R13 | P2 |
 | G24 | Workspaces | Cargo | `go.work` | BROKEN: `[workspace]` parseado e ignorado | `manifest.rs:118` | Promessa silenciosa | **IMPROVE ou remover** (P0: erro se usado) | P0 |
 | G25 | Promessa de compatibilidade | Editions | Go 1 compat | MISSING; `edition` parseado e ignorado | `manifest.rs:132` | Total | **ADAPT:** editions efectivas + política escrita | P1 |

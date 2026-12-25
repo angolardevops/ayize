@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! version = 2
-//! requirements = "sha256:<64-hex>"   # os pedidos que este lock resolve (AEP-0061)
+//! requirements = "sha256:<64-hex>"   # os pedidos que este lock resolve (AEP-0067)
 //!
 //! [[package]]
 //! name = "greet"

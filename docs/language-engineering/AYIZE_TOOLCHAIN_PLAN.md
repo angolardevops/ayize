@@ -59,8 +59,8 @@ Modelo descentralizado ao estilo Go (git/path), lockfile com SHA de commit, semv
 | Item | Hoje | Decisão | Prio |
 |---|---|---|---|
 | Registo central | MISSING (por desenho) | **REJECT por agora.** Mantém-se o modelo Go. Reavaliar quando houver ≥ 50 pacotes públicos | — |
-| Resolução de versões | **Feito** ([AEP-0061](../aep/AEP-0061.md)): MVS | **ADAPT:** Minimal Version Selection. É determinista, simples e não precisa de SAT, alinhada com o invariante 2 | P2 |
-| Semver | `^` apenas (`semver.rs:60`) | **Feito** ([AEP-0061](../aep/AEP-0061.md)): só versões mínimas, sem operadores | — |
+| Resolução de versões | **Feito** ([AEP-0067](../aep/AEP-0067.md)): MVS | **ADAPT:** Minimal Version Selection. É determinista, simples e não precisa de SAT, alinhada com o invariante 2 | P2 |
+| Semver | `^` apenas (`semver.rs:60`) | **Feito** ([AEP-0067](../aep/AEP-0067.md)): só versões mínimas, sem operadores | — |
 | Verificação de conteúdo | Lock só com SHA de commit | **ADOPT:** hash do conteúdo da árvore no `Ayize.lock` (análogo ao `go.sum`); erro se não bater | P2 |
 | Offline | Reutiliza SHAs em cache, sem flag | **ADOPT:** `--offline` falha com um erro claro em vez de tentar a rede | P3 |
 | Workspaces | **BROKEN:** `[workspace] members` parseado e ignorado (`manifest.rs:118`) | **P0:** dar erro se a secção for usada ("não suportado"). Implementação real (≈ `go.work`) em P2 | P0 / P2 |

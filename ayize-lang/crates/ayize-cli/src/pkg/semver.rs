@@ -1,6 +1,6 @@
 //! Semver mínimo (sem dependências): leitura, ordenação e compatibilidade de versões.
 //!
-//! PORQUÊ não há operadores (`^`, `=`, `latest`): com versões mínimas (MVS, LE-011 e AEP-0061)
+//! PORQUÊ não há operadores (`^`, `=`, `latest`): com versões mínimas (MVS, LE-011 e AEP-0067)
 //! uma versão no manifesto já quer dizer «esta ou superior compatível». Uma segunda forma de o
 //! dizer só acrescentaria casos.
 

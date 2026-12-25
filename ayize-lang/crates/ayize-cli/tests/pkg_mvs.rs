@@ -1,4 +1,4 @@
-//! Versões mínimas (MVS, AEP-0061 §1) de ponta a ponta, com repositórios git reais (`file://`).
+//! Versões mínimas (MVS, AEP-0067 §1) de ponta a ponta, com repositórios git reais (`file://`).
 //! Cada teste corresponde a uma linha da tabela «Versões» do AEP: todos falhavam no 0.54.0.
 //!
 //! Saltam (com aviso) se não houver `git` no PATH.
