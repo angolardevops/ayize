@@ -1712,7 +1712,8 @@ let caras = frutas.sort_by(fn(f) =&gt; 0 - f.preco)
 print(caras[0].nome)</code></pre>
 <pre class="out"><code class="text">[banana, manga, ananás]
 ananás</code></pre>
-<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.</p>
+<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.
+Os valores a comparar têm de ser todos números, todos strings ou todos <code>bytes</code>; misturá-los dá erro <code>E0546</code>.</p>
 <h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Contar e ver os mais frequentes</h2>
 <pre data-doc="corre"><code>import collections
 
