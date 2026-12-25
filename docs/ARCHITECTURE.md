@@ -186,7 +186,7 @@ O registo global das tarefas M:N (`parallel.rs`) é um `HashMap<id, JoinHandle>`
 
 ### Dados & analytics (Parte 15)
 - **`frame`** — DataFrame colunar: `from_csv`, `select`, `filter`, `group_by` (multi-chave),
-  `join` (inner/left/right/outer), `pivot`, `fillna`/`dropna`, modo `lazy` (estilo Polars).
+  `join` (inner/left/right/outer), `pivot`, `fill_null`/`drop_null`, modo `lazy` (estilo Polars).
 - **`linalg`** — `Tensor` n-dimensional: `arange`/`zeros`/`ones`/`full`/`reshape`/`permute`,
   *broadcasting* (regras NumPy), *ufuncs*, reduções por eixo, `@` (matmul), `bmm`.
 - **`stats`** — `mean`/`median`/`var`/`std`/`quantile` (R-7)/`corr` (Pearson).

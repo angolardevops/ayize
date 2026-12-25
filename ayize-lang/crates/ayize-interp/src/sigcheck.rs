@@ -189,6 +189,8 @@ mod tests {
         ("Frame", "modules.rs", "frame_method_inner"),
         ("Lazy", "modules.rs", "lazy_method_inner"),
         ("Column", "modules.rs", "column_method_inner"),
+        ("Column", "modules.rs", "column_func"),
+        ("LazyColumn", "modules.rs", "column_func"),
         ("CharTokenizer", "modules.rs", "char_tok_method"),
         ("Bpe", "modules.rs", "bpe_method"),
         ("Task", "modules.rs", "task_method"),

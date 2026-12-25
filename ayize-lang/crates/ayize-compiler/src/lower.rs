@@ -980,6 +980,9 @@ enum DynKind {
     /// `StdMethod` (a ponte → `call_method`), em vez de envenenar — porque o receptor é
     /// COMPROVADAMENTE um Object, sem risco de regressão (um não-Object nunca recebe este kind).
     Object,
+    /// Uma `Column` ou `LazyColumn` (AEP-0072): um `Object` com operadores, que dão outra coluna e não
+    /// um `bool`. Os métodos despacham como os de `Object`.
+    Column,
     /// Um `Result` cujo `Ok` é COMPROVADAMENTE um `Object` — o resultado de um construtor falível
     /// `fn_returns_result_object` (`sql.sqlite`/`net.listen`/`regex.new`/`sci.matrix`/…). NÃO é
     /// directamente methodável (é um Result); o `?`/`unwrap` desempacota-o e marca o payload como
@@ -1636,7 +1639,7 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
             Some(DynKind::Map) => return lower_for_map_or_set(ctx, var, iter_v, body, true),
             Some(DynKind::Set) => return lower_for_map_or_set(ctx, var, iter_v, body, false),
             // iterar sobre um handle opaco / Result não é suportado (não é iterável) → fallback.
-            Some(DynKind::Object | DynKind::ResultObject | DynKind::ResultBytes | DynKind::FfiBuffer) | None => {}
+            Some(DynKind::Object | DynKind::Column | DynKind::ResultObject | DynKind::ResultBytes | DynKind::FfiBuffer) | None => {}
         }
         return match ity {
             Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
@@ -2503,6 +2506,10 @@ fn lower_match_enum_value(
 /// próprio. Curto-circuito de `&&`/`||` é tratado em `lower_logical`.
 fn lower_cond(ctx: &mut Ctx, e: &Expr) -> MVal {
     let v = lower_expr_mir(ctx, e);
+    as_cond(ctx, v)
+}
+
+fn as_cond(ctx: &mut Ctx, v: MVal) -> MVal {
     let ty = ctx.b.value_types[v.0 as usize].clone();
     match ty {
         Ty::Bool => v,
@@ -2587,6 +2594,9 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         },
         Expr::Unary { op: UnOp::Neg, expr } => {
             let v = lower_expr_mir(ctx, expr);
+            if ctx.kind_of(v) == Some(DynKind::Column) {
+                return column_method(ctx, v, "-x", vec![]);
+            }
             let ty = ctx.b.value_types[v.0 as usize].clone();
             if matches!(ty, Ty::I64 | Ty::F64) {
                 ctx.b.emit(
@@ -2605,7 +2615,11 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             }
         }
         Expr::Unary { op: UnOp::Not, expr } => {
-            let c = lower_cond(ctx, expr);
+            let v = lower_expr_mir(ctx, expr);
+            if ctx.kind_of(v) == Some(DynKind::Column) {
+                return column_method(ctx, v, "!", vec![]);
+            }
+            let c = as_cond(ctx, v);
             ctx.b.emit(
                 MInst::Unary {
                     op: MUn::Not,
@@ -2839,6 +2853,11 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                     return ctx.poison();
                 }
                 return ctx.b.emit(MInst::MapGet { map: bv, key: iv }, Ty::Dynamic);
+            }
+            // `df["qtd"]`: só uma tabela se indexa com uma string; outro objecto dá o erro na ponte.
+            if ctx.kind_of(bv) == Some(DynKind::Object) {
+                let iv = lower_expr_mir(ctx, index);
+                return if ctx.ty_of(iv) == Ty::Str { column_method(ctx, bv, "[]", vec![iv]) } else { ctx.poison() };
             }
             match bty {
                 // Lista: `list[i]` → `ListGet` (escalar) ou `DynListGet` (`List(Dynamic)`),
@@ -3273,8 +3292,42 @@ fn lower_logical(ctx: &mut Ctx, op: &BinOp, left: &Expr, right: &Expr) -> MVal {
     ctx.b.emit(MInst::Load(res), Ty::Bool)
 }
 
+/// Um operador ou índice que dá uma coluna, pela ponte dos métodos: `modules::operator_method`.
+fn column_method(ctx: &mut Ctx, recv: MVal, name: &str, args: Vec<MVal>) -> MVal {
+    let args: Vec<MVal> = args.into_iter().map(|a| ctx.box_to_dynamic(a)).collect();
+    if ctx.poisoned {
+        return recv;
+    }
+    let r = ctx.b.emit(MInst::StdMethod { recv, name: name.to_string(), args }, Ty::Dynamic);
+    ctx.mark_kind(r, DynKind::Column)
+}
+
+/// O símbolo de um operador que uma coluna tem.
+fn column_op(op: &BinOp) -> Option<&'static str> {
+    Some(match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Gt => ">",
+        BinOp::Lt => "<",
+        BinOp::Ge => ">=",
+        BinOp::Le => "<=",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        _ => return None,
+    })
+}
+
 /// Aritmética/comparação binária com a coerção int×float do AEP-5 (aqui, no lowering).
 fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
+    let column = |ctx: &Ctx, v: MVal| ctx.kind_of(v) == Some(DynKind::Column);
+    if column(ctx, a) || column(ctx, b) {
+        let Some(sym) = column_op(op) else { return ctx.poison() };
+        return if column(ctx, a) { column_method(ctx, a, sym, vec![b]) } else { column_method(ctx, b, &format!("{sym}r"), vec![a]) };
+    }
     let aty = ctx.b.value_types[a.0 as usize].clone();
     let bty = ctx.b.value_types[b.0 as usize].clone();
 
@@ -3768,6 +3821,9 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                             if m == "ffi" {
                                 return ctx.mark_kind(r, DynKind::FfiBuffer);
                             }
+                            if m == "data" && name == "column" {
+                                return ctx.mark_kind(r, DynKind::Column);
+                            }
                             if crate::stdlib_allow::fn_returns_object(m, name) {
                                 return ctx.mark_kind(r, DynKind::Object);
                             }
@@ -3795,6 +3851,11 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     return lower_std_method(ctx, bv, name, args);
                 }
                 Some(DynKind::Object) => {}
+                Some(DynKind::Column) => {
+                    let r = lower_std_method(ctx, bv, name, args);
+                    let same = crate::stdlib_allow::column_method_returns_column(name) && !ctx.poisoned;
+                    return if same { ctx.mark_kind(r, DynKind::Column) } else { r };
+                }
                 Some(DynKind::FfiBuffer) => {
                     let r = lower_std_method(ctx, bv, name, args);
                     return if name == "bytes" && !ctx.poisoned { ctx.unbox_from_dynamic(r, &Ty::Bytes) } else { r };

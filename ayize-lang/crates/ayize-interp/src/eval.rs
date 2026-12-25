@@ -338,6 +338,15 @@ pub(crate) fn map_key(k: &Value) -> EvalResult<String> {
     }
 }
 
+fn no_index_assign(b: &Value, i: &Value) -> String {
+    let hint = if matches!(b, Value::Object { type_name, .. } if matches!(type_name.as_str(), "Frame" | "Lazy")) {
+        "\n  hint: a table does not change: use `let df2 = df.with_column(name, values)`"
+    } else {
+        ""
+    };
+    format!("cannot index-assign `{}[{}]`{hint}", crate::value::kind_name(b), type_name(i))
+}
+
 /// `b[i]`.
 #[inline(never)]
 pub(crate) fn index_value(b: &Value, i: &Value) -> EvalResult<Value> {
@@ -395,12 +404,15 @@ pub(crate) fn index_value(b: &Value, i: &Value) -> EvalResult<Value> {
         (Value::List(_) | Value::Tuple(_) | Value::Bytes(_), other) => Err(rt(Code::E0503,
             format!("index must be an integer, but it is {}", type_name(other)),
         )),
-        (other, _) => Err(rt(Code::E0503,
-            format!(
-                "only a list, tuple, map, string or bytes can be indexed, but this is {}",
-                type_name(other)
-            ),
-        )),
+        (other, i) => crate::modules::table_index(other, i).map_or_else(
+            || {
+                Err(rt(Code::E0503, format!(
+                    "only a list, tuple, map, string, bytes or table can be indexed, but this is {}",
+                    type_name(other)
+                )))
+            },
+            |r| r.map_err(native_err),
+        ),
     }
 }
 
@@ -587,7 +599,7 @@ pub(crate) fn set_index(b: Value, i: Value, v: Value) -> EvalResult<()> {
             Ok(())
         }
         (b, i) => Err(rt(Code::E0540,
-            format!("cannot index-assign `{}[{}]`", type_name(&b), type_name(&i)),
+            no_index_assign(&b, &i),
         )),
     }
 }
@@ -644,7 +656,7 @@ pub(crate) fn read_slot(b: &Value, i: &Value) -> EvalResult<(Value, usize)> {
             Some(v) => Ok((v.clone(), 0)),
             None => Err(rt(Code::E0553, format!("key `{key}` not found"))),
         },
-        (b, i) => Err(rt(Code::E0540, format!("cannot index-assign `{}[{}]`", type_name(b), type_name(i)))),
+        (b, i) => Err(rt(Code::E0540, no_index_assign(b, i))),
     }
 }
 
@@ -679,7 +691,7 @@ pub(crate) fn write_slot(b: &Value, i: &Value, pos: usize, new: Value) -> EvalRe
             m.borrow_mut().insert((**key).clone(), new);
             track
         }
-        (b, i) => return Err(rt(Code::E0540, format!("cannot index-assign `{}[{}]`", type_name(b), type_name(i)))),
+        (b, i) => return Err(rt(Code::E0540, no_index_assign(b, i))),
     };
     if track {
         crate::gc::note_container(b);
@@ -696,7 +708,12 @@ pub(crate) fn not_declared(name: &str) -> Control {
 #[cold]
 #[inline(never)]
 pub(crate) fn not_bool(v: &Value) -> Control {
-    rt(Code::E0505, format!("condition must be a boolean, but it is {}", type_name(v)))
+    let hint = if crate::modules::is_column(v) {
+        "\n  hint: a column has one value per row: use it in .filter(…), or take one value with .to_list()"
+    } else {
+        ""
+    };
+    rt(Code::E0505, format!("condition must be a boolean, but it is {}{hint}", crate::value::kind_name(v)))
 }
 
 #[cold]
@@ -2178,6 +2195,9 @@ pub(crate) fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
         {
             crate::modules::tensor_neg(&v).map_err(|m| rt(Code::E0511, m))
         }
+        (UnOp::Not | UnOp::Neg, Value::Object { .. }) if crate::modules::is_column(&v) => {
+            crate::modules::column_unop(matches!(op, UnOp::Not), &v).map_err(native_err)
+        }
         (UnOp::Neg, other) => Err(rt(Code::E0511,
             format!("cannot negate (`-`) a value of type {}", type_name(other)),
         )),
@@ -2213,6 +2233,10 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
                 _ => Bool(a[..] >= b[..]),
             })
         }
+        // Uma `Column` ou `LazyColumn`: linha a linha (AEP-0072).
+        (Object { .. }, _) | (_, Object { .. }) if crate::modules::is_column(&l) || crate::modules::is_column(&r) => {
+            crate::modules::column_binop(op, &l, &r).map_err(native_err)
+        }
         // Tensores e Vars: `@` (matmul) e `+`/`-`/`*`/`/` (elemento-a-elemento com
         // broadcasting) despacham para tensor_binop. Var → autograd (diferenciável);
         // Tensor → linalg. Antes só @ e + existiam (accept-but-crash no resto).
@@ -2230,8 +2254,8 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         {
             crate::modules::tensor_scalar_binop(op, &l, &r).map_err(|m| rt(Code::E0510, m))
         }
-        // Uma `Column` ou um `Frame` não têm igualdade estrutural: `==` daria sempre `false`, e um
-        // `if` ou um `filter` seguiria em frente com a resposta errada.
+        // Um `Frame` não tem igualdade estrutural: `==` daria sempre `false`, e um `if` seguiria em
+        // frente com a resposta errada.
         (l, r) if matches!(op, BinOp::Eq | BinOp::Ne) && table_eq_hint(l, r).is_some() => Err(rt(
             Code::E0510,
             format!("`{}` does not compare tables{}", op_sym(op), table_eq_hint(l, r).unwrap_or_default()),
@@ -2253,13 +2277,10 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
     }
 }
 
-/// A sugestão para um `==` com uma `Column`, um `Frame` ou um `Lazy`; `None` se nenhum lado o é. Um
+/// A sugestão para um `==` com um `Frame` ou um `Lazy`; `None` se nenhum lado o é. Um
 /// `Frame` compara-se com `nil` (o `gather` devolve-o fora da raiz).
 fn table_eq_hint(l: &Value, r: &Value) -> Option<&'static str> {
     let is = |v: &Value, t: &str| matches!(v, Value::Object { type_name, .. } if type_name.as_str() == t);
-    if is(l, "Column") || is(r, "Column") {
-        return Some("\n  hint: use .eq(…) or .ne(…) for a column of booleans, .isnull() to test for nil");
-    }
     let frame = |v: &Value| is(v, "Frame") || is(v, "Lazy");
     ((frame(l) || frame(r)) && !matches!((l, r), (Value::Nil, _) | (_, Value::Nil)))
         .then_some("\n  hint: compare their rows: a.to_rows() == b.to_rows()")

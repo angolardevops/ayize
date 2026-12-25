@@ -1,0 +1,26 @@
+[6, nil, 16, 12] [1.5, nil, 4.0, 3.0] [7, nil, 2, 4] [-3, nil, -8, -6]
+[4.5, nil, 4.0, 24.0]
+[-2.666666666666667, nil, 2.333333333333333, 0.33333333333333304]
+loja    qtd  preco
+string  int  float
+A         8    0.5
+[1 row × 3 columns]
+[B, A]
+[B, C]
+[false, nil, true, true]
+[ANA, nil, RUI-2] [true, nil, false]
+[ ana , nil, rui_2] [nil, nil, 2]
+{loja: string, qtd: int, preco: float, total: float, dobro: int}
+loja    sum_qtd  count_qtd  max_preco
+string    float        int      float
+A          11.0          2        1.5
+B          null          0        2.0
+C           6.0          1        4.0
+[3 rows × 4 columns]  nulls: sum_qtd 1
+loja    qtd  preco  total
+string  int  float  float
+C         6    4.0   24.0
+A         3    1.5    4.5
+[2 rows × 4 columns]
+2
+2 true

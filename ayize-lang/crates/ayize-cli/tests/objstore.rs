@@ -217,7 +217,7 @@ fn csv_ida_e_volta_glob_e_objstore() {
         r#"import data
 import objstore
 fn main() {
-    print(data.scan_csv("s3://balde/d/p*.csv", columns: ["id"]).map(fn(df) => df.col("id").sum()).collect())
+    print(data.scan_csv("s3://balde/d/p*.csv", columns: ["id"]).map(fn(df) => df["id"].sum()).collect())
     print(data.sink_csv(data.scan_csv("s3://balde/d/p*.csv"), "s3://balde/out/tudo.csv"))
     print(data.scan_csv("s3://balde/out/tudo.csv", batch_rows: 4).map(fn(df) => df.nrows()).collect())
     print(objstore.list("s3://balde/d/p").map(fn(o) => o["key"]))
@@ -355,7 +355,7 @@ fn main() {
             &s,
             &[],
             &format!(
-                "import data\nfn main() {{ print(data.scan_parquet(\"s3://balde/p/*.parquet\"{opts}).map(fn(df) => df.col(\"id\").sum()).reduce(fn(a, b) => a + b)) }}\n"
+                "import data\nfn main() {{ print(data.scan_parquet(\"s3://balde/p/*.parquet\"{opts}).map(fn(df) => df[\"id\"].sum()).reduce(fn(a, b) => a + b)) }}\n"
             ),
         );
         assert!(ok, "{err}");

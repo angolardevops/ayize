@@ -9,6 +9,8 @@ use crate::codes::Code;
 use crate::value::Value;
 use std::collections::HashMap;
 use std::rc::Rc;
+use ayize_parser::ast::{BinOp, UnOp};
+use ayize_stdlib::column;
 
 /// Uma função nativa de módulo: recebe os args avaliados, devolve um valor ou erro.
 type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
@@ -567,6 +569,9 @@ pub fn call_method(
     data: &Rc<dyn std::any::Any>,
     args: &[Value],
 ) -> Option<Result<Value, String>> {
+    if let Some(r) = operator_method(type_name, method, data, args) {
+        return Some(r);
+    }
     if NATIVE_DATA_TYPES.contains(&type_name) {
         let inputs: Vec<&Value> = args.iter().collect();
         return crate::conc::native(&inputs, || call_method_inner(type_name, method, data, args));
@@ -655,6 +660,7 @@ fn call_method_inner(
             data.downcast_ref::<ayize_stdlib::frame::Frame>().map(|f| frame_method(f, method, args))
         }
         "Column" => column_cells(data).map(|c| column_method(data, c, method, args)),
+        "LazyColumn" => data.downcast_ref::<column::Expr>().map(|e| lazy_column_method(e, method, args)),
         "Lazy" => {
             data.downcast_ref::<ayize_stdlib::frame::Lazy>().map(|l| lazy_method(l, method, args))
         }
@@ -4291,7 +4297,7 @@ fn data_frame(_args: &[Value]) -> Result<Value, String> {
 }
 
 /// `data.column(list)` → uma Column (série tipada) a partir de uma lista de valores.
-/// É o mesmo tipo `Column` que `frame.col(...)` devolve.
+/// É o mesmo tipo `Column` que `df["coluna"]` devolve.
 fn data_column(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::List(xs)) => {
@@ -4768,10 +4774,6 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             f.shard(nat(0)?, nat(1)?).map(frame_val)
         }
         "select" => f.select(&arg_str_list(args, 0, "select")?).map(frame_val),
-        "col" => {
-            let name = arg_str(args, 0, "col")?;
-            Ok(column_obj(f.column(&name)?.clone(), f.dtype_of(&name)))
-        }
         "to_tensor" => {
             // df.to_tensor()  → todas as colunas numéricas; df.to_tensor([cols]) → as escolhidas.
             let cols = match args.first() {
@@ -4807,8 +4809,8 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             let (by, desc) = sort_args(args)?;
             f.sort(&by, desc).map(frame_val)
         }
-        "fillna" => f.fillna(&fill_cell(args)?).map(frame_val),
-        "dropna" => Ok(frame_val(f.dropna())),
+        "fill_null" => f.fill_null(&fill_cell(args)?).map(frame_val),
+        "drop_null" => Ok(frame_val(f.drop_null())),
         "write_parquet" => {
             let path = arg_str(args, 0, "write_parquet")?;
             // `return` é preciso: sem a feature, a cauda é o bloco `not(parquet)` a seguir.
@@ -4832,9 +4834,10 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             let (col, dtype_hint) = match args.get(1) {
                 Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => (
                     column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?.clone(),
-                    column_dtype(data), // preserva a intenção do cast/frame.col
+                    column_dtype(data), // preserva a intenção do cast/df["x"]
                 ),
                 Some(Value::List(xs)) => (list_to_cells(&xs.borrow(), &format!("with_column: {name}"))?, None),
+                Some(v) if is_lazy_column(v) => return Err(crate::codes::err(Code::E0531, LAZY_IN_FRAME)),
                 _ => return Err(crate::codes::err(Code::E0533, "with_column expects (name, Column|list)")),
             };
             f.with_column_typed(&name, col, dtype_hint).map(frame_val)
@@ -4896,6 +4899,7 @@ fn mask_from(v: Option<&Value>) -> Result<Vec<bool>, String> {
             frame::col_mask(col)
         }
         Some(Value::List(xs)) => frame::col_mask(&list_to_cells(&xs.borrow(), "filter: mask")?),
+        Some(v) if is_lazy_column(v) => Err(crate::codes::err(Code::E0531, LAZY_IN_FRAME)),
         _ => Err(crate::codes::err(Code::E0533, "filter expects a boolean Column or list")),
     }
 }
@@ -4916,32 +4920,29 @@ fn keys_from(v: Option<&Value>) -> Result<Vec<String>, String> {
     }
 }
 
-/// Agregações: um `Map` `{coluna: operação}` (conciso) OU uma lista de pares
-/// `[[coluna, operação], …]` (permite várias agregações sobre a MESMA coluna).
+/// Agregações: `{coluna: operação}` ou `{coluna: [operação, …]}`, pela ordem escrita.
 fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
-    let pair = |t: &Value| -> Result<(String, String), String> {
-        let items: Vec<Value> = match t {
-            Value::List(xs) => xs.borrow().clone(),
-            Value::Tuple(xs) => (**xs).clone(),
-            _ => return Err(crate::codes::err(Code::E0531, "each agg must be a [col, op] pair")),
+    const EXPECTS: &str = "group_by expects {column: op} or {column: [op, …]}, with ops from sum/mean/min/max/count/median/std/var";
+    let bad = || crate::codes::err(Code::E0531, EXPECTS);
+    let Some(Value::Map(m)) = v else { return Err(crate::codes::err(Code::E0533, EXPECTS)) };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (col, ops) in m.borrow().iter() {
+        let ops = match ops {
+            Value::Str(op) => vec![(**op).clone()],
+            Value::List(xs) if !xs.borrow().is_empty() => {
+                xs.borrow().iter().map(|x| if let Value::Str(op) = x { Ok((**op).clone()) } else { Err(bad()) }).collect::<Result<_, _>>()?
+            }
+            _ => return Err(bad()),
         };
-        match (items.first(), items.get(1)) {
-            (Some(Value::Str(c)), Some(Value::Str(op))) => Ok(((**c).clone(), (**op).clone())),
-            _ => Err(crate::codes::err(Code::E0531, "each agg must be [col, op] with string entries")),
+        for op in ops {
+            let agg = (col.clone(), op);
+            if out.contains(&agg) {
+                return Err(crate::codes::err(Code::E0534, format!("group_by: `{}` of `{col}` appears twice", agg.1)));
+            }
+            out.push(agg);
         }
-    };
-    match v {
-        Some(Value::Map(m)) => m
-            .borrow()
-            .iter()
-            .map(|(k, v)| match v {
-                Value::Str(op) => Ok((k.clone(), (**op).clone())),
-                _ => Err(crate::codes::err(Code::E0531, "agg op must be a string (sum/mean/min/max/count/median/std/var)")),
-            })
-            .collect(),
-        Some(Value::List(rows)) => rows.borrow().iter().map(pair).collect(),
-        _ => Err(crate::codes::err(Code::E0533, "group_by expects {col: op} or [[col, op], …]")),
     }
+    Ok(out)
 }
 
 /// Métodos de um `Lazy`: cada transformação acrescenta uma operação adiada e devolve
@@ -4957,39 +4958,25 @@ fn lazy_method(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, S
 }
 
 fn lazy_method_inner(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, String> {
-    use frame::{LazyOp, WcArg};
+    use frame::LazyOp;
     let lz = |op: LazyOp| obj("Lazy", l.with(op));
     match method {
         "select" => Ok(lz(LazyOp::Select(arg_str_list(args, 0, "select")?))),
-        // Predicado DIFERIDO por nome: `filter(coluna, op, valor)`, avaliado contra o
-        // frame intermédio em collect() — correto após sort/head/group_by.
-        "filter" => Ok(lz(LazyOp::Filter {
-            col: arg_str(args, 0, "filter")?,
-            op: arg_str(args, 1, "filter")?,
-            val: arg_cell(args, 2, "filter")?,
-        })),
+        // `lz.filter(lz["qtd"] > 5)`: a expressão avalia-se no `collect()`, contra o frame desse passo.
+        "filter" => Ok(lz(LazyOp::Filter(arg_expr(args, 0, "filter")?))),
         "group_by" => Ok(lz(LazyOp::GroupBy(keys_from(args.first())?, aggs_from(args.get(1))?))),
         "sort" => {
             let (by, desc) = sort_args(args)?;
             Ok(lz(LazyOp::Sort(by, desc)))
         }
         "head" => Ok(lz(LazyOp::Head(head_count(args)?))),
-        "dropna" => Ok(lz(LazyOp::Dropna)),
-        "fillna" => Ok(lz(LazyOp::Fillna(fill_cell(args)?))),
+        "drop_null" => Ok(lz(LazyOp::DropNull)),
+        "fill_null" => Ok(lz(LazyOp::FillNull(fill_cell(args)?))),
         "rename" => {
             Ok(lz(LazyOp::Rename(arg_str(args, 0, "rename")?, arg_str(args, 1, "rename")?)))
         }
-        // Coluna derivada DIFERIDA: `with_column(nome, esquerda, op, direita)`.
-        // `direita` string → nome de coluna; senão → escalar.
         "with_column" => {
-            let name = arg_str(args, 0, "with_column")?;
-            let left = arg_str(args, 1, "with_column")?;
-            let op = arg_str(args, 2, "with_column")?;
-            let right = match args.get(3) {
-                Some(Value::Str(s)) => WcArg::Col((**s).clone()),
-                _ => WcArg::Scalar(arg_cell(args, 3, "with_column")?),
-            };
-            Ok(lz(LazyOp::WithColumn { name, left, op, right }))
+            Ok(lz(LazyOp::WithColumn(arg_str(args, 0, "with_column")?, arg_expr(args, 1, "with_column")?)))
         }
         "collect" => Ok(obj("Frame", l.collect()?)),
         _ => Err(crate::codes::err(Code::E0542, format!("Lazy has no method `{method}`"))),
@@ -5002,10 +4989,10 @@ fn arg_cell(args: &[Value], i: usize, what: &str) -> Result<Cell, String> {
     value_to_cell_strict(v, what)
 }
 
-/// O valor de um `fillna`. `nil` não preenche nada.
+/// O valor de um `fill_null`. `nil` não preenche nada.
 fn fill_cell(args: &[Value]) -> Result<Cell, String> {
-    match arg_cell(args, 0, "fillna")? {
-        Cell::Null => Err(crate::codes::err(Code::E0531, "fillna: the fill value cannot be nil")),
+    match arg_cell(args, 0, "fill_null")? {
+        Cell::Null => Err(crate::codes::err(Code::E0531, "fill_null: the fill value cannot be nil")),
         c => Ok(c),
     }
 }
@@ -5052,7 +5039,7 @@ pub(crate) fn table_summary(data: &std::rc::Rc<dyn std::any::Any>) -> Option<Str
 
 type ColumnPayload = (Vec<ayize_stdlib::frame::Cell>, Option<ayize_stdlib::frame::ColDtype>);
 
-/// Constrói um valor `Column` com um dtype OPCIONAL carregado (de `cast`/`frame.col`;
+/// Constrói um valor `Column` com um dtype OPCIONAL carregado (de `cast`/`df["x"]`;
 /// `None` = a inferir do conteúdo quando consumido por `with_column`).
 fn column_obj(cells: Vec<ayize_stdlib::frame::Cell>, dtype: Option<ayize_stdlib::frame::ColDtype>) -> Value {
     obj("Column", (cells, dtype))
@@ -5076,83 +5063,173 @@ fn column_method(data: &std::rc::Rc<dyn std::any::Any>, c: &[Cell], method: &str
     if method == "map" {
         return column_method_inner(c, dtype, method, args);
     }
-    let other = args
-        .iter()
-        .filter_map(|a| match a {
-            Value::Object { data, .. } => column_cells(data).map(|v| v.len()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    crate::conc::heavy(c.len().max(other), || column_method_inner(c, dtype, method, args))
+    crate::conc::heavy(c.len(), || column_method_inner(c, dtype, method, args))
 }
 
-/// O operando de uma comparação ou conta: outra `Column` ou um escalar.
-enum Operand<'a> {
-    Col(&'a [Cell]),
-    Scalar(Cell),
+const LAZY_IN_FRAME: &str =
+    "a LazyColumn (from a Lazy) has no data yet\n  hint: use it with the Lazy it came from, or call .collect() and index the Frame";
+
+/// Uma `Column` ou uma `LazyColumn`.
+pub(crate) fn is_column(v: &Value) -> bool {
+    matches!(v, Value::Object { data, .. } if data.is::<ColumnPayload>() || data.is::<column::Expr>())
 }
 
-impl Operand<'_> {
-    fn rhs(&self) -> frame::Rhs<'_> {
-        match self {
-            Operand::Col(c) => frame::Rhs::Col(c),
-            Operand::Scalar(c) => frame::Rhs::Scalar(c),
-        }
+fn is_lazy_column(v: &Value) -> bool {
+    lazy_column(v).is_some()
+}
+
+/// A expressão de uma `LazyColumn`.
+fn lazy_column(v: &Value) -> Option<&column::Expr> {
+    match v {
+        Value::Object { data, .. } => data.downcast_ref::<column::Expr>(),
+        _ => None,
     }
 }
 
-fn operand<'a>(args: &'a [Value], what: &str) -> Result<Operand<'a>, String> {
-    if let Some(Value::Object { data, .. }) = args.first() {
-        if let Some(c) = column_cells(data) {
-            return Ok(Operand::Col(c));
-        }
-    }
-    arg_cell(args, 0, what).map(Operand::Scalar)
+/// O argumento `i` de um método do `Lazy`: uma expressão feita com `lz["coluna"]`.
+fn arg_expr(args: &[Value], i: usize, what: &str) -> Result<column::Expr, String> {
+    args.get(i).and_then(lazy_column).cloned().ok_or_else(|| {
+        crate::codes::err(Code::E0533, format!("{what} on a Lazy expects an expression built from its columns, like lz[\"qty\"] > 5"))
+    })
 }
 
-fn column_method_inner(
-    c: &[Cell],
-    dtype: Option<frame::ColDtype>,
-    method: &str,
-    args: &[Value],
-) -> Result<Value, String> {
-    let column = |v: Vec<Cell>| column_obj(v, None);
-    let arith = |f: fn(f64, f64) -> f64| frame::col_arith(c, method, operand(args, method)?.rhs(), f).map(column);
-    // Extrai a outra Column de um argumento (para and/or — máscaras compostas).
-    let arg_column = |what: &str| -> Result<Vec<Cell>, String> {
-        match args.first() {
-            Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => Ok(column_cells(data)
-                .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?
-                .clone()),
-            _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a boolean Column"))),
+/// `df["qtd"]` e `lz["qtd"]`. `None`: `b` não é uma tabela nem uma coluna.
+pub(crate) fn table_index(b: &Value, i: &Value) -> Option<Result<Value, String>> {
+    let Value::Object { data, .. } = b else { return None };
+    let bad = |m: String| Some(Err(crate::codes::err(Code::E0503, m)));
+    let frame = data.downcast_ref::<Frame>();
+    if frame.is_none() && !data.is::<frame::Lazy>() {
+        if column_cells(data).is_some() || is_lazy_column(b) {
+            return bad("a Column cannot be indexed\n  hint: use .to_list() to reach one value, or .filter(…) on the Frame to choose rows".into());
         }
+        return None;
+    }
+    let Value::Str(name) = i else {
+        let hint = match i {
+            Value::List(_) => "use .select([…]) for several columns",
+            Value::Object { .. } => "use .filter(…) to choose rows",
+            _ => "use .head(n) for the first rows, or .to_rows() to reach one row",
+        };
+        return bad(format!("a table is indexed by a column name, but the index is {}\n  hint: {hint}", crate::value::type_name(i)));
     };
-    match method {
-        "to_list" => Ok(cells_list(c)),
-        "len" => Ok(Value::Int(c.len() as i64)),
-        "gt" | "lt" | "ge" | "le" | "eq" | "ne" => {
-            frame::col_cmp(c, method, operand(args, method)?.rhs()).map(column)
+    Some(match frame {
+        Some(f) => f.column(name).map(|c| column_obj(c.clone(), f.dtype_of(name))),
+        None => Ok(obj("LazyColumn", column::Expr::col(name))),
+    })
+}
+
+/// Um operador com uma coluna ([`is_column`]) de pelo menos um dos lados (AEP-0072).
+pub(crate) fn column_binop(op: &BinOp, l: &Value, r: &Value) -> Result<Value, String> {
+    let cells = |v: &Value| match v {
+        Value::Object { data, .. } => column_cells(data).map(|c| c.len()),
+        _ => None,
+    };
+    let sym = crate::eval::op_sym(op);
+    let invalid = |hint: &str| {
+        let (a, b) = (crate::value::kind_name(l), crate::value::kind_name(r));
+        crate::codes::err(Code::E0510, format!("invalid operation `{sym}` between {a} and {b}{hint}"))
+    };
+    let Some(op) = column_op(op) else {
+        return Err(invalid(match op {
+            BinOp::And => "\n  hint: use `&` to combine columns, with each comparison in parentheses",
+            BinOp::Or => "\n  hint: use `|` to combine columns, with each comparison in parentheses",
+            _ => "",
+        }));
+    };
+    // Um operando que não é uma coluna tem de ser um valor que caiba numa célula.
+    let scalar = |v: &Value| value_to_cell_strict(v, sym).map_err(|_| invalid(""));
+    if is_lazy_column(l) || is_lazy_column(r) {
+        let side = |v: &Value| match lazy_column(v) {
+            Some(e) => Ok(column::Arg::Expr(e.clone())),
+            None if cells(v).is_some() => Err(invalid("\n  hint: a Lazy only sees its own columns: add this one with .with_column(…) before .lazy()")),
+            None => scalar(v).map(column::Arg::Scalar),
+        };
+        return column::Expr::bin(op, side(l)?, side(r)?).map(|e| obj("LazyColumn", e));
+    }
+    let own = |v: &Value| if cells(v).is_some() { Ok(Cell::Null) } else { scalar(v) };
+    let (a, b) = (own(l)?, own(r)?);
+    fn side<'a>(v: &'a Value, scalar: &'a Cell) -> column::Side<'a> {
+        if let Value::Object { data, .. } = v {
+            if let Some(c) = column_cells(data) {
+                return column::Side::Col(c, column_dtype(data));
+            }
         }
-        "fillna" => {
-            let dt = dtype.unwrap_or_else(|| frame::ColDtype::from_cells(c));
-            let (out, dt) = frame::col_fillna(c, dt, &fill_cell(args)?)
-                .map_err(|e| crate::codes::err(Code::E0531, format!("fillna: the column {e}")))?;
-            Ok(column_obj(out, Some(dt)))
-        }
-        // Lógica booleana de KLEENE (3 valores) para compor máscaras: Null é
-        // "desconhecido" (Null∧false=false, Null∧true=Null; Null∨true=true, …).
-        "and" => Ok(column(frame::col_and(c, &arg_column("and")?)?)),
-        "or" => Ok(column(frame::col_or(c, &arg_column("or")?)?)),
-        "not" => frame::col_not(c).map(column),
-        // Máscaras de nulidade TOTAIS (cada célula dá um Bool, nunca Null).
-        "isnull" => Ok(column(frame::col_isnull(c))),
-        "notnull" => Ok(column(frame::col_notnull(c))),
-        // `cast(dtype)` estrito, ou `cast(dtype, strict: false)`: inconvertível → Null.
+        column::Side::Scalar(scalar)
+    }
+    let run = || column::binop(op, side(l, &a), side(r, &b)).map(|(c, dt)| column_obj(c, dt));
+    crate::conc::heavy(cells(l).max(cells(r)).unwrap_or(0), run)
+}
+
+fn column_op(op: &BinOp) -> Option<column::Op> {
+    use column::Op;
+    Some(match op {
+        BinOp::Add => Op::Add,
+        BinOp::Sub => Op::Sub,
+        BinOp::Mul => Op::Mul,
+        BinOp::Div => Op::Div,
+        BinOp::Gt => Op::Gt,
+        BinOp::Lt => Op::Lt,
+        BinOp::Ge => Op::Ge,
+        BinOp::Le => Op::Le,
+        BinOp::Eq => Op::Eq,
+        BinOp::Ne => Op::Ne,
+        BinOp::BitAnd => Op::And,
+        BinOp::BitOr => Op::Or,
+        _ => return None,
+    })
+}
+
+/// Um operador vindo do backend nativo como um método que nenhum programa pode escrever: `[]`, `!`,
+/// `-x`, `>`, ou `>r` quando a coluna está à direita (`5 > c`). `None`: `method` não é um deles.
+fn operator_method(type_name: &str, method: &str, data: &Rc<dyn std::any::Any>, args: &[Value]) -> Option<Result<Value, String>> {
+    if method.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let recv = Value::Object { type_name: Rc::new(type_name.to_string()), data: data.clone() };
+    let done = |r: Result<Value, crate::eval::Control>| r.map_err(crate::eval::Control::into_message);
+    let unary = match method {
+        "!" => Some(UnOp::Not),
+        "-x" => Some(UnOp::Neg),
+        _ => None,
+    };
+    if let Some(op) = unary {
+        return Some(done(crate::eval::apply_unop(&op, recv)));
+    }
+    let other = args.first()?.clone();
+    if method == "[]" {
+        return Some(done(crate::eval::index_value(&recv, &other)));
+    }
+    let (sym, right) = method.strip_suffix('r').map_or((method, false), |m| (m, true));
+    let op = COLUMN_OPS.iter().find(|op| crate::eval::op_sym(op) == sym)?;
+    Some(done(if right { crate::eval::apply_binop(op, other, recv) } else { crate::eval::apply_binop(op, recv, other) }))
+}
+
+const COLUMN_OPS: [BinOp; 12] = [
+    BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Gt, BinOp::Lt, BinOp::Ge, BinOp::Le, BinOp::Eq, BinOp::Ne,
+    BinOp::BitAnd, BinOp::BitOr,
+];
+
+/// `!v` (se `not`) ou `-v`, com `v` uma coluna ([`is_column`]).
+pub(crate) fn column_unop(not: bool, v: &Value) -> Result<Value, String> {
+    if let Some(e) = lazy_column(v) {
+        return if not { e.negated() } else { e.minus() }.map(|e| obj("LazyColumn", e));
+    }
+    let Value::Object { data, .. } = v else { return Err(crate::codes::err(Code::E0531, "expected a Column")) };
+    let c = column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "expected a Column"))?;
+    let run = || if not { column::not(c) } else { column::neg(c, column_dtype(data)) };
+    crate::conc::heavy(c.len(), run).map(|(c, dt)| column_obj(c, dt))
+}
+
+/// Os métodos que `Column` e `LazyColumn` têm em comum. `None`: não é um deles.
+fn column_func(method: &str, args: &[Value]) -> Result<Option<column::Func>, String> {
+    use column::Func;
+    Ok(Some(match method {
+        "is_null" => Func::IsNull,
+        "fill_null" => Func::FillNull(fill_cell(args)?),
+        // `cast(dtype)` estrito, ou `cast(dtype, strict: false)`: o que não se converte passa a nulo.
         "cast" => {
             let (pos, kw) = extract_kwargs(args);
             kw_check(&kw, &["strict"], "cast")?;
-            let dtype = arg_str(pos, 0, "cast")?;
             let strict = match kw.get("strict").or_else(|| pos.get(1)) {
                 None => true,
                 Some(Value::Bool(b)) => *b,
@@ -5161,36 +5238,46 @@ fn column_method_inner(
                         format!("cast: `strict` must be a bool, got {}", crate::value::type_name(other))))
                 }
             };
-            // Carimba o dtype-alvo do cast: uma coluna toda-Null vinda de
-            // `cast("float")` fica Float (não desaparece do to_tensor).
-            Ok(column_obj(frame::col_cast(c, &dtype, strict)?, frame::ColDtype::from_name(&dtype)))
+            Func::Cast { dtype: arg_str(pos, 0, "cast")?, strict }
         }
-        // Operações de string vetorizadas (Null propaga; outro tipo é erro).
-        "str_contains" => frame::col_str_contains(c, &arg_str(args, 0, "str_contains")?).map(column),
-        "str_lower" => frame::col_str_lower(c).map(column),
-        "str_upper" => frame::col_str_upper(c).map(column),
-        "str_strip" => frame::col_str_strip(c).map(column),
-        "str_replace" => frame::col_str_replace(
-            c,
-            &arg_str(args, 0, "str_replace")?,
-            &arg_str(args, 1, "str_replace")?,
-        )
-        .map(column),
-        "str_split_get" => {
-            let sep = arg_str(args, 0, "str_split_get")?;
+        // Texto, com os nomes dos métodos de `string` (o nulo propaga; outro tipo é erro).
+        "contains" => Func::Contains(arg_str(args, 0, "contains")?),
+        "lower" => Func::Lower,
+        "upper" => Func::Upper,
+        "trim" => Func::Trim,
+        "replace" => Func::Replace(arg_str(args, 0, "replace")?, arg_str(args, 1, "replace")?),
+        "split_get" => {
             let i = match args.get(1) {
-                Some(Value::Int(n)) if *n >= 0 => usize::try_from(*n).map_err(|_| {
-                    crate::codes::err(Code::E0534, "str_split_get: index does not fit in usize")
-                })?,
-                _ => {
-                    return Err(crate::codes::err(
-                        Code::E0534,
-                        "str_split_get expects (separator, non-negative index)",
-                    ))
-                }
+                Some(Value::Int(n)) => usize::try_from(*n).ok(),
+                _ => None,
             };
-            Ok(column(frame::col_str_split_get(c, &sep, i)?))
+            let i = i.ok_or_else(|| crate::codes::err(Code::E0534, "split_get expects (separator, non-negative index)"))?;
+            Func::SplitGet(arg_str(args, 0, "split_get")?, i)
         }
+        _ => return Ok(None),
+    }))
+}
+
+fn lazy_column_method(e: &column::Expr, method: &str, args: &[Value]) -> Result<Value, String> {
+    match column_func(method, args)? {
+        Some(f) => e.with(f).map(|e| obj("LazyColumn", e)),
+        None => Err(crate::codes::err(Code::E0542,
+            format!("LazyColumn has no method `{method}`\n  hint: call .collect() on the Lazy, and use the column of the Frame"))),
+    }
+}
+
+fn column_method_inner(
+    c: &[Cell],
+    dtype: Option<frame::ColDtype>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    if let Some(f) = column_func(method, args)? {
+        return f.apply(c, dtype).map(|(c, dt)| column_obj(c, dt));
+    }
+    match method {
+        "to_list" => Ok(cells_list(c)),
+        "len" => Ok(Value::Int(c.len() as i64)),
         // `map(fn)` — aplica uma closure célula-a-célula; a coluna resultante é
         // re-coagida (int+float → float; mistura → string). Erro da closure → Err
         // com a linha (nunca meia-coluna em silêncio).
@@ -5204,12 +5291,8 @@ fn column_method_inner(
                     .map_err(|e| format!("map: row {r}: {e}"))?;
                 out.push(value_to_cell_strict(&v, &format!("map: row {r}"))?);
             }
-            Ok(column(frame::coerce_column(out)))
+            Ok(column_obj(frame::coerce_column(out), None))
         }
-        "add" => arith(|a, b| a + b),
-        "sub" => arith(|a, b| a - b),
-        "mul" => arith(|a, b| a * b),
-        "div" => arith(|a, b| a / b),
         "sum" | "mean" | "min" | "max" | "count" => Ok(cell_to_value(&frame::agg_column(c, method)?)),
         // Estatísticas skip-Null (kernels de `stats`); zero células numéricas → nil.
         "median" => {

@@ -339,10 +339,19 @@ pub fn method_returns_object(method: &str) -> bool {
             // despacho é gated em `DynKind::Object`, por isso não colide com métodos de lista/string,
             // e estes nomes não pertencem a outro tipo de Object (sem falso-positivo entre objectos).
             | "head" | "select" | "shard" | "group_by" | "join" | "sort"
-            | "fillna" | "dropna" | "with_column" | "rename" | "pivot" | "to_tensor" | "col"
+            | "fill_null" | "drop_null" | "with_column" | "rename" | "pivot" | "to_tensor"
+            | "lazy" | "collect"
             // (`filter` é também HOF de lista, mas essa via é `lower_list_bridge_method`, não este
             // caminho gated-em-Object; aqui só chega quando o receptor é COMPROVADAMENTE um Frame.)
             | "filter"
+    )
+}
+
+/// `true` se `method`, sobre uma `Column` ou `LazyColumn`, dá outra coluna (AEP-0072).
+pub fn column_method_returns_column(method: &str) -> bool {
+    matches!(
+        method,
+        "is_null" | "fill_null" | "cast" | "contains" | "lower" | "upper" | "trim" | "replace" | "split_get" | "map"
     )
 }
 

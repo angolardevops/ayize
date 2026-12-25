@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use crate::codes::{err, Code};
+use crate::column::Expr;
 use crate::json::Json;
 
 /// Uma célula tipada (com `Null` para valor em falta).
@@ -781,7 +782,7 @@ impl Frame {
                     None => {
                         return Err(format!(
                             "{}: to_tensor: column `{}` row {r} is null/non-numeric ({}); \
-                             drop or fill it first (e.g. dropna/fillna), or omit it from the column list",
+                             drop or fill it first (e.g. drop_null/fill_null), or omit it from the column list",
                             Code::E0546.as_str(),
                             self.names[ci],
                             self.cols[ci][r].display()
@@ -1117,7 +1118,7 @@ impl Frame {
     }
 
     /// Devolve um novo Frame com a coluna `name` acrescentada (ou substituída se já
-    /// existir). É como se anexa uma série derivada (`df.col("a").add(df.col("b"))`).
+    /// existir). É como se anexa uma série derivada (`df["a"] + df["b"]`).
     pub fn with_column(&self, name: &str, col: Vec<Cell>) -> Result<Frame, String> {
         self.with_column_typed(name, col, None)
     }
@@ -1256,14 +1257,14 @@ impl Frame {
         Ok(Frame::with_dtypes(self.names.clone(), cols, self.dtypes.clone()))
     }
 
-    /// Substitui `Null` por `fill` em todas as colunas com nulos (ver [`col_fillna`]). Uma coluna com
+    /// Substitui `Null` por `fill` em todas as colunas com nulos (ver [`col_fill_null`]). Uma coluna com
     /// nulos de outro tipo é um erro: preenchê-la deixava texto numa coluna que o esquema diz `int`.
-    pub fn fillna(&self, fill: &Cell) -> Result<Frame, String> {
+    pub fn fill_null(&self, fill: &Cell) -> Result<Frame, String> {
         let mut f = self.clone();
         for ((name, col), dt) in f.names.iter().zip(&mut f.cols).zip(&mut f.dtypes) {
             if col.contains(&Cell::Null) {
-                (*col, *dt) = col_fillna(col, *dt, fill).map_err(|e| {
-                    err(Code::E0531, format!("fillna: column `{name}` {e}\n  hint: fill one column at a time: df.with_column(\"{name}\", df.col(\"{name}\").fillna(…))"))
+                (*col, *dt) = col_fill_null(col, *dt, fill).map_err(|e| {
+                    err(Code::E0531, format!("fill_null: column `{name}` {e}\n  hint: fill one column at a time: df.with_column(\"{name}\", df[\"{name}\"].fill_null(…))"))
                 })?;
             }
         }
@@ -1271,7 +1272,7 @@ impl Frame {
     }
 
     /// Remove as linhas que tenham algum `Null`. Preserva o esquema.
-    pub fn dropna(&self) -> Frame {
+    pub fn drop_null(&self) -> Frame {
         let keep: Vec<bool> =
             (0..self.nrows()).map(|r| self.cols.iter().all(|c| c[r] != Cell::Null)).collect();
         let cols = self
@@ -1355,89 +1356,21 @@ fn cmp_cell(a: &Cell, b: &Cell) -> std::cmp::Ordering {
 const CAST_HINT: &str = "\n  hint: convert it first with .cast(\"float\")";
 
 /// O erro de uma célula com o tipo errado para `what`, com a linha e o valor.
-fn bad_cell(what: &str, needs: &str, r: usize, c: &Cell, hint: &str) -> String {
+pub(crate) fn bad_cell(what: &str, needs: &str, r: usize, c: &Cell, hint: &str) -> String {
     err(Code::E0531, format!("{what} needs {needs}, but row {r} is {} `{}`{hint}", kind(c), c.display()))
 }
 
 /// O nome do tipo de uma célula, como no `schema()`.
-fn kind(c: &Cell) -> &'static str {
+pub(crate) fn kind(c: &Cell) -> &'static str {
     ColDtype::from_cells(std::slice::from_ref(c)).as_str()
 }
 
 /// O número de uma célula; `None` se for `Null`. Texto e bool são um erro, e não um `Null`.
-fn num(what: &str, r: usize, c: &Cell) -> Result<Option<f64>, String> {
+pub(crate) fn num(what: &str, r: usize, c: &Cell) -> Result<Option<f64>, String> {
     match c {
         Cell::Null => Ok(None),
         _ => c.as_f64().map(Some).ok_or_else(|| bad_cell(what, "numbers", r, c, CAST_HINT)),
     }
-}
-
-/// O segundo operando de uma operação sobre uma coluna.
-#[derive(Clone, Copy)]
-pub enum Rhs<'a> {
-    Col(&'a [Cell]),
-    Scalar(&'a Cell),
-}
-
-/// Aplica `f(linha, a, b)` a cada par de células. Comprimentos diferentes → E0562.
-fn zip_with(a: &[Cell], b: Rhs, f: impl Fn(usize, &Cell, &Cell) -> Result<Cell, String>) -> Result<Vec<Cell>, String> {
-    match b {
-        Rhs::Col(b) => {
-            len_check(a, b)?;
-            a.iter().zip(b).enumerate().map(|(r, (x, y))| f(r, x, y)).collect()
-        }
-        Rhs::Scalar(y) => a.iter().enumerate().map(|(r, x)| f(r, x, y)).collect(),
-    }
-}
-
-/// Aritmética elemento-a-elemento. `Null` propaga; texto ou bool → E0531.
-pub fn col_arith(a: &[Cell], what: &str, b: Rhs, f: impl Fn(f64, f64) -> f64) -> Result<Vec<Cell>, String> {
-    zip_with(a, b, |r, x, y| {
-        Ok(match (num(what, r, x)?, num(what, r, y)?) {
-            (Some(p), Some(q)) => Cell::Float(f(p, q)),
-            _ => Cell::Null,
-        })
-    })
-}
-
-/// Comparação elemento-a-elemento, `op` ∈ gt/lt/ge/le/eq/ne: a MESMA para `Column` e `Lazy`.
-/// Números comparam-se entre si (`20 == 20.0`) e o resto só com o mesmo tipo. `Null` propaga: não se
-/// sabe se um valor em falta é maior do que 5. Por isso o negado de um filtro também não o traz.
-/// Comparar com o próprio `nil` daria tudo nulo, e é um erro que aponta para `isnull()`.
-pub fn col_cmp(a: &[Cell], op: &str, b: Rhs) -> Result<Vec<Cell>, String> {
-    use std::cmp::Ordering::{self, *};
-    let test: fn(Option<Ordering>) -> bool = match op {
-        "eq" => |o| o == Some(Equal),
-        "ne" => |o| o != Some(Equal),
-        "gt" => |o| o == Some(Greater),
-        "lt" => |o| o == Some(Less),
-        "ge" => |o| matches!(o, Some(Greater | Equal)),
-        "le" => |o| matches!(o, Some(Less | Equal)),
-        _ => return Err(err(Code::E0534, format!("unknown comparison `{op}` (use gt/lt/ge/le/eq/ne)"))),
-    };
-    if matches!(b, Rhs::Scalar(Cell::Null)) {
-        return Err(err(Code::E0531, format!("{op}: comparing with nil is never true\n  hint: use .isnull() or .notnull()")));
-    }
-    zip_with(a, b, |r, x, y| {
-        let ord = match (x, y) {
-            (Cell::Null, _) | (_, Cell::Null) => return Ok(Cell::Null),
-            (Cell::Str(p), Cell::Str(q)) => Some(p.cmp(q)),
-            (Cell::Bool(p), Cell::Bool(q)) if matches!(op, "eq" | "ne") => Some(p.cmp(q)),
-            _ => match (x.as_f64(), y.as_f64()) {
-                (Some(p), Some(q)) => p.partial_cmp(&q), // NaN: `None`, como no IEEE-754
-                _ => {
-                    return Err(err(
-                        Code::E0531,
-                        format!(
-                            "{op}: row {r} compares {} `{}` with {} `{}`\n  hint: convert the column first with .cast(…)",
-                            kind(x), x.display(), kind(y), y.display()
-                        ),
-                    ))
-                }
-            },
-        };
-        Ok(Cell::Bool(test(ord)))
-    })
 }
 
 /// A máscara de um `filter`: fica a linha `true`; `false` e `Null` saem. Outro tipo → E0531.
@@ -1447,7 +1380,7 @@ pub fn col_mask(col: &[Cell]) -> Result<Vec<bool>, String> {
 
 /// Preenche os `Null` de uma coluna, e diz o dtype que ela passa a ter. O tipo tem de ser o da
 /// coluna; um `float` numa coluna `int` promove-a. O erro não traz código nem nome: é de quem chama.
-pub fn col_fillna(col: &[Cell], dt: ColDtype, fill: &Cell) -> Result<(Vec<Cell>, ColDtype), String> {
+pub fn col_fill_null(col: &[Cell], dt: ColDtype, fill: &Cell) -> Result<(Vec<Cell>, ColDtype), String> {
     let to = ColDtype::from_cells(std::slice::from_ref(fill));
     let dt = match (dt, to) {
         (_, ColDtype::Null) => return Err("cannot be filled with nil".into()),
@@ -1463,16 +1396,16 @@ pub fn col_fillna(col: &[Cell], dt: ColDtype, fill: &Cell) -> Result<(Vec<Cell>,
 // ── Column API (lógica pura de células; a ponte em modules.rs só marshala) ──────
 
 /// O bool de uma célula; `None` se for `Null` (o «desconhecido» da lógica de Kleene). Outro tipo → E0531.
-fn cell_bool(what: &str, r: usize, c: &Cell) -> Result<Option<bool>, String> {
+pub(crate) fn cell_bool(what: &str, r: usize, c: &Cell) -> Result<Option<bool>, String> {
     match c {
         Cell::Null => Ok(None),
         Cell::Bool(b) => Ok(Some(*b)),
-        _ => Err(bad_cell(what, "booleans", r, c, "\n  hint: build the mask with a comparison, like .gt(0)")),
+        _ => Err(bad_cell(what, "booleans", r, c, "\n  hint: build the mask with a comparison, like `> 0`")),
     }
 }
 
 /// Erro E0562 de comprimento (o MESMO estilo do caminho aritmético da ponte).
-fn len_check(a: &[Cell], b: &[Cell]) -> Result<(), String> {
+pub(crate) fn len_check(a: &[Cell], b: &[Cell]) -> Result<(), String> {
     if a.len() != b.len() {
         return Err(format!(
             "{}: column length mismatch: {} vs {}",
@@ -1484,45 +1417,9 @@ fn len_check(a: &[Cell], b: &[Cell]) -> Result<(), String> {
     Ok(())
 }
 
-/// AND elemento-a-elemento com semântica de KLEENE (lógica de 3 valores): `Null` é
-/// "desconhecido" — `Null AND false = false` (o resultado não depende do desconhecido),
-/// `Null AND true = Null`. Célula não-Bool → E0531.
-pub fn col_and(a: &[Cell], b: &[Cell]) -> Result<Vec<Cell>, String> {
-    zip_with(a, Rhs::Col(b), |r, x, y| {
-        Ok(match (cell_bool("and", r, x)?, cell_bool("and", r, y)?) {
-            (Some(false), _) | (_, Some(false)) => Cell::Bool(false),
-            (Some(true), Some(true)) => Cell::Bool(true),
-            _ => Cell::Null,
-        })
-    })
-}
-
-/// OR elemento-a-elemento com semântica de Kleene: `Null OR true = true`,
-/// `Null OR false = Null`. Célula não-Bool → E0531.
-pub fn col_or(a: &[Cell], b: &[Cell]) -> Result<Vec<Cell>, String> {
-    zip_with(a, Rhs::Col(b), |r, x, y| {
-        Ok(match (cell_bool("or", r, x)?, cell_bool("or", r, y)?) {
-            (Some(true), _) | (_, Some(true)) => Cell::Bool(true),
-            (Some(false), Some(false)) => Cell::Bool(false),
-            _ => Cell::Null,
-        })
-    })
-}
-
-/// NOT elemento-a-elemento (Kleene): `!Null = Null`; não-Bool → E0531.
-pub fn col_not(a: &[Cell]) -> Result<Vec<Cell>, String> {
-    a.iter().enumerate().map(|(r, x)| Ok(cell_bool("not", r, x)?.map_or(Cell::Null, |b| Cell::Bool(!b)))).collect()
-}
-
-/// `isnull()` — TOTAL: toda a célula produz um Bool (nunca `Null`), por isso a máscara
-/// resultante nunca precisa de tratamento de nulos.
-pub fn col_isnull(a: &[Cell]) -> Vec<Cell> {
+/// `is_null()`: cada célula dá um bool, nunca nulo.
+pub fn col_is_null(a: &[Cell]) -> Vec<Cell> {
     a.iter().map(|c| Cell::Bool(*c == Cell::Null)).collect()
-}
-
-/// `notnull()` — o complemento total de `isnull()`.
-pub fn col_notnull(a: &[Cell]) -> Vec<Cell> {
-    a.iter().map(|c| Cell::Bool(*c != Cell::Null)).collect()
 }
 
 /// Converte UMA célula para `dtype` ("int"/"float"/"string"/"bool"). `None` =
@@ -1604,38 +1501,38 @@ fn map_str(col: &[Cell], what: &str, f: impl Fn(&str) -> Cell) -> Result<Vec<Cel
         .collect()
 }
 
-/// `str_contains(sub)` → Column de Bool (`Null` propaga).
-pub fn col_str_contains(col: &[Cell], sub: &str) -> Result<Vec<Cell>, String> {
-    map_str(col, "str_contains", |s| Cell::Bool(s.contains(sub)))
+/// `contains(sub)` → Column de Bool (`Null` propaga).
+pub fn col_contains(col: &[Cell], sub: &str) -> Result<Vec<Cell>, String> {
+    map_str(col, "contains", |s| Cell::Bool(s.contains(sub)))
 }
 
-/// `str_lower()` — minúsculas (Unicode-aware).
-pub fn col_str_lower(col: &[Cell]) -> Result<Vec<Cell>, String> {
-    map_str(col, "str_lower", |s| Cell::Str(s.to_lowercase()))
+/// `lower()` — minúsculas (Unicode-aware).
+pub fn col_lower(col: &[Cell]) -> Result<Vec<Cell>, String> {
+    map_str(col, "lower", |s| Cell::Str(s.to_lowercase()))
 }
 
-/// `str_upper()` — maiúsculas (Unicode-aware).
-pub fn col_str_upper(col: &[Cell]) -> Result<Vec<Cell>, String> {
-    map_str(col, "str_upper", |s| Cell::Str(s.to_uppercase()))
+/// `upper()` — maiúsculas (Unicode-aware).
+pub fn col_upper(col: &[Cell]) -> Result<Vec<Cell>, String> {
+    map_str(col, "upper", |s| Cell::Str(s.to_uppercase()))
 }
 
-/// `str_strip()` — remove whitespace nas pontas.
-pub fn col_str_strip(col: &[Cell]) -> Result<Vec<Cell>, String> {
-    map_str(col, "str_strip", |s| Cell::Str(s.trim().to_string()))
+/// `trim()` — remove whitespace nas pontas.
+pub fn col_trim(col: &[Cell]) -> Result<Vec<Cell>, String> {
+    map_str(col, "trim", |s| Cell::Str(s.trim().to_string()))
 }
 
-/// `str_replace(from, to)` — substituição LITERAL de todas as ocorrências (não regex).
-pub fn col_str_replace(col: &[Cell], from: &str, to: &str) -> Result<Vec<Cell>, String> {
-    map_str(col, "str_replace", |s| Cell::Str(s.replace(from, to)))
+/// `replace(from, to)` — substituição LITERAL de todas as ocorrências (não regex).
+pub fn col_replace(col: &[Cell], from: &str, to: &str) -> Result<Vec<Cell>, String> {
+    map_str(col, "replace", |s| Cell::Str(s.replace(from, to)))
 }
 
-/// `str_split_get(sep, i)` — parte por `sep` e devolve a parte `i` (índice além das
+/// `split_get(sep, i)` — parte por `sep` e devolve a parte `i` (índice além das
 /// partes → `Null`). Separador vazio → E0534 (não há partição bem definida).
-pub fn col_str_split_get(col: &[Cell], sep: &str, i: usize) -> Result<Vec<Cell>, String> {
+pub fn col_split_get(col: &[Cell], sep: &str, i: usize) -> Result<Vec<Cell>, String> {
     if sep.is_empty() {
-        return Err(err(Code::E0534, "str_split_get: separator must not be empty"));
+        return Err(err(Code::E0534, "split_get: separator must not be empty"));
     }
-    map_str(col, "str_split_get", |s| {
+    map_str(col, "split_get", |s| {
         s.split(sep).nth(i).map(|p| Cell::Str(p.to_string())).unwrap_or(Cell::Null)
     })
 }
@@ -1679,48 +1576,21 @@ pub fn col_quantile(col: &[Cell], q: f64) -> Result<Option<f64>, String> {
     Ok(crate::stats::quantile(&col_numeric(col), q))
 }
 
-/// O lado direito de uma expressão `with_column` lazy: outra coluna (por nome) ou um
-/// escalar. Diferido (resolvido em `collect` contra o frame intermédio).
-#[derive(Clone)]
-pub enum WcArg {
-    Col(String),
-    Scalar(Cell),
-}
-
 /// Uma operação adiada de um `Lazy` (frontend lazy estilo Polars). `Filter` e
-/// `WithColumn` guardam uma **expressão por nome de coluna** (não dados pré-calculados),
+/// `WithColumn` guardam uma **expressão** ([`Expr`], não dados pré-calculados),
 /// para serem avaliados em `collect` contra o frame INTERMÉDIO — correto mesmo depois de
 /// `sort`/`head`/`group_by` (ao contrário de uma máscara/coluna capturada da origem).
 #[derive(Clone)]
 pub enum LazyOp {
     Select(Vec<String>),
-    /// `coluna op valor` (op ∈ gt/lt/ge/le/eq/ne) → predicado adiado.
-    Filter { col: String, op: String, val: Cell },
+    Filter(Expr),
     GroupBy(Vec<String>, Vec<(String, String)>),
     Sort(String, bool),
     Head(usize),
-    Dropna,
-    Fillna(Cell),
+    DropNull,
+    FillNull(Cell),
     Rename(String, String),
-    /// `nome = esquerda op direita` (op ∈ +/-/*//) → coluna derivada adiada.
-    WithColumn { name: String, left: String, op: String, right: WcArg },
-}
-
-/// Coluna derivada `esquerda op direita` (as regras de [`col_arith`]).
-fn derive(f: &Frame, left: &str, op: &str, right: &WcArg) -> Result<Vec<Cell>, String> {
-    let lc = f.column(left)?;
-    let opf: fn(f64, f64) -> f64 = match op {
-        "+" => |a, b| a + b,
-        "-" => |a, b| a - b,
-        "*" => |a, b| a * b,
-        "/" => |a, b| a / b,
-        _ => return Err(format!("E0533: unknown with_column op `{op}` (use + - * /)")),
-    };
-    let right = match right {
-        WcArg::Col(r) => Rhs::Col(f.column(r)?),
-        WcArg::Scalar(s) => Rhs::Scalar(s),
-    };
-    col_arith(lc, op, right, opf)
+    WithColumn(String, Expr),
 }
 
 /// Frame **lazy**: acumula transformações e só as executa em `collect()`. A fonte é
@@ -1752,19 +1622,16 @@ impl Lazy {
         for op in &self.ops {
             f = match op {
                 LazyOp::Select(c) => f.select(c)?,
-                LazyOp::Filter { col, op, val } => {
-                    let mask = col_cmp(f.column(col)?, op, Rhs::Scalar(val))?;
-                    f.filter(&col_mask(&mask)?)?
-                }
+                LazyOp::Filter(e) => f.filter(&col_mask(&e.eval(&f)?.0)?)?,
                 LazyOp::GroupBy(k, a) => f.group_by(k, a)?,
                 LazyOp::Sort(b, d) => f.sort(b, *d)?,
                 LazyOp::Head(n) => f.head(*n),
-                LazyOp::Dropna => f.dropna(),
-                LazyOp::Fillna(c) => f.fillna(c)?,
+                LazyOp::DropNull => f.drop_null(),
+                LazyOp::FillNull(c) => f.fill_null(c)?,
                 LazyOp::Rename(o, n) => f.rename(o, n)?,
-                LazyOp::WithColumn { name, left, op, right } => {
-                    let col = derive(&f, left, op, right)?;
-                    f.with_column(name, col)?
+                LazyOp::WithColumn(name, e) => {
+                    let (col, dtype) = e.eval(&f)?;
+                    f.with_column_typed(name, col, dtype)?
                 }
             };
         }
@@ -1843,6 +1710,7 @@ pub fn agg_column(col: &[Cell], op: &str) -> Result<Cell, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::column::{Arg, Op};
 
     #[test]
     fn with_column_preserva_dtype_ao_substituir_coluna_toda_null() {
@@ -2026,12 +1894,17 @@ mod tests {
         assert_eq!(oj.column("v").unwrap()[2], Cell::Null); // 'c' não tem v
     }
 
+    /// `coluna op valor`, adiado.
+    fn cmp(col: &str, op: Op, v: Cell) -> Expr {
+        Expr::bin(op, Arg::Expr(Expr::col(col)), Arg::Scalar(v)).unwrap()
+    }
+
     #[test]
     fn lazy_difere_e_materializa() {
         let f = frame(); // cat: a,b,a,b ; preco: 10,20,30,null
         // lazy: filtra preço>=20 e ordena desc — só corre no collect.
         let lz = Lazy::new(f.clone())
-            .with(LazyOp::Filter { col: "preco".into(), op: "ge".into(), val: Cell::Int(20) })
+            .with(LazyOp::Filter(cmp("preco", Op::Ge, Cell::Int(20))))
             .with(LazyOp::Sort("preco".into(), true));
         let out = lz.collect().unwrap();
         assert_eq!(out.nrows(), 2); // 20 e 30 (10 fora, null fora)
@@ -2045,7 +1918,7 @@ mod tests {
         let f = frame(); // preco: 10,20,30,null
         let out = Lazy::new(f.clone())
             .with(LazyOp::Sort("preco".into(), true)) // 30,20,10,null
-            .with(LazyOp::Filter { col: "preco".into(), op: "ge".into(), val: Cell::Int(20) })
+            .with(LazyOp::Filter(cmp("preco", Op::Ge, Cell::Int(20))))
             .collect()
             .unwrap();
         assert_eq!(out.nrows(), 2);
@@ -2061,7 +1934,7 @@ mod tests {
         let out = Lazy::new(f.clone())
             .with(LazyOp::Sort("preco".into(), true)) // 30,20,10,null
             .with(LazyOp::Head(2)) // 30,20
-            .with(LazyOp::Filter { col: "preco".into(), op: "ge".into(), val: Cell::Int(25) })
+            .with(LazyOp::Filter(cmp("preco", Op::Ge, Cell::Int(25))))
             .collect()
             .unwrap();
         assert_eq!(out.nrows(), 1); // só 30 >= 25
@@ -2072,15 +1945,11 @@ mod tests {
     fn lazy_with_column_derivada() {
         let f = frame(); // preco: 10,20,30,null
         let out = Lazy::new(f.clone())
-            .with(LazyOp::WithColumn {
-                name: "dobro".into(),
-                left: "preco".into(),
-                op: "*".into(),
-                right: WcArg::Scalar(Cell::Int(2)),
-            })
+            .with(LazyOp::WithColumn("dobro".into(), cmp("preco", Op::Mul, Cell::Int(2))))
             .collect()
             .unwrap();
-        assert_eq!(out.column("dobro").unwrap()[0], Cell::Float(20.0));
+        assert_eq!(out.column("dobro").unwrap()[0], Cell::Int(20));
+        assert_eq!(out.dtype_of("dobro"), Some(ColDtype::Int));
         assert_eq!(out.column("dobro").unwrap()[3], Cell::Null); // null * 2 = null
     }
 
@@ -2101,16 +1970,16 @@ mod tests {
     }
 
     #[test]
-    fn sort_e_fillna_e_dropna() {
+    fn sort_e_fill_null_e_drop_null() {
         let f = frame(); // preco: 10,20,30,null
         let s = f.sort("preco", true).unwrap(); // desc, null no fim
         assert_eq!(s.column("preco").unwrap()[0], Cell::Int(30));
         assert_eq!(s.column("preco").unwrap()[3], Cell::Null);
-        let e = f.fillna(&Cell::Str("x".into())).unwrap_err(); // texto numa coluna int
+        let e = f.fill_null(&Cell::Str("x".into())).unwrap_err(); // texto numa coluna int
         assert!(e.contains("E0531") && e.contains("`preco` is int"), "{e}");
-        let filled = f.fillna(&Cell::Int(0)).unwrap();
+        let filled = f.fill_null(&Cell::Int(0)).unwrap();
         assert_eq!(filled.column("preco").unwrap()[3], Cell::Int(0));
-        assert_eq!(f.dropna().nrows(), 3);
+        assert_eq!(f.drop_null().nrows(), 3);
     }
 
     fn row(pairs: &[(&str, Cell)]) -> Vec<(String, Cell)> {
@@ -2199,7 +2068,7 @@ mod tests {
     /// SCHEMA-FIRST (painel McKinney, ronda 2): `to_tensor()` (auto) seleciona por DTYPE
     /// (int/float) — a largura do tensor depende do ESQUEMA, nunca do conteúdo. Uma coluna
     /// numérica com nulos é selecionada e ERRA com a mesma mensagem acionável (E0546 +
-    /// dropna/fillna) do caminho explícito, em vez de desaparecer em silêncio.
+    /// drop_null/fill_null) do caminho explícito, em vez de desaparecer em silêncio.
     #[test]
     fn to_tensor_auto_seleciona_por_dtype_e_erra_em_nulos() {
         let f = Frame::from_cols(vec![
@@ -2210,9 +2079,9 @@ mod tests {
         .unwrap();
         // `x` tem dtype float → selecionada → o nulo ERRA (nunca muda a largura).
         let e = f.to_tensor(&[]).expect_err("nulo numa coluna numérica deve errar");
-        assert!(e.contains("E0546") && e.contains("dropna"), "erro acionável: {e}");
-        // Depois de dropna, a auto-seleção dá as DUAS colunas numéricas (cat fica fora).
-        let t = f.dropna().to_tensor(&[]).unwrap();
+        assert!(e.contains("E0546") && e.contains("drop_null"), "erro acionável: {e}");
+        // Depois de drop_null, a auto-seleção dá as DUAS colunas numéricas (cat fica fora).
+        let t = f.drop_null().to_tensor(&[]).unwrap();
         assert_eq!(t.shape, vec![2, 2]); // linhas sem nulo × {n, x}
         assert_eq!(t.data, vec![1.0, 1.0, 3.0, 3.0]);
     }
@@ -2236,7 +2105,7 @@ mod tests {
     fn to_tensor_explicito_erra_em_nulo_com_dica() {
         let f = Frame::from_cols(vec![("x".into(), vec![Cell::Float(1.0), Cell::Null])]).unwrap();
         let e = f.to_tensor(&["x".into()]).expect_err("coluna explícita com nulo deve errar");
-        assert!(e.contains("E0546") && e.contains("dropna"), "erro deve dar dica: {e}");
+        assert!(e.contains("E0546") && e.contains("drop_null"), "erro deve dar dica: {e}");
     }
 
     /// AEP-0023: `shard(rank, world)` particiona por linhas em blocos contíguos; a UNIÃO dos shards
@@ -2332,54 +2201,10 @@ mod tests {
 
     // ── Column API (Track C) ─────────────────────────────────────────────────
 
-    /// A TABELA DE VERDADE completa de Kleene para and/or/not (Null = desconhecido).
     #[test]
-    fn kleene_and_or_not_tabela_completa() {
-        let t = Cell::Bool(true);
-        let f = Cell::Bool(false);
-        let n = Cell::Null;
-        let vals = [t.clone(), f.clone(), n.clone()];
-        // and: false domina; true ∧ true = true; resto Null.
-        let esperado_and = [
-            [t.clone(), f.clone(), n.clone()], // true ∧ {t,f,n}
-            [f.clone(), f.clone(), f.clone()], // false ∧ {t,f,n}
-            [n.clone(), f.clone(), n.clone()], // null ∧ {t,f,n}
-        ];
-        // or: true domina; false ∨ false = false; resto Null.
-        let esperado_or = [
-            [t.clone(), t.clone(), t.clone()],
-            [t.clone(), f.clone(), n.clone()],
-            [t.clone(), n.clone(), n.clone()],
-        ];
-        for (i, a) in vals.iter().enumerate() {
-            for (j, b) in vals.iter().enumerate() {
-                let and = col_and(std::slice::from_ref(a), std::slice::from_ref(b)).unwrap();
-                assert_eq!(and[0], esperado_and[i][j], "{a:?} AND {b:?}");
-                let or = col_or(std::slice::from_ref(a), std::slice::from_ref(b)).unwrap();
-                assert_eq!(or[0], esperado_or[i][j], "{a:?} OR {b:?}");
-            }
-        }
-        // not: !t=f, !f=t, !null=null.
-        assert_eq!(col_not(&[t, f, n]).unwrap(), vec![Cell::Bool(false), Cell::Bool(true), Cell::Null]);
-        // uma célula que não é bool é erro, mesmo quando o outro lado já decidia o resultado.
-        for e in [
-            col_not(&[Cell::Int(1)]).unwrap_err(),
-            col_and(&[Cell::Int(1)], &[Cell::Bool(false)]).unwrap_err(),
-            col_or(&[Cell::Bool(true)], &[Cell::Int(1)]).unwrap_err(),
-            col_mask(&[Cell::Null, Cell::Int(1)]).unwrap_err(),
-        ] {
-            assert!(e.contains("E0531") && e.contains("int `1`"), "{e}");
-        }
-        // comprimentos diferentes → E0562.
-        let e = col_and(&[Cell::Bool(true)], &[]).unwrap_err();
-        assert!(e.contains("E0562"), "{e}");
-    }
-
-    #[test]
-    fn isnull_notnull_sao_totais() {
+    fn is_null_e_total() {
         let c = [Cell::Int(1), Cell::Null, Cell::Str("x".into())];
-        assert_eq!(col_isnull(&c), vec![Cell::Bool(false), Cell::Bool(true), Cell::Bool(false)]);
-        assert_eq!(col_notnull(&c), vec![Cell::Bool(true), Cell::Bool(false), Cell::Bool(true)]);
+        assert_eq!(col_is_null(&c), vec![Cell::Bool(false), Cell::Bool(true), Cell::Bool(false)]);
     }
 
     #[test]
@@ -2434,18 +2259,18 @@ mod tests {
     fn string_ops_null_safe() {
         let c = [Cell::Str(" $1,234 ".into()), Cell::Null];
         // strip → replace → replace: a cadeia de limpeza clássica.
-        let limpo = col_str_strip(&c).and_then(|c| col_str_replace(&c, "$", "")).and_then(|c| col_str_replace(&c, ",", "")).unwrap();
+        let limpo = col_trim(&c).and_then(|c| col_replace(&c, "$", "")).and_then(|c| col_replace(&c, ",", "")).unwrap();
         assert_eq!(limpo, vec![Cell::Str("1234".into()), Cell::Null]);
         assert_eq!(col_cast(&limpo, "float", true).unwrap()[0], Cell::Float(1234.0));
-        assert_eq!(col_str_contains(&c, "$").unwrap(), vec![Cell::Bool(true), Cell::Null]);
-        assert_eq!(col_str_upper(&[Cell::Str("ab".into())]).unwrap(), vec![Cell::Str("AB".into())]);
-        assert_eq!(col_str_lower(&[Cell::Str("AB".into())]).unwrap(), vec![Cell::Str("ab".into())]);
-        assert!(col_str_upper(&[Cell::Int(5)]).unwrap_err().contains("E0531"));
+        assert_eq!(col_contains(&c, "$").unwrap(), vec![Cell::Bool(true), Cell::Null]);
+        assert_eq!(col_upper(&[Cell::Str("ab".into())]).unwrap(), vec![Cell::Str("AB".into())]);
+        assert_eq!(col_lower(&[Cell::Str("AB".into())]).unwrap(), vec![Cell::Str("ab".into())]);
+        assert!(col_upper(&[Cell::Int(5)]).unwrap_err().contains("E0531"));
         // split_get: índice além das partes → Null; sep vazio → E0534.
         let s = [Cell::Str("a-b".into())];
-        assert_eq!(col_str_split_get(&s, "-", 1).unwrap()[0], Cell::Str("b".into()));
-        assert_eq!(col_str_split_get(&s, "-", 9).unwrap()[0], Cell::Null);
-        assert!(col_str_split_get(&s, "", 0).unwrap_err().contains("E0534"));
+        assert_eq!(col_split_get(&s, "-", 1).unwrap()[0], Cell::Str("b".into()));
+        assert_eq!(col_split_get(&s, "-", 9).unwrap()[0], Cell::Null);
+        assert!(col_split_get(&s, "", 0).unwrap_err().contains("E0534"));
     }
 
     #[test]
@@ -2559,40 +2384,13 @@ mod tests {
     }
 
     #[test]
-    fn comparacao_propaga_nulos_e_recusa_tipos_diferentes() {
-        let c = [Cell::Int(1), Cell::Null, Cell::Float(f64::NAN)];
-        let um = Cell::Int(1);
-        let b = Cell::Bool;
-        assert_eq!(col_cmp(&c, "ge", Rhs::Scalar(&um)).unwrap(), vec![b(true), Cell::Null, b(false)]);
-        assert_eq!(col_cmp(&c, "ne", Rhs::Scalar(&um)).unwrap(), vec![b(false), Cell::Null, b(true)]);
-        assert_eq!(col_cmp(&c[..2], "eq", Rhs::Col(&c[..2])).unwrap(), vec![b(true), Cell::Null]);
-        assert_eq!(col_mask(&[b(true), Cell::Null, b(false)]).unwrap(), vec![true, false, false]);
-        let texto = Cell::Str("1".into());
-        assert!(col_cmp(&c, "eq", Rhs::Scalar(&texto)).unwrap_err().contains("E0531"));
-        assert!(col_cmp(&[b(true)], "gt", Rhs::Scalar(&b(false))).unwrap_err().contains("E0531"));
-        assert!(col_cmp(&c, "eq", Rhs::Scalar(&Cell::Null)).unwrap_err().contains("isnull"));
-        assert!(col_cmp(&c, ">", Rhs::Scalar(&um)).unwrap_err().contains("E0534"));
-        assert!(col_cmp(&c, "eq", Rhs::Col(&c[..1])).unwrap_err().contains("E0562"));
-    }
-
-    #[test]
-    fn aritmetica_propaga_nulos_e_recusa_texto() {
-        let f = |a, b| a * b;
-        let dois = Cell::Int(2);
-        assert_eq!(col_arith(&[dois.clone(), Cell::Null], "mul", Rhs::Scalar(&dois), f).unwrap(), vec![Cell::Float(4.0), Cell::Null]);
-        for c in [Cell::Str("a".into()), Cell::Bool(true)] {
-            assert!(col_arith(&[c], "mul", Rhs::Scalar(&dois), f).unwrap_err().contains("E0531"));
-        }
-    }
-
-    #[test]
-    fn fillna_diz_o_dtype_novo() {
+    fn fill_null_diz_o_dtype_novo() {
         let c = [Cell::Int(1), Cell::Null];
-        assert_eq!(col_fillna(&c, ColDtype::Int, &Cell::Float(0.5)).unwrap(), (vec![Cell::Float(1.0), Cell::Float(0.5)], ColDtype::Float));
-        assert_eq!(col_fillna(&[Cell::Null], ColDtype::Null, &Cell::Bool(true)).unwrap().1, ColDtype::Bool);
-        // uma coluna sem nulos não impede o fillna das outras
+        assert_eq!(col_fill_null(&c, ColDtype::Int, &Cell::Float(0.5)).unwrap(), (vec![Cell::Float(1.0), Cell::Float(0.5)], ColDtype::Float));
+        assert_eq!(col_fill_null(&[Cell::Null], ColDtype::Null, &Cell::Bool(true)).unwrap().1, ColDtype::Bool);
+        // uma coluna sem nulos não impede o fill_null das outras
         let f = Frame::from_cols(vec![("t".into(), vec![Cell::Str("a".into()); 2]), ("n".into(), c.to_vec())]).unwrap();
-        assert_eq!(f.fillna(&Cell::Int(0)).unwrap().column("n").unwrap()[1], Cell::Int(0));
+        assert_eq!(f.fill_null(&Cell::Int(0)).unwrap().column("n").unwrap()[1], Cell::Int(0));
     }
 
     #[test]
@@ -2624,7 +2422,7 @@ mod tests {
             vec![vec![Cell::Int(20), Cell::Float(20.0), Cell::Int(3)]],
         );
         let out = Lazy::new(f)
-            .with(LazyOp::Filter { col: "x".into(), op: "eq".into(), val: Cell::Float(20.0) })
+            .with(LazyOp::Filter(cmp("x", Op::Eq, Cell::Float(20.0))))
             .collect()
             .unwrap();
         assert_eq!(out.nrows(), 2); // eager e lazy concordam: 20 e 20.0
@@ -2680,7 +2478,7 @@ mod tests {
         assert_eq!(j.schema().iter().find(|(n, _)| n == "w").unwrap().1, "float");
         // AUTO to_tensor: `w` (float) É selecionada → o Null ERRA (nunca desaparece).
         let e = j.to_tensor(&[]).expect_err("coluna float toda-Null deve errar, não sumir");
-        assert!(e.contains("E0546") && e.contains("dropna") && e.contains('w'), "erro acionável: {e}");
+        assert!(e.contains("E0546") && e.contains("drop_null") && e.contains('w'), "erro acionável: {e}");
     }
 
     /// filter que ESVAZIA uma coluna Float mantém o dtype → `to_tensor()` explícito e auto

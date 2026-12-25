@@ -1114,7 +1114,7 @@ fn dyn_binary(op: BinOp, a: MirValue, b: MirValue) -> Result<MirValue, String> {
 fn dyn_cmp(op: CmpOp, a: MirValue, b: MirValue) -> Result<bool, String> {
     use MirValue::*;
     // `==`/`!=` estruturais (tipos diferentes ⇒ não-iguais; NÃO erro).
-    if matches!(op, CmpOp::Eq | CmpOp::Ne) {
+    if matches!(op, CmpOp::Eq | CmpOp::Ne) && !matches!((&a, &b), (Object(_), _) | (_, Object(_))) {
         let eq = mir_equal(&a, &b);
         return Ok(if matches!(op, CmpOp::Eq) { eq } else { !eq });
     }
@@ -1124,10 +1124,15 @@ fn dyn_cmp(op: CmpOp, a: MirValue, b: MirValue) -> Result<bool, String> {
             CmpOp::Lt => Op::Lt,
             CmpOp::Le => Op::Le,
             CmpOp::Gt => Op::Gt,
-            _ => Op::Ge,
+            CmpOp::Ge => Op::Ge,
+            CmpOp::Eq => Op::Eq,
+            CmpOp::Ne => Op::Ne,
         };
         let r = ayize_interp::eval::dispatch_binop(&op, mir_to_value(&a), mir_to_value(&b))?;
-        return Ok(matches!(r, ayize_interp::Value::Bool(true)));
+        return match r {
+            ayize_interp::Value::Bool(b) => Ok(b),
+            _ => Err("E0510 the comparison does not give a boolean".into()),
+        };
     }
     // ordem: só numéricos (com coerção).
     let pair: Option<(f64, f64)> = match (&a, &b) {

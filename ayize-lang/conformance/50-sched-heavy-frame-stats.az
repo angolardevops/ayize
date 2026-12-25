@@ -47,7 +47,7 @@ fn main() {
     print(s.shape())
 
     let f3 = prepara(3)
-    let total = df.col("x").sum()
+    let total = df["x"].sum()
     espreita(f3, "Column.sum")
     print(total)
 
