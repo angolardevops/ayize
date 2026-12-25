@@ -592,7 +592,7 @@ Manipulação pura de strings de caminho (não toca no disco).
 
 | Função | Descrição |
 |---|---|
-| `path.join(a: string, b: string) -> string` | junta dois segmentos |
+| `path.join(a: string, b: string) -> string` | junta dois segmentos com o separador do sistema (`\` em Windows) |
 | `path.parent(p) -> string?` · `path.basename(p) -> string?` | directoria-pai / componente final |
 | `path.ext(p) -> string?` · `path.stem(p) -> string?` | extensão / nome sem extensão |
 | `path.is_absolute(p) -> bool` | se o caminho é absoluto |
