@@ -267,24 +267,6 @@ fn query_cursor(sql: string, params: list<dyn>, batch: int) -> Result<list<map<s
 fn server_version() -> string
 fn close()
 
-module serve
-named fn openai(model?: dyn, port?: int) -> ServeConfig
-named fn model(model?: dyn, port?: int) -> ServeConfig
-
-module deploy
-named fn serve(model?: dyn, port?: int) -> ServeConfig
-named fn package(model?: dyn, path?: string) -> PackageInfo
-
-// `kind` só vem do `deploy.serve`, e `api` só do `serve.*`.
-type ServeConfig
-let port: int
-let kind: string
-let api: string
-
-type PackageInfo
-let path: string
-let kind: string
-
 // `duration_ms` só vem do `e2e.shell`, e não do `wait` de um processo.
 type ShellResult
 let stdout: string

@@ -1,34 +1,57 @@
-// Serving de LLM na superfície .az (`serve`): monta um descritor de servidor
-// compatível com a API da OpenAI (`/v1/chat/completions` + `/v1/models`) a partir de
-// um modelo. A implementação real (HTTP/1.1 + protocolo OpenAI, streaming SSE) vive
-// em crates/ayize-stdlib/src/serve.rs (Rust) e é testada por integração TCP.
+// Um servidor de geração sobre `http.serve`: treina um GPT mínimo e responde a
+// `POST /generate` com a continuação de uma lista de tokens.
 //
-// `serve.openai(model, port:)` devolve o DESCRITOR (não abre sockets); serví-lo de
-// verdade bloqueia, por isso corre-se num programa dedicado.
+// Um modelo não passa de uma tarefa para outra, e o `http.serve` atende cada ligação na
+// sua. Por isso a `main` fica com o modelo e recebe os pedidos por um canal.
+//
+// Aqui serve numa porta efémera, atende um pedido e termina. Para o deixar a correr,
+// escuta num endereço fixo e atende num `while true`.
 //
 // CORRE: ayize run serve.az
-
-import serve
 import gpt
+import http
+import json
+import net
+
+fn gerar(req, pedidos) {
+    if req["method"] != "POST" || req["path"] != "/generate" {
+        return {"status": 404, "body": {"error": "not found"}}
+    }
+    match json.parse(req["body"]) {
+        Ok(corpo) => {
+            let resposta = chan(1)
+            pedidos <- (corpo["tokens"], resposta)
+            return {"body": {"tokens": <- resposta}}
+        }
+        Err(e) => {
+            return {"status": 400, "body": {"error": "${e}"}}
+        }
+    }
+}
+
+fn servir(listener, pedidos) {
+    http.serve(listener, gerar, {"args": [pedidos]})?
+}
+
+fn cliente(addr, fim) {
+    // o `http.post` recusa endereços internos, a menos que se autorizem.
+    let opts = {"allow_hosts": ["127.0.0.1"]}
+    let r = http.post("http://${addr}/generate", json.to_string({"tokens": [0, 1, 2]}), opts)?
+    fim <- r["body"]
+}
 
 fn main() {
-    // O modelo servido (aqui um nanoGPT pequeno, sem treino — só a forma).
-    let modelo = gpt.model(
-        vocab_size:    13,
-        seq_len:       8,
-        embedding_dim: 32,
-        hidden_dim:    64,
-        heads:         2,
-        layers:        1
-    )
+    // Aprende a sequência 0, 1, 2, 0, 1, 2, …
+    let modelo = gpt.new(3, 16, 12, 32, 2, 7)
+    let _r = modelo.train([0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], 150, 0.02)
 
-    // Descritor compatível com a OpenAI: expõe /v1/chat/completions + /v1/models.
-    let app = serve.openai(modelo, port: 8080)
-    print("api:  ${app.api}")
-    print("port: ${app.port}")
+    let listener = net.listen("127.0.0.1:0")?
+    let pedidos = chan(16)
+    let fim = chan(1)
+    spawn cliente(listener.local_addr()?, fim)
+    spawn servir(listener, pedidos)
 
-    // Servir de VERDADE sobre TCP (bloqueia; corre num programa dedicado e fala-lhe
-    // por `curl http://127.0.0.1:8080/v1/chat/completions`):
-    //   serve.model(modelo, port: 8080, opts: { "max_batch": 8, "max_tokens": 256 })
-    print("(o serving HTTP real é Rust-side — ver crates/ayize-stdlib/src/serve.rs)")
+    let (tokens, resposta) = <- pedidos
+    resposta <- modelo.generate(tokens, 6, 0.0, 0)
+    print(<- fim)
 }

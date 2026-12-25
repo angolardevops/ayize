@@ -17,15 +17,31 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
-    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
+    "data", "dataset", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
-    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
+    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
     // Test framework
     "test", "fuzz", "e2e",
 ];
+
+/// Porque é que um módulo que já existiu deixou de existir, e o que usar em vez dele. Só se consulta
+/// quando o import não encontra nada: um `serve.az` do utilizador é um módulo como outro qualquer.
+pub fn removed_module(name: &str) -> Option<&'static str> {
+    match name {
+        "serve" => Some(
+            "it only described a server and never opened a socket\n  \
+             hint: serve the model with `http.serve` (see `ayize serve doc`, page http)",
+        ),
+        "deploy" => Some(
+            "it only described a package and a server, and never wrote or served anything\n  \
+             hint: save the model with `checkpoint.save` and serve it with `http.serve`",
+        ),
+        _ => None,
+    }
+}
 
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
 /// Se `name` é um módulo da stdlib deste binário (o `load_module` devolve-o). A resposta
@@ -337,14 +353,6 @@ pub fn load_module(name: &str) -> Option<Value> {
             ("save", checkpoint_save),
             ("load", checkpoint_load),
             ("info", checkpoint_info),
-        ])),
-        "deploy" => Some(module("deploy", &[
-            ("serve",   deploy_serve),
-            ("package", deploy_package),
-        ])),
-        "serve" => Some(module("serve", &[
-            ("openai", serve_openai),
-            ("model",  serve_model),
         ])),
         "rag" => Some(module("rag", &[
             ("index",  rag_index),
@@ -7539,7 +7547,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
 
 // ─────────────────────────────────────────────────────────────────────────────
 // v0.2/v0.3 — AI-native: gpt.model/load/lora/prompt, Dataset, RAG, Agent, metrics,
-// checkpoint, deploy, serve. Camada semântica em cima das primitivas testadas.
+// checkpoint. Camada semântica em cima das primitivas testadas.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// `gpt.model(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:)`
@@ -8331,68 +8339,6 @@ fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
             ("path", Value::Str(Rc::new(path))),
         ]))
     })()))
-}
-
-// ── Deploy / Serve (descritores declarativos, sem efeitos de rede) ────────────
-
-/// `deploy.serve(model, port:)` → struct ServeConfig (descritor; não abre sockets).
-fn deploy_serve(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["model", "port"], "deploy.serve")?;
-    let _ = pos.first(); // o modelo (referência guardada pelo chamador)
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8080,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("kind", Value::Str(Rc::new("serve".to_string()))),
-        ("api", Value::Str(Rc::new("native".to_string()))),
-    ]))
-}
-
-/// `deploy.package(model, path:)` → struct PackageInfo (descritor de empacotamento).
-fn deploy_package(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["model", "path"], "deploy.package")?;
-    let path = match kw.get("path").or_else(|| pos.get(1)) {
-        Some(Value::Str(s)) => s.as_str().to_string(),
-        _ => "model.pkg".to_string(),
-    };
-    Ok(make_struct("PackageInfo", vec![
-        ("path", Value::Str(Rc::new(path))),
-        ("kind", Value::Str(Rc::new("package".to_string()))),
-    ]))
-}
-
-/// `serve.openai(model, port:)` → struct ServeConfig (compatível OpenAI; descritor).
-fn serve_openai(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["model", "port"], "serve.openai")?;
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8000,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("kind", Value::Str(Rc::new("serve".to_string()))),
-        ("api", Value::Str(Rc::new("openai".to_string()))),
-    ]))
-}
-
-/// `serve.model(model, port:)` → struct ServeConfig (servidor nativo; descritor).
-fn serve_model(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["model", "port"], "serve.model")?;
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8080,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("kind", Value::Str(Rc::new("serve".to_string()))),
-        ("api", Value::Str(Rc::new("native".to_string()))),
-    ]))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
