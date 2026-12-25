@@ -1,0 +1,171 @@
+Ayize — documentação	Ayize — documentation
+Saltar para o conteúdo	Skip to content
+Ayize
+{{VERSION}}
+Fundamentos	Fundamentals
+Aprender	Learn
+Receitas	How-to
+Guia	Guide
+Biblioteca	Library
+Referência	Reference
+Procurar	Search
+Ctrl K
+Português
+English
+Começar	Getting started
+Visão geral	Overview
+O que é a Ayize	What Ayize is
+Instalação	Installation
+Primeiro programa	First program
+REPL
+Modo script	Script mode
+Se já programas	If you already program
+Os conceitos	The concepts
+1. O que é um programa	1. What a program is
+2. Do texto ao resultado	2. From text to result
+3. Como se representam os dados	3. How data is represented
+4. Valores, nomes e partilha	4. Values, names and sharing
+5. O que é um tipo	5. What a type is
+6. Funções, âmbito e pilha	6. Functions, scope and the stack
+7. Modelar com tipos	7. Modelling with types
+8. Colecções e custo	8. Collections and cost
+9. O que fazer quando algo falha	9. What to do when something fails
+10. Memória: quem a pede e quem a devolve	10. Memory: who asks for it, who returns it
+11. Várias coisas ao mesmo tempo	11. Several things at once
+12. Como aprende um modelo	12. How a model learns
+13. Porque é assim	13. Why it is this way
+O percurso	The path
+1. Valores e variáveis	1. Values and variables
+2. Decisões	2. Decisions
+3. Repetir	3. Repetition
+4. Funções	4. Functions
+5. Listas	5. Lists
+6. Mapas	6. Maps
+7. Structs
+8. Enums e match	8. Enums and match
+9. Quando algo falha	9. When something fails
+10. Várias coisas ao mesmo tempo	10. Several things at once
+11. Projecto: relatório de vendas	11. Project: sales report
+12. O teu primeiro modelo	12. Your first model
+Ficheiros e dados	Files and data
+Programas e tempo	Programs and time
+Guia da linguagem	Language guide
+Variáveis	Variables
+Tipos	Types
+Strings
+Operadores	Operators
+Controlo de fluxo	Control flow
+Funções e closures	Functions and closures
+Structs e métodos	Structs and methods
+Enums e match	Enums and match
+Genéricos	Generics
+Tipagem gradual	Gradual typing
+Erros como valores	Errors as values
+Concorrência	Concurrency
+Módulos	Modules
+IA na linguagem	AI in the language
+train · infer · embed
+Construir um LLM	Building an LLM
+Declarações e anotações	Declarations and annotations
+Ferramentas	Tools
+Linha de comandos	Command line
+Testes	Testing
+Depurador	Debugger
+Perfil e traço	Profiling and tracing
+Pacotes	Packages
+GPU
+Modelos e treino	Models and training
+Todos os módulos	All modules
+Dados	Data
+Sistema e rede	System and network
+Tarefas e runtime	Tasks and runtime
+Tipos nativos	Built-in types
+Lista	List
+String
+Mapa	Map
+Conjunto	Set
+Colecções e texto	Collections and text
+Matemática	Mathematics
+Gramática	Grammar
+Gramática completa	Full grammar
+Avaliação e valores	Evaluation and values
+Palavras reservadas e builtins	Keywords and builtins
+Glossário das palavras	Keyword glossary
+Códigos de erro	Error codes
+Erros explicados	Errors explained
+Glossário	Glossary
+AEPs
+Roadmap
+Para continuar	Going further
+Ayize {{VERSION}} · linguagem v0.3 · servida por	Ayize {{VERSION}} · language v0.3 · served by
+ayize serve doc
+. A referência canónica está em	. The canonical reference is in
+LANGUAGE.md
+e	and
+MODULES.md
+A linguagem Ayize: guia, biblioteca padrão e referência.	The Ayize language: guide, standard library and reference.
+Menu
+Principal	Main
+Procurar na documentação	Search the documentation
+Idioma	Language
+Alternar tema claro e escuro	Switch between light and dark theme
+Páginas	Pages
+Nesta página	On this page
+Procurar em toda a documentação…	Search all the documentation…
+Resultados	Results
+com um erro de propósito	fails on purpose
+dá um aviso	gives a warning
+gpt
+llama
+nn
+linalg
+tokenizer
+bpe · spm
+sample
+metrics
+rag
+agent
+checkpoint
+gguf · onnx · dlpack
+quant
+kvcache
+dist
+zero · vllm
+serve
+deploy
+data
+dataset · image
+json
+csv
+yaml · toml
+sql · sqlite
+bytes
+objstore · s3://
+fs
+io
+path
+os
+http
+net
+context
+time
+log
+crypto · encoding
+hash
+ffi
+task
+parallel · queue · retry
+runtime
+trace
+collections
+deque · heap
+iter · func
+text
+regex
+uuid
+math
+random
+stats
+sci
+vec
+complex

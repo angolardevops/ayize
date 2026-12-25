@@ -27,7 +27,6 @@ execução.
 
 | Código | Causa | Remediação |
 |---|---|---|
-| `E0308` | tipos incompatíveis (*mismatched types*) | alinha os tipos das duas pontas |
 | `E0317` | a função declara tipo de retorno mas um caminho não retorna | garante um `return` em todos os ramos (incl. o `else`) |
 | `E0410` | `dropout` fora de `[0, 1)` | usa uma probabilidade válida |
 | `E0411` | conjunto de treino vazio (batch/classificação/instrução) | fornece pelo menos um exemplo |
@@ -273,6 +272,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | Código | Causa | Remediação |
 |---|---|---|
 | `E0420` | nome não definido em runtime | declara-o antes de usar |
+| `E0526` | o programa não tem `fn main` | acrescenta `fn main() { … }`, ou escreve o ficheiro em modo script (instruções no topo) |
 | `E0426` | módulo desconhecido, ou atribuição a nome não declarado | usa `let`; confirma o nome do módulo |
 | `E0427` | import circular de um módulo | quebra o ciclo de imports |
 | `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |
@@ -311,6 +311,9 @@ Structs, mapas, métodos e módulos:
 | `E0555` | o valor devolvido não corresponde ao tipo de retorno anotado | corrige o `return`, ou a anotação |
 | `E0556` | literal de `struct` ou atribuição `p.x = …` não corresponde à declaração (campo desconhecido, em falta ou de tipo errado) | usa os campos e tipos declarados |
 | `E0557` | membro `_`-prefixado de um módulo é privado (não exportado) | expõe uma função pública no módulo |
+| `E0559` | limite de alocação excedido: `repeat` acima de 1 GiB, ou um intervalo grande demais | produz os dados por partes, ou percorre o intervalo sem o guardar numa lista |
+| `E0566` | o valor não corresponde ao tipo anotado em `let x: T = …` (verificado em runtime quando a análise estática não o sabe) | corrige o valor ou a anotação |
+| `E0616` | a função é grande demais (mais de 65 535 instruções, constantes ou registos) | parte-a em funções mais pequenas |
 
 Funções nativas, I/O e formatos:
 
@@ -333,6 +336,7 @@ Funções nativas, I/O e formatos:
 | `E0615` | uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada | confirma o nome; para uma biblioteca fora das pastas do sistema usa o caminho, com `/` |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
+| `E0588` | regex: o orçamento de passos esgotou-se (um padrão que volta a percorrer o texto vezes sem conta) | simplifica o padrão, ou aplica-o a textos mais curtos |
 
 Treino/tensores:
 
@@ -340,6 +344,7 @@ Treino/tensores:
 |---|---|---|
 | `E0549` | *loss* não-finita (NaN/Inf): o treino divergiu | baixa o learning rate / normaliza dados |
 | `E0562` | shape mismatch de tensor/frame | confere as dimensões |
+| `E0589` | erro da GPU: falta de memória, falha do kernel ou do driver, ou dispositivo inutilizável depois de um erro fatal | reduz o tamanho do lote ou do modelo; depois de um erro fatal, reinicia o programa |
 
 Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 
@@ -347,7 +352,9 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 |---|---|---|
 | `E0570` | uma op de concorrência precisa de um programa a correr; também dentro de um handler de `http.serve` com `opts.workers`, que corre isolado fora do escalonador | usa `ayize run` (não o REPL); num handler com `workers`, partilha estado por uma `queue` em vez de canais |
 | `E0571` | valor não atravessa um canal (não transferível) | envia só dados (não closures/structs) |
+| `E0558` | a função dada a `parallel.go`/`parallel.map` altera uma variável capturada; a mudança perdia-se, porque corre sobre uma cópia | devolve o resultado, ou envia-o por uma `queue` |
 | `E0572` | envio num canal já fechado | não envies depois de `close` |
+| `E0565` | `close` chamado duas vezes no mesmo canal | fecha-o num só sítio: quem envia |
 | `E0573` | esperava-se um canal | passa um canal |
 | `E0574` | capacidade de canal inválida | usa uma capacidade ≥ 0 |
 | `E0575` | o `spawn` falhou: função desconhecida, ou o SO recusou a thread da tarefa (tecto de threads por processo; falta de memória virtual para a stack, também no modo `AYIZE_SCHED=green`; em Linux, o limite de mapeamentos `vm.max_map_count`) | confirma o nome da função; com muitas tarefas, corre com `AYIZE_SCHED=green` (sem tecto de threads) ou mantém menos vivas ao mesmo tempo (ex.: um pool fixo de workers a ler de um canal); se a mensagem nomear o `vm.max_map_count`, sobe-o com `sudo sysctl -w vm.max_map_count=262144` |
@@ -357,8 +364,11 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | `E0579` | aridade errada num construtor de enum. Quando a variante é conhecida, o `ayize check` já o dá antes de correr (AEP-0039 F3) | usa o nº certo de campos |
 | `E0580` | `return`/`break`/`continue` num ramo de `if`/`match` usado como expressão | usa `if`/`match` como statement |
 | `E0582` | `recv_ok` espera um canal | passa um canal |
+| `E0583` | uma ou mais tarefas `spawn` falharam (erro não tratado ou pânico interno) | corrige o erro da tarefa, que vem na mensagem, ou contém-no com `task.guard` |
 | `E0584` | `ayize test --leaks`: o teste passou mas deixou contentores em ciclos (inalcançáveis; só o colector os liberta) | parte o ciclo (p.ex. `n.next = nil` no fim) ou guarda a closure fora do escopo que ela captura |
 | `E0585` | o programa passou o limite de memória de `AYIZE_MEMLIMIT` | processa os dados por lotes (`data.scan_*`) em vez de os carregar inteiros, ou sobe o limite |
+| `E0586` | a tarefa foi cancelada (`t.cancel()`, ou o seu `task.scope` parou) | se era esperado, trata o cancelamento em quem espera pela tarefa |
+| `E0587` | o prazo do `task.scope` passou | aumenta o prazo, ou divide o trabalho |
 
 ## Avisos
 

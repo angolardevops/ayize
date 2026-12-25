@@ -1,0 +1,370 @@
+<!-- Páginas traduzidas. <pre data-n="k"> é o k-ésimo bloco de código da página portuguesa (ver src/doc_i18n.rs). -->
+<section class="page" id="home" data-src="976492e433f3dc80">
+<div class="hero">
+<p class="eyebrow">Programming language · a single binary · no dependencies</p>
+<h1>One language. <span>With AI in its grammar.</span></h1>
+<p class="lead">Ayize is a general-purpose language, easy to read and with clear errors. Training a model or asking it for an answer are expressions, like adding two numbers.</p>
+<div class="install"><code>curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/angolardevops/ayize-releases/main/install.sh | sh</code></div>
+<p class="small">Installs the <code>ayize</code> command. For GPU and other options, see <a href="#install">installation</a>.</p>
+<div class="cta"><a class="btn pri" href="#aprender">Learn from scratch →</a><a class="btn" href="#vir-de">I already program</a></div>
+</div>
+
+<div class="band">
+<p class="eyebrow">Why Ayize</p>
+<h2>Small, predictable, with AI included</h2>
+<div class="cards">
+  <a class="card" href="#ai-native"><b>AI in the language</b><code>train</code>, <code>infer</code>, <code>finetune</code> and <code>embed</code> are words of the grammar. Gradients are checked by tests.</a>
+  <a class="card" href="#errors"><b>Errors as values</b>There are no exceptions. A function that can fail returns a <code>Result</code>, and <code>?</code> hands the error to its caller.</a>
+  <a class="card" href="#conc"><b>Concurrency without surprises</b>Tasks and channels in the style of Go. By default, the order of execution is always the same.</a>
+</div>
+</div>
+
+<div class="band">
+<p class="eyebrow">In three steps</p>
+<h2>Train a classifier</h2>
+<p class="lead">Four examples, a two-block transformer and one prediction. It runs on the CPU.</p>
+<ol class="steps">
+<li><b>Install</b>
+<p>One command, no compiler.</p>
+<pre data-n="1"></pre></li>
+<li><b>Write the program</b>
+<p>The class of each example is its first number.</p>
+<pre data-n="2"></pre></li>
+<li><b>Run it</b>
+<p>With the same seed, the result is the same on every run.</p>
+<pre data-n="3"></pre></li>
+</ol>
+</div>
+
+<div class="band">
+<p class="eyebrow">How it is organised</p>
+<h2>What do you need now?</h2>
+<div class="cards">
+  <a class="card" href="#fundamentos"><b>I want to understand the concepts</b>What a type, a race or a gradient is, and the reason behind each decision in the language.</a>
+  <a class="card" href="#aprender"><b>I want to learn</b>Twelve lessons with exercises and solutions, starting from the first sum. No programming experience needed.</a>
+  <a class="card" href="#vir-de"><b>I already program</b>What changes if you come from Python, JavaScript or Go.</a>
+  <a class="card" href="#r-ficheiros"><b>I have a task</b>Recipes ready to adapt: files, CSV, JSON, SQL, deadlines and parallelism.</a>
+  <a class="card" href="#vars"><b>I want every detail</b>The guide explains each part of the language, with its edge cases.</a>
+  <a class="card" href="#stdlib"><b>I am looking for a function</b>Every library module, with signatures and examples.</a>
+  <a class="card" href="#gramatica"><b>I need the exact rule</b>The grammar, evaluation and error codes.</a>
+  <a class="card" href="#erros-explicados"><b>I have an error</b>The most common errors, explained with the real message and the fix.</a>
+  <a class="card" href="#llm"><b>I want to train models</b>From a classifier to a small language model, in a single program.</a>
+</div>
+</div>
+</section>
+
+<section class="page" id="intro" data-src="0796a97a8a2a0c51">
+<p class="eyebrow">Getting started</p>
+<h1>What Ayize is</h1>
+<p class="lead"><strong>Ayize</strong> is a general-purpose programming language designed for the age of language models. Programs live in <code>.az</code> files and run with a single command: <code>ayize run</code>. The syntax is deliberately simple and readable, for people <em>and</em> for LLMs.</p>
+<p>The central idea is to treat AI as a <strong>first-class concept of the language</strong>. SQL made database operations constructs of a language (<code>SELECT</code>, <code>INSERT</code>, <code>UPDATE</code>) rather than calls to a library. In the same way, Ayize has <code>train</code>, <code>finetune</code>, <code>infer</code> and <code>embed</code> as <em>expressions of its own grammar</em>.</p>
+<p>What it focuses on:</p>
+<ul><li><strong>AI in the language</strong>: <code>train</code>, <code>infer</code>, <code>embed</code> and <code>finetune</code> are constructs of the grammar, not APIs added on top.</li><li><strong>AI in the standard library</strong>: tensors, reverse-mode autograd, a transformer, optimisers, tokenizers and GPU training, validated by <em>gradient checking</em>.</li><li><strong>Errors as values</strong>: there are no exceptions; a function that can fail returns a <code>Result</code>. <code>nil</code> does exist, and is what <code>pop()</code> gives on an empty list.</li><li><strong>Determinism</strong>: explicit seeds, maps that keep insertion order, checked integer arithmetic.</li><li><strong>Gradual typing</strong>: you annotate types when you want more guarantees; the rest runs as dynamic code.</li><li><strong>Portable</strong>: a single binary, with no external dependencies to install.</li></ul>
+<h2 id="intro-comparacao-com-python-go-e-rust">Compared with Python, Go and Rust</h2>
+<p>Every language has its place. The table shows where they differ, and is not a ranking:</p>
+<table>
+  <tr><th> </th><th>Python</th><th>Go</th><th>Rust</th><th>Ayize</th></tr>
+  <tr><td>Reading/learning curve</td><td>very gentle</td><td>gentle</td><td>demanding</td><td>gentle</td></tr>
+  <tr><td>Error model</td><td>exceptions</td><td>values (<code>err</code>)</td><td><code>Result</code> + <code>?</code></td><td><code>Result</code> + <code>?</code></td></tr>
+  <tr><td>Typing</td><td>dynamic</td><td>static</td><td>strong static</td><td>gradual</td></tr>
+  <tr><td>AI in the language</td><td>no (libraries)</td><td>no</td><td>no (crates)</td><td><strong>yes</strong> (<code>train</code>/<code>infer</code>)</td></tr>
+  <tr><td>GPU training</td><td>libraries</td><td>—</td><td>crates</td><td>included</td></tr>
+  <tr><td>Distribution</td><td>interpreter + packages</td><td>single binary</td><td>single binary</td><td>single binary</td></tr>
+</table>
+</section>
+
+<section class="page" id="install" data-src="730300be63bb601c">
+<p class="eyebrow">Getting started</p>
+<h1>Installation</h1>
+<p class="lead">Install the prebuilt binary with one line. You need no compiler and nothing else:</p>
+<pre data-n="1"></pre>
+<p>For GPU-accelerated training, set <code>AYIZE_GPU</code> when installing:</p>
+<pre data-n="2"></pre>
+</section>
+
+<section class="page" id="first" data-src="65177d3248db5233">
+<p class="eyebrow">Getting started</p>
+<h1>First program</h1>
+<p class="lead">Write a file, run it with one command, and create a project when it grows.</p>
+<p>The classic form: execution starts at <code>fn main()</code>. <code>print</code> is always available (it is a <em>builtin</em>, with no <code>import</code>). Create <code>hello.az</code>:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>In the examples of this documentation, <code>// =&gt; value</code> shows what the line prints:</p>
+<pre data-n="3"></pre>
+<p>Since v0.2.0, however, <code>fn main()</code> is <strong>optional</strong>. Any <code>.az</code> file with loose statements runs as a script (see <a href="#script-mode">Script mode</a>):</p>
+<pre data-n="4"></pre>
+<h2 id="first-criar-um-projecto">Creating a project</h2>
+<p><code>ayize new</code> generates the minimal structure of a project. Enter the folder and run it with <code>ayize run</code> (with no argument, it uses the <em>entry</em> of the manifest):</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
+<p>The <code>edition</code> field chooses the language rules for the project. A breaking change only arrives in a new edition, so a project keeps the behaviour it had until you change this field (<code>docs/COMPATIBILITY.md</code>). Without the field, the oldest supported edition applies; for a loose file, the newest; with <code>--edition</code> you choose by hand (<code>ayize run --edition 2026 main.az</code>). An unknown edition is an error. Today only <code>2026</code> exists.</p>
+<p><strong>Workspaces do not exist yet.</strong> A <code>[workspace]</code> section in <code>Ayize.toml</code> gives the warning <a href="#W0023"><code>W0023</code></a> and does nothing (it used to be ignored silently). In the next release it becomes an error, until the feature exists.</p>
+</section>
+
+<section class="page" id="repl" data-src="5fdccb94e545dfa3">
+<p class="eyebrow">Getting started</p>
+<h1>Interactive REPL</h1>
+<p class="lead">You write a line, it runs, the value appears. State is kept from line to line.</p>
+<p>The <code>ayize repl</code> command opens a <em>read-eval-print loop</em>: you write a line, it runs, the value appears. State <strong>persists</strong> between lines (variables, functions, types, <code>import</code>), and an error <strong>does not end</strong> the session.</p>
+<pre data-n="1"></pre>
+<p>Incomplete lines (with an open <code>{</code>, <code>(</code> or <code>[</code>) continue on the next line. <code>:help</code> shows the help; <code>:quit</code> (or <kbd>Ctrl-D</kbd>) leaves.</p>
+</section>
+
+<section class="page" id="script-mode" data-src="5739d09ce5ff8c9d">
+<p class="eyebrow">Getting started</p>
+<h1>Script mode</h1>
+<p class="lead">A file with loose statements runs as it is, without <code>fn main()</code>.</p>
+<p>Since v0.2.0, <code>fn main()</code> is <strong>optional</strong>. Any <code>.az</code> file with loose statements at the top level works directly, as in Python. The parser gathers the top-level statements and wraps them in a synthetic <code>main</code> (if the file already has a <code>fn main()</code>, nothing is wrapped).</p>
+<h2 id="script-mode-como-python">Like Python</h2>
+<pre data-n="1"></pre>
+<p>Top-level declarations (<code>import</code>, <code>type</code>, <code>contract</code>, <code>enum</code>, <code>fn</code>) are still declarations; everything else goes into the synthetic <code>main</code>, in order of appearance. A script can freely mix declarations and loose statements:</p>
+<pre data-n="2"></pre>
+<h2 id="script-mode-com-main">Script or <code>main</code>, not both</h2>
+<p>If the file has a <code>fn main()</code>, only that runs. Statements outside it are ignored, and the warning <a href="#W0029"><code>W0029</code></a> points at the first one:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>Move them into <code>main</code>, or remove <code>fn main()</code> and the file runs as a script. You also do not need to call <code>main()</code> at the end, as in Python: it runs by itself.</p>
+<h2 id="script-mode-formatar-sem-perdas">Formatting without losses</h2>
+<p><code>ayize fmt</code> prints the code in canonical form <strong>without deleting anything</strong> (v0.4).</p>
+<ul><li><strong>Comments</strong> (<code>//</code>, <code>///</code> and <code>/* */</code>) are neither lost nor duplicated, and stay <strong>in their scope</strong>. A comment on the last line of a block stays <em>inside</em> the block, <code>} // ...</code> stays attached to that closing brace, and a comment between the arms of a <code>match</code> stays at the level of the arm.</li><li><strong>Blank lines</strong> between the statements of a block also stay. Several in a row collapse into one, and there is never one right after <code>{</code> or before <code>}</code>, as in <code>gofmt</code>.</li><li>The <strong>source order</strong> of top-level declarations is kept, and a script stays a script.</li><li>The operators <code>+=</code>, <code>-=</code>, <code>*=</code> and <code>in</code> are printed as they were written.</li></ul>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p class="note">Three invariants guarantee it (property tests over the whole conformance corpus): <code>parse(fmt(x)) ≡ parse(x)</code>, <code>fmt(fmt(x)) == fmt(x)</code> (idempotence), and every comment of <code>x</code> appears in <code>fmt(x)</code> <strong>with the same scope</strong> (multiset equality by block depth, not only globally). The explicit form with <code>fn main()</code> is still valid; script mode is surface sugar.</p>
+</section>
+
+<section class="page" id="vir-de" data-src="fb15eb9a04449974">
+<p class="eyebrow">Getting started</p>
+<h1>If you already program in another language</h1>
+<p class="lead">What is the same, what changes and the most likely surprises, in five minutes.</p>
+<h2 id="vir-de-o-mesmo-com-outro-nome">The same thing, under another name</h2>
+<table><tr><th>You want</th><th>Python</th><th>JavaScript</th><th>Go</th><th>Ayize</th></tr>
+<tr><td>a variable that changes</td><td><code>x = 1</code></td><td><code>let x = 1</code></td><td><code>x := 1</code></td><td><code>let mut x = 1</code></td></tr>
+<tr><td>a variable that does not</td><td>—</td><td><code>const x = 1</code></td><td>—</td><td><code>let x = 1</code></td></tr>
+<tr><td>a short function</td><td><code>lambda x: x*2</code></td><td><code>x =&gt; x*2</code></td><td><code>func(x int) int {…}</code></td><td><code>fn(x) =&gt; x * 2</code></td></tr>
+<tr><td>text with values</td><td><code>f"{n}"</code></td><td><code>&#96;${n}&#96;</code></td><td><code>fmt.Sprintf</code></td><td><code>"${n}"</code></td></tr>
+<tr><td>loop over pairs</td><td><code>for k, v in m.items()</code></td><td><code>Object.entries(m)</code></td><td><code>for k, v := range m</code></td><td><code>for (k, v) in m</code></td></tr>
+<tr><td>a default value</td><td><code>m.get(k, 0)</code></td><td><code>m[k] ?? 0</code></td><td><code>v, ok := m[k]</code></td><td><code>m.get(k, 0)</code></td></tr>
+<tr><td>what failed</td><td><code>try/except</code></td><td><code>try/catch</code></td><td><code>if err != nil</code></td><td><code>?</code> or <code>match</code></td></tr>
+<tr><td>nothing</td><td><code>None</code></td><td><code>null</code>, <code>undefined</code></td><td><code>nil</code></td><td><code>nil</code></td></tr>
+<tr><td>start a task</td><td><code>create_task(f())</code></td><td><code>f()</code> with <code>await</code></td><td><code>go f()</code></td><td><code>spawn f()</code></td></tr>
+<tr><td>data with fields</td><td><code>@dataclass</code></td><td><code>class</code></td><td><code>struct</code></td><td><code>struct</code> and <code>impl</code></td></tr>
+</table>
+<h2 id="vir-de-surpresas-provaveis">Likely surprises</h2>
+<h3 id="vd-divisao">Dividing integers gives an integer</h3>
+<p>As in Go and Rust, and unlike Python and JavaScript. The remainder has the sign of the first number:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<h3 id="vd-bool">Only <code>true</code> and <code>false</code> are conditions</h3>
+<p>A zero, an empty text or an empty list do not count as false. Write <code>xs.len() &gt; 0</code>.</p>
+<h3 id="vd-uso">A variable you do not use is an error</h3>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>As in Go. Start the name with <code>_</code> to say it is on purpose.</p>
+<h3 id="vd-soma">Adding text and numbers is an error</h3>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>Use <code>"total: ${5}"</code>.</p>
+<h3 id="vd-partilha">Lists, maps and structs are shared</h3>
+<p>As in Python and JavaScript: assigning or passing to a function does not copy.</p>
+<h3 id="vd-return"><code>return</code> reads the next line</h3>
+<p>The end of the line does not end a statement. A <code>return</code> without a value returns whatever comes next, if it fits:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>To leave a function halfway without a value, write <code>return nil</code>. For the same reason, a line that starts with <code>(</code> or <code>[</code> continues the previous one.</p>
+<h2 id="vir-de-o-que-nao-existe">What does not exist</h2>
+<ul><li><strong>Exceptions.</strong> An error is a value (<code>Result</code>). A defect in the program, such as an index outside the list, ends it with a message.</li><li><strong>Classes and inheritance.</strong> There are <code>struct</code>, <code>impl</code> and <a href="#structs"><code>contract</code></a>, which describes what a type can do.</li><li><strong>Parameters with default values</strong> and a variable number of arguments in your own functions.</li><li><strong><code>async</code> and <code>await</code>.</strong> Any function can run in a task, without being marked.</li></ul>
+<h2 id="vir-de-a-seguir">Next</h2>
+<p>Do <a href="#a-erros">lesson 9</a>, on errors, and <a href="#a-tarefas">lesson 10</a>, on tasks. They are where Ayize differs most from Python and JavaScript. Then the <a href="#vars">guide</a> covers each topic in depth.</p>
+</section>
+
+<section class="page" id="m-lista" data-src="76093ba9e0db19ea">
+<p class="eyebrow">Library · built-in types</p>
+<h1>List methods</h1>
+<p class="lead">A list is a contiguous block of values: reaching a position is immediate, making room in the middle means moving the rest.</p>
+<p class="see"><a href="#f-coleccoes">The concept behind it</a> <a href="#a-listas">Learn step by step: lesson 5</a> <a href="#iter">Lazy sequences</a></p>
+<p>There are two groups, and the difference matters because a list can have several names. Methods that <strong>change</strong> the list change it for everyone who shares it, and return <code>nil</code> or the element taken out. All the others return a new value and leave the original as it was.</p>
+<p>In the cost column, <em>n</em> is the size of the value and O(1) means it does not depend on it. These costs are read from the implementation, not measured. A method with too many arguments is refused with <code>E0581</code>; one that does not exist gives <code>E0542</code>.</p>
+<h2 id="m-lista-alterar">Changing the list</h2>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-lista-push"><td><code>push(v)</code></td><td><code>nil</code></td><td>amortised O(1)</td><td>adds at the end</td></tr>
+  <tr id="m-lista-pop"><td><code>pop()</code></td><td>element or <code>nil</code></td><td>O(1)</td><td>takes out the last one; on an empty list gives <code>nil</code></td></tr>
+  <tr id="m-lista-insert"><td><code>insert(i, v)</code></td><td><code>nil</code></td><td>O(n)</td><td>moves the following ones; <code>i</code> goes from 0 to <code>len()</code>, outside that it is <code>E0546</code></td></tr>
+  <tr id="m-lista-remove_at"><td><code>remove_at(i)</code></td><td>element</td><td>O(n)</td><td>takes out position <code>i</code>; does not accept negative indices</td></tr>
+  <tr id="m-lista-extend"><td><code>extend(ys)</code></td><td><code>nil</code></td><td>O(m)</td><td>adds the <em>m</em> elements of another list</td></tr>
+  <tr id="m-lista-clear"><td><code>clear()</code></td><td><code>nil</code></td><td>O(n)</td><td>empties it</td></tr>
+</table>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<h2 id="m-lista-consultar">Asking</h2>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-lista-len"><td><code>len()</code></td><td><code>int</code></td><td>O(1)</td><td>number of elements</td></tr>
+  <tr id="m-lista-is_empty"><td><code>is_empty()</code></td><td><code>bool</code></td><td>O(1)</td><td><code>true</code> if it has no elements</td></tr>
+  <tr id="m-lista-first"><td><code>first()</code></td><td>element or <code>nil</code></td><td>O(1)</td><td>the first</td></tr>
+  <tr id="m-lista-last"><td><code>last()</code></td><td>element or <code>nil</code></td><td>O(1)</td><td>the last</td></tr>
+  <tr id="m-lista-get"><td><code>get(i, default?)</code></td><td>element</td><td>O(1)</td><td>out of bounds gives <code>nil</code>, or <code>default</code>; negative indices count from the end. <code>xs[i]</code> gives an error</td></tr>
+  <tr id="m-lista-contains"><td><code>contains(v)</code></td><td><code>bool</code></td><td>O(n)</td><td>compares with <code>==</code>; the same as <code>v in xs</code></td></tr>
+  <tr id="m-lista-index_of"><td><code>index_of(v)</code></td><td><code>int</code></td><td>O(n)</td><td>first position, or <code>-1</code></td></tr>
+  <tr id="m-lista-count"><td><code>count(v)</code></td><td><code>int</code></td><td>O(n)</td><td>how many times it appears</td></tr>
+  <tr id="m-lista-find"><td><code>find(f)</code></td><td>element or <code>nil</code></td><td>O(n)</td><td>the first for which <code>f</code> gives <code>true</code>; stops there</td></tr>
+  <tr id="m-lista-position"><td><code>position(f)</code></td><td><code>int</code></td><td>O(n)</td><td>like <code>find</code>, but returns the position, or <code>-1</code></td></tr>
+  <tr id="m-lista-any"><td><code>any(f?)</code></td><td><code>bool</code></td><td>O(n)</td><td>at least one passes; stops at the first. Without <code>f</code>, it looks for <code>true</code> in the list itself</td></tr>
+  <tr id="m-lista-all"><td><code>all(f?)</code></td><td><code>bool</code></td><td>O(n)</td><td>all pass; on an empty list it is <code>true</code></td></tr>
+</table>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="m-lista-transformar">Transforming</h2>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-lista-map"><td><code>map(f)</code></td><td>list</td><td>O(n)</td><td>applies <code>f</code> to each element</td></tr>
+  <tr id="m-lista-filter"><td><code>filter(f)</code></td><td>list</td><td>O(n)</td><td>keeps those that give <code>true</code>; <code>f</code> must return a boolean</td></tr>
+  <tr id="m-lista-reduce"><td><code>reduce(f, init)</code></td><td>value</td><td>O(n)</td><td>accumulates from left to right: <code>acc = f(acc, x)</code>; <code>init</code> is required</td></tr>
+  <tr id="m-lista-flat_map"><td><code>flat_map(f)</code></td><td>list</td><td>O(n)</td><td><code>map</code> followed by <code>flatten</code></td></tr>
+  <tr id="m-lista-flatten"><td><code>flatten()</code></td><td>list</td><td>O(n)</td><td>undoes <strong>one</strong> level of lists</td></tr>
+  <tr id="m-lista-zip"><td><code>zip(ys)</code></td><td>list of pairs</td><td>O(n)</td><td>joins by position and stops at the shorter one</td></tr>
+  <tr id="m-lista-enumerate"><td><code>enumerate()</code></td><td>list of pairs</td><td>O(n)</td><td>pairs <code>(position, element)</code></td></tr>
+  <tr id="m-lista-unique"><td><code>unique()</code></td><td>list</td><td>O(n²)</td><td>drops repeats and keeps the order. For large lists, use a <a href="#m-conjunto">set</a></td></tr>
+  <tr id="m-lista-reverse"><td><code>reverse()</code></td><td>list</td><td>O(n)</td><td>from end to start</td></tr>
+  <tr id="m-lista-take"><td><code>take(n)</code></td><td>list</td><td>O(n)</td><td>the first <code>n</code>, or all if there are fewer</td></tr>
+  <tr id="m-lista-drop"><td><code>drop(n)</code></td><td>list</td><td>O(n)</td><td>without the first <code>n</code></td></tr>
+  <tr id="m-lista-slice"><td><code>slice(a, b)</code></td><td>list</td><td>O(b − a)</td><td>from <code>a</code> up to but not including <code>b</code>; anything past the end is cut; <code>a &gt; b</code> is an error</td></tr>
+  <tr id="m-lista-join"><td><code>join(sep)</code></td><td><code>string</code></td><td>O(n)</td><td>joins a list of strings; any other type is <code>E0546</code></td></tr>
+</table>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<h2 id="m-lista-ordenar">Sorting and aggregating</h2>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-lista-sort"><td><code>sort()</code></td><td>list</td><td>O(n log n)</td><td>ascending and stable; only numbers, only strings or only <code>bytes</code>; <code>NaN</code> goes last</td></tr>
+  <tr id="m-lista-sort_desc"><td><code>sort_desc()</code></td><td>list</td><td>O(n log n)</td><td>descending</td></tr>
+  <tr id="m-lista-sort_by"><td><code>sort_by(f)</code></td><td>list</td><td>O(n log n)</td><td>sorts by the key <code>f(x)</code>, called once per element</td></tr>
+  <tr id="m-lista-sum"><td><code>sum()</code></td><td>number</td><td>O(n)</td><td><code>int</code> if all are; an empty list gives <code>0</code>; overflow is <code>E0521</code></td></tr>
+  <tr id="m-lista-min"><td><code>min()</code></td><td>number or <code>nil</code></td><td>O(n)</td><td>an empty list gives <code>nil</code></td></tr>
+  <tr id="m-lista-max"><td><code>max()</code></td><td>number or <code>nil</code></td><td>O(n)</td><td>an empty list gives <code>nil</code></td></tr>
+  <tr id="m-lista-mean"><td><code>mean()</code></td><td><code>float</code> or <code>nil</code></td><td>O(n)</td><td>the average; an empty list gives <code>nil</code></td></tr>
+</table>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<div class="note warn"><p><strong>Mixed types.</strong> <code>sort</code> refuses a list with numbers and strings. <code>sort_desc</code> and <code>sort_by</code> do not yet: they return a meaningless order and give no warning. Make sure the values, or the keys, all have the same type.</p></div>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<h2 id="m-lista-escolher">When not to use one</h2>
+<ul><li>To ask many times "have I seen this?", a <a href="#m-conjunto">set</a> answers in O(1); <code>contains</code> walks the list.</li><li>To take from the front, <a href="#deque"><code>deque</code></a> avoids moving everything each time.</li><li>To chain steps over a lot of data without creating lists in between, use <a href="#iter"><code>iter</code></a>.</li><li>For arithmetic over many numbers, use a tensor from <a href="#linalg"><code>linalg</code></a>.</li></ul>
+</section>
+
+<section class="page" id="m-string" data-src="f3bc5f52d2cf5506">
+<p class="eyebrow">Library · built-in types</p>
+<h1>String methods</h1>
+<p class="lead">A string is Unicode text stored as UTF-8 and never changes: each method returns a new one.</p>
+<p class="see"><a href="#f-dados">The concept behind it</a> <a href="#strings">Strings and interpolation</a> <a href="#text">Text functions</a></p>
+<p>Positions count <strong>characters</strong>, not bytes. In UTF-8 a character takes 1 to 4 bytes, so <code>"é".len()</code> is 1 and <code>"é".to_bytes().len()</code> is 2. What looks like one letter can be more than one Unicode character (a letter and a separate accent); to compare text from different sources, normalise it first with <a href="#text"><code>text.nfc</code></a>.</p>
+<p>In the cost column, <em>n</em> is the size of the value and O(1) means it does not depend on it. These costs are read from the implementation, not measured. A method with too many arguments is refused with <code>E0581</code>; one that does not exist gives <code>E0542</code>.</p>
+<h2 id="m-string-procurar">Searching</h2>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-string-len"><td><code>len()</code></td><td><code>int</code></td><td>O(n)</td><td>number of characters</td></tr>
+  <tr id="m-string-is_empty"><td><code>is_empty()</code></td><td><code>bool</code></td><td>O(1)</td><td><code>true</code> for <code>""</code></td></tr>
+  <tr id="m-string-contains"><td><code>contains(s)</code></td><td><code>bool</code></td><td>O(n)</td><td>the same as <code>s in text</code></td></tr>
+  <tr id="m-string-starts_with"><td><code>starts_with(s)</code></td><td><code>bool</code></td><td>O(m)</td><td>starts with <code>s</code>, of size <em>m</em></td></tr>
+  <tr id="m-string-ends_with"><td><code>ends_with(s)</code></td><td><code>bool</code></td><td>O(m)</td><td>ends with <code>s</code></td></tr>
+  <tr id="m-string-index_of"><td><code>index_of(s)</code></td><td><code>int</code></td><td>O(n)</td><td>position of the first occurrence, or <code>-1</code></td></tr>
+  <tr id="m-string-rfind"><td><code>rfind(s)</code></td><td><code>int</code></td><td>O(n)</td><td>position of the last occurrence, or <code>-1</code></td></tr>
+  <tr id="m-string-count"><td><code>count(s)</code></td><td><code>int</code></td><td>O(n)</td><td>occurrences without overlap; <code>""</code> gives <code>0</code></td></tr>
+</table>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<h2 id="m-string-transformar">Transforming</h2>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-string-upper"><td><code>upper()</code></td><td><code>string</code></td><td>O(n)</td><td>upper case, following the Unicode rules</td></tr>
+  <tr id="m-string-lower"><td><code>lower()</code></td><td><code>string</code></td><td>O(n)</td><td>lower case</td></tr>
+  <tr id="m-string-capitalize"><td><code>capitalize()</code></td><td><code>string</code></td><td>O(n)</td><td>first letter in upper case and the <strong>rest in lower case</strong></td></tr>
+  <tr id="m-string-trim"><td><code>trim()</code></td><td><code>string</code></td><td>O(n)</td><td>removes white space from both ends</td></tr>
+  <tr id="m-string-trim_start"><td><code>trim_start()</code></td><td><code>string</code></td><td>O(n)</td><td>only from the start</td></tr>
+  <tr id="m-string-trim_end"><td><code>trim_end()</code></td><td><code>string</code></td><td>O(n)</td><td>only from the end</td></tr>
+  <tr id="m-string-replace"><td><code>replace(old, new)</code></td><td><code>string</code></td><td>O(n)</td><td>replaces <strong>every</strong> occurrence</td></tr>
+  <tr id="m-string-repeat"><td><code>repeat(n)</code></td><td><code>string</code></td><td>O(n · size)</td><td>above 1 GiB it is <code>E0559</code></td></tr>
+  <tr id="m-string-reverse"><td><code>reverse()</code></td><td><code>string</code></td><td>O(n)</td><td>reverses the characters</td></tr>
+  <tr id="m-string-pad_start"><td><code>pad_start(width, ch?)</code></td><td><code>string</code></td><td>O(width)</td><td>fills on the left up to <code>width</code> characters; without <code>ch</code>, with spaces; never cuts</td></tr>
+  <tr id="m-string-pad_end"><td><code>pad_end(width, ch?)</code></td><td><code>string</code></td><td>O(width)</td><td>fills on the right</td></tr>
+  <tr id="m-string-slice"><td><code>slice(a, b)</code></td><td><code>string</code></td><td>O(n)</td><td>from <code>a</code> up to but not including <code>b</code>; does not accept negatives</td></tr>
+</table>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="m-string-partir">Splitting and converting</h2>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-string-split"><td><code>split(sep)</code></td><td>list</td><td>O(n)</td><td>keeps empty pieces; <code>""</code> separates the characters</td></tr>
+  <tr id="m-string-lines"><td><code>lines()</code></td><td>list</td><td>O(n)</td><td>lines without the line ending</td></tr>
+  <tr id="m-string-chars"><td><code>chars()</code></td><td>list</td><td>O(n)</td><td>one string per character</td></tr>
+  <tr id="m-string-to_int"><td><code>to_int()</code></td><td><code>Result</code></td><td>O(n)</td><td>ignores spaces at the ends; text that is not an integer gives <code>Err</code></td></tr>
+  <tr id="m-string-to_float"><td><code>to_float()</code></td><td><code>Result</code></td><td>O(n)</td><td>the same, for decimals</td></tr>
+  <tr id="m-string-to_bytes"><td><code>to_bytes()</code></td><td><code>bytes</code></td><td>O(n)</td><td>the UTF-8 bytes, compact</td></tr>
+  <tr id="m-string-bytes"><td><code>bytes()</code></td><td>list of <code>int</code></td><td>O(n)</td><td>the same bytes in a list; for a lot of data, prefer <code>to_bytes</code></td></tr>
+</table>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<h2 id="m-string-escolher">When not to use one</h2>
+<ul><li>To join many pieces in a loop, keep them in a list and use <a href="#m-lista-join"><code>join</code></a> at the end: <code>+</code> copies the whole text on every pass.</li><li>For patterns ("a number followed by a hyphen"), use <a href="#regex"><code>regex</code></a>.</li><li>For data that is not text, use <a href="#bytes"><code>bytes</code></a>.</li></ul>
+</section>
+
+<section class="page" id="m-mapa" data-src="9d2023f36ae8716a">
+<p class="eyebrow">Library · built-in types</p>
+<h1>Map methods</h1>
+<p class="lead">A map is a <em>hash table</em>: it finds the value by its key without walking through the others.</p>
+<p class="see"><a href="#f-coleccoes">The concept behind it</a> <a href="#a-mapas">Learn step by step: lesson 6</a> <a href="#collections">Counting and grouping</a></p>
+<p>The key is turned into a number that says where to look, so access time does not grow, on average, with the size of the map. Keys are always strings. Ayize also keeps insertion order: walking the same map always gives the same sequence. The price of that order is in <code>remove</code>, which has to close the gap the key left.</p>
+<p>In the cost column, <em>n</em> is the size of the value and O(1) means it does not depend on it. These costs are read from the implementation, not measured. A method with too many arguments is refused with <code>E0581</code>; one that does not exist gives <code>E0542</code>.</p>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-mapa-len"><td><code>len()</code></td><td><code>int</code></td><td>O(1)</td><td>number of keys</td></tr>
+  <tr id="m-mapa-is_empty"><td><code>is_empty()</code></td><td><code>bool</code></td><td>O(1)</td><td><code>true</code> if it has no keys</td></tr>
+  <tr id="m-mapa-get"><td><code>get(key, default?)</code></td><td>value</td><td>average O(1)</td><td>if the key is missing, <code>nil</code> or <code>default</code>. <code>m[key]</code> gives <code>E0553</code></td></tr>
+  <tr id="m-mapa-contains"><td><code>contains(key)</code></td><td><code>bool</code></td><td>average O(1)</td><td>the same as <code>key in m</code></td></tr>
+  <tr id="m-mapa-keys"><td><code>keys()</code></td><td>list</td><td>O(n)</td><td>the keys, in insertion order</td></tr>
+  <tr id="m-mapa-values"><td><code>values()</code></td><td>list</td><td>O(n)</td><td>the values, in the same order</td></tr>
+  <tr id="m-mapa-entries"><td><code>entries()</code></td><td>list of pairs</td><td>O(n)</td><td>pairs <code>(key, value)</code></td></tr>
+  <tr id="m-mapa-remove"><td><code>remove(key)</code></td><td>value or <code>nil</code></td><td>O(n)</td><td><strong>changes</strong> the map: takes out the key and returns its value</td></tr>
+  <tr id="m-mapa-merge"><td><code>merge(other)</code></td><td><code>nil</code></td><td>O(m)</td><td><strong>changes</strong> the map: copies the <em>m</em> entries of <code>other</code>, which win over the existing ones</td></tr>
+</table>
+<h2 id="m-mapa-exemplo">Example</h2>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<h2 id="m-mapa-erro-comum">Common mistake: using the result of merge</h2>
+<p><code>merge</code> changes the map and returns <code>nil</code>. To keep both originals intact, join them in a new map:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="m-mapa-escolher">When not to use one</h2>
+<ul><li>If the fields are always the same, a <a href="#structs">struct</a> catches a misspelt name; a map only tells you the key is missing.</li><li>If you only care whether a value exists, use a <a href="#m-conjunto">set</a>.</li><li>If the keys are 0, 1, 2…, use a <a href="#m-lista">list</a>.</li></ul>
+</section>
+
+<section class="page" id="m-conjunto" data-src="36d2a977c20d9fed">
+<p class="eyebrow">Library · built-in types</p>
+<h1>Set methods</h1>
+<p class="lead">A set keeps each value only once. It comes from set theory: membership, union, intersection and difference.</p>
+<p class="see"><a href="#f-coleccoes">The concept behind it</a> <a href="#m-lista">List methods</a> <a href="#collections">collections</a></p>
+<p>It is written <code>set{1, 2}</code>. It keeps insertion order. Numbers, strings and other simple values are found by hashing, in average O(1); lists, maps and <code>NaN</code> are compared one by one, so a set full of them is slow.</p>
+<p>In the cost column, <em>n</em> is the size of the value and O(1) means it does not depend on it. These costs are read from the implementation, not measured. A method with too many arguments is refused with <code>E0581</code>; one that does not exist gives <code>E0542</code>.</p>
+<table>
+  <tr><th>Method</th><th>Returns</th><th>Cost</th><th>Behaviour</th></tr>
+  <tr id="m-conjunto-len"><td><code>len()</code></td><td><code>int</code></td><td>O(1)</td><td>number of elements</td></tr>
+  <tr id="m-conjunto-is_empty"><td><code>is_empty()</code></td><td><code>bool</code></td><td>O(1)</td><td><code>true</code> if it has no elements</td></tr>
+  <tr id="m-conjunto-contains"><td><code>contains(v)</code></td><td><code>bool</code></td><td>average O(1)</td><td>the same as <code>v in s</code></td></tr>
+  <tr id="m-conjunto-add"><td><code>add(v)</code></td><td><code>bool</code></td><td>average O(1)</td><td><strong>changes</strong> the set; <code>false</code> if it was already there</td></tr>
+  <tr id="m-conjunto-remove"><td><code>remove(v)</code></td><td><code>bool</code></td><td>O(n)</td><td><strong>changes</strong> the set; <code>false</code> if it was not there</td></tr>
+  <tr id="m-conjunto-clear"><td><code>clear()</code></td><td><code>nil</code></td><td>O(n)</td><td><strong>changes</strong> the set: empties it</td></tr>
+  <tr id="m-conjunto-union"><td><code>union(t)</code></td><td>set</td><td>O(n + m)</td><td>new: those in either one</td></tr>
+  <tr id="m-conjunto-inter"><td><code>inter(t)</code></td><td>set</td><td>O(n + m)</td><td>new: only those in both</td></tr>
+  <tr id="m-conjunto-diff"><td><code>diff(t)</code></td><td>set</td><td>O(n + m)</td><td>new: those of <code>s</code> that are not in <code>t</code></td></tr>
+  <tr id="m-conjunto-to_list"><td><code>to_list()</code></td><td>list</td><td>O(n)</td><td>the elements, in insertion order</td></tr>
+</table>
+<h2 id="m-conjunto-exemplo">Example</h2>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<h2 id="m-conjunto-erro-comum">Common mistake: passing a list</h2>
+<p><code>union</code>, <code>inter</code> and <code>diff</code> ask for another set:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+</section>

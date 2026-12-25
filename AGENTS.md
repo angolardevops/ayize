@@ -61,7 +61,9 @@ ayize-lang/
 │       └── doc/
 │           ├── index.html  docs da linguagem (ayize serve doc): uma <section class="page"> por página
 │           ├── dev.html    internals Rust (ayize serve dev)
-│           └── doc.css, doc.js  estilo e navegação, comuns às duas ({{VERSION}} é preenchido ao servir)
+│           ├── doc.css, doc.js  estilo e navegação, comuns às duas ({{VERSION}} é preenchido ao servir)
+│           ├── search.js   pesquisa em texto integral, sem DOM (search.test.js corre com node --test)
+│           └── en/         inglês: ui.tsv (menus) e pages.html (texto das páginas; o código vem de index.html)
 ├── conformance/           *.az + *.out — fonte de verdade dos testes
 └── tools/vscode-extension/ extensão VSCode/Antigravity (VSIX)
 ```
@@ -193,6 +195,12 @@ git diff main...HEAD  # ver o diff
   bloco que não possa correr diz porquê em `data-nota="…"`. Com `data-doc="corre|avisa|falha|testa"`,
   o `<pre class="out">` seguinte é comparado com a saída real; se a mudança for de propósito,
   `AYIZE_DOC_BLESS=1` reescreve-o (revê o diff: o texto à volta pode ter de mudar).
+- Uma função, método ou código de erro novo sem documentação faz falhar `cargo test -p ayize-cli --test
+  doc_coverage`. Com `AYIZE_DOC_BLESS=1`, o mesmo teste reescreve `docs/DOC-COVERAGE.md`. A lista
+  `tests/por-documentar.txt` só encolhe: não lhe acrescentes nada.
+- Um texto novo num menu de `doc/index.html` precisa de tradução em `doc/en/ui.tsv`. Mudar uma página já traduzida
+  obriga a rever `doc/en/pages.html`: depois de a rever, esvazia o `data-src` dela e corre
+  `AYIZE_DOC_BLESS=1 cargo test -p ayize-cli doc_i18n`. O código dos exemplos escreve-se em inglês.
 - `// => valor` no fim de uma linha promete o que ela escreve, e o mesmo teste confere-o. Um comentário
   normal (`// …`) explica; não o uses para mostrar um resultado.
 - Cada página tem um papel, e só um: **Fundamentos** (o conceito e o porquê, antes do código; o
