@@ -27,7 +27,7 @@ pub const STDLIB_OBJECTS: &[&str] = &[
 
 /// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.
 pub const STDLIB_STRUCTS: &[&str] = &[
-    "CheckpointInfo", "Example", "GenerationResult", "LoRAConfig", "PackageInfo", "ServeConfig",
+    "CheckpointInfo", "Example", "FullConfig", "GenerationResult", "LoRAConfig", "PackageInfo", "ServeConfig",
     "ShellResult", "TrainResult",
 ];
 

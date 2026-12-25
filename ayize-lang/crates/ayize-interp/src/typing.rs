@@ -685,7 +685,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
                 walk_block(&a.body, out);
             }
         }
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             w(model);
             config.iter().for_each(|(_, x)| w(x));
         }

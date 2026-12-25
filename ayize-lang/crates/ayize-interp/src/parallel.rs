@@ -953,7 +953,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(e, &HashSet::new(), &mut inner);
             fa.absorb(inner, bound);
         }
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             walk_expr(model, bound, fa);
             for (_, e) in config { walk_expr(e, bound, fa); }
         }
