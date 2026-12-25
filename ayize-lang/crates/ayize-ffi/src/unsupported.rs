@@ -1,4 +1,4 @@
-//! Plataformas sem FFI (Windows, e outras arquitecturas): a mesma API, que recusa com um erro. A
+//! Alvos sem FFI (Windows, Linux musl e outras arquitecturas): a mesma API, que recusa com um erro. A
 //! forma de chamada de `unix.rs` não serve aqui; em Windows, por exemplo, um argumento ocupa a posição
 //! nos dois conjuntos de registos.
 
@@ -13,7 +13,10 @@ pub enum Raw {
 }
 
 pub fn open(name: &str, _target: &Target) -> Result<usize, Error> {
-    Err(Error::Load(format!("cannot open `{name}`: FFI is not supported on this platform yet")))
+    let why = ayize_target::host_supports(ayize_target::Feature::Ffi)
+        .err()
+        .unwrap_or_else(|| "FFI is not supported on this platform".into());
+    Err(Error::Load(format!("cannot open `{name}`: {why}")))
 }
 
 pub fn symbol(_handle: usize, _name: &CStr) -> Option<usize> {
