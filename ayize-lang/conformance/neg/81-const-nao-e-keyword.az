@@ -1,0 +1,7 @@
+// `const N = 3` lia-se como dois statements (`const` e `N = 3`) e, no topo de um
+// ficheiro com `main`, a linha era descartada (AEP-0044, B6).
+const N = 3
+
+fn main() {
+    print(1)
+}

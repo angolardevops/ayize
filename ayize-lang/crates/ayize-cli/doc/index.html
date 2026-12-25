@@ -5958,7 +5958,7 @@ instrução = se | escolha | selecção
           | "defer" expressão
           | "spawn" !"go" expressão
           | lugar ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expressão
-          | expressão [ "&lt;-" expressão ] ;
+          | !( NOME NOME ( "=" | ":" ) ) expressão [ "&lt;-" expressão ] ;
 se        = "if" ( "let" nome "=" condição | condição ) bloco [ senão ] ;
 senão     = "else" ( se | bloco ) ;
 condição  = expressão ;  (* aqui, NOME "{" abre o bloco: não é um literal_struct *)
