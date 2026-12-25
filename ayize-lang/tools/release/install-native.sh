@@ -16,7 +16,7 @@
 #   tools/release/install-native.sh                    # instala em ~/.ayize
 #   AYIZE_HOME=/tmp/az tools/release/install-native.sh # noutro sítio
 #   AYIZE_FEATURES=gpu tools/release/install-native.sh # features extra do ayize-cli
-# Requer: cargo, LLVM 18 (brew install llvm@18 | apt-get install llvm-18-dev libpolly-18-dev
+# Requer: cargo, LLVM 18 com o lld (brew install llvm@18 | apt-get install llvm-18-dev liblld-18-dev libpolly-18-dev
 # libzstd-dev libxml2-dev zlib1g-dev libtinfo-dev), cc.
 
 set -euo pipefail
@@ -42,6 +42,8 @@ fi
 LLVM_CONFIG="$LLVM/bin/llvm-config"
 [ -x "$LLVM_CONFIG" ] || die "$LLVM_CONFIG not found"
 case "$("$LLVM_CONFIG" --version)" in 18.*) ;; *) die "need LLVM 18, $LLVM_CONFIG is $("$LLVM_CONFIG" --version)";; esac
+
+[ -f "$("$LLVM_CONFIG" --libdir)/liblldELF.a" ] || die "the lld libraries are not in $LLVM (apt-get install liblld-18-dev)"
 
 # ── 2. O prefixo só estático ────────────────────────────────────────────────────────────────────
 # Caminho fixo (não `mktemp`): o llvm-sys recompila quando o LLVM_SYS_180_PREFIX muda, e com um
@@ -105,5 +107,8 @@ cargo build --release -p ayize-rt -p ayize-rt-std --features ayize-rt-std/sql
 mkdir -p "$AYIZE_HOME/bin" "$AYIZE_HOME/lib/$TRIPLE"
 cp target/release/ayize target/release/ayize-lsp "$AYIZE_HOME/bin/"
 cp target/release/libayize_rt.a target/release/libayize_rt_std.a "$AYIZE_HOME/lib/$TRIPLE/"
+# As licenças do que vai ligado no `ayize`: o LLVM e o lld.
+mkdir -p "$AYIZE_HOME/licenses"
+cp tools/release/licenses/llvm.txt "$AYIZE_HOME/licenses/LLVM.txt"
 echo "installed → $AYIZE_HOME (bin/, lib/$TRIPLE/)"
 AYIZE_HOME="$AYIZE_HOME" "$AYIZE_HOME/bin/ayize" doctor

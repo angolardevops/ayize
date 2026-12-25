@@ -5,6 +5,7 @@
 #   runtime  constrói o runtime no próprio sistema do alvo e assina-o
 #   build    em cada host, um `ayize` desse host gera a conformance inteira para o alvo
 #   run      no alvo: os hashes de todos os hosts são iguais, e os executáveis correm
+#   native-build, native-run   o mesmo com o `build --native`, nos hosts que geram código nativo para o alvo
 name: target
 
 on:
@@ -15,6 +16,7 @@ on:
       runner: { type: string, required: true, description: uma máquina do próprio alvo }
       hosts: { type: string, required: true, description: "JSON: [{name, runner, triple}]" }
       host_count: { type: number, required: true, description: quantos são os hosts }
+      native_hosts: { type: string, required: true, description: "JSON: [{name, runner}]; vazio se o AOT não cobre o alvo" }
 
 permissions:
   contents: read
@@ -96,6 +98,18 @@ jobs:
           name: package-${{ inputs.target }}
           path: ayize-lang/dist/package
           retention-days: 3
+      - name: Build, pack and sign the native libraries
+        if: inputs.native_hosts != '[]'
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/ayize-cli/Cargo.toml | head -1)
+          tools/release/build-native-libs.sh ${{ inputs.triple }} dist/native-libs
+          python3 tools/release/pack-runtime.py "$VERSION" ${{ inputs.triple }} dist/native-libs "$RUNNER_TEMP/key.pem" dist/native
+      - uses: actions/upload-artifact@v4
+        if: inputs.native_hosts != '[]'
+        with:
+          name: native-package-${{ inputs.target }}
+          path: ayize-lang/dist/native
+          retention-days: 3
 
   build:
     name: build on ${{ matrix.host.name }}
@@ -174,10 +188,93 @@ jobs:
         if: runner.os == 'Linux'
         run: tools/release/check-linux.sh ${{ inputs.target }} dist/bundles-${{ inputs.target }}-linux-x64
 
+  native-build:
+    name: native build on ${{ matrix.host.name }}
+    needs: runtime
+    if: inputs.native_hosts != '[]'
+    runs-on: ${{ matrix.host.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        host: ${{ fromJSON(inputs.native_hosts) }}
+    env:
+      AYIZE_TOOLCHAIN_PUBKEY: ${{ needs.runtime.outputs.pubkey }}
+      AYIZE_HOME: ${{ github.workspace }}/ayize-home
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install LLVM 18 and lld
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install llvm@18 zstd
+          else
+            sudo apt-get update
+            sudo apt-get install -y llvm-18 llvm-18-dev liblld-18-dev libpolly-18-dev libzstd-dev libxml2-dev zlib1g-dev libncurses-dev
+          fi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+          key: native-host-${{ matrix.host.name }}
+      - name: Build and install ayize with the native backend
+        run: tools/release/install-native.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-package-${{ inputs.target }}
+          path: ayize-lang/dist/native
+      - name: Build native programs for ${{ inputs.target }}
+        run: |
+          "$AYIZE_HOME/bin/ayize" toolchain add --file dist/native/*.aytc
+          "$AYIZE_HOME/bin/ayize" toolchain list
+          python3 tools/release/native-check.py build "$AYIZE_HOME/bin/ayize" ${{ inputs.target }} dist/programs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-programs-${{ inputs.target }}-${{ matrix.host.name }}
+          path: ayize-lang/dist/programs
+          retention-days: 1
+
+  native-run:
+    name: native run on ${{ inputs.target }}
+    needs: native-build
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-programs-${{ inputs.target }}-*
+          path: ayize-lang/dist
+      - name: The native programs run, from every host
+        env:
+          HOSTS: ${{ inputs.native_hosts }}
+        run: |
+          [ "$(ls -d dist/native-programs-* | wc -l)" -eq "$(jq length <<< "$HOSTS")" ]
+          for d in dist/native-programs-*; do
+            echo "== $d"
+            python3 tools/release/native-check.py run "$d"
+          done
+      - name: No dependencies, on Alpine and Ubuntu 20.04 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          for d in "$PWD"/dist/native-programs-*; do
+            LDD="$(ldd "$d/c-10-recursion" 2>&1 || true)"
+            grep -qE 'statically linked|not a dynamic executable' <<< "$LDD" || { echo "FAIL: $LDD" >&2; exit 1; }
+            for image in alpine:3.22 ubuntu:20.04; do
+              echo "== $d on $image"
+              python3 tools/release/native-check.py run "$d" docker run --rm --network none -v "$d:$d:ro" "$image"
+            done
+          done
+      - name: The signature is valid, and old systems are accepted (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          WANT=$([ ${{ inputs.target }} = macos-arm64 ] && echo 11.0 || echo 10.12)
+          for f in dist/native-programs-*/{c,jit}-*; do codesign -v --strict "$f"; done
+          for f in dist/native-programs-*/c-10-recursion; do
+            otool -l "$f" | grep -A3 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' | grep -E "(minos|version) $WANT\$"
+          done
+
   # O check a tornar obrigatório: um job saltado conta como sucesso, e os de cima saltam-se se um anterior falhar.
   result:
     name: result
-    needs: [changes, runtime, build, run]
+    needs: [changes, runtime, build, run, native-build, native-run]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -186,6 +283,10 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           RUN: ${{ needs.run.result }}
+          NATIVE: ${{ inputs.native_hosts != '[]' }}
+          NATIVE_RUN: ${{ needs.native-run.result }}
         run: |
           [ "$CHANGES" = success ] || exit 1
-          [ "$CODE" = false ] || [ "$RUN" = success ]
+          [ "$CODE" = false ] && exit 0
+          [ "$RUN" = success ] || exit 1
+          [ "$NATIVE" = false ] || [ "$NATIVE_RUN" = success ]

@@ -13,7 +13,7 @@ default = []
 # nativo (`ayize-rt`) E a ponte da stdlib (`ayize-rt-std`, AEP-0022) para resolver os
 # símbolos `ayize_rt_*`/`ayize_rt_call`/`ayize_rt_method` no JIT (via `add_global_mapping`)
 # e para o AOT ligar a `libayize_rt.a`/`libayize_rt_std.a`.
-llvm = ["dep:inkwell", "dep:ayize-rt", "dep:ayize-rt-std"]
+llvm = ["dep:inkwell", "dep:llvm-sys", "dep:cc", "dep:ayize-rt", "dep:ayize-rt-std"]
 # Inclui os drivers SQL na ponte nativa (AEP-0022 Fase 4): encaminha para
 # `ayize-rt-std/sql` (que liga `ayize-interp/sql` → `ayize-stdlib/sql`). Só tem efeito
 # com a feature `llvm` (a ponte só existe aí). Sem ela, `import sql` no nativo cai em
@@ -30,10 +30,16 @@ ayize-rt = { path = "../ayize-rt", optional = true }
 # A ponte da stdlib para o backend nativo (AEP-0022) — só com a feature `llvm` (JIT/AOT).
 ayize-rt-std = { path = "../ayize-rt-std", optional = true }
 inkwell = { version = "0.5", features = ["llvm18-0"], optional = true }
+# O mesmo que o inkwell já usa. Dependência directa só para o `build.rs` saber que LLVM ele escolheu, e
+# compilar o `lld` (AEP-0034, Fase 2) contra esse.
+llvm-sys = { version = "180", optional = true }
 # O despacho da stdlib (`modules::load_module`/`call_method`) que o `eval_mir` reutiliza para
 # avaliar `StdCall`/`StdMethod` (AEP-0022) — mantendo `MIR ≡ interpretador`. NÃO cria ciclo:
 # `ayize-interp` não depende de `ayize-compiler`.
 ayize-interp = { path = "../ayize-interp" }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
 
 [dev-dependencies]
 # Só para o teste de `native_link`: prova que a staticlib REAL do runtime (que o cargo emite ao

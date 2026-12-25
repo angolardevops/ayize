@@ -4356,7 +4356,7 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --target linux-arm64</code></td><td>o mesmo executável, para outra plataforma, em <code>build/linux-arm64/</code>; <code>--all-targets</code> gera um por alvo instalado (<a href="#build-target">ver abaixo</a>)</td></tr>
-  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes desses alvos</td></tr>
+  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes e as bibliotecas nativas desses alvos</td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
@@ -4369,7 +4369,7 @@ outro alvo, o executável corre lá, sem instalar mais nada:</p>
 <pre><code class="shell">ayize toolchain add linux-arm64          # descarrega e verifica
 ayize build --target linux-arm64         # → build/linux-arm64/&lt;nome&gt;
 ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
-<p><strong>Ainda não há runtimes publicados:</strong> até à primeira release que os traga, o
+<p><strong>Ainda não há pacotes publicados:</strong> até à primeira release que os traga, o
 <code>toolchain add</code> dá erro.</p>
 <p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> e
 <code>windows-x64</code>. O README mostra quais a CI gera e corre com sucesso.</p>
@@ -4397,6 +4397,11 @@ ayize build --native fib.az -o fib &amp;&amp; ./fib</code></pre>
 usa as instruções da CPU onde é compilado: código numérico pode ficar mais rápido, mas o binário pode não
 arrancar numa CPU mais antiga.</p>
 <pre><code class="shell">ayize build --native fib.az --cpu=native</code></pre>
+<p>Também gera para outra plataforma, com as bibliotecas dela. Para Linux não é preciso nenhum linker: o
+<code>ayize</code> traz o seu. Para macOS é preciso um Mac, por causa do SDK da Apple. Para Windows ainda não
+gera código nativo: usa o <a href="#build-target"><code>build --target</code></a> sem <code>--native</code>.</p>
+<pre><code class="shell">ayize toolchain add linux-arm64 --native
+ayize build --native fib.az --target linux-arm64   # → build/linux-arm64/fib</code></pre>
 <p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
 macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
 <code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>

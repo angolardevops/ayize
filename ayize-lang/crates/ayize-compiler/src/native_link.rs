@@ -23,7 +23,7 @@
 //!   Por isso liga-se sempre como `a.out` na pasta privada (o nome que o Go usa pela mesma razão), e
 //!   só depois se põe no destino ([`install_exe`]).
 
-use ayize_target::host_triple;
+use ayize_target::{host_triple, Target};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -122,13 +122,78 @@ pub fn link_args(linker: &Linker, obj: &Path, rt_lib: &Path, out: &Path) -> Vec<
     v
 }
 
+/// O que o `cc` precisa de saber do alvo: em macOS, a arquitectura (um Mac gera para as duas) e a versão
+/// mínima do sistema. Sem ela, o binário pedia a versão da máquina que o compilou.
+fn target_link_args(target: Option<&Target>) -> Vec<OsString> {
+    match target.and_then(|t| Some((t.apple_arch(), t.min_macos()?))) {
+        Some((arch, min)) => vec!["-arch".into(), arch.into(), format!("-mmacosx-version-min={min}").into()],
+        None => Vec::new(),
+    }
+}
+
+/// O que um pacote de bibliotecas nativas de um alvo musl traz, além das staticlibs do runtime: os
+/// objectos de arranque e as bibliotecas da musl, os mesmos com que o `rustc` liga os executáveis dele.
+pub const MUSL_FILES: [&str; 7] =
+    ["rcrt1.o", "crti.o", "crtbeginS.o", "libunwind.a", "libc.a", "crtendS.o", "crtn.o"];
+
+/// Os argumentos do `lld` para um executável Linux estático. `dir` tem os [`MUSL_FILES`].
+///
+/// Estático e PIE ao mesmo tempo (`rcrt1.o` faz as relocações ao arrancar), com o mesmo endurecimento dos
+/// outros binários. O `--eh-frame-hdr` é o que deixa um pânico do Rust ser apanhado.
+pub fn musl_link_args(dir: &Path, obj: &Path, rt_lib: &Path, out: &Path) -> Vec<OsString> {
+    let mut v: Vec<OsString> = [
+        "-static", "-pie", "--no-dynamic-linker", "--eh-frame-hdr", "--gc-sections", "-s", "--build-id=none",
+        "-z", "text", "-z", "relro", "-z", "now", "-z", "noexecstack", "-o",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    v.push(out.into());
+    let (start, rest) = MUSL_FILES.split_at(3);
+    v.extend(start.iter().map(|f| dir.join(f).into()));
+    v.push(obj.into());
+    v.push(rt_lib.into());
+    v.extend(rest.iter().map(|f| dir.join(f).into()));
+    v
+}
+
+/// Liga um executável Linux estático com o `lld` que vem no `ayize`: não é preciso nenhum linker instalado.
+#[cfg(feature = "llvm")]
+pub fn link_musl(dir: &Path, obj: &Path, rt_lib: &Path, out: &Path) -> Result<(), String> {
+    use std::ffi::{c_char, c_int, CString};
+    extern "C" {
+        fn ayize_lld_elf(args: *const *const c_char, count: usize, errors: *mut c_char, capacity: usize) -> c_int;
+    }
+    let args = std::iter::once("ld.lld".into())
+        .chain(musl_link_args(dir, obj, rt_lib, out))
+        .map(|a| CString::new(a.to_string_lossy().into_owned()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "native build: a temporary path has a NUL byte".to_string())?;
+    let pointers: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
+    let mut errors = vec![0u8; 16 * 1024];
+    // O `lld` guarda estado global enquanto liga: um de cada vez.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: `pointers` aponta para `args`, vivo até ao fim da função, e o tamanho é o dele; `errors` tem
+    // `errors.len()` bytes, e a função acaba sempre o texto com `\0` dentro deles.
+    let code = unsafe {
+        ayize_lld_elf(pointers.as_ptr(), pointers.len(), errors.as_mut_ptr().cast(), errors.len())
+    };
+    if code == 0 {
+        return Ok(());
+    }
+    let end = errors.iter().position(|b| *b == 0).unwrap_or(errors.len());
+    Err(format!("native build: the built-in linker failed:\n{}", String::from_utf8_lossy(&errors[..end]).trim_end()))
+}
+
 /// Liga `obj` + `rt_lib` num executável `out` com o linker resolvido (`$CC` ou `cc`). Erro claro
 /// (com o stderr do linker) se falhar, ou se o linker não existir.
-pub fn link_object(obj: &Path, out: &Path, rt_lib: &Path) -> Result<(), String> {
+pub fn link_object(obj: &Path, out: &Path, rt_lib: &Path, target: Option<&Target>) -> Result<(), String> {
     let linker = resolve_linker();
     let name = linker.program.to_string_lossy().into_owned();
     let output = std::process::Command::new(&linker.program)
         .args(link_args(&linker, obj, rt_lib, out))
+        .args(target_link_args(target))
         .output();
     match output {
         Ok(o) if o.status.success() => Ok(()),
@@ -223,6 +288,11 @@ impl ObjTemp {
     /// Onde ligar o executável antes de o pôr no destino: sempre com o mesmo nome.
     pub fn exe_path(&self) -> PathBuf {
         self.dir.join("a.out")
+    }
+
+    /// A pasta privada, para o que mais a ligação precisar.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// O caminho do ficheiro-objecto (para o LLVM escrever e o linker ler).
@@ -605,11 +675,38 @@ mod tests {
         }
         let rt = locate_staticlib("libayize_rt", &[ayize_rt::ABI_STAMP.as_bytes()]).unwrap();
         let exe = d.join("prog");
-        link_object(&obj, &exe, &rt).expect("link must succeed with the hardening flags");
+        link_object(&obj, &exe, &rt, None).expect("link must succeed with the hardening flags");
         let out = std::process::Command::new(&exe)
             .output()
             .expect("run linked binary");
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+    }
+
+    /// O `lld` embebido devolve o erro em vez de acabar o processo, e pode voltar a ser chamado.
+    #[cfg(feature = "llvm")]
+    #[test]
+    fn o_lld_devolve_os_erros() {
+        let t = scratch();
+        std::fs::write(t.path(), "not an object").unwrap();
+        for _ in 0..2 {
+            let e = link_musl(t.dir(), t.path(), &t.dir().join("missing.a"), &t.exe_path()).unwrap_err();
+            assert!(e.contains("built-in linker failed") && e.contains("missing.a"), "{e}");
+            assert!(!t.exe_path().exists());
+        }
+    }
+
+    #[test]
+    fn um_executavel_musl_e_estatico_e_endurecido() {
+        let p = Path::new;
+        let v = musl_link_args(p("/d"), p("/d/program.o"), p("/d/rt.a"), p("/d/a.out"));
+        let v: Vec<_> = v.iter().map(|a| a.to_str().unwrap()).collect();
+        for want in ["-static", "-pie", "--no-dynamic-linker", "--eh-frame-hdr", "relro", "now", "noexecstack"] {
+            assert!(v.contains(&want), "{want}");
+        }
+        // O arranque antes do programa, e a `libc.a` depois de quem a usa.
+        let at = |f: &str| v.iter().position(|a| *a == f).unwrap();
+        assert!(at("/d/rcrt1.o") < at("/d/program.o") && at("/d/program.o") < at("/d/rt.a"));
+        assert!(at("/d/rt.a") < at("/d/libunwind.a") && at("/d/libunwind.a") < at("/d/libc.a"));
     }
 }
