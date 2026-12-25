@@ -114,7 +114,7 @@ fn regras(texto: &str) -> HashMap<String, No> {
     out
 }
 
-const CLASSES: [&str; 6] = ["NOME", "INTEIRO", "DECIMAL", "STRING", "BYTES", "FIM"];
+const CLASSES: [&str; 6] = ["NAME", "INTEGER", "DECIMAL", "STRING", "BYTES", "END"];
 
 struct Leitor<'a> {
     regras: &'a HashMap<String, No>,
@@ -151,9 +151,9 @@ impl<'a> Leitor<'a> {
             No::Ref(r) if CLASSES.contains(&r.as_str()) => {
                 let t = self.toks.get(i).map(|(t, _)| t);
                 match (r.as_str(), t) {
-                    ("FIM", None) => Some(i),
-                    ("NOME", Some(Token::Ident(_)))
-                    | ("INTEIRO", Some(Token::Int(_)))
+                    ("END", None) => Some(i),
+                    ("NAME", Some(Token::Ident(_)))
+                    | ("INTEGER", Some(Token::Int(_)))
                     | ("DECIMAL", Some(Token::Float(_)))
                     | ("STRING", Some(Token::Str(_)))
                     | ("BYTES", Some(Token::Bytes(_))) => Some(i + 1),
@@ -162,9 +162,9 @@ impl<'a> Leitor<'a> {
             }
             No::Ref(r) => {
                 let cond = match r.as_str() {
-                    "literal_struct" if cond => return None,
-                    "condição" | "alvo" => true,
-                    "mapa" | "conjunto" | "literal_struct" => false,
+                    "struct_literal" if cond => return None,
+                    "condition" | "target" => true,
+                    "map" | "set" | "struct_literal" => false,
                     _ => cond,
                 };
                 if let Some(v) = self.memo.get(&(r.as_str(), i, cond)) {
@@ -180,7 +180,7 @@ impl<'a> Leitor<'a> {
 }
 
 fn aceita(regras: &HashMap<String, No>, toks: &[(Token, &str)]) -> bool {
-    Leitor { regras, toks, memo: HashMap::new() }.le(&regras["programa"], 0, false) == Some(toks.len())
+    Leitor { regras, toks, memo: HashMap::new() }.le(&regras["program"], 0, false) == Some(toks.len())
 }
 
 /// Os tokens de um programa, sem os `///` (a página trata-os como comentários).
@@ -278,7 +278,7 @@ fn a_gramatica_nao_tem_pontas_soltas() {
         }
     }
     let regras = regras(&gramatica(&html()));
-    let mut usadas = BTreeSet::from(["programa"]);
+    let mut usadas = BTreeSet::from(["program"]);
     regras.values().for_each(|n| refs(n, &mut usadas));
     let falta: Vec<_> = usadas.iter().filter(|r| !regras.contains_key(**r) && !CLASSES.contains(r)).collect();
     let sobra: Vec<_> = regras.keys().filter(|r| !usadas.contains(r.as_str())).collect();
@@ -296,9 +296,9 @@ fn todas_as_palavras_reservadas_estao_documentadas() {
     assert!(palavras.len() >= 39, "só {} palavras: o lexer mudou de forma?", palavras.len());
     let html = html();
     let texto = gramatica(&html);
-    let lista = texto.split("palavra_reservada =").nth(1).and_then(|r| r.split(';').next()).expect("palavra_reservada");
+    let lista = texto.split("reserved_word =").nth(1).and_then(|r| r.split(';').next()).expect("reserved_word");
     let na_gramatica: BTreeSet<&str> = lista.split('"').skip(1).step_by(2).collect();
-    assert_eq!(na_gramatica, palavras, "a regra `palavra_reservada` não bate com o lexer");
+    assert_eq!(na_gramatica, palavras, "a regra `reserved_word` não bate com o lexer");
     let falta: Vec<_> = palavras
         .iter()
         .filter(|p| !html.contains(&format!("id=\"kw-{p}\"")) || !html.contains(&format!("href=\"#kw-{p}\"")))

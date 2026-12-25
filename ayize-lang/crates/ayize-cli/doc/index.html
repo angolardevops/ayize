@@ -3781,9 +3781,9 @@ fn main() {
 <h3 id="ai-native-campos-de-trainresult">Campos de <code>TrainResult</code></h3>
 <table>
   <tr><th>Campo</th><th>Tipo</th><th>Descrição</th></tr>
-  <tr><td><code>.accuracy</code></td><td>Float</td><td>exatidão final no treino (só em cabeças de classificação; o treino generativo <code>gpt.train</code> devolve só <code>.loss</code>/<code>.epochs</code>)</td></tr>
-  <tr><td><code>.loss</code></td><td>Float</td><td>loss final</td></tr>
-  <tr><td><code>.epochs</code></td><td>Int</td><td>épocas efectivamente corridas</td></tr>
+  <tr><td><code>.accuracy</code></td><td><code>float</code></td><td>exatidão final no treino (só em cabeças de classificação; o treino generativo <code>gpt.train</code> devolve só <code>.loss</code>/<code>.epochs</code>)</td></tr>
+  <tr><td><code>.loss</code></td><td><code>float</code></td><td>loss final</td></tr>
+  <tr><td><code>.epochs</code></td><td><code>int</code></td><td>épocas efectivamente corridas</td></tr>
 </table>
 
 <h2 id="ai-native-infer-inferencia-nativa-on"><span class="t-ai">infer</span> — inferência nativa (<code>... on ...</code>)</h2>
@@ -3793,19 +3793,19 @@ fn main() {
 (greedy), <code>seed=0</code>; para controlo fino, chama <code>.generate(...)</code> diretamente.
 O input são sempre <em>ids de tokens</em> (usa <code>tok.encode(...)</code> para texto). Funciona em
 <code>map</code> e em pipelines <code>|&gt;</code>.</p>
-<pre data-nota="fragmento"><code>let pred   = infer clf on [1, 2, 2]                     // → classe predita
-let tokens = infer gen on tok.encode("ayize ")          // → ids gerados (greedy, 64 tokens)
+<pre data-nota="fragmento"><code>let pred   = infer clf on [1, 2, 2]                     // → predicted class
+let tokens = infer gen on tok.encode("ayize ")          // → generated ids (greedy, 64 tokens)
 
-let preds = inputs.map(fn(x) =&gt; infer clf on x)         // em lote</code></pre>
+let preds = inputs.map(fn(x) =&gt; infer clf on x)         // in batch</code></pre>
 <p>Pipeline NLP completo: tokenizar → inferir → decodificar, tudo com <code>infer</code> e <code>|&gt;</code>:</p>
 <pre><code>import gpt
 import tokenizer
 
 fn main() {
-    let tok = tokenizer.char("ayize treina llms.")
+    let tok = tokenizer.char("ayize trains llms.")
     let gen = gpt.new(tok.vocab_size(), 32, 12, 64, 4, 7).generator()
-    let saida = infer gen on tok.encode("ayize ")    // ids gerados
-    print(tok.decode(saida))
+    let output = infer gen on tok.encode("ayize ")   // generated ids
+    print(tok.decode(output))
 }</code></pre>
 
 <h2 id="ai-native-finetune-ajuste-fino-de-modelos-pre-treinados"><span class="t-ai">finetune</span> — ajuste fino de modelos pré-treinados</h2>
@@ -3815,9 +3815,9 @@ adaptação (LoRA, instruction-tuning). Também devolve um <code>TrainResult</co
 
 fn main() {
     let model = gpt.new(4, 16, 8, 32, 2, 5)
-    model.lora(rank: 4)                 // congela a base, treina só os adaptadores
+    model.lora(rank: 4)                 // freezes the base, trains only the adapters
 
-    let ds = [0, 1, 2, 3, 0, 1, 2, 3]   // ids de treino (toy)
+    let ds = [0, 1, 2, 3, 0, 1, 2, 3]   // training ids (toy)
     let result = finetune model {
         data:   ds,
         epochs: 3,
@@ -3834,45 +3834,45 @@ features do <strong>último token</strong> — a escolha certa para modelos caus
 import tokenizer
 
 fn main() {
-    let tok  = tokenizer.char("ayize é ai-native")
+    let tok  = tokenizer.char("ayize is ai-native")
     let base = gpt.model(vocab_size: tok.vocab_size(), seq_len: 8, embedding_dim: 16,
                          hidden_dim: 32, heads: 2, layers: 2)
     let emb  = base.embedder()
-    let vec  = embed emb on tok.encode("ayize ")   // → List[Float]
-    print(len(vec))                                // =&gt; 16  (dimensão do modelo)
+    let vec  = embed emb on tok.encode("ayize ")   // → [float]
+    print(len(vec))                                // =&gt; 16  (dimension of the model)
 
-    // embeddings em lote, para indexar num KnowledgeBase (RAG)
+    // embeddings in batch, to index in a KnowledgeBase (RAG)
     let docs = ["ayize", "ai-native"]
     let vecs = docs.map(fn(d) =&gt; embed emb on tok.encode(d))
     print(vecs.len())    // =&gt; 2
 }</code></pre>
 
 <h2 id="ai-native-named-arguments-aep-0026">Named arguments (AEP-0026)</h2>
-<p>Qualquer chamada de função, método ou construtor aceita <code>label: valor</code> em vez de posição
+<p>Qualquer chamada de função, método ou construtor aceita <code>label: value</code> em vez de posição
 — legível como uma configuração declarativa. Podem misturar-se posicionais (primeiro) e nomeados.</p>
 <pre><code>import gpt
 
 fn main() {
-    // opaco: qual é vocab? qual é heads?
+    // opaque: which one is vocab? which one is heads?
     let a = gpt.model(4, 3, 16, 32, 2, 2)
 
-    // auto-documentado
+    // self-documenting
     let b = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16,
                       hidden_dim: 32, heads: 2, layers: 2)
     print(a.n_layers(), b.n_layers())                       // =&gt; 2 2
 
-    // misto: posicionais primeiro, nomeados depois
+    // mixed: positional first, named after
     print(b.generator().generate([0, 1], max_tokens: 1, temperature: 0.0).length)
 }</code></pre>
 <p>Os nomeados ligam-se pelo nome do parâmetro (em funções Ayize) ou são recolhidos num map
 acessível via <code>extract_kwargs</code> (em funções nativas da stdlib) — garantindo
 compatibilidade total com a API posicional existente. Funcionam em qualquer chamada de
-função ou método; a construção de types/structs usa o literal <code>Nome { campo: valor }</code>.</p>
-<pre><code>struct Conta { dono: string, saldo: int }
+função ou método; a construção de types/structs usa o literal <code>Name { field: value }</code>.</p>
+<pre><code>struct Account { owner: string, balance: int }
 
 fn main() {
-    let conta = Conta { saldo: 100, dono: "Ana" }   // a ordem dos campos é livre
-    print(conta.dono)                               // =&gt; Ana
+    let account = Account { balance: 100, owner: "Ana" }  // the fields can come in any order
+    print(account.owner)                            // =&gt; Ana
 }</code></pre>
 
 <h2 id="ai-native-cabecas-de-tarefa-e-o-dataset-semantico">Cabeças de tarefa e o dataset semântico</h2>
@@ -3882,10 +3882,10 @@ fn main() {
 fn main() {
     let base = gpt.model(vocab_size: 64, seq_len: 16, embedding_dim: 32,
                          hidden_dim: 64, heads: 2, layers: 2)
-    let clf = base.classifier(num_classes: 3)   // classificação
-    let gen = base.generator()                  // geração de texto
+    let clf = base.classifier(num_classes: 3)   // classification
+    let gen = base.generator()                  // text generation
     let emb = base.embedder()                   // embeddings
-    print(infer clf on [1, 2])                  // =&gt; 0  1 ou 2 (o modelo ainda não foi treinado)
+    print(infer clf on [1, 2])                  // =&gt; 0  or 1, or 2 (the model has not been trained yet)
     print(len(infer gen on [1, 2]) &gt; 0)         // =&gt; true
     print(len(embed emb on [1, 2]))             // =&gt; 32
 }</code></pre>
@@ -3903,7 +3903,7 @@ funcionar sem alteração.</p>
 import data
 
 fn main() {
-    // classes: token 0 no início → classe 0; token 1 → classe 1
+    // classes: token 0 at the start → class 0; token 1 → class 1
     let ds = data.dataset([
         data.example(input: [0, 2, 2], label: 0),
         data.example(input: [0, 3, 2], label: 0),
@@ -3924,13 +3924,13 @@ fn main() {
     print("infer [0,3,2] → ${p0} ; infer [1,2,2] → ${p1}")
 
     let inputs = [[0, 2, 2], [0, 3, 2], [1, 2, 2], [1, 3, 2]]
-    print("lote = ${inputs.map(fn(x) =&gt; infer clf on x)}")   // =&gt; lote = [0, 0, 1, 1]
+    print("batch = ${inputs.map(fn(x) =&gt; infer clf on x)}")  // =&gt; batch = [0, 0, 1, 1]
 }</code></pre>
 <pre><code class="shell">$ ayize run ai_native.az
 accuracy = 1.0
 loss     = 0.0001...
 infer [0,3,2] → 0 ; infer [1,2,2] → 1
-lote = [0, 0, 1, 1]</code></pre>
+batch = [0, 0, 1, 1]</code></pre>
 
 <p class="note">Resumo das quatro keywords: <code class="t-ai">train model { ... }</code> e
 <code class="t-ai">finetune model { ... }</code> recebem um bloco de configuração e devolvem um
@@ -3952,21 +3952,21 @@ stdlib.</p>
 import tokenizer
 
 fn main() {
-    // 1. tokenizar: texto → ids
-    let texto = "ayize treina llms."
-    let tok = tokenizer.char(texto)
-    let ids = tok.encode(texto)
+    // 1. tokenize: text → ids
+    let text = "ayize trains llms."
+    let tok = tokenizer.char(text)
+    let ids = tok.encode(text)
 
-    // 2. construir: (vocab, d, block_size, hidden, heads, n_layers, seed)
+    // 2. build: (vocab, d, block_size, hidden, heads, n_layers, seed)
     let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, 7)
 
-    // 3. treinar
+    // 3. train
     let r = m.train(data: ids, epochs: 300, lr: 0.02)
     print("loss = ${r.loss}")
 
-    // 4. gerar
+    // 4. generate
     let out = m.generate(tok.encode("ayize "), max_tokens: 12, temperature: 0.0)
-    print("gerado = ${tok.decode(out.tokens)}")
+    print("generated = ${tok.decode(out.tokens)}")
 }</code></pre>
 <h2 id="llm-1-tokenizar">1 · Tokenizar</h2>
 <p><code>tokenizer.char</code> faz de cada carácter um token. <code>encode</code> dá os ids e
@@ -4005,19 +4005,19 @@ comportamento (<code>contract</code>/<code>impl</code>) e configuração AI (<co
 
 <h2 id="struct-impl">struct + impl — dados puros e implementação separada</h2>
 <p><code>struct</code> define dados sem métodos inline. Os métodos chegam por <code>impl</code>.</p>
-<pre><code>// Dados puros (sem métodos inline)
-struct Amostra {
-    entrada    // tipo gradual: omitir = dyn
-    etiqueta
+<pre><code>// Plain data (no inline methods)
+struct Sample {
+    input      // gradual type: leave it out = dyn
+    label
 }
 
-// Comportamento puro — interface estrutural
+// Behaviour only — a structural interface
 contract Trainable {
     fn train(self, dataset) -&gt; string
     fn predict(self, input) -&gt; int
 }
 
-// Struct com implementação separada: permite múltiplos contratos
+// A struct with a separate implementation: allows several contracts
 struct GPTClassifier {
     config: string
     num_classes: int
@@ -4029,7 +4029,7 @@ impl Trainable for GPTClassifier {
 }
 
 fn main() {
-    // constrói directamente pelo nome dos campos (sem `new` manual)
+    // built directly from the names of the fields (no manual `new`)
     let clf = GPTClassifier { config: "gpt", num_classes: 3 }
     print(clf.train("my_dataset"))    // =&gt; trained on my_dataset
     print(clf.predict([1, 2, 3]))     // =&gt; 1
@@ -4037,7 +4037,7 @@ fn main() {
 
 <h2 id="model-decl">model — configuração AI declarativa</h2>
 <p><code>model</code> cria um struct de configuração acessível por nome (os campos lêem-se
-com <code>Nome.campo</code>). <strong>Hoje é só isso</strong>: não gera <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code> — para treinar e inferir usa a API AI-native da stdlib (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). O <code>model</code> <em>não</em> está deprecado.</p>
+com <code>Name.field</code>). <strong>Hoje é só isso</strong>: não gera <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code> — para treinar e inferir usa a API AI-native da stdlib (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). O <code>model</code> <em>não</em> está deprecado.</p>
 <pre><code>model GPT {
     vocab_size:  50000
     hidden_size: 4096
@@ -4055,10 +4055,10 @@ fn main() {
 <strong>Deprecado (<a href="#W0022"><code>W0022</code></a>):</strong> o <code>graph</code> avalia
 para um struct inerte e <em>descarta os args dos nós</em> — não constrói nada real.
 Compõe pipelines com o operador <code>|&gt;</code>, que executa de facto:
-<pre><code>fn duplica(xs) { return xs.map(fn(x) =&gt; x * 2) }
-fn soma(xs) { return xs.sum() }
+<pre><code>fn double(xs) { return xs.map(fn(x) =&gt; x * 2) }
+fn total(xs) { return xs.sum() }
 
-print([1, 2, 3] |&gt; duplica |&gt; soma)    // =&gt; 12</code></pre></div>
+print([1, 2, 3] |&gt; double |&gt; total)    // =&gt; 12</code></pre></div>
 
 <h2 id="dataset-decl">dataset + checkpoint — <span class="dep">deprecados</span> (v0.4 → removidos v0.5)</h2>
 <div class="note warn">
@@ -4070,12 +4070,12 @@ import gpt
 
 fn main() {
     let ds = data.dataset([data.example(input: [1, 2], label: 0)])
-    let modelo = gpt.new(4, 16, 8, 32, 2, 5)
-    checkpoint.save(modelo, "gpt.safetensors")?
+    let gpt_model = gpt.new(4, 16, 8, 32, 2, 5)
+    checkpoint.save(gpt_model, "gpt.safetensors")?
     print(ds)                          // =&gt; &lt;Dataset&gt;
 }</code></pre></div>
 
-<h2 id="annotations">@annotations — macros semânticas</h2>
+<h2 id="annotations">@annotations — metadados</h2>
 <pre><code>@model
 struct LanguageModel {
     vocab_size
@@ -4104,11 +4104,11 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
 
 <table>
   <tr><th>Comando</th><th>O que faz</th></tr>
-  <tr><td><code>ayize run [ficheiro]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
+  <tr><td><code>ayize run [file]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
   <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
   <tr><td><code>ayize run --trace</code></td><td>corre e regista o que cada tarefa fez, e à espera de quê esteve (<a href="#trace">traço</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
-  <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
+  <tr><td><code>ayize new &lt;name&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
   <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
@@ -4135,13 +4135,13 @@ nada. Se faltar alguma peça, o <code>ayize doctor</code> diz qual é e como a r
 # ✓ native backend: LLVM 18 linked into this binary
 # ✓ runtime libayize_rt.a: ~/.ayize/lib/aarch64-apple-darwin/libayize_rt.a
 # ✓ C linker: cc (Apple clang version 21.0.0)
-ayize build --native fib.az -o fib && ./fib</code></pre>
+ayize build --native fib.az -o fib &amp;&amp; ./fib</code></pre>
 <p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
 macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
 <code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
 <pre><code class="shell">ayize build --native fib.az -o a
 ayize build --native fib.az -o b
-cmp a b    # sem saída: são iguais</code></pre>
+cmp a b    # no output: they are equal</code></pre>
 </section>
 
 <section class="page" id="testing">
@@ -4151,13 +4151,13 @@ cmp a b    # sem saída: são iguais</code></pre>
 <p class="see"><a href="#a-projecto">Aprender passo a passo: lição 11</a></p>
 
 <p>Funções chamadas <code>test_*</code> com <code>assert</code> correm via <code>ayize test</code>:</p>
-<pre data-file="mytests.az" data-nota="corre com ayize test"><code>fn dobro(n) { return n * 2 }
+<pre data-file="mytests.az" data-nota="corre com ayize test"><code>fn double(n) { return n * 2 }
 
-fn test_dobro() {
-    assert(dobro(3) == 6, "dobro de 3")
+fn test_double() {
+    assert(double(3) == 6, "double of 3")
 }</code></pre>
 <pre><code class="shell">$ ayize test mytests.az
-✓      test_dobro
+✓      test_double
 
 1 test(s) in 0 ms: 1 passed</code></pre>
 <p>Um teste que termina com um <code>Err</code>, por um <code>?</code> que o propagou ou por
@@ -4167,11 +4167,11 @@ fn test_dobro() {
 <code>test.after_each</code> e <code>fuzz.run</code>, para a <code>main</code> do ficheiro de
 testes e para as funções <code>bench_*</code> do <code>ayize bench</code>. Para testar que uma
 função devolve um erro, guarda o resultado sem <code>?</code>:</p>
-<pre data-doc="testa" data-nota="corre com ayize test"><code>fn test_entrada_invalida() {
+<pre data-doc="testa" data-nota="corre com ayize test"><code>fn test_invalid_input() {
     let r = "abc".to_int()
-    assert(is_err(r), "abc não é um inteiro")
+    assert(is_err(r), "abc is not an integer")
 }</code></pre>
-<pre class="out"><code class="text">✓      test_entrada_invalida
+<pre class="out"><code class="text">✓      test_invalid_input
 
 1 test(s): 1 passed</code></pre>
 <h2 id="test-tarefas">Testes com tarefas</h2>
@@ -4183,21 +4183,21 @@ aparece no relatório, como <code>main()</code>. Os testes de uma tarefa que ain
 a <code>main</code> termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>import test
 
-fn verifica(done) {
-    test.it("na tarefa", fn() { test.expect(2 + 2).to_equal(4) })
+fn check(done) {
+    test.it("in the task", fn() { test.expect(2 + 2).to_equal(4) })
     done &lt;- 1
 }
 
 fn main() {
-    test.describe("concorrência", fn() {
+    test.describe("concurrency", fn() {
         let done = chan(1)
-        spawn verifica(done)
-        let _ok = &lt;- done             // espera que a tarefa acabe
-        test.it("na main", fn() { test.expect(1).to_equal(1) })
+        spawn check(done)
+        let _ok = &lt;- done             // wait for the task to finish
+        test.it("in main", fn() { test.expect(1).to_equal(1) })
     })
 }</code></pre>
-<pre class="out"><code class="text">  ✓      na tarefa
-  ✓      na main
+<pre class="out"><code class="text">  ✓      in the task
+  ✓      in main
 
 2 test(s): 2 passed</code></pre>
 <h2 id="test-leaks">Fugas de memória</h2>
@@ -4219,7 +4219,7 @@ declara a configuração:</p>
 <pre data-file="launch.json"><code class="json">{
   "type": "ayize",
   "request": "launch",
-  "name": "Ayize: depurar",
+  "name": "Ayize: debug",
   "program": "${file}",
   "stopOnEntry": false
 }</code></pre>
@@ -4228,7 +4228,7 @@ declara a configuração:</p>
 mapas, structs, enums e <code>Result</code> expandem-se). A consola avalia expressões no frame
 seleccionado. O modelo é <strong>all-stop</strong>: quando uma tarefa pára, as outras param com ela,
 porque o escalonador só deixa correr uma de cada vez. Cada tarefa <code>spawn</code> aparece como uma
-thread (<code>main (task 0)</code>, <code>trabalhador (task 1)</code>, …). O que o programa escreve no
+thread (<code>main (task 0)</code>, <code>worker (task 1)</code>, …). O que o programa escreve no
 stdout/stderr aparece na <em>Debug Console</em>, e um erro de runtime termina-o com o traceback
 na consola (código de saída 1).</p>
 <p><strong>Limites de hoje.</strong></p>
@@ -4263,14 +4263,14 @@ formato <em>folded stacks</em>, que o <code>flamegraph.pl</code>, o <code>infern
 <pre><code class="shell">ayize run --profile app.az
 # profile: 231 samples at 100 Hz → perfil.folded
 cat perfil.folded
-# main;carrega 12
-# main;processa;parse 219
-ayize run --profile=antes.folded --profile-hz=500 app.az   # outro nome, mais amostras (1 a 1000 por segundo)</code></pre>
+# main;load 12
+# main;process;parse 219
+ayize run --profile=before.folded --profile-hz=500 app.az  # another name, more samples (1 to 1000 per second)</code></pre>
 <p>Com <code>--profile-format=pprof</code>, escreve <code>perfil.pb</code>, que o <code>go tool pprof</code>
 lê. Tem as mesmas funções e o mesmo tempo, sem os números das linhas:</p>
 <pre><code class="shell">ayize run --profile --profile-format=pprof app.az
-go tool pprof -top perfil.pb            # as funções, por tempo
-go tool pprof -http=:8080 perfil.pb     # grafo e flame graph no browser</code></pre>
+go tool pprof -top perfil.pb            # the functions, by time
+go tool pprof -http=:8080 perfil.pb     # graph and flame graph in the browser</code></pre>
 <p>Só conta o tempo em que uma tarefa <strong>corre</strong>: o que passa parada num canal, num
 <code>sleep</code> ou em I/O não aparece. Uma chamada nativa (<code>sort</code>, <code>@</code>) conta para a função que a
 faz. As tarefas <code>spawn</code> da mesma função somam-se na mesma pilha, que começa no nome dela, e os
@@ -4285,7 +4285,7 @@ ao <code>--jit</code>: para código compilado usa o <code>perf</code> ou o Instr
 <code>chrome://tracing</code>:</p>
 <pre><code class="shell">ayize run --trace app.az
 # trace: 1204 events → traco.json
-ayize run --trace=lento.json app.az     # outro nome</code></pre>
+ayize run --trace=slow.json app.az      # another name</code></pre>
 <p>Cada tarefa tem uma linha no tempo, com fatias <code>run</code> (a correr) e fatias de espera, que dizem a
 função e a linha onde parou:</p>
 <table>
@@ -4312,8 +4312,8 @@ O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de for
 <code>Ayize.lock</code> pelo commit (<code>rev</code>) e pelo hash do conteúdo
 (<code>checksum = "sha256:…"</code>):</p>
 <pre><code class="shell">ayize add greet --git https://github.com/u/greet --tag v1.0.0
-ayize run       # import greet — resolve pelo lock e verifica o checksum
-ayize vendor    # copia as deps git para vendor/ (verificadas)</code></pre>
+ayize run       # import greet — resolves through the lock and checks the checksum
+ayize vendor    # copies the git deps to vendor/ (checked)</code></pre>
 <p>Em cada resolução o checksum é recalculado; se a cache ou uma cópia em <code>vendor/</code>
 mudou depois do lock, o <code>run</code> recusa com <code>checksum mismatch for dependency …</code>.
 Depois de <code>ayize vendor</code>, com o lock presente, as dependências resolvem-se das cópias
@@ -4342,7 +4342,7 @@ f64→f32 e a cópia host↔device, por isso o ponto de equilíbrio depende da m
 o CPU empata com a GPU por volta de 1024³ e ganha abaixo disso. Ajusta-o com a variável de ambiente
 <code>AYIZE_GPU_THRESHOLD</code> ou em código. Atenção: na GPU a conta é em <code>f32</code> e no CPU em
 <code>f64</code>, logo mudar o limiar muda a precisão dos resultados.</p>
-<pre><code class="shell">AYIZE_GPU_THRESHOLD=1073741824 ayize run treino.az   # só matmuls ≥ 1024³ na GPU</code></pre>
+<pre><code class="shell">AYIZE_GPU_THRESHOLD=1073741824 ayize run train.az    # only matmuls ≥ 1024³ on the GPU</code></pre>
 <p><strong>Erros de GPU são valores.</strong> Um erro no device (memória da GPU esgotada, um kernel ou o
 driver que falha) chega ao programa como <code>Err</code> com <code>E0589</code> (forma inválida:
 <code>E0562</code>), nunca como uma paragem do processo. Uma operação que excede um limite do kernel
@@ -4355,16 +4355,16 @@ original e pede para reiniciar o processo, e os tensores que viviam só na GPU p
 <pre><code>import linalg
 
 fn main() {
-    print(linalg.device())                       // ex.: gpu-wgpu(Apple M5 Pro)
-    let antes = linalg.set_gpu_threshold(1024 * 1024 * 1024)
-    print(antes, "→", linalg.gpu_threshold())    // com GPU: 262144 → 1073741824
+    print(linalg.device())                       // e.g. gpu-wgpu(Apple M5 Pro)
+    let before = linalg.set_gpu_threshold(1024 * 1024 * 1024)
+    print(before, "→", linalg.gpu_threshold())   // with a GPU: 262144 → 1073741824
 }</code></pre>
 </section>
 
 <section class="page" id="stdlib">
 <p class="eyebrow">Biblioteca · modelos e treino</p>
 <h1>A biblioteca padrão</h1>
-<p class="lead">Todos os módulos importam-se com <code>import nome</code> e vêm dentro do binário.</p>
+<p class="lead">Todos os módulos importam-se com <code>import name</code> e vêm dentro do binário.</p>
 
 <p>As funções que podem falhar devolvem um <code>Result</code>: desempacota-o com <code>?</code> ou <code>unwrap_or</code>. A referência completa, gerada do código, está em <code>MODULES.md</code> e sai de <code>ayize doc</code>.</p>
 <h2 id="stdlib-modelos-e-treino">Modelos e treino</h2>
@@ -4490,15 +4490,15 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 import data
 
 fn main() {
-    // gpt.model cria um transformer REAL com N blocos e QKV separados
+    // gpt.model creates a REAL transformer with N blocks and separate QKV
     let base = gpt.model(
         vocab_size: 4, seq_len: 3,
         embedding_dim: 16, hidden_dim: 32,
-        heads: 2, layers: 2          // 2 blocos reais, não 1!
+        heads: 2, layers: 2          // 2 real blocks, not 1!
     )
     print("n_layers = ${base.n_layers()}")   // =&gt; n_layers = 2
 
-    // Expressões AI-native (AEP-0027)
+    // AI-native expressions (AEP-0027)
     let ds = data.dataset([
         data.example(input: [0,2,2], label: 0),
         data.example(input: [1,2,2], label: 1),
@@ -4515,16 +4515,16 @@ fn main() {
 import tokenizer
 
 fn main() {
-    let corpus = "ayize treina llms. ".repeat(3)
+    let corpus = "ayize trains llms. ".repeat(3)
     let tok = tokenizer.char(corpus)
     let ids = tok.encode(corpus)
-    // seq_len = ids.len() para o modelo caber a sequência completa
+    // seq_len = ids.len() so that the whole sequence fits in the model
     let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, 7)
     let r = m.train(data: ids, epochs: 200, lr: 0.02)   // named → TrainResult (.loss)
-    print("treino: loss ${r.loss}")
+    print("training: loss ${r.loss}")
 
     let out = m.generate(tok.encode("ayize "), max_tokens: 16, temperature: 0.0)
-    print("gerado: ${tok.decode(out.tokens)}")
+    print("generated: ${tok.decode(out.tokens)}")
 }</code></pre>
 <p class="note">As mesmas operações expressam-se de forma AI-native: <code>train clf { data: ds,
 epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e
@@ -4547,8 +4547,8 @@ epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e
 <pre><code>import llama
 import tokenizer
 fn main() {
-    let tok = tokenizer.char("ayize treina llms.")
-    let ids = tok.encode("ayize treina llms.")
+    let tok = tokenizer.char("ayize trains llms.")
+    let ids = tok.encode("ayize trains llms.")
     // vocab, d, block, hidden, n_heads, n_kv_heads, n_layers, seed
     let m = llama.new(tok.vocab_size(), 32, ids.len(), 64, 4, 2, 2, 7)
     let r = m.train(ids, 100, 0.02)
@@ -4585,7 +4585,7 @@ import linalg
 
 fn main() {
     let x = nn.param(linalg.matrix(4, 2, [1.0,1.0, 1.0,2.0, 1.0,3.0, 1.0,4.0])?)
-    let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?    // alvo: y = 2x + 1
+    let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?    // target: y = 2x + 1
     let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)
     let opt = nn.sgd([w], 0.02)
     for _step in 0..400 {
@@ -4602,7 +4602,7 @@ import linalg
 
 fn main() {
     let logits = nn.param(linalg.matrix(2, 3, [2.0, 1.0, 0.1, 0.1, 2.0, 1.0])?)
-    let loss = nn.cross_entropy(logits, [0, 1])   // alvos: classe 0, classe 1
+    let loss = nn.cross_entropy(logits, [0, 1])   // targets: class 0, class 1
     nn.backward(loss)
     print(loss.value().to_list())
 }</code></pre>
@@ -4614,7 +4614,7 @@ os gradientes do modelo — um erro codificado e propagado, não um pânico nem 
 <pre data-nota="substitui o ciclo de treino acima"><code>for _step in 0..400 {
     opt.zero_grad()
     let loss = nn.mse(nn.matmul(x, w), t)
-    if !loss.value().is_finite() { break }   // divergiu → sai/recupera sem crash
+    if !loss.value().is_finite() { break }   // diverged → leave/recover without a crash
     nn.backward(loss)
     opt.step()
 }</code></pre>
@@ -4655,17 +4655,17 @@ diferenciável. Os <code>Var</code> têm também <code>.shape()</code> e <code>.
 import nn
 
 fn main() {
-    // Tensor @ Tensor (sem autograd)
+    // Tensor @ Tensor (without autograd)
     let a = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
     let b = linalg.matrix(2, 2, [5.0, 6.0, 7.0, 8.0])?
-    let c = a @ b                       // @ = matmul nativo
+    let c = a @ b                       // @ = native matmul
     print(c.to_list())                 // =&gt; [19.0, 22.0, 43.0, 50.0]
     print(c.sum())                     // =&gt; 134.0
 
-    // Var @ Var (com autograd, diferenciável)
+    // Var @ Var (with autograd, differentiable)
     let wa = nn.param(linalg.randn(3, 2, 1))
     let wb = nn.param(linalg.randn(2, 4, 2))
-    let wc = wa @ wb                   // ag::matmul, gradiente flui
+    let wc = wa @ wb                   // ag::matmul, the gradient flows
     print(wc.shape())                  // =&gt; [3, 4]
     nn.backward(nn.mse(wc, linalg.zeros([3, 4])))
 }</code></pre>
@@ -4686,18 +4686,18 @@ fn main() {
 <pre><code>import tokenizer
 
 fn main() {
-    let tok = tokenizer.char("ayize treina llms.")
+    let tok = tokenizer.char("ayize trains llms.")
     let ids = tok.encode("ayize")
     print("vocab = ${tok.vocab_size()}")          // =&gt; vocab = 13
-    print("decode = ${tok.decode(ids)}")   // =&gt; decode = ayize  (volta igual)
+    print("decode = ${tok.decode(ids)}")   // =&gt; decode = ayize  (comes back the same)
 }</code></pre>
 <p>Para um vocabulário sub-palavra (BPE treinado no próprio corpus):</p>
 <pre><code>import tokenizer
 fn main() {
-    let corpus = "ayize treina llms. ayize treina modelos."
+    let corpus = "ayize trains llms. ayize trains models."
     let tok = tokenizer.bpe(corpus, 280)      // vocab_size ≥ 256
-    let ids = tok.encode("ayize treina")
-    print("${ids.len()} tokens, vocab ${tok.vocab_size()}") // =&gt; 3 tokens, vocab 269
+    let ids = tok.encode("ayize trains")
+    print("${ids.len()} tokens, vocab ${tok.vocab_size()}") // =&gt; 2 tokens, vocab 269
 }</code></pre>
 </section>
 
@@ -4730,9 +4730,9 @@ do Llama-1) e do Mistral v0.1/v0.3 contra a biblioteca <code>sentencepiece</code
 fn main() {
     let tok = bpe.from_file("tokenizer.json")?     // GPT-2 / Llama-3
     let ids = tok.encode("Ayize is AI-native")
-    print(tok.decode(ids))                          // round-trip bit-a-bit
-    print(tok.encode("&lt;|endoftext|&gt;"))              // [50256]: token especial
-    print(tok.encode_ordinary("&lt;|endoftext|&gt;"))     // 7 ids: texto comum
+    print(tok.decode(ids))                          // bit-for-bit round trip
+    print(tok.encode("&lt;|endoftext|&gt;"))              // [50256]: special token
+    print(tok.encode_ordinary("&lt;|endoftext|&gt;"))     // 7 ids: ordinary text
 }</code></pre>
 </section>
 
@@ -4752,9 +4752,9 @@ determinísticas por <code>seed</code>.</p>
 <pre><code>import sample
 fn main() {
     let logits = [1.0, 3.0, 2.0]
-    print(sample.argmax(logits))                 // =&gt; 1  (índice do maior logit)
-    print(sample.softmax(logits, 1.0))           // probabilidades
-    print(sample.top_k(logits, 2, 0.8, 42))      // =&gt; 1  (amostra dos 2 maiores, reprodutível pela seed)
+    print(sample.argmax(logits))                 // =&gt; 1  (index of the largest logit)
+    print(sample.softmax(logits, 1.0))           // probabilities
+    print(sample.top_k(logits, 2, 0.8, 42))      // =&gt; 1  (sample of the 2 largest, reproducible by the seed)
 }</code></pre>
 </section>
 
@@ -4763,7 +4763,7 @@ fn main() {
 <h1>metrics</h1>
 <p class="lead">Exactidão, precisão, revocação, F1, perplexidade e matriz de confusão.</p>
 
-<p>Métricas de avaliação de modelos sobre listas de predições/alvos. Semântica de Null completa: <code>eq(nil)</code> ≡ <code>isnull()</code>; uma célula Null PASSA um filtro <code>ne(x)</code> (estilo pandas); <code>gt/lt/ge/le</code> dão <code>false</code> para Null; chaves de <em>join</em> seguem SQL (Null nunca casa). <code>strict:</code> e <code>sample:</code> têm de ser booleanos — qualquer outro tipo é erro, nunca ignorado.</p>
+<p>Métricas de avaliação de modelos sobre listas de predições/alvos.</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>metrics.accuracy</code></td><td><code>(preds: list[int], targets: list[int]) -&gt; float</code></td><td>fração de acertos</td></tr>
@@ -4777,8 +4777,8 @@ fn main() {
     let preds   = [0, 1, 1, 0]
     let targets = [0, 1, 0, 0]
     print(metrics.accuracy(preds, targets))   // =&gt; 0.75
-    print(metrics.f1(preds, targets))         // 0.666…: F1 da classe positiva
-    print(metrics.confusion(preds, targets))  // =&gt; [[2, 0], [1, 1]]  (matriz de confusão)
+    print(metrics.f1(preds, targets))         // 0.666…: F1 of the positive class
+    print(metrics.confusion(preds, targets))  // =&gt; [[2, 0], [1, 1]]  (confusion matrix)
 }</code></pre>
 </section>
 
@@ -4803,17 +4803,17 @@ import gpt
 
 fn main() {
     let kb = rag.index([
-        "Ayize é uma linguagem AI-native.",
-        "O operador @ é multiplicação de matrizes.",
+        "Ayize is an AI-native language.",
+        "The @ operator is matrix multiplication.",
     ])
     print(kb.len())                          // =&gt; 2
-    print(rag.search(kb, "matrizes", 1))     // =&gt; [O operador @ é multiplicação de matrizes.]
+    print(rag.search(kb, "matrix", 1))       // =&gt; [The @ operator is matrix multiplication.]
 
-    // chat com recuperação: a resposta usa os docs relevantes como contexto
-    let modelo = gpt.model(vocab_size: 64, seq_len: 16, embedding_dim: 32,
+    // chat with retrieval: the answer uses the relevant docs as context
+    let gen = gpt.model(vocab_size: 64, seq_len: 16, embedding_dim: 32,
                            hidden_dim: 64, heads: 2, layers: 1).generator()
-    let chat = rag.chat(kb, modelo)
-    print(chat.ask("o que é o operador @?"))
+    let chat = rag.chat(kb, gen)
+    print(chat.ask("what is the @ operator?"))
 }</code></pre>
 </section>
 
@@ -4840,12 +4840,12 @@ primeira que encontrar. É a peça de despacho; a escolha por um LLM fica do teu
 <pre><code>import agent
 
 fn main() {
-    let maius = agent.tool("maiusculas", "passa o pedido a maiúsculas", fn(pedido) =&gt; pedido.upper())
-    print(maius.name())                         // =&gt; maiusculas
+    let upper = agent.tool("uppercase", "turns the request into upper case", fn(request) =&gt; request.upper())
+    print(upper.name())                         // =&gt; uppercase
 
-    let a = agent.create(system: "És um assistente.", tools: [maius])
-    print(a.run("maiusculas: olá"))             // =&gt; MAIUSCULAS: OLÁ
-    print(a.run("olá"))                         // És um assistente. + o pedido, noutra linha
+    let a = agent.create(system: "You are an assistant.", tools: [upper])
+    print(a.run("uppercase: hello"))            // =&gt; UPPERCASE: HELLO
+    print(a.run("hello"))                       // You are an assistant. + the request, on another line
 }</code></pre>
 </section>
 
@@ -4865,10 +4865,10 @@ import gpt
 
 fn main() {
     let m = gpt.new(13, 32, 56, 64, 4, 7)
-    checkpoint.save(m, "modelo.safetensors")?
-    let info = checkpoint.info("modelo.safetensors")?
+    checkpoint.save(m, "model.safetensors")?
+    let info = checkpoint.info("model.safetensors")?
     print(info)                        // CheckpointInfo { bytes: …, path: …, tensors: 22 }
-    checkpoint.load(m, "modelo.safetensors")?   // restaura num modelo novo
+    checkpoint.load(m, "model.safetensors")?    // restores into a new model
 }</code></pre>
 </section>
 
@@ -4885,9 +4885,9 @@ fn main() {
 </table>
 <pre data-nota="precisa de um modelo .gguf"><code>import gguf
 fn main() {
-    let meta = gguf.info("modelo.gguf")?
+    let meta = gguf.info("model.gguf")?
     print(meta["version"])
-    let t = gguf.load("modelo.gguf", "token_embd.weight")?
+    let t = gguf.load("model.gguf", "token_embd.weight")?
     print(t.shape())
 }</code></pre>
 </section>
@@ -4912,9 +4912,9 @@ fn main() {
     let t = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
     let q = quant.quantize(t)           // Q8
     print(quant.dequantize(q).to_list())
-    print("Q8 ocupa ${q.bytes()} bytes")     // =&gt; Q8 ocupa 12 bytes
-    let q4 = quant.quantize_q4(t)       // Q4 — ~¼ do f64
-    print("Q4 ocupa ${q4.bytes()} bytes")    // =&gt; Q4 ocupa 10 bytes
+    print("Q8 takes ${q.bytes()} bytes")     // =&gt; Q8 takes 12 bytes
+    let q4 = quant.quantize_q4(t)       // Q4 — ~¼ of f64
+    print("Q4 takes ${q4.bytes()} bytes")    // =&gt; Q4 takes 10 bytes
 }</code></pre>
 </section>
 
@@ -4934,8 +4934,8 @@ import linalg
 fn main() {
     let w = linalg.matrix(2, 2, [1.0, 0.0, 0.0, 1.0])?
     let kv = kvcache.KvAttention(w, w, w)
-    print(kv.step([1.0, 0.0]))   // =&gt; [1.0, 0.0]  (o 1.º token)
-    print(kv.step([0.0, 1.0]))   // o 2.º reusa o cache do 1.º (O(n) por token)
+    print(kv.step([1.0, 0.0]))   // =&gt; [1.0, 0.0]  (the 1st token)
+    print(kv.step([0.0, 1.0]))   // the 2nd reuses the cache of the 1st (O(n) per token)
     print(kv.cache_len())        // =&gt; 2
 }</code></pre>
 </section>
@@ -4958,11 +4958,11 @@ são os backends de transporte.</p>
 <pre><code>import dist
 
 fn main() {
-    let g0 = [1.0, 2.0, 3.0]    // gradiente do worker 0
-    let g1 = [3.0, 2.0, 1.0]    // gradiente do worker 1
+    let g0 = [1.0, 2.0, 3.0]    // gradient of worker 0
+    let g1 = [3.0, 2.0, 1.0]    // gradient of worker 1
     print(dist.all_reduce([g0, g1], "mean"))   // =&gt; [2.0, 2.0, 2.0]
     print(dist.all_gather([g0, g1]))           // =&gt; [1.0, 2.0, 3.0, 3.0, 2.0, 1.0]
-    print(dist.broadcast([g0, g1], 1))         // =&gt; [3.0, 2.0, 1.0]  (buffer do root=1)
+    print(dist.broadcast([g0, g1], 1))         // =&gt; [3.0, 2.0, 1.0]  (buffer of root=1)
 }</code></pre>
 <p>Num passo de treino data-parallel: cada worker calcula o gradiente no seu shard,
 <code>all_reduce("mean")</code> combina-os, e todos aplicam o mesmo passo do otimizador — o
@@ -4972,7 +4972,7 @@ resultado é idêntico ao treino full-batch (propriedade testada).</p>
 <p>O mesmo programa corre em vários processos, cada um com o seu número (<em>rank</em>) e a sua parte
 das linhas. Um <code>group_by</code> local só está certo se todas as linhas de uma chave estiverem no
 mesmo processo: é o que o <code>shuffle</code> garante. Arranca-se um processo por rank:
-<code>RANK=0 WORLD=2 ayize run somas.az</code> e <code>RANK=1 WORLD=2 ayize run somas.az</code>.</p>
+<code>RANK=0 WORLD=2 ayize run totals.az</code> e <code>RANK=1 WORLD=2 ayize run totals.az</code>.</p>
 <pre data-nota="precisa de RANK e WORLD no ambiente"><code>import data
 import dist
 import os
@@ -4981,16 +4981,16 @@ fn main() {
     let rank = os.env("RANK").to_int()?
     let world = os.env("WORLD").to_int()?
     let t = dist.tcp(rank, world, "127.0.0.1:7000")
-    let vendas = data.from_cols({
+    let sales = data.from_cols({
         "user": ["ana", "rui", "ana", "eva"],
-        "valor": [10, 20, 30, 40],
+        "amount": [10, 20, 30, 40],
     }).shard(rank, world)
 
-    let somas = vendas
-        .shuffle(by: ["user"], transport: t)      // cada user fica num só rank
-        .group_by(["user"], {"valor": "sum"})
-    let tudo = somas.gather(root: 0, transport: t)
-    if tudo != nil { print(tudo.sort("user").to_csv()) }   // só no rank 0
+    let totals = sales
+        .shuffle(by: ["user"], transport: t)      // each user ends up on one rank
+        .group_by(["user"], {"amount": "sum"})
+    let everything = totals.gather(root: 0, transport: t)
+    if everything != nil { print(everything.sort("user").to_csv()) }  // only on rank 0
 }</code></pre>
 <table>
   <tr><th>Método de <code>Frame</code></th><th>Descrição</th></tr>
@@ -5028,7 +5028,7 @@ import vllm
 fn main() {
     print(zero.partition(10, 3))          // =&gt; [[0, 4], [4, 3], [7, 3]]
     print(zero.memory(1000000, 8, 3))     // =&gt; 2000000  (≈ 16/8 B/param)
-    // 6 blocos de 2 tokens; 3 pedidos (prompt_len, gen_len)
+    // 6 blocks of 2 tokens; 3 requests (prompt_len, gen_len)
     print(vllm.simulate(6, 2, [[3, 4], [3, 5], [3, 6]]))
     // {completed: 3, steps: 11, peak_concurrent: 2, peak_blocks_used: 6}
 }</code></pre>
@@ -5056,7 +5056,7 @@ fn main() {
     let m = gpt.model(vocab_size: 13, seq_len: 8, embedding_dim: 32,
                       hidden_dim: 64, heads: 2, layers: 1)
 
-    let app = serve.openai(m, port: 8080)   // descritor — não abre sockets
+    let app = serve.openai(m, port: 8080)   // a descriptor — opens no sockets
     print("api:  ${app.api}")               // =&gt; api:  openai
     print("port: ${app.port}")              // =&gt; port: 8080
 }</code></pre>
@@ -5085,11 +5085,11 @@ import gpt
 fn main() {
     let m = gpt.new(13, 32, 56, 64, 4, 7)
 
-    let pkg = deploy.package(m, path: "dist/modelo.azpkg")   // descritor do artefacto
-    print("package: ${pkg.path} (${pkg.kind})")             // =&gt; package: dist/modelo.azpkg (package)
+    let pkg = deploy.package(m, path: "dist/model.azpkg")    // descriptor of the artifact
+    print("package: ${pkg.path} (${pkg.kind})")             // =&gt; package: dist/model.azpkg (package)
 
-    let svc = deploy.serve(m, port: 8099)                    // descritor do endpoint
-    print("serve:   porta ${svc.port} (${svc.kind})")       // =&gt; serve:   porta 8099 (serve)
+    let svc = deploy.serve(m, port: 8099)                    // descriptor of the endpoint
+    print("serve:   port ${svc.port} (${svc.kind})")        // =&gt; serve:   port 8099 (serve)
 }</code></pre>
 </section>
 
@@ -5116,7 +5116,7 @@ perdem zeros à esquerda nem dígitos.</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>Frame a partir de colunas (construção colunar)</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
-  <tr><td><code>data.scan_csv</code></td><td><code>(path, columns:, batch_rows:, + opções do read_csv) → Iter</code></td><td>lê CSV em lotes: um <code>Iter</code> preguiçoso de Frames com no máximo <code>batch_rows</code> linhas (por omissão 65 536)</td></tr>
+  <tr><td><code>data.scan_csv</code></td><td><code>(path, columns:, batch_rows:, + options of read_csv) → Iter</code></td><td>lê CSV em lotes: um <code>Iter</code> preguiçoso de Frames com no máximo <code>batch_rows</code> linhas (por omissão 65 536)</td></tr>
   <tr><td><code>data.scan_parquet</code> · <code>data.scan_ipc</code></td><td><code>(path, columns:, where:, batch_rows:) → Iter</code></td><td>o mesmo para Parquet e Arrow IPC (feature <code>parquet</code>); só lê as colunas pedidas. <code>where:</code> (só Parquet) salta os row groups em que nenhuma linha pode casar</td></tr>
   <tr><td><code>data.sink_csv</code> · <code>data.sink_parquet</code></td><td><code>(it, path[, row_group_rows:]) → int</code></td><td>escreve um iterador (ou lista) de Frames à medida que chegam; devolve as linhas escritas</td></tr>
 </table>
@@ -5124,22 +5124,22 @@ perdem zeros à esquerda nem dígitos.</td></tr>
 <p>Os <code>scan_*</code> não lêem o ficheiro de uma vez: devolvem um <code>Iter</code> de
 <code>Frame</code>s, e cada lote só é lido quando o terminal (<code>collect</code>,
 <code>reduce</code>, <code>count</code>, um <code>sink_*</code>…) o pede. O <code>path</code> aceita
-um ficheiro ou um <em>glob</em> no nome (<code>dados/*.parquet</code>), lido por ordem alfabética;
+um ficheiro ou um <em>glob</em> no nome (<code>data/*.parquet</code>), lido por ordem alfabética;
 um glob sem ficheiros é um erro <code>E0536</code>. <code>columns:</code> lê só essas colunas, por
 essa ordem (uma coluna que não existe é <code>E0533</code> logo ao abrir).</p>
 <pre data-nota="precisa de um build com --features parquet"><code>import data
 import iter
 
-fn parte(i: int) {
+fn part(i: int) {
     let ids = iter.range(i * 5, i * 5 + 5).collect()
-    return data.from_cols({"id": ids, "nome": ids.map(fn(x) =&gt; "n${x}")})
+    return data.from_cols({"id": ids, "name": ids.map(fn(x) =&gt; "n${x}")})
 }
 
 fn main() {
-    print(data.sink_csv(iter.range(0, 4).map(parte), "/tmp/partes.csv"))   // 20
-    let lotes = data.scan_csv("/tmp/partes.csv", batch_rows: 6)
-    print(lotes.map(fn(df) =&gt; df.nrows()).collect())                      // [6, 6, 6, 2]
-    print(data.scan_csv("/tmp/partes.csv", columns: ["id"])
+    print(data.sink_csv(iter.range(0, 4).map(part), "/tmp/parts.csv"))     // 20
+    let batches = data.scan_csv("/tmp/parts.csv", batch_rows: 6)
+    print(batches.map(fn(df) =&gt; df.nrows()).collect())                    // [6, 6, 6, 2]
+    print(data.scan_csv("/tmp/parts.csv", columns: ["id"])
         .map(fn(df) =&gt; df.col("id").sum())
         .reduce(fn(a, b) =&gt; a + b))                                        // 190.0
 }</code></pre>
@@ -5155,7 +5155,7 @@ O <code>path</code> também pode ser <code>s3://</code> (ver <a href="#objstore"
 <p><strong><code>where:</code> no <code>scan_parquet</code>.</strong> Um Parquet guarda o mínimo e o
 máximo de cada coluna em cada <em>row group</em> (um bloco de linhas; o <code>sink_parquet</code>
 faz um a cada <code>row_group_rows</code>, por omissão 1 048 576). Com
-<code>where: {"col": [op, valor]}</code>, ou vários termos <code>{"col": [["&gt;=", a], ["&lt;", b]]}</code>,
+<code>where: {"col": [op, value]}</code>, ou vários termos <code>{"col": [["&gt;=", a], ["&lt;", b]]}</code>,
 os row groups em que nenhuma linha pode satisfazer todos os termos <strong>não são lidos</strong>
 do disco. <code>op</code> é <code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</code>,
 <code>&lt;=</code>, <code>==</code> ou <code>!=</code>; o valor é int, float, string ou bool. O
@@ -5167,20 +5167,20 @@ não existe é <code>E0533</code>, e uma comparação que nunca pode valer (text
 <pre data-nota="precisa de um build com --features parquet"><code>import data
 import iter
 
-fn parte(i: int) {
+fn part(i: int) {
     let ids = iter.range(i * 1000, i * 1000 + 1000).collect()
     return data.from_cols({"id": ids})
 }
 
 fn main() {
-    data.sink_parquet(iter.range(0, 10).map(parte), "/tmp/ids.parquet", row_group_rows: 1000)
-    let lotes = data.scan_parquet("/tmp/ids.parquet", where: {"id": [[">=", 4000], ["&lt;", 6000]]},
+    data.sink_parquet(iter.range(0, 10).map(part), "/tmp/ids.parquet", row_group_rows: 1000)
+    let batches = data.scan_parquet("/tmp/ids.parquet", where: {"id": [["&gt;=", 4000], ["&lt;", 6000]]},
                                   batch_rows: 1000)
-    print(lotes.map(fn(df) =&gt; df.col("id").min()).collect())   // [4000.0, 5000.0] — 2 de 10 row groups
+    print(batches.map(fn(df) =&gt; df.col("id").min()).collect())  // [4000.0, 5000.0] — 2 of 10 row groups
     let n = data.scan_parquet("/tmp/ids.parquet", where: {"id": ["==", 4321]})
         .map(fn(df) =&gt; df.filter(df.col("id").eq(4321)).nrows())
         .reduce(fn(a, b) =&gt; a + b, 0)
-    print(n)                                                    // 1 — o where leu 1000 linhas, o filter guardou 1
+    print(n)                                                    // 1 — where read 1000 rows, filter kept 1
 }</code></pre>
 <h3 id="data-metodos-de-dataset">Métodos de <code>Dataset</code></h3>
 <table>
@@ -5223,9 +5223,9 @@ e um <code>null</code> presente dá o erro acionável <code>E0546</code> (fazer 
 <pre><code>import data
 
 let df = data.from_cols({"a": [1, 2, 3], "b": [1.5, 2.5, 3.5], "c": ["x", "y", "z"]})
-let vazio = df.filter(df.col("a").gt(100))   // 0 linhas
-print(vazio.schema())                        // =&gt; {a: int, b: float, c: string}  — esquema preservado
-print(vazio.to_tensor().shape())             // =&gt; [0, 2]  — a largura segue o esquema, não o conteúdo
+let empty = df.filter(df.col("a").gt(100))   // 0 rows
+print(empty.schema())                        // =&gt; {a: int, b: float, c: string}  — schema preserved
+print(empty.to_tensor().shape())             // =&gt; [0, 2]  — the width follows the schema, not the content
 print(df.to_tensor().shape())                // =&gt; [3, 2]</code></pre>
 <h3 id="data-metodos-de-column">Métodos de <code>Column</code></h3>
 <table>
@@ -5243,38 +5243,39 @@ print(df.to_tensor().shape())                // =&gt; [3, 2]</code></pre>
 <pre><code>import data
 
 fn main() {
-    // dataset semântico para treino supervisionado
+    // semantic dataset for supervised training
     let ds = data.dataset([
         data.example(input: [0, 2, 2], label: 0),
         data.example(input: [1, 3, 2], label: 1),
     ])
     print(ds.len())                     // =&gt; 2
 
-    // Frame tabular a partir de linhas (ponte SQL→Frame)
+    // a tabular Frame from rows (SQL→Frame bridge)
     let df = data.from_rows([
-        { "cidade": "Luanda", "pop": 8 },
-        { "cidade": "Benguela", "pop": 2 },
+        { "city": "Luanda", "pop": 8 },
+        { "city": "Benguela", "pop": 2 },
     ])
     print(df.shape())                   // =&gt; [2, 2]
     print(df.to_csv())
 
-    // agregação colunar
-    let vendas = data.from_rows([
-        { "regiao": "norte", "valor": 10 },
-        { "regiao": "norte", "valor": 5 },
-        { "regiao": "sul",   "valor": 8 },
+    // columnar aggregation
+    let sales = data.from_rows([
+        { "region": "north", "amount": 10 },
+        { "region": "north", "amount": 5 },
+        { "region": "south",   "amount": 8 },
     ])
-    let g = vendas.group_by(["regiao"], { "valor": "sum" })
-    print(g.to_rows())                  // =&gt; [{regiao: norte, sum_valor: 15.0}, {regiao: sul, sum_valor: 8.0}]
+    let g = sales.group_by(["region"], { "amount": "sum" })
+    print(g.to_rows())                  // =&gt; [{region: north, sum_amount: 15.0}, {region: south, sum_amount: 8.0}]
 
-    // limpeza de dados sujos encadeada: "$1,234" → 1234.0 ("n/a" → null)
-    let raw = data.from_csv("produto,preco\ntv,\"$1,234\"\nradio,n/a\n")
-    let preco = raw.col("preco").str_replace("$", "").str_replace(",", "").cast("float")
-    let df = raw.with_column("preco", preco)
-    print(df.col("preco").to_list())    // =&gt; [1234.0, nil]
-    print(df.col("preco").isnull().to_list())  // =&gt; [false, true]
-    print(df.col("preco").median())     // =&gt; 1234.0  (skip-null)
+    // chained cleaning of dirty data: "$1,234" → 1234.0 ("n/a" → null)
+    let raw = data.from_csv("product,price\ntv,\"$1,234\"\nradio,n/a\n")
+    let price = raw.col("price").str_replace("$", "").str_replace(",", "").cast("float")
+    let df = raw.with_column("price", price)
+    print(df.col("price").to_list())    // =&gt; [1234.0, nil]
+    print(df.col("price").isnull().to_list())  // =&gt; [false, true]
+    print(df.col("price").median())     // =&gt; 1234.0  (skip-null)
 }</code></pre>
+<p>Semântica de null completa: <code>eq(nil)</code> ≡ <code>isnull()</code>; uma célula null PASSA um filtro <code>ne(x)</code> (estilo pandas); <code>gt/lt/ge/le</code> dão <code>false</code> para null; chaves de <em>join</em> seguem SQL (null nunca casa). <code>strict:</code> e <code>sample:</code> têm de ser booleanos — qualquer outro tipo é erro, nunca ignorado.</p>
 </section>
 
 <section class="page" id="dataset">
@@ -5291,8 +5292,8 @@ fn main() {
 <pre><code>import dataset
 fn main() {
     let rows = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    let (treino, valid) = dataset.split(rows, 0.8, 42)   // baralha com seed, depois 80/20
-    print("treino=${treino.len()} valid=${valid.len()}")  // =&gt; treino=8 valid=2
+    let (training, valid) = dataset.split(rows, 0.8, 42)  // shuffles with the seed, then 80/20
+    print("training=${training.len()} valid=${valid.len()}")  // =&gt; training=8 valid=2
 }</code></pre>
 </section>
 
@@ -5317,9 +5318,9 @@ caracteres de controlo e U+2028/U+2029.</p>
 fn main() {
     let d = json.parse("{\"n\": 1}")?
     print(d["n"])                       // =&gt; 1
-    // repara a saída quase-válida de um LLM (code fences, vírgulas finais)
-    let limpo = json.repair("```json\n{\"ok\": true,}\n```")?
-    print(json.parse(limpo)?["ok"])     // =&gt; true
+    // repairs the almost-valid output of an LLM (code fences, trailing commas)
+    let clean = json.repair("```json\n{\"ok\": true,}\n```")?
+    print(json.parse(clean)?["ok"])     // =&gt; true
 }</code></pre>
 </section>
 
@@ -5340,7 +5341,7 @@ como dado.</p>
 <pre><code>import csv
 fn main() {
     print(csv.parse("a,b\n1,2")?)                  // =&gt; [[a, b], [1, 2]]
-    print(csv.parse_with_header("nome,idade\nAna,30")?)   // =&gt; [{nome: Ana, idade: 30}]
+    print(csv.parse_with_header("name,age\nAna,30")?)     // =&gt; [{name: Ana, age: 30}]
     print(csv.write([["x", "y"], ["1", "2"]]))     // "x,y\n1,2\n"
 }</code></pre>
 </section>
@@ -5371,14 +5372,14 @@ fn main() {
 </table>
 <pre><code>import toml
 fn main() {
-    let cfg = toml.parse("nome = \"pomar\"\nversao = 1")?
-    print(cfg["nome"])                  // =&gt; pomar
-    print(toml.to_string({ "porta": 8099 }))   // serializa de volta
+    let cfg = toml.parse("name = \"orchard\"\nversion = 1")?
+    print(cfg["name"])                  // =&gt; orchard
+    print(toml.to_string({ "port": 8099 }))    // serializes it back
 }</code></pre>
 <pre><code>import yaml
 fn main() {
-    let d = yaml.parse("modelo: gpt\ncamadas: 12")?
-    print(d["camadas"])                 // =&gt; 12
+    let d = yaml.parse("model: gpt\nlayers: 12")?
+    print(d["layers"])                  // =&gt; 12
     print(yaml.to_string({ "ok": true }))
 }</code></pre>
 </section>
@@ -5402,10 +5403,10 @@ PostgreSQL (wire protocol v3) e MySQL/MariaDB. Os três clientes partilham os me
 Os parâmetros são ligados de forma <strong>segura</strong> (à prova de injeção).</p>
 <pre><code>import sql
 fn main() {
-    sql.sqlite_exec("dados.db", "CREATE TABLE t (id INTEGER, nome TEXT)")?   // cria o ficheiro
-    let db = sql.sqlite("dados.db")?                                          // abre o existente
+    sql.sqlite_exec("data.db", "CREATE TABLE t (id INTEGER, name TEXT)")?    // creates the file
+    let db = sql.sqlite("data.db")?                                           // opens the existing one
     db.exec("INSERT INTO t VALUES (?, ?)", [1, "Ana"])?
-    print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // =&gt; [{id: 1, nome: Ana}]
+    print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // =&gt; [{id: 1, name: Ana}]
 }</code></pre>
 <p class="note"><strong>Escrita SQLite: o que é garantido e o que é recusado.</strong>
 Cada escrita reescreve o ficheiro inteiro de forma atómica (temporário exclusivo 0600 → <code>fsync</code>
@@ -5421,14 +5422,14 @@ reproduzir com exactidão devolve <code>Err</code> e deixa o ficheiro intacto: m
 geradas, <code>STRICT</code>, tabelas virtuais e encodings não-UTF-8. Cada chamada a
 <code>sqlite_exec</code> reescreve a BD (custo O(tamanho da BD)); todas as instruções de uma chamada,
 incluindo <code>BEGIN</code>/<code>COMMIT</code>/<code>ROLLBACK</code>, contam como uma só
-reescrita. Para cargas em massa usa <code>sql.sqlite_exec_many(path, sql, linhas)</code> (também no
+reescrita. Para cargas em massa usa <code>sql.sqlite_exec_many(path, sql, rows)</code> (também no
 binário nativo de <code>ayize build --native</code>): corre uma
 instrução sobre uma lista de parâmetros numa única reescrita, e uma linha inválida faz falhar o lote
 inteiro sem tocar no ficheiro. Para escrita intensa e concorrente usa PostgreSQL. O leitor
 <code>sql.sqlite</code> recusa uma BD em UTF-16 com uma mensagem clara.</p>
 <pre><code>import sql
 fn main() {
-    sql.sqlite_exec("c.db", "CREATE TABLE c (id INTEGER PRIMARY KEY, nif TEXT UNIQUE NOT NULL)")?
+    sql.sqlite_exec("c.db", "CREATE TABLE c (id INTEGER PRIMARY KEY, tax_id TEXT UNIQUE NOT NULL)")?
     sql.sqlite_exec("c.db", "INSERT INTO c VALUES (1, '500')")?
     print(sql.sqlite_exec("c.db", "INSERT INTO c VALUES (2, '500')"))   // Err(... UNIQUE ...)
     sql.sqlite_exec_many("c.db", "INSERT INTO c VALUES (?, ?)", [[3, "501"], [4, "502"]])?
@@ -5464,7 +5465,7 @@ um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>,
   <tr><td><code>b.to_str() -&gt; Result&lt;string&gt;</code></td><td>UTF-8 estrito: bytes inválidos dão <code>Err</code>, nunca são substituídos</td></tr>
   <tr><td><code>b.hex()</code> · <code>b.base64()</code> · <code>b.to_list()</code></td><td>texto hexadecimal, Base64, lista de inteiros</td></tr>
   <tr><td><code>s.to_bytes() -&gt; bytes</code></td><td>os bytes UTF-8 de uma string</td></tr>
-  <tr><td><code>bytes.read(caminho) -&gt; Result&lt;bytes&gt;</code></td><td>um ficheiro inteiro</td></tr>
+  <tr><td><code>bytes.read(path) -&gt; Result&lt;bytes&gt;</code></td><td>um ficheiro inteiro</td></tr>
   <tr><td><code>bytes.from(x) -&gt; bytes</code></td><td>de uma string, de uma lista de inteiros 0–255 ou de <code>bytes</code></td></tr>
   <tr><td><code>bytes.builder()</code></td><td><code>push(int)</code>, <code>extend(bytes | string | list)</code>, <code>len()</code>, <code>build()</code> (entrega os bytes e esvazia-se)</td></tr>
 </table>
@@ -5474,7 +5475,7 @@ um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>,
 forma que devolve <code>bytes</code>: <code>s.to_bytes()</code> (em vez de <code>s.bytes()</code>), <code>bytes.read</code>
 (<code>io.read_bytes</code>), <code>recv_bytes</code> (<code>recv</code>), <code>opts.raw</code> no <a href="#http">http</a>
 (<code>r["bytes"]</code>) e <code>objstore.get</code>. Para o resto (<code>hash.sha256</code>, <code>base64_decode</code>,
-blobs SQL…) usa <code>bytes.from(lista)</code>.
+blobs SQL…) usa <code>bytes.from(list)</code>.
 <code>s.bytes()</code>, <code>bytes(s)</code> e <code>io.read_bytes</code> dão o aviso
 <a href="#W0028"><code>W0028</code></a>, e serão erro numa edição futura. <code>ayize fix</code> reescreve as duas
 primeiras sem mudar o resultado: <code>s.to_bytes()</code> onde quem recebe aceita <code>bytes</code>,
@@ -5489,15 +5490,15 @@ nesse ficheiro. <code>bytes</code> atravessa canais e workers sem copiar o buffe
 import hash
 
 fn main() {
-    let pedido = b"GET /x HTTP/1.1\r\n"
-    print(pedido[0..3], pedido[0])            // =&gt; b"GET" 71
-    print(pedido[4..pedido.index_of(b" HTTP")].to_str()?)   // =&gt; /x
+    let request = b"GET /x HTTP/1.1\r\n"
+    print(request[0..3], request[0])          // =&gt; b"GET" 71
+    print(request[4..request.index_of(b" HTTP")].to_str()?)  // =&gt; /x
     print(b"\xff".to_str().is_err())          // =&gt; true
 
     let w = bytes.builder()
     w.push(1)
-    w.extend("olá")
-    print(w.build())                          // =&gt; b"\x01ol\xc3\xa1"
+    w.extend("café")
+    print(w.build())                          // =&gt; b"\x01caf\xc3\xa9"
     print(hash.sha256_hex(b"abc") == hash.sha256_hex("abc".to_bytes()))   // =&gt; true
 }</code></pre>
 </section>
@@ -5506,17 +5507,17 @@ fn main() {
 <p class="eyebrow">Biblioteca · dados</p>
 <h1>objstore e s3://</h1>
 <p class="lead">Armazenamento de objectos compatível com S3. Os <code>data.scan_*</code> e
-<code>data.sink_*</code> aceitam <code>s3://bucket/chave</code> no lugar do caminho (com
+<code>data.sink_*</code> aceitam <code>s3://bucket/key</code> no lugar do caminho (com
 <code>*</code>/<code>?</code> no último componente, nos <code>scan_*</code>), e o
 <code>objstore</code> lista, lê, escreve e copia objectos.</p>
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; list[map]</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
-  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; bytes</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
-  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; int</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
-  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; int</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
-  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; int</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
+  <tr><td><code>objstore.list("s3://bucket/prefix") -&gt; list[map]</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
+  <tr><td><code>objstore.get("s3://bucket/key") -&gt; bytes</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
+  <tr><td><code>objstore.put("s3://bucket/key", data) -&gt; int</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
+  <tr><td><code>objstore.download("s3://bucket/key", path) -&gt; int</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
+  <tr><td><code>objstore.upload(path, "s3://bucket/key") -&gt; int</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
 </table>
 <p><strong>Configuração:</strong> só pelo ambiente. <code>AWS_ACCESS_KEY_ID</code> e
 <code>AWS_SECRET_ACCESS_KEY</code> são obrigatórias; <code>AWS_SESSION_TOKEN</code> é opcional;
@@ -5535,13 +5536,13 @@ memória para o ficheiro inteiro; se falhar a meio, não envia nada. Os erros do
 import objstore
 
 fn main() {
-    // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY e AWS_REGION no ambiente
-    let n = data.sink_csv([data.from_cols({"id": [1, 2, 3]})], "s3://meu-bucket/ids/a.csv")
+    // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION in the environment
+    let n = data.sink_csv([data.from_cols({"id": [1, 2, 3]})], "s3://my-bucket/ids/a.csv")
     print(n)                                                    // 3
-    objstore.put("s3://meu-bucket/nota.txt", "olá")
-    print(objstore.get("s3://meu-bucket/nota.txt").to_str()?)    // olá
-    print(objstore.list("s3://meu-bucket/ids/").map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
-    print(data.scan_csv("s3://meu-bucket/ids/*.csv")
+    objstore.put("s3://my-bucket/note.txt", "hello")
+    print(objstore.get("s3://my-bucket/note.txt").to_str()?)     // hello
+    print(objstore.list("s3://my-bucket/ids/").map(fn(o) =&gt; o["key"]))    // [ids/a.csv]
+    print(data.scan_csv("s3://my-bucket/ids/*.csv")
         .map(fn(df) =&gt; df.col("id").sum())
         .reduce(fn(a, b) =&gt; a + b))                             // 6.0
 }</code></pre>
@@ -5584,10 +5585,10 @@ fn main() {
 </table>
 <pre><code>import io
 fn main() {
-    io.write("nota.txt", "linha 1\nlinha 2")?
-    print(io.read_to_string("nota.txt")?)
-    print(io.read_lines("nota.txt")?)       // =&gt; [linha 1, linha 2]
-    io.append("nota.txt", "\nlinha 3")?
+    io.write("note.txt", "line 1\nline 2")?
+    print(io.read_to_string("note.txt")?)
+    print(io.read_lines("note.txt")?)       // =&gt; [line 1, line 2]
+    io.append("note.txt", "\nline 3")?
 }</code></pre>
 </section>
 
@@ -5631,10 +5632,10 @@ fn main() {
 <pre><code>import os
 fn main() {
     print(os.env("HOME"))
-    print(os.args())                        // argumentos do processo
-    print(os.cwd()?)                         // directoria de trabalho
-    let r = os.exec("echo", ["olá"])?      // subprocesso
-    print(r["stdout"])                      // "olá\n"
+    print(os.args())                        // arguments of the process
+    print(os.cwd()?)                         // working directory
+    let r = os.exec("echo", ["hello"])?    // subprocess
+    print(r["stdout"])                      // "hello\n"
     print(r["code"])                        // =&gt; 0
 }</code></pre>
 </section>
@@ -5703,12 +5704,12 @@ fn main() {
     let r = http.get("https://example.com")?
     print(r["status"])                          // 200
 
-    print(r["bytes"])                           // nil: o corpo é texto, está em r["body"]
+    print(r["bytes"])                           // nil: the body is text, it is in r["body"]
 
-    // Um serviço na rede interna tem de ser listado; sem a lista, o resultado é
-    // Err("... blocked host (SSRF guard) ...") e nada chega a ligar.
-    let saude = http.get("http://127.0.0.1:8080/health", {"allow_hosts": ["127.0.0.1:8080"], "timeout_ms": 2000})
-    print(saude.is_ok())                        // true se houver lá um serviço a responder
+    // A service on the internal network has to be listed; without the list, the result is
+    // Err("... blocked host (SSRF guard) ...") and no connection is ever made.
+    let health = http.get("http://127.0.0.1:8080/health", {"allow_hosts": ["127.0.0.1:8080"], "timeout_ms": 2000})
+    print(health.is_ok())                       // true if a service is answering there
 }</code></pre>
 
 <h3 id="http-serve">Servidor: <code>http.serve</code></h3>
@@ -5739,7 +5740,7 @@ partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handl
   <tr><td><code>{"headers": {...}}</code></td><td>cabeçalhos extra; <code>Content-Length</code>, <code>Connection</code>,
   <code>Transfer-Encoding</code> e <code>Date</code> são do servidor; CR/LF num valor é recusado</td></tr>
   <tr><td><code>{"body": string}</code></td><td>texto (<code>text/plain</code>, salvo outro <code>Content-Type</code>)</td></tr>
-  <tr><td><code>{"body": mapa ou lista}</code></td><td>JSON (<code>application/json</code>)</td></tr>
+  <tr><td><code>{"body": map or list}</code></td><td>JSON (<code>application/json</code>)</td></tr>
   <tr><td><code>{"bytes": b}</code> · <code>{"body": b}</code> com <code>b</code> do tipo <code>bytes</code> · <code>{"bytes": [..]}</code></td><td>corpo binário (<code>application/octet-stream</code>)</td></tr>
 </table>
 <p>Uma chave desconhecida (<code>"stauts"</code>), um tipo errado, um <code>nil</code> (esqueceste o
@@ -5753,7 +5754,7 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>request_ms</code></td><td>30000</td><td>prazo total para receber um pedido (anti slow-loris, <code>408</code>) e para escrever a resposta</td></tr>
   <tr><td><code>max_body</code></td><td>8 MiB</td><td>tecto do corpo (<code>413</code>)</td></tr>
   <tr><td><code>args</code></td><td><code>[]</code></td><td>valores extra passados ao handler depois do pedido (ex.: canais)</td></tr>
-  <tr><td><code>tls</code></td><td>—</td><td><code>{"cert": "cadeia.pem", "key": "chave.pem"}</code>: serve HTTPS (ver abaixo)</td></tr>
+  <tr><td><code>tls</code></td><td>—</td><td><code>{"cert": "chain.pem", "key": "key.pem"}</code>: serve HTTPS (ver abaixo)</td></tr>
   <tr><td><code>ctx</code></td><td>—</td><td>um <a href="#context"><code>Context</code></a>: quando termina, o servidor pára com limpeza (ver abaixo)</td></tr>
   <tr><td><code>drain_ms</code></td><td>10000</td><td>quanto esperar, depois de o <code>ctx</code> terminar, pelos pedidos a meio</td></tr>
   <tr><td><code>workers</code></td><td>—</td><td>1 a 256: o modo multi-núcleo, com o handler isolado em N interpretadores (ver abaixo)</td></tr>
@@ -5770,15 +5771,15 @@ servidor assim; um segundo Ctrl-C termina o processo de imediato. Para o handler
 <pre data-nota="fica à escuta até Ctrl-C"><code>import http
 import context
 
-fn ola(_req) {
-    return "olá"
+fn hello(_req) {
+    return "hello"
 }
 
 fn main() {
     let ctx = context.with_signal("INT", "TERM")
-    print("a servir em http://127.0.0.1:8080 (Ctrl-C para parar)")
-    let r = http.serve("127.0.0.1:8080", ola, {"ctx": ctx})
-    print("parado:", r)                 // parado: Ok(nil)
+    print("serving on http://127.0.0.1:8080 (Ctrl-C to stop)")
+    let r = http.serve("127.0.0.1:8080", hello, {"ctx": ctx})
+    print("stopped:", r)                // stopped: Ok(nil)
 }</code></pre>
 <p>Recusados pelo servidor, com a ligação fechada: cabeçalhos acima de 64 KiB (<code>431</code>), dois
 <code>Content-Length</code> diferentes, linhas de cabeçalho dobradas ou malformadas (<code>400</code>),
@@ -5797,11 +5798,11 @@ com <code>opts.ctx</code> (dão <code>E0534</code>).</p>
 <pre data-nota="fica à escuta até Ctrl-C"><code>import http
 
 fn app(req) {
-    return "olá de ${req["path"]}"
+    return "hello from ${req["path"]}"
 }
 
 fn main() {
-    http.serve("127.0.0.1:8080", app, {"workers": 4})?   // serve até Ctrl-C
+    http.serve("127.0.0.1:8080", app, {"workers": 4})?   // serves until Ctrl-C
 }</code></pre>
 <h3 id="http-serve-tls">HTTPS: <code>opts.tls</code></h3>
 <p>Com <code>{"tls": {"cert": …, "key": …}}</code> o <code>http.serve</code> fala TLS 1.2/1.3 (rustls, o
@@ -5818,12 +5819,12 @@ justamente o recurso que falta.</p>
 <pre data-nota="precisa de um certificado"><code>import http
 
 fn app(req) {
-    return {"body": {"seguro": req["tls"]}}
+    return {"body": {"secure": req["tls"]}}
 }
 
 fn main() {
-    let tls = {"cert": "/etc/letsencrypt/live/exemplo.pt/fullchain.pem",
-               "key": "/etc/letsencrypt/live/exemplo.pt/privkey.pem"}
+    let tls = {"cert": "/etc/letsencrypt/live/example.com/fullchain.pem",
+               "key": "/etc/letsencrypt/live/example.com/privkey.pem"}
     http.serve("0.0.0.0:8443", app, {"tls": tls})?
 }</code></pre>
 <p>Para experimentar sem um domínio, há certificados de teste no repositório
@@ -5841,40 +5842,40 @@ abertas ao mesmo tempo foram todas servidas, com cerca de 170 MB de memória, e 
 uma ligação de cada vez e fecha-a depois de cada resposta.</p>
 <pre data-nota="fica à escuta até Ctrl-C"><code>import http
 
-// O estado (o contador) vive numa tarefa dona; os handlers falam com ela por canal.
-fn contador(pedidos) {
+// The state (the counter) lives in an owner task; the handlers talk to it through a channel.
+fn counter(requests) {
     let mut n = 0
     while true {
-        let resposta = &lt;- pedidos
+        let reply = &lt;- requests
         n = n + 1
-        resposta &lt;- n
+        reply &lt;- n
     }
 }
 
-fn app(req, pedidos) {
-    if req["path"] == "/visitas" {
+fn app(req, requests) {
+    if req["path"] == "/visits" {
         let r = chan(1)
-        pedidos &lt;- r
-        return {"body": {"visitas": &lt;- r}}             // JSON
+        requests &lt;- r
+        return {"body": {"visits": &lt;- r}}              // JSON
     }
-    if req["path"] == "/ola" {
-        let mut nome = req["params"].get("nome")        // nil se faltar
-        if nome == nil {
-            nome = "mundo"
+    if req["path"] == "/hello" {
+        let mut name = req["params"].get("name")        // nil if missing
+        if name == nil {
+            name = "world"
         }
-        return {"headers": {"Cache-Control": "no-store"}, "body": "olá, ${nome}"}
+        return {"headers": {"Cache-Control": "no-store"}, "body": "hello, ${name}"}
     }
-    return {"status": 404, "body": "não há ${req["path"]}"}
+    return {"status": 404, "body": "there is no ${req["path"]}"}
 }
 
 fn main() {
-    let pedidos = chan(0)
-    spawn contador(pedidos)
-    print("a servir em http://127.0.0.1:8099")
-    http.serve("127.0.0.1:8099", app, {"args": [pedidos]})?   // serve até Ctrl-C
+    let requests = chan(0)
+    spawn counter(requests)
+    print("serving on http://127.0.0.1:8099")
+    http.serve("127.0.0.1:8099", app, {"args": [requests]})?  // serves until Ctrl-C
 }</code></pre>
-<p>Noutro terminal: <code>curl "http://127.0.0.1:8099/ola?nome=Ana"</code> e
-<code>curl http://127.0.0.1:8099/visitas</code>.</p>
+<p>Noutro terminal: <code>curl "http://127.0.0.1:8099/hello?name=Ana"</code> e
+<code>curl http://127.0.0.1:8099/visits</code>.</p>
 </section>
 
 <section class="page" id="net">
@@ -5938,27 +5939,27 @@ Num <code>send</code> interrompido, os bytes já escritos ficam escritos.</p>
 import net
 import time
 
-fn vigia(ctx, out) {
+fn watcher(ctx, out) {
     select {
-        case _ = &lt;- ctx.done():       { out &lt;- "parou: ${ctx.err()}" }
-        case _ = &lt;- time.after(5.0): { out &lt;- "continua" }
+        case _ = &lt;- ctx.done():       { out &lt;- "stopped: ${ctx.err()}" }
+        case _ = &lt;- time.after(5.0): { out &lt;- "still going" }
     }
 }
 
-fn cala(l) {
+fn stay_silent(l) {
     let (_s, _p) = l.accept()?
-    time.sleep(1.0)                    // aceita mas não diz nada
+    time.sleep(1.0)                    // accepts but says nothing
 }
 
 fn main() {
     let ctx = context.background()
     let out = chan(1)
-    spawn vigia(ctx, out)
-    ctx.cancel()                       // de outra tarefa: acorda o vigia
-    print(&lt;- out)                     // =&gt; parou: context cancelled
+    spawn watcher(ctx, out)
+    ctx.cancel()                       // from another task: wakes the watcher
+    print(&lt;- out)                     // =&gt; stopped: context cancelled
 
     let l = net.listen("127.0.0.1:0")?
-    spawn cala(l)
+    spawn stay_silent(l)
     let s = net.dial(l.local_addr()?)?
     print(s.recv(64, context.with_timeout(0.1)))   // =&gt; Err(recv: context deadline exceeded)
 }</code></pre>
@@ -6003,9 +6004,9 @@ fn main() {
 </table>
 <pre><code>import log
 fn main() {
-    log.info("pedido recebido", [("status", "200"), ("path", "/ping")])
-    log.warn("memória alta")
-    log.error("falha de ligação", [("host", "db")])
+    log.info("request received", [("status", "200"), ("path", "/ping")])
+    log.warn("high memory")
+    log.error("connection failure", [("host", "db")])
 }</code></pre>
 </section>
 
@@ -6024,7 +6025,7 @@ fn main() {
 <pre><code>import crypto
 import encoding
 fn main() {
-    print(crypto.token_hex(8)?)                       // token seguro
+    print(crypto.token_hex(8)?)                       // secure token
     let b = b"Ayize"
     let e = encoding.base64_encode(b)                 // "QXlpemU="
     print(from_bytes(encoding.base64_decode(e)?)?)    // =&gt; Ayize
@@ -6044,8 +6045,8 @@ fn main() {
 </table>
 <pre><code>import hash
 fn main() {
-    print(hash.sha256_hex("ayize".to_bytes()))           // 2fd3fcec…: 64 dígitos hexadecimais
-    print(hash.hmac_sha256_hex(b"chave", b"msg"))               // MAC autenticado
+    print(hash.sha256_hex("ayize".to_bytes()))           // 2fd3fcec…: 64 hexadecimal digits
+    print(hash.hmac_sha256_hex(b"key", b"msg"))                 // authenticated MAC
 }</code></pre>
 </section>
 
@@ -6058,8 +6059,8 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>ffi.open(nome, opções?) -&gt; Result&lt;FfiLib&gt;</code></td><td>abre uma biblioteca <a href="#ffi-permissao">autorizada</a>: um nome (<code>"z"</code>) ou um caminho com <code>/</code></td></tr>
-  <tr><td><code>lib.fn(nome, [tipos], retorno) -&gt; Result&lt;função&gt;</code></td><td>liga uma função à assinatura que declaras; até 6 argumentos</td></tr>
+  <tr><td><code>ffi.open(name, options?) -&gt; Result&lt;FfiLib&gt;</code></td><td>abre uma biblioteca <a href="#ffi-permissao">autorizada</a>: um nome (<code>"z"</code>) ou um caminho com <code>/</code></td></tr>
+  <tr><td><code>lib.fn(name, [types], result) -&gt; Result&lt;function&gt;</code></td><td>liga uma função à assinatura que declaras; até 6 argumentos</td></tr>
   <tr><td><code>ffi.i32</code> · <code>i64</code> · <code>u32</code> · <code>u64</code></td><td>inteiros; um valor que não cabe é <code>E0534</code></td></tr>
   <tr><td><code>ffi.f32</code> · <code>f64</code> · <code>bool</code></td><td>decimais (aceitam também <code>int</code>) e booleano</td></tr>
   <tr><td><code>ffi.str</code></td><td>texto. Para o C vai uma cópia, válida só durante a chamada. O que o C devolve é copiado, e não é libertado; um ponteiro nulo é <code>nil</code></td></tr>
@@ -6077,7 +6078,7 @@ fn main() {
     let crc32 = z.fn("crc32", [ffi.u64, ffi.str, ffi.u32], ffi.u64)?
     print(crc32(0, "123456789", 9))     // 3421780262
 }</code></pre>
-<pre><code class="shell">ayize run --allow-ffi=c,z soma.az</code></pre>
+<pre><code class="shell">ayize run --allow-ffi=c,z crc.az</code></pre>
 <p><strong>A assinatura é da tua responsabilidade.</strong> O C não a guarda, por isso a Ayize não a pode
 confirmar: tipos errados podem dar um valor errado, terminar o processo ou corromper a memória. Não uses funções
 com número variável de argumentos (<code>printf</code>), nem as que escrevem no texto que recebem.</p>
@@ -6087,8 +6088,8 @@ com número variável de argumentos (<code>printf</code>), nem as que escrevem n
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>ffi.buffer(n)</code> · <code>ffi.buffer(bytes)</code></td><td>memória que o C pode escrever: <code>n</code> bytes a zero, ou uma cópia de <code>bytes</code></td></tr>
   <tr><td><code>buf.bytes(n?) -&gt; bytes</code> · <code>buf.len()</code></td><td>uma cópia dos primeiros <code>n</code> bytes, ou de todos · o tamanho</td></tr>
-  <tr><td><code>buf.get(tipo, posição)</code> · <code>buf.set(tipo, posição, valor)</code></td><td>lê ou escreve um número, um <code>bool</code> ou um <code>ffi.ptr</code>: para parâmetros de saída e campos de uma <code>struct</code>. Fora dos limites é <code>E0534</code></td></tr>
-  <tr><td><code>lib.handle(p, "função") -&gt; Result&lt;ponteiro&gt;</code></td><td>liga a <code>p</code> a função da biblioteca que o liberta. Corre quando a última referência desaparece. Se <code>p</code> é <code>nil</code>, devolve <code>Err</code></td></tr>
+  <tr><td><code>buf.get(type, position)</code> · <code>buf.set(type, position, value)</code></td><td>lê ou escreve um número, um <code>bool</code> ou um <code>ffi.ptr</code>: para parâmetros de saída e campos de uma <code>struct</code>. Fora dos limites é <code>E0534</code></td></tr>
+  <tr><td><code>lib.handle(p, "function") -&gt; Result&lt;pointer&gt;</code></td><td>liga a <code>p</code> a função da biblioteca que o liberta. Corre quando a última referência desaparece. Se <code>p</code> é <code>nil</code>, devolve <code>Err</code></td></tr>
   <tr><td><code>p.close()</code></td><td>liberta já; repetir não faz nada. Usar <code>p</code> depois é <code>E0534</code></td></tr>
 </table>
 <p>Comprimir com a zlib. O <code>destLen</code> do C é um ponteiro para um inteiro de entrada e saída, por isso
@@ -6097,14 +6098,14 @@ vai num buffer de 8 bytes:</p>
 fn main() {
     let z = ffi.open("z")?
     let compress = z.fn("compress", [ffi.bytes, ffi.bytes, ffi.bytes, ffi.u64], ffi.i32)?
-    let texto = "ayize ayize ayize ayize ayize".to_bytes()
+    let text = "ayize ayize ayize ayize ayize".to_bytes()
 
     let dest = ffi.buffer(100)
     let n = ffi.buffer(8)
     n.set(ffi.u64, 0, dest.len())
-    print(compress(dest, n, texto, len(texto)))      // 0
+    print(compress(dest, n, text, len(text)))        // 0
     let zip = dest.bytes(n.get(ffi.u64, 0))
-    print(len(zip) &lt; len(texto))                     // true
+    print(len(zip) &lt; len(text))                      // true
 }</code></pre>
 <p>Texto que o C reservou e que tens de libertar: recebe-o como <code>ffi.ptr</code>, liga-lhe o <code>free</code> e
 copia-o para um buffer.</p>
@@ -6112,7 +6113,7 @@ copia-o para um buffer.</p>
 fn main() {
     let c = ffi.open("c")?
     let strdup = c.fn("strdup", [ffi.str], ffi.ptr)?
-    let p = c.handle(strdup("ayize"), "free")?       // libertado sozinho
+    let p = c.handle(strdup("ayize"), "free")?       // freed by itself
     let b = ffi.buffer(c.fn("strlen", [ffi.ptr], ffi.i64)?(p))
     c.fn("memcpy", [ffi.bytes, ffi.ptr, ffi.u64], ffi.ptr)?(b, p, b.len())
     print(b.bytes().to_str()?)                       // ayize
@@ -6163,9 +6164,9 @@ programa sem mensagem.</p>
 <table>
   <tr><th>Função</th><th>O que faz</th></tr>
   <tr><td><code>task.guard(f)</code></td><td>chama <code>f()</code> nesta tarefa; um erro de execução dá
-  <code>Err(mensagem)</code> em vez de a terminar (<a href="#task-guard">exemplo</a>)</td></tr>
+  <code>Err(message)</code> em vez de a terminar (<a href="#task-guard">exemplo</a>)</td></tr>
   <tr><td><code>task.scope(f, timeout: secs?)</code></td><td>chama <code>f(s)</code> e espera pelas tarefas de
-  <code>s.spawn(g, args…)</code>; devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>
+  <code>s.spawn(g, args…)</code>; devolve <code>Ok(value)</code> ou <code>Err(error)</code>
   (<a href="#task-scope">exemplo</a>)</td></tr>
 </table>
 <p><code>g</code> tem de ser uma função de topo, como no <code>spawn</code>, e vai separada dos argumentos:
@@ -6189,26 +6190,26 @@ acaba (<code>E0575</code>).</p>
 <code>pop()</code>, <code>try_pop()</code>, <code>len()</code>, <code>close()</code> (também aceita os
 operadores CSP de um canal: <code>q &lt;- v</code>, <code>&lt;- q</code>, <code>for v in q</code>).</p>
 <pre><code>import parallel
-fn quad(n) { return n * n }
-fn main() { print(parallel.map([1, 2, 3, 4, 5], quad)) }   // [1, 4, 9, 16, 25]</code></pre>
+fn square(n) { return n * n }
+fn main() { print(parallel.map([1, 2, 3, 4, 5], square)) }  // [1, 4, 9, 16, 25]</code></pre>
 <p class="note">Cada worker corre sobre uma <strong>cópia</strong> dos valores capturados. Por isso
-mutar uma lista, mapa, conjunto ou struct capturado (<code>vistos.push(x)</code>) dentro de
+mutar uma lista, mapa, conjunto ou struct capturado (<code>seen.push(x)</code>) dentro de
 <code>parallel.map</code>/<code>parallel.go</code> é <code>E0558</code>: a mutação perder-se-ia.
 Devolve o resultado pelo valor de retorno ou envia-o por uma <code>queue</code>.</p>
 <p>Produtor/consumidor com paralelismo real, via <code>queue</code> (mesmos operadores de um canal):</p>
 <pre><code>import queue
 
-fn produz(q, n) {
-    for i in 0..n { q &lt;- i * i }    // mesmos operadores de um canal...
+fn produce(q, n) {
+    for i in 0..n { q &lt;- i * i }    // the same operators as a channel...
     close(q)
 }
 fn main() {
     let q = queue.new()
-    let t = spawn go produz(q, 5)   // ...mas corre em PARALELO (OS-thread)
-    let mut soma = 0
-    for v in q { soma += v }        // a main consome em stream
+    let t = spawn go produce(q, 5)  // ...but it runs in PARALLEL (OS thread)
+    let mut total = 0
+    for v in q { total += v }       // main consumes as a stream
     t.wait()
-    print(soma)                      // =&gt; 30
+    print(total)                     // =&gt; 30
 }</code></pre>
 </section>
 
@@ -6251,7 +6252,7 @@ import runtime
 
 fn app(req) {
     if req["path"] == "/metrics" { return runtime.prometheus() }
-    return "olá"
+    return "hello"
 }
 
 fn main() {
@@ -6261,7 +6262,7 @@ fn main() {
 <p>Por omissão um programa usa a memória que o sistema lhe der. Num contentor com um tecto, passá-lo
 significa ser morto sem explicação. Com <code>AYIZE_MEMLIMIT</code> a uns três quartos desse tecto, o
 programa acaba com o erro <code>E0585</code>, que diz onde estava:</p>
-<pre><code class="shell">AYIZE_MEMLIMIT=512MiB ayize run app.az     # também 2GiB, 2GB, ou um número de bytes</code></pre>
+<pre><code class="shell">AYIZE_MEMLIMIT=512MiB ayize run app.az     # also 2GiB, 2GB, or a number of bytes</code></pre>
 <ul>
   <li>Acima de 90 % do limite, o colector de ciclos corre antes de desistir.</li>
   <li>O limite verifica-se antes de cada statement, e em cada volta de uma lista por compreensão. O erro traz o traceback e os <code>defer</code>
@@ -6288,13 +6289,13 @@ fn main() {
     let mut i = 0
     while i &lt; 1000 {
         let n = Node { next: nil, v: i }
-        n.next = n                 // ciclo: n → n
+        n.next = n                 // cycle: n → n
         let mut f = nil
-        f = fn(x) =&gt; if x &lt;= 0 { i } else { f(x - 1) }   // ciclo: escopo → f → escopo
+        f = fn(x) =&gt; if x &lt;= 0 { i } else { f(x - 1) }   // cycle: scope → f → scope
         f(1)
         i = i + 1
     }
-    print(runtime.gc() &gt;= 0)       // =&gt; true  (a memória do laço já foi devolvida)
+    print(runtime.gc() &gt;= 0)       // =&gt; true  (the memory of the loop has already been returned)
     let s = runtime.stats()
     print(s["peak_bytes"] &gt;= s["live_bytes"])   // =&gt; true
 }</code></pre>
@@ -6307,12 +6308,12 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>O que faz</th></tr>
-  <tr><td><code>trace.span(nome, f, attrs: {..}?)</code></td><td>chama <code>f()</code> e devolve o que ela devolver; com <code>--trace</code>, o intervalo fica no traço, com os atributos (valores que caibam em JSON)</td></tr>
+  <tr><td><code>trace.span(name, f, attrs: {..}?)</code></td><td>chama <code>f()</code> e devolve o que ela devolver; com <code>--trace</code>, o intervalo fica no traço, com os atributos (valores que caibam em JSON)</td></tr>
 </table>
 <pre><code>import trace
 
 fn main() {
-    let total = trace.span("somar", fn() {
+    let total = trace.span("add up", fn() {
         let mut t = 0
         for x in [1, 2, 3] { t = t + x }
         return t
@@ -6667,13 +6668,13 @@ e não atravessam <code>spawn go</code>/<code>parallel</code>. Para comunicar en
   <tr><td><code>d.get(i)</code></td><td>posição <code>i</code> (negativos contam do fim); <code>nil</code> fora dos limites</td></tr>
   <tr><td><code>d.extend(items)</code> · <code>d.rotate(n = 1)</code> · <code>d.clear()</code></td><td>junta atrás · roda <code>n</code> passos para a direita (<code>n &lt; 0</code>: esquerda) · esvazia</td></tr>
   <tr><td><code>d.len()</code> · <code>d.is_empty()</code> · <code>d.maxlen()</code> · <code>d.to_list()</code> · <code>x in d</code> · <code>for x in d</code></td><td>tamanho, capacidade (<code>nil</code> = sem limite), cópia em lista, pertença, iteração da frente para trás</td></tr>
-  <tr><td><code>heap.min(key?)</code> · <code>heap.max(key?)</code></td><td>heap mínima / máxima; <code>key</code> opcional: <code>fn(item) =&gt; prioridade</code></td></tr>
-  <tr><td><code>h.push(item)</code> · <code>h.push(item, prioridade)</code></td><td>a prioridade é <code>key(item)</code>, a dada explicitamente (só numa heap sem <code>key</code>) ou o próprio item</td></tr>
-  <tr><td><code>h.pop()</code> · <code>h.pop_with_priority()</code> · <code>h.peek()</code> · <code>h.peek_priority()</code></td><td>retira / lê o primeiro; <code>pop_with_priority</code> devolve <code>(prioridade, item)</code>; <code>nil</code> se vazia</td></tr>
+  <tr><td><code>heap.min(key?)</code> · <code>heap.max(key?)</code></td><td>heap mínima / máxima; <code>key</code> opcional: <code>fn(item) =&gt; priority</code></td></tr>
+  <tr><td><code>h.push(item)</code> · <code>h.push(item, priority)</code></td><td>a prioridade é <code>key(item)</code>, a dada explicitamente (só numa heap sem <code>key</code>) ou o próprio item</td></tr>
+  <tr><td><code>h.pop()</code> · <code>h.pop_with_priority()</code> · <code>h.peek()</code> · <code>h.peek_priority()</code></td><td>retira / lê o primeiro; <code>pop_with_priority</code> devolve <code>(priority, item)</code>; <code>nil</code> se vazia</td></tr>
   <tr><td><code>h.len()</code> · <code>h.is_empty()</code> · <code>h.clear()</code> · <code>h.to_list()</code> · <code>x in h</code></td><td><code>to_list</code> dá os itens pela ordem de <code>pop</code>, sem esvaziar a heap</td></tr>
 </table>
 <p>Uma prioridade é um <code>int</code>, um <code>float</code>, uma <code>str</code> ou um tuplo destes (comparado
-lexicograficamente, como <code>(urgência, nome)</code>). Todas as prioridades de uma heap têm de ter o mesmo tipo
+lexicograficamente, como <code>(urgency, name)</code>). Todas as prioridades de uma heap têm de ter o mesmo tipo
 (<code>int</code> e <code>float</code> contam como o mesmo): misturá-las dá erro <code>E0546</code> em vez de uma
 ordem arbitrária. <code>NaN</code> dá <code>E0534</code>, porque não tem ordem.</p>
 <pre><code>import deque
@@ -6682,18 +6683,18 @@ import heap
 struct Task { name: str, prio: int }
 
 fn main() {
-    let janela = deque.new(maxlen: 3)
+    let window = deque.new(maxlen: 3)
     for x in [10, 20, 30, 40] {
-        janela.push_back(x)                    // o 4.º push devolve 10
+        window.push_back(x)                    // the 4th push returns 10
     }
-    print(janela)                              // =&gt; deque([20, 30, 40])
-    print(janela.pop_front(), janela.back())   // =&gt; 20 40
+    print(window)                              // =&gt; deque([20, 30, 40])
+    print(window.pop_front(), window.back())   // =&gt; 20 40
 
     let h = heap.min()
-    h.push("lavar", 2)
-    h.push("comer", 1)
-    h.push("ler", 1)
-    print(h.pop(), h.pop(), h.pop())           // =&gt; comer ler lavar  (empate: FIFO)
+    h.push("wash", 2)
+    h.push("eat", 1)
+    h.push("read", 1)
+    print(h.pop(), h.pop(), h.pop())           // =&gt; eat read wash  (tie: FIFO)
 
     let t = heap.max(fn(t) =&gt; t.prio)
     t.push(Task { name: "docs", prio: 1 })
@@ -6729,37 +6730,37 @@ Isso permite fontes infinitas, parar cedo e não criar listas intermédias. As r
   <tr><td><code>iter.count(start = 0, step = 1)</code> · <code>iter.repeat(x, n?)</code></td><td>inteiros sem fim · <code>x</code> repetido (sem <code>n</code>: sem fim)</td></tr>
   <tr><td><code>iter.range(end)</code> · <code>iter.range(start, end, step = 1)</code></td><td>como <code>range</code>, sem criar a lista; <code>step</code> pode ser negativo</td></tr>
   <tr><td><code>it.map(f)</code> · <code>it.filter(p)</code> · <code>it.take(n)</code> · <code>it.skip(n)</code> · <code>it.take_while(p)</code></td><td>adaptadores: devolvem um <code>Iter</code> novo; os predicados têm de devolver <code>bool</code></td></tr>
-  <tr><td><code>it.enumerate()</code> · <code>it.zip(outro)</code> · <code>it.chain(outro)</code></td><td><code>(i, x)</code> · <code>(x, y)</code> até o mais curto acabar · um depois do outro</td></tr>
+  <tr><td><code>it.enumerate()</code> · <code>it.zip(other)</code> · <code>it.chain(other)</code></td><td><code>(i, x)</code> · <code>(x, y)</code> até o mais curto acabar · um depois do outro</td></tr>
   <tr><td><code>it.collect()</code> · <code>it.count()</code> · <code>it.reduce(f, init?)</code></td><td>terminais que consomem tudo; <code>reduce</code> sem <code>init</code> usa o 1.º elemento</td></tr>
   <tr><td><code>it.next()</code> · <code>it.first()</code> · <code>it.find(p)</code> · <code>it.any(p)</code> · <code>it.all(p)</code> · <code>for x in it</code></td><td>param cedo; <code>nil</code> quando não há elemento</td></tr>
   <tr><td><code>func.compose(f, g, …)</code></td><td><code>compose(f, g)(x) == f(g(x))</code>: a ordem da matemática, a última aplica-se primeiro. Da esquerda para a direita lê-se com <code>|&gt;</code></td></tr>
-  <tr><td><code>func.partial(f, args…, nome: v…)</code></td><td>fixa os primeiros argumentos (e argumentos nomeados); os nomeados da chamada final substituem os fixados</td></tr>
+  <tr><td><code>func.partial(f, args…, name: v…)</code></td><td>fixa os primeiros argumentos (e argumentos nomeados); os nomeados da chamada final substituem os fixados</td></tr>
 </table>
 <pre><code>import iter
 import func
 
-struct Linha { nivel: str, ms: int }
+struct Entry { level: str, ms: int }
 
 fn main() {
     let log = [
-        Linha { nivel: "info", ms: 12 },
-        Linha { nivel: "erro", ms: 340 },
-        Linha { nivel: "erro", ms: 15 },
-        Linha { nivel: "erro", ms: 510 },
-        Linha { nivel: "erro", ms: 720 },
+        Entry { level: "info", ms: 12 },
+        Entry { level: "error", ms: 340 },
+        Entry { level: "error", ms: 15 },
+        Entry { level: "error", ms: 510 },
+        Entry { level: "error", ms: 720 },
     ]
-    let lentos = iter.from(log)
-        .filter(fn(l) =&gt; l.nivel == "erro" &amp;&amp; l.ms &gt; 100)
+    let slow = iter.from(log)
+        .filter(fn(l) =&gt; l.level == "error" &amp;&amp; l.ms &gt; 100)
         .map(fn(l) =&gt; l.ms)
-        .take(2)                                      // pára ao 2.º: o 720 nem é visto
+        .take(2)                                      // stops at the 2nd: 720 is never seen
         .collect()
-    print(lentos)                                     // =&gt; [340, 510]
+    print(slow)                                       // =&gt; [340, 510]
     print(iter.count().find(fn(n) =&gt; n * n &gt; 200))    // =&gt; 15
 
     let norm = func.compose(fn(s) =&gt; s.lower(), fn(s) =&gt; s.trim())
     print(["  Ana ", "RUI"].map(norm))                // =&gt; [ana, rui]
-    let fmt = fn(valor, unidade) =&gt; "${valor} ${unidade}"
-    let kg = func.partial(fmt, unidade: "kg")
+    let fmt = fn(value, unit) =&gt; "${value} ${unit}"
+    let kg = func.partial(fmt, unit: "kg")
     print(kg(3))                                      // =&gt; 3 kg
 }</code></pre>
 </section>
@@ -6779,10 +6780,10 @@ os métodos de string.</p>
 </table>
 <pre><code>import text
 fn main() {
-    print(text.levenshtein("gato", "rato"))   // =&gt; 1
-    print(text.nfc("café"))                     // =&gt; café  (normalização canónica)
-    print(text.wrap("uma frase comprida", 8))   // word-wrap a 8 colunas
-    print(text.similarity("ayize", "ayixe"))     // =&gt; 0.8  (de 0 a 1)
+    print(text.levenshtein("cat", "rat"))     // =&gt; 1
+    print(text.nfc("café"))                     // =&gt; café  (canonical normalization)
+    print(text.wrap("a long sentence", 8))      // word-wrap at 8 columns
+    print(text.similarity("ayize", "ayixe"))     // =&gt; 0.8  (from 0 to 1)
 }</code></pre>
 </section>
 
@@ -6799,7 +6800,7 @@ casa (<code>a|ab</code> em <code>"ab"</code> dá <code>"a"</code>). Um padrão q
 100 000 instruções (p. ex. repetições <code>{n}</code> aninhadas) é recusado com <code>Err</code> em
 <code>regex.new</code>. <code>regex.new(pat) -&gt; Result&lt;Regex&gt;</code>.</p>
 <p>Cada operação tem um <strong>orçamento global de passos</strong>: 16 &times;
-(<code>len(texto)</code> + 1) &times; nº de instruções do padrão, com um piso de 10<sup>7</sup> passos.
+(<code>len(text)</code> + 1) &times; nº de instruções do padrão, com um piso de 10<sup>7</sup> passos.
 Uma só passagem do motor nunca o esgota, por isso <code>is_match</code>, <code>find</code> e
 <code>captures</code> nunca falham por ele. O orçamento trava o caso <em>quadrático</em> de
 <code>find_all</code>, <code>replace_all</code> e <code>split</code>, que repetem a procura: com
@@ -6811,9 +6812,9 @@ continua a custar texto &times; padrão. Para padrões não-confiáveis, limite 
 texto.</p>
 <pre><code>import regex
 fn main() {
-    let mau = regex.new(".*b|a")?
-    print(mau.find("a".repeat(200000)))      // =&gt; a  — uma passagem, linear
-    print(len(mau.find_all("a".repeat(500)))) // =&gt; 500  — abaixo do piso, passa
+    let bad = regex.new(".*b|a")?
+    print(bad.find("a".repeat(200000)))      // =&gt; a  — one pass, linear
+    print(len(bad.find_all("a".repeat(500)))) // =&gt; 500  — below the floor, it goes through
 }</code></pre>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
@@ -6825,9 +6826,9 @@ fn main() {
 fn main() {
     let re = regex.new("(\\w+)=(\\d+)")?
     print(re.find_all("x=1 y=22"))           // =&gt; [x=1, y=22]
-    let caps = re.captures("ano=2026")       // [match, grupo1, grupo2]; nil se não casar
-    print(caps[1])                            // =&gt; ano
-    print(re.replace_all("a=1 b=2", "x"))    // =&gt; x x  (o texto é literal: não há $1)
+    let caps = re.captures("year=2026")      // [match, group1, group2]; nil if it does not match
+    print(caps[1])                            // =&gt; year
+    print(re.replace_all("a=1 b=2", "x"))    // =&gt; x x  (the text is literal: there is no $1)
 }</code></pre>
 </section>
 
@@ -6844,8 +6845,8 @@ fn main() {
 </table>
 <pre><code>import uuid
 fn main() {
-    print(uuid.v4())                    // aleatório
-    print(uuid.v7())                    // ordenado no tempo (ideal p/ IDs/trace)
+    print(uuid.v4())                    // random
+    print(uuid.v7())                    // ordered in time (ideal for IDs/traces)
     print(uuid.is_valid("not-a-uuid"))  // =&gt; false
 }</code></pre>
 </section>
@@ -6871,7 +6872,7 @@ fn main() {
 fn main() {
     print(math.sqrt(16.0))              // =&gt; 4.0
     print(math.pi)                      // =&gt; 3.141592653589793
-    print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (ou usa o operador **)
+    print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (or use the ** operator)
     print(math.clamp(15, 0, 10))        // =&gt; 10.0
     print(math.gcd(12, 18))             // =&gt; 6
 }</code></pre>
@@ -6899,11 +6900,11 @@ true true
 </table>
 <pre><code>import random
 fn main() {
-    let rng = random.Rng(42)            // semeável → reprodutível
+    let rng = random.Rng(42)            // seedable → reproducible
     print(rng.range(0, 100))    // =&gt; 42
-    print(rng.choice(["a", "b", "c"]))  // elemento aleatório
+    print(rng.choice(["a", "b", "c"]))  // random element
     let mut xs = [1, 2, 3, 4]
-    rng.shuffle(xs)                     // baralha no sítio (Fisher–Yates)
+    rng.shuffle(xs)                     // shuffles in place (Fisher–Yates)
     print(xs)                   // =&gt; [4, 1, 3, 2]
 }</code></pre>
 </section>
@@ -6926,8 +6927,8 @@ numpy, um <code>NaN</code> propaga-se: <code>min</code>, <code>max</code>, <code
 <pre><code>import stats
 fn main() {
     print(stats.mean([1.0, 2.0, 3.0]))               // =&gt; 2.0
-    print(stats.std([1.0, 2.0, 3.0], false))         // 0.8164…: desvio-padrão populacional
-    print(stats.corr([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]))   // 0.9999999999999998: correlação perfeita, com o erro de arredondamento dos floats
+    print(stats.std([1.0, 2.0, 3.0], false))         // 0.8164…: population standard deviation
+    print(stats.corr([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]))   // 0.9999999999999998: a perfect correlation, with the rounding error of floats
 }</code></pre>
 </section>
 
@@ -6944,16 +6945,16 @@ fn main() {
 </table>
 <pre><code>import sci
 fn main() {
-    let a = sci.matrix(2, 2, [4.0, 1.0, 1.0, 3.0])?   // simétrica positiva-definida
-    let x = a.solve([1.0, 2.0])?                       // resolve A·x = b
+    let a = sci.matrix(2, 2, [4.0, 1.0, 1.0, 3.0])?   // symmetric positive-definite
+    let x = a.solve([1.0, 2.0])?                       // solves A·x = b
     print(x)
-    print(a.inv()?.to_rows())                          // inversa
-    print(a.transpose().to_rows())                     // =&gt; [[4.0, 1.0], [1.0, 3.0]]  (transposta)
-    let (q, _r) = a.qr()?                              // decomposição QR
+    print(a.inv()?.to_rows())                          // inverse
+    print(a.transpose().to_rows())                     // =&gt; [[4.0, 1.0], [1.0, 3.0]]  (transpose)
+    let (q, _r) = a.qr()?                              // QR decomposition
     print(q.norm())
     let (_u, s, _v) = a.svd()?                          // SVD: A = U·Σ·Vᵀ
-    print(s)                                            // [4.618…, 2.381…]: valores singulares
-    print(a.det())                                      // =&gt; Ok(11.0)  (determinante)
+    print(s)                                            // [4.618…, 2.381…]: singular values
+    print(a.det())                                      // =&gt; Ok(11.0)  (determinant)
 }</code></pre>
 </section>
 
@@ -6992,7 +6993,7 @@ fn main() {
 fn main() {
     let xs = [complex.new(1.0, 0.0), complex.new(0.0, 0.0),
               complex.new(0.0, 0.0), complex.new(0.0, 0.0)]
-    let f = complex.fft(xs)              // espectro
+    let f = complex.fft(xs)              // spectrum
     print(complex.ifft(f)[0].re())       // ≈ 1  (ifft(fft(x)) == x)
 }</code></pre>
 </section>
@@ -7004,14 +7005,14 @@ fn main() {
 <p>Esta página serve para tirar dúvidas exactas. Para aprender a linguagem, começa pelo <a href="#aprender">curso</a>. As regras todas num só bloco estão na <a href="#gramatica-completa">gramática completa</a>.</p>
 <p><strong>Como se lê:</strong> <code>{ x }</code> é zero ou mais vezes, <code>[ x ]</code> é opcional, <code>|</code> separa alternativas e o que está entre aspas escreve-se tal e qual.</p>
 <h2 id="gramatica-elementos-lexicos">Elementos léxicos</h2>
-<pre data-file="EBNF"><code class="ebnf">comentário   = "//" até ao fim da linha | "/*" … "*/" ;  (* os blocos não se aninham *)
-documentação = "///" até ao fim da linha ;  (* pertence à declaração seguinte *)
+<pre data-file="EBNF"><code class="ebnf">comment     = "//" to the end of the line | "/*" … "*/" ;  (* blocks do not nest *)
+doc_comment = "///" to the end of the line ;  (* belongs to the declaration that follows *)
 
-nome     = ( letra | "_" ) { letra | dígito | "_" } ;  (* letras ASCII: a–z, A–Z *)
-inteiro  = dígito { dígito } ;
-decimal  = inteiro "." inteiro [ expoente ] | inteiro expoente ;
-expoente = ( "e" | "E" ) [ "+" | "-" ] inteiro ;
-string   = '"' { carácter | escape | "${" expressão "}" } '"' ;
+name     = ( letter | "_" ) { letter | digit | "_" } ;  (* ASCII letters: a–z, A–Z *)
+integer  = digit { digit } ;
+decimal  = integer "." integer [ exponent ] | integer exponent ;
+exponent = ( "e" | "E" ) [ "+" | "-" ] integer ;
+string   = '"' { character | escape | "${" expression "}" } '"' ;
 bytes    = 'b"' { ascii | escape | "\x" hex hex } '"' ;
 escape   = "\n" | "\t" | "\r" | "\0" | "\\" | '\"' | "\'" ;</code></pre>
 <p>Espaços e mudanças de linha só separam elementos: não terminam instruções. O <code>;</code> é opcional. Por isso, uma linha que comece por <code>(</code>, <code>[</code> ou <code>-</code> continua a expressão anterior:</p>
@@ -7027,71 +7028,71 @@ print(b)</code></pre>
   hint: only functions and closures can be called with `(...)` — check the value's type</code></pre>
 <p>A Ayize leu <code>a(1 + 2)</code>, uma chamada.</p>
 <h2 id="gramatica-programa-e-declaracoes">Programa e declarações</h2>
-<pre data-file="EBNF"><code class="ebnf">programa   = { importação | declaração | instrução } ;  (* instruções soltas: modo script *)
-importação = "import" nome { "." nome } [ "as" nome ] ;
-declaração = função | struct | impl | contract | enum | modelo ;
+<pre data-file="EBNF"><code class="ebnf">program     = { import | declaration | statement } ;  (* loose statements: script mode *)
+import      = "import" name { "." name } [ "as" name ] ;
+declaration = function | struct | impl | contract | enum | model ;
 
-função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
-parâmetros = parâmetro { "," parâmetro } ;
-parâmetro  = nome [ ":" tipo ] ;
-genéricos  = "&lt;" nome [ ":" nome { "+" nome } ] { "," … } "&gt;" ;
+function = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] block ;
+params   = param { "," param } ;
+param    = name [ ":" type ] ;
+generics = "&lt;" name [ ":" name { "+" name } ] { "," … } "&gt;" ;
 
-struct     = "struct" nome [ genéricos ] "{" { nome [ ":" tipo ] [ "," ] } "}" ;
-impl       = "impl" [ nome "for" ] nome [ genéricos ] "{" { [ "@property" | "@setter" ] função } "}" ;
-contract   = "contract" nome "{" { "fn" nome "(" [ parâmetros ] ")" [ "-&gt;" tipo ] } "}" ;
-enum       = "enum" nome [ genéricos ] "{" { variante [ "," ] } "}" ;
-variante   = nome [ "(" tipo { "," tipo } ")" ] ;
-modelo     = "model" nome "{" { nome ":" expressão [ "," ] } "}" ;</code></pre>
+struct   = "struct" name [ generics ] "{" { name [ ":" type ] [ "," ] } "}" ;
+impl     = "impl" [ name "for" ] name [ generics ] "{" { [ "@property" | "@setter" ] function } "}" ;
+contract = "contract" name "{" { "fn" name "(" [ params ] ")" [ "-&gt;" type ] } "}" ;
+enum     = "enum" name [ generics ] "{" { variant [ "," ] } "}" ;
+variant  = name [ "(" type { "," type } ")" ] ;
+model    = "model" name "{" { name ":" expression [ "," ] } "}" ;</code></pre>
 <p>Se um ficheiro tiver uma <code>fn main()</code>, a execução começa nela. As formas antigas <code>type</code>, <code>graph</code>, <code>dataset</code> e <code>checkpoint</code> ainda são lidas, mas dão um <a href="#error-codes">aviso</a>.</p>
 <h2 id="gramatica-tipos">Tipos</h2>
-<pre data-file="EBNF"><code class="ebnf">tipo = nome [ "&lt;" tipo { "," tipo } "&gt;" ]  (* int, Conta, Result&lt;int, string&gt; *)
-     | "[" tipo "]" | "list" "&lt;" tipo "&gt;"  (* lista *)
-     | "set" "&lt;" tipo "&gt;" | "chan" "&lt;" tipo "&gt;"
-     | "?" tipo  (* pode ser nil *)
-     | "tensor" "&lt;" tipo "&gt;" [ "[" dimensão { "," dimensão } "]" ]
-     | "dyn" ;  (* qualquer valor *)
-dimensão = inteiro | nome ;</code></pre>
+<pre data-file="EBNF"><code class="ebnf">type      = name [ "&lt;" type { "," type } "&gt;" ]  (* int, Account, Result&lt;int, string&gt; *)
+          | "[" type "]" | "list" "&lt;" type "&gt;"  (* list *)
+          | "set" "&lt;" type "&gt;" | "chan" "&lt;" type "&gt;"
+          | "?" type  (* may be nil *)
+          | "tensor" "&lt;" type "&gt;" [ "[" dimension { "," dimension } "]" ]
+          | "dyn" ;  (* any value *)
+dimension = integer | name ;</code></pre>
 <h2 id="gramatica-instrucoes">Instruções</h2>
-<pre data-file="EBNF"><code class="ebnf">bloco      = "{" { instrução [ ";" ] } "}" ;
-instrução  = "let" [ "mut" ] nome [ ":" tipo ] "=" expressão
-           | "let" "(" nome "," nome { "," nome } ")" "=" expressão
-           | lugar ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expressão
-           | "return" [ expressão ] | "break" | "continue"
-           | se | "match" expressão "{" { ramo } "}"
-           | "for" ( nome | "(" nome { "," nome } ")" ) "in" expressão bloco
-           | "while" expressão bloco | "loop" bloco
-           | "defer" expressão
-           | expressão "&lt;-" expressão  (* enviar para um canal *)
-           | "select" "{" { caso } [ "default" ":" corpo ] "}"
-           | expressão ;
-lugar      = nome | expressão "." nome | expressão "[" expressão "]" ;
-se         = "if" ( expressão | "let" nome "=" expressão ) bloco [ "else" ( se | bloco ) ] ;
-caso       = "case" ( [ nome "=" ] "&lt;-" expressão | expressão "&lt;-" expressão ) ":" corpo ;
-corpo      = bloco | { instrução } ;
+<pre data-file="EBNF"><code class="ebnf">block     = "{" { statement [ ";" ] } "}" ;
+statement = "let" [ "mut" ] name [ ":" type ] "=" expression
+          | "let" "(" name "," name { "," name } ")" "=" expression
+          | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expression
+          | "return" [ expression ] | "break" | "continue"
+          | if | "match" expression "{" { arm } "}"
+          | "for" ( name | "(" name { "," name } ")" ) "in" expression block
+          | "while" expression block | "loop" block
+          | "defer" expression
+          | expression "&lt;-" expression  (* send to a channel *)
+          | "select" "{" { case } [ "default" ":" body ] "}"
+          | expression ;
+place     = name | expression "." name | expression "[" expression "]" ;
+if        = "if" ( expression | "let" name "=" expression ) block [ "else" ( if | block ) ] ;
+case      = "case" ( [ name "=" ] "&lt;-" expression | expression "&lt;-" expression ) ":" body ;
+body      = block | { statement } ;
 
-ramo       = padrão "=&gt;" ( bloco | instrução ) [ "," ] ;
-padrão     = "_" | nome | [ "-" ] inteiro | string | "true" | "false"
-           | Variante [ "(" padrão { "," padrão } ")" ] ;</code></pre>
+arm     = pattern "=&gt;" ( block | statement ) [ "," ] ;
+pattern = "_" | name | [ "-" ] integer | string | "true" | "false"
+        | Variant [ "(" pattern { "," pattern } ")" ] ;</code></pre>
 <p>Num padrão, um nome que comece por maiúscula é uma variante. Em minúsculas, aceita qualquer valor e dá-lhe esse nome.</p>
 <h2 id="gramatica-expressoes">Expressões</h2>
-<pre data-file="EBNF"><code class="ebnf">expressão  = operações, segundo a tabela de precedência ;
-primária   = inteiro | decimal | string | bytes | "true" | "false" | "nil" | nome
-           | "(" expressão ")"
-           | "(" ")" | "(" expressão "," [ expressão { "," expressão } ] ")"  (* tuplo *)
-           | "[" [ expressão { "," expressão } [ "," ] ] "]"  (* lista *)
-           | "[" expressão "for" nome "in" expressão [ "if" expressão ] "]"
-           | "{" [ expressão ":" expressão { "," … } ] "}"  (* mapa *)
-           | "set" "{" [ expressão { "," expressão } ] "}"
-           | nome "{" [ nome ":" expressão { "," … } ] "}"  (* struct *)
-           | "fn" "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ( "=&gt;" expressão | bloco )
-           | "if" expressão bloco [ "else" … ] | "match" expressão "{" { ramo } "}"
-           | "chan" [ "(" [ expressão ] ")" ]
-           | "spawn" [ "go" ] expressão
-           | ( "train" | "finetune" ) expressão "{" { nome ":" expressão [ "," ] } "}"
-           | ( "infer" | "embed" ) expressão "on" expressão ;
-sufixo     = "(" [ argumento { "," argumento } ] ")" | "[" expressão "]" | "." nome | "?" ;
-argumento  = [ nome ":" ] expressão ;</code></pre>
-<p>Na condição de um <code>if</code>, <code>while</code>, <code>for</code> ou <code>match</code>, <code>Nome {</code> abre o bloco e não um struct. Se precisares de um struct aí, põe-no entre parênteses.</p>
+<pre data-file="EBNF"><code class="ebnf">expression = operations, following the precedence table ;
+primary    = integer | decimal | string | bytes | "true" | "false" | "nil" | name
+           | "(" expression ")"
+           | "(" ")" | "(" expression "," [ expression { "," expression } ] ")"  (* tuple *)
+           | "[" [ expression { "," expression } [ "," ] ] "]"  (* list *)
+           | "[" expression "for" name "in" expression [ "if" expression ] "]"
+           | "{" [ expression ":" expression { "," … } ] "}"  (* map *)
+           | "set" "{" [ expression { "," expression } ] "}"
+           | name "{" [ name ":" expression { "," … } ] "}"  (* struct *)
+           | "fn" "(" [ params ] ")" [ "-&gt;" type ] ( "=&gt;" expression | block )
+           | "if" expression block [ "else" … ] | "match" expression "{" { arm } "}"
+           | "chan" [ "(" [ expression ] ")" ]
+           | "spawn" [ "go" ] expression
+           | ( "train" | "finetune" ) expression "{" { name ":" expression [ "," ] } "}"
+           | ( "infer" | "embed" ) expression "on" expression ;
+suffix     = "(" [ argument { "," argument } ] ")" | "[" expression "]" | "." name | "?" ;
+argument   = [ name ":" ] expression ;</code></pre>
+<p>Na condição de um <code>if</code>, <code>while</code>, <code>for</code> ou <code>match</code>, <code>Name {</code> abre o bloco e não um struct. Se precisares de um struct aí, põe-no entre parênteses.</p>
 <h2 id="gramatica-precedencia">Precedência</h2>
 <p>Do que se junta primeiro para o que se junta por último:</p>
 <table><tr><th>Operador</th><th>Significado</th><th>Associa</th></tr>
@@ -7135,119 +7136,119 @@ true</code></pre>
 <tr><td><code>{ a }</code></td><td>zero ou mais vezes, tantas quantas for possível</td></tr>
 <tr><td><code>( a )</code></td><td>agrupa</td></tr>
 <tr><td><code>&amp;a</code> <code>!a</code></td><td>espreita: só continua se vier <code>a</code>, ou se não vier. Não consome nada</td></tr>
-<tr><td><code>NOME</code> <code>INTEIRO</code> <code>DECIMAL</code> <code>STRING</code> <code>BYTES</code></td><td>os <a href="#gramatica-elementos-lexicos">elementos léxicos</a>. Uma palavra reservada nunca é um <code>NOME</code></td></tr>
-<tr><td><code>FIM</code></td><td>o fim do ficheiro</td></tr>
+<tr><td><code>NAME</code> <code>INTEGER</code> <code>DECIMAL</code> <code>STRING</code> <code>BYTES</code></td><td>os <a href="#gramatica-elementos-lexicos">elementos léxicos</a>. Uma palavra reservada nunca é um <code>NAME</code></td></tr>
+<tr><td><code>END</code></td><td>o fim do ficheiro</td></tr>
 </table>
 <p>É a notação de uma PEG, a mesma família de gramáticas que o Python usa. Os espaços, as mudanças de linha e os comentários podem aparecer entre quaisquer dois elementos.</p>
 <h2 id="gramatica-completa-regras">Regras</h2>
-<pre data-file="ayize.ebnf"><code class="ebnf">(* Ficheiro *)
-programa   = { ";" | importação | declaração | !início_de_declaração instrução } FIM ;
-importação = "import" nome { "." nome } [ "as" nome ] ;
-início_de_declaração = "import" | "fn" | "struct" | "impl" | "contract" | "enum" | "type" | "@"
-                     | ( "model" | "graph" | "dataset" | "checkpoint" ) nome ;
+<pre data-file="ayize.ebnf"><code class="ebnf">(* File *)
+program           = { ";" | import | declaration | !declaration_start statement } END ;
+import            = "import" name { "." name } [ "as" name ] ;
+declaration_start = "import" | "fn" | "struct" | "impl" | "contract" | "enum" | "type" | "@"
+                  | ( "model" | "graph" | "dataset" | "checkpoint" ) name ;
 
-(* Declarações *)
-declaração = { "@" membro } ( função | struct | impl | contract | enum | model | forma_antiga ) ;
-função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
-parâmetros = parâmetro { "," parâmetro } [ "," ] ;
-parâmetro  = nome [ ":" tipo ] ;
-genéricos  = "&lt;" genérico { "," genérico } [ "," ] "&gt;" ;
-genérico   = nome [ ":" nome { "+" nome } ] ;
-struct     = "struct" nome [ genéricos ] "{" { nome [ ":" tipo ] [ "," ] } "}" ;
-impl       = "impl" nome [ "for" nome ] [ genéricos ] "{" { método } "}" ;
-método     = [ "@" ( "property" | "setter" ) ] função ;
-contract   = "contract" nome "{" { assinatura } "}" ;
-assinatura = "fn" nome "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ;
-enum       = "enum" nome [ genéricos ] "{" { variante [ "," ] } "}" ;
-variante   = nome [ "(" [ tipo { "," tipo } [ "," ] ] ")" ] ;
-model      = "model" nome "{" { campo [ "," ] } "}" ;
-campo      = nome ":" expressão ;
+(* Declarations *)
+declaration = { "@" member } ( function | struct | impl | contract | enum | model | old_form ) ;
+function    = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] block ;
+params      = param { "," param } [ "," ] ;
+param       = name [ ":" type ] ;
+generics    = "&lt;" generic { "," generic } [ "," ] "&gt;" ;
+generic     = name [ ":" name { "+" name } ] ;
+struct      = "struct" name [ generics ] "{" { name [ ":" type ] [ "," ] } "}" ;
+impl        = "impl" name [ "for" name ] [ generics ] "{" { method } "}" ;
+method      = [ "@" ( "property" | "setter" ) ] function ;
+contract    = "contract" name "{" { signature } "}" ;
+signature   = "fn" name "(" [ params ] ")" [ "-&gt;" type ] ;
+enum        = "enum" name [ generics ] "{" { variant [ "," ] } "}" ;
+variant     = name [ "(" [ type { "," type } [ "," ] ] ")" ] ;
+model       = "model" name "{" { field [ "," ] } "}" ;
+field       = name ":" expression ;
 
-(* Formas antigas: ainda se lêem, com um aviso *)
-forma_antiga = "type" nome [ ":" nome { "," nome } ] "{" { função | nome ":" tipo } "}"
-             | "graph" nome "{" { nó "-&gt;" } [ nó ] "}"
-             | ( "dataset" | "checkpoint" ) nome "{" { campo [ "," ] } "}" ;
-nó           = nome [ "(" [ expressão { "," expressão } [ "," ] ] ")" ] ;
+(* Old forms: still read, with a warning *)
+old_form = "type" name [ ":" name { "," name } ] "{" { function | name ":" type } "}"
+         | "graph" name "{" { node "-&gt;" } [ node ] "}"
+         | ( "dataset" | "checkpoint" ) name "{" { field [ "," ] } "}" ;
+node     = name [ "(" [ expression { "," expression } [ "," ] ] ")" ] ;
 
-(* Tipos *)
-tipo     = "?" tipo | "[" tipo "]" | "dyn"
-         | ( "list" | "set" | "chan" ) "&lt;" tipo "&gt;"
-         | "tensor" "&lt;" tipo "&gt;" [ "[" [ dimensão { "," dimensão } [ "," ] ] "]" ]
-         | NOME [ "&lt;" tipo { "," tipo } "&gt;" ] ;
-dimensão = INTEIRO | NOME ;
+(* Types *)
+type      = "?" type | "[" type "]" | "dyn"
+          | ( "list" | "set" | "chan" ) "&lt;" type "&gt;"
+          | "tensor" "&lt;" type "&gt;" [ "[" [ dimension { "," dimension } [ "," ] ] "]" ]
+          | NAME [ "&lt;" type { "," type } "&gt;" ] ;
+dimension = INTEGER | NAME ;
 
-(* Instruções *)
-bloco     = "{" { ";" | instrução } "}" ;
-instrução = se | escolha | selecção
-          | "for" ( "(" nome { "," nome } ")" | nome ) "in" condição bloco
-          | "while" condição bloco
-          | "loop" bloco
+(* Statements *)
+block     = "{" { ";" | statement } "}" ;
+statement = if | match | select
+          | "for" ( "(" name { "," name } ")" | name ) "in" condition block
+          | "while" condition block
+          | "loop" block
           | "break" | "continue"
-          | "return" ( &amp;"}" | &amp;FIM | expressão )
-          | "let" "(" nome "," nome { "," nome } [ "," ] ")" "=" expressão
-          | "let" [ "mut" ] nome [ ":" tipo ] "=" expressão
-          | "defer" expressão
-          | "spawn" !"go" expressão
-          | lugar ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expressão
-          | expressão [ "&lt;-" expressão ] ;
-se        = "if" ( "let" nome "=" condição | condição ) bloco [ senão ] ;
-senão     = "else" ( se | bloco ) ;
-condição  = expressão ;  (* aqui, NOME "{" abre o bloco: não é um literal_struct *)
-lugar     = átomo { sufixo &amp;( "(" | "[" | "." | "?" ) } ( "." membro | "[" expressão "]" )
-          | variável ;
+          | "return" ( &amp;"}" | &amp;END | expression )
+          | "let" "(" name "," name { "," name } [ "," ] ")" "=" expression
+          | "let" [ "mut" ] name [ ":" type ] "=" expression
+          | "defer" expression
+          | "spawn" !"go" expression
+          | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expression
+          | expression [ "&lt;-" expression ] ;
+if        = "if" ( "let" name "=" condition | condition ) block [ else ] ;
+else      = "else" ( if | block ) ;
+condition = expression ;  (* here, NAME "{" opens the block: it is not a struct_literal *)
+place     = atom { suffix &amp;( "(" | "[" | "." | "?" ) } ( "." member | "[" expression "]" )
+          | variable ;
 
-escolha   = "match" condição "{" { padrão "=&gt;" ( bloco | !"{" instrução ) [ "," ] } "}" ;
-padrão    = [ "-" ] INTEIRO | STRING | "true" | "false"
-          | NOME [ "(" [ padrão { "," padrão } [ "," ] ] ")" ] ;
+match   = "match" condition "{" { pattern "=&gt;" ( block | !"{" statement ) [ "," ] } "}" ;
+pattern = [ "-" ] INTEGER | STRING | "true" | "false"
+        | NAME [ "(" [ pattern { "," pattern } [ "," ] ] ")" ] ;
 
-selecção  = "select" "{" { "case" operação ":" corpo | "default" ":" corpo } "}" ;
-operação  = "&lt;-" expressão | variável "=" "&lt;-" expressão | expressão "&lt;-" expressão ;
-corpo     = bloco | !"{" { !( "case" | "default" ) instrução } ;
+select    = "select" "{" { "case" operation ":" body | "default" ":" body } "}" ;
+operation = "&lt;-" expression | variable "=" "&lt;-" expression | expression "&lt;-" expression ;
+body      = block | !"{" { !( "case" | "default" ) statement } ;
 
-(* Expressões, da que junta por último para a que junta primeiro *)
-expressão  = intervalo { "|&gt;" intervalo } ;
-intervalo  = ou { ( "..=" | ".." ) ou } ;
-ou         = e { "||" e } ;
-e          = comparação { "&amp;&amp;" comparação } ;
-comparação = soma { ( "==" | "!=" | "&lt;=" | "&gt;=" | "&lt;" | "&gt;" | "in" ) soma } ;
-soma       = produto { ( "+" | "-" ) produto } ;
-produto    = operando { ( "*" | "/" | "%" | "@" ) operando } ;
-operando   = prefixo | potência ;
-prefixo    = ( "-" | "!" | "&lt;-" | "spawn" [ "go" ] ) produto ;
-potência   = unidade [ "**" operando ] ;
-unidade    = átomo { sufixo } !( "(" | "[" ) ;
-sufixo     = "(" [ argumento { "," argumento } [ "," ] ] ")"
-           | "[" expressão "]" | "." membro | "?" ;
-argumento  = [ membro ":" ] expressão ;
+(* Expressions, from the one that binds last to the one that binds first *)
+expression = range { "|&gt;" range } ;
+range      = or { ( "..=" | ".." ) or } ;
+or         = and { "||" and } ;
+and        = comparison { "&amp;&amp;" comparison } ;
+comparison = sum { ( "==" | "!=" | "&lt;=" | "&gt;=" | "&lt;" | "&gt;" | "in" ) sum } ;
+sum        = product { ( "+" | "-" ) product } ;
+product    = operand { ( "*" | "/" | "%" | "@" ) operand } ;
+operand    = prefix | power ;
+prefix     = ( "-" | "!" | "&lt;-" | "spawn" [ "go" ] ) product ;
+power      = unit [ "**" operand ] ;
+unit       = atom { suffix } !( "(" | "[" ) ;
+suffix     = "(" [ argument { "," argument } [ "," ] ] ")"
+           | "[" expression "]" | "." member | "?" ;
+argument   = [ member ":" ] expression ;
 
-átomo = INTEIRO | DECIMAL | STRING | BYTES | "true" | "false" | "nil"
-      | literal_struct | variável
-      | grupo | lista | mapa | conjunto | canal
-      | função_anónima | "if" condição bloco [ senão ] | escolha
-      | treino | ( "infer" | "embed" ) operando "on" expressão ;
+atom = INTEGER | DECIMAL | STRING | BYTES | "true" | "false" | "nil"
+     | struct_literal | variable
+     | group | list | map | set | channel
+     | anonymous_function | "if" condition block [ else ] | match
+     | training | ( "infer" | "embed" ) operand "on" expression ;
 
-literal_struct = NOME "{" [ campo { "," campo } [ "," ] ] "}" ;
-grupo          = "(" [ expressão { "," expressão } [ "," ] ] ")" ;  (* com vírgula é um tuplo *)
-lista          = "[" [ expressão ( "for" nome "in" expressão [ "if" expressão ]
-                                 | { "," expressão } [ "," ] ) ] "]" ;
-mapa           = "{" [ par { "," par } [ "," ] ] "}" ;
-par            = expressão ":" expressão ;
-conjunto       = "set" "{" [ expressão { "," expressão } [ "," ] ] "}" ;
-canal          = "chan" [ "(" [ expressão ] ")" ] ;
-função_anónima = "fn" "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ( "=&gt;" expressão | bloco ) ;
-treino         = ( "train" | "finetune" ) alvo "{" [ campo { "," campo } [ "," ] ] "}" ;
-alvo           = operando ;  (* também sem literal_struct *)
+struct_literal     = NAME "{" [ field { "," field } [ "," ] ] "}" ;
+group              = "(" [ expression { "," expression } [ "," ] ] ")" ;  (* with a comma it is a tuple *)
+list               = "[" [ expression ( "for" name "in" expression [ "if" expression ]
+                                     | { "," expression } [ "," ] ) ] "]" ;
+map                = "{" [ pair { "," pair } [ "," ] ] "}" ;
+pair               = expression ":" expression ;
+set                = "set" "{" [ expression { "," expression } [ "," ] ] "}" ;
+channel            = "chan" [ "(" [ expression ] ")" ] ;
+anonymous_function = "fn" "(" [ params ] ")" [ "-&gt;" type ] ( "=&gt;" expression | block ) ;
+training           = ( "train" | "finetune" ) target "{" [ field { "," field } [ "," ] ] "}" ;
+target             = operand ;  (* also without a struct_literal *)
 
-(* Nomes *)
-variável = NOME | "model" | "graph" | "dataset" | "checkpoint" | "struct" | "impl" ;
-nome     = variável | "train" | "finetune" | "infer" | "embed" | "on" ;
-membro   = NOME | palavra_reservada ;
-palavra_reservada = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while" | "loop"
-                  | "break" | "continue" | "return" | "match" | "defer" | "spawn" | "select"
-                  | "contract" | "enum" | "type" | "import" | "struct" | "impl" | "model"
-                  | "graph" | "dataset" | "checkpoint" | "train" | "finetune" | "infer"
-                  | "embed" | "on" | "true" | "false" | "nil" | "tensor" | "chan" | "dyn"
-                  | "list" | "set" ;</code></pre>
+(* Names *)
+variable      = NAME | "model" | "graph" | "dataset" | "checkpoint" | "struct" | "impl" ;
+name          = variable | "train" | "finetune" | "infer" | "embed" | "on" ;
+member        = NAME | reserved_word ;
+reserved_word = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while" | "loop"
+              | "break" | "continue" | "return" | "match" | "defer" | "spawn" | "select"
+              | "contract" | "enum" | "type" | "import" | "struct" | "impl" | "model"
+              | "graph" | "dataset" | "checkpoint" | "train" | "finetune" | "infer"
+              | "embed" | "on" | "true" | "false" | "nil" | "tensor" | "chan" | "dyn"
+              | "list" | "set" ;</code></pre>
 <h2 id="gramatica-completa-fora">O que a gramática não diz</h2>
 <p>Um programa que cumpre estas regras ainda pode ser recusado:</p>
 <ul>
@@ -7265,23 +7266,23 @@ palavra_reservada = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while
 <p class="see"><a href="#f-valores">O conceito por trás</a></p>
 <h2 id="semantica-ordem-de-avaliacao">Ordem de avaliação</h2>
 <p>Os operandos e os argumentos são avaliados da esquerda para a direita, uma vez cada:</p>
-<pre data-doc="corre"><code>fn v(n) { print("avalio ${n}")
+<pre data-doc="corre"><code>fn v(n) { print("evaluating ${n}")
     return n }
 print(v(1) + v(2) * v(3))</code></pre>
-<pre class="out"><code class="text">avalio 1
-avalio 2
-avalio 3
+<pre class="out"><code class="text">evaluating 1
+evaluating 2
+evaluating 3
 7</code></pre>
 <p><code>&amp;&amp;</code> e <code>||</code> só avaliam o lado direito quando é preciso:</p>
-<pre data-doc="corre"><code>fn grande(n) {
-    print("comparo ${n}")
+<pre data-doc="corre"><code>fn is_big(n) {
+    print("comparing ${n}")
     return n &gt; 10
 }
-print(grande(1) &amp;&amp; grande(20))
-print(grande(20) || grande(1))</code></pre>
-<pre class="out"><code class="text">comparo 1
+print(is_big(1) &amp;&amp; is_big(20))
+print(is_big(20) || is_big(1))</code></pre>
+<pre class="out"><code class="text">comparing 1
 false
-comparo 20
+comparing 20
 true</code></pre>
 <h2 id="semantica-aritmetica">Aritmética</h2>
 <ul>
@@ -7306,10 +7307,10 @@ true
 false</code></pre>
 <h2 id="semantica-valor-ou-partilha">Valor ou partilha</h2>
 <p>Números, booleanos, strings e <code>nil</code> não se alteram, por isso não faz diferença se são copiados. <strong>Listas, mapas, conjuntos e structs são partilhados</strong>: atribuir, passar a uma função ou guardar noutra lista dá mais um nome ao mesmo valor.</p>
-<pre data-doc="corre"><code>let linha = [0, 0]
-let tabela = [linha, linha]
-tabela[0][0] = 9
-print(tabela)</code></pre>
+<pre data-doc="corre"><code>let row = [0, 0]
+let table = [row, row]
+table[0][0] = 9
+print(table)</code></pre>
 <pre class="out"><code class="text">[[9, 0], [9, 0]]</code></pre>
 <p>As duas linhas são a mesma lista. Para as ter independentes, cria uma de cada vez: <code>[[0, 0] for _i in 0..2]</code>.</p>
 <h2 id="semantica-ambito">Âmbito</h2>
@@ -7327,21 +7328,21 @@ print(x)</code></pre>
 2
 1</code></pre>
 <p>As funções vêem-se umas às outras, seja qual for a ordem em que aparecem no ficheiro:</p>
-<pre data-doc="corre"><code>print(dobro(4))
-fn dobro(n) { return n * 2 }</code></pre>
+<pre data-doc="corre"><code>print(double(4))
+fn double(n) { return n * 2 }</code></pre>
 <pre class="out"><code class="text">8</code></pre>
 <h2 id="semantica-closures">Closures</h2>
 <p>Uma função anónima guarda a ligação às variáveis de fora, não uma fotografia do valor:</p>
 <pre data-doc="corre"><code>let mut n = 0
-let conta = fn() { n += 1 }
-conta()
-conta()
+let count_up = fn() { n += 1 }
+count_up()
+count_up()
 print(n)</code></pre>
 <pre class="out"><code class="text">2</code></pre>
 <h2 id="semantica-dois-tipos-de-falha">Dois tipos de falha</h2>
 <table><tr><th></th><th>Erro esperado</th><th>Defeito do programa</th></tr>
 <tr><td>Exemplo</td><td>ficheiro que não existe, texto que não é número</td><td>índice fora da lista, divisão por zero</td></tr>
-<tr><td>Forma</td><td>devolve <code>Err(motivo)</code></td><td>termina com uma mensagem e um código de erro</td></tr>
+<tr><td>Forma</td><td>devolve <code>Err(reason)</code></td><td>termina com uma mensagem e um código de erro</td></tr>
 <tr><td>O que fazer</td><td>tratar com <code>?</code>, <code>match</code> ou <code>unwrap_or</code></td><td>corrigir o programa</td></tr>
 </table>
 <p>Quando um defeito não pode derrubar o resto, por exemplo num servidor, <a href="#task-mod"><code>task.guard</code></a> transforma-o num <code>Err</code>.</p>
@@ -7510,39 +7511,39 @@ struct de configuração acessível por nome (o caminho para lhe dar semântica 
 <h2 id="palavras-let">Criar nomes, funções e tipos</h2>
 <h3 id="kw-let"><code>let</code></h3>
 <p>Dá um nome a um valor. Sem <code>mut</code>, esse nome não muda de valor. Também separa um tuplo em vários nomes.</p>
-<pre data-doc="corre"><code>let nome = "Ana"
+<pre data-doc="corre"><code>let name = "Ana"
 let (x, y) = (3, 4)
-print(nome, x + y)</code></pre>
+print(name, x + y)</code></pre>
 <pre class="out"><code class="text">Ana 7</code></pre>
 <p>Combina com <a href="#kw-mut"><code>mut</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-mut"><code>mut</code></h3>
 <p>Vem logo a seguir a <code>let</code>. Sem ele, voltar a atribuir é o erro <code>E0434</code>.</p>
 <pre data-doc="corre"><code>let mut total = 0
-for preco in [500, 250, 100] {
-    total += preco
+for price in [500, 250, 100] {
+    total += price
 }
 print(total)</code></pre>
 <pre class="out"><code class="text">850</code></pre>
 <p>Combina com <a href="#kw-let"><code>let</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-while"><code>while</code></a>.</p>
 <h3 id="kw-fn"><code>fn</code></h3>
 <p>Com nome, declara uma função. Sem nome, cria uma função anónima, que se guarda ou se passa a outra. <code>=&gt;</code> devolve logo a expressão.</p>
-<pre data-doc="corre"><code>fn dobro(n: int) -&gt; int {
+<pre data-doc="corre"><code>fn double(n: int) -&gt; int {
     return n * 2
 }
-let soma = fn(a, b) =&gt; a + b
-print(dobro(4), soma(2, 3))</code></pre>
+let add = fn(a, b) =&gt; a + b
+print(double(4), add(2, 3))</code></pre>
 <pre class="out"><code class="text">8 5</code></pre>
 <p>Combina com <a href="#kw-return"><code>return</code></a>, <a href="#kw-defer"><code>defer</code></a> e <a href="#kw-impl"><code>impl</code></a>.</p>
 <h3 id="kw-return"><code>return</code></h3>
 <p>Termina a função nesse ponto. Sem valor, devolve <code>nil</code>.</p>
-<pre data-doc="corre"><code>fn sinal(n) {
-    if n &lt; 0 { return "negativo" }
-    return "zero ou positivo"
+<pre data-doc="corre"><code>fn sign(n) {
+    if n &lt; 0 { return "negative" }
+    return "zero or positive"
 }
-print(sinal(-5))
-print(sinal(5))</code></pre>
-<pre class="out"><code class="text">negativo
-zero ou positivo</code></pre>
+print(sign(-5))
+print(sign(5))</code></pre>
+<pre class="out"><code class="text">negative
+zero or positive</code></pre>
 <p>Combina com <a href="#kw-fn"><code>fn</code></a>, <a href="#kw-if"><code>if</code></a> e <a href="#kw-match"><code>match</code></a>.</p>
 <h3 id="kw-import"><code>import</code></h3>
 <p>Dá acesso a um módulo da biblioteca ou do projecto. O que ele tem usa-se com o nome do módulo e um ponto. Um <code>import</code> que não se usa é um erro.</p>
@@ -7552,107 +7553,107 @@ print(math.sqrt(16.0))</code></pre>
 <p>Combina com <a href="#kw-as"><code>as</code></a>.</p>
 <h3 id="kw-struct"><code>struct</code></h3>
 <p>Junta dados que andam sempre juntos, cada um com o seu nome.</p>
-<pre data-doc="corre"><code>struct Conta {
-    dono: string,
-    saldo: int
+<pre data-doc="corre"><code>struct Account {
+    owner: string,
+    balance: int
 }
-let c = Conta { dono: "Rui", saldo: 900 }
-print(c.dono, c.saldo)</code></pre>
+let c = Account { owner: "Rui", balance: 900 }
+print(c.owner, c.balance)</code></pre>
 <pre class="out"><code class="text">Rui 900</code></pre>
 <p>Combina com <a href="#kw-impl"><code>impl</code></a>, <a href="#kw-contract"><code>contract</code></a> e <a href="#kw-fn"><code>fn</code></a>.</p>
 <h3 id="kw-impl"><code>impl</code></h3>
 <p>As funções lá dentro passam a chamar-se com um ponto. <code>self</code> é o valor antes do ponto. Com <code>for</code>, diz que o tipo cumpre um contrato.</p>
-<pre data-doc="corre"><code>struct Conta { saldo: int }
-impl Conta {
-    fn deposita(self, valor: int) {
-        self.saldo += valor
+<pre data-doc="corre"><code>struct Account { balance: int }
+impl Account {
+    fn deposit(self, amount: int) {
+        self.balance += amount
     }
 }
-let c = Conta { saldo: 100 }
-c.deposita(50)
-print(c.saldo)</code></pre>
+let c = Account { balance: 100 }
+c.deposit(50)
+print(c.balance)</code></pre>
 <pre class="out"><code class="text">150</code></pre>
 <p>Combina com <a href="#kw-struct"><code>struct</code></a>, <a href="#kw-contract"><code>contract</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-self"><code>self</code></a>.</p>
 <h3 id="kw-contract"><code>contract</code></h3>
 <p>Só tem assinaturas, sem corpo. Uma função pode pedir "qualquer coisa que tenha estes métodos".</p>
-<pre data-doc="corre"><code>contract Forma {
+<pre data-doc="corre"><code>contract Shape {
     fn area(self) -&gt; int
 }
-struct Quadrado { lado: int }
-impl Forma for Quadrado {
-    fn area(self) -&gt; int { return self.lado * self.lado }
+struct Square { side: int }
+impl Shape for Square {
+    fn area(self) -&gt; int { return self.side * self.side }
 }
-fn mostra(f: Forma) { print(f.area()) }
-mostra(Quadrado { lado: 3 })</code></pre>
+fn show(f: Shape) { print(f.area()) }
+show(Square { side: 3 })</code></pre>
 <pre class="out"><code class="text">9</code></pre>
 <p>Combina com <a href="#kw-impl"><code>impl</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-struct"><code>struct</code></a>.</p>
 <h3 id="kw-enum"><code>enum</code></h3>
 <p>Um valor é sempre uma, e só uma, das variantes. Cada variante pode trazer dados.</p>
-<pre data-doc="corre"><code>enum Pagamento {
-    Dinheiro(int),
-    Fiado
+<pre data-doc="corre"><code>enum Payment {
+    Cash(int),
+    Credit
 }
-let p = Dinheiro(500)
+let p = Cash(500)
 match p {
-    Dinheiro(kz) =&gt; print("recebi ${kz}"),
-    Fiado =&gt; print("fica apontado"),
+    Cash(kz) =&gt; print("got ${kz}"),
+    Credit =&gt; print("goes on the tab"),
 }</code></pre>
-<pre class="out"><code class="text">recebi 500</code></pre>
+<pre class="out"><code class="text">got 500</code></pre>
 <p>Combina com <a href="#kw-match"><code>match</code></a> e <a href="#kw-fn"><code>fn</code></a>.</p>
 <h3 id="kw-model"><code>model</code></h3>
 <p>Declara um conjunto de valores com nome, para os ler com um ponto. Não cria nem treina nada: isso faz-se com <code>gpt</code> e <code>train</code>.</p>
-<pre data-doc="corre"><code>model Pequeno {
+<pre data-doc="corre"><code>model Small {
     layers: 2,
     heads: 4
 }
-print(Pequeno.layers, Pequeno.heads)</code></pre>
+print(Small.layers, Small.heads)</code></pre>
 <pre class="out"><code class="text">2 4</code></pre>
 <p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
 <h2 id="palavras-if">Decidir e repetir</h2>
 <h3 id="kw-if"><code>if</code></h3>
 <p>A condição tem de ser um booleano. Também dá um valor, por isso pode estar à direita de um <code>=</code>.</p>
-<pre data-doc="corre"><code>let idade = 20
-if idade &gt;= 18 {
-    print("pode entrar")
+<pre data-doc="corre"><code>let age = 20
+if age &gt;= 18 {
+    print("may enter")
 }
-let preco = if idade &lt; 12 { 500 } else { 1000 }
-print(preco)</code></pre>
-<pre class="out"><code class="text">pode entrar
+let price = if age &lt; 12 { 500 } else { 1000 }
+print(price)</code></pre>
+<pre class="out"><code class="text">may enter
 1000</code></pre>
 <p>Combina com <a href="#kw-else"><code>else</code></a>, <a href="#kw-let"><code>let</code></a> e <a href="#kw-in"><code>in</code></a>.</p>
 <h3 id="kw-else"><code>else</code></h3>
 <p>Vem a seguir ao bloco de um <code>if</code>. <code>else if</code> encadeia condições.</p>
-<pre data-doc="corre"><code>let nota = 13
-if nota &gt;= 14 {
-    print("dispensa")
-} else if nota &gt;= 10 {
-    print("aprovado")
+<pre data-doc="corre"><code>let grade = 13
+if grade &gt;= 14 {
+    print("exempt")
+} else if grade &gt;= 10 {
+    print("passed")
 } else {
-    print("recurso")
+    print("resit")
 }</code></pre>
-<pre class="out"><code class="text">aprovado</code></pre>
+<pre class="out"><code class="text">passed</code></pre>
 <p>Combina com <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-match"><code>match</code></h3>
 <p>Compara com cada padrão, de cima para baixo, e corre o primeiro que serve. <code>_</code> aceita tudo.</p>
-<pre data-doc="corre"><code>fn dia(n: int) {
+<pre data-doc="corre"><code>fn day(n: int) {
     return match n {
-        1 =&gt; "segunda",
-        2 =&gt; "terça",
-        _ =&gt; "outro dia",
+        1 =&gt; "Monday",
+        2 =&gt; "Tuesday",
+        _ =&gt; "another day",
     }
 }
-print(dia(2))
-print(dia(9))</code></pre>
-<pre class="out"><code class="text">terça
-outro dia</code></pre>
+print(day(2))
+print(day(9))</code></pre>
+<pre class="out"><code class="text">Tuesday
+another day</code></pre>
 <p>Combina com <a href="#kw-enum"><code>enum</code></a> e <a href="#kw-return"><code>return</code></a>.</p>
 <h3 id="kw-for"><code>for</code></h3>
 <p>Percorre uma lista, um intervalo, um mapa, um canal ou qualquer iterador. Também serve em listas construídas e em <code>impl … for …</code>.</p>
 <pre data-doc="corre"><code>for i in 1..4 {
     print(i)
 }
-let quadrados = [n * n for n in 1..4]
-print(quadrados)</code></pre>
+let squares = [n * n for n in 1..4]
+print(squares)</code></pre>
 <pre class="out"><code class="text">1
 2
 3
@@ -7660,13 +7661,13 @@ print(quadrados)</code></pre>
 <p>Combina com <a href="#kw-in"><code>in</code></a>, <a href="#kw-break"><code>break</code></a> e <a href="#kw-continue"><code>continue</code></a>.</p>
 <h3 id="kw-in"><code>in</code></h3>
 <p>Num <code>for</code>, vem antes daquilo que se percorre. Numa expressão, diz se um valor pertence a uma lista, conjunto, mapa (chaves) ou texto.</p>
-<pre data-doc="corre"><code>let frutas = ["manga", "banana"]
-for f in frutas {
+<pre data-doc="corre"><code>let fruits = ["mango", "banana"]
+for f in fruits {
     print(f)
 }
-print("manga" in frutas)
+print("mango" in fruits)
 print("ana" in "banana")</code></pre>
-<pre class="out"><code class="text">manga
+<pre class="out"><code class="text">mango
 banana
 true
 true</code></pre>
@@ -7684,23 +7685,23 @@ while n &gt; 0 {
 <p>Combina com <a href="#kw-mut"><code>mut</code></a>, <a href="#kw-break"><code>break</code></a> e <a href="#kw-continue"><code>continue</code></a>.</p>
 <h3 id="kw-loop"><code>loop</code></h3>
 <p>Um ciclo sem condição. Sai-se com <code>break</code> ou <code>return</code>.</p>
-<pre data-doc="corre"><code>let mut tentativas = 0
+<pre data-doc="corre"><code>let mut attempts = 0
 loop {
-    tentativas += 1
-    if tentativas == 3 { break }
+    attempts += 1
+    if attempts == 3 { break }
 }
-print(tentativas)</code></pre>
+print(attempts)</code></pre>
 <pre class="out"><code class="text">3</code></pre>
 <p>Combina com <a href="#kw-break"><code>break</code></a> e <a href="#kw-return"><code>return</code></a>.</p>
 <h3 id="kw-break"><code>break</code></h3>
 <p>Termina o <code>for</code>, <code>while</code> ou <code>loop</code> mais próximo.</p>
 <pre data-doc="corre"><code>for n in [4, 8, 15, 16] {
     if n &gt; 10 {
-        print("achei ${n}")
+        print("found ${n}")
         break
     }
 }</code></pre>
-<pre class="out"><code class="text">achei 15</code></pre>
+<pre class="out"><code class="text">found 15</code></pre>
 <p>Combina com <a href="#kw-for"><code>for</code></a>, <a href="#kw-while"><code>while</code></a>, <a href="#kw-loop"><code>loop</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-continue"><code>continue</code></h3>
 <p>O resto do bloco não corre nesta volta.</p>
@@ -7714,20 +7715,20 @@ print(tentativas)</code></pre>
 <p>Combina com <a href="#kw-for"><code>for</code></a>, <a href="#kw-while"><code>while</code></a>, <a href="#kw-loop"><code>loop</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-defer"><code>defer</code></h3>
 <p>Corre quando a função termina, seja como for que ela termine. Serve para fechar o que se abriu.</p>
-<pre data-doc="corre"><code>fn trabalho() {
-    defer print("fecho a porta")
-    print("trabalho")
+<pre data-doc="corre"><code>fn work() {
+    defer print("closing the door")
+    print("work")
 }
-trabalho()</code></pre>
-<pre class="out"><code class="text">trabalho
-fecho a porta</code></pre>
+work()</code></pre>
+<pre class="out"><code class="text">work
+closing the door</code></pre>
 <p>Combina com <a href="#kw-fn"><code>fn</code></a> e <a href="#kw-spawn"><code>spawn</code></a>.</p>
 <h2 id="palavras-spawn">Fazer várias coisas ao mesmo tempo</h2>
 <h3 id="kw-spawn"><code>spawn</code></h3>
 <p>A chamada corre a par do resto. <code>.wait()</code> espera pelo resultado, que é um <code>Result</code>. <code>spawn go</code> corre em paralelo, noutra thread.</p>
-<pre data-doc="corre"><code>fn dobro(n) { return n * 2 }
+<pre data-doc="corre"><code>fn double(n) { return n * 2 }
 fn main() {
-    let t = spawn dobro(21)
+    let t = spawn double(21)
     print(t.wait())
 }</code></pre>
 <pre class="out"><code class="text">Ok(42)</code></pre>
@@ -7747,12 +7748,12 @@ for v in c {
 <h3 id="kw-select"><code>select</code></h3>
 <p>Cada <code>case</code> é um envio ou uma recepção. O <code>default</code> corre se nenhum estiver pronto.</p>
 <pre data-doc="corre"><code>let c = chan(1)
-c &lt;- "pedido 1"
+c &lt;- "request 1"
 select {
     case p = &lt;- c: print(p)
-    default: print("nada à espera")
+    default: print("nothing waiting")
 }</code></pre>
-<pre class="out"><code class="text">pedido 1</code></pre>
+<pre class="out"><code class="text">request 1</code></pre>
 <p>Combina com <a href="#kw-chan"><code>chan</code></a>, <a href="#kw-case"><code>case</code></a>, <a href="#kw-default"><code>default</code></a> e <a href="#kw-loop"><code>loop</code></a>.</p>
 <h2 id="palavras-train">Inteligência artificial</h2>
 <h3 id="kw-train"><code>train</code></h3>
@@ -7781,7 +7782,7 @@ print(r.epochs)</code></pre>
 <pre class="out"><code class="text">2</code></pre>
 <p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a> e <a href="#kw-infer"><code class="t-ai">infer</code></a>.</p>
 <h3 id="kw-infer"><code>infer</code></h3>
-<p><code>infer modelo on entrada</code>. Um classificador devolve a classe; um gerador devolve os tokens gerados.</p>
+<p><code>infer model on input</code>. Um classificador devolve a classe; um gerador devolve os tokens gerados.</p>
 <pre data-doc="corre"><code>import gpt
 
 let base = gpt.model(vocab_size: 8, seq_len: 4, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1)
@@ -7790,7 +7791,7 @@ print(infer clf on [1, 2])</code></pre>
 <pre class="out"><code class="text">0</code></pre>
 <p>Combina com <a href="#kw-on"><code class="t-ai">on</code></a> e <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
 <h3 id="kw-embed"><code>embed</code></h3>
-<p><code>embed modelo on entrada</code> devolve uma lista de números que representa a entrada. Serve para comparar textos.</p>
+<p><code>embed model on input</code> devolve uma lista de números que representa a entrada. Serve para comparar textos.</p>
 <pre data-doc="corre"><code>import gpt
 
 let base = gpt.model(vocab_size: 8, seq_len: 4, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1)
@@ -7804,37 +7805,37 @@ print(len(v))</code></pre>
 
 let base = gpt.model(vocab_size: 8, seq_len: 4, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1)
 let clf = base.classifier(num_classes: 1)
-let lote = [[1, 2], [3, 4]]
-print(lote.map(fn(x) =&gt; infer clf on x))</code></pre>
+let batch = [[1, 2], [3, 4]]
+print(batch.map(fn(x) =&gt; infer clf on x))</code></pre>
 <pre class="out"><code class="text">[0, 0]</code></pre>
 <p>Combina com <a href="#kw-infer"><code class="t-ai">infer</code></a> e <a href="#kw-embed"><code class="t-ai">embed</code></a>.</p>
 <h2 id="palavras-true">Valores</h2>
 <h3 id="kw-true"><code>true</code></h3>
 <p>Uma comparação dá sempre <code>true</code> ou <code>false</code>.</p>
-<pre data-doc="corre"><code>let aberto = true
-if aberto &amp;&amp; 3 &gt; 2 {
-    print("entra")
+<pre data-doc="corre"><code>let is_open = true
+if is_open &amp;&amp; 3 &gt; 2 {
+    print("come in")
 }</code></pre>
-<pre class="out"><code class="text">entra</code></pre>
+<pre class="out"><code class="text">come in</code></pre>
 <p>Combina com <a href="#kw-false"><code>false</code></a>, <a href="#kw-if"><code>if</code></a> e <a href="#kw-while"><code>while</code></a>.</p>
 <h3 id="kw-false"><code>false</code></h3>
 <p><code>!</code> troca um booleano pelo outro.</p>
-<pre data-doc="corre"><code>let chove = false
-print(!chove)
-print(chove || 1 &gt; 2)</code></pre>
+<pre data-doc="corre"><code>let raining = false
+print(!raining)
+print(raining || 1 &gt; 2)</code></pre>
 <pre class="out"><code class="text">true
 false</code></pre>
 <p>Combina com <a href="#kw-true"><code>true</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-nil"><code>nil</code></h3>
 <p>Um tipo com <code>?</code> à frente aceita <code>nil</code>. <code>if let</code> só entra se houver valor.</p>
-<pre data-doc="corre"><code>fn procura(nomes, letra) -&gt; ?string {
-    for n in nomes {
-        if n.starts_with(letra) { return n }
+<pre data-doc="corre"><code>fn find(names, letter) -&gt; ?string {
+    for n in names {
+        if n.starts_with(letter) { return n }
     }
     return nil
 }
-print(procura(["Ana", "Rui"], "R"))
-print(procura(["Ana", "Rui"], "Z"))</code></pre>
+print(find(["Ana", "Rui"], "R"))
+print(find(["Ana", "Rui"], "Z"))</code></pre>
 <pre class="out"><code class="text">Rui
 nil</code></pre>
 <p>Combina com <a href="#kw-if"><code>if</code></a>, <a href="#kw-let"><code>let</code></a> e <a href="#kw-return"><code>return</code></a>.</p>
@@ -7849,9 +7850,9 @@ print(total([1, 2, 3]))</code></pre>
 <p>Combina com <a href="#kw-fn"><code>fn</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-in"><code>in</code></a>.</p>
 <h3 id="kw-set"><code>set</code></h3>
 <p><code>set{…}</code> cria o valor e <code>set&lt;int&gt;</code> é o tipo.</p>
-<pre data-doc="corre"><code>let presentes = set{"Ana", "Rui", "Ana"}
-print(presentes.len())
-print("Rui" in presentes)</code></pre>
+<pre data-doc="corre"><code>let present = set{"Ana", "Rui", "Ana"}
+print(present.len())
+print("Rui" in present)</code></pre>
 <pre class="out"><code class="text">2
 true</code></pre>
 <p>Combina com <a href="#kw-in"><code>in</code></a> e <a href="#kw-for"><code>for</code></a>.</p>
@@ -7859,67 +7860,67 @@ true</code></pre>
 <p>Só aparece em tipos: <code>tensor&lt;f32&gt;[2, 3]</code>. A forma entre parênteses rectos é opcional.</p>
 <pre data-doc="corre"><code>import linalg
 
-fn forma(t: tensor&lt;f32&gt;[2, 3]) {
+fn shape(t: tensor&lt;f32&gt;[2, 3]) {
     return t.shape()
 }
-print(forma(linalg.ones([2, 3])))</code></pre>
+print(shape(linalg.ones([2, 3])))</code></pre>
 <pre class="out"><code class="text">[2, 3]</code></pre>
 <p>Combina com <a href="#kw-fn"><code>fn</code></a>.</p>
 <h3 id="kw-dyn"><code>dyn</code></h3>
 <p>Desliga a verificação de tipos naquele sítio.</p>
-<pre data-doc="corre"><code>fn mostra(x: dyn) {
-    print("recebi ${x}")
+<pre data-doc="corre"><code>fn show(x: dyn) {
+    print("got ${x}")
 }
-mostra(1)
-mostra("um")</code></pre>
-<pre class="out"><code class="text">recebi 1
-recebi um</code></pre>
+show(1)
+show("one")</code></pre>
+<pre class="out"><code class="text">got 1
+got one</code></pre>
 <p>Combina com <a href="#kw-fn"><code>fn</code></a> e <a href="#kw-let"><code>let</code></a>.</p>
 <h2 id="palavras-type">Formas antigas</h2>
 <p>Ainda funcionam, mas dão um aviso e vão sair da linguagem. Não as uses em código novo.</p>
 <h3 id="kw-type"><code>type</code></h3>
 <p>Junta campos e métodos numa só declaração. Usa <code>struct</code> e <code>impl</code>; <code>ayize fix</code> faz a troca.</p>
-<pre data-doc="avisa" data-nota="dá um aviso"><code>type Ponto {
+<pre data-doc="avisa" data-nota="dá um aviso"><code>type Point {
     x: int
-    fn dobro(self) { return self.x * 2 }
+    fn double(self) { return self.x * 2 }
 }
-print(Ponto { x: 4 }.dobro())</code></pre>
+print(Point { x: 4 }.double())</code></pre>
 <pre class="out"><code class="text">  File "example.az", line 1
-    type Ponto {
+    type Point {
          ^^^^^
-[W0021] warning: record `type Ponto` is deprecated — use `struct Ponto { ... }` + `impl Ponto { ... }` for methods; run `ayize fix` to migrate (becomes an error in v0.5)
+[W0021] warning: record `type Point` is deprecated — use `struct Point { ... }` + `impl Point { ... }` for methods; run `ayize fix` to migrate (becomes an error in v0.5)
   hint: `ayize fix &lt;file&gt;` rewrites record `type` into `struct` + `impl` automatically
 8</code></pre>
 <p>Combina com <a href="#kw-struct"><code>struct</code></a> e <a href="#kw-impl"><code>impl</code></a>.</p>
 <h3 id="kw-graph"><code>graph</code></h3>
 <p>Não executa nada. Usa <code>|&gt;</code>.</p>
-<pre data-doc="avisa" data-nota="dá um aviso"><code>graph Rede { entrada -&gt; camada -&gt; saida }
+<pre data-doc="avisa" data-nota="dá um aviso"><code>graph Net { input -&gt; layer -&gt; output }
 print([1, 2] |&gt; len)</code></pre>
 <pre class="out"><code class="text">  File "example.az", line 1
-    graph Rede { entrada -&gt; camada -&gt; saida }
-          ^^^^
-[W0022] warning: `graph Rede` is deprecated — compose pipelines with `|&gt;` (the inert `graph` construct discards its node args); removed in v0.5
+    graph Net { input -&gt; layer -&gt; output }
+          ^^^
+[W0022] warning: `graph Net` is deprecated — compose pipelines with `|&gt;` (the inert `graph` construct discards its node args); removed in v0.5
 2</code></pre>
 <p>Combina com <a href="#kw-model"><code>model</code></a>.</p>
 <h3 id="kw-dataset"><code>dataset</code></h3>
 <p>Só guarda valores. Usa <code>data.dataset(...)</code>.</p>
-<pre data-doc="avisa" data-nota="dá um aviso"><code>dataset Treino { source: "treino.csv" }
-print(Treino.source)</code></pre>
+<pre data-doc="avisa" data-nota="dá um aviso"><code>dataset Training { source: "train.csv" }
+print(Training.source)</code></pre>
 <pre class="out"><code class="text">  File "example.az", line 1
-    dataset Treino { source: "treino.csv" }
-            ^^^^^^
-[W0022] warning: `dataset Treino` is deprecated — use `data.dataset(...)` from the stdlib; removed in v0.5
-treino.csv</code></pre>
+    dataset Training { source: "train.csv" }
+            ^^^^^^^^
+[W0022] warning: `dataset Training` is deprecated — use `data.dataset(...)` from the stdlib; removed in v0.5
+train.csv</code></pre>
 <p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
 <h3 id="kw-checkpoint"><code>checkpoint</code></h3>
 <p>Só guarda valores. Usa <code>checkpoint.save</code> e <code>checkpoint.load</code>, do módulo com o mesmo nome.</p>
-<pre data-doc="avisa" data-nota="dá um aviso"><code>checkpoint Melhor { path: "melhor.safetensors" }
-print(Melhor.path)</code></pre>
+<pre data-doc="avisa" data-nota="dá um aviso"><code>checkpoint Best { path: "best.safetensors" }
+print(Best.path)</code></pre>
 <pre class="out"><code class="text">  File "example.az", line 1
-    checkpoint Melhor { path: "melhor.safetensors" }
-               ^^^^^^
-[W0022] warning: `checkpoint Melhor` is deprecated — use `checkpoint.save(model, path)` / `checkpoint.load` from the stdlib; removed in v0.5
-melhor.safetensors</code></pre>
+    checkpoint Best { path: "best.safetensors" }
+               ^^^^
+[W0022] warning: `checkpoint Best` is deprecated — use `checkpoint.save(model, path)` / `checkpoint.load` from the stdlib; removed in v0.5
+best.safetensors</code></pre>
 <p>Combina com <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
 <h2 id="palavras-so-num-sitio">Palavras com sentido só num sítio</h2>
 <p>Fora do sítio indicado, são nomes como os outros.</p>
@@ -7933,10 +7934,10 @@ print(m.sqrt(9.0))</code></pre>
 <p>Só dentro de <code>select</code>: um envio ou uma recepção, dois pontos e o que fazer.</p>
 <pre data-doc="corre"><code>let c = chan(1)
 select {
-    case c &lt;- 7: print("enviei")
+    case c &lt;- 7: print("sent")
 }
 print(&lt;- c)</code></pre>
-<pre class="out"><code class="text">enviei
+<pre class="out"><code class="text">sent
 7</code></pre>
 <p>Combina com <a href="#kw-select"><code>select</code></a> e <a href="#kw-chan"><code>chan</code></a>.</p>
 <h3 id="kw-default"><code>default</code></h3>
@@ -7944,45 +7945,45 @@ print(&lt;- c)</code></pre>
 <pre data-doc="corre"><code>let c = chan(1)
 select {
     case v = &lt;- c: print(v)
-    default: print("canal vazio")
+    default: print("empty channel")
 }</code></pre>
-<pre class="out"><code class="text">canal vazio</code></pre>
+<pre class="out"><code class="text">empty channel</code></pre>
 <p>Combina com <a href="#kw-select"><code>select</code></a>.</p>
 <h3 id="kw-go"><code>go</code></h3>
 <p>Só a seguir a <code>spawn</code>. A tarefa trabalha com uma cópia dos dados. Aqui <code>.wait()</code> dá o valor directamente, e uma falha na tarefa pára quem espera por ela.</p>
-<pre data-doc="corre"><code>fn soma(n) {
+<pre data-doc="corre"><code>fn sum_to(n) {
     let mut t = 0
     for i in 0..n { t += i }
     return t
 }
 fn main() {
-    let t = spawn go soma(1000)
+    let t = spawn go sum_to(1000)
     print(t.wait())
 }</code></pre>
 <pre class="out"><code class="text">499500</code></pre>
 <p>Combina com <a href="#kw-spawn"><code>spawn</code></a>.</p>
 <h3 id="kw-self"><code>self</code></h3>
-<p>O primeiro parâmetro de um método. Em <code>ana.cumprimenta()</code>, <code>self</code> é <code>ana</code>.</p>
-<pre data-doc="corre"><code>struct Pessoa { nome: string }
-impl Pessoa {
-    fn cumprimenta(self) { print("Olá, sou ${self.nome}") }
+<p>O primeiro parâmetro de um método. Em <code>ana.greet()</code>, <code>self</code> é <code>ana</code>.</p>
+<pre data-doc="corre"><code>struct Person { name: string }
+impl Person {
+    fn greet(self) { print("Hi, I am ${self.name}") }
 }
-let ana = Pessoa { nome: "Ana" }
-ana.cumprimenta()</code></pre>
-<pre class="out"><code class="text">Olá, sou Ana</code></pre>
+let ana = Person { name: "Ana" }
+ana.greet()</code></pre>
+<pre class="out"><code class="text">Hi, I am Ana</code></pre>
 <p>Combina com <a href="#kw-impl"><code>impl</code></a> e <a href="#kw-contract"><code>contract</code></a>.</p>
 <h3 id="kw-resto"><code>_</code></h3>
 <p>Num <code>match</code>, serve para "o resto". À frente de um nome, como em <code>_i</code>, diz que não o vais usar.</p>
 <pre data-doc="corre"><code>for _i in 0..2 {
-    print("olá")
+    print("hello")
 }
 match 7 {
-    1 =&gt; print("um"),
-    _ =&gt; print("outro"),
+    1 =&gt; print("one"),
+    _ =&gt; print("other"),
 }</code></pre>
-<pre class="out"><code class="text">olá
-olá
-outro</code></pre>
+<pre class="out"><code class="text">hello
+hello
+other</code></pre>
 <p>Combina com <a href="#kw-match"><code>match</code></a> e <a href="#kw-for"><code>for</code></a>.</p>
 <h3 id="kw-property"><code>@property</code></h3>
 <p>Antes de um <code>fn</code> dentro de um <code>impl</code>. Lê-se sem parênteses.</p>
@@ -7996,16 +7997,16 @@ print(Rect { a: 2, b: 5 }.area)</code></pre>
 <p>Combina com <a href="#kw-impl"><code>impl</code></a> e <a href="#kw-fn"><code>fn</code></a>.</p>
 <h3 id="kw-setter"><code>@setter</code></h3>
 <p>Faz par com um <code>@property</code> do mesmo nome.</p>
-<pre data-doc="corre"><code>struct Conta { centimos: int }
-impl Conta {
+<pre data-doc="corre"><code>struct Account { cents: int }
+impl Account {
     @property
-    fn kwanzas(self) { return self.centimos / 100 }
+    fn kwanzas(self) { return self.cents / 100 }
     @setter
-    fn kwanzas(self, v) { self.centimos = v * 100 }
+    fn kwanzas(self, v) { self.cents = v * 100 }
 }
-let c = Conta { centimos: 0 }
+let c = Account { cents: 0 }
 c.kwanzas = 25
-print(c.centimos)</code></pre>
+print(c.cents)</code></pre>
 <pre class="out"><code class="text">2500</code></pre>
 <p>Combina com <a href="#kw-impl"><code>impl</code></a> e <a href="#kw-fn"><code>fn</code></a>.</p>
 <h2 id="palavras-combinar">Como combiná-las</h2>
@@ -8013,108 +8014,108 @@ print(c.centimos)</code></pre>
 <h3 id="comb-ciclo">Filtrar enquanto se repete</h3>
 <p><a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-continue"><code>continue</code></a> <a href="#kw-break"><code>break</code></a></p>
 <p>Soma as vendas válidas e pára quando a caixa enche.</p>
-<pre data-doc="corre"><code>let vendas = [500, -1, 1200, 300, 4000]
-let mut caixa = 0
-for v in vendas {
+<pre data-doc="corre"><code>let sales = [500, -1, 1200, 300, 4000]
+let mut till = 0
+for v in sales {
     if v &lt; 0 { continue }
-    caixa += v
-    if caixa &gt;= 2000 { break }
+    till += v
+    if till &gt;= 2000 { break }
 }
-print(caixa)</code></pre>
+print(till)</code></pre>
 <pre class="out"><code class="text">2000</code></pre>
 <h3 id="comb-enum">Dar um tratamento a cada caso</h3>
 <p><a href="#kw-enum"><code>enum</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-fn"><code>fn</code></a> <a href="#kw-match"><code>match</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>O <code>enum</code> diz os casos que existem e o <code>match</code> obriga a pensar em todos.</p>
-<pre data-doc="corre"><code>struct Talao { cliente: string, valor: int }
-enum Estado {
-    Pago(Talao),
-    Pendente(string),
-    Anulado
+<pre data-doc="corre"><code>struct Receipt { customer: string, amount: int }
+enum Status {
+    Paid(Receipt),
+    Pending(string),
+    Cancelled
 }
-fn resumo(e: Estado) -&gt; string {
+fn summary(e: Status) -&gt; string {
     return match e {
-        Pago(t) =&gt; "${t.cliente} pagou ${t.valor} Kz",
-        Pendente(nome) =&gt; "falta o pagamento de ${nome}",
-        Anulado =&gt; "sem efeito",
+        Paid(t) =&gt; "${t.customer} paid ${t.amount} Kz",
+        Pending(name) =&gt; "payment missing from ${name}",
+        Cancelled =&gt; "void",
     }
 }
-print(resumo(Pago(Talao { cliente: "Ana", valor: 700 })))
-print(resumo(Pendente("Rui")))
-print(resumo(Anulado))</code></pre>
-<pre class="out"><code class="text">Ana pagou 700 Kz
-falta o pagamento de Rui
-sem efeito</code></pre>
+print(summary(Paid(Receipt { customer: "Ana", amount: 700 })))
+print(summary(Pending("Rui")))
+print(summary(Cancelled))</code></pre>
+<pre class="out"><code class="text">Ana paid 700 Kz
+payment missing from Rui
+void</code></pre>
 <h3 id="comb-contrato">Tratar tipos diferentes da mesma maneira</h3>
 <p><a href="#kw-contract"><code>contract</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-impl"><code>impl</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-self"><code>self</code></a></p>
 <p>O ciclo não sabe que veículo recebe. Basta-lhe que cumpra o contrato.</p>
-<pre data-doc="corre"><code>contract Transporte {
-    fn preco(self, km: int) -&gt; int
+<pre data-doc="corre"><code>contract Transport {
+    fn price(self, km: int) -&gt; int
 }
-struct Taxi { lugares: int }
-struct Mota { capacete: bool }
+struct Taxi { seats: int }
+struct Motorbike { helmet: bool }
 
-impl Transporte for Taxi {
-    fn preco(self, km: int) -&gt; int { return 150 * km / self.lugares }
+impl Transport for Taxi {
+    fn price(self, km: int) -&gt; int { return 150 * km / self.seats }
 }
-impl Transporte for Mota {
-    fn preco(self, km: int) -&gt; int { return if self.capacete { 100 * km } else { 0 } }
+impl Transport for Motorbike {
+    fn price(self, km: int) -&gt; int { return if self.helmet { 100 * km } else { 0 } }
 }
 
-for t in [Taxi { lugares: 3 }, Mota { capacete: true }] {
-    print(t.preco(6))
+for t in [Taxi { seats: 3 }, Motorbike { helmet: true }] {
+    print(t.price(6))
 }</code></pre>
 <pre class="out"><code class="text">300
 600</code></pre>
 <h3 id="comb-nil">Lidar com o que pode faltar</h3>
 <p><a href="#kw-let"><code>let</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-else"><code>else</code></a> <a href="#kw-nil"><code>nil</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p><code>if let</code> junta a pergunta "existe?" e o nome para usar o valor.</p>
-<pre data-doc="corre"><code>fn telefone(nome) -&gt; ?string {
-    let lista = { "Ana": "923 000 111" }
-    return lista.get(nome)
+<pre data-doc="corre"><code>fn phone(name) -&gt; ?string {
+    let book = { "Ana": "923 000 111" }
+    return book.get(name)
 }
-for nome in ["Ana", "Rui"] {
-    if let t = telefone(nome) {
-        print("${nome}: ${t}")
+for name in ["Ana", "Rui"] {
+    if let t = phone(name) {
+        print("${name}: ${t}")
     } else {
-        print("${nome}: sem número")
+        print("${name}: no number")
     }
 }</code></pre>
 <pre class="out"><code class="text">Ana: 923 000 111
-Rui: sem número</code></pre>
+Rui: no number</code></pre>
 <h3 id="comb-tarefas">Produzir e consumir em tarefas</h3>
 <p><a href="#kw-spawn"><code>spawn</code></a> <a href="#kw-chan"><code>chan</code></a> <a href="#kw-loop"><code>loop</code></a> <a href="#kw-select"><code>select</code></a> <a href="#kw-defer"><code>defer</code></a> <a href="#kw-case"><code>case</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>Uma tarefa envia pedidos. O programa recebe-os até ouvir o sinal de fim. O <code>defer</code> garante que o sinal é enviado.</p>
-<pre data-doc="corre"><code>fn avisa(fim) { fim &lt;- true }
-fn cozinha(pedidos, fim) {
-    defer avisa(fim)
-    for prato in ["funge", "mufete"] {
-        pedidos &lt;- prato
+<pre data-doc="corre"><code>fn notify(done) { done &lt;- true }
+fn kitchen(orders, done) {
+    defer notify(done)
+    for dish in ["funge", "mufete"] {
+        orders &lt;- dish
     }
 }
 fn main() {
-    let pedidos = chan()
-    let fim = chan()
-    spawn cozinha(pedidos, fim)
+    let orders = chan()
+    let done = chan()
+    spawn kitchen(orders, done)
     loop {
         select {
-            case p = &lt;- pedidos: print("sai ${p}")
-            case &lt;- fim: {
-                print("cozinha fechada")
+            case p = &lt;- orders: print("serving ${p}")
+            case &lt;- done: {
+                print("kitchen closed")
                 return
             }
         }
     }
 }</code></pre>
-<pre class="out"><code class="text">sai funge
-sai mufete
-cozinha fechada</code></pre>
+<pre class="out"><code class="text">serving funge
+serving mufete
+kitchen closed</code></pre>
 <h3 id="comb-ia">Treinar e perguntar</h3>
 <p><a href="#kw-import"><code>import</code></a> <a href="#kw-let"><code>let</code></a> <a href="#kw-train"><code class="t-ai">train</code></a> <a href="#kw-infer"><code class="t-ai">infer</code></a> <a href="#kw-on"><code class="t-ai">on</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a></p>
 <p><code>train</code> ajusta o modelo e <code>infer … on …</code> usa-o a seguir.</p>
 <pre data-doc="corre"><code>import gpt
 import data
 
-let exemplos = data.dataset([
+let examples = data.dataset([
     data.example(input: [0, 2, 2], label: 0),
     data.example(input: [0, 3, 2], label: 0),
     data.example(input: [1, 2, 2], label: 1),
@@ -8122,10 +8123,10 @@ let exemplos = data.dataset([
 ])
 let base = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16, hidden_dim: 32, heads: 2, layers: 2)
 let clf = base.classifier(num_classes: 2)
-let r = train clf { data: exemplos, epochs: 200, lr: 0.02 }
+let r = train clf { data: examples, epochs: 200, lr: 0.02 }
 print(r.accuracy)
-for entrada in [[0, 2, 2], [1, 3, 2]] {
-    print(infer clf on entrada)
+for x in [[0, 2, 2], [1, 3, 2]] {
+    print(infer clf on x)
 }</code></pre>
 <pre class="out"><code class="text">1.0
 0
@@ -8200,12 +8201,12 @@ da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio 
 <code>E0425</code>, no da <em>declaração</em> para <code>E0431</code>/<code>E0434</code>/<code>W0001</code>/<code>W0009</code>,
 no <code>import</code> para <code>E0432</code> — em vez de ser adivinhado por busca textual no fonte.
 O <code>E0425</code> traz ainda uma sugestão <em>did-you-mean</em>
-(<code>hint: did you mean `contagem`?</code>), calculada por distância de Damerau-Levenshtein sobre os
+(<code>hint: did you mean `count`?</code>), calculada por distância de Damerau-Levenshtein sobre os
 nomes em scope, com desempate determinista. Honestidade do render: um diagnóstico cuja posição a AST
 ainda não guarda (ex.: blocos <code>impl</code> em <code>E0560</code>/<code>E0561</code>) sai <em>sem</em>
 caret — nunca com um caret inventado.</p>
 <p class="note">Os erros de <strong>runtime</strong> partilham o mesmo renderer: o traceback traz
-<code>linha:coluna</code> e um caret sob o statement exacto (vindo do span real de cada frame), e a
+<code>line:column</code> e um caret sob o statement exacto (vindo do span real de cada frame), e a
 dica é escolhida pelo <strong>código</strong> do erro — não já pela antiga heurística que sublinhava
 o primeiro <code>.</code> da linha. O cabeçalho nomeia a função interna
 (<code>File "…", line 2, in inner</code>).</p>
@@ -8218,22 +8219,22 @@ o primeiro <code>.</code> da linha. O cabeçalho nomeia a função interna
 <p>Numa mensagem de erro, procura primeiro a linha com o código, como <code>[E0425]</code>: diz <strong>o que</strong> falhou. As linhas acima dizem <strong>onde</strong>, e o <code>hint</code>, quando existe, sugere a correcção. A lista completa está em <a href="#error-codes">Códigos de erro</a>.</p>
 <p>Com <code>AYIZE_LANG=pt</code>, parte das sugestões aparece em português. As mensagens continuam em inglês.</p>
 <h2 id="x-E0425">E0425: o nome não existe</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>let preco = 500
-print(prego)</code></pre>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let price = 500
+print(prise)</code></pre>
 <pre class="out bad"><code class="text">  File "example.az", line 2
-    print(prego)
+    print(prise)
           ^^^^^
-[E0425] error: name `prego` is not in scope
-  hint: did you mean `preco`?
+[E0425] error: name `prise` is not in scope
+  hint: did you mean `price`?
   File "example.az", line 1
-    let preco = 500
+    let price = 500
         ^^^^^
-[E0431] error: variable `preco` is never used (prefix with `_` if intentional)
+[E0431] error: variable `price` is never used (prefix with `_` if intentional)
   hint: use the value, or prefix the name with `_` to suppress this warning
 
 example.az: 2 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Quase sempre é um engano a escrever, e a sugestão acerta. Também acontece quando usas um módulo sem <code>import</code>, ou uma variável fora do bloco onde foi criada.</p>
-<p>O segundo erro é uma consequência: como <code>prego</code> não é <code>preco</code>, <code>preco</code> ficou por usar. Corrige o primeiro e volta a correr.</p>
+<p>O segundo erro é uma consequência: como <code>prise</code> não é <code>price</code>, <code>price</code> ficou por usar. Corrige o primeiro e volta a correr.</p>
 <h2 id="x-E0431">E0431: a variável não é usada</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>fn area(l) {
     let a = l * l
@@ -8273,12 +8274,12 @@ print(xs)</code></pre>
 example.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Fizeste uma conta e não a guardaste nem mostraste. Num corpo de função, falta provavelmente o <code>return</code>.</p>
 <h2 id="x-E0510">E0510: os tipos não combinam</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = "3"
-print(quilos * 500)</code></pre>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let kilos = "3"
+print(kilos * 500)</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "example.az", line 2, in main
-    print(quilos * 500)
-    ^^^^^^^^^^^^^^^^^^^
+    print(kilos * 500)
+    ^^^^^^^^^^^^^^^^^^
 [E0510] invalid operation `*` between string and integer</code></pre>
 <p><code>"3"</code> é texto. O que vem de um ficheiro ou do teclado é sempre texto: converte-o com <code>to_int()?</code>. Para juntar um número a um texto, usa <code>"${n}"</code>.</p>
 <h2 id="x-E0502">E0502: a posição não existe</h2>
@@ -8295,67 +8296,67 @@ Traceback (most recent call last):
   hint: list indices start at 0; use negative indices to count from the end (-1 = last)</code></pre>
 <p>O último índice é <code>xs.len() - 1</code>. Escreve <code>0..xs.len()</code>, sem o <code>=</code>, ou evita os índices com <code>for x in xs</code>.</p>
 <h2 id="x-E0553">E0553: a chave não existe</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>let precos = { "manga": 500 }
-print(precos["Manga"])</code></pre>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let prices = { "mango": 500 }
+print(prices["Mango"])</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "example.az", line 2, in main
-    print(precos["Manga"])
+    print(prices["Mango"])
     ^^^^^^^^^^^^^^^^^^^^^^
-[E0553] key `Manga` not found in map</code></pre>
+[E0553] key `Mango` not found in map</code></pre>
 <p>As maiúsculas contam. Usa <code>get</code> quando a chave pode não estar lá.</p>
 <h2 id="x-E0540">E0540: usar o que não existe</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>struct Fruta { nome: string }
-let frutas = [Fruta { nome: "manga" }]
-let achada = frutas.find(fn(f) =&gt; f.nome == "pêra")
-print(achada.nome)</code></pre>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>struct Fruit { name: string }
+let fruits = [Fruit { name: "mango" }]
+let found = fruits.find(fn(f) =&gt; f.name == "pear")
+print(found.name)</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "example.az", line 4, in main
-    print(achada.nome)
-    ^^^^^^^^^^^^^^^^^^
-[E0540] cannot access field `nome` on nil</code></pre>
-<p><code>find</code> devolveu <code>nil</code> porque não encontrou nada. Trata os dois casos com <code>if let f = frutas.find(...) { ... } else { ... }</code>.</p>
+    print(found.name)
+    ^^^^^^^^^^^^^^^^^
+[E0540] cannot access field `name` on nil</code></pre>
+<p><code>find</code> devolveu <code>nil</code> porque não encontrou nada. Trata os dois casos com <code>if let f = fruits.find(...) { ... } else { ... }</code>.</p>
 <h2 id="x-E0581">E0581: número errado de argumentos</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos, preco) { return quilos * preco }
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(kilos, price) { return kilos * price }
 print(total(3))</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "example.az", line 2, in main
     print(total(3))
     ^^^^^^^^^^^^^^^
-[E0581] `total` expects 2 argument(s), got 1 (missing: preco)</code></pre>
+[E0581] `total` expects 2 argument(s), got 1 (missing: price)</code></pre>
 <p>A mensagem diz que parâmetro falta. O mesmo erro aparece quando passas a um método embutido um argumento que ele não usa:</p>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>print(["pêra", "figo"].sort(fn(f) =&gt; f.len()))</code></pre>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>print(["pear", "fig"].sort(fn(f) =&gt; f.len()))</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "example.az", line 1, in main
-    print(["pêra", "figo"].sort(fn(f) =&gt; f.len()))
-    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    print(["pear", "fig"].sort(fn(f) =&gt; f.len()))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0581] `sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`</code></pre>
 <p>Ignorar a função daria uma lista ordenada por outra regra, sem aviso. A mensagem indica o método certo.</p>
 <h2 id="x-E0524">E0524: um erro chegou ao fim</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>import io
-let texto = io.read_to_string("nao-existe.txt")?
-print(texto)</code></pre>
+let text = io.read_to_string("missing.txt")?
+print(text)</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "example.az"
 [E0524] the program exited with an error: read_to_string failed: No such file or directory (os error 2)</code></pre>
 <p>O <code>?</code> passou o erro para cima, e em cima já não havia ninguém. Num programa pequeno pode ser o que queres. Para dar uma mensagem melhor, trata-o com <code>match</code>.</p>
 <h2 id="x-E0576">E0576: todos à espera</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn conta(c) {
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn count(c) {
     for i in 0..2 { c &lt;- i }
 }
 let c = chan(1)
-spawn conta(c)
+spawn count(c)
 for v in c { print(v) }</code></pre>
 <pre class="out bad"><code class="text">0
 1
 Traceback (most recent call last):
   File "example.az"
 [E0576] E0576: the main task is blocked with no progress</code></pre>
-<p>O <code>for</code> espera por mais valores, mas ninguém os vai enviar. Falta <code>close(c)</code> no fim de <code>conta</code>.</p>
+<p>O <code>for</code> espera por mais valores, mas ninguém os vai enviar. Falta <code>close(c)</code> no fim de <code>count</code>.</p>
 <h2 id="x-sintaxe">SyntaxError: falta um símbolo</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn ola() {
-    print("olá")</code></pre>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn hello() {
+    print("hello")</code></pre>
 <pre class="out bad"><code class="text">  File "example.az", line 1
-    fn ola() {
+    fn hello() {
     ^
 SyntaxError: missing `}` to close the block — check that every `{` has a matching `}`</code></pre>
 <p>A mensagem indica o que falta e onde abriu. Se a linha indicada parecer certa, olha para a anterior.</p>
@@ -8502,7 +8503,7 @@ se uma deixar de ser verdade (LE-020, <code>docs/CLI.md</code>).</p>
   <li><strong>Tour rápido:</strong> começa pelo <a href="#first">primeiro programa</a> e pelo
       <a href="#repl">REPL</a> — experimenta as expressões à mão.</li>
   <li><strong>Construir um modelo:</strong> segue a <a href="#ai-native">pipeline AI-native</a> e o
-      guia <a href="#gpt">gpt</a>/<a href="#tokenizer">tokenizer</a>; treina um nanoGPT em segundos.</li>
+      guia <a href="#gpt">gpt</a>/<a href="#tokenizer">tokenizer</a>; treina um nanoGPT pequeno.</li>
   <li><strong>Referência canónica:</strong> <code>LANGUAGE.md</code> (a linguagem) e
       <code>MODULES.md</code> (todos os módulos, sempre-actual via <code>ayize doc</code>).</li>
   <li><strong>Desenho da linguagem:</strong> os <a href="#aeps">AEPs</a> documentam cada mudança —
@@ -8511,10 +8512,7 @@ se uma deixar de ser verdade (LE-020, <code>docs/CLI.md</code>).</p>
   <li><strong>Honestidade de escopo:</strong> o <a href="#roadmap">roadmap</a> distingue o que está
       feito e testado do que é plano (kernels GPU de produção, transporte de rede, AOT total).</li>
 </ul>
-<p class="note">Ayize é o <strong>SQL para a IA</strong>: o que demoraria dezenas de linhas e várias
-bibliotecas noutras linguagens cabe numa expressão — <code class="t-ai">train</code> um modelo,
-<code class="t-ai">infer</code> sobre dados, <code class="t-ai">embed</code> texto, tudo na própria
-gramática, com erros explícitos e um único binário.</p>
+<p class="note">Na Ayize, trabalhar com modelos faz parte da gramática: <code class="t-ai">train</code> treina um modelo, <code class="t-ai">infer</code> aplica-o a dados e <code class="t-ai">embed</code> representa um texto, tudo em expressões da linguagem, com erros explícitos e num único binário.</p>
 </section>
 <footer>Ayize {{VERSION}} · linguagem v0.3 · servida por <code>ayize serve doc</code>. A referência canónica está em <code>LANGUAGE.md</code> e <code>MODULES.md</code>.</footer>
 </main>

@@ -174,3 +174,17 @@ módulo	module
 usa o módulo acima	uses the module above
 acaba em erro de propósito	ends in an error on purpose
 src/main.az de um projecto	src/main.az of a project
+corre com ayize test	run with ayize test
+fragmento	fragment
+substitui o ciclo de treino acima	replaces the training loop above
+precisa de um tokenizer.json	needs a tokenizer.json
+precisa de um modelo .gguf	needs a .gguf model
+precisa de RANK e WORLD no ambiente	needs RANK and WORLD in the environment
+precisa de um build com --features parquet	needs a build with --features parquet
+precisa de um PostgreSQL	needs a PostgreSQL
+precisa de credenciais S3	needs S3 credentials
+precisa de rede	needs the network
+fica à escuta até Ctrl-C	listens until Ctrl-C
+precisa de um certificado	needs a certificate
+corre com --allow-ffi=c,z	run with --allow-ffi=c,z
+corre com --allow-ffi=z	run with --allow-ffi=z
