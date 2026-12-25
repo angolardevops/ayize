@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "Chamadas a bibliotecas C a partir da Ayize (AEP-0037): autorização, dlopen e convenção de chamada."
 
+[dependencies]
+# Que alvos têm FFI, e porquê os outros não (AEP-0034).
+ayize-target = { path = "../ayize-target" }
+
 # `dlopen`/`dlsym`. Já vem no binário pelo interpretador; não é dependência nova.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

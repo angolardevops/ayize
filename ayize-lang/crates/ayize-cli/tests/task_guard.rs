@@ -164,7 +164,7 @@ fn main() {
 #[test]
 fn um_uso_errado_sobe() {
     for (arg, code) in [("3", "E0533"), ("", "E0533"), ("fn(x) => x", "E0581")] {
-        let src = format!("import task\nfn main() {{ let _r = task.guard({arg})  print(\"nunca\") }}\n");
+        let src = format!("import task\nfn main() {{ let task: dyn = task  let _r = task.guard({arg})  print(\"nunca\") }}\n");
         check("uso", &[("m.az", &src)], 1, "", code);
     }
 }
@@ -174,7 +174,6 @@ fn um_uso_errado_sobe() {
 fn erros_contidos_nao_deixam_fugas() {
     let src = r#"
 import task
-@test
 fn test_guard() {
     let xs = [1]
     let mut i = 0

@@ -216,7 +216,8 @@ mod imp {
 #[cfg(not(unix))]
 mod imp {
     pub fn start() -> Result<(), String> {
-        Err("signals are only supported on Unix (Linux, macOS)".into())
+        ayize_target::host_supports(ayize_target::Feature::Signals)
+            .and_then(|()| Err("signals are not supported on this platform".into()))
     }
     pub fn install(_sig: i32) -> Result<(), String> {
         start()

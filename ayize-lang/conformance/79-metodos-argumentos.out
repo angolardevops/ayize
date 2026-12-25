@@ -50,11 +50,11 @@ Err([E0581] `softmax` takes no arguments, got 1
   traceback (most recent call last):
     main (line 30)
     <lambda> (line 30))
-Err([E0581] `sort` does not take named arguments (`desc`)
+Err([E0581] `list.sort` takes no arguments, got `desc`
   traceback (most recent call last):
     main (line 33)
     <lambda> (line 33))
-Err([E0581] `contains` does not take named arguments (`v`)
+Err([E0581] `list.contains` has no parameter `v` (parameters: value)
   traceback (most recent call last):
     main (line 34)
     <lambda> (line 34))

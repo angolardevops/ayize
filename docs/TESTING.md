@@ -1,7 +1,7 @@
 # Testes e benchmarks na Ayize
 
 A *toolchain* da Ayize traz duas ferramentas de qualidade sem dependências
-externas: `ayize test` (descobre e corre as funções `fn test_*()`) e `ayize bench`
+externas: `ayize test` (descobre e corre os testes do projecto) e `ayize bench`
 (descobre e mede as funções `fn bench_*()`, novo na 0.1.112). Este guia mostra como
 organizar testes, escrever asserções, usar fixtures, medir desempenho e correr tudo
 em CI.
@@ -9,6 +9,9 @@ em CI.
 Os exemplos correm tal como estão — grava cada bloco num ficheiro `.az`.
 
 - [`ayize test`: descoberta e asserções](#ayize-test-descoberta-e-asserções)
+- [Que ficheiros correm](#que-ficheiros-correm)
+- [Suites com `test.describe`](#suites-com-testdescribe)
+- [Cada teste é isolado](#cada-teste-é-isolado)
 - [Quando uma asserção falha](#quando-uma-asserção-falha)
 - [Organizar testes e fixtures](#organizar-testes-e-fixtures)
 - [`ayize bench`: medir desempenho](#ayize-bench-medir-desempenho)
@@ -36,10 +39,10 @@ fn test_mul() {
 
 ```console
 $ ayize test calc.az
-  ok   test_add
-  ok   test_mul
+✓      test_add
+✓      test_mul
 
-2 test(s): 2 passed, 0 failed
+2 test(s) in 0 ms: 2 passed
 ```
 
 Um teste passa se **todas** as suas asserções passarem e não houver erro de runtime.
@@ -57,9 +60,99 @@ fn test_parse() {
 
 O relatório mostra `uncaught Err(...)` com o valor do erro, e o código de saída é ≠ 0. O mesmo
 vale para os callbacks de `test.it`, `e2e.it`, `test.describe`, `test.before_each`,
-`test.after_each` e `fuzz.run`, para a `main` do ficheiro de testes e para as funções
+`test.after_each` e `fuzz.run`, para as instruções de topo do ficheiro de testes e para as funções
 `bench_*` do `ayize bench`. Para testar que uma função **devolve** um erro, guarda o resultado
 sem `?`: `assert(is_err("abc".to_int()), "should fail")`.
+
+## Que ficheiros correm
+
+| Comando | Ficheiros |
+|---|---|
+| `ayize test` | todos os `.az` de `src/` e de `tests/` do projecto, e das suas subpastas |
+| `ayize test <pasta>` | todos os `.az` da pasta |
+| `ayize test <ficheiro>` | esse ficheiro |
+
+```console
+$ ayize test
+src/calc.az
+✓      test_add
+tests/calc_test.az
+  ✓      zeros
+
+2 test(s) in 0 ms: 2 passed
+```
+
+- A `fn main()` **nunca corre**: é o programa, não um teste.
+- Um ficheiro de `tests/` importa os módulos de `src/` pelo nome (`import calc`), como se lá estivesse.
+- Um ficheiro que não carrega conta como falha, e os outros correm na mesma.
+- Ficam de fora `vendor/`, `ayize_modules/`, `build/`, as pastas escondidas e as ligações simbólicas.
+- Não encontrar nenhum teste é um erro, com saída `1`; `--allow-empty` aceita-o. Conta o total: um ficheiro
+  sem testes ao lado de outros que os têm não é erro.
+- Um ficheiro que importa `test`, `e2e` ou `fuzz`, tem instruções de topo ou `main()` e não regista nenhum
+  teste é sempre um erro, também com `--allow-empty`.
+
+## Suites com `test.describe`
+
+Num ficheiro que importa `test`, `e2e` ou `fuzz`, as instruções de topo também correm. É aí que se
+registam as suites:
+
+```ayize
+import test
+
+test.describe("add", fn() {
+    test.it("zeros", fn() { test.expect(0 + 0).to_equal(0) })
+})
+```
+
+Também podem ir dentro de uma `fn test_*()`. Dentro de `fn main()` não correm, e o `ayize test` avisa.
+
+## Cada teste é isolado
+
+**O processo.** Cada ficheiro corre num processo só para ele. Se um teste chamar `os.exit`, ou se o processo
+morrer (uma biblioteca nativa que rebenta, um sinal), esse teste falha com `E0620` e os que faltavam correm
+num processo novo:
+
+```ayize
+import os
+
+fn test_a() { assert(1 == 2, "visto") }
+fn test_b() { os.exit(0) }
+fn test_c() { assert(true, "corre na mesma") }
+```
+
+```console
+$ ayize test sai.az
+✗      test_a
+✗      test_b
+✓      test_c
+
+── Failures ──────────────────────────────────────────
+
+  FAIL test_a
+    [E0550] assertion failed: visto
+      traceback (most recent call last):
+        test_a (line 3)
+
+  FAIL test_b
+    [E0620] `os.exit(0)` ended the process in the middle of the test
+
+3 test(s) in 0 ms: 1 passed, 2 failed
+```
+
+No processo novo, as instruções de topo que ainda não tinham acabado correm outra vez, mas os `test.it` que
+já têm resultado não se repetem. Para testar um programa que sai, corre-o com `os.exec`.
+
+**As tarefas.** Um teste só acaba quando acabam as tarefas `spawn` que criou, também as criadas por outras
+tarefas. O que correr mal nelas reprova esse teste:
+
+| A tarefa | O teste |
+|---|---|
+| falha, e ninguém leu o erro com `wait()` | falha com `E0583` |
+| fica bloqueada para sempre (p.ex. num canal que ninguém fecha) | falha com `E0621` |
+| ainda corre 5 segundos depois de o corpo do teste acabar | falha com `E0621`, e os testes seguintes correm num processo novo |
+
+As tarefas criadas nas instruções de topo pertencem ao resultado `top level`, que só aparece se falhar.
+Um servidor lançado numa tarefa tem de ser parado pelo teste, por exemplo com `t.cancel()`.
 
 ## Quando uma asserção falha
 
@@ -80,16 +173,35 @@ fn test_add_wrong() {
 
 ```console
 $ ayize test failing.az
-  ok   test_add_ok
-  FAIL test_add_wrong — [E0550] assertion failed: intentionally wrong
-  traceback (most recent call last):
-    test_add_wrong (line 8)
+✓      test_add_ok
+✗      test_add_wrong
 
-2 test(s): 1 passed, 1 failed
+── Failures ──────────────────────────────────────────
+
+  FAIL test_add_wrong
+    [E0550] assertion failed: intentionally wrong
+      traceback (most recent call last):
+        test_add_wrong (line 8)
+
+2 test(s) in 0 ms: 1 passed, 1 failed
 ```
 
 > A mensagem do `assert` deve dizer **o que** era esperado — é o que aparece no
 > relatório de falha. Prefere `"sum of empty list is 0"` a `"assertion"`.
+
+## O que reprova por não verificar nada
+
+Estes erros davam `✓` sem o teste ter corrido ou verificado alguma coisa:
+
+| No ficheiro | O que acontece |
+|---|---|
+| `test.expect(x)` sem comparação, como `.to_equal(…)` | o teste falha com `E0550` e a linha do `expect` |
+| duas `fn test_x()` com o mesmo nome | erro `E0619`: só a última corria |
+| `@test`, `@ignore` ou outra anotação numa `fn` | erro `E0618`: não têm efeito; o nome `test_*` é que faz o teste |
+
+O `E0618` e o `E0619` são erros de sintaxe: o ficheiro não corre, nem com `ayize run`, e o `ayize fmt`
+deixa-o como está. Um `test.expect` por comparar numa tarefa `spawn` reprova o teste que a criou; no topo
+do ficheiro, fora de um teste, aparece como `top level`.
 
 ## Fugas de memória: `ayize test --leaks`
 
@@ -100,10 +212,12 @@ correr; um teste que passou mas deixou contentores em ciclos falha com **E0584**
 
 ```console
 $ ayize test --leaks grafo_test.az
-  ok   test_soma
-  FAIL test_lista_circular — [E0584] leak: 2 container(s) were left in reference cycles when the test ended (unreachable; only the cycle collector frees them)
+✓      test_soma
+✗      test_lista_circular
+  …
+    [E0584] leak: 2 container(s) were left in reference cycles when the test ended (unreachable; only the cycle collector frees them)
 
-2 test(s): 1 passed, 1 failed
+2 test(s) in 0 ms: 1 passed, 1 failed
 ```
 
 O colector liberta estes ciclos de qualquer forma; a flag serve para os encontrar em código que
@@ -142,15 +256,14 @@ fn test_len() {
 
 ```console
 $ ayize test fixtures.az
-  ok   test_sum
-  ok   test_len
+✓      test_sum
+✓      test_len
 
-2 test(s): 2 passed, 0 failed
+2 test(s) in 0 ms: 2 passed
 ```
 
-Para testar uma **biblioteca** própria, coloca os testes num ficheiro que faz
-`import` do módulo (`ayize new --lib`, `ayize add`; ver [PACKAGES.md](PACKAGES.md))
-e corre `ayize test` nesse ficheiro.
+Para testar uma **biblioteca** própria, coloca os testes em `tests/`, com `import <nome>`, e corre
+`ayize test` na pasta do projecto.
 
 ## `ayize bench`: medir desempenho
 
@@ -190,9 +303,8 @@ Como `ayize test` devolve **exit ≠ 0** quando algum teste falha, integra-se
 diretamente num pipeline. Exemplo (passo de CI):
 
 ```bash
-# corre todos os ficheiros de teste; falha o build se algum teste reprovar
-ayize test tests/calc.az
-ayize test tests/parser.az
+# corre todos os testes do projecto; falha o build se algum reprovar
+ayize test
 # (opcional) regista benchmarks como artefacto, sem reprovar o build
 ayize bench bench/hot_path.az | tee bench-report.txt
 ```

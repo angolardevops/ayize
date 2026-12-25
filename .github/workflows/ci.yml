@@ -205,6 +205,39 @@ jobs:
         working-directory: ayize-lang
         run: tools/release/check-clean-linux.sh "${{ runner.temp }}/ayize"
 
+  # --- Platform-specific code on the other targets (AEP-0034, phase 0) --------
+  # Every other job runs on glibc Linux, so the Windows, musl and macOS branches were never even
+  # compiled. This builds the crates that hold them and runs what they do: the target table, the FFI
+  # refusal and the system random generator. The full conformance on each target is phase 1.
+  targets:
+    name: targets (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    # Tier 2 (LE-014) does not block a merge.
+    continue-on-error: ${{ matrix.tier == 2 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, tier: 1 }
+          - { target: aarch64-apple-darwin, os: macos-latest, tier: 1 }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, tier: 2 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install musl-gcc (ring compiles C)
+        if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # rust-toolchain.toml pins the compiler, so the target is added to that one.
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+          key: ${{ matrix.target }}
+      - name: target table and FFI
+        run: cargo test --target ${{ matrix.target }} -p ayize-target -p ayize-ffi
+      - name: system random generator
+        run: cargo run --target ${{ matrix.target }} -p ayize-stdlib --example crypto_demo
+
   # --- Fuzz smoke: hostile-input robustness ----------------------------------
   # The stdlib config/weight parsers (json/toml/yaml/gguf/onnx/safetensors/...)
   # ship `fuzz_*` tests that feed arbitrary/truncated bytes and assert no panic.
