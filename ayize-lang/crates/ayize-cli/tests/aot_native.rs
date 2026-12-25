@@ -670,6 +670,17 @@ fn native_stops_at_the_error_point() {
             "fn f(a: int, b: int) -> int { return a / b }\nfn main() {\n  print(\"antes\")\n  let m = -9223372036854775807 - 1\n  let r = f(m, -1)\n  let mut n = 0\n  while r == 0 { n = n + 1 }\n  print(n)\n}\n",
             "E0521",
         ),
+        // elementos ou chaves que não se comparam: a lista nunca volta por ordenar.
+        (
+            "sort_desc_misto",
+            "fn main() {\n  let xs = [3, \"a\", 1]\n  print(\"antes\")\n  print(xs.sort_desc())\n}\n",
+            "E0546",
+        ),
+        (
+            "sort_by_chave",
+            "fn main() {\n  let xs = [3, 1, 2]\n  print(\"antes\")\n  print(xs.sort_by(fn(x) => x == 1))\n}\n",
+            "E0546",
+        ),
         // chamar o que não é uma função saltava para o endereço 0 (SIGSEGV).
         (
             "chama_int",
