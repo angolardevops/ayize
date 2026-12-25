@@ -26,6 +26,6 @@ fn main() {
 
     // finetune com LoRA: só os adaptadores treinam; a loss também desce
     gen.lora(2)
-    let ft = finetune gen { data: [1, 2, 3, 4, 1, 2, 3, 4], epochs: 30, lr: 0.05 }
+    let ft = train gen { data: [1, 2, 3, 4, 1, 2, 3, 4], epochs: 30, lr: 0.05 }
     print(ft.final_loss < ft.first_loss)
 }

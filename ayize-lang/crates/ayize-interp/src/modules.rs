@@ -339,6 +339,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             ("classifier", gpt_classifier_new),
             ("load", gpt_load_file),
             ("lora", gpt_lora_config),
+            ("full", gpt_full_config),
             ("prompt", gpt_prompt_new),
         ])),
         "metrics" => Some(module("metrics", &[
@@ -1002,7 +1003,7 @@ fn as_float(args: &[Value], i: usize, what: &str) -> Result<f64, String> {
 
 /// Separa os argumentos posicionais do envelope de kwargs (`Value::KwArgs`) que o
 /// interpretador sintetiza para chamadas com argumentos nomeados (`f(a, x: 1)`).
-fn extract_kwargs(args: &[Value]) -> (&[Value], std::collections::HashMap<String, Value>) {
+pub(crate) fn extract_kwargs(args: &[Value]) -> (&[Value], std::collections::HashMap<String, Value>) {
     match args.last() {
         Some(Value::KwArgs(kw)) => {
             let map: std::collections::HashMap<String, Value> =
@@ -1082,15 +1083,10 @@ fn kw_float(
     default.ok_or_else(|| crate::codes::err(Code::E0533, format!("{ctx}: missing `{key}`")))
 }
 
-/// A taxa de aprendizagem de um treino: finita e > 0. Com uma taxa negativa o Adam SOBE a loss,
-/// com zero não treina, e com `nan`/`inf` estraga os pesos — tudo sem erro.
+/// A taxa de aprendizagem de um treino na forma posicional: finita e > 0.
 fn train_lr(lr: f64, ctx: &str) -> Result<f64, String> {
-    if lr.is_finite() && lr > 0.0 {
-        return Ok(lr);
-    }
-    Err(crate::codes::err(Code::E0534, format!(
-        "{ctx}: `lr` must be a finite number > 0, got {lr}: try a small value such as 0.01"
-    )))
+    ayize_parser::train::check_lr(lr).map_err(|e| crate::codes::err(Code::E0534, format!("{ctx}: {e}")))?;
+    Ok(lr)
 }
 
 /// Os passos de um treino na forma posicional: >= 1. Com 0 passos devolvia loss 0.0 sem treinar.
@@ -1116,7 +1112,7 @@ fn check_corpus(ids: &[usize], vocab: usize, ctx: &str) -> Result<(), String> {
 
 /// Constrói um `Value::Struct` com `type_name` e os campos dados (resultados tipados:
 /// `TrainResult`, `GenerationResult`, `LoRAConfig`, ...).
-fn make_struct(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
+pub(crate) fn make_struct(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
     let mut map = std::collections::HashMap::new();
     for (k, v) in fields {
         map.insert(k.to_string(), v);
@@ -7092,6 +7088,8 @@ fn hf_bpe_method(t: &ayize_stdlib::bpe::Bpe, method: &str, args: &[Value]) -> Re
     }
 }
 
+use ayize_stdlib::gpt::train::Learner;
+
 fn llama_new(args: &[Value]) -> Result<Value, String> {
     let dim = |i: usize, what: &str| -> Result<usize, String> {
         let n = as_int(args.get(i).ok_or_else(|| format!("{}: llama.new missing {what}", Code::E0533.as_str()))?, what)?;
@@ -7117,6 +7115,8 @@ fn llama_new(args: &[Value]) -> Result<Value, String> {
 
 fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
+        // .train(data: ..., ...) → TrainResult, como o bloco `train m { ... }`
+        "train" if crate::train::is_named(args) => crate::train::train(Learner::Llama(m), args, "llama.train"),
         // .train(ids, steps, lr) → {first, last}
         "train" => {
             let ids = arg_ids(args, 0, "train")?;
@@ -7190,68 +7190,25 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // adaptadores. Devolve `true` (LoRA ativo).
         "lora" => {
             // Aceita posicional `.lora(rank, [alpha], [seed])` E nomeado
-            // `.lora(rank: 4, alpha: 8)` — a forma que a doc ensina.
-            let (pos, kw) = extract_kwargs(args);
-            kw_check(&kw, &["rank", "alpha", "seed"], "lora")?;
-            let rank = kw_int(&kw, "rank", pos, 0, "lora")? as i64;
-            if rank <= 0 {
-                return Err(crate::codes::err(Code::E0534, "lora rank must be > 0"));
-            }
-            let alpha = kw_float(&kw, "alpha", pos, 1, Some(rank as f64), "lora")?;
-            let seed = kw_float(&kw, "seed", pos, 2, Some(0.0), "lora")? as u64;
-            let mut rng = ayize_stdlib::random::Rng::new(seed);
-            g.enable_lora(rank as usize, alpha, &mut rng);
+            // `.lora(rank: 4, alpha: 8)` — a forma que a doc ensina. Um LoRA já activo com outra
+            // configuração é E0534: trocar os adaptadores deitava fora o treino.
+            let spec = lora_args(args, &["rank", "alpha", "seed"], "lora")?;
+            g.apply_lora(&spec, "lora")?;
             Ok(Value::Bool(g.lora_active()))
         }
         // .train(...) — duas formas:
-        //  (a) posicional `.train(ids, steps, lr)` → {first, last} (compat. v0.1)
-        //  (b) nomeada    `.train(data: ids, epochs: n, lr: x)` → TrainResult tipado
+        //  (a) nomeada, `.train(data: ids, epochs: n, ...)` → TrainResult, como `train g { ... }`
+        //  (b) posicional, `.train(ids, steps, lr)` → {first, last} (compat. v0.1)
+        // `.finetune(data: ..., ...)` é o mesmo treino que (a).
+        "train" if crate::train::is_named(args) => crate::train::train(Learner::Gpt(g), args, "gpt.train"),
+        "finetune" => crate::train::train(Learner::Gpt(g), args, "gpt.finetune"),
         "train" => {
-            let (pos, kw) = extract_kwargs(args);
-            kw_check(&kw, &["data", "epochs", "lr"], "gpt.train")?;
-            let named = !kw.is_empty();
-            if named {
-                let ids = match kw.get("data").or_else(|| pos.first()) {
-                    Some(v) => ids_of(v, "train data")?,
-                    None => return Err(crate::codes::err(Code::E0533, "gpt.train: missing `data`")),
-                };
-                check_corpus(&ids, g.vocab, "gpt.train")?;
-                let steps = kw_int(&kw, "epochs", pos, 1, "gpt.train")?;
-                let lr = train_lr(kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.train")?, "gpt.train")?;
-                let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
-                Ok(make_struct("TrainResult", vec![
-                    ("loss", Value::Float(last)),
-                    ("first_loss", Value::Float(first)),
-                    ("final_loss", Value::Float(last)),
-                    ("epochs", Value::Int(steps as i64)),
-                ]))
-            } else {
-                let ids = arg_ids(pos, 0, "train")?;
-                check_corpus(&ids, g.vocab, "gpt.train")?;
-                let steps = train_steps(pos, 1, "gpt.train")?;
-                let lr = train_lr(as_float(pos, 2, "train")?, "gpt.train")?;
-                let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
-                Ok(loss_map(first, last))
-            }
-        }
-        // .finetune(data: ids, epochs: n, lr: x) → TrainResult (alias semântico de train)
-        "finetune" => {
-            let (pos, kw) = extract_kwargs(args);
-            kw_check(&kw, &["data", "epochs", "lr"], "gpt.finetune")?;
-            let ids = match kw.get("data").or_else(|| pos.first()) {
-                Some(v) => ids_of(v, "finetune data")?,
-                None => return Err(crate::codes::err(Code::E0533, "gpt.finetune: missing `data`")),
-            };
-            check_corpus(&ids, g.vocab, "gpt.finetune")?;
-            let steps = kw_int(&kw, "epochs", pos, 1, "gpt.finetune")?;
-            let lr = train_lr(kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.finetune")?, "gpt.finetune")?;
+            let ids = arg_ids(args, 0, "train")?;
+            check_corpus(&ids, g.vocab, "gpt.train")?;
+            let steps = train_steps(args, 1, "gpt.train")?;
+            let lr = train_lr(as_float(args, 2, "train")?, "gpt.train")?;
             let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
-            Ok(make_struct("TrainResult", vec![
-                ("loss", Value::Float(last)),
-                ("first_loss", Value::Float(first)),
-                ("final_loss", Value::Float(last)),
-                ("epochs", Value::Int(steps as i64)),
-            ]))
+            Ok(loss_map(first, last))
         }
         // .features(ids) → vetor de embedding (média das features do modelo) — List[Float]
         "features" => {
@@ -7436,18 +7393,9 @@ fn copy_gpt(g: &ayize_stdlib::gpt::Gpt) -> Result<ayize_stdlib::gpt::Gpt, String
     } else {
         ayize_stdlib::gpt::Gpt::new(g.vocab, g.d, g.block_size, g.hidden(), g.heads, g.n_layers, &mut rng)
     };
-    let map: std::collections::HashMap<String, ayize_stdlib::linalg::Tensor> = g.state().into_iter().collect();
-    copy.load_state(&map);
     // Com LoRA ativo, a cópia leva os adaptadores — `.generator()`/`.chat()` de um
     // modelo finetunado devolviam a base pré-finetune em silêncio.
-    if let Some((rank, alpha)) = g.lora_config() {
-        let mut lora_rng = ayize_stdlib::random::Rng::new(0);
-        copy.enable_lora(rank, alpha, &mut lora_rng);
-        let lmap: std::collections::HashMap<String, ayize_stdlib::linalg::Tensor> =
-            g.lora_state().into_iter().collect();
-        copy.load_lora_state(&lmap)
-            .map_err(|e| format!("{}: copy_gpt: {e}", Code::E0562.as_str()))?;
-    }
+    copy.copy_weights(g).map_err(|e| format!("{}: copy_gpt: {e}", Code::E0562.as_str()))?;
     Ok(copy)
 }
 
@@ -7562,7 +7510,7 @@ fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
 fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         // .finetune([(ids, label), ...], steps, lr) → {first, last, accuracy} (API posicional)
-        "finetune" if !matches!(args.last(), Some(Value::KwArgs(_))) => {
+        "finetune" if !crate::train::is_named(args) => {
             let examples = classifier_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune expects examples"))?)?;
             let steps = train_steps(args, 1, "classifier.finetune")?;
             let lr = train_lr(as_float(args, 2, "finetune")?, "classifier.finetune")?;
@@ -7573,27 +7521,10 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
                 ("accuracy".to_string(), Value::Float(acc)),
             ].into()))))
         }
-        // .train(data: ds|list, epochs: n, lr: x) → TrainResult tipado (.accuracy, .loss).
-        // `data` aceita um Dataset (de `data.dataset`) ou uma lista de (ids, label).
-        // `finetune clf { ... }` traz os mesmos nomes e é o mesmo treino.
-        "train" | "finetune" => {
-            let ctx = if method == "train" { "classifier.train" } else { "classifier.finetune" };
-            let (pos, kw) = extract_kwargs(args);
-            kw_check(&kw, &["data", "epochs", "lr"], ctx)?;
-            let data_val = kw.get("data").or_else(|| pos.first())
-                .ok_or_else(|| crate::codes::err(Code::E0533, format!("{ctx}: missing `data`")))?;
-            let examples = classifier_examples_any(data_val)?;
-            let steps = kw_int(&kw, "epochs", pos, 1, ctx)?;
-            let lr = train_lr(kw_float(&kw, "lr", pos, 2, Some(0.02), ctx)?, ctx)?;
-            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr)?;
-            Ok(make_struct("TrainResult", vec![
-                ("accuracy", Value::Float(acc)),
-                ("loss", Value::Float(last)),
-                ("first_loss", Value::Float(first)),
-                ("final_loss", Value::Float(last)),
-                ("epochs", Value::Int(steps as i64)),
-            ]))
-        }
+        // .train(data: ds|list, epochs: n, ...) → TrainResult, como `train clf { ... }`.
+        // `.finetune(data: ..., ...)` é o mesmo treino.
+        "train" => crate::train::train(Learner::Classifier(clf), args, "classifier.train"),
+        "finetune" => crate::train::train(Learner::Classifier(clf), args, "classifier.finetune"),
         // .predict(ids) → classe prevista (Int)
         "predict" => {
             let ids = arg_ids(args, 0, "predict")?;
@@ -7654,18 +7585,39 @@ fn gpt_load_file(args: &[Value]) -> Result<Value, String> {
   })()))
 }
 
-/// `gpt.lora(rank:, alpha:, dropout:)` → struct LoRAConfig (configuração declarativa).
+/// Lê uma configuração de LoRA, posicional pela ordem de `order` ou com nomes.
+fn lora_args(args: &[Value], order: &[&str], ctx: &str) -> Result<ayize_stdlib::gpt::LoraSpec, String> {
+    let (pos, mut kw) = extract_kwargs(args);
+    kw_check(&kw, order, ctx)?;
+    if pos.len() > order.len() {
+        return Err(crate::codes::err(Code::E0533, format!("{ctx}: takes at most {} arguments ({})", order.len(), order.join(", "))));
+    }
+    for (key, v) in order.iter().zip(pos) {
+        if kw.insert(key.to_string(), v.clone()).is_some() {
+            return Err(crate::codes::err(Code::E0581, format!("{ctx}: `{key}` is given twice: keep only one")));
+        }
+    }
+    crate::train::lora_spec(&kw, ctx)
+}
+
+/// `gpt.lora(rank:, alpha:, dropout:, seed:)` → struct LoRAConfig, para o `method:` do `train`.
+/// `seed` semeia a inicialização dos adaptadores.
 fn gpt_lora_config(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["rank", "alpha", "dropout"], "gpt.lora")?;
-    let rank = kw_int(&kw, "rank", pos, 0, "gpt.lora")?;
-    let alpha = kw_float(&kw, "alpha", pos, 1, Some(rank as f64), "gpt.lora")?;
-    let dropout = kw_float(&kw, "dropout", pos, 2, Some(0.0), "gpt.lora")?;
+    let spec = lora_args(args, &["rank", "alpha", "dropout", "seed"], "gpt.lora")?;
     Ok(make_struct("LoRAConfig", vec![
-        ("rank", Value::Int(rank as i64)),
-        ("alpha", Value::Float(alpha)),
-        ("dropout", Value::Float(dropout)),
+        ("rank", Value::Int(spec.rank as i64)),
+        ("alpha", Value::Float(spec.alpha)),
+        ("dropout", Value::Float(spec.dropout)),
+        ("seed", Value::Int(spec.seed as i64)),
     ]))
+}
+
+/// `gpt.full()` → struct FullConfig: o `method:` que treina todos os pesos.
+fn gpt_full_config(args: &[Value]) -> Result<Value, String> {
+    if !args.is_empty() {
+        return Err(crate::codes::err(Code::E0533, "gpt.full takes no arguments"));
+    }
+    Ok(make_struct("FullConfig", vec![]))
 }
 
 // ── Prompt templates ─────────────────────────────────────────────────────────
@@ -7744,6 +7696,11 @@ fn dataset_from_values(items: Vec<Value>) -> Value {
     obj("Dataset", AyizeDataset { items: std::cell::RefCell::new(items) })
 }
 
+/// Os itens de um Dataset ou de uma lista; `None` para qualquer outro valor.
+pub(crate) fn dataset_items(v: &Value) -> Option<Vec<Value>> {
+    extract_dataset_items(v).ok()
+}
+
 /// Extrai os itens de um Dataset OU de uma List (para interop transparente).
 fn extract_dataset_items(v: &Value) -> Result<Vec<Value>, String> {
     match v {
@@ -7755,54 +7712,6 @@ fn extract_dataset_items(v: &Value) -> Result<Vec<Value>, String> {
         Value::List(xs) => Ok(xs.borrow().clone()),
         _ => Err(crate::codes::err(Code::E0531, "expected a Dataset or a list")),
     }
-}
-
-/// Lê `(ids, label)` de um único item de exemplo (struct/map com `input`+`label`,
-/// ou um tuplo `(ids, label)`).
-fn example_to_pair(item: &Value) -> Result<(Vec<usize>, usize), String> {
-    let get_field = |name: &str| -> Option<Value> {
-        match item {
-            Value::Struct { fields, .. } => fields.borrow().get(name).cloned(),
-            Value::Map(m) => m.borrow().iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()),
-            _ => None,
-        }
-    };
-    if let (Some(input), Some(label)) = (get_field("input"), get_field("label")) {
-        let ids = ids_of(&input, "example input")?;
-        let label = as_int(&label, "example label")?;
-        if label < 0 {
-            return Err(crate::codes::err(Code::E0534, "label must be >= 0"));
-        }
-        return Ok((ids, label as usize));
-    }
-    if let Value::Tuple(t) = item {
-        if t.len() == 2 {
-            let ids = ids_of(&t[0], "example")?;
-            let label = as_int(&t[1], "label")?;
-            if label < 0 {
-                return Err(crate::codes::err(Code::E0534, "label must be >= 0"));
-            }
-            return Ok((ids, label as usize));
-        }
-    }
-    Err(crate::codes::err(Code::E0531, "each example must have `input` and `label` (or be an (ids, label) tuple)"))
-}
-
-/// Lê exemplos de classificação de um Dataset OU de uma List.
-fn classifier_examples_any(v: &Value) -> Result<LabeledExamples, String> {
-    let items = extract_dataset_items(v)?;
-    let mut out = Vec::new();
-    for item in &items {
-        let (ids, label) = example_to_pair(item)?;
-        if ids.is_empty() {
-            return Err(crate::codes::err(Code::E0534, "example ids must not be empty"));
-        }
-        out.push((ids, label));
-    }
-    if out.is_empty() {
-        return Err(crate::codes::err(Code::E0534, "classification set must not be empty"));
-    }
-    Ok(out)
 }
 
 /// Um item de um Dataset como linha de um Frame: os pares de um mapa, os campos de um struct (por

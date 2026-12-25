@@ -9,6 +9,8 @@
 //! Migra também as formas que devolvem listas de bytes (W0028, AEP-0041 F3) para `bytes`;
 //! quais são, e como se escrevem, decide-o `ayize_driver::list_forms`.
 //!
+//! E o `finetune m { ... }` (W0030, AEP-0053), que passa a `train m { ... }`: só muda a palavra.
+//!
 //! Garantia de segurança (Graydon): o resultado é re-tokenizado e re-*parseado*
 //! antes de ser escrito. Se não *parsear*, o `fix` ABORTA sem tocar no ficheiro
 //! e reporta o problema — nunca produz fonte partida em silêncio.
@@ -74,6 +76,28 @@ pub fn rewrite_bytes(src: &str) -> Result<(String, usize, usize), String> {
         .map(|e| Edit { start: e.span.start, end: e.span.end, text: e.text })
         .collect();
     Ok((apply(src, edits)?, n, manual))
+}
+
+/// Troca `finetune m { ... }` por `train m { ... }`. Devolve a fonte nova e quantos mudou. Só mexe
+/// na palavra: o treino é o mesmo, e já partia dos pesos de `m`. O método `m.finetune(...)` e um
+/// campo ou variável com esse nome não são o bloco, e ficam.
+pub fn rewrite_finetune(src: &str) -> Result<(String, usize), String> {
+    let toks = tokenize(src).map_err(|e| format!("a fonte não lexa: {e:?}"))?;
+    let prog = ayize_parser::Parser::new(toks)
+        .parse_script()
+        .map_err(|e| format!("a fonte não parseia: {}", e.msg))?;
+    let edits: Vec<Edit> = ayize_sema::check_train(&prog)
+        .into_iter()
+        .filter(|d| d.code == "W0030")
+        .filter_map(|d| Some((d.span_start?, d.span_end?)))
+        .filter(|&(a, b)| src.get(a..b) == Some("finetune"))
+        .map(|(start, end)| Edit { start, end, text: "train".into() })
+        .collect();
+    let n = edits.len();
+    if n == 0 {
+        return Ok((src.to_string(), 0));
+    }
+    Ok((apply(src, edits)?, n))
 }
 
 /// Aplica os edits (disjuntos) e exige que o resultado volte a parsear.
@@ -258,6 +282,19 @@ mod tests {
     fn runs_and_parses(src: &str) {
         let toks = tokenize(src).expect("lexa");
         ayize_parser::Parser::new(toks).parse_script().expect("parseia");
+    }
+
+    #[test]
+    fn finetune_passa_a_train_e_mais_nada_muda() {
+        let src = "import gpt\n// finetune fica no comentário\nlet m = gpt.new(8, 8, 8, 16, 2, 7)\n\
+                   let r = finetune  m { // aqui também: finetune\n    data: [1, 2],   epochs: 3 }\n\
+                   let s = m.finetune(data: [1, 2], epochs: 3)\n\
+                   print(\"finetune ${(finetune m { data: [1, 2], steps: 1 }).loss}\")\n";
+        let (out, n) = rewrite_finetune(src).unwrap();
+        assert_eq!(n, 2);
+        let esperado = src.replace("finetune  m", "train  m").replace("(finetune m", "(train m");
+        assert_eq!(out, esperado);
+        assert_eq!(rewrite_finetune(&out).unwrap(), (out.clone(), 0));
     }
 
     #[test]

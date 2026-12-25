@@ -22,6 +22,9 @@ use crate::model::{multi_head_attention, Embedding, LayerNorm, Linear, LoraAdapt
 use std::cell::RefCell;
 use crate::random::Rng;
 
+pub mod train;
+use train::{Examples, Learner, DEFAULT_SEED};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // GptBlock — um bloco transformer completo com Q/K/V separados
 // ─────────────────────────────────────────────────────────────────────────────
@@ -120,6 +123,18 @@ struct GptBlockLora {
 struct GptLoraAll {
     blocks: Vec<GptBlockLora>,
     head: LoraAdapter,
+    /// *Dropout* na entrada de cada adaptador, só em treino.
+    dropout: f64,
+}
+
+/// Uma configuração de LoRA pedida (`gpt.lora(...)`). A ponte já verificou o domínio.
+#[derive(Clone, Copy, Debug)]
+pub struct LoraSpec {
+    pub rank: usize,
+    pub alpha: f64,
+    pub dropout: f64,
+    /// Semeia a inicialização dos adaptadores.
+    pub seed: u64,
 }
 
 /// A cabeça de vocabulário: própria, ou a transposta da tabela de embedding de tokens.
@@ -204,8 +219,58 @@ impl Gpt {
         let lora = GptLoraAll {
             blocks: block_loras,
             head: LoraAdapter::new(self.d, self.vocab, rank, alpha, rng),
+            dropout: 0.0,
         };
         *self.lora.borrow_mut() = Some(lora);
+    }
+
+    /// Um LoRA já activo só serve um pedido com o mesmo `rank` e `alpha` (E0534): trocar os
+    /// adaptadores deitava fora o que estava treinado, sem dizer nada.
+    pub fn check_lora(&self, spec: &LoraSpec, ctx: &str) -> Result<(), String> {
+        let guard = self.lora.borrow();
+        let Some(l) = &*guard else { return Ok(()) };
+        let rank = l.head.a.value().shape[1];
+        if rank == spec.rank && l.head.scaling == spec.alpha / spec.rank as f64 {
+            return Ok(());
+        }
+        Err(format!(
+            "E0534: {ctx}: LoRA is already active with rank {rank}, alpha {}, and this asks for rank {}, \
+             alpha {}: use the same configuration to keep training its adapters, or start from a model \
+             without LoRA",
+            l.head.scaling * rank as f64,
+            spec.rank,
+            spec.alpha
+        ))
+    }
+
+    /// Activa o LoRA pedido, ou continua com os adaptadores que já lá estão se forem os mesmos
+    /// ([`Gpt::check_lora`]). O *dropout* é o do pedido: não faz parte dos adaptadores.
+    pub fn apply_lora(&self, spec: &LoraSpec, ctx: &str) -> Result<(), String> {
+        self.check_lora(spec, ctx)?;
+        if !self.lora_active() {
+            self.enable_lora(spec.rank, spec.alpha, &mut Rng::new(spec.seed));
+        }
+        if let Some(l) = self.lora.borrow_mut().as_mut() {
+            l.dropout = spec.dropout;
+        }
+        Ok(())
+    }
+
+    /// Substitui o estado deste modelo pelo de `src`, da mesma arquitectura: a base e os
+    /// adaptadores LoRA (ou a falta deles). `src` não muda.
+    pub fn copy_weights(&self, src: &Gpt) -> Result<(), String> {
+        self.load_state(&src.state().into_iter().collect());
+        let Some((rank, alpha)) = src.lora_config() else {
+            *self.lora.borrow_mut() = None;
+            return Ok(());
+        };
+        self.enable_lora(rank, alpha, &mut Rng::new(0));
+        self.load_lora_state(&src.lora_state().into_iter().collect())?;
+        let dropout = src.lora.borrow().as_ref().map_or(0.0, |l| l.dropout);
+        if let Some(l) = self.lora.borrow_mut().as_mut() {
+            l.dropout = dropout;
+        }
+        Ok(())
     }
 
     /// `true` se LoRA está ativo.
@@ -339,7 +404,7 @@ impl Gpt {
         let features = self.features_impl(ids, training, rng);
         let base_out = self.head_forward(&features);
         match &*self.lora.borrow() {
-            Some(l) => ag::add(&base_out, &l.head.delta(&features)),
+            Some(l) => ag::add(&base_out, &l.head.delta_train(&features, l.dropout, training, rng)),
             None => base_out,
         }
     }
@@ -358,18 +423,18 @@ impl Gpt {
                     // Com LoRA: aplica os adaptadores sobre as projeções do bloco
                     let bl = &l.blocks[i];
                     let normed = block.ln1.forward(&x);
-                    let q = ag::add(&block.wq.forward(&normed), &bl.wq.delta(&normed));
-                    let k = ag::add(&block.wk.forward(&normed), &bl.wk.delta(&normed));
-                    let v = ag::add(&block.wv.forward(&normed), &bl.wv.delta(&normed));
+                    let q = ag::add(&block.wq.forward(&normed), &bl.wq.delta_train(&normed, l.dropout, training, rng));
+                    let k = ag::add(&block.wk.forward(&normed), &bl.wk.delta_train(&normed, l.dropout, training, rng));
+                    let v = ag::add(&block.wv.forward(&normed), &bl.wv.delta_train(&normed, l.dropout, training, rng));
                     let attn = multi_head_attention(&q, &k, &v, self.heads);
                     let attn_out = block.wo.forward(&attn);
                     let xr = ag::add(&x, &ag::dropout(&attn_out, self.dropout, training, rng));
                     let normed2 = block.ln2.forward(&xr);
                     let h_base = block.fc1.forward(&normed2);
-                    let h = ag::add(&h_base, &bl.fc1.delta(&normed2));
+                    let h = ag::add(&h_base, &bl.fc1.delta_train(&normed2, l.dropout, training, rng));
                     let gelu_h = ag::gelu(&h);
                     let mlp_base = block.fc2.forward(&gelu_h);
-                    let mlp = ag::add(&mlp_base, &bl.fc2.delta(&gelu_h));
+                    let mlp = ag::add(&mlp_base, &bl.fc2.delta_train(&gelu_h, l.dropout, training, rng));
                     x = ag::add(&xr, &ag::dropout(&mlp, self.dropout, training, rng));
                 }
                 _ => {
@@ -618,42 +683,8 @@ pub fn windows(ids: &[usize], block: usize) -> Vec<&[usize]> {
 /// inicial é a do primeiro passo; a final é a MÉDIA dos últimos `min(steps, nº de janelas)`
 /// passos, isto é, da última volta ao corpus (com uma janela só, é a do último passo).
 pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f64) -> (f64, f64) {
-    use crate::optim::Adam;
     if ids.len() < 2 { return (0.0, 0.0); }
-    let wins = windows(ids, gpt.block_size);
-    let mut opt = Adam::new(gpt.params(), lr);
-    let mut rng = Rng::new(1234); // dropout do treino (se gpt.dropout > 0)
-    train_windows(&wins, steps, &mut opt, |w| {
-        let targets: Vec<usize> = w[1..].to_vec();
-        ag::cross_entropy(&gpt.forward_train(&w[..w.len() - 1], &mut rng), &targets)
-    })
-}
-
-/// O ciclo comum a [`train_next_token`] e [`train_next_token_llama`]: o passo `k` treina na
-/// janela `k mod n`. Devolve (loss do 1.º passo, média da última volta ao corpus).
-fn train_windows(
-    wins: &[&[usize]],
-    steps: usize,
-    opt: &mut crate::optim::Adam,
-    mut loss_of: impl FnMut(&[usize]) -> Var,
-) -> (f64, f64) {
-    let n = wins.len().max(1);
-    let tail = steps.min(n);
-    let (mut first, mut tail_sum) = (0.0, 0.0);
-    for k in 0..steps {
-        opt.zero_grad();
-        let loss = loss_of(wins[k % n]);
-        let v = loss.value().data[0];
-        if k == 0 {
-            first = v;
-        }
-        if k + tail >= steps {
-            tail_sum += v;
-        }
-        ag::backward(&loss);
-        opt.step();
-    }
-    if steps == 0 { (0.0, 0.0) } else { (first, tail_sum / tail as f64) }
+    Learner::Gpt(gpt).run(&Examples::Tokens(ids.to_vec()), steps, lr, DEFAULT_SEED)
 }
 
 /// Treina sobre um **lote** de sequências (mini-batch SGD). Por passo: soma as
@@ -788,59 +819,9 @@ pub fn finetune_instruction(
     steps: usize,
     lr: f64,
 ) -> Result<(f64, f64), String> {
-    use crate::optim::Adam;
-    if examples.is_empty() { return Ok((0.0, 0.0)); }
-    let max = gpt.block_size + 1;
-    for (i, (prompt, response)) in examples.iter().enumerate() {
-        if prompt.is_empty() || response.is_empty() {
-            return Err(format!("E0534: finetune_instructions: example {i}: prompt and response must not be empty"));
-        }
-        let n = prompt.len() + response.len();
-        if n > max {
-            return Err(format!(
-                "E0534: finetune_instructions: example {i} has {n} tokens (prompt {} + response {}), \
-                 but the model sees at most block_size + 1 = {max}: shorten it, or build the model \
-                 with a larger block_size",
-                prompt.len(),
-                response.len()
-            ));
-        }
-        if let Some(&bad) = prompt.iter().chain(response).find(|&&t| t >= gpt.vocab) {
-            return Err(format!(
-                "E0534: finetune_instructions: example {i}: token id {bad} is out of vocabulary (vocab_size = {})",
-                gpt.vocab
-            ));
-        }
-    }
-    let b = examples.len() as f64;
-    let mut opt = Adam::new(gpt.params(), lr);
-    let mut rng = Rng::new(1234);
-    let (mut first, mut last) = (0.0, 0.0);
-    for k in 0..steps {
-        opt.zero_grad();
-        let mut total: Option<Var> = None;
-        for (prompt, response) in examples {
-            let mut full = prompt.clone();
-            full.extend_from_slice(response);
-            let inputs = &full[..full.len() - 1];
-            let targets: Vec<usize> = full[1..].to_vec();
-            // a posição i prevê full[i+1]; conta só quando esse alvo é da resposta.
-            let mask: Vec<bool> = (0..targets.len()).map(|i| i + 1 >= prompt.len()).collect();
-            let ce = ag::cross_entropy_masked(&gpt.forward_train(inputs, &mut rng), &targets, &mask);
-            total = Some(match total {
-                None => ce,
-                Some(acc) => ag::add(&acc, &ce),
-            });
-        }
-        let loss = ag::scale(&match total { Some(t) => t, None => { return Ok((0.0, 0.0)); } }, 1.0 / b);
-        last = loss.value().data[0];
-        if k == 0 {
-            first = last;
-        }
-        ag::backward(&loss);
-        opt.step();
-    }
-    Ok((first, last))
+    let (m, data) = (Learner::Gpt(gpt), Examples::Pairs(examples.to_vec()));
+    m.check_data(&data, "finetune_instructions")?;
+    Ok(m.run(&data, steps, lr, DEFAULT_SEED))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -993,6 +974,15 @@ impl Llama {
         p
     }
 
+    pub fn n_layers(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// A dimensão oculta do SwiGLU.
+    pub fn hidden(&self) -> usize {
+        self.layers.first().map_or(0, |l| l.gate.w.shape()[1])
+    }
+
     pub fn state(&self) -> Vec<(String, crate::linalg::Tensor)> {
         let mut s = self.tok.state("tok");
         for (i, l) in self.layers.iter().enumerate() {
@@ -1050,14 +1040,8 @@ impl Llama {
 /// Treina o `Llama` a prever o próximo token (Adam). Devolve (loss_inicial, final), com as
 /// janelas e a loss final de [`train_next_token`].
 pub fn train_next_token_llama(m: &Llama, ids: &[usize], steps: usize, lr: f64) -> (f64, f64) {
-    use crate::optim::Adam;
     if ids.len() < 2 { return (0.0, 0.0); }
-    let wins = windows(ids, m.block_size);
-    let mut opt = Adam::new(m.params(), lr);
-    train_windows(&wins, steps, &mut opt, |w| {
-        let targets: Vec<usize> = w[1..].to_vec();
-        ag::cross_entropy(&m.forward(&w[..w.len() - 1]), &targets)
-    })
+    Learner::Llama(m).run(&Examples::Tokens(ids.to_vec()), steps, lr, DEFAULT_SEED)
 }
 
 /// Um classificador de sequências (passo 8 da pipeline): o modelo-base como extrator
@@ -1100,17 +1084,9 @@ impl Classifier {
     /// A cabeça linear é inicializada aleatoriamente; o backbone começa com os pesos de `base`.
     pub fn from_gpt(base: &Gpt, num_classes: usize, rng: &mut Rng) -> Result<Self, String> {
         let body = Gpt::new(base.vocab, base.d, base.block_size, base.hidden(), base.heads, base.n_layers, rng);
-        // Transferir pesos do backbone pré-treinado (não re-inicializar aleatoriamente)
-        body.load_state(&base.state().into_iter().collect());
-        // Um finetune LoRA ACTIVO transfere-se também — `state()` é só a base
-        // congelada, e sem isto o classificador nascia da representação
-        // pré-finetune em silêncio (a última instância da família "LoRA drop").
-        if let Some((rank, alpha)) = base.lora_config() {
-            let mut lrng = Rng::new(0);
-            body.enable_lora(rank, alpha, &mut lrng);
-            body.load_lora_state(&base.lora_state().into_iter().collect())
-                .map_err(|e| format!("from_gpt: transferring LoRA adapters failed: {e}"))?;
-        }
+        // O backbone pré-treinado, com os adaptadores de um LoRA activo: `state()` é só a base
+        // congelada, e sem eles o classificador nascia da representação pré-finetune.
+        body.copy_weights(base).map_err(|e| format!("from_gpt: transferring LoRA adapters failed: {e}"))?;
         let head = Linear::new(base.d, num_classes, rng);
         Ok(Classifier { body, head, num_classes })
     }
@@ -1173,60 +1149,11 @@ pub fn finetune_classifier(
     steps: usize,
     lr: f64,
 ) -> Result<(f64, f64, f64), String> {
-    use crate::optim::Adam;
-    if examples.is_empty() { return Ok((0.0, 0.0, 0.0)); }
-    let (block, vocab, nc) = (clf.body.block_size, clf.body.vocab, clf.num_classes);
-    for (i, (ids, label)) in examples.iter().enumerate() {
-        if ids.is_empty() {
-            return Err(format!("E0534: classifier finetune: example {i}: ids must not be empty"));
-        }
-        if ids.len() > block {
-            return Err(format!(
-                "E0534: classifier finetune: example {i} has {} tokens, but the model sees at most \
-                 block_size = {block}: shorten it, or build the model with a larger block_size",
-                ids.len()
-            ));
-        }
-        if let Some(&bad) = ids.iter().find(|&&t| t >= vocab) {
-            return Err(format!(
-                "E0534: classifier finetune: example {i}: token id {bad} is out of vocabulary (vocab_size = {vocab})"
-            ));
-        }
-        if *label >= nc {
-            return Err(format!(
-                "E0534: classifier finetune: example {i}: label {label} is out of range (num_classes = {nc})"
-            ));
-        }
-    }
-    let b = examples.len() as f64;
-    let mut opt = Adam::new(clf.params(), lr);
-    let mut rng = Rng::new(1234);
-    let (mut first, mut last) = (0.0, 0.0);
-    for k in 0..steps {
-        opt.zero_grad();
-        let mut total: Option<Var> = None;
-        for (ids, label) in examples {
-            let logits = clf.class_logits(ids, true, &mut rng); // [seq, num_classes]
-            let targets = vec![*label; ids.len()];
-            // só o último token classifica (a sua representação vê toda a sequência).
-            let mut mask = vec![false; ids.len()];
-            if let Some(last_mask) = mask.last_mut() { *last_mask = true; }
-            let ce = ag::cross_entropy_masked(&logits, &targets, &mask);
-            total = Some(match total {
-                None => ce,
-                Some(acc) => ag::add(&acc, &ce),
-            });
-        }
-        let loss = ag::scale(&match total { Some(t) => t, None => return Ok((0.0, 0.0, 0.0)) }, 1.0 / b);
-        last = loss.value().data[0];
-        if k == 0 {
-            first = last;
-        }
-        ag::backward(&loss);
-        opt.step();
-    }
-    let correct = examples.iter().filter(|(ids, label)| clf.predict(ids) == *label).count();
-    Ok((first, last, correct as f64 / b))
+    let (m, data) = (Learner::Classifier(clf), Examples::Labels(examples.to_vec()));
+    m.check_data(&data, "classifier finetune")?;
+    let (first, last) = m.run(&data, steps, lr, DEFAULT_SEED);
+    let right = examples.iter().filter(|(ids, label)| clf.predict(ids) == *label).count();
+    Ok((first, last, right as f64 / examples.len() as f64))
 }
 
 /// Gera uma resposta de texto: tokeniza o `prompt` (char-level), gera `max_new`
@@ -1532,7 +1459,8 @@ mod tests {
         let e = erro((vec![1, 2, 3, 4, 5], 1));
         assert!(e.starts_with("E0534") && e.contains("example 1 has 5 tokens") && e.contains("block_size = 4"), "{e}");
         assert!(erro((vec![1, 16], 1)).contains("token id 16 is out of vocabulary"));
-        assert!(erro((vec![1, 2], 2)).contains("label 2 is out of range (num_classes = 2)"));
+        let e = erro((vec![1, 2], 2));
+        assert!(e.contains("label 2 is out of range") && e.contains("num_classes = 2"), "{e}");
         assert!(erro((vec![], 1)).contains("must not be empty"));
         assert_eq!(antes, clf.body_features_for_test(&[1, 2]), "um Err não pode ter treinado");
         // no limite (block_size ids) treina

@@ -46,7 +46,7 @@ fn main() {
     print(g.chat(system: "abc", max_reply: 2).ask("a").len() > 0)
 
     // o checkpoint leva os adaptadores LoRA
-    let f = "/tmp/az_conf83_lora.safetensors"
+    let f = "/tmp/az_conf85_lora.safetensors"
     let ids = [1, 2, 3, 4, 1, 2, 3, 4]
     g.lora(2, 4.0, 1)
     g.train(ids, 5, 0.05)
@@ -57,9 +57,10 @@ fn main() {
     print(gpt.load(f, vocab_size: 8, seq_len: 8, embedding_dim: 8, hidden_dim: 16, heads: 2, layers: 1).is_err())
     igual.lora(3)
     print(checkpoint.load(igual, f).is_err(), igual.features(ids) == antes)   // outro rank: erro, nada muda
-    igual.lora(2)
-    checkpoint.load(igual, f)?
-    print(igual.features(ids) == g.features(ids))
+    let novo = gpt.new(8, 8, 8, 16, 2, 99)
+    novo.lora(2)
+    checkpoint.load(novo, f)?
+    print(novo.features(ids) == g.features(ids))
     fs.remove_file(f)?
 
     // as mensagens são em inglês, como as outras

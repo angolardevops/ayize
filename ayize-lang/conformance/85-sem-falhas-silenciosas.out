@@ -55,12 +55,12 @@ true true
 true
 Err([E0531] retry.run: the 3rd argument must be a function
   traceback (most recent call last):
-    main (line 66)
-    <lambda> (line 66))
-Err([E0531] collections.counter: the 1st argument must be a list
-  traceback (most recent call last):
     main (line 67)
     <lambda> (line 67))
+Err([E0531] collections.counter: the 1st argument must be a list
+  traceback (most recent call last):
+    main (line 68)
+    <lambda> (line 68))
 Err(queue: the queue is closed)
 Err(uuid: `zz` is not a valid UUID (expected 32 hex digits))
 4 7
