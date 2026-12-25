@@ -111,7 +111,7 @@ pub fn check_contracts(prog: &Program) -> Vec<Diagnostic> {
 /// tornaria `x: int` num genérico — ilegível, e quase sempre um engano).
 const BUILTIN_TYPES: &[&str] = &[
     "int", "float", "string", "str", "bytes", "char", "bool", "nil", "list", "map", "dict", "set", "tuple", "fn",
-    "function", "Result", "tensor", "chan",
+    "function", "Result", "tensor", "chan", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f32",
 ];
 
 /// Verifica os parâmetros de tipo das declarações genéricas (`fn f<T: C>`,
