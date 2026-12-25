@@ -22,8 +22,7 @@
 //! preço de uma anotação que não mente; `[any]`/`list` continuam O(1). Não há
 //! amostragem: um único elemento errado é sempre apanhado. A recursão é limitada pela
 //! profundidade da ANOTAÇÃO (não do valor), por isso um valor cíclico não a faz
-//! divergir. `map`/`tuple`/`Result<…>`: o parser descarta os argumentos genéricos,
-//! por isso só a forma exterior é verificada.
+//! divergir. De `Result<…>` só a forma exterior é verificada.
 //!
 //! Os registos são por-thread (`thread_local`): o interpretador usa `Rc` e cada tarefa
 //! (`spawn`) reconstrói o seu env (e portanto os seus registos) na sua thread.
@@ -56,6 +55,10 @@ pub(crate) enum Check {
     /// `set<T>` com `T` verificável.
     SetOf(Box<Check>),
     Tuple,
+    /// `(A, B)`: a aridade e cada posição.
+    TupleOf(Vec<Check>),
+    /// `map<string, V>` com `V` verificável (as chaves são sempre strings, E0548).
+    MapOf(Box<Check>),
     Fn,
     Result,
     Chan,
@@ -94,6 +97,10 @@ impl Check {
             Check::Set => "set".into(),
             Check::SetOf(c) => format!("set<{}>", c.describe()),
             Check::Tuple => "tuple".into(),
+            Check::TupleOf(cs) => {
+                format!("({})", cs.iter().map(Check::describe).collect::<Vec<_>>().join(", "))
+            }
+            Check::MapOf(c) => format!("map<string, {}>", c.describe()),
             Check::Fn => "function".into(),
             Check::Result => "Result".into(),
             Check::Chan => "chan".into(),
@@ -138,6 +145,14 @@ impl Check {
                 _ => false,
             },
             Check::Tuple => matches!(v, Value::Tuple(_)),
+            Check::TupleOf(cs) => match v {
+                Value::Tuple(xs) => xs.len() == cs.len() && cs.iter().zip(xs.iter()).all(|(c, x)| c.matches(x)),
+                _ => false,
+            },
+            Check::MapOf(c) => match v {
+                Value::Map(m) => all_match(c, m.borrow().iter().map(|(_, x)| x)),
+                _ => false,
+            },
             Check::Fn => matches!(
                 v,
                 Value::Closure { .. }
@@ -210,28 +225,27 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
             let xs = xs.borrow();
             first_bad(xs.iter().enumerate(), inner, "set").unwrap_or_else(|| describe_value(v))
         }
+        (Check::TupleOf(cs), Value::Tuple(xs)) if cs.len() != xs.len() => {
+            format!("a tuple of {} element(s)", xs.len())
+        }
+        (Check::TupleOf(cs), Value::Tuple(xs)) => cs
+            .iter()
+            .zip(xs.iter())
+            .enumerate()
+            .find(|(_, (c, x))| !c.matches(x))
+            .map(|(i, (c, x))| format!("tuple whose element [{i}] is {}", explain_mismatch(c, x)))
+            .unwrap_or_else(|| describe_value(v)),
+        (Check::MapOf(c), Value::Map(m)) => m
+            .borrow()
+            .iter()
+            .find(|(_, x)| !c.matches(x))
+            .map(|(k, x)| format!("map whose value for key `{k}` is {}", explain_mismatch(c, x)))
+            .unwrap_or_else(|| describe_value(v)),
         _ => describe_value(v),
     }
 }
 
-/// Kinds dos objectos opacos da stdlib (`Value::Object`): um nome destes numa anotação
-/// (`fn f(df: Frame)`) é verificado pelo kind do objecto. Um `struct`/`type` homónimo
-/// declarado no módulo tem precedência (é resolvido primeiro). O teste
-/// `stdlib_objects_cobre_os_kinds_da_ponte` garante que a lista não fica para trás.
-pub(crate) const STDLIB_OBJECTS: &[&str] = &[
-    "Adam", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "CharTokenizer", "ChatSession", "Classifier",
-    "Column", "Complex", "Context", "Dataset", "DlCapsule", "Duration", "Error", "Expectation",
-    "Frame", "Gen", "Gpt", "HfBpe", "Image", "Instant", "KnowledgeBase", "KvAttention", "Lazy",
-    "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
-    "QTensor", "Queue", "RagChat", "Regex", "Rng", "Sgd", "Spm", "SqliteDb", "Stopwatch", "Task",
-    "TcpListener", "TcpStream", "TcpTransport", "Tensor", "TypeInfo", "UdpSocket", "Var",
-];
-
-/// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.
-pub(crate) const STDLIB_STRUCTS: &[&str] = &[
-    "CheckpointInfo", "Example", "FullConfig", "GenerationResult", "LoRAConfig", "PackageInfo", "ServeConfig",
-    "ShellResult", "TrainResult",
-];
+pub(crate) use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
 
 /// Descrição curta de um valor para as mensagens (`string`, `struct P`, `enum Forma`).
 pub(crate) fn describe_value(v: &Value) -> String {
@@ -275,6 +289,16 @@ impl NameCtx {
 
     pub(crate) fn resolve(&self, t: &Type) -> Check {
         match t {
+            Type::Applied(n, args) if matches!(n.as_str(), "map" | "dict") && args.len() == 2 => {
+                match self.resolve(&args[1]) {
+                    Check::Any => Check::Map,
+                    c => Check::MapOf(Box::new(c)),
+                }
+            }
+            Type::Tuple(ts) if ts.is_empty() => Check::Nil,
+            Type::Tuple(ts) => Check::TupleOf(ts.iter().map(|t| self.resolve(t)).collect()),
+            // Uma closure não guarda os seus tipos: a assinatura é verificada pelo typeck.
+            Type::Func(..) => Check::Fn,
             // Genéricos apagados: `Caixa<int>` verifica-se como `Caixa`.
             Type::Applied(n, _) => self.resolve(&Type::Named(n.clone())),
             Type::Named(n) => match n.as_str() {

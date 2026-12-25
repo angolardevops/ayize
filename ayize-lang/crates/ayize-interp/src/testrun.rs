@@ -36,6 +36,49 @@ impl TestState {
     }
 }
 
+static NEXT_EXPECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Regista um `test.expect(x)` acabado de criar e devolve o seu id. Fica em aberto até à
+/// primeira comparação ([`expect_compared`]).
+pub(crate) fn expect_created() -> u64 {
+    let id = NEXT_EXPECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    task_ctx::with(|t| {
+        let line = t.frames.borrow().last().map_or(0, |f| f.1);
+        t.open_expects.borrow_mut().push((id, line));
+    });
+    id
+}
+
+/// O `expect` `id` comparou (`to_equal`, …): já não está em aberto. O mais recente está no fim.
+pub(crate) fn expect_compared(id: u64) {
+    task_ctx::with(|t| {
+        let mut open = t.open_expects.borrow_mut();
+        if let Some(i) = open.iter().rposition(|(e, _)| *e == id) {
+            open.remove(i);
+        }
+    });
+}
+
+/// Corre o corpo de um teste e reprova-o se deixou um `test.expect(x)` sem comparação: não
+/// verificou nada, e contava como passado. O erro do próprio teste, se houver, é a causa e fica.
+pub(crate) fn check_expects<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let start = NEXT_EXPECT.load(std::sync::atomic::Ordering::Relaxed);
+    let result = body();
+    let open = task_ctx::with(|t| {
+        let mut open = t.open_expects.borrow_mut();
+        let first = open.iter().find(|(id, _)| *id >= start).copied();
+        open.retain(|(id, _)| *id < start);
+        first
+    });
+    match (result, open) {
+        (Ok(_), Some((_, line))) => Err(crate::codes::err(
+            crate::codes::Code::E0550,
+            format!("`test.expect` without a comparison (line {line}): it checked nothing; add one, e.g. `.to_equal(…)`"),
+        )),
+        (r, _) => r,
+    }
+}
+
 fn push(name: String, passed: bool, error: Option<String>, duration_ms: u64, kind: &'static str, fuzz_cases: Option<u64>) {
     // Fora de `ayize test` (p.ex. `ayize run` de um ficheiro com `test.it`) não há sessão:
     // o teste corre na mesma, mas ninguém lê o resultado.

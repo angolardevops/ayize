@@ -84,6 +84,9 @@ pub(crate) struct TaskCtx {
     /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
     /// `spawn` começa com o caminho de quem a criou.
     pub(crate) test_path: RefCell<Vec<String>>,
+    /// Os `test.expect(x)` desta tarefa que ainda não compararam nada: `(id, linha)`. Os que
+    /// sobram no fim de um teste fazem-no falhar (ver `testrun::check_expects`).
+    pub(crate) open_expects: RefCell<Vec<(u64, u32)>>,
     /// Endereço do `Yielder` da corrotina desta tarefa (backend `green`, AEP-0029 F2);
     /// `0` se a tarefa não for uma corrotina (`main`, ou o backend `threads`).
     pub(crate) yielder: Cell<usize>,
@@ -117,6 +120,7 @@ impl TaskCtx {
             lazy_types: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
+            open_expects: RefCell::new(Vec::new()),
             yielder: Cell::new(0),
             debug_frames: RefCell::new(Vec::new()),
             debug_loading_file: RefCell::new(None),
@@ -198,6 +202,7 @@ pub struct TaskState {
     lazy_types: Vec<LazyTypes>,
     module: Vec<String>,
     test_path: Vec<String>,
+    open_expects: Vec<(u64, u32)>,
     yielder: usize,
     debug_frames: Vec<crate::debug::LocalFrame>,
     debug_loading_file: Option<Rc<str>>,
@@ -246,6 +251,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(lazy_types);
     refcell!(module);
     refcell!(test_path);
+    refcell!(open_expects);
     refcell!(debug_frames);
     refcell!(debug_loading_file);
     refcell!(debug_body_file);

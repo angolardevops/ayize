@@ -137,6 +137,20 @@ $ ayize test failing.az
 > A mensagem do `assert` deve dizer **o que** era esperado — é o que aparece no
 > relatório de falha. Prefere `"sum of empty list is 0"` a `"assertion"`.
 
+## O que reprova por não verificar nada
+
+Estes erros davam `✓` sem o teste ter corrido ou verificado alguma coisa:
+
+| No ficheiro | O que acontece |
+|---|---|
+| `test.expect(x)` sem comparação, como `.to_equal(…)` | o teste falha com `E0550` e a linha do `expect` |
+| duas `fn test_x()` com o mesmo nome | erro `E0619`: só a última corria |
+| `@test`, `@ignore` ou outra anotação numa `fn` | erro `E0618`: não têm efeito; o nome `test_*` é que faz o teste |
+
+O `E0618` e o `E0619` são erros de sintaxe: o ficheiro não corre, nem com `ayize run`, e o `ayize fmt`
+deixa-o como está. Um `test.expect` por comparar dentro de uma tarefa `spawn`, ou no topo do ficheiro
+fora de um teste, ainda não se detecta.
+
 ## Fugas de memória: `ayize test --leaks`
 
 A Ayize liberta a memória por contagem de referências, e um ciclo (um nó que se aponta, uma

@@ -46,6 +46,7 @@ execução.
 | `E0560` | o tipo não satisfaz um contrato: falta um método | implementa o método em falta |
 | `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
 | `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
+| `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
 
 Exemplo (`E0317`):
 
@@ -234,6 +235,9 @@ error running 'try.az': [E0523] `?` applied to a non-Result value (got integer)
 Causa: `assert(cond, msg)` com `cond` falsa. É o erro que `ayize test` reporta numa
 falha. Remediação: a mensagem diz o que era esperado (ver [TESTING.md](TESTING.md)).
 
+Um teste que chama `test.expect(x)` sem comparar nada (falta o `.to_equal(…)`) também falha com
+este código: não verificou coisa nenhuma.
+
 ```ayize
 fn main() {
     assert(1 + 1 == 3, "math is broken")
@@ -331,6 +335,8 @@ Funções nativas, I/O e formatos:
 | `E0612` | mau uso de uma propriedade: atribuir uma só de leitura (sem `@setter`), chamá-la como método (`x.p()`), ou o setter devolveu `Err` (uma atribuição não tem onde o devolver) | lê-a sem parênteses (`x.p`); acrescenta o `@setter`; para erros que quem chama deve tratar, usa um método (`x.set_p(v)?`) |
 | `E0614` | `ffi.open` de uma biblioteca nativa que não foi autorizada | acrescenta-a a `[ffi] allow` no `Ayize.toml`, ou corre com `--allow-ffi=<nome>` |
 | `E0615` | uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada | confirma o nome; para uma biblioteca fora das pastas do sistema usa o caminho, com `/` |
+| `E0618` | uma anotação `@nome` desconhecida, ou num sítio onde não tem efeito (uma `fn`, `enum`, `type`, …) | remove-a; só `struct`, `model` e `dataset` aceitam anotações, e só `@model`, `@distributed` e `@checkpoint` |
+| `E0619` | duas `fn test_*` com o mesmo nome no mesmo ficheiro: só a última corria | muda o nome de uma delas |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 

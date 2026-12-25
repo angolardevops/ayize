@@ -848,6 +848,14 @@ fn fmt_type(t: &Type) -> String {
         Type::List(inner) => format!("list<{}>", fmt_type(inner)),
         Type::Set(inner) => format!("set<{}>", fmt_type(inner)),
         Type::Optional(inner) => format!("?{}", fmt_type(inner)),
+        Type::Tuple(ts) => format!("({})", ts.iter().map(fmt_type).collect::<Vec<_>>().join(", ")),
+        Type::Func(ps, r) => {
+            let params = ps.iter().map(fmt_type).collect::<Vec<_>>().join(", ");
+            match r {
+                Some(r) => format!("fn({params}) -> {}", fmt_type(r)),
+                None => format!("fn({params})"),
+            }
+        }
         Type::Dyn => "dyn".to_string(),
     }
 }
@@ -1523,7 +1531,7 @@ mod tests {
             // Ao lado dos `//`, pela ordem em que foram escritos; uma linha vazia não ganha espaços.
             ("// n\n/// a\n///\n/// b\n// m\nfn f() {\n}\n", "// n\n/// a\n///\n/// b\n// m\nfn f() {\n}\n"),
             // Depois das anotações: antes delas a linguagem não o aceita.
-            ("// n\n@x\n/// a\nstruct P { x: int }\n", "// n\n@x\n/// a\nstruct P {\n    x: int\n}\n"),
+            ("// n\n@model\n/// a\nstruct P { x: int }\n", "// n\n@model\n/// a\nstruct P {\n    x: int\n}\n"),
         ]);
         // E continua a recusar um `///` onde a linguagem o recusa.
         assert!(format_program("let xs = [\n/// a\n1]\n").is_err());

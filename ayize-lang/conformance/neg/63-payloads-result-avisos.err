@@ -1,5 +1,5 @@
 [W0026] warning: the function is declared to return Result<int, string>, but this `Err` holds int (the runtime does not check what is inside a Result; this becomes an error in a later edition)
 [W0026] warning: the function is declared to return Result<int, string>, but this `Ok` holds string (the runtime does not check what is inside a Result; this becomes an error in a later edition)
-[W0026] warning: type mismatch: expected int, found string (the type comes from a `Result<T, E>` annotation, which the runtime does not check; this becomes an error in a later edition)
+[W0026] warning: invalid operation `+` between int and string (the type comes from a `Result<T, E>` annotation, which the runtime does not check; this becomes an error in a later edition)
 [W0026] warning: field 1 of `Circulo` (enum `Forma`) is declared float, but this is string (the runtime does not check enum fields; this becomes an error in a later edition)
 [W0027] warning: `total` is declared as int, but is assigned nil; only an optional (`?int`) holds nil (declare it `let mut total: ?int`; this becomes an error in a later edition)
