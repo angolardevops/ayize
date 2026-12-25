@@ -526,6 +526,36 @@ de `parallel.*` e o `spawn go` nunca param. Corre sempre no interpretador.
 > Modelo de ecossistema completo (manifesto, lockfile, cache git, publicação) em
 > [`PACKAGES.md`](PACKAGES.md). Aqui ficam só a sintaxe e a saída dos comandos.
 
+### `--offline` e `--locked`
+
+São aceites por `run`, `test`, `check`, `lint`, `build`, `install`, `vendor`, `tree` e `bench`, e podem usar-se
+juntas. Numa CI, usa `--locked`: o que se testa é o que está no repositório.
+
+| Flag | Garante | Falha quando |
+|---|---|---|
+| `--offline` | o gestor de pacotes não usa a rede | falta um commit em `vendor/` e na cache |
+| `--locked` | o `Ayize.lock` não muda | não existe, ou não corresponde ao `Ayize.toml` |
+
+```console
+$ ayize run --offline
+ayize: dependency resolution failed: `greet` v1.2.0 is not in the cache, and --offline does not use the network
+  hint: run `ayize vendor` once with network access, and commit vendor/
+
+$ ayize run --locked
+ayize: dependency resolution failed: Ayize.lock is out of date, and --locked does not change it:
+  greet  v1.2.0 → v1.5.0
+  hint: run `ayize run` without --locked, and commit Ayize.lock
+```
+
+- Sem dependências, um projecto sem lock passa no `--locked`: não há nada para fixar.
+- O `--locked` sozinho pode usar a rede, para descarregar os commits que o lock fixa.
+- O `run` e o `bench` com um ficheiro explícito, o `check`, o `lint` e o `build --native` só resolvem as
+  dependências quando recebem uma destas flags. Verificam então as do projecto onde se está.
+- `ayize add --offline` aceita `--path`, ou uma versão que já esteja na cache; sem `--tag` nem `--rev` é erro.
+  `ayize update --offline` é sempre erro: procurar versões novas é o seu trabalho.
+- `add`, `remove` e `update` não aceitam `--locked`: existem para mudar o lock.
+- Nenhuma das duas impede o **programa** de usar a rede.
+
 ### `add`
 
 Adiciona uma dependência ao `Ayize.toml` e resolve o grafo, escrevendo o
@@ -544,6 +574,7 @@ Options:
       --git <GIT>    URL git da dependência
       --tag <TAG>    Tag git (semver), ex.: `v1.2.0`
       --rev <REV>    Commit git exacto (full ou short SHA)
+      --offline      Não usa a rede: a versão pedida tem de já estar na cache
   -h, --help         Print help
 ```
 
@@ -597,7 +628,7 @@ o lock presente, a resolução passa a usar as cópias sem chamar o `git`. As
 dependências `path` não são copiadas. Ver [`PACKAGES.md` §3.1](PACKAGES.md).
 
 ```
-Usage: ayize vendor
+Usage: ayize vendor [--offline] [--locked]
 ```
 
 ```console
@@ -618,7 +649,7 @@ Imprime o grafo de dependências resolvidas (indentado), com o SHA fixado de cad
 dependência git, estilo `cargo tree`.
 
 ```
-Usage: ayize tree
+Usage: ayize tree [--offline] [--locked]
 ```
 
 ```console
@@ -700,7 +731,7 @@ ficheiro-objecto LLVM + o linker do sistema (`cc`/`clang`/`gcc`) — um executá
 que corre sem qualquer toolchain Ayize.
 
 ```
-Usage: ayize build --native [FICHEIRO] [-o OUT]
+Usage: ayize build --native [FICHEIRO] [-o OUT] [--cpu base|native]
 ```
 
 ```console
@@ -754,10 +785,18 @@ ayize build --native: native build: this program uses features outside the compi
 
 Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
 
+**Para que CPU.** Por omissão (`--cpu=base`), o binário só usa instruções que todas as máquinas da mesma
+arquitectura têm: `x86-64` e ARMv8-A em Linux, M1 em macOS arm64. Com `--cpu=native` usa as desta máquina:
+código numérico pode ficar mais rápido, mas o binário pode não arrancar numa CPU mais antiga.
+
+```console
+$ ayize build --native fib.az --cpu=native
+```
+
 **Builds reprodutíveis.** O mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta de
 trabalho, o nome em `-o`, a pasta temporária ou a pasta onde o `ayize` está instalado. A garantia
 vale para o mesmo `ayize` (com as suas staticlibs), o mesmo linker C e, em macOS, o mesmo SDK: o
-linker faz parte do resultado.
+linker faz parte do resultado. Com `--cpu=native`, a CPU também.
 
 ```console
 $ ayize build --native fib.az -o a

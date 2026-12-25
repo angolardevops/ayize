@@ -45,7 +45,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [31](AEP-0031.md) | Paralelismo de `spawn` (P > 1), condicionado a protótipo | Standards Track | Draft |
 | [32](AEP-0032.md) | Memória previsível: colector de ciclos, fecho de handles, `AYIZE_MEMLIMIT` | Standards Track | Draft |
 | [33](AEP-0033.md) | Observabilidade: `--profile`, `--trace`, `trace.span`, `runtime.stats()` | Standards Track | Draft |
-| [34](AEP-0034.md) | Toolchain nativa distribuível: `build --native` numa máquina limpa, `--target`, `doctor` | Standards Track | Draft |
+| [34](AEP-0034.md) | Toolchain distribuível e multiplataforma: `build --target`, `toolchain`, `build --native` numa máquina limpa, `doctor` | Standards Track | Accepted (F1, F2, Fase 0) |
 | [35](AEP-0035.md) | I/O de dados em escala: `data.scan_*` em lotes, `data.sink_*`, `s3://` | Standards Track | Draft |
 | [36](AEP-0036.md) | Shuffle do Frame distribuído: `shuffle`, `group_by`/`join` distribuídos, `gather` | Standards Track | Draft |
 | [37](AEP-0037.md) | FFI para C com capacidade explícita | Standards Track | Accepted (F1 a F4: escalares, `str`, `bytes` e ponteiros, no interpretador, JIT e AOT) |

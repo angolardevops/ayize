@@ -85,7 +85,7 @@ fn exemplos(html: &str) -> Vec<Exemplo> {
         let saida = modo.and_then(|_| proximo_bloco(html, r.end)).filter(|(t, _)| t.contains("class=\"out")).map(|(_, s)| s);
         out.push(Exemplo {
             seccao: seccao.unwrap_or("?").to_string(),
-            ficheiro: atributo(tag, "data-file").filter(|f| f.ends_with(".az")).unwrap_or("exemplo.az").to_string(),
+            ficheiro: atributo(tag, "data-file").filter(|f| f.ends_with(".az")).unwrap_or("example.az").to_string(),
             modo: modo.unwrap_or("").to_string(),
             args: args.unwrap_or("").split_whitespace().map(String::from).collect(),
             codigo: unescape(&html[r]),

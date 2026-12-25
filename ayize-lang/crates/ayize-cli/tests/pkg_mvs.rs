@@ -322,3 +322,160 @@ fn mudar_a_tag_vale_logo_no_ayize_test() {
     assert!(o.status.success() && text(&o).contains("1 passed"), "{}", text(&o));
     assert!(read(&app, "Ayize.lock").contains("v1.2.0"));
 }
+
+// ── `--offline` e `--locked` (AEP-0068 §3) ──
+
+/// Os comandos que aceitam as duas flags e correm no projecto de [`World::app`].
+const RESOLVING: [&[&str]; 9] =
+    [&["run"], &["test"], &["check"], &["lint"], &["build"], &["install"], &["vendor"], &["tree"], &["bench"]];
+
+fn with<'a>(cmd: &[&'a str], flags: &[&'a str]) -> Vec<&'a str> {
+    [cmd, flags].concat()
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_com_a_cache_vazia_falha_sem_chamar_o_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = World::new("offline-vazia") else { return };
+    let app = w.app("app", &w.dep("c", "v1.2.0"));
+    // um `git` que regista as chamadas e passa-as ao verdadeiro.
+    let (bin, log) = (w.base.join("bin"), w.base.join("git.log"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let fake = bin.join("git");
+    std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> '{}'\nPATH='{path}' exec git \"$@\"\n", log.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{path}", bin.display());
+    for lock in [false, true] {
+        if lock {
+            // com lock, mas noutra máquina (outra cache).
+            assert!(w.ayize_env(&app, &["tree"], &path, &w.home).status.success());
+            assert!(std::fs::read_to_string(&log).unwrap().contains("fetch"), "o git falso não registou nada");
+            std::fs::remove_file(&log).unwrap();
+        }
+        for cmd in RESOLVING {
+            let o = w.ayize_env(&app, &with(cmd, &["--offline"]), &path, &w.base.join("home-vazia"));
+            assert!(!o.status.success(), "{cmd:?}: {}", text(&o));
+            for n in ["`c` v1.2.0 is not in the cache, and --offline does not use the network", "hint: run `ayize vendor` once with network access"] {
+                assert!(text(&o).contains(n), "{cmd:?}: {}", text(&o));
+            }
+            assert!(!log.exists(), "{cmd:?} chamou o git: {}", std::fs::read_to_string(&log).unwrap_or_default());
+        }
+        assert_eq!(app.join("Ayize.lock").exists(), lock);
+    }
+}
+
+#[test]
+fn offline_usa_a_cache_e_o_vendor_e_nunca_o_remoto() {
+    let Some(w) = World::new("offline") else { return };
+    let app = w.app("app", &w.dep("c", "v1.0.0"));
+    w.runs_with(&app, "1.0.0");
+    // o remoto desaparece: só pode vir da cache.
+    std::fs::rename(w.base.join("c"), w.base.join("c-fora")).unwrap();
+    for cmd in RESOLVING.into_iter().filter(|c| c[0] != "test") {
+        let o = w.ayize(&app, &with(cmd, &["--offline", "--locked"]));
+        assert!(o.status.success(), "{cmd:?}: {}", text(&o));
+    }
+    // uma versão que nunca foi usada, mas que veio no mesmo descarregamento.
+    std::fs::write(app.join("Ayize.toml"), read(&app, "Ayize.toml").replace("v1.0.0", "v1.2.0")).unwrap();
+    let o = w.ayize(&app, &["run", "--offline"]);
+    assert!(text(&o).contains("c=1.2.0\n"), "{}", text(&o));
+    // e uma que não veio.
+    std::fs::write(app.join("Ayize.toml"), read(&app, "Ayize.toml").replace("v1.2.0", "v1.9.0")).unwrap();
+    w.fails(&app, &["run", "--offline"], &["`c` v1.9.0 is not in the cache"]);
+    // com um `rev`, a mensagem diz o commit.
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let app = w.app("rev", &format!("c = {{ git = \"{}\", rev = \"{sha}\" }}\n", w.url("c")));
+    w.fails(&app, &["run", "--offline"], &[&format!("`c` rev {sha} is not in the cache")]);
+}
+
+#[test]
+fn add_e_update_offline() {
+    let Some(w) = World::new("offline-add") else { return };
+    w.runs_with(&w.app("outro", &w.dep("c", "v1.0.0")), "1.0.0");
+    w.write_lib("l", "1.0.0", "l", "");
+    w.release("n", "1.0.0", "");
+    let app = w.app("app", "");
+    let url = w.url("c");
+    let ok = |args: &[&str]| {
+        let o = w.ayize(&app, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+    };
+    ok(&["add", "l", "--path", "../l", "--offline"]);
+    ok(&["add", "c", "--git", &url, "--tag", "v1.5.0", "--offline"]);
+    let before = (read(&app, "Ayize.toml"), read(&app, "Ayize.lock"));
+    w.fails(&app, &["add", "n", "--git", &w.url("n"), "--tag", "v1.0.0", "--offline"], &["`n` v1.0.0 is not in the cache"]);
+    // sem versão, a mais alta da cache podia não ser a mais alta que existe.
+    w.fails(&app, &["add", "c", "--git", &url, "--offline"], &["cannot look for the newest version", "--tag or --rev"]);
+    w.fails(&app, &["update", "--offline"], &["it looks for new versions, and --offline does not use the network"]);
+    for cmd in [&["update", "--locked"][..], &["add", "c", "--path", "../l", "--locked"], &["remove", "c", "--locked"]] {
+        w.fails(&app, cmd, &["unexpected argument '--locked'"]);
+    }
+    assert_eq!(before, (read(&app, "Ayize.toml"), read(&app, "Ayize.lock")));
+}
+
+#[test]
+fn locked_nunca_escreve_o_lock_nem_o_manifesto() {
+    let Some(w) = World::new("locked") else { return };
+    let app = w.app("app", &w.dep("c", "v1.2.0"));
+    let all = |why: &str, needles: &[&str]| {
+        let before = (read(&app, "Ayize.toml"), read(&app, "Ayize.lock"));
+        // o `test` não encontra testes neste projecto, e isso não é o que se verifica aqui.
+        for cmd in RESOLVING.into_iter().filter(|c| c[0] != "test" || !needles.is_empty()) {
+            let args = with(cmd, &["--locked"]);
+            if needles.is_empty() {
+                let o = w.ayize(&app, &args);
+                assert!(o.status.success(), "{why}, {cmd:?}: {}", text(&o));
+            } else {
+                w.fails(&app, &args, needles);
+            }
+            assert_eq!(before, (read(&app, "Ayize.toml"), read(&app, "Ayize.lock")), "{why}, {cmd:?}");
+        }
+    };
+    all("sem lock", &["there is no Ayize.lock, and --locked does not create it", "hint: run `ayize run` without --locked"]);
+    assert!(!app.join("Ayize.lock").exists() && !app.join("vendor").exists());
+    w.runs_with(&app, "1.2.0");
+    let lock = read(&app, "Ayize.lock");
+    // um comentário no lock não o torna desactualizado, e fica lá.
+    std::fs::write(app.join("Ayize.lock"), format!("# meu\n{lock}")).unwrap();
+    all("em dia", &[]);
+    std::fs::write(app.join("Ayize.toml"), read(&app, "Ayize.toml").replace("v1.2.0", "v1.5.0")).unwrap();
+    let vendored = read(&app, "vendor/c/Ayize.toml");
+    all("pedido mudado", &["Ayize.lock is out of date, and --locked does not change it:\n  c  v1.2.0 → v1.5.0\n"]);
+    assert_eq!(read(&app, "vendor/c/Ayize.toml"), vendored, "o vendor/ ficou como estava");
+    // também com um ficheiro explícito.
+    w.fails(&app, &["run", "--locked", "src/main.az"], &["Ayize.lock is out of date"]);
+    // sem rede, a causa continua a ser o lock.
+    std::fs::write(app.join("Ayize.toml"), read(&app, "Ayize.toml").replace("v1.5.0", "v1.9.0")).unwrap();
+    all("versão que não existe", &["Ayize.lock is out of date"]);
+    w.fails(&app, &["run", "--locked", "--offline"], &["Ayize.lock is out of date", "`c` v1.9.0 is not in the cache"]);
+    // o formato antigo é convertido no `run`, por isso no --locked é erro.
+    std::fs::write(app.join("Ayize.toml"), read(&app, "Ayize.toml").replace("v1.9.0", "v1.2.0")).unwrap();
+    let v1: String = lock.lines().filter(|l| !l.starts_with("requirements")).map(|l| l.replace("version = 2", "version = 1") + "\n").collect();
+    std::fs::write(app.join("Ayize.lock"), v1).unwrap();
+    all("lock antigo", &["the versions are the same, but the lock does not record the current requirements"]);
+}
+
+#[test]
+fn locked_sem_dependencias() {
+    let Some(w) = World::new("locked-vazio") else { return };
+    let app = w.app("app", "");
+    std::fs::write(app.join("src/main.az"), "fn main() { print(\"ok\") }\n").unwrap();
+    for cmd in ["run", "tree", "build", "vendor"] {
+        let o = w.ayize(&app, &[cmd, "--locked"]);
+        assert!(o.status.success() && !app.join("Ayize.lock").exists(), "{cmd}: {}", text(&o));
+    }
+    // um lock que ficou de dependências apagadas à mão: o --locked recusa-o e o `run` actualiza-o.
+    w.runs_with(&w.app("outro", &w.dep("c", "v1.2.0")), "1.2.0");
+    std::fs::copy(w.base.join("outro/Ayize.lock"), app.join("Ayize.lock")).unwrap();
+    w.fails(&app, &["run", "--locked"], &["Ayize.lock is out of date", "c  removed"]);
+    assert!(w.ayize(&app, &["run"]).status.success());
+    assert!(w.ayize(&app, &["run", "--locked"]).status.success());
+}
+
+#[test]
+fn as_flags_nao_se_juntam_aos_benchmarks_do_proprio_ayize() {
+    let Some(w) = World::new("bench-flags") else { return };
+    w.fails(&w.app("app", ""), &["bench", "claims", "--locked"], &["only apply to the benchmarks of a project"]);
+}
