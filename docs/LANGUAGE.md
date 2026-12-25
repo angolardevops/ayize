@@ -688,7 +688,8 @@ fn main() {
 
 O bloco `{ ... }` é uma **configuração de treino** — não um mapa nem um struct
 literal, mas um construto dedicado da linguagem. O compilador/formatter produz a
-forma canónica com `ayize fmt`.
+forma canónica com `ayize fmt`. Cada chave aparece uma vez: repeti-la é `E0581`, no
+`ayize check`. `lr` tem de ser finito e maior do que zero (`E0534`).
 
 ### `finetune` — ajuste fino de modelos pré-treinados
 

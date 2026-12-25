@@ -1,0 +1,52 @@
+Err([E0534] gpt.train: `lr` must be a finite number > 0, got -1: try a small value such as 0.01
+  traceback (most recent call last):
+    main (line 16)
+    <lambda> (line 16))
+Err([E0534] gpt.finetune: `lr` must be a finite number > 0, got 0: try a small value such as 0.01
+  traceback (most recent call last):
+    main (line 17)
+    <lambda> (line 17))
+Err([E0534] gpt.train: `lr` must be a finite number > 0, got -1: try a small value such as 0.01
+  traceback (most recent call last):
+    main (line 18)
+    <lambda> (line 18))
+Err([E0534] llama.train: `lr` must be a finite number > 0, got -1: try a small value such as 0.01
+  traceback (most recent call last):
+    main (line 19)
+    <lambda> (line 19))
+Err([E0534] finetune_instructions: `lr` must be a finite number > 0, got -1: try a small value such as 0.01
+  traceback (most recent call last):
+    main (line 20)
+    <lambda> (line 20))
+Err([E0534] classifier.train: `lr` must be a finite number > 0, got -1: try a small value such as 0.01
+  traceback (most recent call last):
+    main (line 21)
+    <lambda> (line 21))
+Err([E0534] gpt.train: `data` needs at least 2 token ids (a token and the next one to predict), got 1: pass a longer sequence
+  traceback (most recent call last):
+    main (line 24)
+    <lambda> (line 24))
+Err([E0534] llama.train: `data` needs at least 2 token ids (a token and the next one to predict), got 0: pass a longer sequence
+  traceback (most recent call last):
+    main (line 25)
+    <lambda> (line 25))
+Err([E0534] gpt.train: `steps` must be > 0, got 0
+  traceback (most recent call last):
+    main (line 26)
+    <lambda> (line 26))
+Err([E0534] classifier: example 0: label 5 is out of range: the model has num_classes = 2 (labels 0 to 1): fix the label, or build the classifier with more classes
+  traceback (most recent call last):
+    main (line 29)
+    <lambda> (line 29))
+Err([E0534] classifier: example 0: token id 9 is out of vocabulary (vocab_size = 4)
+  traceback (most recent call last):
+    main (line 30)
+    <lambda> (line 30))
+Err([E0534] classifier: example 0 has 9 tokens, but the model sees at most block_size = 8: shorten it, or build the model with a larger block_size
+  traceback (most recent call last):
+    main (line 31)
+    <lambda> (line 31))
+true
+true
+1.0
+20
