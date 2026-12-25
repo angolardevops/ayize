@@ -1,0 +1,209 @@
+//! Gerir um projecto (AEP-0068 §1 e §2): o manifesto estrito, `new`, `remove` e `clean`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("ayize_project_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d.canonicalize().unwrap())
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let p = self.0.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(self.0.join(file)).unwrap_or_default()
+    }
+
+    /// Corre `ayize` em `cwd`: `(sucesso, stdout + stderr)`.
+    fn ayize(&self, cwd: &str, args: &[&str]) -> (bool, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_ayize"))
+            .args(args)
+            .current_dir(self.0.join(cwd))
+            .env("AYIZE_HOME", self.0.join(".home"))
+            .env_remove("AYIZE_LANG")
+            .output()
+            .expect("ayize");
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    }
+
+    #[track_caller]
+    fn ok(&self, cwd: &str, args: &[&str]) -> String {
+        let (ok, text) = self.ayize(cwd, args);
+        assert!(ok, "{args:?} falhou:\n{text}");
+        text
+    }
+
+    #[track_caller]
+    fn fails(&self, cwd: &str, args: &[&str], needles: &[&str]) {
+        let (ok, text) = self.ayize(cwd, args);
+        assert!(!ok, "{args:?} devia falhar:\n{text}");
+        for n in needles {
+            assert!(text.contains(n), "falta `{n}`:\n{text}");
+        }
+    }
+
+    /// Um pacote biblioteca em `name/`, com mais linhas em `[package]` e no fim.
+    fn lib(&self, name: &str, package: &str, rest: &str) {
+        self.write(&format!("{name}/Ayize.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"1.5.0\"\nlib = \"src/{name}.az\"\n{package}\n{rest}"));
+        self.write(&format!("{name}/src/{name}.az"), "fn v() { return 7 }\n");
+    }
+}
+
+fn app(extra_package: &str, rest: &str) -> String {
+    format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n{extra_package}\n{rest}")
+}
+
+const MAIN: &str = "fn main() { print(\"correu\") }\n";
+
+#[test]
+fn uma_chave_desconhecida_no_projecto_e_erro_em_todos_os_comandos() {
+    let d = Dir::new("chaves");
+    d.write("app/src/main.az", MAIN);
+    for (toml, needles) in [
+        (app("", "[dependecies]\n"), ["unknown key `dependecies`", "did you mean `dependencies`?"]),
+        (app("versoin = \"1\"", ""), ["unknown key `versoin` in [package]", "did you mean `version`?"]),
+        (app("", "[dependencies]\nc = { path = \"../c\", tga = \"v1.0.0\" }\n"), ["unknown key `tga` in dependency `c`", "did you mean `tag`?"]),
+        (app("", "[scripts]\n"), ["unknown key `scripts`", "[tool.<name>]"]),
+    ] {
+        d.write("app/Ayize.toml", &toml);
+        for cmd in ["run", "check", "lint", "fmt", "test", "build", "tree", "update", "vendor", "publish"] {
+            d.fails("app", &[cmd], &needles);
+        }
+    }
+    d.write("app/Ayize.toml", &app("", "[tool.x]\nlivre = 1\n"));
+    assert!(d.ok("app", &["run"]).contains("correu"));
+}
+
+#[test]
+fn uma_chave_desconhecida_numa_dependencia_e_ignorada() {
+    let d = Dir::new("chaves_dep");
+    d.lib("c", "nova = 1", "[futuro]\nx = 1\n");
+    d.write("app/Ayize.toml", &app("", "[dependencies]\nc = { path = \"../c\" }\n"));
+    d.write("app/src/main.az", "import c\nfn main() { print(c.v()) }\n");
+    assert!(d.ok("app", &["run"]).contains('7'));
+}
+
+#[test]
+fn a_versao_minima_da_toolchain_vale_no_projecto_e_nas_dependencias() {
+    let d = Dir::new("minima");
+    d.write("app/src/main.az", "sintaxe de amanhã\n");
+    // antes das chaves: um manifesto mais novo pode ter algumas que este ayize não conhece.
+    d.write("app/Ayize.toml", &app("ayize = \"99.0.0\"", "[futuro]\n"));
+    for cmd in ["run", "check", "test", "build"] {
+        d.fails("app", &[cmd], &["this project requires ayize 99.0.0 or newer", env!("CARGO_PKG_VERSION")]);
+    }
+    d.write("app/src/main.az", MAIN);
+    d.write("app/Ayize.toml", &app(concat!("ayize = \"", env!("CARGO_PKG_VERSION"), "\""), ""));
+    d.ok("app", &["run"]);
+    d.write("app/Ayize.toml", &app("ayize = \">=1\"", ""));
+    d.fails("app", &["run"], &["`ayize` is the minimum toolchain version"]);
+
+    d.lib("c", "ayize = \"99.0.0\"", "");
+    d.write("app/Ayize.toml", &app("", "[dependencies]\nc = { path = \"../c\" }\n"));
+    d.fails("app", &["run"], &["`c` v1.5.0 requires ayize 99.0.0 or newer", "older version of `c`"]);
+}
+
+#[test]
+fn new_aceita_a_pasta_actual_e_um_caminho() {
+    let d = Dir::new("new");
+    d.write("calc/LEIA.md", "olá");
+    d.write("calc/.gitignore", "/segredo\n/build/\n");
+    let text = d.ok("calc", &["new", "."]);
+    assert!(text.contains("project 'calc' created") && text.contains("add to .gitignore: /ayize_modules/"), "{text}");
+    assert_eq!((d.read("calc/LEIA.md").as_str(), d.read("calc/.gitignore").as_str()), ("olá", "/segredo\n/build/\n"));
+    assert!(d.ok("calc", &["run"]).contains("Olá, Ayize!"));
+    // uma segunda vez não altera nada.
+    d.write("calc/src/main.az", MAIN);
+    d.fails("calc", &["new", "."], &["Ayize.toml already exists"]);
+    assert_eq!(d.read("calc/src/main.az"), MAIN);
+
+    d.ok("", &["new", "a/b"]);
+    assert!(d.read("a/b/Ayize.toml").contains("name = \"b\""));
+    assert_eq!(d.read("a/b/.gitignore"), "/build/\n/ayize_modules/\n/.ayize/\n");
+    // um ficheiro de entrada que já lá esteja também não é tocado.
+    d.write("so_main/src/main.az", MAIN);
+    d.fails("so_main", &["new", "."], &["main.az already exists"]);
+    assert!(!d.0.join("so_main/Ayize.toml").exists());
+}
+
+#[test]
+fn new_recusa_nomes_que_nao_se_podem_usar() {
+    let d = Dir::new("nomes");
+    d.fails("", &["new", "meu-pacote", "--lib"], &["`meu-pacote` cannot be imported", "ayize new meu_pacote --lib"]);
+    d.fails("", &["new", "match", "--lib"], &["`match` cannot be imported"]);
+    d.fails("", &["new", "json", "--lib"], &["`json` is a stdlib module"]);
+    d.fails("", &["new", "1 x"], &["not a package name", "ayize new 1_x"]);
+    assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0, "um erro não cria nada");
+    d.ok("", &["new", "meu-programa"]);
+    d.ok("", &["new", "meu_pacote", "--lib"]);
+    d.ok("meu_pacote", &["check"]);
+}
+
+#[test]
+fn remove_tira_a_dependencia_e_conserva_o_manifesto() {
+    let d = Dir::new("remove");
+    d.lib("d", "", "");
+    d.lib("c", "", "[dependencies]\nd = { path = \"../d\" }\n");
+    let toml = app("", "# as minhas\n[dependencies]\n# a do costume\nc = { path = \"../c\" }\n\n[tool.x]\na = 1\n");
+    d.write("app/Ayize.toml", &toml);
+    d.write("app/src/main.az", "import c\nfn main() { print(c.v()) }\n");
+    d.ok("app", &["run"]);
+    d.fails("app", &["remove", "d"], &["`d` is not in Ayize.toml: it is a dependency of `c`"]);
+    d.fails("app", &["remove", "zz"], &["`zz` is not a dependency of this project"]);
+    assert_eq!(d.read("app/Ayize.toml"), toml);
+
+    let text = d.ok("app/src", &["remove", "c"]);
+    assert!(text.contains("removed `c`") && text.contains("src/main.az still imports it"), "{text}");
+    assert_eq!(d.read("app/Ayize.toml"), toml.replace("c = { path = \"../c\" }\n", ""));
+    assert!(!d.read("app/Ayize.lock").contains("[[package]]"));
+    // a ligação antiga também sai: o `import` não pode continuar a funcionar.
+    d.fails("app", &["run"], &["E0426"]);
+    assert!(d.read("c/src/c.az").contains("fn v()"), "o pacote local fica");
+}
+
+#[test]
+fn clean_so_apaga_o_que_o_ayize_volta_a_criar() {
+    let d = Dir::new("clean");
+    d.lib("c", "", "");
+    d.write("app/Ayize.toml", &app("", "[dependencies]\nc = { path = \"../c\" }\n"));
+    d.write("app/src/main.az", MAIN);
+    d.write("app/vendor/nota", "fica");
+    d.write(".home/cache/git/nota", "fica");
+    d.write("app/build/x/y", "sai");
+    d.ok("app", &["run"]);
+    let text = d.ok("app/src", &["clean"]);
+    assert!(text.contains("removed build, ayize_modules"), "{text}");
+    assert!(!d.0.join("app/build").exists() && !d.0.join("app/ayize_modules").exists());
+    for f in ["app/vendor/nota", ".home/cache/git/nota", "app/Ayize.lock", "c/src/c.az"] {
+        assert!(d.0.join(f).exists(), "apagou {f}");
+    }
+    assert!(d.ok("app", &["clean"]).contains("nothing to clean"));
+    d.fails("c/..", &["clean"], &["not inside a project"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_nao_segue_ligacoes_simbolicas() {
+    let d = Dir::new("clean_link");
+    d.write("app/Ayize.toml", &app("", ""));
+    d.write("fora/precioso", "fica");
+    std::os::unix::fs::symlink(d.0.join("fora"), d.0.join("app/build")).unwrap();
+    d.ok("app", &["clean"]);
+    assert!(!Path::new(&d.0.join("app/build")).is_symlink());
+    assert_eq!(d.read("fora/precioso"), "fica");
+}

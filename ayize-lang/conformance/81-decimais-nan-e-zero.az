@@ -1,0 +1,10 @@
+// NaN é diferente de si próprio, e dividir decimais por zero não falha (IEEE 754).
+import math
+
+fn main() {
+    let z = math.nan
+    print(z == z, z != z, z <= z, z >= z, z < z, z > z)
+    print(math.is_nan(z))
+    print(1.0 / 0.0, -(1.0 / 0.0), 1 / 0.0, 1.0 / 0)
+    print(math.is_nan(0.0 / 0.0))
+}
