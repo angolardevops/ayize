@@ -71,7 +71,7 @@ stmt        = let_stmt | assign_stmt | expr_stmt | return_stmt
             | if_stmt | while_stmt | loop_stmt | for_stmt | match_stmt
             | 'break' | 'continue' | 'defer' expr | spawn_stmt | select_stmt ;
 
-let_stmt    = 'let' ( [ 'mut' ] ident | pattern ) [ ':' type ] '=' expr ;   (* o padrão casa sempre: E0620 *)
+let_stmt    = 'let' ( [ 'mut' ] ident | pattern ) [ ':' type ] '=' expr ;   (* o padrão casa sempre: E0624 *)
 assign_stmt = lvalue ( '=' | '+=' | '-=' | '*=' ) expr ;
 return_stmt = 'return' [ expr ] ;
 for_stmt    = 'for' pattern 'in' expr block ;

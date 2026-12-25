@@ -2327,7 +2327,7 @@ sem nome / ANA</code></pre>
   <li>Num struct, os campos que o padrão não menciona só se omitem com <code>..</code> (senão é
     <code>E0541</code>). Assim, um campo novo assinala os sítios que o ignoravam.</li>
   <li>As alternativas de <code>|</code> ligam os mesmos nomes, com o mesmo tipo, e um nome só aparece uma vez
-    em cada padrão: <a href="#E0621"><code>E0621</code></a>.</li>
+    em cada padrão: <a href="#E0625"><code>E0625</code></a>.</li>
   <li>Entre braços a vírgula é opcional, menos antes de um padrão que comece por <code>(</code> ou
     <code>[</code>: sem ela, <code>1 =&gt; f</code> seguido de <code>(a, b) =&gt; …</code> lia-se
     <code>f(a, b)</code>. A Ayize diz onde falta.</li>
@@ -2348,7 +2348,7 @@ fn main() {
 <pre class="out"><code class="text">Ana 3 12 7
 [a=1, b=2]
 [pão]</code></pre>
-<p>Um padrão que pode falhar nesses sítios é <a href="#E0620"><code>E0620</code></a>. Uma lista pode sempre
+<p>Um padrão que pode falhar nesses sítios é <a href="#E0624"><code>E0624</code></a>. Uma lista pode sempre
 falhar, porque o tamanho não faz parte do tipo. Se o valor não tiver a forma do padrão, é
 <code>E0551</code> ou <code>E0552</code> em execução. Aí, <code>(a, b)</code> também desfaz uma lista de dois
 elementos; num <code>match</code>, só um tuplo.</p>
@@ -6418,7 +6418,7 @@ palavra_reservada = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while
 <ul>
 <li>um inteiro que não cabe em 64 bits (o maior é <code>18446744073709551615</code>, um <code>u64</code>; num padrão, é o máximo do <code>int</code>), ou mais de 256 níveis de código uns dentro dos outros;</li>
 <li><code>${…}</code> num texto usado como padrão de <code>match</code>;</li>
-<li>um padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão (<code>E0620</code>), ou dois <code>..</code> na mesma lista;</li>
+<li>um padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão (<code>E0624</code>), ou dois <code>..</code> na mesma lista;</li>
 <li>dois parâmetros de tipo com o mesmo nome, ou um <code>@property</code> com os parâmetros errados;</li>
 <li>um <code>///</code> num sítio onde não há nada para documentar, como dentro de uma lista;</li>
 <li>nomes por definir, variáveis por usar e tipos que não batem certo: são as verificações seguintes, com os seus <a href="#error-codes">códigos de erro</a>.</li>
@@ -7356,8 +7356,8 @@ selecção dos mais comuns:</p>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
-  <tr id="E0620"><td><code>E0620</code></td><td>padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão: usa <code>match</code></td></tr>
-  <tr id="E0621"><td><code>E0621</code></td><td>nomes de um padrão: repetidos, ou diferentes (nome ou tipo) entre as alternativas de <code>|</code></td></tr>
+  <tr id="E0624"><td><code>E0624</code></td><td>padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão: usa <code>match</code></td></tr>
+  <tr id="E0625"><td><code>E0625</code></td><td>nomes de um padrão: repetidos, ou diferentes (nome ou tipo) entre as alternativas de <code>|</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>

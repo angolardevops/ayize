@@ -7,7 +7,7 @@ use std::fmt;
 
 impl Pattern {
     /// Os nomes que o padrão liga, pela ordem em que aparecem. As alternativas de `|` ligam os mesmos
-    /// (E0621), por isso contam os da primeira.
+    /// (E0625), por isso contam os da primeira.
     pub fn names(&self) -> Vec<Name> {
         let mut out = Vec::new();
         self.collect(&mut out);

@@ -46,8 +46,8 @@ execução.
 | `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
 | `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
 | `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
-| `E0620` | um padrão que pode não casar num `let`, parâmetro, `for` ou compreensão (`let [a, b] = xs`). Uma lista pode sempre falhar (AEP-0055) | usa `match`, com um braço para os outros casos |
-| `E0621` | nomes de um padrão: o mesmo nome duas vezes, ou alternativas de `\|` que não ligam os mesmos nomes com o mesmo tipo (AEP-0055) | dá nomes diferentes, ou usa `_` |
+| `E0624` | um padrão que pode não casar num `let`, parâmetro, `for` ou compreensão (`let [a, b] = xs`). Uma lista pode sempre falhar (AEP-0055) | usa `match`, com um braço para os outros casos |
+| `E0625` | nomes de um padrão: o mesmo nome duas vezes, ou alternativas de `\|` que não ligam os mesmos nomes com o mesmo tipo (AEP-0055) | dá nomes diferentes, ou usa `_` |
 
 Exemplo (`E0317`):
 

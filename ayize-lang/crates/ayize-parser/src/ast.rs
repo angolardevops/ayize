@@ -359,7 +359,7 @@ pub enum Stmt {
         ty: Option<Type>,
         value: Expr,
     },
-    /// `let (a, b) = expr`, `let P { x, .. } = expr`: desfaz um valor. O padrão casa sempre (E0620),
+    /// `let (a, b) = expr`, `let P { x, .. } = expr`: desfaz um valor. O padrão casa sempre (E0624),
     /// mas o tamanho do valor só se confere em runtime. É também como o corpo desfaz um parâmetro ou uma
     /// variável de `for` escritos como padrão ([`crate::pattern::from_pattern`]).
     LetPat {

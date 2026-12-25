@@ -125,7 +125,7 @@ pub fn never(p: &Pattern, t: &Ty, env: &TypeEnv, loose: bool) -> Option<String> 
 }
 
 /// O tipo de cada nome que `p` liga num valor de tipo `t`, pela ordem de [`Pattern::names`]. `Err` é o
-/// nome que duas alternativas ligam com tipos diferentes (E0621).
+/// nome que duas alternativas ligam com tipos diferentes (E0625).
 pub fn bindings(p: &Pattern, t: &Ty, env: &TypeEnv) -> Result<Vec<(Name, Ty)>, String> {
     let mut out = Vec::new();
     bind(p, t, env, &mut out)?;
