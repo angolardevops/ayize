@@ -293,6 +293,20 @@ pub fn is_git_repo(dir: &Path) -> bool {
     dir.join(".git").exists()
 }
 
+/// O que está por submeter em `dir` (o `git status --porcelain`); vazio se nada.
+pub fn uncommitted(dir: &Path) -> Result<String, String> {
+    let out = git()
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain", "--", "."])
+        .output()
+        .map_err(|e| format!("git status failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git status failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
 /// Cria uma tag anotada `tag` no repositório em `dir`.
 pub fn create_annotated_tag(dir: &Path, tag: &str, message: &str) -> Result<(), String> {
     let out = Command::new("git")
