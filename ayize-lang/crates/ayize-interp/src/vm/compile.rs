@@ -271,7 +271,7 @@ fn may_assign(e: &Expr) -> bool {
         Expr::Map(xs) => xs.iter().any(|(k, v)| may_assign(k) || may_assign(v)),
         Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| may_assign(e)),
         Expr::Interp(ps) => ps.iter().any(|p| matches!(p, InterpPart::Expr(e) if may_assign(e))),
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             may_assign(model) || config.iter().any(|(_, e)| may_assign(e))
         }
         Expr::Infer { model, input } | Expr::Embed { model, input } => may_assign(model) || may_assign(input),
@@ -675,7 +675,7 @@ impl Gen {
                 let (n, a, k) = self.spawn_target(e)?;
                 I::SpawnTask { n, d, a, k }
             }
-            Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            Expr::Train { model, config, .. } => {
                 let a = self.temp()?;
                 self.into(model, a)?;
                 let first = self.next;
@@ -686,9 +686,9 @@ impl Gen {
                 if config.is_empty() {
                     self.temp()?;
                 }
-                self.c.kwargs.push(config.iter().map(|(k, _)| k.clone()).collect());
+                self.c.kwargs.push(config.iter().map(|(k, _)| k.name.clone()).collect());
                 self.emit(I::KwArgs { a: first, k: idx(self.c.kwargs.len() - 1)? })?;
-                I::Ai { what: if matches!(e, Expr::Train { .. }) { Ai::Train } else { Ai::Finetune }, d, a }
+                I::Ai { what: Ai::Train, d, a }
             }
             Expr::Infer { model, input } | Expr::Embed { model, input } => {
                 let a = self.temp()?;

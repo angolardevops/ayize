@@ -654,9 +654,9 @@ Para funções nativas da stdlib, são recolhidos num map e acessíveis via
 
 Ayize trata IA como um conceito de primeira classe da linguagem — assim como SQL
 tem `SELECT`/`INSERT`/`UPDATE` como construtos da linguagem (não chamadas de
-método), Ayize tem `train`, `finetune`, `infer` e `embed`.
+método), Ayize tem `train`, `infer` e `embed`.
 
-### `train` — treino de raiz
+### `train` — treinar um modelo
 
 ```ayize
 import gpt
@@ -691,20 +691,55 @@ fn main() {
 
 O bloco `{ ... }` é uma **configuração de treino** — não um mapa nem um struct
 literal, mas um construto dedicado da linguagem. O compilador/formatter produz a
-forma canónica com `ayize fmt`.
+forma canónica com `ayize fmt`. O treino parte dos pesos que o modelo já tem.
 
-### `finetune` — ajuste fino de modelos pré-treinados
+| Chave | O que é | Por omissão |
+|---|---|---|
+| `data` | os dados de treino | obrigatória |
+| `epochs` | voltas completas aos dados | uma de `epochs` e `steps`, e só uma |
+| `steps` | passos do optimizador | idem |
+| `lr` | taxa de aprendizagem, finita e > 0 | `0.01`; no classificador, `0.02` |
+| `from` | outro modelo, de onde copiar os pesos antes de treinar | os pesos actuais |
+| `method` | `gpt.full()` ou `gpt.lora(rank:, alpha:, dropout:, seed:)` | o que o modelo tem activo |
+| `val` | dados de validação, com a forma de `data`, medidos no fim | sem validação |
+| `seed` | semente do acaso do treino (o *dropout*) | `1234` |
 
-`finetune` é semanticamente distinto de `train`: pressupõe pesos pré-existentes
-e aplica métodos de adaptação (LoRA, instruction-tuning, etc.).
+O tipo do modelo e a forma do primeiro elemento de `data` decidem o treino:
+
+| Modelo | `data` | Treino | Passos por época |
+|---|---|---|---|
+| `Gpt`, `Llama` | lista de ids | próximo token | um por janela de `block_size + 1` tokens |
+| `Gpt`, `Llama` | pares `(prompt, resposta)`, em ids | instruções: só a resposta conta na loss | 1 |
+| `Classifier` | pares `(ids, rótulo)` | classificação | 1 |
+
+Uma lista de pares pode ser um `data.dataset` de `data.example(input:, label:)`. O método com nomes,
+`m.train(data: ..., epochs: ...)`, aceita as mesmas chaves.
+
+Uma configuração inválida é erro antes do primeiro passo, e o modelo fica como estava. O `ayize check`
+vê as chaves e os literais errados; com o tipo do modelo conhecido, vê também a forma dos dados escritos
+no bloco e o `from:` de outro tipo. O resto é o mesmo erro, em execução.
+
+#### Ajuste fino
+
+`from:` copia os pesos de um modelo com a mesma arquitectura, que não muda. `gpt.lora(...)` congela os
+pesos copiados e treina só os adaptadores:
 
 ```ayize
-let result = finetune model {
-    data:   ds,
+let r = train m {
+    from:   base,
+    method: gpt.lora(rank: 8, alpha: 16),
+    data:   pares,      // [(prompt_ids, resposta_ids), ...]
+    val:    pares_val,
     epochs: 3,
     lr:     2e-4
 }
 ```
+
+O LoRA existe no `Gpt` e no `Classifier` (onde a cabeça também treina), não no `Llama`. Não há ainda
+forma de fundir os adaptadores nos pesos base.
+
+`finetune m { ... }` é a grafia antiga do mesmo treino. Dá o aviso `W0030`, e `ayize fix` troca a
+palavra ([AEP-0053](aep/AEP-0053.md)).
 
 ### `infer` — inferência nativa
 
@@ -734,14 +769,17 @@ print(vec.shape())   // [16]  (dimensão do modelo)
 
 ### `TrainResult` — resultado tipado
 
-`train` e `finetune` devolvem um struct `TrainResult` com campos directamente
-acessíveis — sem indexar um mapa:
+`train` devolve um struct `TrainResult`, sempre com os mesmos campos. O que não se aplica é `nil`:
 
 ```ayize
 let r = train clf { data: ds, epochs: 100, lr: 0.01 }
-print(r.accuracy)    // Float  — exatidão final no dataset de treino
-print(r.loss)        // Float  — loss final
-print(r.epochs)      // Int    — épocas efectivamente corridas
+print(r.loss)          // float   média da última volta aos dados (também `final_loss`)
+print(r.first_loss)    // float   loss do primeiro passo
+print(r.steps)         // int     passos do optimizador
+print(r.epochs)        // int     voltas completas aos dados
+print(r.accuracy)      // ?float  exactidão nos dados de TREINO; só no classificador
+print(r.val_loss)      // ?float  com `val:`
+print(r.val_accuracy)  // ?float  com `val:`; só no classificador
 ```
 
 ### `data.dataset` e `data.example`

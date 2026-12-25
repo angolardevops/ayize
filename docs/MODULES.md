@@ -953,14 +953,17 @@ Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`
 |---|---|
 | `gpt.new(vocab, d, block_size, hidden, heads, seed: int) -> Result<Gpt>` | constrói um GPT |
 | `gpt.classifier(vocab, d, block_size, hidden, heads, num_classes, seed: int) -> Result<Classifier>` | modelo de classificação (base + cabeça linear) |
+| `gpt.lora(rank: int, alpha?: float, dropout?: float, seed?: int) -> LoRAConfig` | para o `method:` do `train`. `alpha` vale `rank` por omissão; `dropout` em `[0, 1)`, na entrada dos adaptadores, só em treino |
+| `gpt.full() -> FullConfig` | para o `method:` do `train`: treina todos os pesos |
 
 **`Gpt`**
 
 | Método | Descrição |
 |---|---|
-| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda). Um corpus maior do que `block_size + 1` tokens é partido em janelas, e cada passo treina na seguinte, em ciclo; `last` é a média da última volta ao corpus |
+| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda). Um corpus maior do que `block_size + 1` tokens é partido em janelas, e cada passo treina na seguinte, em ciclo; `last` é a média da última volta ao corpus. `lr <= 0` (ou não finito), `steps = 0` e menos de 2 ids são E0534 |
+| `g.train(data:, epochs: ou steps:, lr?:, from?:, method?:, val?:, seed?:) -> TrainResult` | o mesmo que `train g { ... }` ([LANGUAGE.md](LANGUAGE.md)); serve também o `Llama` (sem LoRA) e o `Classifier` |
 | `g.generate(prompt_ids: list[int], n_new: int, temperature: float, seed: int) -> Result<list[int]>` | gera tokens (prompt + novos) |
-| `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores) |
+| `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores). Com LoRA já activo, a mesma configuração mantém os adaptadores e outra é E0534 |
 | `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada. Cada exemplo tem de caber no contexto: `prompt + resposta <= block_size + 1` tokens; um que não cabe (ou com um id fora do vocabulário) é erro E0534, que diz qual é e quanto mede |
 | `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors* (load aceita F64/F32/F16/BF16 — modelos HF reais) |
 
