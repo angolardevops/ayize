@@ -60,7 +60,7 @@ fn list(j: Option<&Json>) -> &[Json] {
 #[test]
 fn mede_em_varios_processos_e_grava_o_json() {
     let d = Dir::new("json");
-    d.write("fn bench_soma() { let mut s = 0  for i in 0..100 { s += i } }");
+    d.write("fn bench_soma() { let mut s = 0  for i in 0..3 { s += i } }"); // curto: calibra várias iterações mesmo com carga
     let o = d.quick(&["--out", "r.json"]);
     assert!(o.status.success(), "{}{}", stdout(&o), stderr(&o));
     let text = stdout(&o);
