@@ -8689,6 +8689,10 @@ SyntaxError: missing `}` to close the block — check that every `{` has a match
 JEP (Java). <em>Standards Track</em> segue a regra <strong>spec-first</strong>: spec + implementação de
 referência + testes antes de passar a <code>Final</code>.</p>
 
+<p>O estado é o do documento, e não o do código: <code>Draft</code> quer dizer que o texto ainda não foi
+aceite, e <code>Accepted</code> que foi, mesmo que falte implementar uma parte. O que já funciona está no
+<a href="#roadmap">roadmap</a>.</p>
+
 <table>
   <tr><th>AEP</th><th>Título</th><th>Estado</th></tr>
   <tr id="aep-1"><td>1</td><td>O processo AEP e a governação</td><td>Active</td></tr>
@@ -8724,7 +8728,7 @@ referência + testes antes de passar a <code>Final</code>.</p>
   <tr id="aep-31"><td>31</td><td>Paralelismo de <code>spawn</code> (P &gt; 1)</td><td>Draft</td></tr>
   <tr id="aep-32"><td>32</td><td>Memória previsível</td><td>Draft</td></tr>
   <tr id="aep-33"><td>33</td><td>Observabilidade</td><td>Draft</td></tr>
-  <tr id="aep-34"><td>34</td><td>Toolchain nativa distribuível</td><td>Draft</td></tr>
+  <tr id="aep-34"><td>34</td><td>Toolchain distribuível e multiplataforma</td><td>Accepted</td></tr>
   <tr id="aep-35"><td>35</td><td>I/O de dados em escala</td><td>Draft</td></tr>
   <tr id="aep-36"><td>36</td><td>Shuffle do Frame distribuído</td><td>Draft</td></tr>
   <tr id="aep-37"><td>37</td><td>FFI para C</td><td>Accepted</td></tr>
@@ -8734,6 +8738,18 @@ referência + testes antes de passar a <code>Final</code>.</p>
   <tr id="aep-41"><td>41</td><td>O tipo <code>bytes</code>: buffers compactos com fatias sem cópia</td><td>Draft</td></tr>
   <tr id="aep-42"><td>42</td><td><code>task.guard</code>: conter um erro de execução sem perder a tarefa</td><td>Accepted</td></tr>
   <tr id="aep-43"><td>43</td><td>Tipagem estática com inferência e os tipos de Rust e Go</td><td>Accepted</td></tr>
+  <tr id="aep-44"><td>44</td><td>Roteiro: treino de LLMs e serviços <em>cloud native</em></td><td>Draft</td></tr>
+  <tr id="aep-45"><td>45</td><td><code>nn</code> completo: camadas, optimizadores, <em>schedules</em> e checkpoint de tensores</td><td>Draft</td></tr>
+  <tr id="aep-46"><td>46</td><td>O ciclo de treino escrito na linguagem</td><td>Draft</td></tr>
+  <tr id="aep-47"><td>47</td><td>Tensores do dia-a-dia: indexação, fatias, <code>einsum</code> e <code>no_grad</code></td><td>Draft</td></tr>
+  <tr id="aep-48"><td>48</td><td>Ergonomia da linguagem: formatação, <code>const</code>, fatias e parâmetros com omissão</td><td>Draft</td></tr>
+  <tr id="aep-49"><td>49</td><td>Stdlib de sistemas: datas e fusos, compressão, processos com pipes e <code>bigint</code></td><td>Draft</td></tr>
+  <tr id="aep-50"><td>50</td><td>Serviços HTTP: (de)serialização tipada de structs e <code>http.router</code></td><td>Draft</td></tr>
+  <tr id="aep-51"><td>51</td><td>Protocolos de rede: HTTP/2, protobuf, WebSocket, sockets Unix, DNS e mTLS</td><td>Draft</td></tr>
+  <tr id="aep-52"><td>52</td><td>Operação em cloud: logs JSON, OTLP, criptografia, credenciais e limites do contentor</td><td>Draft</td></tr>
+  <tr id="aep-53"><td>53</td><td>Ajuste fino no <code>train</code>, com <code>from:</code> e <code>method:</code></td><td>Accepted</td></tr>
+  <tr id="aep-67"><td>67</td><td>Correcções da toolchain: versões mínimas, <code>ayize test</code> sem <code>main()</code> e fim dos descritores <code>deploy</code>/<code>serve</code></td><td>Accepted</td></tr>
+  <tr id="aep-68"><td>68</td><td>Gerir um projecto: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces e <code>ayize ci</code></td><td>Accepted</td></tr>
 </table>
 </section>
 
@@ -8742,24 +8758,39 @@ referência + testes antes de passar a <code>Final</code>.</p>
 <h1>Roadmap</h1>
 <p class="lead">O que está feito e testado, e o que ainda é plano.</p>
 
-<p>Leitura honesta do estado actual — sem sobre-promessa. O <strong>algoritmo/subset</strong> está
-implementado e testado; o <em>runtime de produção</em> (binário nativo, kernels GPU de topo,
-transporte de rede) é o plano, especificado nos AEPs 19–25.</p>
+<p>A linguagem, o interpretador e a biblioteca existem e são testados. O compilador nativo, a GPU e o
+treino em várias máquinas também já funcionam, mas em parte: a segunda tabela diz o que falta a cada um.</p>
+
+<h2 id="roadmap-feito">O que está feito</h2>
 <table>
   <tr><th>Marco</th><th>O que traz</th><th>Estado</th></tr>
-  <tr><td><strong>v0.1</strong></td><td>Linguagem-núcleo (tipos, closures, structs, enums, Result/<code>?</code>, concorrência CSP), interpretador tree-walking, stdlib de IA (linalg, nn, autograd, gpt) validada por gradient-checking, JIT LLVM para o subset numérico, GPU CUDA + wgpu (matmul/attention fwd+bwd).</td><td>Feito</td></tr>
-  <tr><td><strong>v0.2</strong></td><td><strong>Modo Script</strong> (<code>fn main()</code> opcional), <strong>Argumentos nomeados</strong> (AEP-0026), <strong>Expressões AI-Native</strong> <code>train</code>/<code>finetune</code>/<code>infer</code>/<code>embed</code> com <code>TrainResult</code> tipado (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, cabeças de tarefa (classifier/generator/embedder).</td><td>Feito</td></tr>
+  <tr><td><strong>v0.1</strong></td><td>Linguagem-núcleo (tipos, closures, structs, enums, Result/<code>?</code>, concorrência CSP), interpretador, stdlib de IA (linalg, nn, autograd, gpt) validada por gradient-checking, JIT LLVM para o subset numérico, GPU CUDA + wgpu (matmul/attention fwd+bwd).</td><td>Feito</td></tr>
+  <tr><td><strong>v0.2</strong></td><td><strong>Modo Script</strong> (<code>fn main()</code> opcional), <strong>Argumentos nomeados</strong> (AEP-0026), <strong>Expressões AI-Native</strong> <code>train</code>/<code>infer</code>/<code>embed</code> com <code>TrainResult</code> tipado (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, cabeças de tarefa (classifier/generator/embedder).</td><td>Feito</td></tr>
   <tr><td><strong>v0.3</strong></td><td>Novos construtos AI declarativos: <code>struct</code>/<code>impl</code>/<code>model</code>/<code>graph</code>/<code>dataset</code>/<code>checkpoint</code>/<code>@annotations</code>; correcção crítica da arquitectura GPT (projecções Q/K/V separadas por bloco, <code>layers:</code> cria N blocos reais em vez de 1); <code>cross_entropy</code> com log-sum-exp numericamente estável; operador <code>@</code> diferenciável entre <code>Var</code> (autograd); dead keywords removidos (<code>extern</code>, <code>pipeline</code>, <code>with</code>, <code>is</code>); <code>data.parquet</code> com suporte Int32/Float32/Date; actualizações stdlib.</td><td>Feito</td></tr>
-  <tr><td><strong>v1.0</strong></td><td>Backend AOT nativo com cobertura total da stdlib (AEP-19/22/25), kernels GPU de produção — tiling auto-afinado, fusão, treino device-resident (AEP-20), transporte distribuído real MPI/NCCL multi-nó (AEP-21), Frame distribuído via Arrow IPC (AEP-23), generalidade n-d na GPU + precisão mista (AEP-24).</td><td>Em curso (AEPs 19–25 em Draft, entregas parciais já lançadas e testadas)</td></tr>
+</table>
+<p>O interpretador começou por percorrer a árvore do programa. Desde Dezembro de 2026, corre
+<a href="#f-execucao">bytecode</a>, e o motor antigo foi apagado.</p>
+
+<h2 id="roadmap-v1">A caminho da v1.0</h2>
+<table>
+  <tr><th>Área</th><th>Já funciona</th><th>Falta</th><th>AEPs</th></tr>
+  <tr><td><strong>Compilador nativo</strong></td><td><code>ayize build --native</code> gera um binário com o núcleo da linguagem e grande parte da biblioteca; <code>--jit</code> compila o que consegue e deixa o resto ao interpretador.</td><td>Números de tamanho fixo, operadores de bits, genéricos, <code>parallel.map</code> e <code>print</code> com vários argumentos. Hoje, <code>build --native</code> recusa estes programas com um erro.</td><td>19, 22, 25, 43</td></tr>
+  <tr><td><strong>Tipos estáticos</strong></td><td>Anotações compostas, números de tamanho fixo e assinaturas de toda a biblioteca.</td><td>Assinaturas obrigatórias, verificação do corpo das closures e listas de tamanho fixo.</td><td>43</td></tr>
+  <tr><td><strong>Tarefas</strong></td><td>Cada <code>spawn</code> é uma corrotina; <code>task.scope</code> e <code>task.guard</code>. <code>AYIZE_PROCS</code> liga vários núcleos.</td><td>Usar vários núcleos por omissão.</td><td>29, 30, 31, 42</td></tr>
+  <tr><td><strong>GPU</strong></td><td>Multiplicação de matrizes, atenção e o seu gradiente em wgpu e CUDA; <code>f16</code> e <code>bf16</code> em CUDA.</td><td>Blocos ajustados a cada GPU, <code>f16</code> em wgpu e máscara de padding na GPU.</td><td>20, 24</td></tr>
+  <tr><td><strong>Várias máquinas</strong></td><td>Operações colectivas por TCP, e por MPI num build com a feature <code>mpi</code>; <code>shuffle</code> e <code>gather</code> do Frame por TCP.</td><td>NCCL, para várias GPUs, e o Frame por MPI. Os testes usam vários processos na mesma máquina.</td><td>21, 23, 36</td></tr>
+  <tr><td><strong>Toolchain</strong></td><td>Builds nativos reprodutíveis sem instalar o LLVM, <code>ayize doctor</code>, versões mínimas, <code>--offline</code> e <code>--locked</code>.</td><td>Compilar para outras plataformas com <code>--target</code>, workspaces e <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
+  <tr><td><strong>Treino e serviços</strong></td><td>O ajuste fino no <code>train</code>.</td><td>As propostas dos AEPs 44 a 52, ainda em discussão.</td><td>44 a 53</td></tr>
 </table>
 <p>Cada item entregue tem PR + testes. A correção dos algoritmos de escala é o que os testes garantem
 (ex.: data-parallel ≡ full-batch; ZeRO-1 ≡ Adam de referência). Ver os AEPs para detalhe.</p>
 <p class="note"><strong>Desempenho e energia medidos, não estimados.</strong>
 <code>ayize bench train</code> treina um GPT de referência e devolve um JSON com tokens/s, MFU,
 pico de memória e <strong>joules por token</strong> (IOReport em macOS; RAPL e NVML em Linux; sem sensor,
-o campo é <code>null</code> com a razão). Linha de base actual, CPU <code>f64</code> num Apple
-M5 Pro: ~810 tokens/s e ~40–44 mJ/token para um GPT de 12 M parâmetros — o ponto de partida contra
-o qual as melhorias do núcleo numérico se vão medir (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
+o campo é <code>null</code> com a razão). A 20 de Dezembro de 2026, num Apple
+M5 Pro só com CPU <code>f64</code>, um GPT de 12 M parâmetros treinou a 808–814 tokens/s e gastou 40–44
+mJ/token, em três corridas. É o ponto de partida para medir as melhorias seguintes; a máquina, o commit e os
+dados estão em <a href="https://github.com/angolardevops/ayize/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>.</p>
 <p class="note"><strong>Comparações com Rust e Go reproduzíveis.</strong>
 <code>ayize bench compare</code> compila as referências Rust e Go a partir das fontes do repositório e
 corre-as ao lado da Ayize (CPU, concorrência e um servidor HTTP com <code>http.serve</code>):
