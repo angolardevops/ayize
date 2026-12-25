@@ -5,13 +5,10 @@
 //! OS-thread. Com green threads (AEP-0029, F2), várias tarefas partilham uma thread e
 //! uma tarefa pode retomar noutra: o estado tem de viajar COM a tarefa.
 //!
-//! Por isso [`TaskCtx`] junta esse estado, e [`take`]/[`install`] guardam-no e
-//! repõem-no. O escalonador já faz isso em cada espera pelo token (ver `sched::park`),
-//! ainda sobre OS-threads: é a mesma sequência que a F2 vai precisar. Sobre OS-threads,
-//! guardar e repor na mesma thread não muda nada. Mas, se alguém segurar um `borrow`
-//! deste estado ao atravessar uma passagem do token (o que a F2 tornaria num bug de
-//! memória partilhada), [`take`] deteta-o já: um `debug_assert!` nos testes e no
-//! conformance, e nunca um pânico em release.
+//! Por isso [`TaskCtx`] junta esse estado. Cada corrotina tem o seu, na stack dela ([`enter`]), e a thread
+//! só guarda um ponteiro para o da tarefa que está a correr: trocar de tarefa é trocar o ponteiro
+//! ([`leave`] e [`resume`]), por muito estado que haja. As tarefas do backend `threads` entram da mesma
+//! maneira, uma vez. Código fora de um programa usa o da própria thread.
 //!
 //! **Fica FORA daqui**, de propósito, o estado cujo escopo nunca contém uma passagem
 //! do token (só vive dentro de uma operação que não chama código Ayize). Estes ficam
@@ -98,13 +95,13 @@ pub(crate) struct TaskCtx {
     /// `None` até ao primeiro candidato, e numa `Box`, para uma tarefa parada não pagar
     /// o registo na sua stack.
     pub(crate) gc: RefCell<Option<Box<crate::gc::GcState>>>,
-    /// O último tique do perfil que a tarefa viu (`profile`). Não viaja no [`TaskState`]: quem
-    /// retoma recomeça a contar de agora (`profile::resume`).
+    /// O último tique do perfil que a tarefa viu (`profile`). Quem retoma recomeça a contar de agora
+    /// (`profile::resume`).
     pub(crate) profile_seen: Cell<u64>,
 }
 
 impl TaskCtx {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         TaskCtx {
             exec: RefCell::new(None),
             outside_token: Cell::new(false),
@@ -131,20 +128,34 @@ impl TaskCtx {
 }
 
 thread_local! {
-    static CURRENT: TaskCtx = const { TaskCtx::new() };
+    /// O estado da tarefa que corre nesta thread; nulo = o da própria thread, [`OWN`].
+    static CURRENT: Cell<*const TaskCtx> = const { Cell::new(std::ptr::null()) };
+    /// O estado de quem corre nesta thread fora de um programa.
+    static OWN: TaskCtx = const { TaskCtx::new() };
 }
 
-/// O endereço do `TaskCtx` desta thread, calculado de novo em cada chamada.
+/// O endereço do [`TaskCtx`] da tarefa corrente, calculado de novo em cada chamada.
 ///
 /// Com green threads (AEP-0029 F2), uma corrotina pode suspender-se numa OS-thread e ser
 /// retomada noutra. O LLVM trata o endereço de um thread-local como constante dentro de
 /// uma função, e podia reutilizar o que calculou antes de uma chamada que suspende: a
-/// tarefa escreveria depois no `TaskCtx` da thread antiga, que já é de outra tarefa. Por
+/// tarefa leria depois o `CURRENT` da thread antiga, que já é de outra tarefa. Por
 /// isso o endereço vem de uma função que não é inlined e que, por causa do `black_box`,
 /// o compilador não pode tratar como pura: cada acesso volta a perguntar à thread actual.
 #[inline(never)]
 fn current() -> *const TaskCtx {
-    CURRENT.with(|t| std::hint::black_box(t as *const TaskCtx))
+    let t = std::hint::black_box(CURRENT.get());
+    if t.is_null() {
+        OWN.with(|t| std::hint::black_box(t as *const TaskCtx))
+    } else {
+        t
+    }
+}
+
+/// Muda o estado corrente desta thread. Não inlinada, pela mesma razão de [`current`].
+#[inline(never)]
+fn set_current(t: *const TaskCtx) {
+    CURRENT.set(t);
 }
 
 /// Acesso ao estado da tarefa corrente.
@@ -153,9 +164,9 @@ fn current() -> *const TaskCtx {
 /// de uma operação de escalonador tira primeiro o que precisa (ver `conc::current_exec`).
 #[inline]
 pub(crate) fn with<R>(f: impl FnOnce(&TaskCtx) -> R) -> R {
-    // SAFETY: o thread-local vive enquanto a thread viver, e `f` corre já, nesta thread,
-    // sem se suspender (regra acima): a referência nunca é usada noutra thread nem depois
-    // de a thread terminar.
+    // SAFETY: o ponteiro é o `OWN` desta thread, que vive enquanto ela viver, ou o de um [`enter`],
+    // que o retira de `CURRENT` antes de o estado morrer e sempre que a corrotina se suspende. E `f` corre
+    // já, nesta thread, sem se suspender (regra acima): a referência não sobrevive a nada disso.
     f(unsafe { &*current() })
 }
 
@@ -163,14 +174,16 @@ pub(crate) fn with<R>(f: impl FnOnce(&TaskCtx) -> R) -> R {
 /// ler agora: quem chama é o alocador, que corre a meio de qualquer coisa (até de um `push` na
 /// própria pilha, ou do fim da thread) e não pode entrar em pânico.
 pub(crate) fn frames_if_readable() -> Vec<(String, u32)> {
-    CURRENT
-        .try_with(|t| {
-            let frames = t.frames.try_borrow().ok()?;
-            Some(frames.iter().map(|(n, l, _)| (n.to_string(), *l)).collect())
-        })
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    let read = |t: &TaskCtx| {
+        let frames = t.frames.try_borrow().ok()?;
+        Some(frames.iter().map(|(n, l, _)| (n.to_string(), *l)).collect())
+    };
+    let t = CURRENT.get();
+    if t.is_null() {
+        return OWN.try_with(read).ok().flatten().unwrap_or_default();
+    }
+    // SAFETY: como em [`with`].
+    read(unsafe { &*t }).unwrap_or_default()
 }
 
 /// O `Yielder` da corrotina corrente (`0` se a tarefa não for uma corrotina).
@@ -183,134 +196,39 @@ pub(crate) fn set_yielder(y: usize) {
     with(|t| t.yielder.set(y));
 }
 
-/// O estado de uma tarefa parada, fora da thread: o que [`take`] devolve e
-/// [`install`] repõe. `!Send` (tem `Rc`): na F2, mover isto entre threads é o `unsafe`
-/// que a AEP-0029 isola em `green.rs`.
-#[derive(Default)]
-pub struct TaskState {
-    exec: Option<Rc<ExecCtx>>,
-    outside_token: bool,
-    yield_ticks: u32,
-    call_depth: usize,
-    max_call_depth: usize,
-    frames: Vec<Frame>,
-    str_index: Option<StrIndex>,
-    lets: FixedMap<usize, LetEntry>,
-    lambdas: FixedMap<usize, LambdaEntry>,
-    types: FixedMap<String, Option<Rc<TypeInfo>>>,
-    lazy_types: Vec<LazyTypes>,
-    module: Vec<String>,
-    test_path: Vec<String>,
-    yielder: usize,
-    debug_frames: Vec<crate::debug::LocalFrame>,
-    debug_loading_file: Option<Rc<str>>,
-    debug_body_file: FixedMap<usize, Rc<str>>,
-    debug_in_eval: bool,
-    gc: Option<Box<crate::gc::GcState>>,
-    /// Campos que não foi possível trocar, porque alguém segurava um `borrow`. Ficaram
-    /// na thread: [`install`] não os toca. Ver [`take`].
-    held: Vec<&'static str>,
-}
-
-impl TaskState {
-    /// Os campos que [`take`] teve de deixar na thread (vazio = troca completa).
-    pub fn held(&self) -> &[&'static str] {
-        &self.held
+/// Corre `f`, o corpo de uma tarefa, com `t` como estado dela. No fim volta o que lá estava.
+pub(crate) fn enter<R>(t: &TaskCtx, f: impl FnOnce() -> R) -> R {
+    /// Também num pânico, e quando uma corrotina suspensa é largada: `t` vai morrer.
+    struct Leave(*const TaskCtx);
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            set_current(self.0);
+        }
     }
+    let _leave = Leave(CURRENT.get());
+    set_current(t);
+    f()
 }
 
-/// Troca o conteúdo de `cell` com `slot`. Se `cell` estiver emprestado, não troca e
-/// regista `name` em `held` (nunca entra em pânico).
-fn swap_cell<T>(cell: &RefCell<T>, slot: &mut T, name: &'static str, held: &mut Vec<&'static str>) {
-    match cell.try_borrow_mut() {
-        Ok(mut cur) => std::mem::swap(&mut *cur, slot),
-        Err(_) => held.push(name),
-    }
+/// [`enter`] com o estado que já é o corrente: a `main` do backend `threads` continua com o de quem a
+/// chama. PORQUÊ, se não muda nada: com o ponteiro posto, [`current`] não tem de ir ao [`OWN`], que
+/// custava 4 % em código só com chamadas.
+pub(crate) fn enter_here<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: é o estado corrente desta thread, que não muda de dono nem morre enquanto `f` corre nela.
+    enter(unsafe { &*current() }, f)
 }
 
-/// Troca o estado da thread com `s`, campo a campo. Com `restoring`, só troca os
-/// campos que `s` trouxe (os que ficaram retidos em `take` nunca saíram da thread).
-fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
-    let held = std::mem::take(&mut s.held);
-    let skip = |name: &str| restoring && held.contains(&name);
-    let mut now_held = Vec::new();
-    macro_rules! refcell {
-        ($field:ident) => {
-            if !skip(stringify!($field)) {
-                swap_cell(&t.$field, &mut s.$field, stringify!($field), &mut now_held);
-            }
-        };
-    }
-    refcell!(exec);
-    refcell!(frames);
-    refcell!(str_index);
-    refcell!(lets);
-    refcell!(lambdas);
-    refcell!(types);
-    refcell!(lazy_types);
-    refcell!(module);
-    refcell!(test_path);
-    refcell!(debug_frames);
-    refcell!(debug_loading_file);
-    refcell!(debug_body_file);
-    refcell!(gc);
-    s.debug_in_eval = t.debug_in_eval.replace(s.debug_in_eval);
-    s.outside_token = t.outside_token.replace(s.outside_token);
-    s.yield_ticks = t.yield_ticks.replace(s.yield_ticks);
-    s.call_depth = t.call_depth.replace(s.call_depth);
-    s.max_call_depth = t.max_call_depth.replace(s.max_call_depth);
-    s.yielder = t.yielder.replace(s.yielder);
-    s.held = if restoring {
-        now_held
-    } else {
-        held.into_iter().chain(now_held).collect()
-    };
+/// Esta thread deixa de ter uma corrotina a correr: chama-se antes de ela se suspender. Devolve o estado
+/// dela, para [`resume`].
+pub(crate) fn leave() -> *const TaskCtx {
+    let t = CURRENT.get();
+    set_current(std::ptr::null());
+    t
 }
 
-/// Retira o estado da tarefa corrente da thread (a thread fica com o estado de uma
-/// tarefa nova) e devolve-o.
-///
-/// Um campo emprestado nesse momento fica na thread e é listado em
-/// [`TaskState::held`]. Sobre OS-threads isso é inofensivo (a tarefa volta à mesma
-/// thread), mas na F2 seria estado partilhado entre tarefas: os testes de debug
-/// falham já com `debug_assert!`.
-#[inline(never)] // inlinado, trazia cópias do estado para o frame de quem suspende
-pub fn take() -> TaskState {
-    let mut s = TaskState::default();
-    with(|t| swap_all(t, &mut s, false));
-    debug_assert!(
-        s.held.is_empty(),
-        "task_ctx::take: borrowed across a token hand-off: {:?} (AEP-0029 F1: no TaskCtx borrow may span a switch)",
-        s.held
-    );
-    s
-}
-
-/// Como [`take`], mas para um `TaskState` que o chamador já tem (vazio), trocado no
-/// lugar: quem suspende guarda um só `TaskState` no seu frame, sem cópias do retorno
-/// (ver `Scheduler::park_green`).
-#[inline(never)]
-pub(crate) fn take_into(s: &mut TaskState) {
-    with(|t| swap_all(t, s, false));
-    debug_assert!(
-        s.held.is_empty(),
-        "task_ctx::take: borrowed across a token hand-off: {:?} (AEP-0029 F1: no TaskCtx borrow may span a switch)",
-        s.held
-    );
-}
-
-/// Como [`install`], no lugar: depois disto `s` tem o estado que a thread tinha.
-#[inline(never)]
-pub(crate) fn install_from(s: &mut TaskState) {
-    with(|t| swap_all(t, s, true));
-}
-
-/// Repõe na thread o estado `s` de uma tarefa (o de [`take`]). Devolve o estado que a
-/// thread tinha, que é descartado por quem não precisar dele.
-#[inline(never)]
-pub fn install(mut s: TaskState) -> TaskState {
-    with(|t| swap_all(t, &mut s, true));
-    s
+/// A corrotina de quem é `t` (o que [`leave`] lhe devolveu) voltou a correr, talvez noutra thread.
+pub(crate) fn resume(t: *const TaskCtx) {
+    set_current(t);
 }
 
 /// Os `thread_local!` do workspace que ficam FORA do [`TaskCtx`], cada um com a razão
@@ -321,7 +239,12 @@ pub const THREAD_LOCAL_ALLOWLIST: &[(&str, &str, &str)] = &[
     (
         "ayize-interp/src/task_ctx.rs",
         "CURRENT",
-        "o próprio TaskCtx da thread",
+        "o ponteiro para o TaskCtx da tarefa que corre: muda em cada troca",
+    ),
+    (
+        "ayize-interp/src/task_ctx.rs",
+        "OWN",
+        "o TaskCtx da própria thread, de quem corre fora de um programa",
     ),
     (
         "ayize-interp/src/num.rs",
@@ -484,65 +407,39 @@ mod tests {
         let xs = crate::value::Value::list(Vec::new());
         crate::gc::note_container(&xs);
         assert_eq!(crate::gc::stats().candidates, antes + 1);
-        let a = take();
-        assert_eq!(crate::gc::stats().candidates, 0, "a outra tarefa começa sem candidatos");
-        install(a);
+        enter(&TaskCtx::new(), || assert_eq!(crate::gc::stats().candidates, 0, "a outra tarefa começa sem candidatos"));
         assert_eq!(crate::gc::stats().candidates, antes + 1);
     }
 
-    /// `take` deixa a thread com o estado de uma tarefa nova e `install` repõe tudo,
-    /// campo a campo, por cima de outro estado.
+    /// Cada corrotina tem o seu estado: o da thread, e o de outra, não se vêem, e o dela volta com ela,
+    /// mesmo noutra thread.
     #[test]
-    fn take_e_install_trocam_todo_o_estado() {
-        with(|t| {
-            t.outside_token.set(true);
-            t.yield_ticks.set(7);
-            t.call_depth.set(3);
-            t.frames.borrow_mut().push((Rc::from("f"), 12, 4..9));
-            t.module.borrow_mut().push("lib".into());
+    fn o_estado_e_de_cada_tarefa() {
+        with(|t| t.call_depth.set(3));
+        let (a, b) = (TaskCtx::new(), TaskCtx::new());
+        enter(&a, || {
+            with(|t| {
+                assert_eq!(t.call_depth.get(), 0);
+                t.call_depth.set(99);
+                t.frames.borrow_mut().push((Rc::from("g"), 1, 0..1));
+            });
+            assert_eq!(frames_if_readable(), [("g".to_string(), 1)]);
+            let suspended = leave();
+            with(|t| assert_eq!(t.call_depth.get(), 3, "suspensa, a thread volta ao estado dela"));
+            enter(&b, || with(|t| assert!(t.call_depth.get() == 0 && t.frames.borrow().is_empty())));
+            resume(suspended);
+            with(|t| assert_eq!((t.call_depth.get(), t.frames.borrow().len()), (99, 1)));
         });
-        let a = take();
-        assert!(a.held().is_empty());
-        with(|t| {
-            assert!(!t.outside_token.get());
-            assert_eq!(t.yield_ticks.get(), 0);
-            assert_eq!(t.call_depth.get(), 0);
-            assert!(t.frames.borrow().is_empty());
-            assert!(t.module.borrow().is_empty());
-            // estado de outra tarefa, a correr nesta thread
-            t.call_depth.set(99);
-            t.frames.borrow_mut().push((Rc::from("g"), 1, 0..1));
-        });
-        let b = install(a);
-        assert_eq!(b.call_depth, 99);
-        assert_eq!(b.frames.len(), 1);
-        with(|t| {
-            assert!(t.outside_token.get());
-            assert_eq!(t.yield_ticks.get(), 7);
-            assert_eq!(t.call_depth.get(), 3);
-            assert_eq!(&*t.frames.borrow()[0].0, "f");
-            assert_eq!(t.module.borrow().as_slice(), ["lib".to_string()]);
-        });
-        // limpa a thread do teste
-        drop(take());
+        with(|t| assert_eq!(t.call_depth.replace(0), 3));
     }
 
-    /// Um `borrow` vivo durante a troca não pode entrar em pânico em release: o campo
-    /// fica na thread, é listado, e `install` não o sobrescreve.
+    /// Um pânico na corrotina não pode deixar a thread a apontar para um estado que já morreu.
     #[test]
-    fn campo_emprestado_fica_na_thread_sem_panico() {
-        with(|t| t.module.borrow_mut().push("m".into()));
-        let mut s = TaskState::default();
-        with(|t| {
-            let _b = t.module.borrow();
-            swap_all(t, &mut s, false);
+    fn um_panico_nao_deixa_o_estado_na_thread() {
+        let r = std::panic::catch_unwind(|| {
+            let t = TaskCtx::new();
+            enter(&t, || std::panic::resume_unwind(Box::new(())))
         });
-        assert_eq!(s.held(), ["module"]);
-        with(|t| assert_eq!(t.module.borrow().as_slice(), ["m".to_string()]));
-        with(|t| t.module.borrow_mut().push("n".into()));
-        let _prev = install(s);
-        // `module` nunca saiu da thread: install não o tocou
-        with(|t| assert_eq!(t.module.borrow().len(), 2));
-        drop(take());
+        assert!(r.is_err() && CURRENT.get().is_null());
     }
 }
