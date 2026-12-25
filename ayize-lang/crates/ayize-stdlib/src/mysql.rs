@@ -161,12 +161,20 @@ mod coltype {
 // nunca produz `Cell::Bool` (não tem tipo booleano nativo) — usa Int 0/1.
 
 /// O resultado de uma query: colunas + linhas + linhas afetadas + último id inserido.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct QueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
     pub affected: i64,
-    pub last_insert_id: i64,
+    /// O id gerado, `Int(0)` se não houve. O protocolo envia-o sem sinal: acima de i64::MAX
+    /// é texto, como na leitura de uma coluna `BIGINT UNSIGNED` (ver `unsigned_cell`).
+    pub last_insert_id: Cell,
+}
+
+impl Default for QueryResult {
+    fn default() -> Self {
+        QueryResult { columns: Vec::new(), rows: Vec::new(), affected: 0, last_insert_id: Cell::Int(0) }
+    }
 }
 
 /// Opções de formatação do `LOAD DATA LOCAL INFILE` (bulk load).
@@ -775,8 +783,8 @@ impl Conn {
             // OK (a contagem de colunas de um SELECT nunca é 0); o `0xfe` curto é o
             // EOF/OK (resultado vazio / DEPRECATE_EOF). NÃO usar `len < 9` para o 0x00:
             // um OK com last_insert_id/affected ≥ 251 ocupa ≥ 9 bytes.
-            Some(0x00) => Ok(self.parse_ok(&first)),
-            Some(0xfe) if first.len() < 9 => Ok(self.parse_ok(&first)),
+            Some(0x00) => Ok(parse_ok(&first)),
+            Some(0xfe) if first.len() < 9 => Ok(parse_ok(&first)),
             Some(0xff) => Err(parse_err_packet(&first[1..])),
             Some(0xfb) => Err(proto("LOCAL INFILE not supported")),
             _ => {
@@ -831,26 +839,15 @@ impl Conn {
         }
     }
 
-    /// Analisa um pacote `OK` (afetadas + last_insert_id). O `header` (0x00/0xfe) é o
-    /// 1.º byte e já foi classificado pelo chamador.
-    fn parse_ok(&self, payload: &[u8]) -> QueryResult {
-        let mut res = QueryResult::default();
-        let mut r = Reader::new(payload);
-        let _ = r.u8(); // header
-        res.affected = r.lenenc_int().ok().flatten().unwrap_or(0) as i64;
-        res.last_insert_id = r.lenenc_int().ok().flatten().unwrap_or(0) as i64;
-        res
-    }
-
     /// Metadados de um pacote terminador de result-set. Com `CLIENT_DEPRECATE_EOF` o
     /// terminador é um OK packet (traz `affected`/`last_insert_id`); sem ele é um EOF
     /// clássico (só `warnings`+`status`), que não tem essa informação → `(0, 0)`.
-    fn terminator_meta(&self, payload: &[u8]) -> (i64, i64) {
+    fn terminator_meta(&self, payload: &[u8]) -> (i64, Cell) {
         if self.capabilities & CLIENT_DEPRECATE_EOF != 0 {
-            let ok = self.parse_ok(payload);
+            let ok = parse_ok(payload);
             (ok.affected, ok.last_insert_id)
         } else {
-            (0, 0)
+            (0, Cell::Int(0))
         }
     }
 
@@ -963,8 +960,8 @@ impl Conn {
         // 5) OK final (linhas afetadas).
         let (_s, ok) = self.read_packet()?;
         match ok.first().copied() {
-            Some(0x00) => Ok(self.parse_ok(&ok).affected),
-            Some(0xfe) if ok.len() < 9 => Ok(self.parse_ok(&ok).affected),
+            Some(0x00) => Ok(parse_ok(&ok).affected),
+            Some(0xfe) if ok.len() < 9 => Ok(parse_ok(&ok).affected),
             Some(0xff) => Err(parse_err_packet(&ok[1..])),
             other => Err(proto(&format!("unexpected LOAD DATA result header {other:?}"))),
         }
@@ -1049,8 +1046,8 @@ impl Conn {
         // Resposta: OK (DML) ou result set binário.
         let (_s, first) = self.read_packet()?;
         match first.first().copied() {
-            Some(0x00) => Ok(self.parse_ok(&first)),
-            Some(0xfe) if first.len() < 9 => Ok(self.parse_ok(&first)),
+            Some(0x00) => Ok(parse_ok(&first)),
+            Some(0xfe) if first.len() < 9 => Ok(parse_ok(&first)),
             Some(0xff) => Err(parse_err_packet(&first[1..])),
             _ => {
                 let mut r = Reader::new(&first);
@@ -1386,6 +1383,17 @@ fn decode_binary_row(payload: &[u8], cols: &[ColumnDef]) -> io::Result<Vec<Cell>
         }
     }
     Ok(row)
+}
+
+/// Analisa um pacote `OK` (afetadas + last_insert_id). O `header` (0x00/0xfe) é o
+/// 1.º byte e já foi classificado pelo chamador.
+fn parse_ok(payload: &[u8]) -> QueryResult {
+    let mut res = QueryResult::default();
+    let mut r = Reader::new(payload);
+    let _ = r.u8(); // header
+    res.affected = r.lenenc_int().ok().flatten().unwrap_or(0) as i64;
+    res.last_insert_id = unsigned_cell(r.lenenc_int().ok().flatten().unwrap_or(0));
+    res
 }
 
 fn parse_column_def(payload: &[u8]) -> io::Result<ColumnDef> {
@@ -1871,6 +1879,25 @@ mod tests {
         }
     }
 
+    /// O id gerado vem sem sinal no pacote OK; acima de i64::MAX, `insert` dava um negativo.
+    #[test]
+    fn last_insert_id_nao_troca_o_sinal() {
+        for (id, esperado) in [
+            (0, Cell::Int(0)),
+            (42, Cell::Int(42)),
+            (i64::MAX as u64, Cell::Int(i64::MAX)),
+            (9_223_372_036_854_775_900, Cell::Text("9223372036854775900".into())),
+        ] {
+            let mut b = Buf::default();
+            b.u8(0); // header OK
+            b.lenenc_int(1); // afetadas
+            b.lenenc_int(id);
+            b.zeros(4); // status + warnings
+            let res = parse_ok(&b.b);
+            assert_eq!((res.affected, res.last_insert_id), (1, esperado));
+        }
+    }
+
     /// O mesmo contra um MySQL/MariaDB real: `query`, `query_params` e `query_cursor` dão as
     /// mesmas células. Só corre se `AYIZE_MY_HOST` estiver definida.
     #[test]
@@ -1905,6 +1932,21 @@ mod tests {
         let binario = conn.query_params(sql, &params).expect("query_params");
         let cursor = conn.query_cursor(sql, &params, 1).expect("query_cursor");
         conn.query("DROP TABLE ayize_unsigned_test").expect("drop");
+
+        // o id que o INSERT devolve é o que se lê na tabela, também acima de i64::MAX.
+        conn.query("DROP TABLE IF EXISTS ayize_autoinc_test").expect("drop");
+        conn.query(
+            "CREATE TABLE ayize_autoinc_test (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, v INT) \
+             AUTO_INCREMENT = 9223372036854775807",
+        )
+        .expect("create");
+        let ids: Vec<Cell> = (0..2)
+            .map(|_| conn.query("INSERT INTO ayize_autoinc_test (v) VALUES (1)").expect("insert").last_insert_id)
+            .collect();
+        let lidos = conn.query("SELECT id FROM ayize_autoinc_test ORDER BY id").expect("ids");
+        conn.query("DROP TABLE ayize_autoinc_test").expect("drop");
+        assert_eq!(ids, [Cell::Int(i64::MAX), Cell::Text("9223372036854775808".into())]);
+        assert_eq!(lidos.rows.concat(), ids);
         conn.close();
 
         assert_eq!(

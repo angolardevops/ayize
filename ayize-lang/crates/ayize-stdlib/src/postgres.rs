@@ -126,6 +126,10 @@ pub struct QueryResult {
     pub rows: Vec<Vec<Cell>>,
     pub command_tag: String,
     pub affected: i64,
+    /// Quantos statements de um *simple query* devolveram linhas. Com mais de um, `rows`
+    /// mistura-os e `columns` só descreve o último: quem lê linhas tem de o recusar.
+    /// Só o *simple query* o conta; nos outros caminhos há um statement por resultado.
+    pub result_sets: usize,
 }
 
 /// Uma ligação PostgreSQL ativa. A I/O passa por `&TcpStream` (que implementa
@@ -1152,6 +1156,7 @@ impl Conn {
                     // RowDescription (caminho texto / simple query).
                     let mut r = Reader::new(&body);
                     let n = r.i16()? as usize;
+                    res.result_sets += 1;
                     res.columns.clear();
                     col_oids.clear();
                     is_binary.clear();
@@ -2963,6 +2968,15 @@ mod tests {
         assert_eq!(res.rows[0][2], Cell::Bool(true));
         assert_eq!(res.rows[0][3], Cell::Null);
         assert_eq!(res.rows[0][4], Cell::Text("hi".into()));
+
+        // vários statements com linhas: contam-se, mesmo quando um deles não traz nenhuma.
+        for (sql, esperado) in [
+            ("SELECT 1 AS a; SELECT 2 AS b", 2),
+            ("SELECT 1 AS a WHERE false; SELECT 2 AS b", 2),
+            ("SET search_path = public; SELECT 2 AS b", 1),
+        ] {
+            assert_eq!(conn.simple_query(sql).expect("multi").result_sets, esperado, "{sql}");
+        }
 
         // query parametrizada (extended protocol)
         let r2 = conn

@@ -4665,7 +4665,10 @@ fn main() {
 }</code></pre>
 <p>No MySQL/MariaDB, os inteiros <code>UNSIGNED</code> leem-se sem sinal, com e sem parâmetros. Um
 <code>BIGINT UNSIGNED</code> acima de <code>9223372036854775807</code> não cabe num <code>int</code> e vem
-como <code>string</code> com todos os dígitos.</p>
+como <code>string</code> com todos os dígitos; o id que <code>insert</code> devolve segue a mesma regra.</p>
+<p>No PostgreSQL, um só <code>query</code> ou <code>rows</code> sem parâmetros aceita vários statements, mas
+só um pode devolver um resultado. <code>SELECT …; SELECT …</code> é <code>Err</code> (<code>E0534</code>), e o
+servidor já os correu: faz uma chamada por cada, ou usa <code>pipeline</code>.</p>
 </section>
 
 <section class="page" id="bytes">

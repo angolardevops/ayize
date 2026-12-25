@@ -6328,6 +6328,21 @@ pub(super) fn pipeline_results_to_value(results: &[ayize_stdlib::postgres::Query
     )
 }
 
+/// Num SQL com vários statements (`SELECT …; SELECT …`), só um pode devolver linhas: juntas,
+/// ficavam todas com os nomes de coluna do último. `SET …; SELECT …` tem um só resultado e
+/// passa; `exec` não lê linhas e aceita qualquer script.
+pub(super) fn check_single_result(res: &ayize_stdlib::postgres::QueryResult) -> Result<(), String> {
+    if res.result_sets <= 1 {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: {} statements in this SQL return a result, and only one can be read; send each in its own \
+         call, or use `pipeline` (the server did run all the statements)",
+        Code::E0534.as_str(),
+        res.result_sets
+    ))
+}
+
 pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
     let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
     // Executa `sql` com `params` (extended query) ou sem (simple query).
@@ -6347,7 +6362,7 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
             let sql = arg_str(args, 0, "query")?;
             pg_params_arg(args)?; // valida os params cedo (erro claro)
             Ok(match run(&sql) {
-                Ok(res) => result_v(sql_result_maps(&res.columns, &res.rows)),
+                Ok(res) => result_v(check_single_result(&res).and_then(|()| sql_result_maps(&res.columns, &res.rows))),
                 Err(e) => io_err(e),
             })
         }
@@ -6356,7 +6371,7 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
             let sql = arg_str(args, 0, "rows")?;
             pg_params_arg(args)?;
             Ok(match run(&sql) {
-                Ok(res) => ok(sql_result_rows(&res.rows)),
+                Ok(res) => result_v(check_single_result(&res).map(|()| sql_result_rows(&res.rows))),
                 Err(e) => io_err(e),
             })
         }
@@ -6693,11 +6708,12 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
                 Err(e) => io_err(e),
             })
         }
-        // .insert(sql [, params]) → último AUTO_INCREMENT (após INSERT).
+        // .insert(sql [, params]) → último AUTO_INCREMENT (após INSERT); string se não couber
+        // num `int`, como na leitura da coluna.
         "insert" => {
             let sql = arg_str(args, 0, "insert")?;
             Ok(match run(&sql) {
-                Ok(res) => ok(Value::Int(res.last_insert_id)),
+                Ok(res) => ok(sql_cell_to_value(&res.last_insert_id)),
                 Err(e) => io_err(e),
             })
         }
@@ -9171,6 +9187,7 @@ mod sql_duplicate_columns_tests {
             rows: vec![linha],
             affected: 1,
             command_tag: "SELECT 1".into(),
+            result_sets: 1,
         };
         let v = pipeline_results_to_value(&[
             res(&["id", "id"], vec![Cell::Int(1), Cell::Int(2)]),
@@ -9180,6 +9197,15 @@ mod sql_duplicate_columns_tests {
         assert!(s.starts_with("[{ok: false, command_tag: ERROR: E0534"), "veio: {s}");
         assert!(s.contains("the server did run this statement: SELECT 1), affected: 1, rows: []}"), "veio: {s}");
         assert!(s.ends_with("{ok: true, command_tag: SELECT 1, affected: 1, rows: [{x: 3}]}]"), "veio: {s}");
+    }
+
+    #[test]
+    fn varios_resultados_num_so_sql_sao_err() {
+        let com = |result_sets| QueryResult { result_sets, ..Default::default() };
+        assert!(check_single_result(&com(0)).is_ok()); // INSERT, ou query com parâmetros
+        assert!(check_single_result(&com(1)).is_ok());
+        let e = check_single_result(&com(2)).unwrap_err();
+        assert!(e.starts_with("E0534: 2 statements") && e.contains("`pipeline`"), "veio: {e}");
     }
 
     /// Corre `corpo` com `db` ligado e devolve o que `main` devolve.
@@ -9244,6 +9270,18 @@ mod sql_duplicate_columns_tests {
             assert!(s.starts_with("Err(E0534") && s.contains("`AS`"), "{q}: {s}");
         }
         assert_eq!(corre(&ligar, r#"db.rows("SELECT 1 AS id, 2 AS id")"#), "Ok([[1, 2]])");
+        // vários SELECT num só SQL: antes, as linhas vinham todas com os nomes do último.
+        for q in [
+            r#"db.query("SELECT 1 AS a; SELECT 2 AS b")"#,
+            r#"db.rows("SELECT 1 AS a; SELECT 2 AS b")"#,
+            r#"db.query("SELECT 1 AS id, 2 AS id; SELECT 3 AS x")"#,
+            r#"db.query("SELECT 1 AS a WHERE false; SELECT 2 AS b")"#,
+        ] {
+            let s = corre(&ligar, q);
+            assert!(s.starts_with("Err(E0534: 2 statements") && s.contains("`pipeline`"), "{q}: {s}");
+        }
+        assert_eq!(corre(&ligar, r#"db.query("SET search_path = public; SELECT 2 AS b")"#), "Ok([{b: 2}])");
+        assert_eq!(corre(&ligar, r#"db.exec("SELECT 1; SELECT 2; CREATE TEMP TABLE z (a int); INSERT INTO z VALUES (1), (2)")"#), "Ok(2)");
         let s = corre(&ligar, r#"db.pipeline(["SELECT 1 AS id, 2 AS id", "SELECT 3 AS x"])"#);
         assert!(s.starts_with("Ok([{ok: false, command_tag: ERROR: E0534"), "veio: {s}");
         assert!(s.ends_with("{ok: true, command_tag: SELECT 1, affected: 1, rows: [{x: 3}]}])"), "veio: {s}");

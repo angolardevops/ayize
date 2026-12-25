@@ -249,6 +249,11 @@ Vale para `query` nos três clientes, `sql.sqlite_query`, `query_cursor` (MySQL)
 (Postgres). `id` e `ID` são chaves diferentes e não dão erro. O `Err` só aparece depois de o
 servidor correr o SQL: um `INSERT … RETURNING` com colunas repetidas já escreveu.
 
+**Vários statements num só SQL** — no Postgres, `query(sql)` e `rows(sql)` sem `params` aceitam
+vários statements, mas só um pode devolver um resultado (`SET …; SELECT …`). Com dois ou mais
+(`SELECT …; SELECT …`) é `Err` (`E0534`), depois de o servidor os ter corrido: faz uma chamada por
+cada, ou usa `pipeline`. `exec` aceita qualquer script.
+
 **Parâmetros (`?`) no SQLite** — `query`/`rows`/`exec` (e as free fns `sqlite_query`/
 `sqlite_exec`) aceitam uma lista `params` opcional. Cada `?` é ligado **ao nível do token**
 ao valor correspondente (tipado: int/float/string/bool/`nil`/blob como lista de bytes) — o
@@ -359,7 +364,7 @@ processo)** em `stderr`, em inglês, a nomear o risco e a correção
 
 **`MyConn`** (MySQL/MariaDB) — `query(sql [, params]) -> Result<list[map]>`,
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
-afetadas), `insert(sql [, params]) -> Result<int>` (último AUTO_INCREMENT),
+afetadas), `insert(sql [, params]) -> Result<int>` (último AUTO_INCREMENT; `string` se não couber num `int`),
 `query_cursor(sql, params, batch) -> Result<list[map]>` (mesma forma que `query`, mas usa um
 **cursor server-side read-only**: `COM_STMT_EXECUTE` com `CURSOR_TYPE_READ_ONLY` + lotes de
 `batch` linhas via `COM_STMT_FETCH`, parando no `SERVER_STATUS_LAST_ROW_SENT` — baixa o pico
@@ -373,6 +378,8 @@ sem deps. Tipos: int/float/`nil`/texto; BLOB/VARBINARY → lista de bytes; decim
 como texto fiel. Os inteiros `UNSIGNED` leem-se sem sinal, com e sem `params`. Um `BIGINT
 UNSIGNED` acima de `9223372036854775807` não cabe num `int` e vem como **string** com todos os
 dígitos (`"18446744073709551615"`), igual em `query`, `rows` e `query_cursor`.
+O id que `insert` devolve segue a mesma regra. O protocolo envia-o sempre sem sinal, por isso um
+id **negativo** escrito à mão numa coluna `AUTO_INCREMENT` volta como esse número sem sinal.
 **`load_data(table, rows [, opts])`** — *bulk load* que faz *stream* das linhas para o
 servidor via `LOAD DATA LOCAL INFILE`, **muito** mais rápido do que N `INSERT`s (validado:
 50 000 linhas em ~157 ms vs ~2.4 s para 5 000 `INSERT`s linha-a-linha — ~160× por linha).
