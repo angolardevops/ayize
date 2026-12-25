@@ -3568,7 +3568,7 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>named args; aceita Dataset ou list</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code>. Em <code>finetune</code> e <code>train</code>, cada exemplo tem <code>1..=block_size</code> ids no vocabulário e um rótulo em <code>0..num_classes</code>; senão, <code>E0534</code></td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>classe predita</td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Exemplo — transformer multi-camada (v0.3)</h3>

@@ -1,0 +1,16 @@
+// Um exemplo do finetune do classificador tem de caber no contexto do modelo
+// (1..=block_size ids), com ids no vocabulário e o rótulo em 0..num_classes.
+// Antes, qualquer um destes dava E0500 («erro interno»); agora é E0534, tanto
+// em `finetune` como em `train`.
+import gpt
+import task
+
+fn main() {
+    let c = gpt.classifier(16, 16, 4, 32, 2, 2, 1)
+    let ok = ([1, 2], 0)
+    print(task.guard(fn() => c.finetune([ok, ([1, 2, 3, 4, 5], 1)], 2, 0.01)))
+    print(task.guard(fn() => c.finetune([ok, ([1, 99], 1)], 2, 0.01)))
+    print(task.guard(fn() => c.train(data: [ok, ([1, 2], 7)], epochs: 2, lr: 0.01)))
+    let r = c.finetune([ok, ([1, 2, 3, 4], 1)], 2, 0.01)
+    print(r["first"] > 0.0)
+}

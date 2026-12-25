@@ -7489,7 +7489,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
             let examples = classifier_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune expects examples"))?)?;
             let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "finetune")?;
-            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
+            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr)?;
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
                 ("first".to_string(), Value::Float(first)),
                 ("last".to_string(), Value::Float(last)),
@@ -7506,7 +7506,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
             let examples = classifier_examples_any(data_val)?;
             let steps = kw_int(&kw, "epochs", pos, 1, "classifier.train")?;
             let lr = kw_float(&kw, "lr", pos, 2, Some(0.02), "classifier.train")?;
-            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
+            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr)?;
             Ok(make_struct("TrainResult", vec![
                 ("accuracy", Value::Float(acc)),
                 ("loss", Value::Float(last)),
