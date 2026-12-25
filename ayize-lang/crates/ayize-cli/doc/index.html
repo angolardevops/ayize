@@ -5348,6 +5348,7 @@ como em falta). Por omissão só o campo vazio fica <code>nil</code>, e uma colu
 perdem zeros à esquerda nem dígitos.</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>Frame a partir de colunas (construção colunar)</td></tr>
+  <tr><td><code>data.concat</code></td><td><code>(tables: list[Frame]) → Frame</code></td><td>as linhas de várias tabelas com as mesmas colunas</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
   <tr><td><code>data.scan_csv</code></td><td><code>(path, columns:, batch_rows:, + options of read_csv) → Iter</code></td><td>lê CSV em lotes: um <code>Iter</code> preguiçoso de Frames com no máximo <code>batch_rows</code> linhas (por omissão 65 536)</td></tr>
   <tr><td><code>data.scan_parquet</code> · <code>data.scan_ipc</code></td><td><code>(path, columns:, where:, batch_rows:) → Iter</code></td><td>o mesmo para Parquet e Arrow IPC (feature <code>parquet</code>); só lê as colunas pedidas. <code>where:</code> (só Parquet) salta os row groups em que nenhuma linha pode casar</td></tr>
@@ -5470,6 +5471,7 @@ null
   <tr><td><code>fill_null(v)</code> · <code>drop_null()</code> · <code>to_tensor(cols?)</code></td><td>preenche os nulos de todas as colunas (uma com nulos de outro tipo é <code>E0531</code>) / tira as linhas com nulos / ponte para o mundo numérico</td></tr>
   <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>dados repartidos por vários processos (ver <a href="#frame-dist">Frame distribuído</a>)</td></tr>
   <tr><td><code>describe()</code> · <code>corr()</code> · <code>sample(n, seed)</code></td><td>resumo por coluna / correlações / linhas à sorte (ver <a href="#data-explorar">Conhecer os dados</a>)</td></tr>
+  <tr><td><code>drop(cols)</code> · <code>drop_duplicates(cols?)</code> · <code>melt(keep, names, values)</code></td><td>tira colunas / tira linhas repetidas / larga→longa (ver <a href="#data-forma">Mudar a forma da tabela</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
 </table>
 <p><strong>Chaves de junção/agrupamento:</strong> <code>join</code>, <code>group_by</code> e
@@ -5569,6 +5571,47 @@ fn main() {
   hint: use `&amp;` to combine columns, with each comparison in parentheses
 
 example.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<h3 id="data-forma">Mudar a forma da tabela</h3>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let north = data.from_cols({"store": ["A", "B"], "jan": [3, 5], "feb": [4, nil]})
+    let south = data.from_cols({"store": ["C", "A"], "jan": [2, 3], "feb": [6, 4]})
+    let all = data.concat([north, south])
+    print(all)
+    print(all.drop_duplicates(["store"]).drop(["feb"]))
+    print(north.melt(["store"], names: "month", values: "qty"))
+}</code></pre>
+<pre class="out"><code class="text">store   jan   feb
+string  int   int
+A         3     4
+B         5  null
+C         2     6
+A         3     4
+[4 rows × 3 columns]  nulls: feb 1
+store   jan
+string  int
+A         3
+B         5
+C         2
+[3 rows × 2 columns]
+store   month    qty
+string  string   int
+A       jan        3
+B       jan        5
+A       feb        4
+B       feb     null
+[4 rows × 3 columns]  nulls: qty 1</code></pre>
+<ul>
+  <li><code>data.concat([a, b])</code> põe as linhas umas a seguir às outras. As colunas casam pelo nome e ficam pela
+  ordem da primeira tabela. Colunas diferentes são <code>E0562</code>, e uma coluna com dois tipos sem nada em comum
+  é <code>E0531</code>; só <code>int</code> com <code>float</code> se junta, em <code>float</code>.</li>
+  <li><code>melt(keep, names:, values:)</code> é o inverso do <code>pivot</code>: repete as colunas de
+  <code>keep</code>, e cada valor das outras passa a ser uma linha, com os nulos.</li>
+  <li><code>drop([…])</code> tira colunas. Um nome que não existe é <code>E0553</code>.</li>
+  <li><code>drop_duplicates([…])</code> fica com a primeira linha de cada combinação de valores destas colunas. Sem
+  argumentos compara a linha inteira. Dois nulos são iguais, como no <code>group_by</code>.</li>
+</ul>
 <h3 id="data-lazy"><code>Lazy</code>: o mesmo código, adiado</h3>
 <p><code>df.lazy()</code> guarda os passos e só os executa no <code>collect()</code>. <code>lz["qty"]</code> é uma
 <code>LazyColumn</code>: tem os mesmos operadores e métodos de limpeza da <code>Column</code>, e lê a tabela tal como

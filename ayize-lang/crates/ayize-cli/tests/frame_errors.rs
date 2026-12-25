@@ -10,7 +10,8 @@ fn dyn_bits(a, b) { return a & b }
 fn dyn_if(c) { if c { return 1 }  return 0 }
 fn dyn_at(t, i) { return t[i] }
 fn dyn_set(t) { t[\"x\"] = 1  return t }
-fn dyn_filter(t, m) { return t.filter(m) }";
+fn dyn_filter(t, m) { return t.filter(m) }
+fn dyn_concat(ts) { return data.concat(ts) }";
 
 /// Corre `expr` sobre uma tabela com texto, inteiros e um nulo, e devolve a saída de erro. O `df` chega
 /// por um parâmetro sem anotação: sabendo o tipo, o `check` recusava vários destes casos antes de correr.
@@ -64,6 +65,14 @@ fn operacoes_que_falhavam_em_silencio_sao_erros() {
         ("df.sample(3, seed: 1)", "[E0534] sample: cannot take 3 different rows from a table with 2"),
         ("df.select([\"loja\"]).corr()", "[E0531] corr needs at least one numeric column"),
         ("df.rename(\"qtd\", \"column\").corr()", "[E0534] corr: the result has its own column `column`"),
+        ("data.concat([df, df.drop([\"qtd\"])])", "[E0562] concat: table 2 and table 1 have different columns: it does not have `qtd`\n  hint: give them the same"),
+        ("data.concat([df, df.with_column(\"qtd\", df[\"loja\"])])", "[E0531] concat: column `qtd` is int in table 1 and string in table 2"),
+        ("data.concat([])", "[E0534] concat needs at least one table"),
+        ("dyn_concat([df, df.lazy()])", "[E0531] concat: element 2 is Lazy, expected a Frame"),
+        ("df.melt([], names: \"n\", values: \"v\")", "[E0531] melt: `loja` is string and `qtd` is int, and they cannot share the column `v`"),
+        ("df.melt([\"loja\"], names: \"loja\", values: \"v\")", "[E0534] melt: the result would have two columns called `loja`"),
+        ("df.drop([\"qtdd\"])", "[E0553] no column `qtdd` in frame\n  hint: did you mean `qtd`?"),
+        ("df.drop_duplicates([])", "[E0534] drop_duplicates: the list of columns is empty\n  hint: leave it out"),
     ];
     for (i, (expr, want)) in cases.iter().enumerate() {
         let err = error_of(&i.to_string(), expr);

@@ -2805,7 +2805,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="5b774d138f8c3ce1">
+<section class="page" id="data" data-src="44246cd1cc98d484">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -2821,6 +2821,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text[, mode]) → Result&lt;Frame&gt;</code></td><td>reads CSV → a columnar tabular Frame (mode <code>"strict"</code>/<code>"lenient"</code>). Options: <code>infer: false</code> (every column stays text), <code>dtype: {"col": "int"|"float"|"string"|"bool"}</code> (a value that does not convert is an error with the line number) and <code>na: ["NA", …]</code> (texts that count as missing). By default only the empty field becomes <code>nil</code>, and a column with <code>007</code>, <code>+244…</code> or integers outside i64 stays <strong>text</strong>: leading zeros and digits are never lost.</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>SQL→Frame bridge</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>a Frame from columns (columnar construction)</td></tr>
+  <tr><td><code>data.concat</code></td><td><code>(tables: list[Frame]) → Frame</code></td><td>the rows of several tables with the same columns</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>reads Parquet → Frame (<code>parquet</code> feature)</td></tr>
   <tr><td><code>data.scan_csv</code></td><td><code>(path, columns:, batch_rows:, + options of read_csv) → Iter</code></td><td>reads CSV in batches: a lazy <code>Iter</code> of Frames with at most <code>batch_rows</code> rows (65,536 by default)</td></tr>
   <tr><td><code>data.scan_parquet</code> · <code>data.scan_ipc</code></td><td><code>(path, columns:, where:, batch_rows:) → Iter</code></td><td>the same for Parquet and Arrow IPC (<code>parquet</code> feature); reads only the columns asked for. <code>where:</code> (Parquet only) skips the row groups in which no row can match</td></tr>
@@ -2861,6 +2862,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>fill_null(v)</code> · <code>drop_null()</code> · <code>to_tensor(cols?)</code></td><td>fills the nulls of every column (one with nulls of another type is <code>E0531</code>) / drops the rows with nulls / bridge to the numeric world</td></tr>
   <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>data split across several processes (see <a href="#frame-dist">Distributed Frame</a>)</td></tr>
   <tr><td><code>describe()</code> · <code>corr()</code> · <code>sample(n, seed)</code></td><td>summary per column / correlations / random rows (see <a href="#data-explorar">Getting to know the data</a>)</td></tr>
+  <tr><td><code>drop(cols)</code> · <code>drop_duplicates(cols?)</code> · <code>melt(keep, names, values)</code></td><td>removes columns / removes repeated rows / wide→long (see <a href="#data-forma">Changing the shape of the table</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exports to maps / CSV / JSON / deferred pipeline</td></tr>
 </table>
 <p><strong>Join and grouping keys:</strong> <code>join</code>, <code>group_by</code> and <code>pivot</code> unify numeric keys. <code>1</code> (int) and <code>1.0</code> (integral float) are the SAME key, so two CSVs that infer different types match again. <code>null</code> keys <em>never</em> match in a <code>join</code> (SQL semantics): in <code>inner</code> those rows are left out; in <code>left/right/outer</code> they are kept with <code>null</code> on the opposite side.</p>
@@ -2889,10 +2891,19 @@ task B:             reads 10                writes 11</code></pre>
 <p>Each comparison goes in parentheses, because <code>&amp;</code> and <code>|</code> bind tighter than <code>&gt;</code>. <code>&amp;&amp;</code> and <code>||</code> are only for a <code>bool</code>, and the error suggests the right operator:</p>
 <pre data-n="10"></pre>
 <pre data-n="11"></pre>
-<h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
-<p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
+<h3 id="data-forma">Changing the shape of the table</h3>
 <pre data-n="12"></pre>
 <pre data-n="13"></pre>
+<ul>
+  <li><code>data.concat([a, b])</code> puts the rows one after the other. Columns match by name and keep the order of the first table. Different columns are <code>E0562</code>, and a column with two types that have nothing in common is <code>E0531</code>; only <code>int</code> and <code>float</code> combine, into <code>float</code>.</li>
+  <li><code>melt(keep, names:, values:)</code> is the inverse of <code>pivot</code>: it repeats the columns in <code>keep</code>, and each value of the others becomes a row, nulls included.</li>
+  <li><code>drop([…])</code> removes columns. A name that does not exist is <code>E0553</code>.</li>
+  <li><code>drop_duplicates([…])</code> keeps the first row of each combination of values in these columns. Without arguments it compares the whole row. Two nulls are equal, as in <code>group_by</code>.</li>
+</ul>
+<h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
+<p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
+<pre data-n="14"></pre>
+<pre data-n="15"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2912,11 +2923,11 @@ task B:             reads 10                writes 11</code></pre>
   <li><strong>Aggregations skip nulls.</strong> <code>count</code> says how many values went in.</li>
   <li><strong>In <code>group_by</code> null is a group; in <code>join</code> it never matches.</strong></li>
 </ul>
-<pre data-n="14"></pre>
-<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
-<pre data-n="15"></pre>
 <pre data-n="16"></pre>
+<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
 <pre data-n="17"></pre>
+<pre data-n="18"></pre>
+<pre data-n="19"></pre>
 <p><code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 

@@ -55,6 +55,7 @@ pub mod path;
 #[cfg(feature = "sql")]
 pub mod postgres;
 pub mod quant;
+pub mod reshape;
 pub mod random;
 pub mod regex;
 pub mod s3;

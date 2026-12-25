@@ -846,6 +846,7 @@ execução, com código. `?` sobre um `Frame` é `E0523`. `read_parquet`/`write_
 | `data.read_csv(path, mode:, infer:, dtype:, na:) -> Frame` · `data.from_csv(text, …) -> Frame` | lê CSV de ficheiro / de texto. `mode: "lenient"` aceita linhas com campos a mais ou a menos; `infer: false` deixa tudo em string; `dtype: {"col": "int"}` fixa tipos; `na: ["NA"]` são textos que contam como nulo |
 | `data.from_rows(rows: list[map]) -> Frame` | ponte SQL→Frame: cada mapa é uma linha (nome→valor já tipado). Colunas = união das chaves (ordem de 1ª aparição); chave em falta → `null`; um valor que não é escalar é `E0531`; tipos preservados (int+float → float; mistura → string). Lista vazia → Frame vazio |
 | `data.from_cols(cols: map[string -> list]) -> Frame` | nome de coluna → valores escalares; todas as listas têm de ter o mesmo comprimento |
+| `data.concat(tables: list[Frame]) -> Frame` | as linhas de todas, por ordem; as colunas casam pelo nome e têm de ser as mesmas |
 | `data.frame() -> Frame` | Frame vazio (zero colunas, zero linhas) |
 | `data.column(values: list) -> Column` | série tipada a partir de uma lista (mesmo tipo de `df["coluna"]`) |
 | `data.read_parquet(path) -> Frame` | lê Parquet (*feature* `parquet`) |
@@ -863,7 +864,8 @@ primeiras e as 5 últimas). Dentro de uma lista ou mapa um `Frame` é uma linha:
 `group_by(keys, aggs)` com `aggs` = `{"qtd": "sum"}` ou `{"qtd": ["sum", "mean"]}`, `join(other, on, how?: string = "inner")`,
 `sort(by, desc?: bool = false)`, `fill_null(value)`, `drop_null()`,
 `with_column(name, col)`, `rename(from, to)`,
-`pivot(index, columns, values, agg?: string = "sum")`,
+`pivot(index, columns, values, agg?: string = "sum")`, `melt(keep, names, values)` (o inverso),
+`drop(cols)`, `drop_duplicates(cols?)` (fica a primeira),
 `sum/mean/min/max/count/median/std/var(col)`, `to_tensor(cols?) -> Tensor`,
 `to_rows() -> list[map]`, `to_csv() -> string`, `to_json() -> string` (array de objectos-linha),
 `write_parquet(path)`, `lazy() -> Lazy`. Sem outro tipo indicado, devolvem um `Frame` novo; nenhum

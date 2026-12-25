@@ -8,4 +8,6 @@
 [E0510] error: invalid operation `+` between Column and list<int>
 [E0510] error: argument 1 of `Lazy.filter` expects LazyColumn, found Column
 [E0581] error: `Frame.sample` expects 2 argument(s), got 1 (missing: seed)
+[E0581] error: `Frame.melt` is missing the argument `values`: melt(keep: list<string>, names: string, values: string) -> Frame
+[E0510] error: argument 1 of `data.concat` expects list<Frame>, found a list with an element of type Lazy
 [E0510] error: type mismatch: expected int, found Column

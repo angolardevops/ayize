@@ -30,6 +30,7 @@ named fn csv(path: string, mode?: string, *, infer?: bool, dtype?: map<string, s
 named fn from_csv(text: string, mode?: string, *, infer?: bool, dtype?: map<string, string>, na?: list<string>) -> Frame
 fn from_rows(rows: list<map<string, dyn>>) -> Frame
 fn from_cols(cols: map<string, list<dyn>>) -> Frame
+fn concat(tables: list<Frame>) -> Frame
 fn frame() -> Frame
 fn column(values: list<dyn>) -> Column
 fn read_parquet(path: string) -> Frame
@@ -160,6 +161,9 @@ fn write_parquet(path: string)
 fn with_column(name: string, values: Column | list<dyn>) -> Frame
 fn rename(from: string, to: string) -> Frame
 fn pivot(index: string, columns: string, values: string, agg?: string) -> Frame
+fn melt(keep: list<string>, names: string, values: string) -> Frame
+fn drop(columns: list<string>) -> Frame
+fn drop_duplicates(columns?: list<string>) -> Frame
 // Os agregados são sempre `float`, mesmo de uma coluna de inteiros; `nil` sem nenhum valor numérico.
 fn sum(column: string) -> ?float
 fn mean(column: string) -> ?float
@@ -190,6 +194,9 @@ fn drop_null() -> Lazy
 fn fill_null(value: float | string | bool | ()) -> Lazy
 fn rename(from: string, to: string) -> Lazy
 fn with_column(name: string, values: LazyColumn) -> Lazy
+fn melt(keep: list<string>, names: string, values: string) -> Lazy
+fn drop(columns: list<string>) -> Lazy
+fn drop_duplicates(columns?: list<string>) -> Lazy
 fn collect() -> Frame
 
 // Os operadores (`+`, `>`, `&`, `!`) são do verificador: `Infer::column_op`.

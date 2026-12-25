@@ -393,9 +393,7 @@ fn decode(what: &str, received: &[Vec<u8>]) -> Result<Frame, String> {
             ));
         }
     }
-    let mut all = Frame::vconcat(&frames)?;
-    all.dtypes = dtypes;
-    Ok(all)
+    Frame::concat(&frames.iter().collect::<Vec<_>>())
 }
 
 impl Frame {
@@ -529,24 +527,6 @@ impl Frame {
             .collect::<Vec<_>>();
         // Preserva o esquema: um shard vazio de uma coluna Int/Float MANTÉM o dtype.
         Ok(Frame::with_dtypes(self.names.clone(), cols, self.dtypes.clone()))
-    }
-
-    /// Concatena `frames` por LINHAS (todos com o MESMO esquema — nomes/ordem de colunas). É o inverso
-    /// de `shard`: `vconcat(&[df.shard(0,w), …, df.shard(w-1,w)]) == df`. Erro de esquema → E0562.
-    pub fn vconcat(frames: &[Frame]) -> Result<Frame, String> {
-        let Some(first) = frames.first() else {
-            return Ok(Frame::empty());
-        };
-        for f in &frames[1..] {
-            if f.names != first.names {
-                return Err(err(Code::E0562, "vconcat: frames must share the same schema (column names/order)"));
-            }
-        }
-        let cols = (0..first.names.len())
-            .map(|ci| frames.iter().flat_map(|f| f.cols[ci].iter().cloned()).collect())
-            .collect();
-        // Mesmo esquema em todos → herda o dtype do primeiro (o inverso de `shard`).
-        Ok(Frame::with_dtypes(first.names.clone(), cols, first.dtypes.clone()))
     }
 
     /// Serializa o Frame num formato binário compacto, auto-descritivo e **sem dependências** (o
@@ -957,7 +937,7 @@ impl Frame {
     }
 
     /// Chave composta de uma linha sobre várias colunas (para group_by multi-chave).
-    fn row_key(&self, key_idx: &[usize], r: usize) -> String {
+    pub(crate) fn row_key(&self, key_idx: &[usize], r: usize) -> String {
         // Chave composta INJECTIVA: cada componente vem prefixado pelo seu
         // comprimento — sem isto, um Str com bytes 0x01 vindos de um CSV real
         // fazia colidir tuplos de chaves distintos (("p\x01sq","r") ≡ ("p","q\x01sr"))
@@ -1591,6 +1571,9 @@ pub enum LazyOp {
     FillNull(Cell),
     Rename(String, String),
     WithColumn(String, Expr),
+    Melt { keep: Vec<String>, names: String, values: String },
+    Drop(Vec<String>),
+    DropDuplicates(Option<Vec<String>>),
 }
 
 /// Frame **lazy**: acumula transformações e só as executa em `collect()`. A fonte é
@@ -1629,6 +1612,9 @@ impl Lazy {
                 LazyOp::DropNull => f.drop_null(),
                 LazyOp::FillNull(c) => f.fill_null(c)?,
                 LazyOp::Rename(o, n) => f.rename(o, n)?,
+                LazyOp::Melt { keep, names, values } => f.melt(keep, names, values)?,
+                LazyOp::Drop(c) => f.drop(c)?,
+                LazyOp::DropDuplicates(by) => f.drop_duplicates(by.as_deref())?,
                 LazyOp::WithColumn(name, e) => {
                     let (col, dtype) = e.eval(&f)?;
                     f.with_column_typed(name, col, dtype)?
@@ -2171,23 +2157,6 @@ mod tests {
             uneven.extend(vec![0u8; rows as usize]);
         }
         assert!(Frame::from_bytes(&uneven).is_err());
-    }
-
-    #[test]
-    fn vconcat_e_o_inverso_de_shard() {
-        // vconcat(shard(0..world)) reconstrói o frame original — o contrato de `all_gather`.
-        let f = Frame::from_cols(vec![
-            ("a".into(), (0..10).map(Cell::Int).collect()),
-            ("lbl".into(), (0..10).map(|i| Cell::Str(format!("r{i}"))).collect()),
-        ])
-        .unwrap();
-        let shards: Vec<Frame> = (0..3).map(|r| f.shard(r, 3).unwrap()).collect();
-        let reunido = Frame::vconcat(&shards).unwrap();
-        assert_eq!(reunido.names, f.names);
-        assert_eq!(reunido.cols, f.cols, "vconcat(shards) == frame original");
-        // esquema divergente → erro.
-        let outro = Frame::from_cols(vec![("z".into(), vec![Cell::Int(0)])]).unwrap();
-        assert!(Frame::vconcat(&[f.clone(), outro]).is_err(), "esquemas diferentes → Err");
     }
 
     #[test]

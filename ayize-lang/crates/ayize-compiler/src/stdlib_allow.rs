@@ -199,7 +199,7 @@ pub fn is_object_fn(module: &str, func: &str) -> bool {
         // Frame/Column a partir de VALORES (sem IO): `data.from_cols(map)`/`from_rows(list)`/
         // `frame()`/`column(list)`. Os construtores por IO (`from_csv`/`read_parquet`) ficam de fora
         // (Fase 4 IO). Devolvem um Object nu (falha → erro de runtime, não Result). AEP-0023 f3.
-        "data" => &["from_rows", "from_cols", "frame", "column"],
+        "data" => &["from_rows", "from_cols", "concat", "frame", "column"],
         // o `BytesBuilder` (AEP-0041): push/extend/len/build.
         "bytes" => &["builder"],
         // memória que o C pode escrever (AEP-0037).
@@ -229,7 +229,7 @@ pub fn fn_returns_object(module: &str, func: &str) -> bool {
             | ("bytes", "builder")
             // data: from_rows/from_cols/frame/column devolvem um Frame/Column nu (falha → erro de
             // runtime, não Result) → marca Object p/ encadear `.group_by(...)`/`.select(...)`. AEP-0023 f3.
-            | ("data", "from_rows" | "from_cols" | "frame" | "column")
+            | ("data", "from_rows" | "from_cols" | "concat" | "frame" | "column")
     )
 }
 
@@ -340,7 +340,7 @@ pub fn method_returns_object(method: &str) -> bool {
             // e estes nomes não pertencem a outro tipo de Object (sem falso-positivo entre objectos).
             | "head" | "select" | "shard" | "group_by" | "join" | "sort"
             | "fill_null" | "drop_null" | "with_column" | "rename" | "pivot" | "to_tensor"
-            | "lazy" | "collect" | "describe" | "corr" | "sample"
+            | "lazy" | "collect" | "describe" | "corr" | "sample" | "melt" | "drop" | "drop_duplicates"
             // (`filter` é também HOF de lista, mas essa via é `lower_list_bridge_method`, não este
             // caminho gated-em-Object; aqui só chega quando o receptor é COMPROVADAMENTE um Frame.)
             | "filter"

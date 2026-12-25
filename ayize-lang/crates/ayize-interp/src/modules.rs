@@ -257,6 +257,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("from_csv", data_from_csv),
                 ("from_rows", data_from_rows),
                 ("from_cols", data_from_cols),
+                ("concat", data_concat),
                 ("frame", data_frame),
                 ("column", data_column),
                 ("read_parquet", data_read_parquet),
@@ -4377,6 +4378,17 @@ fn data_from_cols(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Frame", Frame::from_cols(cols)?))
 }
 
+/// `data.concat([a, b])` → as linhas de todos os `Frame`s, por ordem.
+fn data_concat(args: &[Value]) -> Result<Value, String> {
+    let Some(Value::List(xs)) = args.first() else {
+        return Err(crate::codes::err(Code::E0533, "concat expects a list of Frames, like data.concat([a, b])"));
+    };
+    let held: Vec<_> =
+        xs.borrow().iter().enumerate().map(|(i, v)| sink_frame(v, "concat", i + 1)).collect::<Result<_, _>>()?;
+    let frames: Vec<&Frame> = held.iter().filter_map(|d| d.downcast_ref()).collect();
+    crate::conc::heavy(frames.iter().map(|f| frame_cells(f)).sum(), || Frame::concat(&frames)).map(|f| obj("Frame", f))
+}
+
 /// `data.frame()` → Frame vazio (zero colunas, zero linhas).
 fn data_frame(_args: &[Value]) -> Result<Value, String> {
     Ok(obj("Frame", Frame::empty()))
@@ -4564,7 +4576,7 @@ fn data_scan_csv(args: &[Value]) -> Result<Value, String> {
     })
 }
 
-/// O `Frame` de um elemento de um iterador a escrever, ou um erro que diz o que veio.
+/// O `Frame` de um elemento de uma lista ou de um iterador, ou um erro que diz o que veio.
 fn sink_frame(v: &Value, what: &str, n: usize) -> Result<Rc<dyn std::any::Any>, String> {
     match v {
         Value::Object { type_name, data } if type_name.as_str() == "Frame" => Ok(data.clone()),
@@ -4959,6 +4971,12 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             };
             f.pivot(&index, &columns, &values, &agg).map(frame_val)
         }
+        "melt" => {
+            let (keep, names, values) = melt_args(args)?;
+            f.melt(&keep, &names, &values).map(frame_val)
+        }
+        "drop" => f.drop(&arg_str_list(args, 0, "drop")?).map(frame_val),
+        "drop_duplicates" => f.drop_duplicates(dup_args(args)?.as_deref()).map(frame_val),
         "sum" | "mean" | "min" | "max" | "count" | "median" | "std" | "var" => {
             let col = f.column(&arg_str(args, 0, method)?)?;
             Ok(cell_to_value(&frame::agg_column(col, method)?))
@@ -5081,9 +5099,25 @@ fn lazy_method_inner(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Va
         "with_column" => {
             Ok(lz(LazyOp::WithColumn(arg_str(args, 0, "with_column")?, arg_expr(args, 1, "with_column")?)))
         }
+        "melt" => {
+            let (keep, names, values) = melt_args(args)?;
+            Ok(lz(LazyOp::Melt { keep, names, values }))
+        }
+        "drop" => Ok(lz(LazyOp::Drop(arg_str_list(args, 0, "drop")?))),
+        "drop_duplicates" => Ok(lz(LazyOp::DropDuplicates(dup_args(args)?))),
         "collect" => Ok(obj("Frame", l.collect()?)),
         _ => Err(crate::codes::err(Code::E0542, format!("Lazy has no method `{method}`"))),
     }
+}
+
+/// `melt(keep, names, values)`.
+fn melt_args(args: &[Value]) -> Result<(Vec<String>, String, String), String> {
+    Ok((arg_str_list(args, 0, "melt")?, arg_str(args, 1, "melt")?, arg_str(args, 2, "melt")?))
+}
+
+/// As colunas de `drop_duplicates(columns?)`; `None` compara a linha inteira.
+fn dup_args(args: &[Value]) -> Result<Option<Vec<String>>, String> {
+    if args.is_empty() { Ok(None) } else { arg_str_list(args, 0, "drop_duplicates").map(Some) }
 }
 
 /// O argumento `i` como célula. Em falta é E0533: contava como `nil`.
