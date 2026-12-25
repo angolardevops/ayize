@@ -4518,7 +4518,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>yaml.parse(text) -&gt; Result&lt;any&gt;</code> · <code>yaml.to_string(v) -&gt; string</code></td><td>parse / serializa YAML</td></tr>
-  <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; string</code></td><td>parse / serializa TOML</td></tr>
+  <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; string</code></td><td>parse / serializa TOML; <code>nil</code>, que o TOML não tem, ou uma raiz que não é um mapa dá <code>E0563</code></td></tr>
   <tr><td><code>toml.read(path)</code> / <code>yaml.read(path)</code></td><td>lê um ficheiro de config</td></tr>
   <tr><td colspan="2">Uma chave repetida em YAML e uma tabela TOML definida duas vezes são <code>Err</code>
   (como no go-yaml e na especificação TOML). Um inteiro TOML fora de i64 é <code>Err</code>; os

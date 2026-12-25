@@ -632,8 +632,8 @@ Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
 | Função | Descrição |
 |---|---|
 | `json.parse(text) -> Result<any>` | JSON → nil/bool/int/float/string/list/map |
-| `json.to_string(v) -> Result<string>` | serializa compacto |
-| `json.jq(v, indent?: int = 2) -> Result<string>` | *pretty-print* com indentação |
+| `json.to_string(v) -> string` | serializa compacto; um valor não serializável (uma função) é `E0535` |
+| `json.jq(v, indent?: int = 2) -> string` | *pretty-print* com indentação |
 | `json.repair(s: string) -> Result<string>` | repara JSON quase-válido de um LLM (*code fences*, prosa, vírgulas finais) → JSON canónico |
 
 ### `toml`
@@ -642,16 +642,16 @@ Config TOML (sobre a mesma árvore do JSON).
 | Função | Descrição |
 |---|---|
 | `toml.parse(text) -> Result<map>` | *parse* de uma string TOML |
-| `toml.to_string(table: map) -> Result<string>` | serializa para TOML |
-| `toml.read(path) -> Result<map>` · `toml.write(path, table) -> Result<nil>` | lê / escreve um ficheiro |
+| `toml.to_string(table: map) -> string` | serializa para TOML; `nil`, que o TOML não tem, ou uma raiz que não é um mapa é `E0563` |
+| `toml.read(path) -> Result<map>` · `toml.write(path, table) -> nil` | lê / escreve um ficheiro; se o ficheiro não se pode ler ou escrever, é `E0536` |
 
 ### `yaml`
 Config YAML (sobre a mesma árvore do JSON).
 
 | Função | Descrição |
 |---|---|
-| `yaml.parse(text) -> Result<any>` · `yaml.to_string(v) -> Result<string>` | *parse* / serializa |
-| `yaml.read(path) -> Result<any>` · `yaml.write(path, v) -> Result<nil>` | lê / escreve um ficheiro |
+| `yaml.parse(text) -> Result<any>` · `yaml.to_string(v) -> string` | *parse* / serializa |
+| `yaml.read(path) -> Result<any>` · `yaml.write(path, v) -> nil` | lê / escreve um ficheiro; se o ficheiro não se pode ler ou escrever, é `E0536` |
 
 ### `log`
 *Logging* estruturado (info/warn/error) para `stderr`, com campos opcionais.
