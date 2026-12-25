@@ -1039,6 +1039,12 @@ pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 f(e);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            f(base);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                f(e);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 f(it);

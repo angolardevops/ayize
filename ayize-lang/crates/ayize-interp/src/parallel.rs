@@ -916,6 +916,12 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
                 walk_expr(e, bound, fa);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            walk_expr(base, bound, fa);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                walk_expr(e, bound, fa);
+            }
+        }
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => {
             for x in xs {
                 walk_expr(x, bound, fa);

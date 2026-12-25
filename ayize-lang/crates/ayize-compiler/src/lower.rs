@@ -295,6 +295,12 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(e, bound, out);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            free_in_expr(base, bound, out);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                free_in_expr(e, bound, out);
+            }
+        }
         Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
             for e in es {
                 free_in_expr(e, bound, out);
@@ -520,6 +526,12 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
         Expr::Slice { base, start, end, .. } => {
             assigned_names_in_expr(base, out);
             for e in [start, end].into_iter().flatten() {
+                assigned_names_in_expr(e, out);
+            }
+        }
+        Expr::MultiIndex { base, items } => {
+            assigned_names_in_expr(base, out);
+            for e in items.iter().flat_map(|s| s.exprs()) {
                 assigned_names_in_expr(e, out);
             }
         }
@@ -900,6 +912,9 @@ fn expr_has_try(e: &Expr) -> bool {
         Expr::Index { base, index } => expr_has_try(base) || expr_has_try(index),
         Expr::Slice { base, start, end, .. } => {
             expr_has_try(base) || [start, end].into_iter().flatten().any(|e| expr_has_try(e))
+        }
+        Expr::MultiIndex { base, items } => {
+            expr_has_try(base) || items.iter().flat_map(|s| s.exprs()).any(expr_has_try)
         }
         _ => false,
     }

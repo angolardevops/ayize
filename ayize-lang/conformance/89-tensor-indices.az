@@ -1,0 +1,70 @@
+// Índices e fatias de tensores (AEP-0047 §1): `t[i]`, `t[i, j]`, `t[a..b]`, `t[.., a..b]`, em Tensor
+// e em Var (diferenciáveis), e `linalg.cat`, `linalg.stack`, `nn.stack`, `tril`, `triu` e `dtype`.
+// Um índice ou uma fatia fora do eixo é E0502, em cada eixo; não há índices negativos.
+import linalg
+import nn
+import task
+
+fn erro(f) {
+    return match task.guard(f) {
+        Ok(v) => "Ok(${v})"
+        Err(e) => str(e).split("\n")[0]
+    }
+}
+
+fn main() {
+    // [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+    let t = linalg.matrix(3, 4, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0])?
+    print(t[1].to_list())
+    print(t[1, 2])
+    print(t[0..2].shape())
+    print(t[.., 1..3].to_list())
+    print(t[1.., 3].to_list())
+    print(t[2, ..=1].to_list())
+    print(t[..].shape())
+    print(linalg.vector([1.0, 2.0, 3.0])[2])
+    // A última linha escreve-se com o tamanho: não há `t[-1]`.
+    print(t[t.shape()[0] - 1].to_list())
+    print(t.dtype())
+
+    // Uma n-d: um componente por eixo, e os que faltam ficam inteiros.
+    let c = linalg.stack([t, t[.., ..]], axis: 0)
+    print(c.shape(), c[1, 2, 3], c[.., 0].shape())
+
+    // As máscaras triangulares: a causal é `linalg.tril(T)`.
+    print(linalg.tril(3).to_list())
+    print(linalg.triu(3, 1).to_list())
+    print(t.tril().to_list())
+    print(t.triu(2).to_list())
+
+    // Juntar e empilhar: o eixo é obrigatório.
+    print(linalg.cat([t, t], axis: 0).shape())
+    print(linalg.cat([t, t[.., 0..1]], axis: 1).shape())
+    print(linalg.stack([t, t], axis: 2).shape())
+
+    // Num Var, a fatia é diferenciável: o gradiente volta só ao que foi escolhido.
+    let x = nn.param(t)
+    nn.backward(nn.sum(x[.., 1..3]))
+    print(x.grad().to_list())
+    let y = nn.param(t)
+    nn.backward(nn.sum(nn.stack([y[0], y[2, ..], y[0]], axis: 0)))
+    print(y.grad().to_list())
+    let z = nn.param(t)
+    nn.backward(nn.sum(z.tril()))
+    print(z.grad().to_list())
+    print(x[1].shape(), x[1, 1].shape(), x.dtype())
+
+    // Os erros: E0502 com o eixo e a forma, E0562 com componentes a mais.
+    print(erro(fn() => t[3]))
+    print(erro(fn() => t[-1]))
+    print(erro(fn() => t[0, 4]))
+    print(erro(fn() => t[.., 2..9]))
+    print(erro(fn() => t[2..1]))
+    print(erro(fn() => t[0, 1, 2]))
+    print(erro(fn() => x[.., 5]))
+    print(erro(fn() => linalg.cat([t, linalg.zeros([2, 3])], axis: 0)))
+    print(erro(fn() => linalg.cat([t], axis: 2)))
+    print(erro(fn() => linalg.stack([t, linalg.zeros([3, 3])], axis: 0)))
+    print(erro(fn() => linalg.vector([1.0]).tril()))
+    return Ok(0)
+}

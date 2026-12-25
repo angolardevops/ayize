@@ -1031,6 +1031,19 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let side = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| fmt_expr(e, 4));
             format!("{}[{}{op}{}]", fmt_expr(base, 19), side(start), side(end))
         }
+        Expr::MultiIndex { base, items } => {
+            let side = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| fmt_expr(e, 4));
+            let parts: Vec<String> = items
+                .iter()
+                .map(|it| match it {
+                    ayize_parser::ast::Subscript::At(e) => fmt_expr(e, 0),
+                    ayize_parser::ast::Subscript::Span { start, end, inclusive } => {
+                        format!("{}{}{}", side(start), if *inclusive { "..=" } else { ".." }, side(end))
+                    }
+                })
+                .collect();
+            format!("{}[{}]", fmt_expr(base, 19), parts.join(", "))
+        }
         Expr::List(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("[{}]", parts.join(", "))

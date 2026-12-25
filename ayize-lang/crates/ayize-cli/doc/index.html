@@ -2859,8 +2859,9 @@ b"abc"</code></pre>
     num <code>for</code>, um intervalo tem os dois limites. <code>..=</code> tem sempre fim.</li>
   <li>Uma fatia é um valor, não um lugar: <code>xs[0..2] = ys</code> é um erro de sintaxe.</li>
 </ul>
-<div class="note"><p><strong>Os limites de hoje.</strong> Uma fatia de um tuplo, de um mapa ou de um tensor é o
-erro <code>E0503</code> (os tensores são do AEP-0047). No nativo (<code>build --native</code>), as fatias de
+<div class="note"><p><strong>Os limites de hoje.</strong> Uma fatia de um tuplo ou de um mapa é o
+erro <code>E0503</code>; num tensor, a fatia é do eixo 0 e tem uma forma com vírgulas, em
+<a href="#linalg-indices">índices e fatias de tensores</a>. No nativo (<code>build --native</code>), as fatias de
 <code>bytes</code> são instruções próprias e as de strings e listas passam pela ponte da biblioteca, com as
 mesmas regras; um <code>for</code> ou um índice sobre a fatia de uma lista de números ainda põe o programa no
 interpretador.</p></div>
@@ -4894,6 +4895,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>nn.param</code></td><td><code>(t: Tensor) -&gt; Var</code></td><td>folha treinável</td></tr>
+  <tr><td><code>nn.stack</code></td><td><code>(vs: list[Var], axis: int) -&gt; Var</code></td><td>empilha num eixo novo, diferenciável (o <code>linalg.stack</code> dos <code>Var</code>)</td></tr>
   <tr><td><code>nn.matmul</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>produto matricial diferenciável</td></tr>
   <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>elemento-a-elemento (broadcasting NumPy) — ou os operadores <code>+ - * /</code></td></tr>
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>redução a escalar (a loss de <code>nn.backward</code>, que exige escalar)</td></tr>
@@ -4909,7 +4911,8 @@ fn main() {
 <p>As três peças <code>rms_norm</code>+<code>rope</code>+<code>silu</code> são a base das arquiteturas
 modernas (Llama/Mistral); o módulo <a href="#llama"><code>llama</code></a> já as combina (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
-<code>zero_grad()</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<code>zero_grad()</code>, <code>tril(k?)</code>/<code>triu(k?)</code>, <code>dtype()</code>, e os
+<a href="#linalg-indices">índices e fatias</a> dos tensores, diferenciáveis. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
 <pre><code>import nn
 import linalg
 
@@ -4971,13 +4974,55 @@ controlo de fluxo); a divisão <em>escalar</em> de ints continua a ser o erro E0
   <tr><td><code>linalg.device</code></td><td><code>() -&gt; str</code></td><td>device activo das operações grandes: <code>"gpu-wgpu(…)"</code>, <code>"gpu-cuda(…)"</code> ou <code>"cpu"</code></td></tr>
   <tr><td><code>linalg.gpu_threshold</code></td><td><code>() -&gt; int</code></td><td>limiar activo (em <code>m·n·k</code>) a partir do qual <code>matmul</code>/<code>bmm</code>/<code>linear</code>/<code>attention</code> vão para a GPU</td></tr>
   <tr><td><code>linalg.set_gpu_threshold</code></td><td><code>(n: int) -&gt; int</code></td><td>fixa o limiar e devolve o anterior; <code>n &lt; 0</code> → <code>E0534</code></td></tr>
+  <tr><td><code>linalg.cat</code></td><td><code>(ts: list[Tensor], axis: int) -&gt; Tensor</code></td><td>junta num eixo que existe; as outras dimensões são iguais (senão <code>E0562</code>)</td></tr>
+  <tr><td><code>linalg.stack</code></td><td><code>(ts: list[Tensor], axis: int) -&gt; Tensor</code></td><td>empilha tensores da mesma forma num eixo novo</td></tr>
+  <tr><td><code>linalg.tril</code> / <code>triu</code></td><td><code>(n: int, k?: int) -&gt; Tensor</code></td><td>máscara <code>n × n</code> com 1 no triângulo de baixo / de cima da diagonal <code>k</code> (a causal é <code>linalg.tril(T)</code>)</td></tr>
 </table>
 <p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>,
 <code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>,
 <code>relu()</code>, <code>softmax()</code>, <code>argmax() → int</code>,
 <code>sum/mean/max/min</code> (aceitam <code>axis</code>), <code>var/std</code>.
 Ufuncs n-d: <code>exp/log/sqrt/abs/sin/cos/neg/pow</code>; e <code>slice(axis,start,end)</code>,
-<code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>.</p>
+<code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>,
+<code>tril(k?)</code>/<code>triu(k?)</code> (2-D: zeros fora do triângulo) e <code>dtype()</code>, que hoje é sempre
+<code>"f64"</code>.</p>
+<h2 id="linalg-indices">Índices e fatias</h2>
+<p>Um tensor indexa-se com um componente por eixo, separados por vírgulas; os eixos que faltam ficam
+inteiros. Um <code>int</code> escolhe uma posição e tira o eixo; uma fatia <code>a..b</code> (ou
+<code>a..</code>, <code>..b</code>, <code>..</code>, <code>a..=b</code>) guarda-o. Indexar todos os eixos dá
+um <code>float</code>.</p>
+<pre data-doc="corre"><code>import linalg
+
+fn main() {
+    let t = linalg.matrix(3, 4, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0])?
+    print(t[1].to_list())
+    print(t[1, 2])
+    print(t[0..2].shape())
+    print(t[.., 1..3].to_list())
+    print(t[1.., 3].to_list())
+    return Ok(0)
+}</code></pre>
+<pre class="out"><code class="text">[4.0, 5.0, 6.0, 7.0]
+6.0
+[2, 4]
+[1.0, 2.0, 5.0, 6.0, 9.0, 10.0]
+[7.0, 11.0]
+Ok(0)</code></pre>
+<ul>
+  <li>O resultado é uma <strong>cópia</strong>: mudar o tensor de onde veio não o muda, e
+    <code>t[i, j] = x</code> é um erro de sintaxe.</li>
+  <li>Um índice ou uma fatia fora do eixo é o erro <code>E0502</code>, que diz o eixo e a forma; uma fatia
+    não se corta ao tamanho. Não há índices negativos: a última linha é <code>t[t.shape()[0] - 1]</code>.</li>
+  <li>Mais componentes do que eixos é o erro <code>E0562</code>; um componente que não é <code>int</code> é o
+    <code>E0503</code> (um <code>u8</code> converte-se com <code>int(x)</code>).</li>
+  <li>Num <code>Var</code>, a mesma sintaxe é diferenciável: o gradiente volta só às posições escolhidas.
+    Indexar todos os eixos de um <code>Var</code> dá um <code>Var</code> de forma <code>[1]</code>, não um
+    <code>float</code>, para o gradiente continuar.</li>
+  <li><code>xs[i, j]</code> numa lista, string ou bytes é o erro <code>E0503</code>: uma lista de listas
+    escreve-se <code>xs[i][j]</code>.</li>
+  <li>No nativo (<code>build --native</code>), um programa com índices de tensor ainda corre no
+    interpretador.</li>
+</ul>
 <p class="note"><strong>v0.3:</strong> o operador <code>@</code> funciona agora também
 entre <code>Var</code> (autograd): <code>var_a @ var_b</code> → <code>ag::matmul</code>
 diferenciável. Os <code>Var</code> têm também <code>.shape()</code> e <code>.to_list()</code>.</p>
@@ -7370,7 +7415,8 @@ primary    = integer | decimal | character | string | bytes | "true" | "false" |
            | "spawn" [ "go" ] expression
            | ( "train" | "finetune" ) expression "{" { name ":" expression [ "," ] } "}"
            | ( "infer" | "embed" ) expression "on" expression ;
-suffix     = "(" [ argument { "," argument } ] ")" | "[" expression "]" | "." name | "?" ;
+suffix     = "(" [ argument { "," argument } ] ")" | "[" component { "," component } "]" | "." name | "?" ;
+component  = expression | [ expression ] ( ".." | "..=" ) [ expression ] ;  (* several: only on a Tensor or Var *)
 argument   = [ name ":" ] expression ;</code></pre>
 <p>Na condição de um <code>if</code>, <code>while</code>, <code>for</code> ou <code>match</code>, <code>Name {</code> abre o bloco e não um struct. Se precisares de um struct aí, põe-no entre parênteses.</p>
 <h2 id="gramatica-precedencia">Precedência</h2>
@@ -7508,8 +7554,9 @@ prefix     = ( "-" | "!" | "~" | "&lt;-" | "spawn" [ "go" ] ) product ;
 power      = unit [ "**" operand ] ;
 unit       = atom { suffix } !( "(" | "[" ) ;
 suffix     = "(" [ argument { "," argument } [ "," ] ] ")"
-           | "[" ( slice | expression ) "]" | "." member | "?" ;
-slice      = [ or ] ".." [ or ] &amp;"]" | [ or ] "..=" or &amp;"]" ;  (* only here may a bound be missing *)
+           | "[" component { "," component } [ "," ] "]" | "." member | "?" ;
+component  = slice | expression ;  (* more than one component: only on a Tensor or a Var *)
+slice      = [ or ] ".." [ or ] &amp;( "]" | "," ) | [ or ] "..=" or &amp;( "]" | "," ) ;  (* only here may a bound be missing *)
 argument   = [ member ":" ] expression ;
 
 atom = INTEGER | DECIMAL | CHARACTER | STRING | BYTES | "true" | "false" | "nil"

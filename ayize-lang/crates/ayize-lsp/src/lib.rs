@@ -213,6 +213,12 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
                 collect_uses_expr(e, out);
             }
         }
+        Expr::MultiIndex { base, items } => {
+            collect_uses_expr(base, out);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                collect_uses_expr(e, out);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 collect_uses_expr(it, out);

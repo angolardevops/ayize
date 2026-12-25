@@ -8,8 +8,8 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 345 | 296 | 155 | 154 |
-| Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
+| Biblioteca padrão | 350 | 301 | 155 | 154 |
+| Métodos dos tipos nativos | 141 | 136 | 92 | 92 |
 | Códigos de erro | 140 | 140 | 30 | 30 |
 
 ## Biblioteca padrão
@@ -49,13 +49,13 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `iter` | 2/4 | **sem exemplo executado:** `iter.range`, `iter.repeat` |
 | `json` | 3/4 | **sem exemplo executado:** `json.jq` |
 | `kvcache` | 1/1 |  |
-| `linalg` | 7/11 | **por documentar:** `linalg.arange`, `linalg.full`, `linalg.num_threads`<br>**sem exemplo executado:** `linalg.vector` |
+| `linalg` | 7/15 | **por documentar:** `linalg.arange`, `linalg.full`, `linalg.num_threads`<br>**sem exemplo executado:** `linalg.cat`, `linalg.stack`, `linalg.tril`, `linalg.triu`, `linalg.vector` |
 | `llama` | 1/1 |  |
 | `log` | 3/3 |  |
 | `math` | 16/37 | **sem exemplo executado:** `math.abs`, `math.acos`, `math.asin`, `math.atan`, `math.atan2`, `math.cbrt`, `math.ceil`, `math.cos`, `math.e`, `math.floor`, `math.inf`, `math.lcm`, `math.ln`, `math.log`, `math.log10`, `math.log2`, `math.max`, `math.min`, `math.sin`, `math.tan`, `math.tau` |
 | `metrics` | 4/6 | **sem exemplo executado:** `metrics.f1`, `metrics.perplexity` |
 | `net` | 2/3 | **sem exemplo executado:** `net.udp_bind` |
-| `nn` | 6/24 | **por documentar:** `nn.add_bias`, `nn.dpo_loss`, `nn.permute`, `nn.reshape`, `nn.seq_logprob`, `nn.transpose`<br>**sem exemplo executado:** `nn.adam`, `nn.add`, `nn.div`, `nn.gelu`, `nn.mul`, `nn.relu`, `nn.rms_norm`, `nn.rope`, `nn.silu`, `nn.softmax_rows`, `nn.sub`, `nn.sum` |
+| `nn` | 6/25 | **por documentar:** `nn.add_bias`, `nn.dpo_loss`, `nn.permute`, `nn.reshape`, `nn.seq_logprob`, `nn.transpose`<br>**sem exemplo executado:** `nn.adam`, `nn.add`, `nn.div`, `nn.gelu`, `nn.mul`, `nn.relu`, `nn.rms_norm`, `nn.rope`, `nn.silu`, `nn.softmax_rows`, `nn.stack`, `nn.sub`, `nn.sum` |
 | `objstore` | 0/5 | **sem exemplo executado:** `objstore.download`, `objstore.get`, `objstore.list`, `objstore.put`, `objstore.upload` |
 | `onnx` | 0/3 | **sem exemplo executado:** `onnx.info`, `onnx.load`, `onnx.run` |
 | `os` | 5/8 | **por documentar:** `os.vars`<br>**sem exemplo executado:** `os.set_env`, `os.signal` |
@@ -95,7 +95,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `map` | 9/9 |  |
 | `set` | 10/10 |  |
 | `string` | 27/27 |  |
-| `tensor` | 3/37 | **por documentar:** `tensor.is_finite()`, `tensor.matmul_bf16()`, `tensor.matmul_f16()`, `tensor.matmul_parallel()`<br>**sem exemplo executado:** `tensor.abs()`, `tensor.add()`, `tensor.argmax()`, `tensor.bmm()`, `tensor.cos()`, `tensor.div()`, `tensor.dot()`, `tensor.exp()`, `tensor.log()`, `tensor.matmul()`, `tensor.max()`, `tensor.mean()`, `tensor.min()`, `tensor.mul()`, `tensor.ndim()`, `tensor.neg()`, `tensor.permute()`, `tensor.pow()`, `tensor.relu()`, `tensor.reshape()`, `tensor.scale()`, `tensor.sin()`, `tensor.slice()`, `tensor.softmax()`, `tensor.sqrt()`, `tensor.std()`, `tensor.sub()`, `tensor.to_frame()`, `tensor.transpose()`, `tensor.var()` |
+| `tensor` | 3/40 | **por documentar:** `tensor.is_finite()`, `tensor.matmul_bf16()`, `tensor.matmul_f16()`, `tensor.matmul_parallel()`<br>**sem exemplo executado:** `tensor.abs()`, `tensor.add()`, `tensor.argmax()`, `tensor.bmm()`, `tensor.cos()`, `tensor.div()`, `tensor.dot()`, `tensor.dtype()`, `tensor.exp()`, `tensor.log()`, `tensor.matmul()`, `tensor.max()`, `tensor.mean()`, `tensor.min()`, `tensor.mul()`, `tensor.ndim()`, `tensor.neg()`, `tensor.permute()`, `tensor.pow()`, `tensor.relu()`, `tensor.reshape()`, `tensor.scale()`, `tensor.sin()`, `tensor.slice()`, `tensor.softmax()`, `tensor.sqrt()`, `tensor.std()`, `tensor.sub()`, `tensor.to_frame()`, `tensor.transpose()`, `tensor.tril()`, `tensor.triu()`, `tensor.var()` |
 
 ## Códigos de erro
 

@@ -1498,6 +1498,83 @@ fn layernorm_grads_cpu(
     accumulate(bc, Tensor { shape: vec![d], data: dbeta });
 }
 
+/// `x[picks]` (AEP-0047 §1): os elementos escolhidos, por ordem, numa forma nova. Com todos os
+/// eixos em `At` a forma é `[1]`, como a de um `sum`. Backward: cada gradiente volta à posição de
+/// onde o elemento veio (`+=`, que um mesmo elemento só aparece uma vez).
+pub fn pick(x: &Var, picks: &[linalg::Pick]) -> Var {
+    let xv = x.value();
+    let (mut shape, offsets) = linalg::pick_plan(&xv.shape, picks);
+    if shape.is_empty() {
+        shape.push(1);
+    }
+    let data = offsets.iter().map(|&o| xv.data[o]).collect();
+    let (xc, xshape, n) = (x.clone(), xv.shape.clone(), xv.data.len());
+    Var::from(
+        Tensor { shape, data },
+        vec![x.clone()],
+        Box::new(move |g| {
+            let mut grad = vec![0.0f64; n];
+            for (&o, gi) in offsets.iter().zip(&g.data) {
+                grad[o] += gi;
+            }
+            accumulate(&xc, Tensor { shape: xshape.clone(), data: grad });
+        }),
+    )
+}
+
+/// Junta `parts` no eixo `axis` (as outras dimensões iguais: E0562). Backward: cada parte recebe
+/// o seu pedaço do gradiente.
+pub fn cat_axis(parts: &[Var], axis: usize) -> Result<Var, String> {
+    let values: Vec<Tensor> = parts.iter().map(Var::value).collect();
+    let out = linalg::cat(&values.iter().collect::<Vec<_>>(), axis)?;
+    let pcs = parts.to_vec();
+    let shapes: Vec<Vec<usize>> = values.iter().map(|v| v.shape.clone()).collect();
+    Ok(Var::from(
+        out,
+        parts.to_vec(),
+        Box::new(move |g| {
+            let mut at = 0;
+            for (p, shape) in pcs.iter().zip(&shapes) {
+                let len = shape[axis];
+                let mut picks: Vec<linalg::Pick> = shape.iter().map(|&d| linalg::Pick::Span(0, d)).collect();
+                picks[axis] = linalg::Pick::Span(at, at + len);
+                accumulate(p, linalg::pick(g, &picks));
+                at += len;
+            }
+        }),
+    ))
+}
+
+/// Empilha `parts`, da mesma forma, num eixo novo na posição `axis`.
+pub fn stack_axis(parts: &[Var], axis: usize) -> Result<Var, String> {
+    let first = parts.first().ok_or_else(|| err(Code::E0562, "stack: the list of Vars is empty"))?;
+    let shape = first.shape();
+    if axis > shape.len() {
+        return Err(err(Code::E0562, format!("stack: axis {axis} is past the new rank {}", shape.len() + 1)));
+    }
+    if let Some((k, p)) = parts.iter().enumerate().find(|(_, p)| p.shape() != shape) {
+        return Err(err(
+            Code::E0562,
+            format!("stack: Var {k} has shape {:?}, but stack needs equal shapes ({shape:?})", p.shape()),
+        ));
+    }
+    let mut lifted = shape.clone();
+    lifted.insert(axis, 1);
+    let parts: Vec<Var> = parts.iter().map(|p| reshape(p, lifted.clone())).collect();
+    cat_axis(&parts, axis)
+}
+
+/// `x.tril(k)` / `x.triu(k)` num `Var` 2-D: o produto pela máscara, que não é um parâmetro.
+pub fn tri_keep(x: &Var, k: i64, lower: bool) -> Result<Var, String> {
+    let xv = x.value();
+    let what = if lower { "tril" } else { "triu" };
+    let [r, c] = xv.shape[..] else {
+        return Err(err(Code::E0562, format!("{what}: needs a 2-D Var, got shape {:?}", xv.shape)));
+    };
+    let ones = Tensor { shape: vec![r, c], data: vec![1.0; r * c] };
+    Ok(mul(x, &Var::new(linalg::tri_keep(&ones, k, lower)?)))
+}
+
 /// Fatia as colunas `[start, start+len)` de `[r, c]` → `[r, len]`. Para separar
 /// as cabeças da atenção multi-head. Backward: dispersa de volta na região.
 pub fn slice_cols(x: &Var, start: usize, len: usize) -> Var {
@@ -2317,6 +2394,56 @@ mod tests {
         for v in [&x, &w] {
             assert!(v.grad().data.iter().all(|g| g.is_finite()));
         }
+    }
+
+    /// O gradcheck de uma função de um `Var` de forma `shape`: `loss = Σ c_i · f(x)_i`, com pesos
+    /// `c_i` diferentes, para que um gradiente no sítio errado não passe.
+    fn gradcheck_of(shape: Vec<usize>, f: &dyn Fn(&Var) -> Var) {
+        let n: usize = shape.iter().product();
+        let x0: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin()).collect();
+        let weighted = |y: &Var| -> Var {
+            let yv = y.value();
+            let c = Tensor { shape: yv.shape.clone(), data: (0..yv.data.len()).map(|i| 1.0 + i as f64 * 0.5).collect() };
+            sum(&mul(y, &Var::new(c)))
+        };
+        let loss_of = |xd: &[f64]| -> f64 {
+            let x = Var::new(Tensor { shape: shape.clone(), data: xd.to_vec() });
+            weighted(&f(&x)).value().data[0]
+        };
+        let x = Var::new(Tensor { shape: shape.clone(), data: x0.clone() });
+        backward(&weighted(&f(&x)));
+        let analytic = x.grad().data;
+        let numeric = numeric_grad(&x0, &loss_of);
+        assert!(close(&analytic, &numeric, 1e-6), "analytic {analytic:?} vs numeric {numeric:?}");
+    }
+
+    #[test]
+    fn gradcheck_pick() {
+        use linalg::Pick::{At, Span};
+        // x[1..3, 2] num [4, 3]; x[.., 0..2] num [2, 3, 2]; x[1] num [3, 2]; um elemento só.
+        gradcheck_of(vec![4, 3], &|x| pick(x, &[Span(1, 3), At(2)]));
+        gradcheck_of(vec![2, 3, 2], &|x| pick(x, &[Span(0, 2), Span(0, 2)]));
+        gradcheck_of(vec![3, 2], &|x| pick(x, &[At(1)]));
+        gradcheck_of(vec![3, 2], &|x| pick(x, &[At(2), At(1)]));
+    }
+
+    #[test]
+    fn gradcheck_cat_e_stack() {
+        for axis in 0..3 {
+            gradcheck_of(vec![2, 3, 2], &|x| {
+                let a = pick(x, &[linalg::Pick::At(0)]);
+                let b = pick(x, &[linalg::Pick::At(1)]);
+                let ab = cat_axis(&[a.clone(), b.clone(), a.clone()], axis.min(1)).unwrap();
+                let st = stack_axis(&[a, b], axis).unwrap();
+                add(&sum(&ab), &sum(&mul(&st, &st)))
+            });
+        }
+    }
+
+    #[test]
+    fn gradcheck_tril() {
+        gradcheck_of(vec![3, 3], &|x| tri_keep(x, 0, true).unwrap());
+        gradcheck_of(vec![3, 4], &|x| tri_keep(x, 1, false).unwrap());
     }
 
     #[test]

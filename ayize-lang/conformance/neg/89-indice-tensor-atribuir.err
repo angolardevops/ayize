@@ -1,0 +1,1 @@
+SyntaxError: `t[i, j] = …` does not assign: a Tensor is not changed in place yet (AEP-0047); build a new one, for example from a list of rows with `linalg.matrix`

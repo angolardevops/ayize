@@ -67,6 +67,8 @@ enum Bracket {
     Index(Box<Expr>),
     /// O início, o fim (omissos = princípio, fim) e se `..=`.
     Slice(Option<Box<Expr>>, Option<Box<Expr>>, bool),
+    /// Mais de um componente: `t[i, a..b]`.
+    Many(Vec<Subscript>),
 }
 
 /// Força de ligação dos operadores binários: `(esquerda, direita)`.
@@ -234,9 +236,14 @@ impl Parser {
                 h = self.wrap_height(h)?;
                 continue;
             }
-            // `xs[a..]`: um `..` logo antes de `]` é uma fatia aberta, que o `[` resolve.
+            // `xs[a..]`: um `..` logo antes de `]` é uma fatia aberta, que o `[` resolve; num índice
+            // de vários componentes (`t[a.., 0]`), também antes de `,`.
             if matches!(tok, Token::DotDot | Token::DotDotEq)
-                && matches!(self.toks.get(self.pos + 1), Some((Token::RBracket, _)))
+                && match self.toks.get(self.pos + 1) {
+                    Some((Token::RBracket, _)) => true,
+                    Some((Token::Comma, _)) => self.in_subscript,
+                    _ => false,
+                }
             {
                 break;
             }
@@ -280,36 +287,58 @@ impl Parser {
         Ok(left)
     }
 
-    /// O que vem dentro de `base[…]`, depois do `[`: um índice, ou os limites de uma fatia
-    /// (AEP-0048 §3). Consome o `]`.
+    /// O que vem dentro de `base[…]`, depois do `[`: um índice, os limites de uma fatia (AEP-0048
+    /// §3) ou, com vírgulas, um componente por eixo (AEP-0047 §1). Consome o `]`.
     fn parse_index_or_slice(&mut self) -> Result<Bracket, ParseError> {
-        let open = |p: &Self| matches!(p.peek(), Some(Token::DotDot | Token::DotDotEq));
-        let r = if open(self) {
-            let inclusive = self.advance() == Some(Token::DotDotEq);
+        let saved = std::mem::replace(&mut self.in_subscript, true);
+        let r = self.parse_subscripts();
+        self.in_subscript = saved;
+        r
+    }
+
+    fn parse_subscripts(&mut self) -> Result<Bracket, ParseError> {
+        let mut items = vec![self.parse_subscript()?];
+        while self.eat(&Token::Comma) {
             if self.peek() == Some(&Token::RBracket) {
+                break; // vírgula final
+            }
+            items.push(self.parse_subscript()?);
+        }
+        self.expect(Token::RBracket)?;
+        let mut it = items.into_iter();
+        Ok(match (it.next(), it.next()) {
+            (Some(Subscript::At(e)), None) => Bracket::Index(Box::new(e)),
+            (Some(Subscript::Span { start, end, inclusive }), None) => Bracket::Slice(start, end, inclusive),
+            (first, second) => Bracket::Many(first.into_iter().chain(second).chain(it).collect()),
+        })
+    }
+
+    /// Um componente: `e`, `a..b`, `a..=b`, `a..`, `..b` ou `..`. Não consome o `,` nem o `]`.
+    fn parse_subscript(&mut self) -> Result<Subscript, ParseError> {
+        let open = |p: &Self| matches!(p.peek(), Some(Token::DotDot | Token::DotDotEq));
+        let closes = |p: &Self| matches!(p.peek(), Some(Token::RBracket | Token::Comma));
+        if open(self) {
+            let inclusive = self.advance() == Some(Token::DotDotEq);
+            if closes(self) {
                 if inclusive {
                     return Err(self.error("`..=` needs an end, as in `xs[..=b]`; for all of it, write `xs[..]`"));
                 }
-                Bracket::Slice(None, None, false)
-            } else {
-                // A força do lado direito de `..`: `xs[..n |> f]` é como `(..n) |> f`, um erro.
-                let end = self.parse_expr(RANGE_BP.1)?;
-                Bracket::Slice(None, Some(Box::new(end)), inclusive)
+                return Ok(Subscript::Span { start: None, end: None, inclusive: false });
             }
-        } else {
-            match self.parse_expr(0)? {
-                Expr::Range { start, end, inclusive } => Bracket::Slice(Some(start), Some(end), inclusive),
-                start if open(self) => {
-                    if self.advance() == Some(Token::DotDotEq) {
-                        return Err(self.error("`..=` needs an end, as in `xs[a..=b]`; to the end, write `xs[a..]`"));
-                    }
-                    Bracket::Slice(Some(Box::new(start)), None, false)
+            // A força do lado direito de `..`: `xs[..n |> f]` é como `(..n) |> f`, um erro.
+            let end = self.parse_expr(RANGE_BP.1)?;
+            return Ok(Subscript::Span { start: None, end: Some(Box::new(end)), inclusive });
+        }
+        Ok(match self.parse_expr(0)? {
+            Expr::Range { start, end, inclusive } => Subscript::Span { start: Some(start), end: Some(end), inclusive },
+            start if open(self) => {
+                if self.advance() == Some(Token::DotDotEq) {
+                    return Err(self.error("`..=` needs an end, as in `xs[a..=b]`; to the end, write `xs[a..]`"));
                 }
-                index => Bracket::Index(Box::new(index)),
+                Subscript::Span { start: Some(Box::new(start)), end: None, inclusive: false }
             }
-        };
-        self.expect(Token::RBracket)?;
-        Ok(r)
+            index => Subscript::At(index),
+        })
     }
 
     /// `>>`: dois `>` sem nada no meio.
@@ -778,6 +807,7 @@ impl Parser {
                 *left = match self.parse_index_or_slice()? {
                     Bracket::Index(index) => Expr::Index { base, index },
                     Bracket::Slice(start, end, inclusive) => Expr::Slice { base, start, end, inclusive },
+                    Bracket::Many(items) => Expr::MultiIndex { base, items },
                 };
                 Ok(true)
             }

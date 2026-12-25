@@ -1018,7 +1018,7 @@
 <pre data-n="3"></pre>
 </section>
 
-<section class="page" id="types" data-src="e2522c59202e774c">
+<section class="page" id="types" data-src="3210dfbdbcaf38d1">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1059,8 +1059,9 @@ includes <code>b</code>. Without the start, it begins at the beginning; without 
     <code>for</code>, a range has both bounds. <code>..=</code> always has an end.</li>
   <li>A slice is a value, not a place: <code>xs[0..2] = ys</code> is a syntax error.</li>
 </ul>
-<div class="note"><p><strong>Limits today.</strong> A slice of a tuple, a map or a tensor is the error
-<code>E0503</code> (tensors belong to AEP-0047). Natively (<code>build --native</code>), slices of <code>bytes</code>
+<div class="note"><p><strong>Limits today.</strong> A slice of a tuple or a map is the error
+<code>E0503</code>; on a tensor, the slice is on axis 0 and has a form with commas, in
+<a href="#linalg-indices">tensor indices and slices</a>. Natively (<code>build --native</code>), slices of <code>bytes</code>
 are instructions of their own and those of strings and lists go through the library bridge, with the same rules; a
 <code>for</code> or an index over the slice of a list of numbers still sends the program to the interpreter.</p></div>
 <h2 id="types-tamanho-fixo">Fixed-size numbers</h2>
@@ -2564,7 +2565,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="054b945cac3d1b05">
+<section class="page" id="nn" data-src="38e53c37ce6e94d3">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2572,6 +2573,7 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Function</th><th>Signature</th><th>Description</th></tr>
   <tr><td><code>nn.param</code></td><td><code>(t: Tensor) -&gt; Var</code></td><td>trainable leaf</td></tr>
+  <tr><td><code>nn.stack</code></td><td><code>(vs: list[Var], axis: int) -&gt; Var</code></td><td>stacks along a new axis, differentiable (the <code>linalg.stack</code> of <code>Var</code>s)</td></tr>
   <tr><td><code>nn.matmul</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>differentiable matrix product</td></tr>
   <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>element by element (NumPy broadcasting), or the operators <code>+ - * /</code></td></tr>
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>reduction to a scalar (the loss of <code>nn.backward</code>, which requires a scalar)</td></tr>
@@ -2586,7 +2588,8 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 <p>The three pieces <code>rms_norm</code>+<code>rope</code>+<code>silu</code> are the basis of modern architectures (Llama/Mistral); the <a href="#llama"><code>llama</code></a> module already combines them (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
-<code>zero_grad()</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<code>zero_grad()</code>, <code>tril(k?)</code>/<code>triu(k?)</code>, <code>dtype()</code>, and the
+<a href="#linalg-indices">indices and slices</a> of tensors, differentiable. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
 <pre data-n="1"></pre>
 <p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="2"></pre>
@@ -2594,7 +2597,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="3"></pre>
 </section>
 
-<section class="page" id="linalg" data-src="9ac63407f3912bbc">
+<section class="page" id="linalg" data-src="7a7e51c7a8afe2ea">
 <p class="eyebrow">Library · models and training</p>
 <h1>linalg</h1>
 <p class="lead">N-dimensional tensors, with <code>@</code>, broadcasting and the GPU when it pays off.</p>
@@ -2609,10 +2612,33 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>linalg.device</code></td><td><code>() -&gt; str</code></td><td>active device for large operations: <code>"gpu-wgpu(…)"</code>, <code>"gpu-cuda(…)"</code> or <code>"cpu"</code></td></tr>
   <tr><td><code>linalg.gpu_threshold</code></td><td><code>() -&gt; int</code></td><td>active threshold (in <code>m·n·k</code>) from which <code>matmul</code>/<code>bmm</code>/<code>linear</code>/<code>attention</code> go to the GPU</td></tr>
   <tr><td><code>linalg.set_gpu_threshold</code></td><td><code>(n: int) -&gt; int</code></td><td>sets the threshold and returns the previous one; <code>n &lt; 0</code> → <code>E0534</code></td></tr>
+  <tr><td><code>linalg.cat</code></td><td><code>(ts: list[Tensor], axis: int) -&gt; Tensor</code></td><td>joins along an axis that exists; the other dimensions are equal (otherwise <code>E0562</code>)</td></tr>
+  <tr><td><code>linalg.stack</code></td><td><code>(ts: list[Tensor], axis: int) -&gt; Tensor</code></td><td>stacks tensors of the same shape along a new axis</td></tr>
+  <tr><td><code>linalg.tril</code> / <code>triu</code></td><td><code>(n: int, k?: int) -&gt; Tensor</code></td><td><code>n × n</code> mask with 1 in the triangle below / above diagonal <code>k</code> (the causal one is <code>linalg.tril(T)</code>)</td></tr>
 </table>
-<p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>, <code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>, <code>relu()</code>, <code>softmax()</code>, <code>argmax() → int</code>, <code>sum/mean/max/min</code> (accept <code>axis</code>), <code>var/std</code>. N-d ufuncs: <code>exp/log/sqrt/abs/sin/cos/neg/pow</code>; and <code>slice(axis,start,end)</code>, <code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>.</p>
-<p class="note"><strong>v0.3:</strong> the <code>@</code> operator now also works between <code>Var</code> (autograd): <code>var_a @ var_b</code> → a differentiable <code>ag::matmul</code>. <code>Var</code> also has <code>.shape()</code> and <code>.to_list()</code>.</p>
+<p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>, <code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>, <code>relu()</code>, <code>softmax()</code>, <code>argmax() → int</code>, <code>sum/mean/max/min</code> (accept <code>axis</code>), <code>var/std</code>. N-d ufuncs: <code>exp/log/sqrt/abs/sin/cos/neg/pow</code>; and <code>slice(axis,start,end)</code>, <code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>, <code>tril(k?)</code>/<code>triu(k?)</code> (2-D: zeros outside the triangle) and <code>dtype()</code>, which today is always <code>"f64"</code>.</p>
+<h2 id="linalg-indices">Indices and slices</h2>
+<p>A tensor is indexed with one component per axis, separated by commas; the axes left out stay whole. An
+<code>int</code> picks a position and removes the axis; a slice <code>a..b</code> (or <code>a..</code>,
+<code>..b</code>, <code>..</code>, <code>a..=b</code>) keeps it. Indexing every axis gives a <code>float</code>.</p>
 <pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<ul>
+  <li>The result is a <strong>copy</strong>: changing the tensor it came from does not change it, and
+    <code>t[i, j] = x</code> is a syntax error.</li>
+  <li>An index or a slice outside the axis is the error <code>E0502</code>, which names the axis and the shape; a
+    slice is not cut to size. There are no negative indices: the last row is <code>t[t.shape()[0] - 1]</code>.</li>
+  <li>More components than axes is the error <code>E0562</code>; a component that is not an <code>int</code> is
+    <code>E0503</code> (a <code>u8</code> is converted with <code>int(x)</code>).</li>
+  <li>On a <code>Var</code>, the same syntax is differentiable: the gradient flows back only to the chosen
+    positions. Indexing every axis of a <code>Var</code> gives a <code>Var</code> of shape <code>[1]</code>, not a
+    <code>float</code>, so that the gradient carries on.</li>
+  <li><code>xs[i, j]</code> on a list, string or bytes is the error <code>E0503</code>: a list of lists is written
+    <code>xs[i][j]</code>.</li>
+  <li>Natively (<code>build --native</code>), a program with tensor indices still runs in the interpreter.</li>
+</ul>
+<p class="note"><strong>v0.3:</strong> the <code>@</code> operator now also works between <code>Var</code> (autograd): <code>var_a @ var_b</code> → a differentiable <code>ag::matmul</code>. <code>Var</code> also has <code>.shape()</code> and <code>.to_list()</code>.</p>
+<pre data-n="3"></pre>
 </section>
 
 <section class="page" id="tokenizer" data-src="dfe0334a33547d95">
@@ -3594,7 +3620,7 @@ task B:             reads 10                writes 11</code></pre>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="75a48bf735531254">
+<section class="page" id="gramatica" data-src="ecd9a66ed54940e1">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>
@@ -3645,7 +3671,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="b06f6a6a18fd5559">
+<section class="page" id="gramatica-completa" data-src="b481a7e63fe90395">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>

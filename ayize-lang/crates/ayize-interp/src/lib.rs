@@ -34,6 +34,7 @@ pub mod task_ctx;
 mod testrun;
 mod train;
 pub(crate) mod typing;
+mod tensor_index;
 pub mod vm;
 pub mod value;
 pub mod debug;
