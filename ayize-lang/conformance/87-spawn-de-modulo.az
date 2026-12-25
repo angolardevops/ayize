@@ -1,0 +1,57 @@
+// AEP-0061 §1: `spawn m.f(args)` e `s.spawn(m.f, args)` correm uma função de topo de um módulo importado.
+import net
+import task
+import tarefas
+import tarefas as t2
+
+fn quem(c) {
+    c <- "programa"
+}
+
+fn main() {
+    let c = chan(1)
+    spawn tarefas.dobra(c, 21)
+    print(<- c)
+    spawn t2.dobra(c, 4)
+    print(<- c)
+
+    // Guardada numa variável é uma `Task`, como no `spawn f(x)`.
+    let t = spawn tarefas.soma(2, 3)
+    print(t.wait())
+    print((spawn tarefas.falha()).wait())
+
+    // Cada `spawn quem(c)` corre a função do seu ficheiro.
+    spawn quem(c)
+    print(<- c)
+    tarefas.chama_quem(c)
+    print(<- c)
+    spawn tarefas.quem(c)
+    print(<- c)
+
+    tarefas.chama_privada(c)
+    print(<- c)
+    tarefas.chama_passo(c, 9)
+    print(<- c)
+    // Uma tarefa que lança outra, a partir do módulo.
+    spawn tarefas.chama_passo(c, 19)
+    print(<- c)
+    spawn tarefas.tipo(c)
+    print(<- c)
+
+    print(task.scope(fn(s) {
+    let a = s.spawn(tarefas.soma, 10, 20)
+    let b = s.spawn(tarefas.soma, 1, 2)
+    return a.wait()? + b.wait()?
+}))
+
+    // Um nome errado, um privado e uma função nativa falham no próprio `spawn`.
+    print(task.guard(fn() {
+    spawn tarefas.nada(c)
+}))
+    print(task.guard(fn() {
+    spawn tarefas._privada(c)
+}))
+    print(task.guard(fn() {
+    spawn net.listen("x")
+}))
+}

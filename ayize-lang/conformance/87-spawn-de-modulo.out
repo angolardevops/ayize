@@ -1,0 +1,26 @@
+42
+8
+Ok(5)
+Err([E0501] division by zero: 1 / 0
+  traceback (most recent call last):
+    falha (line 17))
+programa
+tarefas
+tarefas
+privada
+10
+20
+7
+Ok(33)
+Err([E0575] module `tarefas` has no function `nada` to spawn
+  traceback (most recent call last):
+    main (line 48)
+    <lambda> (line 49))
+Err([E0557] `tarefas._privada` is private to module `tarefas` (names starting with `_` are not exported)
+  traceback (most recent call last):
+    main (line 51)
+    <lambda> (line 52))
+Err([E0575] `net.listen` cannot run in a task: spawn needs a top-level function of a `.az` file, not a native one
+  traceback (most recent call last):
+    main (line 54)
+    <lambda> (line 55))

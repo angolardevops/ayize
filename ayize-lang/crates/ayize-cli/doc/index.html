@@ -1358,7 +1358,7 @@ print(b.wait()?)</code></pre>
 chegou manga
 chegou banana</code></pre>
 <p><code>wait</code> espera pelo fim e devolve um <code>Result</code>, porque a tarefa pode ter falhado. As duas esperas acontecem ao mesmo tempo: o programa demora o tempo de uma encomenda, não de duas.</p>
-<p><code>spawn</code> recebe sempre uma chamada a uma função com nome, definida fora de outras funções.</p>
+<p><code>spawn</code> recebe sempre uma chamada a uma função com nome, definida fora de outras funções. Pode ser de um módulo teu: <code>spawn loja.encomenda("manga")</code>.</p>
 <h2 id="a-tarefas-conversar-por-um-canal">Conversar por um canal</h2>
 <p>Quando uma tarefa produz muitos valores, envia-os por um <strong>canal</strong>. <code>c &lt;- v</code> envia e <code>&lt;- c</code> recebe:</p>
 <pre data-file="canal.az" data-doc="corre"><code>fn colhe(c) {
@@ -2646,7 +2646,8 @@ correr <a href="#procs">em vários núcleos</a>.</p>
 <ul>
   <li><code>chan()</code> / <code>chan(n)</code> — cria um canal (opcionalmente com buffer).</li>
   <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente. Guardado numa variável,
-  dá uma <code>Task</code> para <a href="#spawn-task">esperar pelo resultado</a>.</li>
+  dá uma <code>Task</code> para <a href="#spawn-task">esperar pelo resultado</a>. <code>f</code> é uma função
+  de topo do ficheiro, ou de um módulo <code>.az</code> importado: <code>spawn m.f(args)</code>.</li>
   <li><code>c &lt;- v</code> — envia; <code>&lt;- c</code> — recebe; <code>close(c)</code> — fecha
   (fechar duas vezes é <code>E0565</code>, como o pânico do Go).</li>
   <li><code>for v in c</code> — itera o canal como um stream, até fechar.</li>
@@ -2723,8 +2724,8 @@ fn main() {
 }</code></pre>
 <p>Se nada falhar, o resultado é o do bloco: <code>Ok(valor)</code>, ou o <code>Result</code> que ele devolver. Um
 erro de execução no próprio bloco sobe como erro, depois de as tarefas acabarem. Só o primeiro erro é
-devolvido; os das outras tarefas perdem-se. O <code>s.spawn</code> só aceita funções de topo do programa
-principal: para correr uma de outro módulo, chama-a de dentro de uma função tua.</p>
+devolvido; os das outras tarefas perdem-se. O <code>s.spawn</code> aceita as mesmas funções que o
+<code>spawn</code>, incluindo as de um módulo importado: <code>s.spawn(m.f, x)</code>.</p>
 <h2 id="task-cancel">Parar uma tarefa</h2>
 <p><code>t.cancel()</code> pede a uma tarefa que pare, e o <code>t.wait()</code>
 dela dá um <code>Err</code> com <code>E0586</code>. É um pedido: a tarefa recebe um erro na próxima vez que usar um

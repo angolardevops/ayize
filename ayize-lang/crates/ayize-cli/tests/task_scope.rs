@@ -157,11 +157,10 @@ import util
 fn work(x) { print("main", x) }
 fn main() {
     print(task.scope(fn(s) { s.spawn(work, 1) return 2 }))
-    let _r = task.scope(fn(s) { s.spawn(util.work, 3) return 4 })
+    print(task.scope(fn(s) { s.spawn(util.work, 3) return 4 }))
 }
 "#;
     for (code, out, err) in run("modulo", &[("m.az", main), ("util.az", "fn work(x) { print(\"util\", x) }\n")]) {
-        assert_eq!((code, out.trim()), (1, "main 1\nOk(2)"), "{err}");
-        assert!(err.contains("top-level function of the main program"), "{err}");
+        assert_eq!((code, out.trim()), (0, "main 1\nOk(2)\nutil 3\nOk(4)"), "{err}");
     }
 }

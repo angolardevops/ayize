@@ -215,6 +215,18 @@ pub(crate) fn lazy_of(env: &Env) -> Option<Rc<LazyGlobal>> {
     env.borrow().lazy.clone()
 }
 
+/// O env global onde `scope` assenta (o do programa, ou o do módulo da função que corre).
+pub(crate) fn root(scope: &Env) -> Env {
+    let mut e = scope.clone();
+    loop {
+        let parent = e.borrow().parent.clone();
+        match parent {
+            Some(p) => e = p,
+            None => return e,
+        }
+    }
+}
+
 /// Se o import da stdlib ligado a `binding` pode esperar pelo primeiro uso em `env`.
 /// Um import com o nome de um builtin fica imediato: tem de o sombrear.
 pub(crate) fn defers_import(env: &Env, module: &str, binding: &str) -> bool {
@@ -316,6 +328,14 @@ impl Scope {
         match &mut self.vars {
             Vars::Local(v) => v.drain(..).map(|(_, v)| v).collect(),
             Vars::Map(m) => m.drain().map(|(_, v)| v).collect(),
+        }
+    }
+
+    /// Os valores deste escopo.
+    pub(crate) fn values(&self) -> Vec<Value> {
+        match &self.vars {
+            Vars::Local(v) => v.iter().map(|(_, v)| v.clone()).collect(),
+            Vars::Map(m) => m.values().cloned().collect(),
         }
     }
 

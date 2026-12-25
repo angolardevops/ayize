@@ -456,7 +456,8 @@ reprodutível. Pelos canais viajam **dados** (não memória partilhada) — *"sh
 communicating"*.
 
 - `chan()` / `chan(n)` — cria um canal (opcionalmente com buffer `n`).
-- `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente.
+- `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente. `spawn m.f(args)` corre a de um
+  módulo `.az` importado.
 - `c <- v` — envia `v` para o canal `c` (bloqueia se cheio).
 - `<- c` — recebe do canal `c` (bloqueia até haver valor; `nil` se fechado).
 - `close(c)` — fecha o canal.

@@ -14,6 +14,13 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
 - Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
 
+### Language — `spawn` de uma função importada (AEP-0061)
+
+- **`spawn m.f(args)`** e **`s.spawn(m.f, args)`** correm uma função de topo de um módulo `.az` importado.
+  Antes davam `E0575`.
+- Dentro de um módulo, `spawn f(args)` corre a função desse módulo. Antes procurava-a no programa principal: dava
+  `E0575`, ou corria outra com o mesmo nome.
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),

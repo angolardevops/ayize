@@ -918,8 +918,8 @@ impl Gen {
                 I::Go { d, k }
             }
             Expr::Spawn(e) => {
-                let (n, a, k) = self.spawn_target(e)?;
-                I::SpawnTask { n, d, a, k }
+                let (n, a, k, member) = self.spawn_target(e)?;
+                if member { I::SpawnTaskIn { n, d, a, k } } else { I::SpawnTask { n, d, a, k } }
             }
             Expr::Train { model, config, .. } => {
                 let a = self.temp()?;
@@ -1335,8 +1335,8 @@ impl Gen {
                 Stmt::If { cond, then_block, else_block } => g.if_value(cond, then_block, else_block.as_ref(), d, want)?,
                 Stmt::Match { scrutinee, arms } => g.matches(scrutinee, arms, Some(d), want)?,
                 Stmt::Spawn(e) => {
-                    let (n, a, k) = g.spawn_target(e)?;
-                    g.emit(I::SpawnTask { n, d, a, k })?;
+                    let (n, a, k, member) = g.spawn_target(e)?;
+                    g.emit(if member { I::SpawnTaskIn { n, d, a, k } } else { I::SpawnTask { n, d, a, k } })?;
                 }
                 // Um `defer` sem nada a seguir não corre: é o último passo do bloco.
                 Stmt::Defer(_) => return g.load(Value::Nil, d),
@@ -1686,8 +1686,8 @@ impl Gen {
             }
             Stmt::Defer(_) => {} // corre no fim do bloco (ver `stmts`)
             Stmt::Spawn(e) => {
-                let (n, a, k) = self.spawn_target(e)?;
-                self.emit(I::Spawn { n, a, k })?;
+                let (n, a, k, member) = self.spawn_target(e)?;
+                self.emit(if member { I::SpawnIn { n, a, k } } else { I::Spawn { n, a, k } })?;
             }
             Stmt::Select { cases, default } => self.select(cases, default.as_ref())?,
         }
@@ -1843,8 +1843,9 @@ impl Gen {
         idx(self.c.sites.len() - 1)
     }
 
-    /// Os argumentos de `spawn f(args)`: quantos são, onde começam, e o nome de `f`.
-    fn spawn_target(&mut self, e: &Expr) -> R<(u8, u16, u16)> {
+    /// Os argumentos de `spawn f(args)`: quantos são, onde começam, e o nome de `f`. Em
+    /// `spawn m.f(args)` o último é `true`, e o valor de `m` vem antes dos argumentos.
+    fn spawn_target(&mut self, e: &Expr) -> R<(u8, u16, u16, bool)> {
         let a = self.next;
         let (name, args) = match e {
             Expr::Call { callee, args } => match callee.as_ref() {
@@ -1852,21 +1853,32 @@ impl Gen {
                 // `spawn f(x).wait()`: o `spawn` apanha a expressão toda.
                 Expr::Field { base, .. } if matches!(base.as_ref(), Expr::Call { .. }) => {
                     self.fail(Err_::E0575, eval::SPAWN_METHOD)?;
-                    return Ok((0, a, 0));
+                    return Ok((0, a, 0, false));
+                }
+                Expr::Field { base, name } if matches!(base.as_ref(), Expr::Ident(..)) => {
+                    let types = self.arg_types(callee, args, 0);
+                    let m = self.temp()?;
+                    self.into(base, m)?;
+                    let n = self.args(args, &types)?;
+                    if n == u8::MAX {
+                        self.fail(Err_::E0575, "spawn: too many arguments")?;
+                        return Ok((0, a, 0, false));
+                    }
+                    return Ok((n, m, self.text(name.as_str())?, true));
                 }
                 _ => {
                     self.fail(Err_::E0575, eval::SPAWN_TARGET)?;
-                    return Ok((0, a, 0));
+                    return Ok((0, a, 0, false));
                 }
             },
             _ => {
                 self.fail(Err_::E0575, eval::SPAWN_TARGET)?;
-                return Ok((0, a, 0));
+                return Ok((0, a, 0, false));
             }
         };
         let types = self.arg_types(&Expr::Ident(*name, 0..0), args, 0);
         let n = self.args(args, &types)?;
-        Ok((n, a, self.text(name.as_str())?))
+        Ok((n, a, self.text(name.as_str())?, false))
     }
 
     fn select(&mut self, cases: &[ayize_parser::ast::SelectCase], default: Option<&Block>) -> R<()> {
