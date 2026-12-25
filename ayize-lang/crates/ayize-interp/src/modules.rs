@@ -2341,6 +2341,16 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
         Value::Bool(b) => return Ok(Json::Bool(*b)),
         Value::Int(n) => return Ok(Json::Int(*n)),
         Value::Float(x) => return Ok(Json::Num(*x)),
+        Value::Num(ayize_parser::num::NumKind::F32, bits) => return Ok(Json::Num(crate::num::shortest(f32::from_bits(*bits as u32)))),
+        Value::Num(..) => {
+            return match crate::num::as_int(v).map(i64::try_from) {
+                Some(Ok(n)) => Ok(Json::Int(n)),
+                _ => Err(crate::codes::err(
+                    Code::E0535,
+                    format!("{} does not fit in a JSON integer (64 bits, signed): send it as a string", crate::value::display(v)),
+                )),
+            }
+        }
         Value::Str(s) => return Ok(Json::Str((**s).clone())),
         Value::Bytes(_) => {
             return Err(crate::codes::err(
@@ -3717,6 +3727,10 @@ fn math_abs(a: &[Value]) -> Result<Value, String> {
     match a.first() {
         Some(Value::Int(n)) => Ok(Value::Int(n.abs())),
         Some(Value::Float(x)) => Ok(Value::Float(x.abs())),
+        Some(v @ Value::Num(k, bits)) => {
+            let negative = crate::num::as_f64(v).is_some_and(|x| x.is_sign_negative());
+            if negative { crate::num::neg(*k, *bits).map_err(|e| e.into_message()) } else { Ok(v.clone()) }
+        }
         Some(other) => Err(format!("{}: abs expects a number, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
         None => Err(crate::codes::err(Code::E0533, "abs is missing an argument")),
     }
@@ -5611,6 +5625,7 @@ pub(super) fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Ce
             for item in xs.borrow().iter() {
                 match item {
                     Value::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                    Value::Num(ayize_parser::num::NumKind::U8, n) => bytes.push(*n as u8),
                     _ => {
                         return Err(format!(
                             "{}: sqlite blob bind parameter must be a list of bytes (ints 0..=255)",
@@ -6051,6 +6066,7 @@ pub(super) fn pg_value_to_cell(v: &Value) -> Result<ayize_stdlib::sql_wire::Cell
             for item in xs.borrow().iter() {
                 match item {
                     Value::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                    Value::Num(ayize_parser::num::NumKind::U8, n) => bytes.push(*n as u8),
                     _ => {
                         return Err(format!(
                             "{}: binary COPY bytea column must be a list of bytes (0..255)",
@@ -8417,19 +8433,19 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
             assert_eq_like!(matches!(v, Value::Nil), format!("expected nil, got {}", crate::value::display(v)))
         }
         "to_be_greater_than" => {
-            let n = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(0.0);
-            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_greater_than: expected a number")) };
+            let n = args.first().and_then(crate::num::as_f64).unwrap_or(0.0);
+            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_greater_than: expected a number")) };
             assert_eq_like!(actual > n, format!("{} is not > {n}", actual))
         }
         "to_be_less_than" => {
-            let n = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(0.0);
-            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_less_than: expected a number")) };
+            let n = args.first().and_then(crate::num::as_f64).unwrap_or(0.0);
+            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_less_than: expected a number")) };
             assert_eq_like!(actual < n, format!("{} is not < {n}", actual))
         }
         "to_be_between" => {
-            let lo = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(f64::MIN);
-            let hi = args.get(1).and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(f64::MAX);
-            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_between: expected a number")) };
+            let lo = args.first().and_then(crate::num::as_f64).unwrap_or(f64::MIN);
+            let hi = args.get(1).and_then(crate::num::as_f64).unwrap_or(f64::MAX);
+            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_between: expected a number")) };
             assert_eq_like!(actual >= lo && actual <= hi, format!("{actual} is not between {lo} and {hi}"))
         }
         "to_contain" => {

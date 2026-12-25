@@ -1,0 +1,88 @@
+// Os números de tamanho fixo (AEP-0043, F2): limites, conversões e literais que tomam o tipo do contexto.
+import json
+import parallel
+
+struct Pixel { r: u8, g: u8, pesos: list<f32> }
+impl Pixel {
+    fn mais(self, d: u8) -> u8 { return self.r + d }
+}
+
+fn soma(xs: list<u32>) -> u32 {
+    let mut total: u32 = 0
+    for x in xs { total += x }
+    return total
+}
+
+fn dobro(x: i16) -> i16 { return x * 2 }
+
+fn talvez(ha: bool) -> ?u16 {
+    if ha { return 7 }
+    return nil
+}
+
+fn nivel(n: int) -> u8 {
+    return match n { 0 => 10, 1 => 20, _ => 255 }
+}
+
+fn envia(ch: dyn) { ch <- u8(42) }
+
+fn main() {
+    // Os limites de cada largura.
+    let a: i8 = -128      let b: i8 = 127
+    let c: i16 = -32768   let d: i16 = 32767
+    let e: i32 = -2147483648  let f: i32 = 2147483647
+    let g: u8 = 255       let h: u16 = 65535
+    let i: u32 = 4294967295   let j: u64 = 18446744073709551615
+    print(a, b, c, d, e, f, g, h, i, j)
+
+    // `T(x)` converte ou falha; `try_from` devolve um `Result`; `wrapping` corta os bits a mais.
+    print(u8(200), i64(g), u64(d), int(j - j), float(f32(0.5)), f32(2), u32('é'))
+    for r in [u8.try_from(255), u8.try_from(256), u8.try_from(-1)] {
+        match r { Ok(v) => print("cabe", v), Err(m) => print("não cabe:", m) }
+    }
+    print(i8.wrapping(200), u8.wrapping(-1), u16.wrapping(65536), i32.wrapping(4294967295))
+    print(g.wrapping_add(1), a.wrapping_sub(1), f.wrapping_mul(2))
+
+    // O literal toma o tipo do contexto: campo, argumento, lista, retorno, o outro operando.
+    let p = Pixel { r: 250, g: 1, pesos: [0.5, 0.25] }
+    p.g = 9
+    p.g += 1
+    p.pesos.push(0.1)
+    print(p, p.mais(5), p.pesos.sum())
+    print(soma([1, 2, 4_000_000_000]), dobro(-7), talvez(true), talvez(false), nivel(1), nivel(9))
+    let m: map<string, u8> = {"a": 1, "b": 2}
+    m["c"] = 3
+    print(m, 1 + m["a"], 5 |> dobro)
+    let mista: (u8, f32, string) = (1, 1.5, "x")
+    print(mista)
+
+    // Numa closure o tipo só se sabe a correr.
+    let quadrado = fn(x) => x * x + 1
+    print([u8(2), u8(3)].map(quadrado), [u8(2), 3].len())
+    let mut conta: u16 = 1
+    let sobe = fn() { conta = conta + 65000 }
+    sobe()
+    print(conta)
+
+    // Uma variável `dyn` não fica com o tipo do primeiro valor.
+    let mut solta: dyn = u8(1)
+    solta = 500
+    print(solta)
+
+    // Comparar é pelo valor; ordenar, agregar e procurar também.
+    let xs: list<u8> = [3, 1, 2]
+    print(u8(5) == 5, u8(5) != u32(5), u64(1) < 2, u8(5) == 300)
+    print(xs.sort(), xs.max(), xs.min(), xs.sum(), xs.mean(), xs.contains(2), xs[u8(1)], xs[i32(-1)])
+    print(set{u8(1), u8(1), u8(2)}.len(), len(xs))
+
+    // Divisão, resto e potência ficam na largura.
+    let n: i32 = -7
+    print(n / 2, n % 3, n ** 2, -n, g / 2, f32(1.0) / 3.0)
+
+    // Passam por canais, por outras threads e pelo JSON.
+    let ch = chan(1)
+    spawn envia(ch)
+    print(<- ch)
+    print(parallel.map([u8(1), u8(2)], fn(x) => x + 1))
+    print(json.to_string({"a": u8(1), "b": f32(0.1), "c": u64(7)}))
+}

@@ -117,9 +117,11 @@ error running 'divzero.az': [E0501] division by zero: 10 / 0
 
 ### `E0521` — overflow de inteiros
 
-Causa: uma operação inteira excede os 64 bits (a aritmética é **verificada** — sem
-*wrap-around* silencioso). Remediação: usa `float` para grandezas grandes, ou
-reformula o cálculo.
+Causa: um valor não cabe no seu tipo (a aritmética é **verificada** — sem *wrap-around*
+silencioso). Vale para o `int` (64 bits) e para os de tamanho fixo: uma conta, um literal
+(`let x: u8 = 300`), uma conversão (`u8(300)`), ou um deslocamento maior do que o tipo (`1 << 64`).
+Remediação: um tipo mais largo, `float` para grandezas grandes, `T.try_from(x)` para tratar o caso,
+ou `wrapping_add`/`T.wrapping(x)` se queres mesmo dar a volta.
 
 ```ayize
 fn main() {
@@ -285,7 +287,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0510` | operação inválida entre dois tipos | corrige os tipos |
 | `E0511` | operador unário (`-`/`!`) no tipo errado | aplica ao tipo certo |
 | `E0512` | expoente negativo numa potência inteira | usa floats (`2.0 ** -1.0`) |
-| `E0521` | overflow de inteiros | usa `float` ou reformula |
+| `E0521` | um número que não cabe no seu tipo | um tipo mais largo, `T.try_from(x)` ou `wrapping_*` |
 | `E0522` | limite de recursão excedido | adiciona caso base / itera |
 | `E0523` | `?` num valor que não é `Result` | devolve sempre `Result` |
 | `E0524` | um `Err` propagou para fora do programa | trata o `Err` no topo (`match`/`unwrap_or`) |

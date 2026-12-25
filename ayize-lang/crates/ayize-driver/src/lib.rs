@@ -62,7 +62,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         // Erro de léxico: caractere não reconhecido
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-        DriverError::Lex(format!("{ctx}\nLexError: caractere inesperado {:?}", e.text))
+        DriverError::Lex(format!("{ctx}\nLexError: {}", e.message()))
     })?;
     let prog = Parser::new(toks.clone())
         .parse_script()
