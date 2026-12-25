@@ -5,6 +5,15 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — padrões (AEP-0055)
+
+- `match` aceita padrões de tuplo, struct, lista com resto (`[x, ..r]`), alternativa (`1 | 2`), `nil` e
+  guardas (`n if n > 3`).
+- Os padrões que casam sempre servem em `let`, parâmetros, `for` e compreensões: `fn((k, v)) => …`.
+- `W0025` cobre todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0620` e `E0621`.
+- Uma função cujo `match` devolve em todos os braços já não é `E0317`.
+- `ayize fmt` já não tira os parênteses de `(fn(x) => x)(1)`, que mudavam o programa.
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),

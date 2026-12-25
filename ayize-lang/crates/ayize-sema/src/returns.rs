@@ -16,6 +16,10 @@ pub fn always_returns(block: &Block) -> bool {
             } if always_returns(then_block) && always_returns(eb) => {
                 return true;
             }
+            // Um `match` corre sempre um braço, ou é um erro (E0547).
+            Stmt::Match { arms, .. } if !arms.is_empty() && arms.iter().all(|a| always_returns(&a.body)) => {
+                return true;
+            }
             // Idem para `if let` (com ambos os ramos).
             Stmt::IfLet {
                 then_block,
@@ -43,6 +47,7 @@ fn has_break(block: &Block) -> bool {
             else_block,
             ..
         } => has_break(then_block) || else_block.as_ref().is_some_and(has_break),
+        Stmt::Match { arms, .. } => arms.iter().any(|a| has_break(&a.body)),
         _ => false,
     })
 }

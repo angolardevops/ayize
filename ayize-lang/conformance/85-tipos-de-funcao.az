@@ -1,0 +1,59 @@
+// AEP-0054: as anotações de um lambda contam, e uma função tem tipo.
+import parallel
+import task
+
+struct Ponto { x: int, y: int }
+enum Cor { Azul, Verde }
+
+fn dobro(x: int) -> int { return x * 2 }
+fn aplica(f: fn(int) -> int, x: int) -> int { return f(x) }
+fn faz(f: fn(int)) { f(7) }
+fn id<T>(x: T) -> T { return x }
+// Sem anotação: o `check` não sabe o tipo do que passa por aqui, e é o runtime que confere.
+fn dyn_(x) { return x }
+
+// O erro, sem a posição.
+fn falha(f) {
+    match task.guard(f) {
+        Ok(v) => print("não falhou:", v)
+        Err(e) => print(e)
+    }
+}
+
+fn main() {
+    // o tipo esperado entra no lambda; nomes de funções servem onde se pede uma
+    print(aplica(fn(n) => n + 1, 2), aplica(dobro, 2), aplica(id, 2))
+    let g: fn(int) -> int = fn(n) => n * 10
+    print(g(4), 4 |> g |> dobro)
+    // `fn(int)`: o que a função devolve não interessa
+    faz(fn(x) => x + 1)
+    faz(fn(x) => print("faz", x))
+
+    // um `float` aceita um `int`, e o valor não muda
+    let meio = fn(x: float) -> float => x
+    print(meio(3), meio(2.5))
+    let soma = fn(a: int) => fn(b: int) => a + b
+    print(soma(1)(2))
+    print([1, 2].map(Ok), [1.5].map(fn(x: float) => x * 2))
+    let cor = fn(c: Cor) -> Cor => c
+    print(cor(Verde))
+
+    // em execução: argumento (E0554), retorno (E0555), `let` dentro do corpo (E0566)
+    let lista = fn(x: int) => [x]
+    falha(fn() => lista(dyn_("a")))
+    let ponto = fn(p: Ponto) => p.x
+    falha(fn() => ponto(dyn_(3)))
+    falha(fn() => cor(dyn_("Verde")))
+    let texto = fn(x) -> string => x
+    falha(fn() => texto(3))
+    let guarda = fn(x) {
+        let p: Ponto = x
+        return p.y
+    }
+    falha(fn() => guarda(1))
+    // onde se pede `fn(int) -> int`, o número de parâmetros conta
+    falha(fn() => aplica(dyn_(fn(a, b) => a + b), 1))
+    // nos métodos de lista e nos workers também
+    falha(fn() => dyn_(["a"]).map(fn(x: int) => x))
+    falha(fn() => parallel.map([1, 2], fn(x: string) => x))
+}

@@ -1,0 +1,34 @@
+// O que os combinadores recusam (AEP-0060). `task.guard` guarda o erro para o mostrar.
+import iter
+import opt
+import task
+
+fn erro(f) { match task.guard(f) { Ok(v) => print("devia falhar:", v), Err(e) => print(e.split("\n").first()) } }
+
+fn main() {
+    // `and_then` e `try_map` pedem uma função que devolva um Result
+    erro(fn() => Ok(1).and_then(fn(x) => x + 1))
+    erro(fn() => [1, 2].try_map(fn(x) => x + 1))
+    erro(fn() => iter.from([1]).try_map(fn(x) => x))
+    // a função é verificada mesmo quando não ia ser chamada
+    erro(fn() => Err("e").map(3))
+    erro(fn() => Ok(1).map_err(3))
+    erro(fn() => [].group_by(3))
+    erro(fn() => opt.map(nil, 3))
+    // `partition` pede um booleano, como o `filter`
+    erro(fn() => [1].partition(fn(x) => x))
+    // um iterador sem fim nunca acabaria
+    erro(fn() => iter.count().try_map(Ok))
+    erro(fn() => iter.iterate(fn(x) => x + 1, 0).collect())
+    erro(fn() => iter.count().scan(fn(a, x) => a + x, 0).collect())
+    // argumentos a menos e a mais
+    erro(fn() => iter.from([1]).scan(fn(a, x) => a + x))
+    erro(fn() => iter.iterate(fn(x) => x))
+    erro(fn() => opt.ok_or(1))
+    erro(fn() => Ok(1).map(fn(x) => x, 2))
+    // `fold` é o `reduce(f, inicial)`
+    erro(fn() => [1].fold(fn(a, x) => a + x, 0))
+    // um erro dentro da função sobe tal como é
+    erro(fn() => [1, 0].try_map(fn(x) => Ok(1 / x)))
+    erro(fn() => iter.from([[1], []]).flat_map(fn(xs) => xs[0]).collect())
+}

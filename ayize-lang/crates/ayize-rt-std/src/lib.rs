@@ -885,10 +885,14 @@ pub unsafe extern "C" fn ayize_rt_method(
     // `map`/`filter`/… chamando o callback por elemento — equivalência por construção.
     // Inclui `Value::Str` (AEP-0019 Fase 1: métodos de string no backend compilado — upper/lower/
     // len/trim/split/contains/… — pela MESMA `dispatch_builtin_method` → `str_method` do interp).
-    if matches!(recv_val, Value::List(_) | Value::Set(_) | Value::Map(_) | Value::Str(_) | Value::Bytes(_)) {
+    // E `Value::Result` (AEP-0060): `r.map(f)`/`and_then`/`map_err`.
+    if matches!(
+        recv_val,
+        Value::List(_) | Value::Set(_) | Value::Map(_) | Value::Str(_) | Value::Bytes(_) | Value::Result(..)
+    ) {
         return finish(ayize_interp::eval::dispatch_builtin_method(&recv_val, _mname, &argv));
     }
-    // Um valor sem métodos (um `Result` por desembrulhar, um número): o código do interpretador.
+    // Um valor sem métodos (um número): o código do interpretador.
     ayize_rt_set_dyn_error(543);
     ayize_rt_box_nil()
 }

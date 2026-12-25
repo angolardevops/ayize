@@ -1,6 +1,7 @@
 //! Funções e statements via recursive descent.
 
 use crate::ast::*;
+use crate::name::Name;
 use crate::{ParseError, Parser};
 use ayize_lexer::Token;
 
@@ -83,10 +84,11 @@ impl Parser {
         let type_params = self.parse_type_params()?;
         self.expect(Token::LParen)?;
 
-        let mut params = Vec::new();
+        let mut params: Vec<Param> = Vec::new();
+        let mut opens = Vec::new();
         while self.peek() != Some(&Token::RParen) {
             let pspan = self.cur_span();
-            let pname = self.ident()?;
+            let pname = self.parse_param_name(&|n| params.iter().any(|p| p.name.as_str() == n), &mut opens)?;
             let ty = if self.eat(&Token::Colon) {
                 Some(self.parse_type()?)
             } else {
@@ -104,7 +106,8 @@ impl Parser {
         } else {
             None
         };
-        let body = self.parse_block()?;
+        let mut body = self.parse_block()?;
+        body.stmts.splice(0..0, opens);
         Ok(Function {
             name,
             name_span,
@@ -184,6 +187,7 @@ impl Parser {
         let mut arms = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
             let pattern = self.parse_pattern()?;
+            let guard = if self.eat(&Token::If) { Some(self.parse_expr(0)?) } else { None };
             self.expect(Token::FatArrow)?;
             let body = if self.peek() == Some(&Token::LBrace) {
                 self.parse_block()?
@@ -191,13 +195,49 @@ impl Parser {
                 // Braço `p => stmt` sem chavetas: `close_line = 0`. O formatter
                 // reimprime-o na forma com chavetas; os leading do braço são emitidos
                 // pela sua própria linha, não por este `close_line`.
-                vec![self.parse_spanned_stmt()?].into()
+                let start = self.pos;
+                match self.parse_spanned_stmt() {
+                    Ok(_) if self.peek() == Some(&Token::FatArrow) => return Err(self.swallowed_arm(start, None)),
+                    Ok(s) => vec![s].into(),
+                    Err(e) => return Err(self.swallowed_arm(start, Some(e))),
+                }
             };
-            arms.push(MatchArm { pattern, body });
+            arms.push(MatchArm { pattern, guard, body });
             self.eat(&Token::Comma); // vírgula opcional
         }
         self.expect(Token::RBrace)?;
         Ok(arms)
+    }
+
+    /// O erro de um braço sem chavetas que engoliu o padrão seguinte: em `1 => f (a, b) => …` falta a
+    /// vírgula, e `f(a, b)` lê-se como uma chamada. Se não foi isso, fica o erro original.
+    fn swallowed_arm(&self, start: usize, e: Option<ParseError>) -> ParseError {
+        let (mut depth, mut open) = (0usize, None);
+        for i in start..self.toks.len() {
+            match &self.toks[i].0 {
+                Token::LParen | Token::LBracket | Token::LBrace => {
+                    if depth == 0 {
+                        // `fn (a, b) =>` é um lambda, não um braço.
+                        open = Some(i).filter(|_| i > start && !matches!(self.toks[i - 1].0, Token::Fn));
+                    }
+                    depth += 1;
+                }
+                Token::RParen | Token::RBracket if depth == 1 => {
+                    depth = 0;
+                    let arm = matches!(self.toks.get(i + 1), Some((Token::FatArrow | Token::If | Token::Pipe, _)));
+                    if let (Some(at), true) = (open, arm) {
+                        return self.error_at(&self.toks[at].1.clone(), "missing `,` before this pattern (the arm above has no braces, so this reads as part of it)");
+                    }
+                }
+                Token::RParen | Token::RBracket | Token::RBrace => match depth.checked_sub(1) {
+                    Some(d) => depth = d,
+                    None => break,
+                },
+                Token::Comma if depth == 0 => break,
+                _ => {}
+            }
+        }
+        e.unwrap_or_else(|| self.error("expected `,` or `}` after a `match` arm"))
     }
 
     /// `select { case <op>: <corpo> ... default: <corpo> }`. `case`/`default` são
@@ -270,11 +310,130 @@ impl Parser {
         Ok(body.into())
     }
 
-    fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
+    pub(crate) fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
         self.enter_nesting()?;
-        let r = self.parse_pattern_inner();
+        let r = self.parse_alternatives();
         self.depth -= 1;
         r
+    }
+
+    fn parse_alternatives(&mut self) -> Result<Pattern, ParseError> {
+        let first = self.parse_pattern_inner()?;
+        if self.peek() != Some(&Token::Pipe) {
+            return Ok(first);
+        }
+        let mut ps = vec![first];
+        while self.eat(&Token::Pipe) {
+            ps.push(self.parse_pattern_inner()?);
+        }
+        Ok(Pattern::Or(ps))
+    }
+
+    /// `(p, q)` depois do `(`. Um só elemento leva vírgula, `(p,)`, como o valor.
+    fn parse_tuple_pattern(&mut self) -> Result<Pattern, ParseError> {
+        let mut ps = Vec::new();
+        let mut comma = false;
+        while self.peek() != Some(&Token::RParen) {
+            ps.push(self.parse_pattern()?);
+            comma = self.eat(&Token::Comma);
+            if !comma {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        match ps.len() {
+            0 => Err(self.error_prev("a tuple pattern needs at least one element")),
+            1 if !comma => Err(self.error_prev("a one-element tuple pattern needs a comma: `(p,)`")),
+            _ => Ok(Pattern::Tuple(ps)),
+        }
+    }
+
+    /// `[p, ..r, q]` depois do `[`.
+    fn parse_list_pattern(&mut self) -> Result<Pattern, ParseError> {
+        let (mut before, mut rest, mut after) = (Vec::new(), None, Vec::new());
+        while self.peek() != Some(&Token::RBracket) {
+            if self.eat(&Token::DotDot) {
+                if rest.is_some() {
+                    return Err(self.error_prev("a list pattern takes at most one `..`"));
+                }
+                rest = Some(match self.peek() {
+                    Some(Token::Ident(_)) => Some(self.ident()?).filter(|n| n != "_").map(Name::from),
+                    _ => None,
+                });
+            } else {
+                let p = self.parse_pattern()?;
+                if rest.is_some() { after.push(p) } else { before.push(p) }
+            }
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RBracket)?;
+        Ok(Pattern::List { before, rest, after })
+    }
+
+    /// `P { x, y: p, .. }` depois do `{`.
+    fn parse_struct_pattern(&mut self, name: String) -> Result<Pattern, ParseError> {
+        let (mut fields, mut rest) = (Vec::new(), false);
+        while self.peek() != Some(&Token::RBrace) {
+            if self.eat(&Token::DotDot) {
+                rest = true;
+                self.eat(&Token::Comma);
+                break;
+            }
+            let field = self.ident()?;
+            let p = if self.eat(&Token::Colon) {
+                self.parse_pattern()?
+            } else {
+                Pattern::Binding(field.as_str().into())
+            };
+            fields.push((field, p));
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RBrace)?;
+        Ok(Pattern::Struct { name, fields, rest })
+    }
+
+    /// `true` se o que vem a seguir a `let`, `for` ou num parâmetro é um padrão, e não um nome.
+    fn at_pattern(&self) -> bool {
+        match self.peek() {
+            Some(Token::LParen | Token::LBracket) => true,
+            Some(Token::Ident(_)) => matches!(self.toks.get(self.pos + 1), Some((Token::LBrace | Token::LParen, _))),
+            _ => false,
+        }
+    }
+
+    /// Um parâmetro: um nome, ou um padrão. O padrão dá nome ao parâmetro, e o `let` que o desfaz junta-se
+    /// a `opens`, para abrir o corpo ([`crate::pattern::from_pattern`]).
+    pub(crate) fn parse_param_name(
+        &mut self,
+        taken: &dyn Fn(&str) -> bool,
+        opens: &mut Vec<Spanned<Stmt>>,
+    ) -> Result<String, ParseError> {
+        if !self.at_pattern() {
+            return self.ident();
+        }
+        let (line, start) = (self.cur_line(), self.cur_span().start);
+        let pattern = self.parse_pattern()?;
+        let mut name = pattern.to_string();
+        while taken(&name) {
+            name.push('\'');
+        }
+        let span = start..self.prev_end();
+        let value = Expr::Ident(name.as_str().into(), span.clone());
+        opens.push(Spanned { line, span, node: Stmt::LetPat { pattern, ty: None, value } });
+        Ok(name)
+    }
+
+    /// A variável de uma compreensão: um nome ou um padrão.
+    pub(crate) fn parse_comp_pattern(&mut self) -> Result<Pattern, ParseError> {
+        if self.at_pattern() {
+            return self.parse_pattern();
+        }
+        let n = self.ident()?;
+        Ok(if n == "_" { Pattern::Wildcard } else { Pattern::Binding(n.into()) })
     }
 
     fn parse_pattern_inner(&mut self) -> Result<Pattern, ParseError> {
@@ -299,6 +458,18 @@ impl Parser {
             Some(Token::False) => {
                 self.advance();
                 Ok(Pattern::Bool(false))
+            }
+            Some(Token::Nil) => {
+                self.advance();
+                Ok(Pattern::Nil)
+            }
+            Some(Token::LParen) => {
+                self.advance();
+                self.parse_tuple_pattern()
+            }
+            Some(Token::LBracket) => {
+                self.advance();
+                self.parse_list_pattern()
             }
             Some(Token::Str(s)) => {
                 self.advance();
@@ -325,6 +496,9 @@ impl Parser {
                     self.expect(Token::RParen)?;
                     return Ok(Pattern::Ctor(name, args));
                 }
+                if self.eat(&Token::LBrace) {
+                    return self.parse_struct_pattern(name);
+                }
                 // PascalCase sem `(` → construtor nulário (`Empty`); senão, binding.
                 if name.chars().next().is_some_and(char::is_uppercase) {
                     Ok(Pattern::Ctor(name, Vec::new()))
@@ -332,7 +506,7 @@ impl Parser {
                     Ok(Pattern::Binding(name.into()))
                 }
             }
-            _ => Err(self.error("expected a pattern (literal, constructor, name, or `_`)")),
+            _ => Err(self.error("expected a pattern (literal, `nil`, constructor, struct, tuple, list, name, or `_`)")),
         }
     }
 
@@ -360,21 +534,36 @@ impl Parser {
             Some(Token::Select) => self.parse_select(),
             Some(Token::For) => {
                 self.advance();
-                // `for x in …` ou `for (a, b, …) in …` (destructuring).
-                let vars = if self.eat(&Token::LParen) {
-                    let mut vs = vec![self.ident()?];
-                    while self.eat(&Token::Comma) {
-                        vs.push(self.ident()?);
-                    }
-                    self.expect(Token::RParen)?;
-                    vs
+                // `for x in …`, `for (a, b, …) in …` ou `for <padrão> in …`. Um tuplo só de nomes fica em
+                // `vars`; outro padrão desfaz-se à entrada do corpo.
+                let mut opens = Vec::new();
+                let paren = self.peek() == Some(&Token::LParen)
+                    && matches!(self.toks.get(self.pos + 1), Some((Token::Ident(_), _)))
+                    && matches!(self.toks.get(self.pos + 2), Some((Token::RParen, _)));
+                let vars: Vec<Name> = if paren {
+                    self.advance(); // `for (x) in …` é `for x in …`
+                    let v = self.ident()?;
+                    self.advance();
+                    vec![v.into()]
                 } else {
-                    vec![self.ident()?]
+                    let name = self.parse_param_name(&|_| false, &mut opens)?;
+                    let flat = opens.first().and_then(|s| match &s.node {
+                        Stmt::LetPat { pattern, .. } => pattern.flat().filter(|v| v.len() > 1),
+                        _ => None,
+                    });
+                    match flat {
+                        Some(vs) => {
+                            opens.clear();
+                            vs.into_iter().map(|v| v.unwrap_or_else(|| "_".into())).collect()
+                        }
+                        None => vec![name.into()],
+                    }
                 };
                 self.expect(Token::In)?;
                 let iter = self.parse_cond_expr()?;
-                let body = self.parse_block()?;
-                Ok(Stmt::For { vars: vars.into_iter().map(Into::into).collect(), iter, body })
+                let mut body = self.parse_block()?;
+                body.stmts.splice(0..0, opens);
+                Ok(Stmt::For { vars, iter, body })
             }
             Some(Token::While) => {
                 self.advance();
@@ -397,25 +586,12 @@ impl Parser {
             }
             Some(Token::Let) => {
                 self.advance();
-                // `let (a, b, ...) = expr` — desempacotamento de tuplo/lista.
-                if self.peek() == Some(&Token::LParen) {
-                    self.advance(); // consome '('
-                    let mut names = Vec::new();
-                    while self.peek() != Some(&Token::RParen) {
-                        names.push(self.ident()?.into());
-                        if !self.eat(&Token::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(Token::RParen)?;
-                    if names.len() < 2 {
-                        return Err(
-                            self.error("destructuring `let (...)` needs at least two names")
-                        );
-                    }
+                if self.at_pattern() {
+                    let pattern = self.parse_pattern()?;
+                    let ty = if self.eat(&Token::Colon) { Some(self.parse_type()?) } else { None };
                     self.expect(Token::Eq)?;
                     let value = self.parse_expr(0)?;
-                    return Ok(Stmt::LetTuple { names, value });
+                    return Ok(Stmt::LetPat { pattern, ty, value });
                 }
                 let mutable = self.eat(&Token::Mut);
                 let name_span = self.cur_span();
