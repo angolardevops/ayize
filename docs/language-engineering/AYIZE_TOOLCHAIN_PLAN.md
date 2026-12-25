@@ -24,7 +24,7 @@ Subcomandos reais (`ayize --help`): `new`, `add`, `run`, `check`, `fmt`, `fix`, 
 | Desejado | Hoje | Decisão | Justificação | Esforço | Prio |
 |---|---|---|---|---|---|
 | `new` | IMPLEMENTED (`new <n> [--lib]`) | Manter | | — | — |
-| `init` | MISSING | **Fundir:** `ayize new .` inicializa no directório actual | Um comando a menos, como `cargo init` vs `cargo new` sem a duplicação | 0,5 p-s | P3 |
+| `init` | **Feito** (AEP-0068): `ayize new .` | **Fundir:** `ayize new .` inicializa no directório actual | Um comando a menos, como `cargo init` vs `cargo new` sem a duplicação | 0,5 p-s | P3 |
 | `build` | PARTIAL: bundle; `--native` exige `--features jit` | **Melhorar:** AOT distribuível ([compilador](AYIZE_COMPILER_ARCHITECTURE.md)); perfis `--profile dev\|release` só quando houver perfis reais | O AOT existe mas não chega aos utilizadores | ver LE-007 | P1 |
 | `run` | IMPLEMENTED (`--jit` com fallback) | Manter; acrescentar `--profile`/`--trace` (ver `profile`/`trace`) | | — | — |
 | `check` | IMPLEMENTED | Manter | | — | — |
@@ -36,14 +36,14 @@ Subcomandos reais (`ayize --help`): `new`, `add`, `run`, `check`, `fmt`, `fix`, 
 | `vet` | — | **Rejeitar:** é o `lint` | Duplicado | — | — |
 | `doc` | IMPLEMENTED (+ `serve doc\|dev`) | Manter | | — | — |
 | `add` | IMPLEMENTED (path, git tag, rev) | Manter | | — | — |
-| `remove` | MISSING | **Acrescentar** | Completa o ciclo `add`/`update`; editar o TOML à mão é propenso a erros | 0,5 p-s | P2 |
+| `remove` | **Feito** (AEP-0068) | **Acrescentar** | Completa o ciclo `add`/`update`; editar o TOML à mão é propenso a erros | 0,5 p-s | P2 |
 | `update` | IMPLEMENTED | Manter | | — | — |
 | `publish` | PARTIAL (tag git anotada, `--push`) | Manter o modelo Go (sem registo) | §3 | — | — |
 | `audit` | MISSING | **DEFER** | Precisa de uma base de advisories para pacotes `.az`, que não existe | — | P3 |
 | `profile` | MISSING | **Flag, não comando:** `ayize run --profile out.folded` (amostragem de pilha `.az`; formatos folded/pprof) | O que se perfila é uma execução | 2–4 p-s | P2 |
 | `trace` | MISSING | **Flag:** `ayize run --trace out.json` (eventos do escalonador: spawn, bloqueio, troca de token, canal; formato Chrome/Perfetto) | idem | 2–3 p-s | P2 |
 | `debug` | MISSING | **DEFER** (§4.2) | | — | P3 |
-| `clean` | MISSING | **Acrescentar** (mínimo): remove `./build/` e a cache de git do projecto | Barato e esperado | 0,2 p-s | P3 |
+| `clean` | **Feito** (AEP-0068); não toca na cache | **Acrescentar** (mínimo): remove `./build/` e a cache de git do projecto | Barato e esperado | 0,2 p-s | P3 |
 | `version` | Só `--version` | **Fundir em `doctor`** | Um `version` que só imprime a versão duplica `--version` | — | — |
 | `doctor` | MISSING | **Acrescentar:** versão; features compiladas (`jit`, `gpu`, `sql`); LLVM disponível; `cc` no PATH; staticlibs do runtime encontradas e compatíveis (`ABI_STAMP`); backends GPU detectados | Hoje o `build --native` falha com mensagens que obrigam o utilizador a adivinhar (`requires the 'jit' feature`, `C linker 'cc' not found`) | 1–2 p-s | **P1** |
 | (extras) `fix`, `tree`, `install`, `repl`, `completions`, `serve` | IMPLEMENTED | Manter | | — | — |

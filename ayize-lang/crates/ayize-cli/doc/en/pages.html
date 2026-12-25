@@ -82,7 +82,7 @@
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="first" data-src="65177d3248db5233">
+<section class="page" id="first" data-src="06d134d7fe80e083">
 <p class="eyebrow">Getting started</p>
 <h1>First program</h1>
 <p class="lead">Write a file, run it with one command, and create a project when it grows.</p>
@@ -99,6 +99,7 @@
 <pre data-n="6"></pre>
 <pre data-n="7"></pre>
 <p>The <code>edition</code> field chooses the language rules for the project. A breaking change only arrives in a new edition, so a project keeps the behaviour it had until you change this field (<code>docs/COMPATIBILITY.md</code>). Without the field, the oldest supported edition applies; for a loose file, the newest; with <code>--edition</code> you choose by hand (<code>ayize run --edition 2026 main.az</code>). An unknown edition is an error. Today only <code>2026</code> exists.</p>
+<p>The field <code>ayize = "0.55.0"</code> gives the minimum toolchain version that the project needs: with an older one, the commands refuse and say why. A misspelled key in <code>Ayize.toml</code> is an error, which shows the similar key. Settings for external tools go in <code>[tool.&lt;name&gt;]</code>.</p>
 <p><strong>Workspaces do not exist yet.</strong> A <code>[workspace]</code> section in <code>Ayize.toml</code> gives the warning <a href="#W0023"><code>W0023</code></a> and does nothing (it used to be ignored silently). In the next release it becomes an error, until the feature exists.</p>
 </section>
 
@@ -2269,7 +2270,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="be61128f55688c0c">
+<section class="page" id="cli" data-src="0ec280cf3a2e778d">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2279,7 +2280,8 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize run --profile</code></td><td>runs and measures where the program spends its time (<a href="#profile">profile</a>)</td></tr>
 <tr><td><code>ayize run --trace</code></td><td>runs and records what each task did, and what it was waiting for (<a href="#trace">trace</a>)</td></tr>
 <tr><td><code>ayize repl</code></td><td>interactive REPL (read-eval-print)</td></tr>
-<tr><td><code>ayize new &lt;name&gt;</code></td><td>creates a new project</td></tr>
+<tr><td><code>ayize new &lt;folder&gt;</code></td><td>creates a new project; <code>ayize new .</code> uses the current folder</td></tr>
+<tr><td><code>ayize clean</code></td><td>deletes <code>build/</code> and <code>ayize_modules/</code>, which <code>ayize</code> creates again</td></tr>
 <tr><td><code>ayize check</code></td><td>analyses without executing (errors, types)</td></tr>
 <tr><td><code>ayize fmt [--check]</code></td><td>formats the code without loss (keeps comments, order and <code>+=</code>/<code>in</code>)</td></tr>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a></td></tr>
@@ -2287,7 +2289,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff</td></tr>
 <tr><td><code>ayize bench</code></td><td>runs the <code>bench_*</code> functions of a file</td></tr>
 <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">debugger</a>, started by the editor</td></tr>
-<tr><td><code>ayize add</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, resolve again, copy into the project, see the graph</td></tr>
+<tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, remove, raise versions, copy into the project, see the graph</td></tr>
 <tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
 <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>an executable with the program and its dependencies inside / installs it in <code>~/.ayize/bin</code></td></tr>
 <tr><td><code>ayize build --native</code></td><td>compiles to a native binary (AOT, through LLVM)</td></tr>
@@ -2373,7 +2375,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The instants <code>task.spawn</code> and <code>task.end</code> mark the start and the end of tasks, with the error of the ones that failed. To mark parts of your own program, use <a href="#trace-mod"><code>trace.span</code></a>. The trace keeps the first 524,288 events and says how many were left out. It cannot be combined with <code>--jit</code>. A <code>task.guard</code> marks an error that it contained.</p>
 </section>
 
-<section class="page" id="pkgs" data-src="aec0ff1094ed0819">
+<section class="page" id="pkgs" data-src="decb3f5356487250">
 <p class="eyebrow">Tools</p>
 <h1>Packages</h1>
 <p class="lead">A dependency is a git repository, pinned by the commit and by the hash of its content.</p>

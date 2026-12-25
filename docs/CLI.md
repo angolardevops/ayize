@@ -20,6 +20,7 @@ Usage: ayize <COMMAND>
 Commands:
   new          Cria um novo projecto Ayize. Com --lib, cria uma biblioteca (módulo importável)
   add          Adiciona uma dependência ao projecto
+  remove       Tira uma dependência do `Ayize.toml` e volta a resolver
   run          Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayize.toml
   check        Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr
   fmt          Formata um ficheiro .az (canónico). Com --check, só verifica
@@ -31,6 +32,7 @@ Commands:
   build        Constrói um executável self-contained em `./build/<name>` (ou, com --native, um binário nativo AOT)
   install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
   update       Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra o que mudou e actualiza o `Ayize.lock`
+  clean        Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
   doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
@@ -73,9 +75,9 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 
 Índice:
 
-- **Projecto:** [`new`](#new)
+- **Projecto:** [`new`](#new) · [`clean`](#clean)
 - **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
-- **Dependências:** [`add`](#add) · [`update`](#update) · [`tree`](#tree)
+- **Dependências:** [`add`](#add) · [`remove`](#remove) · [`update`](#update) · [`tree`](#tree)
 - **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`doctor`](#doctor)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
 
@@ -89,10 +91,10 @@ Cria a estrutura de um projecto. Sem `--lib`, gera um **binário** (`src/main.az
 com `fn main`); com `--lib`, gera uma **biblioteca** importável (`src/<nome>.az`).
 
 ```
-Usage: ayize new [OPTIONS] <NOME>
+Usage: ayize new [OPTIONS] <CAMINHO>
 
 Arguments:
-  <NOME>
+  <CAMINHO>  A pasta do projecto (`.` é a actual). O nome é o último segmento do caminho
 
 Options:
       --lib   Cria uma biblioteca (`src/<nome>.az`) em vez de um binário
@@ -110,13 +112,35 @@ version = "0.1.0"
 edition = "2026"
 lib = "src/greet.az"
 
-# Dependências locais: adiciona com `ayize add <nome> --path <dir>`.
+# Dependências: `ayize add <nome> --git <url>` ou `ayize add <nome> --path <dir>`.
 [dependencies]
 ```
 
 Um binário fica com `entry = "src/main.az"` e corre com `ayize run`. Cada
-projecto leva também um `.gitignore` que ignora `ayize_modules/`. Detalhes do
+projecto leva também um `.gitignore` que ignora `build/` e `ayize_modules/`. Detalhes do
 manifesto e do modelo de pacotes em [`PACKAGES.md`](PACKAGES.md).
+
+- `ayize new .` cria o projecto na pasta actual, com o nome dela.
+- A pasta pode já ter ficheiros, e nenhum é alterado. Se existir um `Ayize.toml` ou o ficheiro de entrada, é
+  erro. Se já houver um `.gitignore`, o comando diz que linhas faltam.
+- O nome de uma biblioteca é um identificador, e não o de um módulo da stdlib: é o que se escreve no `import`.
+  O de um programa pode ter também `-`.
+
+```console
+$ ayize new meu-pacote --lib
+ayize new: `meu-pacote` cannot be imported: a library name is an identifier
+  hint: ayize new meu_pacote --lib
+```
+
+### `clean`
+
+Apaga `build/` e `ayize_modules/`, que o `ayize` volta a criar. A cache (`~/.ayize/cache`) é comum a todos os
+projectos e o `vendor/` pode ser a única cópia sem rede: nenhum dos dois é tocado.
+
+```console
+$ ayize clean
+removed build, ayize_modules  (11.2 MB)
+```
 
 ---
 
@@ -546,6 +570,17 @@ Usage: ayize update
 $ ayize update
 greet  v1.2.0 → v1.5.3
 json2  v0.3.1 (up to date; v0.4.0 exists, not compatible)
+```
+
+### `remove`
+
+Tira uma dependência do `Ayize.toml`, volta a resolver e actualiza o `Ayize.lock`. O resto do manifesto fica
+igual, com os comentários. Se algum ficheiro de `src/` ou `tests/` ainda a importa, avisa:
+
+```console
+$ ayize remove greet
+removed `greet`
+warning: src/main.az still imports it
 ```
 
 ### `vendor`
