@@ -484,7 +484,7 @@ mod tests {
             assert_eq!(script(k), (0, 1), "{k} sozinho");
         }
         // Com um nome a seguir continuam a ser declarações.
-        for d in ["model M { a: 1 }", "/// doc\ndataset D { a: 1 }", "@x model M { a: 1 }", "checkpoint C { a: 1 }", "graph G { a -> b }"] {
+        for d in ["model M { a: 1 }", "/// doc\ndataset D { a: 1 }", "@model model M { a: 1 }", "checkpoint C { a: 1 }", "graph G { a -> b }"] {
             assert_eq!(script(d), (1, 0), "{d}");
         }
     }

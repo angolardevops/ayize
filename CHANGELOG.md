@@ -38,9 +38,19 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - `match` aceita padrões de tuplo, struct, lista com resto (`[x, ..r]`), alternativa (`1 | 2`), `nil` e
   guardas (`n if n > 3`).
 - Os padrões que casam sempre servem em `let`, parâmetros, `for` e compreensões: `fn((k, v)) => …`.
-- `W0025` cobre todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0620` e `E0621`.
+- `W0025` cobre todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0624` e `E0625`.
 - Uma função cujo `match` devolve em todos os braços já não é `E0317`.
 - `ayize fmt` já não tira os parênteses de `(fn(x) => x)(1)`, que mudavam o programa.
+
+### Toolchain — `ayize test` sem falsos verdes
+
+- Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que
+  corria (`E0620`), e os que faltavam correm na mesma.
+- Um teste só acaba quando acabam as tarefas `spawn` que criou. Uma que falhe (`E0583`), fique bloqueada ou não
+  acabe em 5 s (`E0621`) reprova esse teste.
+- **Quebra:** não encontrar nenhum teste é um erro, também num projecto; `--allow-empty` aceita-o. O
+  `ayize publish` continua a aceitar um pacote sem testes.
+- `test.expect(x)` sem comparação também se detecta em tarefas e no topo do ficheiro.
 
 ### Runtime — a `main` como corrotina (AEP-0029)
 

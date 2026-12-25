@@ -268,6 +268,21 @@ pub fn run_tests_v2(path: &str) -> Result<ayize_interp::TestRun, String> {
     on_big_stack("test-runner", move || ayize_interp::try_run_tests_v2(&p))
 }
 
+/// O que há para testar num ficheiro, sem o correr (ver [`ayize_interp::scan_tests`]).
+pub fn scan_tests(path: &str) -> Result<(ayize_interp::TestRun, bool), String> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("test-scan", move || ayize_interp::scan_tests(&p))
+}
+
+/// Corre os testes de um ficheiro num processo que é só dele, a escrever cada passo na sessão.
+pub fn run_tests_reporting(path: &str, session: ayize_interp::TestSession) -> Result<(), String> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("test-runner", move || {
+        ayize_interp::run_tests_reporting(&p, session);
+        Ok(())
+    })
+}
+
 /// Corre as funções `fn bench_*()` de um ficheiro (na stack grande), `iters`
 /// iterações cada — a base do `ayize bench`.
 pub fn run_benches(path: &str, iters: u32) -> Result<Vec<ayize_interp::BenchOutcome>, String> {

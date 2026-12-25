@@ -96,12 +96,12 @@ O `ayize lint` (e o `ayize check`) inclui ainda um conjunto de *lints* estilo
 - `W0002` — código inalcançável (após `return`, `break` ou `continue`);
 - `W0004` — variável que faz *shadow* de uma ligação anterior;
 - `W0005` — auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`);
-- `W0006` — comparação de um valor consigo próprio (`x == x`, sempre constante);
+- `W0006` — comparação de um valor consigo próprio (`x == x`, que só muda de resultado com NaN);
 - `W0007` — braço de `match` inalcançável (após um curinga ou literal duplicado);
 - `W0008` — resultado `Result` ignorado (analogia ao errcheck do Go): trata-o,
   liga-o, usa `?`, ou descarta com `_ = f()`;
 - `W0009` — variável `let mut` nunca re-atribuída (mutar contentores não exige `mut`);
-- `W0010` — divisão/módulo por zero literal (`a / 0`, `a % 0`);
+- `W0010` — divisão/módulo por zero literal (`a / 0`, `a % 0`; a divisão de decimais dá `inf` e não dispara);
 - `W0011` — condição constante (`if true`/`if false`, `while false`);
 - `W0012` — comparação com um literal booleano (`x == true` → `x`);
 - `W0013` — alias de import redundante (`import x as x`);
@@ -111,7 +111,7 @@ O `ayize lint` (e o `ayize check`) inclui ainda um conjunto de *lints* estilo
 
 ```console
 $ ayize lint app.az
-[W0006] warning: comparison `x == x` is always true
+[W0006] warning: comparison `x == x` is true unless NaN is involved (to test for NaN use `math.is_nan`)
 [W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
 ```
 

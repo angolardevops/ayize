@@ -243,11 +243,11 @@ impl Resolver {
         let mut seen = HashSet::new();
         for n in pat.names() {
             if !seen.insert(n) && !n.starts_with('_') {
-                self.pattern_error("E0621", format!("name `{n}` is bound more than once in the same pattern"), decl_span);
+                self.pattern_error("E0625", format!("name `{n}` is bound more than once in the same pattern"), decl_span);
             }
             self.declare(&n, decl_span.clone());
         }
-        // Um nome que falta numa alternativa já é E0621: que o uso dele não dê também E0425.
+        // Um nome que falta numa alternativa já é E0625: que o uso dele não dê também E0425.
         if let Pattern::Or(ps) = pat {
             for n in ps.iter().flat_map(Pattern::names).filter(|n| !seen.contains(n)).collect::<HashSet<_>>() {
                 self.declare_kind(&n, SymKind::Global, decl_span.clone());
@@ -259,7 +259,7 @@ impl Resolver {
         self.diags.push(Diagnostic::error_span(code, msg, span));
     }
 
-    /// As alternativas de `|` ligam os mesmos nomes (E0621); um struct tem os campos que o padrão pede, e
+    /// As alternativas de `|` ligam os mesmos nomes (E0625); um struct tem os campos que o padrão pede, e
     /// os que ele não menciona só se omitem com `..` (E0541).
     fn check_pattern(&mut self, pat: &Pattern, span: &Span) {
         match pat {
@@ -274,7 +274,7 @@ impl Resolver {
                 let first = ps.first().map(sorted).unwrap_or_default();
                 if let Some(p) = ps.iter().find(|p| sorted(p) != first) {
                     let msg = format!("the alternatives of `{pat}` must bind the same names (`{}` and `{p}` do not)", ps[0]);
-                    self.pattern_error("E0621", msg, span);
+                    self.pattern_error("E0625", msg, span);
                 }
                 ps.iter().for_each(|p| self.check_pattern(p, span));
             }
@@ -282,7 +282,7 @@ impl Resolver {
                 fields.iter().for_each(|(_, p)| self.check_pattern(p, span));
                 let mut seen = HashSet::new();
                 if let Some((f, _)) = fields.iter().find(|(f, _)| !seen.insert(f)) {
-                    self.pattern_error("E0621", format!("field `{f}` appears more than once in the same pattern"), span);
+                    self.pattern_error("E0625", format!("field `{f}` appears more than once in the same pattern"), span);
                 }
                 let Some(known) = self.structs.get(name).cloned() else { return };
                 for (f, _) in fields.iter().filter(|(f, _)| !known.contains(f)) {
@@ -300,10 +300,10 @@ impl Resolver {
         }
     }
 
-    /// Um padrão fora de um `match` tem de casar sempre (E0620).
+    /// Um padrão fora de um `match` tem de casar sempre (E0624).
     fn declare_irrefutable(&mut self, pat: &Pattern, span: &Span) {
         if !pat.irrefutable() {
-            self.pattern_error("E0620", format!("the pattern `{pat}` may not match; use `match`"), span);
+            self.pattern_error("E0624", format!("the pattern `{pat}` may not match; use `match`"), span);
         }
         self.declare_pattern(pat, span);
     }
