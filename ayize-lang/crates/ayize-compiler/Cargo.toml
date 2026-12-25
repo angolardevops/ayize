@@ -23,6 +23,7 @@ sql = ["ayize-rt-std?/sql"]
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
+ayize-target = { path = "../ayize-target" }
 # A side-table de tipos do typeck (AEP-0039 F4): factos certos que o lowering consome.
 ayize-typeck = { path = "../ayize-typeck" }
 ayize-rt = { path = "../ayize-rt", optional = true }
