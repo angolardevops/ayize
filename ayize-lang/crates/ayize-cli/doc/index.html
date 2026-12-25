@@ -1841,12 +1841,16 @@ fn main() {
 <p class="lead"><code>let</code> declara, <code>let mut</code> deixa reatribuir. Um nome não declarado ou nunca usado é um erro.</p>
 <p class="see"><a href="#a-valores">Aprender passo a passo: lição 1</a> <a href="#gramatica-instrucoes">Regra exacta</a></p>
 
-<p><code>let</code> declara (imutável por omissão); <code>let mut</code> permite reatribuir.
+<p><code>let</code> declara um nome que não se reatribui; <code>let mut</code> permite reatribuir.
+A protecção é da ligação, não do valor: uma lista, um mapa ou um struct ligados com <code>let</code> continuam
+a poder mudar por dentro.
 Reatribuir um nome não declarado é um <strong>erro</strong> (E0426), nunca um descuido silencioso.
 Uma variável local nunca usada também é erro (E0431) — usa o prefixo <code>_</code> para a marcar
 como intencional.</p>
-<pre><code>let x = 42                 // imutável
-let mut total = 0          // mutável
+<pre><code>let x = 42                 // não se reatribui
+let xs = [1, 2]
+xs.push(3)                 // permitido: muda a lista, não a ligação
+let mut total = 0          // reatribui-se
 total = total + x          // ok
 total += x * 2             // composta:  += -= *= /= %=
 let _ignorado = 1          // `_` = intencionalmente não usado
