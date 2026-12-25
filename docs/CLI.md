@@ -351,6 +351,8 @@ Options:
       --procs <N>        Corre até N tarefas `spawn` ao mesmo tempo, dentro de cada ficheiro
       --allow-ffi=…      Autoriza uma biblioteca nativa, além das do `Ayize.toml`
       --allow-empty      Não encontrar nenhum teste deixa de ser um erro
+      --offline          Não usa a rede para as dependências
+      --locked           Falha se o `Ayize.lock` não corresponder ao `Ayize.toml`
 ```
 
 Os ficheiros correm em paralelo; o de um teste marcado com `@serial` corre sozinho. As opções estão explicadas
@@ -537,6 +539,36 @@ de `parallel.*` e o `spawn go` nunca param. Corre sempre no interpretador.
 > Modelo de ecossistema completo (manifesto, lockfile, cache git, publicação) em
 > [`PACKAGES.md`](PACKAGES.md). Aqui ficam só a sintaxe e a saída dos comandos.
 
+### `--offline` e `--locked`
+
+São aceites por `run`, `test`, `check`, `lint`, `build`, `install`, `vendor`, `tree` e `bench`, e podem usar-se
+juntas. Numa CI, usa `--locked`: o que se testa é o que está no repositório.
+
+| Flag | Garante | Falha quando |
+|---|---|---|
+| `--offline` | o gestor de pacotes não usa a rede | falta um commit em `vendor/` e na cache |
+| `--locked` | o `Ayize.lock` não muda | não existe, ou não corresponde ao `Ayize.toml` |
+
+```console
+$ ayize run --offline
+ayize: dependency resolution failed: `greet` v1.2.0 is not in the cache, and --offline does not use the network
+  hint: run `ayize vendor` once with network access, and commit vendor/
+
+$ ayize run --locked
+ayize: dependency resolution failed: Ayize.lock is out of date, and --locked does not change it:
+  greet  v1.2.0 → v1.5.0
+  hint: run `ayize run` without --locked, and commit Ayize.lock
+```
+
+- Sem dependências, um projecto sem lock passa no `--locked`: não há nada para fixar.
+- O `--locked` sozinho pode usar a rede, para descarregar os commits que o lock fixa.
+- O `run` e o `bench` com um ficheiro explícito, o `check`, o `lint` e o `build --native` só resolvem as
+  dependências quando recebem uma destas flags. Verificam então as do projecto onde se está.
+- `ayize add --offline` aceita `--path`, ou uma versão que já esteja na cache; sem `--tag` nem `--rev` é erro.
+  `ayize update --offline` é sempre erro: procurar versões novas é o seu trabalho.
+- `add`, `remove` e `update` não aceitam `--locked`: existem para mudar o lock.
+- Nenhuma das duas impede o **programa** de usar a rede.
+
 ### `add`
 
 Adiciona uma dependência ao `Ayize.toml` e resolve o grafo, escrevendo o
@@ -555,6 +587,7 @@ Options:
       --git <GIT>    URL git da dependência
       --tag <TAG>    Tag git (semver), ex.: `v1.2.0`
       --rev <REV>    Commit git exacto (full ou short SHA)
+      --offline      Não usa a rede: a versão pedida tem de já estar na cache
   -h, --help         Print help
 ```
 
@@ -608,7 +641,7 @@ o lock presente, a resolução passa a usar as cópias sem chamar o `git`. As
 dependências `path` não são copiadas. Ver [`PACKAGES.md` §3.1](PACKAGES.md).
 
 ```
-Usage: ayize vendor
+Usage: ayize vendor [--offline] [--locked]
 ```
 
 ```console
@@ -629,7 +662,7 @@ Imprime o grafo de dependências resolvidas (indentado), com o SHA fixado de cad
 dependência git, estilo `cargo tree`.
 
 ```
-Usage: ayize tree
+Usage: ayize tree [--offline] [--locked]
 ```
 
 ```console
