@@ -150,10 +150,11 @@ fn current() -> *const TaskCtx {
     }
 }
 
-/// Muda o estado corrente desta thread. Não inlinada, pela mesma razão de [`current`].
+/// Muda o estado corrente desta thread e devolve o que lá estava. Não inlinada, pela mesma razão de
+/// [`current`].
 #[inline(never)]
-fn set_current(t: *const TaskCtx) {
-    CURRENT.set(t);
+fn set_current(t: *const TaskCtx) -> *const TaskCtx {
+    CURRENT.replace(t)
 }
 
 /// Acesso ao estado da tarefa corrente.
@@ -203,8 +204,10 @@ pub(crate) fn enter<R>(t: &TaskCtx, f: impl FnOnce() -> R) -> R {
             set_current(self.0);
         }
     }
-    let _leave = Leave(CURRENT.get());
-    set_current(t);
+    // PORQUÊ não um `CURRENT.get()` aqui: esta função fica inlinada na raiz da corrotina, e o endereço dos
+    // thread-locals desta thread ficava guardado até ao fim da tarefa. Quem a largasse noutra thread, com
+    // esta já terminada, usava-o no `catch_unwind` da raiz: um SIGSEGV à saída do programa.
+    let _leave = Leave(set_current(t));
     f()
 }
 
@@ -219,9 +222,7 @@ pub(crate) fn enter_here<R>(f: impl FnOnce() -> R) -> R {
 /// Esta thread deixa de ter uma corrotina a correr: chama-se antes de ela se suspender. Devolve o estado
 /// dela, para [`resume`].
 pub(crate) fn leave() -> *const TaskCtx {
-    let t = CURRENT.get();
-    set_current(std::ptr::null());
-    t
+    set_current(std::ptr::null())
 }
 
 /// A corrotina de quem é `t` (o que [`leave`] lhe devolveu) voltou a correr, talvez noutra thread.
