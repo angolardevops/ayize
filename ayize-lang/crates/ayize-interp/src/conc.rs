@@ -334,16 +334,20 @@ const _: () = assert!(YIELD_EVERY.is_power_of_two());
 /// abandonada) — a tarefa deve parar (`?`). Fora do escalonador, sempre `Ok`.
 #[inline]
 pub fn maybe_yield() -> Result<(), String> {
-    let tick = task_ctx::with(|t| {
-        let n = t.yield_ticks.get().wrapping_add(1);
-        t.yield_ticks.set(n);
-        n
-    });
-    // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
-    if tick & (YIELD_EVERY - 1) != 0 {
-        return Ok(());
+    if task_ctx::with(count_tick) {
+        yield_now()
+    } else {
+        Ok(())
     }
-    yield_now()
+}
+
+/// Conta um passo da tarefa; `true` se é altura de ceder a vez.
+#[inline]
+pub(crate) fn count_tick(t: &task_ctx::TaskCtx) -> bool {
+    let n = t.yield_ticks.get().wrapping_add(1);
+    t.yield_ticks.set(n);
+    // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
+    n & (YIELD_EVERY - 1) == 0
 }
 
 /// Cede o token já (ver [`maybe_yield`]). No-op fora do escalonador.
@@ -735,15 +739,18 @@ fn is_stop(ctx: &Ctx, msg: &str) -> bool {
     [Code::E0586, Code::E0587].iter().any(|c| cause.contains(c.as_str())) && ctx.was_stopped()
 }
 
+/// Ver [`defer_guard`].
+pub(crate) struct Deferring(Ctx);
+
+impl Drop for Deferring {
+    fn drop(&mut self) {
+        self.0.deferring(false);
+    }
+}
+
 /// Enquanto existe, a tarefa está a correr `defer`s (ver `sched::StopRequest`). `None` se ninguém a
 /// pode mandar parar.
-pub(crate) fn defer_guard() -> Option<impl Drop> {
-    struct Deferring(Ctx);
-    impl Drop for Deferring {
-        fn drop(&mut self) {
-            self.0.deferring(false);
-        }
-    }
+pub(crate) fn defer_guard() -> Option<Deferring> {
     let ctx = current_exec().map(|x| x.ctx.clone()).filter(|c| c.can_be_stopped())?;
     ctx.deferring(true);
     Some(Deferring(ctx))
@@ -1412,6 +1419,20 @@ pub fn run_with_test_session<R>(
 /// 0, na thread atual. Devolve o valor de `main`, ou erro (parse/exec/deadlock).
 pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
     run_program_with(crate::sched::Backend::from_env(), src, base)
+}
+
+/// Corre `f` como a tarefa principal de `program`, no escalonador real (protótipo do LE-016).
+#[cfg(feature = "proto")]
+pub(crate) fn run_with_exec(program: Arc<Program>, f: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    match Scheduler::run_checked_with(crate::sched::Backend::from_env(), move |ctx| {
+        set_exec(ExecCtx { ctx, program, base: None, test: None, modules: Arc::default() });
+        let r = f();
+        clear_exec();
+        r
+    }) {
+        Ok((r, _)) => r,
+        Err(deadlock) => Err(deadlock),
+    }
 }
 
 /// `run_program` num backend escolhido (os testes correm o mesmo programa nos dois).

@@ -913,6 +913,20 @@ impl Infer {
                     }
                     return Ok(if order { Ty::Bool } else { Ty::Dyn });
                 }
+                // `"total: " + 5`: a mensagem do runtime, com o operador e os dois tipos.
+                if arith {
+                    let prim = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str);
+                    if prim(&lt) && prim(&rt) && lt != rt && numeric_widen(&lt, &rt).is_none() {
+                        return Err(TypeError::Annotated {
+                            msg: format!(
+                                "invalid operation `{}` between {} and {}",
+                                op_symbol(op),
+                                display_ty(&lt),
+                                display_ty(&rt)
+                            ),
+                        });
+                    }
+                }
                 match op {
                     // @ exige tensores (mesmo elemento) dos dois lados; valida a forma
                     // (matmul 2D `[m,k] @ [k,n] -> [m,n]`) de modo gradual.
@@ -990,22 +1004,11 @@ impl Infer {
                     // ELEMENTOS (a igualdade estrutural de runtime compara qualquer
                     // par de shapes e devolve false — shape mismatch não é erro aqui).
                     BinOp::Eq | BinOp::Ne => {
-                        let (lr, rr) = (self.resolve(&lt), self.resolve(&rt));
-                        if let (Ty::Tensor(le, _), Ty::Tensor(re, _)) = (&lr, &rr) {
+                        if let (Ty::Tensor(le, _), Ty::Tensor(re, _)) = (&lt, &rt) {
                             self.unify(le, re)?;
-                            return Ok(Ty::Bool);
                         }
-                        if numeric_widen(&lr, &rr).is_some() {
-                            return Ok(Ty::Bool);
-                        }
-                        // `==` entre tipos diferentes dá `false` em runtime (não falha):
-                        // sobre tipos que só a propagação conhece, não há diagnóstico.
-                        // `b"GET" == "GET"` também é `false`, por especificação (AEP-0041).
-                        let bytes = |t: &Ty| matches!(t, Ty::Named(n) if n == "bytes");
-                        if env.uses_new_info(left) || env.uses_new_info(right) || bytes(&lr) || bytes(&rr) {
-                            return Ok(Ty::Bool);
-                        }
-                        self.unify(&lt, &rt)?;
+                        // Entre tipos diferentes o resultado é `false`, e não um erro
+                        // (também `b"GET" == "GET"`, por especificação: AEP-0041).
                         Ok(Ty::Bool)
                     }
                     BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {

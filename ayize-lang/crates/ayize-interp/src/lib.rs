@@ -1,7 +1,8 @@
-//! Interpretador tree-walking da Ayize (Parte 8).
+//! Interpretador da Ayize: motor de bytecode (Parte 8).
 use crate::codes::{err, Code};
 
 pub mod codes;
+mod arity;
 pub mod bytes;
 pub mod conc;
 pub(crate) mod ds;
@@ -19,6 +20,8 @@ pub mod modules;
 pub mod parallel;
 mod pprof;
 pub mod profile;
+#[cfg(feature = "proto")]
+pub mod proto;
 pub mod queue;
 mod ready;
 pub mod sched;
@@ -27,11 +30,13 @@ pub mod trace;
 pub mod task_ctx;
 mod testrun;
 pub(crate) mod typing;
+pub mod vm;
 pub mod value;
 pub mod debug;
 
 pub use env::{assign, child, global, lookup, Env};
-pub use eval::{call, eval_expr, exec_block, Control, Flow, RunError, RuntimeError};
+pub use eval::{call, Control, RunError, RuntimeError};
+pub use vm::eval_expr;
 pub use value::Value;
 
 use ayize_parser::Parser;
@@ -474,7 +479,7 @@ fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
     debug::register_body(&body);
     let sig = typing::sig_for(name, &f.params, f.ret.as_ref(), &ctx);
     typing::register_lets(&body, &ctx);
-    Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig }))
+    Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig, code: Default::default() }))
 }
 
 /// Um `type` ou um `struct` declarado.
@@ -709,7 +714,7 @@ pub(crate) fn define_program_into(
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &mdl.fields {
             // Avaliação simples dos valores literais (int, float, string)
-            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
+            let v = crate::vm::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         // Adicionar metadado de tipo
@@ -743,7 +748,7 @@ pub(crate) fn define_program_into(
     for ds in &prog.datasets {
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &ds.fields {
-            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
+            let v = crate::vm::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("dataset".to_string())));
@@ -758,7 +763,7 @@ pub(crate) fn define_program_into(
     for ckpt in &prog.checkpoints {
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &ckpt.fields {
-            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
+            let v = crate::vm::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("checkpoint".to_string())));
@@ -1110,7 +1115,7 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
             other => {
                 // `line: 1` preservado (comportamento do REPL); o span é o real.
                 let block = vec![Spanned { line: 1, span, node: other }];
-                exec_block(&block, g).map_err(fmt_run_err)?;
+                vm::run_top(block.into(), g).map_err(fmt_run_err)?;
                 last = None;
             }
         }

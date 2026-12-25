@@ -1,0 +1,73 @@
+1 0 nil
+nil
+3 9 2
+{b: 1, a: 3, n: 2}
+Err([E0581] `max` takes no arguments, got 1 — to order by a key, use `sort_by(f)`
+  traceback (most recent call last):
+    main (line 19)
+    <lambda> (line 19))
+Err([E0581] `sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`
+  traceback (most recent call last):
+    main (line 20)
+    <lambda> (line 20))
+Err([E0581] `first` takes no arguments, got 1
+  traceback (most recent call last):
+    main (line 21)
+    <lambda> (line 21))
+Err([E0581] `map` takes at most 1 argument, got 2
+  traceback (most recent call last):
+    main (line 22)
+    <lambda> (line 22))
+Err([E0581] `get` takes at most 2 arguments, got 3
+  traceback (most recent call last):
+    main (line 23)
+    <lambda> (line 23))
+Err([E0581] `keys` takes no arguments, got 1
+  traceback (most recent call last):
+    main (line 24)
+    <lambda> (line 24))
+Err([E0581] `trim` takes no arguments, got 1
+  traceback (most recent call last):
+    main (line 25)
+    <lambda> (line 25))
+Err([E0581] `split` takes at most 1 argument, got 2
+  traceback (most recent call last):
+    main (line 26)
+    <lambda> (line 26))
+Err([E0581] `contains` takes at most 1 argument, got 2
+  traceback (most recent call last):
+    main (line 27)
+    <lambda> (line 27))
+Err([E0581] `is_ok` takes no arguments, got 1
+  traceback (most recent call last):
+    main (line 28)
+    <lambda> (line 28))
+Err([E0581] `collect` takes no arguments, got 1
+  traceback (most recent call last):
+    main (line 29)
+    <lambda> (line 29))
+Err([E0581] `softmax` takes no arguments, got 1
+  traceback (most recent call last):
+    main (line 30)
+    <lambda> (line 30))
+Err([E0581] `sort` does not take named arguments (`desc`)
+  traceback (most recent call last):
+    main (line 33)
+    <lambda> (line 33))
+Err([E0581] `contains` does not take named arguments (`v`)
+  traceback (most recent call last):
+    main (line 34)
+    <lambda> (line 34))
+Err([E0546] `find` function must return a boolean, got integer
+  traceback (most recent call last):
+    main (line 37)
+    <lambda> (line 37))
+Err([E0546] `position` function must return a boolean, got integer
+  traceback (most recent call last):
+    main (line 38)
+    <lambda> (line 38))
+Err([E0581] `pop` takes no arguments, got 1
+  traceback (most recent call last):
+    main (line 41)
+    <lambda> (line 41))
+[3, 1, 2]

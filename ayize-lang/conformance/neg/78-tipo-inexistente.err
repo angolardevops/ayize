@@ -1,6 +1,6 @@
-[E0616] error: unknown type `Foo`
-[E0616] error: unknown type `i32`
-[E0616] error: the keys of a `map` are strings: write `map<string, V>`
-[E0616] error: unknown type `String`
+[E0617] error: unknown type `Foo`
+[E0617] error: unknown type `i32`
+[E0617] error: the keys of a `map` are strings: write `map<string, V>`
+[E0617] error: unknown type `String`
 did you mean `string`?
 fixed-size numbers are not supported yet

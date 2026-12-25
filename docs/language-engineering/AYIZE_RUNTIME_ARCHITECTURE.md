@@ -44,7 +44,8 @@ Há **dois runtimes** que têm de ter a mesma semântica (AEP-5):
 
 ## 3. Pilhas das tarefas
 
-O interpretador é recursivo (*tree-walking*), por isso cada tarefa precisa da sua pilha nativa.
+As chamadas entre funções Ayize já não gastam pilha do Rust, mas um callback da stdlib (`map`, `sort`, …) volta a
+entrar no motor, por isso cada tarefa ainda precisa da sua pilha nativa.
 
 | Opção | Memória por tarefa | Custo | Risco |
 |---|---|---|---|

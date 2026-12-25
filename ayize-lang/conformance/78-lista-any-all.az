@@ -1,0 +1,47 @@
+// `any`/`all` das listas: com uma função, usam-na; sem ela, a lista é de booleanos.
+import iter
+import task
+
+fn par(n) { return n % 2 == 0 }
+
+fn main() {
+    let xs = [1, 2, 3]
+
+    // ── com função: a mesma resposta que os iteradores ──
+    print(xs.any(fn(x) => x > 2), xs.any(fn(x) => x > 9))      // true false
+    print(xs.all(fn(x) => x > 0), xs.all(fn(x) => x > 1))      // true false
+    print(xs.any(par), iter.from(xs).any(par))                 // true true
+    print(xs.all(par), iter.from(xs).all(par))                 // false false
+
+    // ── sem função ──
+    print([false, true].any(), [false, false].any())           // true false
+    print([true, true].all(), [true, false].all())             // true false
+
+    // ── lista vazia: nenhum passa, todos passam ──
+    print([].any(), [].all(), [].any(par), [].all(par))        // false true false true
+
+    // ── pára no primeiro elemento que decide ──
+    let vistos = []
+    let e_dois = fn(x) {
+        vistos.push(x)
+        return x == 2
+    }
+    let _a = xs.any(e_dois)
+    let _b = xs.all(e_dois)
+    print(vistos)                                              // [1, 2, 1]
+
+    // ── a função pode mudar a lista: percorre-se a que havia no início ──
+    let ys = [1, 2]
+    let aumenta = fn(x) {
+        ys.push(x)
+        return true
+    }
+    print(ys.all(aumenta), ys)                                 // true [1, 2, 1, 2]
+
+    // ── nada é ignorado em silêncio ──
+    print(task.guard(fn() => xs.any(3)))
+    print(task.guard(fn() => [].all("x")))
+    print(task.guard(fn() => xs.any(fn(x) => x)))
+    print(task.guard(fn() => xs.all(par, 1)))
+    print(task.guard(fn() => xs.any(fn(x) => x / 0 == 1)))
+}

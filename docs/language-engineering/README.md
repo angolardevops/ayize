@@ -47,7 +47,7 @@ docs/benchmarks/                   # existente: JSON do `bench train` (ADR-0010)
 
 ### 1. O que é actualmente o Ayize LP?
 Uma linguagem **híbrida e de tipagem gradual**, implementada em Rust (≈ 108 kLOC, 14 crates).
-O interpretador *tree-walking* é a referência normativa; há um JIT e um AOT LLVM para um
+O interpretador (bytecode) é a referência normativa; há um JIT e um AOT LLVM para um
 subset. A memória é gerida por contagem de referências. A concorrência é CSP com isolamento por
 cópia. A identidade é uma linguagem para ML e dados com IA como construção da linguagem. A
 suite está verde: 1287 testes, gradcheck 25, conformance, clippy. **Não é uma linguagem de
@@ -218,7 +218,7 @@ depois do T2) → 6 (portabilidade e FFI) → 7 (desempenho e produção).
 | Abstracção | traits | interfaces estruturais | contratos estruturais | manter | idem | — | Baixo |
 | Erros | `Result` | `error` | `Result` + `?` | tipar; `catch_unwind` | idem | 1–2 | Baixo |
 | Backend | LLVM | próprio | LLVM, subset, não distribuível | LLVM distribuível, reprodutível, DWARF | [compilador](evidence/audit-compiler.md) | 5–9 | Médio |
-| Desempenho do interpretador | — | — | 31–174× abaixo de Rust; 1,2–6,0× abaixo do CPython | avaliador MIR/bytecode (protótipo) | [resultados](AYIZE_BENCHMARK_RESULTS.md) | 6–12 (parte da Fase 7) | Médio |
+| Desempenho do interpretador | — | — | 31–174× abaixo de Rust; 1,2–6,0× abaixo do CPython | bytecode (protótipo feito) | [resultados](AYIZE_BENCHMARK_RESULTS.md) | 6–12 (parte da Fase 7) | Médio |
 | Stdlib de sistema | mínima + crates | ampla | forte em ML; criptografia à mão; sem DNS/timers/tracing | RustCrypto, getrandom, timers, DNS, tracing | [toolchain](evidence/audit-toolchain.md) | 8–14 | Baixo |
 | Toolchain / LSP | Cargo + RA | go tool + gopls | 18 comandos; LSP parcial | LSP completo, doctor, MVS | idem | 8–14 | Baixo |
 | Portabilidade | muitos alvos | muitos alvos | Linux x86_64 (CI), macOS (manual) | Tier 1/2/3 com CI | idem | 4–8 | Médio |

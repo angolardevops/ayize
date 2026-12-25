@@ -20,6 +20,14 @@ fn test_leaky() {
 
 fn test_leaky_closure() {
     let k = 10
+    let mut f = nil
+    f = fn(x) => if x <= 0 { k } else { f(x - 1) }
+    assert(f(1) == 10)
+}
+
+// Só a closure usa o escopo: guardá-la numa variável ao lado não faz um ciclo.
+fn test_clean_closure() {
+    let k = 10
     let f = fn(x) => x + k
     assert(f(1) == 11)
 }
@@ -44,12 +52,12 @@ fn leaks_flag_fails_tests_that_leave_cycles() {
     std::fs::write(&file, SRC).unwrap();
 
     let (ok, text) = run(&["test"], &file);
-    assert!(ok, "sem --leaks os três testes passam:\n{text}");
+    assert!(ok, "sem --leaks todos os testes passam:\n{text}");
 
     let (ok, text) = run(&["test", "--leaks"], &file);
     assert!(!ok, "com --leaks a corrida falha:\n{text}");
     assert!(text.contains("E0584"), "a falha traz o código E0584:\n{text}");
-    assert!(text.contains("1 passed"), "só o test_clean passa:\n{text}");
+    assert!(text.contains("2 passed"), "só os dois test_clean passam:\n{text}");
     assert!(text.contains("2 failed"), "os dois testes com ciclos falham:\n{text}");
 
     // A saída de emergência não esconde as fugas: `--leaks` liga o colector.

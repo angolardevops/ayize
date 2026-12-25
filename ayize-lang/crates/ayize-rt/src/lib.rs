@@ -1634,7 +1634,7 @@ pub unsafe extern "C" fn ayize_rt_dyn_print(v: AyValue) {
     if ayize_rt_dyn_error() != 0 {
         return;
     }
-    println!("{}", ay_display(v));
+    write_line(ay_display(v).as_bytes());
 }
 
 /// `${v}` / conversão de um valor dinâmico para uma `AyStr` nova (refcount = 1), `Display`
@@ -2774,7 +2774,7 @@ pub unsafe fn main_outcome(v: AyValue) -> Result<Option<String>, String> {
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_main_result(v: AyValue) -> i32 {
     match main_outcome(v) {
-        Ok(Some(s)) => println!("{s}"),
+        Ok(Some(s)) => write_line(s.as_bytes()),
         Ok(None) => {}
         Err(m) => {
             eprintln!("[E0524] {m}");
@@ -3347,6 +3347,22 @@ fn print_suppressed() -> bool {
     ayize_rt_error_pending() != 0
 }
 
+/// Escreve uma linha no stdout; se não conseguir, termina o programa.
+///
+/// PORQUÊ: ignorar a falha deixava `./prog | head -1` a correr até ao fim para ninguém (para sempre, num
+/// ciclo infinito), e o `println!` dava um «internal runtime error». O mesmo comportamento que o
+/// `output_failure` do CLI: silêncio e 141 se o leitor fechou a saída, a causa e 1 no resto.
+fn write_line(bytes: &[u8]) {
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(bytes).and_then(|()| out.write_all(b"\n")) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(141);
+        }
+        let _ = writeln!(std::io::stderr(), "cannot write to stdout: {e}");
+        std::process::exit(1);
+    }
+}
+
 /// `print(s)` para uma string: escreve os bytes + `\n` no stdout (igual ao `println!`
 /// do interpretador). NÃO consome a referência (o codegen liberta `s` à parte).
 ///
@@ -3359,9 +3375,7 @@ pub unsafe extern "C" fn ayize_rt_print_str(s: *const AyStr) {
     }
     ayize_rt_note_effect();
     let bytes = std::slice::from_raw_parts(str_bytes_ptr(s), (*s).len);
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(bytes);
-    let _ = out.write_all(b"\n");
+    write_line(bytes);
 }
 
 /// `print(i)` — inteiro (Display = `to_string`, com `\n`).
@@ -3371,7 +3385,7 @@ pub extern "C" fn ayize_rt_print_int(i: i64) {
         return;
     }
     ayize_rt_note_effect();
-    println!("{i}");
+    write_line(i.to_string().as_bytes());
 }
 
 /// `print(x)` — float. Formatação IDÊNTICA ao `Display` do interpretador
@@ -3385,9 +3399,9 @@ pub extern "C" fn ayize_rt_print_float(x: f64) {
     }
     ayize_rt_note_effect();
     if x.is_finite() && x.fract() == 0.0 {
-        println!("{x:.1}");
+        write_line(format!("{x:.1}").as_bytes());
     } else {
-        println!("{x}");
+        write_line(x.to_string().as_bytes());
     }
 }
 
@@ -3398,7 +3412,7 @@ pub extern "C" fn ayize_rt_print_bool(b: i8) {
         return;
     }
     ayize_rt_note_effect();
-    println!("{}", b != 0);
+    write_line(if b != 0 { b"true" } else { b"false" });
 }
 
 /// Aborta o programa com um erro de runtime. Só o AOT a chama: o binário nativo não tem o

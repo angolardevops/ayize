@@ -3177,6 +3177,13 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
+static ON_EXIT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Um `os.exit` apaga também `dir`: a pasta onde um executável do `ayize build` se desempacotou.
+pub fn remove_on_exit(dir: &std::path::Path) {
+    let _ = ON_EXIT.set(dir.to_path_buf());
+}
+
 /// Escreve o perfil e o traço, se estiverem ligados, e diz onde ficaram. `false` se uma escrita falhou.
 pub fn report_measurements() -> bool {
     let mut ok = true;
@@ -3213,6 +3220,9 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
     };
     // Quem escreve o perfil e o traço é o CLI, depois da `main`; daqui o processo não volta lá.
     report_measurements();
+    if let Some(dir) = ON_EXIT.get() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     std::process::exit(code);
 }
 
@@ -3945,6 +3955,7 @@ fn tensor_args_numel(args: &[Value]) -> usize {
 }
 
 fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value]) -> Result<Value, String> {
+    crate::arity::check_object("Tensor", method, args)?;
     // Um método elemento-a-elemento/redução num tensor enorme não segura o escalonador (como o
     // `@` e os operadores — auditoria 2026-12). Abaixo do limiar nada muda.
     if TENSOR_HEAVY_METHODS.contains(&method) {

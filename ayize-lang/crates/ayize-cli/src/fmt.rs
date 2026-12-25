@@ -4,8 +4,8 @@
 //! sintaticamente válido (é a serialização de uma AST). É idempotente.
 
 use ayize_parser::ast::{
-    BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Function,
-    GraphDecl, ImplBlock, ItemRef, MethodKind, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
+    BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Field, Function,
+    GraphDecl, ImplBlock, ItemRef, MethodKind, MethodSig, ModelDecl, Pattern, SelectOp, Spanned, Stmt,
     StructDecl, Type, TypeDecl, UnOp,
 };
 
@@ -27,6 +27,7 @@ fn fmt_pattern(p: &Pattern) -> String {
         }
     }
 }
+use ayize_lexer::Token;
 use ayize_parser::Parser;
 use std::cell::RefCell;
 
@@ -60,6 +61,8 @@ struct CommentSink {
     /// em branco entre statements de um bloco, como o `gofmt` (agrupamento intencional do autor);
     /// várias seguidas colapsam numa, e nunca há uma logo a seguir a `{` nem antes de `}`.
     blank: Vec<bool>,
+    /// [`line_starts`] da fonte.
+    starts: Vec<usize>,
 }
 
 thread_local! {
@@ -96,7 +99,7 @@ fn comments_init(src: &str, comments: Vec<(ayize_lexer::Span, String)>) {
         .collect();
     let mut blank = vec![false];
     blank.extend(src.split('\n').map(|l| l.trim().is_empty()));
-    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0, blank }));
+    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0, blank, starts }));
 }
 
 /// Limpa o sink no fim (o `thread_local` não deve vazar entre chamadas).
@@ -137,6 +140,14 @@ fn reindent_comment(text: &str, indent: &str) -> String {
         out.push_str(&l[common..]);
     }
     out
+}
+
+/// A última linha de um statement (a primeira, se ele não tiver posição na fonte).
+fn last_line(s: &Spanned<Stmt>) -> u32 {
+    COMMENTS.with(|c| match c.borrow().as_ref() {
+        Some(sink) if s.span.end > s.span.start => line_of(&sink.starts, s.span.end - 1),
+        _ => s.line,
+    })
 }
 
 /// `true` se a linha imediatamente antes de `line` (1-based) é uma linha em branco na fonte.
@@ -239,19 +250,39 @@ fn item_line(prog: &ayize_parser::ast::Program, starts: &[usize], item: &ItemRef
     line_of(starts, off)
 }
 
-/// A linha 1-based do `}` que fecha um item de topo — para ancorar um comentário
-/// trailing (`} // ...`) ao escopo do item, não deixar migrar para o item seguinte.
-///
-/// Só a função a expõe de forma limpa: o `close_line` do seu bloco-corpo É a sua
-/// chaveta exterior. Para `impl`/`type`/`struct`/… a chaveta exterior não está na AST
-/// (o `close_line` do último método fecharia o MÉTODO, não o item — consumir aí
-/// deslocaria o comentário para depois do `}` exterior). Esses devolvem `0`: nenhum
-/// trailing de item dispara e o comentário fica para o flush, sem consumo errado.
-fn item_close_line(prog: &ayize_parser::ast::Program, item: &ItemRef) -> u32 {
-    match item {
-        ItemRef::Function(i) => prog.functions[*i].body.close_line,
-        _ => 0,
+/// Onde estão os membros de uma declaração e o seu `}` de fecho.
+struct Layout<'a> {
+    /// A linha do nome. Entre as `@anotações` e ela pode haver um `///`, que a linguagem só aceita aí.
+    head: u32,
+    spans: &'a [ayize_lexer::Span],
+    /// (primeira, última) linha de cada membro.
+    lines: Vec<(u32, u32)>,
+    close: u32,
+}
+
+/// Imprime os membros de uma declaração, um por linha (ou mais, num método), com os seus comentários.
+/// `body(i)` só é chamado na sua vez: o corpo de um método também consome comentários.
+fn fmt_members(lay: &Layout, mut body: impl FnMut(usize) -> String) -> String {
+    let mut out = String::new();
+    for (i, &(first, last)) in lay.lines.iter().enumerate() {
+        out.push_str(&comments_leading(first, IND));
+        for (n, line) in body(i).lines().enumerate() {
+            if n > 0 {
+                out.push('\n');
+            }
+            if !line.is_empty() {
+                out.push_str(IND);
+                out.push_str(line);
+            }
+        }
+        // `{ x: int, y: int } // nota`: o comentário é do último que está na linha.
+        if lay.lines.get(i + 1).map_or(lay.close, |l| l.0) > last {
+            out.push_str(&comments_trailing(last));
+        }
+        out.push('\n');
     }
+    out.push_str(&comments_leading(lay.close, IND));
+    out
 }
 
 /// Formata um único `import` (sem `\n` final; o join trata do espaçamento).
@@ -268,9 +299,9 @@ fn fmt_import(imp: &ayize_parser::ast::Import) -> String {
 /// Os itens de topo são reemitidos pela **ordem de fonte** (`prog.item_order`), não
 /// agrupados por categoria — reordenar declarações seria uma perda. Um `import` fica
 /// colado ao seguinte (sem linha em branco); qualquer outro par de itens é separado
-/// por uma linha em branco. Quando o `main` é sintético (modo script), o seu corpo é
-/// reimpresso ao nível de topo, sem o wrapper `fn main() { ... }`. Os comentários
-/// (trivia) são reanexados como leading/trailing — nenhum se perde (pilar: sem perdas).
+/// por uma linha em branco. Os statements de topo de um script ficam onde estavam, entre
+/// as declarações, sem o wrapper `fn main() { ... }`. Os comentários
+/// (trivia, `///` incluídos) são reanexados como leading/trailing — nenhum se perde (pilar: sem perdas).
 ///
 /// Corre numa thread de stack larga (reserva virtual, como o `run`/`check` do driver):
 /// o parser e a impressão são recursivos sobre a AST, e na stack da thread principal
@@ -292,58 +323,85 @@ pub fn format_program(src: &str) -> Result<String, String> {
 const FMT_STACK: usize = 256 * 1024 * 1024;
 
 fn format_program_inner(src: &str) -> Result<String, String> {
-    let (toks, comments) =
+    let (toks, mut comments) =
         ayize_lexer::tokenize_with_comments(src).map_err(|e| format!("lexing error: {e:?}"))?;
-    // `with_src`: os statements ficam anotados com a sua linha — necessário para
-    // ancorar os comentários (leading/trailing) por linha.
-    let prog = Parser::new(toks)
-        .with_src(src)
-        .parse_script()
-        .map_err(|e| format!("parsing error: {e:?}"))?;
+    let parse = |toks| {
+        // `with_src`: os statements ficam anotados com a sua linha — necessário para
+        // ancorar os comentários (leading/trailing) por linha.
+        Parser::new(toks).with_src(src).parse_script().map_err(|e| format!("parsing error: {e:?}"))
+    };
+    // Os `///` seguem pelo caminho dos outros comentários. PORQUÊ: a AST só guarda os das declarações,
+    // e os restantes (antes de um statement, num campo, no fim de um bloco) apagavam-se do ficheiro.
+    // Primeiro parseia-se com eles: um `///` onde a linguagem não o aceita continua a ser um erro.
+    let is_doc = |(t, _): &(Token, _)| matches!(t, Token::DocComment(_));
+    let prog = if toks.iter().any(is_doc) {
+        parse(toks.clone())?;
+        let (docs, code): (Vec<_>, Vec<_>) = toks.into_iter().partition(is_doc);
+        comments.extend(docs.into_iter().filter_map(|(t, span)| match t {
+            Token::DocComment(s) => Some((span, format!("/// {s}").trim_end().to_string())),
+            _ => None,
+        }));
+        comments.sort_by_key(|(span, _)| span.start);
+        parse(code)?
+    } else {
+        parse(toks)?
+    };
 
     comments_init(src, comments);
     let starts = line_starts(src);
 
-    // (texto, é_import?) por item, na ordem de fonte. O texto já inclui os comentários
-    // *leading* (na linha própria, antes do item) — assim a linha em branco separadora
-    // fica antes do bloco de comentário, não entre ele e o item.
+    // Itens e grupos de statements soltos, pela ordem de fonte. PORQUÊ não juntar os statements no fim:
+    // os comentários saem por ordem, e o de um `let` colava-se à função que vem depois dele.
+    let loose: &[Spanned<Stmt>] = if prog.synthetic_main {
+        prog.functions.iter().find(|f| f.name == "main").map_or(&[], |f| &f.body.stmts)
+    } else {
+        &prog.loose_stmts
+    };
+    let mut loose = loose.iter().peekable();
+
+    // (texto, é_import?) por peça. O texto já inclui os comentários *leading* (na linha própria,
+    // antes do item) — assim a linha em branco separadora fica antes do bloco de comentário, não
+    // entre ele e o item.
     let mut pieces: Vec<(String, bool)> = Vec::with_capacity(prog.item_order.len() + 1);
-    for item in &prog.item_order {
-        let line = item_line(&prog, &starts, item);
-        let leading = comments_leading(line, "");
+    let mut group = |until: usize, pieces: &mut Vec<(String, bool)>| {
+        let mut stmts = Vec::new();
+        while let Some(s) = loose.next_if(|s| s.span.start < until) {
+            stmts.push(s.clone());
+        }
+        if !stmts.is_empty() {
+            pieces.push((fmt_block(&Block::new(stmts, 0), 0).trim_end_matches('\n').to_string(), false));
+        }
+    };
+    for (item, layout) in prog.item_order.iter().zip(&prog.item_layout) {
+        group(layout.span.start, &mut pieces);
+        let leading = comments_leading(line_of(&starts, layout.span.start), "");
+        let lines = |s: &ayize_lexer::Span| (line_of(&starts, s.start), line_of(&starts, s.end.saturating_sub(1)));
+        let close = lines(&layout.span).1;
+        let lay = Layout {
+            head: item_line(&prog, &starts, item),
+            spans: &layout.members,
+            lines: layout.members.iter().map(lines).collect(),
+            close,
+        };
         let (body, is_import) = match item {
             ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), true),
             ItemRef::Function(i)   => (fmt_function(&prog.functions[*i]), false),
-            ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i]), false),
-            ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i]), false),
-            ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i]), false),
-            ItemRef::Struct(i)     => (fmt_struct_decl(&prog.structs[*i]), false),
-            ItemRef::Impl(i)       => (fmt_impl_block(&prog.impl_blocks[*i]), false),
-            ItemRef::Model(i)      => (fmt_model_decl(&prog.models[*i]), false),
-            ItemRef::Graph(i)      => (fmt_graph_decl(&prog.graphs[*i]), false),
-            ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i]), false),
-            ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i]), false),
+            ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i], &lay), false),
+            ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i], &lay), false),
+            ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i], &lay), false),
+            ItemRef::Struct(i)     => (fmt_struct_decl(&prog.structs[*i], &lay), false),
+            ItemRef::Impl(i)       => (fmt_impl_block(&prog.impl_blocks[*i], &lay), false),
+            ItemRef::Model(i)      => (fmt_model_decl(&prog.models[*i], &lay), false),
+            ItemRef::Graph(i)      => (fmt_graph_decl(&prog.graphs[*i], &lay), false),
+            ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i], &lay), false),
+            ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i], &lay), false),
         };
-        // Comentário de fim-de-linha do item: no `import` cola-se à sua única linha; nos
-        // restantes cola-se ao `}` de fecho do item (só a função expõe essa linha — os
-        // outros dão `0` e o comentário fica para os blocos internos / o flush final).
-        // Isto impede `} // brace` de migrar para o item seguinte (ancoragem de escopo).
-        let trailing = if is_import {
-            comments_trailing(line)
-        } else {
-            comments_trailing(item_close_line(&prog, item))
-        };
+        // Comentário de fim-de-linha: cola-se à última linha do item (o `}` de fecho, ou o próprio
+        // `import`), em vez de migrar para o item seguinte.
+        let trailing = comments_trailing(close);
         pieces.push((format!("{leading}{body}{trailing}"), is_import));
     }
-
-    // O `main` sintético (modo script) não entra em `item_order`: o seu corpo é reimpresso
-    // ao nível de topo (com os seus comentários), sem o wrapper `fn main`.
-    if prog.synthetic_main {
-        if let Some(main) = prog.functions.iter().find(|f| f.name == "main") {
-            let body = fmt_block(&main.body, 0);
-            pieces.push((body.trim_end_matches('\n').to_string(), false));
-        }
-    }
+    group(usize::MAX, &mut pieces);
 
     let mut out = String::new();
     for (i, (text, is_import)) in pieces.iter().enumerate() {
@@ -385,74 +443,60 @@ fn fmt_type_params(tps: &[ayize_parser::ast::TypeParam]) -> String {
     format!("<{}>", items.join(", "))
 }
 
-fn fmt_struct_decl(s: &StructDecl) -> String {
+fn fmt_field(f: &Field) -> String {
+    match &f.ty {
+        Some(ty) => format!("{}: {}", f.name, fmt_type(ty)),
+        None => f.name.clone(),
+    }
+}
+
+fn fmt_struct_decl(s: &StructDecl, lay: &Layout) -> String {
     let mut out = String::new();
     for ann in &s.annotations { out.push_str(&format!("@{ann}\n")); }
-    if let Some(doc) = &s.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    out.push_str(&comments_leading(lay.head, ""));
     out.push_str(&format!("struct {}{} {{\n", s.name, fmt_type_params(&s.type_params)));
-    for f in &s.fields {
-        match &f.ty {
-            Some(ty) => out.push_str(&format!("{IND}{}: {}\n", f.name, fmt_type(ty))),
-            None     => out.push_str(&format!("{IND}{}\n", f.name)),
-        }
-    }
+    out.push_str(&fmt_members(lay, |i| fmt_field(&s.fields[i])));
     out.push('}');
     out
 }
 
-fn fmt_impl_block(b: &ImplBlock) -> String {
+fn fmt_impl_block(b: &ImplBlock, lay: &Layout) -> String {
     let mut out = String::new();
-    if let Some(doc) = &b.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
     match &b.contract {
         Some(c) => out.push_str(&format!("impl {} for {}{} {{\n", c, b.for_type, fmt_type_params(&b.type_params))),
         None    => out.push_str(&format!("impl {}{} {{\n", b.for_type, fmt_type_params(&b.type_params))),
     }
-    for (i, m) in b.methods.iter().enumerate() {
+    out.push_str(&fmt_members(lay, |i| {
         // As anotações de propriedade fazem parte do método: sem elas, o `fmt`
         // transformaria um getter num método normal (perda silenciosa de semântica).
         // Ordem canónica: `/// doc`, depois `@property`/`@setter`, depois o `fn`.
         let ann = match b.kind(i) {
-            MethodKind::Getter => Some("@property"),
-            MethodKind::Setter => Some("@setter"),
-            MethodKind::Plain => None,
+            MethodKind::Getter => "@property\n",
+            MethodKind::Setter => "@setter\n",
+            MethodKind::Plain => "",
         };
-        let text = match ann {
-            None => fmt_function(m),
-            Some(a) => {
-                let mut doc = String::new();
-                if let Some(d) = &m.doc {
-                    for line in d.lines() {
-                        doc.push_str(&format!("/// {line}\n"));
-                    }
-                }
-                let bare = Function { doc: None, ..m.clone() };
-                format!("{doc}{a}\n{}", fmt_function(&bare))
-            }
-        };
-        for line in text.lines() {
-            out.push_str(&format!("{IND}{line}\n"));
-        }
-    }
+        format!("{ann}{}", fmt_function(&b.methods[i]))
+    }));
     out.push('}');
     out
 }
 
-fn fmt_model_decl(m: &ModelDecl) -> String {
+fn fmt_model_decl(m: &ModelDecl, lay: &Layout) -> String {
     let mut out = String::new();
     for ann in &m.annotations { out.push_str(&format!("@{ann}\n")); }
-    if let Some(doc) = &m.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    out.push_str(&comments_leading(lay.head, ""));
     out.push_str(&format!("model {} {{\n", m.name));
-    for (k, v) in &m.fields {
-        out.push_str(&format!("{IND}{k}: {}\n", fmt_expr(v, 0)));
-    }
+    out.push_str(&fmt_members(lay, |i| {
+        let (k, v) = &m.fields[i];
+        format!("{k}: {}", fmt_expr(v, 0))
+    }));
     out.push('}');
     out
 }
 
-fn fmt_graph_decl(g: &GraphDecl) -> String {
+fn fmt_graph_decl(g: &GraphDecl, lay: &Layout) -> String {
     let mut out = String::new();
-    if let Some(doc) = &g.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
-    out.push_str(&format!("graph {} {{\n{IND}", g.name));
+    out.push_str(&format!("graph {} {{\n{}{IND}", g.name, comments_leading(lay.close, IND)));
     let nodes: Vec<String> = g.nodes.iter().map(|n| {
         if n.args.is_empty() {
             n.name.clone()
@@ -466,64 +510,51 @@ fn fmt_graph_decl(g: &GraphDecl) -> String {
     out
 }
 
-fn fmt_dataset_decl(d: &DatasetDecl) -> String {
+fn fmt_dataset_decl(d: &DatasetDecl, lay: &Layout) -> String {
     let mut out = String::new();
     for ann in &d.annotations { out.push_str(&format!("@{ann}\n")); }
-    if let Some(doc) = &d.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    out.push_str(&comments_leading(lay.head, ""));
     out.push_str(&format!("dataset {} {{\n", d.name));
-    for (k, v) in &d.fields {
-        out.push_str(&format!("{IND}{k}: {}\n", fmt_expr(v, 0)));
-    }
+    out.push_str(&fmt_members(lay, |i| {
+        let (k, v) = &d.fields[i];
+        format!("{k}: {}", fmt_expr(v, 0))
+    }));
     out.push('}');
     out
 }
 
-fn fmt_checkpoint_decl(c: &CheckpointDecl) -> String {
+fn fmt_checkpoint_decl(c: &CheckpointDecl, lay: &Layout) -> String {
     let mut out = String::new();
-    if let Some(doc) = &c.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
     out.push_str(&format!("checkpoint {} {{\n", c.name));
-    for (k, v) in &c.fields {
-        out.push_str(&format!("{IND}{k}: {}\n", fmt_expr(v, 0)));
-    }
+    out.push_str(&fmt_members(lay, |i| {
+        let (k, v) = &c.fields[i];
+        format!("{k}: {}", fmt_expr(v, 0))
+    }));
     out.push('}');
     out
 }
 
 /// Formata `enum Nome { Variante, Variante(Tipo, ...), ... }`.
-fn fmt_enum_decl(e: &EnumDecl) -> String {
+fn fmt_enum_decl(e: &EnumDecl, lay: &Layout) -> String {
     let mut s = String::new();
-    if let Some(doc) = &e.doc {
-        for line in doc.lines() {
-            s.push_str("/// ");
-            s.push_str(line);
-            s.push('\n');
-        }
-    }
     s.push_str(&format!("enum {}{} {{\n", e.name, fmt_type_params(&e.type_params)));
-    for v in &e.variants {
+    s.push_str(&fmt_members(lay, |i| {
+        let v = &e.variants[i];
         if v.fields.is_empty() {
-            s.push_str(&format!("{IND}{}\n", v.name));
-        } else {
-            let fs: Vec<String> = v.fields.iter().map(fmt_type).collect();
-            s.push_str(&format!("{IND}{}({})\n", v.name, fs.join(", ")));
+            return v.name.clone();
         }
-    }
+        let fs: Vec<String> = v.fields.iter().map(fmt_type).collect();
+        format!("{}({})", v.name, fs.join(", "))
+    }));
     s.push('}');
     s
 }
 
 /// Formata `contract Nome { fn metodo(self, ...) -> Ret ... }` (assinaturas).
-fn fmt_contract(c: &Contract) -> String {
+fn fmt_contract(c: &Contract, lay: &Layout) -> String {
     let mut s = String::new();
-    if let Some(doc) = &c.doc {
-        for line in doc.lines() {
-            s.push_str(&format!("/// {line}\n"));
-        }
-    }
     s.push_str(&format!("contract {} {{\n", c.name));
-    for m in &c.methods {
-        s.push_str(&format!("{IND}{}\n", fmt_method_sig(m)));
-    }
+    s.push_str(&fmt_members(lay, |i| fmt_method_sig(&c.methods[i])));
     s.push('}');
     s
 }
@@ -545,33 +576,20 @@ fn fmt_method_sig(m: &MethodSig) -> String {
 }
 
 /// Formata uma declaração `type Nome { campos... métodos... }`.
-fn fmt_type_decl(t: &TypeDecl) -> String {
+fn fmt_type_decl(t: &TypeDecl, lay: &Layout) -> String {
     let mut s = String::new();
-    if let Some(doc) = &t.doc {
-        for line in doc.lines() {
-            s.push_str("/// ");
-            s.push_str(line);
-            s.push('\n');
-        }
-    }
     let impls = if t.implements.is_empty() {
         String::new()
     } else {
         format!(" : {}", t.implements.join(", "))
     };
     s.push_str(&format!("type {}{impls} {{\n", t.name));
-    for f in &t.fields {
-        match &f.ty {
-            Some(ty) => s.push_str(&format!("{IND}{}: {}\n", f.name, fmt_type(ty))),
-            None => s.push_str(&format!("{IND}{}\n", f.name)),
-        }
-    }
-    for m in &t.methods {
-        // indenta cada linha do método um nível.
-        for line in fmt_function(m).lines() {
-            s.push_str(&format!("{IND}{line}\n"));
-        }
-    }
+    // Campos e métodos vêm misturados na fonte: o membro é o método cujo nome está lá dentro.
+    let (mut fields, mut methods) = (t.fields.iter(), t.methods.iter().peekable());
+    s.push_str(&fmt_members(lay, |i| match methods.next_if(|m| lay.spans[i].contains(&m.name_span.start)) {
+        Some(m) => fmt_function(m),
+        None => fields.next().map(fmt_field).unwrap_or_default(),
+    }));
     s.push('}');
     s
 }
@@ -583,14 +601,6 @@ fn fmt_block_inline(b: &Block) -> String {
 
 fn fmt_function(f: &Function) -> String {
     let mut s = String::new();
-    // Preserva o doc-comment (`///`), uma linha de cada vez, antes da função.
-    if let Some(doc) = &f.doc {
-        for line in doc.lines() {
-            s.push_str("/// ");
-            s.push_str(line);
-            s.push('\n');
-        }
-    }
     s.push_str("fn ");
     s.push_str(&f.name);
     s.push_str(&fmt_type_params(&f.type_params));
@@ -630,8 +640,13 @@ fn fmt_block(b: &Block, depth: usize) -> String {
         first = false;
         out.push_str(&indent);
         out.push_str(&fmt_stmt(&stmt.node, depth));
-        // Comentário de fim-de-linha na mesma linha do statement.
-        out.push_str(&comments_trailing(stmt.line));
+        // Comentário de fim-de-linha na mesma linha do statement. Em `fn f() { return 1 } // nota`
+        // está depois do `}`: fica para quem o fecha.
+        let last = last_line(stmt);
+        if last != b.close_line {
+            out.push_str(&comments_trailing(stmt.line));
+            out.push_str(&comments_trailing(last)); // `} // nota` de um `if` com várias linhas
+        }
         out.push('\n');
     }
     // Trivia da CAUDA do bloco: os comentários entre o último statement e o `}`
@@ -1370,6 +1385,47 @@ mod lossless_props {
         out
     }
 
+    /// (d) Os comentários saem do mesmo tipo (`//` ou `///`) e pela mesma ordem, e nenhum passa por cima
+    /// de código: os nomes e literais que o antecedem são os mesmos. Corre também com cada `//` do corpus
+    /// trocado por `///`, onde a linguagem o aceita.
+    #[test]
+    fn prop_d_comentarios_no_mesmo_sitio() {
+        use ayize_lexer::Token;
+        // Para cada comentário, quantos nomes/literais vieram antes (a pontuação e os `return` mudam).
+        let sitios = |src: &str| -> Vec<(usize, String)> {
+            let (toks, comments) = ayize_lexer::tokenize_with_comments(src).expect("lex");
+            let conta = |ate: usize| {
+                let nome = |t: &Token| matches!(t, Token::Ident(_) | Token::Int(_) | Token::Float(_) | Token::Str(_));
+                toks.iter().filter(|(t, s)| s.start < ate && nome(t)).count()
+            };
+            let docs = toks.iter().filter_map(|(t, s)| match t {
+                Token::DocComment(d) => Some((s.start, format!("///{d}"))),
+                _ => None,
+            });
+            let mut all: Vec<_> = comments.into_iter().map(|(s, t)| (s.start, t)).chain(docs).collect();
+            all.sort();
+            all.into_iter().map(|(at, t)| (conta(at), t)).collect()
+        };
+        let (mut fails, mut docs) = (Vec::new(), 0);
+        for (name, src) in conformance_sources() {
+            for (como, src) in [("//", src.clone()), ("///", src.replace("// ", "/// "))] {
+                let Ok(out) = format_program(&src) else {
+                    assert_eq!(como, "///", "{name}: não formata");
+                    continue;
+                };
+                docs += usize::from(como == "///");
+                let (a, b) = (sitios(&src), sitios(&out));
+                if let Some((x, y)) = a.iter().zip(&b).find(|(x, y)| x != y) {
+                    fails.push(format!("{name} ({como}): {x:?} -> {y:?}"));
+                } else if a.len() != b.len() {
+                    fails.push(format!("{name} ({como}): {} -> {} comentários", a.len(), b.len()));
+                }
+            }
+        }
+        assert!(docs > 20, "só {docs} ficheiros aceitam `///`");
+        assert!(fails.is_empty(), "propriedade (d) falhou em {}:\n{}", fails.len(), fails.join("\n"));
+    }
+
     /// (c) Todo o comentário de `src` sobrevive em `fmt(src)`. GATING desde a etapa 2:
     /// os comentários são trivia do lexer (`tokenize_with_comments`) reanexados pelo
     /// formatter como leading/trailing, com flush final — nenhum se perde.
@@ -1451,6 +1507,79 @@ mod tests {
         let entrada = "fn  add(a:int,b:int)->int{\nreturn a+b }";
         let esperado = "fn add(a: int, b: int) -> int {\n    return a + b\n}\n";
         assert_eq!(format_program(entrada).unwrap(), esperado);
+    }
+
+    /// `(fonte, formatado)`: o formatado também tem de ficar igual a si próprio.
+    fn fica(casos: &[(&str, &str)]) {
+        for (src, want) in casos {
+            let got = format_program(src).unwrap_or_else(|e| panic!("{src}\n{e}"));
+            assert_eq!(&got, want, "fonte:\n{src}");
+            assert_eq!(&format_program(&got).unwrap(), want, "não é idempotente:\n{src}");
+        }
+    }
+
+    /// Antes, um `///` que não precedesse uma declaração desaparecia do ficheiro.
+    #[test]
+    fn preserva_doc_comments_fora_das_declaracoes() {
+        fica(&[
+            ("/// a\n/// b\nlet x = 1\nprint(x)\n", "/// a\n/// b\nlet x = 1\nprint(x)\n"),
+            ("let x = 1 /// a\nprint(x)\n/// fim\n", "let x = 1  /// a\nprint(x)\n\n/// fim\n"),
+            (
+                "fn f() {\n/// a\nlet x = 1\nif x {\n/// b\nprint(x)\n/// c\n}\n}\n",
+                "fn f() {\n    /// a\n    let x = 1\n    if x {\n        /// b\n        print(x)\n        /// c\n    }\n}\n",
+            ),
+            // Ao lado dos `//`, pela ordem em que foram escritos; uma linha vazia não ganha espaços.
+            ("// n\n/// a\n///\n/// b\n// m\nfn f() {\n}\n", "// n\n/// a\n///\n/// b\n// m\nfn f() {\n}\n"),
+            // Depois das anotações: antes delas a linguagem não o aceita.
+            ("// n\n@x\n/// a\nstruct P { x: int }\n", "// n\n@x\n/// a\nstruct P {\n    x: int\n}\n"),
+        ]);
+        // E continua a recusar um `///` onde a linguagem o recusa.
+        assert!(format_program("let xs = [\n/// a\n1]\n").is_err());
+    }
+
+    /// Os comentários de um membro saíam da declaração e colavam-se ao item seguinte: um `///`
+    /// passava a documentar outra coisa.
+    #[test]
+    fn comentarios_dos_membros_ficam_na_declaracao() {
+        fica(&[
+            (
+                "struct P {\n/// a\nx: int, // b\ny: int\n// c\n} // d\nfn f() {\n}\n",
+                "struct P {\n    /// a\n    x: int  // b\n    y: int\n    // c\n}  // d\n\nfn f() {\n}\n",
+            ),
+            ("struct P { x: int, y: int } // a\n", "struct P {\n    x: int\n    y: int\n}  // a\n"),
+            ("struct P {\nx: int, y: int // a\n}\n", "struct P {\n    x: int\n    y: int  // a\n}\n"),
+            ("enum E {\n// a\nA, // b\nB(int)\n// c\n}\n", "enum E {\n    // a\n    A  // b\n    B(int)\n    // c\n}\n"),
+            (
+                "contract C {\n/// a\nfn f(self) -> int // b\n}\n",
+                "contract C {\n    /// a\n    fn f(self) -> int  // b\n}\n",
+            ),
+            (
+                "impl P {\n/// a\nfn f(self) {\n// b\nreturn 1\n} // c\n/// d\n@property\nfn g(self) { return 2 }\n// e\n}\n",
+                "impl P {\n    /// a\n    fn f(self) {\n        // b\n        return 1\n    }  // c\n    /// d\n    @property\n    fn g(self) {\n        return 2\n    }\n    // e\n}\n",
+            ),
+            ("model M {\n/// a\nn: 1 // b\n}\n", "model M {\n    /// a\n    n: 1  // b\n}\n"),
+            ("graph G {\n// a\nx -> y\n}\n", "graph G {\n    // a\n    x -> y\n}\n"),
+            // `type`: campos e métodos misturados ficam pela ordem de fonte.
+            (
+                "type T {\n/// a\nfn f(self) { return 1 }\n/// b\nx: int\n}\n",
+                "type T {\n    /// a\n    fn f(self) {\n        return 1\n    }\n    /// b\n    x: int\n}\n",
+            ),
+        ]);
+    }
+
+    /// Os statements de um script iam todos para o fim, e os seus comentários ficavam na função.
+    #[test]
+    fn statements_soltos_ficam_onde_estavam() {
+        fica(&[
+            (
+                "/// sobre x\nlet x = 1 // nota\nfn f() { return 1 } // f\n// sobre y\nlet y = f()\nprint(y)\nimport math\n",
+                "/// sobre x\nlet x = 1  // nota\n\nfn f() {\n    return 1\n}  // f\n\n// sobre y\nlet y = f()\nprint(y)\n\nimport math\n",
+            ),
+            // Um bloco escrito numa linha passa a várias: a nota fica no `}`, e aí se mantém.
+            ("if true { print(1) } // a\nprint(2)\n", "if true {\n    print(1)\n}  // a\nprint(2)\n"),
+            // Com `fn main()` não correm, mas o `fmt` não apaga código.
+            ("print(1)\nfn main() {\n    print(2)\n}\n", "print(1)\n\nfn main() {\n    print(2)\n}\n"),
+        ]);
     }
 
     #[test]

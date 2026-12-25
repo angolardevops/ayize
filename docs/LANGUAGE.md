@@ -180,7 +180,7 @@ for x in xs { print("${x}") }
 let par = (1, "um")        // tuplo
 let mapa = { "a": 1, "b": 2 }
 print("${mapa["a"]}")      // 1
-print("${mapa.keys()}")    // [a, b]   (também .values(), .has(k), .get(k))
+print("${mapa.keys()}")    // [a, b]   (também .values(), .contains(k), .get(k), .get(k, omissão))
 
 let s = set{1, 2, 2, 3}    // conjunto (elementos únicos; a keyword `set` desambigua do mapa)
 print("${2 in s}")         // true     (.add(x)/.remove(x)/.contains(x)/.len()/.union/.inter/.diff)
@@ -779,7 +779,7 @@ de tensores).
 
 O tipo de um valor flui por listas, tuplos, índices, campos, métodos e `for`: depois de
 `let xs = [1, 2]`, `xs[0]` é `int` e `xs.push("a")` é `E0510`. Um nome de tipo que não existe é
-`E0616`. Tipos compostos:
+`E0617`. Tipos compostos:
 
 | Anotação | Valor |
 |---|---|

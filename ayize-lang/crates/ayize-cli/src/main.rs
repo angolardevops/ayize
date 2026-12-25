@@ -239,6 +239,24 @@ enum Cmd {
 #[global_allocator]
 static GLOBAL: ayize_interp::mem::Counting = ayize_interp::mem::Counting;
 
+/// Um `println!` que não consegue escrever entra em pânico, e isso não é um bug nosso.
+///
+/// PORQUÊ: `ayize run x.az | head -1` fecha a saída a meio, e o programa acabava a dizer «internal
+/// interpreter error (this is a bug)». Quem lê já tem o que queria: sai-se em silêncio, com o código
+/// que a shell dá a um `yes` ou `cat` na mesma situação (128 + SIGPIPE). Trata-se aqui, e não
+/// repondo o SIGPIPE, porque esse mataria um servidor cujo cliente fechasse a ligação. Qualquer outra
+/// falha (disco cheio) diz qual foi. A mensagem é a da `std`; `tests/closed_output.rs` guarda-a.
+fn output_failure(panic: Option<&String>) {
+    use std::io::Write;
+    let Some(why) = panic.and_then(|m| m.strip_prefix("failed printing to ")) else { return };
+    // 32 = EPIPE; em Windows, 109 e 232 (`ERROR_BROKEN_PIPE`, `ERROR_NO_DATA`).
+    if ["(os error 32)", "(os error 109)", "(os error 232)"].iter().any(|c| why.ends_with(c)) {
+        std::process::exit(141);
+    }
+    let _ = writeln!(std::io::stderr(), "ayize: cannot write to {why}");
+    std::process::exit(1);
+}
+
 fn main() -> ExitCode {
     ayize_interp::mem::mark_installed();
     if let Err(e) = ayize_interp::mem::init_limit_from_env() {
@@ -249,7 +267,7 @@ fn main() -> ExitCode {
     // interno (`crates/...:linha`) vaze para o utilizador. Os erros do programa
     // Ayize chegam sempre por `RuntimeError` com código; um panic é um bug NOSSO
     // e é reportado de forma limpa (ver `cmd_run`).
-    std::panic::set_hook(Box::new(|_| {}));
+    std::panic::set_hook(Box::new(|p| output_failure(p.payload().downcast_ref::<String>())));
     // Auto-detecção de bundle (deno-compile style): se o binário em execução tem
     // um payload anexado, corre o programa embebido em vez de fazer parse da CLI.
     // Assim `./build/<name>` (e `~/.ayize/bin/<name>`) correm standalone.
@@ -365,29 +383,22 @@ fn main() -> ExitCode {
     }
 }
 
-/// Corre um programa embebido (payload anexado ao binário). Escreve a entry +
-/// módulos para um diretório temporário (entry como `main.az`, cada módulo como
-/// um ficheiro irmão `<name>.az`) e corre via o driver — reutiliza a resolução
-/// de imports por ficheiro-irmão, por isso `import <dep>` funciona sem o lock.
+/// Corre um programa embebido (payload anexado ao binário): desempacota-o para uma pasta temporária e
+/// corre a entry, com as dependências no `AYIZE_MODULE_PATH`, como o `ayize run` de um projecto.
 fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
-    use std::io::Write;
-    let dir = std::env::temp_dir().join(format!("ayize-bundle-{}", std::process::id()));
-    if std::fs::create_dir_all(&dir).is_err() {
-        eprintln!("error: could not stage embedded program");
-        return ExitCode::FAILURE;
-    }
-    // módulos como ficheiros irmãos.
-    for m in &payload.modules {
-        let p = dir.join(format!("{}.az", m.name));
-        if let Ok(mut f) = std::fs::File::create(&p) {
-            let _ = f.write_all(&m.data);
+    let dir = match payload.unpack(&std::env::temp_dir()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: could not unpack the embedded program: {e}");
+            return ExitCode::FAILURE;
         }
-    }
-    let entry = dir.join("main.az");
-    if std::fs::write(&entry, &payload.entry.data).is_err() {
-        eprintln!("error: could not stage embedded entry");
-        return ExitCode::FAILURE;
-    }
+    };
+    ayize_interp::modules::remove_on_exit(&dir);
+    let entry = dir.join(&payload.entry);
+    std::env::set_var(
+        pkg::MODULE_PATH_ENV,
+        pkg::module_path_lines(payload.deps.iter().map(|(name, path)| (name.as_str(), dir.join(path)))),
+    );
     // A lista que o projecto tinha no `ayize build`. Os caminhos relativos contam a partir da pasta do
     // executável: a do projecto pode já não existir, e a actual é de quem o corre.
     let allow = payload
@@ -399,7 +410,7 @@ fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
         .unwrap_or_default();
     let base = std::env::current_exe().ok().and_then(|p| p.parent().map(Into::into)).unwrap_or_default();
     ayize_ffi::policy::set(ayize_ffi::policy::Policy { base, allow, needs: Vec::new(), bundled: true });
-    let code = cmd_run(entry.to_str().unwrap_or("main.az"), false, None, None);
+    let code = cmd_run(&entry.to_string_lossy(), false, None, None);
     let _ = std::fs::remove_dir_all(&dir);
     code
 }
@@ -578,6 +589,34 @@ const DOC_HTML: &str = include_str!("../doc/index.html");
 /// Documentação de internals Rust, embebida no binário (servida por `ayize serve dev`).
 const DEV_HTML: &str = include_str!("../doc/dev.html");
 
+/// Estilo e comportamento partilhados pelas duas páginas.
+const DOC_CSS: &str = include_str!("../doc/doc.css");
+const DOC_JS: &str = include_str!("../doc/doc.js");
+
+/// Resposta HTTP completa a um pedido da documentação. `request` é o início do pedido
+/// (basta a primeira linha), `html` a página servida em `/`.
+///
+/// A versão mostrada na página vem do binário (`{{VERSION}}`): escrita à mão no HTML,
+/// ficava para trás a cada release.
+fn doc_response(request: &str, html: &str, az: bool) -> String {
+    let target = request.split_whitespace().nth(1).unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let (status, mime, body) = match path {
+        // `--az`: o doc.js lê o parâmetro e mostra o painel .az.
+        "/" | "/index.html" if az && query.is_empty() => {
+            return "HTTP/1.1 302 Found\r\nLocation: /?az=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
+        }
+        "/" | "/index.html" => ("200 OK", "text/html", html.replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))),
+        "/doc.css" => ("200 OK", "text/css", DOC_CSS.to_string()),
+        "/doc.js" => ("200 OK", "text/javascript", DOC_JS.to_string()),
+        _ => ("404 Not Found", "text/plain", "404: a documentação está em /\n".to_string()),
+    };
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 /// `ayize serve doc|dev [--port N] [--az]`
 ///
 /// Serve documentação num servidor HTTP local mínimo (sem dependências) e mantém-se
@@ -587,14 +626,14 @@ const DEV_HTML: &str = include_str!("../doc/dev.html");
 /// - `doc` → documentação da linguagem (referência + stdlib).
 /// - `dev` → internals Rust (como a Ayize é construída), com código real dos crates.
 /// - `dev --az` → igual mas com o painel de exemplos .az activo por defeito
-///   (injeta `?az=1` no redirect inicial).
+///   (redirecciona `/` para `/?az=1`).
 fn cmd_serve(what: &str, port: u16, az: bool) -> ExitCode {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let (html, label, az_suffix) = match what {
-        "doc" => (DOC_HTML, "linguagem", ""),
-        "dev" => (DEV_HTML, "internals Rust", if az { "?az=1" } else { "" }),
+    let (html, label, az) = match what {
+        "doc" => (DOC_HTML, "linguagem", false),
+        "dev" => (DEV_HTML, "internals Rust", az),
         other => {
             eprintln!("ayize serve: '{other}' não reconhecido. Use `doc` ou `dev`.");
             eprintln!("  ayize serve doc              — documentação da linguagem");
@@ -612,42 +651,22 @@ fn cmd_serve(what: &str, port: u16, az: bool) -> ExitCode {
         }
     };
 
-    // Se `--az` está activo, a primeira resposta é um redirect para `/?az=1`
-    // para que o JS do dev.html detecte o parâmetro e active o painel.
-    let (response_200, response_redirect);
-    let responses: &[&str] = if az && what == "dev" {
-        response_redirect =
-            "HTTP/1.1 302 Found\r\nLocation: /?az=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                .to_string();
-        response_200 = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(), html
-        );
-        &[&response_redirect, &response_200]
-    } else {
-        response_200 = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(), html
-        );
-        &[&response_200, &response_200]
-    };
+    let az_suffix = if az { "?az=1" } else { "" };
+    println!("Ayize {label}  →  http://127.0.0.1:{port}/{az_suffix}   (Ctrl-C para parar)");
 
-    let url = format!("http://127.0.0.1:{port}/{az_suffix}");
-    println!("Ayize {label}  →  {url}   (Ctrl-C para parar)");
-
-    let mut first = true;
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
-        let mut buf = [0u8; 2048];
-        let _ = stream.read(&mut buf);
-        // Primeiro pedido: redirect (se --az); todos os seguintes: 200 com o HTML.
-        let resp = if first && az && what == "dev" {
-            first = false;
-            responses[0]
-        } else {
-            responses[1]
-        };
-        let _ = stream.write_all(resp.as_bytes());
+        // Uma thread por ligação: os browsers abrem ligações de reserva sem mandar nada, e
+        // uma dessas prenderia as outras. O prazo de leitura liberta-as.
+        std::thread::spawn(move || {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+            let mut buf = [0u8; 2048];
+            let Ok(n) = stream.read(&mut buf) else { return };
+            if n > 0 {
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let _ = stream.write_all(doc_response(&request, html, az).as_bytes());
+            }
+        });
     }
     ExitCode::SUCCESS
 }
@@ -1534,51 +1553,48 @@ fn manifest_add_dep(content: &str, nome: &str, dep_line: &str) -> String {
 
 // ── Build / install (executável self-contained) ─────────────────────────────
 
-/// Reúne o payload de um projecto: a entry + todos os módulos importados (incl.
-/// deps git/path resolvidas via lock+cache) + o manifesto.
-fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payload), String> {
-    let manifest = pkg::Manifest::load(&root.join("Ayize.toml"))?;
-    let name = manifest.name.clone();
-    let entry_path = root.join(manifest.entry_file());
-    let entry_src = std::fs::read(&entry_path)
-        .map_err(|e| format!("could not read entry `{}`: {e}", entry_path.display()))?;
+/// Junta a `files` os `.az` da pasta de `entry` (os que ela pode importar pelo nome), sob `prefix`.
+/// Devolve o caminho que `entry` tem no payload.
+fn collect_dir(
+    entry: &std::path::Path,
+    prefix: &str,
+    files: &mut Vec<pkg::payload::PayloadFile>,
+) -> Result<String, String> {
+    let fail = |p: &std::path::Path, e: std::io::Error| format!("could not read `{}`: {e}", p.display());
+    let name = |p: &std::path::Path| format!("{prefix}/{}", p.file_name().unwrap_or_default().to_string_lossy());
+    files.push(pkg::payload::PayloadFile { name: name(entry), data: std::fs::read(entry).map_err(|e| fail(entry, e))? });
+    let dir = entry.parent().unwrap_or(std::path::Path::new("."));
+    let mut siblings = Vec::new();
+    for e in std::fs::read_dir(dir).map_err(|e| fail(dir, e))? {
+        let p = e.map_err(|e| fail(dir, e))?.path();
+        if p.extension().is_some_and(|x| x == "az") && p.file_name() != entry.file_name() && p.is_file() {
+            siblings.push(p);
+        }
+    }
+    siblings.sort(); // o `read_dir` não tem ordem, e o mesmo projecto tem de dar o mesmo executável
+    for p in siblings {
+        files.push(pkg::payload::PayloadFile { name: name(&p), data: std::fs::read(&p).map_err(|e| fail(&p, e))? });
+    }
+    Ok(name(entry))
+}
 
-    // resolve dependências (lock+cache) e recolhe os seus ficheiros de entrada.
-    let mut modules: Vec<pkg::payload::PayloadFile> = Vec::new();
+/// Reúne o payload de um projecto: os ficheiros do programa e os de cada dependência (git/path, também
+/// as transitivas, resolvidas pelo lock+cache), cada pacote na sua pasta, e o manifesto.
+fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payload), String> {
+    let manifest_path = root.join("Ayize.toml");
+    let manifest = pkg::Manifest::load(&manifest_path)?;
+    let mut files = Vec::new();
+    let entry = collect_dir(&root.join(manifest.entry_file()), "app", &mut files)?;
+    let mut deps = Vec::new();
     if !manifest.dependencies.is_empty() {
         let res = pkg::resolve_and_lock(root, true)?;
-        for (modname, path) in res.module_paths() {
-            match std::fs::read(&path) {
-                Ok(data) => modules.push(pkg::payload::PayloadFile { name: modname, data }),
-                Err(e) => return Err(format!("could not read module `{modname}` ({}): {e}", path.display())),
-            }
+        for (i, (name, path)) in res.module_paths().into_iter().enumerate() {
+            let path = collect_dir(&path, &format!("deps/{i}"), &mut files).map_err(|e| format!("module `{name}`: {e}"))?;
+            deps.push((name, path));
         }
     }
-    // ficheiros .az irmãos da entry (módulos locais simples) também entram.
-    if let Some(dir) = entry_path.parent() {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().map(|x| x == "az").unwrap_or(false) && p != entry_path {
-                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                        if !modules.iter().any(|m| m.name == stem) {
-                            if let Ok(data) = std::fs::read(&p) {
-                                modules.push(pkg::payload::PayloadFile { name: stem.to_string(), data });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let manifest_bytes = std::fs::read(root.join("Ayize.toml")).ok();
-    let payload = pkg::payload::Payload {
-        entry: pkg::payload::PayloadFile { name: "@entry".to_string(), data: entry_src },
-        modules,
-        manifest: manifest_bytes,
-    };
-    Ok((name, payload))
+    let payload = pkg::payload::Payload { entry, files, deps, manifest: std::fs::read(manifest_path).ok() };
+    Ok((manifest.name, payload))
 }
 
 /// `ayize build` — produz `./build/<name>` (executável self-contained).
@@ -2144,6 +2160,39 @@ fn doc_to_html(catalog: &[(String, Vec<String>)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::manifest_add_dep;
+
+    use super::{doc_response, DEV_HTML, DOC_HTML};
+
+    #[test]
+    fn serve_doc_entrega_pagina_estilo_e_script() {
+        let pagina = doc_response("GET / HTTP/1.1\r\n", DOC_HTML, false);
+        assert!(pagina.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html"));
+        assert!(pagina.contains(env!("CARGO_PKG_VERSION")));
+        assert!(!pagina.contains("{{VERSION}}"));
+        let (cabecalho, corpo) = pagina.split_once("\r\n\r\n").expect("cabeçalho e corpo");
+        assert!(cabecalho.contains(&format!("Content-Length: {}\r\n", corpo.len())));
+        assert!(doc_response("GET /doc.css HTTP/1.1", DOC_HTML, false).contains("Content-Type: text/css"));
+        assert!(doc_response("GET /doc.js HTTP/1.1", DOC_HTML, false).contains("Content-Type: text/javascript"));
+        assert!(doc_response("GET /favicon.ico HTTP/1.1", DOC_HTML, false).starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn serve_dev_az_redirecciona_so_sem_parametro() {
+        assert!(doc_response("GET / HTTP/1.1", DEV_HTML, true).contains("Location: /?az=1"));
+        assert!(doc_response("GET /?az=1 HTTP/1.1", DEV_HTML, true).starts_with("HTTP/1.1 200"));
+        assert!(doc_response("GET /doc.js HTTP/1.1", DEV_HTML, true).starts_with("HTTP/1.1 200"));
+    }
+
+    /// Uma ligação interna partida não se vê a olho: numa doc com páginas, leva ao início.
+    #[test]
+    fn doc_sem_ancoras_partidas() {
+        for (nome, html) in [("index.html", DOC_HTML), ("dev.html", DEV_HTML)] {
+            for resto in html.split("href=\"#").skip(1) {
+                let ancora = resto.split('"').next().unwrap_or("");
+                assert!(html.contains(&format!("id=\"{ancora}\"")), "{nome}: #{ancora} não existe");
+            }
+        }
+    }
 
     #[test]
     fn add_dep_cria_seccao_quando_ausente() {

@@ -4,10 +4,12 @@ version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
 license.workspace = true
-description = "Interpretador tree-walking da Ayize (Parte 8)."
+description = "Interpretador da Ayize: motor de bytecode (Parte 8)."
 
 [features]
 default = []
+# Os dois motores do protótipo do LE-016 (passo 3). Só para medir; nenhum binário distribuído a liga.
+proto = []
 # Propaga a aceleração GPU da stdlib (matmul/treino na GPU). Opcional.
 gpu = ["ayize-stdlib/gpu"]
 gpu-cuda = ["ayize-stdlib/gpu-cuda"]
@@ -45,6 +47,10 @@ criterion = { version = "0.5", default-features = false }
 # Só para os testes do `http.serve` com TLS (um cliente que confia na CA de teste). A mesma
 # versão e o mesmo provider (`ring`) que o `ayize-stdlib` já usa: não entra no binário.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[[example]]
+name = "proto"
+required-features = ["proto"]
 
 [[bench]]
 name = "interp_criterion"

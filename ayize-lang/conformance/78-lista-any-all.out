@@ -1,0 +1,30 @@
+true false
+true false
+true true
+false false
+true false
+true false
+false true false true
+[1, 2, 1]
+true [1, 2, 1, 2]
+Err([E0546] `any` expects a function, got integer
+  traceback (most recent call last):
+    main (line 42)
+    <lambda> (line 42))
+Err([E0546] `all` expects a function, got string
+  traceback (most recent call last):
+    main (line 43)
+    <lambda> (line 43))
+Err([E0546] `any` function must return a boolean, got integer
+  traceback (most recent call last):
+    main (line 44)
+    <lambda> (line 44))
+Err([E0581] `all` takes at most 1 argument, got 2
+  traceback (most recent call last):
+    main (line 45)
+    <lambda> (line 45))
+Err([E0501] division by zero: 1 / 0
+  traceback (most recent call last):
+    main (line 46)
+    <lambda> (line 46)
+    <lambda> (line 46))

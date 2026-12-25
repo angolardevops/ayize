@@ -1,4 +1,4 @@
-//! Nomes de tipo nas anotações (AEP-0043): cada nome tem de existir (E0616). Sem isto,
+//! Nomes de tipo nas anotações (AEP-0043): cada nome tem de existir (E0617). Sem isto,
 //! `fn f(x: Foo)` corria com `Foo` inexistente, e a anotação não verificava nada.
 
 use crate::diag::Diagnostic;
@@ -122,7 +122,7 @@ impl<'a> Checker<'a> {
         if self.known.contains(n) || self.params.contains(&n) {
             return;
         }
-        let d = Diagnostic::error_span("E0616", format!("unknown type `{n}`"), at);
+        let d = Diagnostic::error_span("E0617", format!("unknown type `{n}`"), at);
         self.diags.push(d.with_hint(hint(n)));
     }
 
@@ -145,7 +145,7 @@ impl<'a> Checker<'a> {
             }
             _ => format!("`{n}` takes two type arguments: `{n}<string, V>`"),
         };
-        self.diags.push(Diagnostic::error_span("E0616", msg, at));
+        self.diags.push(Diagnostic::error_span("E0617", msg, at));
     }
 
     fn block(&mut self, b: &Block) {
@@ -258,7 +258,7 @@ mod tests {
             "contract C { fn m(self, x: Foo) }",
             "struct S { x: int } impl S { fn m(self) -> fn(Foo) -> int { return 1 } }",
         ] {
-            assert_eq!(msgs(src), ["E0616 unknown type `Foo`"], "{src}");
+            assert_eq!(msgs(src), ["E0617 unknown type `Foo`"], "{src}");
         }
     }
 
@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn um_parametro_de_tipo_so_existe_na_sua_declaracao() {
-        assert_eq!(msgs("fn f<T>(x: T) { return x } fn g(x: T) { return x }"), ["E0616 unknown type `T`"]);
+        assert_eq!(msgs("fn f<T>(x: T) { return x } fn g(x: T) { return x }"), ["E0617 unknown type `T`"]);
     }
 
     #[test]

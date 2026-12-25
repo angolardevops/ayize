@@ -42,7 +42,7 @@ documento. Cada um é concreto ao ponto de um engenheiro poder arrancar a fase 1
 
 ## Onde estamos hoje
 
-- A linguagem corre num **interpretador tree-walking** (`ayize-interp`) — correto,
+- A linguagem corre num **interpretador de bytecode** (`ayize-interp`) — correto,
   determinístico, mas não rápido como código nativo.
 - `ayize-compiler` tem um **JIT LLVM real** (feature `llvm`/`jit`, `inkwell`,
   `src/llvm.rs`) que compila um **subset numérico** — `i64`/`f64`, aritmética verificada,
