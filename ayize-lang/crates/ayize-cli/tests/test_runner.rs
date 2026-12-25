@@ -27,6 +27,24 @@ fn ayize_test(path: &PathBuf, backend: &str) -> Output {
         .expect("launch ayize")
 }
 
+/// O relatório sem os tempos. Só se tira o tempo, não a linha: numa máquina lenta, um teste de 1 ms ou
+/// mais traz ` (N ms)` no fim, e deitar fora a linha fazia-o desaparecer da comparação.
+fn sem_tempos(report: &str) -> String {
+    let line = |l: &str| match (l.split_once(" test(s) in "), l.strip_suffix(" ms)").and_then(|l| l.rsplit_once(" ("))) {
+        (Some((n, rest)), _) => format!("{n} test(s):{}", rest.split_once(':').map_or("", |r| r.1)),
+        (_, Some((l, _))) => l.to_string(),
+        _ => l.to_string(),
+    };
+    report.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn sem_tempos_tira_o_tempo_e_nao_a_linha() {
+    let lento = "  ✓      a (12 ms)\n\n1 test(s) in 12 ms: 1 passed";
+    assert_eq!(sem_tempos(lento), "  ✓      a\n\n1 test(s): 1 passed");
+    assert_eq!(sem_tempos(lento), sem_tempos("  ✓      a\n\n1 test(s) in 0 ms: 1 passed"));
+}
+
 const SPAWN_DENTRO_DE_DESCRIBE: &str = r#"import test
 
 fn worker(done) {
@@ -63,7 +81,7 @@ fn resultados_das_tarefas_spawn_chegam_ao_relatorio_nos_dois_backends() {
             assert!(stdout.contains(name), "[{backend}] falta `{name}`:\n{stdout}");
         }
         assert!(stdout.contains("4 passed"), "[{backend}] esperava 4 testes:\n{stdout}");
-        outs.push(stdout.lines().filter(|l| !l.contains(" ms")).collect::<Vec<_>>().join("\n"));
+        outs.push(sem_tempos(&stdout));
     }
     assert_eq!(outs[0], outs[1], "os dois backends deram relatórios diferentes");
 }
@@ -228,8 +246,7 @@ fn sem_argumentos_descobre_src_e_tests() {
     for f in ["src/main.az", "src/sub/fundo.az", "src/util.az", "tests/suite.az", "tests/u.az"] {
         assert!(text.contains(f), "falta {f}:\n{text}");
     }
-    let strip = |t: &str| t.lines().filter(|l| !l.contains(" ms")).collect::<Vec<_>>().join("\n");
-    assert_eq!(strip(&p.run("src/sub", &["test"]).1), strip(&text), "não depende da pasta onde se chama");
+    assert_eq!(sem_tempos(&p.run("src/sub", &["test"]).1), sem_tempos(&text), "não depende da pasta onde se chama");
     let (ok, text) = p.run("", &["test", "tests"]);
     assert!(ok && text.contains("2 passed"), "{text}");
     // o import de `src/` também funciona no `run`.
