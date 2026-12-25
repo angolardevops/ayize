@@ -47,7 +47,7 @@ ser usada como **nome de membro** depois de `.` (ex.: `args.set(...)`).
 item        = fn_decl | type_decl | enum_decl | import_decl | contract_decl ;
 
 import_decl = 'import' ident [ 'as' ident ] ;
-fn_decl     = [ doc_comment ] 'fn' ident '(' [ params ] ')' [ '->' type ] block ;
+fn_decl     = [ doc_comment ] 'fn' ident '(' [ params ] ')' [ '->' type ] ( block | '=>' expr ) ;
 params      = param { ',' param } ;
 param       = [ 'mut' ] ident [ ':' type ] ;
 type_decl   = 'type' ident '{' { field | method } '}' ;
@@ -67,7 +67,8 @@ block       = '{' { ';' | stmt } '}' ;   (* ';' é separador/terminador OPCIONAL
 program     = { ';' | item } ;
 stmt        = let_stmt | assign_stmt | expr_stmt | return_stmt
             | if_stmt | while_stmt | loop_stmt | for_stmt | match_stmt
-            | 'break' | 'continue' | 'defer' expr | spawn_stmt | select_stmt ;
+            | 'break' | 'continue' | 'defer' expr | spawn_stmt | select_stmt
+            | fn_decl ;   (* local: vê-se a si própria *)
 
 let_stmt    = 'let' ( [ 'mut' ] ident | pattern ) [ ':' type ] '=' expr ;   (* o padrão casa sempre: E0620 *)
 assign_stmt = lvalue ( '=' | '+=' | '-=' | '*=' ) expr ;

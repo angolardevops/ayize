@@ -35,7 +35,7 @@ execução.
 | `E0425` | nome não está em scope | declara-o com `let`/`fn`, ou corrige o typo |
 | `E0431` | variável local nunca usada (`let`/`for`/`match`) — estilo Go | usa-a, remove-a, ou prefixa com `_` (`let _x = ...`) |
 | `E0432` | módulo importado nunca usado — estilo Go | remove o `import`, ou usa-o (`mod.fn(...)`) |
-| `E0433` | valor de uma expressão calculado e nunca usado (ex.: `fn(x) { x * 2 }` devolvia `nil`) — estilo Go | `return <expr>`, a forma `fn(x) => <expr>`, ou `let` |
+| `E0433` | valor de uma expressão calculado e nunca usado (ex.: `fn f(x) { x * 2 }`) — estilo Go | `return <expr>`, declarar o retorno (`-> int`), ou `let` |
 | `E0434` | re-atribuição (`x = ..`, `x += ..`) de uma ligação `let` declarada **sem** `mut` (até à v0.4 era o aviso `W0017`); inclui uma closure que re-atribui uma variável de fora. Sai uma vez por ligação, com o caret na declaração. Corre na análise estática (`run`/`check`/`lint`/`build --native`/LSP), ainda não no REPL, em `ayize test` nem em módulos importados | declara a ligação com `let mut x` (o LSP tem a correcção); mutar *através* da ligação (`xs.push(..)`, `p.x = ..`) não precisa de `mut` |
 | `E0451` | `break`/`continue` fora de um ciclo | só dentro de `for`/`while`/`loop` |
 | `E0515` | braço de `match` que nunca casa: a variante não existe no enum do alvo, o padrão tem o número de campos errado (`Rect(w)` para `Rect(float, float)`), ou é de outro tipo (`"um"` para um `int`, um tuplo de 3 para `(int, int)`). Também num `let`. Só quando o tipo do alvo é conhecido (parâmetro anotado, variável com tipo propagado, construtor); a mensagem lista as variantes (AEP-0039 F2) | corrige o nome da variante, ou o número de campos (`Rect(_, _)`) |

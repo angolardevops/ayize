@@ -970,22 +970,41 @@ mod tests {
     }
 
     #[test]
-    fn e0433_corpo_de_bloco_nao_devolve_a_ultima_expressao() {
-        // O bug: `fn(x) { x * 2 }` devolvia `nil` em silêncio — `[1,2].map(...)` dava
-        // `[nil, nil]`. O corpo de bloco não devolve a última expressão; é erro.
-        assert_eq!(e0433("fn dobro(x) { x * 2 }\nfn main() { print(dobro(1)) }"), 1);
-        assert_eq!(e0433("fn main() { let f = fn(x) { x * 2 }\nprint(f(1)) }"), 1);
-        assert_eq!(e0433("fn main() { print([1].map(fn(x) { x + 1 })) }"), 1);
-        let d = diags("fn main() { let f = fn(x) { x * 2 }\nprint(f(1)) }");
+    fn e0433_sem_tipo_de_retorno_a_ultima_expressao_perde_se() {
+        // Devolvia `nil` em silêncio. Um lambda e uma função com `->` devolvem-na (AEP-0056).
+        let d = diags("fn dobro(x) { x * 2 }\nfn main() { print(dobro(1)) }");
         let e = d.iter().find(|d| d.code == "E0433").expect("E0433");
         assert!(e.is_error());
-        assert!(e.hint.as_deref().is_some_and(|h| h.contains("return") && h.contains("=>")));
+        assert!(e.hint.as_deref().is_some_and(|h| h.contains("return") && h.contains("->")));
+        assert_eq!(e0433("fn main() { fn f(x) { x * 2 }\nprint(f(1)) }"), 1);
+        assert_eq!(e0433("fn f(x) -> int { x * 2 }\nfn main() { print(f(1), [1].map(fn(x) { x + 1 })) }"), 0);
+        // Só a última: o que fica pelo meio perde-se na mesma.
+        assert_eq!(e0433("fn main() { print([1].map(fn(x) { x + 1  x })) }"), 1);
     }
 
     #[test]
     fn e0433_if_statement_com_ramos_literais_descarta_os_dois() {
-        // `if` em posição de STATEMENT: os valores dos ramos perdem-se (a closure dá nil).
-        assert_eq!(e0433("fn main() { let h = fn(x) { if x > 0 { 1 } else { 2 } }\nprint(h(1)) }"), 2);
+        // `if` em posição de STATEMENT: os valores dos ramos perdem-se, salvo no fim de um corpo que dá valor.
+        assert_eq!(e0433("fn h(x) { if x > 0 { 1 } else { 2 } }\nfn main() { print(h(1)) }"), 2);
+        assert_eq!(e0433("fn main() { let h = fn(x) { if x > 0 { 1 } else { 2 } }\nprint(h(1)) }"), 0);
+    }
+
+    #[test]
+    fn e0317_num_lambda_e_numa_fn_local() {
+        let n = |src: &str| diags(src).iter().filter(|d| d.code == "E0317").count();
+        assert_eq!(n("fn main() { fn f(x) -> int { if x > 0 { x } }  print(f(1)) }"), 1);
+        assert_eq!(n("fn main() { print(fn(x) -> int { let _y = x }) }"), 1);
+        assert_eq!(n("fn main() { fn f(x) -> int { if x > 0 { x } else { 0 } }  print(f(1), fn() -> () { let _y = 1 }) }"), 0);
+    }
+
+    #[test]
+    fn uma_fn_local_ve_se_a_si_propria() {
+        let codes = |src: &str| diags(src).iter().map(|d| d.code).collect::<Vec<_>>();
+        assert!(codes("fn main() { fn f(n) => f(n)  print(f(1)) }").is_empty());
+        assert_eq!(codes("fn main() { fn f(n) => f(n) }"), ["E0431"], "chamar-se não é usar");
+        assert_eq!(codes("fn main() { print(f(1))  fn f(n) => n  print(f(1)) }"), ["E0425"]);
+        assert!(hint_of("fn main() { let f = fn(n) => f(n)  print(f(1)) }").is_some_and(|h| h.contains("`fn f(")));
+        assert_eq!(codes("fn main() { fn f(n) => n  f = nil  print(f) }"), ["E0434"]);
     }
 
     #[test]

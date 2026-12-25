@@ -382,7 +382,7 @@ const CORPUS: &[Case] = &[
     c("fn main() { for x in [[\"a\", \"b\"], [\"c\"]] { print(x.reverse())  print(x.slice(0, 1)) } }\n"),
     // os operadores sobre outros objectos seguem o interpretador (tensor + tensor; `==` é falso).
     // ── AEP-0056: `fn` local, `=>` com nome, o valor de um corpo; métodos como valores não baixam ──
-    c("fn f(x: int) -> int => x + 1\nfn main() { let g = fn(x) { let d = x * 2  d }  print(f(2), g(4)) }\n"),
+    c("fn f(x: int) -> int => x + 1\nfn main() { let g = fn(x) { let d = x * 2  d }  print(f(2))  print(g(4)) }\n"),
     c("fn main() { fn h(n: int) -> int { let g = fn(k) { if k == 0 { 0 } else { h(k - 1) } }  g(n) }  print(h(4)) }\n"),
     c("fn faz(k) { fn soma(n, acc) { if n == 0 { return acc + k }  return soma(n - 1, acc + \"x\") }  return soma }\nfn main() { print(faz(\"fim\")(3, \"a\")) }\n"),
     c("fn main() { fn f(f) => f + 1  print(f(1)) }\n"),

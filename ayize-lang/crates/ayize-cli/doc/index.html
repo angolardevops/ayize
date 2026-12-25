@@ -835,10 +835,10 @@ print(dobro(4))</code></pre>
         n * 2
         ^^^^^
 [E0433] error: expression value is computed but never used
-  hint: a `{ ... }` body does not return its last expression: write `return &lt;expr&gt;`, use the short form `fn(x) =&gt; &lt;expr&gt;`, or bind it with `let`
+  hint: write `return &lt;expr&gt;`, bind it with `let`, or declare the return type: a function with `-&gt; int` returns its last expression
 
 exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
-<p>A conta foi feita e deitada fora. Um corpo entre chavetas só devolve o que está depois de <code>return</code>.</p>
+<p>A conta foi feita e deitada fora. Escreve <code>return n * 2</code>, ou diz que a função devolve um número: com <code>fn dobro(n) -&gt; int</code>, a última expressão é o resultado.</p>
 </div>
 <div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
 <pre data-doc="corre"><code>fn preco_final(preco) {
@@ -2044,16 +2044,40 @@ print(soma(2, 3), dobro(4))       // =&gt; 5 8</code></pre>
 <p>As funções anónimas (<em>closures</em>) são valores de primeira classe: capturam o ambiente,
 podem ser passadas, devolvidas e guardadas. Forma concisa <code>fn(x) =&gt; expr</code> ou com
 bloco <code>fn(x) { ... }</code>.</p>
-<p>Um corpo de bloco <strong>não devolve a sua última expressão</strong>: o valor sai com
-<code>return</code>. Uma expressão cujo valor se perde (<code>fn(x) { x * 2 }</code>, que devolveria
-<code>nil</code>) é um erro de compilação, <code>E0433</code>, à imagem do Go. A excepção são os ramos de
-um <code>if</code>/<code>match</code> usado como expressão, cujo valor é a última expressão de cada ramo.</p>
+<h2 id="fn-valor">O valor de um corpo</h2>
+<p>O valor de um bloco é a sua última expressão, <strong>quando alguém o espera</strong>. Espera-se nos ramos de
+um <code>if</code> ou <code>match</code> usado como expressão, numa função com <code>-&gt;</code> e num lambda. Uma função sem
+<code>-&gt;</code> não devolve a última expressão: se o valor se perde, é o erro <code>E0433</code>. <code>return</code>
+serve em qualquer ponto.</p>
 <pre><code>let dobro = fn(x) =&gt; x * 2              // forma concisa: devolve x * 2
-let triplo = fn(x) { return x * 3 }     // bloco: return explícito
-let sinal = fn(n) { return if n &lt; 0 { "neg" } else { "pos" } }  // ramos = valores
+let triplo = fn(x) { x * 3 }            // bloco: a última expressão
+fn sinal(n: int) -&gt; string {            // com `-&gt;`, também
+    if n &lt; 0 { return "neg" }
+    if n == 0 { "zero" } else { "pos" }
+}
+fn soma(a: int, b: int) -&gt; int =&gt; a + b  // forma concisa, com nome
 print(dobro(2))                        // =&gt; 4
 print(triplo(2))                       // =&gt; 6
-print(sinal(-1))                       // =&gt; neg</code></pre>
+print(sinal(-1), sinal(0))             // =&gt; neg zero
+print(soma(1, 2))                      // =&gt; 3</code></pre>
+<p>Antes, um lambda que acabasse numa chamada devolvia <code>nil</code>. Num programa escrito nessa altura,
+<code>ayize fix --return-nil</code> acrescenta <code>return nil</code> aos corpos em que isso muda.</p>
+<h2 id="fn-local">Funções locais</h2>
+<p>Uma <code>fn</code> com nome pode declarar-se dentro de outra. Captura o que está à volta, como um lambda, e
+pode chamar-se a si própria:</p>
+<pre data-doc="corre"><code>fn total(xs: [int]) -&gt; int {
+    fn passo(ys: [int], acc: int) -&gt; int =&gt; match ys {
+        [] =&gt; acc,
+        [y, ..r] =&gt; passo(r, acc + y),
+    }
+    passo(xs, 0)
+}
+print(total([1, 2, 3, 4]))</code></pre>
+<pre class="out"><code class="text">10</code></pre>
+<p>Existe da declaração até ao fim do bloco. Um <code>let f = fn(n) =&gt; … f(n - 1)</code> não se vê a si próprio
+(<code>E0425</code>): usa <code>fn f(n)</code>. Duas funções que se chamam uma à outra ficam no topo do ficheiro.
+<code>spawn f(…)</code> só aceita funções do topo.</p>
+<h2 id="fn-closures">Capturar e encadear</h2>
 <pre><code>let base = 100
 let mais = fn(x) =&gt; x + base          // captura `base`
 print(mais(5))                         // =&gt; 105
@@ -3393,6 +3417,30 @@ fn main() {
     print(clf.predict([1, 2, 3]))     // =&gt; 1
 }</code></pre>
 
+<h2 id="metodos-valores">Métodos como valores</h2>
+<p>Sem parênteses, <code>p.metodo</code> é uma função com o <code>p</code> já ligado, e <code>Tipo.metodo</code> é a
+função que recebe o <code>p</code> como primeiro argumento. Servem onde se pede uma função:</p>
+<pre data-doc="corre"><code>struct Ponto { x: int, y: int }
+impl Ponto {
+    fn soma(self) -&gt; int =&gt; self.x + self.y
+    fn mais(self, n: int) -&gt; int =&gt; self.soma() + n
+}
+let p = Ponto { x: 1, y: 2 }
+print([10, 20].map(p.mais))
+print([p, Ponto { x: 5, y: 5 }].map(Ponto.soma))</code></pre>
+<pre class="out"><code class="text">[13, 23]
+[3, 10]</code></pre>
+<ul>
+<li>O <code>p</code> é partilhado: se um campo mudar, a função vê o valor novo.</li>
+<li>Um campo com o mesmo nome ganha ao método. Uma propriedade (<code>@property</code>) lê-se, não vira função.</li>
+<li>Chamar logo <code>Ponto.mais(…)</code> é outra coisa: é uma chamada ao tipo, e o <code>self</code> é o próprio
+<code>Ponto</code>. Só o método guardado ou passado a outra função recebe o <code>p</code>.</li>
+<li>Os métodos dos tipos da linguagem não são valores (<code>E0540</code>): em vez de <code>s.upper</code>, escreve
+<code>fn(s) =&gt; s.upper()</code>.</li>
+<li>Nem <code>ayize build --native</code> nem <code>--jit</code> os compilam: o primeiro recusa o programa, o segundo
+corre-o no interpretador.</li>
+</ul>
+
 <h2 id="model-decl">model — configuração AI declarativa</h2>
 <p><code>model</code> cria um struct de configuração acessível por nome (os campos lêem-se
 com <code>Nome.campo</code>). <strong>Hoje é só isso</strong>: não gera <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code> — para treinar e inferir usa a API AI-native da stdlib (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). O <code>model</code> <em>não</em> está deprecado.</p>
@@ -3471,7 +3519,7 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
   <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
   <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
-  <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
+  <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff. <code>--return-nil</code>: ver <a href="#fn-valor">o valor de um corpo</a></td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, re-resolver, copiar para o projecto, ver o grafo</td></tr>
@@ -6097,7 +6145,7 @@ print(b)</code></pre>
 importação = "import" nome { "." nome } [ "as" nome ] ;
 declaração = função | struct | impl | contract | enum | modelo ;
 
-função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
+função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ( bloco | "=&gt;" expressão ) ;
 parâmetros = parâmetro { "," parâmetro } ;
 parâmetro  = ( desfaz | nome ) [ ":" tipo ] ;
 genéricos  = "&lt;" nome [ ":" nome { "+" nome } ] { "," … } "&gt;" ;
@@ -6131,6 +6179,7 @@ instrução  = "let" [ "mut" ] nome [ ":" tipo ] "=" expressão
            | "defer" expressão
            | expressão "&lt;-" expressão  (* enviar para um canal *)
            | "select" "{" { caso } [ "default" ":" corpo ] "}"
+           | função  (* local: vê-se a si própria *)
            | expressão ;
 lugar      = nome | expressão "." nome | expressão "[" expressão "]" ;
 se         = "if" ( expressão | "let" nome "=" expressão ) bloco [ "else" ( se | bloco ) ] ;
@@ -6222,7 +6271,7 @@ início_de_declaração = "import" | "fn" | "struct" | "impl" | "contract" | "en
 
 (* Declarações *)
 declaração = { "@" membro } ( função | struct | impl | contract | enum | model | forma_antiga ) ;
-função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
+função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ( bloco | "=&gt;" expressão ) ;
 parâmetros = parâmetro { "," parâmetro } [ "," ] ;
 parâmetro  = ( desfaz | nome ) [ ":" tipo ] ;
 genéricos  = "&lt;" genérico { "," genérico } [ "," ] "&gt;" ;
@@ -6254,7 +6303,7 @@ dimensão = INTEIRO | NOME ;
 
 (* Instruções *)
 bloco     = "{" { ";" | instrução } "}" ;
-instrução = se | escolha | selecção
+instrução = se | escolha | selecção | função
           | "for" ( desfaz | "(" nome ")" | nome ) "in" condição bloco
           | "while" condição bloco
           | "loop" bloco
@@ -6607,7 +6656,7 @@ print(total)</code></pre>
 <pre class="out"><code class="text">850</code></pre>
 <p>Combina com <a href="#kw-let"><code>let</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-while"><code>while</code></a>.</p>
 <h3 id="kw-fn"><code>fn</code></h3>
-<p>Com nome, declara uma função. Sem nome, cria uma função anónima, que se guarda ou se passa a outra. <code>=&gt;</code> devolve logo a expressão.</p>
+<p>Com nome, declara uma função. Sem nome, cria uma função anónima, que se guarda ou se passa a outra. <code>=&gt;</code> devolve logo a expressão. Dentro de outra função, <code>fn nome</code> é uma <a href="#fn-local">função local</a>.</p>
 <pre data-doc="corre"><code>fn dobro(n: int) -&gt; int {
     return n * 2
 }
@@ -7238,7 +7287,7 @@ selecção dos mais comuns:</p>
   <tr id="E0426"><td><code>E0426</code></td><td>reatribuir/usar um nome não declarado (ou módulo indisponível)</td></tr>
   <tr id="E0431"><td><code>E0431</code></td><td>variável local nunca usada (usa o prefixo <code>_</code>)</td></tr>
   <tr id="E0432"><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
-  <tr id="E0433"><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
+  <tr id="E0433"><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn f(x) { x * 2 }</code>, sem <code>return</code> nem <code>-&gt; int</code>)</td></tr>
   <tr id="E0434"><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
   <tr id="E0510"><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>, ou <code>a + "x"</code> depois de <code>let a = 1</code>)</td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
@@ -7357,10 +7406,10 @@ print(xs)</code></pre>
     xs.len() + 1
     ^^^^^^^^^^^^
 [E0433] error: expression value is computed but never used
-  hint: a `{ ... }` body does not return its last expression: write `return &lt;expr&gt;`, use the short form `fn(x) =&gt; &lt;expr&gt;`, or bind it with `let`
+  hint: write `return &lt;expr&gt;`, bind it with `let`, or declare the return type: a function with `-&gt; int` returns its last expression
 
 exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
-<p>Fizeste uma conta e não a guardaste nem mostraste. Num corpo de função, falta provavelmente o <code>return</code>.</p>
+<p>Fizeste uma conta e não a guardaste nem mostraste. Numa função, falta provavelmente o <code>return</code> ou o tipo que ela devolve (<code>-&gt; int</code>).</p>
 <h2 id="x-E0510">E0510: os tipos não combinam</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = "3"
 print(quilos * 500)</code></pre>

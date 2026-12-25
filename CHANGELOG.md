@@ -5,6 +5,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — funções (AEP-0056)
+
+- **Quebra:** um lambda com chavetas, e uma função com `->`, devolvem a sua última expressão. Um lambda (ou
+  uma função com `-> ?T` ou `-> dyn`) que acabasse numa chamada devolvia `nil`. `ayize fix --return-nil`
+  acrescenta `return nil` onde isso muda. Sem `->`, uma função continua a não devolver nada.
+- `fn` dentro de outra função. Vê-se a si própria, sem ciclos de referências.
+- `fn f(x: int) -> int => x + 1`, também em métodos.
+- `p.metodo` e `Tipo.metodo` são valores: `ps.map(Ponto.norma)`. Ainda não no nativo.
+- `E0317` aplica-se também a lambdas com `->`.
+
 ### Language — padrões (AEP-0055)
 
 - `match` aceita padrões de tuplo, struct, lista com resto (`[x, ..r]`), alternativa (`1 | 2`), `nil` e
