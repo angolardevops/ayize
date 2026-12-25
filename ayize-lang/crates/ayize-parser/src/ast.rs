@@ -133,6 +133,28 @@ impl CallArg {
     }
 }
 
+/// Um componente de `base[a, b..c]` (AEP-0047 §1): uma posição, ou uma fatia num eixo.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Subscript {
+    At(Expr),
+    Span {
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        inclusive: bool,
+    },
+}
+
+impl Subscript {
+    /// As expressões que o componente tem (zero, uma ou duas), por ordem.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let (a, b, c) = match self {
+            Subscript::At(e) => (Some(e), None, None),
+            Subscript::Span { start, end, .. } => (None, start.as_deref(), end.as_deref()),
+        };
+        a.into_iter().chain(b).chain(c)
+    }
+}
+
 /// Uma expressão — algo que produz um valor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -192,6 +214,12 @@ pub enum Expr {
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
         inclusive: bool,
+    },
+    /// `base[i, a..b, ..]`: mais de um componente, um por eixo (AEP-0047 §1). Só um tensor ou um
+    /// `Var` o aceitam; uma lista de listas escreve-se `xs[i][j]`.
+    MultiIndex {
+        base: Box<Expr>,
+        items: Vec<Subscript>,
     },
     /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
     List(Vec<Expr>),

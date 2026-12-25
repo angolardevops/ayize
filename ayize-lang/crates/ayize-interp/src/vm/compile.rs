@@ -11,7 +11,7 @@ use crate::num;
 use crate::typing::Check;
 use crate::value::{Closure, Value};
 use ayize_lexer::Span;
-use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, SelectOp, Spanned, Stmt, Subscript, UnOp};
 use ayize_parser::name::Name;
 use ayize_parser::num::{keeps_type, untyped, NumKind};
 use std::cell::RefCell;
@@ -285,6 +285,9 @@ fn may_assign(e: &Expr) -> bool {
         Expr::Index { base, index } => may_assign(base) || may_assign(index),
         Expr::Slice { base, start, end, .. } => {
             may_assign(base) || [start, end].into_iter().flatten().any(|e| may_assign(e))
+        }
+        Expr::MultiIndex { base, items } => {
+            may_assign(base) || items.iter().flat_map(|s| s.exprs()).any(may_assign)
         }
         Expr::Call { callee, args: xs } => may_assign(callee) || args(xs),
         Expr::Field { base, .. } => may_assign(base),
@@ -808,6 +811,36 @@ impl Gen {
                 let a = self.reg(base, &[index])?;
                 let b = self.reg(index, &[])?;
                 I::Index { d, a, b }
+            }
+            // A base e, a seguir, os registos de cada componente (um por posição, dois por fatia).
+            Expr::MultiIndex { base, items } => {
+                let a = self.temp()?;
+                self.into(base, a)?;
+                let mut kinds = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        Subscript::At(e) => {
+                            let r = self.temp()?;
+                            self.into(e, r)?;
+                            kinds.push(None);
+                        }
+                        Subscript::Span { start, end, inclusive } => {
+                            for bound in [start, end] {
+                                let r = self.temp()?;
+                                match bound {
+                                    Some(e) => {
+                                        self.into(e, r)?;
+                                        self.emit(I::CheckInt { a: r, role: eval::SLICE_BOUNDS })?;
+                                    }
+                                    None => self.load(Value::Nil, r)?,
+                                }
+                            }
+                            kinds.push(Some(*inclusive));
+                        }
+                    }
+                }
+                self.c.subscripts.push(kinds);
+                I::IndexN { d, a, k: idx(self.c.subscripts.len() - 1)? }
             }
             // A base e os dois limites em registos seguidos; um limite omisso é `nil` (um limite
             // escrito nunca o é: o `CheckInt` exige um `int`).

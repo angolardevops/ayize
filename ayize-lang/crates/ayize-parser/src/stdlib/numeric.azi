@@ -128,11 +128,21 @@ fn device() -> string
 fn gpu_threshold() -> int
 // Devolve o limiar anterior.
 fn set_gpu_threshold(n: int) -> int
+// AEP-0047: juntar num eixo que existe, empilhar num eixo novo, e as máscaras triangulares n × n.
+named fn cat(ts: list<Tensor>, axis: int) -> Tensor
+named fn stack(ts: list<Tensor>, axis: int) -> Tensor
+fn tril(n: int, k?: int) -> Tensor
+fn triu(n: int, k?: int) -> Tensor
 
 type Tensor
 fn shape() -> list<int>
 fn to_list() -> list<float>
 fn ndim() -> int
+// Um tensor 2-D com zeros fora do triângulo da diagonal `k`.
+fn tril(k?: int) -> Tensor
+fn triu(k?: int) -> Tensor
+// O tipo dos elementos: hoje, sempre "f64".
+fn dtype() -> string
 fn matmul(other: Tensor) -> Tensor
 fn matmul_f16(other: Tensor) -> Tensor
 fn matmul_bf16(other: Tensor) -> Tensor
@@ -189,6 +199,7 @@ fn bytes() -> int
 
 module nn
 fn param(t: Tensor) -> Var
+named fn stack(vs: list<Var>, axis: int) -> Var
 fn matmul(a: Var, b: Var) -> Var
 fn add(a: Var, b: Var) -> Var
 fn sub(a: Var, b: Var) -> Var
@@ -220,6 +231,9 @@ fn grad() -> Tensor
 fn zero_grad()
 fn shape() -> list<int>
 fn to_list() -> list<float>
+fn tril(k?: int) -> Var
+fn triu(k?: int) -> Var
+fn dtype() -> string
 
 type Sgd
 fn step()

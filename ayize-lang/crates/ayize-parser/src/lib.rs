@@ -43,6 +43,8 @@ pub struct Parser {
     /// a ambiguidade com o `{` de blocos em `if cond { ... }`). Ligado ao parsear
     /// condições de `if`/`while`/`for`; desligado dentro de `(...)` e args de chamada.
     no_struct_literal: bool,
+    /// Dentro de `base[…]`: um `..` antes de `,` é uma fatia aberta (`t[a.., 0]`).
+    in_subscript: bool,
     /// Offsets (em bytes) onde cada linha começa, para converter o `Span` de um
     /// token na sua linha 1-indexada (tracebacks). Vazio → linhas desconhecidas (0).
     line_starts: Vec<usize>,
@@ -76,6 +78,7 @@ impl Parser {
             toks,
             pos: 0,
             no_struct_literal: false,
+            in_subscript: false,
             line_starts: Vec::new(),
             depth: 0,
             height: 0,

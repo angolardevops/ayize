@@ -248,6 +248,10 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("device", la_device),
                 ("gpu_threshold", la_gpu_threshold),
                 ("set_gpu_threshold", la_set_gpu_threshold),
+                ("cat", la_cat),
+                ("stack", la_stack),
+                ("tril", la_tril),
+                ("triu", la_triu),
             ],
         )),
         "data" => Some(module(
@@ -489,6 +493,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "nn",
             &[
                 ("param", nn_param),
+                ("stack", nn_stack),
                 ("sum", heavy_nn::nn_sum),
                 ("matmul", nn_matmul),
                 ("add", heavy_nn::nn_add),
@@ -4180,6 +4185,10 @@ fn tensor_method_inner(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[V
         "softmax" => Ok(obj("Tensor", linalg::softmax(t))),
         "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
         "is_finite" => Ok(Value::Bool(t.data.iter().all(|x| x.is_finite()))),
+        // AEP-0047: o triângulo de um tensor 2-D, e o tipo dos elementos (hoje, sempre f64).
+        "tril" => tensor(linalg::tri_keep(t, tri_k(args, "tril")?, true)),
+        "triu" => tensor(linalg::tri_keep(t, tri_k(args, "triu")?, false)),
+        "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         _ => Err(format!("Tensor has no method `{method}`")),
     }
 }
@@ -9069,6 +9078,98 @@ fn nn_adam(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Adam", std::cell::RefCell::new(ayize_stdlib::optim::Adam::new(params, lr))))
 }
 
+/// O `k` de `tril`/`triu` (a diagonal; omisso, 0).
+fn tri_k(args: &[Value], what: &str) -> Result<i64, String> {
+    match args {
+        [] => Ok(0),
+        [Value::Int(k)] => Ok(*k),
+        [other] => Err(crate::codes::err(Code::E0531, format!("{what}: the diagonal `k` is an int, got {}", crate::value::type_name(other)))),
+        _ => Err(crate::codes::err(Code::E0533, format!("{what} takes at most 1 argument (k), got {}", args.len()))),
+    }
+}
+
+/// Os argumentos de `cat`/`stack`: a lista e o eixo, por posição ou `axis:`, obrigatório e >= 0.
+fn list_and_axis(args: &[Value], what: &str) -> Result<(Vec<Value>, usize), String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["axis"], what)?;
+    let items = match pos.first() {
+        Some(Value::List(xs)) => xs.borrow().clone(),
+        Some(other) => return Err(crate::codes::err(Code::E0531, format!("{what} expects a list, got {}", crate::value::type_name(other)))),
+        None => return Err(crate::codes::err(Code::E0533, format!("{what} expects a list and an axis, as in {what}([a, b], axis: 0)"))),
+    };
+    let axis = match (pos.get(1), kw.get("axis")) {
+        (Some(_), Some(_)) => return Err(crate::codes::err(Code::E0533, format!("{what}: the axis is given twice"))),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => return Err(crate::codes::err(Code::E0533, format!("{what} needs an axis, as in {what}([a, b], axis: 0)"))),
+    };
+    let axis = match axis {
+        Value::Int(n) => usize::try_from(*n).map_err(|_| crate::codes::err(Code::E0562, format!("{what}: the axis is >= 0, got {n} (there are no negative axes)")))?,
+        other => return Err(crate::codes::err(Code::E0531, format!("{what}: the axis is an int, got {}", crate::value::type_name(other)))),
+    };
+    if pos.len() > 2 {
+        return Err(crate::codes::err(Code::E0533, format!("{what} takes a list and an axis, got {} arguments", pos.len())));
+    }
+    Ok((items, axis))
+}
+
+/// Os objectos `T` de uma lista (`Tensor` ou `Var`), ou E0531 com a posição do que não é.
+fn objects_of<'a, T: 'static>(items: &'a [Value], ty: &str, what: &str) -> Result<Vec<&'a T>, String> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| match v {
+            Value::Object { data, .. } => data.downcast_ref::<T>(),
+            _ => None,
+        }
+        .ok_or_else(|| crate::codes::err(Code::E0531, format!("{what}: item {i} is a {}, not a {ty}", crate::value::type_name(&items[i])))))
+        .collect()
+}
+
+/// `linalg.cat(ts, axis)`: junta tensores num eixo que existe (AEP-0047).
+fn la_cat(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "linalg.cat")?;
+    let ts = objects_of::<ayize_stdlib::linalg::Tensor>(&items, "Tensor", "linalg.cat")?;
+    ayize_stdlib::linalg::cat(&ts, axis).map(|t| obj("Tensor", t))
+}
+
+/// `linalg.stack(ts, axis)`: empilha tensores da mesma forma num eixo novo.
+fn la_stack(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "linalg.stack")?;
+    let ts = objects_of::<ayize_stdlib::linalg::Tensor>(&items, "Tensor", "linalg.stack")?;
+    ayize_stdlib::linalg::stack(&ts, axis).map(|t| obj("Tensor", t))
+}
+
+/// `nn.stack(vs, axis)`: o `stack` diferenciável.
+fn nn_stack(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "nn.stack")?;
+    let vs: Vec<Var> = objects_of::<Var>(&items, "Var", "nn.stack")?.into_iter().cloned().collect();
+    ag::stack_axis(&vs, axis).map(|v| obj("Var", v))
+}
+
+/// `linalg.tril(n, k)` / `linalg.triu(n, k)`: a máscara `n × n` (a causal é `linalg.tril(T)`).
+fn la_tri(args: &[Value], lower: bool) -> Result<Value, String> {
+    let what = if lower { "linalg.tril" } else { "linalg.triu" };
+    let n = match args.first() {
+        Some(Value::Int(n)) if *n >= 0 => *n as usize,
+        Some(Value::Int(n)) => return Err(crate::codes::err(Code::E0562, format!("{what}: the size is >= 0, got {n}"))),
+        Some(other) => return Err(crate::codes::err(Code::E0531, format!("{what}: the size is an int, got {}", crate::value::type_name(other)))),
+        None => return Err(crate::codes::err(Code::E0533, format!("{what} expects a size, as in {what}(4)"))),
+    };
+    if n > 46_340 {
+        return Err(crate::codes::err(Code::E0534, format!("{what}({n}) would have {} elements", n as u128 * n as u128)));
+    }
+    let k = tri_k(&args[1..], what)?;
+    Ok(obj("Tensor", ayize_stdlib::linalg::tri_mask(n, k, lower)))
+}
+
+fn la_tril(args: &[Value]) -> Result<Value, String> {
+    la_tri(args, true)
+}
+
+fn la_triu(args: &[Value]) -> Result<Value, String> {
+    la_tri(args, false)
+}
+
 fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         "value" => { let t = v.value(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
@@ -9086,8 +9187,11 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
                 t.data.iter().map(|f| Value::Float(*f)).collect()
             ))))
         }
+        "tril" => Ok(obj("Var", ag::tri_keep(v, tri_k(_args, "tril")?, true)?)),
+        "triu" => Ok(obj("Var", ag::tri_keep(v, tri_k(_args, "triu")?, false)?)),
+        "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         other => Err(crate::codes::err(Code::E0542,
-            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad)"))),
+            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/tril/triu/dtype)"))),
     }
 }
 

@@ -84,6 +84,8 @@ pub(crate) enum I {
     CheckInt { a: u16, role: u16 },
     PastEnd { a: u16 },
     RangeList { inclusive: bool, d: u16, a: u16 },
+    /// `a[…]` com os componentes de `subscripts[k]` nos registos a seguir a `a` (AEP-0047 §1).
+    IndexN { d: u16, a: u16, k: u16 },
     /// `a[a+1 .. a+2]`; um limite `nil` é omisso (`xs[..b]`, `xs[a..]`).
     Slice { inclusive: bool, d: u16, a: u16 },
     /// O contador está em `a`, o limite em `a + 1` e a variável em `a + 2`.
@@ -194,6 +196,9 @@ pub(crate) struct Code {
     texts: Vec<Rc<str>>,
     /// O texto de cada parte de uma string interpolada (`None` = o registo seguinte).
     interps: Vec<Vec<Option<String>>>,
+    /// Os componentes de cada `t[i, a..b]`: `None` = uma posição (um registo), `Some(inclusive)`
+    /// = uma fatia (dois registos, `nil` no limite omisso).
+    pub(crate) subscripts: Vec<Vec<Option<bool>>>,
     kwargs: Vec<Vec<String>>,
     structs: Vec<(String, Vec<String>)>,
     /// O padrão e o primeiro registo das ligações dele.
@@ -1013,6 +1018,32 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 leave!();
                 let (Value::Int(lo), Value::Int(hi)) = (&r!(a), &r!(a + 1)) else { return Err(broken()) };
                 r!(d) = eval::range_list(*lo, *hi, inclusive)?;
+            }
+            I::IndexN { d, a, k } => {
+                leave!();
+                let base = take(&mut r!(a));
+                let mut at = usize::from(a) + 1;
+                let mut subs = Vec::new();
+                for kind in &c.subscripts[usize::from(k)] {
+                    let bound = |v: &Value| match v {
+                        Value::Nil => Ok(None),
+                        v => crate::tensor_index::sub_int(v).map(Some),
+                    };
+                    match kind {
+                        None => {
+                            subs.push(ayize_stdlib::linalg::Sub::At(crate::tensor_index::sub_int(&r[at])?));
+                            at += 1;
+                        }
+                        Some(inclusive) => {
+                            subs.push(ayize_stdlib::linalg::Sub::Range(bound(&r[at])?, bound(&r[at + 1])?, *inclusive));
+                            at += 2;
+                        }
+                    }
+                }
+                if !crate::tensor_index::is_indexable_tensor(&base) {
+                    return Err(crate::tensor_index::not_a_tensor(&base, subs.len()));
+                }
+                r!(d) = crate::tensor_index::subscript(&base, &subs)?;
             }
             I::Slice { inclusive, d, a } => {
                 leave!();

@@ -1,0 +1,34 @@
+[4.0, 5.0, 6.0, 7.0]
+6.0
+[2, 4]
+[1.0, 2.0, 5.0, 6.0, 9.0, 10.0]
+[7.0, 11.0]
+[8.0, 9.0]
+[3, 4]
+3.0
+[8.0, 9.0, 10.0, 11.0]
+f64
+[2, 3, 4] 11.0 [2, 4]
+[1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0]
+[0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+[0.0, 0.0, 0.0, 0.0, 4.0, 5.0, 0.0, 0.0, 8.0, 9.0, 10.0, 0.0]
+[0.0, 0.0, 2.0, 3.0, 0.0, 0.0, 0.0, 7.0, 0.0, 0.0, 0.0, 0.0]
+[6, 4]
+[3, 5]
+[3, 4, 2]
+[0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0]
+[2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+[1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]
+[4] [1] f64
+[E0502] index 3 out of range for axis 0 of a tensor of shape [3, 4] (0..3)
+[E0502] index -1 out of range for axis 0 of a tensor of shape [3, 4] (0..3); there are no negative indices: the last is 2
+[E0502] index 4 out of range for axis 1 of a tensor of shape [3, 4] (0..4)
+[E0502] slice 2..9 out of range for axis 1 of a tensor of shape [3, 4] (0..=4)
+[E0502] slice 2..1 starts after it ends for axis 0 of a tensor of shape [3, 4] (0..=3)
+[E0562] the index has 3 components, but the tensor has 2 axes (shape [3, 4])
+[E0502] index 5 out of range for axis 1 of a tensor of shape [3, 4] (0..4)
+[E0562] cat: tensor 1 has shape [2, 3], but on axis 0 only that dimension may differ from [3, 4]
+[E0562] cat: axis 2 does not exist in a tensor of shape [3, 4]
+[E0562] stack: tensor 1 has shape [3, 3], but stack needs equal shapes ([3, 4])
+[E0562] tril: needs a 2-D tensor, got shape [1]
+Ok(0)

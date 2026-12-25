@@ -618,6 +618,12 @@ impl Resolver {
                     self.resolve_expr(e);
                 }
             }
+            Expr::MultiIndex { base, items } => {
+                self.resolve_expr(base);
+                for e in items.iter().flat_map(|s| s.exprs()) {
+                    self.resolve_expr(e);
+                }
+            }
             Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
                 for it in items {
                     self.resolve_expr(it);
@@ -718,6 +724,7 @@ fn is_effect_free(e: &Expr) -> bool {
         | Expr::Lambda { .. }
         | Expr::Index { .. }
         | Expr::Slice { .. }
+        | Expr::MultiIndex { .. }
         | Expr::Field { .. }
         | Expr::List(_)
         | Expr::SetLit(_)

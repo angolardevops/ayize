@@ -479,6 +479,10 @@ impl Parser {
                             index: *index,
                             value,
                         }),
+                        Expr::MultiIndex { .. } => Err(self.error(
+                            "`t[i, j] = …` does not assign: a Tensor is not changed in place yet (AEP-0047); \
+                             build a new one, for example from a list of rows with `linalg.matrix`",
+                        )),
                         Expr::Slice { .. } => Err(self.error(
                             "a slice is a new value, not a place: `xs[a..b] = …` does not assign; \
                              set the elements one by one, or build the list again",

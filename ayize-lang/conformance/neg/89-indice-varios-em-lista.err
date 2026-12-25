@@ -1,0 +1,2 @@
+[E0503] error: list<list<int>> takes one index, not 2: `t[i, j]` is for a Tensor or a Var; for a list of lists, write `xs[i][j]`
+[E0503] error: string takes one index, not 2: `t[i, j]` is for a Tensor or a Var; for a list of lists, write `xs[i][j]`
