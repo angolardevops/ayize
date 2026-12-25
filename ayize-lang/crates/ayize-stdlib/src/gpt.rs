@@ -937,8 +937,8 @@ impl Llama {
         vocab: usize, d: usize, block_size: usize, hidden: usize,
         n_heads: usize, n_kv_heads: usize, n_layers: usize, rng: &mut Rng,
     ) -> Self {
-        assert!(d.is_multiple_of(n_heads), "E0562: d ({d}) tem de ser divisível por n_heads ({n_heads})");
-        assert!(n_heads.is_multiple_of(n_kv_heads), "E0562: n_heads ({n_heads}) tem de ser múltiplo de n_kv_heads ({n_kv_heads})");
+        assert!(d.is_multiple_of(n_heads), "E0562: d ({d}) must be divisible by n_heads ({n_heads})");
+        assert!(n_heads.is_multiple_of(n_kv_heads), "E0562: n_heads ({n_heads}) must be a multiple of n_kv_heads ({n_kv_heads})");
         let head_dim = d / n_heads;
         let layers = (0..n_layers).map(|_| LlamaBlock::new(d, hidden, n_heads, n_kv_heads, head_dim, rng)).collect();
         Llama {
