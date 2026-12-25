@@ -451,10 +451,10 @@ For production serving with a real VLLM Python server alongside Ayize:
    # Install Python vLLM (requires CUDA 12.x)
    pip install vllm
 
-   # Run Ayize model server (OpenAI-compatible endpoint)
+   # Read the docs, then serve your own model
    ayize serve doc   # brings up the Ayize docs
-   # In a separate terminal, the Ayize serve module exposes:
-   # import serve; serve.openai(model, "0.0.0.0:8000")
+   # In a separate terminal, serve a model written in Ayize over HTTP:
+   # see examples/stdlib/serve.az
 
 See ``bootstrap.sh --vllm`` for automated setup.
 

@@ -881,14 +881,14 @@ Objectos em armazenamento compatível com S3. Os `data.scan_*`/`data.sink_*` ace
 
 | Função | Descrição |
 |---|---|
-| `objstore.list("s3://bucket/prefixo") -> list[map]` | `{url, key, size}` de cada objecto, por ordem de chave |
-| `objstore.get("s3://bucket/chave") -> bytes` | o objecto inteiro em memória |
-| `objstore.put("s3://bucket/chave", dados: bytes \| string \| list[int]) -> int` | escreve num só `PUT`; devolve os bytes |
-| `objstore.download("s3://bucket/chave", caminho) -> int` | copia para um ficheiro, 8 MiB de cada vez; devolve os bytes |
-| `objstore.upload(caminho, "s3://bucket/chave") -> int` | envia num só `PUT` (até 5 GB, lido para memória); devolve os bytes |
+| `objstore.list("s3://bucket/prefixo") -> Result<list[map]>` | `{url, key, size}` de cada objecto, por ordem de chave |
+| `objstore.get("s3://bucket/chave") -> Result<bytes>` | o objecto inteiro em memória |
+| `objstore.put("s3://bucket/chave", dados: bytes \| string \| list[int]) -> Result<int>` | escreve num só `PUT`; devolve os bytes |
+| `objstore.download("s3://bucket/chave", caminho) -> Result<int>` | copia para um ficheiro, 8 MiB de cada vez; devolve os bytes |
+| `objstore.upload(caminho, "s3://bucket/chave") -> Result<int>` | envia num só `PUT` (até 5 GB, lido para memória); devolve os bytes |
 
 ### `dataset`
-Carrega dados de treino de ficheiros. Todas devolvem **`Result`**.
+Carrega e divide dados de treino. As que lêem um ficheiro devolvem **`Result`**.
 
 | Função | Descrição |
 |---|---|
@@ -936,7 +936,7 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.rms_norm(x: Var, gamma: Var, eps?: float = 1e-5) -> Var` | RMSNorm (Llama/Mistral) |
 | `nn.rope(x: Var, base?: float = 10000) -> Var` | RoPE — posição rotativa (preserva a norma) |
 | `nn.silu(x: Var) -> Var` · `nn.mul(a: Var, b: Var) -> Var` | SiLU/swish e produto elemento-a-elemento (SwiGLU; broadcasting) |
-| `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio |
+| `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio; as duas formas têm de ser iguais |
 | `nn.cross_entropy(logits: Var, targets: list[int]) -> Result<Var>` | entropia cruzada |
 | `nn.seq_logprob(logits, targets) -> Result<Var>` | log-probabilidade da sequência |
 | `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Result<Var>` | perda DPO |
@@ -1042,8 +1042,8 @@ Quantização Q8/Q4 de pesos + matmul quantizado.
 
 | Função | Descrição |
 |---|---|
-| `quant.quantize(t: Tensor) -> QTensor` · `quant.dequantize(q) -> Tensor` | Q8 ida/volta |
-| `quant.quantize_q4(t) -> Q4Tensor` · `quant.dequantize_q4(q) -> Tensor` | Q4 ida/volta |
+| `quant.quantize(t: Tensor) -> QTensor` · `quant.dequantize(q) -> Tensor` | Q8 ida/volta (`t` é uma matriz) |
+| `quant.quantize_q4(t) -> Q4Tensor` · `quant.dequantize_q4(q) -> Tensor` | Q4 ida/volta (`t` é uma matriz) |
 | `quant.qmatmul(a: Tensor, b: QTensor) -> Result<Tensor>` | matmul com operando direito Q8 |
 | `quant.q4matmul(a: Tensor, b: Q4Tensor) -> Result<Tensor>` | matmul com operando direito Q4 |
 
@@ -1051,7 +1051,7 @@ Quantização Q8/Q4 de pesos + matmul quantizado.
 
 ### `kvcache`
 Atenção causal incremental com *KV-cache* (geração O(n) por token).
-`kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -> KvAttention`.
+`kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -> KvAttention` (as três `[d, d]`).
 
 **`KvAttention`** — `step(x: list[float]) -> list[float]` (processa um token,
 acrescenta ao cache), `cache_len() -> int`.

@@ -114,10 +114,10 @@ fn dois_testes_com_o_mesmo_nome_e_erro() {
 fn expect_sem_comparacao_reprova() {
     let casos = [
         ("fn", "import test\nfn test_a() {\n    test.expect(1)\n}\n", "line 3"),
-        ("it", "import test\nfn main() {\n    test.it(\"a\", fn() {\n        test.expect(1)\n    })\n}\n", "line 4"),
+        ("it", "import test\ntest.it(\"a\", fn() {\n    test.expect(1)\n})\n", "line 3"),
         ("not", "import test\nfn test_a() {\n    test.expect(1).not()\n}\n", "line 3"),
-        ("describe", "import test\nfn main() {\n    test.describe(\"d\", fn() {\n        test.expect(1)\n    })\n}\n", "line 4"),
-        ("e2e", "import test\nimport e2e\nfn main() {\n    e2e.it(\"a\", fn() {\n        test.expect(1)\n    })\n}\n", "line 5"),
+        ("describe", "import test\ntest.describe(\"d\", fn() {\n    test.expect(1)\n})\n", "line 3"),
+        ("e2e", "import test\nimport e2e\ne2e.it(\"a\", fn() {\n    test.expect(1)\n})\n", "line 4"),
         // a segunda não compara, embora a primeira compare
         ("segunda", "import test\nfn test_a() {\n    test.expect(1).to_equal(1)\n    test.expect(2)\n}\n", "line 4"),
         // guardada e nunca usada
