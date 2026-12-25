@@ -1,6 +1,7 @@
 //! Os operadores aritméticos e de comparação: o caminho rápido de cada um, sobre dois `int` ou dois `float`.
 
 use crate::eval::EvalResult;
+use crate::num;
 use crate::value::Value;
 use ayize_parser::ast::BinOp;
 
@@ -31,7 +32,21 @@ pub(crate) trait Op: Copy + 'static {
 }
 
 #[inline(never)]
-pub(crate) fn slow(op: &BinOp, a: &Value, b: &Value) -> EvalResult<Value> {
+pub(super) fn slow(c: &super::Code, pc: usize, op: &BinOp, a: &Value, b: &Value) -> EvalResult<Value> {
+    if let (Value::Num(..), Value::Num(..)) = (a, b) {
+        return num::binop(op, a, b);
+    }
+    if matches!(a, Value::Num(..)) || matches!(b, Value::Num(..)) {
+        let sides = c.literals(pc);
+        let like = if sides & 1 != 0 { num::operand(op, a, b, true) } else { None };
+        if let Some(a) = like {
+            return crate::eval::apply_binop(op, a?, b.clone());
+        }
+        let like = if sides & 2 != 0 { num::operand(op, b, a, false) } else { None };
+        if let Some(b) = like {
+            return crate::eval::apply_binop(op, a.clone(), b?);
+        }
+    }
     crate::eval::apply_binop(op, a.clone(), b.clone())
 }
 

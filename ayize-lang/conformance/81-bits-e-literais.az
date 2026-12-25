@@ -1,0 +1,20 @@
+// Operações de bits e as formas de escrever um inteiro (AEP-0043, F2).
+fn main() {
+    print(0xFF, 0o17, 0b1010, 1_000_000, 0xdead_beef, 'a', 9_223_372_036_854_775_808)
+    print(-9223372036854775808, 18446744073709551615 - 1)
+
+    print(12 & 10, 12 | 3, 12 ^ 10, ~0, 1 << 10, -16 >> 2)
+    let m: u8 = 0b1010_0000
+    print(m & 0xF0, m | 1, m ^ 0xFF, ~m, m >> 4, m << 1 - 1, i8(-128) >> 7)
+
+    // `&`, `^` e `|` ligam mais forte do que as comparações, e menos do que a aritmética.
+    print(1 | 2 == 3, 6 & 3 + 1, 1 | 2 ^ 3 & 1, 1 + 1 << 2)
+    // `>>` e o fecho de dois tipos escrevem-se da mesma forma.
+    let xs: list<list<u8>> = [[1, 2], [3]]
+    print(xs, xs[0][1] >> 1)
+
+    let mut bits: u32 = 0
+    for i in 0..4 { bits = bits | (1 << i * 8) }
+    print(bits)
+    match m { 160 => print("cento e sessenta"), _ => print("outro") }
+}
