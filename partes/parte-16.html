@@ -84,13 +84,13 @@
 import tokenizer
 
 fn main() {
-    let corpus = dataset.text("corpus.txt")   // lê o ficheiro
+    let corpus = dataset.text("corpus.txt")?  // lê o ficheiro
     let tok = tokenizer.char(corpus)          // alfabeto -> ids
     let ids = tok.encode(corpus)
     print("vocab=${tok.vocab_size()} tokens=${ids.len()}")
 
     // instruções em JSONL → registos:
-    let exemplos = dataset.jsonl("instrucoes.jsonl")
+    let exemplos = dataset.jsonl("instrucoes.jsonl")?
     let (treino, val) = dataset.split(exemplos, 0.9)
 }</code></pre>
         </div>
@@ -103,7 +103,7 @@ fn main() {
         separados e MLP, <em>head</em> de linguagem). O método <code>train(data:, epochs:, lr:)</code> corre o ciclo
         de treino com Adam e devolve um <code>TrainResult</code> com <code>.loss</code>, <code>.first_loss</code>,
         <code>.final_loss</code> e <code>.epochs</code>. A forma posicional (<code>train(ids, steps, lr)</code>) também funciona
-        — devolve o mesmo <code>TrainResult</code>.</p>
+        — devolve um mapa <code>{first, last}</code>.</p>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">nanogpt.az — saída real (corre em segundos)</span></div>
 <pre><code class="language-python">import dataset
@@ -111,7 +111,7 @@ import gpt
 import tokenizer
 
 fn main() {
-    let corpus = dataset.text("corpus.txt")   // "ayize treina llms. ..."
+    let corpus = dataset.text("corpus.txt")?  // "ayize treina llms. ..."
     let tok = tokenizer.char(corpus)
     let ids = tok.encode(corpus)
     // vocab=13 tokens=56
@@ -215,7 +215,7 @@ fn main() {
 
     model.lora(4)                      // ATIVA LoRA (rank 4) — a base congela
     let r = model.train(data: ids, epochs: 60, lr: 0.05)  // afina SÓ os adaptadores
-    print("finetune LoRA, loss final = ${r.loss}")  // continua a descer, base intacta
+    print("ajuste fino com LoRA, loss final = ${r.loss}")  // continua a descer, base intacta
 }</code></pre>
         </div>
         <p>O teste de unidade confirma o essencial: depois de <code>model.lora(...)</code>, <code>params()</code> passa

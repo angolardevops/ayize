@@ -114,7 +114,7 @@ fn regras(texto: &str) -> HashMap<String, No> {
     out
 }
 
-const CLASSES: [&str; 6] = ["NOME", "INTEIRO", "DECIMAL", "STRING", "BYTES", "FIM"];
+const CLASSES: [&str; 7] = ["NOME", "INTEIRO", "DECIMAL", "CARÁCTER", "STRING", "BYTES", "FIM"];
 
 struct Leitor<'a> {
     regras: &'a HashMap<String, No>,
@@ -147,14 +147,20 @@ impl<'a> Leitor<'a> {
             }
             No::Opt(x) => Some(self.le(x, i, cond).unwrap_or(i)),
             No::Ve(quer, x) => (self.le(x, i, cond).is_some() == *quer).then_some(i),
+            // O lexer dá dois tokens, porque em `list<list<int>>` são dois fechos: o parser exige-os colados.
+            No::Texto(t) if t == ">>" => {
+                let (a, b) = (self.toks.get(i)?.1, self.toks.get(i + 1)?.1);
+                (a == ">" && b == ">" && a.as_bytes().as_ptr_range().end == b.as_ptr()).then_some(i + 2)
+            }
             No::Texto(t) => (self.toks.get(i)?.1 == t).then_some(i + 1),
             No::Ref(r) if CLASSES.contains(&r.as_str()) => {
                 let t = self.toks.get(i).map(|(t, _)| t);
                 match (r.as_str(), t) {
                     ("FIM", None) => Some(i),
                     ("NOME", Some(Token::Ident(_)))
-                    | ("INTEIRO", Some(Token::Int(_)))
+                    | ("INTEIRO", Some(Token::Int(_) | Token::Big(_)))
                     | ("DECIMAL", Some(Token::Float(_)))
+                    | ("CARÁCTER", Some(Token::Char(_)))
                     | ("STRING", Some(Token::Str(_)))
                     | ("BYTES", Some(Token::Bytes(_))) => Some(i + 1),
                     _ => None,

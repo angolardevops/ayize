@@ -11,7 +11,7 @@ O Ayize é para a inteligência artificial o que o SQL foi para as bases de dado
 **trata a IA como conceito de primeira classe da linguagem**, não como uma biblioteca acoplada.
 
 Tal como o SQL tem `SELECT`, `INSERT`, `UPDATE` como construtos da gramática,
-o Ayize tem `train`, `infer`, `embed`, `finetune` como expressões da própria sintaxe.
+o Ayize tem `train`, `infer` e `embed` como expressões da própria sintaxe.
 
 ```ayize
 // Em SQL: SELECT * FROM tabela WHERE condição

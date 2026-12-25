@@ -66,6 +66,8 @@ fn main() {
 |---|---|---|
 | `int` | `42`, `-7` | inteiro de 64 bits, aritmética **verificada** (overflow → `E0521`) |
 | `float` | `3.14`, `0.001` | vírgula flutuante de 64 bits |
+| `i8` `i16` `i32`, `u8` `u16` `u32` `u64` | `let x: u8 = 200` | inteiros de tamanho fixo, também verificados |
+| `f32` | `let p: f32 = 0.5` | vírgula flutuante de 32 bits |
 | `bool` | `true`, `false` | |
 | `string` | `"olá"` | suporta interpolação `${...}` e escapes `\n \t \" \\` |
 | `nil` | `nil` | valor de um opcional ausente (`?T`); só se usa via `if let` |
@@ -73,6 +75,27 @@ fn main() {
 | tuplo | `(1, "a", true)` | heterogéneo, tamanho fixo |
 | map | `{ "k": "v" }` | chaves string, ordem de inserção preservada |
 | `type` | `User { ... }` | struct com campos e métodos |
+
+### Números de tamanho fixo
+
+Um literal toma o tipo do contexto (anotação, campo, parâmetro, o outro operando); sem contexto é
+`int` ou `float`, e acima do máximo do `int` é `u64`. Dois tipos diferentes não se misturam numa conta:
+
+```ayize
+let a: u8 = 200
+print(a + 50)               // 250
+print(int(a) + 1000)        // 1200
+print(u8.try_from(300))     // Err(...): não cabe
+print(u8.wrapping(300))     // 44: fica com os 8 bits de baixo
+print(a.wrapping_add(100))  // 44
+```
+
+`u8(300)` e `a + 100` são o erro `E0521`. Aliases: `i64`/`isize` = `int`, `f64` = `float`,
+`byte` = `u8`, `uint`/`usize` = `u64`. Operadores de bits, só em inteiros: `& | ^ ~ << >>`. Literais:
+`0xFF`, `0o17`, `0b1010`, `1_000` e `'a'` (o mesmo que `"a"`; `u32('a')` é o código dele).
+
+Os extremos de um intervalo e quase toda a stdlib pedem `int` ou `float`: converte com `int(n)` ou
+`float(x)`. O backend nativo ainda não compila estes tipos ([AEP-0043](aep/AEP-0043.md), F5).
 
 ## Variáveis
 
@@ -465,7 +488,7 @@ select {
 }
 ```
 
-Só tipos de **dados** (int/float/bool/string/nil/lista/tuplo/mapa/canal) atravessam um
+Só tipos de **dados** (números/bool/string/nil/lista/tuplo/mapa/canal) atravessam um
 canal — enviar uma closure ou struct é erro (`E0571`). Um *deadlock* (todas as tarefas
 bloqueadas) é detetado e reportado (`E0576`), nunca pendura.
 
@@ -654,9 +677,9 @@ Para funções nativas da stdlib, são recolhidos num map e acessíveis via
 
 Ayize trata IA como um conceito de primeira classe da linguagem — assim como SQL
 tem `SELECT`/`INSERT`/`UPDATE` como construtos da linguagem (não chamadas de
-método), Ayize tem `train`, `finetune`, `infer` e `embed`.
+método), Ayize tem `train`, `infer` e `embed`.
 
-### `train` — treino de raiz
+### `train` — treinar um modelo
 
 ```ayize
 import gpt
@@ -691,21 +714,55 @@ fn main() {
 
 O bloco `{ ... }` é uma **configuração de treino** — não um mapa nem um struct
 literal, mas um construto dedicado da linguagem. O compilador/formatter produz a
-forma canónica com `ayize fmt`. Cada chave aparece uma vez: repeti-la é `E0581`, no
-`ayize check`. `lr` tem de ser finito e maior do que zero (`E0534`).
+forma canónica com `ayize fmt`. O treino parte dos pesos que o modelo já tem.
 
-### `finetune` — ajuste fino de modelos pré-treinados
+| Chave | O que é | Por omissão |
+|---|---|---|
+| `data` | os dados de treino | obrigatória |
+| `epochs` | voltas completas aos dados | uma de `epochs` e `steps`, e só uma |
+| `steps` | passos do optimizador | idem |
+| `lr` | taxa de aprendizagem, finita e > 0 | `0.01`; no classificador, `0.02` |
+| `from` | outro modelo, de onde copiar os pesos antes de treinar | os pesos actuais |
+| `method` | `gpt.full()` ou `gpt.lora(rank:, alpha:, dropout:, seed:)` | o que o modelo tem activo |
+| `val` | dados de validação, com a forma de `data`, medidos no fim | sem validação |
+| `seed` | semente do acaso do treino (o *dropout*) | `1234` |
 
-`finetune` é semanticamente distinto de `train`: pressupõe pesos pré-existentes
-e aplica métodos de adaptação (LoRA, instruction-tuning, etc.).
+O tipo do modelo e a forma do primeiro elemento de `data` decidem o treino:
+
+| Modelo | `data` | Treino | Passos por época |
+|---|---|---|---|
+| `Gpt`, `Llama` | lista de ids | próximo token | um por janela de `block_size + 1` tokens |
+| `Gpt`, `Llama` | pares `(prompt, resposta)`, em ids | instruções: só a resposta conta na loss | 1 |
+| `Classifier` | pares `(ids, rótulo)` | classificação | 1 |
+
+Uma lista de pares pode ser um `data.dataset` de `data.example(input:, label:)`. O método com nomes,
+`m.train(data: ..., epochs: ...)`, aceita as mesmas chaves.
+
+Uma configuração inválida é erro antes do primeiro passo, e o modelo fica como estava. O `ayize check`
+vê as chaves e os literais errados; com o tipo do modelo conhecido, vê também a forma dos dados escritos
+no bloco e o `from:` de outro tipo. O resto é o mesmo erro, em execução.
+
+#### Ajuste fino
+
+`from:` copia os pesos de um modelo com a mesma arquitectura, que não muda. `gpt.lora(...)` congela os
+pesos copiados e treina só os adaptadores:
 
 ```ayize
-let result = finetune model {
-    data:   ds,
+let r = train m {
+    from:   base,
+    method: gpt.lora(rank: 8, alpha: 16),
+    data:   pares,      // [(prompt_ids, resposta_ids), ...]
+    val:    pares_val,
     epochs: 3,
     lr:     2e-4
 }
 ```
+
+O LoRA existe no `Gpt` e no `Classifier` (onde a cabeça também treina), não no `Llama`. Não há ainda
+forma de fundir os adaptadores nos pesos base.
+
+`finetune m { ... }` é a grafia antiga do mesmo treino. Dá o aviso `W0030`, e `ayize fix` troca a
+palavra ([AEP-0053](aep/AEP-0053.md)).
 
 ### `infer` — inferência nativa
 
@@ -735,14 +792,17 @@ print(vec.shape())   // [16]  (dimensão do modelo)
 
 ### `TrainResult` — resultado tipado
 
-`train` e `finetune` devolvem um struct `TrainResult` com campos directamente
-acessíveis — sem indexar um mapa:
+`train` devolve um struct `TrainResult`, sempre com os mesmos campos. O que não se aplica é `nil`:
 
 ```ayize
 let r = train clf { data: ds, epochs: 100, lr: 0.01 }
-print(r.accuracy)    // Float  — exatidão final no dataset de treino
-print(r.loss)        // Float  — loss final
-print(r.epochs)      // Int    — épocas efectivamente corridas
+print(r.loss)          // float   média da última volta aos dados (também `final_loss`)
+print(r.first_loss)    // float   loss do primeiro passo
+print(r.steps)         // int     passos do optimizador
+print(r.epochs)        // int     voltas completas aos dados
+print(r.accuracy)      // ?float  exactidão nos dados de TREINO; só no classificador
+print(r.val_loss)      // ?float  com `val:`
+print(r.val_accuracy)  // ?float  com `val:`; só no classificador
 ```
 
 ### `data.dataset` e `data.example`
@@ -783,6 +843,22 @@ anotação para `dyn` e só reporta conflitos entre tipos **concretos** demonstr
 passa sem ruído. Anotar parâmetros ativa verificações mais fortes (ex.: shape-check
 de tensores).
 
+O tipo de um valor flui por listas, tuplos, índices, campos, métodos e `for`: depois de
+`let xs = [1, 2]`, `xs[0]` é `int` e `xs.push("a")` é `E0510`. Um nome de tipo que não existe é
+`E0617`. Tipos compostos:
+
+| Anotação | Valor |
+|---|---|
+| `[int]`, `list<int>`, `set<int>` | lista, conjunto |
+| `map<string, int>` | mapa (as chaves são sempre `string`) |
+| `(int, string)` | tuplo |
+| `fn(int) -> int` | função |
+| `?int` | `int` ou `nil` |
+| `()` | sem valor (só como retorno: dispensa o `return`) |
+
+A linguagem está a passar a estática ([AEP-0043](aep/AEP-0043.md)): as anotações vão deixar de ser
+opcionais nas assinaturas.
+
 ## REPL
 
 `ayize repl` abre um *read-eval-print loop* interativo, com estado persistente entre
@@ -814,7 +890,7 @@ fn test_dobro() {
 
 ```console
 $ ayize test mytests.az
-  ok   test_dobro
+✓      test_dobro
 
-1 test(s): 1 passed, 0 failed
+1 test(s) in 0 ms: 1 passed
 ```

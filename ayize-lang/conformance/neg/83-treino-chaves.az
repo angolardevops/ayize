@@ -1,0 +1,17 @@
+// As chaves e os literais do `train` verificam-se sem saber que modelo é (AEP-0053).
+fn treina(m, d) {
+    train m { data: d, epohcs: 2 }
+    train m { data: d, warmup: 2, steps: 1 }
+    train m { data: d, epochs: 2, steps: 3 }
+    train m { epochs: 2 }
+    train m { data: d }
+    train m { data: d, epochs: 0 }
+    train m { data: d, steps: -5 }
+    train m { data: d, steps: 5, lr: -0.1 }
+    train m { data: d, steps: 5, seed: -1 }
+    train m { from: "base.safetensors", data: d, steps: 5 }
+}
+
+fn main() {
+    treina(1, 2)
+}

@@ -882,6 +882,7 @@ fn check_ignored_wait(block: &Block, out: &mut Vec<Diagnostic>) {
 fn side_effect_free(e: &Expr) -> bool {
     match e {
         Expr::Int(_)
+        | Expr::Big(_)
         | Expr::Float(_)
         | Expr::Str(_)
         | Expr::Bytes(_)
@@ -973,6 +974,7 @@ fn render(e: &Expr) -> String {
     match e {
         Expr::Ident(n, _) => n.to_string(),
         Expr::Int(i) => i.to_string(),
+        Expr::Big(i) => i.to_string(),
         Expr::Bool(b) => b.to_string(),
         Expr::Str(s) => format!("\"{s}\""),
         Expr::Bytes(b) => format!("b\"{}\"", ayize_parser::ast::escape_bytes(b)),
@@ -983,7 +985,7 @@ fn render(e: &Expr) -> String {
 }
 
 /// Aplica `f` a cada sub-expressão directa de `e` (para descer a árvore).
-fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match e {
         Expr::Unary { expr, .. } => f(expr),
         Expr::Binary { left, right, .. } => {
@@ -1034,7 +1036,7 @@ fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Field { base, .. } => f(base),
         Expr::Try { expr } => f(expr),
         Expr::Recv(sub) | Expr::Go(sub) | Expr::Spawn(sub) => f(sub),
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             f(model);
             for (_, e) in config { f(e); }
         }
