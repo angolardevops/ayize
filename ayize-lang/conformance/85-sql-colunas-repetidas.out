@@ -1,0 +1,11 @@
+Ok(0)
+Ok(0)
+Ok(1)
+Ok(1)
+Err(E0534: the query returns more than one column named `id`, and a map keeps only one; name each one with `AS`, or read the columns by position with `rows`)
+true
+true
+true
+Ok([{a_id: 1, b_id: 7}])
+Ok([[1, Ana, 7, 1]])
+Ok([{id: 1, nome: Ana}])

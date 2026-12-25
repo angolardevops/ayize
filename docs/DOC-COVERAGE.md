@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 346 | 297 | 156 | 155 |
+| Biblioteca padrão | 346 | 298 | 156 | 155 |
 | Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
 | Códigos de erro | 140 | 140 | 30 | 30 |
 
@@ -71,7 +71,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `sample` | 3/6 | **por documentar:** `sample.multinomial`<br>**sem exemplo executado:** `sample.repetition_penalty`, `sample.top_p` |
 | `sci` | 1/4 | **por documentar:** `sci.from_rows`<br>**sem exemplo executado:** `sci.identity`, `sci.zeros` |
 | `spm` | 0/1 | **sem exemplo executado:** `spm.from_file` |
-| `sql` | 3/7 | **por documentar:** `sql.sqlite_query`, `sql.sqlite_vacuum`<br>**sem exemplo executado:** `sql.mysql`, `sql.postgres` |
+| `sql` | 3/7 | **por documentar:** `sql.sqlite_vacuum`<br>**sem exemplo executado:** `sql.mysql`, `sql.postgres`, `sql.sqlite_query` |
 | `stats` | 4/12 | **por documentar:** `stats.mode`, `stats.normal_cdf`, `stats.normal_pdf`<br>**sem exemplo executado:** `stats.max`, `stats.median`, `stats.min`, `stats.quantile`, `stats.sum` |
 | `task` | 2/2 |  |
 | `test` | 3/7 | **por documentar:** `test.skip`, `test.todo`<br>**sem exemplo executado:** `test.after_each`, `test.before_each` |
