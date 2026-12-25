@@ -6964,7 +6964,7 @@ true</code></pre>
 <li><code>int</code> tem 64 bits. Um resultado que não cabe é o erro <code>E0521</code>, nunca um número errado.</li>
 <li><code>/</code> entre inteiros corta a parte decimal em direcção a zero. <code>%</code> fica com o sinal do primeiro operando.</li>
 <li>Um <code>int</code> com um <code>float</code> dá um <code>float</code>.</li>
-<li>Dividir um inteiro por zero é o erro <code>E0501</code>.</li>
+<li>Dividir um inteiro pelo inteiro zero é o erro <code>E0501</code>. Se um dos lados for <code>float</code>, o resultado é <code>inf</code>, <code>-inf</code> ou <code>NaN</code>, sem erro.</li>
 <li><code>float</code> segue a norma IEEE 754, com os seus arredondamentos:</li>
 </ul>
 <pre data-doc="corre"><code>print(0.1 + 0.2)

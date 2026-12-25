@@ -9,7 +9,8 @@
 //! - W0006: comparação redundante de um valor consigo próprio (`e == e`).
 //! - W0007: braço de `match` inalcançável (após um curinga, ou literal duplicado).
 //! - W0008: resultado `Result` ignorado (analogia ao errcheck do Go).
-//! - W0010: divisão/módulo por zero literal (`a / 0`, `a % 0`).
+//! - W0010: divisão/módulo por zero literal (`a / 0`, `a % 0`). Dividir decimais por zero dá
+//!   `inf`/`NaN` (IEEE 754) e não falha: `a / 0.0` e `1.5 / 0` não disparam.
 //! - W0011: condição constante (`if true`/`if false`, `while false`).
 //! - W0012: comparação com um literal booleano (`x == true`, `x != false`).
 //! - W0013: alias de import redundante (`import x as x`) — detectado na fonte.
@@ -502,23 +503,19 @@ fn check_self_compare(e: &Expr, out: &mut Vec<Diagnostic>) {
         // W0006 — `e <op> e` (operandos idênticos e sem efeitos).
         if is_comparison(op) && side_effect_free(left) && exprs_equal(left, right) {
             let verdict = always_verdict(op);
-            out.push(Diagnostic::warn(
-                "W0006",
-                format!(
-                    "comparison `{} {} {}` is always {}",
-                    render(left),
-                    op_str(op),
-                    render(right),
-                    verdict
-                ),
-            ));
+            let cmp = format!("comparison `{} {} {}`", render(left), op_str(op), render(right));
+            // NaN é diferente de si próprio: só `<` e `>` (sempre falsos) ou um literal dão certeza.
+            let certain = matches!(op, BinOp::Lt | BinOp::Gt) || is_plain_literal(left);
+            let msg = if certain {
+                format!("{cmp} is always {verdict}")
+            } else {
+                format!("{cmp} is {verdict} unless NaN is involved (to test for NaN use `math.is_nan`)")
+            };
+            out.push(Diagnostic::warn("W0006", msg));
         }
-        // W0010 — divisão/módulo por zero literal (`a / 0`, `a % 0`, `a / 0.0`).
-        if matches!(op, BinOp::Div | BinOp::Mod) && is_literal_zero(right) {
-            out.push(Diagnostic::warn(
-                "W0010",
-                "division or modulo by zero (always fails at runtime)",
-            ));
+        // W0010 — divisão/módulo por zero literal (`a / 0`, `a % 0`).
+        if let Some(msg) = zero_divisor_lint(op, left, right) {
+            out.push(Diagnostic::warn("W0010", msg));
         }
         // W0012 — comparação com um literal booleano (`x == true`, `x != false`).
         if matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -698,6 +695,36 @@ fn is_comparison(op: &BinOp) -> bool {
 }
 
 // --- W0010 div/mod por zero ----------------------------------------------
+
+/// A mensagem do W0010, ou `None` se a operação não falha. O lint não conhece tipos, por isso
+/// só diz "sempre" quando o texto o garante:
+/// - `% 0` falha sempre: com inteiros (E0501) e com decimais, que não têm `%` (E0510);
+/// - `/ 0` falha se o dividendo for inteiro; se for decimal, dá `inf`/`NaN`;
+/// - `/ 0.0` nunca falha.
+fn zero_divisor_lint(op: &BinOp, left: &Expr, right: &Expr) -> Option<&'static str> {
+    match op {
+        BinOp::Mod if is_literal_zero(right) => Some("modulo by zero (always fails at runtime)"),
+        BinOp::Div if matches!(right, Expr::Int(0)) => match unsigned(left) {
+            Expr::Float(_) => None,
+            Expr::Int(_) => Some("division by zero (always fails at runtime)"),
+            _ => Some("division by zero (fails at runtime if the dividend is an integer)"),
+        },
+        _ => None,
+    }
+}
+
+/// A expressão sem os sinais `-` à frente (`-1.0` → `1.0`).
+fn unsigned(mut e: &Expr) -> &Expr {
+    while let Expr::Unary { op: UnOp::Neg, expr } = e {
+        e = expr;
+    }
+    e
+}
+
+/// `true` se é um literal simples, que nunca é NaN.
+fn is_plain_literal(e: &Expr) -> bool {
+    matches!(unsigned(e), Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil)
+}
 
 /// `true` se a expressão é o literal `0` (int) ou `0.0` (float). Só literais
 /// directos contam — não tentamos avaliar constantes (conservador, sem ruído).
@@ -1215,15 +1242,24 @@ mod tests {
 
     // --- W0006 self-comparison --------------------------------------------
     #[test]
-    fn w0006_eq_always_true() {
-        let d = lint("fn f(x) { return x == x }");
-        assert!(d.iter().any(|x| x.code == "W0006" && x.msg.contains("always true")), "veio {d:?}");
-    }
-
-    #[test]
-    fn w0006_ne_always_false() {
-        let d = lint("fn f(x) { return x != x }");
-        assert!(d.iter().any(|x| x.code == "W0006" && x.msg.contains("always false")), "veio {d:?}");
+    fn w0006_so_diz_sempre_quando_e_certo() {
+        let msg = |src: &str| {
+            let d = lint(src);
+            d.iter().find(|x| x.code == "W0006").unwrap_or_else(|| panic!("sem W0006: {src}")).msg.clone()
+        };
+        // Com NaN, `==`, `<=` e `>=` dão falso e `!=` dá verdadeiro.
+        for (op, v) in [("==", "true"), ("<=", "true"), (">=", "true"), ("!=", "false")] {
+            let m = msg(&format!("fn f(x) {{ return x {op} x }}"));
+            assert!(m.contains(&format!("is {v} unless NaN")) && !m.contains("always"), "veio {m}");
+        }
+        for op in ["<", ">"] {
+            let m = msg(&format!("fn f(x) {{ return x {op} x }}"));
+            assert!(m.contains("always false"), "veio {m}");
+        }
+        for lit in ["1", "-1", "2.5", "\"a\""] {
+            let m = msg(&format!("fn f() {{ return {lit} == {lit} }}"));
+            assert!(m.contains("always true"), "veio {m}");
+        }
     }
 
     #[test]
@@ -1369,9 +1405,20 @@ mod tests {
     }
 
     #[test]
-    fn w0010_float_zero() {
-        let d = codes("fn f(a) { return a / 0.0 }");
-        assert!(d.contains(&"W0010"), "esperava W0010 em 0.0, veio {d:?}");
+    fn w0010_divisao_decimal_nao_falha() {
+        for e in ["a / 0.0", "1 / 0.0", "1.0 / 0.0", "1.0 / 0", "-1.0 / 0"] {
+            let d = codes(&format!("fn f(a) {{ return {e} + a }}"));
+            assert!(!d.contains(&"W0010"), "`{e}` dá inf, não falha: {d:?}");
+        }
+    }
+
+    #[test]
+    fn w0010_so_diz_sempre_quando_e_certo() {
+        for (e, sempre) in [("1 / 0", true), ("-1 / 0", true), ("a % 0", true), ("a % 0.0", true), ("a / 0", false)] {
+            let d = lint(&format!("fn f(a) {{ return a + {e} }}"));
+            let m = &d.iter().find(|x| x.code == "W0010").unwrap_or_else(|| panic!("sem W0010: {e}")).msg;
+            assert_eq!(m.contains("always"), sempre, "`{e}` → {m}");
+        }
     }
 
     #[test]
