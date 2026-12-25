@@ -5,7 +5,8 @@
 //! - `ui.tsv`: o texto fora das páginas (menus, botões, `data-nota`), `português<TAB>tradução`,
 //!   ou só o texto quando é igual nos dois;
 //! - `pages.html`: as páginas já traduzidas. `<pre data-n="2"></pre>` é o 2.º bloco de código da página
-//!   original, por isso o código e a saída são sempre os que `doc_examples` corre.
+//!   original, por isso o código e a saída são sempre os que `doc_examples` corre. Só um esquema
+//!   (`data-file="esquema"`) tem texto próprio, em `<pre data-file="diagram" data-n="2">`: é explicação.
 //!
 //! Uma página por traduzir aparece em português, com um aviso. `data-src` guarda a impressão digital da
 //! página original quando foi traduzida: se ela mudar, a tradução passa a dizer que pode estar atrasada.
@@ -197,8 +198,13 @@ mod tests {
             for (id, _, body, _) in sections(l.pages) {
                 let original = originals.get(id).unwrap_or_else(|| panic!("{}: a página #{id} não existe", l.code));
                 assert_eq!(ids(body), ids(original), "{}: âncoras de #{id}", l.code);
-                for n in 1..=blocks(original).len() {
-                    let uses = body.matches(&format!("<pre data-n=\"{n}\"></pre>")).count();
+                for (n, block) in (1..).zip(blocks(original)) {
+                    let mark = if block.starts_with("<pre data-file=\"esquema\"") {
+                        format!("<pre data-file=\"diagram\" data-n=\"{n}\">")
+                    } else {
+                        format!("<pre data-n=\"{n}\"></pre>")
+                    };
+                    let uses = body.matches(&mark).count();
                     assert_eq!(uses, 1, "{}: #{id} usa o bloco {n} {uses} vezes", l.code);
                 }
                 assert_eq!(body.matches("<pre").count(), blocks(original).len(), "{}: #{id} tem código próprio", l.code);

@@ -200,7 +200,8 @@ git diff main...HEAD  # ver o diff
   `tests/por-documentar.txt` só encolhe: não lhe acrescentes nada.
 - Um texto novo num menu de `doc/index.html` precisa de tradução em `doc/en/ui.tsv`. Mudar uma página já traduzida
   obriga a rever `doc/en/pages.html`: depois de a rever, esvazia o `data-src` dela e corre
-  `AYIZE_DOC_BLESS=1 cargo test -p ayize-cli doc_i18n`. O código dos exemplos escreve-se em inglês.
+  `AYIZE_DOC_BLESS=1 cargo test -p ayize-cli doc_i18n`. O código dos exemplos escreve-se em inglês. Um esquema
+  (`data-file="esquema"`) é explicação: tem versão própria em cada idioma.
 - `// => valor` no fim de uma linha promete o que ela escreve, e o mesmo teste confere-o. Um comentário
   normal (`// …`) explica; não o uses para mostrar um resultado.
 - Cada página tem um papel, e só um: **Fundamentos** (o conceito e o porquê, antes do código; o

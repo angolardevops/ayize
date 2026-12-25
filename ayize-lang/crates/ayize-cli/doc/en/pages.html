@@ -368,3 +368,1624 @@
 <pre data-n="3"></pre>
 <pre data-n="4"></pre>
 </section>
+<section class="page" id="aprender" data-src="7187cb3fc32b0895">
+<p class="eyebrow">Learn</p>
+<h1>Learn to program in Ayize</h1>
+<p class="lead">Twelve short lessons, from the first sum to the first trained model. You do not need to know how to program.</p>
+<p>Each lesson teaches one idea, shows a program that uses it and ends with an exercise. Each one builds on what the previous one taught, so it is worth following the order.</p>
+<ol class="path"><li data-licao="a-valores"><a href="#a-valores"><b>Values and variables</b>Keep a value under a name, do sums with it and show it.</a></li><li data-licao="a-decisoes"><a href="#a-decisoes"><b>Decisions</b>Do different things depending on the value we have.</a></li><li data-licao="a-ciclos"><a href="#a-ciclos"><b>Repetition</b>Do the same thing many times without writing the same line many times.</a></li><li data-licao="a-funcoes"><a href="#a-funcoes"><b>Functions</b>Give a name to a piece of program and use it wherever you need it.</a></li><li data-licao="a-listas"><a href="#a-listas"><b>Lists</b>Keep many values in order and work with all of them at once.</a></li><li data-licao="a-mapas"><a href="#a-mapas"><b>Maps</b>Find a value by its name instead of its position.</a></li><li data-licao="a-structs"><a href="#a-structs"><b>Structs</b>Join the data of one thing into a single value, and give it actions.</a></li><li data-licao="a-enums"><a href="#a-enums"><b>Enums and match</b>Represent something that can be of several kinds, and handle all of them.</a></li><li data-licao="a-erros"><a href="#a-erros"><b>When something fails</b>Handle what can go wrong as one more value.</a></li><li data-licao="a-tarefas"><a href="#a-tarefas"><b>Several things at once</b>Start tasks, wait for them and pass values between them.</a></li><li data-licao="a-projecto"><a href="#a-projecto"><b>Project: sales report</b>Bring everything together in a program that reads a file, does sums and has tests.</a></li><li data-licao="a-modelo"><a href="#a-modelo"><b>Your first model</b>Teach a program with examples instead of rules.</a></li></ol>
+<h2 id="aprender-como-tirar-proveito">Getting the most out of it</h2>
+<ul>
+<li><strong>Type the programs by hand.</strong> Copying saves time, but typing is what makes the syntax stick.</li>
+<li><strong>Answer before opening.</strong> In "What will appear?", decide on your answer and only then open it. When you miss, you have found exactly what you had to learn.</li>
+<li><strong>Provoke the errors.</strong> Each lesson shows a common mistake with the real message. Knowing it now saves you time when it appears in your code.</li>
+</ul>
+<h2 id="aprender-prepara-o-ambiente">Setting up</h2>
+<p><a href="#install">Install Ayize</a>, create a file <code>lesson.az</code> and run it with <code>ayize run lesson.az</code>. To try one line at a time, open the <a href="#repl">REPL</a> with <code>ayize repl</code>.</p>
+<p>Error messages always carry a code, such as <code>E0434</code>, which you can <a href="#error-codes">look up here</a>. They are in English by default.</p>
+<div class="box porque"><p class="box-t"><span>Why</span>Why the outputs in this documentation are right</p>
+<p>Every program in the course, the how-to guides and the reference runs in the tests of the language. If Ayize changes and an output no longer matches, the test fails.</p>
+</div>
+<p>Would you rather understand the ideas first, without code? Read the <a href="#fundamentos">fundamentals</a>.</p>
+<p>Do you already program in another language? Start with <a href="#vir-de">If you already program</a>, which shows only what is different.</p>
+</section>
+<section class="page" id="a-valores" data-src="677e5c8ce0582921">
+<p class="eyebrow">Learn · lesson 1</p>
+<h1>Values and variables</h1>
+<p class="lead">Keep a value under a name, do sums with it and show it.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>keep values with <code>let</code> and <code>let mut</code></li><li>do sums with integers and decimals</li><li>put values into a text</li></ul></div>
+<h2 id="a-valores-dar-nome-a-um-valor">Naming a value</h2>
+<p>A stall sells mangoes at 500 kwanzas a kilo. Instead of repeating the <code>500</code>, we give it a name:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p><code>let</code> creates a <strong>variable</strong>: a name bound to a value. <code>print</code> shows what it receives. The program runs from top to bottom, one line at a time.</p>
+<h2 id="a-valores-por-valores-dentro-de-um-texto">Putting values inside a text</h2>
+<p>Text is written between quotes and is called a <strong>string</strong>. Inside it, <code>${...}</code> is replaced by the result of the expression:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="a-valores-mudar-um-valor">Changing a value</h2>
+<p>A variable created with <code>let</code> does not change. When the value really has to change, say so with <code>mut</code>, for <em>mutable</em>:</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p><code>till += 600</code> is a short form of <code>till = till + 600</code>.</p>
+<div class="box porque"><p class="box-t"><span>Why</span>Why <code>mut</code> is not the default</p>
+<p>In a large program, the most common question is "who changed this?". If the line only says <code>let</code>, the answer is "nobody", and you do not need to read the rest to know it.</p>
+</div>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Changing a variable without <code>mut</code></p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>The program does not even start. The message points at the line to fix: add <code>mut</code> to the declaration, or create a new variable.</p>
+</div>
+<h2 id="a-valores-inteiros-e-decimais">Integers and decimals</h2>
+<p><code>3</code> is an integer (<code>int</code>) and <code>3.0</code> is a decimal (<code>float</code>). The difference shows when you divide:</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="11"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="12"></pre>
+<p>The division is between integers, so it gives <code>2</code> and not <code>2.5</code>. The <code>%</code> says how many cakes were left to hand out.</p>
+</details>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>Give the change</p>
+<p>A customer buys 2 kg of bananas at 300 kwanzas a kilo and pays with a 1000 note. Write a program that shows <code>change: 400</code>. Use one variable for each value.</p>
+<details><summary>Hint</summary>
+<p>The change is what the customer paid minus what the purchase cost.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
+<p>Multiplication happens before subtraction, as in mathematics.</p>
+</details>
+</div>
+<h2 id="a-valores-resumo">In short</h2><ul class="recap"><li><code>let</code> names a value and <code>let mut</code> lets you change it</li><li><code>${...}</code> puts a value inside a text</li><li>dividing integers gives an integer; <code>%</code> gives the remainder</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-valores">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-maquina">What a program is</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#vars">Variables</a> · <a href="#types">Types</a> · <a href="#strings">Strings</a></p>
+</section>
+
+<section class="page" id="a-decisoes" data-src="b6e0072e0b444da3">
+<p class="eyebrow">Learn · lesson 2</p>
+<h1>Decisions</h1>
+<p class="lead">Do different things depending on the value we have.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>compare values</li><li>choose with <code>if</code> and <code>else</code></li><li>keep the result of a choice</li></ul></div>
+<h2 id="a-decisoes-verdadeiro-ou-falso">True or false</h2>
+<p>A comparison gives <code>true</code> or <code>false</code>. This type is called <code>bool</code>:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>Notice the <code>==</code>: it compares two values. A single <code>=</code> stores a value.</p>
+<h2 id="a-decisoes-escolher-um-caminho">Choosing a path</h2>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>The conditions are read in order, and only the first block whose condition is true runs.</p>
+<p>Combine conditions with <code>&amp;&amp;</code> (both), <code>||</code> (at least one) and <code>!</code> (the opposite):</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<h2 id="a-decisoes-um-if-tambem-e-um-valor">An <code>if</code> is a value too</h2>
+<p>When the two paths only serve to choose a value, store it directly:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>The value of each branch is the last expression inside the braces.</p>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Using a number as a condition</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p>In other languages, <code>3</code> would count as true. In Ayize, the condition must be a <code>bool</code>: write the question in full, <code>if stock &gt; 0</code>.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="11"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="12"></pre>
+<p>Only the first true block runs, and <code>14 &gt;= 10</code> is already true. The stricter condition has to come first.</p>
+</details>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>Quantity discount</p>
+<p>Below 5 kg, mangoes cost 500 a kilo. From 5 to 9 kg they cost 450. From 10 kg on they cost 400. For <code>kilos = 7</code>, show <code>7 kg: 3150</code>.</p>
+<details><summary>Hint</summary>
+<p>Use an <code>if</code> with <code>else if</code> to choose the price, starting with the largest quantity.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
+</details>
+</div>
+<h2 id="a-decisoes-resumo">In short</h2><ul class="recap"><li>a comparison gives <code>true</code> or <code>false</code></li><li>only the first true branch runs</li><li><code>if</code> can return a value</li><li>a condition is always a <code>bool</code></li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-decisoes">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-maquina">What a program is</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#flow">Control flow</a> · <a href="#ops">Operators</a></p>
+</section>
+
+<section class="page" id="a-ciclos" data-src="ec049931bb1244d6">
+<p class="eyebrow">Learn · lesson 3</p>
+<h1>Repetition</h1>
+<p class="lead">Do the same thing many times without writing the same line many times.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>repeat with <code>for</code></li><li>repeat for as long as a condition holds, with <code>while</code></li><li>accumulate a result</li></ul></div>
+<h2 id="a-ciclos-um-numero-certo-de-vezes">A fixed number of times</h2>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p><code>1..=3</code> is a <strong>range</strong> that includes the 3. Without the <code>=</code>, the end is left out:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="a-ciclos-acumular">Accumulating</h2>
+<p>The most useful loop pattern: start at zero and keep adding.</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>The <code>for</code> walks through the list between square brackets. On each pass, <code>sale</code> is the next element. Lists are the subject of <a href="#a-listas">lesson 5</a>.</p>
+<h2 id="a-ciclos-enquanto-for-preciso">For as long as needed</h2>
+<p>When you do not know how many passes there will be, use <code>while</code>:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p><code>break</code> leaves the loop and <code>continue</code> jumps to the next pass.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>How many lines will appear?</p>
+<pre data-n="9"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="10"></pre>
+<p>The 2 is skipped, and the 5 ends the loop before the <code>print</code>.</p>
+</details>
+</div>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>A loop that never ends</p>
+<p>If nothing inside the <code>while</code> changes the condition, the program is stuck. Stop it with Ctrl-C and look for the line that moves the loop forward:</p>
+<pre data-n="11"></pre>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>Times table</p>
+<p>Show the 7 times table, from <code>7 x 1 = 7</code> to <code>7 x 5 = 35</code>.</p>
+<details><summary>Hint</summary>
+<p>A <code>for</code> with <code>1..=5</code> and a text with two <code>${...}</code>.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="12"></pre>
+<pre data-n="13"></pre>
+</details>
+</div>
+<h2 id="a-ciclos-resumo">In short</h2><ul class="recap"><li><code>for</code> walks through a range or a list</li><li><code>0..3</code> does not include the 3; <code>0..=3</code> does</li><li><code>while</code> repeats until the condition is false</li><li>accumulating means starting at zero and adding on each pass</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-ciclos">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-coleccoes">Collections and cost</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#flow">Control flow</a></p>
+</section>
+
+<section class="page" id="a-funcoes" data-src="fe7d012dd2665174">
+<p class="eyebrow">Learn · lesson 4</p>
+<h1>Functions</h1>
+<p class="lead">Give a name to a piece of program and use it wherever you need it.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>write functions that receive and return values</li><li>annotate types</li><li>understand where each variable lives</li></ul></div>
+<h2 id="a-funcoes-uma-receita-com-nome">A recipe with a name</h2>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p><code>kilos</code> and <code>price</code> are the <strong>parameters</strong>: names for the values that arrive. <code>return</code> gives the result back to the caller.</p>
+<p>When a function receives several values, you can say which is which. The order stops mattering:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="a-funcoes-dizer-que-tipos-esperas">Saying which types you expect</h2>
+<p>Annotations are optional. They serve as documentation and let Ayize catch mistakes before running:</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Passing the wrong type</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>Notice that <code>opening the shop</code> does not appear: the mistake was caught before the program started. Without the annotations, it would only be found when that line ran.</p>
+</div>
+<h2 id="a-funcoes-o-que-se-passa-dentro-fica-dentro">What happens inside stays inside</h2>
+<p>A variable created in a function only exists there. So two functions can use the same name without getting in each other's way:</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<h2 id="a-funcoes-funcoes-sem-nome">Functions without a name</h2>
+<p>For a small function that is used only once, there is a short form:</p>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<p>To the right of <code>=&gt;</code> is what it returns. You will use it a lot with lists.</p>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Forgetting the <code>return</code></p>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
+<p>The sum was done and thrown away. A body between braces only returns what comes after <code>return</code>.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="15"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="16"></pre>
+<p><code>1000 &gt; 1000</code> is false, so the first price does not change. A <code>return</code> ends the function at once: the second one only runs when the first did not.</p>
+</details>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>The larger of two</p>
+<p>Write <code>larger(a, b)</code>, which returns the larger of the two numbers. <code>larger(3, 8)</code> should give <code>8</code>.</p>
+<details><summary>Hint</summary>
+<p>The <code>if</code> can be a value, and <code>return</code> accepts any value.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="17"></pre>
+<pre data-n="18"></pre>
+</details>
+</div>
+<h2 id="a-funcoes-resumo">In short</h2><ul class="recap"><li>a function receives parameters and gives back a value with <code>return</code></li><li>type annotations catch mistakes before running</li><li>the variables of a function do not exist outside it</li><li><code>fn(n) =&gt; n * 2</code> is a function without a name</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-funcoes">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-funcoes">Functions, scope and the stack</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#fn">Functions and closures</a> · <a href="#typing">Gradual typing</a></p>
+</section>
+
+<section class="page" id="a-listas" data-src="8a31415fcc7658f2">
+<p class="eyebrow">Learn · lesson 5</p>
+<h1>Lists</h1>
+<p class="lead">Keep many values in order and work with all of them at once.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>create, read and change lists</li><li>transform with <code>map</code>, <code>filter</code> and <code>sum</code></li><li>understand that two variables can share the same list</li></ul></div>
+<h2 id="a-listas-criar-e-ler">Creating and reading</h2>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>Positions are counted from <strong>zero</strong>. A negative position counts from the end.</p>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Asking for a position that does not exist</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>Three elements take positions 0, 1 and 2. When you are not sure the position exists, use <code>fruits.get(3)</code>, which gives <code>nil</code> (nothing) instead of an error.</p>
+</div>
+<h2 id="a-listas-alterar">Changing</h2>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>There was no need for <code>mut</code>: the variable is still bound to the same list, and what changed was its content.</p>
+<h2 id="a-listas-transformar">Transforming</h2>
+<p>Instead of writing a loop, say what you want to do to each element:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<ul>
+<li><code>map</code> makes a new list with the result for each element.</li>
+<li><code>filter</code> keeps only those that pass the question.</li>
+<li><code>sort</code> returns a sorted list. The original does not change, as the last line shows.</li>
+</ul>
+<p>For a yes or no question about the whole list, there are <code>any</code> (does one pass?) and <code>all</code> (do they all pass?):</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p>Since <code>map</code>, <code>filter</code> and <code>sort</code> return a list, they can be chained. Read it from top to bottom:</p>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="13"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="14"></pre>
+<p><code>let b = a</code> does not copy the list: it gives it a second name. What you change through one, you see through the other. To have a copy, build a new list: <code>let b = a.map(fn(x) =&gt; x)</code>.</p>
+</details>
+</div>
+<div class="box porque"><p class="box-t"><span>Why</span>Why the list is not copied</p>
+<p>Copying a list with a million elements on every <code>let</code> or every call would be slow, and the code would not show it. This way, a copy only happens where you ask for it.</p>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>The good sales</p>
+<p>With <code>[1500, 600, 2300, 400]</code>, show how many sales went above 500 and the average of all of them, as a decimal. The output should be <code>above 500: 3</code> and <code>average: 1200.0</code>.</p>
+<details><summary>Hint</summary>
+<p>For the average to come out as a decimal, one of the numbers in the division has to be a decimal. Multiplying by <code>1.0</code> is enough.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="15"></pre>
+<pre data-n="16"></pre>
+</details>
+</div>
+<h2 id="a-listas-resumo">In short</h2><ul class="recap"><li>positions start at 0 and <code>-1</code> is the last one</li><li><code>map</code>, <code>filter</code> and <code>sort</code> return new lists</li><li><code>let b = a</code> shares the list, it does not copy it</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-listas">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-valores">Values, names and sharing</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#types">Types</a> · <a href="#iter">iter and func</a> · <a href="#collections">collections</a></p>
+</section>
+
+<section class="page" id="a-mapas" data-src="a839ee62e3e4d3ae">
+<p class="eyebrow">Learn · lesson 6</p>
+<h1>Maps</h1>
+<p class="lead">Find a value by its name instead of its position.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>create maps</li><li>read a key that may not exist</li><li>count and group</li></ul></div>
+<h2 id="a-mapas-chave-e-valor">Key and value</h2>
+<p>In a list you ask "what is in position 2?". In a map you ask "how much is the mango?":</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>The map keeps the order in which the keys came in.</p>
+<h2 id="a-mapas-uma-chave-que-pode-nao-existir">A key that may not exist</h2>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Reading a key that is not there</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>The square brackets say "I am sure it exists".</p>
+</div>
+<p>When you are not sure, there are two ways. <code>in</code> asks whether the key exists, and <code>get</code> returns the value or <code>nil</code>:</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p><code>if let</code> reads as "if there is a value, call it <code>price</code>". The block only runs when <code>get</code> did not give <code>nil</code>.</p>
+<h2 id="a-mapas-percorrer">Walking through</h2>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<h2 id="a-mapas-contar">Counting</h2>
+<p>Counting occurrences is perhaps the most common use of a map:</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p>The <code>if</code> is only there because of the first time. With a second argument, <code>get</code> returns that value when the key is missing, and the loop body fits on one line:</p>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<p>It is so common that the library already has it, in <a href="#collections"><code>collections.counter</code></a>. Writing it once by hand shows you how it works.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="13"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="14"></pre>
+<p>The key exists, even with the value zero. "There are no mangoes" and "I know nothing about mangoes" are different answers, and the map tells them apart.</p>
+</details>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>Total per fruit</p>
+<p>You have <code>[("mango", 3), ("banana", 2), ("mango", 4)]</code>, pairs of fruit and kilos. Build a map with the total of each fruit: <code>{mango: 7, banana: 2}</code>.</p>
+<details><summary>Hint</summary>
+<p>It is the counting program, but it adds the kilos instead of adding 1. <code>for (fruit, kg) in sales</code> opens each pair.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="15"></pre>
+<pre data-n="16"></pre>
+</details>
+</div>
+<h2 id="a-mapas-resumo">In short</h2><ul class="recap"><li>a map links keys to values</li><li><code>m[k]</code> requires the key to exist; <code>m.get(k)</code> gives <code>nil</code> if it does not, and <code>m.get(k, 0)</code> gives <code>0</code></li><li><code>if let</code> uses a value only when it exists</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-mapas">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-coleccoes">Collections and cost</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#types">Types</a> · <a href="#collections">collections</a></p>
+</section>
+
+<section class="page" id="a-structs" data-src="4e65261184c9b6ed">
+<p class="eyebrow">Learn · lesson 7</p>
+<h1>Structs</h1>
+<p class="lead">Join the data of one thing into a single value, and give it actions.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>define a <code>struct</code></li><li>create and change values</li><li>write methods with <code>impl</code></li></ul></div>
+<h2 id="a-structs-um-tipo-teu">A type of your own</h2>
+<p>A fruit on the stall has a name, a price and a stock. Three loose variables get lost; a <code>struct</code> keeps them together:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<div class="box porque"><p class="box-t"><span>Why</span>Why not a map?</p>
+<p>A map accepts any key, so a misspelt one, such as <code>f["prise"]</code>, only fails when it runs. A struct has fixed fields: forgetting one, or inventing another, is an error with the name of the field. Use a map when the keys are data (names of fruits) and a struct when they are part of the program.</p>
+</div>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Forgetting a field</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>The message says which field is missing. A struct is always complete.</p>
+</div>
+<h2 id="a-structs-dar-lhe-accoes">Giving it actions</h2>
+<p>A function that belongs to a type is called a <strong>method</strong> and lives in an <code>impl</code> block. The first parameter, <code>self</code>, is the value itself:</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p><code>f.sell(5)</code> reads as "f, sell 5". The method changed <code>f</code> itself.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="7"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="8"></pre>
+<p>As with lists, the function received the same struct, not a copy. A function that changes what it receives should say so in its name.</p>
+</details>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>An account</p>
+<p>Create a struct <code>Account</code> with <code>owner</code> and <code>balance</code>, and a method <code>deposit(self, amount)</code> that adds to the balance and returns the new balance. Depositing 50 into an account with 100 should show <code>150</code>.</p>
+<details><summary>Hint</summary>
+<p>The method does two things: <code>self.balance += amount</code> and then <code>return self.balance</code>.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+</details>
+</div>
+<h2 id="a-structs-resumo">In short</h2><ul class="recap"><li>a <code>struct</code> joins named fields</li><li>methods live in an <code>impl</code> block and receive <code>self</code></li><li>a struct is shared, like a list</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-structs">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-modelar">Modelling with types</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#structs">Structs and methods</a> · <a href="#generics">Generics</a></p>
+</section>
+
+<section class="page" id="a-enums" data-src="31da4eaf24206988">
+<p class="eyebrow">Learn · lesson 8</p>
+<h1>Enums and match</h1>
+<p class="lead">Represent something that can be of several kinds, and handle all of them.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>define an <code>enum</code></li><li>open each case with <code>match</code></li><li>let Ayize warn you when a case is missing</li></ul></div>
+<h2 id="a-enums-um-de-varios">One of several</h2>
+<p>A payment is in cash, by card or on credit. It is never two at once, and each one carries different data:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>Each line of the <code>enum</code> is a <strong>variant</strong>. <code>Cash</code> carries the value of the banknote, <code>Card</code> carries the name of the bank and <code>OnCredit</code> carries nothing.</p>
+<h2 id="a-enums-abrir-com-match">Opening it with match</h2>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p><code>match</code> looks for the arm that corresponds. <code>Cash(note)</code> does two things: it confirms that this is the <code>Cash</code> variant, and it gives the name <code>note</code> to what it carries.</p>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Forgetting a variant</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>The program ran, but the warning <code>W0025</code> says what is missing. This is the best reason to use an enum: when you add a new variant, Ayize shows you every place to update. The warning only appears when it knows the type, so annotate the parameter.</p>
+</div>
+<p><code>match</code> also works for simple values. <code>_</code> catches everything else:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="9"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="10"></pre>
+<p>A lower-case name accepts any value, so the first arm always wins. The warning <code>W0007</code> says that the second one never runs. Specific cases come first.</p>
+</details>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>Shapes</p>
+<p>Create an enum <code>Shape</code> with <code>Square(float)</code> and <code>Rectangle(float, float)</code>, and a function <code>area</code>. <code>area(Rectangle(2.0, 3.5))</code> should give <code>7.0</code>.</p>
+<details><summary>Hint</summary>
+<p>The rectangle arm names both sides: <code>Rectangle(w, h) =&gt; w * h</code>.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
+</details>
+</div>
+<h2 id="a-enums-resumo">In short</h2><ul class="recap"><li>an enum is one value among several variants</li><li><code>match</code> chooses the arm and names the data</li><li>with the type annotated, Ayize warns when a variant is missing</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-enums">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-modelar">Modelling with types</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#enums">Enums and match</a></p>
+</section>
+
+<section class="page" id="a-erros" data-src="50c553924a1610b2">
+<p class="eyebrow">Learn · lesson 9</p>
+<h1>When something fails</h1>
+<p class="lead">Handle what can go wrong as one more value.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>recognise a <code>Result</code></li><li>handle it with <code>match</code></li><li>hand it to the caller with <code>?</code></li></ul></div>
+<h2 id="a-erros-um-resultado-que-pode-falhar">A result that can fail</h2>
+<p>Not every text is a number. <code>to_int</code> cannot promise an integer, so it returns a <strong><code>Result</code></strong>: either <code>Ok</code> with the value, or <code>Err</code> with the reason.</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>You already know the tool that opens this, because a <code>Result</code> opens like an enum:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="a-erros-passar-o-problema-a-quem-chamou">Handing the problem to the caller</h2>
+<p>Often, the function that finds the error does not know what to do with it. The <code>?</code> solves that: if it is <code>Ok</code>, it takes out the value inside; if it is <code>Err</code>, it leaves the function and returns that error.</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>Read the function without the <code>?</code>: it is just the sum. The error path is there, but it does not get in the way of reading.</p>
+<h2 id="a-erros-um-valor-por-omissao">A default value</h2>
+<p>When there is a reasonable alternative, use <code>unwrap_or</code>:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Using the Result as if it were the value</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p><code>kilos</code> is not <code>3</code>, it is <code>Ok(3)</code>. You still have to decide what happens if it fails, and Ayize makes you decide: <code>?</code>, <code>match</code> or <code>unwrap_or</code>.</p>
+</div>
+<div class="box porque"><p class="box-t"><span>Why</span>Why there are no exceptions</p>
+<p>In a language with exceptions, any line can jump somewhere else and nothing in the code shows it. Here, what can fail is visible: it returns a <code>Result</code>, and the <code>?</code> marks the exact place where the error leaves.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="11"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="12"></pre>
+<p>In the second case, the <code>?</code> leaves the function before the <code>print</code>. That is why <code>parsed ...</code> only appears once.</p>
+</details>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>A valid age</p>
+<p>Write <code>age(text)</code>, which returns <code>Ok</code> with the number if it is between 0 and 130, and <code>Err("impossible age")</code> if it is not. Text that is not a number should also give an error.</p>
+<details><summary>Hint</summary>
+<p>The <code>?</code> takes care of invalid text. You only have to write the check of the limits.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
+</details>
+</div>
+<h2 id="a-erros-resumo">In short</h2><ul class="recap"><li>what can fail returns <code>Ok(value)</code> or <code>Err(reason)</code></li><li><code>?</code> takes out the value or returns the error to the caller</li><li><code>unwrap_or</code> gives an alternative</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-erros">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-erros">What to do when something fails</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#errors">Errors as values</a> · <a href="#erros-explicados">Errors explained</a></p>
+</section>
+
+<section class="page" id="a-tarefas" data-src="a319e55fbae9751c">
+<p class="eyebrow">Learn · lesson 10</p>
+<h1>Several things at once</h1>
+<p class="lead">Start tasks, wait for them and pass values between them.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>start a task with <code>spawn</code></li><li>wait for the result</li><li>pass values through a channel</li></ul></div>
+<h2 id="a-tarefas-lancar-e-esperar">Starting and waiting</h2>
+<p>While a parcel travels, you do not stand still at the door. <code>spawn</code> starts a <strong>task</strong> and the program carries on:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p><code>wait</code> waits for the end and returns a <code>Result</code>, because the task may have failed. Both waits happen at the same time: the program takes as long as one parcel, not two.</p>
+<p><code>spawn</code> always takes a call to a named function, defined outside other functions.</p>
+<h2 id="a-tarefas-conversar-por-um-canal">Talking through a channel</h2>
+<p>When a task produces many values, it sends them through a <strong>channel</strong>. <code>c &lt;- v</code> sends and <code>&lt;- c</code> receives:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>The <code>for</code> receives until the channel is closed. The sender closes it, because only the sender knows when it is done.</p>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Waiting for someone who never comes</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>Nobody sends to <code>c</code>, so the wait would be eternal. Ayize detects that nothing can move forward and ends with <code>E0576</code>, instead of standing still without explanation. It also happens when you forget the <code>close</code>.</p>
+</div>
+<div class="box porque"><p class="box-t"><span>Why</span>Why send instead of share</p>
+<p>If two tasks change the same variable, the result depends on who gets there first. A channel delivers each value to a single task, and the order is written in the program. By default, Ayize always runs tasks in the same order, which makes mistakes easy to repeat and to fix.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
+<pre data-n="7"></pre>
+<details><summary>See the answer</summary>
+<pre data-n="8"></pre>
+<p><code>spawn</code> marks the task to run, but the program carries on until it has to wait. It is at the <code>wait</code> that the task gets its turn.</p>
+</details>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>A sum with tasks</p>
+<p>Write <code>square(n)</code> and start one task for each number in <code>[1, 2, 3, 4]</code>. Wait for all of them and show the sum: <code>30</code>.</p>
+<details><summary>Hint</summary>
+<p>Keep the tasks in a list and then walk through it with <code>wait</code>. Start them all before waiting for the first one.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p><code>[... for n in ...]</code> builds a list with one element per pass.</p>
+</details>
+</div>
+<h2 id="a-tarefas-resumo">In short</h2><ul class="recap"><li><code>spawn</code> starts a task and <code>wait</code> waits for the result</li><li>a channel passes values from one task to another</li><li>the sender closes the channel</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-tarefas">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-tarefas">Several things at once</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#conc">Concurrency</a> · <a href="#parallel">parallel, to use several cores</a> · <a href="#task-mod">task</a></p>
+</section>
+
+<section class="page" id="a-projecto" data-src="8c83cbc309e40f33">
+<p class="eyebrow">Learn · lesson 11</p>
+<h1>Project: sales report</h1>
+<p class="lead">Bring everything together in a program that reads a file, does sums and has tests.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>split a problem into small functions</li><li>read a CSV file</li><li>write tests</li></ul></div>
+<h2 id="a-projecto-o-problema">The problem</h2>
+<p>The stall writes its sales down in a file and wants to know how much each fruit brought in. There is always a badly written row, and the program has to say which value is wrong instead of giving a wrong total.</p>
+<p>A good start is to write the plan in sentences. Each sentence becomes a function:</p>
+<ul>
+<li>read a row and work out its value, or say what is wrong → <code>value</code></li>
+<li>add up the values per fruit → <code>total_by_fruit</code></li>
+<li>read the file and show the result → <code>main</code></li>
+</ul>
+<h2 id="a-projecto-o-programa">The program</h2>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>Two new things. <code>import</code> brings in a <a href="#stdlib">library module</a>. And the program starts at <code>main</code>, because a file with several functions is easier to read with an explicit starting point. The first line of <code>main</code> creates the file, so that you can run the example as it is.</p>
+<p><code>csv.parse_with_header</code> gives one map per row, with the columns as keys. That is why <code>row["kg"]</code> works.</p>
+<h2 id="a-projecto-os-testes">The tests</h2>
+<p>How do you know it works? Write what you expect and let the computer confirm it. A function whose name starts with <code>test_</code> is a test:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p>Two of the three tests are about what goes wrong. That is where programs usually fail, and it was only possible to test it because <code>value</code> is a small function that does not read files.</p>
+<div class="box ex"><p class="box-t"><span>Exercise</span>The best fruit</p>
+<p>Add a function <code>best(totals)</code> that returns the name of the fruit that brought in the most. With <code>{ "mango": 2000, "banana": 600 }</code> it should give <code>mango</code>.</p>
+<details><summary>Hint</summary>
+<p>Walk through the map and keep, in <code>mut</code> variables, the name and the value of the best one so far.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
+<p>And if the map is empty? It returns <code>nil</code>. Write a test for that.</p>
+</details>
+</div>
+<h2 id="a-projecto-para-onde-levar-isto">Where to take this</h2>
+<p>Turn the file into a project with <a href="#first"><code>ayize new</code></a>, receive the file name as an <a href="#r-programas">argument</a>, or store the results in <a href="#sql">SQLite</a>.</p>
+<h2 id="a-projecto-resumo">In short</h2><ul class="recap"><li>split the problem into sentences, and each sentence into a function</li><li>separate the sums from reading files, so that you can test them</li><li>test what goes wrong too</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-projecto">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-modelar">Modelling with types</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#testing">Testing</a> · <a href="#csv">csv</a> · <a href="#r-ficheiros">How-to</a></p>
+</section>
+
+<section class="page" id="a-modelo" data-src="72f3ada05ebc652f">
+<p class="eyebrow">Learn · lesson 12</p>
+<h1>Your first model</h1>
+<p class="lead">Teach a program with examples instead of rules.</p>
+<div class="goal"><p>In this lesson you will</p><ul><li>understand what training is</li><li>train a classifier with <code>train</code></li><li>measure the result without fooling yourself</li></ul></div>
+<h2 id="a-modelo-exemplos-em-vez-de-regras">Examples instead of rules</h2>
+<p>So far, you wrote the rules. A <strong>model</strong> does the opposite: you give it examples with the right answer and it adjusts itself until it gets them right. It is useful when the rule is hard to write, such as recognising whether a message is a complaint.</p>
+<p>We will use a deliberately simple problem, so that you can see the mechanism. Each example is three numbers, and the answer is the first one:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<h2 id="a-modelo-o-que-aconteceu">What happened</h2>
+<ul>
+<li><strong><code>data.example</code></strong> joins an input to its right answer, the <em>label</em>.</li>
+<li><strong><code>gpt.model</code></strong> creates a small model, full of random numbers. <code>vocab_size: 4</code> says that inputs use the numbers from 0 to 3, and <code>seq_len: 3</code> that each input has three.</li>
+<li><strong><code>train</code></strong> shows it the examples 200 times (<code>epochs</code>). Each time, it measures the error (<code>loss</code>) and adjusts the numbers a little, to reduce it. <code>lr</code> is the size of that adjustment.</li>
+<li><strong><code>infer</code></strong> asks for an answer to a new input.</li>
+</ul>
+<p><code>train</code> and <code>infer</code> are words of the language, not functions of a library.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>The model got all four examples right. Can we say it learnt the rule?</p>
+<p>Think before opening.</p>
+<details><summary>See the answer</summary>
+<p>Not yet. It could have memorised the four answers. You only find out with inputs it has never seen: <code>[1, 3, 3]</code> was not in the training examples, and a right answer is a good sign. A single example is still too little.</p>
+</details>
+</div>
+<h2 id="a-modelo-medir-a-serio">Measuring properly</h2>
+<p>Set aside examples that the model never sees during training, and measure with those:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>Keep the answer from <code>infer</code> in a variable before you compare it: everything after <code>on</code> is part of the input, including an <code>== a</code>.</p>
+<p>The accuracy that matters is the one on the test examples. The training accuracy only says that the model can memorise.</p>
+<div class="box erro"><p class="box-t"><span>Common mistake</span>Evaluating with the training examples</p>
+<p>It is the most common mistake in machine learning, and no message warns you: the program runs and the number looks great. If an example is on both sides, the measure is worth nothing.</p>
+</div>
+<div class="box ex"><p class="box-t"><span>Exercise</span>Change the rule</p>
+<p>Change the first program so that the answer is the <strong>last</strong> number, with examples in which it is 0 or 1. Confirm with an input that is not in the training examples.</p>
+<details><summary>Hint</summary>
+<p>Only the examples change. The model, <code>train</code> and <code>infer</code> stay the same. That is the idea.</p>
+</details>
+<details><summary>Solution</summary>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+</details>
+</div>
+<h2 id="a-modelo-acabaste-o-curso">You finished the course</h2>
+<p>You can now read and write programs in Ayize. The next step is up to you:</p>
+<ul>
+<li>write useful programs: the <a href="#r-ficheiros">how-to guides</a></li>
+<li>know the language in depth: the <a href="#vars">guide</a> and the <a href="#gramatica">grammar</a></li>
+<li>go further with models: <a href="#llm">Building an LLM</a></li>
+</ul>
+<h2 id="a-modelo-resumo">In short</h2><ul class="recap"><li>training means adjusting a model to examples with answers</li><li><code>train</code> adjusts and <code>infer</code> asks</li><li>always measure with examples the model has not seen</li></ul>
+<p class="done"><button type="button" class="btn" data-licao="a-modelo">Mark as done</button></p>
+<p class="more"><strong>The concept behind it:</strong> <a href="#f-aprender">How a model learns</a></p>
+<p class="more"><strong>Find out more:</strong> <a href="#ai-native">train, infer and embed</a> · <a href="#gpt">gpt</a> · <a href="#metrics">metrics</a></p>
+</section>
+<section class="page" id="vars" data-src="623378938386173d">
+<p class="eyebrow">Language</p>
+<h1>Variables</h1>
+<p class="lead"><code>let</code> declares, <code>let mut</code> allows reassignment. A name that is not declared, or never used, is an error.</p>
+<p class="see"><a href="#f-valores">The concept behind it</a> <a href="#a-valores">Learn step by step: lesson 1</a> <a href="#gramatica-instrucoes">Exact rule</a></p>
+<p><code>let</code> declares (immutable by default); <code>let mut</code> allows reassignment. Reassigning an undeclared name is an <strong>error</strong> (E0426), never a silent slip. A local variable that is never used is an error too (E0431): use the prefix <code>_</code> to mark it as intentional.</p>
+<pre data-n="1"></pre>
+<p class="note"><strong>v0.4, a change in behaviour:</strong> compound assignment (<code>a[i] += 1</code>, <code>p.x += 1</code>) evaluates the <em>place</em> only once. Before, it was parser sugar (<code>a[i] = a[i] + 1</code>) that evaluated the index or receiver TWICE: in <code>xs[f()] += 1</code> the function <code>f()</code> ran twice. Now it runs exactly once. (<code>+=</code> and <code>in</code> became AST nodes of their own, also so that the formatter prints them as they were written.)</p>
+<p><strong>Reassigning without <code>mut</code> is an error (<code>E0434</code>):</strong> up to v0.4 it was only the warning <code>W0017</code>, and the program still ran; now <code>ayize run</code> refuses to run. The error points at the <em>declaration</em> (where the <code>mut</code> is missing), appears once per binding, and the LSP offers the fix "Declare <code>x</code> as <code>let mut x</code>". A closure that reassigns an outer variable also needs <code>let mut</code> in its declaration. You do <strong>not</strong> need <code>mut</code> to mutate <em>through</em> the binding (<code>xs.push(..)</code>, <code>xs[0] = ..</code>, <code>p.x = ..</code>: containers are shared by reference), nor to <code>let</code> again (shadowing is a new binding), nor for <code>for</code> variables or parameters. The opposite warning, <code>W0009</code>, catches an unnecessary <code>mut</code> (declared but never reassigned).</p>
+<p class="note"><strong>What it covers:</strong> <code>E0434</code> comes from static analysis, which runs in <code>ayize run</code>, <code>check</code>, <code>lint</code>, <code>build --native</code> and the LSP, on the file being run. It does <strong>not</strong> yet run in the REPL, in <code>ayize test</code> or in imported <code>.az</code> modules: there the assignment still works, as happens with the other analysis errors (<code>E0425</code>, <code>E0431</code>). The interpreter itself does not record whether bindings are mutable.</p>
+<pre data-n="2"></pre>
+<h2 id="extras">Destructuring</h2>
+<p>Unpacks a tuple or list into several names (the number of names has to match, otherwise E0552):</p>
+<pre data-n="3"></pre>
+</section>
+
+<section class="page" id="types" data-src="e56f193ff5b0a06d">
+<p class="eyebrow">Language</p>
+<h1>Types</h1>
+<p class="lead">Ayize has a small set of types; everything else is built from these.</p>
+<p class="see"><a href="#f-dados">The concept behind it</a> <a href="#a-valores">Learn step by step: lesson 1</a> <a href="#gramatica-tipos">Exact rule</a></p>
+<p>Types fall into two groups, and the difference shows when two names point at the same value. Numbers, booleans, strings, tuples and <code>nil</code> <strong>do not change</strong> once created. Lists, maps, sets and structs <strong>can change</strong>, and the change is seen through every name that shares them.</p>
+<table>
+<tr><th>Type</th><th>Examples</th><th>Notes</th></tr>
+<tr><td><code>int</code></td><td><code>42</code>, <code>-7</code></td><td>64-bit integer, checked arithmetic (overflow → E0521); <code>-9223372036854775808</code> is a valid literal</td></tr>
+<tr><td><code>float</code></td><td><code>3.14</code> · <code>2e-4</code> · <code>1.5E+10</code></td><td>64-bit floating point (scientific notation included)</td></tr>
+<tr><td><code>bool</code></td><td><code>true</code>, <code>false</code></td><td> </td></tr>
+<tr><td><code>string</code></td><td><code>"hello"</code></td><td>interpolation <code>${...}</code> and escapes <code>\n \t \" \\</code>; <code>s[i]</code> is O(1); <code>s.repeat(n)</code> above 1 GiB is <code>E0559</code></td></tr>
+<tr><td>list</td><td><code>[1, 2, 3]</code></td><td>can be indexed and iterated; may mix types, except where an annotation such as <code>[int]</code> fixes them; <code>sort()</code> is a total order (<code>NaN</code> goes last) and <code>min()</code>/<code>max()</code> return <code>NaN</code> if any element is one</td></tr>
+<tr><td>tuple</td><td><code>(1, "a", true)</code></td><td>heterogeneous, fixed size</td></tr>
+<tr><td>map</td><td><code>{ "k": 1 }</code></td><td>string keys, insertion order kept, O(1) access (sets too)</td></tr>
+<tr><td><code>nil</code></td><td><code>nil</code></td><td>a missing optional (<code>?T</code>); only through <code>if let</code></td></tr>
+<tr><td><code>struct</code></td><td><code>Account { ... }</code></td><td>named fields; the methods live in an <a href="#structs"><code>impl</code></a></td></tr>
+</table>
+<pre data-n="1"></pre>
+<p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a>.</p>
+</section>
+
+<section class="page" id="strings" data-src="df287c4de15f1322">
+<p class="eyebrow">Language</p>
+<h1>Strings and interpolation</h1>
+<p class="lead">Strings support interpolation with <code>${expr}</code> (any expression) and a rich set of methods.</p>
+<p class="see"><a href="#f-dados">The concept behind it</a> <a href="#a-valores">Learn step by step: lesson 1</a> <a href="#gramatica-elementos-lexicos">Exact rule</a></p>
+<p>A string is a sequence of Unicode characters, stored as UTF-8. Positions and length count characters, not bytes: <code>"café".len()</code> is 4.</p>
+<p>A string is never altered once created. Methods that seem to change it, such as <code>upper</code> or <code>replace</code>, return another one. So it can be shared between names, lists and map keys without a change on one side appearing on the other. The price is that joining many pieces with <code>+</code> inside a loop copies the whole text on every pass: keep the pieces in a list and use <code>join</code> at the end.</p>
+<p>Interpolation avoids another problem. With <code>+</code>, you have to convert each value to text; inside <code>${…}</code>, any value is converted for you.</p>
+<pre data-n="1"></pre>
+<p>All the methods, with cost and examples: <a href="#m-string">string methods</a>.</p>
+</section>
+
+<section class="page" id="ops" data-src="3312a1ff00bedda9">
+<p class="eyebrow">Language</p>
+<h1>Operators</h1>
+<p class="lead">Arithmetic, comparison, pipeline and, for tensors, matrix multiplication.</p>
+<p class="see"><a href="#f-dados">The concept behind it</a> <a href="#a-decisoes">Learn step by step: lesson 2</a> <a href="#gramatica-precedencia">Exact rule</a></p>
+<p>An operator is a function with a short spelling. What sets it apart is <strong>precedence</strong>, which says who groups first when there are several: <code>2 + 3 * 4</code> gives 14, as in mathematics. When in doubt, use parentheses: your reader does not know the <a href="#gramatica-precedencia">table</a> by heart either.</p>
+<p>Operators do not convert values behind your back. The only exception is an <code>int</code> in a calculation with a <code>float</code>, which becomes a <code>float</code>. Everything else, such as adding a number to a text, is an error.</p>
+<table>
+<tr><th>Group</th><th>Operators</th></tr>
+<tr><td>arithmetic</td><td><code>+ - * / %</code> and <code>**</code> (power)</td></tr>
+<tr><td>comparison</td><td><code>== != &lt; &gt; &lt;= &gt;=</code></td></tr>
+<tr><td>logical</td><td><code>&amp;&amp; || !</code> (short-circuit)</td></tr>
+<tr><td>assignment</td><td><code>= += -= *= /= %=</code></td></tr>
+<tr><td>pipeline</td><td><code>|&gt;</code>, for chaining: <code>x |&gt; f |&gt; g</code></td></tr>
+<tr><td>tensor</td><td><code>@</code>, matrix multiplication</td></tr>
+<tr><td>propagation</td><td><code>?</code>, a suffix, on a <code>Result</code></td></tr>
+<tr><td>membership</td><td><code>in</code>, on a list, string or map</td></tr>
+</table>
+<pre data-n="1"></pre>
+</section>
+
+<section class="page" id="flow" data-src="bed3644b894b2372">
+<p class="eyebrow">Language</p>
+<h1>Control flow</h1>
+<p class="lead"><code>if</code>, <code>match</code>, <code>for</code>, <code>while</code> and <code>loop</code>. The first two also give a value.</p>
+<p class="see"><a href="#f-maquina">The concept behind it</a> <a href="#a-decisoes">Learn step by step: lesson 2</a> <a href="#gramatica-instrucoes">Exact rule</a></p>
+<p>Without control flow, a program is a list of steps that are always the same. Two ideas are enough to give it all its computing power: <strong>choosing</strong> between paths and <strong>repeating</strong> one of them.</p>
+<ul>
+<li><code>if</code> chooses by a condition, which must be a boolean.</li>
+<li><code>match</code> chooses by the shape of a value. It is the best option when the cases are known, because it warns you if one is missing.</li>
+<li><code>for</code> walks through something that has an end. It is the loop to use by default: there is no counter to get wrong.</li>
+<li><code>while</code> repeats for as long as a condition holds, when you do not know beforehand how many passes there will be.</li>
+<li><code>loop</code> repeats until a <code>break</code>. It tells the reader that the way out is in the middle of the block.</li>
+</ul>
+<p>When you write a <code>while</code> or a <code>loop</code>, ask what gets closer to the end on each pass. If nothing does, the loop never finishes.</p>
+<pre data-n="1"></pre>
+<p><code>match</code> dispatches on the value; <code>if</code> and <code>match</code> are also <strong>expressions</strong> (they produce a value):</p>
+<pre data-n="2"></pre>
+</section>
+
+<section class="page" id="fn" data-src="3de1d35c70c24fb4">
+<p class="eyebrow">Language</p>
+<h1>Functions and closures</h1>
+<p class="lead">Functions are declared with <code>fn</code>. Type annotations are optional (gradual typing); if you declare the return type, every path has to return (E0317).</p>
+<p class="see"><a href="#f-funcoes">The concept behind it</a> <a href="#a-funcoes">Learn step by step: lesson 4</a> <a href="#gramatica-programa-e-declaracoes">Exact rule</a></p>
+<pre data-n="1"></pre>
+<p>Anonymous functions (<em>closures</em>) are first-class values: they capture their environment and can be passed, returned and stored. The short form is <code>fn(x) =&gt; expr</code>; the block form is <code>fn(x) { ... }</code>.</p>
+<p>A block body <strong>does not return its last expression</strong>: the value leaves through <code>return</code>. An expression whose value is lost (<code>fn(x) { x * 2 }</code>, which would return <code>nil</code>) is a compile error, <code>E0433</code>, as in Go. The exception is the branches of an <code>if</code>/<code>match</code> used as an expression, whose value is the last expression of each branch.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>List methods (<code>map</code>, <code>filter</code>, <code>reduce</code>…) are <em>eager</em>: each one returns a new list. When the source is large or infinite, or you want to stop early, there are the <strong>lazy</strong> iterators of the <a href="#iter"><code>iter</code></a> module. To build functions out of others, there are <a href="#iter"><code>func.compose</code> and <code>func.partial</code></a>. <code>any(f)</code> and <code>all(f)</code> say whether some element, or all of them, pass <code>f</code>, and stop at the first one that decides the answer. Without a function, they work on lists of booleans: <code>[true, false].any()</code>.</p>
+<pre data-n="4"></pre>
+</section>
+
+<section class="page" id="structs" data-src="1ff407af04eb57ce">
+<p class="eyebrow">Language</p>
+<h1>Structs and methods</h1>
+<p class="lead">Data lives in the <code>struct</code>, methods in the <code>impl</code>, and a <code>contract</code> says what a type can do.</p>
+<p class="see"><a href="#f-modelar">The concept behind it</a> <a href="#a-structs">Learn step by step: lesson 7</a> <a href="#gramatica-programa-e-declaracoes">Exact rule</a></p>
+<p>A <code>struct</code> groups the fields (pure data); methods come in a separate <code>impl</code> block. The first parameter, <code>self</code>, gives access to the instance. A <code>contract</code> is a structural interface (in the style of Go); writing <code>impl Shape for Circle</code> asks the compiler to <strong>check</strong> conformance (E0560 if a method is missing).</p>
+<div class="note warn"><strong>Deprecated (v0.4 → error in v0.5):</strong> the <em>record</em> form of <code>type</code> (<code>type N { fields … methods }</code>) is deprecated and gives the warning <a href="#W0021"><code>W0021</code></a>. <code>struct</code>+<code>impl</code> has reached full parity (contracts, static calls, JIT/AOT, LSP). Fix a whole file with <code>ayize fix &lt;file&gt;</code> (a textual rewrite that keeps the formatting); <code>ayize fix --check</code> only shows the diff. The same command also migrates lists of bytes (<a href="#bytes"><code>W0028</code></a>).</div>
+<pre data-n="1"></pre>
+<h2 id="property">Properties: <code>@property</code> and <code>@setter</code></h2>
+<p>A <strong>property</strong> is read and written like a field, but it is computed by a method of the <code>impl</code>. <code>@property fn name(self)</code> is the getter (<code>x.name</code>); <code>@setter fn name(self, value)</code> is the optional setter (<code>x.name = v</code>, and also <code>x.name += v</code>, which reads through the getter and writes through the setter). Without a setter, the property is read-only. This is the most common use of Python's <em>descriptors</em> (derived values and validation), without the general <code>__get__</code>/<code>__set__</code> protocol.</p>
+<ul>
+<li>A property <strong>is not a field</strong>: it does not go in the literal (<code>T { name: … }</code> gives <code>E0556</code>), nor in <code>print</code>. It <strong>is not a method</strong> either: <code>x.name()</code> gives <code>E0612</code>, and it does not satisfy a method of a <code>contract</code>. <code>reflect(T).properties</code> lists them apart from <code>fields</code> and <code>methods</code>.</li>
+<li>Invalid declarations give <code>E0611</code> when the program loads: a getter with parameters other than <code>self</code>, a setter without a getter or without the value parameter, two getters with the same name, or a field or method with the same name. Only <code>@property</code> and <code>@setter</code> are accepted on a method.</li>
+<li>Assigning to a read-only property gives <code>E0612</code>. If the setter returns <code>Err(…)</code> (for example, when validating), the assignment <strong>fails</strong> with <code>E0612</code> and names the error: there is nowhere to return the value, so it is never ignored. When the caller should handle the error, use a normal method (<code>x.set_name(v)?</code>).</li>
+<li>Fields are still read directly; the property is only looked up when the name is not a field. The compiler does not support properties yet: with <code>--jit</code>, a program that has them falls back entirely to the interpreter; <code>build --native</code> refuses it with the usual error about code outside the compiled subset.</li>
+</ul>
+<pre data-n="2"></pre>
+</section>
+
+<section class="page" id="enums" data-src="1d7ef53e47162c1b">
+<p class="eyebrow">Language</p>
+<h1>Enums and pattern matching</h1>
+<p class="lead">An <code>enum</code> is a type whose value is <strong>one of several variants</strong>, each with (or without) fields. Variants are built by name and taken apart with <code>match</code>.</p>
+<p class="see"><a href="#f-modelar">The concept behind it</a> <a href="#a-enums">Learn step by step: lesson 8</a> <a href="#gramatica-instrucoes">Exact rule</a></p>
+<pre data-n="1"></pre>
+<p>By convention, variants are <strong>PascalCase</strong>; a snake_case name in a pattern is a binding. If no arm matches (and there is no <code>_</code>), it is error E0547, never a silently wrong result.</p>
+<h2 id="match-exaustivo">Exhaustiveness checked before running</h2>
+<p>When the subject of the <code>match</code> has a known <code>enum</code> type (an annotated parameter <code>s: Shape</code>, a variable with a <a href="#tipos-locais">propagated type</a>, a constructor), <code>ayize check</code> checks the arms. An arm with a variant the enum does not have (<code>Circel(r)</code>), or with the wrong number of fields (<code>Rect(w)</code>), never matches: it is error <a href="#E0515"><code>E0515</code></a>, with the list of variants. Missing a variant, without <code>_</code> or a binding, is the warning <a href="#W0025"><code>W0025</code></a>, with the missing ones: the program runs as long as they do not reach the <code>match</code>, so it is not an error in this edition. An arm such as <code>Circle(0.0)</code> covers the variant only in part. With a <code>dyn</code> subject (a parameter without an annotation, like <code>area(s)</code> above), everything is left to run time, as before.</p>
+<pre data-n="2"></pre>
+<p>Without the <code>Empty</code> arm, <code>check</code> warns (and the program still runs):</p>
+<pre data-n="3"></pre>
+</section>
+
+<section class="page" id="generics" data-src="ba2120929d309f43">
+<p class="eyebrow">Language</p>
+<h1>Generics</h1>
+<p class="lead">A function or a type that works for several types, with the contracts it requires.</p>
+<p class="see"><a href="#f-tipos">The concept behind it</a></p>
+<p>A <code>fn</code>, a <code>struct</code>, an <code>enum</code> or an <code>impl</code> can declare <strong>type parameters</strong> after the name: <code>fn id&lt;T&gt;(x: T) -&gt; T</code>, <code>struct Box&lt;T&gt;</code>, <code>enum Maybe&lt;T&gt;</code>, <code>impl Box&lt;T&gt;</code>. A <em>bound</em> asks for one or more contracts: <code>fn f&lt;T: Show + Eq&gt;(x: T)</code>.</p>
+<pre data-n="1"></pre>
+<p><strong>What is checked, and when.</strong> Generics are <em>erased</em>: the interpreter does not generate one copy per type. At run time, an annotation <code>x: T</code> without a bound accepts any value; with <code>T: Show</code>, the value has to satisfy the contract (otherwise <code>E0554</code>, like any contract annotation); with <code>T: A + B</code>, all of them. The methods of <code>impl Box&lt;T&gt;</code> inherit the bounds declared in <code>struct Box&lt;T: …&gt;</code>. Before running, the <code>typeck</code> binds each <code>T</code> anew on every direct call and refuses what can be proved wrong (<code>E0510</code>): <code>pair(1, "x")</code> (<code>type parameter &#96;T&#96; is int from an earlier argument, found string</code>), a primitive in a <code>T</code> with a bound (<code>show_all</code> expects structs) and the instantiated return (<code>let s: string = id(3)</code>). It is conservative: only concrete primitives fix a <code>T</code> (<code>int</code> and <code>float</code> combine into <code>float</code>); the rest stays gradual.</p>
+<p><strong>Limits today.</strong> Type arguments in an annotation (<code>Box&lt;int&gt;</code>, <code>Result&lt;int, string&gt;</code>) are accepted and <code>ayize fmt</code> keeps them, but they are checked like the name alone: <code>Box&lt;int&gt;</code> accepts a <code>Box</code> with any value. The <code>T</code> in the variants of a generic <code>enum</code> is not checked either. There is no explicit instantiation (<code>id&lt;int&gt;(3)</code> reads as comparisons). A bound has to be a <code>contract</code> of the same module (otherwise <code>E0561</code>); a parameter cannot shadow a built-in type, and <code>impl Box&lt;T&gt;</code> has to repeat the names of the <code>struct</code> in the same order (<code>E0613</code>). A program with generic declarations does not compile to native: <code>--jit</code> falls back to the interpreter and <code>build --native</code> refuses it.</p>
+</section>
+
+<section class="page" id="typing" data-src="21430f5752d5e638">
+<p class="eyebrow">Language</p>
+<h1>Gradual typing</h1>
+<p class="lead">Annotate where you want guarantees. What you do not annotate stays dynamic.</p>
+<p class="see"><a href="#f-tipos">The concept behind it</a></p>
+<p>Annotations are optional. The checker is <strong>gradual</strong>: a name whose type is not known is <code>dyn</code>, and only provable conflicts between <strong>concrete</strong> types are reported (e.g. <code>1 + "x"</code> → E0510). A variable initialised with a known type gets that type (see <a href="#tipos-locais">local propagation</a>). Annotating parameters turns on stronger checks (e.g. tensor shape checks).</p>
+<pre data-n="1"></pre>
+<p>In element-wise operators (<code>+ - * /</code>) the annotated shapes <strong>broadcast statically</strong> with the same NumPy rules as at run time: they align on the right, <code>1</code> (or a missing dimension) broadcasts, and two different literals are an E0513 error at compile time: <code>tensor&lt;f32&gt;[2, 3] + tensor&lt;f32&gt;[3]</code> passes (and is <code>[2, 3]</code>), <code>[2, 3] + [2, 4]</code> does not. <code>@</code> also validates n-d matmul (inner dimensions + batch broadcasting). Tensor ⊗ scalar promotes (the result is the tensor). <code>%</code> and <code>**</code> are <strong>rejected</strong> on tensors, because the runtime does not have those kernels. At run time, a mixed <code>Var ⊗ Tensor</code> works: the tensor becomes a <em>constant</em> leaf of the autograd (<code>pred - target</code> does not require the target to be a parameter). Assignment and annotation (<code>let t: tensor&lt;f32&gt;[2, 3] = ...</code>) stay <strong>exact</strong>: broadcasting is a rule of the operators, not of unification.</p>
+<pre data-n="2"></pre>
+<h2 id="tipos-locais">Local type propagation</h2>
+<p>A <code>let x = e</code> (or <code>let mut</code>) without an annotation gets the type of <code>e</code> when that type is known: a literal, a call to a function with an annotated return (generic ones included, with <code>T</code> already bound), a <code>struct</code> or <code>enum</code> constructor, or an operator on known operands. At this stage, the primitives (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>) and the <code>struct</code>/<code>enum</code> types declared in the module are propagated; everything else (tensors, lists, maps, <code>nil</code>, parameters without an annotation) stays <code>dyn</code>. The propagated type feeds the diagnostics that already existed: <code>let a = 1</code> followed by <code>a + "x"</code> is E0510 in <code>ayize check</code>, and so is <code>add(s, 2)</code> with <code>let s = "x"</code> and <code>fn add(a: int, b: int)</code>.</p>
+<p>No false positives: the checker only uses these types where the runtime would certainly fail. <code>int</code> and <code>float</code> mix as at run time (<code>a * 0.5</code> is <code>float</code>), <code>==</code> between different types gives <code>false</code> and is not an error, a <code>struct</code> satisfies a contract annotation, and the binders (<code>for</code>, <code>match</code>, <code>if let</code>) shadow with <code>dyn</code>. A variable reassigned somewhere in the program only keeps its type if every assignment has that type; a compound assignment (<code>n += 1</code>) makes it <code>dyn</code>. A <code>let mut</code> reassigned with another known type gives the warning <a href="#W0024"><code>W0024</code></a>, which does not block <code>run</code>; to change type on purpose, declare <code>let mut x: dyn</code>.</p>
+<pre data-n="3"></pre>
+<p>Without the <code>: dyn</code>, <code>check</code> warns (and the program still runs):</p>
+<pre data-n="4"></pre>
+<h2 id="typing-anotacoes-verificadas">Checked annotations</h2>
+<p>An annotation is a <strong>checked promise</strong>, not documentation. When the type is known during static analysis, the error comes before running (<code>E0510</code>, also in <code>ayize check</code>); when it is only known at run time, the call fails at the exact point: <code>E0554</code> (argument), <code>E0555</code> (returned value), <code>E0556</code> (a <code>struct</code> field, in the literal <em>and</em> in every assignment <code>p.x = …</code>) and <code>E0566</code> (<code>let x: T = …</code>, when the value comes from code without annotations). Code without annotations stays dynamic and pays nothing.</p>
+<p><strong>The check goes down to the elements.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> and <code>set&lt;T&gt;</code> check every element, nested ones too (<code>[[int]]</code>, <code>?[float]</code>), and the message points at the first wrong element. This costs O(n) per check (~0.5 ns per element); in a hot call that does not need it, annotate <code>list</code> or <code>[any]</code>, which is O(1). The stdlib types (<code>Tensor</code>, <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) are checked by the type of the object; a <code>struct</code> with the same name declared in the module takes precedence. <code>tensor&lt;T&gt;[…]</code> accepts a <code>Tensor</code> or a <code>Var</code>, and the shape and dtype are still checked only by static analysis. Limits: <code>map</code>, tuples and <code>Result&lt;…&gt;</code> only check the outer shape, and <code>chan&lt;T&gt;</code> only that it is a channel.</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
+<p class="note">Rules: <code>int</code> widens to <code>float</code>; <code>?T</code> accepts <code>nil</code>; a <code>contract</code> accepts any value that implements it. Type names that are neither primitives nor declared types, contracts or enums are not checked.</p>
+</section>
+
+<section class="page" id="errors" data-src="c5fc133faf6797ad">
+<p class="eyebrow">Language</p>
+<h1>Errors as values</h1>
+<p class="lead">There are no exceptions. A <code>Result</code> is <code>Ok(v)</code> or <code>Err(e)</code>. The suffix operator <code>?</code> unwraps an <code>Ok</code> or <strong>propagates</strong> the <code>Err</code> to the caller.</p>
+<p class="see"><a href="#f-erros">The concept behind it</a> <a href="#a-erros">Learn step by step: lesson 9</a> <a href="#semantica-dois-tipos-de-falha">Exact rule</a></p>
+<pre data-n="1"></pre>
+<p>In a <code>defer</code>, a name is the variable that existed when the <code>defer</code> was written. If the block later declares another one with the same name as an outer variable, the <code>defer</code> still sees the outer one.</p>
+<p>Error builtins: <code>Ok</code>, <code>Err</code>, <code>is_ok</code>, <code>is_err</code>, <code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> is strict: if <code>r</code> is not a <code>Result</code> it gives <code>E0531</code> (it does not silently return <code>d</code>), and without the default value it gives <code>E0533</code>.</p>
+<h2 id="payloads-result">Payloads, <code>Result</code> and <code>nil</code> checked before running</h2>
+<p><code>ayize check</code> checks what is <em>inside</em> enums and <code>Result</code> values when the types are known. What always fails at run time is an error; what the runtime lets through (it does not check the inside) is a warning in this edition, and becomes an error in the next:</p>
+<ul>
+<li>the number of arguments of an enum constructor (<code>Circle(1.0, 2.0)</code> for <code>Circle(float)</code>): error <a href="#E0579"><code>E0579</code></a>, the same one the runtime would give;</li>
+<li>a field with a known type different from the declared one (<code>Circle("large")</code>): warning <a href="#W0026"><code>W0026</code></a> (in a generic enum, <code>Some(T)</code>, the field accepts anything);</li>
+<li>in a function <code>-&gt; Result&lt;T, E&gt;</code>: returning something that is not a <code>Result</code> (<code>return 8080</code>) is error E0510 (the runtime gives E0555); an <code>Ok(..)</code>/<code>Err(..)</code> with the wrong type is the warning W0026;</li>
+<li><code>?</code> on a call <code>-&gt; Result&lt;T, E&gt;</code> gives the <code>T</code> to the rest of the expression. Since the runtime does not check that <code>T</code> (the function may have returned <code>Ok("three")</code>), what is caught with it is the warning W0026, never an error;</li>
+<li><code>nil</code> in a variable of a known non-optional type (<code>let mut a = 1</code> and then <code>a = nil</code>): warning <a href="#W0027"><code>W0027</code></a>. Only a <code>?T</code> (or a <code>dyn</code>) holds <code>nil</code>.</li>
+</ul>
+<pre data-n="2"></pre>
+</section>
+
+<section class="page" id="conc" data-src="7fb7cb5ee8c422c0">
+<p class="eyebrow">Language</p>
+<h1>Concurrency</h1>
+<p class="lead">Lightweight tasks that communicate through channels, as in Go. By default, the order is always the same.</p>
+<p class="see"><a href="#f-tarefas">The concept behind it</a> <a href="#a-tarefas">Learn step by step: lesson 10</a> <a href="#semantica-tarefas">Exact rule</a></p>
+<p>Ayize has <strong>CSP</strong> concurrency (in the style of Go) with a <strong>cooperative and deterministic</strong> scheduler. What travels through channels is <strong>data</strong>, not shared memory: <em>"share by communicating"</em>. By default one task runs at a time; tasks can also run <a href="#procs">on several cores</a>.</p>
+<ul>
+<li><code>chan()</code> / <code>chan(n)</code>: creates a channel (optionally with a buffer).</li>
+<li><code>spawn f(args)</code>: runs <code>f</code> in a concurrent task. Stored in a variable, it gives a <code>Task</code> that lets you <a href="#spawn-task">wait for the result</a>.</li>
+<li><code>c &lt;- v</code> sends; <code>&lt;- c</code> receives; <code>close(c)</code> closes (closing twice is <code>E0565</code>, like the panic in Go).</li>
+<li><code>for v in c</code>: iterates over the channel as a stream, until it is closed.</li>
+</ul>
+<p>A channel is freed when nothing refers to it any more (in a variable, a list or a message in flight), and its id is reused: memory depends on the <em>live</em> channels, not on how many were ever created. That is why the id shown (<code>&lt;channel N&gt;</code>) may repeat; reuse is deterministic (the lowest free id first).</p>
+<pre data-n="1"></pre>
+<h2 id="spawn-task">Waiting for the result</h2>
+<p><code>let t = spawn f(x)</code> keeps the task. <code>t.wait()</code> waits for it to finish and returns <code>Ok(value)</code> or <code>Err(error)</code>; <code>t.done()</code> says whether it has finished, without waiting. If <code>f</code> already returns a <code>Result</code>, <code>wait</code> gives that same one:</p>
+<pre data-n="2"></pre>
+<p>The result is copied, like a message in a channel, and a <code>Task</code> does not cross channels or <code>spawn</code> (<code>E0571</code>). A <code>t.wait()</code> whose result nobody uses silences the task's error; <code>ayize check</code> warns (<code>W0008</code>) when it is in the same block as the <code>spawn</code>.</p>
+<h2 id="task-scope">A group of tasks that ends together</h2>
+<p><code>task.scope(fn(s) { … })</code> only returns when every task created with <code>s.spawn(f, x)</code> has finished. The first one to fail tells the others and the block itself to stop, and the scope returns that error. With <code>timeout: secs</code>, reaching the deadline does the same:</p>
+<pre data-n="3"></pre>
+<p>If nothing fails, the result is that of the block: <code>Ok(value)</code>, or the <code>Result</code> it returns. A runtime error in the block itself rises as an error, after the tasks finish. Only the first error is returned; those of the other tasks are lost. <code>s.spawn</code> only accepts top-level functions of the main program: to run one from another module, call it from inside a function of yours.</p>
+<h2 id="task-cancel">Stopping a task</h2>
+<p><code>t.cancel()</code> asks a task to stop, and its <code>t.wait()</code> gives an <code>Err</code> with <code>E0586</code>. It is a request: the task receives an error the next time it uses a channel, a <code>select</code>, a <code>wait</code>, a <code>queue</code> or a <code>time.sleep</code>, even if it is already stopped there, and its <code>defer</code> blocks run. A loop that does none of this also stops. In a <code>defer</code>, you can still use a channel as long as the operation does not wait. What does <strong>not</strong> stop halfway is the rest of the I/O (network, files, <code>os.exec</code>) and a long native computation: the task only stops once they finish, and the scope waits for it. On the network, give the operation a deadline with a <a href="#context"><code>Context</code></a>.</p>
+<h2 id="task-guard">An error that does not end the task</h2>
+<p>A task that keeps state loses it if it has a runtime error. <code>task.guard(fn() { … })</code> runs the function in that same task and returns an <code>Err</code>:</p>
+<pre data-n="4"></pre>
+<p>The result and the text of the error are those of <code>t.wait()</code>. <strong>Nothing is undone:</strong> what the function changed before the error stays changed. A stop (<code>t.cancel()</code>, or the deadline of a <code>task.scope</code>) and a deadlock are not contained. It serves to isolate a <em>bug</em>; for an error you expect, use <code>Result</code> and <code>?</code>. Dropping the result gives the warning <code>W0008</code>.</p>
+<h2 id="falhas-tarefas">Failures and the end of the program</h2>
+<p>If a <code>spawn</code> task ends with an unhandled error (or with an internal error of the interpreter), the error is printed to <em>stderr</em> and, when <code>main</code> ends, the program exits with a non-zero code and <code>E0583</code>. The same happens to the error of a <code>Task</code> that nobody waited for, when it is no longer used. A task that is still blocked on a channel when <code>main</code> ends is simply abandoned (like a goroutine in Go) and does not count as a failure.</p>
+<p><strong>When <code>main</code> ends, the program ends</strong>: tasks still alive are abandoned, even if they are in an infinite loop. The scheduler is cooperative but <strong>does not get stuck</strong>: loops and function calls yield deterministically (by count, not by time), and a blocking call (<code>time.sleep</code>, file I/O, network, <code>os.exec</code>) frees the scheduler while it waits, so the other tasks keep running.</p>
+<p>The same goes for long native computation: a large <code>@</code>/matmul (≥ 2²¹ multiplications, ≈ 128³), <code>gpt.train</code>/<code>finetune</code>, <code>llama.train</code> and <code>gpt.train_distributed</code>. The result does not change, but how far the other tasks get during the operation depends on time, as with a <code>sleep</code>. Also leaving the scheduler are <code>nn.backward</code> on a graph with ≥ 2²¹ elements in total and the element-wise operators (<code>+ - * /</code>, also with a scalar) on tensors with ≥ 2²¹ elements, as well as the element-wise methods and reductions of tensors (<code>t.exp()</code>, <code>t.sum()</code>, <code>t.softmax()</code>, …), the <code>nn.*</code> functions (<code>nn.relu</code>, <code>nn.mse</code>, <code>nn.cross_entropy</code>, …) and the <code>step()</code> of the <code>nn.sgd</code>/<code>nn.adam</code> optimizers on a model with ≥ 2²¹ parameters. The same goes for data: the methods of <code>Frame</code> and <code>Column</code> (<code>sort</code>, <code>group_by</code>, <code>join</code>, <code>filter</code>, aggregates, …) and the <code>collect()</code> of a <code>Lazy</code> on a frame with ≥ 2²¹ cells, and the <code>stats.*</code> functions (<code>median</code>, <code>quantile</code>, <code>corr</code>, …) on a list with ≥ 2²¹ elements. Callbacks (<code>Column.map(fn)</code>, <code>xs.map</code>/<code>filter</code>/<code>reduce</code>/<code>sort_by</code>) run in the scheduler, because they execute Ayize code, but they do not hold it: function calls (your own or a native one such as <code>str</code>) yield once every 1024, like loops.</p>
+<h2 id="operacoes-longas">Long operations do not hold up the other tasks</h2>
+<p>Besides the cases above, any native operation on large data (≥ 2²¹ elements or bytes) lets the other tasks run: the module functions (<code>json.to_string</code>, <code>hash.sha256</code>, <code>encoding.base64_encode</code>, …), the O(n) methods of lists, strings, sets and maps (<code>sort</code>, <code>join</code>, <code>upper</code>, <code>split</code>, <code>replace</code>, <code>union</code>, <code>keys</code>, …), the methods of <code>Regex</code>, <code>Matrix</code>, <code>Image</code> and the tokenizers, and the <code>generate</code>/<code>chat</code> of models. These stay in the scheduler:</p>
+<ul>
+<li>O(1) operations, even on huge data (<code>len</code>, <code>first</code>, <code>get</code>, <code>push</code>, …), so that not every call in a loop becomes a task switch;</li>
+<li>an operation whose arguments include something that may call Ayize code or touch the scheduler: a function, a channel, a <code>struct</code>, a module, or an object that is not only data (a queue, a task, a server, …).</li>
+</ul>
+<p>The result never changes; only how far the other tasks get during the operation does.</p>
+<h2 id="sched-green">Many live tasks: <code>AYIZE_SCHED=green</code></h2>
+<p>By default each <code>spawn</code> task is an OS thread, and the system limits how many a process can have (~6,000 on macOS): above that, <code>spawn</code> fails with <code>E0575</code>. With <code>AYIZE_SCHED=green</code> each task is a lightweight coroutine, and 100,000 live tasks fit. Creating and switching tasks also becomes much cheaper: 100,000 <code>spawn</code> calls followed by short tasks take ~0.1 s (with OS threads, ~3 s). The output, the order of execution and the errors are the same in both modes. Each task reserves 128 MiB of <em>virtual</em> memory for its stack (only what it uses counts as real memory): about 11 KiB of real memory per idle task on Linux, 19 KiB on macOS arm64 (16 KiB pages). If the address space runs out, <code>spawn</code> fails with <code>E0575</code>. On Linux each task also uses two memory mappings, and the kernel limits them per process (<code>vm.max_map_count</code>: 65,530 by default in the kernel, ~32,000 live tasks; some recent distributions already ship 1,048,576). The <code>E0575</code> says when that is the limit; raise it with <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
+<pre data-n="5"></pre>
+<h2 id="select">Waiting for several channels: <code>select</code></h2>
+<pre data-n="6"></pre>
+<p><code>select</code> waits for the <strong>first ready channel</strong> (a deterministic choice, in the order of the cases); with <code>default</code> it does not block (polling):</p>
+<pre data-n="7"></pre>
+<p class="note">As in Go, sending to an <strong>unbuffered</strong> channel (<code>chan()</code>) is only ready if a task is waiting to receive. With <code>default</code>, <code>select</code> goes to the <code>default</code> instead of deadlocking.</p>
+<h2 id="time-after">Deadlines in <code>select</code></h2>
+<p><code>time.after(secs)</code> returns a channel that receives <em>once</em>, <code>secs</code> from now, the seconds that actually went by (a <code>float</code>). In a <code>select</code>, it is the case that wins if nothing else is ready in time. A task waiting only for a timer is not in a deadlock; a timer whose channel nobody holds any more does not prevent a real deadlock from being detected. To cancel a wait from outside, use <a href="#context"><code>ctx.done()</code></a>.</p>
+<pre data-n="8"></pre>
+<h2 id="time-tick">Repeating at intervals</h2>
+<p><code>time.tick(secs)</code> returns a channel that receives, every <code>secs</code> (at least 1 ms), the seconds since it was created. If the program falls behind, missed ticks do not pile up. Stop it with <code>close(t)</code>, or it stops when nobody holds the channel any more.</p>
+<pre data-n="9"></pre>
+<h2 id="procs">Tasks on several cores: <code>AYIZE_PROCS</code></h2>
+<p>By default one task runs at a time, and the order is always the same. With <code>AYIZE_PROCS=4</code>, up to four <code>spawn</code> tasks run at the same time, each on one core, without changing the program:</p>
+<pre data-n="10"></pre>
+<pre data-n="11"></pre>
+<ul>
+<li><strong>It pays off</strong> when the tasks do computation. A four-stage pipeline is about three times faster on four cores.</li>
+<li><strong>It does not pay off</strong> when they only exchange messages: they take the same time and use about twice the CPU, because each message wakes another core.</li>
+<li><strong>What changes:</strong> the order between tasks is no longer reproducible. When several send to the same channel, or several write with <code>print</code>, the order may vary from run to run. Tasks still share no memory, so there are no data races. A deadlock still gives <code>E0576</code>.</li>
+<li><strong>In tests</strong>, <code>ayize test --procs 4</code> shows the ones that depend on the order.</li>
+</ul>
+<p>The value goes from 1 to 1024 and works with both values of <code>AYIZE_SCHED</code>. The debugger always uses 1, so that stopping at a breakpoint stops the whole program.</p>
+<h2 id="spawn-go">Isolated threads: <code>spawn go</code></h2>
+<p>For <strong>real parallelism</strong> (several cores at the same time, in the style of Go), use <code>spawn go f()</code>: it runs <code>f</code> on a real OS thread (M:N), isolated by snapshot, and returns a <code>Task</code> with <code>.wait()</code> and <code>.done()</code>. This <code>wait</code> returns the value without the <code>Ok</code>, and propagates the error. Communication goes through <code>queue</code> (which accepts the same operators as a channel):</p>
+<pre data-n="12"></pre>
+<p class="note"><code>chan</code> is cooperative and, by default, deterministic (one task at a time, reproducible); the <code>queue</code> of <code>spawn go</code> is real M:N parallelism. Only data (not closures or structs) crosses a channel; anything else is error E0571. A <code>spawn go</code> task runs on a copy of the values it uses: a <code>chan</code>, a <code>Task</code> or a <code>struct</code> does not cross into it, and error <code>E0531</code> says which one (e.g. <code>go: the task uses &#96;c&#96;, which is a channel</code>) and points at the alternative: <code>queue</code> to communicate, <code>t.wait()</code> to pass on the result of another task.</p>
+</section>
+
+<section class="page" id="modules" data-src="991202a4c2447f37">
+<p class="eyebrow">Language</p>
+<h1>Modules and privacy</h1>
+<p class="lead">Each module owns its types, and whatever starts with <code>_</code> does not leave it.</p>
+<p class="see"><a href="#f-modelar">The concept behind it</a></p>
+<p>A module serves two purposes. The first is to give a <strong>namespace</strong>: <code>csv.parse</code> and <code>json.parse</code> live side by side because each one says where it comes from. That is why an <code>import</code> brings in the module and not the loose names inside it. Whoever reads a call knows where to look for it.</p>
+<p>The second is to <strong>hide</strong>. What a module shows is a promise to those who use it; what it hides can be rewritten tomorrow. Show as little as possible.</p>
+<p>A type declared in an imported module has a <strong>qualified</strong> identity (<code>lib.P</code>), and its methods are resolved in the module that defines it: a <code>struct P</code> of the same name in your program does not replace it. Names that start with <code>_</code> are <strong>private</strong> to the module: using them from outside gives <code>E0557</code>.</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+</section>
+<section class="page" id="fundamentos" data-src="75208e6b21bd3690">
+<p class="eyebrow">Fundamentals</p>
+<h1>The concepts before the code</h1>
+<p class="lead">What lies behind a programming language, and why Ayize is the way it is. To be read calmly, without having to write anything.</p>
+<p>Knowing the syntax tells you how to write a list. It does not tell you why a change made in one function showed up in another, nor why the program became slow when the data grew. For that you need a mental model: a simple and correct picture of what goes on inside.</p>
+<p>Each page starts from a problem that exists in any language. It explains the concept, shows how Python, Go and Rust answered it, and only then presents Ayize's choice and its price.</p>
+<h2 id="fundamentos-percurso">The path</h2>
+<ol class="path"><li><a href="#f-maquina"><b>What a program is</b>Before writing code, it is worth knowing what code is: a description that a very simple machine can follow.</a></li><li><a href="#f-execucao"><b>From text to result</b>An <code>.az</code> file is just text. Between that text and the result there are several stages, and each one catches a different kind of error.</a></li><li><a href="#f-dados"><b>How data is represented</b>Memory only stores small numbers. Large numbers, decimals and texts are conventions on how to read them, and each convention has limits.</a></li><li><a href="#f-valores"><b>Values, names and sharing</b>What does <code>let b = a</code> mean? The answer explains a large share of the defects that are hard to find, and it changes from language to language.</a></li><li><a href="#f-tipos"><b>What a type is</b>A type is a promise about a value: what it can be and what can be done with it.</a></li><li><a href="#f-funcoes"><b>Functions, scope and the stack</b>A function is the unit of thought of a program. Understanding how it is called explains scope, recursion and closures.</a></li><li><a href="#f-modelar"><b>Modelling with types</b>Before writing what a program does, you decide which things exist in it. Good types make meaningless states impossible to write.</a></li><li><a href="#f-coleccoes"><b>Collections and cost</b>A list, a map and a set store the same kind of things. What sets them apart is what each one does quickly.</a></li><li><a href="#f-erros"><b>What to do when something fails</b>Every program fails. The difference is in knowing which failures are expected, who handles them and who sees them.</a></li><li><a href="#f-memoria"><b>Memory: who asks for it, who returns it</b>Each value takes up memory, and someone has to return it when it is no longer needed. Deciding who is one of the choices that shape a language the most.</a></li><li><a href="#f-tarefas"><b>Several things at once</b>A server handles many clients; a data program uses every core. They are similar problems with different solutions, and with one trap in common.</a></li><li><a href="#f-aprender"><b>How a model learns</b>A model does not follow rules written by someone: it adjusts numbers until it makes few errors. The basic mathematics fits on one page.</a></li><li><a href="#f-decisoes"><b>Why it is this way</b>The questions people ask most about the design of the language, with what was gained and what was lost in each choice.</a></li></ol>
+<p>The order helps, but it is not required: each page can be read on its own.</p>
+<h2 id="fundamentos-ler">How to read it</h2>
+<ul>
+<li><strong>If you are starting out</strong>, read the first two pages and go on to the <a href="#aprender">course</a>. Each lesson points at the fundamental that explains it.</li>
+<li><strong>If you already program</strong>, start with <a href="#f-valores">Values, names and sharing</a> and <a href="#f-tarefas">Several things at once</a>: they are the ones that change most from language to language.</li>
+<li><strong>If you came to evaluate the language</strong>, go straight to <a href="#f-decisoes">Why it is this way</a>.</li>
+</ul>
+<p>The <strong>Decision</strong> boxes say what was chosen, what was rejected and what was lost, with a link to the record where it was discussed (the records are in Portuguese). The diagrams simplify. When you need the exact rule, use the <a href="#semantica">reference</a>.</p>
+<h2 id="fundamentos-lugar">The place of each part of the documentation</h2>
+<table>
+<tr><th>Part</th><th>Answers</th></tr>
+<tr><td>Fundamentals</td><td>why does this exist and how does it work?</td></tr>
+<tr><td><a href="#aprender">Learn</a></td><td>how do I start?</td></tr>
+<tr><td><a href="#r-ficheiros">How-to</a></td><td>how do I do this task?</td></tr>
+<tr><td><a href="#vars">Guide</a></td><td>what does this part of the language do, edge cases included?</td></tr>
+<tr><td><a href="#stdlib">Library</a></td><td>which function should I call?</td></tr>
+<tr><td><a href="#gramatica">Reference</a></td><td>what is the exact rule?</td></tr>
+</table>
+<h2 id="fundamentos-fontes">Going deeper</h2>
+<p>These pages are an introduction. The following texts cover the same topics in more depth.</p>
+<ul>
+<li><strong>Other languages, explained by those who made them:</strong> Python's <a href="https://docs.python.org/3/reference/datamodel.html">data model</a> and <a href="https://docs.python.org/3/faq/design.html">design decisions</a>; Go's <a href="https://go.dev/doc/faq">frequently asked questions</a>, <a href="https://go.dev/ref/mem">memory model</a> and <a href="https://go.dev/doc/gc-guide">garbage collector guide</a>; the chapter on <a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html">ownership</a> and the chapter on <a href="https://doc.rust-lang.org/book/ch16-00-concurrency.html">concurrency</a> in the Rust book.</li>
+<li><strong>Papers:</strong> C. A. R. Hoare, <em>Communicating Sequential Processes</em> (1978); D. Parnas, <em>On the Criteria To Be Used in Decomposing Systems into Modules</em> (1972); D. Goldberg, <em>What Every Computer Scientist Should Know About Floating-Point Arithmetic</em> (1991); D. Bacon and V. Rajan, <em>Concurrent Cycle Collection in Reference Counted Systems</em> (2001); J. Siek and W. Taha, <em>Gradual Typing for Functional Languages</em> (2006); A. Vaswani and others, <em>Attention Is All You Need</em> (2017).</li>
+<li><strong>Ayize itself</strong> (documents in Portuguese): the <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/README.md">decision records</a>, the <a href="#aeps">AEPs</a> and the <a href="https://github.com/angolardevops/ayize/blob/main/docs/ARCHITECTURE.md">architecture document</a>.</li>
+</ul>
+</section>
+<section class="page" id="f-maquina" data-src="9bd5afe6948d2dc6">
+<p class="eyebrow">Fundamentals · 1</p>
+<h1>What a program is</h1>
+<p class="lead">Before writing code, it is worth knowing what code is: a description that a very simple machine can follow.</p>
+<h2 id="f-maquina-maquina">A machine that can do very little</h2>
+<p>A computer has, in essence, two parts. The <strong>memory</strong> is a huge row of numbered boxes, and each box holds a small number. The <strong>processor</strong> reads numbers from memory, does simple operations with them and stores them again. Adding, comparing, copying and jumping to another instruction is almost all it can do.</p>
+<p>Its strength is not intelligence but speed: it does billions of these operations per second. Everything you see on a screen, from a text to a model that answers questions, is a composition of those operations.</p>
+<p>A <strong>program</strong> is the list of operations to do. An <strong>algorithm</strong> is the idea behind it: a method with clear steps, which ends and which solves a problem. The same algorithm can be written in many languages, just as the same recipe can be written in many languages.</p>
+<h2 id="f-maquina-linguagem">Why programming languages exist</h2>
+<p>The first machines were programmed with the numbers of the instructions themselves. It works, but the reader does not see the intention: they see <code>184, 1, 0</code> and not "add the price to the total".</p>
+<p>A programming language serves two readers. The computer needs a description without ambiguity. People need to understand what was meant, months later. Almost every design decision in a language is a balance between these two readers and the machine's time.</p>
+<p>The main tool is <strong>abstraction</strong>: giving a name to something complicated and, from then on, using only the name. When you write <code>list.sort()</code>, you do not think about comparisons or positions in memory. A good abstraction lets you forget the inside. A bad one makes you learn it anyway.</p>
+<h2 id="f-maquina-sintaxe">Syntax and meaning</h2>
+<p>A language has two layers that should not be confused:</p>
+<ul>
+<li>the <strong>syntax</strong> says which texts are valid programs. <code>let x = </code> is not one, because the value is missing;</li>
+<li>the <strong>semantics</strong> says what a valid program does when it runs.</li>
+</ul>
+<p>A text can be well written and mean nothing useful. "The stone drank the afternoon" is correct English. <code>1 + "one"</code> is syntactically correct Ayize, but no addition gives it a meaning, and the language refuses it.</p>
+<p>In this documentation, the exact syntax is in the <a href="#gramatica">grammar</a> and the exact meaning in <a href="#semantica">evaluation and values</a>.</p>
+<h2 id="f-maquina-expressoes">Expressions and statements</h2>
+<p>There are two kinds of sentence in a program:</p>
+<ul>
+<li>an <strong>expression</strong> computes a value: <code>2 + 3</code>, <code>price * quantity</code>, <code>name.len()</code>;</li>
+<li>a <strong>statement</strong> does something: stores a value under a name, repeats a block, leaves a function.</li>
+</ul>
+<p>Expressions fit inside one another, because the result of one can be the input of the next. That is why, in Ayize, <code>if</code> and <code>match</code> are expressions too: choosing between two values is computing a value.</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>In other languages you write an empty variable and fill it in on each branch. There, it is possible to forget one of the branches. Here, the variable is born with the right value.</p>
+<h2 id="f-maquina-estado">State: the hard part</h2>
+<p>The <strong>state</strong> of a program is the content of all its variables at a given moment. A program with ten variables that change at any time has an immense number of possible situations, and a defect can hide in any of them.</p>
+<p>Much of what you will read in these fundamentals answers the same question: how do we reduce the number of situations we have to think about? Names that do not change, functions that depend only on what they receive, types that exclude meaningless values and tasks that share no memory are different answers to that question.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>Is this an error of syntax or of meaning?</p>
+<p><code>let total = "10" * 2</code></p>
+<details><summary>See the answer</summary>
+<p>The syntax is right: there is a name, an <code>=</code> and a multiplication of two values. The problem is one of meaning, because you do not multiply a text by a number. You have to convert it first, with <code>"10".to_int()</code>.</p>
+</details>
+</div>
+<h2 id="f-maquina-resumo">In short</h2>
+<ul class="recap"><li>a program describes simple operations that the machine does very quickly</li><li>a language speaks to the machine and to those who read it</li><li>syntax says what can be written; semantics, what it does</li><li>the less state changes, the easier a program is to understand</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#a-valores">Practise: values and variables</a> · <a href="#gramatica">Grammar</a> · <a href="#semantica">Evaluation and values</a></p>
+</section>
+
+<section class="page" id="f-execucao" data-src="7d8e2944435a5096">
+<p class="eyebrow">Fundamentals · 2</p>
+<h1>From text to result</h1>
+<p class="lead">An <code>.az</code> file is just text. Between that text and the result there are several stages, and each one catches a different kind of error.</p>
+<h2 id="f-execucao-etapas">The stages</h2>
+<p>When you run <code>ayize run</code>, the file goes through these stages, in this order:</p>
+<pre data-file="diagram" data-n="1"><code class="text">text  →  tokens  →  tree    →  checks           →  bytecode  →  result
+         lexer      syntax     names and types     compile      execute</code></pre>
+<ul>
+<li><strong>Lexical analysis.</strong> Joins letters into words. <code>let x = 42</code> becomes four pieces, the <strong>tokens</strong>: the word <code>let</code>, the name <code>x</code>, the symbol <code>=</code> and the number <code>42</code>.</li>
+<li><strong>Syntax analysis.</strong> Joins the tokens into a <strong>tree</strong>, following the grammar. In <code>1 + 2 * 3</code>, it is the tree that says the multiplication is inside the addition, and not the other way round.</li>
+<li><strong>Checks.</strong> Walks the tree looking for problems that can be seen without running anything: names that do not exist, modules imported and not used, types known not to match.</li>
+<li><strong>Compilation to bytecode.</strong> Translates each function, the first time it is called, into a list of simple instructions.</li>
+<li><strong>Execution.</strong> A <strong>virtual machine</strong> goes through those instructions and does what they say.</li>
+</ul>
+<h2 id="f-execucao-antes">Errors before and errors during</h2>
+<p>An error found by the checks stops the whole program from running. That is why <code>started</code> does not appear here:</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>The name <code>totl</code> does not exist, and that can be seen without running. The size of a list, however, generally depends on the data, and is only known when you get there:</p>
+<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p>The difference has a name. What is decided by looking at the text is <strong>static</strong>; what is decided with the program running is <strong>dynamic</strong>. A static error is cheaper: it appears on your computer, every time, and not once a month on someone else's.</p>
+<p>So why not check everything beforehand? Because it is not possible. It has been proved that no program can predict, for all other programs, everything they will do: this is Turing's result on the <strong>halting problem</strong>. A language chooses how far checking goes and pays for that choice. If it is too demanding, it refuses programs that would work. If it is too lenient, it lets defects through.</p>
+<h2 id="f-execucao-interpretar">Interpreting or compiling</h2>
+<p>There are two ways of executing a program:</p>
+<table>
+<tr><th></th><th>Compiling for the machine</th><th>Interpreting</th></tr>
+<tr><td>How</td><td>translates everything, beforehand, into processor instructions</td><td>another program reads yours and executes it</td></tr>
+<tr><td>Advantage</td><td>runs faster</td><td>starts at once, and is the same on every machine</td></tr>
+<tr><td>Price</td><td>you have to wait for the translation, one per kind of machine</td><td>each operation costs more</td></tr>
+<tr><td>Examples</td><td>Rust, Go</td><td>Python</td></tr>
+</table>
+<p>The border is not rigid. Python and Ayize first translate to <strong>bytecode</strong>: instructions for an imaginary machine, simpler than the text and more portable than processor code. And a compiler can work <em>during</em> execution, only on the parts that are worth it. That is called a <strong>JIT</strong>. Compiling before distributing is called <strong>AOT</strong>.</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>What Ayize chose</p>
+<p>Ayize has a single meaning and several ways of executing it. The interpreter is the reference: it is what you use with <code>ayize run</code>, and it lets you experiment quickly. <code>ayize run --jit</code> and <code>ayize build --native</code> compile to machine code and have to give the same result as it does.</p>
+<p>The alternative was to have only a compiler, like Go and Rust. That would lose the <a href="#repl">REPL</a> and the immediate start. The price of this choice is keeping two paths equal, and the compiler does not accept the whole language yet. Heavy calculations, such as multiplying matrices, do not pay the cost of the interpreter: they are already compiled inside the binary.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-007-backend-do-compilador.md">LE-007</a> <a href="https://github.com/angolardevops/ayize/blob/main/docs/adr/0002-modelo-de-execucao.md">ADR-0002</a>.</p>
+</div>
+<h2 id="f-execucao-runtime">What runs beside your program</h2>
+<p>The <strong>runtime</strong> is the language's own code that accompanies your program while it runs. In Ayize, it takes care of memory, tasks, channels and error messages. Go has a runtime too; Rust has almost none, because it settles those questions at compile time or leaves them to libraries. Ayize's runtime comes inside the binary itself, so there is nothing to install separately.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>At which stage is each error caught?</p>
+<p>(a) <code>let x = = 3</code>   (b) using a name that does not exist   (c) reading a file that was deleted</p>
+<details><summary>See the answer</summary>
+<p>(a) In syntax analysis: there is no rule with two <code>=</code> in a row. (b) In the checks: reading the program is enough. (c) During execution: only at that moment is it known whether the file is there.</p>
+</details>
+</div>
+<h2 id="f-execucao-resumo">In short</h2>
+<ul class="recap"><li>text becomes tokens, a tree and bytecode, and only then runs</li><li>static errors stop the program from starting; dynamic errors appear when you get there</li><li>no check can predict everything</li><li>interpreter and compiler have to give the same result</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#first">Practise: the first program</a> · <a href="#cli">Command line</a> · <a href="#error-codes">Error codes</a></p>
+</section>
+
+<section class="page" id="f-dados" data-src="fcdf8eceb0cf864f">
+<p class="eyebrow">Fundamentals · 3</p>
+<h1>How data is represented</h1>
+<p class="lead">Memory only stores small numbers. Large numbers, decimals and texts are conventions on how to read them, and each convention has limits.</p>
+<h2 id="f-dados-bits">Bits and bytes</h2>
+<p>The smallest unit is the <strong>bit</strong>, which is 0 or 1. Eight bits form a <strong>byte</strong>, with 256 possible combinations. The same byte can be the number 65, the letter <code>A</code> or a piece of a photograph. Nothing in memory says which: the program is what knows, through the <strong>type</strong>.</p>
+<h2 id="f-dados-inteiros">Integers have a limit</h2>
+<p>A fixed number of bits only fits a fixed number of values. Ayize's <code>int</code> uses 64 bits, which goes from about −9.2 to 9.2 quintillion (<code>9223372036854775807</code> is the largest). It is enough for almost everything, but it is not infinite. What should happen when an addition goes past that limit?</p>
+<table>
+<tr><th>Answer</th><th>Who</th><th>Consequence</th></tr>
+<tr><td>Wrap around and carry on from the negative side</td><td>Go; Rust, by default, in release mode</td><td>fast, but the result is wrong and nobody is told</td></tr>
+<tr><td>Use more memory and grow</td><td>Python</td><td>always right, but each calculation costs more</td></tr>
+<tr><td>Stop with an error</td><td>Ayize; Rust in debug mode</td><td>always right or always visible</td></tr>
+</table>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why Ayize stops</p>
+<p>A wrong number that carries on is the worst possible outcome: it contaminates the calculations that follow and shows up far from the cause. The rule of the language is that a wrong answer is worse than no answer. The price is checking every addition, and having no unlimited integers.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-013-seguranca.md">LE-013</a>.</p>
+</div>
+<h2 id="f-dados-decimais">Decimals are approximations</h2>
+<p>Between 0 and 1 there are infinitely many numbers, and 64 bits can only tell some of them apart. A <code>float</code> stores a number in <strong>floating point</strong>, like scientific notation: a few digits and a power, in this case of 2. It is the <strong>IEEE 754</strong> standard, the same one used by Python, Go, Rust and the processor.</p>
+<p>Just as 1/3 does not fit in a finite number of decimal places, 0.1 does not fit in a finite number of <em>binary</em> places. The nearest value is stored:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>The last line is right because 0.5 and 0.25 are powers of 2 and fit exactly. This is not a defect of Ayize, and it has three practical consequences:</p>
+<ul>
+<li>do not compare decimals with <code>==</code>; check whether the difference is small;</li>
+<li>store money in integers, counting the smallest unit;</li>
+<li>errors build up: adding many small values can give a different result depending on the order.</li>
+</ul>
+<p>The standard also provides for infinity (<code>1.0 / 0.0</code>) and <strong>NaN</strong>, the result of a meaningless calculation. NaN is the only value that is not equal to itself.</p>
+<h2 id="f-dados-texto">Text is more than letters</h2>
+<p>To store text, each letter has to be given a number. <strong>Unicode</strong> is that table, for almost every writing system in the world. <strong>UTF-8</strong> is the way of writing those numbers in bytes: letters without accents take one byte, <code>é</code> takes two and an emoji takes four.</p>
+<p>So "how long is this text?" has more than one answer:</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>Go answers in bytes, because that is what is in memory. Python and Ayize answer in Unicode characters, which is what you usually want. Even so, a Unicode character is not always what you see as one letter: <code>é</code> can be one character, or an <code>e</code> followed by an accent. The two look the same on screen and differ when compared.</p>
+<p>When the data is not text, such as an image or a network message, use <a href="#bytes"><code>bytes</code></a>. They are two separate types on purpose: not every sequence of bytes is a valid text, and mixing them only hides the problem.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>Why does this sum not give 1?</p>
+<p>Adding <code>0.1</code> ten times gives <code>0.9999999999999999</code>.</p>
+<details><summary>See the answer</summary>
+<p>Each stored <code>0.1</code> is an approximation, with a tiny error. When you add it ten times, the errors add up too and become visible in the last place.</p>
+</details>
+</div>
+<h2 id="f-dados-resumo">In short</h2>
+<ul class="recap"><li>bits do not say what they represent; the type does</li><li>an integer that does not fit is an error, never a wrong number</li><li>a decimal is almost always an approximation</li><li>text, characters and bytes are three different measures</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#types">Types</a> · <a href="#strings">Strings</a> · <a href="#bytes">bytes</a> · <a href="#math">math</a></p>
+</section>
+
+<section class="page" id="f-valores" data-src="5dbf7c04c0214d1e">
+<p class="eyebrow">Fundamentals · 4</p>
+<h1>Values, names and sharing</h1>
+<p class="lead">What does <code>let b = a</code> mean? The answer explains a large share of the defects that are hard to find, and it changes from language to language.</p>
+<h2 id="f-valores-nomes">A name is not a box</h2>
+<p>A variable is usually explained as a box with a value inside. For numbers, the image works. For lists, it misleads.</p>
+<p>A better image is a <strong>label</strong>. The value exists somewhere in memory, and the name is a label attached to it. A value can have several labels:</p>
+<pre data-file="diagram" data-n="1"><code class="text">let a = [1, 2]          a ──┐
+let b = a                   ├──►  [1, 2]
+                        b ──┘</code></pre>
+<p><code>let b = a</code> did not make a second list. It attached a second label to the same one. If the list changes, the change is seen through both names:</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>This is called <strong>sharing</strong>, or <em>aliasing</em>.</p>
+<h2 id="f-valores-duas">Changing the value or changing the name</h2>
+<p>They are two different actions, and confusing them is very common:</p>
+<ul>
+<li><strong>changing the value</strong>: <code>b.push(3)</code> alters the list. All its names see the change;</li>
+<li><strong>changing the name</strong>: <code>b = [9]</code> takes the label <code>b</code> off and attaches it to another list. The other names do not notice.</li>
+</ul>
+<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p>This is also why <code>let</code> and <code>let mut</code> are about the name, and not the value. <code>let xs = []</code> prevents <code>xs = other</code>, but it does not prevent <code>xs.push(1)</code>. If <code>let</code> froze the whole list, no list could be built little by little.</p>
+<h2 id="f-valores-funcoes">What a function receives</h2>
+<p>Calling a function attaches the parameter names to the values you passed. The rules are the same as for <code>let</code>: the function can alter your list, but it cannot attach your name to something else.</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
+<h2 id="f-valores-imutaveis">When sharing does not matter</h2>
+<p>Numbers, booleans, texts and tuples do not change once created. They are <strong>immutable</strong>. If two names share a text, there is no way to notice, because nobody can alter it. "Changing" a text always means making another one.</p>
+<p>Sharing only brings surprises when it is combined with change. Take one of the two away and the problem disappears. Languages choose different paths:</p>
+<table>
+<tr><th>Language</th><th>Rule</th></tr>
+<tr><td>Python</td><td>free sharing and change; the writer has to be careful</td></tr>
+<tr><td>Go</td><td>copying for arrays and structs; sharing for maps, slices and pointers</td></tr>
+<tr><td>Rust</td><td>many readers <em>or</em> a single writer, checked by the compiler</td></tr>
+<tr><td>Ayize</td><td>sharing inside a task; copying between tasks</td></tr>
+</table>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why there is no owner, as in Rust</p>
+<p>Rust gives each value an owner and proves, at compile time, that nobody alters what someone else is reading. It is the strongest guarantee of the four. For that, it needs to know every type and how long each value lives, which does not fit a language where types are optional and which has a REPL.</p>
+<p>Ayize keeps the guarantee where it is needed most: between tasks, where an error of this kind is almost impossible to reproduce. Inside a task, sharing is possible and the responsibility is yours. It is a real price.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-004-ownership-e-referencias.md">LE-004</a>.</p>
+</div>
+<h2 id="f-valores-igualdade">Equal or the same</h2>
+<p>Two lists can have the same content and be different lists. <code>==</code> compares the content:</p>
+<pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<p><code>a</code> and <code>b</code> were equal, but they were not the same point: changing <code>c</code>, which is another name for <code>a</code>, did not touch <code>b</code>.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>What does this program show?</p>
+<p><code>let row = [0, 0]</code>, <code>let grid = [row, row]</code>, <code>grid[0][0] = 5</code>, <code>print(grid)</code></p>
+<details><summary>See the answer</summary>
+<p><code>[[5, 0], [5, 0]]</code>. The grid has two labels for the same row. To have independent rows, create them one at a time: <code>[[0, 0] for _i in 0..2]</code>.</p>
+</details>
+</div>
+<h2 id="f-valores-resumo">In short</h2>
+<ul class="recap"><li>a name is a label attached to a value</li><li>altering a value is seen through all its names; changing a name only affects that name</li><li>immutable values can be shared without risk</li><li><code>==</code> compares the content</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#a-listas">Practise: lists</a> · <a href="#vars">Variables</a> · <a href="#semantica-valor-ou-partilha">Exact rule</a></p>
+</section>
+
+<section class="page" id="f-tipos" data-src="9d50d1f1e6b9651a">
+<p class="eyebrow">Fundamentals · 5</p>
+<h1>What a type is</h1>
+<p class="lead">A type is a promise about a value: what it can be and what can be done with it.</p>
+<h2 id="f-tipos-promessa">Sets and operations</h2>
+<p>You can think of a type as a <strong>set of values</strong> with a <strong>set of operations</strong>. <code>bool</code> has two values and operations such as <code>&amp;&amp;</code>. <code>int</code> has 2⁶⁴ values and operations such as <code>+</code>. Saying that <code>n</code> is an <code>int</code> means saying that it will never be <code>"three"</code>, and that <code>n * 2</code> makes sense.</p>
+<p>Types serve three purposes at once:</p>
+<ul>
+<li><strong>excluding errors</strong>: a calculation between a number and a text is refused;</li>
+<li><strong>documenting</strong>: <code>fn area(side: float) -&gt; float</code> says more than the name, and does not go out of date, because it is checked;</li>
+<li><strong>helping the machine</strong>: whoever knows the type can choose a better representation and generate faster code.</li>
+</ul>
+<h2 id="f-tipos-quando">When it is checked</h2>
+<table>
+<tr><th></th><th>Static</th><th>Dynamic</th></tr>
+<tr><td>When</td><td>before running</td><td>at the time of each operation</td></tr>
+<tr><td>What has the type</td><td>the name</td><td>the value</td></tr>
+<tr><td>Advantage</td><td>catches the error even on the path you never tested</td><td>quick to write, without annotations</td></tr>
+<tr><td>Price</td><td>you have to convince the checker</td><td>the error only appears when you go through it</td></tr>
+<tr><td>Examples</td><td>Go, Rust</td><td>Python, when running</td></tr>
+</table>
+<p>This question is different from another one it is often confused with: whether the language converts values <strong>behind your back</strong>. In JavaScript, <code>1 + "1"</code> gives <code>"11"</code>. Python is dynamic and refuses that addition. So does Ayize:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>The only automatic conversion in Ayize is from <code>int</code> to <code>float</code> in a calculation that mixes the two. For the same reason, the condition of an <code>if</code> has to be a boolean. In <code>if name { … }</code>, the reader does not know whether the question is "does it exist?" or "is it empty?".</p>
+<h2 id="f-tipos-gradual">Gradual typing</h2>
+<p>Ayize does not force you to pick a side. A program without annotations is dynamic. Each annotation you write creates a checked zone, and the two parts live together in the same file. It is called <strong>gradual typing</strong>, an idea formalised by Jeremy Siek and Walid Taha in 2006.</p>
+<p>When the type of the argument is known, the error appears before running:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>When it is not known, the promise is checked at the border, at the moment of the call:</p>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>The two messages are different: the first comes from the checks, the second from execution. But in neither case did the text get into the function. An annotation is never decoration.</p>
+<p>Those who do not write types are not left without help. <strong>Inference</strong> works some of them out: in <code>let n = 3</code>, <code>n</code> is an <code>int</code>, because <code>3</code> is one.</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why gradual</p>
+<p>Forcing everything to be annotated kills experimentation, which is half the work with data and models. Checking nothing leaves the errors for the end of a training run that took hours. The gradual model lets you start loose and tighten what became important.</p>
+<p>The price: a variable without an annotation may carry an unexpected value, and the checker only speaks about what it can prove. A program without warnings is not a proven program.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-002-sistema-de-tipos.md">LE-002</a>.</p>
+</div>
+<h2 id="f-tipos-genericos">Writing once for several types</h2>
+<p>A function that returns the first element of a list does not care what type the element is. It only wants to say that what comes out has the same type as what was inside. <strong>Generics</strong> say this with a name for the missing type:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>Rust generates one version of the function for each type used, which gives fast code and larger binaries. Ayize checks the <code>T</code> where it knows it and then forgets it: a single function runs. This is called type <strong>erasure</strong>.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>Is a program without type errors correct?</p>
+<p><code>fn area(a: int, b: int) -&gt; int { return a + b }</code></p>
+<details><summary>See the answer</summary>
+<p>No. The types match and the calculation is wrong: an area is a multiplication. Types exclude one class of errors, not all of them. For the rest, there are <a href="#testing">tests</a>.</p>
+</details>
+</div>
+<h2 id="f-tipos-resumo">In short</h2>
+<ul class="recap"><li>a type is a set of values with its operations</li><li>checking early catches more; checking late asks for less</li><li>in Ayize, every annotation is checked, before running or at the call</li><li>right types do not prove that the program is right</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#types">Types</a> · <a href="#typing">Gradual typing</a> · <a href="#generics">Generics</a> · <a href="#testing">Testing</a></p>
+</section>
+
+<section class="page" id="f-funcoes" data-src="aca3bbbc16d76833">
+<p class="eyebrow">Fundamentals · 6</p>
+<h1>Functions, scope and the stack</h1>
+<p class="lead">A function is the unit of thought of a program. Understanding how it is called explains scope, recursion and closures.</p>
+<h2 id="f-funcoes-ideia">Naming a calculation</h2>
+<p>A function brings together three things: a <strong>name</strong>, to talk about it; <strong>parameters</strong>, what varies from one time to the next; and a <strong>body</strong>, what stays the same. The caller only needs the name and the parameters. That separation lets you rewrite the body without touching those who use it.</p>
+<p>In mathematics, a function always gives the same result for the same input. In a program, it can also read a file, show a text or alter a list. These are called <strong>effects</strong>. A function without effects is <strong>pure</strong>, and has three advantages: it can be tested in one line, it can run in parallel, and it can be understood without reading the rest of the program.</p>
+<p>A useful program without effects is not possible. What is possible is to gather them at the edges and leave the calculations in pure functions in the middle.</p>
+<h2 id="f-funcoes-ambito">Scope: where a name exists</h2>
+<p>The <strong>scope</strong> of a name is the area of the program where it can be used. In Ayize it goes from the declaration to the end of the block, and it can be read in the text itself, without running the program. It is called <strong>lexical scope</strong>.</p>
+<p>There is one consequence that surprises people coming from other languages. A named function does not see the loose variables of the file:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>What a function uses has to come in through its parameters. It means one more word to write, and in return the first line of the function says everything it depends on.</p>
+<h2 id="f-funcoes-pilha">The call stack</h2>
+<p>When a function calls another, the computer has to remember where it was. It stores that in a <strong>stack</strong>, like plates: the last call to go in is the first to come out. Each call has its own space, with its own variables.</p>
+<pre data-file="diagram" data-n="3"><code class="text">square(3)              ← running now
+main                   ← waiting for the result</code></pre>
+<p>That stack is what you see in an error message, in the <strong>traceback</strong>: the list of functions that were waiting when something failed.</p>
+<p>A function can call itself. This is <strong>recursion</strong>, the natural way to handle things that contain smaller versions of themselves, such as folders inside folders. It always needs a case that does not call itself. Without one, the stack grows until space runs out, and Ayize stops at 10,000 calls:</p>
+<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<h2 id="f-funcoes-closures">Functions as values</h2>
+<p>In Ayize, a function is a value like any other: it can be stored, passed and returned. This is what lets you write <code>xs.map(double)</code>: <code>map</code> knows how to walk through the list, and you say what to do with each element.</p>
+<p>A function created inside another can use the variables around it, even after the outer function has ended. It carries the link to those variables with it. It is called a <strong>closure</strong>:</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
+<p>Each call to <code>counter</code> creates a new <code>n</code>. That is why <code>a</code> is already at 2 and <code>b</code> is still at 1. A closure and an object with one field are two ways of saying the same thing: data with an action attached.</p>
+<h2 id="f-funcoes-ordem">Order matters</h2>
+<p>When there are effects, the order in which things are evaluated becomes visible. Ayize fixes it: arguments are evaluated from left to right, once each. <code>&amp;&amp;</code> and <code>||</code> only evaluate the right side if needed, and that is what makes a condition such as <code>xs.len() &gt; 0 &amp;&amp; xs[0] == 1</code> safe.</p>
+<p>In C, the order of the arguments is up to the compiler, and the same program can give different results on two machines.</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why <code>|&gt;</code></p>
+<p>Nested functions are read from the inside out: <code>save(clean(load(x)))</code> starts at the end. With <code>x |&gt; load |&gt; clean |&gt; save</code>, the reading order is the execution order. It is just another way of writing the same call: it adds no new concept.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Think first</span>Is this function pure?</p>
+<p>A function that receives a list, adds an element to it with <code>push</code> and returns it.</p>
+<details><summary>See the answer</summary>
+<p>No. It returns a value, but it also alters the caller's list. A pure version would make a new list and leave the original as it was.</p>
+</details>
+</div>
+<h2 id="f-funcoes-resumo">In short</h2>
+<ul class="recap"><li>the caller only needs the name and the parameters</li><li>a name exists in the block where it was declared, and that can be read in the text</li><li>each call has its own variables, on a stack</li><li>a closure carries the variables around it</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#a-funcoes">Practise: functions</a> · <a href="#fn">Functions and closures</a> · <a href="#semantica-ordem-de-avaliacao">Order of evaluation</a></p>
+</section>
+
+<section class="page" id="f-modelar" data-src="14a8de310baea4f2">
+<p class="eyebrow">Fundamentals · 7</p>
+<h1>Modelling with types</h1>
+<p class="lead">Before writing what a program does, you decide which things exist in it. Good types make meaningless states impossible to write.</p>
+<h2 id="f-modelar-e-ou">"And" and "or"</h2>
+<p>Almost everything you need to describe can be done with two combinations:</p>
+<ul>
+<li><strong>"and"</strong>: an account has an owner <em>and</em> a balance. All the fields exist at the same time. It is a <code>struct</code>;</li>
+<li><strong>"or"</strong>: a payment is in cash <em>or</em> by card <em>or</em> on credit. Only one of the forms exists at a time. It is an <code>enum</code>.</li>
+</ul>
+<p>In theory, they are called <strong>product types</strong> and <strong>sum types</strong>, because of the counting. A <code>struct</code> with two booleans has 2 × 2 = 4 possible values. An <code>enum</code> with a boolean in one variant and another in a second one has 2 + 2.</p>
+<p>The counting is useful. Imagine an order described with two loose fields, <code>paid: bool</code> and <code>payment_date: ?string</code>. There are four combinations, and two make no sense: paid without a date, and unpaid with a date. Someone will have to remember, in every function, that they should not happen. With an <code>enum</code>, they cannot be written:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>The date only exists inside <code>Paid</code>. There is no way to read it by mistake.</p>
+<h2 id="f-modelar-exaustivo">Handling every case</h2>
+<p><code>match</code> knows which variants exist, and warns when one is missing. The gain comes later: the day you add <code>Refunded</code>, the warning takes you to each place that needs a decision. With a chain of <code>if</code>, you would have to find them by hand.</p>
+<h2 id="f-modelar-nada">The problem of "nothing"</h2>
+<p>Tony Hoare invented the null reference in 1965 and, many years later, called it his "billion-dollar mistake". The problem is not that a value can be missing. It is that <em>any</em> value can be missing without the type saying so.</p>
+<p>In Ayize, a value that may be missing is written with <code>?</code> in the type, and <code>if let</code> only opens the door if it exists:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<h2 id="f-modelar-contratos">What a thing can do</h2>
+<p>Sometimes it does not matter what a thing <em>is</em>, only what it <em>can do</em>. Code that shows an area does not need to know whether it received a circle or a square. This idea, the same code serving several types, is called <strong>polymorphism</strong>.</p>
+<p>There are several ways to get it:</p>
+<table>
+<tr><th>Way</th><th>How a type joins</th><th>Where</th></tr>
+<tr><td>Inheritance</td><td>it declares itself a child of another type and receives what that one has</td><td>Python, Java</td></tr>
+<tr><td>Nominal contract</td><td>it declares that it fulfils a contract</td><td>Rust (<em>traits</em>)</td></tr>
+<tr><td>Structural contract</td><td>having the right methods is enough</td><td>Go, Ayize</td></tr>
+</table>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why there is no inheritance</p>
+<p>Inheritance joins two different things: sharing a behaviour and sharing an implementation. Whoever inherits is tied to the internal details of the parent, and a change in one breaks the other. A contract only promises the behaviour. To reuse code, you put one value inside another or write a function.</p>
+<p>The <code>impl Shape for Square</code> is optional: having the method is enough. But, if you write it, Ayize checks it before running. The price of a structural contract is that a type can fulfil it by accident, just by having a method with the same name.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-009-interfaces-e-traits.md">LE-009</a>.</p>
+</div>
+<h2 id="f-modelar-modulos">Hiding in order to change</h2>
+<p>A <strong>module</strong> groups code and decides what it shows. What stays hidden can change without breaking anyone; what is shown is a promise. David Parnas argued in 1972 that this is how a program should be divided: not by steps, but by the decisions that each part hides from the others.</p>
+<p>In Ayize, a name that starts with <code>_</code> does not leave the module. The less you show, the more freedom there is to improve.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span><code>struct</code> or <code>enum</code>?</p>
+<p>(a) An address with street, number and city.   (b) The result of a game: win, draw or loss.</p>
+<details><summary>See the answer</summary>
+<p>(a) <code>struct</code>: an address has all three things at the same time. (b) <code>enum</code>: only one of the three happens.</p>
+</details>
+</div>
+<h2 id="f-modelar-resumo">In short</h2>
+<ul class="recap"><li><code>struct</code> says "and"; <code>enum</code> says "or"</li><li>the best error is the one that cannot be written</li><li>a value that may be missing has to say so in its type</li><li>a contract promises behaviour, not implementation</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#a-structs">Practise: structs</a> · <a href="#a-enums">Practise: enums</a> · <a href="#modules">Modules</a></p>
+</section>
+
+<section class="page" id="f-coleccoes" data-src="1792ec34d6ab180b">
+<p class="eyebrow">Fundamentals · 8</p>
+<h1>Collections and cost</h1>
+<p class="lead">A list, a map and a set store the same kind of things. What sets them apart is what each one does quickly.</p>
+<h2 id="f-coleccoes-crescimento">Measuring by growth</h2>
+<p>How long does a search take? It depends on the machine, so an answer in seconds ages quickly. The useful question is another one: <strong>if the data doubles, what happens to the time?</strong></p>
+<p>It is answered with a notation of its own, where <code>n</code> is the amount of data:</p>
+<table>
+<tr><th>Notation</th><th>If <code>n</code> doubles</th><th>Example</th></tr>
+<tr><td>O(1)</td><td>stays the same</td><td>reading <code>xs[5]</code></td></tr>
+<tr><td>O(log n)</td><td>adds one step</td><td>searching a phone book, always opening it in the middle</td></tr>
+<tr><td>O(n)</td><td>doubles</td><td>searching an unordered list</td></tr>
+<tr><td>O(n log n)</td><td>a little more than doubles</td><td>sorting</td></tr>
+<tr><td>O(n²)</td><td>quadruples</td><td>comparing everything with everything</td></tr>
+</table>
+<p>With a hundred elements, none of this shows. With a million, an O(n²) method takes a trillion steps, and the program that was instant in the tests does not finish.</p>
+<h2 id="f-coleccoes-lista">The list: values in a row</h2>
+<p>A list stores its elements one after another in memory. To reach position 5, one sum is enough: start plus five. That is why reading by position is O(1).</p>
+<p>The price is in other operations. Knowing <em>whether</em> a value is there means looking at them one by one. Taking out or putting in elements at the start means pushing all the others along. Adding at the end is quick, because the list reserves extra space and only now and then needs to move to a larger place.</p>
+<h2 id="f-coleccoes-mapa">The map: going straight to the place</h2>
+<p>A map answers "what value does this key have?" without searching. The trick is a <strong>hash function</strong>: it turns the text of the key into a number, and that number says which drawer to look in. Two keys can end up in the same drawer, and then the ones in it are compared. With enough drawers, that is rare, and the <em>average</em> cost is O(1).</p>
+<p>A set uses the same idea, with the keys only.</p>
+<h2 id="f-coleccoes-escolher">Choosing by the question</h2>
+<table>
+<tr><th>Operation</th><th>List</th><th>Map</th><th>Set</th></tr>
+<tr><td>read by position</td><td>O(1)</td><td>—</td><td>—</td></tr>
+<tr><td>read by key</td><td>—</td><td>average O(1)</td><td>—</td></tr>
+<tr><td><code>x in …</code></td><td>O(n)</td><td>average O(1), on the keys</td><td>average O(1), for numbers and texts</td></tr>
+<tr><td>add at the end</td><td>average O(1)</td><td>average O(1)</td><td>average O(1)</td></tr>
+<tr><td>remove a key or a value</td><td>O(n)</td><td>O(n), to keep the order</td><td>O(n), to keep the order</td></tr>
+<tr><td>sort</td><td>O(n log n)</td><td>—</td><td>—</td></tr>
+</table>
+<p>This program removes duplicates. The version with a set asks one cheap question per element, instead of walking again through everything it has already seen:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>If you need to take from both ends, use a <a href="#deque"><code>deque</code></a>. If you always want the smallest, a <code>heap</code>, which takes it out in O(log n).</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why maps keep their order</p>
+<p>Go walks through maps in an order that varies on purpose, so that nobody depends on it. Ayize did the opposite: it keeps insertion order, like Python. The same program always shows the same output, which makes tests simple and training runs repeatable. The price is in the table: removing a key is O(n), because the gap has to be closed without changing the order.</p>
+</div>
+<h2 id="f-coleccoes-primeiro">First right, then fast</h2>
+<p>Measuring growth is not an invitation to optimise everything. Almost all the time of a program is spent in a small part of the code, and intuition often picks the wrong one. Write the clear version, measure with the <a href="#profile">profiler</a> and improve what it points at.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>What is the growth of this loop?</p>
+<p>For each customer in a list, look up their name with <code>in</code> in a second list of the same size.</p>
+<details><summary>See the answer</summary>
+<p>O(n²): there are <code>n</code> customers, and each search may walk through <code>n</code> names. If the second list is a set, it becomes O(n).</p>
+</details>
+</div>
+<h2 id="f-coleccoes-resumo">In short</h2>
+<ul class="recap"><li>what matters is how time grows with the data</li><li>lists are good by position; maps and sets, by key</li><li>a loop with a search inside is a loop inside another</li><li>measure before optimising</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#a-mapas">Practise: maps</a> · <a href="#collections">collections</a> · <a href="#deque">deque and heap</a> · <a href="#profile">Profiling</a></p>
+</section>
+
+<section class="page" id="f-erros" data-src="9757d309837a2fe2">
+<p class="eyebrow">Fundamentals · 9</p>
+<h1>What to do when something fails</h1>
+<p class="lead">Every program fails. The difference is in knowing which failures are expected, who handles them and who sees them.</p>
+<h2 id="f-erros-duas">Two very different failures</h2>
+<ul>
+<li>An <strong>expected error</strong> comes from the world: the file does not exist, the network went down, the user typed letters where a number was asked for. The program is right and has to know how to respond.</li>
+<li>A <strong>defect</strong> comes from the program: it read position 10 of a list with 3 elements. There is no right answer, because whoever wrote it made a mistake.</li>
+</ul>
+<p>The distinction decides what to do. An expected error is handled. A defect is fixed, and until then the best thing is to stop at once, close to the cause. A program that hides a defect and carries on ends up corrupting data, and it is found out late.</p>
+<h2 id="f-erros-historia">Three ways of saying "it failed"</h2>
+<table>
+<tr><th>Way</th><th>How it works</th><th>Where it falls short</th></tr>
+<tr><td>Return code (C)</td><td>the function returns, for example, −1</td><td>it is easy not to look at it, and −1 looks like a value</td></tr>
+<tr><td>Exception (Python, Java)</td><td>it jumps outwards until someone catches it</td><td>whoever reads the call does not see that it may jump</td></tr>
+<tr><td>Error as a value (Go, Rust, Ayize)</td><td>the result says whether it went well</td><td>there is one more thing written in each call</td></tr>
+</table>
+<p>Exceptions have a real advantage: they take no space on the happy path. Their cost is invisibility. In <code>save(compute(load()))</code>, any of the three can interrupt the line halfway, and nothing in the text shows it.</p>
+<h2 id="f-erros-result">The Result</h2>
+<p>A function that can fail returns a <code>Result</code>: either <code>Ok</code> with the value, or <code>Err</code> with the reason. It is a sum type, like those in <a href="#f-modelar">Modelling with types</a>. You do not reach the value without going through the question.</p>
+<p>The <code>?</code> handles the most common case, which is "if it failed, let my caller decide":</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>With <code>n = 6</code>, the first half gives 3 and the second one fails. The <code>?</code> is a single character, but it is there: the reader knows on which lines the function may leave early.</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why there are no exceptions</p>
+<p>Ayize wants failure to be visible in the text, because that is what allows it to be discussed in a code review. The model is Rust's. Go's, with two return values, was rejected for being longer and for having no equivalent of <code>?</code>.</p>
+<p>The price is yours: you have to decide at each call. Defects, such as an index outside the list, do not go through <code>Result</code>. They end the program with a message, unless you isolate them with <code>task.guard</code>, which makes sense in a server.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-008-tratamento-de-erros.md">LE-008</a>.</p>
+</div>
+<h2 id="f-erros-quem">Who should handle the error</h2>
+<p>An error is handled where there is information to decide. The function that reads a file does not know whether its absence is serious. Its caller may know that there is a backup file. The code at the top knows how to talk to the user. Hence the usual shape: the functions at the bottom return, those in the middle pass on with <code>?</code>, and those at the top decide.</p>
+<h2 id="f-erros-arrumar">Always tidying up</h2>
+<p>A function that opens something has to close it, also when it leaves halfway. <code>defer</code> marks what has to happen at the end, whichever way out is taken, and it is written next to the opening, where you can see if it is missing:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<div class="box prev"><p class="box-t"><span>Think first</span>Expected error or defect?</p>
+<p>(a) The user types <code>abc</code> as their age.   (b) The program divides by a quantity that should never be zero.</p>
+<details><summary>See the answer</summary>
+<p>(a) Expected: return an <code>Err</code> and ask again. (b) Defect: something earlier let a zero through, and that is where it is fixed.</p>
+</details>
+</div>
+<h2 id="f-erros-resumo">In short</h2>
+<ul class="recap"><li>an expected error is handled; a defect is fixed</li><li>an error as a value is visible in the text</li><li><code>?</code> hands the decision to the caller</li><li><code>defer</code> tidies up, whichever way out is taken</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#a-erros">Practise: when something fails</a> · <a href="#errors">Errors as values</a> · <a href="#erros-explicados">Errors explained</a></p>
+</section>
+
+<section class="page" id="f-memoria" data-src="64f71f832e6313e1">
+<p class="eyebrow">Fundamentals · 10</p>
+<h1>Memory: who asks for it, who returns it</h1>
+<p class="lead">Each value takes up memory, and someone has to return it when it is no longer needed. Deciding who is one of the choices that shape a language the most.</p>
+<h2 id="f-memoria-pilha-monte">The stack and the heap</h2>
+<p>A program uses two areas of memory:</p>
+<ul>
+<li>the <strong>stack</strong> holds the variables of each function call. When the function ends, the space is freed all at once. It is fast, but only good for what dies with the function;</li>
+<li>the <strong>heap</strong> holds what has to live longer or has no fixed size: lists, texts, structs. You ask for it when you need it. The question is when to return it.</li>
+</ul>
+<p>Returning too early leaves names pointing at memory that already belongs to someone else: one of the most serious security flaws there are. Never returning makes the program grow until the system kills it: this is a <strong>memory leak</strong>.</p>
+<h2 id="f-memoria-respostas">Four answers</h2>
+<table>
+<tr><th>Answer</th><th>Who</th><th>How</th><th>Price</th></tr>
+<tr><td>By hand</td><td>C</td><td>the programmer asks and returns</td><td>errors are easy to make and dangerous</td></tr>
+<tr><td>Owner</td><td>Rust</td><td>the compiler knows where each value dies</td><td>you have to learn the rules and prove it to the compiler</td></tr>
+<tr><td>Collector</td><td>Go</td><td>from time to time, looks for what can no longer be reached</td><td>extra work; you do not know when it frees</td></tr>
+<tr><td>Counting</td><td>Python, Ayize</td><td>each value knows how many names it has</td><td>a small sum on each sharing; does not see cycles</td></tr>
+</table>
+<h2 id="f-memoria-contagem">Counting references</h2>
+<p>The idea is simple. Each value stored in the heap has a counter. Attaching one more name adds one. Releasing a name takes one away. When it reaches zero, nobody can use it any more, and the memory is returned <em>at that instant</em>.</p>
+<p>That predictability is the great advantage: the memory used follows what the program has alive, without waiting for a clean-up.</p>
+<h2 id="f-memoria-ciclos">The blind spot: cycles</h2>
+<p>And if two values point at each other? Each one keeps the other's counter at one. Even if nobody else uses them, neither reaches zero:</p>
+<pre data-file="diagram" data-n="1"><code class="text">names in the program    (none)
+
+      ┌──►  list A  ──┐
+      │               ▼
+      └───  list B  ◄─┘</code></pre>
+<p>That is why Ayize has a second piece, a <strong>cycle collector</strong>. It looks at the values that may have closed a circle and asks one question: do all the references this group has come from inside the group itself? If so, nobody outside can reach it, and it can go. Python has the same combination.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>The <code>2</code> says that both lists were found and freed. The collector runs by itself; the call is here only to make it visible.</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why counting and not something else</p>
+<p>Rust's model was set aside because it requires known types everywhere. Go's, because it frees later and at no set time. Counting asks nothing of the programmer and frees at once, which is what matters when each value can be a matrix of several gigabytes.</p>
+<p>The price is a small sum on each sharing, and an extra collector for cycles. Inside a cycle, the order in which values are freed is not defined.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-003-modelo-de-memoria.md">LE-003</a>.</p>
+</div>
+<h2 id="f-memoria-seguro">What cannot happen</h2>
+<p>In an Ayize program there are no pointers to manipulate. You cannot read memory that was already returned, nor go past the end of a list: every access is checked. The exception is <a href="#ffi"><code>ffi</code></a>, which calls libraries in C. On that side these guarantees do not exist, and so each library has to be authorised by whoever runs the program.</p>
+<div class="box prev"><p class="box-t"><span>Think first</span>Is this a memory leak?</p>
+<p>A program keeps in a list everything it has processed, and never empties it.</p>
+<details><summary>See the answer</summary>
+<p>For whoever uses the program, yes: memory grows without stopping. But no collector solves it, because the list is still reachable and may be used again. Only the programmer knows that it is no longer needed.</p>
+</details>
+</div>
+<h2 id="f-memoria-resumo">In short</h2>
+<ul class="recap"><li>the stack is freed with the function; the heap needs a rule</li><li>counting references frees at once, but does not see cycles</li><li>the collector only deals with cycles</li><li>no rule can guess what no longer matters to you</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#runtime">runtime</a> · <a href="#f-valores">Values and sharing</a> · <a href="#semantica-valor-ou-partilha">Exact rule</a></p>
+</section>
+
+<section class="page" id="f-tarefas" data-src="7ab5df97c219aada">
+<p class="eyebrow">Fundamentals · 11</p>
+<h1>Several things at once</h1>
+<p class="lead">A server handles many clients; a data program uses every core. They are similar problems with different solutions, and with one trap in common.</p>
+<h2 id="f-tarefas-conc-par">Concurrency is not parallelism</h2>
+<ul>
+<li><strong>Concurrency</strong> is organising the program into independent tasks. A cook with three pots on the stove is concurrent: they alternate between them.</li>
+<li><strong>Parallelism</strong> is executing at the same instant. That takes three cooks.</li>
+</ul>
+<p>The first is a matter of structure, the second of resources. A program that spends its time waiting for the network gains from concurrency, even on a single core. One that does calculations only gains from parallelism.</p>
+<p>And there is a limit. If a tenth of the work cannot be divided, not even a thousand cores make the program more than ten times faster. This is <strong>Amdahl's law</strong>.</p>
+<h2 id="f-tarefas-corrida">The race</h2>
+<p>Two tasks want to add 1 to the same counter, which is 10. Adding is, in fact, three steps: read, add, write.</p>
+<pre data-file="diagram" data-n="1"><code class="text">task A:   reads 10              writes 11
+task B:             reads 10                writes 11</code></pre>
+<p>The counter should be 12 and is 11. This is called a <strong>race</strong>: the result depends on who gets there first. It is the worst kind of defect, because it almost always goes well and disappears when you try to observe it.</p>
+<p>A race like this needs three things together: several tasks, shared memory and someone writing. Taking one away is enough.</p>
+<h2 id="f-tarefas-solucoes">Three ways out</h2>
+<table>
+<tr><th>Way out</th><th>Idea</th><th>Price</th></tr>
+<tr><td>Locks (<em>mutex</em>)</td><td>only one task goes in at a time</td><td>you always have to remember; two locks in the wrong order block everything</td></tr>
+<tr><td>Owners</td><td>the compiler refuses dangerous sharing (Rust)</td><td>rules to learn</td></tr>
+<tr><td>Messages</td><td>tasks do not share: they send values</td><td>the data has to be copied or transferred</td></tr>
+</table>
+<p>The third comes from Tony Hoare, who in 1978 described programs as independent processes that only communicate through messages: <strong>CSP</strong>, <em>Communicating Sequential Processes</em>. Go made it popular with one piece of advice: do not communicate by sharing memory; share memory by communicating.</p>
+<h2 id="f-tarefas-ayize">Tasks and channels</h2>
+<p>In Ayize, <code>spawn</code> starts a task and a <strong>channel</strong> takes values from one to another. What is sent is copied, so the task receives <em>its own</em> list:</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>A channel does two things at once: it delivers a value and it <strong>synchronises</strong>. Without a buffer, the sender waits for the receiver. When the message arrives, you also know that everything the other task did before sending it has already happened.</p>
+<h2 id="f-tarefas-bloqueio">When everyone waits</h2>
+<p>If task A waits for B and B waits for A, neither moves forward. This is a <strong>deadlock</strong>. Messages do not prevent it, but Ayize notices when nothing can move forward any more, and tells you instead of standing still for ever:</p>
+<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p>There is nobody else to receive the value.</p>
+<h2 id="f-tarefas-ordem">In what order they run</h2>
+<p>The one who decides each task's turn is the <strong>scheduler</strong>. By default, Ayize runs one at a time and switches between them by a fixed rule, by count and not by time. The same program always follows the same order:</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
+<p>In most languages, the order changes from run to run, and a defect seen once may not come back.</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why one at a time, by default</p>
+<p>A concurrent program that repeats itself can be tested and debugged like any other. Those who need more speed ask for it: with <code>AYIZE_PROCS=4</code>, up to four tasks run in parallel, without changing the code. The fixed order between tasks is then lost, but there is still no shared memory.</p>
+<p>Locks and <code>async</code>/<code>await</code> were rejected. The former bring races back. The latter splits functions into two kinds that do not mix well, to solve what tasks already solve. The price of messages is the copy: sending a large value costs in proportion to its size.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-005-modelo-de-concorrencia.md">LE-005</a>.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Think first</span>Concurrency or parallelism?</p>
+<p>(a) Downloading a hundred files.   (b) Computing the primes up to a billion.</p>
+<details><summary>See the answer</summary>
+<p>(a) Concurrency: the time is spent waiting for the network. (b) Parallelism: the time is spent calculating, and only more cores help.</p>
+</details>
+</div>
+<h2 id="f-tarefas-resumo">In short</h2>
+<ul class="recap"><li>concurrency is structure; parallelism is execution</li><li>a race needs sharing and writing</li><li>a channel delivers a value and synchronises</li><li>by default, the order always repeats</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#a-tarefas">Practise: tasks</a> · <a href="#conc">Concurrency</a> · <a href="#parallel">parallel and queue</a></p>
+</section>
+
+<section class="page" id="f-aprender" data-src="4a79e21f47d49adc">
+<p class="eyebrow">Fundamentals · 12</p>
+<h1>How a model learns</h1>
+<p class="lead">A model does not follow rules written by someone: it adjusts numbers until it makes few errors. The basic mathematics fits on one page.</p>
+<h2 id="f-aprender-regras">Rules or examples</h2>
+<p>To convert degrees, you write the rule. To recognise praise in a text, you cannot: there are too many ways to praise. The alternative is to show examples that already have answers and let the program find the relation. This is <strong>machine learning</strong>.</p>
+<p>A <strong>model</strong> is a function with many adjustable numbers, the <strong>parameters</strong>. The shape of the function is chosen by people. The values of the parameters are found in training.</p>
+<h2 id="f-aprender-tensores">Everything is numbers in a grid</h2>
+<p>A <strong>tensor</strong> is a grid of numbers with any number of dimensions: a list, a table, a stack of tables. Its <strong>shape</strong> gives the size in each direction. A colour image has the shape height × width × 3.</p>
+<p>The operation that weighs the most is <strong>matrix multiplication</strong>, <code>@</code>: each output is a sum of inputs with different weights. For <code>A @ B</code>, the number of columns of <code>A</code> has to equal the number of rows of <code>B</code>. Many of the errors in machine learning are swapped shapes, and so Ayize lets you write them in the type and <a href="#typing">checks them before running</a>.</p>
+<h2 id="f-aprender-erro">Measuring the error</h2>
+<p>To improve, you have to measure. The <strong>loss</strong> is a single number that says how wrong the model was on the examples: zero would be perfect. Training becomes a well-defined problem: finding the parameters that make that number small.</p>
+<h2 id="f-aprender-descida">Going down the slope</h2>
+<p>Imagine that you are on a slope in fog and want to reach the valley. You cannot see the valley, but you feel the incline under your feet. You take a step down and repeat.</p>
+<p>The <strong>gradient</strong> is that incline: it says, for each parameter, whether the error goes up or down when it increases, and by how much. The size of the step is the <strong>learning rate</strong> (<code>lr</code>). Steps that are too small take long; steps that are too large jump over the valley.</p>
+<p>Here is all of it, without a library. We look for the <code>w</code> that makes <code>w * 3</code> give 6:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>Nobody told the program that the answer was 2. It was only told how to measure the error and which way to go down.</p>
+<h2 id="f-aprender-autograd">Who computes the gradient</h2>
+<p>With one parameter, the derivative is done by hand. With millions, it is not. The way out is that any model is a composition of simple operations, and the derivative of a composition is the product of the derivatives of each step: this is the <strong>chain rule</strong>.</p>
+<p><strong>Autograd</strong> records the operations while it computes the result and then goes through them backwards, multiplying derivatives. In a single pass it gets the gradient of <em>all</em> the parameters. This is <strong>backpropagation</strong>.</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>You can confirm it by hand: the error is (1 × 3 − 6)² = 9 and the derivative is 2 × (−3) × 3 = −18. The negative sign says that increasing <code>w</code> makes the error go down. Ayize's tests do this confirmation for the autograd operations, comparing the derivative with a numerical approximation.</p>
+<h2 id="f-aprender-texto">From number to word</h2>
+<p>A language model always answers the same question: given this text, what is the next piece?</p>
+<ul>
+<li>the text is divided into <strong>tokens</strong>, pieces with one number each;</li>
+<li>each token becomes an <strong>embedding</strong>, a list of numbers in which similar meanings lie close together;</li>
+<li><strong>attention</strong> lets each position fetch information from the earlier ones, with weights computed from the text itself. It is the central piece of the <strong>transformer</strong>;</li>
+<li>at the end there is a score for each possible token. The <strong>softmax</strong> function turns the scores into probabilities, and one is chosen.</li>
+</ul>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>The chosen token is added to the text and the process repeats. A model like this does not look up facts: it continues texts in a plausible way. That is why it can be wrong with complete conviction.</p>
+<h2 id="f-aprender-generalizar">Memorising is not learning</h2>
+<p>A model with enough parameters can memorise the examples and fail at everything else: this is <strong>overfitting</strong>. So examples that the model never sees in training are set aside, and those are the ones used to measure. A good result on the training data, alone, says nothing.</p>
+<div class="box porque"><p class="box-t"><span>Decision</span>Why <code>train</code> and <code>infer</code> are words of the language</p>
+<p>SQL gave databases a language of their own, instead of a list of calls. Ayize follows the same idea: <code>train m { … }</code> reads as what it is, the result has known fields and the editor can help with each option. A library would do the same calculations.</p>
+<p>The price is five reserved words, and a language more committed to one domain. Seeds are explicit for the same reason that maps keep their order: a training run that does not repeat cannot be compared.</p>
+<p>Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/aep/AEP-0027.md">AEP-0027</a>.</p>
+</div>
+<div class="box prev"><p class="box-t"><span>Think first</span>The error goes up from step to step. What should you try first?</p>
+<p>In the slope example, change <code>0.05</code> to <code>0.2</code>.</p>
+<details><summary>See the answer</summary>
+<p>Lower the learning rate. With steps that are too large, each step jumps to the other side of the valley, and higher than it was.</p>
+</details>
+</div>
+<h2 id="f-aprender-resumo">In short</h2>
+<ul class="recap"><li>training means adjusting numbers so that the error goes down</li><li>the gradient says which way and by how much</li><li>autograd applies the chain rule backwards</li><li>always measure with examples the model has not seen</li></ul>
+<p class="more"><strong>Where to go next:</strong> <a href="#a-modelo">Practise: the first model</a> · <a href="#ai-native">train, infer, embed</a> · <a href="#nn">nn</a> · <a href="#llm">Building an LLM</a></p>
+</section>
+
+<section class="page" id="f-decisoes" data-src="aea05f55acf4634a">
+<p class="eyebrow">Fundamentals · 13</p>
+<h1>Why it is this way</h1>
+<p class="lead">The questions people ask most about the design of the language, with what was gained and what was lost in each choice.</p>
+<p>A design decision is rarely right or wrong: it is a trade. Each answer also gives the price. The alternatives that were studied are in the linked records. An answer without a record explains the effect of the rule, and not a discussion that was written down.</p>
+<h2 id="f-decisoes-linguagem">The language</h2>
+<h3 id="f-decisoes-principios">Which principles guide the design?</h3>
+<p>There are six, and a change has to pass all of them: <strong>simplicity</strong> (few pieces that combine), <strong>readability</strong> (one obvious way to do each thing), <strong>safety</strong> (no silent failure), <strong>data</strong> (operating on sets, not element by element), <strong>numeric core</strong> (grids of numbers as a first-class type) and <strong>correctness</strong> of models (calculations that are checked and repeatable).</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-001-filosofia-e-proposito.md">LE-001</a>.</p>
+<h3 id="f-decisoes-fora">Why is something that Rust or Go has missing here?</h3>
+<p>A new capability only gets in if it serves the purpose of the language, if it cannot be done with what already exists, and if there is no simpler mechanism with the same guarantee. Ownership and borrowing, <code>async</code>/<code>await</code>, macros and embedded systems programming were left out by this filter. The price is clear: Ayize is not for writing an operating system.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-001-filosofia-e-proposito.md">LE-001</a>.</p>
+<h3 id="f-decisoes-let">Why does <code>let</code> not allow reassignment?</h3>
+<p>A name that does not change is read once. With <code>mut</code>, the reader is warned that they have to follow the value. The opposite, everything changing by default, puts that work on every variable. The price is one more word in counters and accumulators. Only the name is fixed; the content of a list <a href="#f-valores-duas">can change</a>.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-004-ownership-e-referencias.md">LE-004</a>.</p>
+<h3 id="f-decisoes-usado">Why is an unused variable an error?</h3>
+<p>It is usually a mistake: a misspelt name, or a result that was computed and forgotten. Go has the same rule. It is a nuisance while you experiment, and so starting the name with <code>_</code> is enough to say it is on purpose.</p>
+<h3 id="f-decisoes-booleano">Why does an <code>if</code> only accept booleans?</h3>
+<p>In other languages, zero, an empty text and an empty list count as false. It saves letters and hides the question: <code>if total</code> does not say whether what matters is that there is a total or that it is not zero. Here you write <code>if total != 0</code>.</p>
+<h3 id="f-decisoes-ambito">Why does a function not see the loose variables of the file?</h3>
+<p>So that you can understand a function by reading only the function. A global variable can be altered anywhere, and tasks would have shared memory through it. The price is passing more parameters. <a href="#f-funcoes-ambito">Example</a>.</p>
+<h2 id="f-decisoes-valores">Values</h2>
+<h3 id="f-decisoes-divisao">Why does <code>7 / 2</code> give 3?</h3>
+<p>Dividing two integers gives an integer, as in Go and Rust. Python chose the opposite: <code>/</code> always gives a decimal. Ayize's rule keeps types predictable, but it is a surprise for beginners. If you want 3.5, one of the sides has to be a decimal: <code>7 / 2.0</code>.</p>
+<h3 id="f-decisoes-overflow">Why does an addition that is too large stop the program?</h3>
+<p>Because the fast alternative is a wrong result that nobody sees. <a href="#f-dados-inteiros">The full explanation</a> compares the three options.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-013-seguranca.md">LE-013</a>.</p>
+<h3 id="f-decisoes-chaves">Why are the keys of a map always texts?</h3>
+<p>An Ayize map corresponds to a JSON object: it is read from a file, sent over the network and comes back the same. With keys of other types, they would have to be converted along the way. The price is writing <code>str(id)</code> when the key is a number.</p>
+<h3 id="f-decisoes-ordem">Why do maps keep their order?</h3>
+<p>So that the same program always shows the same thing. It <a href="#f-coleccoes-escolher">costs</a> a slower removal.</p>
+<h3 id="f-decisoes-nil">If there is no loose <code>null</code>, why does <code>nil</code> exist?</h3>
+<p>Because absence is real: a search may find nothing. The problem with <code>null</code> is that it appears where nobody expects it. An annotated parameter or result only accepts <code>nil</code> if the type says so, with <code>?</code>. In code without annotations that protection does not exist.</p>
+<h2 id="f-decisoes-erros">Errors and types</h2>
+<h3 id="f-decisoes-excepcoes">Why are there no exceptions?</h3>
+<p>Because they hide where the program can leave. <a href="#f-erros-historia">The comparison</a> shows the three ways of signalling a failure.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-008-tratamento-de-erros.md">LE-008</a>.</p>
+<h3 id="f-decisoes-gradual">Why are types optional?</h3>
+<p>So that you can start experimenting without ceremony and later tighten what became important. <a href="#f-tipos-gradual">The trade</a> is explained in Types.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-002-sistema-de-tipos.md">LE-002</a>.</p>
+<h3 id="f-decisoes-heranca">Why are there no classes or inheritance?</h3>
+<p>A <code>struct</code> holds data, an <code>impl</code> gives it methods and a <code>contract</code> says what can be expected of it. Kept apart, they combine freely. <a href="#f-modelar-contratos">More on this</a>.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-009-interfaces-e-traits.md">LE-009</a>.</p>
+<h2 id="f-decisoes-execucao">Execution</h2>
+<h3 id="f-decisoes-dois">Why are there an interpreter and a compiler?</h3>
+<p>One is for iterating, the other for distributing. The interpreter is the reference: if they give different results, the defect is in the compiler.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/adr/0002-modelo-de-execucao.md">ADR-0002</a>.</p>
+<h3 id="f-decisoes-memoria">Why count references instead of having a collector like Go's?</h3>
+<p>It frees what is no longer used at once, which matters a lot with large tensors. Cycles are left to <a href="#f-memoria-ciclos">a separate collector</a>.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-003-modelo-de-memoria.md">LE-003</a>.</p>
+<h3 id="f-decisoes-paralelo">Why do my tasks not use every core?</h3>
+<p>Because repeatability comes first. Set <code>AYIZE_PROCS</code> to run them in parallel. <a href="#f-tarefas-ordem">What changes</a> in that case.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-005-modelo-de-concorrencia.md">LE-005</a>.</p>
+<h3 id="f-decisoes-mutex">Why is there no <code>mutex</code>?</h3>
+<p>Because it is only needed with shared memory, and tasks have none. When several need the same state, one task owns it and the others talk to it through a channel.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-005-modelo-de-concorrencia.md">LE-005</a>.</p>
+<h3 id="f-decisoes-async">Why are there no <code>async</code> and <code>await</code>?</h3>
+<p>They mark the functions that can wait, and whoever calls them has to be marked too. With tasks, any function can wait, and the scheduler gives the turn to another one. The price is a runtime inside the program.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/language-engineering/adr/LE-005-modelo-de-concorrencia.md">LE-005</a>.</p>
+<h3 id="f-decisoes-train">Why is training a word of the language?</h3>
+<p>Because it is the centre of what Ayize sets out to do, as <code>SELECT</code> is the centre of SQL. <a href="#f-aprender-generalizar">What it costs</a>.</p>
+<p class="small">Decision record (in Portuguese): <a href="https://github.com/angolardevops/ayize/blob/main/docs/aep/AEP-0027.md">AEP-0027</a>.</p>
+<h2 id="f-decisoes-propor">I want to propose a change</h2>
+<p>Changes to the language go through a document, the <a href="#aeps">AEP</a>, which describes the problem, the alternatives and the price. It is the same order as these answers, and the best way to prepare a good proposal.</p>
+</section>
