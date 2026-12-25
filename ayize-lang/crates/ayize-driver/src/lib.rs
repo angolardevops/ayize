@@ -274,7 +274,7 @@ pub fn run_tests(path: &str) -> Result<Vec<ayize_interp::TestOutcome>, String> {
 }
 
 /// Versão rica: inclui timing, kind (unit/fuzz/e2e), path hierárquico.
-pub fn run_tests_v2(path: &str) -> Result<Vec<ayize_interp::TestOutcomeV2>, String> {
+pub fn run_tests_v2(path: &str) -> Result<ayize_interp::TestRun, String> {
     let p = std::path::PathBuf::from(path);
     on_big_stack("test-runner", move || ayize_interp::try_run_tests_v2(&p))
 }
