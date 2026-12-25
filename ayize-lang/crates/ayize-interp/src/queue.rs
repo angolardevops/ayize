@@ -72,9 +72,9 @@ pub(crate) fn push(id: usize, val: SendValue, priority: i64) -> Result<(), Strin
         let mut r = lock();
         r.seq += 1;
         let seq = r.seq;
-        let q = r.queues.get_mut(id).ok_or("queue: id inválido")?;
+        let q = r.queues.get_mut(id).ok_or("queue: invalid id")?;
         if q.closed {
-            return Err("queue: fila fechada".to_string());
+            return Err("queue: the queue is closed".to_string());
         }
         q.heap.push(Item { priority, seq, val });
     }

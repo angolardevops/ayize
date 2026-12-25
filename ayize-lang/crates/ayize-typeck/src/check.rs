@@ -1,7 +1,10 @@
 //! Verificação de tipos das expressões, sobre a AST do `ayize-parser`.
 
 use crate::infer::{Infer, TypeError};
-use crate::ty::{display_ty, Ty};
+use crate::ty::{display_ty, NumKind, Ty};
+use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
+use ayize_parser::num;
+use ayize_parser::stdlib::{stdlib, Sig};
 use ayize_parser::ast::{BinOp, CallArg, Expr, InterpPart, Type, UnOp};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -25,9 +28,16 @@ pub fn ty_of_annotation(t: &Type) -> Ty {
             "char" => Ty::Char,
             "map" | "dict" => Ty::Dict(Box::new(Ty::Str), Box::new(Ty::Dyn)),
             "any" | "tuple" | "function" => Ty::Dyn,
-            _ => Ty::Named(n.clone()),
+            _ => NumKind::from_name(n).map_or_else(|| Ty::Named(n.clone()), Ty::Num),
         },
-        Type::Tensor(inner, shape) => Ty::Tensor(Box::new(ty_of_annotation(inner)), shape.clone()),
+        Type::Tensor(inner, shape) => {
+            // Dentro de um tensor, `f32` é o dtype: o que sai de lá é um `float`.
+            let elem = match ty_of_annotation(inner) {
+                Ty::Num(k) => Ty::Named(k.name().into()),
+                t => t,
+            };
+            Ty::Tensor(Box::new(elem), shape.clone())
+        }
         Type::Chan(inner) => Ty::Chan(Box::new(ty_of_annotation(inner))),
         Type::List(inner) => Ty::List(Box::new(ty_of_annotation(inner))),
         Type::Set(inner) => Ty::Set(Box::new(ty_of_annotation(inner))),
@@ -119,12 +129,18 @@ pub struct TypeEnv {
     /// Enums declarados → as suas variantes `(nome, nº de campos)`, pela ordem da
     /// declaração (exaustividade de `match`, AEP-0039 F2).
     enums: Rc<HashMap<String, Vec<(String, usize)>>>,
+    /// Os módulos da biblioteca importados: o nome a que cada um ficou ligado → o módulo.
+    modules: Rc<HashMap<String, String>>,
+    /// Os nomes que o programa declara no topo: escondem os da biblioteca.
+    declared: Rc<HashSet<String>>,
     /// Structs declarados → campos, propriedades e métodos (AEP-0043 F1).
     structs: Rc<HashMap<String, StructInfo>>,
     /// Modo "soft" (AEP-0039 F3): o `T` de um `Result<T, E>` anotado e as variáveis
     /// ligadas a ele (`let x = f()?`) só existem neste modo. O runtime não verifica o
     /// interior de um `Result`, por isso um diagnóstico que dependa deles é aviso (W0026).
     soft: Cell<bool>,
+    /// `u8`, `int`…: os tipos que se chamam para converter, menos os que o programa redefine.
+    conversions: Rc<HashSet<&'static str>>,
     soft_vars: HashMap<String, Ty>,
 }
 
@@ -174,7 +190,7 @@ pub fn erase_generics(t: &Ty, tps: &[String]) -> Ty {
 
 /// Um primitivo concreto (o que a ligação conservadora de `T` aceita fixar).
 fn concrete_prim(t: &Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char)
+    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_))
 }
 
 /// Liga os parâmetros de tipo de `pat` (a anotação do parâmetro) ao tipo `found` do
@@ -242,6 +258,42 @@ impl TypeEnv {
     pub fn share_globals(&mut self) {
         self.vars.share();
         self.fns.share();
+    }
+    pub fn set_conversions(&mut self, names: HashSet<&'static str>) {
+        self.conversions = Rc::new(names);
+    }
+    /// O tipo que `name(x)` devolve, se `name` é um tipo numérico não sombreado.
+    pub fn conversion(&self, name: &str) -> Option<Ty> {
+        if self.locals.contains(name) || !self.conversions.contains(name) {
+            return None;
+        }
+        Some(ty_of_annotation(&Type::Named(num::canonical(name).into())))
+    }
+    /// Os módulos da biblioteca que o programa importa, e os nomes que ele próprio declara.
+    pub fn set_library(&mut self, modules: HashMap<String, String>, declared: HashSet<String>) {
+        self.modules = Rc::new(modules);
+        self.declared = Rc::new(declared);
+    }
+    /// O módulo da biblioteca a que `name` está ligado.
+    pub fn module(&self, name: &str) -> Option<&str> {
+        if self.locals.contains(name) {
+            return None;
+        }
+        self.modules.get(name).map(String::as_str)
+    }
+    pub fn is_declared(&self, name: &str) -> bool {
+        self.declared.contains(name)
+    }
+    /// `true` se `name` é um objecto ou struct da biblioteca (`Frame`, `ShellResult`).
+    pub fn is_native(&self, name: &str) -> bool {
+        (STDLIB_OBJECTS.contains(&name) || STDLIB_STRUCTS.contains(&name)) && !self.is_declared(name)
+    }
+    /// As assinaturas da função global `name`, se nada no programa a esconde.
+    pub fn builtin(&self, name: &str) -> Option<&'static [Sig]> {
+        if self.locals.contains(name) || self.is_declared(name) || self.modules.contains_key(name) {
+            return None;
+        }
+        stdlib().modules.get("builtins")?.fns.get(name).map(Vec::as_slice)
     }
     pub fn define(&mut self, name: &str, ty: Ty) {
         self.vars.insert(name, ty);
@@ -443,19 +495,36 @@ impl TypeEnv {
             _ => false,
         }
     }
+    /// `true` se `e` nomeia um módulo da biblioteca.
+    fn in_module(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(n, _) => self.module(n).is_some(),
+            Expr::Field { base, .. } => self.in_module(base),
+            _ => false,
+        }
+    }
     /// `true` se o tipo de `e` é conhecido no sentido do AEP-0039 F1: um literal, uma
     /// chamada a uma função com retorno anotado (genérica incluída), um construtor de
     /// struct ou enum, um `let` já propagado, ou um operador sobre operandos conhecidos.
     pub fn is_known_expr(&self, e: &Expr) -> bool {
         match e {
-            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Interp(_) => true,
+            Expr::Int(_)
+            | Expr::Big(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::Bytes(_)
+            | Expr::Bool(_)
+            | Expr::Interp(_) => true,
             Expr::Ident(n, _) => {
                 self.ctor(n, 0).is_some()
                     || (self.locals.contains(n.as_str()) && self.vars.get(n).is_some_and(|t| *t != Ty::Dyn))
                     || (self.soft.get() && self.soft_vars.contains_key(n.as_str()))
             }
             // `f()?` com `-> Result<T, E>`: o `T`, só em modo "soft".
-            Expr::Try { expr } => self.soft.get() && self.result_call(expr).is_some(),
+            Expr::Try { expr } => match self.result_call(expr) {
+                Some(_) => self.soft.get(),
+                None => self.is_known_expr(expr),
+            },
             Expr::StructLit { name, .. } => self.nominal.contains(name),
             Expr::List(_)
             | Expr::SetLit(_)
@@ -464,12 +533,12 @@ impl TypeEnv {
             | Expr::ListComp { .. }
             | Expr::Range { .. }
             | Expr::Lambda { .. } => true,
-            Expr::Index { base, .. } | Expr::Field { base, .. } => self.is_known_expr(base),
+            Expr::Index { base, .. } | Expr::Field { base, .. } => self.is_known_expr(base) || self.in_module(base),
             Expr::Call { callee, args } => match callee.as_ref() {
-                Expr::Field { base, .. } => self.is_known_expr(base),
+                Expr::Field { base, .. } => self.is_known_expr(base) || self.in_module(base),
                 Expr::Ident(n, _) => match self.fn_sig(n) {
                     Some(sig) => sig.ret.is_some(),
-                    None => self.ctor(n, args.len()).is_some(),
+                    None => self.ctor(n, args.len()).is_some() || self.conversion(n).is_some() || self.builtin(n).is_some(),
                 },
                 _ => false,
             },
@@ -494,9 +563,9 @@ pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
 /// Um tipo que o runtime distingue de todos os outros tipos sólidos.
 fn solid(t: &Ty, env: &TypeEnv) -> bool {
     match t {
-        Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char => true,
-        Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) => true,
-        Ty::Named(n) => n == "bytes" || env.is_nominal(t),
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_) => true,
+        Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) | Ty::Result(..) => true,
+        Ty::Named(n) => n == "bytes" || env.is_nominal(t) || env.is_native(n),
         _ => false,
     }
 }
@@ -542,6 +611,7 @@ pub fn conflict(expected: &Ty, found: &Ty, env: &TypeEnv) -> bool {
         (Ty::Func(ps, r), Ty::Func(qs, s)) => {
             ps.len() != qs.len() || ps.iter().zip(qs).any(|(p, q)| conflict(q, p, env)) || conflict(r, s, env)
         }
+        (Ty::Result(a, b), Ty::Result(c, d)) => conflict(a, c, env) || conflict(b, d, env),
         (Ty::Float, Ty::Int) | (Ty::Char, Ty::Str) | (Ty::Str, Ty::Char) => false,
         (e, f) => solid(e, env) && solid(f, env) && e != f,
     }
@@ -554,6 +624,26 @@ fn numeric_widen(a: &Ty, b: &Ty) -> Option<Ty> {
         (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => Some(Ty::Float),
         _ => None,
     }
+}
+
+/// `true` se `t` é, ou guarda, um número de tamanho fixo.
+fn has_num(t: &Ty) -> bool {
+    match t {
+        Ty::Num(_) => true,
+        Ty::List(t) | Ty::Set(t) | Ty::Optional(t) | Ty::Chan(t) | Ty::Dict(_, t) => has_num(t),
+        Ty::Tuple(ts) => ts.iter().any(has_num),
+        Ty::Func(ps, r) => ps.iter().any(has_num) || has_num(r),
+        _ => false,
+    }
+}
+
+fn is_integer(t: &Ty) -> bool {
+    matches!(t, Ty::Int) || matches!(t, Ty::Num(k) if k.is_int())
+}
+
+/// O limite que um literal inteiro passou.
+fn out_of_range(n: i128, k: NumKind) -> TypeError {
+    TypeError::Coded { code: "E0521", msg: k.does_not_fit(n) }
 }
 
 /// Um contentor ou função: sem operadores aritméticos nem de ordem no runtime.
@@ -572,6 +662,11 @@ fn op_symbol(op: &BinOp) -> &'static str {
         BinOp::Lt => "<",
         BinOp::Gt => ">",
         BinOp::Le => "<=",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
         _ => ">=",
     }
 }
@@ -592,7 +687,7 @@ impl Infer {
                 // Valor cujo tipo só a propagação local conhece (AEP-0039 F1): só os
                 // conflitos que o runtime garante (E0554) — `int` serve um `float`, e um
                 // struct serve uma anotação de contrato.
-                if env.uses_new_info(value) {
+                if env.uses_new_info(value) || num::in_type(a) || has_num(&t_val) {
                     self.fits(&t_ann, value, env)?;
                     return Ok(t_ann);
                 }
@@ -608,6 +703,10 @@ impl Infer {
     /// `list<int>`.
     pub fn fits(&mut self, expected: &Ty, value: &Expr, env: &TypeEnv) -> Result<(), TypeError> {
         match (expected, value) {
+            (Ty::Num(_), v) if num::untyped(v) => {
+                self.check_expr(v, env)?;
+                self.literal_fits(expected, v)
+            }
             (Ty::Optional(t), v) if !matches!(v, Expr::Nil) => {
                 let found = self.check_expr(v, env)?;
                 match self.zonk(&found) {
@@ -634,6 +733,97 @@ impl Infer {
                 Ok(())
             }
         }
+    }
+
+    /// Um literal sem tipo toma o de `want`, e tem de caber nele. Um literal inteiro não é um `f32`, nem um
+    /// decimal um inteiro.
+    fn literal_fits(&mut self, want: &Ty, e: &Expr) -> Result<(), TypeError> {
+        let fit = |n: i128| match want {
+            Ty::Num(NumKind::F32) => Err(TypeError::Mismatch { expected: want.clone(), found: Ty::Int }),
+            Ty::Num(k) if k.fits(n) => Ok(()),
+            Ty::Num(k) => Err(out_of_range(n, *k)),
+            _ => Ok(()),
+        };
+        match e {
+            Expr::Int(n) => fit((*n).into()),
+            Expr::Float(_) if *want == Ty::Num(NumKind::F32) => Ok(()),
+            Expr::Float(_) => Err(TypeError::Mismatch { expected: want.clone(), found: Ty::Float }),
+            Expr::Unary { op: UnOp::Neg, expr } => match expr.as_ref() {
+                Expr::Int(n) => fit(-i128::from(*n)),
+                inner => self.literal_fits(want, inner),
+            },
+            Expr::Unary { expr, .. } => self.literal_fits(want, expr),
+            Expr::Binary { op: BinOp::Shl | BinOp::Shr | BinOp::Pow, left, .. } => self.literal_fits(want, left),
+            Expr::Binary { left, right, .. } => {
+                self.literal_fits(want, left)?;
+                self.literal_fits(want, right)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Uma conta em que entra um número de tamanho fixo. `None` se nenhum dos lados o é.
+    fn num_op(&mut self, op: &BinOp, (lt, left): (&Ty, &Expr), (rt, right): (&Ty, &Expr), env: &TypeEnv) -> Result<Option<Ty>, TypeError> {
+        let bitwise = num::is_bitwise(op);
+        let order = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
+        let any_num = matches!(lt, Ty::Num(_)) || matches!(rt, Ty::Num(_));
+        if !(bitwise || any_num && (order || num::keeps_type(op))) {
+            return Ok(None);
+        }
+        let bad = || {
+            Err(TypeError::Annotated {
+                msg: format!("invalid operation `{}` between {} and {}", op_symbol(op), display_ty(lt), display_ty(rt)),
+            })
+        };
+        let open = |t: &Ty| !solid(t, env);
+        // O deslocamento é uma contagem, de qualquer tipo inteiro; o expoente de um inteiro também.
+        let count = matches!(op, BinOp::Shl | BinOp::Shr) || *op == BinOp::Pow && is_integer(lt);
+        if count {
+            let ok = (open(lt) || is_integer(lt)) && (open(rt) || is_integer(rt));
+            return if ok { Ok(Some(if open(lt) { Ty::Dyn } else { lt.clone() })) } else { bad() };
+        }
+        let t = match (lt, rt) {
+            _ if num::untyped(left) && matches!(rt, Ty::Num(_)) => {
+                self.literal_fits(rt, left)?;
+                rt
+            }
+            _ if num::untyped(right) && matches!(lt, Ty::Num(_)) => {
+                self.literal_fits(lt, right)?;
+                lt
+            }
+            (l, r) if open(l) && open(r) => &Ty::Dyn,
+            // Um lado `Dyn`: o runtime exige que seja do mesmo tipo.
+            (l, r) if open(l) => r,
+            (l, r) if open(r) || l == r => l,
+            _ => return bad(),
+        };
+        if bitwise && solid(t, env) && !is_integer(t) {
+            return bad();
+        }
+        Ok(Some(if order { Ty::Bool } else { t.clone() }))
+    }
+
+    /// `u8(x)`, `u8.try_from(x)` e `u8.wrapping(x)`.
+    fn convert(&mut self, to: &Ty, how: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        let name = if how.is_empty() { display_ty(to) } else { format!("{}.{how}", display_ty(to)) };
+        if !matches!(how, "" | "try_from" | "wrapping") || how == "wrapping" && !is_integer(to) {
+            return Err(TypeError::Coded { code: "E0541", msg: format!("the type `{}` has no function `{how}`", display_ty(to)) });
+        }
+        let [CallArg::Positional(e)] = args else {
+            return Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` expects 1 argument(s), got {}", args.len()) });
+        };
+        let found = self.check_expr(e, env)?;
+        let found = self.zonk(&found);
+        let number = matches!(found, Ty::Int | Ty::Float | Ty::Num(_));
+        let text = matches!(found, Ty::Str | Ty::Char) && *to == Ty::Num(NumKind::U32);
+        if solid(&found, env) && !number && !text {
+            return Err(TypeError::Annotated { msg: format!("`{name}` expects a number, found {}", display_ty(&found)) });
+        }
+        // `u8(300)` falha sempre.
+        if how.is_empty() && is_integer(to) && found == Ty::Int && num::untyped(e) {
+            self.literal_fits(to, e)?;
+        }
+        Ok(if how == "try_from" { Ty::Result(Box::new(Ty::Dyn), Box::new(Ty::Dyn)) } else { to.clone() })
     }
 
     /// O tipo de cada elemento, sem variáveis por resolver.
@@ -679,7 +869,7 @@ impl Infer {
             Ty::Named(n) if n == "bytes" => Ty::Int,
             _ => return Ok(Ty::Dyn),
         };
-        if conflict(&want, &i, env) {
+        if conflict(&want, &i, env) && !(want == Ty::Int && is_integer(&i)) {
             return Err(TypeError::Coded {
                 code: "E0503",
                 msg: format!(
@@ -710,6 +900,11 @@ impl Infer {
 
     /// `base.metodo(args)`: os métodos declarados do struct, `push` e `len`.
     fn method_call(&mut self, base: &Expr, name: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        if let Expr::Ident(n, _) = base {
+            if let Some(to) = env.conversion(n) {
+                return self.convert(&to, name, args, env);
+            }
+        }
         let b = self.check_expr(base, env)?;
         let b = self.zonk(&b);
         if let Some((sname, info)) = env.struct_of(&b) {
@@ -718,12 +913,14 @@ impl Infer {
                 return self.call_sig(&label, sig, args, env);
             }
         }
+        if let Some(t) = self.native_method(base, &b, name, args, env)? {
+            return Ok(t);
+        }
         match (&b, name, args) {
-            (Ty::List(t), "push", [CallArg::Positional(v)]) => {
-                self.store(base, t, v, env, "`push`")?;
-                Ok(Ty::Dyn)
+            (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", [CallArg::Positional(v)]) if is_integer(t) => {
+                self.fits(t, v, env)?;
+                Ok(b)
             }
-            (Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Str, "len", []) => Ok(Ty::Int),
             _ => Ok(Ty::Dyn),
         }
     }
@@ -760,6 +957,8 @@ impl Infer {
     pub fn check_expr(&mut self, e: &Expr, env: &TypeEnv) -> Result<Ty, TypeError> {
         match e {
             Expr::Int(_) => Ok(Ty::Int),
+            Expr::Big(_) => Ok(Ty::Num(NumKind::U64)),
+            Expr::Spelled(_, e) => self.check_expr(e, env),
             Expr::Float(_) => Ok(Ty::Float),
             Expr::Str(_) => Ok(Ty::Str),
             Expr::Bytes(_) => Ok(Ty::Named("bytes".into())),
@@ -843,8 +1042,14 @@ impl Infer {
                 Ok(Ty::Dict(Box::new(Ty::Str), Box::new(Ty::Dyn)))
             }
             Expr::Range { start, end, .. } => {
-                self.check_expr(start, env)?;
-                self.check_expr(end, env)?;
+                for bound in [start, end] {
+                    if let Ty::Num(k) = self.check_expr(bound, env)? {
+                        return Err(TypeError::Coded {
+                            code: "E0531",
+                            msg: format!("the bounds of a range are int, got {}: convert it with `int(x)`", k.name()),
+                        });
+                    }
+                }
                 Ok(Ty::List(Box::new(Ty::Int)))
             }
             Expr::ListComp { expr, var, iter, cond } => {
@@ -865,7 +1070,11 @@ impl Infer {
             Expr::Index { base, index } => self.index_ty(base, index, env),
             Expr::Field { base, name } => {
                 let b = self.check_expr(base, env)?;
-                let t = self.field_ty(&self.zonk(&b), name, env)?;
+                let b = self.zonk(&b);
+                let t = match self.field_ty(&b, name, env)? {
+                    None => self.native_field(base, &b, name, env)?,
+                    t => t,
+                };
                 Ok(t.map_or(Ty::Dyn, |t| reliable(&t, env)))
             }
 
@@ -877,7 +1086,12 @@ impl Infer {
                     UnOp::Neg => {
                         let r = self.resolve(&t);
                         match r {
+                            Ty::Named(n) if env.is_native(&n) => Ok(Ty::Dyn),
                             Ty::Int | Ty::Float | Ty::Dyn | Ty::Var(_) | Ty::Tensor(..) => Ok(r),
+                            Ty::Num(k) if k.range().0 != 0 || !k.is_int() => Ok(r),
+                            Ty::Num(k) => Err(TypeError::Annotated {
+                                msg: format!("invalid operation: `-` on {}, which has no negative values", k.name()),
+                            }),
                             other => Err(TypeError::Mismatch {
                                 expected: Ty::Float,
                                 found: other,
@@ -888,7 +1102,25 @@ impl Infer {
                         self.unify(&t, &Ty::Bool)?;
                         Ok(Ty::Bool)
                     }
+                    UnOp::BitNot => match self.resolve(&t) {
+                        t if is_integer(&t) => Ok(t),
+                        Ty::Named(n) if env.is_native(&n) => Ok(Ty::Dyn),
+                        t if solid(&t, env) => {
+                            Err(TypeError::Annotated { msg: format!("invalid operation: `~` on {}", display_ty(&t)) })
+                        }
+                        _ => Ok(Ty::Dyn),
+                    },
                 }
+            }
+
+            // `x |> f(y)` é `f(x, y)`.
+            Expr::Binary { op: BinOp::Pipe, left, right } => {
+                let (callee, rest) = match right.as_ref() {
+                    Expr::Call { callee, args } => (callee.clone(), args.as_slice()),
+                    f => (Box::new(f.clone()), &[][..]),
+                };
+                let args = std::iter::once(CallArg::Positional((**left).clone())).chain(rest.iter().cloned()).collect();
+                self.check_expr(&Expr::Call { callee, args }, env)
             }
 
             Expr::Binary { op, left, right } => {
@@ -897,6 +1129,14 @@ impl Infer {
                 // Um `char` é, em runtime, uma string.
                 let as_str = |t: Ty| if t == Ty::Char { Ty::Str } else { t };
                 let (lt, rt) = (as_str(self.resolve(&lt)), as_str(self.resolve(&rt)));
+                // `Tensor`, `Column` e os outros têm operadores próprios.
+                let own_operators = |t: &Ty| matches!(t, Ty::Named(n) if env.is_native(n));
+                if (own_operators(&lt) || own_operators(&rt)) && !matches!(op, BinOp::And | BinOp::Or | BinOp::In) {
+                    return Ok(Ty::Dyn);
+                }
+                if let Some(t) = self.num_op(op, (&lt, left), (&rt, right), env)? {
+                    return Ok(t);
+                }
                 let arith = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow);
                 let order = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
                 if (arith || order) && (no_operators(&lt) || no_operators(&rt)) {
@@ -925,6 +1165,23 @@ impl Infer {
                                 display_ty(&rt)
                             ),
                         });
+                    }
+                }
+                // `"3".to_int() * 2`: o que falta é abrir o `Result`.
+                if !matches!(op, BinOp::Eq | BinOp::Ne) {
+                    let (l, r) = (self.zonk(&lt), self.zonk(&rt));
+                    let other = match (&l, &r) {
+                        (Ty::Result(..), o) | (o, Ty::Result(..)) => Some(o),
+                        _ => None,
+                    };
+                    if other.is_some_and(|o| !matches!(o, Ty::Dyn | Ty::Var(_))) {
+                        let msg = format!(
+                            "invalid operation `{}` between {} and {}: take the value out of the Result first, with `?`, `match` or `unwrap_or`",
+                            op_symbol(op),
+                            display_ty(&l),
+                            display_ty(&r)
+                        );
+                        return Err(TypeError::Annotated { msg });
                     }
                 }
                 match op {
@@ -1031,8 +1288,9 @@ impl Infer {
                         self.unify(&rt, &Ty::Bool)?;
                         Ok(Ty::Bool)
                     }
-                    // Pipeline: o tipo é o do destino (simplificado nesta fase).
-                    BinOp::Pipe => Ok(self.resolve(&rt)),
+                    // `num_op` já deu o tipo.
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => Ok(Ty::Dyn),
+                    BinOp::Pipe => Ok(Ty::Dyn), // já se viu acima
                     // `a in b` — pertença; devolve sempre bool (o contentor fica gradual).
                     BinOp::In => Ok(Ty::Bool),
                 }
@@ -1065,6 +1323,11 @@ impl Infer {
                     // continua dinâmica, mas os argumentos são verificados.
                     for arg in args {
                         self.check_expr(arg.expr(), env)?;
+                    }
+                    if let Expr::Ident(n, _) = callee.as_ref() {
+                        if let Some(to) = env.conversion(n) {
+                            return self.convert(&to, "", args, env);
+                        }
                     }
                     if let Expr::Field { base, name } = callee.as_ref() {
                         return self.method_call(base, name, args, env);
@@ -1118,6 +1381,9 @@ impl Infer {
                                 }
                             }
                             return Ok(Ty::Named(ename.to_string()));
+                        }
+                        if let Some(t) = self.builtin_call(n, args, env)? {
+                            return Ok(t);
                         }
                     }
                     return Ok(Ty::Dyn);
@@ -1205,7 +1471,7 @@ impl Infer {
 }
 
 /// O tipo encontrado num argumento: para um literal de contentor, o do elemento errado.
-fn describe_found(expected: &Ty, found: &Ty, arg: &Expr) -> String {
+pub(crate) fn describe_found(expected: &Ty, found: &Ty, arg: &Expr) -> String {
     let what = match (expected, arg) {
         (Ty::List(_), Expr::List(_)) => "a list with an element of type ",
         (Ty::Set(_), Expr::SetLit(_)) => "a set with an element of type ",

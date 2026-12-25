@@ -27,9 +27,10 @@ use std::rc::{Rc, Weak};
 #[derive(Clone, Copy)]
 pub(crate) struct Bop(u8);
 
-const OPS: [BinOp; 17] = [
+const OPS: [BinOp; 22] = [
     BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Mod, BinOp::MatMul, BinOp::Pow, BinOp::Eq, BinOp::Ne,
     BinOp::Lt, BinOp::Gt, BinOp::Le, BinOp::Ge, BinOp::And, BinOp::Or, BinOp::Pipe, BinOp::In,
+    BinOp::BitAnd, BinOp::BitOr, BinOp::BitXor, BinOp::Shl, BinOp::Shr,
 ];
 
 impl Bop {
@@ -62,6 +63,7 @@ pub(crate) enum I {
     Mod { d: u16, a: u16, b: u16 }, ModK { d: u16, a: u16, k: u16 },
     Bin { op: Bop, d: u16, a: u16, b: u16 },
     Unary { neg: bool, d: u16, a: u16 },
+    BitNot { d: u16, a: u16 },
     /// Comparar e saltar se for falso.
     JEq { a: u16, b: u16, to: i16 }, JEqK { a: u16, k: u16, to: i16 },
     JNe { a: u16, b: u16, to: i16 }, JNeK { a: u16, k: u16, to: i16 },
@@ -203,7 +205,12 @@ pub(crate) struct Code {
     checks: Vec<(u16, u16)>,
     sites: Vec<Site>,
     selects: Vec<Select>,
-    fails: Vec<(Err_, &'static str)>,
+    fails: Vec<(Err_, std::borrow::Cow<'static, str>)>,
+    /// As operações com um literal: `(instrução, 1 = o da esquerda, 2 = o da direita)`. Se o outro operando for
+    /// um `u8`, o literal também o é. Só se procura aqui quando a conta não é entre dois `int` ou dois `float`.
+    lits: Vec<(usize, u8)>,
+    /// As chamadas com literais: `(instrução, um bit por argumento)`.
+    lit_args: Vec<(usize, u64)>,
     /// Não é o corpo de uma função (ver [`run_top`]).
     top: bool,
     /// As redes: o que fazer a um erro quando há `defer` por correr. A número `n` está em `n - 1`.
@@ -214,6 +221,15 @@ pub(crate) struct Code {
 }
 
 impl Code {
+    /// Os lados da instrução antes de `pc` que são literais (ver `lits`).
+    fn literals(&self, pc: usize) -> u8 {
+        self.lits.binary_search_by_key(&(pc - 1), |l| l.0).map_or(0, |i| self.lits[i].1)
+    }
+
+    fn literal_args(&self, pc: usize) -> u64 {
+        self.lit_args.binary_search_by_key(&(pc - 1), |l| l.0).map_or(0, |i| self.lit_args[i].1)
+    }
+
     /// A rede da instrução `at`.
     fn pad(&self, at: usize) -> Option<&Pad> {
         let n = self.guards.partition_point(|g| g.0 <= at);
@@ -318,7 +334,8 @@ impl Global {
         if let Some(version) = env.borrow().root_version() {
             let seen = match &v {
                 Value::Closure(c) => Seen::Fun(Rc::downgrade(c)),
-                Value::Native(_) | Value::NativeFn(_) | Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Nil => {
+                v if crate::num::callable(v).is_some() => Seen::Plain(v.clone()),
+                Value::Native(_) | Value::NativeFn(_) | Value::Int(_) | Value::Float(_) | Value::Num(..) | Value::Bool(_) | Value::Nil => {
                     Seen::Plain(v.clone())
                 }
                 _ => return Some(v),
@@ -608,10 +625,29 @@ fn tick(c: &Code, pc: usize) -> EvalResult<()> {
     })
 }
 
+/// Um argumento que é um literal toma o tipo de número que o parâmetro pede. O compilador já o fez quando sabia
+/// qual era a função; aqui é o de uma closure ou de um método de um valor sem tipo conhecido.
+#[cold]
+#[inline(never)]
+fn adapt_args(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> EvalResult<()> {
+    let (bits, Some(sig), Some(code)) = (c.literal_args(pc), &f.sig, f.code.code.get()) else { return Ok(()) };
+    for &(reg, i) in &code.checks {
+        let Some(at) = usize::from(reg).checked_sub(recv).filter(|at| *at < 64 && bits >> at & 1 == 1) else { continue };
+        if let Some(v) = args.get(at + recv).and_then(|v| crate::num::adapt(v, &sig.params[usize::from(i)].1)) {
+            set_place(c, pc);
+            args[at + recv] = v?;
+        }
+    }
+    Ok(())
+}
+
 /// Entra numa função compilada: conta a chamada, cede a vez, verifica os argumentos (em `args`) e empilha
 /// o frame, por esta ordem: é ela que decide que erro sai primeiro.
 #[inline]
-fn enter(c: &Code, pc: usize, f: &Closure, args: &[Value]) -> EvalResult<()> {
+fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> EvalResult<()> {
+    if f.code.code.get().is_some_and(|code| bad_param(f, code, args).is_some()) {
+        adapt_args(c, pc, f, args, recv)?;
+    }
     let bad = f.code.code.get().and_then(|code| bad_param(f, code, args));
     let (line, span) = &c.places[usize::from(c.at[pc - 1])];
     let (depth, due) = task_ctx::with(|t| {
@@ -665,7 +701,7 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &[Value]) -> EvalResult<()> {
 #[inline(always)]
 fn put(slot: &mut Value, v: Value) {
     let old = std::mem::replace(slot, v);
-    if matches!(old, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Nil) {
+    if matches!(old, Value::Int(_) | Value::Float(_) | Value::Num(..) | Value::Bool(_) | Value::Nil) {
         std::mem::forget(old);
     }
 }
@@ -813,7 +849,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 Some(v) => v,
                 None => {
                     place!();
-                    slow(&$o::OP, &r!($a), $b)?
+                    slow(c, pc, &$o::OP, &r!($a), $b)?
                 }
             };
             put(&mut r!($d), v);
@@ -825,7 +861,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 Some(v) => v,
                 None => {
                     place!();
-                    slow(&$o::OP, &r!($a), $b)?
+                    slow(c, pc, &$o::OP, &r!($a), $b)?
                 }
             };
             match v {
@@ -837,7 +873,9 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
     }
     /// Chama `$f` com os argumentos em `$a..$a+$n`: sem usar a pilha do Rust, se estiver compilada.
     macro_rules! call {
-        ($f:expr, $a:expr, $n:expr, $d:expr) => {{
+        ($f:expr, $a:expr, $n:expr, $d:expr) => { call!($f, $a, $n, $d, 0) };
+        // `$recv`: quantos registos há antes dos argumentos (o `self` de um método).
+        ($f:expr, $a:expr, $n:expr, $d:expr, $recv:expr) => {{
             let (f, a, n): (Value, usize, usize) = ($f, $a, $n);
             match f {
                 Value::Closure(g) if n == g.params.len() && !matches!(r[a..a + n].last(), Some(Value::KwArgs(_))) => {
@@ -846,7 +884,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                         place!();
                         prepare(&g)?;
                     }
-                    enter(c, pc, &g, &r[a..a + n])?;
+                    enter(c, pc, &g, &mut r[a..a + n], $recv)?;
                     return Ok(Next::Call { f: g, a, d: $d });
                 }
                 f => {
@@ -883,9 +921,17 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 };
             }
             I::SetName { a, k } => {
-                let v = take(&mut r!(a));
+                let mut v = take(&mut r!(a));
                 let name = c.names[usize::from(k)].name;
                 leave!();
+                if c.literals(pc) != 0 {
+                    // Numa closure não se sabe o tipo da variável de fora: é o do valor que lá está.
+                    if let Some(old) = crate::env::get(env, name) {
+                        if let Some(like) = crate::num::adapt(&v, &crate::num::check_of(&old)) {
+                            v = like?;
+                        }
+                    }
+                }
                 if !crate::env::assign(env, name, v) {
                     return Err(eval::not_declared(&name));
                 }
@@ -902,7 +948,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::ModK { d, a, k } => bin!(OpMod, d, a, &c.consts[usize::from(k)]),
             I::Bin { op, d, a, b } => {
                 place!();
-                r!(d) = slow(op.get(), &r!(a), &r!(b))?;
+                r!(d) = slow(c, pc, op.get(), &r!(a), &r!(b))?;
             }
             I::Unary { neg, d, a } => {
                 r!(d) = match (neg, &r!(a)) {
@@ -913,6 +959,10 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                         eval::apply_unop(if neg { &UnOp::Neg } else { &UnOp::Not }, v.clone())?
                     }
                 }
+            }
+            I::BitNot { d, a } => {
+                place!();
+                r!(d) = crate::num::not(&r!(a))?;
             }
             I::JEq { a, b, to } => branch!(OpEq, a, &r!(b), to),
             I::JEqK { a, k, to } => branch!(OpEq, a, &c.consts[usize::from(k)], to),
@@ -1059,7 +1109,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let v = take(&mut r!(v));
                 // Só um valor sem referências dispensa o colector de ciclos.
                 let slot = match (&r!(a), &r!(i), &v) {
-                    (Value::List(xs), Value::Int(n), Value::Int(_) | Value::Float(_) | Value::Bool(_)) => {
+                    (Value::List(xs), Value::Int(n), Value::Int(_) | Value::Float(_) | Value::Num(..) | Value::Bool(_)) => {
                         usize::try_from(*n).ok().filter(|n| *n < xs.borrow().len()).map(|n| (xs, n))
                     }
                     _ => None,
@@ -1200,6 +1250,12 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Method { n, d, a, k } => {
                 leave!();
                 let (a, n) = (usize::from(a), usize::from(n));
+                if n == 1 && matches!(r[a], Value::Num(..)) && c.literal_args(pc) == 1 {
+                    // `x.wrapping_add(1)`
+                    if let Some(v) = crate::num::adapt(&r[a + 1], &crate::num::check_of(&r[a])) {
+                        r[a + 1] = v?;
+                    }
+                }
                 let (recv, args) = match r[a..=a + n].split_first() {
                     Some(x) => x,
                     None => return Err(broken()),
@@ -1209,7 +1265,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                         clear(&mut r[a..=a + n]);
                         r!(d) = v;
                     }
-                    Callee::Method(m) => call!(m, a, n + 1, d),
+                    Callee::Method(m) => call!(m, a, n + 1, d, 1),
                     Callee::Member(f) => {
                         // O módulo sai da frente dos argumentos.
                         r[a] = Value::Nil;
@@ -1423,8 +1479,8 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
             (d, v)
         }
         I::Fail { k } => {
-            let (code, msg) = c.fails[usize::from(k)];
-            return Err(rt(code, msg));
+            let (code, msg) = &c.fails[usize::from(k)];
+            return Err(rt(*code, msg.as_ref()));
         }
         _ => return Err(broken()),
     };
