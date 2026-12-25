@@ -1,0 +1,48 @@
+// Um treino com uma configuração inválida é erro, com a causa e o que fazer:
+// nunca E0500 («erro interno») nem uma loss 0.0 de um treino que não aconteceu.
+import data
+import gpt
+import llama
+import task
+
+fn main() {
+    let ids = [1, 2, 3, 4, 1, 2, 3, 4]
+    let g = gpt.new(8, 8, 8, 16, 2, 7)
+    let m = llama.new(8, 8, 8, 16, 2, 1, 1, 7)
+    let clf = gpt.classifier(4, 8, 8, 16, 2, 2, 7)
+    let antes = g.features(ids)
+
+    // `lr` tem de ser finito e positivo
+    print(task.guard(fn() => train g { data: ids, epochs: 2, lr: -1.0 }))
+    print(task.guard(fn() => finetune g { data: ids, epochs: 2, lr: 0.0 }))
+    print(task.guard(fn() => g.train(ids, 2, -1.0)))
+    print(task.guard(fn() => m.train(ids, 2, -1.0)))
+    print(task.guard(fn() => g.finetune_instructions([([1], [2])], 2, -1.0)))
+    print(task.guard(fn() => train clf { data: [([0, 1], 1)], epochs: 2, lr: -1.0 }))
+
+    // um token só não tem seguinte para prever; zero passos não treinam
+    print(task.guard(fn() => train g { data: [1], epochs: 2, lr: 0.1 }))
+    print(task.guard(fn() => m.train([], 2, 0.1)))
+    print(task.guard(fn() => g.train(ids, 0, 0.1)))
+
+    // exemplos de classificação fora do que o modelo aceita
+    print(task.guard(fn() => train clf { data: [([0, 1], 5)], epochs: 2, lr: 0.1 }))
+    print(task.guard(fn() => train clf { data: [([0, 9], 1)], epochs: 2, lr: 0.1 }))
+    print(task.guard(fn() => clf.finetune([([0, 1, 2, 3, 0, 1, 2, 3, 0], 1)], 2, 0.1)))
+
+    // nenhum dos erros treinou
+    print(g.features(ids) == antes)
+
+    // `finetune clf { ... }` é o mesmo treino que `train clf { ... }`
+    let ds = data.dataset([
+        data.example(input: [0, 2, 2], label: 0),
+        data.example(input: [1, 2, 2], label: 1),
+    ])
+    let a = gpt.classifier(4, 8, 8, 16, 2, 2, 7)
+    let b = gpt.classifier(4, 8, 8, 16, 2, 2, 7)
+    let ra = train a { data: ds, epochs: 20, lr: 0.05 }
+    let rb = finetune b { data: ds, epochs: 20, lr: 0.05 }
+    print(ra.loss == rb.loss)
+    print(rb.accuracy)
+    print(rb.epochs)
+}

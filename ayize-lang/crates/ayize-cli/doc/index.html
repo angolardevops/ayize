@@ -1712,7 +1712,8 @@ let caras = frutas.sort_by(fn(f) =&gt; 0 - f.preco)
 print(caras[0].nome)</code></pre>
 <pre class="out"><code class="text">[banana, manga, ananás]
 ananás</code></pre>
-<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.</p>
+<p><code>sort_by</code> recebe uma função que diz o valor a comparar. Para a ordem inversa, troca o sinal.
+Os valores a comparar têm de ser todos números, todos strings ou todos <code>bytes</code>; misturá-los dá erro <code>E0546</code>.</p>
 <h2 id="r-ficheiros-contar-e-ver-os-mais-frequentes">Contar e ver os mais frequentes</h2>
 <pre data-doc="corre"><code>import collections
 
@@ -2870,6 +2871,14 @@ fn main() {
   <tr><td><code>.loss</code></td><td>Float</td><td>loss final</td></tr>
   <tr><td><code>.epochs</code></td><td>Int</td><td>épocas efectivamente corridas</td></tr>
 </table>
+<p>Uma configuração inválida é erro antes do primeiro passo, e os pesos ficam como estavam:</p>
+<table>
+  <tr><th>Configuração</th><th>Erro</th></tr>
+  <tr><td>a mesma chave duas vezes (<code>epochs: 2, epochs: 9</code>)</td><td><code>E0581</code>, já no <code>ayize check</code></td></tr>
+  <tr><td><code>lr</code> negativo, zero, <code>nan</code> ou infinito</td><td><code>E0534</code></td></tr>
+  <tr><td><code>gpt</code>/<code>llama</code>: menos de 2 ids em <code>data</code> (não há token seguinte para prever)</td><td><code>E0534</code></td></tr>
+  <tr><td>classificador: rótulo fora de <code>0..num_classes</code>, id fora do vocabulário ou exemplo maior do que o contexto</td><td><code>E0534</code>, com o número do exemplo</td></tr>
+</table>
 
 <h2 id="ai-native-infer-inferencia-nativa-on"><span class="t-ai">infer</span> — inferência nativa (<code>... on ...</code>)</h2>
 <p>O runtime despacha para <code>.predict()</code> (Classifier) ou, na sua ausência, para
@@ -3567,7 +3576,7 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>named args; aceita Dataset ou list</td></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code>. Com <code>data:, epochs:, lr:</code> (ou <code>finetune clf { … }</code>) é o mesmo que <code>train</code>. Nos dois, cada exemplo tem <code>1..=block_size</code> ids no vocabulário e um rótulo em <code>0..num_classes</code>; senão, <code>E0534</code></td></tr>
   <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>classe predita</td></tr>
 </table>
 <h3 id="gpt-exemplo-transformer-multi-camada-v0-3">Exemplo — transformer multi-camada (v0.3)</h3>
@@ -7133,6 +7142,13 @@ print(total(3))</code></pre>
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0581] `sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`</code></pre>
 <p>Ignorar a função daria uma lista ordenada por outra regra, sem aviso. A mensagem indica o método certo.</p>
+<p>Um argumento com nome, ou uma chave de <code>train</code>, dado duas vezes também é <code>E0581</code>. O programa nem começa a correr:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos, preco) { return quilos * preco }
+print(total(quilos: 3, preco: 2, quilos: 5))</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
+    print(total(quilos: 3, preco: 2, quilos: 5))
+                                     ^^^^^^
+SyntaxError: E0581: `quilos` is given twice: keep only one</code></pre>
 <h2 id="x-E0524">E0524: um erro chegou ao fim</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>import io
 let texto = io.read_to_string("nao-existe.txt")?
