@@ -150,9 +150,10 @@ Goroutines baratas e M:N (G02/G04), timers e contexto integrados (G03/G13), prof
 (G25).
 
 ### 4.5 Abaixo de ambos
-- Desempenho do interpretador em chamadas: `fib(30)` demora 1,7× o tempo do CPython 3.15 (era 15× em
-  2026-12-21). No `loop` a Ayize já é mais rápida (0,24×). Tempo de CPU, mediana de 12 corridas,
-  2026-12-25, com os programas de `benchmarks/az` e `benchmarks/py`.
+- Desempenho do interpretador em chamadas: `fib(30)` demora 1,85× o tempo do CPython 3.15 (era 15× em
+  2026-12-21). No `loop` a Ayize já é mais rápida (0,24×). Tempo de CPU, mediana de 12 corridas, no
+  commit `5e3d94fc`, com a máquina em uso:
+  [dados](benchmarks/results/2026-12-25-m5pro-interp-cpython.json).
 - Verificação dos argumentos de tipo nos genéricos (R13/G23).
 - Recolha de ciclos (G05 vs R01: ambos evitam fugas, a Ayize não).
 - Fecho determinístico de recursos (R06 vs `defer`/finalizers).
