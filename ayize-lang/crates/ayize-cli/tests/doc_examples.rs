@@ -8,6 +8,7 @@
 //! - `avisa`: termina bem e mostra esse aviso (stderr, depois stdout);
 //! - `falha`: termina mal, com essa saída e essa mensagem (stdout, depois stderr);
 //! - `testa`: passa em `ayize test`, com esse relatório.
+//! - `reprova`: `ayize test` sai com erro, com esse relatório.
 //!
 //! Um comentário `// => valor` no fim de uma linha promete o que essa linha escreve, e também se compara.
 //! Depois do valor pode vir uma explicação, separada por dois espaços: `// => 4.0  (a raiz)`.
@@ -151,7 +152,7 @@ fn promessas(e: &Exemplo, dir: &Path) -> Result<(), String> {
 fn corre(e: &Exemplo, dir: &Path) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|x| x.to_string())?;
     std::fs::write(dir.join(&e.ficheiro), &e.codigo).map_err(|x| x.to_string())?;
-    let verbo = if e.modo == "testa" { "test" } else { "run" };
+    let verbo = if matches!(e.modo.as_str(), "testa" | "reprova") { "test" } else { "run" };
     let p = Command::new(env!("CARGO_BIN_EXE_ayize"))
         .arg(verbo)
         .args(&e.args)
@@ -162,13 +163,13 @@ fn corre(e: &Exemplo, dir: &Path) -> Result<String, String> {
         .output()
         .map_err(|x| x.to_string())?;
     let (so, se) = (String::from_utf8_lossy(&p.stdout), String::from_utf8_lossy(&p.stderr));
-    if p.status.success() == (e.modo == "falha") {
+    if p.status.success() == matches!(e.modo.as_str(), "falha" | "reprova") {
         return Err(format!("terminou com {:?}\n{so}{se}", p.status.code()));
     }
     let real = match e.modo.as_str() {
         "falha" => format!("{so}{se}"),
         "avisa" => format!("{se}{so}"),
-        "testa" => sem_duracao(&se),
+        "testa" | "reprova" => sem_duracao(&se),
         _ => so.into_owned(),
     };
     Ok(real.trim_end().to_string())

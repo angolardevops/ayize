@@ -10,8 +10,9 @@ mod doctor;
 mod fix;
 mod fmt;
 mod pkg;
+mod testproc;
 
-use ayize_driver::{analyse, run_benches, run_file_diag, run_tests_v2, DriverError};
+use ayize_driver::{analyse, run_benches, run_file_diag, DriverError};
 use ayize_interp::TestOutcomeV2;
 use ayize_sema::{Diagnostic, Severity};
 use clap::{Parser, Subcommand};
@@ -130,7 +131,13 @@ enum Cmd {
         /// `[ffi] allow` do `Ayize.toml` já autoriza. Várias: `--allow-ffi=z,./libgeo.so`.
         #[arg(long, value_name = "BIBLIOTECA", require_equals = true, value_delimiter = ',')]
         allow_ffi: Vec<String>,
+        /// Não encontrar nenhum teste deixa de ser um erro.
+        #[arg(long)]
+        allow_empty: bool,
     },
+    /// O processo de um ficheiro do `ayize test` (ver `testproc`).
+    #[command(name = testproc::WORKER, hide = true)]
+    TestFile { dir: std::path::PathBuf },
     /// Serve documentação no browser.
     /// `ayize serve doc`         — documentação da linguagem (referência + stdlib).
     /// `ayize serve dev`         — internals Rust (como a Ayize é construída).
@@ -319,7 +326,8 @@ fn main() -> ExitCode {
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
-        Cmd::Test { alvo, leaks, procs, allow_ffi } => {
+        Cmd::TestFile { dir } => testproc::worker(&dir),
+        Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty } => {
             // As dependências vêm do lock, como no `run`: um clone limpo também testa.
             let deps = match resolve_deps() {
                 Ok(d) => d,
@@ -332,11 +340,8 @@ fn main() -> ExitCode {
                 eprintln!("ayize: {e}");
                 return ExitCode::FAILURE;
             }
-            if let Some(n) = procs {
-                ayize_interp::sched::set_procs(n.into());
-            }
             ayize_interp::gc::set_leak_check(leaks);
-            cmd_test(alvo.as_deref())
+            cmd_test(alvo.as_deref(), TestOptions { procs, allow_empty })
         }
         Cmd::Serve { what, port, az } => cmd_serve(&what, port, az),
         Cmd::Completions { shell } => cmd_completions(&shell),
@@ -847,7 +852,14 @@ fn project_sources(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, St
     Ok(files)
 }
 
-fn cmd_test(target: Option<&str>) -> ExitCode {
+#[derive(Clone, Copy)]
+struct TestOptions {
+    procs: Option<u16>,
+    /// Não encontrar testes é sucesso.
+    allow_empty: bool,
+}
+
+fn cmd_test(target: Option<&str>, opts: TestOptions) -> ExitCode {
     let files = match target {
         Some(t) if std::path::Path::new(t).is_dir() => {
             let mut files = Vec::new();
@@ -866,7 +878,7 @@ fn cmd_test(target: Option<&str>) -> ExitCode {
     };
     match files {
         Ok(files) => {
-            if run_test_files(&files, target.unwrap_or("this project"), target.is_some()) {
+            if run_test_files(&files, target.unwrap_or("this project"), opts) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -880,16 +892,15 @@ fn cmd_test(target: Option<&str>) -> ExitCode {
 }
 
 /// Corre os testes de cada ficheiro e escreve o relatório; `true` se nada falhou. Um ficheiro que não
-/// carrega é uma falha, e os outros correm na mesma. `must_find`: não encontrar testes é falha (foram
-/// pedidos à mão).
-fn run_test_files(files: &[std::path::PathBuf], what: &str, must_find: bool) -> bool {
+/// carrega é uma falha, e os outros correm na mesma.
+fn run_test_files(files: &[std::path::PathBuf], what: &str, opts: TestOptions) -> bool {
     let mut results: Vec<TestOutcomeV2> = Vec::new();
     // (primeiro resultado do ficheiro, caminho): os cabeçalhos do relatório.
     let mut headers: Vec<(usize, String)> = Vec::new();
     let mut broken = 0usize;
     for file in files {
         let path = file.to_string_lossy();
-        let run = match run_tests_v2(&path) {
+        let run = match testproc::run_file(&path, opts.procs) {
             Ok(r) => r,
             Err(e) => {
                 // os erros de sintaxe já trazem o ficheiro; os de carregamento (E0426, …) não.
@@ -918,9 +929,12 @@ fn run_test_files(files: &[std::path::PathBuf], what: &str, must_find: bool) -> 
     if results.is_empty() {
         if broken == 0 {
             eprintln!("no tests found in {what}");
-            eprintln!("  → write `fn test_*()`, or `import test` and call `test.it(…)` at the top level of a file");
+            if !opts.allow_empty {
+                eprintln!("  → write `fn test_*()`, or `import test` and call `test.it(…)` at the top level of a file");
+                eprintln!("    (`--allow-empty` accepts a run without tests)");
+            }
         }
-        return broken == 0 && !must_find;
+        return broken == 0 && opts.allow_empty;
     }
 
     let tty = stderr_is_tty();
@@ -2157,7 +2171,7 @@ fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str
     }
     let deps = resolve_deps()?;
     set_ffi_policy(Vec::new(), deps.as_ref())?;
-    if !run_test_files(&files, "this package", false) {
+    if !run_test_files(&files, "this package", TestOptions { procs: None, allow_empty: true }) {
         return Err("tests failing; fix them first".to_string());
     }
     // No fim: a resolução pode ter mudado o lock, e os testes podem ter escrito ficheiros.

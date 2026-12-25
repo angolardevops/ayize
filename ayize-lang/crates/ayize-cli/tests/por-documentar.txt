@@ -47,7 +47,6 @@ tensor.is_finite()
 tensor.matmul_bf16()
 tensor.matmul_f16()
 tensor.matmul_parallel()
-test.expect
 test.skip
 test.todo
 time.Instant

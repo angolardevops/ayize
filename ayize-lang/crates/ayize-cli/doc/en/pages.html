@@ -2234,7 +2234,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
-<section class="page" id="v03" data-src="3988b9b1e9d3f0c3">
+<section class="page" id="v03" data-src="6efb870aaf93743f">
 <p class="eyebrow">AI in the language</p>
 <h1>Declarations and annotations</h1>
 <p class="lead"><code>struct</code> and <code>impl</code>, <code>model</code>, the <code>@annotations</code>, and the forms that will leave the language.</p>
@@ -2258,6 +2258,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="annotations">@annotations — metadata</h2>
 <pre data-n="5"></pre>
 <p>Annotations are <strong>metadata</strong>: they are kept in the AST and available to tools, but they generate no code. Any automatic generation in the future (train/predict, data-parallel) will be proposed and tracked in an AEP of its own before it is promised here.</p>
+<p>Only <code>struct</code>, <code>model</code> and <code>dataset</code> accept annotations, and only <code>@model</code>, <code>@distributed</code> and <code>@checkpoint</code>. Any other one, or an annotation on a <code>fn</code>, is the error <a href="#E0618"><code>E0618</code></a>. The methods of an <code>impl</code> have their own: <code>@property</code> and <code>@setter</code>.</p>
 </section>
 
 <section class="page" id="gpu" data-src="8703810234b0d804">
@@ -2270,7 +2271,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="0ec280cf3a2e778d">
+<section class="page" id="cli" data-src="0e276ea0071c61fc">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2284,7 +2285,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize clean</code></td><td>deletes <code>build/</code> and <code>ayize_modules/</code>, which <code>ayize</code> creates again</td></tr>
 <tr><td><code>ayize check</code></td><td>analyses without executing (errors, types)</td></tr>
 <tr><td><code>ayize fmt [--check]</code></td><td>formats the code without loss (keeps comments, order and <code>+=</code>/<code>in</code>)</td></tr>
-<tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a></td></tr>
+<tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
 <tr><td><code>ayize lint</code></td><td>warnings about unused variables and imports, dead code and shadowing</td></tr>
 <tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff</td></tr>
 <tr><td><code>ayize bench</code></td><td>runs the <code>bench_*</code> functions of a file</td></tr>
@@ -2305,7 +2306,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="testing" data-src="fe1196a89e5e4ab5">
+<section class="page" id="testing" data-src="72c77b30b624a12a">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2321,11 +2322,19 @@ task B:             reads 10                writes 11</code></pre>
 <p>In a file that imports <code>test</code>, <code>e2e</code> or <code>fuzz</code>, the top-level statements register the suites:</p>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
-<p>A file or folder asked for by hand that has no tests gives exit code 1.</p>
-<h2 id="test-tarefas">Tests with tasks</h2>
-<p>Tests can use concurrency. A <code>test.it</code> inside a <code>spawn</code> task counts in the same report, under the <code>test.describe</code> of whoever created the task. The report is the same in both scheduler modes (<code>AYIZE_SCHED</code>). A task that fails counts as a failure (<code>E0583</code>), and an error in the top-level statements also appears in the report, as <code>top level</code>. The tests of a task that has not run yet when the file ends are not included: as in <code>ayize run</code>, the task is abandoned.</p>
+<p>Finding no tests at all is an error, with exit code 1. <code>ayize test --allow-empty</code> accepts it.</p>
+<h2 id="test-isolado">Each test is isolated</h2>
+<p>Each file runs in a process of its own. A test that calls <code>os.exit</code>, or during which the process dies, fails with <a href="#E0620"><code>E0620</code></a>, and the remaining ones run in a new process:</p>
 <pre data-n="7"></pre>
 <pre data-n="8"></pre>
+<p>In the new process, the top-level statements that had not finished run again, but a <code>test.it</code> that already has a result is not repeated.</p>
+<h2 id="test-vazio">Tests that check nothing</h2>
+<p>A <code>test.expect(x)</code> without a comparison, such as <code>.to_equal(…)</code>, checks nothing: the test fails with <code>E0550</code>, also when it is in a task that the test created. Two <code>fn test_x()</code> with the same name are the error <a href="#E0619"><code>E0619</code></a>, because only the last one ran.</p>
+<h2 id="test-tarefas">Tests with tasks</h2>
+<p>Tests can use concurrency. A <code>test.it</code> inside a <code>spawn</code> task counts in the same report, under the <code>test.describe</code> of whoever created the task. The report is the same in both scheduler modes (<code>AYIZE_SCHED</code>).</p>
+<p>A test only ends when the tasks it created end. If one of them fails and nobody reads the error with <code>wait()</code>, the test fails with <code>E0583</code>. If one stays blocked forever, or is still running 5 seconds after the body of the test, it fails with <a href="#E0621"><code>E0621</code></a>. What goes wrong in the top-level statements appears in the report as <code>top level</code>.</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
 <h2 id="test-leaks">Memory leaks</h2>
 <p>With <code>ayize test --leaks</code>, a test that passes but leaves containers in reference cycles (unreachable; see <a href="#runtime"><code>runtime</code></a>) fails with <code>E0584</code>. A closure that uses the variable it is stored in also counts (<code>let mut f = nil</code> and then <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
 </section>
@@ -3842,7 +3851,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="68608dc02dd82ae9">
+<section class="page" id="error-codes" data-src="6e5fb4e528465b32">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -3890,6 +3899,10 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="E0615"><td><code>E0615</code></td><td>a native library or function that does not exist or cannot be loaded, or an unsupported signature (more than 6 arguments)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>a function that is too large: more than 65,535 statements, constants or registers, or a call with more than 254 arguments. Split it into smaller functions</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>unknown type in an annotation (<code>x: Foo</code>), or a <code>map</code> whose key is not <code>string</code></td></tr>
+  <tr id="E0618"><td><code>E0618</code></td><td>an unknown <a href="#annotations">annotation</a>, or one on a declaration that does not accept them, such as a <code>fn</code></td></tr>
+  <tr id="E0619"><td><code>E0619</code></td><td>two <code>fn test_*</code> with the same name in the same file: only the last one ran</td></tr>
+  <tr id="E0620"><td><code>E0620</code></td><td>the process ended in the middle of a <a href="#test-isolado">test</a>: an <code>os.exit</code>, a signal or a native library that crashed</td></tr>
+  <tr id="E0621"><td><code>E0621</code></td><td>a test left <a href="#test-tarefas">tasks</a> blocked forever, or still running 5 seconds later</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>warning: <code>[workspace]</code> in <code>Ayize.toml</code> is ignored, because workspaces do not exist yet</td></tr>
