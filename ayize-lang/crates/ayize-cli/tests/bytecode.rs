@@ -142,7 +142,8 @@ const CASES: &[&str] = &[
     "for a, b in [1] { print(a, b) }",
     "for x in 5 { print(x) }",
     "for x in set{3, 1, 3} { print(x) }\nfor b in b\"az\" { print(b) }",
-    "for x in [1, 2, 3].iter().map(fn(x) => x * x) { print(x) }",
+    "let xs: dyn = [1, 2, 3]
+for x in xs.iter().map(fn(x) => x * x) { print(x) }",
     "let mut n = 0\nwhile n < 5 { n += 1\n if n == 2 { continue }\n if n == 4 { break }\n print(n) }",
     "let mut n = 3\nwhile n { n -= 1 }",
     "let mut n = 2\nwhile 10 / n > 0 {\n    n -= 1\n    print(n)\n}",
@@ -218,7 +219,8 @@ const CASES: &[&str] = &[
     "let mut fs = [fn(x) => x + 1, id]\nprint(fs[0](1), fs[1](2))",
     "let mut add = fn(a) => fn(b) => a + b\nlet mut inc = add(1)\nlet mut t = 0\nfor i in 0..10 { t += inc(i) }\nprint(t)",
     "let mut n = 0\nlet mut bump = fn() { n += 1\n return n }\nfor _ in 0..10 { bump() }\nprint(n)",
-    "print([3, 1, 2].sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))",
+    "let xs: dyn = [3, 1, 2]
+print(xs.sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))",
     "print(forever(0))",
     "print(ping(0))",
     // closures que capturam

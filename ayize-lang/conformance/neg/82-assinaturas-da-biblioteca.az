@@ -1,0 +1,21 @@
+// AEP-0043 (F3): cada chamada à biblioteca é verificada contra a sua assinatura, antes de correr.
+import fs
+import math
+import stats
+
+fn main() {
+    print(fs.exists(3))
+    print(fs.exists())
+    print(fs.existe("a"))
+    print(fs.walk(".", follow: true))
+    print("abc".upperr())
+    let n: string = "abc".len()
+    let nomes: list<int> = "a,b".split(",")
+    print([1, 2].map(fn(a, b) => a + b))
+    print({"a": 1}.get(1))
+    print(stats.mean(["a"]))
+    print(math.sqrt("4") + fs.read_dir(".")?)
+    print(n, nomes)
+    print("3".to_int() * 2)
+    print([2, 1].sort(fn(x) => x))
+}

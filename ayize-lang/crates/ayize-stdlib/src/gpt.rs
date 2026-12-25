@@ -937,8 +937,8 @@ impl Llama {
         vocab: usize, d: usize, block_size: usize, hidden: usize,
         n_heads: usize, n_kv_heads: usize, n_layers: usize, rng: &mut Rng,
     ) -> Self {
-        assert!(d.is_multiple_of(n_heads), "E0562: d ({d}) tem de ser divisível por n_heads ({n_heads})");
-        assert!(n_heads.is_multiple_of(n_kv_heads), "E0562: n_heads ({n_heads}) tem de ser múltiplo de n_kv_heads ({n_kv_heads})");
+        assert!(d.is_multiple_of(n_heads), "E0562: d ({d}) must be divisible by n_heads ({n_heads})");
+        assert!(n_heads.is_multiple_of(n_kv_heads), "E0562: n_heads ({n_heads}) must be a multiple of n_kv_heads ({n_kv_heads})");
         let head_dim = d / n_heads;
         let layers = (0..n_layers).map(|_| LlamaBlock::new(d, hidden, n_heads, n_kv_heads, head_dim, rng)).collect();
         Llama {
@@ -1194,10 +1194,18 @@ impl ChatSession {
 
     /// Envia um turno de utilizador e devolve a resposta do assistente.
     /// Actualiza o contexto interno com o par (utilizador, assistente).
-    pub fn ask(&self, text: &str) -> String {
-        let Some(gpt) = self.gpt_any.downcast_ref::<Gpt>() else {
-            return "[ChatSession error: internal Gpt reference is invalid]".to_string();
-        };
+    ///
+    /// `Err` (E0534) se não houver prompt para dar ao modelo. Antes, a causa vinha no lugar da
+    /// resposta, como texto, e quem chama tomava-a pelo que o modelo disse.
+    pub fn ask(&self, text: &str) -> Result<String, String> {
+        let gpt = self.gpt_any.downcast_ref::<Gpt>().ok_or("E0531: chat.ask: the session has no Gpt model")?;
+        if self.max_reply >= gpt.block_size {
+            return Err(format!(
+                "E0534: chat.ask: max_reply ({}) leaves no room for the prompt in the model's context \
+                 (block_size = {}): pass a smaller `max_reply` to `.chat(...)`",
+                self.max_reply, gpt.block_size
+            ));
+        }
         let mut rng = Rng::new(0);
         let user_turn = format!("\nUser: {text}\nAssistant:");
         let prompt = {
@@ -1209,10 +1217,12 @@ impl ChatSession {
         // sem o filtro, o embedding indexava fora dos limites (pânico E0500).
         let ids: Vec<usize> =
             self.tok.encode(&prompt).into_iter().filter(|&i| i < gpt.vocab).collect();
-        let n = ids.len().min(gpt.block_size.saturating_sub(self.max_reply));
-        let truncated = &ids[ids.len().saturating_sub(n)..];
+        let n = ids.len().min(gpt.block_size - self.max_reply);
+        let truncated = &ids[ids.len() - n..];
         if truncated.is_empty() {
-            return "[chat error: prompt produced no in-vocab tokens]".to_string();
+            return Err("E0534: chat.ask: the prompt has no token in the model's vocabulary (the session's \
+                        tokenizer only knows the characters of `system`)"
+                .to_string());
         }
         let out = gpt.generate(truncated, self.max_reply, 0.0, &mut rng);
         let reply = self.tok.decode(&out[truncated.len()..]);
@@ -1220,7 +1230,7 @@ impl ChatSession {
         let mut ctx = self.context.borrow_mut();
         ctx.push_str(&user_turn);
         ctx.push_str(&reply);
-        reply
+        Ok(reply)
     }
 }
 
@@ -1324,8 +1334,17 @@ mod tests {
             "abcdefghijklmnop".to_string(),
             4,
         );
-        let reply = session.ask("xyz"); // não pode abortar
-        let _ = reply; // qualquer string serve; o invariante é "sem pânico"
+        assert!(session.ask("xyz").is_ok());
+        // Sem prompt para dar ao modelo é um erro, não uma resposta.
+        let nova = |system: &str, max_reply| {
+            let g = Gpt::new(3, 8, 8, 16, 2, 1, &mut Rng::new(7));
+            let tok = crate::tokenizer::CharTokenizer::from_text(system);
+            ChatSession::new(std::rc::Rc::new(g), tok, system.to_string(), max_reply)
+        };
+        let e = nova("abc", 8).ask("a").unwrap_err();
+        assert!(e.starts_with("E0534") && e.contains("max_reply (8)") && e.contains("block_size = 8"), "{e}");
+        let e = nova("", 4).ask("xyz").unwrap_err();
+        assert!(e.starts_with("E0534") && e.contains("no token in the model's vocabulary"), "{e}");
     }
 
     #[test]

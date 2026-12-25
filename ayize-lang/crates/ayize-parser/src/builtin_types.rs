@@ -4,7 +4,7 @@
 /// Tipos da linguagem que se escrevem como um nome.
 pub const PRIMITIVES: &[&str] = &[
     "int", "float", "string", "str", "bytes", "char", "bool", "nil", "any", "map", "dict", "tuple", "function",
-    "Result",
+    "Result", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f32",
 ];
 
 /// Elementos de `tensor<T>`: dtypes, que só existem dentro de um tensor.
@@ -27,7 +27,7 @@ pub const STDLIB_OBJECTS: &[&str] = &[
 
 /// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.
 pub const STDLIB_STRUCTS: &[&str] = &[
-    "CheckpointInfo", "Example", "FullConfig", "GenerationResult", "LoRAConfig", "PackageInfo", "ServeConfig",
-    "ShellResult", "TrainResult",
+    "CheckpointInfo", "Example", "FullConfig", "GenerationResult", "LoRAConfig", "ShellResult",
+    "TrainResult",
 ];
 
