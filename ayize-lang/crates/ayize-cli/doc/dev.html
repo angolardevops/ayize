@@ -410,6 +410,16 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   reprodutível com a mesma seed.
 </p>
 <p>
+  <strong>A próxima tarefa</strong> (<code>Sched::pick_next</code>) é a primeira que pode correr depois da
+  actual, por ordem de criação. Não se pergunta a cada uma: há um conjunto ordenado de
+  <em>candidatas</em> (<code>ayize-interp/src/turn.rs</code>). Quando um canal muda,
+  <code>Sched::touch</code> junta-lhe só a próxima das que esperam nele, porque as outras têm de esperar pela
+  vez dela. Assim, milhares de tarefas paradas não pesam em cada troca. Uma candidata que já não possa correr
+  sai do conjunto quando se chega a ela. Toda a mudança de um canal tem de chamar <code>touch</code>: os builds
+  de debug comparam cada escolha com a procura em todas as tarefas, e o detector de deadlock volta a procurar
+  em todas antes de abortar.
+</p>
+<p>
   Cada tarefa dorme no <strong>seu</strong> <code>Condvar</code>: passar o token (<code>give_token</code>)
   acorda só a tarefa que o recebe. Antes havia um <code>Condvar</code> partilhado com
   <code>notify_all</code>: cada troca acordava todas as threads vivas para uma só seguir, e o custo
@@ -457,8 +467,7 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   Cada canal sabe quem espera nele, por isso o custo não depende de quantas tarefas estão paradas. A
   mensagem fica reservada para a tarefa acordada, para não se acordarem outras em vão. Toda a mudança de um
   canal tem de chamar <code>Sched::touch</code>: os builds de debug verificam que nenhuma tarefa pronta
-  ficou fora da fila. Com um só lugar nada disto corre, e a ordem continua a ser a do
-  <code>pick_next</code>.
+  ficou fora da fila. Com um só lugar esta fila não se usa: a ordem é a do <code>pick_next</code>.
 </p>
 <p>
   Medido (release, macOS):
@@ -560,6 +569,7 @@ struct Sched {
     tasks: BTreeMap&lt;usize, Wait&gt;,         // tarefas vivas → bloqueio (ordem = round-robin)
     chans: Vec&lt;Channel&gt;,                  // canais (id = índice, slots reciclados)
     cvs: BTreeMap&lt;usize, Arc&lt;Condvar&gt;&gt;,   // onde cada tarefa dorme à espera do token
+    candidates: Ids,                      // quem pode ter a próxima vez (turn.rs)
     returning: BTreeSet&lt;usize&gt;,           // a voltar de uma espera externa
     shutdown: bool,                       // aborta em deadlock / fim da main
     /* … */
@@ -570,6 +580,8 @@ struct Channel {
     buf: VecDeque&lt;OwnedValue&gt;,
     cap: usize,   // 0 = unbuffered (rendezvous)
     closed: bool,
+    waiting: Waiting,   // quem espera neste canal
+    /* … */
 }
 
 /// O scheduler partilhado via Arc entre todas as OS-threads.

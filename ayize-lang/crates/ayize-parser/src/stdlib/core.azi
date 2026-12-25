@@ -36,8 +36,8 @@ fn insert(index: int, value: T)
 fn remove_at(index: int) -> T
 fn extend(other: list<T>)
 // Cópias alteradas: a lista fica como estava. Um valor de outro tipo dá uma lista mista.
-fn with(index: integer, value: dyn) -> list<dyn>
-fn without(index: integer) -> list<T>
+fn with(index: int, value: dyn) -> list<dyn>
+fn without(index: int) -> list<T>
 fn clear()
 fn contains(value: T) -> bool
 fn index_of(value: T) -> int
