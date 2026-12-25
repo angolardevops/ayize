@@ -30,7 +30,6 @@ execução.
 | `E0317` | a função declara tipo de retorno mas um caminho não retorna | garante um `return` em todos os ramos (incl. o `else`) |
 | `E0410` | `dropout` fora de `[0, 1)` | usa uma probabilidade válida |
 | `E0411` | conjunto de treino vazio (batch/classificação/instrução) | fornece pelo menos um exemplo |
-| `E0412` | `quantize_q4` espera um tensor 2D | passa uma matriz (2 dimensões) |
 | `E0425` | nome não está em scope | declara-o com `let`/`fn`, ou corrige o typo |
 | `E0431` | variável local nunca usada (`let`/`for`/`match`) — estilo Go | usa-a, remove-a, ou prefixa com `_` (`let _x = ...`) |
 | `E0432` | módulo importado nunca usado — estilo Go | remove o `import`, ou usa-o (`mod.fn(...)`) |
@@ -45,6 +44,7 @@ execução.
 | `E0560` | o tipo não satisfaz um contrato: falta um método | implementa o método em falta |
 | `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
 | `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
+| `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
 
 Exemplo (`E0317`):
 
@@ -115,9 +115,11 @@ error running 'divzero.az': [E0501] division by zero: 10 / 0
 
 ### `E0521` — overflow de inteiros
 
-Causa: uma operação inteira excede os 64 bits (a aritmética é **verificada** — sem
-*wrap-around* silencioso). Remediação: usa `float` para grandezas grandes, ou
-reformula o cálculo.
+Causa: um valor não cabe no seu tipo (a aritmética é **verificada** — sem *wrap-around*
+silencioso). Vale para o `int` (64 bits) e para os de tamanho fixo: uma conta, um literal
+(`let x: u8 = 300`), uma conversão (`u8(300)`), ou um deslocamento maior do que o tipo (`1 << 64`).
+Remediação: um tipo mais largo, `float` para grandezas grandes, `T.try_from(x)` para tratar o caso,
+ou `wrapping_add`/`T.wrapping(x)` se queres mesmo dar a volta.
 
 ```ayize
 fn main() {
@@ -284,7 +286,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0510` | operação inválida entre dois tipos | corrige os tipos |
 | `E0511` | operador unário (`-`/`!`) no tipo errado | aplica ao tipo certo |
 | `E0512` | expoente negativo numa potência inteira | usa floats (`2.0 ** -1.0`) |
-| `E0521` | overflow de inteiros | usa `float` ou reformula |
+| `E0521` | um número que não cabe no seu tipo | um tipo mais largo, `T.try_from(x)` ou `wrapping_*` |
 | `E0522` | limite de recursão excedido | adiciona caso base / itera |
 | `E0523` | `?` num valor que não é `Result` | devolve sempre `Result` |
 | `E0524` | um `Err` propagou para fora do programa | trata o `Err` no topo (`match`/`unwrap_or`) |

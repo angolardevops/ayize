@@ -137,6 +137,10 @@ impl CallArg {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Int(i64),
+    /// Um literal inteiro acima do maior `int`: só cabe num `u64`, e por isso é um.
+    Big(u64),
+    /// Um literal como foi escrito, e o valor dele. Só existe para o formatter.
+    Spelled(String, Box<Expr>),
     Float(f64),
     Str(String),
     /// `b"..."`: um literal de `bytes`, já com os escapes resolvidos.
@@ -317,6 +321,11 @@ pub enum BinOp {
     /// `a in b` — pertença (membership). NÃO é desugarado no parser (era `b.contains(a)`):
     /// é um nó próprio, impresso como `in` pelo formatter e reproduzido no lowering.
     In,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 /// Operadores unários (prefixos).
@@ -324,6 +333,8 @@ pub enum BinOp {
 pub enum UnOp {
     Neg,
     Not,
+    /// `~x`: troca todos os bits.
+    BitNot,
 }
 
 /// Uma chave do bloco `train`, com o span (bytes) para os diagnósticos apontarem a ela.
@@ -499,6 +510,10 @@ pub enum Type {
     List(Box<Type>),
     Set(Box<Type>),
     Optional(Box<Type>),
+    /// `(A, B)`; vazio é `()`, o tipo de quem não devolve valor.
+    Tuple(Vec<Type>),
+    /// `fn(A, B) -> R`; `None` é o mesmo que `-> ()`.
+    Func(Vec<Type>, Option<Box<Type>>),
     Dyn,
 }
 

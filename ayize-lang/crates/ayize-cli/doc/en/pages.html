@@ -133,7 +133,7 @@
 <p class="note">Three invariants guarantee it (property tests over the whole conformance corpus): <code>parse(fmt(x)) ≡ parse(x)</code>, <code>fmt(fmt(x)) == fmt(x)</code> (idempotence), and every comment of <code>x</code> appears in <code>fmt(x)</code> <strong>with the same scope</strong> (multiset equality by block depth, not only globally). The explicit form with <code>fn main()</code> is still valid; script mode is surface sugar.</p>
 </section>
 
-<section class="page" id="vir-de" data-src="fb15eb9a04449974">
+<section class="page" id="vir-de" data-src="d2057c4273a70de6">
 <p class="eyebrow">Getting started</p>
 <h1>If you already program in another language</h1>
 <p class="lead">What is the same, what changes and the most likely surprises, in five minutes.</p>
@@ -340,7 +340,7 @@
 <ul><li>If the fields are always the same, a <a href="#structs">struct</a> catches a misspelt name; a map only tells you the key is missing.</li><li>If you only care whether a value exists, use a <a href="#m-conjunto">set</a>.</li><li>If the keys are 0, 1, 2…, use a <a href="#m-lista">list</a>.</li></ul>
 </section>
 
-<section class="page" id="m-conjunto" data-src="36d2a977c20d9fed">
+<section class="page" id="m-conjunto" data-src="725578b1c844bd86">
 <p class="eyebrow">Library · built-in types</p>
 <h1>Set methods</h1>
 <p class="lead">A set keeps each value only once. It comes from set theory: membership, union, intersection and difference.</p>
@@ -713,7 +713,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#types">Types</a> · <a href="#collections">collections</a></p>
 </section>
 
-<section class="page" id="a-structs" data-src="4e65261184c9b6ed">
+<section class="page" id="a-structs" data-src="1d9a7f3c7881da80">
 <p class="eyebrow">Learn · lesson 7</p>
 <h1>Structs</h1>
 <p class="lead">Join the data of one thing into a single value, and give it actions.</p>
@@ -803,7 +803,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#enums">Enums and match</a></p>
 </section>
 
-<section class="page" id="a-erros" data-src="50c553924a1610b2">
+<section class="page" id="a-erros" data-src="0aa63ba97ff68027">
 <p class="eyebrow">Learn · lesson 9</p>
 <h1>When something fails</h1>
 <p class="lead">Handle what can go wrong as one more value.</p>
@@ -1017,7 +1017,7 @@
 <pre data-n="3"></pre>
 </section>
 
-<section class="page" id="types" data-src="e56f193ff5b0a06d">
+<section class="page" id="types" data-src="e20a5195c280eada">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1026,7 +1026,10 @@
 <table>
 <tr><th>Type</th><th>Examples</th><th>Notes</th></tr>
 <tr><td><code>int</code></td><td><code>42</code>, <code>-7</code></td><td>64-bit integer, checked arithmetic (overflow → E0521); <code>-9223372036854775808</code> is a valid literal</td></tr>
+<tr><td><code>i8</code> <code>i16</code> <code>i32</code></td><td><code>let x: i8 = -5</code></td><td>signed integers of 8, 16 and 32 bits</td></tr>
+<tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code></td><td><code>u8(200)</code></td><td>unsigned integers, from 8 to 64 bits (see <a href="#types-tamanho-fixo">fixed-size numbers</a>)</td></tr>
 <tr><td><code>float</code></td><td><code>3.14</code> · <code>2e-4</code> · <code>1.5E+10</code></td><td>64-bit floating point (scientific notation included)</td></tr>
+<tr><td><code>f32</code></td><td><code>let p: f32 = 0.5</code></td><td>32-bit floating point</td></tr>
 <tr><td><code>bool</code></td><td><code>true</code>, <code>false</code></td><td> </td></tr>
 <tr><td><code>string</code></td><td><code>"hello"</code></td><td>interpolation <code>${...}</code> and escapes <code>\n \t \" \\</code>; <code>s[i]</code> is O(1); <code>s.repeat(n)</code> above 1 GiB is <code>E0559</code></td></tr>
 <tr><td>list</td><td><code>[1, 2, 3]</code></td><td>can be indexed and iterated; may mix types, except where an annotation such as <code>[int]</code> fixes them; <code>sort()</code> is a total order (<code>NaN</code> goes last) and <code>min()</code>/<code>max()</code> return <code>NaN</code> if any element is one</td></tr>
@@ -1037,6 +1040,28 @@
 </table>
 <pre data-n="1"></pre>
 <p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a>.</p>
+<h2 id="types-tamanho-fixo">Fixed-size numbers</h2>
+<p>For most programs, <code>int</code> and <code>float</code> are enough. The others are for when size matters: a binary format, a colour, a counter that has to fit in 32 bits.</p>
+<p>A number written in the code takes the type of the place where it is. That can come from an annotation, a field, a parameter or the other side of the calculation:</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
+<p>Two different types do not mix in a calculation. Convert one of them:</p>
+<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<table>
+<tr><th>Conversion</th><th>If the value does not fit</th></tr>
+<tr><td><code>u8(x)</code></td><td>error <code>E0521</code></td></tr>
+<tr><td><code>u8.try_from(x)</code></td><td>returns <code>Err</code>; if it fits, <code>Ok(value)</code></td></tr>
+<tr><td><code>u8.wrapping(x)</code></td><td>keeps the lowest 8 bits</td></tr>
+</table>
+<pre data-n="6"></pre>
+<p>The same three forms exist on every integer type, <code>int</code> included. <code>float</code> and <code>f32</code> lack only <code>wrapping</code>. A decimal with a fractional part is not converted to an integer: round it first.</p>
+<p>A calculation that goes past the limit is the error <code>E0521</code>, at any size. If you want it to wrap around, as in a <em>hash</em>, use <code>wrapping_add</code>, <code>wrapping_sub</code> or <code>wrapping_mul</code>:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>The names from Rust and Go work too: <code>i64</code> and <code>isize</code> are <code>int</code>, <code>f64</code> is <code>float</code>, <code>byte</code> is <code>u8</code>, <code>uint</code> and <code>usize</code> are <code>u64</code>.</p>
+<div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
 <section class="page" id="strings" data-src="0d3380fd0654fae6">
@@ -1052,7 +1077,7 @@
 <p>All the methods, with cost and examples: <a href="#m-string">string methods</a>.</p>
 </section>
 
-<section class="page" id="ops" data-src="3312a1ff00bedda9">
+<section class="page" id="ops" data-src="06af6317926cc28c">
 <p class="eyebrow">Language</p>
 <h1>Operators</h1>
 <p class="lead">Arithmetic, comparison, pipeline and, for tensors, matrix multiplication.</p>
@@ -1062,6 +1087,7 @@
 <table>
 <tr><th>Group</th><th>Operators</th></tr>
 <tr><td>arithmetic</td><td><code>+ - * / %</code> and <code>**</code> (power)</td></tr>
+<tr><td>bits (integers)</td><td><code>&amp; | ^ ~ &lt;&lt; &gt;&gt;</code></td></tr>
 <tr><td>comparison</td><td><code>== != &lt; &gt; &lt;= &gt;=</code></td></tr>
 <tr><td>logical</td><td><code>&amp;&amp; || !</code> (short-circuit)</td></tr>
 <tr><td>assignment</td><td><code>= += -= *= /= %=</code></td></tr>
@@ -1071,6 +1097,11 @@
 <tr><td>membership</td><td><code>in</code>, on a list, string or map</td></tr>
 </table>
 <pre data-n="1"></pre>
+<h2 id="ops-bits">Bits</h2>
+<p>The bit operators only accept integers. Write the numbers in base 16, 8 or 2 when that is clearer, and separate the digits with <code>_</code>:</p>
+<pre data-n="2"></pre>
+<p><code>&lt;&lt;</code> loses the bits that go out on the left. Shifting by as many bits as the type has, or more, is the error <code>E0521</code>. On a signed integer, <code>&gt;&gt;</code> keeps the sign.</p>
+<p>These operators bind tighter than comparisons: <code>x &amp; 1 == 0</code> is read as <code>(x &amp; 1) == 0</code>, as in Rust and Go.</p>
 </section>
 
 <section class="page" id="flow" data-src="bed3644b894b2372">
@@ -1150,7 +1181,7 @@
 <p><strong>Limits today.</strong> Type arguments in an annotation (<code>Box&lt;int&gt;</code>, <code>Result&lt;int, string&gt;</code>) are accepted and <code>ayize fmt</code> keeps them, but they are checked like the name alone: <code>Box&lt;int&gt;</code> accepts a <code>Box</code> with any value. The <code>T</code> in the variants of a generic <code>enum</code> is not checked either. There is no explicit instantiation (<code>id&lt;int&gt;(3)</code> reads as comparisons). A bound has to be a <code>contract</code> of the same module (otherwise <code>E0561</code>); a parameter cannot shadow a built-in type, and <code>impl Box&lt;T&gt;</code> has to repeat the names of the <code>struct</code> in the same order (<code>E0613</code>). A program with generic declarations does not compile to native: <code>--jit</code> falls back to the interpreter and <code>build --native</code> refuses it.</p>
 </section>
 
-<section class="page" id="typing" data-src="21430f5752d5e638">
+<section class="page" id="typing" data-src="a8b35cefa683ef1d">
 <p class="eyebrow">Language</p>
 <h1>Gradual typing</h1>
 <p class="lead">Annotate where you want guarantees. What you do not annotate stays dynamic.</p>
@@ -1160,18 +1191,40 @@
 <p>In element-wise operators (<code>+ - * /</code>) the annotated shapes <strong>broadcast statically</strong> with the same NumPy rules as at run time: they align on the right, <code>1</code> (or a missing dimension) broadcasts, and two different literals are an E0513 error at compile time: <code>tensor&lt;f32&gt;[2, 3] + tensor&lt;f32&gt;[3]</code> passes (and is <code>[2, 3]</code>), <code>[2, 3] + [2, 4]</code> does not. <code>@</code> also validates n-d matmul (inner dimensions + batch broadcasting). Tensor ⊗ scalar promotes (the result is the tensor). <code>%</code> and <code>**</code> are <strong>rejected</strong> on tensors, because the runtime does not have those kernels. At run time, a mixed <code>Var ⊗ Tensor</code> works: the tensor becomes a <em>constant</em> leaf of the autograd (<code>pred - target</code> does not require the target to be a parameter). Assignment and annotation (<code>let t: tensor&lt;f32&gt;[2, 3] = ...</code>) stay <strong>exact</strong>: broadcasting is a rule of the operators, not of unification.</p>
 <pre data-n="2"></pre>
 <h2 id="tipos-locais">Local type propagation</h2>
-<p>A <code>let x = e</code> (or <code>let mut</code>) without an annotation gets the type of <code>e</code> when that type is known: a literal, a call to a function with an annotated return (generic ones included, with <code>T</code> already bound), a <code>struct</code> or <code>enum</code> constructor, or an operator on known operands. At this stage, the primitives (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>) and the <code>struct</code>/<code>enum</code> types declared in the module are propagated; everything else (tensors, lists, maps, <code>nil</code>, parameters without an annotation) stays <code>dyn</code>. The propagated type feeds the diagnostics that already existed: <code>let a = 1</code> followed by <code>a + "x"</code> is E0510 in <code>ayize check</code>, and so is <code>add(s, 2)</code> with <code>let s = "x"</code> and <code>fn add(a: int, b: int)</code>.</p>
-<p>No false positives: the checker only uses these types where the runtime would certainly fail. <code>int</code> and <code>float</code> mix as at run time (<code>a * 0.5</code> is <code>float</code>), <code>==</code> between different types gives <code>false</code> and is not an error, a <code>struct</code> satisfies a contract annotation, and the binders (<code>for</code>, <code>match</code>, <code>if let</code>) shadow with <code>dyn</code>. A variable reassigned somewhere in the program only keeps its type if every assignment has that type; a compound assignment (<code>n += 1</code>) makes it <code>dyn</code>. A <code>let mut</code> reassigned with another known type gives the warning <a href="#W0024"><code>W0024</code></a>, which does not block <code>run</code>; to change type on purpose, declare <code>let mut x: dyn</code>.</p>
+<p>A <code>let x = e</code> (or <code>let mut</code>) without an annotation gets the type of <code>e</code> when that type is known: a literal, a call to a function with an annotated return (generic ones included, with <code>T</code> already bound), a <code>struct</code> or <code>enum</code> constructor, or an operator on known operands. The primitives (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>), the <code>struct</code>/<code>enum</code> types declared in the module and the <a href="#tipos-compostos">compound types</a> are propagated; the rest (tensors, <code>nil</code>, parameters without an annotation) stays <code>dyn</code>. The propagated type feeds the diagnostics that already existed: <code>let a = 1</code> followed by <code>a + "x"</code> is E0510 in <code>ayize check</code>, and so is <code>add(s, 2)</code> with <code>let s = "x"</code> and <code>fn add(a: int, b: int)</code>.</p>
+<p>No false positives: the checker only uses these types where the runtime would certainly fail. <code>int</code> and <code>float</code> mix as at run time (<code>a * 0.5</code> is <code>float</code>), <code>==</code> between different types gives <code>false</code> and is not an error, a <code>struct</code> satisfies a contract annotation, and the variables of a <code>match</code> pattern are <code>dyn</code>. A variable reassigned somewhere in the program only keeps its type if every assignment has that type; a compound assignment (<code>n += 1</code>) makes it <code>dyn</code>. A <code>let mut</code> reassigned with another known type gives the warning <a href="#W0024"><code>W0024</code></a>, which does not block <code>run</code>; to change type on purpose, declare <code>let mut x: dyn</code>.</p>
 <pre data-n="3"></pre>
 <p>Without the <code>: dyn</code>, <code>check</code> warns (and the program still runs):</p>
 <pre data-n="4"></pre>
-<h2 id="typing-anotacoes-verificadas">Checked annotations</h2>
-<p>An annotation is a <strong>checked promise</strong>, not documentation. When the type is known during static analysis, the error comes before running (<code>E0510</code>, also in <code>ayize check</code>); when it is only known at run time, the call fails at the exact point: <code>E0554</code> (argument), <code>E0555</code> (returned value), <code>E0556</code> (a <code>struct</code> field, in the literal <em>and</em> in every assignment <code>p.x = …</code>) and <code>E0566</code> (<code>let x: T = …</code>, when the value comes from code without annotations). Code without annotations stays dynamic and pays nothing.</p>
-<p><strong>The check goes down to the elements.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> and <code>set&lt;T&gt;</code> check every element, nested ones too (<code>[[int]]</code>, <code>?[float]</code>), and the message points at the first wrong element. This costs O(n) per check (~0.5 ns per element); in a hot call that does not need it, annotate <code>list</code> or <code>[any]</code>, which is O(1). The stdlib types (<code>Tensor</code>, <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) are checked by the type of the object; a <code>struct</code> with the same name declared in the module takes precedence. <code>tensor&lt;T&gt;[…]</code> accepts a <code>Tensor</code> or a <code>Var</code>, and the shape and dtype are still checked only by static analysis. Limits: <code>map</code>, tuples and <code>Result&lt;…&gt;</code> only check the outer shape, and <code>chan&lt;T&gt;</code> only that it is a channel.</p>
+<h2 id="tipos-compostos">Compound types</h2>
+<table>
+<tr><th>Annotation</th><th>Value</th></tr>
+<tr><td><code>[int]</code> · <code>list&lt;int&gt;</code> · <code>set&lt;int&gt;</code></td><td>list, set</td></tr>
+<tr><td><code>map&lt;string, int&gt;</code></td><td>map; the keys are always <code>string</code></td></tr>
+<tr><td><code>(int, string)</code></td><td>tuple</td></tr>
+<tr><td><code>fn(int) -&gt; int</code></td><td>function</td></tr>
+<tr><td><code>?int</code></td><td><code>int</code> or <code>nil</code></td></tr>
+<tr><td><code>()</code></td><td>no value: only as a return type, and it makes <code>return</code> unnecessary</td></tr>
+</table>
+<p>The type flows through indices, fields, methods, comprehensions and <code>for</code>: after <code>let xs = [1, 2]</code>, <code>xs[0]</code> is <code>int</code>, and <code>xs.push("a")</code> is <code>E0510</code> in <code>ayize check</code>. Reading a field that the <code>struct</code> does not have is <code>E0541</code>. A list with elements of different types has <code>dyn</code> elements, and so do the values of a map without an annotation. A type name that does not exist is <code>E0617</code>.</p>
 <pre data-n="5"></pre>
+<h2 id="tipos-biblioteca">The types of the library</h2>
+<p>Each function and each method of the <a href="#stdlib">library</a> has a signature, and a call is checked against it before running: the type and number of the arguments, the names, and what is done with the result. So <code>"a,b".split(",")</code> is <code>list&lt;string&gt;</code>, and so is <code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code>.</p>
 <pre data-n="6"></pre>
 <pre data-n="7"></pre>
-<p class="note">Rules: <code>int</code> widens to <code>float</code>; <code>?T</code> accepts <code>nil</code>; a <code>contract</code> accepts any value that implements it. Type names that are neither primitives nor declared types, contracts or enums are not checked.</p>
+<p>A library function accepts its arguments by name, like one written in Ayize. A name that it does not have is <code>E0581</code>.</p>
+<pre data-n="8"></pre>
+<p>Results that are only known at run time stay <code>dyn</code>: what comes from <code>json.parse</code>, what can be <code>nil</code> (<code>?T</code>), and what has one type or another (<code>A | B</code>). To see the signatures, hover over the name in the editor, open the parenthesis of the call, or run <code>ayize doc</code>.</p>
+<h2 id="tipos-limites">Limits</h2>
+<p>The body of a closure is not checked, and the types of its parameters are ignored; a type declared in an imported module cannot be named (use <code>dyn</code>). The language is moving to static typing (AEP-0043).</p>
+<h2 id="typing-anotacoes-verificadas">Checked annotations</h2>
+<p>An annotation is a <strong>checked promise</strong>, not documentation. When the type is known during static analysis, the error comes before running (<code>E0510</code>, also in <code>ayize check</code>); when it is only known at run time, the call fails at the exact point: <code>E0554</code> (argument), <code>E0555</code> (returned value), <code>E0556</code> (a <code>struct</code> field, in the literal <em>and</em> in every assignment <code>p.x = …</code>) and <code>E0566</code> (<code>let x: T = …</code>, when the value comes from code without annotations). Code without annotations stays dynamic and pays nothing.</p>
+<p><strong>The check goes down to the elements.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> and <code>set&lt;T&gt;</code> check every element, nested ones too (<code>[[int]]</code>, <code>?[float]</code>), and the message points at the first wrong element. This costs O(n) per check (~0.5 ns per element); in a hot call that does not need it, annotate <code>list</code> or <code>[any]</code>, which is O(1). The stdlib types (<code>Tensor</code>, <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) are checked by the type of the object; a <code>struct</code> with the same name declared in the module takes precedence. <code>tensor&lt;T&gt;[…]</code> accepts a <code>Tensor</code> or a <code>Var</code>, and the shape and dtype are still checked only by static analysis. A tuple is checked position by position, and a <code>map&lt;string, V&gt;</code> in all its values. Limits: <code>Result&lt;…&gt;</code> only checks the outer shape, a function only that it is a function, and <code>chan&lt;T&gt;</code> only that it is a channel.</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p>Without the <code>dyn</code>, <code>add_up([1, "two"])</code> does not even run: it is <code>E0510</code> in <code>check</code>.</p>
+<pre data-n="11"></pre>
+<p class="note">Rules: <code>int</code> widens to <code>float</code>; <code>?T</code> accepts <code>nil</code>; a <code>contract</code> accepts any value that implements it. A type name that does not exist is <code>E0617</code>.</p>
 </section>
 
 <section class="page" id="errors" data-src="c5fc133faf6797ad">
@@ -1513,7 +1566,7 @@ let b = a                   ├──►  [1, 2]
 <p class="more"><strong>Where to go next:</strong> <a href="#a-listas">Practise: lists</a> · <a href="#vars">Variables</a> · <a href="#semantica-valor-ou-partilha">Exact rule</a></p>
 </section>
 
-<section class="page" id="f-tipos" data-src="9d50d1f1e6b9651a">
+<section class="page" id="f-tipos" data-src="ca8858d7407c801d">
 <p class="eyebrow">Fundamentals · 5</p>
 <h1>What a type is</h1>
 <p class="lead">A type is a promise about a value: what it can be and what can be done with it.</p>
@@ -1534,12 +1587,12 @@ let b = a                   ├──►  [1, 2]
 <tr><td>Price</td><td>you have to convince the checker</td><td>the error only appears when you go through it</td></tr>
 <tr><td>Examples</td><td>Go, Rust</td><td>Python, when running</td></tr>
 </table>
-<p>This question is different from another one it is often confused with: whether the language converts values <strong>behind your back</strong>. In JavaScript, <code>1 + "1"</code> gives <code>"11"</code>. Python is dynamic and refuses that addition. So does Ayize:</p>
+<p>This question is different from another one it is often confused with: whether the language converts values <strong>behind your back</strong>. In JavaScript, <code>1 + "1"</code> gives <code>"11"</code>. Python is dynamic and refuses that addition. So does Ayize and, since it knows both types, it does not even start running:</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 <p>The only automatic conversion in Ayize is from <code>int</code> to <code>float</code> in a calculation that mixes the two. For the same reason, the condition of an <code>if</code> has to be a boolean. In <code>if name { … }</code>, the reader does not know whether the question is "does it exist?" or "is it empty?".</p>
 <h2 id="f-tipos-gradual">Gradual typing</h2>
-<p>Ayize does not force you to pick a side. A program without annotations is dynamic. Each annotation you write creates a checked zone, and the two parts live together in the same file. It is called <strong>gradual typing</strong>, an idea formalised by Jeremy Siek and Walid Taha in 2006.</p>
+<p>Ayize does not force you to pick a side. Without annotations, it checks before running only what it can deduce, as in the addition above; the rest is dynamic. Each annotation you write widens the checked zone, and the two parts live together in the same file. It is called <strong>gradual typing</strong>, an idea formalised by Jeremy Siek and Walid Taha in 2006.</p>
 <p>When the type of the argument is known, the error appears before running:</p>
 <pre data-n="3"></pre>
 <pre data-n="4"></pre>
@@ -2216,7 +2269,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="745b4891b932b887">
+<section class="page" id="cli" data-src="be61128f55688c0c">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2229,17 +2282,17 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize new &lt;name&gt;</code></td><td>creates a new project</td></tr>
 <tr><td><code>ayize check</code></td><td>analyses without executing (errors, types)</td></tr>
 <tr><td><code>ayize fmt [--check]</code></td><td>formats the code without loss (keeps comments, order and <code>+=</code>/<code>in</code>)</td></tr>
-<tr><td><code>ayize test</code></td><td>runs the <code>test_*</code> functions; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a></td></tr>
+<tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a></td></tr>
 <tr><td><code>ayize lint</code></td><td>warnings about unused variables and imports, dead code and shadowing</td></tr>
 <tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff</td></tr>
 <tr><td><code>ayize bench</code></td><td>runs the <code>bench_*</code> functions of a file</td></tr>
 <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">debugger</a>, started by the editor</td></tr>
 <tr><td><code>ayize add</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, resolve again, copy into the project, see the graph</td></tr>
-<tr><td><code>ayize publish [--push]</code></td><td>validates the package and creates the git tag</td></tr>
+<tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
 <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>an executable with the program and its dependencies inside / installs it in <code>~/.ayize/bin</code></td></tr>
 <tr><td><code>ayize build --native</code></td><td>compiles to a native binary (AOT, through LLVM)</td></tr>
 <tr><td><code>ayize doctor</code></td><td>checks the installation (native backend, runtime static libraries, C linker, git) and gives the command that fixes what is missing</td></tr>
-<tr><td><code>ayize doc</code></td><td>generates the API reference in markdown and HTML</td></tr>
+<tr><td><code>ayize doc</code></td><td>generates the API reference in markdown and HTML, with the signature of each function and method</td></tr>
 <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completion for <code>bash</code>, <code>zsh</code> or <code>fish</code></td></tr>
 <tr><td><code>ayize serve doc [--port N]</code></td><td>opens this documentation in the browser (default port: 8099)</td></tr>
 </table>
@@ -2250,7 +2303,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="testing" data-src="c860c5b81fa3b89d">
+<section class="page" id="testing" data-src="fe1196a89e5e4ab5">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2258,13 +2311,19 @@ task B:             reads 10                writes 11</code></pre>
 <p>Functions named <code>test_*</code> with an <code>assert</code> run through <code>ayize test</code>:</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
-<p>A test that ends with an <code>Err</code>, because a <code>?</code> propagated it or through <code>return Err(...)</code>, fails with <code>uncaught Err(...)</code>: the assertions after the <code>?</code> never ran. The same goes for the callbacks of <code>test.it</code>, <code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>, <code>test.after_each</code> and <code>fuzz.run</code>, for the <code>main</code> of the test file and for the <code>bench_*</code> functions of <code>ayize bench</code>. To test that a function returns an error, store the result without <code>?</code>:</p>
+<p>A test that ends with an <code>Err</code>, because a <code>?</code> propagated it or through <code>return Err(...)</code>, fails with <code>uncaught Err(...)</code>: the assertions after the <code>?</code> never ran. The same goes for the callbacks of <code>test.it</code>, <code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>, <code>test.after_each</code> and <code>fuzz.run</code>, for the top-level statements of the test file and for the <code>bench_*</code> functions of <code>ayize bench</code>. To test that a function returns an error, store the result without <code>?</code>:</p>
 <pre data-n="3"></pre>
 <pre data-n="4"></pre>
-<h2 id="test-tarefas">Tests with tasks</h2>
-<p>Tests can use concurrency. A <code>test.it</code> inside a <code>spawn</code> task counts in the same report, under the <code>test.describe</code> of whoever created the task. The report is the same in both scheduler modes (<code>AYIZE_SCHED</code>). A task that fails counts as a failure (<code>E0583</code>), and an error in <code>main</code> itself also appears in the report, as <code>main()</code>. The tests of a task that has not run yet when <code>main</code> ends are not included: as in <code>ayize run</code>, the task is abandoned.</p>
+<h2 id="test-ficheiros">Which files run</h2>
+<p>In a project, <code>ayize test</code> runs the tests of every file in <code>src/</code> and <code>tests/</code>. A file in <code>tests/</code> imports the modules of <code>src/</code> by name. The <code>fn main()</code> never runs.</p>
+<p>In a file that imports <code>test</code>, <code>e2e</code> or <code>fuzz</code>, the top-level statements register the suites:</p>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
+<p>A file or folder asked for by hand that has no tests gives exit code 1.</p>
+<h2 id="test-tarefas">Tests with tasks</h2>
+<p>Tests can use concurrency. A <code>test.it</code> inside a <code>spawn</code> task counts in the same report, under the <code>test.describe</code> of whoever created the task. The report is the same in both scheduler modes (<code>AYIZE_SCHED</code>). A task that fails counts as a failure (<code>E0583</code>), and an error in the top-level statements also appears in the report, as <code>top level</code>. The tests of a task that has not run yet when the file ends are not included: as in <code>ayize run</code>, the task is abandoned.</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
 <h2 id="test-leaks">Memory leaks</h2>
 <p>With <code>ayize test --leaks</code>, a test that passes but leaves containers in reference cycles (unreachable; see <a href="#runtime"><code>runtime</code></a>) fails with <code>E0584</code>. A closure that uses the variable it is stored in also counts (<code>let mut f = nil</code> and then <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
 </section>
@@ -2314,12 +2373,14 @@ task B:             reads 10                writes 11</code></pre>
 <p>The instants <code>task.spawn</code> and <code>task.end</code> mark the start and the end of tasks, with the error of the ones that failed. To mark parts of your own program, use <a href="#trace-mod"><code>trace.span</code></a>. The trace keeps the first 524,288 events and says how many were left out. It cannot be combined with <code>--jit</code>. A <code>task.guard</code> marks an error that it contained.</p>
 </section>
 
-<section class="page" id="pkgs" data-src="e3b6478f99707ba4">
+<section class="page" id="pkgs" data-src="aec0ff1094ed0819">
 <p class="eyebrow">Tools</p>
 <h1>Packages</h1>
 <p class="lead">A dependency is a git repository, pinned by the commit and by the hash of its content.</p>
 <p>There is no central registry: a dependency is a git repository (or a local path), and "publishing" means pushing a tag. <code>ayize add</code> pins each git dependency in <code>Ayize.lock</code> by its commit (<code>rev</code>) and by the hash of its content (<code>checksum = "sha256:…"</code>):</p>
 <pre data-n="1"></pre>
+<p>The <code>tag</code> is a <strong>minimum</strong> version. If several packages ask for the same one, the highest of the versions asked for is used, never one that nobody asked for. Different majors are incompatible and give an error, with the path to each request; in <code>0.x</code>, so does a different minor. <code>ayize update</code> raises the minimums in <code>Ayize.toml</code>:</p>
+<pre data-n="2"></pre>
 <p>On every resolution the checksum is computed again; if the cache or a copy in <code>vendor/</code> changed after the lock, <code>run</code> refuses with <code>checksum mismatch for dependency …</code>. After <code>ayize vendor</code>, with the lock present, dependencies are resolved from the copies without calling <code>git</code>.</p>
 <p><strong>Limits today.</strong></p>
 <ul>
@@ -2329,7 +2390,7 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <p>The full model is in <code>docs/PACKAGES.md</code> and the syntax of the commands in <code>docs/CLI.md</code> (both in Portuguese).</p>
 </section>
-<section class="page" id="stdlib" data-src="ab0562583b17c37f">
+<section class="page" id="stdlib" data-src="a286dbe84a7592e6">
 <p class="eyebrow">Library · models and training</p>
 <h1>The standard library</h1>
 <p class="lead">Every module is imported with <code>import name</code> and ships inside the binary.</p>
@@ -2353,8 +2414,6 @@ task B:             reads 10                writes 11</code></pre>
   <a class="card" href="#kvcache"><b class="m">kvcache</b>Incremental causal attention with a KV-cache (O(n) generation per token), for LLM inference.</a>
   <a class="card" href="#dist"><b class="m">dist</b>Collective operations for distributed training, the backbone of data-parallel.</a>
   <a class="card" href="#zero"><b class="m">zero · vllm</b>Sharing the optimizer state across workers (ZeRO) and simulating paged serving (vLLM).</a>
-  <a class="card" href="#serve"><b class="m">serve</b>The descriptor of a server compatible with the OpenAI API.</a>
-  <a class="card" href="#deploy"><b class="m">deploy</b>The packaging and serving descriptors of a trained model.</a>
 </div>
 <h2 id="stdlib-dados">Data</h2>
 <div class="cards">
@@ -2409,7 +2468,7 @@ task B:             reads 10                writes 11</code></pre>
 </div>
 </section>
 
-<section class="page" id="gpt" data-src="86603a1b032c7491">
+<section class="page" id="gpt" data-src="1b9b9415bff072e3">
 <p class="eyebrow">Library · models and training</p>
 <h1>gpt</h1>
 <p class="lead">An N-block transformer, with training, generation, classification, embeddings and LoRA.</p>
@@ -2432,8 +2491,8 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train g { … }</code></a>. The positional form, <code>train(ids, steps, lr)</code>, trains the next token and returns a map <code>{first, last}</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>the same as <code>train</code> with names</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction tuning (masked loss). Each pair has to fit in the context, <code>prompt + response &lt;= block_size + 1</code> tokens; one that does not fit is <code>E0534</code></td></tr>
-  <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.tokens, .length</code></td></tr>
-  <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens:?, temperature:?) → GenerationResult</code></td><td>text-in text-out</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → GenerationResult</code></td><td><code>.tokens, .length</code>; without names, <code>generate(ids, n, temperature, seed)</code> returns only the list of ids</td></tr>
+  <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens: int, temperature:?, seed:?) → string</code></td><td>only the generated text, without the prompt</td></tr>
   <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>embedding vector of the last token</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>conversation session with history</td></tr>
   <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>classification head</td></tr>
@@ -2470,7 +2529,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="0cf2186092ecb34e">
+<section class="page" id="nn" data-src="054b945cac3d1b05">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2482,7 +2541,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>element by element (NumPy broadcasting), or the operators <code>+ - * /</code></td></tr>
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>reduction to a scalar (the loss of <code>nn.backward</code>, which requires a scalar)</td></tr>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activations</td></tr>
-  <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>mean squared error</td></tr>
+  <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>mean squared error; the two shapes have to be equal</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>cross-entropy</td></tr>
   <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates (raises an error if the loss is not finite)</td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
@@ -2568,23 +2627,23 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="metrics" data-src="f1b7bec7542701ff">
+<section class="page" id="metrics" data-src="9aed03536bbf85b6">
 <p class="eyebrow">Library · models and training</p>
 <h1>metrics</h1>
 <p class="lead">Accuracy, precision, recall, F1, perplexity and the confusion matrix.</p>
 
-<p>Metrics for evaluating models, over lists of predictions and targets.</p>
+<p>Metrics for evaluating models. The first argument is always the true labels and the second the predictions: swapping them swaps precision and recall.</p>
 <table>
   <tr><th>Function</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>metrics.accuracy</code></td><td><code>(preds: list[int], targets: list[int]) -&gt; float</code></td><td>fraction of correct answers</td></tr>
-  <tr><td><code>metrics.precision</code> / <code>recall</code> / <code>f1</code></td><td><code>(preds, targets) -&gt; float</code></td><td>precision / recall / F1</td></tr>
-  <tr><td><code>metrics.perplexity</code></td><td><code>(logprobs: list[float]) -&gt; float</code></td><td>perplexity of a language model</td></tr>
-  <tr><td><code>metrics.confusion</code></td><td><code>(preds, targets) -&gt; list[list[int]]</code></td><td>confusion matrix</td></tr>
+  <tr><td><code>metrics.accuracy</code></td><td><code>(y_true: list[int], y_pred: list[int]) -&gt; float</code></td><td>fraction of correct answers</td></tr>
+  <tr><td><code>metrics.precision</code> / <code>recall</code> / <code>f1</code></td><td><code>(y_true, y_pred, positive?: int = 1) -&gt; float</code></td><td>precision / recall / F1 of the <code>positive</code> class</td></tr>
+  <tr><td><code>metrics.perplexity</code></td><td><code>(loss: float) -&gt; float</code></td><td>perplexity from the average <em>loss</em>: <code>exp(loss)</code></td></tr>
+  <tr><td><code>metrics.confusion</code></td><td><code>(y_true, y_pred) -&gt; list[list[int]]</code></td><td>confusion matrix: the row is the true label and the column the prediction; the labels are class indices (≥ 0)</td></tr>
 </table>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="rag" data-src="cf43b2a016493ecd">
+<section class="page" id="rag" data-src="93296a9db2c88958">
 <p class="eyebrow">Library · models and training</p>
 <h1>rag</h1>
 <p class="lead">Indexes documents, finds the ones most similar to a question and answers with that context.</p>
@@ -2594,7 +2653,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><th>Function</th><th>Signature</th><th>Description</th></tr>
   <tr><td><code>rag.index</code></td><td><code>(docs: list[string]) -&gt; KnowledgeBase</code></td><td>indexes documents in a knowledge base</td></tr>
   <tr><td><code>rag.search</code></td><td><code>(kb: KnowledgeBase, query: string, k: int) -&gt; list[string]</code></td><td>the <code>k</code> most relevant documents</td></tr>
-  <tr><td><code>rag.chat</code></td><td><code>(kb: KnowledgeBase, model) -&gt; RagChat</code></td><td>creates a chat with retrieval</td></tr>
+  <tr><td><code>rag.chat</code></td><td><code>(kb: KnowledgeBase, system?: string) -&gt; RagChat</code></td><td>creates a chat with retrieval; <code>system</code> is the text that each answer starts with</td></tr>
 </table>
 <p><code>KnowledgeBase</code>: <code>search(query, k) -&gt; list[string]</code>, <code>docs() -&gt; list[string]</code>, <code>len() -&gt; int</code>. <code>RagChat</code>: <code>ask(question: string) -&gt; string</code> (searches + answers with context).</p>
 <pre data-n="1"></pre>
@@ -2621,15 +2680,15 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="checkpoint" data-src="a761bd9ea3ddea60">
+<section class="page" id="checkpoint" data-src="4f1b6830f397f3a2">
 <p class="eyebrow">Library · models and training</p>
 <h1>checkpoint</h1>
 <p class="lead">Saves and restores the training state (weights + metadata) on disk.</p>
 
 <table>
   <tr><th>Function</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>writes the model (safetensors)</td></tr>
-  <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restores the weights</td></tr>
+  <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>writes the model (safetensors), with the LoRA adapters if they are active</td></tr>
+  <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restores the weights; a file with adapters requires <code>.lora(rank)</code> first</td></tr>
   <tr><td><code>checkpoint.info</code></td><td><code>(path: string) -&gt; Result&lt;CheckpointInfo&gt;</code></td><td>metadata: <code>bytes</code>, <code>path</code> and the number of <code>tensors</code></td></tr>
 </table>
 <pre data-n="1"></pre>
@@ -2649,15 +2708,15 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="quant" data-src="00beb55a011ec482">
+<section class="page" id="quant" data-src="ca91010affb3ede2">
 <p class="eyebrow">Library · models and training</p>
 <h1>quant</h1>
 <p class="lead">Q8/Q4 quantization of weights (compressed models) + quantized matmul.</p>
 
 <table>
   <tr><th>Function</th><th>Description</th></tr>
-  <tr><td><code>quant.quantize(t: Tensor) -&gt; QTensor</code> · <code>quant.dequantize(q) -&gt; Tensor</code></td><td>Q8 round trip</td></tr>
-  <tr><td><code>quant.quantize_q4(t)</code> · <code>quant.dequantize_q4(q)</code></td><td>Q4 round trip</td></tr>
+  <tr><td><code>quant.quantize(t: Tensor) -&gt; QTensor</code> · <code>quant.dequantize(q) -&gt; Tensor</code></td><td>Q8 round trip (<code>t</code> is a matrix)</td></tr>
+  <tr><td><code>quant.quantize_q4(t)</code> · <code>quant.dequantize_q4(q)</code></td><td>Q4 round trip (<code>t</code> is a matrix)</td></tr>
   <tr><td><code>quant.qmatmul(a, b: QTensor) -&gt; Result&lt;Tensor&gt;</code></td><td>matmul with a Q8 right operand</td></tr>
   <tr><td><code>quant.q4matmul(a, b: Q4Tensor) -&gt; Result&lt;Tensor&gt;</code></td><td>matmul with a Q4 right operand</td></tr>
 </table>
@@ -2665,14 +2724,14 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="kvcache" data-src="84766bbf3cf1b10f">
+<section class="page" id="kvcache" data-src="48ca805eb62a26c6">
 <p class="eyebrow">Library · models and training</p>
 <h1>kvcache</h1>
 <p class="lead">Incremental causal attention with a <em>KV-cache</em> (O(n) generation per token), for LLM inference.</p>
 
 <table>
   <tr><th>Function / Method</th><th>Description</th></tr>
-  <tr><td><code>kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -&gt; KvAttention</code></td><td>creates the attention with a cache</td></tr>
+  <tr><td><code>kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -&gt; KvAttention</code></td><td>creates the attention with a cache; the three matrices are <code>[d, d]</code></td></tr>
   <tr><td><code>kv.step(x: list[float]) -&gt; list[float]</code></td><td>processes one token, appending it to the cache (put + get)</td></tr>
   <tr><td><code>kv.cache_len() -&gt; int</code></td><td>tokens in the cache</td></tr>
 </table>
@@ -2720,35 +2779,6 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>zero.partition(n, workers) -&gt; list[[int, int]]</code></td><td>splits <code>n</code> parameters into contiguous shards</td></tr>
   <tr><td><code>zero.memory(n_params, workers, stage?) -&gt; int</code></td><td>bytes of state per worker at the ZeRO stage (0–3)</td></tr>
   <tr><td><code>vllm.simulate(num_blocks, block_size, requests) -&gt; map</code></td><td>simulates continuous batching → {completed, steps, peak_*}</td></tr>
-</table>
-<pre data-n="1"></pre>
-</section>
-
-<section class="page" id="serve" data-src="8cb2c5cdd9049381">
-<p class="eyebrow">Library · models and training</p>
-<h1>serve</h1>
-<p class="lead">The descriptor of a server compatible with the OpenAI API.</p>
-
-<p>Builds the <strong>descriptor</strong> of an <strong>OpenAI-compatible</strong> server (<code>/v1/chat/completions</code> + <code>/v1/models</code>) from a model. The <code>.az</code> surface returns the configuration (<code>ServeConfig</code>, without opening sockets); the real HTTP server (HTTP/1.1 + the OpenAI protocol, SSE streaming) lives in <code>crates/ayize-stdlib/src/serve.rs</code> (Rust), tested by TCP integration.</p>
-<table>
-  <tr><th>Function</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>serve.openai</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>OpenAI-compatible descriptor (fields <code>.api</code>, <code>.port</code>)</td></tr>
-  <tr><td><code>serve.model</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descriptor of the native server</td></tr>
-</table>
-<pre data-n="1"></pre>
-<p><strong>This server cannot be started from an <code>.az</code> program yet</strong>, nor from the command line: the descriptor holds the configuration and nothing else. To serve a model today, write the handler with <a href="#http-serve"><code>http.serve</code></a> and call the model there.</p>
-</section>
-
-<section class="page" id="deploy" data-src="0bdfe9797b7dfb12">
-<p class="eyebrow">Library · models and training</p>
-<h1>deploy</h1>
-<p class="lead">The packaging and serving descriptors of a trained model.</p>
-
-<p>Builds the packaging and serving <strong>descriptors</strong> of a trained model. The <code>.az</code> surface returns the configuration (<code>PackageInfo</code> / <code>ServeConfig</code>, without writing files or opening sockets); the real packaging and HTTP server live in <code>crates/ayize-stdlib</code> (Rust).</p>
-<table>
-  <tr><th>Function</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>deploy.serve</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descriptor of the HTTP endpoint (fields <code>.port</code>, <code>.kind</code>)</td></tr>
-  <tr><td><code>deploy.package</code></td><td><code>(model, path: string) -&gt; PackageInfo</code></td><td>descriptor of the artifact (fields <code>.path</code>, <code>.kind</code>)</td></tr>
 </table>
 <pre data-n="1"></pre>
 </section>
@@ -2821,14 +2851,14 @@ task B:             reads 10                writes 11</code></pre>
 <p>Complete null semantics: <code>eq(nil)</code> ≡ <code>isnull()</code>; a null cell PASSES an <code>ne(x)</code> filter (pandas style); <code>gt/lt/ge/le</code> give <code>false</code> for null; <em>join</em> keys follow SQL (null never matches). <code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 
-<section class="page" id="dataset" data-src="c36296971b268eba">
+<section class="page" id="dataset" data-src="fded57ee588e06df">
 <p class="eyebrow">Library · data</p>
 <h1>dataset and image</h1>
 <p class="lead">Loads training data from files, splits it, and reads and writes images.</p>
 
 <table>
   <tr><th>Function</th><th>Description</th></tr>
-  <tr><td><code>dataset.text(path)</code> · <code>dataset.lines(path)</code> · <code>dataset.jsonl(path)</code></td><td>loads training data from files</td></tr>
+  <tr><td><code>dataset.text(path)</code> · <code>dataset.lines(path)</code> · <code>dataset.jsonl(path)</code></td><td>loads training data from files; they return <code>Result</code></td></tr>
   <tr><td><code>dataset.split(items, frac, seed?) -&gt; (list, list)</code></td><td>split (training, validation)</td></tr>
   <tr><td><code>image.new(w, h)</code> · <code>image.from_ppm(bytes)</code></td><td>an RGB canvas with PPM/PNG I/O</td></tr>
 </table>
@@ -2926,21 +2956,22 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="objstore" data-src="997bff3905eab241">
+<section class="page" id="objstore" data-src="25782e92c15bc08c">
 <p class="eyebrow">Library · data</p>
 <h1>objstore and s3://</h1>
 <p class="lead">S3-compatible object storage. <code>data.scan_*</code> and <code>data.sink_*</code> accept <code>s3://bucket/key</code> in place of the path (with <code>*</code>/<code>?</code> in the last component, for <code>scan_*</code>), and <code>objstore</code> lists, reads, writes and copies objects.</p>
 
 <table>
   <tr><th>Function</th><th>Description</th></tr>
-  <tr><td><code>objstore.list("s3://bucket/prefix") -&gt; list[map]</code></td><td>the objects whose key starts with the prefix, in order: <code>{url, key, size}</code></td></tr>
-  <tr><td><code>objstore.get("s3://bucket/key") -&gt; bytes</code></td><td>the whole object in memory, as <a href="#bytes"><code>bytes</code></a></td></tr>
-  <tr><td><code>objstore.put("s3://bucket/key", data) -&gt; int</code></td><td>writes <code>bytes</code>, a string or a list of integers 0–255 in a single <code>PUT</code>; returns the bytes</td></tr>
-  <tr><td><code>objstore.download("s3://bucket/key", path) -&gt; int</code></td><td>copies to a local file, 8 MiB at a time; returns the bytes</td></tr>
-  <tr><td><code>objstore.upload(path, "s3://bucket/key") -&gt; int</code></td><td>sends a local file in a single <code>PUT</code> (up to 5 GB, read into memory); returns the bytes</td></tr>
+  <tr><td><code>objstore.list("s3://bucket/prefix") -&gt; Result&lt;list[map]&gt;</code></td><td>the objects whose key starts with the prefix, in order: <code>{url, key, size}</code></td></tr>
+  <tr><td><code>objstore.get("s3://bucket/key") -&gt; Result&lt;bytes&gt;</code></td><td>the whole object in memory, as <a href="#bytes"><code>bytes</code></a></td></tr>
+  <tr><td><code>objstore.put("s3://bucket/key", data) -&gt; Result&lt;int&gt;</code></td><td>writes <code>bytes</code>, a string or a list of integers 0–255 in a single <code>PUT</code>; returns the bytes</td></tr>
+  <tr><td><code>objstore.download("s3://bucket/key", path) -&gt; Result&lt;int&gt;</code></td><td>copies to a local file, 8 MiB at a time; returns the bytes</td></tr>
+  <tr><td><code>objstore.upload(path, "s3://bucket/key") -&gt; Result&lt;int&gt;</code></td><td>sends a local file in a single <code>PUT</code> (up to 5 GB, read into memory); returns the bytes</td></tr>
 </table>
 <p><strong>Configuration:</strong> only through the environment. <code>AWS_ACCESS_KEY_ID</code> and <code>AWS_SECRET_ACCESS_KEY</code> are required; <code>AWS_SESSION_TOKEN</code> is optional; <code>AWS_REGION</code> (or <code>AWS_DEFAULT_REGION</code>) is <code>us-east-1</code> by default. <code>AWS_ENDPOINT_URL</code> points at another server (MinIO, R2…), with the bucket in the path, and that host is allowed even if it is internal. There is no IAM, STS or <code>~/.aws</code> profiles.</p>
-<p><strong>What is read.</strong> Everything is read by ranges: a <code>scan_parquet</code> asks for the <em>footer</em> and then only for the columns in <code>columns:</code> and the row groups that <code>where:</code> does not exclude. An object that changes while it is being read is an error, instead of a mixture of two versions. <strong>What is written:</strong> a <code>sink_*</code> first writes to a local temporary file and sends it at the end, so it needs disk space and, during the upload, memory for the whole file; if it fails halfway, it sends nothing. Server errors are <code>E0536</code>, with the S3 code and message.</p>
+<p><strong>What is read.</strong> Everything is read by ranges: a <code>scan_parquet</code> asks for the <em>footer</em> and then only for the columns in <code>columns:</code> and the row groups that <code>where:</code> does not exclude. An object that changes while it is being read is an error, instead of a mixture of two versions. <strong>What is written:</strong> a <code>sink_*</code> first writes to a local temporary file and sends it at the end, so it needs disk space and, during the upload, memory for the whole file; if it fails halfway, it sends nothing.</p>
+<p><strong>Errors.</strong> The <code>objstore</code> functions return <code>Result</code>: the network, missing credentials, an invalid URL and a refusal by the server are an <code>Err</code>, which you can handle with <code>?</code>, <code>match</code> or <code>retry.run</code>. Those from the server are <code>E0536</code>, with the S3 code and message. In <code>data.scan_*</code> and <code>data.sink_*</code>, the same error ends the program.</p>
 <pre data-n="1"></pre>
 </section>
 
@@ -3007,7 +3038,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="http" data-src="ce05f6f196a85e92">
+<section class="page" id="http" data-src="022f6702cbc135a6">
 <p class="eyebrow">Library · system and network</p>
 <h1>http</h1>
 <p class="lead">HTTP client and server, safe by default (SSRF defence, timeouts, validated TLS in the client, HTTPS in the server).</p>
@@ -3093,6 +3124,7 @@ task B:             reads 10                writes 11</code></pre>
 <p><strong>Honest limits.</strong> There is no client authentication by certificate (mTLS), no HTTP/2, and changing the certificate requires restarting the server: put a proxy in front if you need that. To redirect <code>http://</code> to <code>https://</code>, run a second plain <code>http.serve</code> that answers <code>301</code> with <code>Location</code>. Each connection takes an OS thread, so the number of open connections is in the thousands, not the tens of thousands: on a Mac (Apple M5 Pro) 4000 connections open at the same time were all served, with about 170 MB of memory, and macOS limits each process to 6144 threads (<code>kern.num_taskthreads</code>). On Linux the ceiling depends on <code>ulimit -u</code>, on <code>threads-max</code> and on memory. In a native handler (compiled code) or outside <code>ayize run</code> (REPL), there is nowhere to create tasks: the server handles one connection at a time and closes it after each response.</p>
 <pre data-n="5"></pre>
 <p>In another terminal: <code>curl "http://127.0.0.1:8099/hello?name=Ana"</code> and <code>curl http://127.0.0.1:8099/visits</code>.</p>
+<p>A model is served in the same way: it does not pass from one task to another (<code>E0571</code>), so it stays in the task that trained or loaded it, and the handlers send it the requests through a channel. <code>examples/stdlib/serve.az</code> is a complete generation server.</p>
 </section>
 
 <section class="page" id="net" data-src="c99e3b0704c922b0">
@@ -3527,7 +3559,7 @@ task B:             reads 10                writes 11</code></pre>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="257e180871b0a4ce">
+<section class="page" id="gramatica" data-src="9f6614ce166f0487">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>
@@ -3556,8 +3588,12 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>f()</code> <code>a[i]</code> <code>a.b</code> <code>x?</code></td><td>call, index, field, propagation</td><td>to the left</td></tr>
 <tr><td><code>**</code></td><td>power</td><td>to the right</td></tr>
 <tr><td><code>*</code> <code>/</code> <code>%</code> <code>@</code></td><td>product, division, remainder, matrix product</td><td>to the left</td></tr>
-<tr><td><code>-x</code> <code>!x</code> <code>&lt;- c</code></td><td>sign, negation, receive</td><td>—</td></tr>
+<tr><td><code>-x</code> <code>!x</code> <code>~x</code> <code>&lt;- c</code></td><td>sign, negation, inverted bits, receive</td><td>—</td></tr>
 <tr><td><code>+</code> <code>-</code></td><td>addition, subtraction</td><td>to the left</td></tr>
+<tr><td><code>&lt;&lt;</code> <code>&gt;&gt;</code></td><td>shift bits</td><td>to the left</td></tr>
+<tr><td><code>&amp;</code></td><td>bitwise and</td><td>to the left</td></tr>
+<tr><td><code>^</code></td><td>bitwise exclusive or</td><td>to the left</td></tr>
+<tr><td><code>|</code></td><td>bitwise or</td><td>to the left</td></tr>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparison and membership</td><td>to the left</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>and</td><td>to the left</td></tr>
 <tr><td><code>||</code></td><td>or</td><td>to the left</td></tr>
@@ -3574,7 +3610,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="6e9081c72594e2d9">
+<section class="page" id="gramatica-completa" data-src="cace805912db7c83">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>
@@ -3588,7 +3624,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>{ a }</code></td><td>zero or more times, as many as possible</td></tr>
 <tr><td><code>( a )</code></td><td>groups</td></tr>
 <tr><td><code>&amp;a</code> <code>!a</code></td><td>peeks: carries on only if <code>a</code> comes next, or if it does not. It consumes nothing</td></tr>
-<tr><td><code>NAME</code> <code>INTEGER</code> <code>DECIMAL</code> <code>STRING</code> <code>BYTES</code></td><td>the <a href="#gramatica-elementos-lexicos">lexical elements</a>. A reserved word is never a <code>NAME</code></td></tr>
+<tr><td><code>NAME</code> <code>INTEGER</code> <code>DECIMAL</code> <code>CHARACTER</code> <code>STRING</code> <code>BYTES</code></td><td>the <a href="#gramatica-elementos-lexicos">lexical elements</a>. A reserved word is never a <code>NAME</code></td></tr>
 <tr><td><code>END</code></td><td>the end of the file</td></tr>
 </table>
 <p>This is the notation of a PEG, the same family of grammars that Python uses. Spaces, line breaks and comments can appear between any two elements.</p>
@@ -3597,7 +3633,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="gramatica-completa-fora">What the grammar does not say</h2>
 <p>A program that follows these rules can still be refused:</p>
 <ul>
-<li>an integer that does not fit in 64 bits, or more than 256 levels of code inside one another;</li>
+<li>an integer that does not fit in 64 bits (the largest is <code>18446744073709551615</code>, a <code>u64</code>; in a pattern, it is the maximum of <code>int</code>), or more than 256 levels of code inside one another;</li>
 <li><code>${…}</code> in a text used as a <code>match</code> pattern;</li>
 <li>two type parameters with the same name, or an <code>@property</code> with the wrong parameters;</li>
 <li>a <code>///</code> in a place where there is nothing to document, such as inside a list;</li>
@@ -3605,7 +3641,7 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 </section>
 
-<section class="page" id="semantica" data-src="1ed3d4763520b13c">
+<section class="page" id="semantica" data-src="d2bf93d2b74654fc">
 <p class="eyebrow">Reference</p>
 <h1>Evaluation and values</h1>
 <p class="lead">What happens when a program runs: order, equality, sharing, scope and failures.</p>
@@ -3619,7 +3655,9 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="4"></pre>
 <h2 id="semantica-aritmetica">Arithmetic</h2>
 <ul>
-<li><code>int</code> has 64 bits. A result that does not fit is the error <code>E0521</code>, never a wrong number.</li>
+<li><code>int</code> has 64 bits; the other integers have the <a href="#types-tamanho-fixo">size in their name</a>. A result that does not fit is the error <code>E0521</code>, never a wrong number.</li>
+<li>Fixed-size numbers do not mix: <code>u8</code> with <code>int</code> is the error <code>E0510</code>, but a number written in the code takes the type of the other operand.</li>
+<li>Two integers are compared by value with <code>==</code>, whatever their type: <code>u8(1) == 1</code>.</li>
 <li><code>/</code> between integers cuts the decimal part towards zero. <code>%</code> takes the sign of the first operand.</li>
 <li>An <code>int</code> with a <code>float</code> gives a <code>float</code>.</li>
 <li>Dividing an integer by the integer zero is the error <code>E0501</code>. If one of the sides is a <code>float</code>, the result is <code>inf</code>, <code>-inf</code> or <code>NaN</code>, without an error.</li>
@@ -3802,7 +3840,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="fb7ef55ca9312f8c">
+<section class="page" id="error-codes" data-src="68608dc02dd82ae9">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -3822,7 +3860,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="E0510"><td><code>E0510</code></td><td>conflict between concrete types (for example, <code>1 + "x"</code>, or <code>a + "x"</code> after <code>let a = 1</code>)</td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch in an <code>@</code> with annotated shapes</td></tr>
   <tr id="E0515"><td><code>E0515</code></td><td>a <code>match</code> arm that never matches: a variant that the enum of the target does not have, or one with the wrong number of fields (only when the type of the target is known)</td></tr>
-  <tr id="E0521"><td><code>E0521</code></td><td>overflow in checked integer arithmetic</td></tr>
+  <tr id="E0521"><td><code>E0521</code></td><td>a number that does not fit in its type: overflow in a calculation, <code>let x: u8 = 300</code>, a conversion, or a bit shift larger than the type</td></tr>
   <tr id="E0547"><td><code>E0547</code></td><td>a <code>match</code> without a matching arm (and without <code>_</code>)</td></tr>
   <tr id="E0554"><td><code>E0554</code></td><td>an argument does not match the annotated type of the parameter (runtime)</td></tr>
   <tr id="E0555"><td><code>E0555</code></td><td>the returned value does not match the annotated return type</td></tr>
@@ -3849,6 +3887,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="E0614"><td><code>E0614</code></td><td><code>ffi.open</code> of a native library that was not <a href="#ffi-permissao">authorised</a></td></tr>
   <tr id="E0615"><td><code>E0615</code></td><td>a native library or function that does not exist or cannot be loaded, or an unsupported signature (more than 6 arguments)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>a function that is too large: more than 65,535 statements, constants or registers, or a call with more than 254 arguments. Split it into smaller functions</td></tr>
+  <tr id="E0617"><td><code>E0617</code></td><td>unknown type in an annotation (<code>x: Foo</code>), or a <code>map</code> whose key is not <code>string</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>warning: <code>[workspace]</code> in <code>Ayize.toml</code> is ignored, because workspaces do not exist yet</td></tr>
@@ -4149,7 +4188,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 
-<section class="page" id="erros-explicados" data-src="a06c045e6b2d462b">
+<section class="page" id="erros-explicados" data-src="ad6e7815b4f2f30c">
 <p class="eyebrow">Reference</p>
 <h1>Errors explained</h1>
 <p class="lead">The errors that beginners meet most often: what they mean, why they happen and how to solve them.</p>
@@ -4260,7 +4299,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="6983e88f95d97121">
+<section class="page" id="aeps" data-src="90c952b5de4d7942">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
@@ -4309,6 +4348,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="aep-40"><td>40</td><td>Multi-core <code>http.serve</code> with <code>opts.workers</code></td><td>Draft</td></tr>
   <tr id="aep-41"><td>41</td><td>The <code>bytes</code> type: compact buffers with slices without a copy</td><td>Draft</td></tr>
   <tr id="aep-42"><td>42</td><td><code>task.guard</code>: containing a runtime error without losing the task</td><td>Accepted</td></tr>
+  <tr id="aep-43"><td>43</td><td>Static typing with inference and the types of Rust and Go</td><td>Accepted</td></tr>
 </table>
 </section>
 

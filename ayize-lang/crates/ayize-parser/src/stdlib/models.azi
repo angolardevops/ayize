@@ -1,0 +1,188 @@
+// Modelos: amostragem, tokenizers, GPT/Llama, pesos, RAG e agentes.
+//
+// Um `seed?: float` é mesmo assim: a semente opcional dos modelos aceita um número qualquer e é truncada.
+
+module sample
+fn argmax(logits: list<float>) -> int
+fn softmax(logits: list<float>, temperature?: float) -> list<float>
+fn top_k(logits: list<float>, k: int, temperature: float, seed: int) -> int
+fn top_p(logits: list<float>, p: float, temperature: float, seed: int) -> int
+fn multinomial(probs: list<float>, seed: int) -> int
+fn repetition_penalty(logits: list<float>, prev: list<int>, penalty: float) -> list<float>
+
+module gguf
+fn info(path: string) -> Result<map<string, dyn>, string>
+fn load(path: string, name: string) -> Result<Tensor, string>
+
+module vllm
+fn simulate(num_blocks: int, block_size: int, requests: list<list<int>> | list<(int, int)>) -> map<string, int>
+
+module tokenizer
+fn char(text: string) -> CharTokenizer
+fn bpe(text: string, vocab_size: int) -> Bpe
+
+type CharTokenizer
+fn vocab_size() -> int
+fn encode(text: string) -> list<int>
+fn decode(ids: list<int>) -> string
+
+type Bpe
+fn vocab_size() -> int
+fn encode(text: string) -> list<int>
+fn decode(ids: list<int>) -> string
+
+module bpe
+fn from_file(path: string) -> Result<HfBpe, string>
+
+type HfBpe
+fn vocab_size() -> int
+fn encode(text: string) -> list<int>
+fn encode_ordinary(text: string) -> list<int>
+fn decode(ids: list<int>) -> string
+
+module spm
+fn from_file(path: string) -> Result<Spm, string>
+
+type Spm
+fn vocab_size() -> int
+fn encode(text: string) -> list<int>
+fn decode(ids: list<int>) -> string
+
+module chat
+// Cada mensagem tem `role` e `content`; as outras chaves são ignoradas.
+fn render(messages: list<map<string, dyn>>, format: string, add_generation_prompt?: bool) -> string
+
+module llama
+fn new(vocab: int, d: int, block_size: int, hidden: int, n_heads: int, n_kv_heads: int, n_layers: int, seed: int) -> Llama
+
+type Llama
+// O treino é o mesmo nos três modelos: ou `steps` ou `epochs`, e `data` são ids ou pares. Só por posição, com
+// os três argumentos, devolve o mapa `{first, last}`.
+named fn train(ids: list<int>, steps: int, rate: float) -> map<string, float>
+named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Llama, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+// Com o prompt vazio devolve um `Err`; senão, a lista sem `Ok`.
+fn generate(prompt: list<int>, n_new: int, temperature: float, seed: int) -> list<int> | Result<list<int>, string>
+fn save(path: string) -> Result<(), string>
+fn load(path: string) -> Result<(), string>
+fn load_hf(path: string) -> Result<(), string>
+fn block_size() -> int
+fn vocab() -> int
+
+module gpt
+fn new(vocab: int, d: int, block_size: int, hidden: int, heads: int, seed: int) -> Gpt
+fn new(vocab: int, d: int, block_size: int, hidden: int, heads: int, n_layers: int, seed: int) -> Gpt
+named fn model(vocab_size: int, seq_len: int, embedding_dim: int, hidden_dim: int, heads: int, layers: int, seed?: float) -> Gpt
+fn classifier(vocab: int, d: int, block_size: int, hidden: int, heads: int, num_classes: int, seed: int) -> Classifier
+named fn load(path: string, vocab_size: int, seq_len: int, embedding_dim: int, hidden_dim: int, heads: int, layers: int) -> Result<Gpt, string>
+named fn lora(rank: int, alpha?: float, dropout?: float, seed?: int) -> LoRAConfig
+fn full() -> FullConfig
+fn prompt(template: string) -> Prompt
+
+type Gpt
+named fn lora(rank: int, alpha?: float, seed?: int) -> bool
+named fn train(ids: list<int>, steps: int, rate: float) -> map<string, float>
+named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+named fn finetune(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+fn finetune_instructions(examples: list<(list<int>, list<int>)>, steps: int, lr: float) -> map<string, float>
+fn train_distributed(batch: list<list<int>>, steps: int, lr: float, transport: TcpTransport | MpiTransport) -> map<string, float>
+fn features(ids: list<int>) -> list<float>
+// Com algum argumento por nome devolve um `GenerationResult`; só por posição, os ids (ou um `Err`, se o prompt
+// for vazio).
+named fn generate(*, prompt: list<int>, max_tokens: int, temperature?: float, seed?: float) -> GenerationResult
+named fn generate(prompt: list<int>, *, max_tokens: int, temperature?: float, seed?: float) -> GenerationResult
+named fn generate(prompt: list<int>, max_tokens: int, *, temperature: float, seed?: float) -> GenerationResult
+named fn generate(prompt: list<int>, max_tokens: int, *, seed: float) -> GenerationResult
+named fn generate(prompt: list<int>, max_tokens: int, temperature: float, *, seed: float) -> GenerationResult
+named fn generate(ids: list<int>, n_new: int, temp: float, rng_seed: int) -> list<int> | Result<list<int>, string>
+named fn generate_text(prompt: string, max_tokens: int, temperature?: float, seed?: float) -> string
+named fn chat(system?: string, max_reply?: int) -> ChatSession
+named fn classifier(num_classes: int) -> Classifier
+fn generator() -> Gpt
+fn embedder() -> Gpt
+fn save(path: string) -> Result<(), string>
+fn load(path: string) -> Result<(), string>
+fn vocab() -> int
+fn heads() -> int
+fn embedding_dim() -> int
+fn d() -> int
+fn hidden() -> int
+fn block_size() -> int
+fn seq_len() -> int
+fn n_layers() -> int
+fn layers() -> int
+
+type Classifier
+named fn finetune(examples: list<(list<int>, int)>, steps: int, rate: float) -> map<string, float>
+named fn finetune(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+// Cada exemplo é um `(ids, label)`, ou um struct ou mapa com `input` e `label`.
+named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+fn predict(ids: list<int>) -> int
+
+type TrainResult
+// `accuracy` só existe no treino de um `Classifier`, e as `val_` com `val:`.
+let accuracy: ?float
+let val_loss: ?float
+let val_accuracy: ?float
+let steps: int
+let loss: float
+let first_loss: float
+let final_loss: float
+let epochs: int
+
+type GenerationResult
+let tokens: list<int>
+let length: int
+
+type FullConfig
+
+type LoRAConfig
+let seed: int
+let rank: int
+let alpha: float
+let dropout: float
+
+type Prompt
+// Recebe as variáveis do template por nome, quaisquer que sejam: `p.fill(nome: "Ana")`.
+named fn fill(*vars: dyn) -> string
+fn template() -> string
+
+type ChatSession
+fn ask(text: string) -> string
+fn system() -> string
+
+module checkpoint
+fn save(model: Gpt, path: string) -> Result<(), string>
+fn load(model: Gpt, path: string) -> Result<(), string>
+fn info(path: string) -> Result<CheckpointInfo, string>
+
+type CheckpointInfo
+let tensors: int
+let bytes: int
+let path: string
+
+module rag
+fn index(docs: list<string>) -> KnowledgeBase
+fn search(kb: KnowledgeBase, query: string, k?: int) -> list<string>
+named fn chat(kb: KnowledgeBase, system?: string) -> RagChat
+
+type KnowledgeBase
+fn search(query: string, k?: int) -> list<string>
+fn len() -> int
+
+type RagChat
+fn ask(query: string) -> string
+
+module agent
+named fn tool(name: string, description?: string, func?: fn(string) -> dyn) -> AgentTool
+named fn create(system?: string, tools?: list<AgentTool>) -> Agent
+
+type Agent
+// O que a ferramenta escolhida devolver; sem nenhuma, uma string.
+fn run(input: string) -> dyn
+fn tools() -> list<AgentTool>
+fn system() -> string
+
+type AgentTool
+fn name() -> string
+fn description() -> string
+fn func() -> ?fn(string) -> dyn

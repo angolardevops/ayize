@@ -1,0 +1,13 @@
+[E0510] error: argument 1 of `fs.exists` expects string, found int
+[E0581] error: `fs.exists` expects 1 argument(s), got 0
+[E0544] error: module `fs` has no member `existe`
+[E0581] error: `fs.walk` has no parameter `follow` (parameters: path, follow_links)
+[E0542] error: string has no method `upperr`
+[E0510] error: type mismatch: expected string, found int
+[E0510] error: type mismatch: expected list<int>, found list<string>
+[E0510] error: argument 1 of `list.map` expects fn(int) -> dyn, found fn(dyn, dyn) -> dyn
+[E0510] error: argument 1 of `map.get` expects string, found int
+[E0510] error: argument 1 of `stats.mean` expects list<float>, found a list with an element of type string
+[E0510] error: argument 1 of `math.sqrt` expects float, found string
+[E0510] error: invalid operation `*` between Result<int, string> and int: take the value out of the Result first, with `?`, `match` or `unwrap_or`
+[E0581] error: `list.sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`

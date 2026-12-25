@@ -188,3 +188,4 @@ fica à escuta até Ctrl-C	listens until Ctrl-C
 precisa de um certificado	needs a certificate
 corre com --allow-ffi=c,z	run with --allow-ffi=c,z
 corre com --allow-ffi=z	run with --allow-ffi=z
+com erros de propósito	with errors on purpose

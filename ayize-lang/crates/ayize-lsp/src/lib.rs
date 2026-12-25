@@ -4,6 +4,8 @@
 //! O servidor LSP (tower-lsp, JSON-RPC sobre stdio) é uma camada fina que chama
 //! estas funções e converte os resultados para os tipos do protocolo LSP.
 
+pub mod library;
+
 use ayize_parser::Parser;
 
 /// Um diagnóstico no formato que o LSP consome (posição 1-based + severidade).
@@ -29,7 +31,7 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
                 col,
                 severity: "error",
                 code: "LEX".into(),
-                message: format!("caractere inesperado: {:?}", e.text),
+                message: e.message(),
             }];
         }
     };
@@ -260,7 +262,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
                 collect_uses_expr(v, out);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
