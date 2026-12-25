@@ -31,6 +31,8 @@ struct Cli {
 enum Cmd {
     /// Cria um novo projecto Ayize. Com --lib, cria uma biblioteca (módulo importável).
     New {
+        /// A pasta do projecto (`.` é a actual). O nome é o último segmento do caminho.
+        #[arg(value_name = "CAMINHO")]
         nome: String,
         /// Cria uma biblioteca (`src/<nome>.az` com `pub`-by-default) em vez de um binário.
         #[arg(long)]
@@ -55,6 +57,10 @@ enum Cmd {
         /// Commit git exacto (full ou short SHA).
         #[arg(long)]
         rev: Option<String>,
+    },
+    /// Tira uma dependência do `Ayize.toml` e volta a resolver. Avisa se algum ficheiro ainda a importa.
+    Remove {
+        nome: String,
     },
     /// Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayize.toml.
     Run {
@@ -174,6 +180,8 @@ enum Cmd {
     /// Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra
     /// o que mudou e actualiza o `Ayize.lock`.
     Update,
+    /// Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`.
+    Clean,
     /// Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do
     /// conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede.
     Vendor,
@@ -293,7 +301,9 @@ fn main() -> ExitCode {
         }
     }
     match cli.cmd {
-        Cmd::New { nome, lib } => cmd_new(&nome, lib),
+        Cmd::New { nome, lib } => report("new", cmd_new(&nome, lib)),
+        Cmd::Remove { nome } => report("remove", cmd_remove(&nome)),
+        Cmd::Clean => report("clean", cmd_clean()),
         Cmd::Add { nome, spec, path, git, tag, rev } => cmd_add(&nome, spec, path, git, tag, rev),
         Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, allow_ffi } => {
             let profile = profile.map(|out| {
@@ -313,7 +323,7 @@ fn main() -> ExitCode {
             let deps = match resolve_deps() {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("ayize: dependency resolution failed: {e}");
+                    eprintln!("ayize: {e}");
                     return ExitCode::FAILURE;
                 }
             };
@@ -456,7 +466,7 @@ fn with_project_run(
     let resolved = match resolved {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("ayize: dependency resolution failed: {e}");
+            eprintln!("ayize: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -471,12 +481,11 @@ fn with_project_run(
 /// (`AYIZE_MODULE_PATH`). `None` fora de um projecto, ou se ele não tiver dependências.
 fn resolve_deps() -> Result<Option<pkg::Resolution>, String> {
     let Some(root) = pkg::find_project_root() else { return Ok(None) };
-    // Um manifesto ilegível é reportado por quem precisa dele (`resolve_entry`).
-    let Ok(manifest) = pkg::Manifest::load(&root.join("Ayize.toml")) else { return Ok(None) };
+    let manifest = pkg::Manifest::load_project(&root.join("Ayize.toml"))?;
     if manifest.dependencies.is_empty() {
         return Ok(None);
     }
-    let res = pkg::resolve_and_lock(&root)?;
+    let res = pkg::resolve_and_lock(&root).map_err(|e| format!("dependency resolution failed: {e}"))?;
     std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res));
     Ok(Some(res))
 }
@@ -705,7 +714,7 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new add run repl debug check fmt fix test bench lint doc build install update vendor tree doctor publish serve completions help"
+    local subs="new add remove run repl debug check fmt fix test bench lint doc build install update vendor clean tree doctor publish serve completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
@@ -730,7 +739,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:subir versões das deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'remove:tirar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:subir versões das deps' 'vendor:copiar deps para vendor/' 'clean:apagar build/ e ayize_modules/' 'tree:grafo de deps' 'doctor:verificar a instalação' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -768,6 +777,8 @@ complete -c ayize -n __fish_use_subcommand -a build       -d 'executável self-c
 complete -c ayize -n __fish_use_subcommand -a install     -d 'instalar binário'
 complete -c ayize -n __fish_use_subcommand -a update      -d 'subir versões das deps'
 complete -c ayize -n __fish_use_subcommand -a vendor      -d 'copiar deps para vendor/'
+complete -c ayize -n __fish_use_subcommand -a remove      -d 'tirar dependência'
+complete -c ayize -n __fish_use_subcommand -a clean       -d 'apagar build/ e ayize_modules/'
 complete -c ayize -n __fish_use_subcommand -a doctor      -d 'verificar a instalação'
 complete -c ayize -n __fish_use_subcommand -a tree        -d 'grafo de deps'
 complete -c ayize -n __fish_use_subcommand -a publish     -d 'criar tag git'
@@ -818,7 +829,7 @@ fn project_sources(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, St
         }
     }
     // um projecto pode ter a entrada fora de `src/`.
-    let entry = root.join(pkg::Manifest::load(&root.join("Ayize.toml"))?.entry_file());
+    let entry = root.join(pkg::Manifest::load_project(&root.join("Ayize.toml"))?.entry_file());
     if entry.is_file() && !files.contains(&entry) {
         files.insert(0, entry);
     }
@@ -1027,7 +1038,7 @@ fn resolve_entry(explicit: Option<String>) -> Result<String, String> {
                 .to_string(),
         );
     }
-    let m = pkg::Manifest::load(manifest)?;
+    let m = pkg::Manifest::load_project(manifest)?;
     let entry = m.entry_file();
     if !std::path::Path::new(&entry).exists() {
         return Err(format!("entrypoint `{entry}` (from Ayize.toml) does not exist"));
@@ -1507,43 +1518,139 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
 ///   <nome>/.gitignore      (ignora ayize_modules/)
 /// Um binário tem `entry = "src/main.az"` e corre com `ayize run`. Uma biblioteca
 /// tem `lib = "src/<nome>.az"` e importa-se noutro projecto via `ayize add`.
-fn cmd_new(nome: &str, lib: bool) -> ExitCode {
+fn cmd_new(target: &str, lib: bool) -> Result<(), String> {
     use std::fs;
-    if std::path::Path::new(nome).exists() {
-        eprintln!("could not create project '{nome}': path already exists");
-        return ExitCode::FAILURE;
+    let dir = std::path::Path::new(target);
+    // o nome é o último segmento; em `.`, o da pasta actual.
+    let full = std::env::current_dir().map(|d| d.join(dir)).map_err(|e| e.to_string())?;
+    let full = if dir.is_dir() { full.canonicalize().map_err(|e| format!("{target}: {e}"))? } else { full };
+    let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    pkg::manifest::check_name(&name, lib).map_err(|e| {
+        let fixed = name.replace(['-', ' ', '.'], "_");
+        match pkg::manifest::check_name(&fixed, lib) {
+            Ok(()) => format!("{e}\n  hint: ayize new {fixed}{}", if lib { " --lib" } else { "" }),
+            Err(_) => e,
+        }
+    })?;
+    if lib && ayize_interp::modules::MODULE_NAMES.contains(&name.as_str()) {
+        return Err(format!("`{name}` is a stdlib module: `import {name}` would never load this library\n  hint: choose another name"));
     }
-    if fs::create_dir_all(format!("{nome}/src")).is_err() {
-        eprintln!("could not create project '{nome}'");
-        return ExitCode::FAILURE;
+    let source = if lib { format!("src/{name}.az") } else { "src/main.az".to_string() };
+    for f in ["Ayize.toml", source.as_str()] {
+        if dir.join(f).exists() {
+            return Err(format!("{} already exists; nothing was changed", dir.join(f).display()));
+        }
     }
-    let kind = if lib {
-        format!("lib = \"src/{nome}.az\"")
-    } else {
-        "entry = \"src/main.az\"".to_string()
-    };
+    let write = |file: &str, text: &str| fs::write(dir.join(file), text).map_err(|e| format!("could not write {file}: {e}"));
+    fs::create_dir_all(dir.join("src")).map_err(|e| format!("could not create `{target}`: {e}"))?;
+    let kind = if lib { "lib" } else { "entry" };
     let edition = ayize_sema::edition::Edition::LATEST;
-    let manifest = format!(
-        "[package]\nname = \"{nome}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n{kind}\n\n\
-         # Dependências locais: adiciona com `ayize add <nome> --path <dir>`.\n[dependencies]\n"
-    );
-    let _ = fs::write(format!("{nome}/Ayize.toml"), manifest);
-    let _ = fs::write(format!("{nome}/.gitignore"), "/ayize_modules/\n");
+    write("Ayize.toml", &format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n{kind} = \"{source}\"\n\n\
+         # Dependências: `ayize add <nome> --git <url>` ou `ayize add <nome> --path <dir>`.\n[dependencies]\n"
+    ))?;
     if lib {
         // Biblioteca: as funções de topo ficam acessíveis por `<nome>.funcao(...)`.
-        let lib_az = format!(
-            "// Biblioteca `{nome}`. As funções de topo deste ficheiro são a API\n\
-             // pública do módulo — importa-as noutro projecto com `import {nome}`.\n\n\
-             fn saudar(quem: string) -> string {{\n    return \"olá, ${{quem}}, de {nome}!\"\n}}\n"
-        );
-        let _ = fs::write(format!("{nome}/src/{nome}.az"), lib_az);
-        println!("library '{nome}' created  (entry: src/{nome}.az)");
+        write(&source, &format!(
+            "// Biblioteca `{name}`. As funções de topo deste ficheiro são a API\n\
+             // pública do módulo — importa-as noutro projecto com `import {name}`.\n\n\
+             fn saudar(quem: string) -> string {{\n    return \"olá, ${{quem}}, de {name}!\"\n}}\n"
+        ))?;
+        println!("library '{name}' created  (entry: {source})");
     } else {
-        let main_az = "fn main() {\n    print(\"Olá, Ayize!\")\n}\n";
-        let _ = fs::write(format!("{nome}/src/main.az"), main_az);
-        println!("project '{nome}' created  (run: cd {nome} && ayize run)");
+        write(&source, "fn main() {\n    print(\"Olá, Ayize!\")\n}\n")?;
+        let cd = if target == "." { String::new() } else { format!("cd {target} && ") };
+        println!("project '{name}' created  (run: {cd}ayize run)");
     }
-    ExitCode::SUCCESS
+    const IGNORE: [&str; 2] = ["/build/", "/ayize_modules/"];
+    match fs::read_to_string(dir.join(".gitignore")) {
+        Err(_) => write(".gitignore", &(IGNORE.join("\n") + "\n"))?,
+        Ok(text) => {
+            let has = |want: &str| text.lines().any(|l| l.trim().trim_matches('/') == want.trim_matches('/'));
+            let missing: Vec<_> = IGNORE.into_iter().filter(|w| !has(w)).collect();
+            if !missing.is_empty() {
+                println!("  add to .gitignore: {}", missing.join(" "));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Escreve o erro de um comando, com o nome dele, e devolve o código de saída.
+fn report(cmd: &str, r: Result<(), String>) -> ExitCode {
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ayize {cmd}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `ayize remove <nome>`: tira a dependência do manifesto e volta a resolver. Como o `add`, só escreve
+/// depois de a resolução passar.
+fn cmd_remove(name: &str) -> Result<(), String> {
+    let root = pkg::find_project_root().ok_or("not inside a project (no Ayize.toml)")?;
+    let path = root.join("Ayize.toml");
+    let content = std::fs::read_to_string(&path).map_err(|e| format!("could not read Ayize.toml: {e}"))?;
+    let manifest = pkg::Manifest::parse_project(&content)?;
+    if !manifest.dependencies.iter().any(|d| d.name == name) {
+        let via = pkg::resolve::resolve_project(&root, &manifest, pkg::Mode::Normal).ok().and_then(|res| {
+            res.deps.iter().find(|(_, d)| d.children.iter().any(|c| c == name)).map(|(n, _)| n.clone())
+        });
+        return Err(match via {
+            Some(v) => format!("`{name}` is not in Ayize.toml: it is a dependency of `{v}`"),
+            None => format!("`{name}` is not a dependency of this project"),
+        });
+    }
+    let (_, changes) = pkg::apply_manifest(&root, &pkg::remove_dep(&content, name)?, pkg::Mode::Normal)?;
+    println!("removed `{name}`");
+    for (_, line) in changes.iter().filter(|(n, _)| n != name) {
+        println!("  {line}");
+    }
+    // Um ficheiro que não passa no parser não impede a remoção; o `ayize check` di-lo.
+    for f in project_sources(&root)? {
+        let imports = std::fs::read_to_string(&f)
+            .ok()
+            .and_then(|src| Some((ayize_lexer::tokenize(&src).ok()?, src)))
+            .and_then(|(t, src)| ayize_parser::Parser::new(t).with_src(&src).parse_script().ok())
+            .is_some_and(|p| p.imports.iter().any(|i| i.module == name));
+        if imports {
+            eprintln!("warning: {} still imports it", f.strip_prefix(&root).unwrap_or(&f).display());
+        }
+    }
+    Ok(())
+}
+
+/// `ayize clean`: apaga o que o ayize volta a criar no projecto. A cache é comum a todos os projectos, e o
+/// `vendor/` pode ser a única cópia: ficam.
+fn cmd_clean() -> Result<(), String> {
+    /// O tamanho em bytes, sem seguir ligações simbólicas.
+    fn size(p: &std::path::Path) -> u64 {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.is_dir() => std::fs::read_dir(p).map(|d| d.flatten().map(|e| size(&e.path())).sum()).unwrap_or(0),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        }
+    }
+    let root = pkg::find_project_root().ok_or("not inside a project (no Ayize.toml)")?;
+    let mut removed = Vec::new();
+    let mut bytes = 0;
+    for name in ["build", "ayize_modules"] {
+        let p = root.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        bytes += size(&p);
+        // o `remove_dir_all` não segue as ligações que encontra lá dentro.
+        let done = if meta.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        done.map_err(|e| format!("could not remove {name}: {e}"))?;
+        removed.push(name);
+    }
+    if removed.is_empty() {
+        println!("nothing to clean");
+    } else {
+        println!("removed {}  ({:.1} MB)", removed.join(", "), bytes as f64 / 1e6);
+    }
+    Ok(())
 }
 
 /// `ayize add` — instala uma dependência (local ou git) e fixa-a no lockfile.
@@ -1705,7 +1812,7 @@ fn collect_dir(
 /// as transitivas, resolvidas pelo lock+cache), cada pacote na sua pasta, e o manifesto.
 fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payload), String> {
     let manifest_path = root.join("Ayize.toml");
-    let manifest = pkg::Manifest::load(&manifest_path)?;
+    let manifest = pkg::Manifest::load_project(&manifest_path)?;
     let mut files = Vec::new();
     let entry = collect_dir(&root.join(manifest.entry_file()), "app", &mut files)?;
     let mut deps = Vec::new();
@@ -2037,7 +2144,7 @@ fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str
     if errors > 0 {
         return Err(format!("package has {errors} error(s); fix them first"));
     }
-    let deps = resolve_deps().map_err(|e| format!("dependency resolution failed: {e}"))?;
+    let deps = resolve_deps()?;
     set_ffi_policy(Vec::new(), deps.as_ref())?;
     if !run_test_files(&files, "this package", false) {
         return Err("tests failing; fix them first".to_string());
@@ -2061,7 +2168,7 @@ fn cmd_publish(tag: Option<String>, push: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let manifest = match pkg::Manifest::load(&root.join("Ayize.toml")) {
+    let manifest = match pkg::Manifest::load_project(&root.join("Ayize.toml")) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("ayize publish: {e}");
