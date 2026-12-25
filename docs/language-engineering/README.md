@@ -92,7 +92,7 @@ sistemas e não está pronta para produção.**
 - Imutabilidade (só da ligação, e como aviso).
 - RAII (memória sim, handles não).
 - `context` (por polling).
-- Gestor de pacotes (sem MVS, checksums nem workspaces).
+- Gestor de pacotes (com MVS e checksums; sem workspaces).
 - LSP (sem hover, goto-def nem rename).
 - `bench` e `fuzz` sem estatística nem shrinking.
 - AOT (subset, não distribuível).

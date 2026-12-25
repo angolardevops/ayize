@@ -7,14 +7,30 @@
 
 use logos::{Lexer, Logos};
 
-/// Literal inteiro decimal. `2^63` (o módulo de `i64::MIN`) vira `i64::MIN` — ver o
-/// comentário em `Token::Int`; acima disso é erro de lexing (como antes).
+/// O valor de um literal inteiro, em qualquer base e com `_` entre algarismos (`0xFF`, `0b1010`,
+/// `1_000`). O padrão aceita algarismos a mais (`0b12`) para o erro ser um só, e não dois tokens.
+fn int_value(text: &str) -> Option<u64> {
+    let digits = text.replace('_', "");
+    match digits.get(..2) {
+        Some("0x") => u64::from_str_radix(&digits[2..], 16).ok(),
+        Some("0o") => u64::from_str_radix(&digits[2..], 8).ok(),
+        Some("0b") => u64::from_str_radix(&digits[2..], 2).ok(),
+        _ => digits.parse().ok(),
+    }
+}
+
+/// `2^63` (o módulo de `i64::MIN`) vira `i64::MIN` — ver o comentário em `Token::Int`. Acima disso é
+/// com o [`Token::big`].
 fn lex_int(lex: &mut Lexer<Token>) -> Option<i64> {
-    match lex.slice().parse::<u64>().ok()? {
+    match int_value(lex.slice())? {
         n if n <= i64::MAX as u64 => Some(n as i64),
         n if n == i64::MIN.unsigned_abs() => Some(i64::MIN),
         _ => None,
     }
+}
+
+fn lex_float(lex: &mut Lexer<Token>) -> Option<f64> {
+    lex.slice().replace('_', "").parse().ok()
 }
 
 /// Lê uma string `"..."` a partir da aspa de abertura (já consumida). Suporta
@@ -172,15 +188,21 @@ pub enum Token {
     // Float casa mais caracteres que Int → maximal munch escolhe-o sozinho.
     // Notação científica incluída (`2e-4`, `1.5E+10`, `3e8`): é o idioma normal de
     // learning rates e constantes em ML — a doc usava `lr: 2e-4` e não parseava.
-    #[regex(r"[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?", |lex| lex.slice().parse::<f64>().ok())]
-    #[regex(r"[0-9]+[eE][+-]?[0-9]+", |lex| lex.slice().parse::<f64>().ok(), priority = 3)]
+    #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9]+)?", lex_float)]
+    #[regex(r"[0-9][0-9_]*[eE][+-]?[0-9]+", lex_float, priority = 5)]
     Float(f64),
     // O literal é sempre NÃO-negativo (o `-` é um operador). `9223372036854775808`
     // (= 2^63, só válido como `-9223372036854775808` = `i64::MIN`) é lexado como
     // `Int(i64::MIN)` — um valor que nenhum outro literal produz — e o parser aceita-o
     // SÓ logo a seguir a um `-` unário (erro claro em qualquer outro sítio).
-    #[regex(r"[0-9]+", lex_int)]
+    #[regex(r"[0-9][0-9_]*", lex_int, priority = 4)]
+    #[regex(r"0[xob][0-9a-zA-Z_]*", lex_int, priority = 6)]
     Int(i64),
+    /// Um literal acima de `2^63`: é um `u64` (ver [`Token::big`]).
+    Big(u64),
+    /// `'a'`, `'\n'`: um carácter, com as plicas.
+    #[regex(r"'([^'\\\n]|\\[^\n])'", |lex| lex.slice().to_string())]
+    Char(String),
     // A string inteira, incl. interpolação ${...} — partida depois (ver interp.rs).
     // Um callback (não uma regex) porque dentro de `${...}` pode haver aspas: em
     // `"${m["k"]}"` ou `"${f("x")}"` a `"` interior NÃO termina a string. O scanner
@@ -241,4 +263,19 @@ pub enum Token {
     #[token(";")] Semicolon,
     #[token(":")] Colon,
     #[token("|")] Pipe,
+
+    // ── Operações de bits ───────────────────────────────────────────
+    // `>>` não é um token: em `list<list<int>>` são dois fechos. O parser junta dois `>` seguidos.
+    #[token("&")] Amp,
+    #[token("^")] Caret,
+    #[token("~")] Tilde,
+    #[token("<<")] Shl,
+}
+
+impl Token {
+    /// O literal inteiro que não cabe em [`Token::Int`]. O `logos` não deixa um padrão escolher entre
+    /// dois tokens, por isso o `tokenize` pergunta aqui antes de dar o texto como lixo.
+    pub(crate) fn big(text: &str) -> Option<Token> {
+        text.starts_with(|c: char| c.is_ascii_digit()).then(|| int_value(text)).flatten().map(Token::Big)
+    }
 }
