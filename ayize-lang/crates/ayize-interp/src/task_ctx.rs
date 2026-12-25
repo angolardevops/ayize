@@ -158,7 +158,8 @@ fn current() -> *const TaskCtx {
 }
 
 /// Muda o estado corrente desta thread e devolve o que lá estava. Não inlinada, pela mesma razão de
-/// [`current`].
+/// [`current`]: um `CURRENT.get()` na raiz da corrotina deixava lá guardada a base dos thread-locals da
+/// thread onde a tarefa começou, e largar a tarefa noutra, com a primeira já terminada, dava SIGSEGV.
 #[inline(never)]
 fn set_current(t: *const TaskCtx) -> *const TaskCtx {
     CURRENT.replace(t)
@@ -211,9 +212,6 @@ pub(crate) fn enter<R>(t: &TaskCtx, f: impl FnOnce() -> R) -> R {
             set_current(self.0);
         }
     }
-    // PORQUÊ não um `CURRENT.get()` aqui: esta função fica inlinada na raiz da corrotina, e o endereço dos
-    // thread-locals desta thread ficava guardado até ao fim da tarefa. Quem a largasse noutra thread, com
-    // esta já terminada, usava-o no `catch_unwind` da raiz: um SIGSEGV à saída do programa.
     let _leave = Leave(set_current(t));
     f()
 }

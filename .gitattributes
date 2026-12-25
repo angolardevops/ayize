@@ -1,6 +1,8 @@
-# Byte a byte em todas as plataformas. Em Windows, o git trocava as mudanças de linha: a conformance compara
-# o stdout exacto (há casos com `\r\n` de propósito), e o mesmo programa tem de dar o mesmo executável.
+# Os ficheiros têm LF em todas as plataformas: há testes que lêem o código-fonte e comparam saídas ao byte.
+* text=auto eol=lf
+# Byte a byte, sem conversão nenhuma: a conformance tem casos com `\r\n` de propósito.
 *.az -text
 *.out -text
 *.err -text
-*.sh text eol=lf
+# As sementes do fuzzing são bytes, e algumas têm CR de propósito.
+ayize-lang/fuzz/seeds/** -text

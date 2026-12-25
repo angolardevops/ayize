@@ -137,7 +137,7 @@ def run(target: str, folder: pathlib.Path, need_all: bool, prefix: list[str]) ->
             skipped.append(name)
             return []
         results: list[str | None] = []
-        for sched in ("threads", "green") if any(w in source for w in CONCURRENT) else ("threads",):
+        for sched in ("green", "threads") if any(w in source for w in CONCURRENT) else ("green",):  # `green` é o de omissão
             env = {k: v for k, v in os.environ.items() if not k.startswith("AYIZE_")}
             try:
                 r = subprocess.run([*prefix, str(exe)], capture_output=True, timeout=120, env={**env, "AYIZE_SCHED": sched})
