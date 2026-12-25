@@ -1978,6 +1978,14 @@ mod tests {
         }
     }
 
+    /// No `green`, a `main` corre numa corrotina: a recursão a mais tem de dar E0522 antes de a stack acabar.
+    #[test]
+    fn green_main_recursion_is_a_clean_error() {
+        let src = "fn f(n) { return 1 + f(n + 1) } fn main() { return f(0) }";
+        let r = super::run_program_with(crate::sched::Backend::Green, src, None);
+        assert!(r.as_ref().is_err_and(|e| e.contains("E0522")), "{r:?}");
+    }
+
     /// Esperar por uma tarefa presa é um deadlock, e não um `Err` que o programa possa ignorar.
     #[test]
     fn waiting_on_a_stuck_task_is_a_deadlock() {

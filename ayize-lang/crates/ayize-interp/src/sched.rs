@@ -11,7 +11,9 @@
 //! ([`OwnedValue`], que é `Send`), nunca `Rc` partilhado do interpretador.
 
 use crate::ready::{Claim, Entry, Ready, Role};
+use crate::turn::{Ids, Waiting};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 
@@ -235,6 +237,12 @@ enum SelWait {
     Send(usize),
 }
 
+/// Um `select` que recebe e envia no mesmo canal. Não se emparelha consigo mesmo, por isso pode não
+/// estar pronto quando os outros que lá enviam estão (ver `Scheduler::runnable`).
+fn pairs_with_itself(ops: &[SelWait]) -> bool {
+    ops.iter().any(|o| matches!(o, SelWait::Send(ch) if ops.contains(&SelWait::Recv(*ch))))
+}
+
 /// Uma operação pedida a um `select`.
 pub enum SelOp {
     Recv(usize),
@@ -293,6 +301,8 @@ struct Channel {
     recv_waiters: usize,
     /// Quantas mensagens já saíram do buffer (ver `Wait::Rendezvous`).
     delivered: u64,
+    /// Com `procs == 1`: quem espera neste canal.
+    waiting: Waiting,
 }
 
 impl Channel {
@@ -352,10 +362,14 @@ pub(crate) struct Sched {
     newborn: BTreeSet<usize>,
     /// Com `procs > 1`: quem pode correr a seguir.
     ready: Ready,
+    /// Com `procs == 1`: as tarefas que podem ter a próxima vez (ver [`crate::turn`]).
+    candidates: Ids,
+    /// Quantas candidatas o `pick_next` já olhou.
+    #[cfg(test)]
+    looked: u64,
     /// Tarefas VIVAS (não terminadas) → em que estão bloqueadas. Ordenado por id (=
     /// ordem de criação) para o round-robin determinista. Uma tarefa que termina SAI
-    /// do mapa: o custo de `pick_next` é O(tarefas vivas), não O(todas as que já
-    /// existiram) — antes, 60k `spawn` sequenciais eram O(n²) (auditoria 2026-12).
+    /// do mapa.
     tasks: BTreeMap<usize, Wait>,
     next_id: usize,
     /// Tarefas criadas (sem a `main`) e vezes que uma tarefa recebeu o token: `runtime.stats()`.
@@ -454,7 +468,9 @@ impl Sched {
         } else if self.tasks.get(&t) == Some(&Wait::External) {
             self.wake_queues = true;
         }
-        if self.procs > 1 && !self.running.contains(&t) {
+        if self.procs == 1 {
+            self.candidates.insert(t);
+        } else if !self.running.contains(&t) {
             self.ready.push(t);
         }
     }
@@ -507,7 +523,10 @@ impl Sched {
         };
         self.account(&old, false);
         self.account(&w, true);
-        if self.procs > 1 {
+        if self.procs == 1 {
+            self.leave(t, &old);
+            self.join(t, &w);
+        } else {
             self.ready.forget(t);
             match w {
                 Wait::Recv(ch) => self.ready.wait(t, vec![(ch, Role::Recv)]),
@@ -529,8 +548,137 @@ impl Sched {
     /// O canal `ch` mudou: pode haver quem já possa avançar. Toda a escrita num canal passa aqui.
     fn touch(&mut self, ch: usize) {
         if self.procs > 1 {
-            self.ready.touch(ch);
+            return self.ready.touch(ch);
         }
+        let Some(c) = self.chans.get_mut(ch).filter(|c| !c.waiting.nobody()) else { return };
+        let (recv, send, select_send) = (c.recv_ready(), c.send_ready(), c.select_send_ready(c.recv_waiters));
+        let (w, me) = (&mut c.waiting, self.current);
+        for (ready, ids) in [(recv, &w.recv), (send, &w.send), (select_send, &w.select_send)] {
+            if let Some(t) = ids.next(me).filter(|_| ready) {
+                self.candidates.insert(t);
+            }
+        }
+        if let Some(i) = w.delivered.iter().position(|(n, _)| c.closed || c.delivered >= *n) {
+            self.candidates.insert(w.delivered.swap_remove(i).1);
+        }
+    }
+
+    /// Com `procs == 1`: a tarefa `t` passa a esperar por `w`.
+    fn join(&mut self, t: usize, w: &Wait) {
+        match w {
+            // Quem deixa de esperar é quem tem a vez, ou volta de uma espera externa (`end_external_wait`).
+            Wait::None | Wait::External => {}
+            Wait::Recv(ch) => {
+                self.chans[*ch].waiting.recv.insert(t);
+                self.receiver_came(*ch);
+            }
+            Wait::Send(ch) => {
+                self.chans[*ch].waiting.send.insert(t);
+            }
+            Wait::Rendezvous(ch, n) => self.chans[*ch].waiting.delivered.push((*n, t)),
+            Wait::Select(ops) => {
+                // Pode não estar pronta quando as outras que enviam para o mesmo canal estão, por isso não
+                // entra na fila delas: fica candidata, e olha-se para ela em cada escolha. É raro.
+                let odd = pairs_with_itself(ops);
+                if odd {
+                    self.candidates.insert(t);
+                }
+                for op in ops {
+                    match op {
+                        SelWait::Recv(ch) => {
+                            self.chans[*ch].waiting.recv.insert(t);
+                            self.receiver_came(*ch);
+                        }
+                        SelWait::Send(ch) => {
+                            if !odd {
+                                self.chans[*ch].waiting.select_send.insert(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Um `select` a enviar para o canal `ch` pode ter ficado pronto.
+    fn receiver_came(&mut self, ch: usize) {
+        if !self.chans[ch].waiting.select_send.is_empty() {
+            self.touch(ch);
+        }
+    }
+
+    /// Com `procs == 1`: a tarefa `t` deixa de esperar por `w`, e a vez dela em cada canal fica para a
+    /// seguinte.
+    fn leave(&mut self, t: usize, w: &Wait) {
+        let mut gone = |ch: usize, from: fn(&mut Waiting) -> &mut Ids| {
+            if let Some(c) = self.chans.get_mut(ch) {
+                let ids = from(&mut c.waiting);
+                ids.remove(t);
+                if !ids.is_empty() {
+                    self.touch(ch);
+                }
+            }
+        };
+        match w {
+            Wait::None | Wait::External => {}
+            Wait::Recv(ch) => gone(*ch, |w| &mut w.recv),
+            Wait::Send(ch) => gone(*ch, |w| &mut w.send),
+            Wait::Rendezvous(ch, _) => {
+                if let Some(c) = self.chans.get_mut(*ch) {
+                    c.waiting.delivered.retain(|(_, x)| *x != t);
+                }
+            }
+            Wait::Select(ops) => {
+                for op in ops {
+                    match op {
+                        SelWait::Recv(ch) => gone(*ch, |w| &mut w.recv),
+                        SelWait::Send(ch) => gone(*ch, |w| &mut w.select_send),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Com `procs == 1`: a próxima tarefa executável depois de `me` (round-robin determinista por ordem de
+    /// criação); com `NOBODY`, a primeira de todas.
+    fn pick_next(&mut self, me: usize) -> Option<usize> {
+        debug_assert_eq!(me, self.current, "the turn passes from the task that has it");
+        let found = self.offer(self.candidates.after(me), usize::MAX).or_else(|| self.offer(self.candidates.first(), me));
+        debug_assert_eq!(found, self.scan_next(me), "the next task is not a candidate");
+        if let Some(t) = found {
+            self.candidates.remove(t);
+        }
+        found
+    }
+
+    /// A primeira candidata, a contar de `next` e antes de `end`, que pode correr. As que já não podem
+    /// deixam de o ser.
+    fn offer(&mut self, mut next: Option<usize>, end: usize) -> Option<usize> {
+        while let Some(t) = next.filter(|t| *t < end) {
+            #[cfg(test)]
+            {
+                self.looked += 1;
+            }
+            let w = self.tasks.get(&t);
+            if w.is_some_and(|w| Scheduler::can_run(self, t, w)) {
+                return Some(t);
+            }
+            if !matches!(w, Some(Wait::Select(ops)) if pairs_with_itself(ops)) {
+                self.candidates.remove(t);
+            }
+            next = self.candidates.after(t);
+        }
+        None
+    }
+
+    /// O mesmo que [`Self::pick_next`], à procura em todas. Só para o detector de deadlock e para verificar
+    /// as candidatas.
+    fn scan_next(&self, me: usize) -> Option<usize> {
+        self.tasks
+            .range((Excluded(me), Unbounded))
+            .chain(self.tasks.range(..me))
+            .find(|(t, w)| Scheduler::can_run(self, **t, w))
+            .map(|(t, _)| *t)
     }
 
     /// O SO recusou a tarefa `t`, que nunca existiu.
@@ -543,6 +691,10 @@ impl Sched {
     fn remove(&mut self, t: usize) {
         if let Some(old) = self.tasks.remove(&t) {
             self.account(&old, false);
+            if self.procs == 1 {
+                self.leave(t, &old);
+                self.candidates.remove(t);
+            }
         }
         self.cvs.remove(&t);
         self.returning.remove(&t);
@@ -657,6 +809,7 @@ impl Sched {
             cv.notify_all();
         }
         self.driver_cv.notify_all();
+        self.green.main_cv.notify_one();
         self.timer_cv.notify_all(); // a thread dos temporizadores vê `shutdown` e sai
     }
 
@@ -683,15 +836,22 @@ impl Sched {
         if self.shutdown || self.current != NOBODY {
             return;
         }
-        let next = self.tasks.iter().find(|(t, w)| Scheduler::can_run(self, **t, w)).map(|(t, _)| *t);
-        match next {
-            Some(n) => self.give_token(n),
-            None => {
-                if !self.tasks.is_empty() && !self.external_exists() {
-                    self.shut_down();
-                }
-            }
+        if let Some(n) = self.pick_next(NOBODY) {
+            self.give_token(n);
+        } else if !self.tasks.is_empty() && !self.external_exists() {
+            self.give_up(NOBODY);
         }
+    }
+
+    /// Com `procs == 1`: ninguém pode correr e nada de fora pode acordar alguém. Aborta o programa, salvo se
+    /// a procura em todas encontrar quem possa: abortar um que podia avançar era pior do que uma procura a
+    /// mais. Devolve `true` se encontrou.
+    fn give_up(&mut self, me: usize) -> bool {
+        match self.scan_next(me) {
+            Some(t) => self.give_token(t),
+            None => self.shut_down(),
+        }
+        !self.shutdown
     }
 
     /// Aplica um temporizador que disparou, marcado para `when`. Um `Tick` volta a marcar-se.
@@ -1062,9 +1222,10 @@ pub enum ExternalWaitOutcome {
 }
 
 impl Scheduler {
-    /// Corre `main` como tarefa 0 **na thread atual** (por isso `main` não precisa
-    /// de ser `Send` e pode devolver um valor com `Rc`). `Err` apenas se a **própria
-    /// `main`** deadlockou.
+    /// Corre `main` como tarefa 0 e espera por ela: na thread atual (`threads`), ou numa corrotina,
+    /// com a thread atual parada até ela acabar (`green`). Por isso `main` não precisa de ser `Send`
+    /// e pode devolver um valor com `Rc`. `Err` se a **própria `main`** deadlockou, ou se o SO
+    /// recusou a stack ou a thread dela (E0575, só `green`).
     pub fn run<F, R>(main: F) -> Result<R, String>
     where
         F: FnOnce(Ctx) -> R,
@@ -1118,7 +1279,9 @@ impl Scheduler {
         let mut tasks = BTreeMap::new();
         tasks.insert(0, Wait::None);
         let mut cvs = BTreeMap::new();
-        cvs.insert(0, Arc::new(Condvar::new()));
+        if backend != Backend::Green {
+            cvs.insert(0, Arc::new(Condvar::new())); // no `green`, como as tarefas (ver `spawn`)
+        }
         let sched = Arc::new_cyclic(|me| Scheduler {
             backend,
             me: me.clone(),
@@ -1128,6 +1291,9 @@ impl Scheduler {
                 running: BTreeSet::from([0]),
                 newborn: BTreeSet::new(),
                 ready: Ready::default(),
+                candidates: Ids::default(),
+                #[cfg(test)]
+                looked: 0,
                 tasks,
                 next_id: 1,
                 spawned: 0,
@@ -1162,7 +1328,10 @@ impl Scheduler {
         });
 
         // A tarefa 0 já detém o token (current == 0): corre já.
-        let r = main(Ctx { sched: sched.clone(), id: 0 });
+        let r = match backend {
+            Backend::Green => crate::green::run_main(&sched, main)?,
+            Backend::Threads => main(Ctx { sched: sched.clone(), id: 0 }),
+        };
         let main_deadlocked = {
             let mut g = sched.lock();
             // deadlock que afetou a própria main (vs. abandono das filhas após main sair)
@@ -1212,7 +1381,7 @@ impl Scheduler {
 
     fn new_chan(&self, cap: usize) -> ChanRef {
         // cap 0 = unbuffered (rendezvous); >0 = buffer dessa dimensão.
-        let fresh = Channel { buf: VecDeque::new(), cap, closed: false, recv_waiters: 0, delivered: 0 };
+        let fresh = Channel { buf: VecDeque::new(), cap, closed: false, recv_waiters: 0, delivered: 0, waiting: Waiting::default() };
         let (id, garbage) = {
             let mut g = self.lock();
             // Ordem de locks `inner` → `freed` (o `Drop` de um handle só toca em `freed`).
@@ -1444,6 +1613,8 @@ impl Scheduler {
             g.tasks.insert(id, Wait::None);
             if g.procs > 1 {
                 g.newborn.insert(id);
+            } else {
+                g.candidates.insert(id);
             }
             // O `Condvar` existe ANTES da thread: um `give_token(id)` que venha antes de ela
             // chegar a dormir não se perde (ela verifica `current` sob o lock antes de esperar).
@@ -1581,8 +1752,8 @@ impl Scheduler {
     }
 
     /// No backend `green`, se o token acabou de ir para uma corrotina suspensa e quem o
-    /// passou não vai voltar a um driver (`main`, ou uma tarefa que entra numa chamada
-    /// bloqueante), garante que algum driver a retoma.
+    /// passou não vai voltar a um driver (uma tarefa que entra numa chamada bloqueante, ou
+    /// alguém de fora), garante que algum driver a retoma.
     fn wake_driver_for_current(&self, g: &mut Sched) {
         if g.procs > 1 {
             return self.wake_drivers(g, 0);
@@ -1704,7 +1875,7 @@ impl Scheduler {
             self.wake_drivers(&mut g, usize::from(crate::task_ctx::yielder() != 0));
             return;
         }
-        match Self::pick_next(&g, me) {
+        match g.pick_next(me) {
             Some(n) => g.give_token(n),
             None => {
                 // Nenhuma executável: se restam tarefas por terminar, é deadlock —
@@ -1712,7 +1883,7 @@ impl Scheduler {
                 // push de fora pode reanimá-la; o token fica NOBODY para ela o agarrar.
                 g.give_token(NOBODY);
                 if !g.tasks.is_empty() && !g.external_exists() {
-                    g.shut_down();
+                    g.give_up(NOBODY);
                 }
             }
         }
@@ -1771,7 +1942,7 @@ impl Scheduler {
             let ok = !g.shutdown;
             return (g, ok);
         }
-        match Self::pick_next(&g, me) {
+        match g.pick_next(me) {
             Some(n) => g.give_token(n),
             None => {
                 // Ninguém executável. Se alguma tarefa espera num recurso externo
@@ -1780,8 +1951,7 @@ impl Scheduler {
                 // que esperamos). Token fica NOBODY; esperamos como as outras.
                 if g.external_exists() {
                     g.give_token(NOBODY);
-                } else {
-                    g.shut_down();
+                } else if !g.give_up(me) {
                     return (g, false);
                 }
             }
@@ -1826,9 +1996,10 @@ impl Scheduler {
             g = self.park(g, me);
             return !g.shutdown;
         }
-        let Some(n) = Self::pick_next(&g, me) else {
+        let Some(n) = g.pick_next(me) else {
             return true;
         };
+        g.candidates.insert(me); // continua a poder correr
         g.give_token(n);
         g = self.park(g, me);
         !g.shutdown
@@ -1852,9 +2023,9 @@ impl Scheduler {
             self.changed(&mut g);
             return ExternalWaitOutcome::Proceed;
         }
-        let next = Self::pick_next(&g, me).unwrap_or(NOBODY);
+        let next = g.pick_next(me).unwrap_or(NOBODY);
         g.give_token(next);
-        // A tarefa vai bloquear nesta thread (seja uma corrotina ou `main`): não volta a
+        // A tarefa vai bloquear nesta thread (seja ou não uma corrotina): não volta a
         // um driver, por isso outro tem de retomar quem recebeu o token.
         self.wake_driver_for_current(&mut g);
         ExternalWaitOutcome::Proceed
@@ -1873,6 +2044,7 @@ impl Scheduler {
         if g.procs > 1 {
             self.changed(&mut g);
         } else {
+            g.candidates.insert(me);
             g.returning.insert(me);
         }
         // A tarefa não corre enquanto espera pela vez: o seu estado sai da thread (ver
@@ -1909,8 +2081,7 @@ impl Scheduler {
     /// `borrow` desse estado atravessa uma passagem do token (`task_ctx::take`).
     ///
     /// No backend `green`, uma corrotina não dorme na OS-thread: suspende-se e volta ao
-    /// seu driver, que retoma logo quem tem o token. `main` dorme como no backend
-    /// `threads`, mas antes acorda um driver se o token foi para uma corrotina.
+    /// seu driver, que retoma logo quem tem o token.
     fn park<'a>(&'a self, g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
         // O `Yielder` lê-se ANTES de o estado sair da thread (viaja nele).
         let yielder = crate::task_ctx::yielder();
@@ -1956,13 +2127,12 @@ impl Scheduler {
         g
     }
 
-    /// `park` de uma tarefa com OS-thread própria (backend `threads`, e a `main`). Fora
+    /// `park` de uma tarefa com OS-thread própria (backend `threads`). Fora
     /// do `park` pela mesma razão do [`Self::park_green`]: inlinado, o frame dele ficava na
     /// stack das corrotinas.
     #[inline(never)]
     fn park_thread<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
         let saved = crate::task_ctx::take();
-        self.wake_driver_for_current(&mut g);
         let cv = g.cv_of(me);
         while !g.holds(me) && !g.shutdown {
             g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
@@ -1971,16 +2141,6 @@ impl Scheduler {
         // (nada corre nesta thread entretanto): descartá-lo é largar valores vazios.
         drop(crate::task_ctx::install(saved));
         g
-    }
-
-    /// Próxima tarefa executável depois de `me` (round-robin determinista por ordem
-    /// de criação), só sobre as tarefas VIVAS.
-    fn pick_next(g: &Sched, me: usize) -> Option<usize> {
-        g.tasks
-            .range(me + 1..)
-            .chain(g.tasks.range(..me))
-            .find(|(t, w)| Self::can_run(g, **t, w))
-            .map(|(t, _)| *t)
     }
 
     /// A tarefa `t` pode avançar: a sua espera está pronta, ou tem de a abandonar.
@@ -2163,6 +2323,120 @@ mod tests {
         }
     }
 
+    /// Um programa ao acaso, decidido só por `seed`: tarefas que enviam, recebem, fazem `select`, cedem a
+    /// vez, fecham canais, criam outras e mandam-nas parar. Devolve o que cada uma fez, pela ordem em que
+    /// aconteceu, e se a `main` ficou em deadlock.
+    fn programa_ao_acaso(backend: Backend, seed: u64) -> (Vec<(usize, u64, i64)>, bool) {
+        type Log = Arc<Mutex<Vec<(usize, u64, i64)>>>;
+        fn corpo(k: Ctx, chans: Arc<Vec<usize>>, log: Log, seed: u64, fundo: u32) {
+            let mut x = seed | 1;
+            let mut dado = |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 16) % n
+            };
+            let int = |v: Option<OwnedValue>| match v {
+                Some(OwnedValue::Int(i)) => i,
+                _ => -1,
+            };
+            for i in 0..12 + dado(12) {
+                let (a, b) = (chans[dado(chans.len() as u64) as usize], chans[dado(chans.len() as u64) as usize]);
+                let op = dado(20);
+                let fez = match op {
+                    0..=4 => i64::from(k.send(a, OwnedValue::Int(i as i64))),
+                    5..=9 => int(k.recv(a)),
+                    10..=13 => {
+                        // Com `a == b`, um `select` que não se pode emparelhar consigo mesmo.
+                        let mut ops = vec![SelOp::Recv(a), SelOp::Send(b, OwnedValue::Int(100 + i as i64))];
+                        match dado(4) {
+                            0 => ops.swap(0, 1),
+                            1 => drop(ops.remove(0)),
+                            _ => {}
+                        }
+                        match k.select(ops, op == 13) {
+                            SelResult::Default => -2,
+                            SelResult::Recv(c, v) => 1000 * c as i64 + int(v),
+                            SelResult::Sent(c) => -10 - c as i64,
+                            SelResult::SendClosed(c) => -20 - c as i64,
+                            SelResult::Aborted => -30,
+                        }
+                    }
+                    14..=16 => i64::from(k.yield_now()),
+                    17 if dado(4) == 0 => i64::from(k.close(a)),
+                    18 | 19 if fundo > 0 => {
+                        let (c, l, s) = (chans.clone(), log.clone(), dado(u64::MAX));
+                        let filha = Scheduler::spawn(&k.sched, move |k| corpo(k, c, l, s, fundo - 1)).expect("spawn");
+                        k.sched.adopt(filha, None);
+                        k.sched.publish(filha);
+                        if dado(3) == 0 {
+                            k.sched.cancel_task(filha - dado(2).min(filha as u64 - 1) as usize);
+                        }
+                        filha as i64
+                    }
+                    _ => 0,
+                };
+                if k.is_shutdown() {
+                    return;
+                }
+                log.lock().unwrap().push((k.id, op, fez));
+                if k.take_interrupted().is_some() {
+                    return;
+                }
+            }
+        }
+        let log = Log::default();
+        let l = log.clone();
+        let r = Scheduler::run_procs(backend, 1, move |ctx| {
+            let chans = Arc::new((0..2 + seed as usize % 4).map(|i| ctx.chan(i % 3).leak()).collect::<Vec<_>>());
+            for t in 0..2 + seed % 7 {
+                let (c, l) = (chans.clone(), l.clone());
+                ctx.spawn(move |k| corpo(k, c, l, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(t * 7919), 2)).expect("spawn");
+            }
+            corpo(ctx, chans, l, seed.wrapping_mul(0xD1B5_4A32_D192_ED03), 2);
+        });
+        let v = std::mem::take(&mut *log.lock().unwrap());
+        (v, r.is_err())
+    }
+
+    /// Invariante 2, em programas que ninguém escolheu: os dois backends fazem o mesmo pela mesma ordem. E,
+    /// nos builds de debug, o `pick_next` compara cada escolha com a procura em todas as tarefas.
+    #[test]
+    fn a_ordem_e_a_do_round_robin_em_programas_ao_acaso() {
+        let (mut feito, mut deadlocks) = (0, 0);
+        for seed in 1..=600 {
+            let green = programa_ao_acaso(Backend::Green, seed);
+            assert_eq!(green, programa_ao_acaso(Backend::Threads, seed), "seed {seed}");
+            feito += green.0.len();
+            deadlocks += usize::from(green.1);
+        }
+        assert!(feito > 10_000 && (20..580).contains(&deadlocks), "programas fracos: {feito} operações, {deadlocks} deadlocks");
+    }
+
+    /// Duas mil tarefas paradas não podem pesar em cada troca: conta as tarefas que o `pick_next` olha, que
+    /// não depende da máquina.
+    #[test]
+    fn as_tarefas_paradas_nao_custam_nada_em_cada_troca() {
+        let olhadas = |paradas: usize| {
+            Scheduler::run_procs(Backend::Green, 1, move |ctx| {
+                let (nunca, c) = (ctx.chan(0).leak(), ctx.chan(0).leak());
+                for _ in 0..paradas {
+                    ctx.spawn(move |k| drop(k.recv(nunca))).expect("spawn");
+                }
+                ctx.yield_now(); // as paradas chegam ao canal
+                ctx.spawn(move |k| (0..500).for_each(|i| assert!(k.send(c, OwnedValue::Int(i))))).expect("spawn");
+                let antes = ctx.sched.lock().looked;
+                (0..500).for_each(|_| drop(ctx.recv(c)));
+                let depois = ctx.sched.lock().looked;
+                depois - antes
+            })
+            .unwrap()
+            .0
+        };
+        let (poucas, muitas) = (olhadas(1), olhadas(2_000));
+        assert!(poucas > 0 && muitas <= poucas + 10, "{poucas} com 1 parada, {muitas} com 2000");
+    }
+
     /// O backend `threads` falha acima do tecto de threads por processo (no macOS 6 144);
     /// o `green` não usa uma thread por tarefa.
     #[test]
@@ -2272,6 +2546,100 @@ mod tests {
         });
         assert_eq!(r, Ok(7));
         assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// `main` é uma corrotina: trocar mensagens com uma tarefa não acorda nenhuma thread. As duas
+    /// correm no mesmo driver, que não é a thread de quem chamou.
+    #[test]
+    fn green_main_e_as_tarefas_partilham_a_thread() {
+        let here = std::thread::current().id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = Scheduler::run_procs(Backend::Green, 1, |ctx| {
+            let c = ctx.chan(0).leak();
+            let t = tx.clone();
+            ctx.spawn(move |k| {
+                for i in 0..100 {
+                    let _ = t.send(std::thread::current().id());
+                    k.send(c, OwnedValue::Int(i));
+                }
+            })
+            .expect("spawn de teste");
+            for i in 0..100 {
+                assert_eq!(ctx.recv(c), Some(OwnedValue::Int(i)));
+                let _ = tx.send(std::thread::current().id());
+            }
+        });
+        assert!(r.is_ok());
+        drop(tx);
+        let ids: Vec<_> = rx.iter().collect();
+        assert_eq!(ids.len(), 200);
+        assert!(ids.iter().all(|i| *i == ids[0] && *i != here), "{ids:?}");
+    }
+
+    /// `main` termina enquanto outra tarefa prende o driver numa chamada bloqueante: o programa não
+    /// espera por ela.
+    #[test]
+    fn green_main_termina_com_uma_tarefa_presa_no_driver() {
+        for procs in [1, 4] {
+            let (release, blocked) = std::sync::mpsc::channel::<()>();
+            let t0 = std::time::Instant::now();
+            let r = Scheduler::run_procs(Backend::Green, procs, |ctx| {
+                let ready = ctx.chan(1).leak();
+                ctx.spawn(move |k| {
+                    k.send(ready, OwnedValue::Nil);
+                    let _ = k.begin_external_wait();
+                    let _ = blocked.recv_timeout(std::time::Duration::from_secs(60));
+                    let _ = k.end_external_wait();
+                })
+                .expect("spawn de teste");
+                ctx.recv(ready);
+                ctx.sleep(std::time::Duration::from_millis(5)); // `main` também muda de thread
+                7
+            });
+            assert_eq!(r.map(|(v, _)| v), Ok(7), "procs={procs}");
+            assert!(t0.elapsed() < std::time::Duration::from_secs(30), "procs={procs}");
+            drop(release);
+        }
+    }
+
+    /// `main` pode ter referências e `Rc` de quem chama, o estado da thread de quem chama volta, e o
+    /// pânico dela chega lá com a mesma mensagem.
+    #[test]
+    fn green_main_usa_e_devolve_valores_de_quem_chama() {
+        let shared = std::rc::Rc::new(std::cell::Cell::new(1));
+        let text = String::from("local");
+        crate::task_ctx::with(|t| t.test_path.borrow_mut().push("fora".into()));
+        let r = Scheduler::run_with(Backend::Green, |ctx| {
+            assert_eq!(crate::task_ctx::with(|t| t.test_path.borrow().clone()), ["fora"]);
+            ctx.yield_now();
+            shared.set(2);
+            (shared.clone(), text.as_str())
+        });
+        let (rc, s) = r.expect("main de teste");
+        assert_eq!((rc.get(), s, std::rc::Rc::strong_count(&shared)), (2, "local", 2));
+        assert_eq!(crate::task_ctx::with(|t| t.test_path.take()), ["fora"]);
+        assert_eq!(crate::task_ctx::yielder(), 0);
+
+        let p = std::panic::catch_unwind(|| Scheduler::run_with(Backend::Green, |_| panic!("bug simulado")));
+        assert_eq!(p.err().and_then(|e| e.downcast_ref::<&str>().copied()), Some("bug simulado"));
+    }
+
+    /// O `shutdown` pode chegar a meio de `main` se suspender: ela tem de o ver sempre.
+    #[test]
+    fn green_deadlock_acorda_sempre_a_main() {
+        for i in 0..500 {
+            let r = Scheduler::run_procs(Backend::Green, 1 + i % 4, |ctx| {
+                let c = ctx.chan(0).leak();
+                for _ in 0..3 {
+                    ctx.spawn(move |k| {
+                        let _ = k.recv(c);
+                    })
+                    .expect("spawn de teste");
+                }
+                ctx.recv(c)
+            });
+            assert!(r.is_err_and(|e| e.contains("E0576")), "corrida {i}");
+        }
     }
 
     /// Deadlock entre corrotinas: o detector é o mesmo (E0576 na `main`).

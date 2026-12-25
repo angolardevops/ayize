@@ -6,6 +6,7 @@ pub mod ast;
 pub mod builtin_types;
 pub mod name;
 pub mod num;
+pub mod stdlib;
 pub mod similar;
 pub mod train;
 mod expr;
