@@ -2277,7 +2277,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="0daf871ed0953d4a">
+<section class="page" id="cli" data-src="624dcee39e6f5eac">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2299,19 +2299,32 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, remove, raise versions, copy into the project, see the graph</td></tr>
 <tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
 <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>an executable with the program and its dependencies inside / installs it in <code>~/.ayize/bin</code></td></tr>
+<tr><td><code>ayize build --target linux-arm64</code></td><td>the same executable, for another platform, in <code>build/linux-arm64/</code>; <code>--all-targets</code> makes one for each installed target (<a href="#build-target">see below</a>)</td></tr>
+<tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>installs, lists and removes the runtimes of those targets</td></tr>
 <tr><td><code>ayize build --native</code></td><td>compiles to a native binary (AOT, through LLVM)</td></tr>
 <tr><td><code>ayize doctor</code></td><td>checks the installation (native backend, runtime static libraries, C linker, git) and gives the command that fixes what is missing</td></tr>
 <tr><td><code>ayize doc</code></td><td>generates the API reference in markdown and HTML, with the signature of each function and method</td></tr>
 <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completion for <code>bash</code>, <code>zsh</code> or <code>fish</code></td></tr>
 <tr><td><code>ayize serve doc [--port N]</code></td><td>opens this documentation in the browser (default port: 8099)</td></tr>
 </table>
+<h2 id="build-target">Building for another platform</h2>
+<p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
+<pre data-n="1"></pre>
+<p><strong>No runtimes have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
+<p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
+<ul>
+<li>The runtime is <strong>signed</strong>, and it is verified when it is installed and on every <code>build</code>. It has to be of the same version as <code>ayize</code>.</li>
+<li>On Linux the executable is static: it runs on any distribution, and even in an empty, read-only image.</li>
+<li>A project with <code>[ffi]</code> is refused for Linux and Windows: those executables do not load native libraries.</li>
+<li>On macOS the executable runs, but to distribute it over the Internet you have to sign it with your own Developer ID.</li>
+</ul>
 <h2 id="build-native">Native binary</h2>
 <p><code>ayize build --native</code> needs an <code>ayize</code> with the LLVM backend and the runtime static libraries, which the native installation (<code>tools/release/install-native.sh</code>) puts in <code>~/.ayize/lib/&lt;triple&gt;/</code>. LLVM is inside the binary, so the machine that compiles only needs a C linker (<code>cc</code>), and the one that runs the resulting binary needs nothing. If a piece is missing, <code>ayize doctor</code> says which one and how to fix it:</p>
-<pre data-n="1"></pre>
-<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="2"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="3"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="4"></pre>
 </section>
 
 <section class="page" id="testing" data-src="10b56789560b8c3d">
@@ -3057,7 +3070,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="os" data-src="394ae85181bf7e9b">
+<section class="page" id="os" data-src="6597a3bbca01d6b0">
 <p class="eyebrow">Library · system and network</p>
 <h1>os</h1>
 <p class="lead">Environment variables, arguments, subprocesses and signals.</p>
@@ -3069,7 +3082,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>os.cwd() -&gt; Result&lt;string&gt;</code></td><td>working directory</td></tr>
   <tr><td><code>os.exec(cmd, args?, timeout?) -&gt; Result&lt;map&gt;</code></td><td>subprocess → {code, stdout, stderr, ok}</td></tr>
   <tr><td><code>os.exit(code?: int)</code></td><td>ends the process</td></tr>
-  <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>a channel that receives the name of each requested signal (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; Unix only). While someone holds the channel, those signals no longer end the process; waiting on it is not a deadlock</td></tr>
+  <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>a channel that receives the name of each requested signal (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; on Windows there is no <code>"HUP"</code>). While someone holds the channel, those signals no longer end the process; waiting on it is not a deadlock</td></tr>
 </table>
 <pre data-n="1"></pre>
 </section>
@@ -3178,12 +3191,12 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="context" data-src="53b4d21f846115e9">
+<section class="page" id="context" data-src="8be8892fb0072988">
 <p class="eyebrow">Library · system and network</p>
 <h1>context</h1>
 <p class="lead">A deadline and a cancellation for whoever is waiting, as in Go.</p>
 
-<p>A <code>Context</code> carries a <strong>deadline</strong> and a <strong>cancellation</strong> to whoever is waiting, as in Go. <code>context.background()</code> never expires by itself; <code>context.with_timeout(secs)</code> ends after <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> is cancelled by the first of those signals (Unix only), like Go's <code>signal.NotifyContext</code>. Methods: <code>cancel()</code>, <code>is_done() -&gt; bool</code>, <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> or <code>"context cancelled"</code>) and <code>done() -&gt; chan</code>, a channel that <strong>closes</strong> when the context ends (whoever receives from it gets <code>nil</code>). It is always the same channel, so it can stay in a <code>select</code> inside a loop. A context crosses <code>spawn</code> and channels: the copies share the state, and a <code>cancel()</code> in one task wakes the ones waiting in another.</p>
+<p>A <code>Context</code> carries a <strong>deadline</strong> and a <strong>cancellation</strong> to whoever is waiting, as in Go. <code>context.background()</code> never expires by itself; <code>context.with_timeout(secs)</code> ends after <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> is cancelled by the first of those signals (on Windows, without <code>"HUP"</code>), like Go's <code>signal.NotifyContext</code>. Methods: <code>cancel()</code>, <code>is_done() -&gt; bool</code>, <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> or <code>"context cancelled"</code>) and <code>done() -&gt; chan</code>, a channel that <strong>closes</strong> when the context ends (whoever receives from it gets <code>nil</code>). It is always the same channel, so it can stay in a <code>select</code> inside a loop. A context crosses <code>spawn</code> and channels: the copies share the state, and a <code>cancel()</code> in one task wakes the ones waiting in another.</p>
 <p>Network I/O accepts a context as its last argument: <code>net.dial(addr, ctx)</code>, <code>TcpListener.accept(ctx)</code>, <code>TcpStream.recv(max, ctx)</code>, <code>TcpStream.send(bytes, ctx)</code>, <code>UdpSocket.recv(max, ctx)</code>, the <code>http</code> client with <code>opts.ctx</code> and <a href="#http-shutdown"><code>http.serve</code></a> with <code>opts.ctx</code>. If the context has already ended, the operation does not even start; if it ends halfway, the wait stops with <code>Err</code> and the message of the context. The connection remains usable afterwards, and the socket's own timeout (<code>set_timeout</code>) still applies. The wait looks at the context in slices of <strong>50 ms</strong>: that is the maximum delay for a <code>cancel()</code> to reach a waiting operation. In an interrupted <code>send</code>, the bytes already written stay written.</p>
 <pre data-n="1"></pre>
 </section>
