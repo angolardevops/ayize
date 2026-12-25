@@ -1,6 +1,7 @@
 # ADR-0011 — Redução da superfície da linguagem
 
-- **Estado:** Proposto
+- **Estado:** Proposto. Só a fusão do `finetune` no `train` (parte do S3) está aceite, desde
+  2026-12-25; ver [Decisão parcial](#decisão-parcial-2026-12-25)
 - **Data:** 2026-12-20
 - **Revisores:** Pike (dono), Guido, Graydon
 - **AEPs:** 27 (expressões AI-native) e 28 (struct/impl/model/…) — este ADR propõe revê-los;
@@ -47,6 +48,19 @@ qual corre — contra Guido (*a sintaxe revela o comportamento*).
 
 Fica **fora** deste ADR, como questão em aberto: a assimetria `spawn f()` (statement, cooperativo,
 sem handle) vs `spawn go f()` (expressão, paralelo, devolve `Task`).
+
+## Decisão parcial (2026-12-25)
+
+O dono do projecto aceitou **a fusão do `finetune` no `train`**, e só ela:
+
+- a forma única é `train m { from: ..., method: ..., data: ..., ... }`;
+- `finetune` funciona durante um ciclo, com aviso de deprecação, e `ayize fix` reescreve-o;
+- não volta a ser proposto como construto com semântica própria.
+
+A especificação está no [AEP-0053](../aep/AEP-0053.md) (*Draft*), que fixa a semântica de cada chave e
+o código do aviso: o `W0023` indicado acima já é usado por `[workspace]` no `Ayize.toml`.
+
+Continuam **propostos**: o resto do S3 (`embed` e o despacho do `infer`), S1, S2, S4 e S5.
 
 ## Alternativas rejeitadas
 
