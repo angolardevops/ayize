@@ -336,6 +336,7 @@ usa **formato binário por coluna** — descreve o *statement* antes do Bind par
 binário só nos OIDs que sabe descodificar (int2/4/8, oid, float4/8, bool, bytea, **numeric**
 exato, **date**, **timestamp/timestamptz**, época Postgres 2000-01-01) e texto nos restantes
 (json/array/uuid → `decode_text`); o *simple query* (`query(sql)`) continua em texto.
+Um `float4` lê-se com os dígitos da coluna (`0.1`, e não `0.10000000149011612`), igual com e sem `params`.
 Autenticação `trust`/`cleartext`/`MD5`/
 **SCRAM-SHA-256** (cripto via módulo `hash`, sem deps). Tipos descodificados por OID:
 int/float/bool/`nil`/bytea (lista de bytes); numeric/timestamp/json/array como texto fiel.
@@ -380,6 +381,9 @@ UNSIGNED` acima de `9223372036854775807` não cabe num `int` e vem como **string
 dígitos (`"18446744073709551615"`), igual em `query`, `rows` e `query_cursor`.
 O id que `insert` devolve segue a mesma regra. O protocolo envia-o sempre sem sinal, por isso um
 id **negativo** escrito à mão numa coluna `AUTO_INCREMENT` volta como esse número sem sinal.
+Um `FLOAT` lê-se com os dígitos da coluna (`0.1`, e não `0.10000000149011612`). Sem `params`, é o
+servidor que arredonda o `FLOAT` a 6 algarismos ao escrevê-lo em texto (`16777215` vem como
+`16777200`): com `params` ou `query_cursor` vem inteiro, e uma coluna `DOUBLE` não tem este limite.
 **`load_data(table, rows [, opts])`** — *bulk load* que faz *stream* das linhas para o
 servidor via `LOAD DATA LOCAL INFILE`, **muito** mais rápido do que N `INSERT`s (validado:
 50 000 linhas em ~157 ms vs ~2.4 s para 5 000 `INSERT`s linha-a-linha — ~160× por linha).

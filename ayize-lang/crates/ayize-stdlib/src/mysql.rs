@@ -9,7 +9,7 @@
 //! Segurança (pilar "nunca falhar em silêncio"): **toda** a resposta de rede é
 //! *bounds-checked* — um pacote truncado/malicioso devolve `Err`, nunca um pânico.
 
-use crate::sql_wire::{proto, FirstAddr};
+use crate::sql_wire::{f32_decimal, proto, FirstAddr};
 pub use crate::sql_wire::Cell; // tipo de célula partilhado; re-exportado como `mysql::Cell`
 use std::cell::{Cell as StdCell, RefCell};
 use std::io::{self, Read, Write};
@@ -436,7 +436,7 @@ fn decode_binary(type_code: u8, charset: u16, unsigned: bool, r: &mut Reader) ->
         SHORT | YEAR => Cell::Int(r.u16()? as i16 as i64),
         LONG | INT24 => Cell::Int(r.u32()? as i32 as i64),
         LONGLONG => Cell::Int(r.u64()? as i64),
-        FLOAT => Cell::Float(r.f32()? as f64),
+        FLOAT => Cell::Float(f32_decimal(r.f32()?)),
         DOUBLE => Cell::Float(r.f64()?),
         DATE | DATETIME | TIMESTAMP => {
             // Consome EXATAMENTE `len` bytes (sub-leitor), para um `len` malformado
@@ -1879,6 +1879,24 @@ mod tests {
         }
     }
 
+    /// O FLOAT binário lia 0.1 como 0.10000000149011612. Tem de dar o que o texto dá e, com mais
+    /// algarismos do que o servidor escreve em texto, voltar exactamente ao mesmo `f32`.
+    #[test]
+    fn float_binario_tem_os_digitos_da_coluna() {
+        let binario = |x: f32| {
+            let bytes = x.to_le_bytes();
+            decode_binary(coltype::FLOAT, 63, false, &mut Reader::new(&bytes)).unwrap()
+        };
+        for s in ["0.1", "-0.3", "3.3", "1234.56", "0", "-1.5"] {
+            assert_eq!(binario(s.parse().unwrap()), decode_text(coltype::FLOAT, 63, s.as_bytes()), "{s}");
+        }
+        for x in [123.45678_f32, 16_777_215.0, f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::from_bits(1)] {
+            let Cell::Float(d) = binario(x) else { panic!("{x} não deu Float") };
+            assert_eq!((d as f32).to_bits(), x.to_bits(), "{x} perdeu precisão");
+        }
+        assert_eq!(binario(123.45678), Cell::Float(123.45678));
+    }
+
     /// O id gerado vem sem sinal no pacote OK; acima de i64::MAX, `insert` dava um negativo.
     #[test]
     fn last_insert_id_nao_troca_o_sinal() {
@@ -1896,6 +1914,33 @@ mod tests {
             let res = parse_ok(&b.b);
             assert_eq!((res.affected, res.last_insert_id), (1, esperado));
         }
+    }
+
+    /// Contra um MySQL/MariaDB real: um FLOAT dá os mesmos dígitos com e sem parâmetros. Só
+    /// corre se `AYIZE_MY_HOST` estiver definida.
+    #[test]
+    fn integration_float_real() {
+        let Ok(host) = std::env::var("AYIZE_MY_HOST") else {
+            return;
+        };
+        let port: u16 =
+            std::env::var("AYIZE_MY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3306);
+        let user = std::env::var("AYIZE_MY_USER").unwrap_or_else(|_| "root".into());
+        let db = std::env::var("AYIZE_MY_DB").unwrap_or_default();
+        let pw = std::env::var("AYIZE_MY_PASSWORD").unwrap_or_default();
+        let conn = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000, SslMode::Preferred)
+            .expect("connect failed");
+
+        conn.query("DROP TABLE IF EXISTS ayize_float_test").expect("drop");
+        conn.query("CREATE TABLE ayize_float_test (f FLOAT, g FLOAT(7,2), d DOUBLE)").expect("create");
+        conn.query("INSERT INTO ayize_float_test VALUES (0.1, 1234.56, 0.1)").expect("insert");
+        let texto = conn.query("SELECT * FROM ayize_float_test").expect("float texto");
+        let um = [Some("1".to_string())];
+        let binario = conn.query_params("SELECT * FROM ayize_float_test WHERE 1 = ?", &um).expect("float binário");
+        conn.query("DROP TABLE ayize_float_test").expect("drop");
+        assert_eq!(texto.rows, [[Cell::Float(0.1), Cell::Float(1234.56), Cell::Float(0.1)]]);
+        assert_eq!(binario.rows, texto.rows);
+        conn.close();
     }
 
     /// O mesmo contra um MySQL/MariaDB real: `query`, `query_params` e `query_cursor` dão as
