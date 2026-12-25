@@ -1091,6 +1091,38 @@ fn kw_float(
     default.ok_or_else(|| crate::codes::err(Code::E0533, format!("{ctx}: missing `{key}`")))
 }
 
+/// A taxa de aprendizagem de um treino: finita e > 0. Com uma taxa negativa o Adam SOBE a loss,
+/// com zero não treina, e com `nan`/`inf` estraga os pesos — tudo sem erro.
+fn train_lr(lr: f64, ctx: &str) -> Result<f64, String> {
+    if lr.is_finite() && lr > 0.0 {
+        return Ok(lr);
+    }
+    Err(crate::codes::err(Code::E0534, format!(
+        "{ctx}: `lr` must be a finite number > 0, got {lr}: try a small value such as 0.01"
+    )))
+}
+
+/// Os passos de um treino na forma posicional: >= 1. Com 0 passos devolvia loss 0.0 sem treinar.
+fn train_steps(args: &[Value], i: usize, ctx: &str) -> Result<usize, String> {
+    match req_count(args, i, "steps")? {
+        0 => Err(crate::codes::err(Code::E0534, format!("{ctx}: `steps` must be > 0, got 0"))),
+        n => Ok(n),
+    }
+}
+
+/// O corpus de um treino next-token: ids do vocabulário, e pelo menos dois (um token e o seguinte,
+/// que é o alvo). Com menos não há nada a prever, e o treino devolvia loss 0.0 sem treinar.
+fn check_corpus(ids: &[usize], vocab: usize, ctx: &str) -> Result<(), String> {
+    if ids.len() < 2 {
+        return Err(crate::codes::err(Code::E0534, format!(
+            "{ctx}: `data` needs at least 2 token ids (a token and the next one to predict), got {}: \
+             pass a longer sequence",
+            ids.len()
+        )));
+    }
+    check_vocab(ids, vocab, ctx)
+}
+
 /// Constrói um `Value::Struct` com `type_name` e os campos dados (resultados tipados:
 /// `TrainResult`, `GenerationResult`, `LoRAConfig`, ...).
 fn make_struct(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
@@ -7017,9 +7049,9 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
         // .train(ids, steps, lr) → {first, last}
         "train" => {
             let ids = arg_ids(args, 0, "train")?;
-            check_vocab(&ids, m.vocab, "train")?;
-            let steps = req_count(args, 1, "steps")?;
-            let lr = as_float(args, 2, "train")?;
+            check_corpus(&ids, m.vocab, "llama.train")?;
+            let steps = train_steps(args, 1, "llama.train")?;
+            let lr = train_lr(as_float(args, 2, "train")?, "llama.train")?;
             // Treino: sempre fora do token do escalonador (puro Rust, sem callbacks).
             let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token_llama(m, &ids, steps, lr));
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
@@ -7112,9 +7144,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                     Some(v) => ids_of(v, "train data")?,
                     None => return Err(crate::codes::err(Code::E0533, "gpt.train: missing `data`")),
                 };
-                check_vocab(&ids, g.vocab, "train")?;
+                check_corpus(&ids, g.vocab, "gpt.train")?;
                 let steps = kw_int(&kw, "epochs", pos, 1, "gpt.train")?;
-                let lr = kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.train")?;
+                let lr = train_lr(kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.train")?, "gpt.train")?;
                 let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
                 Ok(make_struct("TrainResult", vec![
                     ("loss", Value::Float(last)),
@@ -7124,9 +7156,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 ]))
             } else {
                 let ids = arg_ids(pos, 0, "train")?;
-                check_vocab(&ids, g.vocab, "train")?;
-                let steps = req_count(pos, 1, "steps")?;
-                let lr = as_float(pos, 2, "train")?;
+                check_corpus(&ids, g.vocab, "gpt.train")?;
+                let steps = train_steps(pos, 1, "gpt.train")?;
+                let lr = train_lr(as_float(pos, 2, "train")?, "gpt.train")?;
                 let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
                 Ok(loss_map(first, last))
             }
@@ -7139,9 +7171,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 Some(v) => ids_of(v, "finetune data")?,
                 None => return Err(crate::codes::err(Code::E0533, "gpt.finetune: missing `data`")),
             };
-            check_vocab(&ids, g.vocab, "finetune")?;
+            check_corpus(&ids, g.vocab, "gpt.finetune")?;
             let steps = kw_int(&kw, "epochs", pos, 1, "gpt.finetune")?;
-            let lr = kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.finetune")?;
+            let lr = train_lr(kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.finetune")?, "gpt.finetune")?;
             let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
             Ok(make_struct("TrainResult", vec![
                 ("loss", Value::Float(last)),
@@ -7294,9 +7326,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
         "finetune_instructions" => {
             let examples = instruction_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune_instructions expects examples"))?)?;
-            let steps = req_count(args, 1, "steps")?;
-            let lr = as_float(args, 2, "finetune_instructions")?;
-            let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
+            let steps = train_steps(args, 1, "finetune_instructions")?;
+            let lr = train_lr(as_float(args, 2, "finetune_instructions")?, "finetune_instructions")?;
+            let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr)?;
             Ok(loss_map(first, last))
         }
         // .generate_text(text, max_tokens, [temperature], [seed]) → string (text-in/text-out)
@@ -7493,12 +7525,12 @@ fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
 
 fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
-        // .finetune([(ids, label), ...], steps, lr) → {first, last, accuracy}
-        "finetune" => {
+        // .finetune([(ids, label), ...], steps, lr) → {first, last, accuracy} (API posicional)
+        "finetune" if !matches!(args.last(), Some(Value::KwArgs(_))) => {
             let examples = classifier_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune expects examples"))?)?;
-            let steps = req_count(args, 1, "steps")?;
-            let lr = as_float(args, 2, "finetune")?;
-            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
+            let steps = train_steps(args, 1, "classifier.finetune")?;
+            let lr = train_lr(as_float(args, 2, "finetune")?, "classifier.finetune")?;
+            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr)?;
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
                 ("first".to_string(), Value::Float(first)),
                 ("last".to_string(), Value::Float(last)),
@@ -7507,15 +7539,17 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
         }
         // .train(data: ds|list, epochs: n, lr: x) → TrainResult tipado (.accuracy, .loss).
         // `data` aceita um Dataset (de `data.dataset`) ou uma lista de (ids, label).
-        "train" => {
+        // `finetune clf { ... }` traz os mesmos nomes e é o mesmo treino.
+        "train" | "finetune" => {
+            let ctx = if method == "train" { "classifier.train" } else { "classifier.finetune" };
             let (pos, kw) = extract_kwargs(args);
-            kw_check(&kw, &["data", "epochs", "lr"], "classifier.train")?;
+            kw_check(&kw, &["data", "epochs", "lr"], ctx)?;
             let data_val = kw.get("data").or_else(|| pos.first())
-                .ok_or_else(|| crate::codes::err(Code::E0533, "classifier.train: missing `data`"))?;
+                .ok_or_else(|| crate::codes::err(Code::E0533, format!("{ctx}: missing `data`")))?;
             let examples = classifier_examples_any(data_val)?;
-            let steps = kw_int(&kw, "epochs", pos, 1, "classifier.train")?;
-            let lr = kw_float(&kw, "lr", pos, 2, Some(0.02), "classifier.train")?;
-            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
+            let steps = kw_int(&kw, "epochs", pos, 1, ctx)?;
+            let lr = train_lr(kw_float(&kw, "lr", pos, 2, Some(0.02), ctx)?, ctx)?;
+            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr)?;
             Ok(make_struct("TrainResult", vec![
                 ("accuracy", Value::Float(acc)),
                 ("loss", Value::Float(last)),

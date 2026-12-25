@@ -236,6 +236,9 @@ Mais métodos de lista (os transformadores devolvem uma **nova** lista — encad
 `is_empty()`, `sum()`/`min()`/`max()`/`mean()`, `join(sep)`. Mutam: `push`/`pop`/`insert(i, v)`/
 `remove_at(i)`/`extend(other)`/`clear()`.
 
+`sort()` e `sort_desc()` ordenam uma lista só de números, só de strings ou só de `bytes`, e as chaves
+de `sort_by(f)` seguem a mesma regra; o resto (misturas, tuplos, booleanos, `nil`) dá `E0546`.
+
 ```ayize
 let r = [5, 3, 8, 1].filter(fn(x) => x > 2).sort().reverse()   // [8, 5, 3]
 print("${[1, 2, 3, 4].sum()}")                                  // 10
@@ -692,7 +695,8 @@ fn main() {
 
 O bloco `{ ... }` é uma **configuração de treino** — não um mapa nem um struct
 literal, mas um construto dedicado da linguagem. O compilador/formatter produz a
-forma canónica com `ayize fmt`.
+forma canónica com `ayize fmt`. Cada chave aparece uma vez: repeti-la é `E0581`, no
+`ayize check`. `lr` tem de ser finito e maior do que zero (`E0534`).
 
 ### `finetune` — ajuste fino de modelos pré-treinados
 
