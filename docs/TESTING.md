@@ -265,6 +265,10 @@ ligada à corrente: uma carga que dure a medição inteira muda a mediana, e nen
 O ensaio que mede os falsos alarmes e a deteção de um atraso de 10 % na tua máquina é o
 [`aceita_bench.py`](language-engineering/benchmarks/aceita_bench.py).
 
+Num Mac parado, o ensaio não deu falsas diferenças em 60 comparações e detetou 59 de 60 atrasos. No mesmo
+Mac, com outros testes a correr, deu diferença em 19 de 60 comparações do mesmo código e detetou só 38 de
+60 atrasos. Não uses o exit 1 como porta de CI numa máquina partilhada.
+
 Todas as opções: [CLI.md](CLI.md#bench).
 
 ## Correr em CI
