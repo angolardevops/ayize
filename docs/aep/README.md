@@ -55,6 +55,11 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [41](AEP-0041.md) | O tipo `bytes`: buffers compactos com fatias sem cópia | Standards Track | Draft |
 | [42](AEP-0042.md) | `task.guard`: conter um erro de execução sem perder a tarefa | Standards Track | Accepted (F1 e F2: interpretador e `--trace`) |
 | [53](AEP-0053.md) | Ajuste fino no `train`: `from:`, `method:`, `data:`, `epochs` e `steps` | Standards Track | Accepted |
+| [61](AEP-0061.md) | Rede e criptografia, fase 0: `spawn` importado, fatias, ordem de strings e fecho do LE-010 | Standards Track | Accepted |
+| [62](AEP-0062.md) | Rede e criptografia, fase 1: inteiros em bytes e aritmética modular | Standards Track | Accepted |
+| [63](AEP-0063.md) | Rede e criptografia, fase 2: API de criptografia por tarefas, com pós-quântica | Standards Track | Accepted |
+| [64](AEP-0064.md) | Rede e criptografia, fase 3: TLS pós-quântico no `net`, opções de socket e codificações | Standards Track | Accepted |
+| [65](AEP-0065.md) | Rede e criptografia, fase 4: módulo `packet`, sockets raw e TUN/TAP | Standards Track | Accepted |
 
 > Os AEPs 30–39 vêm do [plano de paridade de escala](../language-engineering/AYIZE_SCALE_PARITY_PLAN.md),
 > que liga cada um à ADR LE que o decide e ao trabalho em curso.
