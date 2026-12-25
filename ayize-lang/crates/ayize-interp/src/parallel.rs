@@ -29,6 +29,7 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub(crate) enum SendValue {
     Int(i64),
+    Num(ayize_parser::num::NumKind, u64),
     Float(f64),
     Bool(bool),
     Str(String),
@@ -289,6 +290,7 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
 fn to_send_inner(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, String> {
     Ok(match v {
         Value::Int(n) => SendValue::Int(*n),
+        Value::Num(k, bits) => SendValue::Num(*k, *bits),
         Value::Float(f) => SendValue::Float(*f),
         Value::Bool(b) => SendValue::Bool(*b),
         Value::Str(s) => SendValue::Str((**s).clone()),
@@ -410,6 +412,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             data: Rc::new(s.clone()),
         },
         SendValue::Int(n) => Value::Int(*n),
+        SendValue::Num(k, bits) => Value::Num(*k, *bits),
         SendValue::Float(f) => Value::Float(*f),
         SendValue::Bool(b) => Value::Bool(*b),
         SendValue::Str(s) => Value::Str(Rc::new(s.clone())),
@@ -881,7 +884,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
 
 fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
     match e {
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Range { start, end, .. } => {
             walk_expr(start, bound, fa);
             walk_expr(end, bound, fa);

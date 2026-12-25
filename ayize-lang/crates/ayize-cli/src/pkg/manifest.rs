@@ -26,6 +26,7 @@
 //! members = ["pkgA", "pkgB"]   # ainda NÃO implementado: emite W0023 (LE-011)
 //! ```
 
+use super::semver::Version;
 use ayize_stdlib::json::Json;
 
 /// A origem de uma dependência declarada no manifesto.
@@ -33,19 +34,17 @@ use ayize_stdlib::json::Json;
 pub enum DepSource {
     /// `{ path = "../local" }` — pacote local (mantém o comportamento antigo).
     Path(String),
-    /// `{ git = "…", tag = "vX.Y.Z" }` — pin por tag (resolve à mais alta compatível).
+    /// `{ git = "…", tag = "vX.Y.Z" }` ou `{ git = "…", rev = "<sha>" }`.
     Git { url: String, reference: GitRef },
 }
 
-/// A referência git pedida: tag, rev (sha) ou nenhuma (= `latest`).
+/// A referência git pedida.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitRef {
-    /// `tag = "vX.Y.Z"` (constraint semver: exacta/caret/latest).
-    Tag(String),
+    /// `tag = "vX.Y.Z"`: esta versão ou superior compatível (MVS, AEP-0067).
+    Tag { text: String, version: Version },
     /// `rev = "<sha>"` — commit exacto (full ou short).
     Rev(String),
-    /// nem tag nem rev → a tag semver mais alta.
-    Latest,
 }
 
 /// Uma dependência: o seu nome (a chave) + a origem.
@@ -302,9 +301,14 @@ fn parse_dep(name: &str, val: &Json) -> Result<Dependency, String> {
                      (pick one)"
                 ))
             }
-            (Some(tag), None) => GitRef::Tag(tag),
+            (Some(text), None) => GitRef::Tag { version: parse_min_version(name, &text)?, text },
             (None, Some(rev)) => GitRef::Rev(rev),
-            (None, None) => GitRef::Latest,
+            (None, None) => {
+                return Err(format!(
+                    "invalid Ayize.toml: dependency `{name}` needs a `tag` or a `rev`\n  \
+                     hint: `ayize add {name} --git {url}` finds the newest version and writes it"
+                ))
+            }
         };
         return Ok(Dependency {
             name: name.to_string(),
@@ -317,8 +321,36 @@ fn parse_dep(name: &str, val: &Json) -> Result<Dependency, String> {
     ))
 }
 
+/// A versão mínima de uma dependência. Os operadores de outros gestores recebem a forma a escrever.
+fn parse_min_version(name: &str, text: &str) -> Result<Version, String> {
+    if let Some(v) = Version::parse(text) {
+        return Ok(v);
+    }
+    let bare = text.trim_start_matches(['^', '=', '~', '>', ' ']);
+    let hint = if text.starts_with('=') && Version::parse(bare).is_some() {
+        "a `tag` is a minimum version; to pin one exact commit, use `rev = \"<sha>\"`".to_string()
+    } else if let Some(v) = Version::parse(bare) {
+        format!("a `tag` is already a minimum version: write `tag = \"v{v}\"`")
+    } else {
+        "write the minimum version, e.g. `tag = \"v1.2.0\"`; `ayize update` raises it".to_string()
+    };
+    Err(format!("invalid Ayize.toml: dependency `{name}`: `{text}` is not a version\n  hint: {hint}"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn so_ha_versoes_minimas() {
+        let man = |dep: &str| Manifest::parse(&format!("[package]\nname = \"x\"\n[dependencies]\nc = {{ git = \"file:///c\"{dep} }}\n"));
+        assert!(man(", tag = \"v1.2.0\"").is_ok());
+        assert!(man(", tag = \"^1.2.0\"").unwrap_err().contains("write `tag = \"v1.2.0\"`"));
+        assert!(man(", tag = \"=1.2.0\"").unwrap_err().contains("use `rev = "));
+        for t in ["latest", "*"] {
+            assert!(man(&format!(", tag = \"{t}\"")).unwrap_err().contains("is not a version"), "{t}");
+        }
+        assert!(man("").unwrap_err().contains("needs a `tag` or a `rev`"));
+    }
+
     #[test]
     fn edition_desconhecida_e_erro() {
         let base = "[package]\nname = \"x\"\n";
@@ -349,7 +381,7 @@ mod tests {
             greet.source,
             DepSource::Git {
                 url: "file:///tmp/greet".to_string(),
-                reference: GitRef::Tag("v1.0.0".to_string())
+                reference: GitRef::Tag { text: "v1.0.0".to_string(), version: Version::parse("1.0.0").unwrap() }
             }
         );
         let local = m.dependencies.iter().find(|d| d.name == "local").unwrap();
