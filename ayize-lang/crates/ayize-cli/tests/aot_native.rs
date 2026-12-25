@@ -53,6 +53,9 @@ fn native_binary_matches_interpreter() {
         "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n",
         "fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n",
         "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
+        // uma função de topo usada como VALOR (AEP-0044, B5): vira a lambda que lhe reencaminha os
+        // argumentos — em `map`/`reduce`, num `let` e como argumento de outra função.
+        "fn dobro(x) { return x * 2 }\nfn soma(a, b) { return a + b }\nfn aplica(f, x) { return f(x) }\nfn main() {\n  print([1, 2, 3].map(dobro)[2])\n  print(aplica(dobro, 21))\n  let g = soma\n  print(g(2, 3))\n  print([1, 2, 3].reduce(soma, 0))\n}\n",
         // interpolação num laço (smoke test de refcount — sem double-free, memória limitada).
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    print(\"i = ${i}, double = ${i * 2}\")\n    i = i + 1\n  }\n}\n",
         // ── listas escalares (AEP-0019 Fase 4): índice, len, for, float, passar/retornar ──
@@ -452,6 +455,11 @@ fn native_build_rejects_out_of_subset() {
         stderr.contains("outside the compiled subset"),
         "expected a clean out-of-subset error, got: {stderr}"
     );
+    // a mensagem diz QUE função e que linha (AEP-0044, B5), não uma lista fixa do que compila
+    assert!(
+        stderr.contains("`main`, line 1: fn main() -> int { let xs = []  return xs.len() }"),
+        "expected the function and line that leave the subset, got: {stderr}"
+    );
     let _ = std::fs::remove_file(&src_path);
 }
 
@@ -491,6 +499,37 @@ fn native_build_rejects_new_patterns_and_method_values() {
         assert!(stderr.contains("outside the compiled subset"), "{src}\n{stderr}");
         let _ = std::fs::remove_file(&src_path);
     }
+}
+
+/// AEP-0044, B5: um `http.serve` com um handler COM NOME tem build nativo (antes, a função usada
+/// como valor caía fora do subset, e a mensagem afirmava que o `http serve` compilava).
+#[test]
+fn native_build_http_serve_with_named_handler() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_http_named.az");
+    let bin_path = dir.join("ayize_aot_http_named.bin");
+    let _ = std::fs::remove_file(&bin_path);
+    std::fs::write(
+        &src_path,
+        "import http\nfn h(req) { return {\"body\": \"ok\"} }\nfn main() -> int { http.serve(\"127.0.0.1:0\", h)  return 0 }\n",
+    )
+    .unwrap();
+    let out = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(bin_path.exists());
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
 }
 
 /// AEP-0022 Fase 5 (gestão de tamanho): o binário nativo é *stripped* + `--gc-sections` por
