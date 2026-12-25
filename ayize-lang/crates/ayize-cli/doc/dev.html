@@ -28,12 +28,12 @@
     <a href="#autograd">Autograd</a>
     <a href="#testes">Testes</a>
   </nav>
-  <button class="btn-top" id="find" type="button" aria-label="Procurar na documentação"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span>Procurar</span><kbd>/</kbd></button>
+  <button class="btn-top" id="find" type="button" aria-label="Procurar na documentação"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span>Procurar</span><kbd>Ctrl K</kbd></button>
   <button class="btn-top" id="az-toggle" type="button" aria-pressed="false" title="Mostrar o código .az ao lado do Rust">.az</button>
   <button class="btn-top" id="theme" type="button" aria-label="Alternar tema claro e escuro"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
 </header>
 
-<div class="shell">
+<div class="layout">
 <aside class="side">
 <nav aria-label="Páginas">
 <details open><summary>Começar</summary>
@@ -1441,9 +1441,10 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
 </div>
 
 <dialog id="search" aria-label="Procurar">
-  <input type="search" placeholder="Procurar módulos, funções, erros…" aria-label="Procurar" aria-controls="hits" autocomplete="off" spellcheck="false">
+  <input type="search" placeholder="Procurar em toda a documentação…" aria-label="Procurar" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="hits" autocomplete="off" spellcheck="false">
   <div id="hits" role="listbox" aria-label="Resultados"></div>
 </dialog>
+<script src="search.js"></script>
 <script src="doc.js"></script>
 </body>
 </html>
