@@ -282,9 +282,9 @@ fn main() {
         let (ok, out, err) = run(&d, &s, env, &main(e));
         assert!(ok && out.starts_with("Err(") && out.contains(want), "{e}: {out}{err}");
     }
-    // Um argumento do tipo errado é erro de quem chama, e termina.
+    // Um argumento do tipo errado é erro de quem chama: o `check` recusa-o antes de correr.
     let (ok, _, err) = run(&d, &s, &[], &main("objstore.put(\"s3://balde/n\", 3)"));
-    assert!(!ok && err.contains("E0531"), "{err}");
+    assert!(!ok && err.contains("E0510"), "{err}");
 }
 
 /// `(expressão, ambiente a mais, o que o erro tem de dizer)`.
@@ -307,7 +307,8 @@ fn erros_dizem_a_causa_e_um_sink_que_falha_nao_envia_nada() {
         ("data.sink_csv([data.from_cols({\"x\": [1]})], \"s3://BALDE/o.csv\")", &[], "bucket name"),
     ];
     for (expr, env, want) in cases {
-        let (ok, _, err) = run(&d, &s, env, &format!("import data\nfn main() {{ print({expr}) }}\n"));
+        // Num `dyn`, o erro é o da execução, e não o do `check`.
+        let (ok, _, err) = run(&d, &s, env, &format!("import data\nfn main() {{ let data: dyn = data  print({expr}) }}\n"));
         assert!(!ok, "{expr} should fail");
         assert!(err.contains(want), "{expr}: expected `{want}` in:\n{err}");
         assert!(!err.contains(SECRET), "the secret must not be printed:\n{err}");

@@ -1,1 +1,1 @@
-SyntaxError: E0618: const `A` depends on itself
+SyntaxError: E0622: const `A` depends on itself

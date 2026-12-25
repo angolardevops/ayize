@@ -1,1 +1,1 @@
-SyntaxError: E0618: `const` is declared at the top level of a module; inside a function, use `let`
+SyntaxError: E0622: `const` is declared at the top level of a module; inside a function, use `let`

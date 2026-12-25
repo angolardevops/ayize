@@ -1,1 +1,1 @@
-SyntaxError: E0618: `N` is a const of this module; use another name here
+SyntaxError: E0622: `N` is a const of this module; use another name here

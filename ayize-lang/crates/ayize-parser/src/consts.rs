@@ -11,7 +11,7 @@
 //! por zero são o E0521 e o E0501, mas antes de o programa correr.
 //!
 //! Um nome de constante não pode ser reutilizado num `let`, num parâmetro ou num `for`
-//! (E0618): `N` quer dizer uma coisa só no módulo todo.
+//! (E0622): `N` quer dizer uma coisa só no módulo todo.
 
 use crate::ast::*;
 use crate::name::Name;
@@ -74,7 +74,7 @@ impl Folder<'_> {
         match &self.state[i] {
             State::Done(l) => return Ok(l.clone()),
             State::Busy => {
-                return Err(err("E0618", format!("const `{}` depends on itself", self.decls[i].name)));
+                return Err(err("E0622", format!("const `{}` depends on itself", self.decls[i].name)));
             }
             State::Todo => {}
         }
@@ -96,11 +96,11 @@ impl Folder<'_> {
                     ("string" | "str", l @ Lit::Str(_)) => l,
                     ("int" | "i64" | "isize" | "float" | "f64" | "bool" | "string" | "str", l) => {
                         return Err(err(
-                            "E0618",
+                            "E0622",
                             format!("const `{}` is declared `{want}`, but its value is {}", d.name, l.kind()),
                         ))
                     }
-                    _ => return Err(err("E0618", format!("const `{}`: a const is int, float, bool or string", d.name))),
+                    _ => return Err(err("E0622", format!("const `{}`: a const is int, float, bool or string", d.name))),
                 }
             }
         };
@@ -118,7 +118,7 @@ impl Folder<'_> {
             Expr::Str(s) => Lit::Str(s.clone()),
             Expr::Ident(n, _) => match self.index.get(n.as_str()) {
                 Some(&j) => self.constant(j)?,
-                None => return Err(err("E0618", format!("`{n}` is not a constant; {NOT_CONST}"))),
+                None => return Err(err("E0622", format!("`{n}` is not a constant; {NOT_CONST}"))),
             },
             Expr::Unary { op, expr } => match (op, self.eval(expr)?) {
                 (UnOp::Neg, Lit::Int(n)) => {
@@ -126,7 +126,7 @@ impl Folder<'_> {
                 }
                 (UnOp::Neg, Lit::Float(x)) => Lit::Float(-x),
                 (UnOp::Not, Lit::Bool(b)) => Lit::Bool(!b),
-                (op, l) => return Err(err("E0618", format!("`{}` does not apply to {} in a const", unop(op), l.kind()))),
+                (op, l) => return Err(err("E0622", format!("`{}` does not apply to {} in a const", unop(op), l.kind()))),
             },
             Expr::Binary { op, left, right } => {
                 let (a, b) = (self.eval(left)?, self.eval(right)?);
@@ -145,7 +145,7 @@ impl Folder<'_> {
                 }
                 Lit::Str(out)
             }
-            _ => return Err(err("E0618", NOT_CONST)),
+            _ => return Err(err("E0622", NOT_CONST)),
         })
     }
 }
@@ -245,7 +245,7 @@ fn binary(op: &BinOp, a: Lit, b: Lit) -> R<Lit> {
         (Or, Bool(x), Bool(y)) => Bool(x || y),
         (op, a, b) => {
             return Err(err(
-                "E0618",
+                "E0622",
                 format!("`{}` between {} and {} is not a constant operation", binop(op), a.kind(), b.kind()),
             ))
         }
@@ -275,7 +275,7 @@ fn cmp(op: &BinOp, o: std::cmp::Ordering) -> bool {
 }
 
 /// Dobra as constantes de `prog` e troca cada uso por um literal. O erro vem já com o código
-/// (`E0618: …`) e o sítio.
+/// (`E0622: …`) e o sítio.
 pub(crate) fn fold(prog: &mut Program) -> Result<(), ParseError> {
     if prog.consts.is_empty() {
         return Ok(());
@@ -284,7 +284,7 @@ pub(crate) fn fold(prog: &mut Program) -> Result<(), ParseError> {
     let mut index = HashMap::new();
     for (i, d) in prog.consts.iter().enumerate() {
         if index.insert(d.name.as_str(), i).is_some() {
-            return Err(at(&d.name_span, err("E0618", format!("const `{}` is declared twice", d.name))));
+            return Err(at(&d.name_span, err("E0622", format!("const `{}` is declared twice", d.name))));
         }
         let clash = prog.functions.iter().any(|f| f.name == d.name)
             || prog.structs.iter().any(|s| s.name == d.name)
@@ -292,7 +292,7 @@ pub(crate) fn fold(prog: &mut Program) -> Result<(), ParseError> {
             || prog.types.iter().any(|t| t.name == d.name)
             || prog.imports.iter().any(|m| m.binding == d.name);
         if clash {
-            return Err(at(&d.name_span, err("E0618", format!("`{}` is already declared in this module", d.name))));
+            return Err(at(&d.name_span, err("E0622", format!("`{}` is already declared in this module", d.name))));
         }
     }
     let mut folder = Folder { decls: &prog.consts, index, state: prog.consts.iter().map(|_| State::Todo).collect() };
@@ -341,7 +341,7 @@ struct Subst<'a> {
 impl Subst<'_> {
     fn bind(&self, n: &Name) -> R<()> {
         if self.values.contains_key(n.as_str()) {
-            return Err(err("E0618", format!("`{n}` is a const of this module; use another name here")));
+            return Err(err("E0622", format!("`{n}` is a const of this module; use another name here")));
         }
         Ok(())
     }
@@ -471,7 +471,7 @@ impl Subst<'_> {
                         Lit::Str(s) => Pattern::Str(s.clone()),
                         Lit::Bool(b) => Pattern::Bool(*b),
                         Lit::Float(_) => {
-                            return Err(err("E0618", format!("const `{n}` is a float, and a float is not a match pattern")))
+                            return Err(err("E0622", format!("const `{n}` is a float, and a float is not a match pattern")))
                         }
                     };
                 }

@@ -1,0 +1,240 @@
+// Dados: formatos de texto, tabelas, estatística, vectores, datasets, interop e treino distribuído.
+
+module csv
+fn parse(text: string) -> Result<list<list<string>>, string>
+named fn parse_with_header(text: string, mode?: string) -> Result<list<map<string, string>>, string>
+fn write(rows: list<list<string>>) -> string
+
+module json
+fn parse(text: string) -> Result<dyn, string>
+fn to_string(value: dyn) -> string
+fn jq(value: dyn, indent?: int) -> string
+fn repair(text: string) -> Result<string, string>
+
+// `read`: o `Err` é de sintaxe; um ficheiro que não se lê aborta com E0536.
+module toml
+fn parse(text: string) -> Result<map<string, dyn>, string>
+fn read(path: string) -> Result<map<string, dyn>, string>
+fn to_string(table: map<string, dyn>) -> string
+fn write(path: string, table: map<string, dyn>)
+
+module yaml
+fn parse(text: string) -> Result<dyn, string>
+fn read(path: string) -> Result<dyn, string>
+fn to_string(value: dyn) -> string
+fn write(path: string, value: dyn)
+
+module data
+named fn read_csv(path: string, mode?: string, *, infer?: bool, dtype?: map<string, string>, na?: list<string>) -> Frame
+named fn csv(path: string, mode?: string, *, infer?: bool, dtype?: map<string, string>, na?: list<string>) -> Frame
+named fn from_csv(text: string, mode?: string, *, infer?: bool, dtype?: map<string, string>, na?: list<string>) -> Frame
+fn from_rows(rows: list<map<string, dyn>>) -> Frame
+fn from_cols(cols: map<string, list<dyn>>) -> Frame
+fn frame() -> Frame
+fn column(values: list<dyn>) -> Column
+fn read_parquet(path: string) -> Frame
+fn parquet(path: string) -> Frame
+// `where`: `{"col": [op, valor]}` ou `{"col": [[op, valor], …]}`.
+named fn scan_parquet(path: string, *, columns?: list<string>, where?: map<string, list<dyn>>, batch_rows?: int) -> Iter<Frame>
+named fn scan_ipc(path: string, *, columns?: list<string>, batch_rows?: int) -> Iter<Frame>
+named fn scan_csv(path: string, *, columns?: list<string>, batch_rows?: int, mode?: string, infer?: bool, dtype?: map<string, string>, na?: list<string>) -> Iter<Frame>
+named fn sink_parquet(frames: Iter<Frame> | list<Frame> | tuple | set<Frame> | Deque<Frame>, path: string, *, row_group_rows?: int) -> int
+named fn sink_csv(frames: Iter<Frame> | list<Frame> | tuple | set<Frame> | Deque<Frame>, path: string) -> int
+fn json(path: string) -> Result<dyn, string>
+// Cada item é o `Result` do `json.parse` da sua linha, e não o valor.
+fn stream(path: string) -> Dataset
+fn from_jsonl(path: string) -> Dataset
+fn dataset(items?: Dataset | list<dyn>) -> Dataset
+named fn example(input: dyn, label?: dyn) -> Example
+
+type Example
+let input: dyn
+let label: dyn
+
+module stats
+fn sum(xs: list<float>) -> float
+fn mean(xs: list<float>) -> ?float
+fn median(xs: list<float>) -> ?float
+fn min(xs: list<float>) -> ?float
+fn max(xs: list<float>) -> ?float
+fn var(xs: list<float>, sample?: bool) -> ?float
+fn std(xs: list<float>, sample?: bool) -> ?float
+fn quantile(xs: list<float>, q: float) -> ?float
+fn corr(xs: list<float>, ys: list<float>) -> ?float
+fn mode(xs: list<float>) -> ?float
+fn normal_pdf(x: float, mean: float, std: float) -> float
+fn normal_cdf(x: float, mean: float, std: float) -> float
+
+module vec
+fn dot(a: list<float>, b: list<float>) -> float
+fn norm(a: list<float>) -> float
+fn normalize(a: list<float>) -> list<float>
+fn cosine(a: list<float>, b: list<float>) -> float
+fn top_k(query: list<float>, matrix: list<list<float>>, k: int) -> list<(int, float)>
+
+module dataset
+fn text(path: string) -> Result<string, string>
+fn lines(path: string) -> Result<list<string>, string>
+fn jsonl(path: string) -> Result<list<dyn>, string>
+fn split<T>(items: list<T>, frac: float, seed?: int) -> (list<T>, list<T>)
+fn shard<T>(items: list<T>, rank: int, world: int) -> list<T>
+
+module dist
+fn all_reduce(shards: list<list<float>>, op: string) -> list<float>
+fn all_gather(shards: list<list<float>>) -> list<float>
+fn broadcast(shards: list<list<float>>, root: int) -> list<float>
+fn tcp(rank: int, world: int, addr: string) -> TcpTransport
+fn tcp_ring(rank: int, world: int, addr: string) -> TcpTransport
+fn mpi() -> MpiTransport
+
+module dlpack
+fn capsule(tensor: Tensor) -> DlCapsule
+fn from_capsule(capsule: DlCapsule) -> Tensor
+fn describe(tensor: Tensor) -> map<string, dyn>
+
+// Opaco: só serve para o `dlpack.from_capsule`.
+type DlCapsule
+
+module onnx
+fn info(path: string) -> map<string, dyn>
+// FLOAT dá um `Tensor`; INT64 dá uma `list<int>`.
+fn load(path: string, name: string) -> Result<dyn, string>
+fn run(path: string, inputs: map<string, Tensor>) -> map<string, Tensor>
+
+module image
+fn new(width: int, height: int) -> Image
+fn from_ppm(data: bytes | list<int>) -> Image
+
+module zero
+fn partition(n: int, workers: int) -> list<list<int>>
+fn memory(n_params: int, workers: int, stage?: int) -> int
+
+type Image
+fn set(x: int, y: int, rgb: list<int> | bytes)
+fn get(x: int, y: int) -> list<int>
+fn to_grayscale() -> Image
+fn resize_nearest(w: int, h: int) -> Image
+fn crop(x: int, y: int, w: int, h: int) -> Image
+// Uma lista, e não um `Tensor`.
+fn to_tensor() -> list<float>
+fn to_ppm() -> list<int>
+fn to_png() -> list<int>
+
+type TcpTransport
+fn all_reduce(buffer: list<float>, op: string) -> list<float>
+fn all_gather(buffer: list<float>) -> list<float>
+fn broadcast(buffer: list<float>, root: int) -> list<float>
+fn barrier()
+fn rank() -> int
+fn world_size() -> int
+
+type MpiTransport
+fn all_reduce(buffer: list<float>, op: string) -> list<float>
+fn all_gather(buffer: list<float>) -> list<float>
+fn broadcast(buffer: list<float>, root: int) -> list<float>
+fn barrier()
+fn rank() -> int
+fn world_size() -> int
+
+type Frame
+fn shape() -> list<int>
+fn nrows() -> int
+fn ncols() -> int
+fn columns() -> list<string>
+fn schema() -> map<string, string>
+fn head(n?: int) -> Frame
+fn shard(rank: int, world: int) -> Frame
+fn select(columns: list<string>) -> Frame
+fn col(name: string) -> Column
+fn to_tensor(columns?: list<string>) -> Tensor
+fn filter(mask: Column | list<bool>) -> Frame
+fn group_by(keys: string | list<string>, aggs: map<string, string> | list<list<string>> | list<(string, string)>) -> Frame
+fn join(other: Frame, on: string, how?: string) -> Frame
+fn sort(by: string, desc?: bool) -> Frame
+fn fillna(value: float | string | bool | ()) -> Frame
+fn dropna() -> Frame
+fn write_parquet(path: string)
+fn with_column(name: string, values: Column | list<dyn>) -> Frame
+fn rename(from: string, to: string) -> Frame
+fn pivot(index: string, columns: string, values: string, agg?: string) -> Frame
+// Os agregados são sempre `float`, mesmo de uma coluna de inteiros; `nil` sem nenhum valor numérico.
+fn sum(column: string) -> ?float
+fn mean(column: string) -> ?float
+fn min(column: string) -> ?float
+fn max(column: string) -> ?float
+fn count(column: string) -> int
+fn median(column: string) -> ?float
+fn std(column: string) -> ?float
+fn var(column: string) -> ?float
+fn lazy() -> Lazy
+fn to_rows() -> list<map<string, dyn>>
+fn to_csv() -> string
+fn to_json() -> string
+fn shuffle(by: string | list<string>, transport: TcpTransport | MpiTransport) -> Frame
+fn all_gather(transport: TcpTransport | MpiTransport) -> Frame
+// `nil` em todos os ranks menos o `root`.
+fn gather(root: int, transport: TcpTransport | MpiTransport) -> ?Frame
+fn group_by_dist(keys: string | list<string>, aggs: map<string, string> | list<list<string>> | list<(string, string)>, transport: TcpTransport | MpiTransport) -> Frame
+named fn join_dist(other: Frame, on: string, how: string, transport: TcpTransport | MpiTransport) -> Frame
+
+type Lazy
+fn select(columns: list<string>) -> Lazy
+fn filter(column: string, op: string, value: float | string | bool | ()) -> Lazy
+fn group_by(keys: string | list<string>, aggs: map<string, string> | list<list<string>> | list<(string, string)>) -> Lazy
+fn sort(by: string, desc?: bool) -> Lazy
+fn head(n?: int) -> Lazy
+fn dropna() -> Lazy
+fn fillna(value: float | string | bool | ()) -> Lazy
+fn rename(from: string, to: string) -> Lazy
+// `right`: uma string é o nome de uma coluna.
+fn with_column(name: string, left: string, op: string, right: float | string | bool | ()) -> Lazy
+fn collect() -> Frame
+
+// Nas comparações e na aritmética, `()` está aceite porque os agregados (`c.sub(c.mean())`) dão `?float`.
+type Column
+fn to_list() -> list<dyn>
+fn len() -> int
+fn gt(other: Column | float | string | bool | ()) -> Column
+fn lt(other: Column | float | string | bool | ()) -> Column
+fn ge(other: Column | float | string | bool | ()) -> Column
+fn le(other: Column | float | string | bool | ()) -> Column
+fn eq(other: Column | float | string | bool | ()) -> Column
+fn ne(other: Column | float | string | bool | ()) -> Column
+fn and(other: Column) -> Column
+fn or(other: Column) -> Column
+fn not() -> Column
+fn isnull() -> Column
+fn notnull() -> Column
+named fn cast(dtype: string, strict?: bool) -> Column
+fn str_contains(text: string) -> Column
+fn str_lower() -> Column
+fn str_upper() -> Column
+fn str_strip() -> Column
+fn str_replace(from: string, to: string) -> Column
+fn str_split_get(sep: string, index: int) -> Column
+fn map(f: fn(dyn) -> dyn) -> Column
+fn add(other: Column | float | ()) -> Column
+fn sub(other: Column | float | ()) -> Column
+fn mul(other: Column | float | ()) -> Column
+fn div(other: Column | float | ()) -> Column
+fn sum() -> ?float
+fn mean() -> ?float
+fn min() -> ?float
+fn max() -> ?float
+fn count() -> int
+fn median() -> ?float
+named fn std(sample?: bool) -> ?float
+named fn var(sample?: bool) -> ?float
+fn quantile(q: float) -> ?float
+
+type Dataset
+fn len() -> int
+fn items() -> list<dyn>
+fn first() -> dyn
+fn take(n: int) -> Dataset
+fn map(f: fn(dyn) -> dyn) -> Dataset
+fn filter(pred: fn(dyn) -> bool) -> Dataset
+fn shuffle(seed?: int) -> Dataset
+named fn split(frac: float, shuffle?: bool, seed?: int) -> (Dataset, Dataset)
+fn to_frame() -> Frame
+fn batch(n: int) -> Dataset

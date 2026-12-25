@@ -1,1 +1,1 @@
-SyntaxError: E0618: const `N` is declared `int`, but its value is string
+SyntaxError: E0622: const `N` is declared `int`, but its value is string
