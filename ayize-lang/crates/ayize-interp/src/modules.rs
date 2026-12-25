@@ -4580,10 +4580,13 @@ fn data_scan_csv(args: &[Value]) -> Result<Value, String> {
 fn sink_frame(v: &Value, what: &str, n: usize) -> Result<Rc<dyn std::any::Any>, String> {
     match v {
         Value::Object { type_name, data } if type_name.as_str() == "Frame" => Ok(data.clone()),
-        other => Err(crate::codes::err(
-            Code::E0531,
-            format!("{what}: element {n} is {}, expected a Frame", crate::value::type_name(other)),
-        )),
+        other => {
+            let got = match other {
+                Value::Object { type_name, .. } => type_name.as_str(),
+                _ => crate::value::type_name(other),
+            };
+            Err(crate::codes::err(Code::E0531, format!("{what}: element {n} is {got}, expected a Frame")))
+        }
     }
 }
 
