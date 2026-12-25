@@ -163,6 +163,8 @@ cargo build --release --features gpu-cuda</code></pre>
 pub enum Value {
     Int(i64),
     Float(f64),
+    /// Um número de tamanho fixo (`u8`, `f32`…): o tipo e os bits.
+    Num(NumKind, u64),
     Bool(bool),
     Str(Rc&lt;String&gt;),
     Nil,

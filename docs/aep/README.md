@@ -54,7 +54,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [40](AEP-0040.md) | `http.serve` multi-núcleo: `opts.workers`, handlers isolados sobre um reactor | Standards Track | Draft |
 | [41](AEP-0041.md) | O tipo `bytes`: buffers compactos com fatias sem cópia | Standards Track | Draft |
 | [42](AEP-0042.md) | `task.guard`: conter um erro de execução sem perder a tarefa | Standards Track | Accepted (F1 e F2: interpretador e `--trace`) |
-| [43](AEP-0043.md) | Tipagem estática com inferência e os tipos de dados de Rust e Go | Standards Track | Accepted (F1) |
+| [43](AEP-0043.md) | Tipagem estática com inferência e os tipos de dados de Rust e Go | Standards Track | Accepted (F1, F2) |
 | [44](AEP-0044.md) | Roteiro — o que falta para treinar LLMs e para serviços cloud native | Process | Draft |
 | [45](AEP-0045.md) | `nn` completo: camadas, optimizadores, *clipping*, *schedules*, checkpoint de tensores | Standards Track | Draft |
 | [46](AEP-0046.md) | O ciclo de treino escrito na linguagem: `data.loader`, `nn.params`, `train` configurável | Standards Track | Draft |

@@ -17,15 +17,31 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
-    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
+    "data", "dataset", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
-    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
+    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
     // Test framework
     "test", "fuzz", "e2e",
 ];
+
+/// Porque é que um módulo que já existiu deixou de existir, e o que usar em vez dele. Só se consulta
+/// quando o import não encontra nada: um `serve.az` do utilizador é um módulo como outro qualquer.
+pub fn removed_module(name: &str) -> Option<&'static str> {
+    match name {
+        "serve" => Some(
+            "it only described a server and never opened a socket\n  \
+             hint: serve the model with `http.serve` (see `ayize serve doc`, page http)",
+        ),
+        "deploy" => Some(
+            "it only described a package and a server, and never wrote or served anything\n  \
+             hint: save the model with `checkpoint.save` and serve it with `http.serve`",
+        ),
+        _ => None,
+    }
+}
 
 /// Devolve o catálogo `(módulo, [funções])` da stdlib, ordenado, para gerar a
 /// referência da API (`ayize doc`). Lê as funções de topo de cada `Value::Module`.
@@ -354,14 +370,6 @@ pub fn load_module(name: &str) -> Option<Value> {
             ("save", checkpoint_save),
             ("load", checkpoint_load),
             ("info", checkpoint_info),
-        ])),
-        "deploy" => Some(module("deploy", &[
-            ("serve",   deploy_serve),
-            ("package", deploy_package),
-        ])),
-        "serve" => Some(module("serve", &[
-            ("openai", serve_openai),
-            ("model",  serve_model),
         ])),
         "rag" => Some(module("rag", &[
             ("index",  rag_index),
@@ -2385,6 +2393,16 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
         Value::Bool(b) => return Ok(Json::Bool(*b)),
         Value::Int(n) => return Ok(Json::Int(*n)),
         Value::Float(x) => return Ok(Json::Num(*x)),
+        Value::Num(ayize_parser::num::NumKind::F32, bits) => return Ok(Json::Num(crate::num::shortest(f32::from_bits(*bits as u32)))),
+        Value::Num(..) => {
+            return match crate::num::as_int(v).map(i64::try_from) {
+                Some(Ok(n)) => Ok(Json::Int(n)),
+                _ => Err(crate::codes::err(
+                    Code::E0535,
+                    format!("{} does not fit in a JSON integer (64 bits, signed): send it as a string", crate::value::display(v)),
+                )),
+            }
+        }
         Value::Str(s) => return Ok(Json::Str((**s).clone())),
         Value::Bytes(_) => {
             return Err(crate::codes::err(
@@ -3785,6 +3803,10 @@ fn math_abs(a: &[Value]) -> Result<Value, String> {
     match a.first() {
         Some(Value::Int(n)) => n.checked_abs().map(Value::Int).ok_or_else(|| int_overflow(&format!("abs({n})"))),
         Some(Value::Float(x)) => Ok(Value::Float(x.abs())),
+        Some(v @ Value::Num(k, bits)) => {
+            let negative = crate::num::as_f64(v).is_some_and(|x| x.is_sign_negative());
+            if negative { crate::num::neg(*k, *bits).map_err(|e| e.into_message()) } else { Ok(v.clone()) }
+        }
         Some(other) => Err(format!("{}: abs expects a number, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
         None => Err(crate::codes::err(Code::E0533, "abs is missing an argument")),
     }
@@ -5711,6 +5733,7 @@ pub(super) fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Ce
             for item in xs.borrow().iter() {
                 match item {
                     Value::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                    Value::Num(ayize_parser::num::NumKind::U8, n) => bytes.push(*n as u8),
                     _ => {
                         return Err(format!(
                             "{}: sqlite blob bind parameter must be a list of bytes (ints 0..=255)",
@@ -6151,6 +6174,7 @@ pub(super) fn pg_value_to_cell(v: &Value) -> Result<ayize_stdlib::sql_wire::Cell
             for item in xs.borrow().iter() {
                 match item {
                     Value::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                    Value::Num(ayize_parser::num::NumKind::U8, n) => bytes.push(*n as u8),
                     _ => {
                         return Err(format!(
                             "{}: binary COPY bytea column must be a list of bytes (0..255)",
@@ -7540,7 +7564,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
 
 // ─────────────────────────────────────────────────────────────────────────────
 // v0.2/v0.3 — AI-native: gpt.model/load/lora/prompt, Dataset, RAG, Agent, metrics,
-// checkpoint, deploy, serve. Camada semântica em cima das primitivas testadas.
+// checkpoint. Camada semântica em cima das primitivas testadas.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// `gpt.model(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:)`
@@ -8334,65 +8358,6 @@ fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
     })()))
 }
 
-// ── Deploy / Serve (descritores declarativos, sem efeitos de rede) ────────────
-
-/// `deploy.serve(model, port:)` → struct ServeConfig (descritor; não abre sockets).
-fn deploy_serve(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["port"], "deploy.serve")?;
-    let _ = pos.first(); // o modelo (referência guardada pelo chamador)
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8080,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("kind", Value::Str(Rc::new("serve".to_string()))),
-    ]))
-}
-
-/// `deploy.package(model, path:)` → struct PackageInfo (descritor de empacotamento).
-fn deploy_package(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["path"], "deploy.package")?;
-    let path = match kw.get("path").or_else(|| pos.get(1)) {
-        Some(Value::Str(s)) => s.as_str().to_string(),
-        _ => "model.pkg".to_string(),
-    };
-    Ok(make_struct("PackageInfo", vec![
-        ("path", Value::Str(Rc::new(path))),
-        ("kind", Value::Str(Rc::new("package".to_string()))),
-    ]))
-}
-
-/// `serve.openai(model, port:)` → struct ServeConfig (compatível OpenAI; descritor).
-fn serve_openai(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["port"], "serve.openai")?;
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8000,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("api", Value::Str(Rc::new("openai".to_string()))),
-    ]))
-}
-
-/// `serve.model(model, port:)` → struct ServeConfig (servidor nativo; descritor).
-fn serve_model(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["port"], "serve.model")?;
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8080,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("api", Value::Str(Rc::new("native".to_string()))),
-    ]))
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // TEST FRAMEWORK — Ayize Test Suite 2.0
 // Suporta: describe/it/expect (unit), fuzz (property-based), e2e (CLI/HTTP).
@@ -8438,19 +8403,19 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
             assert_eq_like!(matches!(v, Value::Nil), format!("expected nil, got {}", crate::value::display(v)))
         }
         "to_be_greater_than" => {
-            let n = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(0.0);
-            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_greater_than: expected a number")) };
+            let n = args.first().and_then(crate::num::as_f64).unwrap_or(0.0);
+            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_greater_than: expected a number")) };
             assert_eq_like!(actual > n, format!("{} is not > {n}", actual))
         }
         "to_be_less_than" => {
-            let n = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(0.0);
-            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_less_than: expected a number")) };
+            let n = args.first().and_then(crate::num::as_f64).unwrap_or(0.0);
+            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_less_than: expected a number")) };
             assert_eq_like!(actual < n, format!("{} is not < {n}", actual))
         }
         "to_be_between" => {
-            let lo = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(f64::MIN);
-            let hi = args.get(1).and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(f64::MAX);
-            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_between: expected a number")) };
+            let lo = args.first().and_then(crate::num::as_f64).unwrap_or(f64::MIN);
+            let hi = args.get(1).and_then(crate::num::as_f64).unwrap_or(f64::MAX);
+            let Some(actual) = crate::num::as_f64(v) else { return Err(crate::codes::err(Code::E0531, "to_be_between: expected a number")) };
             assert_eq_like!(actual >= lo && actual <= hi, format!("{actual} is not between {lo} and {hi}"))
         }
         "to_contain" => {
