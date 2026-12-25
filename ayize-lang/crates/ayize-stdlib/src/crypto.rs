@@ -3,20 +3,22 @@
 //! **reprodutível** (para simulação/ML) mas **NÃO** seguro.
 //!
 //! Princípio (auditoria Graydon): *nunca inventar cripto*. A entropia vem do
-//! CSPRNG do sistema operativo, em todos os alvos (`getrandom` no Linux, `getentropy` no
-//! macOS, `BCryptGenRandom` no Windows), pelo `ring` que o TLS já traz.
+//! gerador do sistema operativo, através do `ring` (que o TLS já usa): `getrandom` em Linux,
+//! `getentropy` em macOS e o gerador do sistema em Windows.
+//! Não se abre `/dev/urandom` à mão: não existe em Windows, e pode faltar num contentor mínimo.
 //!
 //! ⚠️ Não usar `random` para segredos: a sua sequência é previsível a partir da
 //! seed. Usa SEMPRE `crypto` para qualquer valor com implicações de segurança.
+
+use ring::rand::{SecureRandom, SystemRandom};
 
 /// `n` bytes do CSPRNG do sistema. `Err` se a fonte de entropia não estiver
 /// disponível (em vez de devolver bytes fracos/previsíveis em silêncio).
 pub fn rand_bytes(n: usize) -> std::io::Result<Vec<u8>> {
     let mut buf = vec![0u8; n];
-    crate::tls::provider()
-        .secure_random
+    SystemRandom::new()
         .fill(&mut buf)
-        .map_err(|_| std::io::Error::other("the operating system's random source is not available"))?;
+        .map_err(|_| std::io::Error::other("the operating system's random generator failed"))?;
     Ok(buf)
 }
 

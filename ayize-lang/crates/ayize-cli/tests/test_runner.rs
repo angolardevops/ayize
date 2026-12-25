@@ -266,14 +266,68 @@ fn uma_falha_ou_um_ficheiro_partido_fazem_falhar_e_os_outros_correm() {
 }
 
 #[test]
-fn zero_testes_so_e_sucesso_no_projecto() {
+fn zero_testes_e_erro_menos_com_allow_empty() {
     let p = Project::new("zero", "", &[("src/main.az", "fn main() {}\n")]);
-    let (ok, text) = p.run("", &["test"]);
-    assert!(ok && text.contains("no tests found in this project"), "{text}");
-    for alvo in ["src/main.az", "src"] {
-        let (ok, text) = p.run("", &["test", alvo]);
-        assert!(!ok && text.contains("no tests found"), "{alvo}: {text}");
+    for alvo in [&[][..], &["src/main.az"], &["src"]] {
+        let (ok, text) = p.run("", &[&["test"], alvo].concat());
+        assert!(!ok && text.contains("no tests found") && text.contains("--allow-empty"), "{alvo:?}: {text}");
+        let (ok, text) = p.run("", &[&["test", "--allow-empty"], alvo].concat());
+        assert!(ok && text.contains("no tests found"), "{alvo:?}: {text}");
     }
+}
+
+/// O `test` e o `run` têm de usar a mesma versão de uma dependência, também depois de o manifesto
+/// mudar: um teste verde contra outra versão não prova nada sobre o programa.
+#[test]
+fn test_e_run_usam_a_mesma_versao_das_dependencias() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("(sem git no PATH — teste saltado)");
+        return;
+    }
+    let lib = Project::new("lockdep", "lib = \"src/lockdep.az\"\n", &[]);
+    lib.git(&["init", "-q"]);
+    for (v, tag) in [("1", "v1.0.0"), ("2", "v2.0.0")] {
+        lib.write("src/lockdep.az", &format!("fn v() {{ return {v} }}\n"));
+        lib.git(&["add", "."]);
+        lib.git(&["commit", "-q", "-m", tag]);
+        lib.git(&["tag", "--no-sign", tag]);
+    }
+    let main = "import lockdep\nfn main() { print(\"versao=\" + str(lockdep.v())) }\n\
+        fn test_v() { print(\"versao=\" + str(lockdep.v())) }\n";
+    let p = Project::new("locapp", "", &[("src/main.az", main)]);
+    let versao = |cmd: &str| {
+        let (ok, text) = p.run("", &[cmd]);
+        assert!(ok, "{cmd}: {text}");
+        text.lines().find_map(|l| l.strip_prefix("versao=").map(str::to_string)).expect("versão")
+    };
+    for tag in ["v1.0.0", "v2.0.0"] {
+        p.write("Ayize.toml", &format!(
+            "[package]\nname = \"locapp\"\nversion = \"0.1.0\"\n[dependencies]\nlockdep = {{ git = \"file://{}\", tag = \"{tag}\" }}\n",
+            lib.0.display()
+        ));
+        // O `test` primeiro: tem de resolver sozinho a mudança do manifesto.
+        for cmd in ["test", "run"] {
+            assert_eq!(versao(cmd), tag[1..2], "`ayize {cmd}` com o manifesto em {tag}");
+        }
+    }
+}
+
+/// O `publish` aceita um pacote sem testes; o `ayize test` é que não.
+#[test]
+fn publish_aceita_um_pacote_sem_testes() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("(sem git no PATH — teste saltado)");
+        return;
+    }
+    let p = Project::new("semtestes", "lib = \"src/p.az\"\n", &[(".gitignore", ".home/\n"), ("src/p.az", "fn f() { return 1 }\n")]);
+    p.git(&["init", "-q"]);
+    p.git(&["config", "user.name", "t"]);
+    p.git(&["config", "user.email", "t@example.invalid"]);
+    p.git(&["config", "tag.gpgsign", "false"]);
+    p.git(&["add", "."]);
+    p.git(&["commit", "-q", "-m", "c"]);
+    let (ok, text) = p.run("", &["publish"]);
+    assert!(ok && text.contains("no tests found"), "{text}");
 }
 
 #[test]

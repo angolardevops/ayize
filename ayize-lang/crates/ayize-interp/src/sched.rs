@@ -438,6 +438,18 @@ pub(crate) struct Sched {
     /// Um pedido de paragem apanhou uma tarefa numa espera externa, que pode ser a de uma `queue`:
     /// é preciso acordar as filas DEPOIS de largar este lock (elas consultam-no com o seu na mão).
     wake_queues: bool,
+    /// Tarefas em [`Ctx::drain_step`] (o fim de um teste), e as que cada uma espera que acabem.
+    draining: BTreeMap<usize, Vec<usize>>,
+}
+
+/// O que falta às tarefas que um teste deixou (ver [`Ctx::drain_step`]).
+pub(crate) enum DrainStep {
+    /// Acabaram todas, ou o escalonador abortou.
+    Done,
+    /// Estas nunca vão acabar: nada as pode acordar.
+    Blocked(Vec<usize>),
+    /// Estas ainda podem acabar. `ready`: alguma tarefa pode correr já.
+    Pending { left: Vec<usize>, ready: bool },
 }
 
 impl Sched {
@@ -913,8 +925,12 @@ impl Sched {
     /// Há algo FORA do round-robin que ainda pode acordar uma tarefa? Uma espera externa
     /// (I/O, `queue`, sleep) ou um temporizador cujo canal alguém ainda refere.
     fn external_exists(&self) -> bool {
-        self.externals > 0
-            || self.timers.values().any(Timer::observed)
+        self.externals > 0 || self.woken_from_outside()
+    }
+
+    /// Um temporizador, ou um canal que algo fora do programa alimenta, ainda pode acordar alguém.
+    fn woken_from_outside(&self) -> bool {
+        self.timers.values().any(Timer::observed)
             || self.sources.iter().any(|(ch, _)| Arc::strong_count(&ch.0) > 1 && self.chans.get(ch.id()).is_some_and(|c| !c.closed))
     }
 }
@@ -1043,6 +1059,10 @@ impl Ctx {
     }
     /// `true` se o escalonador abortou (deadlock) — distingue um `send`/`recv` que
     /// falhou por deadlock de um que falhou por o canal estar fechado.
+    /// Só corre uma tarefa de cada vez (`AYIZE_PROCS=1`)?
+    pub(crate) fn is_serial(&self) -> bool {
+        self.sched.lock().procs == 1
+    }
     pub fn is_shutdown(&self) -> bool {
         self.sched.lock().shutdown
     }
@@ -1120,6 +1140,32 @@ impl Ctx {
     /// escalonador. `false` se o escalonador abortou (a tarefa deve desistir).
     pub fn yield_now(&self) -> bool {
         self.sched.yield_now(self.id)
+    }
+    /// Vê se as tarefas `ids` já acabaram. Quem espera chama isto em ciclo e cede o token entre as
+    /// chamadas: assim a tarefa nunca conta como bloqueada, e o detector de deadlock não aborta o
+    /// programa por causa das que ficaram presas.
+    pub(crate) fn drain_step(&self, ids: &[usize]) -> DrainStep {
+        let mut g = self.sched.lock();
+        let left: Vec<usize> = ids.iter().copied().filter(|t| g.tasks.contains_key(t)).collect();
+        if left.is_empty() || g.shutdown {
+            g.draining.remove(&self.id);
+            return DrainStep::Done;
+        }
+        g.draining.insert(self.id, left.clone());
+        let ready = g.tasks.iter().any(|(t, w)| *t != self.id && !g.draining.contains_key(t) && Scheduler::can_run(&g, *t, w));
+        // Uma das minhas também espera pelas dela: é a de dentro que decide primeiro.
+        let nested = left.iter().any(|t| g.draining.contains_key(t));
+        // As pausas de quem também está aqui não acordam ninguém: não contam como espera externa.
+        let pausing = g.draining.keys().filter(|t| g.tasks.get(t) == Some(&Wait::External)).count();
+        if ready || nested || g.externals > pausing || g.woken_from_outside() {
+            return DrainStep::Pending { left, ready: ready || nested };
+        }
+        g.draining.remove(&self.id);
+        DrainStep::Blocked(left)
+    }
+    /// Desiste de esperar (ver [`drain_step`](Self::drain_step)).
+    pub(crate) fn drain_give_up(&self) {
+        self.sched.lock().draining.remove(&self.id);
     }
     /// Liberta o token ANTES de bloquear num recurso EXTERNO ao escalonador (o
     /// condvar de uma `queue` M:N). Ver [`Scheduler::begin_external_wait`].
@@ -1275,6 +1321,7 @@ impl Scheduler {
                 next_scope: 0,
                 deferring: BTreeMap::new(),
                 wake_queues: false,
+                draining: BTreeMap::new(),
             }),
             freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
