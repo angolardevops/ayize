@@ -362,7 +362,8 @@ fn lint_stmt(
             check_const_if_cond_at(cond, Some(span), out); // W0011
             // W0014 — `else` desnecessário: se o ramo `then` diverge sempre
             // (`return`/`break`/`continue`), o `else` pode sair do bloco.
-            if else_block.is_some() && block_diverges(then_block) {
+            // Um ramo que dá o valor de um corpo não leva `return` escrito: aí o `else` faz falta.
+            if else_block.is_some() && block_diverges(then_block) && !then_block.tail {
                 out.push(Diagnostic::warn_span(
                     "W0014",
                     "needless `else` after an `if` branch that always diverges (move it out of the `else`)",
@@ -959,7 +960,7 @@ fn render(e: &Expr) -> String {
 }
 
 /// Aplica `f` a cada sub-expressão directa de `e` (para descer a árvore).
-pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn walk_subexprs<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
     match e {
         Expr::Unary { expr, .. } => f(expr),
         Expr::Binary { left, right, .. } => {

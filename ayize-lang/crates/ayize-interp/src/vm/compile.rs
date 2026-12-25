@@ -178,7 +178,13 @@ fn generate(f: &Closure, top: bool, long: bool) -> R<Code> {
             g.c.checks.push((idx(reg)?, idx(i)?));
         }
     }
-    g.open(&f.params, if top { &[] } else { &f.body })?;
+    let names: Vec<Name> = f.code.me.into_iter().chain(f.params.iter().copied()).collect();
+    g.open(&names, if top { &[] } else { &f.body })?;
+    if let Some(me) = f.code.me {
+        let d = g.temp()?;
+        g.emit(I::Me { d })?;
+        g.own(me, d, false)?;
+    }
     for (i, p) in f.params.iter().enumerate() {
         g.own(*p, idx(i)?, false)?;
     }
@@ -628,7 +634,16 @@ impl Gen {
             }
             Expr::Field { base, name } => {
                 let a = self.reg(base, &[])?;
-                I::GetField { d, a, k: self.text(name)? }
+                // `Ponto.norma` é o método do tipo; o valor de `Ponto` não o distingue de um `Ponto` sem campos.
+                let last = match base.as_ref() {
+                    Expr::Ident(n, _) if self.home(*n).is_none() => Some(n.as_str()),
+                    Expr::Field { name, .. } => Some(name.as_str()),
+                    _ => None,
+                };
+                match last.filter(|n| n.starts_with(char::is_uppercase)) {
+                    Some(n) => I::GetMember { d, a, k: self.text(&format!("{n}.{name}"))? },
+                    None => I::GetField { d, a, k: self.text(name)? },
+                }
             }
             Expr::Try { expr } => {
                 let a = self.temp()?;
@@ -658,9 +673,13 @@ impl Gen {
             }
             Expr::If { cond, then_block, else_block } => return self.if_value(cond, then_block, else_block.as_ref(), d),
             Expr::Match { scrutinee, arms } => return self.matches(scrutinee, arms, Some(d)),
-            Expr::Lambda { params, types, body } => {
-                let sig = types.as_ref().and_then(|t| crate::typing::lambda_sig(params, t));
-                I::Lambda { d, k: self.site(crate::typing::LAMBDA, params.clone(), body.clone(), sig)? }
+            Expr::Lambda { params, types, body, def } => {
+                let name = def.as_ref().map_or(crate::typing::LAMBDA, |d| d.name.as_str());
+                let sig = types.as_ref().and_then(|t| crate::typing::lambda_sig(name, params, t));
+                let me = def.as_ref().map(|d| d.name).filter(|n| crate::parallel::uses(body, params, *n));
+                let k = self.site(name, params.clone(), body.clone(), sig)?;
+                self.c.sites[usize::from(k)].me = me;
+                I::Lambda { d, k }
             }
             Expr::ListComp { expr, pattern, iter, cond } => return self.comprehension(expr, pattern, iter, cond.as_deref(), d),
             Expr::Go(e) => {
@@ -1061,6 +1080,9 @@ impl Gen {
                 Stmt::Expr(e) => g.into(e, d)?,
                 Stmt::If { cond, then_block, else_block } => g.if_value(cond, then_block, else_block.as_ref(), d)?,
                 Stmt::Match { scrutinee, arms } => g.matches(scrutinee, arms, Some(d))?,
+                Stmt::IfLet { name, expr, then_block, else_block } => {
+                    g.if_let(*name, expr, then_block, else_block.as_ref(), Some(d))?;
+                }
                 Stmt::Spawn(e) => {
                     let (n, a, k) = g.spawn_target(e)?;
                     g.emit(I::SpawnTask { n, d, a, k })?;
@@ -1096,6 +1118,41 @@ impl Gen {
         }
         self.dirty = outer;
         self.patch(end)
+    }
+
+    /// Um `if let`, com valor (para `d`) ou sem ele.
+    fn if_let(&mut self, name: Name, e: &Expr, then: &Block, other: Option<&Block>, d: Option<u16>) -> R<()> {
+        let outer = self.dirty.take();
+        let saved = self.next;
+        let v = self.temp()?;
+        self.into(e, v)?;
+        let dirty = self.dirty.take();
+        self.clear(dirty)?;
+        let j = self.emit(I::JNil { a: v, to: 0 })?;
+        self.scoped(&[name], if d.is_some() { &[] } else { then }, |g| {
+            g.own(name, v, false)?;
+            match d {
+                Some(d) => g.block_value(then, d),
+                None => g.stmts(then),
+            }
+        })?;
+        let end = match (other, d) {
+            (None, None) => None,
+            _ => Some(self.emit(I::Jmp { to: 0 })?),
+        };
+        self.patch(j)?;
+        match (other, d) {
+            (Some(b), Some(d)) => self.block_value(b, d)?,
+            (Some(b), None) => self.block(b)?,
+            (None, Some(d)) => self.load(Value::Nil, d)?,
+            (None, None) => {}
+        }
+        if let Some(end) = end {
+            self.patch(end)?;
+        }
+        self.next = saved;
+        self.dirty = outer;
+        Ok(())
     }
 
     /// Um `match`, com valor (para `d`) ou sem ele.
@@ -1375,24 +1432,7 @@ impl Gen {
                 }
             }
             Stmt::IfLet { name, expr, then_block, else_block } => {
-                let v = self.temp()?;
-                self.into(expr, v)?;
-                let dirty = self.dirty.take();
-                self.clear(dirty)?;
-                let j = self.emit(I::JNil { a: v, to: 0 })?;
-                self.scoped(&[*name], then_block, |g| {
-                    g.own(*name, v, false)?;
-                    g.stmts(then_block)
-                })?;
-                match else_block {
-                    Some(b) => {
-                        let end = self.emit(I::Jmp { to: 0 })?;
-                        self.patch(j)?;
-                        self.block(b)?;
-                        self.patch(end)?;
-                    }
-                    None => self.patch(j)?,
-                }
+                self.if_let(*name, expr, then_block, else_block.as_ref(), None)?;
             }
             Stmt::Match { scrutinee, arms } => self.matches(scrutinee, arms, None)?,
             Stmt::While { cond, body } => {
@@ -1577,7 +1617,7 @@ impl Gen {
         body: std::sync::Arc<Block>,
         sig: Option<std::sync::Arc<crate::typing::Sig>>,
     ) -> R<u16> {
-        self.c.sites.push(Site { name: Rc::from(name), params, body, sig, code: Rc::default() });
+        self.c.sites.push(Site { name: Rc::from(name), params, body, sig, me: None, code: Rc::default() });
         idx(self.c.sites.len() - 1)
     }
 

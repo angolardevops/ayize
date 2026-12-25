@@ -5,7 +5,7 @@
 use crate::codes::Code;
 use crate::env::{lookup, Env};
 use crate::task_ctx;
-use crate::value::{type_name, Value};
+use crate::value::{type_name, Closure, Value};
 use ayize_parser::name::Name;
 use ayize_parser::ast::{BinOp, Block, Expr, Pattern, Spanned, Stmt, UnOp};
 use std::cell::RefCell;
@@ -443,17 +443,59 @@ pub(crate) fn get_field(b: &Value, name: &str, env: &Env) -> EvalResult<Value> {
             }
             match find_method(tn, &format!("@get:{name}"), env) {
                 Some(getter) => call(getter, vec![b.clone()]),
-                None => Err(rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
+                None => match find_method(tn, name, env) {
+                    Some(Value::Closure(m)) => Ok(bind_method(b, &m)),
+                    _ => Err(rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
+                },
             }
         }
         Value::Module { name: mname, items } => items
             .get(name)
             .cloned()
             .ok_or_else(|| missing_member(mname, name)),
-        other => Err(rt(Code::E0540,
-            format!("cannot access field `{name}` on {}", type_name(other)),
-        )),
+        other => {
+            let note = if crate::arity::is_method(other, name) {
+                format!(" (a method of a built-in type is not a value: write `fn(x) => x.{name}(...)`)")
+            } else {
+                String::new()
+            };
+            Err(rt(Code::E0540, format!("cannot access field `{name}` on {}{note}", type_name(other))))
+        }
     }
+}
+
+/// `Tipo.metodo` (em `path`), sem parênteses: a função, com `self` como primeiro parâmetro. Se `b` não é
+/// esse tipo, é um campo de `b`.
+#[inline(never)]
+pub(crate) fn get_member(b: &Value, path: &str, env: &Env) -> EvalResult<Value> {
+    let (ty, name) = path.split_once('.').unwrap_or(("", path));
+    if let Value::Struct { type_name: tn, fields } = b {
+        let bare = tn.rsplit('.').next().unwrap_or(tn);
+        if bare == ty && fields.borrow().is_empty() {
+            return find_method(tn, name, env)
+                .ok_or_else(|| rt(Code::E0541, format!("type `{tn}` has no method `{name}`")));
+        }
+    }
+    get_field(b, name, env)
+}
+
+/// O método `m` com `self` já ligado a `recv`. O corpo é o mesmo, num escopo que tem `self`.
+fn bind_method(recv: &Value, m: &Rc<Closure>) -> Value {
+    let Some((me, rest)) = m.params.split_first() else { return Value::Closure(m.clone()) };
+    let env = crate::env::child(&m.env);
+    env.borrow_mut().define(me, recv.clone());
+    let sig = m.sig.as_ref().map(|s| match s.params.iter().any(|(n, _)| n == me) {
+        true => std::sync::Arc::new(s.without(*me)),
+        false => s.clone(),
+    });
+    Value::Closure(Rc::new(Closure {
+        name: m.name.clone(),
+        params: rest.into(),
+        body: m.body.clone(),
+        env,
+        sig,
+        code: crate::vm::Slot::of_bound(&m.code),
+    }))
 }
 
 /// O que `recv.name(args)` quer dizer.

@@ -1,7 +1,8 @@
 //! Verificação de que todos os caminhos de uma função retornam.
 
 use crate::diag::Diagnostic;
-use ayize_parser::ast::{Block, Function, Stmt, Type};
+use ayize_lexer::Span;
+use ayize_parser::ast::{Block, Function, LocalFn, Stmt, Type};
 
 /// Será que ESTE bloco garante um `return` em todos os caminhos?
 pub fn always_returns(block: &Block) -> bool {
@@ -56,16 +57,22 @@ fn has_break(block: &Block) -> bool {
 /// O E0317 aponta ao NOME da função (o contrato quebrado está na assinatura).
 pub fn check_function(f: &Function) -> Option<Diagnostic> {
     // `-> ()` diz que não há valor: chegar ao fim do corpo é o normal.
-    let unit = matches!(&f.ret, Some(Type::Tuple(ts)) if ts.is_empty());
-    if f.ret.is_some() && !unit && !always_returns(&f.body) {
-        Some(Diagnostic::error_span(
-            "E0317",
-            format!("function `{}` may finish without returning a value", f.name),
-            &f.name_span,
-        ))
-    } else {
-        None
-    }
+    may_finish(f.ret.as_ref(), &f.body)
+        .then(|| Diagnostic::error_span("E0317", message(&format!("function `{}`", f.name)), &f.name_span))
+}
+
+/// O mesmo para um lambda ou uma `fn` local, que começa em `at`.
+pub(crate) fn check_lambda(ret: Option<&Type>, body: &Block, def: Option<&LocalFn>, at: &Span) -> Option<Diagnostic> {
+    let who = def.map_or("the lambda".to_string(), |d| format!("function `{}`", d.name));
+    may_finish(ret, body).then(|| Diagnostic::error_span("E0317", message(&who), at))
+}
+
+fn may_finish(ret: Option<&Type>, body: &Block) -> bool {
+    ret.is_some_and(|t| !t.is_unit()) && !always_returns(body)
+}
+
+fn message(who: &str) -> String {
+    format!("{who} may finish without returning a value")
 }
 
 #[cfg(test)]

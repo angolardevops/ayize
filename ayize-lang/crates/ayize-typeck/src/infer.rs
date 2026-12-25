@@ -42,7 +42,8 @@ pub(crate) struct LambdaBody {
 }
 
 pub(crate) enum LambdaRet {
-    Declared(ayize_parser::ast::Type),
+    /// O anotado, e os parâmetros de tipo da função.
+    Declared(ayize_parser::ast::Type, Vec<String>),
     Expected(Ty),
 }
 

@@ -583,28 +583,33 @@ fn fmt_block_inline(b: &Block) -> String {
 }
 
 fn fmt_function(f: &Function) -> String {
-    let mut s = String::new();
-    s.push_str("fn ");
-    s.push_str(&f.name);
-    s.push_str(&fmt_type_params(&f.type_params));
-    s.push('(');
-    let params: Vec<String> = f
-        .params
+    let params: Vec<_> = f.params.iter().map(|p| (p.name, p.ty.as_ref())).collect();
+    fmt_named_fn(&f.name, &f.type_params, &params, f.ret.as_ref(), &f.body, 0)
+}
+
+/// Uma `fn` com nome, de topo ou local.
+fn fmt_named_fn(
+    name: &str,
+    type_params: &[ayize_parser::ast::TypeParam],
+    params: &[(ayize_parser::name::Name, Option<&Type>)],
+    ret: Option<&Type>,
+    body: &Block,
+    depth: usize,
+) -> String {
+    let params: Vec<String> = params
         .iter()
-        .map(|p| match &p.ty {
-            Some(t) => format!("{}: {}", param_name(&p.name, &f.body), fmt_type(t)),
-            None => param_name(&p.name, &f.body),
+        .map(|(p, ty)| match ty {
+            Some(t) => format!("{}: {}", param_name(p, body), fmt_type(t)),
+            None => param_name(p, body),
         })
         .collect();
-    s.push_str(&params.join(", "));
-    s.push(')');
-    if let Some(r) = &f.ret {
-        s.push_str(&format!(" -> {}", fmt_type(r)));
+    let ret = ret.map_or(String::new(), |r| format!(" -> {}", fmt_type(r)));
+    let head = format!("fn {name}{}({}){ret}", fmt_type_params(type_params), params.join(", "));
+    match body.last().map(|s| &s.node) {
+        // Escrita com `=>`: só esses corpos não têm a linha do `}`.
+        Some(Stmt::Return(Some(e))) if body.close_line == 0 => format!("{head} => {}", fmt_expr(e, 0)),
+        _ => format!("{head} {{\n{}{}}}", fmt_block(body, depth + 1), IND.repeat(depth)),
     }
-    s.push_str(" {\n");
-    s.push_str(&fmt_block(&f.body, 1));
-    s.push('}');
-    s
 }
 
 fn fmt_block(b: &Block, depth: usize) -> String {
@@ -623,7 +628,10 @@ fn fmt_block(b: &Block, depth: usize) -> String {
         }
         first = false;
         out.push_str(&indent);
-        out.push_str(&fmt_stmt(&stmt.node, depth));
+        out.push_str(&match &stmt.node {
+            Stmt::Return(Some(e)) if b.tail && b.last().is_some_and(|l| std::ptr::eq(l, stmt)) => fmt_expr(e, 0),
+            s => fmt_stmt(s, depth),
+        });
         // Comentário de fim-de-linha na mesma linha do statement. Em `fn f() { return 1 } // nota`
         // está depois do `}`: fica para quem o fecha.
         let last = last_line(stmt);
@@ -657,6 +665,12 @@ fn fmt_arm_head(arm: &ayize_parser::ast::MatchArm) -> String {
 
 fn fmt_stmt(s: &Stmt, depth: usize) -> String {
     match s {
+        Stmt::Let { name, value: Expr::Lambda { params, types, body, def: Some(def) }, .. } => {
+            let ty = |i: usize| types.as_ref().and_then(|t| t.params[i].as_ref());
+            let params: Vec<_> = params.iter().enumerate().map(|(i, p)| (*p, ty(i))).collect();
+            let ret = types.as_ref().and_then(|t| t.ret.as_ref());
+            fmt_named_fn(name, &def.type_params, &params, ret, body, depth)
+        }
         Stmt::Let {
             name,
             mutable,
@@ -988,7 +1002,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             };
             format!("{f}({})", a.join(", "))
         }
-        Expr::Lambda { params, types, body } => {
+        Expr::Lambda { params, types, body, .. } => {
             let ps: Vec<String> = params
                 .iter()
                 .enumerate()
@@ -1002,7 +1016,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             // corpo = um único `return e` → forma concisa `fn(p) => e`.
             let written: Vec<_> = body.iter().filter(|s| !ayize_parser::pattern::is_opening(&s.node)).collect();
             match written.as_slice() {
-                [Spanned { node: Stmt::Return(Some(e)), .. }] => format!("fn({ps}){ret} => {}", fmt_expr(e, 0)),
+                [Spanned { node: Stmt::Return(Some(e)), .. }] if !body.tail => format!("fn({ps}){ret} => {}", fmt_expr(e, 0)),
                 _ => format!("fn({ps}){ret} {{\n{}}}", fmt_block(body, 1)),
             }
         }
@@ -1469,6 +1483,17 @@ mod lossless_props {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AEP-0056: `=>` com nome, `fn` local, e um valor escrito sem `return` ficam como estavam.
+    #[test]
+    fn fmt_guarda_a_forma_das_funcoes() {
+        let src = "fn f(x: int) -> int => x + 1\n\nfn g(n: int) -> int {\n    fn h<T>(a: T, b) -> T {\n        a\n    }\n    \
+                   fn k(x) => x\n    if n > 1 {\n        return k(n)\n    }\n    if n == 0 {\n        h(1, 2)\n    } else {\n        \
+                   n\n    }\n}\n\nfn i() -> int {\n    return 1\n}\n";
+        assert_eq!(format_program(src).unwrap(), src);
+        let block = format_program("fn main() { print(fn(x) { x }, fn(x) => x) }").unwrap();
+        assert!(block.contains("fn(x) {\n    x\n}, fn(x) => x"), "{block}");
+    }
 
     /// `@property`/`@setter` fazem parte do método: o `fmt` tem de os reimprimir (sem
     /// eles, um getter passava a método normal) e o resultado tem de ser estável.

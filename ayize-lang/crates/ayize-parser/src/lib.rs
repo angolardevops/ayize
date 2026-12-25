@@ -52,6 +52,8 @@ pub struct Parser {
     height: usize,
     /// Os membros do item de topo em curso (`ItemLayout::members`).
     members: Vec<Span>,
+    /// Ver [`Self::implied_values`].
+    implied: Vec<Span>,
 }
 
 impl Parser {
@@ -64,7 +66,17 @@ impl Parser {
             depth: 0,
             height: 0,
             members: Vec::new(),
+            implied: Vec::new(),
         }
+    }
+
+    /// Depois de parsear: o último passo de cada corpo que devolvia `nil` e passou a devolver o valor de
+    /// uma chamada (AEP-0056), por ordem. É o que `ayize fix --return-nil` usa.
+    pub fn implied_values(&self) -> Vec<Span> {
+        let mut spans = self.implied.clone();
+        spans.sort_by_key(|s| (s.start, s.end));
+        spans.dedup();
+        spans
     }
 
     /// Associa a fonte ao parser para que os statements fiquem anotados com a sua
@@ -517,7 +529,7 @@ mod tests {
     fn lambda_parse() {
         // `fn(x) => x + 1` — corpo conciso vira `{ return x + 1 }`.
         match pe("fn(x) => x + 1") {
-            Expr::Lambda { params, types, body } => {
+            Expr::Lambda { params, types, body, .. } => {
                 assert_eq!(&params[..], ["x"]);
                 assert!(types.is_none());
                 assert_eq!(body.len(), 1);

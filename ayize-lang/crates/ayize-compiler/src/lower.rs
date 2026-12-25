@@ -264,10 +264,11 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(a.expr(), bound, out);
             }
         }
-        Expr::Lambda { params, body, .. } => {
+        Expr::Lambda { params, body, def, .. } => {
             // Lambda aninhada: os seus params são locais ao seu corpo; as suas variáveis livres
             // que não sejam locais a ESTA lambda também são livres aqui (capturas transitivas).
             let mark = bound.len();
+            bound.extend(def.iter().map(|d| d.name.to_string()));
             for p in params.iter() {
                 bound.push(p.to_string());
             }
@@ -2731,6 +2732,11 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             // o tipo do struct só se conhece em runtime → procura o campo POR NOME (`DynField`),
             // espelhando o `Expr::Field` do interpretador. O resultado é `Dynamic` (temporário-dono).
             if matches!(bty, Ty::Dynamic) {
+                // `p.norma` como valor (AEP-0056): o nativo não o faz, e daria E0541.
+                let method = format!(".{name}");
+                if ctx.prog.func_idx.keys().any(|f| f.ends_with(&method)) {
+                    return ctx.poison();
+                }
                 return ctx
                     .b
                     .emit(MInst::DynField { base: bv, name: name.clone() }, Ty::Dynamic);
@@ -2978,7 +2984,9 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
         Expr::Interp(parts) => lower_interp(ctx, parts),
         // closure `fn(x) => ...` → lambda içada + `ClosureNew` (AEP-0019 Fase 4).
-        Expr::Lambda { params, types, body } => lower_lambda(ctx, &texts(params), types.as_deref(), body),
+        Expr::Lambda { params, types, body, def } => {
+            lower_lambda(ctx, &texts(params), types.as_deref(), body, def.as_ref().map(|d| d.name.as_str()))
+        }
         // listas, sets, maps, ranges soltos, if-expr, ?, etc. → fora desta fatia
         // (fallback ao interpretador).
         _ => ctx.poison(),
@@ -4418,7 +4426,7 @@ fn lower_closure_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
 ///   4. **Construção:** `ClosureNew` com os valores actuais das capturas (boxados para `AyValue`).
 ///
 /// As anotações são verificadas à entrada e no `return` ([`checkable`]).
-fn lower_lambda(ctx: &mut Ctx, params: &[String], types: Option<&ayize_parser::ast::LambdaTypes>, body: &Block) -> MVal {
+fn lower_lambda(ctx: &mut Ctx, params: &[String], types: Option<&ayize_parser::ast::LambdaTypes>, body: &Block, me: Option<&str>) -> MVal {
     let checks = match types {
         None => LambdaChecks { params: Vec::new(), ret: None },
         Some(t) => {
@@ -4430,7 +4438,10 @@ fn lower_lambda(ctx: &mut Ctx, params: &[String], types: Option<&ayize_parser::a
         }
     };
     // 1) variáveis livres → só as que resolvem para um LOCAL envolvente são capturas.
-    let free = lambda_free_vars(params, body);
+    let mut free = lambda_free_vars(params, body);
+    // Uma `fn` local que se chama a si própria não se captura: faz outra closure igual ao entrar.
+    let me = me.filter(|m| free.iter().any(|f| f == m));
+    free.retain(|f| Some(f.as_str()) != me);
     let mut captures: Vec<(String, LocalId, Ty)> = Vec::new();
     for name in &free {
         // Se o nome resolve para um LOCAL envolvente, é uma captura; caso contrário resolve-se
@@ -4479,6 +4490,7 @@ fn lower_lambda(ctx: &mut Ctx, params: &[String], types: Option<&ayize_parser::a
         body,
         &captures.iter().map(|(n, _, _)| n.clone()).collect::<Vec<_>>(),
         &capture_tys,
+        me,
     );
     let lifted_poisoned = lifted.has_unsupported();
     {
@@ -4534,6 +4546,7 @@ fn lower_lifted_lambda(
     body: &Block,
     capture_names: &[String],
     _capture_tys: &[Ty],
+    me: Option<&str>,
 ) -> MirFunction {
     let n_captures = capture_names.len() as u32;
     // assinatura: os params da lambda são todos Dynamic; o retorno é Dynamic.
@@ -4574,9 +4587,17 @@ fn lower_lifted_lambda(
         ctx.b.emit_store(l, cap);
         ctx.define(name, l, Ty::Dynamic);
     }
-    // depois os PARÂMETROS da lambda (locais `Dynamic`, preenchidos pelo codegen a partir dos args).
-    for (i, p) in params.iter().enumerate() {
-        let l = ctx.b.new_local(p, Ty::Dynamic);
+    // depois os PARÂMETROS da lambda (locais `Dynamic`, preenchidos pelo codegen a partir dos args): têm de
+    // ser os locais logo a seguir aos das capturas.
+    let param_locals: Vec<LocalId> = params.iter().map(|p| ctx.b.new_local(p, Ty::Dynamic)).collect();
+    if let Some(me) = me {
+        let captures = (0..n_captures).map(|index| ctx.b.emit(MInst::Capture { index }, Ty::Dynamic)).collect();
+        let v = ctx.b.emit(MInst::ClosureNew { lifted_fn: lifted_idx, captures }, Ty::Dynamic);
+        let l = ctx.b.new_local(me, Ty::Dynamic);
+        ctx.b.emit_store(l, v);
+        ctx.define(me, l, Ty::Dynamic); // um parâmetro com o mesmo nome esconde-a, a seguir
+    }
+    for (i, (p, l)) in params.iter().zip(param_locals).enumerate() {
         ctx.define(p, l, Ty::Dynamic);
         if let Some(Some(want)) = checks.params.get(i) {
             let v = ctx.b.emit(MInst::Load(l), Ty::Dynamic);

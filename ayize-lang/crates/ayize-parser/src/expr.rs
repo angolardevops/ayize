@@ -259,21 +259,11 @@ impl Parser {
         }
         self.expect(Token::RParen)?;
         let ret = if self.eat(&Token::Arrow) { Some(self.parse_type()?) } else { None };
+        let gives = !ret.as_ref().is_some_and(crate::ast::Type::is_unit);
         let types = (ret.is_some() || types.iter().any(Option::is_some))
             .then(|| std::sync::Arc::new(crate::ast::LambdaTypes { params: types, ret }));
-        let mut body: crate::ast::Block = if self.eat(&Token::FatArrow) {
-            // `=> expr` ≡ `{ return expr }`
-            let line = self.cur_line();
-            let start = self.cur_span().start;
-            let e = self.parse_expr(0)?;
-            let span = start..self.prev_end();
-            // Forma concisa sem chavetas: `close_line = 0` (via `From<Vec>`).
-            vec![Spanned { line, span, node: Stmt::Return(Some(e)) }].into()
-        } else {
-            self.parse_block()?
-        };
-        body.stmts.splice(0..0, opens);
-        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), types, body: std::sync::Arc::new(body) })
+        let body = std::sync::Arc::new(self.parse_fn_body(gives, opens)?);
+        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), types, body, def: None })
     }
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {

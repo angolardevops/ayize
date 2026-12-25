@@ -279,7 +279,8 @@ fn define_structs(prog: &Program, env: &mut TypeEnv) {
     let sig = |m: &Function, outer: &[String]| {
         let mut tps = names(&m.type_params);
         tps.extend_from_slice(outer);
-        let params = m.params.iter().filter(|p| p.name.as_str() != "self");
+        // O primeiro é quem recebe a chamada, chame-se `self` ou não.
+        let params = m.params.iter().skip(1);
         FnSig {
             params: params.map(|p| p.ty.as_ref().map(|t| ty(Some(t), &tps))).collect(),
             ret: m.ret.as_ref().map(|t| ty(Some(t), &tps)),
@@ -388,7 +389,7 @@ fn checked(
     record(r, sp, out);
     for LambdaBody { body, env, ret } in std::mem::take(&mut inf.lambdas) {
         let ret = match ret {
-            Some(LambdaRet::Declared(t)) => body_ret(Some(&t), &[], &env),
+            Some(LambdaRet::Declared(t, tps)) => body_ret(Some(&t), &tps, &env),
             Some(LambdaRet::Expected(t)) => Some(t),
             None => None,
         };

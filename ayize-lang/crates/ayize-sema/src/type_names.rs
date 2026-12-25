@@ -150,7 +150,7 @@ impl<'a> Checker<'a> {
         self.diags.push(Diagnostic::error_span("E0617", msg, at));
     }
 
-    fn block(&mut self, b: &Block) {
+    fn block(&mut self, b: &'a Block) {
         let outer = self.stmt.clone();
         for s in b {
             self.stmt = s.span.clone();
@@ -205,7 +205,7 @@ impl<'a> Checker<'a> {
         self.stmt = outer;
     }
 
-    fn arm(&mut self, a: &MatchArm) {
+    fn arm(&mut self, a: &'a MatchArm) {
         self.pattern(&a.pattern);
         a.guard.iter().for_each(|g| self.expr(g));
         self.block(&a.body);
@@ -226,14 +226,23 @@ impl<'a> Checker<'a> {
     }
 
     /// Só interessam os blocos dentro de `e` (closures, `if`/`match` em expressão).
-    fn expr(&mut self, e: &Expr) {
+    fn expr(&mut self, e: &'a Expr) {
         match e {
-            Expr::Lambda { types, body, .. } => {
-                if let Some(t) = types {
-                    let at = self.stmt.clone();
-                    t.params.iter().chain([&t.ret]).for_each(|t| self.check(t.as_ref(), &at));
-                }
-                self.block(body)
+            Expr::Lambda { types, body, def, .. } => {
+                self.scoped(def.as_ref().map_or(&[], |d| &d.type_params), |c| {
+                    if let Some(t) = types {
+                        let at = c.stmt.clone();
+                        for (i, p) in t.params.iter().enumerate() {
+                            let own = def.as_ref().and_then(|d| d.params.get(i));
+                            c.check(p.as_ref(), own.unwrap_or(&at));
+                        }
+                        c.check(t.ret.as_ref(), &at);
+                    }
+                    for tp in def.iter().flat_map(|d| &d.type_params) {
+                        tp.bounds.iter().for_each(|b| c.name(b, &tp.span));
+                    }
+                    c.block(body)
+                })
             }
             Expr::If { cond, then_block, else_block } => {
                 self.expr(cond);

@@ -106,8 +106,12 @@ impl Parser {
         } else {
             None
         };
-        let mut body = self.parse_block()?;
-        body.stmts.splice(0..0, opens);
+        let gives = ret.as_ref().is_some_and(|t| !t.is_unit());
+        let body = self.parse_fn_body(gives, opens)?;
+        // Com outro tipo, acabar numa chamada sem `return` já era E0555: nada mudou.
+        if !matches!(&ret, Some(Type::Optional(_) | Type::Dyn)) {
+            self.forget_implied(&body);
+        }
         Ok(Function {
             name,
             name_span,
@@ -117,6 +121,58 @@ impl Parser {
             body: std::sync::Arc::new(body),
             doc,
         })
+    }
+
+    /// O corpo de uma função: `{ ... }` ou `=> expr`, que é `{ return expr }`. `gives`: um corpo com
+    /// chavetas devolve a sua última expressão. `opens` desfaz os parâmetros escritos como padrões.
+    pub(crate) fn parse_fn_body(&mut self, gives: bool, opens: Vec<Spanned<Stmt>>) -> Result<Block, ParseError> {
+        let mut body: Block = if self.eat(&Token::FatArrow) {
+            let line = self.cur_line();
+            let start = self.cur_span().start;
+            let e = self.parse_expr(0)?;
+            let span = start..self.prev_end();
+            // Sem chavetas: `close_line = 0` (via `From<Vec>`).
+            vec![Spanned { line, span, node: Stmt::Return(Some(e)) }].into()
+        } else {
+            let mut b = self.parse_block()?;
+            if gives {
+                if b.ends_in_call() {
+                    self.implied.extend(b.last().map(|s| s.span.clone()));
+                }
+                b.give_last();
+            }
+            b
+        };
+        body.stmts.splice(0..0, opens);
+        Ok(body)
+    }
+
+    fn forget_implied(&mut self, body: &Block) {
+        if self.implied.last().is_some_and(|s| body.last().is_some_and(|l| l.span == *s)) {
+            self.implied.pop();
+        }
+    }
+
+    /// `fn nome(…) …` dentro de um corpo.
+    fn parse_local_fn(&mut self) -> Result<Stmt, ParseError> {
+        let f = self.parse_function_with_doc(None)?;
+        self.forget_implied(&f.body); // não as havia antes
+        let name: Name = f.name.into();
+        let types: Vec<_> = f.params.iter().map(|p| p.ty.clone()).collect();
+        let types = (f.ret.is_some() || types.iter().any(Option::is_some))
+            .then(|| std::sync::Arc::new(crate::ast::LambdaTypes { params: types, ret: f.ret }));
+        let def = crate::ast::LocalFn {
+            name,
+            type_params: f.type_params,
+            params: f.params.iter().map(|p| p.name_span.clone()).collect(),
+        };
+        let value = Expr::Lambda {
+            params: f.params.iter().map(|p| p.name).collect(),
+            types,
+            body: f.body,
+            def: Some(std::sync::Arc::new(def)),
+        };
+        Ok(Stmt::Let { name, name_span: f.name_span, mutable: false, ty: None, value })
     }
 
     /// `if let nome = expr { ... } [else { ... }]`  ou  `if cond { ... } [else ...]`
@@ -529,6 +585,9 @@ impl Parser {
 
     fn parse_stmt_inner(&mut self) -> Result<Stmt, ParseError> {
         match self.peek() {
+            Some(Token::Fn) if !matches!(self.toks.get(self.pos + 1), Some((Token::LParen, _)) | None) => {
+                self.parse_local_fn()
+            }
             Some(Token::If) => self.parse_if(),
             Some(Token::Match) => self.parse_match(),
             Some(Token::Select) => self.parse_select(),

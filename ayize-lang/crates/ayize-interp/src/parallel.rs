@@ -52,6 +52,8 @@ pub(crate) enum SendValue {
         /// As anotações continuam a contar no worker.
         sig: Option<std::sync::Arc<crate::typing::Sig>>,
         data: Vec<(String, SendValue)>,
+        /// Ver [`crate::vm::Slot::me`].
+        me: Option<ayize_parser::name::Name>,
         defs: Vec<(String, ClosureDef)>,
     },
     EnumCtor { enum_name: String, variant: String, arity: usize },
@@ -82,6 +84,7 @@ pub(crate) struct ClosureDef {
     params: Params,
     body: Box<Block>,
     sig: Option<std::sync::Arc<crate::typing::Sig>>,
+    me: Option<ayize_parser::name::Name>,
 }
 
 /// Tags de `Object` que são sockets (um [`ayize_stdlib::net::Sock`] partilhado), logo
@@ -441,7 +444,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             variant: Rc::new(variant.clone()),
             payload: Rc::new(payload.iter().map(from_send).collect()),
         },
-        SendValue::Closure { name, params, body, sig, data, defs } => {
+        SendValue::Closure { name, params, body, sig, me, data, defs } => {
             // Reconstrói um scope partilhado com os dados + TODAS as funções nomeadas
             // alcançáveis. Como as funções partilham este scope (que as contém por nome),
             // a recursão e a recursão mútua resolvem-se (tie-the-knot).
@@ -458,7 +461,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                     body: std::sync::Arc::new((*def.body).clone()),
                     env: scope.clone(),
                     sig: def.sig.clone(),
-                    code: Default::default(),
+                    code: crate::vm::Slot::named(def.me),
                 }));
                 scope.borrow_mut().define(k, c);
             }
@@ -471,7 +474,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                 body: std::sync::Arc::new((**body).clone()),
                 env: scope.clone(),
                 sig: sig.clone(),
-                code: Default::default(),
+                code: crate::vm::Slot::named(*me),
             }))
         }
         // Reconstrói um callback nativo NA WORKER: cada worker tem a SUA cópia das capturas; o
@@ -516,8 +519,10 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
     let mut data_seen: HashSet<String> = HashSet::new();
     let mut defs: Vec<(String, ClosureDef)> = Vec::new();
     let mut def_seen: HashSet<String> = HashSet::new();
-    // funções por processar (params, corpo, env onde resolver as suas variáveis livres).
-    let mut work: Vec<(Params, std::sync::Arc<Block>, crate::env::Env)> = vec![(f.params.clone(), f.body.clone(), f.env.clone())];
+    // Os nomes que não são de fora: os parâmetros e, numa `fn` local, o dela.
+    let own = |c: &crate::value::Closure| c.params.iter().copied().chain(c.code.me).collect::<Vec<_>>();
+    // funções por processar (nomes dela, corpo, env onde resolver as suas variáveis livres).
+    let mut work = vec![(own(f), f.body.clone(), f.env.clone())];
     while let Some((ps, bd, ev)) = work.pop() {
         let fa = free_analysis(&bd, &ps);
         // Mutação por método sobre um contentor capturado (copiado para o worker) → perdida.
@@ -549,8 +554,8 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
             match env::lookup(&ev, &nm) {
                 Some(Value::Closure(c)) => {
                     def_seen.insert(nm.clone());
-                    defs.push((nm, ClosureDef { params: c.params.clone(), body: Box::new((*c.body).clone()), sig: c.sig.clone() }));
-                    work.push((c.params.clone(), c.body.clone(), c.env.clone()));
+                    defs.push((nm, ClosureDef { params: c.params.clone(), body: Box::new((*c.body).clone()), sig: c.sig.clone(), me: c.code.me }));
+                    work.push((own(&c), c.body.clone(), c.env.clone()));
                 }
                 Some(other) => {
                     data_seen.insert(nm.clone());
@@ -563,7 +568,7 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
             }
         }
     }
-    Ok(SendValue::Closure { name: f.name.to_string(), params: f.params.clone(), body: Box::new((*f.body).clone()), sig: f.sig.clone(), data, defs })
+    Ok(SendValue::Closure { name: f.name.to_string(), params: f.params.clone(), body: Box::new((*f.body).clone()), sig: f.sig.clone(), me: f.code.me, data, defs })
 }
 
 fn rc_cell(v: Vec<Value>) -> Rc<std::cell::RefCell<Vec<Value>>> {
@@ -709,6 +714,11 @@ pub(crate) fn captured_names(body: &Block) -> HashSet<String> {
     let mut fa = FreeAnalysis::new();
     walk_block(body, &HashSet::new(), &mut fa);
     fa.captured
+}
+
+/// Se `body`, de uma função com estes parâmetros, usa o nome `n` de fora.
+pub(crate) fn uses(body: &Block, params: &[ayize_parser::name::Name], n: ayize_parser::name::Name) -> bool {
+    free_analysis(body, params).free.contains(n.as_str())
 }
 
 fn free_analysis(body: &Block, params: &[ayize_parser::name::Name]) -> FreeAnalysis {
@@ -897,8 +907,10 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
                 walk_expr(a.expr(), bound, fa);
             }
         }
-        Expr::Lambda { params, body, .. } => {
-            fa.absorb(free_analysis(body, params), bound);
+        Expr::Lambda { params, body, def, .. } => {
+            let mut own = params.to_vec();
+            own.extend(def.iter().map(|d| d.name)); // uma `fn` local não se captura a si própria
+            fa.absorb(free_analysis(body, &own), bound);
         }
         Expr::Index { base, index } => {
             walk_expr(base, bound, fa);

@@ -381,6 +381,14 @@ const CORPUS: &[Case] = &[
     // `slice`/`reverse` sobre um receptor dinâmico devolvem o tipo dele, não uma string.
     c("fn main() { for x in [[\"a\", \"b\"], [\"c\"]] { print(x.reverse())  print(x.slice(0, 1)) } }\n"),
     // os operadores sobre outros objectos seguem o interpretador (tensor + tensor; `==` é falso).
+    // ── AEP-0056: `fn` local, `=>` com nome, o valor de um corpo; métodos como valores não baixam ──
+    c("fn f(x: int) -> int => x + 1\nfn main() { let g = fn(x) { let d = x * 2  d }  print(f(2), g(4)) }\n"),
+    c("fn main() { fn h(n: int) -> int { let g = fn(k) { if k == 0 { 0 } else { h(k - 1) } }  g(n) }  print(h(4)) }\n"),
+    c("fn faz(k) { fn soma(n, acc) { if n == 0 { return acc + k }  return soma(n - 1, acc + \"x\") }  return soma }\nfn main() { print(faz(\"fim\")(3, \"a\")) }\n"),
+    c("fn main() { fn f(f) => f + 1  print(f(1)) }\n"),
+    fb("struct P { x: int }\nimpl P { fn m(self) -> int => self.x }\nfn main() { let f = P { x: 3 }.m  print(f()) }\n"),
+    fb("struct P { x: int }\nimpl P { fn m(self) -> int => self.x }\nfn main() { print([P { x: 3 }].map(P.m)) }\n"),
+    fb("struct P { x: int }\nimpl P { fn m(self) -> int => self.x }\nfn f(p) { return p.m }\nfn main() { print(f(P { x: 3 })()) }\n"),
     c("import linalg\nfn main() { let a = linalg.ones([2])  print(a + a)  print(a == a) }\n"),
     // um método do programa com o nome de um de `bytes`: o receptor pode ser o struct.
     fb("struct P { n: string }\nimpl P { fn hex(self) -> string { return \"p\" } }\nfn f(x) { print(x.hex()) }\nfn main() { f(P { n: \"a\" }) }\n"),

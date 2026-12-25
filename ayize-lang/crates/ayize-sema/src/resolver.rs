@@ -8,7 +8,8 @@
 use crate::diag::Diagnostic;
 use ayize_lexer::Span;
 use ayize_parser::similar::damerau_levenshtein;
-use ayize_parser::ast::{Block, Expr, Function, Pattern, Program, SelectOp, Spanned, Stmt};
+use ayize_parser::ast::{Block, Expr, Function, LambdaTypes, LocalFn, Pattern, Program, SelectOp, Spanned, Stmt};
+use ayize_parser::name::Name;
 use std::collections::{HashMap, HashSet};
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
@@ -61,6 +62,8 @@ struct Sym {
     let_binding: bool,
     /// O E0434 desta ligação já foi emitido? (um erro por ligação, não por atribuição)
     immut_reported: bool,
+    /// É uma `fn` local.
+    function: bool,
     /// Span (bytes) do sítio da DECLARAÇÃO — o alvo dos diagnósticos E0431/W0001/
     /// W0009/E0434. `0..0` quando não há posição (builtins, AST sintética).
     decl_span: Span,
@@ -85,6 +88,10 @@ pub struct Resolver {
     value_tails: HashSet<*const Spanned<Stmt>>,
     /// Os campos de cada struct do programa, para os padrões.
     structs: HashMap<String, Vec<String>>,
+    /// O nome do `let` cujo valor, um lambda, se está a resolver.
+    defining: Option<String>,
+    /// O statement corrente.
+    at: Span,
     pub diags: Vec<Diagnostic>,
 }
 
@@ -128,7 +135,10 @@ impl Resolver {
             match sym.kind {
                 SymKind::Local => self.diags.push(Diagnostic::error_span(
                     "E0431",
-                    format!("variable `{name}` is never used (prefix with `_` if intentional)"),
+                    format!(
+                        "{} `{name}` is never used (prefix with `_` if intentional)",
+                        if sym.function { "function" } else { "variable" }
+                    ),
                     &sym.decl_span,
                 )),
                 // Parâmetro não usado → apenas aviso (Go permite-o; não bloqueia).
@@ -155,6 +165,7 @@ impl Resolver {
                 reassigned: false,
                 let_binding: false,
                 immut_reported: false,
+                function: false,
                 decl_span,
             },
         );
@@ -178,6 +189,7 @@ impl Resolver {
                 reassigned: false,
                 let_binding: true,
                 immut_reported: false,
+                function: false,
                 decl_span,
             },
         );
@@ -194,18 +206,22 @@ impl Resolver {
     /// nesses sítios. Mutação ATRAVÉS da ligação (`p.x = ..`, `xs[0] = ..`) é
     /// SetField/SetIndex e não passa aqui.
     fn mark_reassigned(&mut self, name: &str) {
-        let mut immutable_let: Option<Span> = None;
+        let mut immutable_let: Option<(Span, bool)> = None;
         for scope in self.scopes.iter_mut().rev() {
             if let Some(sym) = scope.get_mut(name) {
                 sym.reassigned = true;
                 if sym.kind == SymKind::Local && sym.let_binding && !sym.mutable && !sym.immut_reported {
                     sym.immut_reported = true;
-                    immutable_let = Some(sym.decl_span.clone());
+                    immutable_let = Some((sym.decl_span.clone(), sym.function));
                 }
                 break;
             }
         }
-        if let Some(decl_span) = immutable_let {
+        if let Some((decl_span, true)) = immutable_let {
+            let msg = format!("cannot assign to the function `{name}`");
+            let hint = format!("use `let mut {name} = fn(...) ...` for a function that changes");
+            self.diags.push(Diagnostic::error_span("E0434", msg, &decl_span).with_hint(hint));
+        } else if let Some((decl_span, false)) = immutable_let {
             self.diags.push(
                 Diagnostic::error_span(
                     "E0434",
@@ -307,7 +323,9 @@ impl Resolver {
             format!("name `{name}` is not in scope"),
             use_span,
         );
-        if let Some(cand) = self.suggest_similar(name) {
+        if self.defining.as_deref() == Some(name) {
+            d = d.with_hint(format!("for a function that calls itself, write `fn {name}(...)` instead of `let`"));
+        } else if let Some(cand) = self.suggest_similar(name) {
             d = d.with_hint(format!("did you mean `{cand}`?"));
         }
         self.diags.push(d);
@@ -431,7 +449,15 @@ impl Resolver {
 
     fn resolve_stmt(&mut self, stmt: &Spanned<Stmt>) {
         let span = &stmt.span;
+        self.at = span.clone();
         match &stmt.node {
+            // Uma `fn` local vê-se a si própria; chamar-se não conta como uso.
+            Stmt::Let { name, name_span, value: Expr::Lambda { params, types, body, def: Some(def) }, .. } => {
+                self.declare_local_mut(name, false, name_span.clone());
+                self.function_sym(name, |s| s.function = true);
+                self.resolve_lambda(params, types.as_deref(), body, Some(def));
+                self.function_sym(name, |s| s.used = false);
+            }
             Stmt::Let {
                 name,
                 name_span,
@@ -439,7 +465,11 @@ impl Resolver {
                 mutable,
                 ..
             } => {
-                self.resolve_expr(value); // o valor é resolvido ANTES de declarar (apanha `let y = y`)
+                // o valor é resolvido ANTES de declarar (apanha `let y = y`)
+                let outer = std::mem::take(&mut self.defining);
+                self.defining = matches!(value, Expr::Lambda { .. }).then(|| name.to_string());
+                self.resolve_expr(value);
+                self.defining = outer;
                 self.declare_local_mut(name, *mutable, name_span.clone());
             }
             Stmt::LetPat { pattern, value, .. } => {
@@ -590,10 +620,10 @@ impl Resolver {
             }
             Stmt::Expr(e) => {
                 // E0433 — valor calculado e descartado (estilo Go: `x * 2 is not used`).
-                // O caso que isto apanha: `fn(x) { x * 2 }` — o corpo de bloco NÃO devolve
-                // a última expressão (o `return` é explícito), e a função devolvia `nil`
-                // em silêncio. Só expressões SEM efeitos: uma chamada, `<-`, `|>`, `&&`/`||`
-                // ou `?` podem estar lá pelos efeitos e nunca disparam.
+                // O caso que isto apanha: `fn f(x) { x * 2 }`. Sem `->`, uma função não devolve a última
+                // expressão, e esta devolvia `nil` em silêncio. (Onde se espera um valor, o parser já fez dela
+                // um `return`: AEP-0056.) Só expressões SEM efeitos: uma chamada, `<-`, `|>`, `&&`/`||` ou `?`
+                // podem estar lá pelos efeitos e nunca disparam.
                 if is_effect_free(e) && !self.value_tails.contains(&(stmt as *const _)) {
                     self.diags.push(
                         Diagnostic::error_span(
@@ -602,9 +632,8 @@ impl Resolver {
                             span,
                         )
                         .with_hint(
-                            "a `{ ... }` body does not return its last expression: write \
-                             `return <expr>`, use the short form `fn(x) => <expr>`, or bind it \
-                             with `let`",
+                            "write `return <expr>`, bind it with `let`, or declare the return type: \
+                             a function with `-> int` returns its last expression",
                         ),
                     );
                 }
@@ -623,7 +652,7 @@ impl Resolver {
             Stmt::Expr(_) => {
                 self.value_tails.insert(last as *const _);
             }
-            Stmt::If { then_block, else_block, .. } => {
+            Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
                 self.mark_value_tail(then_block);
                 if let Some(eb) = else_block {
                     self.mark_value_tail(eb);
@@ -636,6 +665,31 @@ impl Resolver {
             }
             _ => {}
         }
+    }
+
+    /// Muda o símbolo da `fn` local acabada de declarar.
+    fn function_sym(&mut self, name: &str, f: impl FnOnce(&mut Sym)) {
+        if let Some(s) = self.scopes.last_mut().and_then(|s| s.get_mut(name)) {
+            f(s);
+        }
+    }
+
+    fn resolve_lambda(&mut self, params: &[Name], types: Option<&LambdaTypes>, body: &Block, def: Option<&LocalFn>) {
+        let at = self.at.clone();
+        if let Some(d) = crate::returns::check_lambda(types.and_then(|t| t.ret.as_ref()), body, def, &at) {
+            self.diags.push(d);
+        }
+        self.begin();
+        for (i, p) in params.iter().enumerate() {
+            // A AST só guarda o span dos parâmetros de uma `fn` local; os de um lambda ficam sem posição.
+            let span = def.and_then(|d| d.params.get(i).cloned()).unwrap_or(0..0);
+            self.declare_kind(p, SymKind::Param, span);
+        }
+        for s in body.iter() {
+            self.resolve_stmt(s);
+        }
+        self.end();
+        self.at = at;
     }
 
     fn resolve_expr(&mut self, e: &Expr) {
@@ -657,17 +711,8 @@ impl Resolver {
                 }
             }
             // Lambda: novo escopo com os parâmetros; o corpo vê o exterior (captura).
-            Expr::Lambda { params, body, .. } => {
-                self.begin();
-                for p in params.iter() {
-                    // params de lambda: aviso, não erro; a AST não guarda o span
-                    // de cada parâmetro de lambda (Vec<String>) — sem posição.
-                    self.declare_kind(p, SymKind::Param, 0..0);
-                }
-                for s in body.iter() {
-                    self.resolve_stmt(s);
-                }
-                self.end();
+            Expr::Lambda { params, types, body, def } => {
+                self.resolve_lambda(params, types.as_deref(), body, def.as_deref())
             }
             Expr::Index { base, index } => {
                 self.resolve_expr(base);

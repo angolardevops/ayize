@@ -101,6 +101,10 @@ enum Cmd {
     /// Com `--check`, só mostra o diff.
     Fix {
         ficheiro: Option<String>,
+        /// Acrescenta `return nil` aos corpos que acabam numa chamada e devolviam `nil` antes de a última
+        /// expressão passar a ser o valor (AEP-0056). Para programas escritos antes disso.
+        #[arg(long)]
+        return_nil: bool,
         /// Não escreve: mostra o diff do que seria reescrito (dry-run).
         #[arg(long)]
         check: bool,
@@ -303,7 +307,7 @@ fn main() -> ExitCode {
         }
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
-        Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
+        Cmd::Fix { ficheiro, return_nil, check } => with_entry(ficheiro, |p| cmd_fix(p, check, return_nil)),
         Cmd::Test { ficheiro, leaks, procs, allow_ffi } => {
             if let Err(e) = set_ffi_policy(allow_ffi, None) {
                 eprintln!("ayize: {e}");
@@ -1348,7 +1352,7 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
 /// Reescrita TEXTUAL preservando spans (não passa pelo formatador). Com `--check`, mostra
 /// o diff sem escrever. O resultado é re-parseado antes de ser escrito (aborta sem tocar
 /// no ficheiro se partir).
-fn cmd_fix(path: &str, check: bool) -> ExitCode {
+fn cmd_fix(path: &str, check: bool, return_nil: bool) -> ExitCode {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -1360,8 +1364,12 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
         .and_then(|(s, types)| fix::rewrite_finetune(&s).map(|(s, trains)| (s, types, trains)))
         .and_then(|(s, types, trains)| {
             fix::rewrite_bytes(&s).map(|(s, bytes, manual)| (s, types, trains, bytes, manual))
+        })
+        .and_then(|(s, types, trains, bytes, manual)| {
+            let (s, nils) = if return_nil { fix::return_nil(&s)? } else { (s, 0) };
+            Ok((s, types, trains, bytes, manual, nils))
         });
-    let (fixed, types, trains, bytes, manual) = match done {
+    let (fixed, types, trains, bytes, manual, nils) = match done {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -1371,7 +1379,7 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
     if manual > 0 {
         eprintln!("{path}: {manual} byte-list form(s) left for you to migrate by hand (see W0028 in `ayize check {path}`)");
     }
-    if types + trains + bytes == 0 {
+    if types + trains + bytes + nils == 0 {
         println!("{path}: nothing to migrate automatically");
         return ExitCode::SUCCESS;
     }
@@ -1384,6 +1392,9 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
     }
     if bytes > 0 {
         what.push(format!("{bytes} byte list(s) → `bytes`"));
+    }
+    if nils > 0 {
+        what.push(format!("{nils} `return nil`"));
     }
     let what = what.join(", ");
     if check {

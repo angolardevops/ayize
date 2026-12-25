@@ -83,15 +83,23 @@ pub(crate) fn check(recv: &Value, method: &str, args: &[Value]) -> Result<(), St
     if args.is_empty() {
         return Ok(()); // o caso comum: nada a mais
     }
-    let max = match recv {
+    verdict(of(recv, method), method, args)
+}
+
+fn of(recv: &Value, method: &str) -> Option<usize> {
+    match recv {
         Value::List(_) => list(method),
         Value::Str(_) => string(method),
         Value::Map(_) => map(method),
         Value::Set(_) => set(method),
         Value::Result(..) => result(method),
         _ => None,
-    };
-    verdict(max, method, args)
+    }
+}
+
+/// Se `method` é um método embutido de `recv`.
+pub(crate) fn is_method(recv: &Value, method: &str) -> bool {
+    of(recv, method).is_some()
 }
 
 /// O mesmo, para os objectos `Iter` e `Tensor`.

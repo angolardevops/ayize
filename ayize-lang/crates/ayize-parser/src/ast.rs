@@ -48,12 +48,53 @@ pub struct Block {
     /// explícitas (braço `p => stmt`, `else if`, corpo de `select` sem `{}`) ou AST
     /// sintética (desugaring em runtime, testes com `no_span`).
     pub close_line: u32,
+    /// O último statement é o valor do corpo, escrito sem `return` (AEP-0056): o parser guarda-o como um
+    /// `Stmt::Return`, e só o formatador precisa de saber a diferença.
+    pub tail: bool,
 }
 
 impl Block {
     /// Um bloco com a linha do `}` conhecida (a partir do parser).
     pub fn new(stmts: Vec<Spanned<Stmt>>, close_line: u32) -> Self {
-        Block { stmts, close_line }
+        Block { stmts, close_line, tail: false }
+    }
+
+    /// Se o valor do bloco, se o der, vem de uma chamada ou de outra expressão que podia lá estar só pelo
+    /// efeito. `print` e `assert` não contam: dão `nil`.
+    pub(crate) fn ends_in_call(&self) -> bool {
+        match self.stmts.last().map(|s| &s.node) {
+            Some(Stmt::Expr(Expr::Call { callee, .. })) => {
+                !matches!(callee.as_ref(), Expr::Ident(n, _) if matches!(n.as_str(), "print" | "assert"))
+            }
+            Some(Stmt::Expr(e)) => matches!(
+                e,
+                Expr::Try { .. } | Expr::Recv(_) | Expr::Go(_) | Expr::Spawn(_) | Expr::Train { .. } | Expr::Infer { .. }
+            ),
+            Some(Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. }) => {
+                then_block.ends_in_call() || else_block.as_ref().is_some_and(Block::ends_in_call)
+            }
+            Some(Stmt::Match { arms, .. }) => arms.iter().any(|a| a.body.ends_in_call()),
+            _ => false,
+        }
+    }
+
+    /// O corpo de uma função de que se espera um valor devolve a sua última expressão, também a dos ramos
+    /// de um `if` ou de um `match` que esteja no fim (AEP-0056).
+    pub(crate) fn give_last(&mut self) {
+        let Some(last) = self.stmts.last_mut() else { return };
+        match &mut last.node {
+            Stmt::Expr(e) => {
+                let e = std::mem::replace(e, Expr::Nil);
+                last.node = Stmt::Return(Some(e));
+                self.tail = true;
+            }
+            Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
+                then_block.give_last();
+                else_block.iter_mut().for_each(Block::give_last);
+            }
+            Stmt::Match { arms, .. } => arms.iter_mut().for_each(|a| a.body.give_last()),
+            _ => {}
+        }
     }
 }
 
@@ -74,13 +115,13 @@ impl std::ops::DerefMut for Block {
 /// — cobre a AST sintética e os corpos sem `{}` construídos no parser.
 impl From<Vec<Spanned<Stmt>>> for Block {
     fn from(stmts: Vec<Spanned<Stmt>>) -> Self {
-        Block { stmts, close_line: 0 }
+        Block { stmts, close_line: 0, tail: false }
     }
 }
 
 impl FromIterator<Spanned<Stmt>> for Block {
     fn from_iter<I: IntoIterator<Item = Spanned<Stmt>>>(iter: I) -> Self {
-        Block { stmts: iter.into_iter().collect(), close_line: 0 }
+        Block { stmts: iter.into_iter().collect(), close_line: 0, tail: false }
     }
 }
 
@@ -177,6 +218,8 @@ pub enum Expr {
         /// `None` se não há nenhuma anotação (o caso comum).
         types: Option<Arc<LambdaTypes>>,
         body: Arc<Block>,
+        /// Numa `fn nome(…)` local: o que ela tem a mais do que um lambda.
+        def: Option<Arc<LocalFn>>,
     },
     Index {
         base: Box<Expr>,
@@ -521,6 +564,13 @@ pub enum Type {
     Dyn,
 }
 
+impl Type {
+    /// `()`: não há valor.
+    pub fn is_unit(&self) -> bool {
+        matches!(self, Type::Tuple(ts) if ts.is_empty())
+    }
+}
+
 /// Um parâmetro de TIPO de uma declaração genérica: `T` ou `T: Contrato + Outro` em
 /// `fn f<T: Show>(..)`, `struct Caixa<T>`, `enum Opcao<T>` ou `impl Caixa<T>`.
 ///
@@ -544,6 +594,15 @@ pub struct Param {
     /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
     pub name_span: Span,
     pub ty: Option<Type>,
+}
+
+/// Uma `fn` declarada dentro de outra (AEP-0056): o `let` de um lambda que se vê a si próprio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalFn {
+    pub name: Name,
+    pub type_params: Vec<TypeParam>,
+    /// Os spans dos nomes dos parâmetros.
+    pub params: Vec<Span>,
 }
 
 /// As anotações de um lambda: `fn(x: int, y) -> string => …`.

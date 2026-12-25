@@ -1,0 +1,102 @@
+// AEP-0056: `fn` local, métodos como valores, `=>` com nome e o valor de um corpo.
+struct Ponto { x: int, y: int }
+
+impl Ponto {
+    fn norma(self) -> int => self.x + self.y
+    fn mais(self, n: int) -> Ponto { Ponto { x: self.x + n, y: self.y + n } }
+    fn quem(self) { return self }
+    @property fn dobro(self) -> int => self.x * 2
+}
+
+struct Botao { ao_clicar: fn() -> string }
+impl Botao { fn ao_clicar(_self) { return "método" } }
+
+struct Vazio {}
+impl Vazio { fn nome(_self) -> string => "vazio" }
+
+// ── forma curta ──
+fn mais_um(x: int) -> int => x + 1
+fn curta(x) => [x, x]
+fn soma((a, b): (int, int)) -> int => a + b
+
+// ── o valor de um corpo ──
+fn sinal(n: int) -> string {
+    if n < 0 { return "negativo" }
+    if n == 0 { "zero" } else { "positivo" }
+}
+fn nome(id: ?string) -> string {
+    if let s = id { s.upper() } else { "sem nome" }
+}
+fn lados(n: int) -> string {
+    match n {
+        3 => "triângulo",
+        4 => { let q = "quadr"  q + "ado" }
+        _ => if n > 4 { "muitos" } else { "nenhum" },
+    }
+}
+fn com_defer(xs: [int]) -> int {
+    defer xs.push(9)
+    xs.len()
+}
+fn sem_valor(xs) { xs.push(1) }
+
+// ── `fn` local ──
+fn total(xs: [int]) -> int {
+    fn passo(ys: [int], acc: int) -> int => match ys {
+        [] => acc,
+        [y, ..r] => passo(r, acc + y),
+    }
+    passo(xs, 0)
+}
+fn contador(de: int) {
+    fn abaixo(n: int) -> [int] {
+        if n == 0 { return [de] }
+        // a recursão a partir de outra closure
+        [n].flat_map(fn(k) => [[k], abaixo(k - 1)].flatten())
+    }
+    return abaixo
+}
+fn generica(xs) {
+    fn par<T>(a: T, b: T) -> (T, T) => (a, b)
+    return [par(x, x) for x in xs]
+}
+
+fn main() {
+    print(mais_um(1), curta(2), soma((3, 4)))
+    print([sinal(n) for n in [-1, 0, 1]], nome(nil), nome("ana"))
+    print([lados(n) for n in [1, 3, 4, 5]])
+    let xs = [1, 2]
+    print(com_defer(xs), xs, sem_valor(xs), xs)
+
+    print(total([1, 2, 3, 4]))
+    print(contador(10)(3))
+    print(generica([1, "a"]))
+    fn fat(n: int) -> int { if n <= 1 { 1 } else { n * fat(n - 1) } }
+    print(fat(10), [1, 2, 3].map(fat))
+    // um parâmetro com o nome da função esconde-a
+    fn eu(eu) => eu + 1
+    print(eu(1))
+
+    // lambdas com chavetas
+    let dobra = fn(x) { let d = x * 2  d }
+    print(dobra(4), [1, 2].map(fn(x) { x + 1 }))
+    print([1, 2, 3].map(fn(x) { if x > 1 { if let v = nil { v } else { x } } else { 0 } }))
+    let r = if true { if let v = xs { v.len() } else { 0 } } else { -1 }
+    print(r)
+
+    // métodos
+    let p = Ponto { x: 1, y: 2 }
+    let f = p.norma
+    let ps = [p, Ponto { x: 5, y: 5 }]
+    print(f(), p.mais(1), ps.map(Ponto.norma), [1, 2].map(p.mais))
+    p.x = 10                        // `p` é partilhado, como numa closure
+    print(f(), p.dobro, (p.quem)().x)
+    let mais = Ponto.mais
+    print(mais(p, 1).x, ps.map(fn(q) => q.dobro))
+    let b = Botao { ao_clicar: fn() => "campo" }
+    let g = b.ao_clicar
+    print(g(), [b].map(Botao.ao_clicar))
+    let v = Vazio {}
+    let n = v.nome
+    print(n(), [v].map(Vazio.nome))
+}

@@ -457,7 +457,7 @@ fn native_build_rejects_out_of_subset() {
 
 /// Os padrões que o nativo ainda não baixa (AEP-0055) recusam-se; nunca dão outro resultado.
 #[test]
-fn native_build_rejects_the_new_patterns() {
+fn native_build_rejects_new_patterns_and_method_values() {
     if !cfg!(feature = "jit") {
         eprintln!("feature `jit` desligada — a saltar");
         return;
@@ -470,6 +470,9 @@ fn native_build_rejects_the_new_patterns() {
         "fn f(x: ?int) -> int { return match x { nil => 0, n => n } }\nfn main() { print(f(nil)) }",
         "struct P { x: int }\nfn main() { let P { x } = P { x: 4 }  print(x) }",
         "fn main() { print([(1, 2)].map(fn((a, b)) => a + b)) }",
+        // AEP-0056: um método como valor
+        "struct P { x: int }\nimpl P { fn m(self) -> int => self.x }\nfn main() { let f = P { x: 3 }.m  print(f()) }",
+        "struct P { x: int }\nimpl P { fn m(self) -> int => self.x }\nfn f(p) { return p.m }\nfn main() { print(f(P { x: 3 })()) }",
     ];
     for (i, src) in programs.iter().enumerate() {
         let src_path = dir.join(format!("ayize_aot_pattern_{i}.az"));

@@ -424,6 +424,14 @@ pub(crate) struct Sig {
     pub ret: Option<Check>,
 }
 
+impl Sig {
+    /// A mesma, sem o parâmetro `name`.
+    pub(crate) fn without(&self, name: Name) -> Sig {
+        let params = self.params.iter().filter(|(n, _)| *n != name).cloned().collect();
+        Sig { fn_name: self.fn_name.clone(), params, ret: self.ret.clone() }
+    }
+}
+
 /// Informação de um struct/type declarado.
 pub(crate) struct TypeInfo {
     /// Nome como declarado (sem qualificação) — chave dos métodos (`P#m`) no `env`.
@@ -510,18 +518,18 @@ fn sig_of<'a>(
 /// O nome de um lambda nas mensagens.
 pub(crate) const LAMBDA: &str = "<lambda>";
 
-fn lambda_sig_in(params: &[Name], types: &LambdaTypes, ctx: &NameCtx) -> Option<Arc<Sig>> {
+fn lambda_sig_in(name: &str, params: &[Name], types: &LambdaTypes, ctx: &NameCtx) -> Option<Arc<Sig>> {
     let params = params.iter().copied().zip(types.params.iter().map(Option::as_ref));
-    sig_of(LAMBDA, params, types.ret.as_ref(), ctx)
+    sig_of(name, params, types.ret.as_ref(), ctx)
 }
 
 /// A assinatura de um lambda: a pré-resolvida com o corpo que o contém (ver [`register_body`]) ou, se não
 /// houver (REPL, corpo copiado para um worker), resolvida agora sem os nomes do módulo.
-pub(crate) fn lambda_sig(params: &[Name], types: &Arc<LambdaTypes>) -> Option<Arc<Sig>> {
+pub(crate) fn lambda_sig(name: &str, params: &[Name], types: &Arc<LambdaTypes>) -> Option<Arc<Sig>> {
     let key = Arc::as_ptr(types) as usize;
     match task_ctx::with(|t| t.lambdas.borrow().get(&key).map(|(s, _)| s.clone())) {
         Some(sig) => sig,
-        None => lambda_sig_in(params, types, &NameCtx::empty()),
+        None => lambda_sig_in(name, params, types, &NameCtx::empty()),
     }
 }
 
@@ -547,8 +555,8 @@ pub(crate) fn register_body<C: std::ops::Deref<Target = NameCtx>>(
             }
         }
         let mut lambdas = t.lambdas.borrow_mut();
-        for (params, types) in annotated.lambdas {
-            lambdas.insert(Arc::as_ptr(types) as usize, (lambda_sig_in(params, types, &ctx), types.clone()));
+        for (name, params, types) in annotated.lambdas {
+            lambdas.insert(Arc::as_ptr(types) as usize, (lambda_sig_in(name, params, types, &ctx), types.clone()));
         }
     });
 }
@@ -577,7 +585,8 @@ pub(crate) fn let_check(stmt: &Stmt, ty: &Type) -> Option<Rc<Check>> {
 struct Annotated<'a> {
     /// O endereço do `Stmt::Let`, e o tipo.
     lets: Vec<(usize, &'a Type)>,
-    lambdas: Vec<(&'a [Name], &'a Arc<LambdaTypes>)>,
+    /// O nome, os parâmetros e as anotações.
+    lambdas: Vec<(&'a str, &'a [Name], &'a Arc<LambdaTypes>)>,
 }
 
 fn walk_block<'a>(b: &'a Block, out: &mut Annotated<'a>) {
@@ -672,9 +681,9 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
     let mut w = |x: &'a Expr| walk_expr(x, out);
     match e {
         Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
-        Expr::Lambda { params, types, body } => {
+        Expr::Lambda { params, types, body, def } => {
             if let Some(types) = types {
-                out.lambdas.push((params, types));
+                out.lambdas.push((def.as_ref().map_or(LAMBDA, |d| d.name.as_str()), params, types));
             }
             walk_block(body, out);
         }

@@ -132,6 +132,10 @@ pub(crate) enum I {
     GetOwn { d: u16, s: u16, k: u16 },
     SetOwn { a: u16, s: u16, k: u16 },
     Lambda { d: u16, k: u16 },
+    /// A função que está a correr.
+    Me { d: u16 },
+    /// `Tipo.metodo`, ou um campo: o texto é `Tipo.nome`.
+    GetMember { d: u16, a: u16, k: u16 },
     /// `spawn go`: lança a closure do sítio `k`.
     Go { d: u16, k: u16 },
     /// Lança a função de topo `k` com `n` argumentos.
@@ -244,6 +248,8 @@ struct Site {
     params: std::sync::Arc<[Name]>,
     body: std::sync::Arc<ayize_parser::ast::Block>,
     sig: Option<std::sync::Arc<crate::typing::Sig>>,
+    /// Ver [`Slot::me`].
+    me: Option<Name>,
     code: Rc<Slot>,
 }
 
@@ -255,7 +261,7 @@ impl Site {
             body: self.body.clone(),
             env: env.clone(),
             sig: self.sig.clone(),
-            code: Slot { site: Some(self.code.clone()), ..Slot::default() },
+            code: Slot { site: Some(self.code.clone()), me: self.me, ..Slot::default() },
         }))
     }
 }
@@ -344,6 +350,22 @@ pub(crate) struct Slot {
     /// PORQUÊ: uma lambda dentro de um ciclo é outra closure em cada volta, e cada uma pagava a compilação.
     /// Pode partilhar-se porque o código não depende do escopo dela.
     site: Option<Rc<Slot>>,
+    /// O nome com que uma `fn` local se chama a si própria. Lê-se do frame, e não do ambiente capturado:
+    /// senão cada `fn` local era um ciclo de referências.
+    pub(crate) me: Option<Name>,
+    /// Num método: o código dele quando `self` já está ligado ([`eval::bind_method`]).
+    bound: OnceCell<Rc<Slot>>,
+}
+
+impl Slot {
+    pub(crate) fn named(me: Option<Name>) -> Slot {
+        Slot { me, ..Slot::default() }
+    }
+
+    /// O de um método com `self` já ligado, que partilha o código com os outros.
+    pub(crate) fn of_bound(method: &Slot) -> Slot {
+        Slot { site: Some(method.bound.get_or_init(Rc::default).clone()), ..Slot::default() }
+    }
 }
 
 /// Compila `c`, se ainda não o foi.
@@ -1273,6 +1295,11 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Stmt => {
                 leave!();
                 crate::debug::on_stmt(c.places[usize::from(c.at[pc - 1])].0, scope!());
+            }
+            I::Me { d } => r!(d) = Value::Closure(f.clone()),
+            I::GetMember { d, a, k } => {
+                leave!();
+                r!(d) = eval::get_member(&r!(a), &c.texts[usize::from(k)], env)?;
             }
             I::Lambda { .. } | I::Go { .. } | I::Spawn { .. } | I::SpawnTask { .. } | I::CompPrep { .. } | I::CopyList { .. }
             | I::Pack { .. } | I::Ai { .. } | I::Fail { .. } => {
