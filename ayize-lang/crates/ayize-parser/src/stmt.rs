@@ -3,7 +3,7 @@
 use crate::ast::*;
 use crate::name::Name;
 use crate::{ParseError, Parser};
-use ayize_lexer::Token;
+use ayize_lexer::{Span, Token};
 
 /// Converte keywords da v0.3 em strings para `collect_annotations`.
 fn keyword_as_str(t: &Token) -> Option<&'static str> {
@@ -877,21 +877,67 @@ impl Parser {
         self.is_decl_at(self.pos)
     }
 
-    /// Colecta anotações `@nome` antes de uma declaração (zero ou mais).
-    /// `@model`, `@distributed`, `@checkpoint` são as mais comuns em v0.3.
-    fn collect_annotations(&mut self) -> Vec<String> {
+    /// Colecta anotações `@nome` antes de uma declaração (zero ou mais). Quem chama decide quais
+    /// aceita: aqui só se exige um nome a seguir ao `@`.
+    fn collect_annotations(&mut self) -> Result<Vec<String>, ParseError> {
         let mut anns = Vec::new();
         while matches!(self.peek(), Some(Token::At)) {
+            let at = self.cur_span();
             self.advance(); // consume '@'
-            if let Some(name) = match self.advance() {
+            let name = match self.advance() {
                 Some(Token::Ident(s)) => Some(s),
                 Some(t) => keyword_as_str(&t).map(|s| s.to_string()),
                 None => None,
-            } {
-                anns.push(name);
+            };
+            match name {
+                Some(n) => anns.push(n),
+                None => return Err(self.error_at(&at, "E0618: expected an annotation name after `@`")),
             }
         }
-        anns
+        Ok(anns)
+    }
+
+    /// Recusa uma anotação que não teria efeito na declaração que vem a seguir. PORQUÊ: `@test` ou
+    /// `@ignore` numa `fn` aceitavam-se em silêncio, o teste não corria (ou corria apesar do
+    /// `@ignore`), e o `ayize fmt` apagava-as do ficheiro.
+    fn check_annotations(&self, anns: &[String], span: &Span) -> Result<(), ParseError> {
+        const KNOWN: [&str; 3] = ["model", "distributed", "checkpoint"];
+        let Some(first) = anns.first() else { return Ok(()) };
+        // O doc-comment pode vir entre a anotação e a declaração.
+        let decl = self.toks[self.pos..].iter().map(|(t, _)| t).find(|t| !matches!(t, Token::DocComment(_)));
+        match decl {
+            Some(Token::Struct | Token::Model | Token::Dataset) => {
+                match anns.iter().find(|a| !KNOWN.contains(&a.as_str())) {
+                    None => Ok(()),
+                    Some(a) => Err(self.error_at(
+                        span,
+                        &format!("E0618: unknown annotation `@{a}` — the known ones are `@model`, `@distributed` and `@checkpoint`"),
+                    )),
+                }
+            }
+            Some(Token::Fn) => Err(self.error_at(
+                span,
+                &format!(
+                    "E0618: annotation `@{first}` has no effect on a function — remove it (`ayize test` runs the functions named `test_*`)"
+                ),
+            )),
+            _ => Err(self.error_at(
+                span,
+                &format!("E0618: annotation `@{first}` is not allowed here — only a `struct`, `model` or `dataset` takes annotations"),
+            )),
+        }
+    }
+
+    /// Recusa uma segunda `fn test_x` no mesmo ficheiro. PORQUÊ: a última definição substitui as
+    /// outras, e o `ayize test` corria-a uma vez por cada nome: a primeira nunca corria, com `✓`.
+    fn check_duplicate_test(&self, prog: &Program, f: &Function) -> Result<(), ParseError> {
+        if f.name.starts_with("test_") && prog.functions.iter().any(|g| g.name == f.name) {
+            return Err(self.error_at(
+                &f.name_span,
+                &format!("E0619: test `{}` is defined twice in this file — only the last one would run; rename one", f.name),
+            ));
+        }
+        Ok(())
     }
 
     /// Lê **uma** declaração de topo e acumula-a em `prog`. (Extraído de
@@ -932,7 +978,9 @@ impl Parser {
             return Ok(());
         }
         // Anotações @nome antes da declaração (zero ou mais)
-        let annotations = self.collect_annotations();
+        let ann_span = self.cur_span();
+        let annotations = self.collect_annotations()?;
+        self.check_annotations(&annotations, &ann_span)?;
         // doc-comments precedem uma função, um `type` ou um `contract`.
         let doc = self.collect_doc();
         // Cada braço acrescenta ao vector da sua categoria E regista a posição de fonte
@@ -948,7 +996,12 @@ impl Parser {
             Some(Token::Graph)      => { prog.graphs.push(self.parse_graph_decl(doc)?);                 ItemRef::Graph(prog.graphs.len() - 1) }
             Some(Token::Dataset)    => { prog.datasets.push(self.parse_dataset_decl(doc, annotations)?); ItemRef::Dataset(prog.datasets.len() - 1) }
             Some(Token::Checkpoint) => { prog.checkpoints.push(self.parse_checkpoint_decl(doc)?);       ItemRef::Checkpoint(prog.checkpoints.len() - 1) }
-            _                       => { prog.functions.push(self.parse_function_with_doc(doc)?);       ItemRef::Function(prog.functions.len() - 1) }
+            _                       => {
+                let f = self.parse_function_with_doc(doc)?;
+                self.check_duplicate_test(prog, &f)?;
+                prog.functions.push(f);
+                ItemRef::Function(prog.functions.len() - 1)
+            }
         };
         prog.item_order.push(order);
         Ok(())
@@ -1084,7 +1137,7 @@ impl Parser {
             let mut mdoc = self.collect_doc();
             // `@property` / `@setter` antes do `fn` (o doc-comment pode vir antes ou depois).
             let ann_span = self.cur_span();
-            let anns = self.collect_annotations();
+            let anns = self.collect_annotations()?;
             if mdoc.is_none() {
                 mdoc = self.collect_doc();
             }

@@ -986,7 +986,7 @@ fn retyped(decl: &Ty, now: &Ty, env: &TypeEnv) -> bool {
 /// Liga os nomes de um padrão com os tipos que o valor lhes dá.
 fn bind_pattern(p: &Pattern, t: &Ty, sp: &Span, scope: &mut TypeEnv, ctx: &Ctx, out: &mut Vec<TypeDiag>) {
     let bound = patterns::bindings(p, t, scope).unwrap_or_else(|msg| {
-        out.push(TypeDiag { code: "E0621", msg, span: span_of(sp) });
+        out.push(TypeDiag { code: "E0625", msg, span: span_of(sp) });
         p.names().into_iter().map(|n| (n, Ty::Dyn)).collect()
     });
     let (names, ts): (Vec<&str>, Vec<Ty>) = bound.into_iter().map(|(n, t)| (n.as_str(), t)).unzip();

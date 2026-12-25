@@ -2264,7 +2264,7 @@ fn matches(pat: &Pattern, v: &Value, loose: bool, out: &mut Vec<Value>) -> bool 
 fn in_order(p: &Pattern, first: &Pattern, vs: &mut [Value]) -> bool {
     let (mut have, want) = (p.names(), first.names());
     if have.len() != want.len() {
-        return false; // a análise recusa-o (E0621)
+        return false; // a análise recusa-o (E0625)
     }
     for (i, n) in want.iter().enumerate() {
         match have[i..].iter().position(|h| h == n) {
