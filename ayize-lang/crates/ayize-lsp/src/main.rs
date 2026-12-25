@@ -368,10 +368,7 @@ fn main() {
 
 /// `params.position` de um pedido.
 fn position(j: &J) -> Option<LspPos> {
-    let num = |k: &str| match j.path(&["params", "position", k]) {
-        Some(J::Num(n)) => Some(*n as usize),
-        _ => None,
-    };
+    let num = |k: &str| j.path(&["params", "position", k]).and_then(J::as_num).map(|n| n as usize);
     Some(LspPos { line: num("line")?, character: num("character")? })
 }
 

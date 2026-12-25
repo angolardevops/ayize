@@ -56,7 +56,10 @@ module llama
 fn new(vocab: int, d: int, block_size: int, hidden: int, n_heads: int, n_kv_heads: int, n_layers: int, seed: int) -> Llama
 
 type Llama
-fn train(ids: list<int>, steps: int, lr: float) -> map<string, float>
+// O treino é o mesmo nos três modelos: ou `steps` ou `epochs`, e `data` são ids ou pares. Só por posição, com
+// os três argumentos, devolve o mapa `{first, last}`.
+named fn train(ids: list<int>, steps: int, rate: float) -> map<string, float>
+named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Llama, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 // Com o prompt vazio devolve um `Err`; senão, a lista sem `Ok`.
 fn generate(prompt: list<int>, n_new: int, temperature: float, seed: int) -> list<int> | Result<list<int>, string>
 fn save(path: string) -> Result<(), string>
@@ -71,17 +74,15 @@ fn new(vocab: int, d: int, block_size: int, hidden: int, heads: int, n_layers: i
 named fn model(vocab_size: int, seq_len: int, embedding_dim: int, hidden_dim: int, heads: int, layers: int, seed?: float) -> Gpt
 fn classifier(vocab: int, d: int, block_size: int, hidden: int, heads: int, num_classes: int, seed: int) -> Classifier
 named fn load(path: string, vocab_size: int, seq_len: int, embedding_dim: int, hidden_dim: int, heads: int, layers: int) -> Result<Gpt, string>
-named fn lora(rank: int, alpha?: float, dropout?: float) -> LoRAConfig
+named fn lora(rank: int, alpha?: float, dropout?: float, seed?: int) -> LoRAConfig
+fn full() -> FullConfig
 fn prompt(template: string) -> Prompt
 
 type Gpt
-named fn lora(rank: int, alpha?: float, seed?: float) -> bool
-// Com algum argumento por nome devolve um `TrainResult`; só por posição, o mapa `{first, last}`.
-named fn train(*, data: list<int>, epochs: int, lr?: float) -> TrainResult
-named fn train(data: list<int>, *, epochs: int, lr?: float) -> TrainResult
-named fn train(data: list<int>, epochs: int, *, lr: float) -> TrainResult
+named fn lora(rank: int, alpha?: float, seed?: int) -> bool
 named fn train(ids: list<int>, steps: int, rate: float) -> map<string, float>
-named fn finetune(data: list<int>, epochs: int, lr?: float) -> TrainResult
+named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
+named fn finetune(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Gpt, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 fn finetune_instructions(examples: list<(list<int>, list<int>)>, steps: int, lr: float) -> map<string, float>
 fn train_distributed(batch: list<list<int>>, steps: int, lr: float, transport: TcpTransport | MpiTransport) -> map<string, float>
 fn features(ids: list<int>) -> list<float>
@@ -111,14 +112,18 @@ fn n_layers() -> int
 fn layers() -> int
 
 type Classifier
-fn finetune(examples: list<(list<int>, int)>, steps: int, lr: float) -> map<string, float>
+named fn finetune(examples: list<(list<int>, int)>, steps: int, rate: float) -> map<string, float>
+named fn finetune(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 // Cada exemplo é um `(ids, label)`, ou um struct ou mapa com `input` e `label`.
-named fn train(data: Dataset | list<dyn>, epochs: int, lr?: float) -> TrainResult
+named fn train(data: Dataset | list<dyn>, steps?: int, lr?: float, *, epochs?: int, from?: Classifier, method?: LoRAConfig | FullConfig, seed?: int, val?: Dataset | list<dyn>) -> TrainResult
 fn predict(ids: list<int>) -> int
 
 type TrainResult
-// `accuracy` só existe no treino de um `Classifier`.
-let accuracy: float
+// `accuracy` só existe no treino de um `Classifier`, e as `val_` com `val:`.
+let accuracy: ?float
+let val_loss: ?float
+let val_accuracy: ?float
+let steps: int
 let loss: float
 let first_loss: float
 let final_loss: float
@@ -128,7 +133,10 @@ type GenerationResult
 let tokens: list<int>
 let length: int
 
+type FullConfig
+
 type LoRAConfig
+let seed: int
 let rank: int
 let alpha: float
 let dropout: float
