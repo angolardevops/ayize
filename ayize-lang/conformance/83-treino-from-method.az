@@ -1,0 +1,85 @@
+// `train m { from:, method:, data:, val:, ... }` (AEP-0053): um só treino para os três modelos.
+// Seeds fixas e booleanos de progresso, não floats (invariante 2).
+import data
+import gpt
+import llama
+
+fn main() {
+    let ids = [1, 2, 3, 4, 1, 2, 3, 4]
+    let pares = [([1, 2], [3, 4]), ([5, 6], [7, 0])]
+    let base = gpt.new(8, 8, 8, 16, 2, 7)
+    train base { data: ids, epochs: 30, lr: 0.05 }
+    let antes = base.features(ids)
+
+    // `from:` copia os pesos, e LoRA treina só os adaptadores: a origem não muda
+    let m = gpt.new(8, 8, 8, 16, 2, 1)
+    let r = train m {
+        from: base,
+        method: gpt.lora(rank: 2, alpha: 4, dropout: 0.1),
+        data: pares,
+        val: pares,
+        epochs: 60,
+        lr: 0.05,
+        seed: 3,
+    }
+    print(r.final_loss < r.first_loss)
+    print(r.val_loss < r.first_loss)
+    print((r.steps, r.epochs, r.accuracy, r.val_accuracy))
+    print(base.features(ids) == antes)
+    print(m.features(ids) == antes)
+
+    // a mesma seed dá os mesmos pesos; outra seed, outro dropout
+    let igual = gpt.new(8, 8, 8, 16, 2, 2)
+    let outro = gpt.new(8, 8, 8, 16, 2, 2)
+    let lora = gpt.lora(rank: 2, alpha: 4, dropout: 0.1)
+    train igual { from: base, method: lora, data: pares, epochs: 60, lr: 0.05, seed: 3 }
+    train outro { from: base, method: lora, data: pares, epochs: 60, lr: 0.05, seed: 4 }
+    print(igual.features(ids) == m.features(ids))
+    print(outro.features(ids) == m.features(ids))
+
+    // a mesma configuração continua os adaptadores; sem `method:` também
+    let r2 = train m { method: lora, data: pares, steps: 5, lr: 0.01 }
+    let r3 = train m { data: pares, steps: 5, lr: 0.01 }
+    print(r2.first_loss < r.first_loss && r3.first_loss < r.first_loss)
+
+    // `epochs` são voltas aos dados e `steps` são passos: 17 ids com contexto 8 são 2 janelas
+    let longo = [1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1]
+    let a = gpt.new(8, 8, 8, 16, 2, 7)
+    let b = gpt.new(8, 8, 8, 16, 2, 7)
+    let ra = train a { data: longo, epochs: 3 }
+    let rb = train b { data: longo, steps: 6, method: gpt.full() }
+    print((ra.steps, ra.epochs, rb.steps, rb.epochs))
+    print(a.features(ids) == b.features(ids))
+
+    // o método com nomes é o mesmo treino, e o `finetune` também
+    let c = gpt.new(8, 8, 8, 16, 2, 7)
+    let d = gpt.new(8, 8, 8, 16, 2, 7)
+    c.train(data: longo, epochs: 3)
+    finetune d { data: longo, epochs: 3 }
+    print(a.features(ids) == c.features(ids) && a.features(ids) == d.features(ids))
+
+    // instruções num Llama, com um Dataset
+    let ds = data.dataset([
+        data.example(input: [1, 2], label: [3, 4]),
+        data.example(input: [5, 6], label: [7, 0]),
+    ])
+    let l = llama.new(8, 8, 8, 16, 2, 1, 1, 7)
+    let l2 = llama.new(8, 8, 8, 16, 2, 1, 1, 9)
+    let rl = train l { data: ds, epochs: 80, lr: 0.05 }
+    print(rl.final_loss < rl.first_loss)
+    print(l.generate([1, 2], 2, 0.0, 0))
+    train l2 { from: l, data: ds, steps: 1, lr: 0.0001 }
+    print(l2.generate([1, 2], 2, 0.0, 0))
+
+    // classificador: LoRA no corpo, a cabeça também treina, e `val` traz a exactidão
+    let clf = gpt.classifier(8, 8, 8, 16, 2, 2, 7)
+    let exemplos = [([0, 2, 2], 0), ([0, 3, 2], 0), ([1, 2, 2], 1), ([1, 3, 2], 1)]
+    let rc = train clf {
+        method: gpt.lora(rank: 2),
+        data: exemplos,
+        val: [([0, 2, 3], 0), ([1, 2, 3], 1)],
+        epochs: 200,
+        lr: 0.05,
+    }
+    print((rc.accuracy, rc.val_accuracy, rc.val_loss < rc.first_loss))
+}

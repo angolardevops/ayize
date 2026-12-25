@@ -344,8 +344,10 @@ impl Parser {
                 }
             }
             // ── Expressões AI-nativas ─────────────────────────────────────────
-            // `train <model> { field: expr, ... }` — treino de raiz.
-            Some(Token::Train) => {
+            // `train <model> { chave: expr, ... }`; `finetune` é a grafia antiga do mesmo treino.
+            Some(t @ (Token::Train | Token::Finetune)) => {
+                let old_word = t == Token::Finetune;
+                let word = self.prev_span();
                 // Desativa struct-literal para que o `{` seguinte seja o bloco de config,
                 // não um literal de struct `Model { ... }`.
                 let saved = self.no_struct_literal;
@@ -353,16 +355,7 @@ impl Parser {
                 let model = self.parse_expr(14)?;
                 self.no_struct_literal = saved;
                 let config = self.parse_ai_config()?;
-                Ok(Expr::Train { model: Box::new(model), config })
-            }
-            // `finetune <model> { field: expr, ... }` — ajuste fino.
-            Some(Token::Finetune) => {
-                let saved = self.no_struct_literal;
-                self.no_struct_literal = true;
-                let model = self.parse_expr(14)?;
-                self.no_struct_literal = saved;
-                let config = self.parse_ai_config()?;
-                Ok(Expr::Finetune { model: Box::new(model), config })
+                Ok(Expr::Train { model: Box::new(model), config, word, old_word })
             }
             // `infer <model> on <input>` — inferência.
             Some(Token::Infer) => {
@@ -577,19 +570,22 @@ impl Parser {
         Ok(Expr::Interp(parts))
     }
 
-    /// `Nome { campo: valor, ... }` — o `Nome` já foi consumido.
-    /// Parseia `{ ident: expr, ... }` — o bloco de configuração das expressões AI
-    /// (`train`, `finetune`). Idêntico ao corpo de um struct literal mas sem nome.
-    fn parse_ai_config(&mut self) -> Result<Vec<(String, Expr)>, ParseError> {
+    /// `{ chave: expr, ... }` — o bloco do `train`. Idêntico ao corpo de um struct literal, mas
+    /// sem nome.
+    fn parse_ai_config(&mut self) -> Result<Vec<(TrainKey, Expr)>, ParseError> {
         self.expect(Token::LBrace)?;
         let saved = self.no_struct_literal;
         self.no_struct_literal = false;
         let mut fields = Vec::new();
         while self.peek() != Some(&Token::RBrace) {
             let fname = self.ident()?;
+            if fields.iter().any(|(f, _): &(TrainKey, Expr)| f.name == fname) {
+                return Err(self.given_twice(&fname));
+            }
+            let key = TrainKey { name: fname, span: self.prev_span() };
             self.expect(Token::Colon)?;
             let value = self.parse_expr(0)?;
-            fields.push((fname, value));
+            fields.push((key, value));
             if !self.eat(&Token::Comma) {
                 break;
             }
@@ -599,6 +595,14 @@ impl Parser {
         Ok(fields)
     }
 
+    /// Um nome dado duas vezes no mesmo bloco `train`/`finetune` ou na mesma chamada. Antes
+    /// ganhava o último, em silêncio: `epochs: 2, epochs: 9` treinava 9. Chama-se com o nome
+    /// repetido acabado de consumir, para o erro apontar a ele.
+    fn given_twice(&self, name: &str) -> ParseError {
+        self.error_prev(&format!("E0581: `{name}` is given twice: keep only one"))
+    }
+
+    /// `Nome { campo: valor, ... }` — o `Nome` já foi consumido.
     fn parse_struct_lit(&mut self, name: String) -> Result<Expr, ParseError> {
         self.expect(Token::LBrace)?;
         let saved = self.no_struct_literal;
@@ -648,6 +652,9 @@ impl Parser {
                             Some(ref t) => keyword_text(t).unwrap_or("").to_string(),
                             None => String::new(),
                         };
+                        if args.iter().any(|a| matches!(a, CallArg::Named(n, _) if *n == label)) {
+                            return Err(self.given_twice(&label));
+                        }
                         self.advance(); // consume ':'
                         let val = self.parse_expr(0)?;
                         CallArg::Named(label, val)

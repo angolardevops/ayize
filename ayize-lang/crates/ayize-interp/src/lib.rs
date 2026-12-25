@@ -27,6 +27,7 @@ pub(crate) mod stats;
 pub mod trace;
 pub mod task_ctx;
 mod testrun;
+mod train;
 pub(crate) mod typing;
 pub mod vm;
 pub mod value;

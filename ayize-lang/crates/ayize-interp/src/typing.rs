@@ -229,7 +229,7 @@ pub(crate) const STDLIB_OBJECTS: &[&str] = &[
 
 /// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.
 pub(crate) const STDLIB_STRUCTS: &[&str] = &[
-    "CheckpointInfo", "Example", "GenerationResult", "LoRAConfig", "PackageInfo", "ServeConfig",
+    "CheckpointInfo", "Example", "FullConfig", "GenerationResult", "LoRAConfig", "PackageInfo", "ServeConfig",
     "ShellResult", "TrainResult",
 ];
 
@@ -661,7 +661,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
                 walk_block(&a.body, out);
             }
         }
-        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+        Expr::Train { model, config, .. } => {
             w(model);
             config.iter().for_each(|(_, x)| w(x));
         }

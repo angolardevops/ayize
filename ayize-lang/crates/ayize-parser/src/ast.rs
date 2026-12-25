@@ -241,33 +241,23 @@ pub enum Expr {
     //
     // Estas expressões tornam IA um conceito de 1ª classe da linguagem, ao invés de
     // simples chamadas de método de biblioteca. Assim como SQL tem SELECT/INSERT/UPDATE
-    // como construtos da linguagem, Ayize tem train/infer/finetune/embed.
+    // como construtos da linguagem, Ayize tem train/infer/embed.
 
-    /// `train <model> { field: expr, ... }` — treina um modelo a partir do zero.
-    /// O bloco `{ ... }` é uma configuração de treino (data, epochs, lr, …).
-    /// Devolve um `TrainResult` com `.accuracy`, `.loss`, `.epochs`.
+    /// `train <model> { chave: expr, ... }` — treina um modelo a partir dos pesos que ele tem, ou
+    /// dos de `from:` (AEP-0053). As chaves e as suas regras estão em [`crate::train`]. Devolve um
+    /// `TrainResult`.
     ///
-    /// Exemplo:
     /// ```ayize
-    /// let result = train clf { data: ds, epochs: 400, lr: 0.02 }
-    /// print(result.accuracy)
+    /// let r = train m { from: base, method: gpt.lora(rank: 8), data: pares, epochs: 3, lr: 2e-4 }
+    /// print(r.final_loss)
     /// ```
     Train {
         model: Box<Expr>,
-        config: Vec<(String, Expr)>,
-    },
-
-    /// `finetune <model> { field: expr, ... }` — ajusta um modelo pré-treinado.
-    /// Semânticamente distinto de `train`: pressupõe pesos pré-existentes e usa
-    /// métodos de adaptação (LoRA, instruction-tuning, etc.).
-    ///
-    /// Exemplo:
-    /// ```ayize
-    /// let result = finetune model { data: ds, method: lora(rank: 8), epochs: 3, lr: 2e-4 }
-    /// ```
-    Finetune {
-        model: Box<Expr>,
-        config: Vec<(String, Expr)>,
+        config: Vec<(TrainKey, Expr)>,
+        /// Span (bytes) da palavra `train` ou `finetune` (`0..0` = sintético).
+        word: Span,
+        /// Escrito `finetune`, a grafia antiga: o mesmo treino, com o aviso W0030.
+        old_word: bool,
     },
 
     /// `infer <model> on <input>` — corre inferência sobre um input.
@@ -334,6 +324,13 @@ pub enum BinOp {
 pub enum UnOp {
     Neg,
     Not,
+}
+
+/// Uma chave do bloco `train`, com o span (bytes) para os diagnósticos apontarem a ela.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrainKey {
+    pub name: String,
+    pub span: Span,
 }
 
 /// Um statement — uma instrução executável.
