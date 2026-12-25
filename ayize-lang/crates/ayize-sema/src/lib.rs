@@ -7,6 +7,7 @@ pub mod edition;
 pub mod lints;
 pub mod resolver;
 pub mod returns;
+pub mod train;
 
 pub use contracts::{check_contracts, check_generics, methods_of, missing_methods, satisfies, type_satisfies};
 pub use diag::{Diagnostic, Severity};
@@ -14,6 +15,7 @@ pub use lints::{lint_loose_stmts, run_lints, run_source_lints};
 pub use resolver::Resolver;
 pub use returns::{always_returns, check_function};
 pub use deadcode::check_dead_code;
+pub use train::check_train;
 
 #[cfg(test)]
 mod tests {

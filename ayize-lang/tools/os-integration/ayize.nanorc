@@ -13,7 +13,7 @@ color cyan start="/\*" end="\*/"
 ## Strings interpoladas
 color yellow ""([^"\\]|\\.)*""
 
-## AI-native keywords (train / finetune / infer / embed / on) — cor distinta
+## AI-native keywords (train / infer / embed / on; `finetune` é a grafia antiga de `train`) — cor distinta
 color brightmagenta "\<(train|finetune|infer|embed)\>"
 color magenta "\<on\>"
 
