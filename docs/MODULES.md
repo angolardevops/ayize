@@ -19,9 +19,9 @@ ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
 
 > **Referência sempre-actual (`ayize doc`).** Esta página é o catálogo **curado**
 > (com assinaturas, métodos e exemplos). Para a lista exaustiva e *auto-gerada* de
-> módulos e funções da versão instalada, corre `ayize doc` — escreve
-> `doc/reference.md` e `doc/reference.html` lidos directamente do catálogo de
-> módulos em tempo de execução. Para a folhear no browser, usa `ayize serve doc`
+> módulos, funções e métodos da versão instalada, corre `ayize doc` — escreve
+> `doc/reference.md` e `doc/reference.html` a partir das mesmas assinaturas que o
+> `ayize check` usa. Para a folhear no browser, usa `ayize serve doc`
 > (`http://127.0.0.1:8099/`). Ver [`CLI.md` → `doc`/`serve`](CLI.md#doc).
 
 Índice rápido por domínio:

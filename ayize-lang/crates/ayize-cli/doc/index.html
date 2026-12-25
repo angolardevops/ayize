@@ -1289,11 +1289,12 @@ print(quilos)</code></pre>
 <div class="box erro"><p class="box-t"><span>Erro comum</span>Usar o Result como se fosse o valor</p>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>let quilos = "3".to_int()
 print(quilos * 500)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 2, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
     print(quilos * 500)
     ^^^^^^^^^^^^^^^^^^^
-[E0510] invalid operation `*` between result and integer</code></pre>
+[E0510] error: invalid operation `*` between Result&lt;int, string&gt; and int: take the value out of the Result first, with `?`, `match` or `unwrap_or`
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p><code>quilos</code> não é <code>3</code>, é <code>Ok(3)</code>. Falta decidir o que acontece se falhar, e a Ayize obriga-te a decidir: <code>?</code>, <code>match</code> ou <code>unwrap_or</code>.</p>
 </div>
 <div class="box porque"><p class="box-t"><span>Porquê</span>Porque não há excepções</p>
@@ -2457,7 +2458,52 @@ fn main() {
     let notas: map&lt;string, [int]&gt; = {"ana": [15, 17]}
     print(notas["ana"][0] + 1)
 }</code></pre>
-<p>Limites: o corpo de uma closure não é verificado, e os tipos dos parâmetros dela são ignorados; um
+<h2 id="tipos-biblioteca">Os tipos da biblioteca</h2>
+<p>Cada função e cada método da <a href="#stdlib">biblioteca</a> tem uma assinatura, e uma chamada é
+verificada contra ela antes de correr: o tipo e o número dos argumentos, os nomes, e o que se faz com o
+resultado. Assim <code>"a,b".split(",")</code> é <code>list&lt;string&gt;</code>, e
+<code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code> também.</p>
+<pre data-doc="falha" data-nota="com erros de propósito"><code>import fs
+import math
+
+fn main() {
+    print(math.sqrt("4"))
+    print(fs.existe("notas.txt"))
+    let n: string = "abc".len()
+    print(n.upperr())
+}</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 5
+        print(math.sqrt("4"))
+        ^^^^^^^^^^^^^^^^^^^^^
+[E0510] error: argument 1 of `math.sqrt` expects float, found string
+  File "exemplo.az", line 6
+        print(fs.existe("notas.txt"))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0544] error: module `fs` has no member `existe`
+  File "exemplo.az", line 7
+        let n: string = "abc".len()
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0510] error: type mismatch: expected string, found int
+  File "exemplo.az", line 8
+        print(n.upperr())
+        ^^^^^^^^^^^^^^^^^
+[E0542] error: string has no method `upperr`
+
+exemplo.az: 4 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>Uma função da biblioteca aceita os argumentos por nome, como uma escrita em Ayize. Um nome que ela não
+tem é <code>E0581</code>.</p>
+<pre><code>import stats
+
+fn main() {
+    print("a-b-c".replace(to: "+", from: "-"))        // =&gt; a+b+c
+    print(stats.var([1.0, 2.0, 3.0], sample: true))   // =&gt; 1.0
+}</code></pre>
+<p>Ficam <code>dyn</code> os resultados que só se conhecem a correr: o que vem de <code>json.parse</code>,
+o que pode ser <code>nil</code> (<code>?T</code>), e o que tem um tipo ou outro (<code>A | B</code>). Para
+ver as assinaturas, passa o rato por cima do nome no editor, abre o parêntesis da chamada, ou corre
+<code>ayize doc</code>.</p>
+<h2 id="tipos-limites">Limites</h2>
+<p>O corpo de uma closure não é verificado, e os tipos dos parâmetros dela são ignorados; um
 tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
 passar a estática (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Anotações verificadas</h2>
@@ -3383,7 +3429,7 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
-  <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML</td></tr>
+  <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
   <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completar para <code>bash</code>, <code>zsh</code> ou <code>fish</code></td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
@@ -3433,7 +3479,7 @@ função devolve um erro, guarda o resultado sem <code>?</code>:</p>
     let r = "abc".to_int()
     assert(is_err(r), "abc não é um inteiro")
 }</code></pre>
-<pre class="out"><code class="text">✓      test_entrada_invalida
+<pre class="out bad"><code class="text">✓      test_entrada_invalida
 
 1 test(s): 1 passed</code></pre>
 <h2 id="test-ficheiros">Que ficheiros correm</h2>
@@ -4074,13 +4120,12 @@ Assenta no módulo <a href="#vec"><code>vec</code></a> (cosseno/top-k).</p>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>rag.index</code></td><td><code>(docs: list[string]) -&gt; KnowledgeBase</code></td><td>indexa documentos numa base de conhecimento</td></tr>
   <tr><td><code>rag.search</code></td><td><code>(kb: KnowledgeBase, query: string, k: int) -&gt; list[string]</code></td><td>os <code>k</code> documentos mais relevantes</td></tr>
-  <tr><td><code>rag.chat</code></td><td><code>(kb: KnowledgeBase, model) -&gt; RagChat</code></td><td>cria um chat com recuperação</td></tr>
+  <tr><td><code>rag.chat</code></td><td><code>(kb: KnowledgeBase, system?: string) -&gt; RagChat</code></td><td>cria um chat com recuperação; <code>system</code> é o texto com que cada resposta começa</td></tr>
 </table>
 <p><code>KnowledgeBase</code>: <code>search(query, k) -&gt; list[string]</code>,
 <code>docs() -&gt; list[string]</code>, <code>len() -&gt; int</code>. <code>RagChat</code>:
 <code>ask(question: string) -&gt; string</code> (procura + responde com contexto).</p>
 <pre><code>import rag
-import gpt
 
 fn main() {
     let kb = rag.index([
@@ -4091,9 +4136,7 @@ fn main() {
     print(rag.search(kb, "matrizes", 1))     // =&gt; [O operador @ é multiplicação de matrizes.]
 
     // chat com recuperação: a resposta usa os docs relevantes como contexto
-    let modelo = gpt.model(vocab_size: 64, seq_len: 16, embedding_dim: 32,
-                           hidden_dim: 64, heads: 2, layers: 1).generator()
-    let chat = rag.chat(kb, modelo)
+    let chat = rag.chat(kb, system: "Responde em português.")
     print(chat.ask("o que é o operador @?"))
 }</code></pre>
 </section>
@@ -7257,11 +7300,12 @@ print(total(3))</code></pre>
 [E0581] `total` expects 2 argument(s), got 1 (missing: preco)</code></pre>
 <p>A mensagem diz que parâmetro falta. O mesmo erro aparece quando passas a um método embutido um argumento que ele não usa:</p>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>print(["pêra", "figo"].sort(fn(f) =&gt; f.len()))</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 1, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
     print(["pêra", "figo"].sort(fn(f) =&gt; f.len()))
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-[E0581] `sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`</code></pre>
+[E0581] error: `list.sort` takes no arguments, got 1 — to order by a key, use `sort_by(f)`
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Ignorar a função daria uma lista ordenada por outra regra, sem aviso. A mensagem indica o método certo.</p>
 <p>Um argumento com nome, ou uma chave de <code>train</code>, dado duas vezes também é <code>E0581</code>. O programa nem começa a correr:</p>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos, preco) { return quilos * preco }
