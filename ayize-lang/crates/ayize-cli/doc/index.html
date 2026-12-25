@@ -811,16 +811,17 @@ print(a.x, b.x)</code></pre>
   <tr><td>Preço</td><td>é preciso convencer o verificador</td><td>o erro só aparece quando se lá passa</td></tr>
   <tr><td>Exemplos</td><td>Go, Rust</td><td>Python, ao correr</td></tr>
 </table>
-<p>Esta questão é diferente de outra, com que se confunde muitas vezes: se a linguagem converte valores <strong>às escondidas</strong>. Em JavaScript, <code>1 + "1"</code> dá <code>"11"</code>. O Python é dinâmico e recusa essa soma. A Ayize também:</p>
+<p>Esta questão é diferente de outra, com que se confunde muitas vezes: se a linguagem converte valores <strong>às escondidas</strong>. Em JavaScript, <code>1 + "1"</code> dá <code>"11"</code>. O Python é dinâmico e recusa essa soma. A Ayize também e, como conhece os dois tipos, nem começa a correr:</p>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>print(1 + "1")</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 1, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
     print(1 + "1")
     ^^^^^^^^^^^^^^
-[E0510] invalid operation `+` between integer and string</code></pre>
+[E0510] error: invalid operation `+` between int and string
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>A única conversão automática da Ayize é a de <code>int</code> para <code>float</code> numa conta que mistura os dois. Pela mesma razão, a condição de um <code>if</code> tem de ser um booleano. Em <code>if nome { … }</code>, quem lê não sabe se a pergunta é "existe?" ou "está vazio?".</p>
 <h2 id="f-tipos-gradual">Tipagem gradual</h2>
-<p>A Ayize não te obriga a escolher um dos lados. Um programa sem anotações é dinâmico. Cada anotação que escreves cria uma zona verificada, e as duas partes convivem no mesmo ficheiro. Chama-se <strong>tipagem gradual</strong>, uma ideia formalizada por Jeremy Siek e Walid Taha em 2006.</p>
+<p>A Ayize não te obriga a escolher um dos lados. Sem anotações, verifica antes de correr só o que consegue deduzir, como na soma de cima; o resto é dinâmico. Cada anotação que escreves alarga a zona verificada, e as duas partes convivem no mesmo ficheiro. Chama-se <strong>tipagem gradual</strong>, uma ideia formalizada por Jeremy Siek e Walid Taha em 2006.</p>
 <p>Quando o tipo do argumento é conhecido, o erro aparece antes de correr:</p>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>fn dobro(n: int) -&gt; int { return n * 2 }
 print(dobro("x"))</code></pre>
