@@ -70,11 +70,11 @@ pub fn parse(s: &str) -> Result<String, String> {
     let t = t.strip_prefix('{').and_then(|x| x.strip_suffix('}')).unwrap_or(t);
     let hex: String = t.chars().filter(|&c| c != '-').collect();
     if hex.len() != 32 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("uuid: `{s}` não é um UUID válido (esperados 32 dígitos hex)"));
+        return Err(format!("uuid: `{s}` is not a valid UUID (expected 32 hex digits)"));
     }
     let mut b = [0u8; 16];
     for i in 0..16 {
-        b[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| "uuid: hex inválido".to_string())?;
+        b[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| "uuid: invalid hex digit".to_string())?;
     }
     Ok(format(&b))
 }
@@ -87,7 +87,7 @@ pub fn is_valid(s: &str) -> bool {
 /// A versão (1..15) de um UUID, ou `Err` se inválido.
 pub fn version(s: &str) -> Result<i64, String> {
     let canon = parse(s)?;
-    let v = u8::from_str_radix(&canon[14..15], 16).map_err(|_| "uuid: versão inválida".to_string())?;
+    let v = u8::from_str_radix(&canon[14..15], 16).map_err(|_| "uuid: invalid version".to_string())?;
     Ok(v as i64)
 }
 
