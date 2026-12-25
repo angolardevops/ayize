@@ -8320,8 +8320,10 @@ fn serve_model(args: &[Value]) -> Result<Value, String> {
 // Suporta: describe/it/expect (unit), fuzz (property-based), e2e (CLI/HTTP).
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Expectation interna — armazena o valor sob teste + flag de negação.
+/// Expectation interna — armazena o valor sob teste + flag de negação. O `id` é o do
+/// `test.expect` que a criou, para se saber se chegou a comparar (`testrun::check_expects`).
 struct AyizeExpectation {
+    id: u64,
     value: Value,
     negated: bool,
 }
@@ -8329,6 +8331,9 @@ struct AyizeExpectation {
 fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result<Value, String> {
     let v = &exp.value;
     let neg = exp.negated;
+    if method != "not" {
+        crate::testrun::expect_compared(exp.id);
+    }
 
     macro_rules! assert_eq_like {
         ($cond:expr, $msg:expr) => {{
@@ -8341,7 +8346,7 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
 
     match method {
         "not" => {
-            Ok(obj("Expectation", AyizeExpectation { value: v.clone(), negated: !neg }))
+            Ok(obj("Expectation", AyizeExpectation { id: exp.id, value: v.clone(), negated: !neg }))
         }
         "to_equal" | "to_be" => {
             let expected = args.first().cloned().unwrap_or(Value::Nil);
@@ -8491,7 +8496,7 @@ fn test_after_each(args: &[Value]) -> Result<Value, String> {
 
 fn test_expect(args: &[Value]) -> Result<Value, String> {
     let value = args.first().cloned().unwrap_or(Value::Nil);
-    Ok(obj("Expectation", AyizeExpectation { value, negated: false }))
+    Ok(obj("Expectation", AyizeExpectation { id: crate::testrun::expect_created(), value, negated: false }))
 }
 
 // ── Fuzzing (property-based testing) ─────────────────────────────────────────

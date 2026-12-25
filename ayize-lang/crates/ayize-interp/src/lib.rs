@@ -1245,7 +1245,7 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
 /// como `Ok(Err(e))`: é uma falha, como numa tarefa `spawn` ou na `main` do `ayize run`.
 /// Sem isto, um teste interrompido a meio contava como passado.
 pub(crate) fn call_test(f: Value, args: Vec<Value>) -> Result<Value, String> {
-    call(f, args).map_err(|e| e.into_message()).and_then(fail_on_err)
+    testrun::check_expects(|| call(f, args).map_err(|e| e.into_message()).and_then(fail_on_err))
 }
 
 fn fail_on_err(v: Value) -> Result<Value, String> {

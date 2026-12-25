@@ -3259,6 +3259,10 @@ fn main() {
 <p>As anotações são <strong>metadados</strong>: ficam preservadas na AST e acessíveis às
 ferramentas, mas não geram código. Qualquer geração automática futura (train/predict, data-parallel)
 será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
+<p>Só <code>struct</code>, <code>model</code> e <code>dataset</code> aceitam anotações, e só
+<code>@model</code>, <code>@distributed</code> e <code>@checkpoint</code>. Qualquer outra, ou uma
+anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></a>. Os métodos de um
+<code>impl</code> têm as suas: <code>@property</code> e <code>@setter</code>.</p>
 </section>
 
 <section class="page" id="cli">
@@ -3338,6 +3342,9 @@ função devolve um erro, guarda o resultado sem <code>?</code>:</p>
 <pre class="out"><code class="text">✓      test_entrada_invalida
 
 1 test(s): 1 passed</code></pre>
+<p>Um <code>test.expect(x)</code> sem comparação, como <code>.to_equal(…)</code>, não verifica nada:
+o teste falha com <code>E0550</code>. Duas <code>fn test_x()</code> com o mesmo nome são o erro
+<a href="#E0619"><code>E0619</code></a>, porque só a última corria.</p>
 <h2 id="test-tarefas">Testes com tarefas</h2>
 <p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
 <code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
@@ -7036,6 +7043,8 @@ selecção dos mais comuns:</p>
   <tr id="E0614"><td><code>E0614</code></td><td><code>ffi.open</code> de uma biblioteca nativa que não foi <a href="#ffi-permissao">autorizada</a></td></tr>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
+  <tr id="E0618"><td><code>E0618</code></td><td>uma <a href="#annotations">anotação</a> desconhecida, ou numa declaração que não as aceita, como uma <code>fn</code></td></tr>
+  <tr id="E0619"><td><code>E0619</code></td><td>duas <code>fn test_*</code> com o mesmo nome no mesmo ficheiro: só a última corria</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
