@@ -40,4 +40,5 @@ ayize-interp = { path = "../ayize-interp" }
 ayize-driver = { path = "../ayize-driver" }
 ayize-ffi = { path = "../ayize-ffi" }
 ayize-stdlib = { path = "../ayize-stdlib" }
+ayize-target = { path = "../ayize-target" }
 ayize-compiler = { path = "../ayize-compiler", optional = true }

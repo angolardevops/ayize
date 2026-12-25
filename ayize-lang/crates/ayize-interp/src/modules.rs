@@ -43,23 +43,6 @@ pub fn removed_module(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Devolve o catálogo `(módulo, [funções])` da stdlib, ordenado, para gerar a
-/// referência da API (`ayize doc`). Lê as funções de topo de cada `Value::Module`.
-pub fn module_catalog() -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
-    for &name in MODULE_NAMES {
-        if let Some(Value::Module { items, .. }) = load_module(name) {
-            // As constantes de texto (os tipos `ffi.i32`, …) não são funções.
-            let mut fns: Vec<String> =
-                items.iter().filter(|(_, v)| !matches!(v, Value::Str(_))).map(|(k, _)| k.clone()).collect();
-            fns.sort();
-            out.push((name.to_string(), fns));
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
 /// Se `name` é um módulo da stdlib deste binário (o `load_module` devolve-o). A resposta
 /// fica guardada por nome: as tarefas `spawn` perguntam-no a cada import, e construir o
@@ -2277,7 +2260,7 @@ fn rng_method(
             }
             _ => Err(crate::codes::err(Code::E0533, "choice expects a list")),
         },
-        _ => Err(format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)")),
+        _ => Err(crate::codes::err(Code::E0542, format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)"))),
     }
 }
 
@@ -3323,6 +3306,7 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
         Some(Value::Int(n)) => *n as i32,
         Some(other) => return Err(format!("{}: exit expects an integer code, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
+    crate::testrun::exiting(code);
     // Quem escreve o perfil e o traço é o CLI, depois da `main`; daqui o processo não volta lá.
     report_measurements();
     if let Some(dir) = ON_EXIT.get() {
@@ -8372,8 +8356,10 @@ fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
 // Suporta: describe/it/expect (unit), fuzz (property-based), e2e (CLI/HTTP).
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Expectation interna — armazena o valor sob teste + flag de negação.
+/// Expectation interna — armazena o valor sob teste + flag de negação. O `id` é o do
+/// `test.expect` que a criou, para se saber se chegou a comparar (`testrun::check_expects`).
 struct AyizeExpectation {
+    id: u64,
     value: Value,
     negated: bool,
 }
@@ -8381,6 +8367,9 @@ struct AyizeExpectation {
 fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result<Value, String> {
     let v = &exp.value;
     let neg = exp.negated;
+    if method != "not" {
+        crate::testrun::expect_compared(exp.id);
+    }
 
     macro_rules! assert_eq_like {
         ($cond:expr, $msg:expr) => {{
@@ -8393,7 +8382,7 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
 
     match method {
         "not" => {
-            Ok(obj("Expectation", AyizeExpectation { value: v.clone(), negated: !neg }))
+            Ok(obj("Expectation", AyizeExpectation { id: exp.id, value: v.clone(), negated: !neg }))
         }
         "to_equal" | "to_be" => {
             let expected = args.first().cloned().unwrap_or(Value::Nil);
@@ -8502,31 +8491,21 @@ fn test_describe(args: &[Value]) -> Result<Value, String> {
 }
 
 fn test_it(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
-    use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
-    let (result, ms) = timed(|| {
-        crate::with_leak_check(|| crate::call_test(cb, vec![]).map(|_| ()))
-    });
-    match result {
-        Ok(_) => TestState::record(name, true, None, ms, "unit"),
-        Err(e) => TestState::record(name.clone(), false, Some(e.clone()), ms, "unit"),
-    }
+    crate::testrun::run_case(name, "unit", || (crate::call_test(cb, vec![]).map(|_| ()), None));
     Ok(Value::Nil)
 }
 
 fn test_skip(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.skip")?;
-    TestState::record(format!("⟳ {name}"), true, None, 0, "skip");
+    crate::testrun::TestState::record_unrun(format!("⟳ {name}"), "skip");
     Ok(Value::Nil)
 }
 
 fn test_todo(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.todo")?;
-    TestState::record(format!("○ {name}"), true, None, 0, "todo");
+    crate::testrun::TestState::record_unrun(format!("○ {name}"), "todo");
     Ok(Value::Nil)
 }
 
@@ -8543,7 +8522,7 @@ fn test_after_each(args: &[Value]) -> Result<Value, String> {
 
 fn test_expect(args: &[Value]) -> Result<Value, String> {
     let value = args.first().cloned().unwrap_or(Value::Nil);
-    Ok(obj("Expectation", AyizeExpectation { value, negated: false }))
+    Ok(obj("Expectation", AyizeExpectation { id: crate::testrun::expect_created(), value, negated: false }))
 }
 
 // ── Fuzzing (property-based testing) ─────────────────────────────────────────
@@ -8552,7 +8531,6 @@ fn test_expect(args: &[Value]) -> Result<Value, String> {
 /// Executa a propriedade com inputs aleatórios do gerador.
 /// Ao encontrar uma falha, reporta o input que a causou.
 fn fuzz_run(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
     use ayize_stdlib::testkit::FuzzRng;
 
     let (pos, kw) = extract_kwargs(args);
@@ -8564,41 +8542,34 @@ fn fuzz_run(args: &[Value]) -> Result<Value, String> {
     let seed    = kw.get("seed").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }).or_else(|| pos.get(3).and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None })).unwrap_or(0xdeadbeef);
 
     let mut rng = FuzzRng::new(seed);
-    let start = std::time::Instant::now();
-
-    for i in 0..runs {
-        // Gerar input: chamar o gerador com o rng como seed
-        let rng_seed = rng.next_u64();
-        // Chamar o gerador: se é um Gen object, usa gen_method("generate"); senão eval::call
+    // Gerar um input: chamar o gerador com o rng como seed. Se é um Gen, usa gen_method("generate").
+    let generate = |rng_seed: u64| {
         let seed_val = Value::Int(rng_seed as i64);
-        let generated = match &gen_fn {
-            Value::Object { type_name, data } if type_name.as_str() == "Gen" => {
-                match data.downcast_ref::<AyizeGen>() {
-                    Some(g) => gen_method(g, "generate", &[seed_val])?,
-                    None => return Err(crate::codes::err(Code::E0531, "fuzz: invalid Gen object")),
-                }
-            }
-            _ => crate::eval::call(gen_fn.clone(), vec![seed_val]).map_err(|e| e.into_message())?,
-        };
-
-        // Verificar a propriedade
-        let result = crate::call_test(prop_fn.clone(), vec![generated.clone()]);
-
-        let failed = matches!(&result, Err(_) | Ok(Value::Bool(false)));
-        if failed {
-            let ms = start.elapsed().as_millis() as u64;
-            let input_str = crate::value::display(&generated);
-            let msg = match result { Err(e) => e, _ => "property returned false".into() };
-            TestState::record_fuzz(name.clone(), false,
-                Some(format!("failed on input #{i}: {input_str}\n    {msg}")),
-                ms, i + 1);
-            return Ok(Value::Bool(false));
+        match &gen_fn {
+            Value::Object { type_name, data } if type_name.as_str() == "Gen" => match data.downcast_ref::<AyizeGen>() {
+                Some(g) => gen_method(g, "generate", &[seed_val]),
+                None => Err(crate::codes::err(Code::E0531, "fuzz: invalid Gen object")),
+            },
+            _ => crate::eval::call(gen_fn.clone(), vec![seed_val]).map_err(|e| e.into_message()),
         }
-    }
-
-    let ms = start.elapsed().as_millis() as u64;
-    TestState::record_fuzz(name, true, None, ms, runs);
-    Ok(Value::Bool(true))
+    };
+    let passed = crate::testrun::run_case(name, "fuzz", || {
+        for i in 0..runs {
+            let generated = match generate(rng.next_u64()) {
+                Ok(v) => v,
+                Err(e) => return (Err(format!("the generator failed on input #{i}\n    {e}")), Some(i)),
+            };
+            let msg = match crate::call_test(prop_fn.clone(), vec![generated.clone()]) {
+                Err(e) => e,
+                Ok(Value::Bool(false)) => "property returned false".into(),
+                Ok(_) => continue,
+            };
+            let input = crate::value::display(&generated);
+            return (Err(format!("failed on input #{i}: {input}\n    {msg}")), Some(i + 1));
+        }
+        (Ok(()), Some(runs))
+    });
+    Ok(Value::Bool(passed))
 }
 
 // ── Geradores ─────────────────────────────────────────────────────────────────
@@ -8634,7 +8605,7 @@ fn call_gen(gen: &Value, seed: u64) -> Result<Value, String> {
 }
 
 fn gen_method(g: &AyizeGen, method: &str, args: &[Value]) -> Result<Value, String> {
-    if method != "generate" { return Err(crate::codes::err(Code::E0542, "Gen has no method `{method}` (use via fuzz.run)")); }
+    if method != "generate" { return Err(crate::codes::err(Code::E0542, format!("Gen has no method `{method}` (use via fuzz.run)"))); }
     let seed = match args.first() { Some(Value::Int(n)) => *n as u64, _ => 42 };
     let mut rng = ayize_stdlib::testkit::FuzzRng::new(seed);
     match g.kind {
@@ -8719,6 +8690,7 @@ fn gen_tuple2(args: &[Value]) -> Result<Value, String> {
 // ── E2E ───────────────────────────────────────────────────────────────────────
 
 struct AyizeProcess {
+    started: std::time::Instant,
     child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
 }
 
@@ -8761,7 +8733,7 @@ fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
     proc.args(&args_v).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     for (k, v) in &env { proc.env(k, v); }
     let child = proc.spawn().map_err(|e| crate::codes::err(Code::E0536, format!("e2e.spawn: {e}")))?;
-    let handle = AyizeProcess { child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
+    let handle = AyizeProcess { started: std::time::Instant::now(), child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
     Ok(obj("ProcessHandle", handle))
 }
 
@@ -8780,6 +8752,7 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
                         ("stdout",    Value::Str(Rc::new(String::new()))), // stdout lido fora
                         ("stderr",    Value::Str(Rc::new(String::new()))),
                         ("exit_code", Value::Int(status.code().unwrap_or(-1) as i64)),
+                        ("duration_ms", Value::Int(p.started.elapsed().as_millis() as i64)),
                         ("ok",        Value::Bool(status.success())),
                     ])),
                     Err(e) => Err(crate::codes::err(Code::E0536, format!("wait failed: {e}"))),
@@ -8792,15 +8765,9 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
 }
 
 fn e2e_it(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
-    use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "e2e.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.it: expects a function"))?;
-    let (result, ms) = timed(|| crate::call_test(cb, vec![]));
-    match result {
-        Ok(_) => TestState::record(name, true, None, ms, "e2e"),
-        Err(e) => TestState::record(name, false, Some(e), ms, "e2e"),
-    }
+    crate::testrun::run_case(name, "e2e", || (crate::call_test(cb, vec![]).map(|_| ()), None));
     Ok(Value::Nil)
 }
 
