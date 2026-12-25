@@ -92,7 +92,7 @@ como o `cargo` usa o `Cargo.toml`.
 | `ayize check [ficheiro]` | análise estática (nomes, tipos, retornos) sem correr |
 | `ayize fmt [ficheiro]` | formata o código (`--check` só verifica) |
 | `ayize lint [ficheiro]` | avisos: imports/variáveis não usados, código morto, shadowing |
-| `ayize test [ficheiro]` | corre as funções `fn test_*()` (com `assert`); exit ≠ 0 em falha |
+| `ayize test [ficheiro\|pasta]` | corre os testes de `src/` e `tests/` (sem a `main()`); exit ≠ 0 em falha |
 | `ayize bench [ficheiro]` | corre as funções `fn bench_*()` e mede `ns/iter` |
 | `ayize bench train` | benchmark de treino de referência: tokens/s, MFU, memória e J/token em JSON; presets `tiny`, `small` e `gpt2-124m` ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |
