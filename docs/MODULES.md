@@ -609,7 +609,7 @@ Variáveis de ambiente, argumentos, directoria actual e subprocessos.
 | `os.cwd() -> Result<string>` | directoria de trabalho actual |
 | `os.exec(cmd: string, args?: list[string], timeout?: float) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}`; com `timeout` (segundos) mata o processo e devolve erro se exceder |
 | `os.exit(code?: int) -> nunca` | termina o processo (0 = sucesso) |
-| `os.signal(names...: string) -> chan` | canal que recebe o nome de cada sinal pedido (`"INT"`, `"TERM"`, `"HUP"`; só Unix); enquanto alguém guardar o canal, esses sinais não terminam o processo |
+| `os.signal(names...: string) -> chan` | canal que recebe o nome de cada sinal pedido (`"INT"`, `"TERM"`, `"HUP"`; em Windows, `INT` é o Ctrl-C, `TERM` é o fecho da janela da consola, e `HUP` não existe); enquanto alguém guardar o canal, esses sinais não terminam o processo |
 
 ### `flags`
 Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
@@ -695,7 +695,7 @@ Um contexto atravessa `spawn` e canais a partilhar o estado. O I/O de rede aceit
 `TcpStream.send(bytes, ctx)`, `UdpSocket.recv(max, ctx)`, `http.*` com `opts.ctx` e o
 `http.serve` com `opts.ctx` (paragem limpa). Um contexto que termina pára a espera com `Err` (o
 cancelamento chega em até 50 ms); a ligação continua utilizável.
-`context.with_signal(names...)` dá um contexto que se cancela no primeiro desses sinais (só Unix);
+`context.with_signal(names...)` dá um contexto que se cancela no primeiro desses sinais (em Windows, sem `HUP`);
 depois disso, um segundo sinal termina o processo.
 
 Exemplo: [`examples/stdlib/errors_context.az`](../ayize-lang/examples/stdlib/errors_context.az).

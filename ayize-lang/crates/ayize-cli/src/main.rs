@@ -215,8 +215,20 @@ enum Cmd {
         /// arquitectura; `native` usa as instruções desta, e o binário pode não correr noutra.
         #[arg(long, value_enum, default_value = "base", requires = "native")]
         cpu: CpuArg,
+        /// Gera o executável para outro alvo, em `build/<alvo>/`: `linux-x64`, `linux-arm64`,
+        /// `macos-arm64`, `macos-x64`, `windows-x64` (ver `ayize toolchain`).
+        #[arg(long, value_name = "ALVO", conflicts_with = "all_targets")]
+        target: Option<String>,
+        /// Gera um executável para cada alvo instalado.
+        #[arg(long)]
+        all_targets: bool,
         #[command(flatten)]
         deps: DepFlags,
+    },
+    /// Instala, lista e remove os runtimes que o `ayize build --target` usa.
+    Toolchain {
+        #[command(subcommand)]
+        cmd: ToolchainCmd,
     },
     /// Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`).
     Install {
@@ -348,8 +360,13 @@ fn main() -> ExitCode {
     // Auto-detecção de bundle (deno-compile style): se o binário em execução tem
     // um payload anexado, corre o programa embebido em vez de fazer parse da CLI.
     // Assim `./build/<name>` (e `~/.ayize/bin/<name>`) correm standalone.
-    if let Some(payload) = pkg::payload::detect_self() {
-        return run_embedded(payload);
+    match pkg::payload::detect_self() {
+        Ok(Some(payload)) => return run_embedded(payload),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("error: this executable is damaged: {e}");
+            return ExitCode::FAILURE;
+        }
     }
     // `ayize` sem argumentos entra no REPL — como `python` ou `node`.
     // Assim o utilizador pode experimentar a linguagem sem subcomandos.
@@ -417,11 +434,22 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Cmd::Build { native, ficheiro, output, cpu, deps } => {
-            if native {
+        Cmd::Toolchain { cmd } => cmd_toolchain(cmd),
+        Cmd::Build { native, ficheiro, output, cpu, target, all_targets, deps } => {
+            if native && (target.is_some() || all_targets) {
+                eprintln!(
+                    "ayize build: `--native` only builds for this machine for now; without it, `--target` packs the program for any target"
+                );
+                ExitCode::FAILURE
+            } else if native {
                 with_deps(false, deps, || cmd_build_native(ficheiro, output, cpu.into()))
             } else {
-                cmd_build(deps)
+                let what = match target {
+                    Some(t) => BuildFor::Target(t),
+                    None if all_targets => BuildFor::AllTargets,
+                    None => BuildFor::Host,
+                };
+                cmd_build(what, deps)
             }
         }
         Cmd::Install { path, deps } => cmd_install(path, deps),
@@ -475,22 +503,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Corre um programa embebido (payload anexado ao binário): desempacota-o para uma pasta temporária e
-/// corre a entry, com as dependências no `AYIZE_MODULE_PATH`, como o `ayize run` de um projecto.
+/// Corre um programa embebido (o payload deste executável), a partir da memória: não escreve no disco.
 fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
-    let dir = match payload.unpack(&std::env::temp_dir()) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("error: could not unpack the embedded program: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    ayize_interp::modules::remove_on_exit(&dir);
-    let entry = dir.join(&payload.entry);
-    std::env::set_var(
-        pkg::MODULE_PATH_ENV,
-        pkg::module_path_lines(payload.deps.iter().map(|(name, path)| (name.as_str(), dir.join(path)))),
-    );
+    let files = payload.files.into_iter().map(|f| (f.name, f.data)).collect();
+    let entry = ayize_interp::sources::mount(files, payload.deps.into_iter().collect(), &payload.entry);
     // A lista que o projecto tinha no `ayize build`. Os caminhos relativos contam a partir da pasta do
     // executável: a do projecto pode já não existir, e a actual é de quem o corre.
     let allow = payload
@@ -502,9 +518,7 @@ fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
         .unwrap_or_default();
     let base = std::env::current_exe().ok().and_then(|p| p.parent().map(Into::into)).unwrap_or_default();
     ayize_ffi::policy::set(ayize_ffi::policy::Policy { base, allow, needs: Vec::new(), bundled: true });
-    let code = cmd_run(&entry.to_string_lossy(), false, None, None);
-    let _ = std::fs::remove_dir_all(&dir);
-    code
+    cmd_run(&entry.to_string_lossy(), false, None, None)
 }
 
 /// Os valores do `--cpu`.
@@ -1228,7 +1242,7 @@ fn jit_failed_msg(path: &str, code: i64) -> String {
 }
 
 fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std::path::Path>) -> ExitCode {
-    let src = match std::fs::read_to_string(path) {
+    let src = match ayize_interp::sources::read(std::path::Path::new(path)) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error reading '{path}': {e}");
@@ -1991,40 +2005,150 @@ fn check_features(triple: &str, payload: &pkg::payload::Payload) -> Result<(), S
         .map_err(|e| format!("{e}\n  Ayize.toml allows native libraries: {}", allow.join(", ")))
 }
 
-/// `ayize build` — produz `./build/<name>` (executável self-contained).
-fn cmd_build(flags: DepFlags) -> ExitCode {
-    let root = match pkg::find_project_root() {
-        Some(r) => r,
-        None => {
-            eprintln!("ayize build: not inside a project (no Ayize.toml)");
-            return ExitCode::FAILURE;
-        }
-    };
-    let (name, payload) = match collect_payload(&root, flags) {
-        Ok(x) => x,
+/// Que runtimes o `ayize build` usa.
+enum BuildFor {
+    /// Este `ayize`, para esta máquina.
+    Host,
+    Target(String),
+    AllTargets,
+}
+
+/// Gera um executável: o `runtime` com o programa dentro.
+fn write_bundle(
+    runtime: Vec<u8>,
+    triple: &str,
+    name: &str,
+    payload: &pkg::payload::Payload,
+    dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let bytes = pkg::payload::bundle(runtime, payload, name)?;
+    let out = dir.join(format!("{name}{}", ayize_target::exe_suffix(triple)));
+    pkg::payload::write_executable(&bytes, &out)?;
+    Ok(out)
+}
+
+/// O próprio `ayize`, como runtime para esta máquina.
+fn host_runtime() -> Result<Vec<u8>, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate the ayize runtime: {e}"))?;
+    std::fs::read(&exe).map_err(|e| format!("could not read runtime `{}`: {e}", exe.display()))
+}
+
+/// `ayize build` — produz `./build/<name>`, ou `./build/<alvo>/<name>` com `--target` e `--all-targets`.
+fn cmd_build(target: BuildFor, deps: DepFlags) -> ExitCode {
+    match build(target, deps) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ayize build: {e}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn build(what: BuildFor, deps: DepFlags) -> Result<(), String> {
+    // O nome do alvo primeiro: um erro de escrita não deve esperar pela resolução das dependências.
+    let targets: Vec<&ayize_target::Target> = match &what {
+        BuildFor::Host => Vec::new(),
+        BuildFor::Target(t) => vec![ayize_target::parse(t)?],
+        BuildFor::AllTargets => {
+            let v: Vec<_> = ayize_target::build_targets().filter(|t| pkg::toolchain::installed(t).is_some()).collect();
+            if v.is_empty() {
+                return Err("no targets are installed\n  fix: ayize toolchain add <target>".into());
+            }
+            v
         }
     };
-    if let Err(e) = check_features(ayize_target::host_triple(), &payload) {
-        eprintln!("ayize build: {e}");
-        return ExitCode::FAILURE;
+    let root = pkg::find_project_root().ok_or("not inside a project (no Ayize.toml)")?;
+    let (name, payload) = collect_payload(&root, deps)?;
+    let dir = root.join("build");
+    if let BuildFor::Host = what {
+        let triple = ayize_target::host_triple();
+        check_features(triple, &payload)?;
+        let out = write_bundle(host_runtime()?, triple, &name, &payload, &dir)?;
+        println!("built {name} → {}", out.display());
+        return Ok(());
     }
-    let runtime = match std::env::current_exe() {
-        Ok(p) => p,
+    // Um alvo que falha não impede os outros; no fim diz-se quais falharam.
+    let mut failed = Vec::new();
+    for t in targets {
+        let built = check_features(t.triple, &payload)
+            .and_then(|()| pkg::toolchain::runtime(t))
+            .and_then(|rt| write_bundle(rt, t.triple, &name, &payload, &dir.join(t.name())));
+        match built {
+            Ok(out) => println!("built {name} for {} → {}", t.name(), out.display()),
+            Err(e) => failed.push((t.name(), e)),
+        }
+    }
+    match failed.as_slice() {
+        [] => Ok(()),
+        [(_, e)] if matches!(what, BuildFor::Target(_)) => Err(e.clone()),
+        many => {
+            for (t, e) in many {
+                eprintln!("{t}: {e}");
+            }
+            Err(format!("failed for: {}", many.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", ")))
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ToolchainCmd {
+    /// Instala o runtime de um alvo, da release desta versão ou de um ficheiro.
+    Add {
+        /// O alvo: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, ou o triple.
+        #[arg(required_unless_present = "file")]
+        target: Option<String>,
+        /// Um pacote `.aytc` já descarregado (não usa a rede; a verificação é a mesma).
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
+    /// Mostra os alvos, e a versão dos que estão instalados.
+    List,
+    /// Remove o runtime de um alvo.
+    Remove { target: String },
+}
+
+fn cmd_toolchain(cmd: ToolchainCmd) -> ExitCode {
+    let run = || -> Result<(), String> {
+        match cmd {
+            ToolchainCmd::Add { target, file } => {
+                let target = target.map(|t| ayize_target::parse(&t)).transpose()?;
+                let t = match (file, target) {
+                    (Some(f), t) => pkg::toolchain::add_file(&f, t)?,
+                    (None, Some(t)) => {
+                        pkg::toolchain::add_download(t)?;
+                        t
+                    }
+                    (None, None) => return Err("name a target".into()),
+                };
+                println!("installed {} (ayize {})", t.name(), env!("CARGO_PKG_VERSION"));
+            }
+            ToolchainCmd::List => {
+                for t in ayize_target::build_targets() {
+                    let state = match pkg::toolchain::installed(t) {
+                        None => "not installed".to_string(),
+                        Some(Ok(v)) => format!("installed, ayize {v}"),
+                        Some(Err(e)) => format!("unusable: {e}"),
+                    };
+                    println!("{:<12} {:<28} {state}", t.name(), t.triple);
+                }
+            }
+            ToolchainCmd::Remove { target } => {
+                let t = ayize_target::parse(&target)?;
+                if !pkg::toolchain::remove(t)? {
+                    return Err(format!("{} is not installed", t.name()));
+                }
+                println!("removed {}", t.name());
+            }
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ayize build: cannot locate the ayize runtime: {e}");
-            return ExitCode::FAILURE;
+            eprintln!("ayize toolchain: {e}");
+            ExitCode::FAILURE
         }
-    };
-    let out = root.join("build").join(&name);
-    if let Err(e) = pkg::payload::write_bundle(&runtime, &payload, &out) {
-        eprintln!("ayize build: {e}");
-        return ExitCode::FAILURE;
     }
-    println!("built {} → {}", name, out.display());
-    ExitCode::SUCCESS
 }
 
 /// Compila `src` para um binário nativo em `out`. Sem a feature `jit`, recusa de forma
@@ -2138,13 +2262,6 @@ fn cmd_install(path: Option<String>, flags: DepFlags) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let runtime = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("ayize install: cannot locate the ayize runtime: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
     let bin_dir = match pkg::git::ayize_home() {
         Ok(h) => h.join("bin"),
         Err(e) => {
@@ -2152,13 +2269,20 @@ fn cmd_install(path: Option<String>, flags: DepFlags) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let out = bin_dir.join(&name);
-    if let Err(e) = pkg::payload::write_bundle(&runtime, &payload, &out) {
-        eprintln!("ayize install: {e}");
-        return ExitCode::FAILURE;
+    let triple = ayize_target::host_triple();
+    let installed = check_features(triple, &payload)
+        .and_then(|()| host_runtime())
+        .and_then(|rt| write_bundle(rt, triple, &name, &payload, &bin_dir));
+    match installed {
+        Ok(out) => {
+            println!("installed {} → {}", name, out.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ayize install: {e}");
+            ExitCode::FAILURE
+        }
     }
-    println!("installed {} → {}", name, out.display());
-    ExitCode::SUCCESS
 }
 
 /// `ayize update` — sobe os mínimos do `Ayize.toml` (ver `pkg::upgrades`) e resolve de novo.
