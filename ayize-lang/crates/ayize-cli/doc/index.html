@@ -5494,23 +5494,23 @@ print(df.to_tensor().shape())                // =&gt; [3, 2]</code></pre>
 <pre data-doc="corre"><code>import data
 
 fn main() {
-    let df = data.from_csv("loja,qtd,preco\nA,3,1.5\nB,,2.0\nA,8,0.5\nC,6,4.0\n")
+    let df = data.from_csv("store,qty,price\nA,3,1.5\nB,,2.0\nA,8,0.5\nC,6,4.0\n")
     print(df.describe())
     print(df.corr())
-    print(df["loja"].value_counts())
-    print(df["qtd"].unique().to_list())
+    print(df["store"].value_counts())
+    print(df["qty"].unique().to_list())
     print(df.sample(2, seed: 42).nrows())
 }</code></pre>
 <pre class="out"><code class="text">column  type    count  nulls      mean       std    min    q25  median    q75    max
 string  string    int    int     float     float  float  float   float  float  float
-loja    string      4      0      null      null   null   null    null   null   null
-qtd     int         3      1  5.666667  2.516611    3.0   4.50    6.00    7.0    8.0
-preco   float       4      0  2.000000  1.471960    0.5   1.25    1.75    2.5    4.0
+store   string      4      0      null      null   null   null    null   null   null
+qty     int         3      1  5.666667  2.516611    3.0   4.50    6.00    7.0    8.0
+price   float       4      0  2.000000  1.471960    0.5   1.25    1.75    2.5    4.0
 [3 rows × 11 columns]  nulls: mean 1, std 1, min 1, q25 1, median 1, q75 1, max 1
-column        qtd      preco
+column        qty      price
 string      float      float
-qtd      1.000000  -0.165312
-preco   -0.165312   1.000000
+qty      1.000000  -0.165312
+price   -0.165312   1.000000
 [2 rows × 3 columns]
 value   count
 string    int

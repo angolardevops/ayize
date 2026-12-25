@@ -2799,7 +2799,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="eec329535c7c54ad">
+<section class="page" id="data" data-src="5b774d138f8c3ce1">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -2854,15 +2854,25 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>global skip-null aggregations (sample std/var, ÷N-1)</td></tr>
   <tr><td><code>fill_null(v)</code> · <code>drop_null()</code> · <code>to_tensor(cols?)</code></td><td>fills the nulls of every column (one with nulls of another type is <code>E0531</code>) / drops the rows with nulls / bridge to the numeric world</td></tr>
   <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>data split across several processes (see <a href="#frame-dist">Distributed Frame</a>)</td></tr>
+  <tr><td><code>describe()</code> · <code>corr()</code> · <code>sample(n, seed)</code></td><td>summary per column / correlations / random rows (see <a href="#data-explorar">Getting to know the data</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exports to maps / CSV / JSON / deferred pipeline</td></tr>
 </table>
 <p><strong>Join and grouping keys:</strong> <code>join</code>, <code>group_by</code> and <code>pivot</code> unify numeric keys. <code>1</code> (int) and <code>1.0</code> (integral float) are the SAME key, so two CSVs that infer different types match again. <code>null</code> keys <em>never</em> match in a <code>join</code> (SQL semantics): in <code>inner</code> those rows are left out; in <code>left/right/outer</code> they are kept with <code>null</code> on the opposite side.</p>
 <p><strong><code>to_tensor()</code> is schema-first:</strong> without arguments it selects the columns by their <em>PERSISTED dtype</em> (int/float). The width of the tensor follows the <em>schema</em> fixed at construction and <strong>carried by the operations</strong> (<code>filter</code>/<code>head</code>/<code>shard</code>/<code>select</code>/<code>sort</code>/<code>join</code>/…), never the content. A filter that empties a <code>float</code> column, or a column that is all <code>null</code> but <code>float</code>, is still selected: the tensor is <code>[0, ncols]</code>, never <code>[0, 0]</code>, and a <code>null</code> that is present gives the actionable error <code>E0546</code> (do <code>drop_null()</code>/ <code>fill_null(v)</code> first, or leave the column out) instead of the column disappearing and silently narrowing the tensor.</p>
 <pre data-n="5"></pre>
-<h3 id="data-operadores">Arithmetic, comparisons and masks</h3>
-<p><code>df["qty"]</code> is a <code>Column</code>. Operators apply row by row, between two columns or with a value, on either side.</p>
+<h3 id="data-explorar">Getting to know the data</h3>
 <pre data-n="6"></pre>
 <pre data-n="7"></pre>
+<ul>
+  <li><code>describe()</code> has one row per column. Text and bool columns only have the count and the nulls; <code>std</code> is the sample one, and <code>q25</code> and <code>q75</code> are the quartiles.</li>
+  <li><code>corr()</code> gives the Pearson correlation between the numeric columns, using the rows where both have a value. A constant column has no correlation, and is left null.</li>
+  <li><code>value_counts()</code> gives a <code>value, count</code> table, from the most to the least frequent. It and <code>unique()</code> count null as a value.</li>
+  <li><code>sample(n, seed:)</code> draws <code>n</code> different rows. The <code>seed</code> is mandatory, so that the result can be repeated; asking for more rows than there are is <code>E0534</code>.</li>
+</ul>
+<h3 id="data-operadores">Arithmetic, comparisons and masks</h3>
+<p><code>df["qty"]</code> is a <code>Column</code>. Operators apply row by row, between two columns or with a value, on either side.</p>
+<pre data-n="8"></pre>
+<pre data-n="9"></pre>
 <table>
   <tr><th>Operator</th><th>Gives</th></tr>
   <tr><td><code>+ - *</code> and <code>-c</code></td><td><code>int</code> between two <code>int</code> (with <code>E0521</code> on overflow), otherwise <code>float</code>; text or bool is <code>E0531</code></td></tr>
@@ -2871,15 +2881,16 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>&amp; | !</code></td><td>combine bool columns. Null is "unknown": <code>null &amp; false</code> is <code>false</code>, <code>null | true</code> is <code>true</code>, and the rest stays null</td></tr>
 </table>
 <p>Each comparison goes in parentheses, because <code>&amp;</code> and <code>|</code> bind tighter than <code>&gt;</code>. <code>&amp;&amp;</code> and <code>||</code> are only for a <code>bool</code>, and the error suggests the right operator:</p>
-<pre data-n="8"></pre>
-<pre data-n="9"></pre>
-<h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
-<p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
 <pre data-n="10"></pre>
 <pre data-n="11"></pre>
+<h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
+<p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
+<pre data-n="12"></pre>
+<pre data-n="13"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
+  <tr><td><code>unique()</code> · <code>value_counts() -&gt; Frame</code></td><td>distinct values, in the order they appear / how many times each one appears; null counts</td></tr>
   <tr><td><code>is_null()</code></td><td>one bool per row, never null; <code>!c.is_null()</code> gives the rows with a value</td></tr>
   <tr><td><code>fill_null(v)</code></td><td>fills the nulls with <code>v</code>, of the type of the column; a float in an int column promotes it</td></tr>
   <tr><td><code>cast(dtype[, strict:])</code></td><td>converts to <code>"int"/"float"/"string"/"bool"</code>; a value that does not convert is <code>E0563</code>, with the line and the text; <code>strict: false</code> turns it into null; bool accepts <code>true/false/yes/no/1/0</code></td></tr>
@@ -2895,11 +2906,11 @@ task B:             reads 10                writes 11</code></pre>
   <li><strong>Aggregations skip nulls.</strong> <code>count</code> says how many values went in.</li>
   <li><strong>In <code>group_by</code> null is a group; in <code>join</code> it never matches.</strong></li>
 </ul>
-<pre data-n="12"></pre>
-<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
-<pre data-n="13"></pre>
 <pre data-n="14"></pre>
+<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
 <pre data-n="15"></pre>
+<pre data-n="16"></pre>
+<pre data-n="17"></pre>
 <p><code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 
