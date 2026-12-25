@@ -20,6 +20,7 @@ Usage: ayize <COMMAND>
 Commands:
   new          Cria um novo projecto Ayize. Com --lib, cria uma biblioteca (módulo importável)
   add          Adiciona uma dependência ao projecto
+  remove       Tira uma dependência do `Ayize.toml` e volta a resolver
   run          Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayize.toml
   check        Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr
   fmt          Formata um ficheiro .az (canónico). Com --check, só verifica
@@ -31,6 +32,7 @@ Commands:
   build        Constrói um executável self-contained em `./build/<name>` (ou, com --native, um binário nativo AOT)
   install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
   update       Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra o que mudou e actualiza o `Ayize.lock`
+  clean        Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
   doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
@@ -73,9 +75,9 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 
 Índice:
 
-- **Projecto:** [`new`](#new)
+- **Projecto:** [`new`](#new) · [`clean`](#clean)
 - **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
-- **Dependências:** [`add`](#add) · [`update`](#update) · [`tree`](#tree)
+- **Dependências:** [`add`](#add) · [`remove`](#remove) · [`update`](#update) · [`tree`](#tree)
 - **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`doctor`](#doctor)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
 
@@ -89,10 +91,10 @@ Cria a estrutura de um projecto. Sem `--lib`, gera um **binário** (`src/main.az
 com `fn main`); com `--lib`, gera uma **biblioteca** importável (`src/<nome>.az`).
 
 ```
-Usage: ayize new [OPTIONS] <NOME>
+Usage: ayize new [OPTIONS] <CAMINHO>
 
 Arguments:
-  <NOME>
+  <CAMINHO>  A pasta do projecto (`.` é a actual). O nome é o último segmento do caminho
 
 Options:
       --lib   Cria uma biblioteca (`src/<nome>.az`) em vez de um binário
@@ -110,13 +112,35 @@ version = "0.1.0"
 edition = "2026"
 lib = "src/greet.az"
 
-# Dependências locais: adiciona com `ayize add <nome> --path <dir>`.
+# Dependências: `ayize add <nome> --git <url>` ou `ayize add <nome> --path <dir>`.
 [dependencies]
 ```
 
 Um binário fica com `entry = "src/main.az"` e corre com `ayize run`. Cada
-projecto leva também um `.gitignore` que ignora `ayize_modules/`. Detalhes do
+projecto leva também um `.gitignore` que ignora `build/` e `ayize_modules/`. Detalhes do
 manifesto e do modelo de pacotes em [`PACKAGES.md`](PACKAGES.md).
+
+- `ayize new .` cria o projecto na pasta actual, com o nome dela.
+- A pasta pode já ter ficheiros, e nenhum é alterado. Se existir um `Ayize.toml` ou o ficheiro de entrada, é
+  erro. Se já houver um `.gitignore`, o comando diz que linhas faltam.
+- O nome de uma biblioteca é um identificador, e não o de um módulo da stdlib: é o que se escreve no `import`.
+  O de um programa pode ter também `-`.
+
+```console
+$ ayize new meu-pacote --lib
+ayize new: `meu-pacote` cannot be imported: a library name is an identifier
+  hint: ayize new meu_pacote --lib
+```
+
+### `clean`
+
+Apaga `build/` e `ayize_modules/`, que o `ayize` volta a criar. A cache (`~/.ayize/cache`) é comum a todos os
+projectos e o `vendor/` pode ser a única cópia sem rede: nenhum dos dois é tocado.
+
+```console
+$ ayize clean
+removed build, ayize_modules  (11.2 MB)
+```
 
 ---
 
@@ -315,8 +339,14 @@ código ≠ 0 se um teste falhar ou um ficheiro não carregar. As regras estão 
 Usage: ayize test [OPTIONS] [FICHEIRO|PASTA]
 
 Options:
-      --leaks  Falha um teste que deixe contentores vivos em ciclos (E0584)
+      --leaks        Falha um teste que deixe contentores vivos em ciclos (E0584)
+      --procs <N>    Corre até N tarefas `spawn` ao mesmo tempo
+      --allow-ffi=…  Autoriza uma biblioteca nativa, além das do `Ayize.toml`
+      --allow-empty  Não encontrar nenhum teste deixa de ser um erro
 ```
+
+Cada ficheiro corre num processo só para ele, e cada teste só acaba quando acabam as tarefas que criou
+(ver [TESTING.md](TESTING.md#cada-teste-é-isolado)).
 
 `--leaks` recolhe os ciclos antes e depois de cada teste e falha o que deixou contentores
 inalcançáveis (ver [TESTING.md](TESTING.md#fugas-de-memória-ayize-test---leaks)).
@@ -329,8 +359,8 @@ $ ayize test calc.az
 2 test(s) in 0 ms: 2 passed
 ```
 
-Sem testes, escreve `no tests found`. Num projecto sai com `0`; num ficheiro ou pasta pedidos à mão, com
-`1`, para que um caminho errado na CI não passe por sucesso.
+Sem testes, escreve `no tests found` e sai com `1`, para que um caminho errado ou uma pasta apagada não
+passem por sucesso na CI. Com `--allow-empty`, sai com `0`.
 
 ### `bench`
 
@@ -496,6 +526,36 @@ de `parallel.*` e o `spawn go` nunca param. Corre sempre no interpretador.
 > Modelo de ecossistema completo (manifesto, lockfile, cache git, publicação) em
 > [`PACKAGES.md`](PACKAGES.md). Aqui ficam só a sintaxe e a saída dos comandos.
 
+### `--offline` e `--locked`
+
+São aceites por `run`, `test`, `check`, `lint`, `build`, `install`, `vendor`, `tree` e `bench`, e podem usar-se
+juntas. Numa CI, usa `--locked`: o que se testa é o que está no repositório.
+
+| Flag | Garante | Falha quando |
+|---|---|---|
+| `--offline` | o gestor de pacotes não usa a rede | falta um commit em `vendor/` e na cache |
+| `--locked` | o `Ayize.lock` não muda | não existe, ou não corresponde ao `Ayize.toml` |
+
+```console
+$ ayize run --offline
+ayize: dependency resolution failed: `greet` v1.2.0 is not in the cache, and --offline does not use the network
+  hint: run `ayize vendor` once with network access, and commit vendor/
+
+$ ayize run --locked
+ayize: dependency resolution failed: Ayize.lock is out of date, and --locked does not change it:
+  greet  v1.2.0 → v1.5.0
+  hint: run `ayize run` without --locked, and commit Ayize.lock
+```
+
+- Sem dependências, um projecto sem lock passa no `--locked`: não há nada para fixar.
+- O `--locked` sozinho pode usar a rede, para descarregar os commits que o lock fixa.
+- O `run` e o `bench` com um ficheiro explícito, o `check`, o `lint` e o `build --native` só resolvem as
+  dependências quando recebem uma destas flags. Verificam então as do projecto onde se está.
+- `ayize add --offline` aceita `--path`, ou uma versão que já esteja na cache; sem `--tag` nem `--rev` é erro.
+  `ayize update --offline` é sempre erro: procurar versões novas é o seu trabalho.
+- `add`, `remove` e `update` não aceitam `--locked`: existem para mudar o lock.
+- Nenhuma das duas impede o **programa** de usar a rede.
+
 ### `add`
 
 Adiciona uma dependência ao `Ayize.toml` e resolve o grafo, escrevendo o
@@ -514,6 +574,7 @@ Options:
       --git <GIT>    URL git da dependência
       --tag <TAG>    Tag git (semver), ex.: `v1.2.0`
       --rev <REV>    Commit git exacto (full ou short SHA)
+      --offline      Não usa a rede: a versão pedida tem de já estar na cache
   -h, --help         Print help
 ```
 
@@ -548,6 +609,17 @@ greet  v1.2.0 → v1.5.3
 json2  v0.3.1 (up to date; v0.4.0 exists, not compatible)
 ```
 
+### `remove`
+
+Tira uma dependência do `Ayize.toml`, volta a resolver e actualiza o `Ayize.lock`. O resto do manifesto fica
+igual, com os comentários. Se algum ficheiro de `src/` ou `tests/` ainda a importa, avisa:
+
+```console
+$ ayize remove greet
+removed `greet`
+warning: src/main.az still imports it
+```
+
 ### `vendor`
 
 Copia as dependências git fixadas no `Ayize.lock` para `vendor/<nome>/`, verifica
@@ -556,7 +628,7 @@ o lock presente, a resolução passa a usar as cópias sem chamar o `git`. As
 dependências `path` não são copiadas. Ver [`PACKAGES.md` §3.1](PACKAGES.md).
 
 ```
-Usage: ayize vendor
+Usage: ayize vendor [--offline] [--locked]
 ```
 
 ```console
@@ -577,7 +649,7 @@ Imprime o grafo de dependências resolvidas (indentado), com o SHA fixado de cad
 dependência git, estilo `cargo tree`.
 
 ```
-Usage: ayize tree
+Usage: ayize tree [--offline] [--locked]
 ```
 
 ```console
@@ -659,7 +731,7 @@ ficheiro-objecto LLVM + o linker do sistema (`cc`/`clang`/`gcc`) — um executá
 que corre sem qualquer toolchain Ayize.
 
 ```
-Usage: ayize build --native [FICHEIRO] [-o OUT]
+Usage: ayize build --native [FICHEIRO] [-o OUT] [--cpu base|native]
 ```
 
 ```console
@@ -713,10 +785,18 @@ ayize build --native: native build: this program uses features outside the compi
 
 Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
 
+**Para que CPU.** Por omissão (`--cpu=base`), o binário só usa instruções que todas as máquinas da mesma
+arquitectura têm: `x86-64` e ARMv8-A em Linux, M1 em macOS arm64. Com `--cpu=native` usa as desta máquina:
+código numérico pode ficar mais rápido, mas o binário pode não arrancar numa CPU mais antiga.
+
+```console
+$ ayize build --native fib.az --cpu=native
+```
+
 **Builds reprodutíveis.** O mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta de
 trabalho, o nome em `-o`, a pasta temporária ou a pasta onde o `ayize` está instalado. A garantia
 vale para o mesmo `ayize` (com as suas staticlibs), o mesmo linker C e, em macOS, o mesmo SDK: o
-linker faz parte do resultado.
+linker faz parte do resultado. Com `--cpu=native`, a CPU também.
 
 ```console
 $ ayize build --native fib.az -o a
@@ -788,7 +868,8 @@ Outros consomem a tua biblioteca com `ayize add <nome> <url>@v0.1.0`.
 
 ### `doc`
 
-Gera a referência da API (stdlib + pacote actual) em **markdown** e **HTML**.
+Gera a referência da API (stdlib + pacote actual) em **markdown** e **HTML**, com a
+assinatura de cada função e método: as mesmas que o `ayize check` usa.
 Default de saída: `./doc`.
 
 ```
@@ -806,16 +887,15 @@ generated API reference: doc/reference.md and doc/reference.html
 $ head -8 doc/reference.md
 # Ayize — Standard Library Reference
 
-Auto-generated by `ayize doc`. 52 builtin modules.
+Generated by `ayize doc` (ayize 0.54.0).
 
-| Module | Functions |
-|---|---|
-| `bpe` | 1 |
-| `chat` | 1 |
+## Global functions
+
+```ayize
+Err<E>(error?: E) -> Result<dyn, E>
 ```
 
-A referência é sempre actual (é lida do catálogo de módulos em tempo de
-execução). Ver também [`MODULES.md`](MODULES.md), o catálogo curado com
+A referência é sempre a da versão instalada. Ver também [`MODULES.md`](MODULES.md), o catálogo curado com
 assinaturas e exemplos.
 
 ### `serve`
