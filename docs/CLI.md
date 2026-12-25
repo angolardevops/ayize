@@ -30,7 +30,7 @@ Commands:
   debug        Depurador nativo: `ayize debug --dap` fala DAP no stdio (lançado pelo editor)
   build        Constrói um executável self-contained em `./build/<name>` (ou, com --native, um binário nativo AOT)
   install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
-  update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
+  update       Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra o que mudou e actualiza o `Ayize.lock`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
   doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
@@ -523,6 +523,9 @@ $ ayize add greet file:///tmp/ayize-pkg-demo/greet@v0.1.0
 added 'greet'  (git = "file:///tmp/ayize-pkg-demo/greet", tag = "v0.1.0")  →  import greet
 ```
 
+Uma versão que não existe ou um conflito deixam o `Ayize.toml` e o lock como estavam, e as outras
+dependências não mudam de versão. Um `--git` sem `--tag` nem `--rev` escreve a versão estável mais alta.
+
 As formas equivalentes:
 
 ```console
@@ -532,8 +535,9 @@ $ ayize add utils --path ../utils
 
 ### `update`
 
-Re-resolve as dependências **ignorando** o lock — apanha as tags compatíveis
-mais altas — e reescreve o `Ayize.lock`.
+Sobe a versão mínima de cada dependência directa com `tag`, no `Ayize.toml`, para a versão compatível
+mais alta, e actualiza o `Ayize.lock`. As dependências com `rev` ou `path` não mudam. As regras de
+compatibilidade estão no [`PACKAGES.md` §2.1](PACKAGES.md#21-que-versão-se-usa).
 
 ```
 Usage: ayize update
@@ -541,7 +545,8 @@ Usage: ayize update
 
 ```console
 $ ayize update
-updated 1 dependency(ies); wrote Ayize.lock
+greet  v1.2.0 → v1.5.3
+json2  v0.3.1 (up to date; v0.4.0 exists, not compatible)
 ```
 
 ### `vendor`
@@ -686,7 +691,8 @@ A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT 
 
 **Limitação (subset compilável):** compila uma parte da linguagem: números, strings, `bytes`, listas, mapas,
 conjuntos, structs, closures, `Result`/`?` e grande parte da stdlib, incluindo o `ffi`. Ficam de fora, por
-exemplo, tarefas e canais, `assert` e `print` com vários argumentos. O `main` pode devolver um número, um
+exemplo, tarefas e canais, `assert`, `print` com vários argumentos, os números de tamanho fixo (`u8`,
+`i32`, `f32`, …) e os operadores de bits. O `main` pode devolver um número, um
 `bool`, um `Result` (um `Err` sai com `E0524` e código 1) ou nada. Um programa fora do subset dá um **erro
 claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback silencioso):
 

@@ -1,0 +1,4 @@
+fn main() {
+    var total: int = 0
+    print(total)
+}

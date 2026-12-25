@@ -62,7 +62,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         // Erro de léxico: caractere não reconhecido
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-        DriverError::Lex(format!("{ctx}\nLexError: caractere inesperado {:?}", e.text))
+        DriverError::Lex(format!("{ctx}\nLexError: {}", e.message()))
     })?;
     let prog = Parser::new(toks.clone())
         .parse_script()
@@ -99,11 +99,14 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     // Lints estilo `go vet` (W0002, W0004–W0012): avisos ADVISORY — não bloqueiam
     // `run`, surgem em `check`/`lint`. Computados sobre a AST (sem inferência de tipos).
     diags.extend(ayize_sema::run_lints(&prog));
+    // O bloco `train` (AEP-0053): chaves, literais e, com o modelo conhecido, os dados. E o W0030.
+    diags.extend(ayize_sema::check_train(&prog));
     // W0013 (alias de import redundante) precisa dos tokens, não dá só com a AST.
     diags.extend(ayize_sema::run_source_lints(src));
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
     diags.extend(ayize_sema::check_contracts(&prog));
     diags.extend(ayize_sema::check_generics(&prog));
+    diags.extend(ayize_sema::check_type_names(&prog));
     // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
     // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
@@ -338,6 +341,23 @@ mod tests {
         .unwrap();
         let err = run_file_display(dir.join("bad.az").to_str().unwrap()).unwrap_err();
         assert!(err.contains("E0426"), "veio: {err}");
+    }
+
+    #[test]
+    fn modulos_removidos_dizem_a_alternativa() {
+        let dir = std::env::temp_dir().join(format!("ayize_removidos_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("main.az");
+        for m in ["serve", "deploy"] {
+            std::fs::write(&main, format!("import {m}\nfn main() {{ return 0 }}\n")).unwrap();
+            let err = run_file_display(main.to_str().unwrap()).unwrap_err();
+            assert!(err.contains("E0426") && err.contains("was removed") && err.contains("http.serve"), "veio: {err}");
+        }
+        // um `serve.az` do utilizador é um módulo como outro qualquer.
+        std::fs::write(dir.join("serve.az"), "fn porta() { return 42 }\n").unwrap();
+        std::fs::write(&main, "import serve\nfn main() { return serve.porta() }\n").unwrap();
+        assert_eq!(run_file_display(main.to_str().unwrap()).unwrap(), "Int(42)");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

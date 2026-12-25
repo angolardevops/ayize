@@ -2,6 +2,7 @@
 //!
 //! Quem percorre o programa é o `vm`. PORQUÊ separado: o runtime nativo usa estas mesmas funções.
 
+use crate::num;
 use crate::codes::Code;
 use crate::env::{lookup, Env};
 use crate::task_ctx;
@@ -298,6 +299,11 @@ pub(crate) fn int_or(v: Value, role: u16) -> EvalResult<i64> {
 #[inline(never)]
 fn not_int(v: &Value, role: u16) -> Control {
     let (code, text) = INT_ROLES[usize::from(role)];
+    if num::index(v).is_some() {
+        // `u8`, `u32`…: é um inteiro, mas não um `int`.
+        let what = if role == SLICE_BOUNDS { "slice" } else { "range" };
+        return rt(code, format!("the bounds of a {what} are int, got {}: convert it with `int(x)`", type_name(v)));
+    }
     let got = if role == RANGE_BOUNDS { "" } else { type_name(v) };
     rt(code, format!("{text}{got}"))
 }
@@ -335,6 +341,8 @@ pub(crate) fn map_key(k: &Value) -> EvalResult<String> {
 /// `b[i]`.
 #[inline(never)]
 pub(crate) fn index_value(b: &Value, i: &Value) -> EvalResult<Value> {
+    let wide = if matches!(b, Value::Map(_)) { None } else { num::index(i) };
+    let i = wide.as_ref().unwrap_or(i);
     match (b, i) {
         (Value::List(xs), Value::Int(idx)) => {
             let len = xs.borrow().len();
@@ -530,6 +538,7 @@ pub(crate) fn set_field(obj: &Value, field: &str, v: Value, env: &Env) -> EvalRe
 /// `b[i] = v`.
 #[inline(never)]
 pub(crate) fn set_index(b: Value, i: Value, v: Value) -> EvalResult<()> {
+    let i = num::index(&i).unwrap_or(i);
     let track = match &b {
         Value::List(r) => crate::gc::tracks_in(r, &v),
         Value::Map(r) => crate::gc::tracks_in(r, &v),
@@ -602,6 +611,8 @@ pub(crate) fn write_place(obj: &Value, field: &str, setter: Option<Value>, new: 
 /// A leitura de `b[i] op= …`: o valor actual e, numa lista, a posição já normalizada.
 #[inline(never)]
 pub(crate) fn read_slot(b: &Value, i: &Value) -> EvalResult<(Value, usize)> {
+    let wide = num::index(i);
+    let i = wide.as_ref().unwrap_or(i);
     match (b, i) {
         (Value::List(xs), Value::Int(idx)) => {
             let xs = xs.borrow();
@@ -621,6 +632,8 @@ pub(crate) fn read_slot(b: &Value, i: &Value) -> EvalResult<(Value, usize)> {
 /// A escrita que completa um [`read_slot`].
 #[inline(never)]
 pub(crate) fn write_slot(b: &Value, i: &Value, pos: usize, new: Value) -> EvalResult<()> {
+    let wide = num::index(i);
+    let i = wide.as_ref().unwrap_or(i);
     let track = match (b, i) {
         (Value::List(xs), Value::Int(idx)) => {
             let track = crate::gc::tracks_in(xs, &new);
@@ -819,7 +832,7 @@ fn missing_member(mname: &str, name: &str) -> Control {
 /// `struct P` + `impl P` homónimo do chamador não pode sequestrar um `lib.P`. Tipos
 /// sem registo (models, proxies antigos) mantêm o lookup no env do chamador.
 #[inline(never)]
-fn find_method(tn: &str, name: &str, env: &Env) -> Option<Value> {
+pub(crate) fn find_method(tn: &str, name: &str, env: &Env) -> Option<Value> {
     match crate::typing::type_info(tn) {
         Some(info) => lookup(&info.env, &format!("{}#{name}", info.bare)),
         None => lookup(env, &format!("{tn}#{name}")),
@@ -853,6 +866,18 @@ fn property_setter(tn: &str, field: &str, env: &Env) -> EvalResult<Value> {
     })
 }
 
+/// O nome qualificado do tipo `name`, visto de `env`.
+pub(crate) fn struct_name(name: &str, env: &Env) -> Rc<String> {
+    match lookup(env, name) {
+        Some(Value::Struct { type_name, .. })
+            if crate::typing::type_info(&type_name).is_some_and(|i| i.bare == name) =>
+        {
+            type_name
+        }
+        _ => Rc::new(name.to_string()),
+    }
+}
+
 /// O [`eval_struct_lit`] com os campos já avaliados. `written` são os nomes pela ordem da fonte.
 pub(crate) fn make_struct<'a>(
     name: &str,
@@ -861,14 +886,7 @@ pub(crate) fn make_struct<'a>(
     env: &Env,
 ) -> EvalResult<Value> {
     // O nome do tipo resolve-se pelo proxy ligado no env do módulo (`P` → `lib.P`).
-    let qual: Rc<String> = match lookup(env, name) {
-        Some(Value::Struct { type_name, .. })
-            if crate::typing::type_info(&type_name).is_some_and(|i| i.bare == name) =>
-        {
-            type_name
-        }
-        _ => Rc::new(name.to_string()),
-    };
+    let qual = struct_name(name, env);
     if let Some(info) = crate::typing::type_info(&qual) {
         for fname in written {
             if !info.fields.iter().any(|(f, _)| f == fname) {
@@ -924,17 +942,17 @@ fn check_field_assign(tn: &str, field: &str, v: &Value) -> EvalResult<()> {
 
 // ── Expressões AI-nativas ──
 
-/// `train`/`finetune`. O bloco de config é um envelope de args NOMEADOS: vem em `KwArgs` (não `Map`), para que
+/// `train`. O bloco de config é um envelope de args NOMEADOS: vem em `KwArgs` (não `Map`), para que
 /// a ponte (`extract_kwargs`) o reconheça como tal.
 #[inline(never)]
-pub(crate) fn ai_train(recv: &Value, config: Value, method: &str) -> EvalResult<Value> {
+pub(crate) fn ai_train(recv: &Value, config: Value) -> EvalResult<Value> {
     match recv {
         Value::Object { type_name: tn, data } => {
-            crate::modules::call_method(tn, method, data, &[config])
-                .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `{method}`")))?
+            crate::modules::call_method(tn, "train", data, &[config])
+                .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `train`")))?
                 .map_err(native_err)
         }
-        other => Err(rt(Code::E0543, format!("cannot `{method}` on {}", type_name(other)))),
+        other => Err(rt(Code::E0543, format!("cannot `train` on {}", type_name(other)))),
     }
 }
 
@@ -1023,6 +1041,9 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
             _ => None,
         };
     }
+    if let Some(r) = num::method(recv, name, args) {
+        return Some(r);
+    }
     if let Err(m) = crate::arity::check(recv, name, args) {
         return Some(Err(native_err(m)));
     }
@@ -1103,6 +1124,7 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
         (Value::Float(x), Value::Int(y)) => x.partial_cmp(&(*y as f64)),
         (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
         (Value::Bytes(x), Value::Bytes(y)) => Some(x[..].cmp(&y[..])),
+        (Value::Num(..), _) | (_, Value::Num(..)) => num::cmp(a, b),
         _ => None,
     }
 }
@@ -1110,11 +1132,11 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
 /// Ordem TOTAL para `sort`/`sort_by`/`sort_desc`: `NaN` vai SEMPRE para o fim (em
 /// ambos os sentidos, como o `na_position="last"` do pandas). Antes, um `NaN` dava
 /// `Equal` contra tudo — uma relação não-transitiva que deixava a lista meio-ordenada
-/// conforme a posição do `NaN` (auditoria 2026-12). Pares não comparáveis (tipos
-/// mistos em `sort_by`) continuam `Equal` (o sort é estável: mantêm a ordem).
+/// conforme a posição do `NaN` (auditoria 2026-12). Pares não comparáveis dariam `Equal`
+/// e deixariam a lista por ordenar em silêncio: quem chama recusa-os antes, com [`sortable`].
 fn sort_cmp(a: &Value, b: &Value, desc: bool) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    let is_nan = |v: &Value| matches!(v, Value::Float(f) if f.is_nan());
+    let is_nan = |v: &Value| num::as_f64(v).is_some_and(f64::is_nan);
     match (is_nan(a), is_nan(b)) {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
@@ -1126,12 +1148,23 @@ fn sort_cmp(a: &Value, b: &Value, desc: bool) -> std::cmp::Ordering {
     }
 }
 
+/// `true` se [`cmp_values`] ordena todos estes valores entre si: só números, só strings ou só
+/// bytes. É a condição de `sort` e `sort_desc` (nos elementos) e de `sort_by` (nas chaves).
+fn sortable<'a>(vals: impl Iterator<Item = &'a Value> + Clone) -> bool {
+    vals.clone().all(|v| matches!(v, Value::Int(_) | Value::Float(_) | Value::Num(..)))
+        || vals.clone().all(|v| matches!(v, Value::Str(_)))
+        || vals.clone().all(|v| matches!(v, Value::Bytes(_)))
+}
+
 /// Métodos built-in de lista: `push`/`pop`/`contains`/`get`/`sort`/`reverse`/… (E0542 se
 /// desconhecido).
 /// Agregação numérica de uma lista (`min`/`max`/`mean`). Lista vazia → `nil`.
 /// `min`/`max` preservam `int` se a lista for toda de inteiros; `mean` é sempre float.
 fn list_aggregate(xs: &Rc<RefCell<Vec<Value>>>, op: &str) -> EvalResult<Value> {
     let b = xs.borrow();
+    if let Some(Value::Num(k, _)) = b.first() {
+        return num::aggregate(&b, *k, op);
+    }
     let mut all_int = true;
     let mut ints: Vec<i64> = Vec::new();
     let mut nums: Vec<f64> = Vec::with_capacity(b.len());
@@ -1216,7 +1249,8 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         // Regra única: `.get` = suave (nil); `[]` = estrito (erro). Negativos contam
         // do fim em AMBOS (`.get(-1)` = último, igual a `xs[-1]`). `get(i, d)`: `d` em vez de nil.
         "get" => {
-            let i = match args.first() {
+            let wide = args.first().and_then(num::index);
+            let i = match wide.as_ref().or(args.first()) {
                 Some(Value::Int(n)) => *n,
                 _ => return Err(rt(Code::E0546, "`get` expects an integer index")),
             };
@@ -1229,16 +1263,14 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             items.reverse();
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
-        // `sort()` → nova lista ordenada (lista toda de números, de strings ou de bytes).
-        "sort" => {
+        // `sort()` → nova lista ordenada (lista toda de números, de strings ou de bytes);
+        // `sort_desc()` → o mesmo, por ordem decrescente.
+        "sort" | "sort_desc" => {
             let mut items: Vec<Value> = xs.borrow().clone();
-            let all_num = items.iter().all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
-            let all_str = items.iter().all(|v| matches!(v, Value::Str(_)));
-            let all_bytes = items.iter().all(|v| matches!(v, Value::Bytes(_)));
-            if !all_num && !all_str && !all_bytes {
-                return Err(rt(Code::E0546, "`sort` needs a list of all-numbers, all-strings or all-bytes"));
+            if !sortable(items.iter()) {
+                return Err(rt(Code::E0546, format!("`{name}` needs a list of all-numbers, all-strings or all-bytes")));
             }
-            items.sort_by(|a, b| sort_cmp(a, b, false));
+            items.sort_by(|a, b| sort_cmp(a, b, name == "sort_desc"));
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
         // `index_of(v)` → índice da 1ª ocorrência, ou -1 se não existir.
@@ -1251,6 +1283,9 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         // VERIFICADA: um wraparound silencioso de i64 seria a mesma classe de bug que
         // o E0521 do `int_binop` existe para matar.
         "sum" => {
+            if let Some(Value::Num(k, _)) = xs.borrow().first() {
+                return num::aggregate(&xs.borrow(), *k, name);
+            }
             let mut int_acc = 0i64;
             let mut float_acc = 0f64;
             let mut is_float = false;
@@ -1388,7 +1423,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             Ok(Value::Int(xs.borrow().iter().filter(|x| *x == v).count() as i64))
         }
         "is_empty" => Ok(Value::Bool(xs.borrow().is_empty())),
-        // `sort_by(f)` → ordena pela chave `f(x)`; `sort_desc()` → ordem decrescente.
+        // `sort_by(f)` → ordena pela chave `f(x)`; as chaves têm de se comparar entre si.
         "sort_by" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`sort_by` needs a key function"))?;
             let mut keyed: Vec<(Value, Value)> = Vec::new();
@@ -1397,13 +1432,11 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 let k = call(f.clone(), vec![x.clone()])?;
                 keyed.push((k, x));
             }
+            if !sortable(keyed.iter().map(|(k, _)| k)) {
+                return Err(rt(Code::E0546, "`sort_by` needs a key function that returns all-numbers, all-strings or all-bytes"));
+            }
             keyed.sort_by(|a, b| sort_cmp(&a.0, &b.0, false));
             Ok(Value::List(Rc::new(RefCell::new(keyed.into_iter().map(|(_, x)| x).collect()))))
-        }
-        "sort_desc" => {
-            let mut items: Vec<Value> = xs.borrow().clone();
-            items.sort_by(|a, b| sort_cmp(a, b, true));
-            Ok(Value::List(Rc::new(RefCell::new(items))))
         }
         // `unique()` → remove duplicados preservando a ordem.
         "unique" => {
@@ -1800,6 +1833,7 @@ pub(crate) fn too_deep() -> Control {
 /// Chama uma closure ou função nativa.
 pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     let _guard = enter_call()?;
+    let f = num::callable(&f).cloned().unwrap_or(f);
     match f {
         Value::Closure(c) => {
             let who = if c.name.is_empty() { "<lambda>" } else { &*c.name };
@@ -1968,6 +2002,7 @@ pub(crate) fn pattern_match(pat: &Pattern, v: &Value) -> Option<Vec<(Name, Value
         Pattern::Binding(name) => Some(vec![(*name, v.clone())]),
         Pattern::Int(n) => match v {
             Value::Int(m) if m == n => Some(Vec::new()),
+            Value::Num(..) if num::as_int(v) == Some((*n).into()) => Some(Vec::new()),
             _ => None,
         },
         Pattern::Bool(b) => match v {
@@ -2101,6 +2136,8 @@ pub(crate) fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
             .map(Value::Int)
             .ok_or_else(|| rt(Code::E0521, format!("integer overflow: -({n})"))),
         (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
+        (UnOp::Neg, Value::Num(k, bits)) => num::neg(*k, *bits),
+        (UnOp::BitNot, v) => num::not(v),
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         // `-t` num tensor/Var: elemento-a-elemento (Var: scale(-1), diferenciável).
         // Antes passava no typeck e caía aqui em E0511 — seam accept-but-crash.
@@ -2132,6 +2169,7 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         // Coerção numérica Int↔Float (em vez de devolver `Nil` em silêncio).
         (Int(a), Float(b)) => float_binop(op, *a as f64, *b),
         (Float(a), Int(b)) => float_binop(op, *a, *b as f64),
+        (Num(..), Int(_) | Float(_) | Num(..)) | (Int(_) | Float(_), Num(..)) => num::binop(op, &l, &r),
         (Bool(a), Bool(b)) => bool_binop(op, *a, *b),
         (Str(a), Str(b)) => str_binop(op, a, b),
         (Bytes(a), Bytes(b)) if matches!(op, BinOp::Add | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) => {
@@ -2217,6 +2255,7 @@ fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
         Gt => Bool(a > b),
         Le => Bool(a <= b),
         Ge => Bool(a >= b),
+        BitAnd | BitOr | BitXor | Shl | Shr => return num::int_bitwise(op, a, b),
         _ => {
             return Err(rt(Code::E0510,
                 format!("invalid operation `{}` between integers", op_sym(op)),
@@ -2282,7 +2321,7 @@ fn str_binop(op: &BinOp, a: &str, b: &str) -> EvalResult<Value> {
 }
 
 /// Símbolo textual de um operador binário (para mensagens de erro legíveis).
-fn op_sym(op: &BinOp) -> &'static str {
+pub(crate) fn op_sym(op: &BinOp) -> &'static str {
     use BinOp::*;
     match op {
         Add => "+",
@@ -2302,5 +2341,10 @@ fn op_sym(op: &BinOp) -> &'static str {
         Or => "||",
         Pipe => "|>",
         In => "in",
+        BitAnd => "&",
+        BitOr => "|",
+        BitXor => "^",
+        Shl => "<<",
+        Shr => ">>",
     }
 }

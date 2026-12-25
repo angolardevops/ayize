@@ -1,0 +1,28 @@
+// O que o `check` recusa nos números de tamanho fixo (AEP-0043, F2).
+struct P { x: u8 }
+
+fn f(a: u8) -> i16 { return 40000 }
+
+fn main() {
+    let a: u8 = 256
+    let b: i8 = -129
+    let c: f32 = 5
+    let d: int = 9223372036854775808
+    let n = 5
+    f(n)
+    print(u8(1) + u16(1))
+    print(u8(1) + n)
+    print(f32(1.5) * 2.5e0 + n)
+    print(-u8(1))
+    print(1.5 & 2)
+    print(u8(300))
+    print(u8("5"))
+    print(u8.foo(1))
+    let xs: list<u16> = [1, 70000]
+    let p = P { x: 1000 }
+    let q = P { x: 1 }
+    q.x = -1
+    q.x += n
+    for i in 0..u8(3) { print(i) }
+    print(a, b, c, d, xs, p)
+}

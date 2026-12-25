@@ -1,0 +1,75 @@
+// Os erros do `train` que só a execução vê: o `check` não conhece o tipo ou o valor.
+// Cada um deixa o modelo como estava.
+import gpt
+import llama
+import task
+
+fn tenta(m, cfg) {
+    match task.guard(fn() => m.train(data: cfg["data"], steps: 2, from: cfg["from"])) {
+        Ok(_) => print("treinou"),
+        Err(e) => print(str(e).split("\n")[0]),
+    }
+}
+
+fn falha(f) {
+    match task.guard(f) {
+        Ok(_) => print("não falhou"),
+        Err(e) => print(str(e).split("\n")[0]),
+    }
+}
+
+fn main() {
+    let ids = [1, 2, 3, 4]
+    let g = gpt.new(8, 8, 8, 16, 2, 7)
+    let l = llama.new(8, 8, 8, 16, 2, 1, 1, 7)
+    let clf = gpt.classifier(8, 8, 8, 16, 2, 2, 7)
+    g.lora(2)
+    train g { data: ids, steps: 3 }
+    let antes = g.features(ids)
+
+    // `from:`
+    tenta(g, { "data": ids, "from": gpt.new(8, 8, 4, 16, 2, 7) })
+    tenta(g, { "data": ids, "from": l })
+    tenta(g, { "data": ids, "from": "base.safetensors" })
+    tenta(g, { "data": ids, "from": gpt.load("nao-existe", 8, 8, 8, 16, 2, 1) })
+
+    // `method:`
+    let (outra, completo, llama_lora) = (gpt.lora(rank: 4), gpt.full(), gpt.lora(rank: 2))
+    falha(fn() => train g { method: outra, data: ids, steps: 2 })
+    falha(fn() => train g { method: completo, data: ids, steps: 2 })
+    falha(fn() => l.train(method: llama_lora, data: ids, steps: 2))
+    falha(fn() => train g { method: "lora", data: ids, steps: 2 })
+    falha(fn() => g.lora(4))
+    falha(fn() => gpt.lora(rank: 2, dropout: 1.0))
+    falha(fn() => gpt.lora(rank: 2, alpha: 0))
+    falha(fn() => gpt.lora(rank: 0))
+
+    // `data:` e `val:`
+    let (rotulos, pares, mistura) = ([([1], 0)], [([1], [2])], [([1], [2]), ([1], 0)])
+    let (texto, vazio, floats, longo) = ("abc", [], [1.5, 2.0], [([1, 2, 3, 4, 5], [1, 2, 3, 4, 5])])
+    falha(fn() => train g { data: rotulos, steps: 2 })
+    falha(fn() => train l { data: rotulos, steps: 2 })
+    falha(fn() => train clf { data: pares, steps: 2 })
+    falha(fn() => train clf { data: ids, steps: 2 })
+    falha(fn() => train g { data: mistura, steps: 2 })
+    falha(fn() => train g { data: texto, steps: 2 })
+    falha(fn() => train g { data: vazio, steps: 2 })
+    falha(fn() => train g { data: floats, steps: 2 })
+    falha(fn() => train g { data: longo, steps: 2 })
+    falha(fn() => train g { data: ids, val: pares, steps: 2 })
+    falha(fn() => train g { data: ids, val: [1, 99], steps: 2 })
+    falha(fn() => train g { data: ids, val: [1, -2], steps: 2 })
+
+    // chaves e números que o `check` não vê num método ou numa variável
+    let (zero, negativo) = (0, -1)
+    falha(fn() => g.train(data: ids, epohcs: 2))
+    falha(fn() => g.train(data: ids))
+    falha(fn() => g.train(data: ids, epochs: 1, steps: 1))
+    falha(fn() => g.train(ids, data: ids, steps: 1))
+    falha(fn() => train g { data: ids, epochs: zero })
+    falha(fn() => train g { data: ids, steps: 1, seed: negativo })
+    falha(fn() => train g { data: ids, steps: 1, lr: negativo })
+
+    // nada disto treinou
+    print(g.features(ids) == antes)
+}

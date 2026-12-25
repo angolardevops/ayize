@@ -137,6 +137,10 @@ impl CallArg {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Int(i64),
+    /// Um literal inteiro acima do maior `int`: só cabe num `u64`, e por isso é um.
+    Big(u64),
+    /// Um literal como foi escrito, e o valor dele. Só existe para o formatter.
+    Spelled(String, Box<Expr>),
     Float(f64),
     Str(String),
     /// `b"..."`: um literal de `bytes`, já com os escapes resolvidos.
@@ -241,33 +245,23 @@ pub enum Expr {
     //
     // Estas expressões tornam IA um conceito de 1ª classe da linguagem, ao invés de
     // simples chamadas de método de biblioteca. Assim como SQL tem SELECT/INSERT/UPDATE
-    // como construtos da linguagem, Ayize tem train/infer/finetune/embed.
+    // como construtos da linguagem, Ayize tem train/infer/embed.
 
-    /// `train <model> { field: expr, ... }` — treina um modelo a partir do zero.
-    /// O bloco `{ ... }` é uma configuração de treino (data, epochs, lr, …).
-    /// Devolve um `TrainResult` com `.accuracy`, `.loss`, `.epochs`.
+    /// `train <model> { chave: expr, ... }` — treina um modelo a partir dos pesos que ele tem, ou
+    /// dos de `from:` (AEP-0053). As chaves e as suas regras estão em [`crate::train`]. Devolve um
+    /// `TrainResult`.
     ///
-    /// Exemplo:
     /// ```ayize
-    /// let result = train clf { data: ds, epochs: 400, lr: 0.02 }
-    /// print(result.accuracy)
+    /// let r = train m { from: base, method: gpt.lora(rank: 8), data: pares, epochs: 3, lr: 2e-4 }
+    /// print(r.final_loss)
     /// ```
     Train {
         model: Box<Expr>,
-        config: Vec<(String, Expr)>,
-    },
-
-    /// `finetune <model> { field: expr, ... }` — ajusta um modelo pré-treinado.
-    /// Semânticamente distinto de `train`: pressupõe pesos pré-existentes e usa
-    /// métodos de adaptação (LoRA, instruction-tuning, etc.).
-    ///
-    /// Exemplo:
-    /// ```ayize
-    /// let result = finetune model { data: ds, method: lora(rank: 8), epochs: 3, lr: 2e-4 }
-    /// ```
-    Finetune {
-        model: Box<Expr>,
-        config: Vec<(String, Expr)>,
+        config: Vec<(TrainKey, Expr)>,
+        /// Span (bytes) da palavra `train` ou `finetune` (`0..0` = sintético).
+        word: Span,
+        /// Escrito `finetune`, a grafia antiga: o mesmo treino, com o aviso W0030.
+        old_word: bool,
     },
 
     /// `infer <model> on <input>` — corre inferência sobre um input.
@@ -327,6 +321,11 @@ pub enum BinOp {
     /// `a in b` — pertença (membership). NÃO é desugarado no parser (era `b.contains(a)`):
     /// é um nó próprio, impresso como `in` pelo formatter e reproduzido no lowering.
     In,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 /// Operadores unários (prefixos).
@@ -334,6 +333,15 @@ pub enum BinOp {
 pub enum UnOp {
     Neg,
     Not,
+    /// `~x`: troca todos os bits.
+    BitNot,
+}
+
+/// Uma chave do bloco `train`, com o span (bytes) para os diagnósticos apontarem a ela.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrainKey {
+    pub name: String,
+    pub span: Span,
 }
 
 /// Um statement — uma instrução executável.
@@ -502,6 +510,10 @@ pub enum Type {
     List(Box<Type>),
     Set(Box<Type>),
     Optional(Box<Type>),
+    /// `(A, B)`; vazio é `()`, o tipo de quem não devolve valor.
+    Tuple(Vec<Type>),
+    /// `fn(A, B) -> R`; `None` é o mesmo que `-> ()`.
+    Func(Vec<Type>, Option<Box<Type>>),
     Dyn,
 }
 

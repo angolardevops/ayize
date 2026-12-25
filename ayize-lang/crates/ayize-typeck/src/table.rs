@@ -169,8 +169,8 @@ fn lets(
 ) {
     for s in b {
         match &s.node {
-            Stmt::Let { name, value, .. } => {
-                let t = sure(value, &env, rets).filter(|_| !assigned(acc, name));
+            Stmt::Let { name, value, ty, .. } => {
+                let t = sure(value, &env, rets).filter(|_| !assigned(acc, name) && !adapts(ty));
                 if let Some(t) = &t {
                     if s.span.end > s.span.start {
                         out.insert((s.span.start, s.span.end), t.clone());
@@ -239,8 +239,8 @@ fn returns(
             Stmt::Return(Some(e)) => out.push(sure(e, &env, rets)),
             // `return` sem valor devolve `nil`: nunca é um primitivo.
             Stmt::Return(None) => out.push(None),
-            Stmt::Let { name, value, .. } => {
-                let t = sure(value, &env, rets).filter(|_| !assigned(acc, name));
+            Stmt::Let { name, value, ty, .. } => {
+                let t = sure(value, &env, rets).filter(|_| !assigned(acc, name) && !adapts(ty));
                 env.insert(name.to_string(), t);
             }
             Stmt::LetTuple { names, .. } => shadow(&mut env, names.iter().map(|n| n.to_string())),
@@ -287,6 +287,11 @@ fn returns(
             _ => {}
         }
     }
+}
+
+/// `let x: u8 = 5`: o literal não fica `int`.
+fn adapts(ty: &Option<Type>) -> bool {
+    ty.as_ref().is_some_and(ayize_parser::num::in_type)
 }
 
 /// O tipo **certo** de uma expressão, ou `None`.
