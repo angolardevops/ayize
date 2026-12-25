@@ -27,6 +27,7 @@
 use crate::sched::{Ctx, Sched, Scheduler};
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Condvar};
 
@@ -101,12 +102,37 @@ pub(crate) const STACK_SIZE: usize = if cfg!(debug_assertions) {
 /// o avaliador corre na stack de cada corrotina.
 const DRIVER_STACK: usize = 8 * 1024 * 1024;
 
+/// As corrotinas suspensas, por id de tarefa.
+pub(crate) type Parked = HashMap<usize, SendCoroutine, BuildHasherDefault<IdHasher>>;
+
+/// O hash de um id de tarefa: uma multiplicação.
+///
+/// PORQUÊ não o SipHash por omissão: cada troca tira uma corrotina do mapa e põe outra, e o hash era 12 % do
+/// tempo. A protecção que ele dá não faz falta: os ids são um contador, ninguém de fora os escolhe.
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write_usize(&mut self, id: usize) {
+        // O mapa usa os bits de baixo (o sítio) e os de cima (a etiqueta): a rotação mistura os dois.
+        self.0 = (self.0 ^ id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(32);
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_usize(usize::from(*b));
+        }
+    }
+}
+
 /// O estado do backend `green` (vive dentro do `Sched`, sob o mesmo mutex).
 #[derive(Default)]
 pub(crate) struct GreenPool {
     /// Corrotinas suspensas, à espera de receberem o token. Uma corrotina a correr não
     /// está aqui (o driver que a corre tirou-a).
-    pub(crate) parked: HashMap<usize, SendCoroutine>,
+    pub(crate) parked: Parked,
     /// Drivers parados em `driver_cv`, disponíveis.
     pub(crate) idle: usize,
     /// Dos parados, os que já foram acordados e ainda não chegaram ao mutex (só com `procs > 1`).
@@ -490,7 +516,7 @@ where
 /// terminou. Largar uma corrotina suspensa desenrola a sua stack (`force_unwind`), o que
 /// corre os destrutores da tarefa. Fazê-lo noutra thread não atrasa a saída do programa
 /// e não suja o `TaskCtx` da thread de `main`.
-pub(crate) fn reap(parked: HashMap<usize, SendCoroutine>) {
+pub(crate) fn reap(parked: Parked) {
     if parked.is_empty() {
         return;
     }
