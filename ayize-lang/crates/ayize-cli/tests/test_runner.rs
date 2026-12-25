@@ -305,8 +305,10 @@ fn test_e_run_usam_a_mesma_versao_das_dependencias() {
             "[package]\nname = \"locapp\"\nversion = \"0.1.0\"\n[dependencies]\nlockdep = {{ git = \"file://{}\", tag = \"{tag}\" }}\n",
             lib.0.display()
         ));
-        let (t, r) = (versao("test"), versao("run"));
-        assert_eq!(t, r, "com o manifesto em {tag}");
+        // O `test` primeiro: tem de resolver sozinho a mudança do manifesto.
+        for cmd in ["test", "run"] {
+            assert_eq!(versao(cmd), tag[1..2], "`ayize {cmd}` com o manifesto em {tag}");
+        }
     }
 }
 

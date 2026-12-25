@@ -25,6 +25,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - O `dropout` do `gpt.lora` passa a aplicar-se.
 - `ayize check` apanha as chaves e os literais errados do bloco, e, com o modelo conhecido, os dados.
 
+### Stdlib — erros com causa
+
+- **`objstore.*`**, **`uuid.v4`** e **`uuid.v7`** devolvem `Result` (junta `?`).
+- **`checkpoint.save`/`load`** levam os adaptadores LoRA, como `Gpt.save`; carregá-los exige `.lora(rank)` antes.
+- Formas, tamanhos e números inválidos em `nn`, `quant`, `kvcache`, `linalg`, `math`, `sample` e `gpt` dão um
+  erro com a causa, e não `E0500`.
+- `nn.mse` com formas diferentes, `metrics.confusion` com rótulos negativos, argumentos a mais em `path.*` e
+  `fs.*`, e um item de `Dataset.to_frame` que não cabe numa célula são erros; antes davam um resultado errado.
+- `Prompt.fill` lê o modelo uma só vez: um valor com `{{outra}}` fica como está.
+
 ## [0.2.0] — 2026-06-26
 
 **Ayize AI-Native** — marco que define a identidade da linguagem: IA é agora um conceito

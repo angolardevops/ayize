@@ -112,6 +112,7 @@ impl std::fmt::Debug for ChanRef {
 pub enum OwnedValue {
     Nil,
     Int(i64),
+    Num(ayize_parser::num::NumKind, u64),
     Float(f64),
     Bool(bool),
     Str(String),
