@@ -32,7 +32,7 @@ pub const MODULE_PATH_ENV: &str = "AYIZE_MODULE_PATH";
 /// Resolve as dependências de um projecto, escreve o `Ayize.lock` e liga-as em `ayize_modules/`.
 /// Se um lock que já existia mudar, diz o que mudou em stderr.
 pub fn resolve_and_lock(project_dir: &Path) -> Result<Resolution, String> {
-    let manifest = Manifest::load(&project_dir.join("Ayize.toml"))?;
+    let manifest = Manifest::load_project(&project_dir.join("Ayize.toml"))?;
     let res = resolve::resolve_project(project_dir, &manifest, Mode::Normal)?;
     let had_lock = project_dir.join("Ayize.lock").is_file();
     let changes = commit(project_dir, &res)?;
@@ -57,7 +57,7 @@ fn commit(project_dir: &Path, res: &Resolution) -> Result<Vec<(String, String)>,
 /// Resolve com um `Ayize.toml` novo e só depois o escreve: se a resolução falhar, o projecto fica
 /// como estava. É o caminho do `ayize add` e do `ayize update`.
 pub fn apply_manifest(project_dir: &Path, content: &str, mode: Mode) -> Result<(Resolution, Vec<(String, String)>), String> {
-    let manifest = Manifest::parse(content)?;
+    let manifest = Manifest::parse_project(content)?;
     let res = resolve::resolve_project(project_dir, &manifest, mode)?;
     let path = project_dir.join("Ayize.toml");
     std::fs::write(&path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
@@ -91,7 +91,7 @@ pub struct Upgrade {
 pub fn upgrades(content: &str) -> Result<(String, Vec<Upgrade>), String> {
     let mut out = content.to_string();
     let mut list = Vec::new();
-    for dep in Manifest::parse(content)?.dependencies {
+    for dep in Manifest::parse_project(content)?.dependencies {
         let DepSource::Git { url, reference: GitRef::Tag { text, version } } = dep.source else { continue };
         let tags = git::remote_tags(&url).map_err(|e| format!("dependency `{}`: {e}", dep.name))?;
         let newest = |compatible: bool| {
@@ -142,6 +142,34 @@ fn set_tag(content: &str, name: &str, old: &str, new: &str) -> Result<String, St
     if ok { Ok(out) } else { Err(format!("could not rewrite the version of `{name}` in Ayize.toml: write `tag = \"{new}\"` by hand")) }
 }
 
+/// Tira uma dependência do `Ayize.toml`, na forma `c = { … }` ou `[dependencies.c]`; o resto do ficheiro
+/// (comentários, ordem) fica igual. Não o escreve.
+pub fn remove_dep(content: &str, name: &str) -> Result<String, String> {
+    let before = Manifest::parse_project(content)?;
+    let mut section = String::new();
+    let mut out = String::with_capacity(content.len());
+    for line in content.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with('[') {
+            section = t.split('#').next().unwrap_or("").trim().trim_matches(['[', ']']).replace(['"', ' '], "");
+        }
+        let key = t.split('=').next().unwrap_or("").trim().trim_matches('"');
+        let gone = if section == format!("dependencies.{name}") {
+            !t.is_empty() && !t.starts_with('#')
+        } else {
+            section == "dependencies" && t.contains('=') && key == name
+        };
+        if !gone {
+            out.push_str(line);
+        }
+    }
+    let want: Vec<_> = before.dependencies.into_iter().filter(|d| d.name != name).collect();
+    match Manifest::parse_project(&out) {
+        Ok(m) if m.dependencies == want => Ok(out),
+        _ => Err(format!("could not remove `{name}` from Ayize.toml: delete its lines by hand, then run `ayize run`")),
+    }
+}
+
 /// `ayize vendor`: copia cada dependência git resolvida (pelo lock, a partir da cache —
 /// NUNCA das cópias antigas) para `vendor/<nome>/`, verifica o checksum de cada cópia
 /// e escreve `vendor/modules.txt`. Daí em diante, a resolução com lock usa as cópias,
@@ -149,7 +177,7 @@ fn set_tag(content: &str, name: &str, old: &str, new: &str) -> Result<String, St
 /// Devolve `(copiadas, deps path ignoradas)`.
 pub fn vendor(project_dir: &Path) -> Result<(usize, Vec<String>), String> {
     use resolve::{VENDOR_DIR, VENDOR_MARKER};
-    let manifest = Manifest::load(&project_dir.join("Ayize.toml"))?;
+    let manifest = Manifest::load_project(&project_dir.join("Ayize.toml"))?;
     let res = resolve::resolve_project(project_dir, &manifest, Mode::IgnoreVendor)?;
     let dir = project_dir.join(VENDOR_DIR);
     if dir.exists() {
@@ -220,6 +248,18 @@ pub fn find_project_root() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_dep_conserva_o_resto() {
+        let base = "[package]\nname = \"x\" # nome\n\n[dependencies]\n# local\na = { path = \"../a\" }\nab = { path = \"../ab\" }  # fica\n";
+        assert_eq!(remove_dep(base, "a").unwrap(), base.replace("a = { path = \"../a\" }\n", ""));
+        let table = format!("{base}\n[dependencies.c]\n# porquê\npath = \"../c\"\n\n[tool.z]\na = 1\n");
+        let out = remove_dep(&table, "c").unwrap();
+        assert!(out.contains("# porquê\n\n[tool.z]\na = 1\n") && !out.contains("../c"), "{out}");
+        assert!(remove_dep(&table, "a").unwrap().ends_with("[tool.z]\na = 1\n"));
+        // uma forma que não se sabe editar não estraga o ficheiro.
+        assert!(remove_dep("dependencies.a.path = \"../a\"\n[package]\nname = \"x\"\n", "a").is_err());
+    }
 
     #[test]
     fn set_tag_so_muda_a_versao() {
