@@ -201,6 +201,11 @@ fn native_binary_matches_interpreter() {
         v.push(
             "import sql\nfn run() {\n  let p = \"/tmp/ayz_aot_sql_conn_eq.db\"\n  let _c = sql.sqlite_exec(p, \"CREATE TABLE IF NOT EXISTS t (id INTEGER, name TEXT)\")\n  let _x = sql.sqlite_exec(p, \"DELETE FROM t\")\n  let _d = sql.sqlite_exec(p, \"INSERT INTO t (id, name) VALUES (1, 'alice')\")\n  let db = sql.sqlite(p)?\n  print(db.query(\"SELECT id, name FROM t ORDER BY id\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
         );
+        // `http.router` (AEP-0050): o router é um Object e encaminha pelo `http.dispatch`; o 405
+        // traz o `Allow`, e o middleware envolve o handler, como no interpretador.
+        v.push(
+            "import http\nfn main() {\n  let r = http.router()\n  r.use(fn(req, next) => next(req))\n  r.get(\"/u/:id\", fn(req) => \"ok\")\n  print(http.dispatch(r, {\"method\": \"GET\", \"path\": \"/u/42\", \"headers\": {}}))\n  print(http.dispatch(r, {\"method\": \"POST\", \"path\": \"/u/42\", \"headers\": {}}))\n  print(http.dispatch(r, {\"method\": \"GET\", \"path\": \"/nada\", \"headers\": {}}))\n}\n",
+        );
         v
     };
 

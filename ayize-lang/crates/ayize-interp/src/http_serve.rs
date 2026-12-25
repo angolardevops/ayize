@@ -200,6 +200,19 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     };
     let handler = args.get(1).ok_or_else(|| err(Code::E0533, USAGE))?.clone();
     let mut opts = parse_opts(args.get(2))?;
+    // Um `Router` (AEP-0050): o reactor e o `opts.args` passam o handler pelo nome, com uma
+    // aridade fixa, e um router são várias funções; fica para depois.
+    if crate::router::is_router(&handler) {
+        if opts.workers.is_some() {
+            return Err(err(Code::E0534, "http.serve: a Router does not work with opts.workers yet; serve it without workers"));
+        }
+        if !opts.extra.is_empty() {
+            return Err(err(
+                Code::E0534,
+                "http.serve: a Router does not take opts.args yet; share state through a `queue` or the stdlib",
+            ));
+        }
+    }
     if let Some(n) = opts.workers {
         return serve_with_reactor(&listener, &handler, opts, n);
     }
@@ -213,6 +226,16 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     }
     let want = 1 + opts.extra.len();
     match &handler {
+        h if crate::router::is_router(h) => {
+            if conc::in_scheduler() {
+                // Cada ligação corre na sua tarefa: atravessa a tabela com os nomes das funções.
+                let table = Arc::new(crate::router::send_table(h)?);
+                return Ok(serve_concurrent(&listener, Target::Router(table), opts));
+            }
+            let frozen = crate::router::freeze(h)?;
+            serve_sequential(&listener, &frozen, &opts);
+            return Ok(ok_nil());
+        }
         Value::Closure(c) => {
             let crate::value::Closure { name, params, body, .. } = &**c;
             if params.len() != want {
@@ -235,7 +258,7 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
                         ),
                     ));
                 }
-                return Ok(serve_concurrent(&listener, name, opts));
+                return Ok(serve_concurrent(&listener, Target::Fn(name.to_string()), opts));
             }
         }
         Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_) => {}
@@ -243,6 +266,13 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     }
     serve_sequential(&listener, &handler, &opts);
     Ok(ok_nil())
+}
+
+/// O que cada tarefa de ligação corre: uma função de topo, pelo nome, ou um router, pela
+/// tabela com os nomes das suas funções.
+enum Target {
+    Fn(String),
+    Router(Arc<crate::router::SendTable>),
 }
 
 /// O `accept` do servidor: `Ok(None)` quando o `opts.ctx` terminou (parar de aceitar).
@@ -260,7 +290,7 @@ fn accept(listener: &TcpListener, opts: &Opts) -> Result<Option<(TcpStream, std:
 /// ligações paradas entre pedidos fecham já ([`Watched`]); um pedido a meio acaba e a resposta
 /// leva `Connection: close`; espera até `opts.drain_ms` que as tarefas das ligações acabem e
 /// devolve `Ok(nil)`. As que ainda estiverem a meio ficam (são abandonadas quando `main` sair).
-fn serve_concurrent(listener: &Arc<TcpListener>, handler: &str, opts: Opts) -> Value {
+fn serve_concurrent(listener: &Arc<TcpListener>, handler: Target, opts: Opts) -> Value {
     // As ligações lêem e analisam os pedidos fora do token, em várias threads ao mesmo tempo.
     crate::mem::going_parallel();
     let active = Arc::new(AtomicUsize::new(0));
@@ -292,10 +322,22 @@ fn serve_concurrent(listener: &Arc<TcpListener>, handler: &str, opts: Opts) -> V
         let slot = Slot(active.clone());
         let o = opts.clone();
         let peer_s = peer.to_string();
-        let spawned = conc::spawn_native(handler, move |h| {
-            let _slot = slot;
-            serve_conn(stream, &peer_s, &h, &o, true);
-        });
+        let spawned = match &handler {
+            Target::Fn(name) => conc::spawn_native(name, move |h| {
+                let _slot = slot;
+                serve_conn(stream, &peer_s, &h, &o, true);
+            }),
+            Target::Router(table) => {
+                let table = table.clone();
+                conc::spawn_native_env("http.serve", move |env| {
+                    let _slot = slot;
+                    match crate::router::from_send_table(&table, env) {
+                        Ok(r) => serve_conn(stream, &peer_s, &r, &o, true),
+                        Err(e) => eprintln!("http.serve: {e}"),
+                    }
+                })
+            }
+        };
         if let Err(e) = spawned {
             eprintln!("http.serve: could not start a task for {peer}: {e}");
         }
@@ -550,7 +592,7 @@ pub(crate) fn respond(
 ) -> Option<(Vec<u8>, bool)> {
     let mut args = vec![request_value(req, peer, tls, raw)];
     args.extend(extra.iter().cloned().map(conc::from_owned));
-    let outcome = crate::eval::call(handler.clone(), args).map_err(|c| c.into_message()).and_then(|v| response_parts(&v));
+    let outcome = crate::router::call(handler, args).and_then(|v| response_parts(&v));
     let (status, headers, body) = match outcome {
         Ok(r) => r,
         Err(e) => {

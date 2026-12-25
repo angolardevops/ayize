@@ -1220,37 +1220,49 @@ where
     F: FnOnce(Value) + Send + 'static,
 {
     let name = fn_name.to_string();
+    let known = with_ctx(|e| e.program.functions.iter().any(|f| f.name == name))?;
+    if !known {
+        return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
+    }
+    let n = name.clone();
+    spawn_native_env(fn_name, move |env| match crate::lookup(env, &n) {
+        Some(f) => body(f),
+        None => {
+            eprintln!("error in task for `{n}`: function not found at run");
+            let _ = with_ctx(|e| e.ctx.sched.record_failure());
+        }
+    })
+}
+
+/// O [`spawn_native`] para quem resolve sozinho o que precisa no env da tarefa (o
+/// `http.serve` de um router, que procura várias funções). `label` é o nome no trace.
+pub fn spawn_native_env<F>(label: &str, body: F) -> Result<(), String>
+where
+    F: FnOnce(&Env) + Send + 'static,
+{
+    let label_s = label.to_string();
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
         let (test, test_path) = inherited_test(e);
         let modules = e.modules.clone();
-        if !program.functions.iter().any(|f| f.name == name) {
-            return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
-        }
         let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test, modules });
             task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             match build_env(&program, base.as_deref(), crate::env::Origin::Task) {
                 Ok(env) => {
-                    match crate::lookup(&env, &name) {
-                        Some(f) => body(f),
-                        None => {
-                            eprintln!("error in task for `{name}`: function not found at run");
-                            sched.record_failure();
-                        }
-                    }
+                    body(&env);
                     teardown_env(&env, &program);
                 }
                 Err(e) => {
-                    eprintln!("error in task for `{name}`: could not build env: {e}");
+                    eprintln!("error in task for `{label_s}`: could not build env: {e}");
                     sched.record_failure();
                 }
             }
             clear_exec();
         })?;
-        crate::trace::spawned(e.ctx.id, child, fn_name);
+        crate::trace::spawned(e.ctx.id, child, label);
         e.ctx.sched.publish(child);
         Ok(())
     })?
