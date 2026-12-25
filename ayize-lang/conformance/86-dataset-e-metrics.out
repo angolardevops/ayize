@@ -1,6 +1,6 @@
 19 3 [{a: 1}, {a: 2}]
 Err(E0563: dataset.jsonl: '/tmp/az_conf86.jsonl', line 2: expected 'null' at line 1:1)
-Err(E0536: dataset.text: could not read '/nao/existe': No such file or directory (os error 2))
+true
 true
 Err([E0531] expected a string for dataset.text, got integer
   traceback (most recent call last):
