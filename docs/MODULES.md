@@ -938,11 +938,15 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.rope(x: Var, base?: float = 10000) -> Var` | RoPE — posição rotativa (preserva a norma) |
 | `nn.silu(x: Var) -> Var` · `nn.mul(a: Var, b: Var) -> Var` | SiLU/swish e produto elemento-a-elemento (SwiGLU; broadcasting) |
 | `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio; as duas formas têm de ser iguais |
-| `nn.cross_entropy(logits: Var, targets: list[int]) -> Result<Var>` | entropia cruzada |
-| `nn.seq_logprob(logits, targets) -> Result<Var>` | log-probabilidade da sequência |
-| `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Result<Var>` | perda DPO |
-| `nn.backward(loss: Var) -> Result<nil>` | retropropaga; erra se a perda não for finita |
-| `nn.sgd(params: list[Var], lr: float) -> Result<Sgd>` · `nn.adam(params, lr) -> Result<Adam>` | optimizadores |
+| `nn.cross_entropy(logits: Var, targets: list[int]) -> Var` | entropia cruzada; um alvo fora do vocabulário é erro E0534 |
+| `nn.seq_logprob(logits, targets) -> Var` | log-probabilidade da sequência |
+| `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Var` | perda DPO |
+| `nn.backward(loss: Var) -> nil` | retropropaga; uma perda que não é escalar (E0562) ou não é finita (E0549) é erro |
+| `nn.sgd(params: list[Var], lr: float) -> Sgd` · `nn.adam(params, lr) -> Adam` | optimizadores |
+
+Estas funções devolvem o valor, não um `Result`: `nn.adam([w], 0.1)?` dá E0523. Um argumento
+errado é um erro de execução com o código indicado, que pára o programa (ou a tarefa, dentro de um
+`task.guard`).
 
 **`Var`** — `value() -> Tensor`, `grad() -> Tensor`, `zero_grad() -> nil`.
 **`Sgd` / `Adam`** — `step() -> nil` (uma actualização), `zero_grad() -> nil`.

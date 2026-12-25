@@ -130,6 +130,40 @@ fn jit_prepare_mir(src: &str) -> Option<crate::mir::MirProgram> {
     Some(mir)
 }
 
+/// A mensagem do `build --native` quando o programa sai do subset compilável: QUE funções e em
+/// que linha, com o texto da linha. Antes era uma lista fixa de tudo o que compila, que não
+/// dizia o que falhou e chegava a afirmar que um programa recusado compilava (AEP-0044, B5).
+fn unsupported_report(mir: &crate::mir::MirProgram, src: &str) -> String {
+    let line_of = |at: usize| src[..at.min(src.len())].matches('\n').count() + 1;
+    let mut items = Vec::new();
+    for f in mir.functions.iter().filter(|f| f.has_unsupported()) {
+        // as lambdas içadas são reportadas pela função que as contém
+        if f.lifted_captures.is_some() {
+            continue;
+        }
+        let item = match f.unsupported_at {
+            Some((start, end)) if end > start => {
+                let n = line_of(start);
+                let text = src.lines().nth(n - 1).unwrap_or("").trim();
+                format!("  `{}`, line {n}: {text}", f.name)
+            }
+            Some(_) => format!("  `{}`: its parameter or return types", f.name),
+            None => format!("  `{}`", f.name),
+        };
+        items.push(item);
+    }
+    if items.is_empty() {
+        items.push("  (a function created from a closure)".to_string());
+    }
+    format!(
+        "native build: {} outside the compiled subset:\n{}\n\
+         The native backend does not compile this yet (docs/CLI.md, `build --native`, lists what \
+         it does); `ayize run` runs the program as it is.",
+        if items.len() == 1 { "this function is" } else { "these functions are" },
+        items.join("\n")
+    )
+}
+
 /// **AOT** (AEP-0019 Fase 3): compila `src` para um **binário nativo** em `out_path`.
 ///
 /// Ao contrário do `jit_main` (que cai no interpretador quando algo está fora do subset),
@@ -157,21 +191,7 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[Str
     // (1) gating ÚNICO e localizado: fora do subset compilável → erro claro, SEM fallback.
     // Nós `Dynamic` (AyValue) são suportados nativamente (esta fatia); só `Unsupported` falha.
     if mir.has_unsupported() {
-        return Err(
-            "native build: this program uses features outside the compiled subset \
-             (numeric/control-flow/struct/tuple plus strings, `print`, scalar/string \
-             interpolation, dynamic/heterogeneous scalar/string/list values, Result/`?` \
-             (Ok/Err/?/is_ok/is_err/unwrap_or/match), sets/maps/closures, value-pure stdlib \
-             calls (math/stats/json/encoding/hash/… — AEP-0022 Phase 1), object handles \
-             (Tensor/Frame/Regex/… — Phase 2), synchronous stdlib callbacks (list map/filter/\
-             reduce/…, retry, http dispatch/serve — Phase 3/4), and effectful modules \
-             (io/fs/os/net/http/sql/ffi — Phase 4) all compile to native; what stays in fallback: fixed-size numbers (`u8`, `i32`, `f32`, …) and bit operators, \
-             `P { ..p }`, map comprehensions, `with`/`without` outside lists of int or float, \
-             multi-thread parallel callbacks (parallel.map/go), and boundaries that need a Tuple \
-             tag (TcpListener.accept/UdpSocket.recv, methods on SQL connection handles). AOT is \
-             opt-in — run it with `ayize run` (interpreter) instead."
-                .to_string(),
-        );
+        return Err(unsupported_report(&mir, src));
     }
     crate::mir::verify(&mir).map_err(|e| format!("internal: MIR failed verification: {e:?}"))?;
 
