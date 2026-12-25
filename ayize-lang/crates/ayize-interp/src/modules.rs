@@ -19,15 +19,31 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
-    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
+    "data", "dataset", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
-    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
+    "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
     // Test framework
     "test", "fuzz", "e2e",
 ];
+
+/// Porque é que um módulo que já existiu deixou de existir, e o que usar em vez dele. Só se consulta
+/// quando o import não encontra nada: um `serve.az` do utilizador é um módulo como outro qualquer.
+pub fn removed_module(name: &str) -> Option<&'static str> {
+    match name {
+        "serve" => Some(
+            "it only described a server and never opened a socket\n  \
+             hint: serve the model with `http.serve` (see `ayize serve doc`, page http)",
+        ),
+        "deploy" => Some(
+            "it only described a package and a server, and never wrote or served anything\n  \
+             hint: save the model with `checkpoint.save` and serve it with `http.serve`",
+        ),
+        _ => None,
+    }
+}
 
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
 /// Se `name` é um módulo da stdlib deste binário (o `load_module` devolve-o). A resposta
@@ -339,14 +355,6 @@ pub fn load_module(name: &str) -> Option<Value> {
             ("save", checkpoint_save),
             ("load", checkpoint_load),
             ("info", checkpoint_info),
-        ])),
-        "deploy" => Some(module("deploy", &[
-            ("serve",   deploy_serve),
-            ("package", deploy_package),
-        ])),
-        "serve" => Some(module("serve", &[
-            ("openai", serve_openai),
-            ("model",  serve_model),
         ])),
         "rag" => Some(module("rag", &[
             ("index",  rag_index),
@@ -1313,22 +1321,38 @@ fn opt_str(o: Option<String>) -> Value {
     }
 }
 
+/// Recusa os argumentos que SOBRAM numa função de módulo: `path.join("a", "b", "c")` dava `a/b` sem
+/// dizer que ignorou o `c`. Os que faltam já dão erro ao serem lidos.
+fn at_most(args: &[Value], max: usize, what: &str) -> Result<(), String> {
+    if args.len() > max {
+        let s = if max == 1 { "" } else { "s" };
+        return Err(crate::codes::err(Code::E0581, format!("{what} takes {max} argument{s}, got {}", args.len())));
+    }
+    Ok(())
+}
+
 fn path_join(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 2, "path.join")?;
     Ok(Value::Str(Rc::new(ayize_stdlib::path::join(&arg_str(args, 0, "join")?, &arg_str(args, 1, "join")?))))
 }
 fn path_parent(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "path.parent")?;
     Ok(opt_str(ayize_stdlib::path::parent(&arg_str(args, 0, "parent")?)))
 }
 fn path_basename(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "path.basename")?;
     Ok(opt_str(ayize_stdlib::path::basename(&arg_str(args, 0, "basename")?)))
 }
 fn path_ext(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "path.ext")?;
     Ok(opt_str(ayize_stdlib::path::ext(&arg_str(args, 0, "ext")?)))
 }
 fn path_stem(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "path.stem")?;
     Ok(opt_str(ayize_stdlib::path::stem(&arg_str(args, 0, "stem")?)))
 }
 fn path_is_absolute(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "path.is_absolute")?;
     Ok(Value::Bool(ayize_stdlib::path::is_absolute(&arg_str(args, 0, "is_absolute")?)))
 }
 
@@ -2024,13 +2048,13 @@ fn arg_q4tensor(args: &[Value], i: usize) -> Result<&ayize_stdlib::quant::Q4Tens
     }
 }
 fn quant_quantize(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("QTensor", ayize_stdlib::quant::quantize(arg_tensor(args, 0, "quantize")?)))
+    Ok(obj("QTensor", ayize_stdlib::quant::quantize(arg_tensor(args, 0, "quantize")?)?))
 }
 fn quant_dequantize(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Tensor", ayize_stdlib::quant::dequantize(arg_qtensor(args, 0)?)))
 }
 fn quant_quantize_q4(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Q4Tensor", ayize_stdlib::quant::quantize_q4(arg_tensor(args, 0, "quantize_q4")?)))
+    Ok(obj("Q4Tensor", ayize_stdlib::quant::quantize_q4(arg_tensor(args, 0, "quantize_q4")?)?))
 }
 fn quant_dequantize_q4(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Tensor", ayize_stdlib::quant::dequantize_q4(arg_q4tensor(args, 0)?)))
@@ -2049,7 +2073,7 @@ fn kvcache_new(args: &[Value]) -> Result<Value, String> {
     let wq = arg_tensor(args, 0, "KvAttention")?.clone();
     let wk = arg_tensor(args, 1, "KvAttention")?.clone();
     let wv = arg_tensor(args, 2, "KvAttention")?.clone();
-    Ok(obj("KvAttention", std::cell::RefCell::new(ayize_stdlib::kvcache::KvAttention::new(wq, wk, wv))))
+    Ok(obj("KvAttention", std::cell::RefCell::new(ayize_stdlib::kvcache::KvAttention::new(wq, wk, wv)?)))
 }
 fn kvcache_method(
     kv: &std::cell::RefCell<ayize_stdlib::kvcache::KvAttention>,
@@ -2059,7 +2083,7 @@ fn kvcache_method(
     match method {
         "step" => {
             let x = as_f64_list(args.first(), "step")?;
-            let out = kv.borrow_mut().step(&x);
+            let out = kv.borrow_mut().step(&x)?;
             Ok(Value::List(Rc::new(std::cell::RefCell::new(
                 out.into_iter().map(Value::Float).collect(),
             ))))
@@ -2833,7 +2857,7 @@ fn onnx_run(args: &[Value]) -> Result<Value, String> {
     let m = ayize_stdlib::onnx::parse(&bytes)?;
     let inputs_map = match args.get(1) {
         Some(Value::Map(m)) => m.clone(),
-        _ => return Err(crate::codes::err(Code::E0531, "onnx.run: o 2.º argumento tem de ser um mapa nome→Tensor")),
+        _ => return Err(crate::codes::err(Code::E0531, "onnx.run: the 2nd argument must be a map of name -> Tensor")),
     };
     let mut inputs: HashMap<String, ayize_stdlib::linalg::Tensor> = HashMap::new();
     for (name, v) in inputs_map.borrow().iter() {
@@ -2841,7 +2865,7 @@ fn onnx_run(args: &[Value]) -> Result<Value, String> {
             Value::Object { type_name, data } if type_name.as_str() == "Tensor" => data
                 .downcast_ref::<ayize_stdlib::linalg::Tensor>()
                 .ok_or_else(|| crate::codes::err(Code::E0531, "onnx.run: Tensor corrompido"))?,
-            other => return Err(crate::codes::err(Code::E0531, format!("onnx.run: input `{name}` tem de ser um Tensor, não {}", crate::value::type_name(other)))),
+            other => return Err(crate::codes::err(Code::E0531, format!("onnx.run: input `{name}` must be a Tensor, got {}", crate::value::type_name(other)))),
         };
         inputs.insert(name.clone(), t.clone());
     }
@@ -2856,38 +2880,56 @@ fn read_file(path: &str, what: &str) -> Result<String, String> {
         .map_err(|e| crate::codes::err(Code::E0536, format!("{what}: could not read '{path}': {e}")))
 }
 
-/// `dataset.text(path)` → conteúdo do ficheiro (para tokenizar e treinar).
+/// `dataset.text(path)` → `Result` com o conteúdo do ficheiro (para tokenizar e treinar).
 fn ds_text(args: &[Value]) -> Result<Value, String> {
-    Ok(Value::Str(Rc::new(read_file(&arg_str(args, 0, "text")?, "text")?)))
+    at_most(args, 1, "dataset.text")?;
+    let path = arg_str(args, 0, "dataset.text")?;
+    Ok(as_result(read_file(&path, "dataset.text").map(|t| Value::Str(Rc::new(t)))))
 }
 
-/// `dataset.lines(path)` → lista de linhas (sem o `\n`).
+/// `dataset.lines(path)` → `Result` com a lista de linhas (sem o `\n`).
 fn ds_lines(args: &[Value]) -> Result<Value, String> {
-    let text = read_file(&arg_str(args, 0, "lines")?, "lines")?;
-    let lines = text.lines().map(|l| Value::Str(Rc::new(l.to_string()))).collect();
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(lines))))
+    at_most(args, 1, "dataset.lines")?;
+    let path = arg_str(args, 0, "dataset.lines")?;
+    let lines = |t: String| list_v(t.lines().map(|l| Value::Str(Rc::new(l.to_string()))).collect());
+    Ok(as_result(read_file(&path, "dataset.lines").map(lines)))
 }
 
-/// `dataset.jsonl(path)` → lista de valores (uma linha JSON por registo; ignora vazias).
+/// `dataset.jsonl(path)` → `Result` com a lista de valores (uma linha JSON por registo; ignora vazias).
 fn ds_jsonl(args: &[Value]) -> Result<Value, String> {
-    let text = read_file(&arg_str(args, 0, "jsonl")?, "jsonl")?;
-    let mut out = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match ayize_stdlib::json::parse(line) {
-            Ok(j) => out.push(json_to_value(j)),
-            Err(e) => return Err(crate::codes::err(Code::E0563, format!("jsonl line {}: {e}", i + 1))),
-        }
+    at_most(args, 1, "dataset.jsonl")?;
+    let path = arg_str(args, 0, "dataset.jsonl")?;
+    Ok(as_result(read_file(&path, "dataset.jsonl").and_then(|text| {
+        let rows = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
+        let rows = rows.map(|(i, line)| {
+            ayize_stdlib::json::parse(line).map(json_to_value).map_err(|e| {
+                // O erro do parser já traz o código: não se repete a meio da frase.
+                let e = e.to_string();
+                let cause = e.strip_prefix("E0563: ").unwrap_or(&e);
+                crate::codes::err(Code::E0563, format!("dataset.jsonl: '{path}', line {}: {cause}", i + 1))
+            })
+        });
+        Ok(list_v(rows.collect::<Result<Vec<_>, String>>()?))
+    })))
+}
+
+/// Um `seed` opcional: um valor de outro tipo é erro, e não «sem seed».
+fn opt_seed(v: Option<&Value>, what: &str) -> Result<Option<u64>, String> {
+    match v {
+        None => Ok(None),
+        Some(Value::Int(s)) => Ok(Some(*s as u64)),
+        Some(v) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: `seed` must be an integer, got {}", crate::value::type_name(v)),
+        )),
     }
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(out))))
 }
 
 /// `dataset.split(list, frac, [seed])` → `(treino, validação)`: as primeiras `frac` (0..1)
 /// para treino, o resto para validação. Sem `seed`, o corte é determinista e **não baralha**
 /// (cuidado com dados ordenados!); com `seed`, baralha de forma reprodutível antes de cortar.
 fn ds_split(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "dataset.split")?;
     let mut items: Vec<Value> = match args.first() {
         Some(Value::List(xs)) => xs.borrow().clone(),
         _ => return Err(crate::codes::err(Code::E0533, "split expects a list")),
@@ -2899,8 +2941,8 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
     // `seed` opcional: baralha de forma reprodutível ANTES de cortar — recomendado para
     // dados ordenados (por classe/tempo), senão treino e validação ficam com distribuições
     // disjuntas (o erro clássico do split contíguo).
-    if let Some(Value::Int(s)) = args.get(2) {
-        ayize_stdlib::random::Rng::new(*s as u64).shuffle(&mut items);
+    if let Some(seed) = opt_seed(args.get(2), "dataset.split")? {
+        ayize_stdlib::random::Rng::new(seed).shuffle(&mut items);
     }
     let cut = (items.len() as f64 * frac).round() as usize;
     let cut = cut.min(items.len());
@@ -2913,15 +2955,28 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
 /// O par de dados-paralelo: cada rank treina sobre `shard(dados, rank, world)` e os gradientes são
 /// reduzidos (`dist.all_reduce`). Partição contígua quase-igual (resto distribuído pelos primeiros).
 fn ds_shard(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "dataset.shard")?;
     let items: Vec<Value> = match args.first() {
         Some(Value::List(xs)) => xs.borrow().clone(),
         _ => return Err(crate::codes::err(Code::E0533, "shard expects a list")),
     };
-    let rank = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "shard expects rank"))?, "shard rank")? as usize;
-    let world = as_int(args.get(2).ok_or_else(|| crate::codes::err(Code::E0533, "shard expects world"))?, "shard world")? as usize;
-    if world == 0 || rank >= world {
-        return Err(crate::codes::err(Code::E0534, "shard: require world >= 1 and 0 <= rank < world"));
+    let int = |i: usize, what: &str| {
+        as_int(args.get(i).ok_or_else(|| crate::codes::err(Code::E0533, format!("shard expects {what}")))?, what)
+    };
+    let (rank, world) = (int(1, "rank")?, int(2, "world")?);
+    // Antes de converter para `usize`: um `world` negativo passava a um número enorme.
+    if world < 1 || rank < 0 || rank >= world {
+        return Err(crate::codes::err(Code::E0534, format!(
+            "shard: requires world >= 1 and 0 <= rank < world, got rank {rank}, world {world}"
+        )));
     }
+    // Com mais ranks do que itens, cada um dos primeiros leva um item e os outros nenhum: não se cria
+    // uma partição com `world` entradas.
+    let rank = rank as usize;
+    if rank >= items.len() {
+        return Ok(list_v(Vec::new()));
+    }
+    let world = (world as usize).min(items.len());
     let parts = ayize_stdlib::zero::partition(items.len(), world);
     let (start, len) = parts[rank];
     Ok(Value::List(Rc::new(std::cell::RefCell::new(items[start..start + len].to_vec()))))
@@ -3044,39 +3099,51 @@ fn unit_result(r: std::io::Result<()>, what: &str) -> Value {
 }
 
 fn fs_exists(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "fs.exists")?;
     Ok(Value::Bool(ayize_stdlib::fs::exists(&arg_str(args, 0, "exists")?)))
 }
 fn fs_is_dir(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "fs.is_dir")?;
     Ok(Value::Bool(ayize_stdlib::fs::is_dir(&arg_str(args, 0, "is_dir")?)))
 }
 fn fs_is_file(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "fs.is_file")?;
     Ok(Value::Bool(ayize_stdlib::fs::is_file(&arg_str(args, 0, "is_file")?)))
 }
 fn fs_size(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "fs.size")?;
     Ok(match ayize_stdlib::fs::size(&arg_str(args, 0, "size")?) {
         Ok(n) => ok(Value::Int(n as i64)),
         Err(e) => err(format!("size failed: {e}")),
     })
 }
 fn fs_read_dir(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "fs.read_dir")?;
     Ok(match ayize_stdlib::fs::read_dir(&arg_str(args, 0, "read_dir")?) {
         Ok(entries) => ok(str_list(entries)),
         Err(e) => err(format!("read_dir failed: {e}")),
     })
 }
 fn fs_create_dir_all(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "fs.create_dir_all")?;
     Ok(unit_result(ayize_stdlib::fs::create_dir_all(&arg_str(args, 0, "create_dir_all")?), "create_dir_all"))
 }
 fn fs_remove_file(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "fs.remove_file")?;
     Ok(unit_result(ayize_stdlib::fs::remove_file(&arg_str(args, 0, "remove_file")?), "remove_file"))
 }
 fn fs_remove_dir_all(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "fs.remove_dir_all")?;
     Ok(unit_result(ayize_stdlib::fs::remove_dir_all(&arg_str(args, 0, "remove_dir_all")?), "remove_dir_all"))
 }
 fn fs_walk(args: &[Value]) -> Result<Value, String> {
     // por omissão NÃO segue symlinks; `follow_links: true` segue-os com deteção de ciclos.
-    let (_, kw) = extract_kwargs(args);
+    let (pos, kw) = extract_kwargs(args);
     kw_check(&kw, &["follow_links"], "walk")?;
+    if matches!(pos, [_, Value::Bool(_)]) {
+        return Err(crate::codes::err(Code::E0581, "fs.walk takes `follow_links` by name: fs.walk(path, follow_links: true)"));
+    }
+    at_most(pos, 1, "fs.walk")?;
     let follow = match kw.get("follow_links") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -3742,7 +3809,7 @@ fn math_pow(a: &[Value]) -> Result<Value, String> {
 /// `abs` preserva o tipo: int → int, float → float.
 fn math_abs(a: &[Value]) -> Result<Value, String> {
     match a.first() {
-        Some(Value::Int(n)) => Ok(Value::Int(n.abs())),
+        Some(Value::Int(n)) => n.checked_abs().map(Value::Int).ok_or_else(|| int_overflow(&format!("abs({n})"))),
         Some(Value::Float(x)) => Ok(Value::Float(x.abs())),
         Some(v @ Value::Num(k, bits)) => {
             let negative = crate::num::as_f64(v).is_some_and(|x| x.is_sign_negative());
@@ -3794,25 +3861,38 @@ fn math_clamp(a: &[Value]) -> Result<Value, String> {
     }
     Ok(Value::Float(x.clamp(lo, hi)))
 }
-fn math_gcd(a: &[Value]) -> Result<Value, String> {
-    let (mut x, mut y) = (as_int(a.first().ok_or_else(|| crate::codes::err(Code::E0533, "gcd needs two integers"))?, "gcd")?.abs(),
-                          as_int(a.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "gcd needs two integers"))?, "gcd")?.abs());
-    while y != 0 {
-        (x, y) = (y, x % y);
+/// Um resultado inteiro que não cabe em `int`: E0521, como em `a + b`.
+#[cold]
+fn int_overflow(what: &str) -> String {
+    crate::codes::err(Code::E0521, format!("integer overflow: math.{what} does not fit in int"))
+}
+/// Os dois inteiros de `gcd`/`lcm` e o seu maior divisor comum. Sem sinal, porque `|int mínimo|` não
+/// cabe em `i64`.
+fn two_ints_gcd(a: &[Value], what: &str) -> Result<(i64, i64, u64), String> {
+    let int = |i: usize| {
+        as_int(a.get(i).ok_or_else(|| crate::codes::err(Code::E0533, format!("{what} needs two integers")))?, what)
+    };
+    let (x, y) = (int(0)?, int(1)?);
+    let (mut g, mut r) = (x.unsigned_abs(), y.unsigned_abs());
+    while r != 0 {
+        (g, r) = (r, g % r);
     }
-    Ok(Value::Int(x))
+    Ok((x, y, g))
+}
+fn math_gcd(a: &[Value]) -> Result<Value, String> {
+    let (x, y, g) = two_ints_gcd(a, "gcd")?;
+    i64::try_from(g).map(Value::Int).map_err(|_| int_overflow(&format!("gcd({x}, {y})")))
 }
 fn math_lcm(a: &[Value]) -> Result<Value, String> {
-    let x = as_int(a.first().ok_or_else(|| crate::codes::err(Code::E0533, "lcm needs two integers"))?, "lcm")?.abs();
-    let y = as_int(a.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "lcm needs two integers"))?, "lcm")?.abs();
+    let (x, y, g) = two_ints_gcd(a, "lcm")?;
     if x == 0 || y == 0 {
         return Ok(Value::Int(0));
     }
-    let mut g = (x, y);
-    while g.1 != 0 {
-        g = (g.1, g.0 % g.1);
-    }
-    Ok(Value::Int(x / g.0 * y)) // x/gcd*y evita overflow vs x*y/gcd
+    (x.unsigned_abs() / g)
+        .checked_mul(y.unsigned_abs())
+        .and_then(|m| i64::try_from(m).ok())
+        .map(Value::Int)
+        .ok_or_else(|| int_overflow(&format!("lcm({x}, {y})")))
 }
 fn math_is_nan(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_nan")?.is_nan())) }
 fn math_is_inf(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_inf")?.is_infinite())) }
@@ -3844,31 +3924,35 @@ fn math_module() -> Value {
 /// `linalg.randn(rows, cols, seed)` — tensor `rows×cols` com entradas ~N(0, 1/√cols)
 /// (init estável p/ matmul), **determinístico** pela `seed` (pilar: mesma seed → mesmos pesos).
 fn la_randn(args: &[Value]) -> Result<Value, String> {
-    let rows = need_count(args, "randn")?;
-    let cols = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "randn expects cols"))?, "randn")? as usize;
+    let rows = req_count(args, 0, "randn rows")?;
+    let cols = req_count(args, 1, "randn cols")?;
+    let numel = check_numel(&[rows, cols], "randn")?;
     let seed = as_int(args.get(2).ok_or_else(|| crate::codes::err(Code::E0533, "randn expects a seed"))?, "randn")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     let std = 1.0 / (cols.max(1) as f64).sqrt();
-    let data: Vec<f64> = (0..rows * cols).map(|_| rng.normal(0.0, std)).collect();
+    let data: Vec<f64> = (0..numel).map(|_| rng.normal(0.0, std)).collect();
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape: vec![rows, cols], data }))
 }
 
 fn la_zeros(args: &[Value]) -> Result<Value, String> {
-    let shape: Vec<usize> = match args.first() {
-        Some(Value::List(xs)) => {
-            let mut s = Vec::new();
-            for item in xs.borrow().iter() {
-                let n = as_int(item, "zeros dim")?;
-                if n < 0 {
-                    return Err(crate::codes::err(Code::E0534, "zeros dims must be non-negative"));
-                }
-                s.push(n as usize);
-            }
-            s
-        }
-        _ => return Err(crate::codes::err(Code::E0533, "zeros expects a shape list")),
-    };
-    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::zeros(shape)))
+    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::zeros(alloc_shape(args, "zeros")?)))
+}
+
+/// O nº de elementos de uma forma; E0534 se um tensor assim não se pode endereçar (o `vec!` abortava
+/// com «capacity overflow», que chegava ao `.az` como E0500).
+fn check_numel(shape: &[usize], what: &str) -> Result<usize, String> {
+    shape
+        .iter()
+        .try_fold(1usize, |n, &d| n.checked_mul(d))
+        .filter(|&n| n <= isize::MAX as usize / std::mem::size_of::<f64>())
+        .ok_or_else(|| crate::codes::err(Code::E0534, format!("{what}: a tensor of shape {shape:?} does not fit in memory")))
+}
+
+/// A forma (1.º argumento) de um tensor a criar.
+fn alloc_shape(args: &[Value], what: &str) -> Result<Vec<usize>, String> {
+    let shape = arg_shape(args.first(), what)?;
+    check_numel(&shape, what)?;
+    Ok(shape)
 }
 
 /// Lê uma forma (lista de inteiros >= 0) de um argumento.
@@ -3890,17 +3974,18 @@ fn arg_shape(v: Option<&Value>, what: &str) -> Result<Vec<usize>, String> {
 }
 
 fn la_ones(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Tensor", ayize_stdlib::linalg::full(arg_shape(args.first(), "ones")?, 1.0)))
+    Ok(obj("Tensor", ayize_stdlib::linalg::full(alloc_shape(args, "ones")?, 1.0)))
 }
 
 fn la_full(args: &[Value]) -> Result<Value, String> {
-    let shape = arg_shape(args.first(), "full")?;
+    let shape = alloc_shape(args, "full")?;
     let v = as_float(args, 1, "full value")?;
     Ok(obj("Tensor", ayize_stdlib::linalg::full(shape, v)))
 }
 
 fn la_arange(args: &[Value]) -> Result<Value, String> {
     let n = need_count(args, "arange")?;
+    check_numel(&[n], "arange")?;
     let start = args.get(1).map(|_| as_float(args, 1, "arange start")).transpose()?.unwrap_or(0.0);
     let step = args.get(2).map(|_| as_float(args, 2, "arange step")).transpose()?.unwrap_or(1.0);
     Ok(obj("Tensor", ayize_stdlib::linalg::arange(n, start, step)))
@@ -4544,8 +4629,17 @@ fn data_sink_csv(args: &[Value]) -> Result<Value, String> {
 
 // ── objstore (AEP-0035 F4): objectos em `s3://` ────────────────────────────────────────────────
 
-fn s3_arg(args: &[Value], i: usize, what: &str) -> Result<ayize_stdlib::s3::S3Url, String> {
-    ayize_stdlib::s3::parse_url(&arg_str(args, i, what)?)
+/// Corre `f` com o cliente e o URL já lido, fora do escalonador. Um URL inválido, credenciais em
+/// falta, a rede e o servidor dão `Err`, que o programa trata com `?` ou `retry.run`; só um argumento
+/// a mais, a menos ou do tipo errado é erro de quem chama.
+fn s3_call<T>(
+    url: &str,
+    f: impl FnOnce(&ayize_stdlib::s3::Client, &ayize_stdlib::s3::S3Url) -> Result<T, String>,
+    wrap: impl FnOnce(T) -> Value,
+) -> Value {
+    let r = ayize_stdlib::s3::parse_url(url)
+        .and_then(|u| crate::conc::blocking(|| f(&ayize_stdlib::s3::Client::from_env()?, &u)));
+    as_result(r.map(wrap))
 }
 
 fn objstore_args(args: &[Value], n: usize, what: &str) -> Result<(), String> {
@@ -4555,58 +4649,54 @@ fn objstore_args(args: &[Value], n: usize, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `objstore.list("s3://bucket/prefixo")` → lista de `{key, size, url}`, por ordem de chave.
+/// `objstore.list("s3://bucket/prefixo")` → `Result` com a lista de `{url, key, size}`, por ordem de chave.
 fn objstore_list(args: &[Value]) -> Result<Value, String> {
     objstore_args(args, 1, "objstore.list")?;
-    let u = s3_arg(args, 0, "objstore.list")?;
-    let objs = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.list(&u))?;
-    let items = objs
-        .into_iter()
-        .map(|o| {
-            let mut m = crate::value::OrderedMap::new();
-            m.insert("url".into(), Value::Str(Rc::new(format!("s3://{}/{}", u.bucket, o.key))));
-            m.insert("key".into(), Value::Str(Rc::new(o.key)));
-            m.insert("size".into(), Value::Int(o.size as i64));
-            Value::Map(Rc::new(std::cell::RefCell::new(m)))
-        })
-        .collect();
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
+    let url = arg_str(args, 0, "objstore.list")?;
+    Ok(s3_call(
+        &url,
+        |c, u| Ok((c.list(u)?, u.bucket.clone())),
+        |(objs, bucket)| {
+            let items = objs.into_iter().map(|o| {
+                let mut m = crate::value::OrderedMap::new();
+                m.insert("url".into(), Value::Str(Rc::new(format!("s3://{bucket}/{}", o.key))));
+                m.insert("key".into(), Value::Str(Rc::new(o.key)));
+                m.insert("size".into(), Value::Int(o.size as i64));
+                Value::Map(Rc::new(std::cell::RefCell::new(m)))
+            });
+            list_v(items.collect())
+        },
+    ))
 }
 
-/// `objstore.get("s3://bucket/chave")` → `bytes`, o objecto inteiro.
+/// `objstore.get("s3://bucket/chave")` → `Result<bytes>`, o objecto inteiro.
 fn objstore_get(args: &[Value]) -> Result<Value, String> {
     objstore_args(args, 1, "objstore.get")?;
-    let u = s3_arg(args, 0, "objstore.get")?;
-    crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.get(&u)).map(crate::bytes::value)
+    Ok(s3_call(&arg_str(args, 0, "objstore.get")?, |c, u| c.get(u), crate::bytes::value))
 }
 
-/// `objstore.put("s3://bucket/chave", dados)` → bytes enviados. `dados`: `bytes`, uma string (UTF-8)
-/// ou uma lista de inteiros 0..=255.
+/// `objstore.put("s3://bucket/chave", dados)` → `Result` com os bytes enviados. `dados`: `bytes`, uma
+/// string (UTF-8) ou uma lista de inteiros 0..=255.
 fn objstore_put(args: &[Value]) -> Result<Value, String> {
     objstore_args(args, 2, "objstore.put")?;
-    let u = s3_arg(args, 0, "objstore.put")?;
+    let url = arg_str(args, 0, "objstore.put")?;
     let data = crate::bytes::from_value(&args[1], "objstore.put")?;
-    crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.put(&u, &data))?;
-    Ok(Value::Int(data.len() as i64))
+    Ok(s3_call(&url, |c, u| c.put(u, &data), |_| Value::Int(data.len() as i64)))
 }
 
-/// `objstore.download("s3://bucket/chave", caminho)` → bytes escritos (aos pedaços; o destino só
-/// aparece no fim).
+/// `objstore.download("s3://bucket/chave", caminho)` → `Result` com os bytes escritos (aos pedaços; o
+/// destino só aparece no fim).
 fn objstore_download(args: &[Value]) -> Result<Value, String> {
     objstore_args(args, 2, "objstore.download")?;
-    let u = s3_arg(args, 0, "objstore.download")?;
-    let path = arg_str(args, 1, "objstore.download")?;
-    let n = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.download(&u, &path))?;
-    Ok(Value::Int(n as i64))
+    let (url, path) = (arg_str(args, 0, "objstore.download")?, arg_str(args, 1, "objstore.download")?);
+    Ok(s3_call(&url, |c, u| c.download(u, &path), |n| Value::Int(n as i64)))
 }
 
-/// `objstore.upload(caminho, "s3://bucket/chave")` → bytes enviados (um `PUT`, até 5 GB).
+/// `objstore.upload(caminho, "s3://bucket/chave")` → `Result` com os bytes enviados (um `PUT`, até 5 GB).
 fn objstore_upload(args: &[Value]) -> Result<Value, String> {
     objstore_args(args, 2, "objstore.upload")?;
-    let path = arg_str(args, 0, "objstore.upload")?;
-    let u = s3_arg(args, 1, "objstore.upload")?;
-    let n = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.upload(std::path::Path::new(&path), &u))?;
-    Ok(Value::Int(n as i64))
+    let (path, url) = (arg_str(args, 0, "objstore.upload")?, arg_str(args, 1, "objstore.upload")?);
+    Ok(s3_call(&url, |c, u| c.upload(std::path::Path::new(&path), u), |n| Value::Int(n as i64)))
 }
 
 /// `data.read_parquet(path)` → Frame. Requer a feature `parquet` (Arrow); sem ela,
@@ -5435,6 +5525,14 @@ fn bpe_method(t: &ayize_stdlib::tokenizer::Bpe, method: &str, args: &[Value]) ->
 
 // ── gpt (nanoGPT: treina e GERA texto de dentro do .az — o clímax do track IA) ─
 
+/// Cada cabeça vê `d / heads` dimensões. Sem isto o modelo criava-se e rebentava no 1.º `forward`.
+fn check_heads(d: usize, heads: usize, ctx: &str, d_name: &str) -> Result<(), String> {
+    if d.is_multiple_of(heads) {
+        return Ok(());
+    }
+    Err(crate::codes::err(Code::E0562, format!("{ctx}: {d_name} ({d}) must be divisible by heads ({heads})")))
+}
+
 fn gpt_new(args: &[Value]) -> Result<Value, String> {
     let dim = |i: usize, what: &str| -> Result<usize, String> {
         let n = as_int(args.get(i).ok_or_else(|| format!("{}: gpt.new missing {what}", Code::E0533.as_str()))?, what)?;
@@ -5445,6 +5543,7 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
     };
     let (vocab, d, block, hidden, heads) =
         (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
+    check_heads(d, heads, "gpt.new", "d")?;
     // Aridade explícita: 6 args = (…, heads, seed) com n_layers=1 (a forma de
     // BUILD-AN-LLM); 7 args = (…, heads, n_layers, seed) — permite construir um
     // transformer com PROFUNDIDADE real (o `Gpt::new` empilha N blocos; o forward
@@ -5531,7 +5630,7 @@ fn queue_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String
                 None => 0,
                 Some(_) => return Err(crate::codes::err(Code::E0531, "queue.push: priority must be an integer")),
             };
-            let sv = crate::parallel::to_send(item).map_err(|e| format!("{}: queue.push: o item {e}", Code::E0571.as_str()))?;
+            let sv = crate::parallel::to_send(item).map_err(|e| format!("{}: queue.push: the item {e}", Code::E0571.as_str()))?;
             Ok(match crate::queue::push(id, sv, prio) {
                 Ok(()) => ok(Value::Nil),
                 Err(e) => err(e),
@@ -6780,7 +6879,7 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
 fn counts_of(args: &[Value], what: &str) -> Result<Vec<(String, i64)>, String> {
     let xs = match args.first() {
         Some(Value::List(xs)) => xs,
-        _ => return Err(format!("{}: collections.{what}: o 1.º argumento tem de ser uma lista", Code::E0531.as_str())),
+        _ => return Err(format!("{}: collections.{what}: the 1st argument must be a list", Code::E0531.as_str())),
     };
     let mut counts: Vec<(String, i64)> = Vec::new();
     for v in xs.borrow().iter() {
@@ -6820,24 +6919,24 @@ fn chat_render(args: &[Value]) -> Result<Value, String> {
             for m in xs.borrow().iter() {
                 let map = match m {
                     Value::Map(mm) => mm.borrow(),
-                    _ => return Err(format!("{}: chat.render: cada mensagem tem de ser um mapa {{role, content}}", Code::E0531.as_str())),
+                    _ => return Err(format!("{}: chat.render: each message must be a map {{role, content}}", Code::E0531.as_str())),
                 };
                 let get = |k: &str| -> Result<String, String> {
                     map.iter().find(|(kk, _)| kk == k).map(|(_, v)| as_str(v, k).map(|s| s.to_string()))
-                        .unwrap_or_else(|| Err(format!("{}: chat.render: mensagem sem `{k}`", Code::E0533.as_str())))
+                        .unwrap_or_else(|| Err(format!("{}: chat.render: message without `{k}`", Code::E0533.as_str())))
                 };
                 v.push(ayize_stdlib::chat::Msg { role: get("role")?, content: get("content")? });
             }
             v
         }
-        _ => return Err(format!("{}: chat.render: o 1.º argumento tem de ser uma lista de mensagens", Code::E0531.as_str())),
+        _ => return Err(format!("{}: chat.render: the 1st argument must be a list of messages", Code::E0531.as_str())),
     };
     let format = arg_str(args, 1, "render")?;
     // 3.º arg opcional: add_generation_prompt (bool, default true).
     let gen = match args.get(2) {
         Some(Value::Bool(b)) => *b,
         None => true,
-        Some(_) => return Err(format!("{}: chat.render: add_generation_prompt tem de ser bool", Code::E0531.as_str())),
+        Some(_) => return Err(format!("{}: chat.render: `add_generation_prompt` must be a bool", Code::E0531.as_str())),
     };
     ayize_stdlib::chat::render(&msgs, &format, gen)
         .map(|s| Value::Str(Rc::new(s)))
@@ -6850,7 +6949,7 @@ fn retry_run(args: &[Value]) -> Result<Value, String> {
     let base_ms = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "retry expects base_ms"))?, "base_ms")?.max(0) as u64;
     let f = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "retry expects a function"))?;
     if !matches!(f, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
-        return Err(crate::codes::err(Code::E0531, "retry: o 3.º argumento tem de ser uma função"));
+        return Err(crate::codes::err(Code::E0531, "retry.run: the 3rd argument must be a function"));
     }
     let mut last = Value::Nil;
     for i in 0..attempts {
@@ -6932,7 +7031,7 @@ fn vec_top_k(args: &[Value]) -> Result<Value, String> {
             }
             v
         }
-        _ => return Err(format!("{}: vec.top_k: a matriz tem de ser uma lista de vetores", Code::E0531.as_str())),
+        _ => return Err(format!("{}: vec.top_k: the matrix must be a list of vectors", Code::E0531.as_str())),
     };
     let k = req_count(args, 2, "top_k k")?;
     let out = ayize_stdlib::vec::top_k(&query, &rows, k).map_err(|e| format!("{}: {e}", Code::E0562.as_str()))?;
@@ -6941,11 +7040,17 @@ fn vec_top_k(args: &[Value]) -> Result<Value, String> {
 }
 
 // ── sample (estratégias de descodificação de LLMs) ───────────────────────────
-fn sample_argmax(args: &[Value]) -> Result<Value, String> {
-    let logits = as_f64_list(args.first(), "argmax logits")?;
-    if logits.is_empty() {
-        return Err(format!("{}: argmax: logits vazios", Code::E0534.as_str()));
+/// O 1.º argumento, uma lista não vazia: sem elementos não há índice para escolher (o `multinomial`
+/// devolvia 0, e o `top_k`/`top_p` entravam em pânico).
+fn non_empty_f64s(args: &[Value], func: &str, what: &str) -> Result<Vec<f64>, String> {
+    let xs = as_f64_list(args.first(), &format!("{func} {what}"))?;
+    if xs.is_empty() {
+        return Err(crate::codes::err(Code::E0534, format!("sample.{func}: `{what}` must not be empty")));
     }
+    Ok(xs)
+}
+fn sample_argmax(args: &[Value]) -> Result<Value, String> {
+    let logits = non_empty_f64s(args, "argmax", "logits")?;
     Ok(Value::Int(ayize_stdlib::sample::argmax(&logits) as i64))
 }
 fn sample_softmax(args: &[Value]) -> Result<Value, String> {
@@ -6957,7 +7062,7 @@ fn sample_softmax(args: &[Value]) -> Result<Value, String> {
     Ok(list_v(ayize_stdlib::sample::softmax(&logits, temp).into_iter().map(Value::Float).collect()))
 }
 fn sample_top_k(args: &[Value]) -> Result<Value, String> {
-    let logits = as_f64_list(args.first(), "top_k logits")?;
+    let logits = non_empty_f64s(args, "top_k", "logits")?;
     let k = req_count(args, 1, "top_k k")?;
     let temp = as_float(args, 2, "top_k temperature")?;
     let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "top_k expects a seed"))?, "seed")? as u64;
@@ -6965,7 +7070,7 @@ fn sample_top_k(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(ayize_stdlib::sample::top_k(&logits, k, temp, &mut rng) as i64))
 }
 fn sample_top_p(args: &[Value]) -> Result<Value, String> {
-    let logits = as_f64_list(args.first(), "top_p logits")?;
+    let logits = non_empty_f64s(args, "top_p", "logits")?;
     let p = as_float(args, 1, "top_p p")?;
     let temp = as_float(args, 2, "top_p temperature")?;
     let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "top_p expects a seed"))?, "seed")? as u64;
@@ -6973,7 +7078,7 @@ fn sample_top_p(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(ayize_stdlib::sample::top_p(&logits, p, temp, &mut rng) as i64))
 }
 fn sample_multinomial(args: &[Value]) -> Result<Value, String> {
-    let probs = as_f64_list(args.first(), "multinomial probs")?;
+    let probs = non_empty_f64s(args, "multinomial", "probs")?;
     let seed = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "multinomial expects a seed"))?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     Ok(Value::Int(ayize_stdlib::sample::multinomial(&probs, &mut rng) as i64))
@@ -6987,14 +7092,16 @@ fn sample_rep_penalty(args: &[Value]) -> Result<Value, String> {
 
 // ── uuid (RFC 9562, inspirado no google/uuid do Go) ──────────────────────────
 fn uuid_v4(_args: &[Value]) -> Result<Value, String> {
-    ayize_stdlib::uuid::v4()
-        .map(|s| Value::Str(Rc::new(s)))
-        .map_err(|e| format!("{}: uuid.v4: {e}", Code::E0531.as_str()))
+    Ok(match ayize_stdlib::uuid::v4() {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("uuid.v4 failed: {e}")),
+    })
 }
 fn uuid_v7(_args: &[Value]) -> Result<Value, String> {
-    ayize_stdlib::uuid::v7()
-        .map(|s| Value::Str(Rc::new(s)))
-        .map_err(|e| format!("{}: uuid.v7: {e}", Code::E0531.as_str()))
+    Ok(match ayize_stdlib::uuid::v7() {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("uuid.v7 failed: {e}")),
+    })
 }
 fn uuid_nil(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Str(Rc::new(ayize_stdlib::uuid::nil())))
@@ -7301,48 +7408,12 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             }
         }
         // .save(path) → grava os pesos no formato safetensors (HF). Devolve nil.
-        // Com LoRA ativo grava TAMBÉM os adaptadores (lora.*) — gravar só a base
-        // descartava o finetune inteiro em silêncio.
         "save" => Ok(as_result((|| -> Result<Value, String> {
-            let path = arg_str(args, 0, "save")?;
-            let mut state = g.state();
-            state.extend(g.lora_state());
-            let bytes = ayize_stdlib::checkpoint::save_state(&state);
-            ayize_stdlib::io::atomic_write(std::path::Path::new(&path), &bytes) // atómico: um crash não deixa um checkpoint truncado
-                .map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
-            Ok(Value::Nil)
+            save_gpt(g, &arg_str(args, 0, "save")?)
         })())),
-        // .load(path) → carrega pesos safetensors PARA ESTE modelo. A arquitetura tem
-        // de bater (validação de shape: mismatch → erro limpo, nunca corrupção silenciosa).
+        // .load(path) → carrega pesos safetensors PARA ESTE modelo ([`load_gpt`]).
         "load" => Ok(as_result((|| -> Result<Value, String> {
-            let path = arg_str(args, 0, "load")?;
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
-            // valida nomes e formas contra a arquitetura ACTUAL antes de aplicar.
-            for (name, expected) in g.state() {
-                match map.get(&name) {
-                    Some(loaded) if loaded.shape != expected.shape => {
-                        return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(),
-                            loaded.shape, expected.shape
-                        ));
-                    }
-                    Some(_) => {}
-                    None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
-                }
-            }
-            g.load_state(&map);
-            // Adaptadores LoRA no ficheiro: carregá-los exige LoRA ativo no modelo —
-            // ignorá-los devolveria a base sem o finetune, em silêncio.
-            if map.keys().any(|k| k.starts_with("lora.")) {
-                if !g.lora_active() {
-                    return Err(format!(
-                        "{}: '{path}' contains LoRA adapters but LoRA is not active on this model — call .lora(rank) before .load",
-                        Code::E0562.as_str()
-                    ));
-                }
-                g.load_lora_state(&map).map_err(|e| format!("{}: {e}", Code::E0562.as_str()))?;
-            }
-            Ok(Value::Nil)
+            load_gpt(g, &arg_str(args, 0, "load")?)
         })())),
         // .finetune_instructions([(prompt_ids, response_ids), ...], steps, lr) → {first, last}
         // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
@@ -7531,6 +7602,7 @@ fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
         dim(4, "heads")?,
         dim(5, "num_classes")?,
     );
+    check_heads(d, heads, "gpt.classifier", "d")?;
     let seed = as_int(args.get(6).ok_or_else(|| crate::codes::err(Code::E0533, "gpt.classifier expects a seed"))?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     Ok(obj("Classifier", ayize_stdlib::gpt::Classifier::new(vocab, d, block, hidden, heads, nc, &mut rng)))
@@ -7569,7 +7641,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
 
 // ─────────────────────────────────────────────────────────────────────────────
 // v0.2/v0.3 — AI-native: gpt.model/load/lora/prompt, Dataset, RAG, Agent, metrics,
-// checkpoint, deploy, serve. Camada semântica em cima das primitivas testadas.
+// checkpoint. Camada semântica em cima das primitivas testadas.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// `gpt.model(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:)`
@@ -7584,9 +7656,7 @@ fn gpt_model_new(args: &[Value]) -> Result<Value, String> {
     let hidden = kw_int(&kw, "hidden_dim", pos, 3, "gpt.model")?;
     let heads = kw_int(&kw, "heads", pos, 4, "gpt.model")?;
     let layers = kw_int(&kw, "layers", pos, 5, "gpt.model")?;
-    if !d.is_multiple_of(heads) {
-        return Err(crate::codes::err(Code::E0562, format!("gpt.model: embedding_dim ({d}) must be divisible by heads ({heads})")));
-    }
+    check_heads(d, heads, "gpt.model", "embedding_dim")?;
     let seed = kw_float(&kw, "seed", pos, 6, Some(0.0), "gpt.model")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, layers, &mut rng)))
@@ -7608,20 +7678,10 @@ fn gpt_load_file(args: &[Value]) -> Result<Value, String> {
     let hidden = kw_int(&kw, "hidden_dim", pos, 4, "gpt.load")?;
     let heads = kw_int(&kw, "heads", pos, 5, "gpt.load")?;
     let layers = kw_int(&kw, "layers", pos, 6, "gpt.load")?;
+    check_heads(d, heads, "gpt.load", "embedding_dim")?;
     let mut rng = ayize_stdlib::random::Rng::new(0);
     let model = ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, layers, &mut rng);
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
-    for (name, expected) in model.state() {
-        match map.get(&name) {
-            Some(loaded) if loaded.shape != expected.shape => {
-                return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(), loaded.shape, expected.shape));
-            }
-            Some(_) => {}
-            None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
-        }
-    }
-    model.load_state(&map);
+    load_gpt(&model, &path)?;
     Ok(obj("Gpt", model))
   })()))
 }
@@ -7677,17 +7737,41 @@ fn gpt_prompt_new(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Prompt", AyizePrompt { template }))
 }
 
+/// Troca cada `{{nome}}` pelo valor de `nome`, numa só passagem: o texto que entra não volta a ser
+/// lido. Trocar uma variável de cada vez, pela ordem de um `HashMap`, dava resultados diferentes de
+/// corrida para corrida quando um valor continha `{{outra}}`. Um nome sem valor fica como está.
+fn fill_template(template: &str, vars: &std::collections::HashMap<String, Value>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let var = rest[2..].find("}}").and_then(|end| Some((vars.get(&rest[2..2 + end])?, 2 + end + 2)));
+        match var {
+            Some((v, len)) => {
+                out.push_str(&crate::value::display(v));
+                rest = &rest[len..];
+            }
+            // Só uma chaveta: em `{{{a}}` a variável começa na segunda.
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn prompt_method(p: &AyizePrompt, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         // .fill(var: "val", ...) → string com os placeholders {{var}} substituídos.
         "fill" => {
-            let (_pos, kw) = extract_kwargs(args);
-            let mut out = p.template.clone();
-            for (k, v) in &kw {
-                let needle = format!("{{{{{k}}}}}");
-                out = out.replace(&needle, &crate::value::display(v));
+            let (pos, kw) = extract_kwargs(args);
+            if !pos.is_empty() {
+                return Err(crate::codes::err(Code::E0581, "Prompt.fill takes the variables by name, e.g. fill(name: value)"));
             }
-            Ok(Value::Str(Rc::new(out)))
+            Ok(Value::Str(Rc::new(fill_template(&p.template, &kw))))
         }
         "template" => Ok(Value::Str(Rc::new(p.template.clone()))),
         other => Err(format!("{}: Prompt has no method `{other}` (try fill/template)", Code::E0542.as_str())),
@@ -7731,7 +7815,31 @@ fn extract_dataset_items(v: &Value) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Um item de um Dataset como linha de um Frame: os pares de um mapa, os campos de um struct (por
+/// ordem alfabética, porque o struct não guarda a ordem deles), ou um escalar na coluna `value`. Uma
+/// lista ou outro objecto não cabe numa célula: é E0531, e não o texto de debug do valor.
+fn dataset_row(item: &Value, i: usize) -> Result<Vec<(String, Cell)>, String> {
+    let cell = |k: &str, v: &Value| -> Result<(String, Cell), String> {
+        Ok((k.to_string(), value_to_cell_strict(v, &format!("to_frame: item {i}, column `{k}`"))?))
+    };
+    match item {
+        Value::Map(m) => m.borrow().iter().map(|(k, v)| cell(k, v)).collect(),
+        Value::Struct { fields, .. } => {
+            let fields = fields.borrow();
+            let mut names: Vec<&String> = fields.keys().collect();
+            names.sort();
+            names.into_iter().map(|k| cell(k, &fields[k])).collect()
+        }
+        v => Ok(vec![cell("value", v)?]),
+    }
+}
+
 fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "len" | "items" | "first" | "to_frame" => at_most(args, 0, &format!("Dataset.{method}"))?,
+        "take" | "map" | "filter" | "batch" => at_most(args, 1, &format!("Dataset.{method}"))?,
+        _ => {} // `shuffle` e `split` também aceitam nomes, e verificam-se adiante
+    }
     let items = d.items.borrow();
     match method {
         "len" => Ok(Value::Int(items.len() as i64)),
@@ -7764,10 +7872,10 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
         }
         // .shuffle([seed]) → novo Dataset baralhado deterministicamente.
         "shuffle" => {
-            let seed = match args.first() {
-                Some(Value::Int(s)) if *s >= 0 => *s as u64,
-                _ => 0,
-            };
+            let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["seed"], "Dataset.shuffle")?;
+            at_most(pos, 1, "Dataset.shuffle")?;
+            let seed = opt_seed(kw.get("seed").or_else(|| pos.first()), "Dataset.shuffle")?.unwrap_or(0);
             let mut rng = ayize_stdlib::random::Rng::new(seed);
             let mut v = items.clone();
             // Fisher-Yates com o Rng da stdlib.
@@ -7787,13 +7895,16 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             if !(0.0..=1.0).contains(&frac) {
                 return Err(crate::codes::err(Code::E0534, "split fraction must be in [0, 1]"));
             }
-            let do_shuffle = kw.get("shuffle")
-                .map(|v| matches!(v, Value::Bool(true)))
-                .or_else(|| pos.get(1).map(|v| matches!(v, Value::Bool(true))))
-                .unwrap_or(true); // true por defeito — prevenir splits enviesados
-            let seed = kw.get("seed").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None })
-                .or_else(|| pos.get(2).and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }))
-                .unwrap_or(42);
+            at_most(pos, 3, "Dataset.split")?;
+            let do_shuffle = match kw.get("shuffle").or_else(|| pos.get(1)) {
+                None => true, // por omissão baralha: evita divisões enviesadas
+                Some(Value::Bool(b)) => *b,
+                Some(v) => return Err(crate::codes::err(Code::E0531, format!(
+                    "Dataset.split: `shuffle` must be a bool, got {}",
+                    crate::value::type_name(v)
+                ))),
+            };
+            let seed = opt_seed(kw.get("seed").or_else(|| pos.get(2)), "Dataset.split")?.unwrap_or(42);
             let mut work = items.clone();
             if do_shuffle {
                 let mut rng = ayize_stdlib::random::Rng::new(seed);
@@ -7808,50 +7919,10 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             let valid: Vec<Value> = work[cut..].to_vec();
             Ok(Value::Tuple(Rc::new(vec![dataset_from_values(train), dataset_from_values(valid)])))
         }
-        // .to_frame() → converte um Dataset de row-maps para um Frame tabular
+        // .to_frame() → um Frame com uma linha por item ([`dataset_row`]) e a união das colunas.
         "to_frame" => {
-            let rows: Vec<Value> = items.clone();
-            // Cada item deve ser um mapa/struct para converter em linha de Frame
-            let row_maps: Vec<std::collections::HashMap<String, ayize_stdlib::frame::Cell>> =
-                rows.iter().map(|v| match v {
-                    Value::Map(m) => {
-                        m.borrow().iter().map(|(k, val)| {
-                            let cell = match val {
-                                Value::Int(n) => ayize_stdlib::frame::Cell::Int(*n),
-                                Value::Float(f) => ayize_stdlib::frame::Cell::Float(*f),
-                                Value::Bool(b) => ayize_stdlib::frame::Cell::Bool(*b),
-                                Value::Str(s) => ayize_stdlib::frame::Cell::Str(s.as_ref().clone()),
-                                Value::Nil => ayize_stdlib::frame::Cell::Null,
-                                other => ayize_stdlib::frame::Cell::Str(format!("{other:?}")),
-                            };
-                            (k.clone(), cell)
-                        }).collect()
-                    }
-                    other => {
-                        let mut m = std::collections::HashMap::new();
-                        m.insert("value".to_string(), ayize_stdlib::frame::Cell::Str(format!("{other:?}")));
-                        m
-                    }
-                }).collect();
-            // Construir Frame a partir das linhas
-            let col_names: Vec<String> = row_maps.first()
-                .map(|r| { let mut keys: Vec<_> = r.keys().cloned().collect(); keys.sort(); keys })
-                .unwrap_or_default();
-            let mut cols: Vec<Vec<ayize_stdlib::frame::Cell>> = col_names.iter()
-                .map(|_| Vec::with_capacity(row_maps.len()))
-                .collect();
-            for row in &row_maps {
-                for (ci, name) in col_names.iter().enumerate() {
-                    cols[ci].push(row.get(name).cloned().unwrap_or(ayize_stdlib::frame::Cell::Null));
-                }
-            }
-            let named_cols: Vec<(String, Vec<ayize_stdlib::frame::Cell>)> =
-                col_names.into_iter().zip(cols).collect();
-            // Uma construção falhada PROPAGA — devolver um Frame vazio em silêncio
-            // faria o pipeline continuar com 0 linhas sem nenhum diagnóstico.
-            let frame = ayize_stdlib::frame::Frame::from_cols(named_cols)
-                .map_err(|e| format!("{}: to_frame: {e}", Code::E0531.as_str()))?;
-            Ok(obj("Frame", frame))
+            let rows = items.iter().enumerate().map(|(i, it)| dataset_row(it, i)).collect::<Result<Vec<_>, String>>()?;
+            Ok(obj("Frame", Frame::from_rows(rows)))
         }
         // .batch(n) → Dataset de Datasets (lotes de tamanho n).
         "batch" => {
@@ -7931,7 +8002,7 @@ fn chat_session_method(s: &ayize_stdlib::gpt::ChatSession, method: &str, args: &
         // .ask(text) → resposta do assistente (string), actualizando o contexto.
         "ask" => {
             let text = arg_str(args, 0, "ask")?;
-            Ok(Value::Str(Rc::new(s.ask(&text))))
+            Ok(Value::Str(Rc::new(s.ask(&text)?)))
         }
         "system" => Ok(Value::Str(Rc::new(s.system.clone()))),
         other => Err(format!("{}: ChatSession has no method `{other}` (try ask/system)", Code::E0542.as_str())),
@@ -8199,6 +8270,7 @@ fn metric_pair(args: &[Value]) -> Result<(Vec<i64>, Vec<i64>), String> {
 }
 
 fn metrics_accuracy(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 2, "metrics.accuracy")?;
     let (t, p) = metric_pair(args)?;
     let correct = t.iter().zip(&p).filter(|(a, b)| a == b).count();
     Ok(Value::Float(correct as f64 / t.len() as f64))
@@ -8206,6 +8278,7 @@ fn metrics_accuracy(args: &[Value]) -> Result<Value, String> {
 
 /// Precisão para a classe positiva `pos` (default 1): TP / (TP + FP).
 fn metrics_precision(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "metrics.precision")?;
     let (t, p) = metric_pair(args)?;
     let pos = match args.get(2) {
         Some(v) => as_int(v, "positive class")?,
@@ -8219,6 +8292,7 @@ fn metrics_precision(args: &[Value]) -> Result<Value, String> {
 
 /// Recall para a classe positiva `pos` (default 1): TP / (TP + FN).
 fn metrics_recall(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "metrics.recall")?;
     let (t, p) = metric_pair(args)?;
     let pos = match args.get(2) {
         Some(v) => as_int(v, "positive class")?,
@@ -8231,6 +8305,7 @@ fn metrics_recall(args: &[Value]) -> Result<Value, String> {
 }
 
 fn metrics_f1(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 3, "metrics.f1")?;
     let prec = match metrics_precision(args)? { Value::Float(x) => x, _ => 0.0 };
     let rec = match metrics_recall(args)? { Value::Float(x) => x, _ => 0.0 };
     let denom = prec + rec;
@@ -8239,20 +8314,38 @@ fn metrics_f1(args: &[Value]) -> Result<Value, String> {
 
 /// `metrics.perplexity(loss)` → exp(loss) (perplexidade a partir da cross-entropy média).
 fn metrics_perplexity(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 1, "metrics.perplexity")?;
     let loss = as_float(args, 0, "perplexity")?;
     Ok(Value::Float(loss.exp()))
 }
 
+/// A matriz é densa: um rótulo que é um id (e não um índice de classe) pedia gigabytes.
+const MAX_CONFUSION_CLASSES: i64 = 10_000;
+
 /// `metrics.confusion(y_true, y_pred)` → matriz de confusão como List[List[int]]
 /// (indexada por classe; tamanho = max label + 1).
 fn metrics_confusion(args: &[Value]) -> Result<Value, String> {
+    at_most(args, 2, "metrics.confusion")?;
     let (t, p) = metric_pair(args)?;
-    let n = t.iter().chain(&p).copied().max().unwrap_or(0).max(0) as usize + 1;
+    // As classes são índices da matriz. Um rótulo negativo (o -1 de «sem classe») era saltado, e a
+    // matriz somava menos do que os exemplos.
+    if let Some(bad) = t.iter().chain(&p).find(|&&c| c < 0) {
+        return Err(crate::codes::err(Code::E0534, format!(
+            "metrics.confusion: labels must be >= 0, got {bad}: filter those examples out, or map the label to a class index"
+        )));
+    }
+    let max = t.iter().chain(&p).copied().max().unwrap_or(0);
+    if max >= MAX_CONFUSION_CLASSES {
+        return Err(crate::codes::err(Code::E0534, format!(
+            "metrics.confusion: label {max} needs a {n}x{n} matrix (limit {MAX_CONFUSION_CLASSES} classes): \
+             map the labels to 0..num_classes",
+            n = max as i128 + 1
+        )));
+    }
+    let n = max as usize + 1;
     let mut m = vec![vec![0i64; n]; n];
     for (a, b) in t.iter().zip(&p) {
-        if *a >= 0 && *b >= 0 {
-            m[*a as usize][*b as usize] += 1;
-        }
+        m[*a as usize][*b as usize] += 1;
     }
     let rows: Vec<Value> = m
         .into_iter()
@@ -8284,35 +8377,61 @@ fn ckpt_err(e: String) -> String {
     }
 }
 
+/// Grava os pesos de `g`, e os adaptadores se houver LoRA activo: só com a base, perdia-se o ajuste
+/// fino inteiro em silêncio. Atómico: um crash não deixa um checkpoint truncado.
+fn save_gpt(g: &ayize_stdlib::gpt::Gpt, path: &str) -> Result<Value, String> {
+    let mut state = g.state();
+    state.extend(g.lora_state());
+    let bytes = ayize_stdlib::checkpoint::save_state(&state);
+    ayize_stdlib::io::atomic_write(std::path::Path::new(path), &bytes)
+        .map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
+    Ok(Value::Nil)
+}
+
+/// Carrega para `g` os pesos de `path`, e os adaptadores LoRA se o ficheiro os tiver (exigem LoRA
+/// activo: ignorá-los dava a base sem o ajuste fino). Tudo é validado antes da primeira escrita: um
+/// `Err` deixa o modelo como estava.
+fn load_gpt(g: &ayize_stdlib::gpt::Gpt, path: &str) -> Result<Value, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
+    for (name, expected) in g.state() {
+        match map.get(&name) {
+            Some(loaded) if loaded.shape != expected.shape => {
+                return Err(format!(
+                    "{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}",
+                    Code::E0562.as_str(),
+                    loaded.shape,
+                    expected.shape
+                ));
+            }
+            Some(_) => {}
+            None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
+        }
+    }
+    if map.keys().any(|k| k.starts_with("lora.")) {
+        if !g.lora_active() {
+            return Err(format!(
+                "{}: '{path}' contains LoRA adapters but LoRA is not active on this model — create the model, \
+                 call .lora(rank) and then .load(path)",
+                Code::E0562.as_str()
+            ));
+        }
+        g.load_lora_state(&map).map_err(|e| format!("{}: {e}", Code::E0562.as_str()))?;
+    }
+    g.load_state(&map);
+    Ok(Value::Nil)
+}
+
 fn checkpoint_save(args: &[Value]) -> Result<Value, String> {
     Ok(as_result((|| -> Result<Value, String> {
-        let g = arg_gpt(args, 0, "checkpoint.save")?;
-        let path = arg_str(args, 1, "checkpoint.save")?;
-        let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
-        ayize_stdlib::io::atomic_write(std::path::Path::new(&path), &bytes) // atómico: um crash não deixa um checkpoint truncado
-                .map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
-        Ok(Value::Nil)
+        save_gpt(arg_gpt(args, 0, "checkpoint.save")?, &arg_str(args, 1, "checkpoint.save")?)
     })()))
 }
 
 /// `checkpoint.load(model, path)` → carrega pesos PARA `model` (valida shapes). Devolve nil.
 fn checkpoint_load(args: &[Value]) -> Result<Value, String> {
     Ok(as_result((|| -> Result<Value, String> {
-        let g = arg_gpt(args, 0, "checkpoint.load")?;
-        let path = arg_str(args, 1, "checkpoint.load")?;
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-        let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
-        for (name, expected) in g.state() {
-            match map.get(&name) {
-                Some(loaded) if loaded.shape != expected.shape => {
-                    return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(), loaded.shape, expected.shape));
-                }
-                Some(_) => {}
-                None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
-            }
-        }
-        g.load_state(&map);
-        Ok(Value::Nil)
+        load_gpt(arg_gpt(args, 0, "checkpoint.load")?, &arg_str(args, 1, "checkpoint.load")?)
     })()))
 }
 
@@ -8328,68 +8447,6 @@ fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
             ("path", Value::Str(Rc::new(path))),
         ]))
     })()))
-}
-
-// ── Deploy / Serve (descritores declarativos, sem efeitos de rede) ────────────
-
-/// `deploy.serve(model, port:)` → struct ServeConfig (descritor; não abre sockets).
-fn deploy_serve(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["model", "port"], "deploy.serve")?;
-    let _ = pos.first(); // o modelo (referência guardada pelo chamador)
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8080,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("kind", Value::Str(Rc::new("serve".to_string()))),
-        ("api", Value::Str(Rc::new("native".to_string()))),
-    ]))
-}
-
-/// `deploy.package(model, path:)` → struct PackageInfo (descritor de empacotamento).
-fn deploy_package(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["model", "path"], "deploy.package")?;
-    let path = match kw.get("path").or_else(|| pos.get(1)) {
-        Some(Value::Str(s)) => s.as_str().to_string(),
-        _ => "model.pkg".to_string(),
-    };
-    Ok(make_struct("PackageInfo", vec![
-        ("path", Value::Str(Rc::new(path))),
-        ("kind", Value::Str(Rc::new("package".to_string()))),
-    ]))
-}
-
-/// `serve.openai(model, port:)` → struct ServeConfig (compatível OpenAI; descritor).
-fn serve_openai(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["model", "port"], "serve.openai")?;
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8000,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("kind", Value::Str(Rc::new("serve".to_string()))),
-        ("api", Value::Str(Rc::new("openai".to_string()))),
-    ]))
-}
-
-/// `serve.model(model, port:)` → struct ServeConfig (servidor nativo; descritor).
-fn serve_model(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["model", "port"], "serve.model")?;
-    let port = match kw.get("port").or_else(|| pos.get(1)) {
-        Some(v) => as_int(v, "port")?,
-        None => 8080,
-    };
-    Ok(make_struct("ServeConfig", vec![
-        ("port", Value::Int(port)),
-        ("kind", Value::Str(Rc::new("serve".to_string()))),
-        ("api", Value::Str(Rc::new("native".to_string()))),
-    ]))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -8876,7 +8933,7 @@ fn nn_add(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::try_add(arg_var(args, 0, "add")?, arg_var(args, 1, "add")?)?))
 }
 fn nn_add_bias(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::add_bias(arg_var(args, 0, "add_bias")?, arg_var(args, 1, "add_bias")?)))
+    Ok(obj("Var", ag::try_add_bias(arg_var(args, 0, "add_bias")?, arg_var(args, 1, "add_bias")?)?))
 }
 /// `nn.sum(v)` → Var escalar (soma de todos os elementos) — a redução canónica
 /// antes de `nn.backward` (que exige loss escalar).
@@ -8904,32 +8961,32 @@ fn nn_div(args: &[Value]) -> Result<Value, String> {
 fn nn_reshape(args: &[Value]) -> Result<Value, String> {
     let x = arg_var(args, 0, "reshape")?;
     let shape = arg_shape(args.get(1), "reshape")?;
-    Ok(obj("Var", ag::reshape(x, shape)))
+    Ok(obj("Var", ag::try_reshape(x, shape)?))
 }
 fn nn_permute(args: &[Value]) -> Result<Value, String> {
     let x = arg_var(args, 0, "permute")?;
     let axes = arg_shape(args.get(1), "permute")?;
-    Ok(obj("Var", ag::permute(x, &axes)))
+    Ok(obj("Var", ag::try_permute(x, &axes)?))
 }
 fn nn_transpose(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::transpose(arg_var(args, 0, "transpose")?)))
+    Ok(obj("Var", ag::try_transpose(arg_var(args, 0, "transpose")?)?))
 }
 fn nn_rms_norm(args: &[Value]) -> Result<Value, String> {
     let x = arg_var(args, 0, "rms_norm")?;
     let gamma = arg_var(args, 1, "rms_norm")?;
     let eps = args.get(2).map(|_| as_float(args, 2, "rms_norm eps")).transpose()?.unwrap_or(1e-5);
-    Ok(obj("Var", ag::rms_norm(x, gamma, eps)))
+    Ok(obj("Var", ag::try_rms_norm(x, gamma, eps)?))
 }
 fn nn_rope(args: &[Value]) -> Result<Value, String> {
     let x = arg_var(args, 0, "rope")?;
     let base = args.get(1).map(|_| as_float(args, 1, "rope base")).transpose()?.unwrap_or(10000.0);
-    Ok(obj("Var", ag::rope(x, base)))
+    Ok(obj("Var", ag::try_rope(x, base)?))
 }
 fn nn_softmax_rows(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::softmax_rows(arg_var(args, 0, "softmax_rows")?)))
+    Ok(obj("Var", ag::try_softmax_rows(arg_var(args, 0, "softmax_rows")?)?))
 }
 fn nn_mse(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::mse(arg_var(args, 0, "mse")?, arg_tensor(args, 1, "mse")?)))
+    Ok(obj("Var", ag::try_mse(arg_var(args, 0, "mse")?, arg_tensor(args, 1, "mse")?)?))
 }
 /// Valida que `logits` é 2-D `[seq, vocab]`, não-vazio, e que cada target está em `[0, vocab)`
 /// — evita pânicos de índice nas primitivas autograd a partir de input de script.

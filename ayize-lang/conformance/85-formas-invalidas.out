@@ -1,0 +1,105 @@
+nn
+Err([E0562] cannot reshape 6 elements into [5]
+  traceback (most recent call last):
+    main (line 18)
+    <lambda> (line 18))
+Err([E0562] invalid permutation [0, 0] for 2-D tensor
+  traceback (most recent call last):
+    main (line 19)
+    <lambda> (line 19))
+Err([E0562] transpose requires a 2-D tensor
+  traceback (most recent call last):
+    main (line 20)
+    <lambda> (line 20))
+Err([E0562] add_bias: bias must have shape [3] or [1, 3] for x of shape [2, 3], got [2]
+  traceback (most recent call last):
+    main (line 21)
+    <lambda> (line 21))
+Err([E0562] add_bias: bias must have shape [3] or [1, 3] for x of shape [2, 3], got [7]
+  traceback (most recent call last):
+    main (line 22)
+    <lambda> (line 22))
+Err([E0562] rms_norm: gamma must have shape [3] or [1, 3] for x of shape [2, 3], got [2]
+  traceback (most recent call last):
+    main (line 23)
+    <lambda> (line 23))
+Err([E0562] rope: x must be 2-D [rows, cols], got shape [3]
+  traceback (most recent call last):
+    main (line 24)
+    <lambda> (line 24))
+Err([E0562] softmax_rows: x must be 2-D [rows, cols], got shape [3]
+  traceback (most recent call last):
+    main (line 25)
+    <lambda> (line 25))
+Err([E0562] softmax_rows: x must be 2-D [rows, cols], got shape [2, 3, 4]
+  traceback (most recent call last):
+    main (line 26)
+    <lambda> (line 26))
+Err([E0562] mse: pred and target must have the same shape, got [2, 3] and [2]
+  traceback (most recent call last):
+    main (line 27)
+    <lambda> (line 27))
+[1, 3]
+quant, kvcache, linalg
+Err([E0562] quantize expects a 2-D tensor [rows, cols], got shape [3]
+  traceback (most recent call last):
+    main (line 36)
+    <lambda> (line 36))
+Err([E0562] quantize_q4 expects a 2-D tensor [rows, cols], got shape [2, 2, 2]
+  traceback (most recent call last):
+    main (line 37)
+    <lambda> (line 37))
+Err([E0562] KvAttention: wq, wk and wv must be square matrices [d, d] of the same size, got wk of shape [2, 1] (wq is [2, 2])
+  traceback (most recent call last):
+    main (line 38)
+    <lambda> (line 38))
+Err([E0562] KvAttention.step: x must have 2 values (the model dimension), got 1
+  traceback (most recent call last):
+    main (line 40)
+    <lambda> (line 40))
+0
+Err([E0534] randn cols must be >= 0
+  traceback (most recent call last):
+    main (line 42)
+    <lambda> (line 42))
+Err([E0534] zeros: a tensor of shape [4000000000, 4000000000] does not fit in memory
+  traceback (most recent call last):
+    main (line 43)
+    <lambda> (line 43))
+math
+Err([E0521] integer overflow: math.abs(-9223372036854775808) does not fit in int
+  traceback (most recent call last):
+    main (line 47)
+    <lambda> (line 47))
+Err([E0521] integer overflow: math.gcd(-9223372036854775808, 0) does not fit in int
+  traceback (most recent call last):
+    main (line 48)
+    <lambda> (line 48))
+Err([E0521] integer overflow: math.lcm(-9223372036854775808, 3) does not fit in int
+  traceback (most recent call last):
+    main (line 49)
+    <lambda> (line 49))
+2 6 12
+sample
+Err([E0534] sample.top_k: `logits` must not be empty
+  traceback (most recent call last):
+    main (line 53)
+    <lambda> (line 53))
+Err([E0534] sample.top_p: `logits` must not be empty
+  traceback (most recent call last):
+    main (line 54)
+    <lambda> (line 54))
+Err([E0534] sample.multinomial: `probs` must not be empty
+  traceback (most recent call last):
+    main (line 55)
+    <lambda> (line 55))
+gpt
+Err([E0562] gpt.new: d (8) must be divisible by heads (3)
+  traceback (most recent call last):
+    main (line 58)
+    <lambda> (line 58))
+Err([E0562] gpt.classifier: d (8) must be divisible by heads (3)
+  traceback (most recent call last):
+    main (line 59)
+    <lambda> (line 59))
+Err(E0562: gpt.load: embedding_dim (7) must be divisible by heads (2))

@@ -132,7 +132,7 @@ fn main() {
         (r#"{"idd": [">", 1]}"#, "no column `idd`"),
         (r#"{"nome": [">", 1]}"#, "column `nome` is Utf8, it cannot be compared with an int"),
         (r#"{"id": [">", nil]}"#, "use an int, float, string or bool"),
-        (r#"["id"]"#, "expected a map"),
+        (r#"["id"]"#, "expects map<string, list<dyn>>, found list<string>"),
     ] {
         let (ok, _, err) = run(&d, &format!("import data\nfn main() {{ print(data.scan_parquet(\"a.parquet\", where: {w}).count()) }}\n"));
         assert!(!ok, "{w} should fail");

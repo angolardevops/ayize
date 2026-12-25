@@ -109,8 +109,6 @@
   <a href="#kvcache">kvcache</a>
   <a href="#dist">dist</a>
   <a href="#zero">zero · vllm</a>
-  <a href="#serve">serve</a>
-  <a href="#deploy">deploy</a>
 </details>
 <details><summary>Dados</summary>
   <a href="#data">data</a>
@@ -3421,13 +3419,13 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
-  <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
+  <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
   <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, re-resolver, copiar para o projecto, ver o grafo</td></tr>
-  <tr><td><code>ayize publish [--push]</code></td><td>valida o pacote e cria a tag git</td></tr>
+  <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
@@ -3474,7 +3472,7 @@ fn test_dobro() {
 <code>return Err(...)</code>, falha com <code>uncaught Err(...)</code>: as asserções a seguir ao
 <code>?</code> não chegaram a correr. Vale também para os callbacks de <code>test.it</code>,
 <code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>,
-<code>test.after_each</code> e <code>fuzz.run</code>, para a <code>main</code> do ficheiro de
+<code>test.after_each</code> e <code>fuzz.run</code>, para as instruções de topo do ficheiro de
 testes e para as funções <code>bench_*</code> do <code>ayize bench</code>. Para testar que uma
 função devolve um erro, guarda o resultado sem <code>?</code>:</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>fn test_entrada_invalida() {
@@ -3484,13 +3482,28 @@ função devolve um erro, guarda o resultado sem <code>?</code>:</p>
 <pre class="out bad"><code class="text">✓      test_entrada_invalida
 
 1 test(s): 1 passed</code></pre>
+<h2 id="test-ficheiros">Que ficheiros correm</h2>
+<p>Num projecto, <code>ayize test</code> corre os testes de todos os ficheiros de <code>src/</code> e
+<code>tests/</code>. Um ficheiro de <code>tests/</code> importa os módulos de <code>src/</code> pelo nome. A
+<code>fn main()</code> nunca corre.</p>
+<p>Num ficheiro que importa <code>test</code>, <code>e2e</code> ou <code>fuzz</code>, as instruções de topo
+registam as suites:</p>
+<pre data-doc="testa" data-nota="corre com ayize test"><code>import test
+
+test.describe("dobro", fn() {
+    test.it("de 3", fn() { test.expect(3 * 2).to_equal(6) })
+})</code></pre>
+<pre class="out"><code class="text">  ✓      de 3
+
+1 test(s): 1 passed</code></pre>
+<p>Um ficheiro ou uma pasta pedidos à mão que não tenham testes dão código de saída 1.</p>
 <h2 id="test-tarefas">Testes com tarefas</h2>
 <p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
 <code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
 tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>). Uma tarefa
-que falha conta como falha (<code>E0583</code>), e um erro da própria <code>main</code> também
-aparece no relatório, como <code>main()</code>. Os testes de uma tarefa que ainda não correu quando
-a <code>main</code> termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
+que falha conta como falha (<code>E0583</code>), e um erro nas instruções de topo também
+aparece no relatório, como <code>top level</code>. Os testes de uma tarefa que ainda não correu quando
+o ficheiro termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>import test
 
 fn verifica(done) {
@@ -3498,16 +3511,14 @@ fn verifica(done) {
     done &lt;- 1
 }
 
-fn main() {
-    test.describe("concorrência", fn() {
-        let done = chan(1)
-        spawn verifica(done)
-        let _ok = &lt;- done             // espera que a tarefa acabe
-        test.it("na main", fn() { test.expect(1).to_equal(1) })
-    })
-}</code></pre>
+test.describe("concorrência", fn() {
+    let done = chan(1)
+    spawn verifica(done)
+    let _ok = &lt;- done             // espera que a tarefa acabe
+    test.it("depois dela", fn() { test.expect(1).to_equal(1) })
+})</code></pre>
 <pre class="out"><code class="text">  ✓      na tarefa
-  ✓      na main
+  ✓      depois dela
 
 2 test(s): 2 passed</code></pre>
 <h2 id="test-leaks">Fugas de memória</h2>
@@ -3624,6 +3635,12 @@ O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de for
 <pre><code class="shell">ayize add greet --git https://github.com/u/greet --tag v1.0.0
 ayize run       # import greet — resolve pelo lock e verifica o checksum
 ayize vendor    # copia as deps git para vendor/ (verificadas)</code></pre>
+<p>A <code>tag</code> é uma versão <strong>mínima</strong>. Se vários pacotes pedirem o mesmo, usa-se a
+mais alta das versões pedidas, nunca uma que ninguém pediu. Majors diferentes são incompatíveis e dão
+erro, com o caminho até cada pedido; em <code>0.x</code>, também um minor diferente.
+<code>ayize update</code> sobe os mínimos no <code>Ayize.toml</code>:</p>
+<pre><code class="shell">$ ayize update
+greet  v1.0.0 → v1.5.3  (v2.0.0 exists, not compatible)</code></pre>
 <p>Em cada resolução o checksum é recalculado; se a cache ou uma cópia em <code>vendor/</code>
 mudou depois do lock, o <code>run</code> recusa com <code>checksum mismatch for dependency …</code>.
 Depois de <code>ayize vendor</code>, com o lock presente, as dependências resolvem-se das cópias
@@ -3695,8 +3712,6 @@ fn main() {
   <a class="card" href="#kvcache"><b class="m">kvcache</b>Atenção causal incremental com KV-cache (geração O(n) por token) — para inferência de LLM.</a>
   <a class="card" href="#dist"><b class="m">dist</b>Operações colectivas de treino distribuído — a espinha do data-parallel.</a>
   <a class="card" href="#zero"><b class="m">zero · vllm</b>Partilha do estado do optimizador por workers (ZeRO) e simulação de serving paginado (vLLM).</a>
-  <a class="card" href="#serve"><b class="m">serve</b>O descritor de um servidor compatível com a API da OpenAI.</a>
-  <a class="card" href="#deploy"><b class="m">deploy</b>Os descritores de empacotamento e de serving de um modelo treinado.</a>
 </div>
 <h2 id="stdlib-dados">Dados</h2>
 <div class="cards">
@@ -3778,8 +3793,8 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
   <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train g { … }</code></a>. A forma posicional, <code>train(ids, steps, lr)</code>, treina o próximo token e devolve um mapa <code>{first, last}</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>o mesmo que <code>train</code> com nomes</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada). Cada par tem de caber no contexto, <code>prompt + resposta &lt;= block_size + 1</code> tokens; um que não cabe é <code>E0534</code></td></tr>
-  <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.tokens, .length</code></td></tr>
-  <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens:?, temperature:?) → GenerationResult</code></td><td>text-in text-out</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → GenerationResult</code></td><td><code>.tokens, .length</code>; sem nomes, <code>generate(ids, n, temperatura, seed)</code> devolve só a lista de ids</td></tr>
+  <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens: int, temperature:?, seed:?) → string</code></td><td>só o texto gerado, sem o prompt</td></tr>
   <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>vector de embedding do último token</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>sessão conversacional com histórico</td></tr>
   <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>cabeça de classificação</td></tr>
@@ -3879,7 +3894,7 @@ fn main() {
   <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>elemento-a-elemento (broadcasting NumPy) — ou os operadores <code>+ - * /</code></td></tr>
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>redução a escalar (a loss de <code>nn.backward</code>, que exige escalar)</td></tr>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
-  <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio</td></tr>
+  <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio; as duas formas têm de ser iguais</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>entropia cruzada</td></tr>
   <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga (erra/raise se a loss não for finita)</td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
@@ -4074,22 +4089,23 @@ fn main() {
 <h1>metrics</h1>
 <p class="lead">Exactidão, precisão, revocação, F1, perplexidade e matriz de confusão.</p>
 
-<p>Métricas de avaliação de modelos sobre listas de predições/alvos.</p>
+<p>Métricas de avaliação de modelos. O primeiro argumento são sempre os rótulos verdadeiros e o segundo as previsões: trocá-los troca a precisão com a revocação.</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>metrics.accuracy</code></td><td><code>(preds: list[int], targets: list[int]) -&gt; float</code></td><td>fração de acertos</td></tr>
-  <tr><td><code>metrics.precision</code> / <code>recall</code> / <code>f1</code></td><td><code>(preds, targets) -&gt; float</code></td><td>precisão / revocação / F1</td></tr>
-  <tr><td><code>metrics.perplexity</code></td><td><code>(logprobs: list[float]) -&gt; float</code></td><td>perplexidade de um modelo de linguagem</td></tr>
-  <tr><td><code>metrics.confusion</code></td><td><code>(preds, targets) -&gt; list[list[int]]</code></td><td>matriz de confusão</td></tr>
+  <tr><td><code>metrics.accuracy</code></td><td><code>(y_true: list[int], y_pred: list[int]) -&gt; float</code></td><td>fração de acertos</td></tr>
+  <tr><td><code>metrics.precision</code> / <code>recall</code> / <code>f1</code></td><td><code>(y_true, y_pred, positive?: int = 1) -&gt; float</code></td><td>precisão / revocação / F1 da classe <code>positive</code></td></tr>
+  <tr><td><code>metrics.perplexity</code></td><td><code>(loss: float) -&gt; float</code></td><td>perplexidade a partir da <em>loss</em> média: <code>exp(loss)</code></td></tr>
+  <tr><td><code>metrics.confusion</code></td><td><code>(y_true, y_pred) -&gt; list[list[int]]</code></td><td>matriz de confusão: a linha é o rótulo verdadeiro e a coluna a previsão; os rótulos são índices de classe (≥ 0)</td></tr>
 </table>
 <pre><code>import metrics
 
 fn main() {
-    let preds   = [0, 1, 1, 0]
-    let targets = [0, 1, 0, 0]
-    print(metrics.accuracy(preds, targets))   // =&gt; 0.75
-    print(metrics.f1(preds, targets))         // 0.666…: F1 da classe positiva
-    print(metrics.confusion(preds, targets))  // =&gt; [[2, 0], [1, 1]]  (matriz de confusão)
+    let y_true = [0, 1, 0, 0]
+    let y_pred = [0, 1, 1, 0]
+    print(metrics.accuracy(y_true, y_pred))    // =&gt; 0.75
+    print(metrics.precision(y_true, y_pred))   // =&gt; 0.5
+    print(metrics.recall(y_true, y_pred))      // =&gt; 1.0
+    print(metrics.confusion(y_true, y_pred))   // =&gt; [[2, 1], [0, 1]]
 }</code></pre>
 </section>
 
@@ -4164,8 +4180,8 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava o modelo (safetensors)</td></tr>
-  <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restaura os pesos</td></tr>
+  <tr><td><code>checkpoint.save</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava o modelo (safetensors), com os adaptadores LoRA se estiverem activos</td></tr>
+  <tr><td><code>checkpoint.load</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>restaura os pesos; um ficheiro com adaptadores exige <code>.lora(rank)</code> antes</td></tr>
   <tr><td><code>checkpoint.info</code></td><td><code>(path: string) -&gt; Result&lt;CheckpointInfo&gt;</code></td><td>metadados: <code>bytes</code>, <code>path</code> e o número de <code>tensors</code></td></tr>
 </table>
 <pre><code>import checkpoint
@@ -4207,8 +4223,8 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>quant.quantize(t: Tensor) -&gt; QTensor</code> · <code>quant.dequantize(q) -&gt; Tensor</code></td><td>Q8 ida/volta</td></tr>
-  <tr><td><code>quant.quantize_q4(t)</code> · <code>quant.dequantize_q4(q)</code></td><td>Q4 ida/volta</td></tr>
+  <tr><td><code>quant.quantize(t: Tensor) -&gt; QTensor</code> · <code>quant.dequantize(q) -&gt; Tensor</code></td><td>Q8 ida/volta (<code>t</code> é uma matriz)</td></tr>
+  <tr><td><code>quant.quantize_q4(t)</code> · <code>quant.dequantize_q4(q)</code></td><td>Q4 ida/volta (<code>t</code> é uma matriz)</td></tr>
   <tr><td><code>quant.qmatmul(a, b: QTensor) -&gt; Result&lt;Tensor&gt;</code></td><td>matmul com operando direito Q8</td></tr>
   <tr><td><code>quant.q4matmul(a, b: Q4Tensor) -&gt; Result&lt;Tensor&gt;</code></td><td>matmul com operando direito Q4</td></tr>
 </table>
@@ -4233,7 +4249,7 @@ fn main() {
 
 <table>
   <tr><th>Função / Método</th><th>Descrição</th></tr>
-  <tr><td><code>kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -&gt; KvAttention</code></td><td>cria a atenção com cache</td></tr>
+  <tr><td><code>kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -&gt; KvAttention</code></td><td>cria a atenção com cache; as três matrizes são <code>[d, d]</code></td></tr>
   <tr><td><code>kv.step(x: list[float]) -&gt; list[float]</code></td><td>processa um token, acrescenta ao cache (put + get)</td></tr>
   <tr><td><code>kv.cache_len() -&gt; int</code></td><td>tokens em cache</td></tr>
 </table>
@@ -4339,65 +4355,6 @@ fn main() {
     // 6 blocos de 2 tokens; 3 pedidos (prompt_len, gen_len)
     print(vllm.simulate(6, 2, [[3, 4], [3, 5], [3, 6]]))
     // {completed: 3, steps: 11, peak_concurrent: 2, peak_blocks_used: 6}
-}</code></pre>
-</section>
-
-<section class="page" id="serve">
-<p class="eyebrow">Biblioteca · modelos e treino</p>
-<h1>serve</h1>
-<p class="lead">O descritor de um servidor compatível com a API da OpenAI.</p>
-
-<p>Monta um <strong>descritor</strong> de servidor <strong>compatível com OpenAI</strong>
-(<code>/v1/chat/completions</code> + <code>/v1/models</code>) a partir de um modelo. A
-superfície <code>.az</code> devolve a configuração (<code>ServeConfig</code>, sem abrir
-sockets); o servidor HTTP real (HTTP/1.1 + protocolo OpenAI, streaming SSE) vive em
-<code>crates/ayize-stdlib/src/serve.rs</code> (Rust), testado por integração TCP.</p>
-<table>
-  <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>serve.openai</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor compat OpenAI (campos <code>.api</code>, <code>.port</code>)</td></tr>
-  <tr><td><code>serve.model</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor do servidor nativo</td></tr>
-</table>
-<pre><code>import serve
-import gpt
-
-fn main() {
-    let m = gpt.model(vocab_size: 13, seq_len: 8, embedding_dim: 32,
-                      hidden_dim: 64, heads: 2, layers: 1)
-
-    let app = serve.openai(m, port: 8080)   // descritor — não abre sockets
-    print("api:  ${app.api}")               // =&gt; api:  openai
-    print("port: ${app.port}")              // =&gt; port: 8080
-}</code></pre>
-<p><strong>Ainda não se arranca este servidor a partir de um programa <code>.az</code></strong>, nem
-da linha de comandos: o descritor guarda a configuração e mais nada. Para servir um modelo hoje, escreve o handler
-com <a href="#http-serve"><code>http.serve</code></a> e chama lá o modelo.</p>
-</section>
-
-<section class="page" id="deploy">
-<p class="eyebrow">Biblioteca · modelos e treino</p>
-<h1>deploy</h1>
-<p class="lead">Os descritores de empacotamento e de serving de um modelo treinado.</p>
-
-<p>Monta os <strong>descritores</strong> de empacotamento e de serving de um modelo
-treinado. A superfície <code>.az</code> devolve a configuração (<code>PackageInfo</code> /
-<code>ServeConfig</code>, sem escrever ficheiros nem abrir sockets); o empacotamento e o
-servidor HTTP reais vivem em <code>crates/ayize-stdlib</code> (Rust).</p>
-<table>
-  <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>deploy.serve</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor do endpoint HTTP (campos <code>.port</code>, <code>.kind</code>)</td></tr>
-  <tr><td><code>deploy.package</code></td><td><code>(model, path: string) -&gt; PackageInfo</code></td><td>descritor do artefacto (campos <code>.path</code>, <code>.kind</code>)</td></tr>
-</table>
-<pre><code>import deploy
-import gpt
-
-fn main() {
-    let m = gpt.new(13, 32, 56, 64, 4, 7)
-
-    let pkg = deploy.package(m, path: "dist/modelo.azpkg")   // descritor do artefacto
-    print("package: ${pkg.path} (${pkg.kind})")             // =&gt; package: dist/modelo.azpkg (package)
-
-    let svc = deploy.serve(m, port: 8099)                    // descritor do endpoint
-    print("serve:   porta ${svc.port} (${svc.kind})")       // =&gt; serve:   porta 8099 (serve)
 }</code></pre>
 </section>
 
@@ -4699,7 +4656,7 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>dataset.text(path)</code> · <code>dataset.lines(path)</code> · <code>dataset.jsonl(path)</code></td><td>carrega dados de treino de ficheiros</td></tr>
+  <tr><td><code>dataset.text(path)</code> · <code>dataset.lines(path)</code> · <code>dataset.jsonl(path)</code></td><td>carrega dados de treino de ficheiros; devolvem <code>Result</code></td></tr>
   <tr><td><code>dataset.split(items, frac, seed?) -&gt; (list, list)</code></td><td>corte (treino, validação)</td></tr>
   <tr><td><code>image.new(w, h)</code> · <code>image.from_ppm(bytes)</code></td><td>tela RGB com I/O PPM/PNG</td></tr>
 </table>
@@ -4927,11 +4884,11 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; list[map]</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
-  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; bytes</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
-  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; int</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
-  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; int</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
-  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; int</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
+  <tr><td><code>objstore.list("s3://bucket/prefixo") -&gt; Result&lt;list[map]&gt;</code></td><td>os objectos cuja chave começa pelo prefixo, por ordem: <code>{url, key, size}</code></td></tr>
+  <tr><td><code>objstore.get("s3://bucket/chave") -&gt; Result&lt;bytes&gt;</code></td><td>o objecto inteiro em memória, como <a href="#bytes"><code>bytes</code></a></td></tr>
+  <tr><td><code>objstore.put("s3://bucket/chave", dados) -&gt; Result&lt;int&gt;</code></td><td>escreve <code>bytes</code>, uma string ou uma lista de inteiros 0–255 num só <code>PUT</code>; devolve os bytes</td></tr>
+  <tr><td><code>objstore.download("s3://bucket/chave", caminho) -&gt; Result&lt;int&gt;</code></td><td>copia para um ficheiro local, 8 MiB de cada vez; devolve os bytes</td></tr>
+  <tr><td><code>objstore.upload(caminho, "s3://bucket/chave") -&gt; Result&lt;int&gt;</code></td><td>envia um ficheiro local num só <code>PUT</code> (até 5 GB, lido para memória); devolve os bytes</td></tr>
 </table>
 <p><strong>Configuração:</strong> só pelo ambiente. <code>AWS_ACCESS_KEY_ID</code> e
 <code>AWS_SECRET_ACCESS_KEY</code> são obrigatórias; <code>AWS_SESSION_TOKEN</code> é opcional;
@@ -4944,8 +4901,12 @@ esse host fica autorizado mesmo que seja interno. Não há IAM, STS nem perfis d
 <code>where:</code> não exclui. Um objecto que muda enquanto se lê é um erro, em vez de uma mistura
 de duas versões. <strong>O que se escreve:</strong> um <code>sink_*</code> escreve primeiro num
 temporário local e envia-o no fim, por isso precisa de espaço em disco e, durante o envio, de
-memória para o ficheiro inteiro; se falhar a meio, não envia nada. Os erros do servidor são
-<code>E0536</code>, com o código e a mensagem do S3.</p>
+memória para o ficheiro inteiro; se falhar a meio, não envia nada.</p>
+<p><strong>Erros.</strong> As funções do <code>objstore</code> devolvem <code>Result</code>: a rede, as
+credenciais em falta, um URL inválido e a recusa do servidor são um <code>Err</code>, que podes tratar
+com <code>?</code>, <code>match</code> ou <code>retry.run</code>. Os do servidor são <code>E0536</code>, com
+o código e a mensagem do S3. Nos <code>data.scan_*</code> e <code>data.sink_*</code>, o mesmo erro termina
+o programa.</p>
 <pre data-nota="precisa de credenciais S3"><code>import data
 import objstore
 
@@ -4953,9 +4914,9 @@ fn main() {
     // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY e AWS_REGION no ambiente
     let n = data.sink_csv([data.from_cols({"id": [1, 2, 3]})], "s3://meu-bucket/ids/a.csv")
     print(n)                                                    // 3
-    objstore.put("s3://meu-bucket/nota.txt", "olá")
-    print(objstore.get("s3://meu-bucket/nota.txt").to_str()?)    // olá
-    print(objstore.list("s3://meu-bucket/ids/").map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
+    objstore.put("s3://meu-bucket/nota.txt", "olá")?
+    print(objstore.get("s3://meu-bucket/nota.txt")?.to_str()?)   // olá
+    print(objstore.list("s3://meu-bucket/ids/")?.map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
     print(data.scan_csv("s3://meu-bucket/ids/*.csv")
         .map(fn(df) =&gt; df["id"].sum())
         .reduce(fn(a, b) =&gt; a + b))                             // 6.0
@@ -5290,6 +5251,9 @@ fn main() {
 }</code></pre>
 <p>Noutro terminal: <code>curl "http://127.0.0.1:8099/ola?nome=Ana"</code> e
 <code>curl http://127.0.0.1:8099/visitas</code>.</p>
+<p>Um modelo serve-se da mesma maneira: não passa de uma tarefa para outra (<code>E0571</code>), por isso
+fica na tarefa que o treinou ou carregou, e os handlers mandam-lhe os pedidos por um canal. O
+<code>examples/stdlib/serve.az</code> é um servidor de geração completo.</p>
 </section>
 
 <section class="page" id="net">

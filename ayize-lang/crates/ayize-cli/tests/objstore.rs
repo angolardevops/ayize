@@ -220,10 +220,10 @@ fn main() {
     print(data.scan_csv("s3://balde/d/p*.csv", columns: ["id"]).map(fn(df) => df["id"].sum()).collect())
     print(data.sink_csv(data.scan_csv("s3://balde/d/p*.csv"), "s3://balde/out/tudo.csv"))
     print(data.scan_csv("s3://balde/out/tudo.csv", batch_rows: 4).map(fn(df) => df.nrows()).collect())
-    print(objstore.list("s3://balde/d/p").map(fn(o) => o["key"]))
-    print(objstore.upload("local.bin", "s3://balde/b/x.bin"), objstore.list("s3://balde/b/"))
-    print(objstore.download("s3://balde/b/x.bin", "volta.bin"), objstore.download("s3://balde/d/p&q á.txt", "t.txt"))
-    print(objstore.list("s3://balde/nada"))
+    print(objstore.list("s3://balde/d/p")?.map(fn(o) => o["key"]))
+    print(objstore.upload("local.bin", "s3://balde/b/x.bin")?, objstore.list("s3://balde/b/")?)
+    print(objstore.download("s3://balde/b/x.bin", "volta.bin")?, objstore.download("s3://balde/d/p&q á.txt", "t.txt")?)
+    print(objstore.list("s3://balde/nada")?)
 }
 "#,
     );
@@ -251,12 +251,12 @@ fn get_e_put_com_bytes() {
         &[],
         r#"import objstore
 fn main() {
-    print(objstore.put("s3://balde/x", b"\x00\xffa"), objstore.get("s3://balde/x"))
-    print(objstore.put("s3://balde/t", "olá"), objstore.get("s3://balde/t").to_str()?)
-    print(objstore.get("s3://balde/vazio"), objstore.put("s3://balde/v2", b""))
-    let g = objstore.get("s3://balde/g.bin")
+    print(objstore.put("s3://balde/x", b"\x00\xffa")?, objstore.get("s3://balde/x")?)
+    print(objstore.put("s3://balde/t", "olá")?, objstore.get("s3://balde/t")?.to_str()?)
+    print(objstore.get("s3://balde/vazio")?, objstore.put("s3://balde/v2", b"")?)
+    let g = objstore.get("s3://balde/g.bin")?
     print(g.len(), g[250..253])
-    objstore.put("s3://balde/copia", g)
+    objstore.put("s3://balde/copia", g)?
 }
 "#,
     );
@@ -268,16 +268,23 @@ fn main() {
     s.take_log();
     s.state.lock().unwrap().change_after = Some(1);
     let main = |e: &str| format!("import objstore\nfn main() {{ print({e}) }}\n");
-    let (ok, _, err) = run(&d, &s, &[], &main("objstore.get(\"s3://balde/g.bin\").len()"));
-    assert!(!ok && err.contains("changed while it was being read"), "{err}");
-    for (e, want) in [
-        ("objstore.get(\"s3://balde/nao\")", "no such object"),
-        ("objstore.put(\"s3://balde/n\", 3)", "E0510"),
-        ("objstore.put(\"s3://balde/\", b\"a\")", "not an object"),
+    let (ok, out, err) = run(&d, &s, &[], &main("objstore.get(\"s3://balde/g.bin\")"));
+    assert!(ok && out.starts_with("Err(") && out.contains("changed while it was being read"), "{out}{err}");
+    // O que falha fora do programa (servidor, URL, credenciais, disco) é um `Err`, e ele continua.
+    for (e, env, want) in [
+        ("objstore.get(\"s3://balde/nao\")", &[][..], "no such object"),
+        ("objstore.put(\"s3://balde/\", b\"a\")", &[], "not an object"),
+        ("objstore.list(\"balde\")", &[], "missing s3://"),
+        ("objstore.upload(\"nao-existe.bin\", \"s3://balde/x\")", &[], "nao-existe.bin"),
+        ("objstore.download(\"s3://balde/x\", \"nao/existe.bin\")", &[], "nao/existe.bin"),
+        ("objstore.list(\"s3://balde/\")", &[("AWS_ACCESS_KEY_ID", "")], "AWS_ACCESS_KEY_ID is not set"),
     ] {
-        let (ok, _, err) = run(&d, &s, &[], &main(e));
-        assert!(!ok && err.contains(want), "{e}: {err}");
+        let (ok, out, err) = run(&d, &s, env, &main(e));
+        assert!(ok && out.starts_with("Err(") && out.contains(want), "{e}: {out}{err}");
     }
+    // Um argumento do tipo errado é erro de quem chama: o `check` recusa-o antes de correr.
+    let (ok, _, err) = run(&d, &s, &[], &main("objstore.put(\"s3://balde/n\", 3)"));
+    assert!(!ok && err.contains("E0510"), "{err}");
 }
 
 /// `(expressão, ambiente a mais, o que o erro tem de dizer)`.
@@ -316,13 +323,13 @@ fn objecto_que_muda_a_meio_da_erro_e_nao_mistura_versoes() {
     s.put("g.bin", vec![7u8; 9 * 1024 * 1024]); // dois pedidos de no máximo 8 MiB
     let src = "import objstore\nfn main() { print(objstore.download(\"s3://balde/g.bin\", \"g.bin\")) }\n";
     let (ok, out, err) = run(&d, &s, &[], src);
-    assert!(ok && out == "9437184\n", "{err}");
+    assert!(ok && out == "Ok(9437184)\n", "{out}{err}");
     let sizes: Vec<usize> = s.take_log().into_iter().filter(|l| l.0 == "GET").map(|l| l.2).collect();
     assert_eq!(sizes, [8 << 20, 1 << 20]);
     std::fs::remove_file(d.join("g.bin")).unwrap();
     s.state.lock().unwrap().change_after = Some(1);
-    let (ok, _, err) = run(&d, &s, &[], src);
-    assert!(!ok && err.contains("changed while it was being read"), "{err}");
+    let (ok, out, err) = run(&d, &s, &[], src);
+    assert!(ok && out.starts_with("Err(") && out.contains("changed while it was being read"), "{out}{err}");
     assert!(!d.join("g.bin").exists());
 }
 

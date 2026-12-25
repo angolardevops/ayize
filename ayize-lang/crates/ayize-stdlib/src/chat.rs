@@ -19,7 +19,7 @@ pub fn render(msgs: &[Msg], format: &str, add_generation_prompt: bool) -> Result
         "chatml" => Ok(chatml(msgs, add_generation_prompt)),
         "llama2" => Ok(llama2(msgs, add_generation_prompt)),
         "plain" => Ok(plain(msgs, add_generation_prompt)),
-        other => Err(format!("chat: formato desconhecido `{other}` (use chatml/llama2/plain)")),
+        other => Err(format!("chat: unknown format `{other}` (use chatml/llama2/plain)")),
     }
 }
 
