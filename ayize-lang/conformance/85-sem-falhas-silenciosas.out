@@ -1,0 +1,66 @@
+Err([E0534] metrics.confusion: labels must be >= 0, got -1: filter those examples out, or map the label to a class index
+  traceback (most recent call last):
+    main (line 17)
+    <lambda> (line 17))
+Err([E0534] metrics.confusion: label 1000000 needs a 1000001x1000001 matrix (limit 10000 classes): map the labels to 0..num_classes
+  traceback (most recent call last):
+    main (line 18)
+    <lambda> (line 18))
+a/b
+Err([E0581] path.join takes 2 arguments, got 3
+  traceback (most recent call last):
+    main (line 22)
+    <lambda> (line 22))
+Err([E0581] fs.walk takes 1 argument, got 2
+  traceback (most recent call last):
+    main (line 23)
+    <lambda> (line 23))
+Err([E0581] fs.walk takes `follow_links` by name: fs.walk(path, follow_links: true)
+  traceback (most recent call last):
+    main (line 24)
+    <lambda> (line 24))
+Err([E0534] shard: requires world >= 1 and 0 <= rank < world, got rank 0, world -1
+  traceback (most recent call last):
+    main (line 27)
+    <lambda> (line 27))
+Err([E0534] shard: requires world >= 1 and 0 <= rank < world, got rank -1, world 2
+  traceback (most recent call last):
+    main (line 28)
+    <lambda> (line 28))
+[1, 2] [3] []
+{{b}} {{a}} {{c}}
+Err([E0581] Prompt.fill takes the variables by name, e.g. fill(name: value)
+  traceback (most recent call last):
+    main (line 34)
+    <lambda> (line 34))
+[{value: 1}, {value: 2}]
+[{a: 1, b: nil}, {a: 2, b: x}]
+[{input: 3, label: 0}]
+Err([E0531] to_frame: item 0, column `a`: expected a scalar cell value (int/float/string/bool/nil), got list
+  traceback (most recent call last):
+    main (line 40)
+    <lambda> (line 40))
+Err([E0534] chat.ask: max_reply (64) leaves no room for the prompt in the model's context (block_size = 8): pass a smaller `max_reply` to `.chat(...)`
+  traceback (most recent call last):
+    main (line 44)
+    <lambda> (line 44))
+Err([E0534] chat.ask: the prompt has no token in the model's vocabulary (the session's tokenizer only knows the characters of `system`)
+  traceback (most recent call last):
+    main (line 45)
+    <lambda> (line 45))
+true
+true true
+true
+true true
+true
+Err([E0531] retry.run: the 3rd argument must be a function
+  traceback (most recent call last):
+    main (line 67)
+    <lambda> (line 67))
+Err([E0531] collections.counter: the 1st argument must be a list
+  traceback (most recent call last):
+    main (line 68)
+    <lambda> (line 68))
+Err(queue: the queue is closed)
+Err(uuid: `zz` is not a valid UUID (expected 32 hex digits))
+4 7

@@ -9,8 +9,8 @@ fn main() {
     let w = Tensor::matrix(64, 64, (0..64 * 64).map(|i| (i as f64 % 17.0 - 8.0) * 0.3).collect()).unwrap();
     let f64_bytes = w.data.len() * 4;
 
-    let q8 = quant::quantize(&w);
-    let q4 = quant::quantize_q4(&w);
+    let q8 = quant::quantize(&w).unwrap();
+    let q4 = quant::quantize_q4(&w).unwrap();
     println!("peso 64x64:");
     println!("  f64  : {f64_bytes} bytes");
     println!("  int8 : {} bytes  (~{}x menor)", q8.bytes(), f64_bytes / q8.bytes());

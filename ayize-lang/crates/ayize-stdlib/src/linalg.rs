@@ -995,8 +995,9 @@ pub fn reduce(
 
 /// Nova forma com os mesmos dados (mesmo nº de elementos).
 pub fn reshape(a: &Tensor, shape: Vec<usize>) -> Result<Tensor, String> {
-    let n: usize = shape.iter().product();
-    if n != a.data.len() {
+    // O produto pode não caber em `usize`: então também não é o nº de elementos.
+    let n = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+    if n != Some(a.data.len()) {
         return Err(format!("{}: cannot reshape {} elements into {shape:?}", Code::E0562.as_str(),
             a.data.len()
         ));
