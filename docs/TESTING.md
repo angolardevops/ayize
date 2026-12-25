@@ -154,35 +154,71 @@ e corre `ayize test` nesse ficheiro.
 
 ## `ayize bench`: medir desempenho
 
-`ayize bench ficheiro.az` corre as funções `fn bench_*()` e reporta o tempo médio
-por iteração (`ns/iter`). É a forma de medir o custo de uma função sem cronometragem
-manual.
+`ayize bench ficheiro.az` mede as funções `fn bench_*` e mostra quanto demora cada iteração.
 
 ```ayize
-fn add(a, b) { return a + b }
+fn setup_ordena(n) { return (0..n).map(fn(i) => (i * 7919) % n) }
+fn bench_ordena(xs) { return xs.sort() }
 
-fn bench_add() {
-    add(2, 3)
-}
-
-fn bench_loop_sum() {
+fn bench_soma() {
     let mut s = 0
     for i in 0..1000 { s += i }
 }
 ```
 
 ```console
-$ ayize bench calc_bench.az
-  bench_add  443 ns/iter  (1000 iters)
-  bench_loop_sum  169085 ns/iter  (1000 iters)
+$ ayize bench ordena.az
+ordena.az: 10 processes, 100 ms per benchmark in each
+  bench_ordena n=100      2.11 µs/iter  95% [1.98 µs – 2.15 µs]  cv 6.9%  4 allocs/iter, 3.2 KiB
+  bench_ordena n=1000     25.8 µs/iter  95% [23.8 µs – 27.4 µs]  cv 9.0%  5 allocs/iter, 62.6 KiB
+  bench_ordena n=10000   320.2 µs/iter  95% [313.7 µs – 382.7 µs]  cv 10.8%  5 allocs/iter, 625.1 KiB
+  bench_soma              7.57 µs/iter  95% [6.25 µs – 8.33 µs]  cv 16.6%  no allocs
+
+warning: unstable (cv above 10%), read as an order of magnitude: bench_ordena n=10000, bench_soma
+
+  bench_ordena: time grows about as n^1.09 from 100 to 10000
 ```
 
-> Os tempos absolutos variam entre máquinas e execuções; usa-os para **comparar**
-> variantes (antes/depois de uma otimização), não como números fixos. Para resultados
-> estáveis, corre num ambiente sem carga e compara médias.
+Como ler uma linha:
 
-Uma função de benchmark deve fazer o trabalho a medir e **não** depender de I/O
-externo nem de aleatoriedade sem seed (o determinismo da Ayize ajuda aqui).
+- **tempo por iteração**: a mediana de 10 processos. Cada um contribui com o mais rápido de 20 lotes;
+- **`95% [a – b]`**: o intervalo de confiança dessa mediana. Dois benchmarks só são diferentes se os
+  intervalos não se sobrepuserem;
+- **`cv`**: a dispersão entre processos. Acima de 10 % há um aviso, e o número é uma ordem de grandeza;
+- **`allocs/iter`**: quantas alocações de memória faz cada iteração, e quantos bytes pede;
+- **`n^k`**: como o tempo cresce com o tamanho. Perto de 1 é linear, perto de 2 é quadrático.
+
+### Tamanhos e preparação
+
+| Escreves | O que corre |
+|---|---|
+| `fn bench_x()` | o corpo, sem argumentos |
+| `fn bench_x(n: int)` | uma vez por tamanho de `--sizes` (por omissão 100, 1000 e 10000) |
+| `fn setup_x(n)` e `fn bench_x(v)` | `setup_x` prepara o valor para cada tamanho, fora do tempo medido |
+| `fn setup_x()` e `fn bench_x(v)` | igual, com um só valor |
+
+O valor preparado é o mesmo em todas as iterações. Um benchmark que o altere falha, porque cada iteração
+mediria outra coisa: trabalha sobre uma cópia. A verificação compara o valor escrito como texto, por
+isso não vê uma mudança num objecto que se escreve sempre da mesma maneira.
+
+O corpo é sempre executado, mesmo que ninguém use o resultado. O que o programa escreve no ecrã não
+aparece. `spawn` e canais ainda não correm num benchmark (`E0570`).
+
+### Antes e depois
+
+```bash
+ayize bench ordena.az --save-baseline antes
+# ... muda o código ...
+ayize bench ordena.az --baseline antes
+```
+
+O segundo comando sai com 1 se algum benchmark piorar mais de 5 % (`--threshold`) **e** os intervalos não
+se sobrepuserem. A baseline só vale na máquina onde foi medida. Mede as duas vezes com a máquina parada e
+ligada à corrente: uma carga que dure a medição inteira muda a mediana, e nenhuma estatística a tira.
+O ensaio que mede os falsos alarmes e a deteção de um atraso de 10 % na tua máquina é o
+[`aceita_bench.py`](language-engineering/benchmarks/aceita_bench.py).
+
+Todas as opções: [CLI.md](CLI.md#bench).
 
 ## Correr em CI
 
@@ -194,7 +230,7 @@ diretamente num pipeline. Exemplo (passo de CI):
 ayize test tests/calc.az
 ayize test tests/parser.az
 # (opcional) regista benchmarks como artefacto, sem reprovar o build
-ayize bench bench/hot_path.az | tee bench-report.txt
+ayize bench bench/hot_path.az --out bench.json
 ```
 
 Combina com `ayize check` (análise estática) e `ayize lint` (avisos) no mesmo

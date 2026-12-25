@@ -3314,7 +3314,7 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
   <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
-  <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
+  <tr><td><code>ayize bench</code></td><td>mede as funções <code>bench_*</code> de um ficheiro (<a href="#bench">medir o tempo</a>)</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, re-resolver, copiar para o projecto, ver o grafo</td></tr>
   <tr><td><code>ayize publish [--push]</code></td><td>valida o pacote e cria a tag git</td></tr>
@@ -3405,6 +3405,39 @@ fn main() {
 referências (inalcançáveis; ver <a href="#runtime"><code>runtime</code></a>) falha com
 <code>E0584</code>. Conta também uma closure que usa a variável onde está
 guardada (<code>let mut f = nil</code> e depois <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
+
+<h2 id="bench">Medir o tempo</h2>
+<p>O <code>ayize bench</code> mede as funções <code>bench_*</code> de um ficheiro. Uma que receba um
+parâmetro é medida com vários tamanhos. Se existir uma <code>setup_*</code> com o mesmo nome, ela
+prepara o valor a partir do tamanho, fora do tempo medido:</p>
+<pre data-file="ordena.az" data-nota="corre com ayize bench"><code>fn setup_ordena(n) { return (0..n).map(fn(i) =&gt; (i * 7919) % n) }
+fn bench_ordena(xs) { return xs.sort() }
+
+fn bench_soma() {
+    let mut s = 0
+    for i in 0..1000 { s += i }
+}</code></pre>
+<pre><code class="shell">$ ayize bench ordena.az --sizes 100,1000,10000</code></pre>
+<p>Cada benchmark mostra a mediana por iteração, o intervalo de confiança de 95&nbsp;%, a dispersão
+(<code>cv</code>) e as alocações. A medição repete-se em 10 processos novos, porque dentro de um só
+processo os tempos saem parecidos de mais. O número de iterações é escolhido para cada processo medir
+cerca de 100&nbsp;ms, em 20 lotes, e conta o mais rápido: as interrupções da máquina só acrescentam
+tempo.</p>
+<ul>
+  <li><strong>O valor preparado</strong> é o mesmo em todas as iterações. Um benchmark que o altere
+  falha, porque cada iteração mediria outra coisa. Trabalha sobre uma cópia.</li>
+  <li><strong>O que ninguém usa</strong> é calculado na mesma: não é preciso guardar o resultado.</li>
+  <li><strong>O que o programa escreve</strong> no ecrã não aparece durante a medição.</li>
+  <li><strong>As tarefas</strong> (<code>spawn</code> e canais) ainda não correm num benchmark
+  (<code>E0570</code>).</li>
+</ul>
+<p>Para saber se uma mudança deixou o código mais lento, guarda uma medição antes e compara depois:</p>
+<pre><code class="shell">$ ayize bench ordena.az --save-baseline antes
+$ ayize bench ordena.az --baseline antes</code></pre>
+<p>O segundo comando sai com 1 se algum benchmark piorar mais de 5&nbsp;% (muda-se com
+<code>--threshold</code>) e os dois intervalos não se sobrepuserem. A baseline fica em
+<code>.ayize/bench/</code> e só vale na máquina onde foi medida. Mede com a máquina parada: há um aviso
+se ela tiver carga, ou se a medição for instável.</p>
 </section>
 
 <section class="page" id="debug">

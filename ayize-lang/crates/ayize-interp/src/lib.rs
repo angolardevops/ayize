@@ -8,6 +8,7 @@ pub mod conc;
 pub(crate) mod ds;
 pub mod env;
 pub mod gc;
+pub mod bench;
 pub mod mem;
 pub mod eval;
 mod green;
@@ -1265,54 +1266,6 @@ pub(crate) fn with_leak_check(run: impl FnOnce() -> Result<(), String>) -> Resul
         (Ok(()), n) if n > 0 => Err(gc::leak_message(n)),
         (r, _) => r,
     }
-}
-
-/// O resultado de um benchmark: `(nome, Ok(nanos_por_iteração) | Err(mensagem))`.
-pub type BenchOutcome = (String, Result<u128, String>);
-
-/// Corre as funções de benchmark de um ficheiro (`fn bench_*()`), cada uma um número
-/// determinístico de iterações, e devolve o tempo médio por iteração (nanos). Espelha
-/// `try_run_tests`. Mede `iters` execuções e reporta `total / iters`.
-pub fn try_run_benches(path: &Path, iters: u32) -> Result<Vec<BenchOutcome>, String> {
-    let src = std::fs::read_to_string(path)
-        .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let prog = parse_src(&src)?;
-    let names: Vec<String> = prog
-        .functions
-        .iter()
-        .map(|f| f.name.clone())
-        .filter(|n| n.starts_with("bench_"))
-        .collect();
-    let g = try_load_base(&src, Some(base))?;
-    let mut out = Vec::new();
-    for name in names {
-        let result = match lookup(&g, &name) {
-            Some(f) => {
-                // aquecimento (1 chamada), depois `iters` chamadas medidas.
-                match call_test(f.clone(), vec![]) {
-                    Ok(_) => {
-                        let start = std::time::Instant::now();
-                        let mut err = None;
-                        for _ in 0..iters {
-                            if let Err(e) = call_test(f.clone(), vec![]) {
-                                err = Some(e);
-                                break;
-                            }
-                        }
-                        match err {
-                            Some(e) => Err(e),
-                            None => Ok(start.elapsed().as_nanos() / iters.max(1) as u128),
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-            None => Err("bench function vanished".to_string()),
-        };
-        out.push((name, result));
-    }
-    Ok(out)
 }
 
 /// Carrega um programa (versão de conveniência que entra em pânico em erro — testes).

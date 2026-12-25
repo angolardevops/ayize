@@ -66,6 +66,8 @@ pub struct Stat {
 }
 
 const DEFAULT_SUBDIR: &str = "docs/language-engineering/benchmarks";
+/// As linguagens de `--against`, e as que se usam quando não se diz nenhuma.
+pub const REFERENCES: [&str; 2] = ["rust", "go"];
 const BOOTSTRAP_RESAMPLES: usize = 2000;
 
 // ───────────────────────────── estatística ─────────────────────────────
@@ -129,7 +131,7 @@ pub fn verdict(a: Stat, b: Stat) -> &'static str {
     }
 }
 
-fn cv_pct(xs: &[f64]) -> f64 {
+pub(crate) fn cv_pct(xs: &[f64]) -> f64 {
     if xs.len() < 2 {
         return 0.0;
     }
@@ -217,7 +219,7 @@ fn find_dir(opt: &Option<String>) -> Result<PathBuf, String> {
     }
 }
 
-fn str_of(j: &Json, k: &str) -> Option<String> {
+pub(crate) fn str_of(j: &Json, k: &str) -> Option<String> {
     match j.get(k) {
         Some(Json::Str(s)) => Some(s.clone()),
         _ => None,
@@ -299,6 +301,10 @@ fn prepare(
 ) -> Result<Vec<Vec<Variant>>, String> {
     let ayize = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().to_string();
     let want = |x: &str| against.iter().any(|a| a == x);
+    // Uma referência ignorada em silêncio dava um relatório sem ela e exit 0.
+    if let Some(a) = against.iter().find(|a| !REFERENCES.contains(&a.as_str())) {
+        return Err(format!("unknown reference `{a}` in --against (available: {})", REFERENCES.join(", ")));
+    }
     if want("rust") && tool_version("rustc", &["--version"]).is_none() {
         return Err("`rustc` not found: install Rust (https://rustup.rs) or drop `rust` from --against".into());
     }
@@ -344,11 +350,11 @@ fn prepare(
 
 // ───────────────────────────── host ─────────────────────────────
 
-fn platform() -> String {
+pub(crate) fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn cpu_model() -> Option<String> {
+pub(crate) fn cpu_model() -> Option<String> {
     if cfg!(target_os = "macos") {
         tool_version("sysctl", &["-n", "machdep.cpu.brand_string"])
     } else {
@@ -361,7 +367,7 @@ fn cpu_model() -> Option<String> {
     }
 }
 
-fn git_commit(dir: &Path) -> (Option<String>, bool) {
+pub(crate) fn git_commit(dir: &Path) -> (Option<String>, bool) {
     let rev = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(dir)
@@ -378,16 +384,16 @@ fn git_commit(dir: &Path) -> (Option<String>, bool) {
     (rev, dirty)
 }
 
-fn jstr(s: impl Into<String>) -> Json {
+pub(crate) fn jstr(s: impl Into<String>) -> Json {
     Json::Str(s.into())
 }
-fn jnum(x: f64) -> Json {
+pub(crate) fn jnum(x: f64) -> Json {
     Json::Num((x * 1000.0).round() / 1000.0)
 }
-fn jopt(s: Option<String>) -> Json {
+pub(crate) fn jopt(s: Option<String>) -> Json {
     s.map(Json::Str).unwrap_or(Json::Null)
 }
-fn jstat(s: Stat) -> Json {
+pub(crate) fn jstat(s: Stat) -> Json {
     Json::Object(vec![("median".into(), jnum(s.median)), ("ci95".into(), Json::Array(vec![jnum(s.lo), jnum(s.hi)]))])
 }
 

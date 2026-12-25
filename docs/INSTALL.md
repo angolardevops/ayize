@@ -106,7 +106,7 @@ ayize run                # corre o entrypoint do Ayize.toml
 ayize check              # análise estática (nomes, tipos, retornos)
 ayize lint               # avisos: imports/variáveis não usados, código morto
 ayize test               # corre as funções fn test_*()
-ayize bench              # corre as funções fn bench_*() (mede ns/iter)
+ayize bench              # corre as funções fn bench_*() (mede o tempo por iteração)
 ayize doc                # gera a referência da API (markdown + HTML)
 ayize build              # → ./build/ola (executável self-contained)
 ayize install            # → ~/.ayize/bin/ola (estilo go install)

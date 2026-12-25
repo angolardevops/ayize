@@ -268,11 +268,13 @@ pub fn run_tests_v2(path: &str) -> Result<Vec<ayize_interp::TestOutcomeV2>, Stri
     on_big_stack("test-runner", move || ayize_interp::try_run_tests_v2(&p))
 }
 
-/// Corre as funções `fn bench_*()` de um ficheiro (na stack grande), `iters`
-/// iterações cada — a base do `ayize bench`.
-pub fn run_benches(path: &str, iters: u32) -> Result<Vec<ayize_interp::BenchOutcome>, String> {
+/// Uma ronda dos benchmarks de um ficheiro, neste processo e na stack grande (`ayize bench`).
+pub fn run_bench_round(
+    path: &str,
+    plan: ayize_interp::bench::Plan,
+) -> Result<ayize_interp::bench::Round, String> {
     let p = std::path::PathBuf::from(path);
-    on_big_stack("bench-runner", move || ayize_interp::try_run_benches(&p, iters))
+    on_big_stack("bench-runner", move || ayize_interp::bench::run_round(&p, &plan))
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ A sintaxe e a saída de cada comando estão em [`CLI.md`](CLI.md); aqui está o
 ```
 ola/
 ├── Ayize.toml         # manifesto: [package] + [dependencies]
-├── .gitignore         # ignora /ayize_modules/
+├── .gitignore         # ignora /ayize_modules/ e /.ayize/
 └── src/
     └── main.az        # entrypoint (fn main)
 ```

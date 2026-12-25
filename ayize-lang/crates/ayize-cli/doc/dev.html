@@ -380,6 +380,11 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   (<code>mem::going_parallel()</code>): com um só, um <code>parallel.map</code> que aloca muito demorava
   tanto como em sequência. O teste <code>ayize-cli/tests/parallel_scaling.rs</code> guarda isso (só em
   release).</li>
+  <li><strong><code>ayize bench</code>:</strong> <code>ayize-interp/src/bench.rs</code> mede uma ronda num
+  processo (aquece, calibra, mede, e conta as alocações à parte com <code>mem::count_allocs</code>);
+  <code>ayize-cli/src/bench_run.rs</code> lança um processo por ronda (<code>--worker</code>, escondido),
+  junta os valores e faz a estatística. Contar alocações partilha o átomo (<code>MODE</code>) que o
+  alocador já lia, para não custar nada a um programa normal.</li>
   <li><strong>Métricas:</strong> <code>ayize-interp/src/stats.rs</code> define cada métrica uma vez, para
   <code>runtime.stats()</code> e <code>runtime.prometheus()</code>. São do processo inteiro: as do colector
   somam-se em <code>gc::totals()</code> e as das tarefas vêm de <code>Scheduler::counts()</code>.</li>
