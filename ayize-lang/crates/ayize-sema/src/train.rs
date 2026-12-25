@@ -174,13 +174,16 @@ impl Checker<'_> {
     fn expr(&mut self, e: &Expr) {
         match e {
             Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) => {}
-            Expr::Bool(_) | Expr::Nil | Expr::Open => {}
+            Expr::Bool(_) | Expr::Nil => {}
             Expr::Ident(..) | Expr::MakeChan(None) => {}
             Expr::Unary { expr, .. } | Expr::Try { expr } => self.expr(expr),
             Expr::Recv(e) | Expr::Go(e) | Expr::Spawn(e) | Expr::MakeChan(Some(e)) => self.expr(e),
             Expr::Binary { left, right, .. } => self.all([&**left, &**right]),
             Expr::Range { start, end, .. } => self.all([&**start, &**end]),
             Expr::Index { base, index } => self.all([&**base, &**index]),
+            Expr::Slice { base, start, end, .. } => {
+                self.all(std::iter::once(&**base).chain([start, end].into_iter().flatten().map(|e| &**e)))
+            }
             Expr::Infer { model, input } | Expr::Embed { model, input } => self.all([&**model, &**input]),
             Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => self.all(xs),
             Expr::Map(pairs) => pairs.iter().for_each(|(k, v)| self.all([k, v])),

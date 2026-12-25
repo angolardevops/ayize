@@ -229,8 +229,15 @@ pub enum Expr {
         base: Box<Expr>,
         index: Box<Expr>,
     },
-    /// O limite omitido de uma fatia: `xs[a..]`, `xs[..b]`. Só existe num `Range` dentro de um `Index`.
-    Open,
+    /// Uma fatia (AEP-0048 §3): `base[a..b]`, `base[a..=b]`, `base[a..]`, `base[..b]` ou
+    /// `base[..]`. Um limite omisso é o princípio ou o fim; `..=` tem sempre fim. As formas
+    /// abertas só existem dentro de `[]`: num `for`, um intervalo tem os dois limites.
+    Slice {
+        base: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        inclusive: bool,
+    },
     /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
     List(Vec<Expr>),
     /// Literal de conjunto: `set{e1, e2, ...}` (a keyword `set` desambigua do mapa

@@ -2360,10 +2360,10 @@ mod tests {
             (r#"P { ..dyn_(Q { x: 1 }) }"#, "E0556", "`P { ..base }` needs a `P` as base, got a `Q`"),
             (r#"P { ..p, x: dyn_("a") }"#, "E0556", "field `P.x` expects int, got string"),
             (r#"[1][dyn_(2)..]"#, "E0502", "slice 2.. out of range: the list has 1 elements"),
-            (r#"[1][1..dyn_(0)]"#, "E0502", "slice 1..0 out of range"),
+            (r#"[1][1..dyn_(0)]"#, "E0502", "slice 1..0 starts after it ends: the list has 1 elements"),
             (r#"[1][-1..]"#, "E0502", "slice -1.. out of range"),
             (r#""abc"[..=3]"#, "E0502", "slice ..=3 out of range: the string has 3 characters"),
-            (r#"b"abc"[..4]"#, "E0502", "slice 0..4 out of range: the bytes have 3 elements"),
+            (r#"b"abc"[..4]"#, "E0502", "slice ..4 out of range: the bytes have 3 elements"),
             (r#"[1].with(dyn_(3), 1)"#, "E0502", "index 3 out of range: the list has 1 elements"),
             (r#"[1].without(dyn_(1))"#, "E0502", "index 1 out of range"),
             (r#"[1].with(dyn_("a"), 1)"#, "E0546", "`with` expects (index, value), with an integer index"),
@@ -2371,7 +2371,7 @@ mod tests {
             (r#"{"a": 1}.with_all(dyn_(1))"#, "E0546", "`with_all` expects a map"),
             (r#"{k: 1 for k in dyn_([1])}"#, "E0548", "map keys must be strings, got integer"),
             (r#"dyn_([1]) + dyn_(1)"#, "E0510", "invalid operation `+` between list and integer"),
-            (r#"dyn_(5)[1..]"#, "E0503", "only a list, string or bytes can be sliced"),
+            (r#"dyn_(5)[1..]"#, "E0503", "a integer cannot be sliced: `[a..b]` is for list, string and bytes"),
         ];
         for (e, code, text) in cases {
             let src = format!(

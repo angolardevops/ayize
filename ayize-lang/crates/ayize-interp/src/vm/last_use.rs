@@ -317,7 +317,7 @@ impl Walk {
         match e {
             Expr::Ident(..) => self.read(e),
             Expr::Int(_) | Expr::Big(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) => {}
-            Expr::Nil | Expr::Open | Expr::Spelled(..) | Expr::MakeChan(None) => {}
+            Expr::Nil | Expr::Spelled(..) | Expr::MakeChan(None) => {}
             Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Field { base: expr, .. } => self.read(expr),
             Expr::Recv(e) | Expr::Spawn(e) | Expr::MakeChan(Some(e)) => self.read(e),
             Expr::Binary { op: BinOp::Pipe, left, right } => {
@@ -357,6 +357,9 @@ impl Walk {
             Expr::Map(kvs) => self.all(kvs.iter().flat_map(|(k, v)| [k, v])),
             Expr::Range { start, end, .. } => self.all([&**start, &**end]),
             Expr::Index { base, index } => self.all([&**base, &**index]),
+            Expr::Slice { base, start, end, .. } => {
+                self.all(std::iter::once(&**base).chain([start, end].into_iter().flatten().map(|e| &**e)));
+            }
             Expr::Interp(ps) => self.all(ps.iter().filter_map(|p| match p {
                 InterpPart::Expr(e) => Some(e),
                 InterpPart::Text(_) => None,

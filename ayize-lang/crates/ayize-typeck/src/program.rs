@@ -678,6 +678,12 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             collect_names_expr(base, names);
             collect_names_expr(index, names);
         }
+        Expr::Slice { base, start, end, .. } => {
+            collect_names_expr(base, names);
+            for e in [start, end].into_iter().flatten() {
+                collect_names_expr(e, names);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 collect_names_expr(it, names);
@@ -712,7 +718,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(v, names);
             }
         }
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -1142,6 +1148,12 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
             assigns_expr(base, acc);
             assigns_expr(index, acc);
         }
+        Expr::Slice { base, start, end, .. } => {
+            assigns_expr(base, acc);
+            for e in [start, end].into_iter().flatten() {
+                assigns_expr(e, acc);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 assigns_expr(it, acc);
@@ -1174,7 +1186,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
                 assigns_expr(v, acc);
             }
         }
-        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
+        Expr::MakeChan(None) | Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 
@@ -1232,6 +1244,12 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
         Expr::Index { base, index } => {
             scan_matches(base, env, sp, out);
             scan_matches(index, env, sp, out);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            scan_matches(base, env, sp, out);
+            for e in [start, end].into_iter().flatten() {
+                scan_matches(e, env, sp, out);
+            }
         }
         Expr::Field { base, .. } => scan_matches(base, env, sp, out),
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {

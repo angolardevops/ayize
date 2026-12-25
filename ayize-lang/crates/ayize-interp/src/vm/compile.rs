@@ -301,6 +301,9 @@ fn may_assign(e: &Expr) -> bool {
         Expr::Binary { left, right, .. } => may_assign(left) || may_assign(right),
         Expr::Range { start, end, .. } => may_assign(start) || may_assign(end),
         Expr::Index { base, index } => may_assign(base) || may_assign(index),
+        Expr::Slice { base, start, end, .. } => {
+            may_assign(base) || [start, end].into_iter().flatten().any(|e| may_assign(e))
+        }
         Expr::Call { callee, args: xs } => may_assign(callee) || args(xs),
         Expr::Field { base, .. } => may_assign(base),
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().any(may_assign),
@@ -770,7 +773,7 @@ impl Gen {
             Expr::Int(n) => return self.load(Value::Int(*n), d),
             Expr::Float(f) => return self.load(Value::Float(*f), d),
             Expr::Bool(b) => return self.load(Value::Bool(*b), d),
-            Expr::Nil | Expr::Open => return self.load(Value::Nil, d),
+            Expr::Nil => return self.load(Value::Nil, d),
             Expr::Str(s) => return self.load(Value::Str(Rc::new(s.clone())), d),
             Expr::Bytes(b) => return self.load(crate::bytes::value(b.clone()), d),
             Expr::Ident(n, _) => match self.home(*n) {
@@ -832,25 +835,26 @@ impl Gen {
                 I::RangeList { inclusive: *inclusive, d, a }
             }
             Expr::Index { base, index } => {
-                if let Expr::Range { start, end, inclusive } = index.as_ref() {
-                    let a = self.temp()?;
-                    self.into(base, a)?;
-                    // Um limite omitido é `nil`.
-                    for bound in [start, end] {
-                        let t = self.temp()?;
-                        if matches!(bound.as_ref(), Expr::Open) {
-                            self.load(Value::Nil, t)?;
-                        } else {
-                            self.into(bound, t)?;
-                            self.emit(I::CheckBound { a: t })?;
+                let a = self.reg(base, &[index])?;
+                let b = self.reg(index, &[])?;
+                I::Index { d, a, b }
+            }
+            // A base e os dois limites em registos seguidos; um limite omisso é `nil` (um limite
+            // escrito nunca o é: o `CheckInt` exige um `int`).
+            Expr::Slice { base, start, end, inclusive } => {
+                let a = self.temp()?;
+                self.into(base, a)?;
+                for bound in [start, end] {
+                    let r = self.temp()?;
+                    match bound {
+                        Some(e) => {
+                            self.into(e, r)?;
+                            self.emit(I::CheckInt { a: r, role: eval::SLICE_BOUNDS })?;
                         }
+                        None => self.load(Value::Nil, r)?,
                     }
-                    I::Slice { inclusive: *inclusive, d, a }
-                } else {
-                    let a = self.reg(base, &[index])?;
-                    let b = self.reg(index, &[])?;
-                    I::Index { d, a, b }
                 }
+                I::Slice { inclusive: *inclusive, d, a }
             }
             Expr::List(xs) if xs.len() > 8 && xs.iter().all(|x| literal_as(x, elem).is_some()) => {
                 // Uma tabela de números: um modelo que se copia, em vez de um registo por elemento.
