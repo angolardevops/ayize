@@ -1283,7 +1283,7 @@ impl Scheduler {
         // A tarefa 0 já detém o token (current == 0): corre já.
         let r = match backend {
             Backend::Green => crate::green::run_main(&sched, main)?,
-            Backend::Threads => main(Ctx { sched: sched.clone(), id: 0 }),
+            Backend::Threads => crate::task_ctx::enter_here(|| main(Ctx { sched: sched.clone(), id: 0 })),
         };
         let main_deadlocked = {
             let mut g = sched.lock();
@@ -1605,7 +1605,7 @@ impl Scheduler {
                 // Garante `finish(id)` mesmo se `f` entrar em pânico (um bug do
                 // interpretador não pode deixar o token preso → evita um hang).
                 let _fin = FinishGuard { sched: s.clone(), id };
-                f(Ctx { sched: s.clone(), id });
+                crate::task_ctx::enter_here(|| f(Ctx { sched: s.clone(), id }));
             });
         match spawned {
             // O `JoinHandle` é largado já (thread *detached*): ver `FinishGuard`.
@@ -2574,6 +2574,32 @@ mod tests {
     }
 
     /// Deadlock entre corrotinas: o detector é o mesmo (E0576 na `main`).
+    /// Um programa corrido dentro de outro, na mesma thread, não lhe tira o estado: nem quando acaba bem,
+    /// nem num deadlock, em que é a thread de quem espera que retoma a `main` de dentro.
+    #[test]
+    fn um_programa_dentro_de_outro_nao_lhe_tira_o_estado() {
+        for backend in [Backend::Green, Backend::Threads] {
+            for deadlock in [false, true] {
+                Scheduler::run_with(backend, |_| {
+                    crate::task_ctx::with(|t| t.yield_ticks.set(41));
+                    let y = crate::task_ctx::yielder();
+                    let dentro = Scheduler::run_with(backend, |ctx| {
+                        let c = ctx.chan(0).leak();
+                        ctx.spawn(move |k| assert!(k.send(c, OwnedValue::Nil))).expect("spawn");
+                        ctx.recv(c);
+                        if deadlock {
+                            ctx.recv(c);
+                        }
+                    });
+                    assert_eq!(dentro.is_err(), deadlock);
+                    crate::task_ctx::with(|t| assert_eq!(t.yield_ticks.replace(0), 41, "{backend:?} {deadlock}"));
+                    assert_eq!(crate::task_ctx::yielder(), y, "{backend:?} {deadlock}");
+                })
+                .unwrap();
+            }
+        }
+    }
+
     #[test]
     fn green_deadlock_e_detectado() {
         let r = Scheduler::run_with(Backend::Green, |ctx| {

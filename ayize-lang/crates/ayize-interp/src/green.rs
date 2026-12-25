@@ -464,10 +464,12 @@ where
     let body = move |yielder: &Yielder<(), ()>, ()| {
         // SAFETY: o estado é o de quem chama, que está parado até receber o resultado.
         let r = crate::task_ctx::enter(unsafe { &*state }, || {
+            // Quem chama também pode ser uma corrotina (um programa dentro de outro): volta no fim.
+            let outer = crate::task_ctx::yielder();
             crate::task_ctx::set_yielder(yielder as *const Yielder<(), ()> as usize);
             let ctx = Ctx { sched: s.clone(), id: 0 };
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main(ctx)));
-            crate::task_ctx::set_yielder(0);
+            crate::task_ctx::set_yielder(outer);
             r
         });
         let _ = tx.send(r);
@@ -503,7 +505,11 @@ where
         if g.shutdown {
             if let Some(co) = g.green.parked.remove(&0) {
                 drop(g);
+                // `main` retoma e acaba aqui: o estado desta thread volta depois (pode ser o de outro
+                // programa, à espera deste).
+                let mine = crate::task_ctx::leave();
                 g = resume(sched, 0, co);
+                crate::task_ctx::resume(mine);
                 continue;
             }
         }

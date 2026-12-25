@@ -7,8 +7,8 @@
 //!
 //! Por isso [`TaskCtx`] junta esse estado. Cada corrotina tem o seu, na stack dela ([`enter`]), e a thread
 //! só guarda um ponteiro para o da tarefa que está a correr: trocar de tarefa é trocar o ponteiro
-//! ([`leave`] e [`resume`]), por muito estado que haja. Uma tarefa do backend `threads`, e qualquer
-//! código fora de uma corrotina, usa o da própria thread.
+//! ([`leave`] e [`resume`]), por muito estado que haja. As tarefas do backend `threads` entram da mesma
+//! maneira, uma vez. Código fora de um programa usa o da própria thread.
 //!
 //! **Fica FORA daqui**, de propósito, o estado cujo escopo nunca contém uma passagem
 //! do token (só vive dentro de uma operação que não chama código Ayize). Estes ficam
@@ -128,7 +128,7 @@ impl TaskCtx {
 thread_local! {
     /// O estado da tarefa que corre nesta thread; nulo = o da própria thread, [`OWN`].
     static CURRENT: Cell<*const TaskCtx> = const { Cell::new(std::ptr::null()) };
-    /// O estado de quem corre nesta thread sem ser uma corrotina.
+    /// O estado de quem corre nesta thread fora de um programa.
     static OWN: TaskCtx = const { TaskCtx::new() };
 }
 
@@ -194,19 +194,26 @@ pub(crate) fn set_yielder(y: usize) {
     with(|t| t.yielder.set(y));
 }
 
-/// Corre `f`, o corpo de uma corrotina, com `t` como estado da tarefa. `t` está na stack da própria
-/// corrotina, ou na de quem espera que ela termine (`green::run_main`).
+/// Corre `f`, o corpo de uma tarefa, com `t` como estado dela. No fim volta o que lá estava.
 pub(crate) fn enter<R>(t: &TaskCtx, f: impl FnOnce() -> R) -> R {
     /// Também num pânico, e quando uma corrotina suspensa é largada: `t` vai morrer.
-    struct Leave;
+    struct Leave(*const TaskCtx);
     impl Drop for Leave {
         fn drop(&mut self) {
-            leave();
+            set_current(self.0);
         }
     }
-    let _leave = Leave;
+    let _leave = Leave(CURRENT.get());
     set_current(t);
     f()
+}
+
+/// [`enter`] com o estado que já é o corrente: a `main` do backend `threads` continua com o de quem a
+/// chama. PORQUÊ, se não muda nada: com o ponteiro posto, [`current`] não tem de ir ao [`OWN`], que
+/// custava 4 % em código só com chamadas.
+pub(crate) fn enter_here<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: é o estado corrente desta thread, que não muda de dono nem morre enquanto `f` corre nela.
+    enter(unsafe { &*current() }, f)
 }
 
 /// Esta thread deixa de ter uma corrotina a correr: chama-se antes de ela se suspender. Devolve o estado
@@ -235,7 +242,7 @@ pub const THREAD_LOCAL_ALLOWLIST: &[(&str, &str, &str)] = &[
     (
         "ayize-interp/src/task_ctx.rs",
         "OWN",
-        "o TaskCtx da própria thread, de quem corre fora de uma corrotina",
+        "o TaskCtx da própria thread, de quem corre fora de um programa",
     ),
     (
         "ayize-interp/src/num.rs",
