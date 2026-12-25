@@ -289,7 +289,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | `E0523` | `?` num valor que não é `Result` | devolve sempre `Result` |
 | `E0524` | um `Err` propagou para fora do programa | trata o `Err` no topo (`match`/`unwrap_or`) |
 | `E0530` | valor não é chamável (não é função) | chama apenas funções |
-| `E0581` | nº de argumentos errado numa função, ou argumentos que um método embutido não usa | passa o nº certo |
+| `E0581` | nº de argumentos errado numa função, argumentos que um método embutido não usa, ou um nome dado duas vezes (numa chamada ou num bloco `train`) | passa o nº certo, cada nome uma vez |
 
 Structs, mapas, métodos e módulos:
 
