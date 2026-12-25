@@ -820,6 +820,22 @@ anotação para `dyn` e só reporta conflitos entre tipos **concretos** demonstr
 passa sem ruído. Anotar parâmetros ativa verificações mais fortes (ex.: shape-check
 de tensores).
 
+O tipo de um valor flui por listas, tuplos, índices, campos, métodos e `for`: depois de
+`let xs = [1, 2]`, `xs[0]` é `int` e `xs.push("a")` é `E0510`. Um nome de tipo que não existe é
+`E0617`. Tipos compostos:
+
+| Anotação | Valor |
+|---|---|
+| `[int]`, `list<int>`, `set<int>` | lista, conjunto |
+| `map<string, int>` | mapa (as chaves são sempre `string`) |
+| `(int, string)` | tuplo |
+| `fn(int) -> int` | função |
+| `?int` | `int` ou `nil` |
+| `()` | sem valor (só como retorno: dispensa o `return`) |
+
+A linguagem está a passar a estática ([AEP-0043](aep/AEP-0043.md)): as anotações vão deixar de ser
+opcionais nas assinaturas.
+
 ## REPL
 
 `ayize repl` abre um *read-eval-print loop* interativo, com estado persistente entre

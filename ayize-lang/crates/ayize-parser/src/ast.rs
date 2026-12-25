@@ -499,6 +499,10 @@ pub enum Type {
     List(Box<Type>),
     Set(Box<Type>),
     Optional(Box<Type>),
+    /// `(A, B)`; vazio é `()`, o tipo de quem não devolve valor.
+    Tuple(Vec<Type>),
+    /// `fn(A, B) -> R`; `None` é o mesmo que `-> ()`.
+    Func(Vec<Type>, Option<Box<Type>>),
     Dyn,
 }
 
