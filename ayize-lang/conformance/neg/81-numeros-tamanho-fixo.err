@@ -1,0 +1,19 @@
+[E0521] error: 40000 does not fit in i16 (-32768 to 32767)
+[E0521] error: 256 does not fit in u8 (0 to 255)
+[E0521] error: -129 does not fit in i8 (-128 to 127)
+[E0510] error: type mismatch: expected f32, found int
+[E0510] error: type mismatch: expected int, found u64
+[E0510] error: argument 1 of `f` expects u8, found int
+[E0510] error: invalid operation `+` between u8 and u16
+[E0510] error: invalid operation `+` between u8 and int
+[E0510] error: invalid operation `+` between f32 and int
+[E0510] error: invalid operation: `-` on u8, which has no negative values
+[E0510] error: invalid operation `&` between float and int
+[E0521] error: 300 does not fit in u8 (0 to 255)
+[E0510] error: `u8` expects a number, found string
+[E0541] error: the type `u8` has no function `foo`
+[E0521] error: 70000 does not fit in u16 (0 to 65535)
+[E0521] error: 1000 does not fit in u8 (0 to 255)
+[E0521] error: -1 does not fit in u8 (0 to 255)
+[E0510] error: invalid operation `+` between u8 and int
+[E0531] error: the bounds of a range are int, got u8: convert it with `int(x)`
