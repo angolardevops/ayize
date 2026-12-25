@@ -29,7 +29,7 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
                 col,
                 severity: "error",
                 code: "LEX".into(),
-                message: format!("caractere inesperado: {:?}", e.text),
+                message: format!("unexpected character: {:?}", e.text),
             }];
         }
     };

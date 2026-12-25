@@ -379,7 +379,7 @@ use std::path::{Path, PathBuf};
 pub(crate) fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-        format!("{ctx}\nLexError: caractere inesperado {:?}", e.text)
+        format!("{ctx}\nLexError: unexpected character {:?}", e.text)
     })?;
     Parser::new(toks)
         .with_src(src)
