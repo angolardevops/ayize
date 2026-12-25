@@ -33,7 +33,7 @@ ayize-interp/src/
   value.rs     — enum Value (todos os tipos de runtime)
   sched.rs     — scheduler CSP cooperativo (Arc/Mutex/Condvar)
   vm/          — motor de bytecode (corre todas as funções)
-  eval.rs      — operações sobre valores, e o avaliador de árvore (AYIZE_ENGINE=tree)
+  eval.rs      — operações sobre valores
   modules.rs   — ponte stdlib→Value (~7 kloc)
 
 ayize-stdlib/src/

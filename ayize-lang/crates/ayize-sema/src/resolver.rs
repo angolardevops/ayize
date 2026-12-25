@@ -549,7 +549,7 @@ impl Resolver {
     }
 
     /// Marca a cauda de um bloco cujo valor é usado (ramo de `if`/braço de `match`
-    /// em posição de expressão) — ver `value_tails`. Espelha o `eval_block_value` do
+    /// em posição de expressão) — ver `value_tails`. Espelha o
     /// interpretador: um `if`/`match`-STATEMENT na cauda também produz o valor do ramo
     /// escolhido (é assim que fica um `else if`), por isso desce aos ramos dele.
     fn mark_value_tail(&mut self, block: &Block) {
@@ -925,7 +925,7 @@ mod tests {
     fn e0433_caudas_de_if_e_match_expressao_sao_usadas() {
         // O valor de cada ramo de um `if`/`match`-EXPRESSÃO é a sua última expressão —
         // incluindo os ramos de uma cadeia `else if` e `if`/`match` aninhados na cauda
-        // (espelha o `eval_block_value` do interpretador).
+        // (espelha o interpretador).
         let src = "fn s(n) { return if n < 0 { \"neg\" } else if n == 0 { \"zero\" } else { \"pos\" } }\n\
                    fn g(n) { let y = match n { 1 => \"um\", _ => \"outro\" }\nreturn y }\n\
                    fn h(c, d) { let z = if c { if d { 1 } else { 2 } } else { match d { true => 3, _ => 4 } }\nreturn z }\n\

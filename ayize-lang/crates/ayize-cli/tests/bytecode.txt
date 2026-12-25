@@ -1,0 +1,1950 @@
+print(1 + 2 * 3 - 4 / 3 % 2, 2 ** 10, 1.5 * 2, 3 / 2.0, "a" + "b", -5, !true)
+--- output ---
+6 1024 3.0 1.5 ab -5 false
+nil
+exit 0
+
+=== case ===
+print(1 == 1.0, "a" == 1, nil == nil, [1] == [1], 2 != 3, 1 < 2.5)
+--- output ---
+true false true true true true
+nil
+exit 0
+
+=== case ===
+let mut a = 9223372036854775807
+print(a + 1)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(a + 1)
+    ^^^^^^^^^^^^
+[E0521] integer overflow: 9223372036854775807 + 1
+exit 1
+
+=== case ===
+let mut a = 0
+print(1 / a)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(1 / a)
+    ^^^^^^^^^^^^
+[E0501] division by zero: 1 / 0
+exit 1
+
+=== case ===
+let mut a = 0
+print(1 % a)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(1 % a)
+    ^^^^^^^^^^^^
+[E0501] modulo by zero: 1 % 0
+exit 1
+
+=== case ===
+let mut a = "x"
+print(a - 1)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(a - 1)
+    ^^^^^^^^^^^^
+[E0510] invalid operation `-` between string and integer
+exit 1
+
+=== case ===
+let mut a = [1]
+print(-a)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(-a)
+    ^^^^^^^^^
+[E0511] cannot negate (`-`) a value of type list
+exit 1
+
+=== case ===
+let mut a = 3
+print(!a)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(!a)
+    ^^^^^^^^^
+[E0511] `!` expects a boolean, but received integer
+exit 1
+
+=== case ===
+let mut a = 2
+print(a ** -1)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(a ** -1)
+    ^^^^^^^^^^^^^^
+[E0512] negative exponent (-1) in an integer power: use floats (e.g. 2.0 ** -1.0)
+exit 1
+
+=== case ===
+let mut t = true
+let mut f = false
+print(t && f, t || f, f && say(true), t || say(false), f || say(true))
+--- output ---
+say true
+false true false true true
+nil
+exit 0
+
+=== case ===
+let mut a = true
+a = a && a
+let mut b = false
+b = b || a
+print(a, b)
+--- output ---
+true true
+nil
+exit 0
+
+=== case ===
+let mut x = 1
+print(true && x)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(true && x)
+    ^^^^^^^^^^^^^^^^
+[E0510] invalid operation `&&` between boolean and integer
+exit 1
+
+=== case ===
+let mut x = 1
+print(x && say(true))
+--- output ---
+say true
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(x && say(true))
+    ^^^^^^^^^^^^^^^^^^^^^
+[E0510] invalid operation `&&` between integer and boolean
+exit 1
+
+=== case ===
+let mut x = 1
+if 1 < 2 && id(x) { print(1) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    if 1 < 2 && id(x) { print(1) }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0510] invalid operation `&&` between boolean and integer
+exit 1
+
+=== case ===
+let mut x = 1
+if x < 2 && x > 0 && x != 5 { print("sim") } else { print("nao") }
+--- output ---
+sim
+nil
+exit 0
+
+=== case ===
+let mut x = "a"
+if x { print(1) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    if x { print(1) }
+    ^^^^^^^^^^^^^^^^^
+[E0505] condition must be a boolean, but it is string
+exit 1
+
+=== case ===
+let mut x = [1]
+if id(x) { print(1) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    if id(x) { print(1) }
+    ^^^^^^^^^^^^^^^^^^^^^
+[E0505] condition must be a boolean, but it is list
+exit 1
+
+=== case ===
+let mut x = [1]
+if x < 2 { print(1) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    if x < 2 { print(1) }
+    ^^^^^^^^^^^^^^^^^^^^^
+[E0510] invalid operation `<` between list and integer
+exit 1
+
+=== case ===
+let mut x = 5
+let mut y = x + if x > 3 { x = 100 1 } else { 2 }
+print(x, y)
+--- output ---
+100 6
+nil
+exit 0
+
+=== case ===
+let mut x = 5
+x = if x > 3 { let mut x = 7 x + 1 } else { 0 }
+print(x)
+--- output ---
+8
+nil
+exit 0
+
+=== case ===
+let mut v = if false { 1 }
+print(v)
+--- output ---
+nil
+nil
+exit 0
+
+=== case ===
+let mut v = 1 / if true { 0 } else { 1 }
+print(v)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let mut v = 1 / if true { 0 } else { 1 }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0501] division by zero: 1 / 0
+exit 1
+
+=== case ===
+let mut v = if true { let mut a = 1
+ let mut b = 0
+ a / b } else { 1 }
+print(v)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 36, in body
+     a / b } else { 1 }
+     ^^^^^
+[E0501] division by zero: 1 / 0
+exit 1
+
+=== case ===
+let mut v = match 3 { 1 => "um", n => "outro ${n}" }
+print(v)
+--- output ---
+outro 3
+nil
+exit 0
+
+=== case ===
+let mut v = match 3 { 1 => 1, 2 => 2 }
+print(v)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let mut v = match 3 { 1 => 1, 2 => 2 }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0547] no match arm matched the value (add a `_` arm)
+exit 1
+
+=== case ===
+let mut v = if true { for i in 0..5 { if i == 2 { break } print(i) } 9 } else { 0 }
+print(v)
+--- output ---
+0
+1
+9
+nil
+exit 0
+
+=== case ===
+let mut v = if true { return 1 } else { 2 }
+print(v)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let mut v = if true { return 1 } else { 2 }
+                          ^^^^^^^^
+[E0580] an `if`/`match` used as an expression cannot return/break/continue from a branch
+exit 1
+
+=== case ===
+for i in 0..=3 { if i == 1 { continue } print(i) }
+--- output ---
+0
+2
+3
+nil
+exit 0
+
+=== case ===
+for i in 3..0 { print(i) }
+for i in -2..2 { print(i) }
+--- output ---
+-2
+-1
+0
+1
+nil
+exit 0
+
+=== case ===
+for i in 0.."a" { print(i) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    for i in 0.."a" { print(i) }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0531] range end must be an integer, got string
+exit 1
+
+=== case ===
+for i in nil..3 { print(i) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    for i in nil..3 { print(i) }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0531] range start must be an integer, got nil
+exit 1
+
+=== case ===
+for i in 0..=9223372036854775807 { print(i) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    for i in 0..=9223372036854775807 { print(i) }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0521] integer overflow: inclusive range ends at i64::MAX
+exit 1
+
+=== case ===
+for i in 0..3 { let mut i = "s${i}"
+ print(i) }
+--- output ---
+s0
+s1
+s2
+nil
+exit 0
+
+=== case ===
+for i in 0..3 { i = i * 2
+ print(i) }
+--- output ---
+0
+2
+4
+nil
+exit 0
+
+=== case ===
+let mut xs = [1, 2, 3]
+for x in xs { xs.push(x * 10)
+ print(x) }
+print(xs)
+--- output ---
+1
+2
+3
+[1, 2, 3, 10, 20, 30]
+nil
+exit 0
+
+=== case ===
+for (k, v) in {"a": 1, "b": 2} { print(k, v) }
+for k in {"c": 1} { print(k) }
+--- output ---
+a 1
+b 2
+c
+nil
+exit 0
+
+=== case ===
+for a, b in [(1, 2), [3, 4]] { print(a, b) }
+--- output ---
+  File "<case>", line 34
+    for a, b in [(1, 2), [3, 4]] { print(a, b) }
+         ^
+SyntaxError: expected `In` here
+exit 1
+
+=== case ===
+for a, b in [(1, 2), (3, 4, 5)] { print(a, b) }
+--- output ---
+  File "<case>", line 34
+    for a, b in [(1, 2), (3, 4, 5)] { print(a, b) }
+         ^
+SyntaxError: expected `In` here
+exit 1
+
+=== case ===
+for a, b in [1] { print(a, b) }
+--- output ---
+  File "<case>", line 34
+    for a, b in [1] { print(a, b) }
+         ^
+SyntaxError: expected `In` here
+exit 1
+
+=== case ===
+for x in 5 { print(x) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    for x in 5 { print(x) }
+    ^^^^^^^^^^^^^^^^^^^^^^^
+[E0504] `for` only iterates over lists, maps, sets, bytes, deques and iterators, but this is integer
+exit 1
+
+=== case ===
+for x in set{3, 1, 3} { print(x) }
+for b in b"az" { print(b) }
+--- output ---
+3
+1
+97
+122
+nil
+exit 0
+
+=== case ===
+for x in [1, 2, 3].iter().map(fn(x) => x * x) { print(x) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    for x in [1, 2, 3].iter().map(fn(x) => x * x) { print(x) }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0542] list has no method `iter`
+  hint: available list methods: len, push, pop, map, filter, find, sort, contains, join
+exit 1
+
+=== case ===
+let mut n = 0
+while n < 5 { n += 1
+ if n == 2 { continue }
+ if n == 4 { break }
+ print(n) }
+--- output ---
+1
+3
+nil
+exit 0
+
+=== case ===
+let mut n = 3
+while n { n -= 1 }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    while n { n -= 1 }
+    ^^^^^^^^^^^^^^^^^^
+[E0505] condition must be a boolean, but it is integer
+exit 1
+
+=== case ===
+let mut n = 2
+while 10 / n > 0 {
+    n -= 1
+    print(n)
+}
+--- output ---
+1
+0
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    while 10 / n > 0 {
+    ^^^^^^^^^^^^^^^^^^
+[E0501] division by zero: 10 / 0
+exit 1
+
+=== case ===
+let mut n = 0
+loop { n += 1
+ for i in 0..3 { if i == n { break } print(n, i) }
+ if n > 2 { break } }
+--- output ---
+1 0
+2 0
+2 1
+3 0
+3 1
+3 2
+nil
+exit 0
+
+=== case ===
+let mut c = chan(3)
+c <- 1
+c <- 2
+close(c)
+for v in c { print(v) }
+print(<- c)
+--- output ---
+1
+2
+nil
+nil
+exit 0
+
+=== case ===
+let mut c = chan(-1)
+print(c)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let mut c = chan(-1)
+    ^^^^^^^^^^^^^^^^^^^^
+[E0574] channel capacity must be a non-negative integer, got integer
+exit 1
+
+=== case ===
+let mut c = chan()
+print(<- c)
+--- output ---
+Traceback (most recent call last):
+  File "<case>"
+[E0576] E0576: the main task is blocked with no progress
+exit 1
+
+=== case ===
+let mut c = 3
+c <- 1
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    c <- 1
+    ^^^^^^
+[E0573] expected a channel, got integer
+exit 1
+
+=== case ===
+let mut x = 1
+if true { let mut x = 2
+ x = 3
+ print(x) }
+print(x)
+--- output ---
+3
+1
+nil
+exit 0
+
+=== case ===
+let mut x = 1
+let mut x = x + 1
+let mut x = [x, x]
+print(x)
+--- output ---
+[2, 2]
+nil
+exit 0
+
+=== case ===
+let (a, b) = (1, 2)
+let (b, a) = (a, b)
+print(a, b)
+--- output ---
+2 1
+nil
+exit 0
+
+=== case ===
+let (a, b) = (1, 2, 3)
+print(a, b)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let (a, b) = (1, 2, 3)
+    ^^^^^^^^^^^^^^^^^^^^^^
+[E0552] destructuring mismatch: 2 names but the value has 3 element(s)
+exit 1
+
+=== case ===
+let (a, b) = 7
+print(a, b)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let (a, b) = 7
+    ^^^^^^^^^^^^^^
+[E0551] cannot destructure a value of type integer (expected a tuple or list)
+exit 1
+
+=== case ===
+let mut x: int = id("s")
+print(x)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let mut x: int = id("s")
+    ^^^^^^^^^^^^^^^^^^^^^^^^
+[E0566] `let x` is annotated as int, but the value is string
+exit 1
+
+=== case ===
+let mut x: float = id(3)
+print(x)
+--- output ---
+3
+nil
+exit 0
+
+=== case ===
+let mut xs = [1, 2, 3]
+print(xs[0], xs[-1], "olá"[2], (4, 5)[1], {"k": 6}["k"], b"ab"[0])
+--- output ---
+1 3 á 5 6 97
+nil
+exit 0
+
+=== case ===
+let mut xs = [1, 2, 3]
+print(xs[3])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(xs[3])
+    ^^^^^^^^^^^^
+[E0502] index 3 out of range: the list has 3 elements
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)
+exit 1
+
+=== case ===
+let mut xs = [1, 2, 3]
+print(xs[-4])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(xs[-4])
+    ^^^^^^^^^^^^^
+[E0502] index -4 out of range: the list has 3 elements
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)
+exit 1
+
+=== case ===
+let mut xs = [1]
+print(xs["a"])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(xs["a"])
+    ^^^^^^^^^^^^^^
+[E0503] index must be an integer, but it is string
+exit 1
+
+=== case ===
+let mut m = {"a": 1}
+print(m["b"])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(m["b"])
+    ^^^^^^^^^^^^^
+[E0553] key `b` not found in map
+exit 1
+
+=== case ===
+let mut m = {"a": 1}
+print(m[1])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(m[1])
+    ^^^^^^^^^^^
+[E0503] map keys must be strings, but the index is integer
+exit 1
+
+=== case ===
+let mut x = 3
+print(x[0])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(x[0])
+    ^^^^^^^^^^^
+[E0503] only a list, tuple, map, string or bytes can be indexed, but this is integer
+exit 1
+
+=== case ===
+let mut xs = [1, 2, 3]
+xs[0] = "a"
+xs[-1] = 9
+xs[1] += 5
+print(xs)
+--- output ---
+[a, 7, 9]
+nil
+exit 0
+
+=== case ===
+let mut xs = [1, 2, 3]
+xs[7] = 1
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    xs[7] = 1
+    ^^^^^^^^^
+[E0502] index 7 out of range: the list has 3 elements
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)
+exit 1
+
+=== case ===
+let mut xs = [1, 2, 3]
+xs[7] += 1
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    xs[7] += 1
+    ^^^^^^^^^^
+[E0502] index 7 out of range: the list has 3 elements
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)
+exit 1
+
+=== case ===
+let mut xs = [1, 2]
+xs[1] += xs.pop()
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    xs[1] += xs.pop()
+    ^^^^^^^^^^^^^^^^^
+[E0502] index 1 out of range: the list shrank to 1 elements while evaluating the right-hand side of the compound assignment
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)
+exit 1
+
+=== case ===
+let mut m = {"a": 1}
+m["b"] = 2
+m["a"] += 5
+m["a"] += m.remove("a")
+print(m)
+--- output ---
+{b: 2, a: 12}
+nil
+exit 0
+
+=== case ===
+let mut m = {"a": 1}
+m["z"] += 1
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    m["z"] += 1
+    ^^^^^^^^^^^
+[E0553] key `z` not found
+exit 1
+
+=== case ===
+let mut t = (1, 2)
+t[0] = 5
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    t[0] = 5
+    ^^^^^^^^
+[E0540] cannot index-assign `tuple[integer]`
+exit 1
+
+=== case ===
+let mut i = 0
+let mut xs = [10, 20]
+xs[if true { i = 1 0 } else { 1 }] += i
+print(xs, i)
+--- output ---
+[11, 20] 1
+nil
+exit 0
+
+=== case ===
+let mut k = 1
+print({"a": say(1), k: say(2)})
+--- output ---
+say 1
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print({"a": say(1), k: say(2)})
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0548] map keys must be strings, got integer
+exit 1
+
+=== case ===
+print({"a": 1, "a": 2, id("b"): 3}, set{1, 1, 2}, (), [])
+--- output ---
+{a: 2, b: 3} set{1, 2} () []
+nil
+exit 0
+
+=== case ===
+let mut b = b"abcdef"
+print(b[1..3], b[1..=3])
+print(b[2..99])
+--- output ---
+b"bc" b"bcd"
+Traceback (most recent call last):
+  File "<case>", line 36, in body
+    print(b[2..99])
+    ^^^^^^^^^^^^^^^
+[E0502] slice 2..99 out of range: the bytes have 6 elements
+exit 1
+
+=== case ===
+let mut b = b"abc"
+print(b["x"..2])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(b["x"..2])
+    ^^^^^^^^^^^^^^^^
+[E0503] slice bounds must be integers, got string
+exit 1
+
+=== case ===
+let mut xs = [1, 2, 3]
+print(xs[0..2])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(xs[0..2])
+    ^^^^^^^^^^^^^^^
+[E0503] index must be an integer, but it is list
+exit 1
+
+=== case ===
+print(0..4, 0..=4)
+let mut z = "q"
+print(z..3)
+--- output ---
+[0, 1, 2, 3] [0, 1, 2, 3, 4]
+Traceback (most recent call last):
+  File "<case>", line 36, in body
+    print(z..3)
+    ^^^^^^^^^^^
+[E0531] range bounds must be integers
+exit 1
+
+=== case ===
+print(2 in [1, 2], "b" in "abc", "k" in {"k": 1}, 5 in set{1})
+print(1 in 2)
+--- output ---
+true true true false
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(1 in 2)
+    ^^^^^^^^^^^^^
+[E0543] cannot call method `contains` on integer
+exit 1
+
+=== case ===
+let mut p = P { x: 3, tag: "t" }
+p.x = 4
+p.x += 1
+print(p.x, p.tag, p.sum(2), p.me().x, p.double, p)
+--- output ---
+5 t 7 5 10 P { tag: t, x: 5 }
+nil
+exit 0
+
+=== case ===
+let mut p = P { x: 3, tag: "t" }
+p.double = 20
+p.double += 2
+print(p.x)
+--- output ---
+11
+nil
+exit 0
+
+=== case ===
+let mut p = P { x: 3, tag: "t" }
+p.fixed = 1
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    p.fixed = 1
+    ^^^^^^^^^^^
+[E0612] property `P.fixed` is read-only — add `@setter fn fixed(self, value)` to assign it
+exit 1
+
+=== case ===
+let mut p = P { x: 3, tag: "t" }
+p.fixed += say(1)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    p.fixed += say(1)
+    ^^^^^^^^^^^^^^^^^
+[E0612] property `P.fixed` is read-only — add `@setter fn fixed(self, value)` to assign it
+exit 1
+
+=== case ===
+let mut p = P { x: 3, tag: "t" }
+p.x = "s"
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    p.x = "s"
+    ^^^^^^^^^
+[E0556] field `P.x` expects int, got string
+exit 1
+
+=== case ===
+let mut p = id(P { x: 3, tag: "t" })
+print(p.nope)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(p.nope)
+    ^^^^^^^^^^^^^
+[E0541] struct `P` has no field `nope`
+exit 1
+
+=== case ===
+let mut p = id(P { x: 3, tag: "t" })
+p.nope = 1
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    p.nope = 1
+    ^^^^^^^^^^
+[E0541] struct `P` has no field `nope`
+exit 1
+
+=== case ===
+let mut p = id(P { x: 3, tag: "t" })
+p.nope()
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    p.nope()
+    ^^^^^^^^
+[E0542] type `P` has no method `nope`
+exit 1
+
+=== case ===
+let mut p = id(P { x: 3, tag: "t" })
+print(p.double())
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(p.double())
+    ^^^^^^^^^^^^^^^^^
+[E0612] `P.double` is a property, not a method — read it without parentheses: `x.double`
+exit 1
+
+=== case ===
+let mut p = P { x: id("s"), tag: "t" }
+print(p)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let mut p = P { x: id("s"), tag: "t" }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0556] field `P.x` expects int, got string
+exit 1
+
+=== case ===
+let mut p = id(3)
+print(p.x)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(p.x)
+    ^^^^^^^^^^
+[E0540] cannot access field `x` on integer
+exit 1
+
+=== case ===
+let mut p = id(3)
+print(p.foo(1))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(p.foo(1))
+    ^^^^^^^^^^^^^^^
+[E0543] cannot call method `foo` on integer
+exit 1
+
+=== case ===
+for s in [Circle(1.5), Rect(2, 3), Empty] { match s { Circle(r) => print(r), Rect(a, b) => { let mut c = a * b
+ print(c) }, Empty => print("-") } }
+--- output ---
+1.5
+6
+-
+nil
+exit 0
+
+=== case ===
+match Ok(3) { Ok(v) => print(v), Err(e) => print(e) }
+match "a" { "b" => print(1), _ => print(2) }
+--- output ---
+3
+2
+nil
+exit 0
+
+=== case ===
+for i in 0..4 { match i { 1 => continue, 3 => break, n => print(n) } }
+--- output ---
+0
+2
+nil
+exit 0
+
+=== case ===
+match 5 { 1 => print(1) }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    match 5 { 1 => print(1) }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0547] no match arm matched the value (add a `_` arm)
+exit 1
+
+=== case ===
+if let v = id(nil) { print(v) } else { print("nada") }
+if let v = id(4) { v = v + 1
+ print(v) }
+--- output ---
+nada
+5
+nil
+exit 0
+
+=== case ===
+print(quarter(8), quarter(6), quarter(3))
+--- output ---
+Ok(2) Err(odd 3) Err(odd 3)
+nil
+exit 0
+
+=== case ===
+let mut v = quarter(3)?
+print(v)
+--- output ---
+Err(odd 3)
+exit 0
+
+=== case ===
+let mut v = id(3)?
+print(v)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let mut v = id(3)?
+    ^^^^^^^^^^^^^^^^^^
+[E0523] `?` applied to a non-Result value (got integer)
+exit 1
+
+=== case ===
+let mut v = if true { half(3)? } else { 0 }
+print(v)
+--- output ---
+Err(odd 3)
+exit 0
+
+=== case ===
+print(typed(1, "a"), typed(s: "b", n: 2), typed(3, s: "c"))
+--- output ---
+a1 b2 c3
+nil
+exit 0
+
+=== case ===
+print(typed(id("x"), "a"))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    print(typed(id("x"), "a"))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0554] `typed`: parameter `n` expects int, got string
+exit 1
+
+=== case ===
+print(liar(1))
+print(liar("s"))
+--- output ---
+1
+Traceback (most recent call last):
+  File "<case>", line 17, in liar
+    fn liar(n) -> int { return n }
+                        ^^^^^^^^
+[E0555] `liar` is declared to return int, but returned string
+exit 1
+
+=== case ===
+let mut f = id(typed)
+print(f(1))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(f(1))
+    ^^^^^^^^^^^
+[E0581] `typed` expects 2 argument(s), got 1 (missing: s)
+exit 1
+
+=== case ===
+let mut f = id(typed)
+print(f(1, zz: 2))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(f(1, zz: 2))
+    ^^^^^^^^^^^^^^^^^^
+[E0581] `typed` has no parameter `zz` (parameters: n, s)
+exit 1
+
+=== case ===
+let mut f = id(typed)
+print(f(1, "a", 3))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(f(1, "a", 3))
+    ^^^^^^^^^^^^^^^^^^^
+[E0581] `typed` expects 2 argument(s), got 3
+exit 1
+
+=== case ===
+let mut f = id(3)
+print(f(1))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(f(1))
+    ^^^^^^^^^^^
+[E0530] cannot call a value of type integer
+  hint: only functions and closures can be called with `(...)` — check the value's type
+exit 1
+
+=== case ===
+print(3 |> id, 3 |> say |> pair("p"), [1, 2] |> len)
+--- output ---
+say 3
+3 (3, p) 2
+nil
+exit 0
+
+=== case ===
+let mut fs = [fn(x) => x + 1, id]
+print(fs[0](1), fs[1](2))
+--- output ---
+2 2
+nil
+exit 0
+
+=== case ===
+let mut add = fn(a) => fn(b) => a + b
+let mut inc = add(1)
+let mut t = 0
+for i in 0..10 { t += inc(i) }
+print(t)
+--- output ---
+55
+nil
+exit 0
+
+=== case ===
+let mut n = 0
+let mut bump = fn() { n += 1
+ return n }
+for _ in 0..10 { bump() }
+print(n)
+--- output ---
+10
+nil
+exit 0
+
+=== case ===
+print([3, 1, 2].sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    print([3, 1, 2].sort_by(fn(a, b) => a - b), [1, 2, 3].map(count), [1, 2].map(fn(x) => 1 / (x - 2)))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0581] `<lambda>` expects 2 argument(s), got 1 (missing: b)
+exit 1
+
+=== case ===
+print(forever(0))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 20, in forever
+    fn forever(n) { return forever(n + 1) }
+                    ^^^^^^^^^^^^^^^^^^^^^
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+exit 1
+
+=== case ===
+print(ping(0))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 21, in <lambda>
+    fn ping(n) { return [n].map(fn(x) => pong(x + 1)) }
+                                         ^^^^^^^^^^^
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+exit 1
+
+=== case ===
+let mut fs = []
+for i in 0..3 { fs.push(fn() => i * 10) }
+print([f() for f in fs])
+--- output ---
+[0, 10, 20]
+nil
+exit 0
+
+=== case ===
+let mut n = 0
+let inc = fn() { n += 1
+ return n }
+inc()
+n = n * 10
+inc()
+print(n, inc())
+--- output ---
+11 12
+nil
+exit 0
+
+=== case ===
+let mut n = 0
+let set = fn(v) { n = v }
+set(5)
+print(n + if true { set(7) n } else { 0 }, n)
+--- output ---
+  File "<case>", line 35
+    let set = fn(v) { n = v }
+            ^
+SyntaxError: expected `an identifier` here
+exit 1
+
+=== case ===
+let mut x = 1
+let f = fn() => x
+if true { let mut x = 2
+ x = 3
+ print(f(), x) }
+print(f(), x)
+--- output ---
+1 3
+1 1
+nil
+exit 0
+
+=== case ===
+let mut x = 1
+let f = fn() => x
+let mut x = "novo"
+print(f(), x)
+--- output ---
+novo novo
+nil
+exit 0
+
+=== case ===
+let (a, b) = (1, 2)
+let g = fn() => a + b
+print(g())
+--- output ---
+3
+nil
+exit 0
+
+=== case ===
+let fat = fn(n, me) => if n < 2 { 1 } else { n * me(n - 1, me) }
+print(fat(10, fat))
+--- output ---
+3628800
+nil
+exit 0
+
+=== case ===
+let x = 3
+let f = fn(y) { let z = x + y
+ return fn(w) => [x, y, z, w] }
+print(f(1)(2))
+--- output ---
+[3, 1, 4, 2]
+nil
+exit 0
+
+=== case ===
+let mut acc = [0]
+for a, b in [(1, 2), (3, 4)] { acc.push(fn() => a * b) }
+print(acc[1](), acc[2]())
+--- output ---
+  File "<case>", line 35
+    for a, b in [(1, 2), (3, 4)] { acc.push(fn() => a * b) }
+         ^
+SyntaxError: expected `In` here
+exit 1
+
+=== case ===
+match Ok(5) { Ok(v) => { let f = fn() => v + 1
+ print(f()) }, Err(_) => {} }
+if let v = id(2) { let f = fn() => v
+ print(f()) }
+--- output ---
+6
+2
+nil
+exit 0
+
+=== case ===
+let v = if true { let k = 3
+ let f = fn() => k
+ f() } else { 0 }
+print(v)
+--- output ---
+3
+nil
+exit 0
+
+=== case ===
+let mut i = 0
+let mut fs = []
+while i < 3 { let j = i
+ fs.push(fn() { i += j
+ return i })
+ i += 1 }
+print(fs[2](), fs[1](), i)
+--- output ---
+5 6 6
+nil
+exit 0
+
+=== case ===
+let f = fn(x) => 1 / x
+print([f(i) for i in [2, 1, 0]])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in <lambda>
+    let f = fn(x) => 1 / x
+                     ^^^^^
+[E0501] division by zero: 1 / 0
+exit 1
+
+=== case ===
+let f = fn(x) => x
+print(f(1, 2))
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(f(1, 2))
+    ^^^^^^^^^^^^^^
+[E0581] `<lambda>` expects 1 argument(s), got 2
+exit 1
+
+=== case ===
+let m = {"k": 1}
+let f = fn() { m["k"] += 1
+ return m }
+f()
+print(f(), m)
+--- output ---
+{k: 3} {k: 3}
+nil
+exit 0
+
+=== case ===
+let n: int = 3
+let f = fn() => n
+print(f())
+--- output ---
+3
+nil
+exit 0
+
+=== case ===
+let n: int = id("s")
+let f = fn() => n
+print(f())
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let n: int = id("s")
+    ^^^^^^^^^^^^^^^^^^^^
+[E0566] `let n` is annotated as int, but the value is string
+exit 1
+
+=== case ===
+let c = id(2)
+let r = [x for x in 0..5 if x != c].map(fn(x) => x + c).filter(fn(x) => x % 2 == 0)
+print(r)
+--- output ---
+[2, 6]
+nil
+exit 0
+
+=== case ===
+print([x * x for x in 0..5], [x for x in 0..=3 if x % 2 == 1], [c for c in "olá"], [k for k in {"a": 1}])
+--- output ---
+[0, 1, 4, 9, 16] [1, 3] [o, l, á] [a]
+nil
+exit 0
+
+=== case ===
+print([[x * y for y in 1..3] for x in 1..3], [b for b in b"az"], [s for s in set{2, 1, 2}])
+--- output ---
+[[1, 2], [2, 4]] [97, 122] [2, 1]
+nil
+exit 0
+
+=== case ===
+print([x for x in id(5)])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    print([x for x in id(5)])
+    ^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0504] comprehension iterates lists, maps, strings, bytes, sets or ranges, not integer
+exit 1
+
+=== case ===
+print([x for x in 0..id("a")])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    print([x for x in 0..id("a")])
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0531] range end must be an integer, got string
+exit 1
+
+=== case ===
+print([x for x in id(nil)..4])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    print([x for x in id(nil)..4])
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0531] range start must be an integer, got nil
+exit 1
+
+=== case ===
+print([x for x in 0..=9223372036854775807])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    print([x for x in 0..=9223372036854775807])
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0521] integer overflow: inclusive range ends at i64::MAX
+exit 1
+
+=== case ===
+print([x for x in [1, 2] if id(x)])
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    print([x for x in [1, 2] if id(x)])
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0505] condition must be a boolean, but it is integer
+exit 1
+
+=== case ===
+let x = 9
+print([x + 1 for x in [1, 2]], x)
+--- output ---
+[2, 3] 9
+nil
+exit 0
+
+=== case ===
+print([half(x)? for x in [2, 4, 5, 6]])
+--- output ---
+Err(odd 5)
+exit 0
+
+=== case ===
+defer print("um")
+defer print("dois")
+print("corpo")
+--- output ---
+corpo
+dois
+um
+nil
+exit 0
+
+=== case ===
+let mut x = 1
+defer print("x", x)
+x = 2
+return x
+--- output ---
+x 2
+2
+exit 0
+
+=== case ===
+let mut x = 1
+if true { defer say("dentro")
+ x = 5
+ if x == 5 { return x } }
+print("nunca")
+--- output ---
+say dentro
+5
+exit 0
+
+=== case ===
+for i in 0..4 { defer say(i)
+ if i == 1 { continue }
+ if i == 2 { break }
+ print("volta", i) }
+--- output ---
+volta 0
+say 0
+say 1
+say 2
+nil
+exit 0
+
+=== case ===
+defer say("limpo")
+let z = id(0)
+print(1 / z)
+--- output ---
+say limpo
+Traceback (most recent call last):
+  File "<case>", line 36, in body
+    print(1 / z)
+    ^^^^^^^^^^^^
+[E0501] division by zero: 1 / 0
+exit 1
+
+=== case ===
+defer say("limpo")
+let v = quarter(3)?
+print(v)
+--- output ---
+say limpo
+Err(odd 3)
+exit 0
+
+=== case ===
+let z = id(0)
+defer say("a")
+defer print(1 / z)
+defer say("b")
+print("corpo")
+--- output ---
+corpo
+say b
+say a
+Traceback (most recent call last):
+  File "<case>", line 36, in body
+    defer print(1 / z)
+    ^^^^^^^^^^^^^^^^^^
+[E0501] division by zero: 1 / 0
+exit 1
+
+=== case ===
+let z = id(0)
+defer say("a")
+defer print(1 / z)
+print([1][id(4)])
+--- output ---
+say a
+Traceback (most recent call last):
+  File "<case>", line 37, in body
+    print([1][id(4)])
+    ^^^^^^^^^^^^^^^^^
+[E0502] index 4 out of range: the list has 1 elements
+  note: additionally, a `defer` failed while unwinding: [E0501] division by zero: 1 / 0
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)
+exit 1
+
+=== case ===
+let z = id(0)
+defer print(1 % z)
+defer print(1 / z)
+let v = quarter(3)?
+print(v)
+--- output ---
+Err(odd 3)
+note: additionally, a `defer` failed while unwinding: [E0501] division by zero: 1 / 0
+exit 0
+
+=== case ===
+defer quarter(3)?
+print("corpo")
+--- output ---
+corpo
+Err(odd 3)
+exit 0
+
+=== case ===
+if true { defer say("fora")
+ if true { defer say("dentro")
+ print([1][id(4)]) } }
+--- output ---
+say dentro
+say fora
+Traceback (most recent call last):
+  File "<case>", line 36, in body
+     print([1][id(4)]) } }
+     ^^^^^^^^^^^^^^^^^
+[E0502] index 4 out of range: the list has 1 elements
+  hint: list indices start at 0; use negative indices to count from the end (-1 = last)
+exit 1
+
+=== case ===
+defer say("d")
+print(typed(id("x"), "a"))
+--- output ---
+say d
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+    print(typed(id("x"), "a"))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0554] `typed`: parameter `n` expects int, got string
+exit 1
+
+=== case ===
+defer say("d")
+print(forever(0))
+--- output ---
+say d
+Traceback (most recent call last):
+  File "<case>", line 20, in forever
+    fn forever(n) { return forever(n + 1) }
+                    ^^^^^^^^^^^^^^^^^^^^^
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+exit 1
+
+=== case ===
+defer say([i for i in 0..3])
+let v = if true { defer say("v")
+ let k = 2
+ k * 2 } else { 0 }
+print(v)
+--- output ---
+say v
+4
+say [0, 1, 2]
+nil
+exit 0
+
+=== case ===
+let mut n = 0
+defer say(n)
+let up = fn() { n += 1 }
+up()
+up()
+--- output ---
+say 2
+nil
+exit 0
+
+=== case ===
+match 3 { n => { defer say(n)
+ print("braço") } }
+print("fim")
+--- output ---
+braço
+say 3
+fim
+nil
+exit 0
+
+=== case ===
+let r = guarded(fn() { defer say("g")
+ let z = id(0)
+ return 1 / z })
+print(r.is_err())
+--- output ---
+say g
+true
+nil
+exit 0
+
+=== case ===
+let c = chan(2)
+spawn sender(c, 4)
+print(<- c, <- c)
+let t = spawn count(5)
+print(t.wait())
+--- output ---
+4 5
+Ok(10)
+nil
+exit 0
+
+=== case ===
+let t = spawn typed(s: "a", n: 1)
+print(t.wait())
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let t = spawn typed(s: "a", n: 1)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0571] a value of type kwargs cannot cross a channel (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context)
+exit 1
+
+=== case ===
+let k = 6
+let t = spawn go count(k)
+print(t.wait())
+--- output ---
+15
+nil
+exit 0
+
+=== case ===
+let v = if true { spawn count(3) } else { nil }
+print(v.wait())
+--- output ---
+Ok(3)
+nil
+exit 0
+
+=== case ===
+let c = chan(1)
+select { case v = <- c: { print(v) } default: { print("vazio") } }
+select { case c <- 5: { print("enviado") } }
+select { case v = <- c: { let w = v + 1
+ print(w) } }
+--- output ---
+vazio
+enviado
+6
+nil
+exit 0
+
+=== case ===
+let c = chan(3)
+let d = chan(3)
+for i in 0..3 { d <- i }
+close(d)
+let mut n = 0
+loop { select { case v = <- d: { if v == nil { break }
+ n += v } case <- c: { print("nunca") } } }
+print(n)
+--- output ---
+3
+nil
+exit 0
+
+=== case ===
+let c = chan(1)
+c <- 7
+let f = select_in(c)
+print(f())
+--- output ---
+7
+nil
+exit 0
+
+=== case ===
+select { case v = <- id(3): { print(v) } }
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    select { case v = <- id(3): { print(v) } }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0573] expected a channel, got integer
+exit 1
+
+=== case ===
+let c = chan()
+select { case v = <- c: { print(v) } }
+--- output ---
+Traceback (most recent call last):
+  File "<case>"
+[E0576] E0576: the main task is blocked with no progress
+exit 1
+
+=== case ===
+let v = if id(true) { defer say(1)
+ return say(2) } else { 3 }
+print(v)
+--- output ---
+say 1
+say 2
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+     return say(2) } else { 3 }
+     ^^^^^^^^^^^^^
+[E0580] an `if`/`match` used as an expression cannot return/break/continue from a branch
+exit 1
+
+=== case ===
+for i in 0..3 { let v = if i == 1 { defer say(i)
+ break } else { i }
+ print(v) }
+--- output ---
+0
+say 1
+Traceback (most recent call last):
+  File "<case>", line 35, in body
+     break } else { i }
+     ^^^^^
+[E0580] an `if`/`match` used as an expression cannot return/break/continue from a branch
+exit 1
+
+=== case ===
+let v = match 1 { 1 => { if id(true) { return 5 }
+ 6 }, _ => 0 }
+print(v)
+--- output ---
+Traceback (most recent call last):
+  File "<case>", line 34, in body
+    let v = match 1 { 1 => { if id(true) { return 5 }
+                                           ^^^^^^^^
+[E0580] an `if`/`match` used as an expression cannot return/break/continue from a branch
+exit 1
+
+=== case ===
+let v = if id(false) { return 1 } else { 2 }
+print(v)
+--- output ---
+2
+nil
+exit 0
+
+=== case ===
+print(typed(say(1), s: say("b")), pair(b: say(1), a: say(2)))
+--- output ---
+say 1
+say b
+say 1
+say 2
+b1 (2, 1)
+nil
+exit 0
+
+=== case ===
+let f = id(pair)
+print(f(b: say(1), say(2)))
+print(f(a: 1, 2))
+--- output ---
+say 1
+say 2
+(2, 1)
+Traceback (most recent call last):
+  File "<case>", line 36, in body
+    print(f(a: 1, 2))
+    ^^^^^^^^^^^^^^^^^
+[E0581] `pair` expects 2 argument(s), got 2 (missing: b)
+exit 1
+
+=== case ===
+let f = fn(a, b) => [a, b]
+print(f(b: 1, a: 2), f(1, b: 3))
+print(f(a: 1))
+--- output ---
+[2, 1] [1, 3]
+Traceback (most recent call last):
+  File "<case>", line 36, in body
+    print(f(a: 1))
+    ^^^^^^^^^^^^^^
+[E0581] `<lambda>` expects 2 argument(s), got 1 (missing: b)
+exit 1
+
+=== case ===
+let x = 1
+defer say(x)
+let x = 2
+print(x)
+--- output ---
+2
+say 2
+nil
+exit 0
+
+=== case ===
+let x = 1
+defer say(x)
+let (x, y) = (2, 3)
+print(x, y)
+--- output ---
+2 3
+say 2
+nil
+exit 0
+
+=== case ===
+let x = 1
+let f = fn() => x
+defer say(x)
+let (x, y) = (2, 3)
+print(f(), x, y)
+--- output ---
+2 2 3
+say 2
+nil
+exit 0
+
+=== case ===
+for i in 0..2 { let xs = [1, 2, 3, 4, -5, 6.5, nil, true, "a", 10]
+ xs.push(i)
+ xs[0] = i
+ print(xs) }
+--- output ---
+[0, 2, 3, 4, -5, 6.5, nil, true, a, 10, 0]
+[1, 2, 3, 4, -5, 6.5, nil, true, a, 10, 1]
+nil
+exit 0
+
+=== case ===
+print([say(1), say(2)], say(3) + say(4), say([5])[say(0)], typed(say(6), say("z")))
+--- output ---
+say 1
+say 2
+say 3
+say 4
+say [5]
+say 0
+say 6
+say z
+[1, 2] 7 5 z6
+nil
+exit 0
+
+=== case ===
+let mut xs = [0, 0]
+xs[say(1)] = say(5)
+print(xs, "${say(1)}-${say(2)}")
+--- output ---
+say 1
+say 5
+say 1
+say 2
+[0, 5] 1-2
+nil
+exit 0
+
+=== case ===
+tasks
+--- output ---
+a 0
+b 0
+c 0
+a 500
+b 500
+c 500
+a 1000
+b 1000
+c 1000
+a 1500
+b 1500
+c 1500
+a 2000
+b 2000
+2006
+a 2500
+b 2500
+a 3000
+3006
+a 3500
+4006
+exit 0

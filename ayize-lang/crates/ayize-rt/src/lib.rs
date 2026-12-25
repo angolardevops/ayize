@@ -1,6 +1,6 @@
 //! Runtime nativo mínimo da Ayize — AEP-0019, Fase 4 (primeira fatia: strings + print).
 //!
-//! Este crate é a contrapartida nativa da semântica do interpretador tree-walking
+//! Este crate é a contrapartida nativa da semântica do interpretador
 //! (`ayize-interp`): em particular a partilha por referência (`Rc`) das strings e o
 //! `print` (Display, com `\n` final). É código NOSSO — não há crates de terceiros; só
 //! a `std` do Rust (que por baixo usa `malloc`/`free`/stdout da libc).
