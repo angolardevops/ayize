@@ -28,7 +28,7 @@ Subcomandos reais (`ayize --help`): `new`, `add`, `run`, `check`, `fmt`, `fix`, 
 | `build` | PARTIAL: bundle; `--native` exige `--features jit` | **Melhorar:** AOT distribuível ([compilador](AYIZE_COMPILER_ARCHITECTURE.md)); perfis `--profile dev\|release` só quando houver perfis reais | O AOT existe mas não chega aos utilizadores | ver LE-007 | P1 |
 | `run` | IMPLEMENTED (`--jit` com fallback) | Manter; acrescentar `--profile`/`--trace` (ver `profile`/`trace`) | | — | — |
 | `check` | IMPLEMENTED | Manter | | — | — |
-| `test` | IMPLEMENTED, mas **também corre `main()`** | **Corrigir:** não executar `main` (bug) | Efeito lateral inesperado; o `go test` não corre `main` | 0,5 p-s | **P1** |
+| `test` | IMPLEMENTED; não corre `main()` e descobre `src/` e `tests/` (AEP-0067) | **Feito** | Efeito lateral inesperado; o `go test` não corre `main` | 0,5 p-s | **P1** |
 | `bench` | PARTIAL (1000 iterações fixas) | **Melhorar** (§5) | | 1–2 p-s | P2 |
 | `fuzz` | Módulo `.az` sem subcomando, sem shrinking | **Não acrescentar subcomando:** `ayize test` já corre os casos `fuzz`; acrescentar shrinking e `--fuzz-time` | Evita um comando duplicado | 1–2 p-s | P2 |
 | `fmt` | IMPLEMENTED, idempotente | Manter | | — | — |
@@ -59,8 +59,8 @@ Modelo descentralizado ao estilo Go (git/path), lockfile com SHA de commit, semv
 | Item | Hoje | Decisão | Prio |
 |---|---|---|---|
 | Registo central | MISSING (por desenho) | **REJECT por agora.** Mantém-se o modelo Go. Reavaliar quando houver ≥ 50 pacotes públicos | — |
-| Resolução de versões | "a primeira resolução ganha" (`resolve.rs:206`); não é MVS | **ADAPT:** Minimal Version Selection. É determinista, simples e não precisa de SAT, alinhada com o invariante 2 | P2 |
-| Semver | `^` apenas (`semver.rs:60`) | Manter `^` e exacto; `~` só se houver pedido real | — |
+| Resolução de versões | **Feito** ([AEP-0067](../aep/AEP-0067.md)): MVS | **ADAPT:** Minimal Version Selection. É determinista, simples e não precisa de SAT, alinhada com o invariante 2 | P2 |
+| Semver | `^` apenas (`semver.rs:60`) | **Feito** ([AEP-0067](../aep/AEP-0067.md)): só versões mínimas, sem operadores | — |
 | Verificação de conteúdo | Lock só com SHA de commit | **ADOPT:** hash do conteúdo da árvore no `Ayize.lock` (análogo ao `go.sum`); erro se não bater | P2 |
 | Offline | Reutiliza SHAs em cache, sem flag | **ADOPT:** `--offline` falha com um erro claro em vez de tentar a rede | P3 |
 | Workspaces | **BROKEN:** `[workspace] members` parseado e ignorado (`manifest.rs:118`) | **P0:** dar erro se a secção for usada ("não suportado"). Implementação real (≈ `go.work`) em P2 | P0 / P2 |
@@ -107,7 +107,7 @@ DWARF ([compilador](AYIZE_COMPILER_ARCHITECTURE.md)).
 
 | Item | Hoje | Proposta | Prio |
 |---|---|---|---|
-| `ayize test` corre `main()` | bug | Não executar `main`; teste de conformance que o prove | P1 |
+| `ayize test` corre `main()` | corrigido (AEP-0067) | **Feito** (`tests/test_runner.rs`) | P1 |
 | `ayize bench` | 1000 iterações fixas, um ns/iter | Calibração ao estilo `testing.B` (aumentar N até ≥ 1 s), mediana, CV, `--count`, saída JSON compatível com `bench train` | P2 |
 | Fuzz `.az` | sem shrinking, seed fixa | Shrinking para listas, strings e inteiros; seed impressa na falha; `--fuzz-time` | P2 |
 | Fuzz Rust | 13 testes LCG artesanais | `cargo-fuzz` nos parsers não confiáveis ([segurança](AYIZE_SECURITY_MODEL.md#6-fuzzing)) | P1 |

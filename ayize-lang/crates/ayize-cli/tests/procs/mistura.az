@@ -1,12 +1,10 @@
 import time
 import task
-import queue
 fn prod(c, k, n) { for i in 0..n { c <- k * 1000 + i } }
 fn eco(p, r) { loop { let v = <- p  if v == nil { break }  r <- v + 1 }  close(r) }
 fn mult(x) { return Ok(x * x) }
 fn falha() { return Err("f") }
 fn longa() { let c = chan()  let v = <- c  return v }
-fn enche(q, n) { for i in 0..n { q <- i }  queue.close(q) }
 fn main() {
     // vários emissores num canal sem buffer
     let c = chan()

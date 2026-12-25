@@ -43,7 +43,8 @@ fn erros_claros_nos_argumentos_e_nos_ficheiros() {
     ];
     for (expr, want) in cases {
         let imports = if expr.contains("iter.") { "import data\nimport iter\n" } else { "import data\n" };
-        let (ok, _, err) = run(&d, &format!("{imports}fn main() {{ print({expr}) }}\n"));
+        // Num `dyn`, o erro é o da execução, e não o do `check`.
+        let (ok, _, err) = run(&d, &format!("{imports}fn main() {{ let data: dyn = data  print({expr}) }}\n"));
         assert!(!ok, "{expr} should fail");
         assert!(err.contains(want), "{expr}: expected `{want}` in:\n{err}");
     }
@@ -131,7 +132,7 @@ fn main() {
         (r#"{"idd": [">", 1]}"#, "no column `idd`"),
         (r#"{"nome": [">", 1]}"#, "column `nome` is Utf8, it cannot be compared with an int"),
         (r#"{"id": [">", nil]}"#, "use an int, float, string or bool"),
-        (r#"["id"]"#, "expected a map"),
+        (r#"["id"]"#, "expects map<string, list<dyn>>, found list<string>"),
     ] {
         let (ok, _, err) = run(&d, &format!("import data\nfn main() {{ print(data.scan_parquet(\"a.parquet\", where: {w}).count()) }}\n"));
         assert!(!ok, "{w} should fail");
