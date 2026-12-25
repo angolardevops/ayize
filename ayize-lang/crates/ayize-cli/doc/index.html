@@ -900,13 +900,15 @@ exemplo.az: 2 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 main                   ← à espera do resultado</code></pre>
 <p>É essa pilha que vês numa mensagem de erro, no <strong>traceback</strong>: a lista das funções que estavam à espera quando algo falhou.</p>
 <p>Uma função pode chamar-se a si própria. É a <strong>recursão</strong>, a forma natural de tratar coisas que contêm versões mais pequenas de si mesmas, como pastas dentro de pastas. Precisa sempre de um caso que não se chame a si próprio. Sem ele, a pilha cresce até acabar o espaço, e a Ayize pára às 10 000 chamadas:</p>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn conta(n) { return conta(n + 1) }
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn conta(n) { return 1 + conta(n + 1) }
 print(conta(0))</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "exemplo.az", line 1, in conta
     fn conta(n) { return conta(n + 1) }
                   ^^^^^^^^^^^^^^^^^^^
 [E0522] recursion limit exceeded (10000); possible infinite recursion</code></pre>
+<p>A pilha só cresce se ficar alguma coisa por fazer depois da chamada, como a soma <code>1 + …</code>. Quando a
+chamada é a última coisa que a função faz, não gasta pilha: é uma <a href="#fn-cauda">chamada em cauda</a>.</p>
 <h2 id="f-funcoes-closures">Funções como valores</h2>
 <p>Em Ayize, uma função é um valor como outro qualquer: guarda-se, passa-se e devolve-se. É o que permite escrever <code>xs.map(dobro)</code>: <code>map</code> sabe percorrer a lista, e tu dizes o que fazer com cada elemento.</p>
 <p>Uma função criada dentro de outra pode usar as variáveis à sua volta, mesmo depois de a função de fora ter terminado. Leva consigo a ligação a essas variáveis. Chama-se <strong>closure</strong>:</p>
