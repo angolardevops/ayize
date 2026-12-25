@@ -66,6 +66,8 @@ fn main() {
 |---|---|---|
 | `int` | `42`, `-7` | inteiro de 64 bits, aritmética **verificada** (overflow → `E0521`) |
 | `float` | `3.14`, `0.001` | vírgula flutuante de 64 bits |
+| `i8` `i16` `i32`, `u8` `u16` `u32` `u64` | `let x: u8 = 200` | inteiros de tamanho fixo, também verificados |
+| `f32` | `let p: f32 = 0.5` | vírgula flutuante de 32 bits |
 | `bool` | `true`, `false` | |
 | `string` | `"olá"` | suporta interpolação `${...}` e escapes `\n \t \" \\` |
 | `nil` | `nil` | valor de um opcional ausente (`?T`); só se usa via `if let` |
@@ -73,6 +75,27 @@ fn main() {
 | tuplo | `(1, "a", true)` | heterogéneo, tamanho fixo |
 | map | `{ "k": "v" }` | chaves string, ordem de inserção preservada |
 | `type` | `User { ... }` | struct com campos e métodos |
+
+### Números de tamanho fixo
+
+Um literal toma o tipo do contexto (anotação, campo, parâmetro, o outro operando); sem contexto é
+`int` ou `float`, e acima do máximo do `int` é `u64`. Dois tipos diferentes não se misturam numa conta:
+
+```ayize
+let a: u8 = 200
+print(a + 50)               // 250
+print(int(a) + 1000)        // 1200
+print(u8.try_from(300))     // Err(...): não cabe
+print(u8.wrapping(300))     // 44: fica com os 8 bits de baixo
+print(a.wrapping_add(100))  // 44
+```
+
+`u8(300)` e `a + 100` são o erro `E0521`. Aliases: `i64`/`isize` = `int`, `f64` = `float`,
+`byte` = `u8`, `uint`/`usize` = `u64`. Operadores de bits, só em inteiros: `& | ^ ~ << >>`. Literais:
+`0xFF`, `0o17`, `0b1010`, `1_000` e `'a'` (o mesmo que `"a"`; `u32('a')` é o código dele).
+
+Os extremos de um intervalo e quase toda a stdlib pedem `int` ou `float`: converte com `int(n)` ou
+`float(x)`. O backend nativo ainda não compila estes tipos ([AEP-0043](aep/AEP-0043.md), F5).
 
 ## Variáveis
 
@@ -469,7 +492,7 @@ select {
 }
 ```
 
-Só tipos de **dados** (int/float/bool/string/nil/lista/tuplo/mapa/canal) atravessam um
+Só tipos de **dados** (números/bool/string/nil/lista/tuplo/mapa/canal) atravessam um
 canal — enviar uma closure ou struct é erro (`E0571`). Um *deadlock* (todas as tarefas
 bloqueadas) é detetado e reportado (`E0576`), nunca pendura.
 
