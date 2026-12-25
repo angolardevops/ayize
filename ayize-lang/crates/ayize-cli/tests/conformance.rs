@@ -54,6 +54,9 @@ fn run_suite(edition: Edition) {
 
     let mut failures = Vec::new();
     let mut green_cases = 0;
+    // Cada chamada nativa da suite é confrontada com a assinatura que o `check` usa (AEP-0043, F3).
+    let calls = std::env::temp_dir().join(format!("ayize-sigcheck-{}-{edition}", std::process::id()));
+    let _ = std::fs::remove_file(&calls);
     for az in &cases {
         let expected = std::fs::read_to_string(az.with_extension("out"))
             .unwrap_or_else(|e| panic!("missing .out for {}: {e}", az.display()));
@@ -76,6 +79,7 @@ fn run_suite(edition: Edition) {
                 .env_remove("AYIZE_GC")
                 .env("AYIZE_SCHED", backend)
                 .env("AYIZE_REUSE", reuse)
+                .env("AYIZE_SIGCHECK", &calls)
                 .output()
                 .unwrap_or_else(|e| panic!("failed to launch {}: {e}", az.display()));
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -93,6 +97,10 @@ fn run_suite(edition: Edition) {
             }
         }
     }
+    // `refuses` não conta: a assinatura não promete que um `dyn` traga o tipo certo.
+    let wrong = std::fs::read_to_string(&calls).unwrap_or_default();
+    let _ = std::fs::remove_file(&calls);
+    failures.extend(wrong.lines().filter(|l| !l.contains(": refuses (")).map(|l| format!("wrong library signature: {l}")));
     assert!(
         green_cases > 0,
         "edition {edition}: no conformance case uses `spawn`: the green backend went untested"

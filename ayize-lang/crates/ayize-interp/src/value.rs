@@ -504,6 +504,21 @@ impl Value {
     }
 }
 
+/// O tipo da biblioteca cujos métodos `v` tem, como `ayize_parser::stdlib` o nomeia.
+pub(crate) fn methods_of(v: &Value) -> Option<&str> {
+    Some(match v {
+        Value::List(_) => "list",
+        Value::Set(_) => "set",
+        Value::Map(_) => "map",
+        Value::Str(_) => "string",
+        Value::Tuple(_) => "tuple",
+        Value::Bytes(_) => "bytes",
+        Value::Result(..) => "Result",
+        Value::Object { type_name, .. } => type_name,
+        _ => return None,
+    })
+}
+
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
 /// (ex.: "operação `+` inválida entre inteiro e booleano").
 pub fn type_name(v: &Value) -> &'static str {

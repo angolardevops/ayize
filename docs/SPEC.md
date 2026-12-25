@@ -207,7 +207,8 @@ tipo desconhecido `dyn` é **consistente** (`~`) com qualquer tipo:
 τ ~ τ        dyn ~ τ        τ ~ dyn        [τ]~[σ] se τ~σ        (compatibilidade)
 ```
 
-`ayize-typeck` verifica o que está anotado e atribui `dyn` ao resto. As regras são
+`ayize-typeck` verifica o que está anotado, e as chamadas à biblioteca contra as assinaturas dela, e
+atribui `dyn` ao resto. As regras são
 *standard* para uma linguagem gradual (Siek–Taha): onde o tipo estático é conhecido,
 verifica-se; nas fronteiras com `dyn`, a verificação é adiada para o runtime, que
 **nunca** corrompe — uma incompatibilidade é um erro `E0xxx` explícito.
