@@ -3311,13 +3311,13 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
-  <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
+  <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
   <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, re-resolver, copiar para o projecto, ver o grafo</td></tr>
-  <tr><td><code>ayize publish [--push]</code></td><td>valida o pacote e cria a tag git</td></tr>
+  <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
@@ -3364,7 +3364,7 @@ fn test_dobro() {
 <code>return Err(...)</code>, falha com <code>uncaught Err(...)</code>: as asserções a seguir ao
 <code>?</code> não chegaram a correr. Vale também para os callbacks de <code>test.it</code>,
 <code>e2e.it</code>, <code>test.describe</code>, <code>test.before_each</code>,
-<code>test.after_each</code> e <code>fuzz.run</code>, para a <code>main</code> do ficheiro de
+<code>test.after_each</code> e <code>fuzz.run</code>, para as instruções de topo do ficheiro de
 testes e para as funções <code>bench_*</code> do <code>ayize bench</code>. Para testar que uma
 função devolve um erro, guarda o resultado sem <code>?</code>:</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>fn test_entrada_invalida() {
@@ -3374,13 +3374,28 @@ função devolve um erro, guarda o resultado sem <code>?</code>:</p>
 <pre class="out"><code class="text">✓      test_entrada_invalida
 
 1 test(s): 1 passed</code></pre>
+<h2 id="test-ficheiros">Que ficheiros correm</h2>
+<p>Num projecto, <code>ayize test</code> corre os testes de todos os ficheiros de <code>src/</code> e
+<code>tests/</code>. Um ficheiro de <code>tests/</code> importa os módulos de <code>src/</code> pelo nome. A
+<code>fn main()</code> nunca corre.</p>
+<p>Num ficheiro que importa <code>test</code>, <code>e2e</code> ou <code>fuzz</code>, as instruções de topo
+registam as suites:</p>
+<pre data-doc="testa" data-nota="corre com ayize test"><code>import test
+
+test.describe("dobro", fn() {
+    test.it("de 3", fn() { test.expect(3 * 2).to_equal(6) })
+})</code></pre>
+<pre class="out"><code class="text">  ✓      de 3
+
+1 test(s): 1 passed</code></pre>
+<p>Um ficheiro ou uma pasta pedidos à mão que não tenham testes dão código de saída 1.</p>
 <h2 id="test-tarefas">Testes com tarefas</h2>
 <p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
 <code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
 tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>). Uma tarefa
-que falha conta como falha (<code>E0583</code>), e um erro da própria <code>main</code> também
-aparece no relatório, como <code>main()</code>. Os testes de uma tarefa que ainda não correu quando
-a <code>main</code> termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
+que falha conta como falha (<code>E0583</code>), e um erro nas instruções de topo também
+aparece no relatório, como <code>top level</code>. Os testes de uma tarefa que ainda não correu quando
+o ficheiro termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>import test
 
 fn verifica(done) {
@@ -3388,16 +3403,14 @@ fn verifica(done) {
     done &lt;- 1
 }
 
-fn main() {
-    test.describe("concorrência", fn() {
-        let done = chan(1)
-        spawn verifica(done)
-        let _ok = &lt;- done             // espera que a tarefa acabe
-        test.it("na main", fn() { test.expect(1).to_equal(1) })
-    })
-}</code></pre>
+test.describe("concorrência", fn() {
+    let done = chan(1)
+    spawn verifica(done)
+    let _ok = &lt;- done             // espera que a tarefa acabe
+    test.it("depois dela", fn() { test.expect(1).to_equal(1) })
+})</code></pre>
 <pre class="out"><code class="text">  ✓      na tarefa
-  ✓      na main
+  ✓      depois dela
 
 2 test(s): 2 passed</code></pre>
 <h2 id="test-leaks">Fugas de memória</h2>
