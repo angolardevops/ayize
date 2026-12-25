@@ -8,9 +8,9 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 349 | 299 | 155 | 153 |
+| Biblioteca padrão | 345 | 295 | 154 | 152 |
 | Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
-| Códigos de erro | 136 | 136 | 28 | 28 |
+| Códigos de erro | 136 | 136 | 29 | 29 |
 
 ## Biblioteca padrão
 
@@ -28,7 +28,6 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `csv` | 3/3 |  |
 | `data` | 5/19 | **por documentar:** `data.column`, `data.frame`<br>**sem exemplo executado:** `data.csv`, `data.from_jsonl`, `data.json`, `data.parquet`, `data.read_csv`, `data.read_parquet`, `data.scan_csv`, `data.scan_ipc`, `data.scan_parquet`, `data.sink_csv`, `data.sink_parquet`, `data.stream` |
 | `dataset` | 1/5 | **por documentar:** `dataset.shard`<br>**sem exemplo executado:** `dataset.jsonl`, `dataset.lines`, `dataset.text` |
-| `deploy` | 2/2 |  |
 | `deque` | 1/1 |  |
 | `dist` | 3/6 | **por documentar:** `dist.tcp`, `dist.tcp_ring`<br>**sem exemplo executado:** `dist.mpi` |
 | `dlpack` | 0/3 | **por documentar:** `dlpack.describe`<br>**sem exemplo executado:** `dlpack.capsule`, `dlpack.from_capsule` |
@@ -54,7 +53,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `llama` | 1/1 |  |
 | `log` | 3/3 |  |
 | `math` | 16/37 | **sem exemplo executado:** `math.abs`, `math.acos`, `math.asin`, `math.atan`, `math.atan2`, `math.cbrt`, `math.ceil`, `math.cos`, `math.e`, `math.floor`, `math.inf`, `math.lcm`, `math.ln`, `math.log`, `math.log10`, `math.log2`, `math.max`, `math.min`, `math.sin`, `math.tan`, `math.tau` |
-| `metrics` | 3/6 | **sem exemplo executado:** `metrics.perplexity`, `metrics.precision`, `metrics.recall` |
+| `metrics` | 4/6 | **sem exemplo executado:** `metrics.f1`, `metrics.perplexity` |
 | `net` | 2/3 | **sem exemplo executado:** `net.udp_bind` |
 | `nn` | 6/24 | **por documentar:** `nn.add_bias`, `nn.dpo_loss`, `nn.permute`, `nn.reshape`, `nn.seq_logprob`, `nn.transpose`<br>**sem exemplo executado:** `nn.adam`, `nn.add`, `nn.div`, `nn.gelu`, `nn.mul`, `nn.relu`, `nn.rms_norm`, `nn.rope`, `nn.silu`, `nn.softmax_rows`, `nn.sub`, `nn.sum` |
 | `objstore` | 0/5 | **sem exemplo executado:** `objstore.download`, `objstore.get`, `objstore.list`, `objstore.put`, `objstore.upload` |
@@ -71,10 +70,9 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `runtime` | 2/3 | **sem exemplo executado:** `runtime.prometheus` |
 | `sample` | 3/6 | **por documentar:** `sample.multinomial`<br>**sem exemplo executado:** `sample.repetition_penalty`, `sample.top_p` |
 | `sci` | 1/4 | **por documentar:** `sci.from_rows`<br>**sem exemplo executado:** `sci.identity`, `sci.zeros` |
-| `serve` | 1/2 | **sem exemplo executado:** `serve.model` |
 | `spm` | 0/1 | **sem exemplo executado:** `spm.from_file` |
 | `sql` | 3/7 | **por documentar:** `sql.sqlite_query`, `sql.sqlite_vacuum`<br>**sem exemplo executado:** `sql.mysql`, `sql.postgres` |
-| `stats` | 3/12 | **por documentar:** `stats.mode`, `stats.normal_cdf`, `stats.normal_pdf`<br>**sem exemplo executado:** `stats.max`, `stats.median`, `stats.min`, `stats.quantile`, `stats.sum`, `stats.var` |
+| `stats` | 4/12 | **por documentar:** `stats.mode`, `stats.normal_cdf`, `stats.normal_pdf`<br>**sem exemplo executado:** `stats.max`, `stats.median`, `stats.min`, `stats.quantile`, `stats.sum` |
 | `task` | 2/2 |  |
 | `test` | 2/7 | **por documentar:** `test.skip`, `test.todo`<br>**sem exemplo executado:** `test.after_each`, `test.before_each`<br>**só em exemplo:** `test.expect` |
 | `text` | 4/7 | **sem exemplo executado:** `text.nfd`, `text.nfkc`, `text.nfkd` |
@@ -104,7 +102,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | Componente | Verificados | O que falta |
 |---|---:|---|
 | `E03xx` | 0/1 | **sem exemplo executado:** `E0317` |
-| `E04xx` | 4/12 | **sem exemplo executado:** `E0410`, `E0411`, `E0412`, `E0420`, `E0426`, `E0427`, `E0432`, `E0451` |
-| `E05xx` | 17/83 | **sem exemplo executado:** `E0500`, `E0501`, `E0503`, `E0504`, `E0511`, `E0512`, `E0513`, `E0514`, `E0515`, `E0523`, `E0526`, `E0534`, `E0535`, `E0536`, `E0537`, `E0538`, `E0539`, `E0541`, `E0542`, `E0543`, `E0544`, `E0545`, `E0548`, `E0549`, `E0550`, `E0551`, `E0552`, `E0555`, `E0557`, `E0558`, `E0559`, `E0560`, `E0561`, `E0562`, `E0563`, `E0564`, `E0565`, `E0566`, `E0570`, `E0571`, `E0572`, `E0573`, `E0574`, `E0575`, `E0577`, `E0578`, `E0579`, `E0580`, `E0582`, `E0583`, `E0584`, `E0585`, `E0586`, `E0587`, `E0588`, `E0589`, `E0590`, `E0591`, `E0592`, `E0593`, `E0594`, `E0595`, `E0596`, `E0597`, `E0598`, `E0599` |
-| `E06xx` | 0/14 | **sem exemplo executado:** `E0600`, `E0601`, `E0602`, `E0603`, `E0604`, `E0605`, `E0606`, `E0610`, `E0611`, `E0612`, `E0613`, `E0614`, `E0615`, `E0616` |
+| `E04xx` | 4/11 | **sem exemplo executado:** `E0410`, `E0411`, `E0420`, `E0426`, `E0427`, `E0432`, `E0451` |
+| `E05xx` | 18/83 | **sem exemplo executado:** `E0500`, `E0501`, `E0503`, `E0504`, `E0511`, `E0512`, `E0513`, `E0514`, `E0515`, `E0523`, `E0526`, `E0533`, `E0534`, `E0535`, `E0536`, `E0537`, `E0538`, `E0539`, `E0541`, `E0543`, `E0545`, `E0548`, `E0549`, `E0550`, `E0551`, `E0552`, `E0555`, `E0557`, `E0558`, `E0559`, `E0560`, `E0561`, `E0562`, `E0563`, `E0564`, `E0565`, `E0566`, `E0570`, `E0571`, `E0572`, `E0573`, `E0574`, `E0575`, `E0577`, `E0578`, `E0579`, `E0580`, `E0582`, `E0583`, `E0584`, `E0585`, `E0586`, `E0587`, `E0588`, `E0589`, `E0590`, `E0591`, `E0592`, `E0593`, `E0594`, `E0595`, `E0596`, `E0597`, `E0598`, `E0599` |
+| `E06xx` | 0/15 | **sem exemplo executado:** `E0600`, `E0601`, `E0602`, `E0603`, `E0604`, `E0605`, `E0606`, `E0610`, `E0611`, `E0612`, `E0613`, `E0614`, `E0615`, `E0616`, `E0617` |
 | `W0xxx` | 7/26 | **sem exemplo executado:** `W0001`, `W0002`, `W0005`, `W0006`, `W0008`, `W0009`, `W0010`, `W0011`, `W0012`, `W0013`, `W0014`, `W0015`, `W0016`, `W0017`, `W0023`, `W0024`, `W0026`, `W0027`, `W0028` |

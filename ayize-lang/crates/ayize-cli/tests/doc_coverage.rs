@@ -7,6 +7,8 @@
 //! Uma função nova sem documentação faz falhar o teste. As que já faltavam estão em
 //! `por-documentar.txt`, que só pode encolher: documentar uma obriga a tirá-la de lá.
 
+use ayize_interp::modules::{load_module, MODULE_NAMES};
+use ayize_interp::value::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -84,9 +86,21 @@ struct Item {
     corrido: bool,
 }
 
+/// `(módulo, funções)` da stdlib, lido dos módulos que um `import` carrega.
+fn catalogo() -> BTreeMap<String, BTreeSet<String>> {
+    let funcoes = |nome: &str| match load_module(nome) {
+        // As constantes de texto (os tipos `ffi.i32`, …) não são funções.
+        Some(Value::Module { items, .. }) => {
+            items.iter().filter(|(_, v)| !matches!(v, Value::Str(_))).map(|(k, _)| k.clone()).collect()
+        }
+        _ => panic!("`{nome}` está em MODULE_NAMES e não carrega"),
+    };
+    MODULE_NAMES.iter().map(|m| (m.to_string(), funcoes(m))).collect()
+}
+
 fn modulos(html: &str) -> BTreeMap<String, Vec<Item>> {
     let (soltos, corridos) = codigos(html);
-    let catalogo = ayize_interp::modules::module_catalog();
+    let catalogo = catalogo();
     assert!(catalogo.len() > 60, "só {} módulos no catálogo", catalogo.len());
     catalogo
         .into_iter()
