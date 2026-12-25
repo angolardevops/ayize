@@ -367,7 +367,7 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | `E0565` | `close` chamado duas vezes no mesmo canal | fecha-o num só sítio: quem envia |
 | `E0573` | esperava-se um canal | passa um canal |
 | `E0574` | capacidade de canal inválida | usa uma capacidade ≥ 0 |
-| `E0575` | o `spawn` falhou: função desconhecida, ou o SO recusou a thread da tarefa (tecto de threads por processo; falta de memória virtual para a stack, também no modo `AYIZE_SCHED=green`; em Linux, o limite de mapeamentos `vm.max_map_count`) | confirma o nome da função; com muitas tarefas, corre com `AYIZE_SCHED=green` (sem tecto de threads) ou mantém menos vivas ao mesmo tempo (ex.: um pool fixo de workers a ler de um canal); se a mensagem nomear o `vm.max_map_count`, sobe-o com `sudo sysctl -w vm.max_map_count=262144` |
+| `E0575` | o `spawn` falhou: função desconhecida, ou o SO recusou a tarefa (falta de memória virtual para a stack; com `AYIZE_SCHED=threads`, o tecto de threads por processo; em Linux, o limite de mapeamentos `vm.max_map_count`) | confirma o nome da função; com muitas tarefas, corre sem `AYIZE_SCHED=threads` (sem tecto de threads) ou mantém menos vivas ao mesmo tempo (ex.: um pool fixo de workers a ler de um canal); se a mensagem nomear o `vm.max_map_count`, sobe-o com `sudo sysctl -w vm.max_map_count=262144` |
 | `E0576` | deadlock: todas as tarefas bloqueadas | revê quem fecha/envia |
 | `E0577` | `close` espera um canal | passa um canal a `close` |
 | `E0578` | um caso de envio do `select` não tem valor | dá um valor ao envio |
