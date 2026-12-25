@@ -114,6 +114,9 @@ fn children(e: &Expr) -> Vec<&Expr> {
         Expr::Unary { expr, .. } | Expr::Try { expr } => vec![expr],
         Expr::Binary { left, right, .. } => vec![left, right],
         Expr::Index { base, index } => vec![base, index],
+        Expr::Slice { base, start, end, .. } => {
+            std::iter::once(base).chain([start, end].into_iter().flatten()).map(|e| e.as_ref()).collect()
+        }
         Expr::Field { base, .. } => vec![base],
         Expr::Call { callee, args } => std::iter::once(callee.as_ref()).chain(args.iter().map(CallArg::expr)).collect(),
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().collect(),

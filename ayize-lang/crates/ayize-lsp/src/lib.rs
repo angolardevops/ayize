@@ -207,6 +207,12 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
             collect_uses_expr(base, out);
             collect_uses_expr(index, out);
         }
+        Expr::Slice { base, start, end, .. } => {
+            collect_uses_expr(base, out);
+            for e in [start, end].into_iter().flatten() {
+                collect_uses_expr(e, out);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 collect_uses_expr(it, out);
@@ -264,7 +270,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
                 collect_uses_expr(v, out);
             }
         }
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
     }
 }
 

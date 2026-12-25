@@ -879,7 +879,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
 
 fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
     match e {
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Range { start, end, .. } => {
             walk_expr(start, bound, fa);
             walk_expr(end, bound, fa);
@@ -914,6 +914,12 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
         Expr::Index { base, index } => {
             walk_expr(base, bound, fa);
             walk_expr(index, bound, fa);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            walk_expr(base, bound, fa);
+            for e in [start, end].into_iter().flatten() {
+                walk_expr(e, bound, fa);
+            }
         }
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => {
             for x in xs {

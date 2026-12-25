@@ -123,6 +123,9 @@ fn mostra(r) {
     }
 }
 
+// A chamada dentro de uma fatia também não é a última coisa a fazer.
+fn corta(n: int) -> list<int> => corta(n + 1)[1..]
+
 fn main() {
     print(soma(1_000_000, 0), par(100_000), impar(100_000))
     print(Passo { por: 1 }.desce(100_000), tubo(100_000), num_ciclo(100_000))
@@ -165,6 +168,10 @@ fn main() {
 }))
     mostra(task.guard(fn() {
     let r = conta([i for i in 0..10_500])
+    return r
+}))
+    mostra(task.guard(fn() {
+    let r = corta(0)
     return r
 }))
 }

@@ -695,7 +695,7 @@ fn walk_stmt<'a>(st: &'a Stmt, out: &mut Annotated<'a>) {
 fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
     let mut w = |x: &'a Expr| walk_expr(x, out);
     match e {
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open | Expr::Ident(..) => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
         Expr::Lambda { params, types, body, def } => {
             if let Some(types) = types {
                 out.lambdas.push((def.as_ref().map_or(LAMBDA, |d| d.name.as_str()), params, types));
@@ -722,6 +722,10 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
         Expr::Index { base, index } => {
             w(base);
             w(index);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            w(base);
+            [start, end].into_iter().flatten().for_each(|e| w(e));
         }
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().for_each(w),
         Expr::ListComp { expr, iter, cond, .. } => {

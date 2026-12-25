@@ -7,5 +7,5 @@ A origem é o português. Uma tradução está atrasada quando a página origina
 ## en
 
 - Traduzidas: 127 de 127
-- Atrasadas: nenhuma
+- Atrasadas: `dados`, `gramatica`, `gramatica-completa`
 - Por traduzir: nenhuma

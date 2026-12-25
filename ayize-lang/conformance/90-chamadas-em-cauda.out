@@ -19,3 +19,5 @@ Ok 0
   note: additionally, a `defer` failed while unwinding: [E0522] recursion limit exceeded (10000); possible infinite recursion
 [E0522] recursion limit exceeded (10000); possible infinite recursion
   note: this call to `conta` is not a tail call: `+` still needs its result
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `corta` is not a tail call: the function goes on after it

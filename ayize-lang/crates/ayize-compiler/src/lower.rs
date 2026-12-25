@@ -254,7 +254,7 @@ fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
     match e {
         Expr::Ident(n, _) => record_free(n, bound, out),
-        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Open => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Unary { expr, .. } => free_in_expr(expr, bound, out),
         Expr::Binary { left, right, .. } => {
             free_in_expr(left, bound, out);
@@ -280,6 +280,12 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
         Expr::Index { base, index } => {
             free_in_expr(base, bound, out);
             free_in_expr(index, bound, out);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            free_in_expr(base, bound, out);
+            for e in [start, end].into_iter().flatten() {
+                free_in_expr(e, bound, out);
+            }
         }
         Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
             for e in es {
@@ -489,7 +495,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
 fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
     match e {
         Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
-        | Expr::Nil | Expr::Open => {}
+        | Expr::Nil => {}
         Expr::Unary { expr, .. } => assigned_names_in_expr(expr, out),
         Expr::Binary { left, right, .. } => {
             assigned_names_in_expr(left, out);
@@ -505,6 +511,12 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
         Expr::Index { base, index } => {
             assigned_names_in_expr(base, out);
             assigned_names_in_expr(index, out);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            assigned_names_in_expr(base, out);
+            for e in [start, end].into_iter().flatten() {
+                assigned_names_in_expr(e, out);
+            }
         }
         Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
             for e in es {
@@ -898,6 +910,9 @@ fn expr_has_try(e: &Expr) -> bool {
         }
         Expr::Field { base, .. } => expr_has_try(base),
         Expr::Index { base, index } => expr_has_try(base) || expr_has_try(index),
+        Expr::Slice { base, start, end, .. } => {
+            expr_has_try(base) || [start, end].into_iter().flatten().any(|e| expr_has_try(e))
+        }
         _ => false,
     }
 }
@@ -2950,17 +2965,8 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                         elem_ty,
                     )
                 }
-                // `b[i]` → o byte; `b[a..c]` → uma fatia. Os índices têm de ser I64.
+                // `b[i]` → o byte (a fatia `b[a..c]` é o `Expr::Slice`). O índice tem de ser I64.
                 Ty::Bytes => {
-                    if let Expr::Range { start, end, inclusive } = index.as_ref() {
-                        let start = lower_expr_mir(ctx, start);
-                        let end = lower_expr_mir(ctx, end);
-                        if ctx.ty_of(start) != Ty::I64 || ctx.ty_of(end) != Ty::I64 {
-                            return ctx.poison();
-                        }
-                        let inclusive = *inclusive;
-                        return ctx.b.emit(MInst::BytesSlice { bytes: bv, start, end, inclusive }, Ty::Bytes);
-                    }
                     let iv = lower_expr_mir(ctx, index);
                     if ctx.ty_of(iv) != Ty::I64 {
                         return ctx.poison();
@@ -2969,6 +2975,30 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 }
                 _ => ctx.poison(), // só listas/tuplos/bytes indexáveis no subset
             }
+        }
+        // `b[a..c]`, `b[a..]`, `b[..c]`, `b[..]` sobre `bytes` → `BytesSlice` (uma vista, sem cópia);
+        // sobre uma lista ou uma string, a ponte `__slice.range` (as regras do interpretador).
+        Expr::Slice { base, start, end, inclusive } => {
+            let bv = lower_expr_mir(ctx, base);
+            let bty = ctx.ty_of(bv);
+            if matches!(bty, Ty::Str | Ty::List(_)) {
+                return lower_slice_bridge(ctx, bv, &bty, [start.as_deref(), end.as_deref()], *inclusive);
+            }
+            if bty != Ty::Bytes {
+                return ctx.poison();
+            }
+            let start = match start {
+                Some(e) => lower_expr_mir(ctx, e),
+                None => ctx.b.emit(MInst::ConstInt(0), Ty::I64),
+            };
+            let (end, inclusive) = match end {
+                Some(e) => (lower_expr_mir(ctx, e), *inclusive),
+                None => (ctx.b.emit(MInst::BytesLen { bytes: bv }, Ty::I64), false),
+            };
+            if ctx.ty_of(start) != Ty::I64 || ctx.ty_of(end) != Ty::I64 {
+                return ctx.poison();
+            }
+            ctx.b.emit(MInst::BytesSlice { bytes: bv, start, end, inclusive }, Ty::Bytes)
         }
         // Literal de string → `StrConst` (uma `AyStr` refcontada no codegen).
         Expr::Str(s) => ctx
@@ -4125,6 +4155,44 @@ fn lower_len(ctx: &mut Ctx, arg: &Expr) -> MVal {
             ctx.unbox_from_dynamic(r, &Ty::I64)
         }
         _ => ctx.poison(),
+    }
+}
+
+/// `xs[a..b]` sobre uma lista ou uma string: a ponte `__slice.range(base, a, b, modo)`, que corta
+/// como o interpretador (E0502 incluído). O `modo` diz em bits que limites há (1 = início, 2 = fim)
+/// e se é `..=` (4); um limite omisso vai como 0. O resultado volta ao tipo da base, salvo o de
+/// uma lista escalar, que fica dinâmico.
+fn lower_slice_bridge(ctx: &mut Ctx, bv: MVal, bty: &Ty, bounds: [Option<&Expr>; 2], inclusive: bool) -> MVal {
+    let base = ctx.box_value_for_dyn_container(bv);
+    let mut args = vec![base];
+    let mut mode = if inclusive { 4 } else { 0 };
+    for (bit, bound) in [1, 2].into_iter().zip(bounds) {
+        let v = match bound {
+            Some(e) => {
+                mode |= bit;
+                lower_expr_mir(ctx, e)
+            }
+            None => ctx.b.emit(MInst::ConstInt(0), Ty::I64),
+        };
+        if ctx.ty_of(v) != Ty::I64 {
+            return ctx.poison();
+        }
+        args.push(ctx.box_to_dynamic(v));
+    }
+    let m = ctx.b.emit(MInst::ConstInt(mode), Ty::I64);
+    args.push(ctx.box_to_dynamic(m));
+    if ctx.poisoned {
+        return base;
+    }
+    let r = ctx.b.emit(
+        MInst::StdCall { module: "__slice".to_string(), func: "range".to_string(), args },
+        Ty::Dynamic,
+    );
+    match bty {
+        // Uma lista escalar foi para a ponte com uma etiqueta por elemento, e o `Unbox` não a tira:
+        // a fatia continua um valor dinâmico (como o resultado de um `map`).
+        Ty::List(e) if matches!(**e, Ty::I64 | Ty::F64) => r,
+        _ => ctx.unbox_from_dynamic(r, bty),
     }
 }
 

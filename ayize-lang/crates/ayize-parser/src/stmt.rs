@@ -714,6 +714,10 @@ impl Parser {
                             index: *index,
                             value,
                         }),
+                        Expr::Slice { .. } => Err(self.error(
+                            "a slice is a new value, not a place: `xs[a..b] = …` does not assign; \
+                             set the elements one by one, or build the list again",
+                        )),
                         _ => Err(self
                             .error("the left-hand side of '=' must be a name, a field, or an index")),
                     }

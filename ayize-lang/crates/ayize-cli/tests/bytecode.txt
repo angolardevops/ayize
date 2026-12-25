@@ -798,13 +798,12 @@ exit 1
 
 === case ===
 let mut b = b"abc"
-let k: dyn = "x"
-print(b[k..2])
+print(b[id("x")..2])
 --- output ---
 Traceback (most recent call last):
-  File "<case>", line 36, in body
-    print(b[k..2])
-    ^^^^^^^^^^^^^^
+  File "<case>", line 35, in body
+    print(b[id("x")..2])
+    ^^^^^^^^^^^^^^^^^^^^
 [E0503] slice bounds must be integers, got string
 exit 1
 
