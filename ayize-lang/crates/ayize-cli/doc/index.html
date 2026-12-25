@@ -4760,6 +4760,16 @@ greet  v1.0.0 → v1.5.3  (v2.0.0 exists, not compatible)</code></pre>
 mudou depois do lock, o <code>run</code> recusa com <code>checksum mismatch for dependency …</code>.
 Depois de <code>ayize vendor</code>, com o lock presente, as dependências resolvem-se das cópias
 sem chamar o <code>git</code>.</p>
+<p>Duas flags tornam isto uma exigência, em <code>run</code>, <code>test</code>, <code>check</code>,
+<code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> e
+<code>bench</code>. Com <code>--offline</code>, o ayize não usa a rede para as dependências, e falha se faltar um
+commit em <code>vendor/</code> e na cache. Com <code>--locked</code>, falha se o <code>Ayize.lock</code> não existir
+ou não corresponder ao <code>Ayize.toml</code>, em vez de o actualizar. Numa CI, usa <code>--locked</code>:</p>
+<pre><code class="shell">$ ayize test --locked
+ayize: dependency resolution failed: Ayize.lock is out of date, and --locked does not change it:
+  greet  v1.2.0 → v1.5.0
+  hint: run `ayize run` without --locked, and commit Ayize.lock</code></pre>
+<p>Nenhuma das duas impede o teu programa de usar a rede.</p>
 <p><strong>Limites de hoje.</strong></p>
 <ul>
   <li>O ayize não traz um git embebido: resolver (<code>add</code>, <code>update</code>, ou um
