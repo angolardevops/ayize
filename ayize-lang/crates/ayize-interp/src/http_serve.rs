@@ -883,7 +883,7 @@ mod tests {
 
     fn tls_fixture(name: &str) -> String {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ayize-stdlib/testdata/tls").join(name);
-        p.to_string_lossy().into_owned()
+        p.to_string_lossy().replace('\\', "/") // vai para uma string da Ayize, onde `\` é um escape
     }
 
     /// Uma resposta muito maior do que o buffer do socket, com um cliente que só começa a ler

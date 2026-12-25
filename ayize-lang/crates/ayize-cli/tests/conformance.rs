@@ -58,6 +58,9 @@ fn run_suite(edition: Edition) {
         let expected = std::fs::read_to_string(az.with_extension("out"))
             .unwrap_or_else(|e| panic!("missing .out for {}: {e}", az.display()));
         let src = std::fs::read_to_string(az).unwrap_or_default();
+        if cfg!(windows) && src.contains("context.with_signal") {
+            continue; // os sinais só existem em Unix: fora dele é um erro (E0534)
+        }
         // `http.serve` cria uma tarefa por ligação por dentro, sem `spawn` no programa.
         let concurrent = src.contains("spawn") || src.contains("http.serve");
         let backends: &[&str] = if concurrent {

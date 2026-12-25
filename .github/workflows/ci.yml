@@ -150,9 +150,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ayize-lang
+      - name: /tmp, que alguns casos de conformance usam
+        if: runner.os == 'Windows'
+        shell: bash
+        run: mkdir -p /d/tmp
       - name: cargo test (interpretador)
-        run: cargo test -p ayize-interp
+        run: cargo test -p ayize-interp --no-fail-fast
       - name: cargo test (conformance)
+        if: ${{ !cancelled() }}
         run: cargo test -p ayize-cli --test conformance
 
   # --- Performance claims (LE-020) -------------------------------------------
