@@ -1,0 +1,9 @@
+Err([E0534] finetune_instructions: example 1 has 11 tokens (prompt 5 + response 6), but the model sees at most block_size + 1 = 9: shorten it, or build the model with a larger block_size
+  traceback (most recent call last):
+    main (line 11)
+    <lambda> (line 11))
+Err([E0534] finetune_instructions: example 0: token id 99 is out of vocabulary (vocab_size = 16)
+  traceback (most recent call last):
+    main (line 12)
+    <lambda> (line 12))
+true

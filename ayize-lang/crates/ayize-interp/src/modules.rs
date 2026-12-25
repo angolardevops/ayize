@@ -7287,7 +7287,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             let examples = instruction_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune_instructions expects examples"))?)?;
             let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "finetune_instructions")?;
-            let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
+            let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr)?;
             Ok(loss_map(first, last))
         }
         // .generate_text(text, max_tokens, [temperature], [seed]) → string (text-in/text-out)

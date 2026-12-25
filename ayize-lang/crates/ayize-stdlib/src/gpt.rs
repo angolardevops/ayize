@@ -776,9 +776,42 @@ pub fn train_batch_distributed<T: crate::transport::Transport>(
 /// em ids; o modelo treina a prever o próximo token, mas a loss é **mascarada** para
 /// contar só as posições da resposta — aprende a *responder* à instrução em vez de
 /// apenas modelar o prompt. Devolve (loss_inicial, loss_final).
-pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], steps: usize, lr: f64) -> (f64, f64) {
+///
+/// Cada exemplo tem de caber no contexto do modelo: `prompt + resposta <= block_size + 1`
+/// tokens (`block_size` entradas e o alvo seguinte), e todos os ids no vocabulário. Antes, um
+/// exemplo maior rebentava no `forward` e chegava ao `.az` como E0500, «erro interno». Não se
+/// corta nem se parte o exemplo em janelas: uma resposta separada da sua instrução ensinaria
+/// outra coisa, por isso um exemplo que não cabe é `Err` (E0534) a dizer qual e quanto mede.
+pub fn finetune_instruction(
+    gpt: &Gpt,
+    examples: &[(Vec<usize>, Vec<usize>)],
+    steps: usize,
+    lr: f64,
+) -> Result<(f64, f64), String> {
     use crate::optim::Adam;
-    if examples.is_empty() { return (0.0, 0.0); } // guard sem panic
+    if examples.is_empty() { return Ok((0.0, 0.0)); }
+    let max = gpt.block_size + 1;
+    for (i, (prompt, response)) in examples.iter().enumerate() {
+        if prompt.is_empty() || response.is_empty() {
+            return Err(format!("E0534: finetune_instructions: example {i}: prompt and response must not be empty"));
+        }
+        let n = prompt.len() + response.len();
+        if n > max {
+            return Err(format!(
+                "E0534: finetune_instructions: example {i} has {n} tokens (prompt {} + response {}), \
+                 but the model sees at most block_size + 1 = {max}: shorten it, or build the model \
+                 with a larger block_size",
+                prompt.len(),
+                response.len()
+            ));
+        }
+        if let Some(&bad) = prompt.iter().chain(response).find(|&&t| t >= gpt.vocab) {
+            return Err(format!(
+                "E0534: finetune_instructions: example {i}: token id {bad} is out of vocabulary (vocab_size = {})",
+                gpt.vocab
+            ));
+        }
+    }
     let b = examples.len() as f64;
     let mut opt = Adam::new(gpt.params(), lr);
     let mut rng = Rng::new(1234);
@@ -799,7 +832,7 @@ pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], st
                 Some(acc) => ag::add(&acc, &ce),
             });
         }
-        let loss = ag::scale(&match total { Some(t) => t, None => { return (0.0, 0.0); } }, 1.0 / b);
+        let loss = ag::scale(&match total { Some(t) => t, None => { return Ok((0.0, 0.0)); } }, 1.0 / b);
         last = loss.value().data[0];
         if k == 0 {
             first = last;
@@ -807,7 +840,7 @@ pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], st
         ag::backward(&loss);
         opt.step();
     }
-    (first, last)
+    Ok((first, last))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1454,13 +1487,33 @@ mod tests {
     }
 
     #[test]
+    fn finetune_instruction_recusa_um_exemplo_que_nao_cabe() {
+        // Antes: pânico no forward (E0500 no `.az`). Agora: Err E0534 com o exemplo e o tamanho,
+        // e os pesos ficam intactos (a validação vem antes do primeiro passo).
+        let mut rng = Rng::new(5);
+        let gpt = Gpt::new(16, 16, 8, 32, 2, 1, &mut rng);
+        let antes = gpt.features(&[1, 2]);
+        let ok = (vec![1, 2], vec![3, 4]);
+        let grande = (vec![1, 2, 3, 4, 5], vec![6, 7, 8, 9, 10]);
+        let e = finetune_instruction(&gpt, &[ok.clone(), grande], 3, 0.01).unwrap_err();
+        assert!(e.starts_with("E0534") && e.contains("example 1 has 10 tokens") && e.contains("= 9"), "{e}");
+        let fora = finetune_instruction(&gpt, &[(vec![1], vec![16])], 3, 0.01).unwrap_err();
+        assert!(fora.contains("token id 16 is out of vocabulary"), "{fora}");
+        let vazio = finetune_instruction(&gpt, &[(vec![], vec![1])], 3, 0.01).unwrap_err();
+        assert!(vazio.contains("must not be empty"), "{vazio}");
+        assert_eq!(antes, gpt.features(&[1, 2]), "um Err não pode ter treinado");
+        // no limite (9 = block_size + 1) treina
+        assert!(finetune_instruction(&gpt, &[(vec![1, 2, 3, 4], vec![5, 6, 7, 8, 9])], 2, 0.01).is_ok());
+    }
+
+    #[test]
     fn finetune_instruction_aprende_a_responder() {
         // Passo 9: dado o prompt [0,1], aprende a responder [2,3] (loss mascarada só
         // na resposta). Depois de treinar, a geração gulosa produz a resposta.
         let exemplos: Vec<(Vec<usize>, Vec<usize>)> = vec![(vec![0, 1], vec![2, 3])];
         let mut rng = Rng::new(5);
         let gpt = Gpt::new(4, 16, 8, 32, 2, 1, &mut rng);
-        let (first, last) = finetune_instruction(&gpt, &exemplos, 500, 0.02);
+        let (first, last) = finetune_instruction(&gpt, &exemplos, 500, 0.02).unwrap();
         assert!(last < first * 0.2, "instruction-tuning não treinou: {first} -> {last}");
 
         let mut g = Rng::new(0);

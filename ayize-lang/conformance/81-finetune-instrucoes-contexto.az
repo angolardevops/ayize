@@ -1,0 +1,15 @@
+// Um exemplo de instruction-tuning tem de caber no contexto do modelo:
+// prompt + resposta <= block_size + 1 tokens. Antes, um exemplo maior dava
+// E0500 («erro interno»); agora é E0534 com o exemplo e o tamanho.
+import gpt
+import task
+
+fn main() {
+    let g = gpt.new(16, 16, 8, 32, 2, 1)
+    let cabe = ([1, 2, 3, 4], [5, 6, 7, 8, 9])
+    let grande = ([1, 2, 3, 4, 5], [6, 7, 8, 9, 10, 11])
+    print(task.guard(fn() => g.finetune_instructions([cabe, grande], 2, 0.01)))
+    print(task.guard(fn() => g.finetune_instructions([([1], [99])], 2, 0.01)))
+    let r = g.finetune_instructions([cabe], 2, 0.01)
+    print(r["first"] > 0.0)
+}
