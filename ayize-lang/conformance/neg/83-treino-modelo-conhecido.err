@@ -1,0 +1,8 @@
+[E0531] error: train: `data`: (prompt, response) pairs are for a Gpt or a Llama; a Classifier takes (ids, label) pairs
+[E0531] error: train: `data`: labels are for a Classifier; a Gpt takes (prompt, response) pairs, or a list of token ids
+[E0531] error: train: `data`: training takes token ids, not text: encode it first with `tok.encode(...)`
+[E0531] error: train: `val`: labels are for a Classifier; a Gpt takes (prompt, response) pairs, or a list of token ids
+[E0531] error: train: `data`: item 1 is an (ids, label) pair, but item 0 is a (prompt, response) pair: every item must have the same shape
+[E0531] error: train: `from` must be a Gpt, like the model being trained, got a Llama
+[E0534] error: train: LoRA is not available for a Llama: use `method: gpt.full()`, or leave `method` out
+[E0541] error: `TrainResult` has no field `acuracy`: did you mean `accuracy`?

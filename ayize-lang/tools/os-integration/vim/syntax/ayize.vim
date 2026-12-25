@@ -11,6 +11,7 @@ endif
 let b:current_syntax = 'ayize'
 
 " ── AI-native keywords (cor distinta — o que define a identidade da linguagem)
+" `finetune` é a grafia antiga de `train` (W0030)
 syn keyword ayizeAITrain  train finetune
 syn keyword ayizeAIInfer  infer embed
 syn keyword ayizeAIOn     on

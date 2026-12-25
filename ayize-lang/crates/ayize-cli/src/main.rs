@@ -1343,8 +1343,11 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
         }
     };
     let done = fix::rewrite_source(&src)
-        .and_then(|(s, types)| fix::rewrite_bytes(&s).map(|(s, bytes, manual)| (s, types, bytes, manual)));
-    let (fixed, types, bytes, manual) = match done {
+        .and_then(|(s, types)| fix::rewrite_finetune(&s).map(|(s, trains)| (s, types, trains)))
+        .and_then(|(s, types, trains)| {
+            fix::rewrite_bytes(&s).map(|(s, bytes, manual)| (s, types, trains, bytes, manual))
+        });
+    let (fixed, types, trains, bytes, manual) = match done {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -1354,13 +1357,16 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
     if manual > 0 {
         eprintln!("{path}: {manual} byte-list form(s) left for you to migrate by hand (see W0028 in `ayize check {path}`)");
     }
-    if types + bytes == 0 {
+    if types + trains + bytes == 0 {
         println!("{path}: nothing to migrate automatically");
         return ExitCode::SUCCESS;
     }
     let mut what = Vec::new();
     if types > 0 {
         what.push(format!("{types} record `type` → `struct` + `impl`"));
+    }
+    if trains > 0 {
+        what.push(format!("{trains} `finetune` → `train`"));
     }
     if bytes > 0 {
         what.push(format!("{bytes} byte list(s) → `bytes`"));
