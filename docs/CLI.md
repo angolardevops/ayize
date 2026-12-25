@@ -836,14 +836,22 @@ A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT 
 
 **Limitação (subset compilável):** compila uma parte da linguagem: números, strings, `bytes`, listas, mapas,
 conjuntos, structs, closures, `Result`/`?` e grande parte da stdlib, incluindo o `ffi`. Ficam de fora, por
-exemplo, tarefas e canais, `assert` e `print` com vários argumentos. O `main` pode devolver um número, um
+exemplo, tarefas e canais, `assert`, `print` com vários argumentos, os números de tamanho fixo (`u8`,
+`i32`, `f32`, …) e os operadores de bits. O `main` pode devolver um número, um
 `bool`, um `Result` (um `Err` sai com `E0524` e código 1) ou nada. Um programa fora do subset dá um **erro
 claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback silencioso):
 
+A mensagem diz que função sai do subset e em que linha:
+
 ```console
 $ ayize build --native uses_channels.az
-ayize build --native: native build: this program uses features outside the compiled subset …
+ayize build --native: native build: this function is outside the compiled subset:
+  `main`, line 2: let c = chan(1)
+The native backend does not compile this yet (docs/CLI.md, `build --native`, lists what it does); `ayize run` runs the program as it is.
 ```
+
+Uma função com nome usada como valor (`http.serve(addr, handler)`, `xs.map(dobro)`) compila: é
+tratada como a closure que lhe passa os argumentos.
 
 **Erros no binário nativo.** Uma verificação de runtime que falha (overflow, divisão por zero,
 índice fora de limites, erro de tipo dinâmico) pára o programa nesse ponto com o código
