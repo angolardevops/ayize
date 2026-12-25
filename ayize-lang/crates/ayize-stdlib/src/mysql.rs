@@ -643,7 +643,12 @@ impl Conn {
     /// pelo túnel TLS. Só chamado quando o transporte ainda é `Plain`.
     fn upgrade_to_tls(&mut self, host: &str, sslmode: SslMode) -> io::Result<()> {
         let tcp = match &self.transport {
-            Transport::Plain(s) => s.try_clone()?, // clona o handle do socket (mesmo FD)
+            Transport::Plain(s) => {
+                let c = s.try_clone()?;
+                // Em Windows o timeout fica no descritor onde se pôs: o clone nasce sem ele.
+                c.set_read_timeout(s.read_timeout()?)?;
+                c
+            }
             Transport::Tls(_) => return Ok(()),    // já encriptado (não deveria acontecer)
         };
         let verify = sslmode.verifies_chain();
