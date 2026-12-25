@@ -1,0 +1,4 @@
+# Os ficheiros têm LF em todas as plataformas: há testes que lêem o código-fonte e comparam saídas ao byte.
+* text=auto eol=lf
+# As sementes do fuzzing são bytes, e algumas têm CR de propósito.
+ayize-lang/fuzz/seeds/** -text
