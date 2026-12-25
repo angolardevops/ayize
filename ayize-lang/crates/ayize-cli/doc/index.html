@@ -1889,6 +1889,50 @@ fn main() {
     print(lo, hi, a, b, c)                       // =&gt; 1 4 10 20 30
     for (k, v) in { "a": 1, "b": 2 } { print("${k}=${v}") }
 }</code></pre>
+
+<h2 id="const">Constantes: <code>const</code></h2>
+<p><code>const NOME = valor</code>, só ao nível de topo de um módulo, dá um nome a um valor que se conhece antes de o
+programa correr. O valor é um literal (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>), outra
+constante, ou uma combinação delas com operadores aritméticos, de comparação, lógicos e interpolação. A anotação é
+opcional (<code>const TAXA: float = 1</code> guarda <code>1.0</code>).</p>
+<pre data-doc="corre"><code>const LADO = 4
+const AREA = LADO * LADO
+const NOME = "grelha ${LADO}x${LADO}"
+
+fn descreve(n: int) -> string {
+    let r = match n {
+        AREA => "cheia",
+        0 => "vazia",
+        _ => "a meio",
+    }
+    return r
+}
+
+fn main() {
+    for i in 0..LADO { print(i) }
+    print(NOME, AREA, descreve(16), descreve(3))
+}</code></pre>
+<pre class="out"><code class="text">0
+1
+2
+3
+grelha 4x4 16 cheia a meio</code></pre>
+<ul>
+  <li>O valor calcula-se no <code>check</code>: um overflow ou uma divisão por zero são o <code>E0521</code> e o
+  <code>E0501</code> antes de o programa correr. A aritmética é a mesma do programa a correr (<code>7 / 2</code> é
+  <code>3</code>).</li>
+  <li>Uma lista, um mapa ou uma chamada de função não são constantes (seriam mutáveis ou teriam efeitos): para
+  isso, usa uma função. É o <code>E0618</code>, tal como uma constante que dependa de si própria.</li>
+  <li>É imutável: atribuir-lhe é <code>E0434</code>. O nome também não se volta a ligar num <code>let</code>, num
+  parâmetro ou num <code>for</code> (<code>E0618</code>): <code>LADO</code> quer dizer uma coisa só no módulo
+  todo.</li>
+  <li>Num <code>match</code>, uma constante casa com o seu valor, como o literal. Um <code>float</code> não é um
+  padrão.</li>
+  <li>Quem importa o módulo vê-a como vê as funções (<code>cfg.LIMITE</code>); um nome começado por
+  <code>_</code> fica privado. Uma constante de outro módulo ainda não serve de padrão de <code>match</code>, e o
+  <code>build --native</code> só a dobra quando é do próprio ficheiro.</li>
+  <li>No REPL, uma constante pode usar as que vieram na mesma entrada, mas não as das entradas anteriores.</li>
+</ul>
 </section>
 
 <section class="page" id="types">
@@ -5931,7 +5975,7 @@ print(b)</code></pre>
 <h2 id="gramatica-programa-e-declaracoes">Programa e declarações</h2>
 <pre data-file="EBNF"><code class="ebnf">programa   = { importação | declaração | instrução } ;  (* instruções soltas: modo script *)
 importação = "import" nome { "." nome } [ "as" nome ] ;
-declaração = função | struct | impl | contract | enum | modelo ;
+declaração = função | struct | impl | contract | enum | modelo | constante ;
 
 função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
 parâmetros = parâmetro { "," parâmetro } ;
@@ -5942,6 +5986,7 @@ struct     = "struct" nome [ genéricos ] "{" { nome [ ":" tipo ] [ "," ] } "}" 
 impl       = "impl" [ nome "for" ] nome [ genéricos ] "{" { [ "@property" | "@setter" ] função } "}" ;
 contract   = "contract" nome "{" { "fn" nome "(" [ parâmetros ] ")" [ "-&gt;" tipo ] } "}" ;
 enum       = "enum" nome [ genéricos ] "{" { variante [ "," ] } "}" ;
+constante  = "const" nome [ ":" tipo ] "=" expressão ;  (* literais, constantes e operadores *)
 variante   = nome [ "(" tipo { "," tipo } ")" ] ;
 modelo     = "model" nome "{" { nome ":" expressão [ "," ] } "}" ;</code></pre>
 <p>Se um ficheiro tiver uma <code>fn main()</code>, a execução começa nela. As formas antigas <code>type</code>, <code>graph</code>, <code>dataset</code> e <code>checkpoint</code> ainda são lidas, mas dão um <a href="#error-codes">aviso</a>.</p>
@@ -6049,11 +6094,11 @@ true</code></pre>
 <pre data-file="ayize.ebnf"><code class="ebnf">(* Ficheiro *)
 programa   = { ";" | importação | declaração | !início_de_declaração instrução } FIM ;
 importação = "import" nome { "." nome } [ "as" nome ] ;
-início_de_declaração = "import" | "fn" | "struct" | "impl" | "contract" | "enum" | "type" | "@"
+início_de_declaração = "import" | "fn" | "struct" | "impl" | "contract" | "enum" | "const" | "type" | "@"
                      | ( "model" | "graph" | "dataset" | "checkpoint" ) nome ;
 
 (* Declarações *)
-declaração = { "@" membro } ( função | struct | impl | contract | enum | model | forma_antiga ) ;
+declaração = { "@" membro } ( função | struct | impl | contract | enum | model | constante | forma_antiga ) ;
 função     = "fn" nome [ genéricos ] "(" [ parâmetros ] ")" [ "-&gt;" tipo ] bloco ;
 parâmetros = parâmetro { "," parâmetro } [ "," ] ;
 parâmetro  = nome [ ":" tipo ] ;
@@ -6066,6 +6111,7 @@ contract   = "contract" nome "{" { assinatura } "}" ;
 assinatura = "fn" nome "(" [ parâmetros ] ")" [ "-&gt;" tipo ] ;
 enum       = "enum" nome [ genéricos ] "{" { variante [ "," ] } "}" ;
 variante   = nome [ "(" [ tipo { "," tipo } [ "," ] ] ")" ] ;
+constante  = "const" nome [ ":" tipo ] "=" expressão ;
 model      = "model" nome "{" { campo [ "," ] } "}" ;
 campo      = nome ":" expressão ;
 
@@ -6156,7 +6202,7 @@ nome     = variável | "train" | "finetune" | "infer" | "embed" | "on" ;
 membro   = NOME | palavra_reservada ;
 palavra_reservada = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while" | "loop"
                   | "break" | "continue" | "return" | "match" | "defer" | "spawn" | "select"
-                  | "contract" | "enum" | "type" | "import" | "struct" | "impl" | "model"
+                  | "contract" | "enum" | "const" | "type" | "import" | "struct" | "impl" | "model"
                   | "graph" | "dataset" | "checkpoint" | "train" | "finetune" | "infer"
                   | "embed" | "on" | "true" | "false" | "nil" | "tensor" | "chan" | "dyn"
                   | "list" | "set" ;</code></pre>
@@ -6267,12 +6313,13 @@ print(n)</code></pre>
 <p class="lead">Tudo o que a linguagem reserva e tudo o que está sempre disponível sem <code>import</code>.</p>
 
 <h2 id="keywords-palavras-chave">Palavras reservadas</h2>
-<p>São 39 palavras. Cada uma leva ao <a href="#palavras">glossário</a>, onde tem um exemplo completo.</p>
+<p>São 40 palavras. Cada uma leva ao <a href="#palavras">glossário</a>, onde tem um exemplo completo.</p>
 <h3 id="keywords-criar-nomes-funcoes-e-tipos">Criar nomes, funções e tipos</h3>
 <table>
   <tr><th>Palavra</th><th>Para que serve</th></tr>
   <tr><td><a href="#kw-let"><code>let</code></a></td><td>cria uma variável</td></tr>
   <tr><td><a href="#kw-mut"><code>mut</code></a></td><td>deixa a variável mudar</td></tr>
+  <tr><td><a href="#kw-const"><code>const</code></a></td><td>dá nome a um valor que se conhece antes de correr</td></tr>
   <tr><td><a href="#kw-fn"><code>fn</code></a></td><td>cria uma função</td></tr>
   <tr><td><a href="#kw-return"><code>return</code></a></td><td>sai da função com um valor</td></tr>
   <tr><td><a href="#kw-import"><code>import</code></a></td><td>traz um módulo</td></tr>
@@ -6437,6 +6484,18 @@ for preco in [500, 250, 100] {
 print(total)</code></pre>
 <pre class="out"><code class="text">850</code></pre>
 <p>Combina com <a href="#kw-let"><code>let</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-while"><code>while</code></a>.</p>
+<h3 id="kw-const"><code>const</code></h3>
+<p>Só ao nível de topo de um módulo. O valor calcula-se antes de o programa correr, e um <code>match</code> casa com ele como com o literal (ver <a href="#const">Constantes</a>).</p>
+<pre data-doc="corre"><code>const SEMANA = 7
+const ANO = 52 * SEMANA
+
+fn main() {
+    print(ANO)
+    print(match 7 { SEMANA =&gt; "uma semana", _ =&gt; "outro" })
+}</code></pre>
+<pre class="out"><code class="text">364
+uma semana</code></pre>
+<p>Combina com <a href="#kw-let"><code>let</code></a>, <a href="#kw-match"><code>match</code></a> e <a href="#kw-import"><code>import</code></a>.</p>
 <h3 id="kw-fn"><code>fn</code></h3>
 <p>Com nome, declara uma função. Sem nome, cria uma função anónima, que se guarda ou se passa a outra. <code>=&gt;</code> devolve logo a expressão.</p>
 <pre data-doc="corre"><code>fn dobro(n: int) -&gt; int {
@@ -7102,6 +7161,7 @@ selecção dos mais comuns:</p>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
+  <tr id="E0618"><td><code>E0618</code></td><td><code>const</code> inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num <code>let</code>, parâmetro ou <code>for</code>, depende de si próprio, ou é um <code>float</code> num padrão de <code>match</code> (ver <a href="#const">Constantes</a>)</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>

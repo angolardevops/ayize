@@ -107,6 +107,7 @@ define_codes! {
     (E0615, "ffi: the native library or function cannot be loaded, or its signature is not supported"),
     (E0616, "the function is too large (more than 65,535 statements, constants or registers)"),
     (E0617, "unknown type name in an annotation"),
+    (E0618, "invalid `const`: not a constant expression, a name reused, or a float as a match pattern"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),

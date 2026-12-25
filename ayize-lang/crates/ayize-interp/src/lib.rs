@@ -577,6 +577,19 @@ pub(crate) fn define_program_into(
     base: Option<&Path>,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
+    // As constantes já são literais em todos os usos; no REPL, cada entrada é lida à parte,
+    // e é por este nome que as linhas seguintes as encontram.
+    for c in &prog.consts {
+        use ayize_parser::ast::Expr;
+        let v = match &c.value {
+            Expr::Int(n) => Value::Int(*n),
+            Expr::Float(x) => Value::Float(*x),
+            Expr::Bool(b) => Value::Bool(*b),
+            Expr::Str(s) => Value::Str(Rc::new(s.clone())),
+            _ => continue,
+        };
+        env.borrow_mut().define(&c.name, v);
+    }
     // Num env preguiçoso, os tipos registam-se no primeiro pedido. O registo faz-se antes
     // dos imports: o do programa principal recomeça o registo da thread, e os dos seus
     // módulos vêm depois.
@@ -939,6 +952,18 @@ fn load_user_module(
             items.insert(fname, v);
         }
     }
+    // As constantes (AEP-0048, §2): o parser já as dobrou num literal.
+    use ayize_parser::ast::Expr;
+    for c in prog.consts.iter().filter(|c| !c.name.starts_with('_')) {
+        let v = match &c.value {
+            Expr::Int(n) => Value::Int(*n),
+            Expr::Float(x) => Value::Float(*x),
+            Expr::Bool(b) => Value::Bool(*b),
+            Expr::Str(s) => Value::Str(Rc::new(s.clone())),
+            _ => continue,
+        };
+        items.insert(c.name.clone(), v);
+    }
     Ok(Value::Module {
         name: Rc::new(name.to_string()),
         items: Rc::new(items),
@@ -1091,6 +1116,7 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
             // Uma declaração de topo: parse + regista (e limpa o eco anterior).
             let mut prog = Program::default();
             p.parse_item_into(&mut prog).map_err(|e| fmt_parse_err(&e))?;
+            ayize_parser::fold_consts(&mut prog).map_err(|e| fmt_parse_err(&e))?;
             define_program_into(&prog, g, base, &mut visited)?;
             last = None;
             continue;

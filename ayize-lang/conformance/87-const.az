@@ -1,0 +1,49 @@
+// `const` (AEP-0048, §2): o valor calcula-se antes de correr e cada uso é o literal.
+import constantes
+
+const N = 3
+const LADO: float = N
+const AREA = LADO * LADO
+const METADE = 7 / 2
+const RESTO = -7 % 3
+const POTENCIA = 2 ** 10
+const NOME = "ayize"
+const TITULO = "${NOME} ${N}: ${AREA}"
+const LIGADO = N > 2 && !false
+const IGUAL = 1 == 1.0
+// a ordem de declaração não conta: `DEPOIS` usa uma constante declarada abaixo
+const DEPOIS = ANTES + 1
+const ANTES = 41
+const SIM = "sim"
+
+fn classifica(x: int) -> string {
+    let r = match x {
+        N => "três",
+        POTENCIA => "mil e vinte e quatro",
+        _ => "outro",
+    }
+    return r
+}
+
+fn resposta(s: string) -> bool {
+    let r = match s {
+        SIM => true,
+        _ => false,
+    }
+    return r
+}
+
+fn main() {
+    print(N, LADO, AREA, METADE, RESTO, POTENCIA)
+    print(TITULO, LIGADO, IGUAL, DEPOIS)
+    // em limites de `for` e de intervalos
+    let mut soma = 0
+    for i in 0..N { soma = soma + i }
+    print(soma, [x * N for x in 0..=N])
+    // em `match`, como o literal
+    print(classifica(3), classifica(1024), classifica(4))
+    print(resposta("sim"), resposta("não"))
+    // importadas de outro módulo; as começadas por `_` ficam privadas
+    print(constantes.LIMITE, constantes.VERSAO, constantes.dobro_do_limite())
+    for i in 0..constantes.LIMITE { if i == constantes.LIMITE - 1 { print("último", i) } }
+}

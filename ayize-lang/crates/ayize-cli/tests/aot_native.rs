@@ -53,6 +53,8 @@ fn native_binary_matches_interpreter() {
         "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n",
         "fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n",
         "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
+        // `const` (AEP-0048, §2): o parser dobra-as em literais, por isso compilam como eles.
+        "const N = 4\nconst NOME = \"lado ${N}\"\nfn main() -> int {\n  let mut s = 0\n  for i in 0..N { s = s + i }\n  if s == N + 2 { print(NOME) }\n  return s * N\n}\n",
         // interpolação num laço (smoke test de refcount — sem double-free, memória limitada).
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    print(\"i = ${i}, double = ${i * 2}\")\n    i = i + 1\n  }\n}\n",
         // ── listas escalares (AEP-0019 Fase 4): índice, len, for, float, passar/retornar ──
