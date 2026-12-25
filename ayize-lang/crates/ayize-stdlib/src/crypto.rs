@@ -3,21 +3,20 @@
 //! **reprodutível** (para simulação/ML) mas **NÃO** seguro.
 //!
 //! Princípio (auditoria Graydon): *nunca inventar cripto*. A entropia vem do
-//! CSPRNG do sistema operativo (`/dev/urandom` no Linux/Unix). Em Windows usa-se
-//! `BCryptGenRandom` (a ligar quando o alvo existir — ver tutor).
+//! CSPRNG do sistema operativo, em todos os alvos (`getrandom` no Linux, `getentropy` no
+//! macOS, `BCryptGenRandom` no Windows), pelo `ring` que o TLS já traz.
 //!
 //! ⚠️ Não usar `random` para segredos: a sua sequência é previsível a partir da
 //! seed. Usa SEMPRE `crypto` para qualquer valor com implicações de segurança.
 
-use std::fs::File;
-use std::io::Read;
-
 /// `n` bytes do CSPRNG do sistema. `Err` se a fonte de entropia não estiver
 /// disponível (em vez de devolver bytes fracos/previsíveis em silêncio).
 pub fn rand_bytes(n: usize) -> std::io::Result<Vec<u8>> {
-    let mut f = File::open("/dev/urandom")?;
     let mut buf = vec![0u8; n];
-    f.read_exact(&mut buf)?;
+    crate::tls::provider()
+        .secure_random
+        .fill(&mut buf)
+        .map_err(|_| std::io::Error::other("the operating system's random source is not available"))?;
     Ok(buf)
 }
 

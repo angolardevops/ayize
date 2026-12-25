@@ -19,6 +19,13 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - As tarefas `spawn` passam a ser corrotinas, e não threads do sistema. A ordem, o output e os erros são os
   mesmos; acaba o tecto de ~6 000 tarefas vivas em macOS. `AYIZE_SCHED=threads` volta ao modo anterior.
 
+### Windows
+
+- `uuid.v4`, `uuid.v7` e `crypto.*` passam a funcionar: a aleatoriedade vem do sistema, e não de `/dev/urandom`.
+- O prazo e o cancelamento de um contexto passam a valer em `http.get` e nos outros pedidos, e nas ligações
+  paradas de um `http.serve` com `ctx`. Eram ignorados.
+- Uma ligação MySQL com TLS mantém o tempo máximo de leitura pedido.
+
 ### Language — ajuste fino no `train` (AEP-0053)
 
 - **`train m { ... }`** ganha `from:` (pesos de partida), `method:` (`gpt.full()` ou `gpt.lora(...)`),
