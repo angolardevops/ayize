@@ -14,6 +14,7 @@ map<string, int>: {"v":{"a":1,"b":2}} true
 map<string, list<string>>: {"v":{"x":["p","q"]}} true
 tuple: {"v":[1,"a",true]} true
 tuple<int, string>: {"v":[7,"sete"]} true
+(int, string): {"v":[8,"oito"]} true
 struct dentro de struct: {"a":{"x":0,"y":0},"b":{"x":3,"y":4}} true
 list<struct>: {"pontos":[{"x":1,"y":2},{"x":3,"y":4}]} true
 ?struct nil: {"p":null} true

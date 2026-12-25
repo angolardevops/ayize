@@ -327,7 +327,10 @@ impl NameCtx {
                 s => Shape::Optional(Box::new(s)),
             },
             Type::Dyn => Shape::Any,
-            Type::Set(_) | Type::Chan(_) | Type::Tensor(..) => unsupported(t),
+            // `()` não tem valores a ler; `(A, B)` é um array JSON com o comprimento certo.
+            Type::Tuple(ts) if ts.is_empty() => Shape::Nil,
+            Type::Tuple(ts) => Shape::Tuple(Some(ts.iter().map(|t| self.shape(t)).collect())),
+            Type::Set(_) | Type::Chan(_) | Type::Tensor(..) | Type::Func(..) => unsupported(t),
         }
     }
 

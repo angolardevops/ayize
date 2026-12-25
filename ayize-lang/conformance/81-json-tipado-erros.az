@@ -7,6 +7,7 @@ struct Item { nome: string, preco: float, qtd: int }
 struct Pedido { id: int, items: list<Item>, nota: ?string }
 struct Flags { ativo: bool, letra: char }
 struct Par { v: tuple<int, string> }
+struct ParNovo { v: (int, string) }
 struct Medidas { v: map<string, float> }
 struct Desenho { forma: Forma }
 
@@ -29,6 +30,7 @@ fn main() {
     print(json.parse("{\"v\": {\"altura\": 1.8, \"peso\": \"70\"}}", Medidas))
     print(json.parse("{\"v\": [1, \"um\", 3]}", Par))
     print(json.parse("{\"v\": [\"um\", 1]}", Par))
+    print(json.parse("{\"v\": [1]}", ParNovo))
     // enum
     print(json.parse("{\"forma\": \"Triangulo\"}", Desenho))
     print(json.parse("{\"forma\": \"Circulo\"}", Desenho))

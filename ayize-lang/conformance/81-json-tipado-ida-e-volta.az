@@ -19,6 +19,7 @@ struct Mapa { v: map<string, int> }
 struct MapaDeListas { v: map<string, list<string>> }
 struct TuploLivre { v: tuple }
 struct Par { v: tuple<int, string> }
+struct ParNovo { v: (int, string) }
 struct Linha { a: Ponto, b: Ponto }
 struct Poligono { pontos: list<Ponto> }
 struct Opcional { p: ?Ponto }
@@ -53,6 +54,7 @@ fn main() {
     ida_e_volta("map<string, list<string>>", MapaDeListas { v: {"x": ["p", "q"]} }, MapaDeListas)
     ida_e_volta("tuple", TuploLivre { v: (1, "a", true) }, TuploLivre)
     ida_e_volta("tuple<int, string>", Par { v: (7, "sete") }, Par)
+    ida_e_volta("(int, string)", ParNovo { v: (8, "oito") }, ParNovo)
     ida_e_volta("struct dentro de struct", Linha { a: Ponto { x: 0, y: 0 }, b: Ponto { x: 3, y: 4 } }, Linha)
     ida_e_volta("list<struct>", Poligono { pontos: [Ponto { x: 1, y: 2 }, Ponto { x: 3, y: 4 }] }, Poligono)
     ida_e_volta("?struct nil", Opcional { p: nil }, Opcional)
