@@ -1265,7 +1265,7 @@
 <p>An optional (<code>?T</code>) is the value itself or <code>nil</code>, with no wrapper, so it has no methods of its own: use the <a href="#opt"><code>opt</code></a> module.</p>
 </section>
 
-<section class="page" id="conc" data-src="7fb7cb5ee8c422c0">
+<section class="page" id="conc" data-src="53a3bd9d5e1af952">
 <p class="eyebrow">Language</p>
 <h1>Concurrency</h1>
 <p class="lead">Lightweight tasks that communicate through channels, as in Go. By default, the order is always the same.</p>
@@ -1304,8 +1304,14 @@
 <li>an operation whose arguments include something that may call Ayize code or touch the scheduler: a function, a channel, a <code>struct</code>, a module, or an object that is not only data (a queue, a task, a server, …).</li>
 </ul>
 <p>The result never changes; only how far the other tasks get during the operation does.</p>
-<h2 id="sched-green">Many live tasks: <code>AYIZE_SCHED=green</code></h2>
-<p>By default each <code>spawn</code> task is an OS thread, and the system limits how many a process can have (~6,000 on macOS): above that, <code>spawn</code> fails with <code>E0575</code>. With <code>AYIZE_SCHED=green</code> each task is a lightweight coroutine, and 100,000 live tasks fit. Creating and switching tasks also becomes much cheaper: 100,000 <code>spawn</code> calls followed by short tasks take ~0.1 s (with OS threads, ~3 s). The output, the order of execution and the errors are the same in both modes. Each task reserves 128 MiB of <em>virtual</em> memory for its stack (only what it uses counts as real memory): about 11 KiB of real memory per idle task on Linux, 19 KiB on macOS arm64 (16 KiB pages). If the address space runs out, <code>spawn</code> fails with <code>E0575</code>. On Linux each task also uses two memory mappings, and the kernel limits them per process (<code>vm.max_map_count</code>: 65,530 by default in the kernel, ~32,000 live tasks; some recent distributions already ship 1,048,576). The <code>E0575</code> says when that is the limit; raise it with <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
+<h2 id="sched-green">Many live tasks</h2>
+<p>Each <code>spawn</code> task is a lightweight coroutine, not a system thread: 100,000 live tasks fit in one program, and creating 100,000 short tasks takes ~0.1 s. An idle task uses about 11 KiB of real memory on Linux and 19 KiB on macOS arm64 (16 KiB pages).</p>
+<p>There are two limits, and a <code>spawn</code> that goes over them fails with <code>E0575</code>:</p>
+<ul>
+<li><strong>Virtual memory.</strong> Each task reserves 128 MiB for its stack. Only the part it uses counts as real memory.</li>
+<li><strong>Mappings, on Linux.</strong> Each task uses two, and the kernel limits them per process (<code>vm.max_map_count</code>: 65,530 by default in the kernel, ~32,000 live tasks; some recent distributions already ship 1,048,576). Raise it with <code>sudo sysctl -w vm.max_map_count=262144</code>.</li>
+</ul>
+<p>With <code>AYIZE_SCHED=threads</code>, each task is a system thread. The output, the order of execution and the errors are the same, but creating and switching tasks costs much more, and the system limits how many there can be (~6,000 on macOS). It is useful for comparing, or for a C library that needs a task to stay on the same thread.</p>
 <pre data-n="5"></pre>
 <h2 id="select">Waiting for several channels: <code>select</code></h2>
 <pre data-n="6"></pre>
@@ -2412,7 +2418,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The <code>tag</code> is a <strong>minimum</strong> version. If several packages ask for the same one, the highest of the versions asked for is used, never one that nobody asked for. Different majors are incompatible and give an error, with the path to each request; in <code>0.x</code>, so does a different minor. <code>ayize update</code> raises the minimums in <code>Ayize.toml</code>:</p>
 <pre data-n="2"></pre>
 <p>On every resolution the checksum is computed again; if the cache or a copy in <code>vendor/</code> changed after the lock, <code>run</code> refuses with <code>checksum mismatch for dependency …</code>. After <code>ayize vendor</code>, with the lock present, dependencies are resolved from the copies without calling <code>git</code>.</p>
-<p>Two flags turn this into a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from <code>vendor/</code> and from the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In CI, use <code>--locked</code>:</p>
+<p>Two flags turn this into a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from both <code>vendor/</code> and the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In CI, use <code>--locked</code>:</p>
 <pre data-n="3"></pre>
 <p>Neither of them stops your program from using the network.</p>
 <p><strong>Limits today.</strong></p>
@@ -3039,14 +3045,14 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="path" data-src="1df950b463dd2652">
+<section class="page" id="path" data-src="030bd64a15b06abd">
 <p class="eyebrow">Library · system and network</p>
 <h1>path</h1>
 <p class="lead">Pure manipulation of path strings (does not touch the disk).</p>
 
 <table>
   <tr><th>Function</th><th>Description</th></tr>
-  <tr><td><code>path.join(a, b) -&gt; string</code></td><td>joins two segments</td></tr>
+  <tr><td><code>path.join(a, b) -&gt; string</code></td><td>joins two segments with the system separator (<code>\</code> on Windows)</td></tr>
   <tr><td><code>path.parent(p) -&gt; string?</code> · <code>path.basename(p) -&gt; string?</code></td><td>parent directory / final component</td></tr>
   <tr><td><code>path.ext(p) -&gt; string?</code> · <code>path.stem(p) -&gt; string?</code></td><td>extension / name without extension</td></tr>
   <tr><td><code>path.is_absolute(p) -&gt; bool</code></td><td>whether it is absolute</td></tr>
