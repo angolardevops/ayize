@@ -1,0 +1,5 @@
+// Uma constante é imutável.
+const N = 3
+fn main() {
+    N = 4
+}

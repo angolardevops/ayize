@@ -355,6 +355,9 @@ impl Parser {
 
     fn parse_stmt_inner(&mut self) -> Result<Stmt, ParseError> {
         match self.peek() {
+            Some(Token::Const) => Err(self.error(
+                "E0622: `const` is declared at the top level of a module; inside a function, use `let`",
+            )),
             Some(Token::If) => self.parse_if(),
             Some(Token::Match) => self.parse_match(),
             Some(Token::Select) => self.parse_select(),
@@ -497,8 +500,8 @@ impl Parser {
                         )),
                     }
                 } else {
-                    // `const N = 3`, `var x: int = 1`: um nome solto seguido de `nome =` / `nome :`.
-                    // Sem isto, liam-se dois statements (o nome solto e `N = 3`) e, no topo de um
+                    // `var x: int = 1`: um nome solto seguido de `nome =` / `nome :`.
+                    // Sem isto, liam-se dois statements (o nome solto e `x = 1`) e, no topo de um
                     // ficheiro com `main`, a linha era descartada com um aviso que não dizia porquê
                     // (AEP-0044, B6). Um nome solto nunca faz nada, por isso é sempre erro aqui, numa
                     // linha ou em duas. A gramática publicada tem a mesma regra.
@@ -510,12 +513,7 @@ impl Parser {
                                 Some((Token::Ident(n), _)) => n.to_string(),
                                 _ => String::new(),
                             };
-                            let msg = if &**word == "const" {
-                                format!(
-                                    "`const` is not a keyword yet (AEP-0048 proposes it): \
-                                     declare the name with `let {name} = ...`"
-                                )
-                            } else if &**word == "self" {
+                            let msg = if &**word == "self" {
                                 format!("`self` must be followed by `.` here: `self.{name}`")
                             } else {
                                 format!(
@@ -541,7 +539,16 @@ impl Parser {
             }
             self.parse_item_into(&mut prog)?;
         }
+        self.fold_consts(&mut prog)?;
         Ok(prog)
+    }
+
+    /// As constantes dobram-se em literais, menos para o formatter, que reimprime os nomes.
+    fn fold_consts(&self, prog: &mut Program) -> Result<(), ParseError> {
+        if self.spelling.is_none() {
+            crate::consts::fold(prog)?;
+        }
+        Ok(())
     }
 
     /// Modo script: aceita ficheiros onde as statements de topo-nível (fora de `fn`)
@@ -612,6 +619,7 @@ impl Parser {
         } else {
             prog.loose_stmts = script_stmts;
         }
+        self.fold_consts(&mut prog)?;
         Ok(prog)
     }
 
@@ -630,7 +638,7 @@ impl Parser {
                 None => false,
             },
             Some(
-                Token::Import | Token::Type | Token::Contract | Token::Enum | Token::Fn | Token::Struct
+                Token::Import | Token::Type | Token::Contract | Token::Enum | Token::Fn | Token::Struct | Token::Const
                 | Token::Impl | Token::At, // `@annotation` antes de uma declaração
             ) => true,
             _ => false,
@@ -754,6 +762,7 @@ impl Parser {
             Some(Token::Type)       => { prog.types.push(self.parse_type_decl(doc)?);                   ItemRef::Type(prog.types.len() - 1) }
             Some(Token::Contract)   => { prog.contracts.push(self.parse_contract(doc)?);                ItemRef::Contract(prog.contracts.len() - 1) }
             Some(Token::Enum)       => { prog.enums.push(self.parse_enum(doc)?);                        ItemRef::Enum(prog.enums.len() - 1) }
+            Some(Token::Const)      => { prog.consts.push(self.parse_const(doc)?);                      ItemRef::Const(prog.consts.len() - 1) }
             // ── v0.3: novos construtos ───────────────────────────────────
             Some(Token::Struct)     => { prog.structs.push(self.parse_struct_decl(doc, annotations)?);  ItemRef::Struct(prog.structs.len() - 1) }
             Some(Token::Impl)       => { prog.impl_blocks.push(self.parse_impl_block(doc)?);            ItemRef::Impl(prog.impl_blocks.len() - 1) }
@@ -770,6 +779,18 @@ impl Parser {
         };
         prog.item_order.push(order);
         Ok(())
+    }
+
+    /// `const NOME (: Tipo)? = expressão` (AEP-0048, §2). A expressão só se verifica ao dobrar
+    /// (ver `consts.rs`), para o erro dizer o que não é constante.
+    fn parse_const(&mut self, doc: Option<String>) -> Result<ConstDecl, ParseError> {
+        self.expect(Token::Const)?;
+        let name_span = self.cur_span();
+        let name = self.ident()?;
+        let ty = if self.eat(&Token::Colon) { Some(self.parse_type()?) } else { None };
+        self.expect(Token::Eq)?;
+        let value = self.parse_expr(0)?;
+        Ok(ConstDecl { name, name_span, ty, value, doc })
     }
 
     /// `enum Nome { Variante, Variante(Tipo, ...), ... }` (vírgula opcional entre variantes).

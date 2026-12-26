@@ -723,6 +723,7 @@ pub enum ItemRef {
     Graph(usize),
     Dataset(usize),
     Checkpoint(usize),
+    Const(usize),
 }
 
 /// Onde um item de topo está na fonte. PORQUÊ fora das declarações: só o formatter precisa disto, para
@@ -751,6 +752,9 @@ pub struct Program {
     pub graphs: Vec<GraphDecl>,
     pub datasets: Vec<DatasetDecl>,
     pub checkpoints: Vec<CheckpointDecl>,
+    /// `const N = 3` (AEP-0048, §2). Fora do formatter, o `value` já vem dobrado num literal
+    /// e cada uso do nome foi trocado por ele (ver `consts.rs`).
+    pub consts: Vec<ConstDecl>,
     /// A ordem de origem dos itens de topo (índices nas categorias acima). Vazio quando
     /// a AST é construída sem passar pelo parser (testes com `Default`). O formatter
     /// percorre-a para reemitir os itens na ordem em que foram escritos.
@@ -764,6 +768,16 @@ pub struct Program {
     /// Os statements de topo de um ficheiro que também tem `fn main()`. Não correm; guardam-se para o
     /// formatter não os apagar do ficheiro.
     pub loose_stmts: Vec<Spanned<Stmt>>,
+}
+
+/// `const NOME (: Tipo)? = expressão-constante`, só ao nível de topo (AEP-0048, §2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: Option<Type>,
+    pub value: Expr,
+    pub doc: Option<String>,
 }
 
 /// Declaração de um `enum` (tipo-soma): `enum Shape { Circle(float), Empty }`.

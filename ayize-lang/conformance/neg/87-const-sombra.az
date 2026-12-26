@@ -1,0 +1,5 @@
+// O nome de uma constante não volta a ligar-se: `N` quer dizer uma coisa só no módulo.
+const N = 3
+fn main() {
+    for N in 0..2 { print(N) }
+}

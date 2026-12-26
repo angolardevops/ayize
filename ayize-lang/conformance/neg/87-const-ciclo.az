@@ -1,0 +1,4 @@
+// Uma constante não pode depender de si própria.
+const A = B + 1
+const B = A * 2
+fn main() { }

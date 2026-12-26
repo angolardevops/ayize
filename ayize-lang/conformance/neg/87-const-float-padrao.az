@@ -1,0 +1,6 @@
+// Um float não é um padrão de `match`.
+const PI = 3.14
+fn main() {
+    let r = match 3.14 { PI => 1, _ => 0 }
+    print(r)
+}

@@ -121,6 +121,7 @@ pub enum Token {
     #[token("select")]   Select,
     #[token("contract")] Contract,
     #[token("enum")]     Enum,
+    #[token("const")]    Const,
     #[token("type")]     Type,
     #[token("import")]   Import,
     // NOTA: `extern`, `pipeline`, `with`, `is` foram removidos do léxico (v0.3 cleanup).

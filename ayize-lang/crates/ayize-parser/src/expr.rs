@@ -27,6 +27,7 @@ pub(crate) fn keyword_text(t: &Token) -> Option<&'static str> {
         Token::Select => "select",
         Token::Contract => "contract",
         Token::Enum => "enum",
+        Token::Const => "const",
         Token::Type => "type",
         Token::Import => "import",
         Token::True => "true",

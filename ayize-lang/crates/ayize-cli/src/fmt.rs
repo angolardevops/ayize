@@ -246,6 +246,7 @@ fn item_line(prog: &ayize_parser::ast::Program, starts: &[usize], item: &ItemRef
         ItemRef::Graph(i)      => prog.graphs[*i].name_span.start,
         ItemRef::Dataset(i)    => prog.datasets[*i].name_span.start,
         ItemRef::Checkpoint(i) => prog.checkpoints[*i].name_span.start,
+        ItemRef::Const(i)      => prog.consts[*i].name_span.start,
     };
     line_of(starts, off)
 }
@@ -362,14 +363,16 @@ fn format_program_inner(src: &str) -> Result<String, String> {
     // (texto, é_import?) por peça. O texto já inclui os comentários *leading* (na linha própria,
     // antes do item) — assim a linha em branco separadora fica antes do bloco de comentário, não
     // entre ele e o item.
-    let mut pieces: Vec<(String, bool)> = Vec::with_capacity(prog.item_order.len() + 1);
-    let mut group = |until: usize, pieces: &mut Vec<(String, bool)>| {
+    // O segundo campo junta itens seguidos do mesmo grupo sem linha em branco: 1 são os
+    // `import`, 2 os `const`; 0 é o resto, sempre separado.
+    let mut pieces: Vec<(String, u8)> = Vec::with_capacity(prog.item_order.len() + 1);
+    let mut group = |until: usize, pieces: &mut Vec<(String, u8)>| {
         let mut stmts = Vec::new();
         while let Some(s) = loose.next_if(|s| s.span.start < until) {
             stmts.push(s.clone());
         }
         if !stmts.is_empty() {
-            pieces.push((fmt_block(&Block::new(stmts, 0), 0).trim_end_matches('\n').to_string(), false));
+            pieces.push((fmt_block(&Block::new(stmts, 0), 0).trim_end_matches('\n').to_string(), 0));
         }
     };
     for (item, layout) in prog.item_order.iter().zip(&prog.item_layout) {
@@ -384,17 +387,18 @@ fn format_program_inner(src: &str) -> Result<String, String> {
             close,
         };
         let (body, is_import) = match item {
-            ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), true),
-            ItemRef::Function(i)   => (fmt_function(&prog.functions[*i]), false),
-            ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i], &lay), false),
-            ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i], &lay), false),
-            ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i], &lay), false),
-            ItemRef::Struct(i)     => (fmt_struct_decl(&prog.structs[*i], &lay), false),
-            ItemRef::Impl(i)       => (fmt_impl_block(&prog.impl_blocks[*i], &lay), false),
-            ItemRef::Model(i)      => (fmt_model_decl(&prog.models[*i], &lay), false),
-            ItemRef::Graph(i)      => (fmt_graph_decl(&prog.graphs[*i], &lay), false),
-            ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i], &lay), false),
-            ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i], &lay), false),
+            ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), 1),
+            ItemRef::Const(i)      => (fmt_const(&prog.consts[*i]), 2),
+            ItemRef::Function(i)   => (fmt_function(&prog.functions[*i]), 0),
+            ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i], &lay), 0),
+            ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i], &lay), 0),
+            ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i], &lay), 0),
+            ItemRef::Struct(i)     => (fmt_struct_decl(&prog.structs[*i], &lay), 0),
+            ItemRef::Impl(i)       => (fmt_impl_block(&prog.impl_blocks[*i], &lay), 0),
+            ItemRef::Model(i)      => (fmt_model_decl(&prog.models[*i], &lay), 0),
+            ItemRef::Graph(i)      => (fmt_graph_decl(&prog.graphs[*i], &lay), 0),
+            ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i], &lay), 0),
+            ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i], &lay), 0),
         };
         // Comentário de fim-de-linha: cola-se à última linha do item (o `}` de fecho, ou o próprio
         // `import`), em vez de migrar para o item seguinte.
@@ -407,7 +411,7 @@ fn format_program_inner(src: &str) -> Result<String, String> {
     for (i, (text, is_import)) in pieces.iter().enumerate() {
         if i > 0 {
             // Imports consecutivos coleados; caso contrário, uma linha em branco.
-            if pieces[i - 1].1 && *is_import {
+            if *is_import != 0 && pieces[i - 1].1 == *is_import {
                 out.push('\n');
             } else {
                 out.push_str("\n\n");
@@ -532,6 +536,12 @@ fn fmt_checkpoint_decl(c: &CheckpointDecl, lay: &Layout) -> String {
     }));
     out.push('}');
     out
+}
+
+/// Formata `const NOME: Tipo = valor`.
+fn fmt_const(c: &ayize_parser::ast::ConstDecl) -> String {
+    let ty = c.ty.as_ref().map(|t| format!(": {}", fmt_type(t))).unwrap_or_default();
+    format!("const {}{ty} = {}", c.name, fmt_expr(&c.value, 0))
 }
 
 /// Formata `enum Nome { Variante, Variante(Tipo, ...), ... }`.

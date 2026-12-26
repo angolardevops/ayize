@@ -1,0 +1,3 @@
+// Um overflow é erro antes de correr, não em execução.
+const GRANDE = 9223372036854775807 + 1
+fn main() { }

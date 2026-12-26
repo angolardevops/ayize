@@ -1,0 +1,1 @@
+SyntaxError: E0622: a const is a literal (int, float, bool, string), another const, or operators and interpolation on them; for a list, a map or a call, use a function
