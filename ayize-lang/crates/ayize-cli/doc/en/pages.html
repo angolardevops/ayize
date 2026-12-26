@@ -2631,7 +2631,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="054b945cac3d1b05">
+<section class="page" id="nn" data-src="29f3f0ac196ea567">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2650,15 +2650,26 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — rotary position (preserves the norm)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU with <code>nn.mul</code>)</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>optimizers</td></tr>
+  <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, row <code>i</code> is <code>table[ids[i]]</code>; repeated ids add up their gradients</td></tr>
+  <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normalizes each row; <code>gamma</code>/<code>beta</code> of shape <code>[d]</code> or <code>[1, d]</code></td></tr>
+  <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>; without <code>scale</code> it is <code>1/√d</code>; with <code>causal</code>, position <code>i</code> only sees <code>j ≤ i</code></td></tr>
+  <tr><td><code>nn.attention_masked</code></td><td><code>(q, k, v, key_mask: list[bool], causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td>the keys with <code>false</code> receive no attention (padding); a row without a visible key is <code>E0562</code></td></tr>
+  <tr><td><code>nn.dropout</code></td><td><code>(x: Var, p: float, rng: Rng, training: bool = true) -&gt; Var</code></td><td>the mask comes from the <code>random.Rng</code> you pass: the same <code>seed</code> gives the same mask</td></tr>
+  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatenates; for now only <code>axis: 1</code> (columns)</td></tr>
+  <tr><td><code>nn.slice</code></td><td><code>(x: Var, start: int, end: int, axis: int = 1) -&gt; Var</code></td><td>columns (or, with <code>axis: 0</code>, rows) <code>start..end</code>; the gradient goes back only to the slice</td></tr>
+  <tr><td><code>nn.scale</code></td><td><code>(x: Var, s: float) -&gt; Var</code></td><td><code>x · s</code></td></tr>
 </table>
+<p>An argument of the wrong shape, an id outside the table or a <code>p</code> outside <code>[0, 1)</code> is <code>E0562</code>, with the shapes in the message.</p>
 <p>The three pieces <code>rms_norm</code>+<code>rope</code>+<code>silu</code> are the basis of modern architectures (Llama/Mistral); the <a href="#llama"><code>llama</code></a> module already combines them (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
-<code>zero_grad()</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<code>zero_grad()</code>, <code>set_value(t: Tensor)</code> (same shape, otherwise <code>E0562</code>; it clears the gradient), <code>numel() -&gt; int</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<p>A transformer block is written with these pieces:</p>
 <pre data-n="1"></pre>
-<p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="2"></pre>
-<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="3"></pre>
+<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<pre data-n="4"></pre>
 </section>
 
 <section class="page" id="linalg" data-src="9ac63407f3912bbc">
@@ -2885,7 +2896,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="b112d8041b17c953">
+<section class="page" id="data" data-src="1b75c1bf6e75ed89">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -2921,6 +2932,15 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>len()</code> · <code>items()</code></td><td>size / list of examples</td></tr>
 </table>
 <p><strong>Ragged CSV:</strong> by default parsing is <em>strict</em>: a line whose number of fields differs from the header is an explicit <code>E0563</code> error that names the line (<code>row 3 has 1 fields, header has 2</code>). The documented opt-out is <code>read_csv(path, "lenient")</code> (or <code>mode: "lenient"</code>): missing fields are filled with <code>null</code> <em>and</em> extra fields are cut off.</p>
+<h3 id="data-ver">Looking at the data</h3>
+<p><code>print(df)</code> shows the table, and in the REPL writing <code>df</code> is enough. Under each name is the type; at the end, the dimensions and how many nulls there are in each column.</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<ul>
+  <li>With more than 20 rows, the first 5 and the last 5 appear. Columns that do not fit in 100 characters are named at the end, under <code>not shown</code>.</li>
+  <li>Decimals are rounded to 6 places <strong>only on the screen</strong>, and texts longer than 32 characters are cut with <code>…</code>. <code>to_list()</code> and <code>to_rows()</code> give the whole values.</li>
+  <li>The output does not depend on the width of the terminal: the same program always writes the same. To store data use <code>to_csv()</code>; the table format is for reading, and may change.</li>
+</ul>
 <h3 id="data-metodos-de-frame">Methods of <code>Frame</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2935,7 +2955,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 <p><strong>Join and grouping keys:</strong> <code>join</code>, <code>group_by</code> and <code>pivot</code> unify numeric keys. <code>1</code> (int) and <code>1.0</code> (integral float) are the SAME key, so two CSVs that infer different types match again. <code>null</code> keys <em>never</em> match in a <code>join</code> (SQL semantics): in <code>inner</code> those rows are left out; in <code>left/right/outer</code> they are kept with <code>null</code> on the opposite side.</p>
 <p><strong><code>to_tensor()</code> is schema-first:</strong> without arguments it selects the columns by their <em>PERSISTED dtype</em> (int/float). The width of the tensor follows the <em>schema</em> fixed at construction and <strong>carried by the operations</strong> (<code>filter</code>/<code>head</code>/<code>shard</code>/<code>select</code>/<code>sort</code>/<code>join</code>/…), never the content. A filter that empties a <code>float</code> column, or a column that is all <code>null</code> but <code>float</code>, is still selected: the tensor is <code>[0, ncols]</code>, never <code>[0, 0]</code>, and a <code>null</code> that is present gives the actionable error <code>E0546</code> (do <code>dropna()</code>/ <code>fillna(v)</code> first, or leave the column out) instead of the column disappearing and silently narrowing the tensor.</p>
-<pre data-n="3"></pre>
+<pre data-n="5"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2949,7 +2969,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>add/sub/mul/div(col|v)</code></td><td>arithmetic element by element or with a scalar</td></tr>
   <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>skip-null aggregations; without numeric cells → <code>nil</code>; <code>sample</code> is <code>true</code> by default (÷N-1)</td></tr>
 </table>
-<pre data-n="4"></pre>
+<pre data-n="6"></pre>
 <p>Complete null semantics: <code>eq(nil)</code> ≡ <code>isnull()</code>; a null cell PASSES an <code>ne(x)</code> filter (pandas style); <code>gt/lt/ge/le</code> give <code>false</code> for null; <em>join</em> keys follow SQL (null never matches). <code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 

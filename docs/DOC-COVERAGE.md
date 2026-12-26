@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 349 | 301 | 159 | 158 |
+| Biblioteca padrão | 357 | 309 | 165 | 164 |
 | Métodos dos tipos nativos | 144 | 139 | 93 | 93 |
 | Códigos de erro | 142 | 142 | 30 | 30 |
 
@@ -55,7 +55,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `math` | 16/37 | **sem exemplo executado:** `math.abs`, `math.acos`, `math.asin`, `math.atan`, `math.atan2`, `math.cbrt`, `math.ceil`, `math.cos`, `math.e`, `math.floor`, `math.inf`, `math.lcm`, `math.ln`, `math.log`, `math.log10`, `math.log2`, `math.max`, `math.min`, `math.sin`, `math.tan`, `math.tau` |
 | `metrics` | 4/6 | **sem exemplo executado:** `metrics.f1`, `metrics.perplexity` |
 | `net` | 2/3 | **sem exemplo executado:** `net.udp_bind` |
-| `nn` | 6/24 | **por documentar:** `nn.add_bias`, `nn.dpo_loss`, `nn.permute`, `nn.reshape`, `nn.seq_logprob`, `nn.transpose`<br>**sem exemplo executado:** `nn.adam`, `nn.add`, `nn.div`, `nn.gelu`, `nn.mul`, `nn.relu`, `nn.rms_norm`, `nn.rope`, `nn.silu`, `nn.softmax_rows`, `nn.sub`, `nn.sum` |
+| `nn` | 12/32 | **por documentar:** `nn.add_bias`, `nn.dpo_loss`, `nn.permute`, `nn.reshape`, `nn.seq_logprob`, `nn.transpose`<br>**sem exemplo executado:** `nn.attention_masked`, `nn.cat`, `nn.div`, `nn.gelu`, `nn.mul`, `nn.relu`, `nn.rms_norm`, `nn.rope`, `nn.scale`, `nn.silu`, `nn.slice`, `nn.softmax_rows`, `nn.sub`, `nn.sum` |
 | `objstore` | 0/5 | **sem exemplo executado:** `objstore.download`, `objstore.get`, `objstore.list`, `objstore.put`, `objstore.upload` |
 | `onnx` | 0/3 | **sem exemplo executado:** `onnx.info`, `onnx.load`, `onnx.run` |
 | `opt` | 3/3 |  |

@@ -5069,11 +5069,50 @@ fn main() {
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — posição rotativa (preserva a norma)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU com <code>nn.mul</code>)</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>otimizadores</td></tr>
+  <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, a linha <code>i</code> é <code>table[ids[i]]</code>; ids repetidos somam o gradiente</td></tr>
+  <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normaliza cada linha; <code>gamma</code>/<code>beta</code> com forma <code>[d]</code> ou <code>[1, d]</code></td></tr>
+  <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>, <code>scale</code> omisso é <code>1/√d</code>; com <code>causal</code>, a posição <code>i</code> só vê <code>j ≤ i</code></td></tr>
+  <tr><td><code>nn.attention_masked</code></td><td><code>(q, k, v, key_mask: list[bool], causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td>as chaves com <code>false</code> não recebem atenção (padding); uma linha sem chave visível é <code>E0562</code></td></tr>
+  <tr><td><code>nn.dropout</code></td><td><code>(x: Var, p: float, rng: Rng, training: bool = true) -&gt; Var</code></td><td>a máscara sai do <code>random.Rng</code> que passas: o mesmo <code>seed</code> dá a mesma máscara</td></tr>
+  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatena; por agora só <code>axis: 1</code> (colunas)</td></tr>
+  <tr><td><code>nn.slice</code></td><td><code>(x: Var, start: int, end: int, axis: int = 1) -&gt; Var</code></td><td>colunas (ou, com <code>axis: 0</code>, linhas) <code>start..end</code>; o gradiente volta só à fatia</td></tr>
+  <tr><td><code>nn.scale</code></td><td><code>(x: Var, s: float) -&gt; Var</code></td><td><code>x · s</code></td></tr>
 </table>
+<p>Um argumento com a forma errada, um id fora da tabela ou um <code>p</code> fora de <code>[0, 1)</code>
+é <code>E0562</code>, com as formas na mensagem.</p>
 <p>As três peças <code>rms_norm</code>+<code>rope</code>+<code>silu</code> são a base das arquiteturas
 modernas (Llama/Mistral); o módulo <a href="#llama"><code>llama</code></a> já as combina (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
-<code>zero_grad()</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<code>zero_grad()</code>, <code>set_value(t: Tensor)</code> (mesma forma, senão <code>E0562</code>; apaga o
+gradiente), <code>numel() -&gt; int</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>,
+<code>zero_grad()</code>.</p>
+<p>Um bloco de transformer escreve-se com estas peças:</p>
+<pre><code>import nn
+import linalg
+import random
+
+fn main() {
+    let emb = nn.param(linalg.randn(6, 8, 1))           // vocabulário 6, dimensão 8
+    let g = nn.param(linalg.ones([1, 8]))
+    let b = nn.param(linalg.zeros([1, 8]))
+    let wq = nn.param(linalg.randn(8, 8, 2))
+    let wk = nn.param(linalg.randn(8, 8, 3))
+    let wv = nn.param(linalg.randn(8, 8, 4))
+    let saida = nn.param(linalg.randn(8, 6, 5))
+    let rng = random.Rng(42)
+    let opt = nn.adam([emb, g, b, wq, wk, wv, saida], 0.01)
+    for _passo in 0..100 {
+        opt.zero_grad()
+        let x = nn.embedding(emb, [0, 1, 2, 3, 4])
+        let h = nn.layernorm(x, g, b)
+        let a = nn.attention(nn.matmul(h, wq), nn.matmul(h, wk), nn.matmul(h, wv))
+        let y = nn.add(x, nn.dropout(a, 0.1, rng))
+        let loss = nn.cross_entropy(nn.matmul(y, saida), [1, 2, 3, 4, 5])
+        nn.backward(loss)
+        opt.step()
+    }
+    print("parâmetros: ${emb.numel() + wq.numel() * 3 + saida.numel() + 16}")   // =&gt; parâmetros: 304
+}</code></pre>
 <pre><code>import nn
 import linalg
 
@@ -5628,6 +5667,37 @@ com nº de campos diferente do cabeçalho é um erro <code>E0563</code> explíci
 linha (<code>row 3 has 1 fields, header has 2</code>). O opt-out documentado é
 <code>read_csv(path, "lenient")</code> (ou <code>mode: "lenient"</code>): campos a menos são
 preenchidos com <code>null</code> <em>e</em> campos a mais são truncados.</p>
+<h3 id="data-ver">Ver os dados</h3>
+<p><code>print(df)</code> mostra a tabela, e no REPL basta escrever <code>df</code>. Por baixo de cada nome está
+o tipo; no fim, as dimensões e quantos nulos há em cada coluna.</p>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let df = data.from_csv("dia,loja,qtd,preco\n2026-01-02,A,3,1.5\n2026-01-03,Benfica,,20.25\n2026-01-04,A,5,\n")
+    print(df)
+    print(df.col("qtd"))
+    print({"vendas": df})
+}</code></pre>
+<pre class="out"><code class="text">dia         loja      qtd  preco
+string      string    int  float
+2026-01-02  A           3   1.50
+2026-01-03  Benfica  null  20.25
+2026-01-04  A           5   null
+[3 rows × 4 columns]  nulls: qtd 1, preco 1
+ int
+   3
+null
+   5
+[3 values]  nulls: 1
+{vendas: Frame[3 × 4]}</code></pre>
+<ul>
+  <li>Com mais de 20 linhas aparecem as 5 primeiras e as 5 últimas. Colunas que não cabem em 100 caracteres
+  são nomeadas no fim, em <code>not shown</code>.</li>
+  <li>Os decimais são arredondados a 6 casas <strong>só no ecrã</strong>, e os textos com mais de 32 caracteres
+  são cortados com <code>…</code>. <code>to_list()</code> e <code>to_rows()</code> dão os valores inteiros.</li>
+  <li>A saída não depende da largura do terminal: o mesmo programa escreve sempre o mesmo. Para guardar dados
+  usa <code>to_csv()</code>; o formato da tabela é para ler, e pode mudar.</li>
+</ul>
 <h3 id="data-metodos-de-frame">Métodos de <code>Frame</code></h3>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
