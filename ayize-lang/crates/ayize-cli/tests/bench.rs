@@ -64,7 +64,7 @@ fn mede_em_varios_processos_e_grava_o_json() {
     let o = d.quick(&["--out", "r.json"]);
     assert!(o.status.success(), "{}{}", stdout(&o), stderr(&o));
     let text = stdout(&o);
-    assert!(text.contains("bench_soma") && text.contains("95% [") && text.contains("cv ") && text.contains("alloc"), "{text}");
+    assert!(text.contains("bench_soma") && ["95% interval", "cv", "allocs/iter"].iter().all(|c| text.contains(c)), "{text}");
     let j = d.json("r.json");
     let r = &list(j.get("results"))[0];
     assert_eq!(list(r.get("samples_ns")).len(), 3, "um valor por processo");
@@ -312,6 +312,73 @@ fn init_cria_uma_suite_que_corre() {
     let o = d.run(&["init"]);
     assert!(!o.status.success() && stderr(&o).contains("already exists; nothing was changed"), "{}", stderr(&o));
     assert_eq!(std::fs::read_to_string(d.0.join("bench/suite.toml")).unwrap(), "meu");
+}
+
+/// Cada JSON diz onde, com quê e como foi medido.
+#[test]
+fn o_json_regista_a_maquina_e_o_comando() {
+    let d = Dir::new("meta");
+    d.write("fn bench_x() { }");
+    assert!(d.quick(&["--out", "r.json"]).status.success());
+    let j = d.json("r.json");
+    let meta = j.get("meta").unwrap();
+    let command = text(meta, "command");
+    assert!(command.starts_with("ayize bench b.az") && command.contains("--out r.json"), "{command}");
+    assert!(num(meta.get("cores").unwrap()) >= 1.0 && num(meta.get("unix_time").unwrap()) > 1.7e9);
+    for k in ["platform", "os", "cpu", "commit", "dirty", "load_before", "power", "cpu_frequency", "ayize_version"] {
+        assert!(meta.get(k).is_some(), "falta `{k}` (pode ser nulo, mas não omitido)");
+    }
+}
+
+/// O mesmo binário dos dois lados, sem limite para o ruído; e um binário que não serve é um erro.
+#[test]
+fn outro_ayize_corre_em_rondas_alternadas() {
+    let d = Dir::new("ab");
+    d.write("fn bench_x() { let mut s = 0  for i in 0..200 { s += i } }");
+    let me = env!("CARGO_BIN_EXE_ayize");
+    let o = d.quick(&["--base-ayize", me, "--threshold", "10000000", "--out", "r.json"]);
+    assert!(o.status.success() && stdout(&o).contains("against the base `ayize "), "{}{}", stdout(&o), stderr(&o));
+    let c = &list(d.json("r.json").get("comparisons")).to_vec()[0];
+    assert!(num(c.get("ratio").unwrap()) > 0.0 && text(c, "name") == "bench_x");
+    let r = d.run(&["report", "r.json"]);
+    assert!(stdout(&r).contains("Against the base") && stdout(&r).contains("bench_x"), "{}{}", stdout(&r), stderr(&r));
+
+    for (exe, want) in [("nao-ha", "is not a file"), ("b.az", "is not an ayize binary")] {
+        let o = d.quick(&["--base-ayize", exe]);
+        assert!(!o.status.success() && stderr(&o).contains(want), "{exe}: {}", stderr(&o));
+    }
+}
+
+#[test]
+fn report_mostra_compara_e_recusa_outra_maquina() {
+    let d = Dir::new("report");
+    let src = |n: u32| format!("fn bench_x() {{ let mut s = 0  for i in 0..{n} {{ s += i }} }}");
+    d.write(&src(200));
+    assert!(d.quick(&["--out", "a.json"]).status.success());
+    d.write(&src(20_000));
+    assert!(d.quick(&["--out", "b.json"]).status.success());
+
+    let o = d.run(&["report", "a.json", "b.json"]);
+    assert!(o.status.success() && stdout(&o).contains("worse"), "{}{}", stdout(&o), stderr(&o));
+    for (format, want) in [("markdown", "| bench\\_x |"), ("html", "<!DOCTYPE html>")] {
+        let o = d.run(&["report", "a.json", "--format", format, "--out", "r"]);
+        let text = std::fs::read_to_string(d.0.join("r")).unwrap_or_default();
+        assert!(o.status.success() && text.contains(want) && text.contains("ayize bench b.az"), "{text}{}", stderr(&o));
+    }
+
+    let a = std::fs::read_to_string(d.0.join("a.json")).unwrap();
+    let here = text(d.json("a.json").get("meta").unwrap(), "platform");
+    std::fs::write(d.0.join("other.json"), a.replace(&here, "plan9-mips")).unwrap();
+    std::fs::write(d.0.join("x.json"), "{}").unwrap();
+    for (args, want) in [
+        (vec!["report", "other.json", "b.json"], "different machines"),
+        (vec!["report", "x.json"], "not a result of `ayize bench`"),
+        (vec!["report"], "one or two JSON files expected"),
+        (vec!["report", "a.json", "--rounds", "3"], "--rounds"),
+    ] {
+        let o = d.run(&args);
+        assert!(!o.status.success() && stderr(&o).contains(want), "{args:?}: {}", stderr(&o));
+    }
 }
 
 /// Uma diferença enorme é vista, e o JSON diz o mesmo que o ecrã.

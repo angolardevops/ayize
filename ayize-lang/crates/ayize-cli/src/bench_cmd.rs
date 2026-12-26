@@ -6,8 +6,10 @@
 //! PORQUÊ sem shell: o `sh` custa uns milissegundos por corrida, que se somavam ao comando sem se verem.
 //! Um comando com sintaxe de shell é um erro que diz como a usar às claras (`sh -c '…'`).
 
-use crate::bench_compare::{cpu_model, cv_pct, git_commit, jnum, jopt, jstat, jstr, platform, run_measured, stat, verdict, Exit, Stat};
-use crate::bench_run::{cores, warn_if_busy, UNSTABLE_CV_PCT};
+use crate::bench_compare::{cv_pct, jnum, jstat, jstr, run_measured, stat, verdict, Exit, Stat};
+use crate::bench_env::{self, Env};
+use crate::bench_report::cmd_group;
+use crate::bench_run::UNSTABLE_CV_PCT;
 use ayize_stdlib::json::{self, Json};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -51,7 +53,7 @@ fn bench(commands: &[String], rounds: usize, out: Option<&str>) -> Result<(), St
         return Err("--rounds must be at least 3".into());
     }
     let argvs = commands.iter().map(|c| split(c).map_err(|e| format!("`{c}`: {e}"))).collect::<Result<Vec<_>, _>>()?;
-    let load = warn_if_busy();
+    let env = bench_env::check();
     // Todos antes de medir: um comando avariado não deita fora o que já se mediu.
     for (c, argv) in commands.iter().zip(&argvs) {
         warm_up(c, argv)?;
@@ -68,9 +70,10 @@ fn bench(commands: &[String], rounds: usize, out: Option<&str>) -> Result<(), St
             all[i].push(ms, &exit);
         }
     }
-    print_results(commands, &all);
+    let doc = report(commands, &all, rounds, &env);
+    print_results(&all, &doc);
     if let Some(p) = out {
-        std::fs::write(p, json::jq(&report(commands, &all, rounds, load), 1) + "\n").map_err(|e| format!("{p}: {e}"))?;
+        std::fs::write(p, json::jq(&doc, 1) + "\n").map_err(|e| format!("{p}: {e}"))?;
         println!("\nresults → {p}");
     }
     Ok(())
@@ -101,23 +104,8 @@ fn how_it_ended(code: Option<i32>) -> String {
     }
 }
 
-fn print_results(commands: &[String], all: &[Series]) {
-    for (i, (c, s)) in commands.iter().zip(all).enumerate() {
-        let t = stat(&s.ms);
-        let median = |xs: &[f64], unit: &str, per: f64| {
-            if xs.is_empty() { "n/a".into() } else { format!("{:.1} {unit}", stat(xs).median / per) }
-        };
-        println!("\n[{}] {c}", i + 1);
-        println!(
-            "    time {:.1} ms  95% [{:.1} – {:.1}]  cv {:.1}%  cpu {}  rss {}",
-            t.median,
-            t.lo,
-            t.hi,
-            cv_pct(&s.ms),
-            median(&s.cpu_ms, "ms", 1.0),
-            median(&s.rss_kib, "MiB", 1024.0)
-        );
-    }
+fn print_results(all: &[Series], doc: &Json) {
+    print!("\n{}", cmd_group(doc).text());
     let unstable: Vec<String> =
         all.iter().enumerate().filter(|(_, s)| cv_pct(&s.ms) > UNSTABLE_CV_PCT).map(|(i, _)| format!("[{}]", i + 1)).collect();
     if !unstable.is_empty() {
@@ -147,21 +135,12 @@ fn compare(a: &Series, b: &Series) -> Vec<(&'static str, &'static str, f64)> {
     out
 }
 
-fn report(commands: &[String], all: &[Series], rounds: usize, load: Option<f64>) -> Json {
-    let (commit, dirty) = git_commit(Path::new("."));
-    let meta = Json::Object(vec![
-        ("tool".into(), jstr("ayize bench cmd")),
-        ("schema".into(), jstr(SCHEMA)),
-        ("ayize_version".into(), jstr(env!("CARGO_PKG_VERSION"))),
-        ("commit".into(), jopt(commit)),
-        ("dirty".into(), Json::Bool(dirty)),
-        ("platform".into(), jstr(platform())),
-        ("cpu".into(), jopt(cpu_model())),
-        ("cores".into(), Json::Int(cores() as i64)),
-        ("load_before".into(), load.map(jnum).unwrap_or(Json::Null)),
-        ("rounds".into(), Json::Int(rounds as i64)),
-        ("rules".into(), jstr("no shell; 1 warm-up run per command; rotating order per round; median + 95% bootstrap CI; better/worse only without CI overlap")),
-    ]);
+fn report(commands: &[String], all: &[Series], rounds: usize, env: &Env) -> Json {
+    let mut meta = env.meta("ayize bench cmd", jstr(SCHEMA), Path::new("."), rounds);
+    meta.push((
+        "rules".into(),
+        jstr("no shell; 1 warm-up run per command; rotating order per round; median + 95% bootstrap CI; better/worse only without CI overlap"),
+    ));
     let results = commands.iter().zip(all).map(|(c, s)| {
         let one = |xs: &[f64]| if xs.is_empty() { Json::Null } else { jstat(stat(xs)) };
         let nums = |xs: &[f64]| Json::Array(xs.iter().map(|x| jnum(*x)).collect());
@@ -185,7 +164,7 @@ fn report(commands: &[String], all: &[Series], rounds: usize, load: Option<f64>)
         Json::Object(kv)
     });
     Json::Object(vec![
-        ("meta".into(), meta),
+        ("meta".into(), Json::Object(meta)),
         ("results".into(), Json::Array(results.collect())),
         ("comparisons".into(), Json::Array(comparisons.collect())),
     ])

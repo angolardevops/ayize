@@ -389,7 +389,7 @@ Mede as funções `fn bench_*` de um ficheiro. Guia com exemplos:
 
 ```
 Usage: ayize bench [FICHEIRO] [--filter TEXTO] [--sizes 100,1000,10000] [--rounds N] [--target-ms N]
-                   [--out F] [--save-baseline NOME] [--baseline NOME] [--threshold PCT]
+                   [--out F] [--save-baseline NOME] [--baseline NOME] [--base-ayize BINARIO] [--threshold PCT]
 ```
 
 | Flag | Efeito |
@@ -401,7 +401,8 @@ Usage: ayize bench [FICHEIRO] [--filter TEXTO] [--sizes 100,1000,10000] [--round
 | `--out F` | grava o JSON em `F`, com as amostras brutas (schema `ayize.bench/1`) |
 | `--save-baseline NOME` | guarda o resultado em `.ayize/bench/NOME.json`, a partir do directório actual |
 | `--baseline NOME` | compara com o resultado guardado; exit 1 se algum benchmark piorou |
-| `--threshold PCT` | quanto pode piorar em relação à baseline (por omissão 5 %) |
+| `--base-ayize BINARIO` | corre os mesmos benchmarks noutro `ayize`, uma ronda de cada à vez, e compara; exit 1 se algum piorou. Não se combina com as duas de cima |
+| `--threshold PCT` | quanto pode piorar em relação à baseline ou ao outro `ayize` (por omissão 5 %) |
 
 **Medição.** Cada ronda é um processo novo, que aquece, escolhe as iterações para durar `--target-ms`,
 reparte-as por 20 lotes e contribui com o tempo do lote mais rápido: o resto da máquina só acrescenta
@@ -410,11 +411,16 @@ mediana desses valores, com o intervalo de confiança de 95 % por bootstrap (see
 de variação. As alocações contam-se à parte, depois de medir o tempo.
 
 **Comparação.** Um benchmark piorou quando os dois intervalos não se sobrepõem **e** a mediana subiu
-mais do que o limite. Uma baseline de outra plataforma ou de outro CPU é recusada. Uma corrida em que
+mais do que o limite. Uma baseline de outra máquina (plataforma, CPU ou número de núcleos) é recusada. Uma corrida em que
 algo falhou ou piorou não substitui a baseline.
 
-**Avisos.** Máquina com carga acima de metade dos núcleos, nesta corrida ou na da baseline; medição instável (cv acima de 10 %); corpo
+**Avisos.** Máquina com carga acima de metade dos núcleos, nesta corrida ou na da baseline; portátil a bateria; frequência do CPU variável
+(em macOS, só o modo de pouca energia; em Linux, um governador que não seja `performance`); medição instável (cv acima de 10 %); corpo
 que custa menos do dobro da chamada a uma função vazia, medida no mesmo processo.
+
+**JSON.** O `meta` é igual em `bench`, `bench compare` e `bench cmd`: comando, versão do `ayize`, commit (e se havia
+alterações por guardar), data, sistema, CPU, núcleos, carga, alimentação e frequência. O que o sistema não diz
+fica a `null`.
 
 **Exit 1:** um benchmark falhou ou piorou, o ficheiro não carregou, ou uma opção não se aplica (as de
 `compare`, `train` e `claims` são recusadas aqui, e vice-versa).
@@ -538,14 +544,12 @@ Usage: ayize bench cmd "COMANDO" ["COMANDO" …] [--rounds N] [--out F]
 $ ayize bench cmd "sleep 0.05" "sleep 0.1"
 2 commands, 10 rounds
 
-[1] sleep 0.05
-    time 56.4 ms  95% [54.1 – 57.3]  cv 3.3%  cpu 1.4 ms  rss 1.5 MiB
-
-[2] sleep 0.1
-    time 107.3 ms  95% [106.0 – 107.7]  cv 1.4%  cpu 1.3 ms  rss 1.5 MiB
+                      time         95% interval    cv      cpu   memory
+  [1] sleep 0.05   57.2 ms    55.4 ms – 58.2 ms  2.7%  1.40 ms  1.5 MiB  ██████████▋
+  [2] sleep 0.1   107.4 ms  106.2 ms – 107.6 ms  1.0%  1.33 ms  1.5 MiB  ████████████████████
 
 `better`/`worse` only when the 95% intervals do not overlap (ratio below 1 = [1] uses less)
-  [1] vs [2]  time better (0.53×)  cpu tie (1.03×)  rss tie (1.00×)
+  [1] vs [2]  time better (0.53×)  cpu tie (1.05×)  rss tie (1.00×)
 ```
 
 - Cada comando corre uma vez para aquecer e depois `--rounds` vezes (por omissão 10; mínimo 3), em ordem
@@ -556,6 +560,26 @@ $ ayize bench cmd "sleep 0.05" "sleep 0.1"
 - Um comando que não saia com 0 é um erro. As saídas não se comparam: se os dois deviam dar o mesmo, confirma-o
   antes.
 - `--out` grava o JSON com todas as amostras. CPU e memória não existem em Windows.
+
+### `bench report`
+
+Mostra um JSON gravado com `--out`, de qualquer modo do `bench` excepto o `train`. Com dois, compara-os.
+
+```
+Usage: ayize bench report RESULTADO.json [MAIS-NOVO.json] [--format text|markdown|html] [--out F]
+```
+
+```console
+$ ayize bench report r.json --format html --out r.html
+report → r.html
+```
+
+- O relatório não mede nada: mostra o que está no ficheiro, com a máquina, o commit e o comando que o
+  reproduz. As derrotas, as falhas e as notas aparecem sempre.
+- As barras começam em zero e mostram a mediana. Só se comparam dentro da mesma tabela.
+- O HTML é um ficheiro só, sem scripts, e abre sem rede.
+- Dois ficheiros têm de vir do mesmo modo e da mesma máquina; senão, é um erro. `better` e `worse` só quando os
+  intervalos não se sobrepõem. Ao contrário do `--baseline`, não há limite de 5 % nem exit 1 se piorar.
 
 ### `bench claims`
 

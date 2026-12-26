@@ -32,6 +32,15 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **`ayize bench cmd "a" "b"`** compara comandos quaisquer em tempo, CPU e memória, com as regras do
   `bench compare`.
 
+### Toolchain — relatórios do `ayize bench`
+
+- **`ayize bench report r.json`** mostra um resultado em texto, Markdown ou HTML (`--format`), com barras; com
+  dois ficheiros, compara-os. Resultados de máquinas diferentes são recusados.
+- **`--base-ayize`** alterna as rondas entre dois binários `ayize`. A CI usa-o para comparar cada PR com a base, sem
+  reprovar.
+- O JSON regista também o comando, o sistema, os núcleos, a alimentação e a frequência do CPU; há um aviso a
+  bateria ou com frequência variável.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que

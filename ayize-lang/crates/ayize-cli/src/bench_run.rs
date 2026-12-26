@@ -8,7 +8,9 @@
 //!
 //! Uma regressão exige as duas coisas: intervalos que não se sobrepõem, e uma diferença acima do limite.
 
-use crate::bench_compare::{cpu_model, cv_pct, git_commit, jnum, jopt, jstat, jstr, platform, stat, str_of, verdict, Stat};
+use crate::bench_compare::{cpu_model, cv_pct, jnum, jstat, jstr, platform, stat, str_of, tool_version, verdict, Stat};
+use crate::bench_env::{self, Env};
+use crate::bench_report::{bench_group, human_ns, items, num, stat_of};
 use ayize_interp::bench::{Plan, Round};
 use ayize_stdlib::json::{self, Json};
 use std::path::{Path, PathBuf};
@@ -28,6 +30,8 @@ pub struct Opts {
     pub save_baseline: Option<String>,
     pub baseline: Option<String>,
     pub threshold_pct: f64,
+    /// Outro `ayize`, que corre os mesmos benchmarks em rondas alternadas com este.
+    pub base_ayize: Option<String>,
 }
 
 /// Um benchmark com as amostras de todas as rondas.
@@ -104,14 +108,6 @@ fn jint(n: Option<i64>) -> Json {
     n.map(Json::Int).unwrap_or(Json::Null)
 }
 
-fn num(j: &Json, k: &str) -> Option<f64> {
-    match j.get(k) {
-        Some(Json::Num(x)) => Some(*x),
-        Some(Json::Int(n)) => Some(*n as f64),
-        _ => None,
-    }
-}
-
 fn int(j: &Json, k: &str) -> Option<i64> {
     match j.get(k) {
         Some(Json::Int(n)) => Some(*n),
@@ -119,16 +115,8 @@ fn int(j: &Json, k: &str) -> Option<i64> {
     }
 }
 
-fn items<'a>(j: &'a Json, k: &str) -> &'a [Json] {
-    match j.get(k) {
-        Some(Json::Array(v)) => v,
-        _ => &[],
-    }
-}
-
 /// Corre uma ronda num processo novo e lê o que ele escreveu.
-fn spawn_round(path: &str, o: &Opts, round: usize, result: &Path) -> Result<Json, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find the ayize binary: {e}"))?;
+fn spawn_round(exe: &Path, path: &str, o: &Opts, round: usize, result: &Path) -> Result<Json, String> {
     let mut cmd = Command::new(exe);
     cmd.arg("--edition").arg(ayize_sema::edition::current().as_str());
     cmd.args(["bench", path, "--worker-round", &round.to_string(), "--target-ms", &o.target_ms.to_string()]);
@@ -211,6 +199,30 @@ fn check(o: &Opts) -> Result<(), String> {
     Ok(())
 }
 
+/// As rondas de um dos binários.
+struct Run {
+    exe: PathBuf,
+    all: Vec<Bench>,
+    calls: Vec<f64>,
+    found: i64,
+}
+
+impl Run {
+    fn new(exe: PathBuf) -> Run {
+        Run { exe, all: Vec::new(), calls: Vec::new(), found: 0 }
+    }
+}
+
+/// O caminho absoluto e a versão do `ayize` de base. Um binário que não corre dá aqui o erro, e não a meio da
+/// primeira ronda.
+fn base_binary(exe: &str) -> Result<(PathBuf, String), String> {
+    // Absoluto: sem `/`, o sistema procurava-o no PATH, e podia medir-se outro binário.
+    let path = Path::new(exe).canonicalize().ok().filter(|p| p.is_file());
+    let path = path.ok_or_else(|| format!("--base-ayize: `{exe}` is not a file"))?;
+    let version = tool_version(&path.to_string_lossy(), &["--version"]).filter(|v| v.starts_with("ayize "));
+    Ok((path, version.ok_or_else(|| format!("--base-ayize: `{exe}` is not an ayize binary"))?))
+}
+
 /// `Ok(false)`: correu, mas um benchmark falhou ou piorou.
 fn bench(path: &str, o: &Opts) -> Result<bool, String> {
     check(o)?;
@@ -218,29 +230,35 @@ fn bench(path: &str, o: &Opts) -> Result<bool, String> {
     let base = o.baseline.as_deref().map(load_baseline).transpose()?;
     let save = o.save_baseline.as_deref().map(baseline_path).transpose()?;
 
-    let load = warn_if_busy();
-    let cores = cores();
-    let busy = load.is_some_and(|l| is_busy(l, cores as f64));
+    let base_ayize = o.base_ayize.as_deref().map(base_binary).transpose()?;
+
+    let env = bench_env::check();
+    let here = std::env::current_exe().map_err(|e| format!("cannot find the ayize binary: {e}"))?;
+    let mut runs = vec![Run::new(here)];
+    runs.extend(base_ayize.iter().map(|(exe, _)| Run::new(exe.clone())));
 
     let tmp = std::env::temp_dir().join(format!("ayize-bench-{}.json", std::process::id()));
-    let mut all: Vec<Bench> = Vec::new();
-    let mut calls = Vec::new();
-    let mut found = 0;
     for r in 0..o.rounds {
-        let doc = spawn_round(path, o, r, &tmp);
-        let _ = std::fs::remove_file(&tmp);
-        let doc = doc?;
-        found = int(&doc, "found").unwrap_or(0);
-        calls.extend(num(&doc, "call_ns"));
-        merge(&mut all, &doc)?;
-        if all.is_empty() {
+        for k in 0..runs.len() {
+            let i = (k + r) % runs.len(); // ordem alternada: o que a máquina mudar toca aos dois
+            let run = &mut runs[i];
+            let doc = spawn_round(&run.exe, path, o, r, &tmp);
+            let _ = std::fs::remove_file(&tmp);
+            let doc = doc.map_err(|e| if i == 0 { e } else { format!("base ayize: {e}") })?;
+            run.found = int(&doc, "found").unwrap_or(0);
+            run.calls.extend(num(&doc, "call_ns"));
+            merge(&mut run.all, &doc)?;
+        }
+        if runs[0].all.is_empty() {
             break;
         }
     }
+    let base_run = if runs.len() > 1 { runs.pop() } else { None };
+    let Some(Run { all, calls, found, .. }) = runs.pop() else { return Err("no round ran".into()) };
     if found == 0 {
         println!("no benchmarks found in {path} (name bench functions `fn bench_…()`)");
         // Pedir uma comparação e não a fazer não é um sucesso.
-        return Ok(base.is_none() && save.is_none());
+        return Ok(base.is_none() && save.is_none() && base_run.is_none());
     }
     if all.is_empty() {
         return Err(format!("--filter {} matches none of the {found} benchmarks in {path}", o.filter.as_deref().unwrap_or("")));
@@ -251,21 +269,37 @@ fn bench(path: &str, o: &Opts) -> Result<bool, String> {
 
     let call_ns = stat(&calls).median;
     println!("{path}: {} processes, {} ms per benchmark in each", o.rounds, o.target_ms);
-    let failed = print_results(&all, call_ns);
+    let mut doc = report_json(path, o, &all, call_ns, &env);
+    let failed = print_results(&all, call_ns, &doc);
     print_growth(&all);
 
-    let doc = report_json(path, o, &all, call_ns, load, cores);
+    let against = match (&base_run, o.baseline.as_deref().zip(base)) {
+        (Some(b), _) => {
+            let version = base_ayize.map(|(_, v)| v).unwrap_or_default();
+            Some((format!("the base `{version}`"), report_json(path, o, &b.all, call_ns, &env)))
+        }
+        (None, Some((name, b))) => Some((format!("baseline `{name}`"), b)),
+        (None, None) => None,
+    };
+    // Um benchmark que falha na base não se pode comparar, e calá-lo parecia que passou.
+    for b in base_run.iter().flat_map(|r| &r.all) {
+        if let Some(e) = &b.error {
+            println!("  the base fails {} — {e}", b.label());
+        }
+    }
+    let changes = against.as_ref().map(|(_, b)| compare(&all, b, o)).unwrap_or_default();
+    add_changes(&mut doc, against.as_ref().map(|(n, _)| n), &changes);
     if let Some(p) = &o.out {
         std::fs::write(p, json::jq(&doc, 1) + "\n").map_err(|e| format!("{p}: {e}"))?;
         println!("\nraw results → {p}");
     }
     let mut ok = !failed;
-    if let Some((name, base)) = o.baseline.as_deref().zip(base) {
-        ok &= print_comparison(&all, name, &base, o)?;
+    if let Some((name, base)) = &against {
+        ok &= print_comparison(&all, name, base, &changes, o)?;
         let meta = base.get("meta").unwrap_or(&Json::Null);
-        let base_busy = num(meta, "load_before").zip(num(meta, "cores")).is_some_and(|(l, c)| is_busy(l, c));
-        if busy || base_busy {
-            let when = match (base_busy, busy) {
+        let base_busy = num(meta, "load_before").zip(num(meta, "cores")).is_some_and(|(l, c)| bench_env::is_busy(l, c));
+        if env.busy() || base_busy {
+            let when = match (base_busy, env.busy()) {
                 (true, true) => "both runs",
                 (true, false) => "the baseline",
                 _ => "this run",
@@ -286,25 +320,6 @@ fn bench(path: &str, o: &Opts) -> Result<bool, String> {
     Ok(ok)
 }
 
-/// Uma duração em nanossegundos, na unidade que a deixa legível.
-fn human_ns(ns: f64) -> String {
-    let (x, unit) = match ns {
-        n if n < 1e3 => (n, "ns"),
-        n if n < 1e6 => (n / 1e3, "µs"),
-        n if n < 1e9 => (n / 1e6, "ms"),
-        n => (n / 1e9, "s"),
-    };
-    format!("{x:.*} {unit}", if x < 10.0 { 2 } else { 1 })
-}
-
-fn human_bytes(b: f64) -> String {
-    match b {
-        b if b < 1024.0 => format!("{b:.0} B"),
-        b if b < 1024.0 * 1024.0 => format!("{:.1} KiB", b / 1024.0),
-        b => format!("{:.1} MiB", b / 1024.0 / 1024.0),
-    }
-}
-
 fn is_unstable(b: &Bench) -> bool {
     cv_pct(&b.samples) > UNSTABLE_CV_PCT
 }
@@ -315,29 +330,14 @@ fn is_mostly_call(b: &Bench, call_ns: f64) -> bool {
 }
 
 /// Escreve a tabela; devolve se algum benchmark falhou.
-fn print_results(all: &[Bench], call_ns: f64) -> bool {
-    let width = all.iter().map(|b| b.label().chars().count()).max().unwrap_or(0);
+fn print_results(all: &[Bench], call_ns: f64, doc: &Json) -> bool {
+    print!("{}", bench_group(doc).text());
     let mut failed = false;
     for b in all {
-        let label = b.label();
         if let Some(e) = &b.error {
             failed = true;
-            println!("  FAIL {label} — {e}");
-            continue;
+            println!("  FAIL {} — {e}", b.label());
         }
-        let t = stat(&b.samples);
-        let allocs = match b.allocs {
-            Some((0.0, _)) => "no allocs".to_string(),
-            Some((n, bytes)) => format!("{n:.0} alloc{}/iter, {}", if n.round() == 1.0 { "" } else { "s" }, human_bytes(bytes)),
-            None => String::new(),
-        };
-        println!(
-            "  {label:width$}  {:>9}/iter  95% [{} – {}]  cv {:.1}%  {allocs}",
-            human_ns(t.median),
-            human_ns(t.lo),
-            human_ns(t.hi),
-            cv_pct(&b.samples),
-        );
     }
     let list = |f: &dyn Fn(&Bench) -> bool| -> Vec<String> {
         all.iter().filter(|b| b.error.is_none() && f(b)).map(Bench::label).collect()
@@ -399,20 +399,10 @@ fn print_growth(all: &[Bench]) {
     }
 }
 
-fn report_json(path: &str, o: &Opts, all: &[Bench], call_ns: f64, load: Option<f64>, cores: usize) -> Json {
-    let (commit, dirty) = git_commit(Path::new("."));
-    let meta = Json::Object(vec![
-        ("tool".into(), jstr("ayize bench")),
-        ("schema".into(), jstr(SCHEMA)),
+fn report_json(path: &str, o: &Opts, all: &[Bench], call_ns: f64, env: &Env) -> Json {
+    let mut meta = env.meta("ayize bench", jstr(SCHEMA), Path::new("."), o.rounds);
+    meta.extend([
         ("file".into(), jstr(path)),
-        ("ayize_version".into(), jstr(env!("CARGO_PKG_VERSION"))),
-        ("commit".into(), jopt(commit)),
-        ("dirty".into(), Json::Bool(dirty)),
-        ("platform".into(), jstr(platform())),
-        ("cpu".into(), jopt(cpu_model())),
-        ("cores".into(), Json::Int(cores as i64)),
-        ("load_before".into(), load.map(jnum).unwrap_or(Json::Null)),
-        ("rounds".into(), Json::Int(o.rounds as i64)),
         ("target_ms".into(), Json::Int(o.target_ms as i64)),
         ("call_ns".into(), jnum(call_ns)),
         ("rules".into(), jstr("one fresh process per round; each process contributes its fastest of 20 batches; median + 95% bootstrap CI over processes")),
@@ -437,45 +427,10 @@ fn report_json(path: &str, o: &Opts, all: &[Bench], call_ns: f64, load: Option<f
     });
     let growth = growths(all).into_iter().map(|(name, k, ..)| (name.to_string(), jnum(k)));
     Json::Object(vec![
-        ("meta".into(), meta),
+        ("meta".into(), Json::Object(meta)),
         ("results".into(), Json::Array(results.collect())),
         ("growth_exponent".into(), Json::Object(growth.collect())),
     ])
-}
-
-/// Metade dos núcleos ocupados já chega para a velocidade da máquina mudar entre duas corridas.
-fn is_busy(load: f64, cores: f64) -> bool {
-    load > cores / 2.0
-}
-
-pub(crate) fn cores() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
-}
-
-/// Avisa se a máquina estiver ocupada, e devolve a carga.
-pub(crate) fn warn_if_busy() -> Option<f64> {
-    let (load, cores) = (load_average(), cores());
-    if let Some(l) = load.filter(|l| is_busy(*l, cores as f64)) {
-        eprintln!("warning: the machine is busy (load {l:.1} on {cores} cores); expect wide intervals");
-    }
-    load
-}
-
-/// A carga da máquina no último minuto; `None` onde o sistema não a dá.
-#[cfg(unix)]
-fn load_average() -> Option<f64> {
-    extern "C" {
-        fn getloadavg(out: *mut f64, n: i32) -> i32;
-    }
-    let mut out = [0f64; 1];
-    // SAFETY: `getloadavg` escreve no máximo `n` valores, e `out` tem lugar para um.
-    let n = unsafe { getloadavg(out.as_mut_ptr(), 1) };
-    (n == 1).then_some(out[0])
-}
-
-#[cfg(not(unix))]
-fn load_average() -> Option<f64> {
-    None
 }
 
 // ───────────────────────────── baseline ─────────────────────────────
@@ -499,12 +454,16 @@ fn load_baseline(name: &str) -> Result<Json, String> {
     if str_of(meta, "schema").as_deref() != Some(SCHEMA) {
         return Err(format!("{} was not written by this version of `ayize bench`; save it again", p.display()));
     }
-    let there = (str_of(meta, "platform").unwrap_or_default(), str_of(meta, "cpu").unwrap_or_default());
-    let here = (platform(), cpu_model().unwrap_or_default());
-    if there != here {
+    let here = Json::Object(vec![
+        ("platform".into(), jstr(platform())),
+        ("cpu".into(), cpu_model().map(jstr).unwrap_or(Json::Null)),
+        ("cores".into(), Json::Int(bench_env::cores() as i64)),
+    ]);
+    if !bench_env::same_machine(meta, &here) {
         return Err(format!(
-            "baseline `{name}` was measured on another machine ({} {}, this is {} {}); times are not comparable",
-            there.0, there.1, here.0, here.1
+            "baseline `{name}` was measured on another machine ({}; this is {}); times are not comparable",
+            bench_env::machine(meta),
+            bench_env::machine(&here)
         ));
     }
     Ok(doc)
@@ -530,58 +489,82 @@ fn change(now: Stat, base: Stat, threshold_pct: f64) -> Change {
     }
 }
 
-fn read_stat(j: &Json) -> Option<Stat> {
-    let s = j.get("ns_per_iter")?;
-    let at = |i: usize| match items(s, "ci95").get(i) {
-        Some(Json::Num(x)) => Some(*x),
-        Some(Json::Int(n)) => Some(*n as f64),
-        _ => None,
-    };
-    Some(Stat { median: num(s, "median")?, lo: at(0)?, hi: at(1)? })
+/// Um benchmark medido dos dois lados.
+struct Compared {
+    name: String,
+    size: Option<i64>,
+    before: Stat,
+    after: Stat,
+    change: Change,
 }
 
-/// Escreve a comparação; devolve `false` se algum benchmark piorou.
-fn print_comparison(all: &[Bench], name: &str, base: &Json, o: &Opts) -> Result<bool, String> {
-    let old = items(base, "results");
-    let find = |b: &Bench| {
-        old.iter().find(|r| str_of(r, "name").as_deref() == Some(&b.name) && int(r, "size") == b.size).and_then(read_stat)
-    };
-    println!("\nagainst baseline `{name}` (threshold {}%):", o.threshold_pct);
-    let width = all.iter().map(|b| b.label().chars().count()).max().unwrap_or(0);
-    let (mut compared, mut slower) = (0, 0);
-    for b in all.iter().filter(|b| b.error.is_none()) {
-        let label = b.label();
-        let Some(was) = find(b) else {
-            println!("  {label:width$}  not in the baseline");
-            continue;
-        };
-        compared += 1;
-        let now = stat(&b.samples);
-        let text = match change(now, was, o.threshold_pct) {
-            Change::Slower => {
-                slower += 1;
-                "SLOWER"
-            }
+impl Change {
+    fn label(&self) -> &'static str {
+        match self {
+            Change::Slower => "SLOWER",
             Change::Faster => "faster",
             Change::Small => "below the threshold",
             Change::Noise => "no difference (intervals overlap)",
+        }
+    }
+}
+
+fn compare(all: &[Bench], base: &Json, o: &Opts) -> Vec<Compared> {
+    let one = |b: &Bench| {
+        let same = |r: &&Json| str_of(r, "name").as_deref() == Some(&b.name) && int(r, "size") == b.size;
+        let before = stat_of(items(base, "results").iter().find(same)?, "ns_per_iter")?;
+        let after = stat(&b.samples);
+        Some(Compared { name: b.name.clone(), size: b.size, before, after, change: change(after, before, o.threshold_pct) })
+    };
+    all.iter().filter(|b| b.error.is_none()).filter_map(one).collect()
+}
+
+/// Junta a comparação ao JSON, para o `ayize bench report` a mostrar.
+fn add_changes(doc: &mut Json, against: Option<&String>, changes: &[Compared]) {
+    let (Json::Object(kv), Some(name)) = (doc, against) else { return };
+    if let Some((_, Json::Object(meta))) = kv.iter_mut().find(|(k, _)| k == "meta") {
+        meta.push(("against".into(), jstr(name)));
+    }
+    let row = |c: &Compared| {
+        Json::Object(vec![
+            ("name".into(), jstr(&c.name)),
+            ("size".into(), jint(c.size)),
+            ("before".into(), jstat(c.before)),
+            ("after".into(), jstat(c.after)),
+            ("ratio".into(), jnum(c.after.median / c.before.median)),
+            ("change".into(), jstr(c.change.label())),
+        ])
+    };
+    kv.push(("comparisons".into(), Json::Array(changes.iter().map(row).collect())));
+}
+
+/// Escreve a comparação; devolve `false` se algum benchmark piorou.
+fn print_comparison(all: &[Bench], name: &str, base: &Json, changes: &[Compared], o: &Opts) -> Result<bool, String> {
+    println!("\nagainst {name} (threshold {}%):", o.threshold_pct);
+    let width = all.iter().map(|b| b.label().chars().count()).max().unwrap_or(0);
+    for b in all.iter().filter(|b| b.error.is_none()) {
+        let label = b.label();
+        let Some(c) = changes.iter().find(|c| c.name == b.name && c.size == b.size) else {
+            println!("  {label:width$}  not in the base");
+            continue;
         };
-        let pct = (now.median / was.median - 1.0) * 100.0;
-        println!("  {label:width$}  {} → {}  {pct:+.1}%  {text}", human_ns(was.median), human_ns(now.median));
+        let (was, now) = (c.before.median, c.after.median);
+        let pct = (now / was - 1.0) * 100.0;
+        println!("  {label:width$}  {} → {}  {pct:+.1}%  {}", human_ns(was), human_ns(now), c.change.label());
     }
     // Um benchmark que desapareceu não pode passar por «nada piorou». Com filtro ou outros tamanhos, é de propósito.
     if o.filter.is_none() && o.sizes.is_empty() {
-        for r in old {
+        for r in items(base, "results") {
             let (n, size) = (str_of(r, "name").unwrap_or_default(), int(r, "size"));
             if !all.iter().any(|b| b.name == n && b.size == size) {
-                println!("  {}  only in the baseline", label(&n, size));
+                println!("  {}  only in the base", label(&n, size));
             }
         }
     }
-    if compared == 0 {
-        return Err(format!("nothing to compare: no benchmark of this run is in baseline `{name}`"));
+    if changes.is_empty() {
+        return Err(format!("nothing to compare: no benchmark of this run is in {name}"));
     }
-    Ok(slower == 0)
+    Ok(!changes.iter().any(|c| c.change == Change::Slower))
 }
 
 #[cfg(test)]
@@ -617,13 +600,5 @@ mod tests {
             assert!(baseline_path(bad).is_err(), "{bad}");
         }
         assert_eq!(baseline_path("main-1.2").unwrap(), Path::new(".ayize/bench/main-1.2.json"));
-    }
-
-    #[test]
-    fn unidades() {
-        assert_eq!(human_ns(9.876), "9.88 ns");
-        assert_eq!(human_ns(12_345.0), "12.3 µs");
-        assert_eq!(human_ns(2.5e9), "2.50 s");
-        assert_eq!(human_bytes(1536.0), "1.5 KiB");
     }
 }

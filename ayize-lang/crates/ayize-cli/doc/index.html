@@ -4553,6 +4553,15 @@ interpretador com o Python, e o binário nativo com o Rust e o Go.</p>
 Só diz <code>better</code> ou <code>worse</code> quando os intervalos não se sobrepõem. Os comandos correm sem
 shell; para usar um <code>|</code> ou um <code>&gt;</code>, escreve <code>"sh -c 'a | b'"</code>. Um comando que
 falhe é um erro, e não um tempo.</p>
+
+<h3 id="bench-report">Mostrar um resultado</h3>
+<p>Com <code>--out r.json</code>, qualquer destas medições grava os números, a máquina, o commit e o comando
+que as reproduz. O <code>report</code> transforma o ficheiro num relatório:</p>
+<pre><code class="shell">$ ayize bench report r.json --format html --out r.html
+$ ayize bench report antes.json depois.json --format markdown</code></pre>
+<p>O formato é <code>text</code>, <code>markdown</code> ou <code>html</code>, uma página só, que abre sem rede. Com dois
+ficheiros, compara-os. Se foram medidos em máquinas diferentes, é um erro: a diferença seria a das
+máquinas. Antes de medir, há um aviso se o portátil estiver a bateria ou se a frequência do CPU puder variar.</p>
 </section>
 
 <section class="page" id="debug">

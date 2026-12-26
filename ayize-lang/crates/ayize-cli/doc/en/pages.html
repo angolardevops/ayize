@@ -2328,7 +2328,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="4"></pre>
 </section>
 
-<section class="page" id="testing" data-src="4f9bda0e70e04575">
+<section class="page" id="testing" data-src="80b328e91946119a">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2381,6 +2381,11 @@ task B:             reads 10                writes 11</code></pre>
 <h3 id="bench-cmd">Comparing two commands</h3>
 <pre data-n="15"></pre>
 <p>It runs each command 10 times, in alternating order, and compares the first one with the others in time, CPU and memory. It says <code>better</code> or <code>worse</code> only when the intervals do not overlap. Commands run without a shell; to use a <code>|</code> or a <code>&gt;</code>, write <code>"sh -c 'a | b'"</code>. A command that fails is an error, not a time.</p>
+
+<h3 id="bench-report">Showing a result</h3>
+<p>With <code>--out r.json</code>, any of these measurements saves the numbers, the machine, the commit and the command that reproduces them. <code>report</code> turns the file into a report:</p>
+<pre data-n="16"></pre>
+<p>The format is <code>text</code>, <code>markdown</code> or <code>html</code>, a single page that opens without a network. Given two files, it compares them. If they were measured on different machines, that is an error: the difference would be the machines'. Before measuring, there is a warning if a laptop is running on battery or if the CPU frequency may vary.</p>
 </section>
 
 <section class="page" id="debug" data-src="c4a0b7a902861740">

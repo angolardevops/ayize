@@ -132,8 +132,10 @@ A métrica principal é a **mediana**. Rácios são calculados mediana/mediana. 
 
 ## 6. Critérios de regressão propostos
 
-A CI actual corre `bench-train (tiny)` sem gate (runners partilhados). Proposta, a validar com
-dados:
+A CI actual corre `bench-train (tiny)` e, em cada PR, `bench base vs PR` (`tools/bench/base-vs-pr.sh`):
+compila a base e a PR e alterna as rondas das duas no mesmo runner. Nenhum dos dois é um gate, porque os
+runners são partilhados; um benchmark mais lento aparece no resumo do job e confirma-se numa máquina
+parada. Proposta, a validar com dados:
 
 - correr esta suite em hardware dedicado (ou num runner auto-hospedado) por cada release;
 - gate de regressão só quando houver ≥ 3 releases de histórico no mesmo hardware, com tolerância
