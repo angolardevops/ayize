@@ -210,7 +210,7 @@ fn native_binary_matches_interpreter() {
         );
         // `Ok()` é o que devolve uma função `-> Result<(), E>` (AEP-0043).
         v.push(
-            "fn f(n: int) -> Result<(), string> {\n  if n < 0 { return Err(\"negativo\") }\n  return Ok()\n}\nfn g(n: int) -> Result<(), string> {\n  f(n)?\n  print(\"passou\")\n  return Ok()\n}\nfn main() {\n  print(f(1), g(1), g(0 - 1))\n  match f(1) { Ok(v) => print(v), Err(e) => print(e) }\n}\n",
+            "fn f(n: int) -> Result<(), string> {\n  if n < 0 { return Err(\"negativo\") }\n  return Ok()\n}\nfn g(n: int) -> Result<(), string> {\n  f(n)?\n  print(\"passou\")\n  return Ok()\n}\nfn main() {\n  print(f(1))\n  print(g(1))\n  print(g(0 - 1))\n  match f(1) { Ok(v) => print(v), Err(e) => print(e) }\n}\n",
         );
         // `http.router` (AEP-0050): o router é um Object e encaminha pelo `http.dispatch`; o 405
         // traz o `Allow`, e o middleware envolve o handler, como no interpretador.

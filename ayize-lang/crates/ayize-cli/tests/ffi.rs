@@ -489,12 +489,12 @@ mod nativo {
             ("abs(1.5)", "E0531"),
             ("abs()", "E0581"),
             ("abs(1, 2)", "E0581"),
-            ("dinamico(c).nada()", "E0542"),
+            ("_solto.nada()", "E0542"),
             ("ffi.open(\"c\", {\"x\": 1})", "E0534"),
             ("ffi.buffer(8).get(ffi.i64, 1)", "E0534"),
         ] {
             let (t, e) = p.tres(&format!(
-                "import ffi\nfn dinamico(v: dyn) -> dyn {{ return v }}\nfn main() {{\n    let c = ffi.open(\"c\")?\n    let abs = c.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(abs(-1))\n    print({chamada})\n}}\n"
+                "import ffi\nfn main() {{\n    let c = ffi.open(\"c\")?\n    let _solto: dyn = c\n    let abs = c.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(abs(-1))\n    print({chamada})\n}}\n"
             ));
             assert!(t == "1\n" && e.contains(codigo), "{chamada}: {t}{e}");
         }
