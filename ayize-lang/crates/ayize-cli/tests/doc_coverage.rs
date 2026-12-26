@@ -288,3 +288,33 @@ fn nenhuma_lingua_de_codigo_apanha_estilos_da_pagina() {
         assert!(!palavra(&css, &format!(".{l}")), "o doc.css tem uma regra `.{l}`, que apanha os blocos de código `{l}`");
     }
 }
+
+/// A página `aeps` lista todos os documentos de `docs/aep/`, com o estado que cada um declara.
+#[test]
+fn a_lista_de_aeps_acompanha_os_documentos() {
+    let html = html();
+    let pagina = seccao(&html, "aeps");
+    let na_pagina: BTreeMap<u32, String> = pagina
+        .split("<tr id=\"aep-")
+        .skip(1)
+        .map(|linha| {
+            let n = linha.split('"').next().and_then(|n| n.parse().ok()).expect("número do AEP");
+            let linha = linha.split("</tr>").next().unwrap_or_default();
+            let estado = linha.rsplit("<td>").next().and_then(|s| s.split("</td>").next()).expect("coluna do estado");
+            (n, estado.to_string())
+        })
+        .collect();
+    let nos_documentos: BTreeMap<u32, String> = std::fs::read_dir(raiz().join("../docs/aep"))
+        .expect("docs/aep")
+        .flatten()
+        .filter_map(|e| {
+            let nome = e.file_name().into_string().ok()?;
+            let n = nome.strip_prefix("AEP-")?.strip_suffix(".md")?.parse().ok()?;
+            let texto = ler(e.path());
+            let estado = texto.lines().find_map(|l| l.strip_prefix("Estado:")).unwrap_or_else(|| panic!("{nome} sem `Estado:`"));
+            Some((n, estado.trim().to_string()))
+        })
+        .collect();
+    assert!(nos_documentos.len() > 50, "só {} AEPs em docs/aep", nos_documentos.len());
+    assert_eq!(na_pagina, nos_documentos, "a página `aeps` (esquerda) difere de docs/aep/ (direita)");
+}
