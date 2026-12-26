@@ -8713,11 +8713,11 @@ Traceback (most recent call last):
 <h2 id="x-sintaxe">SyntaxError: falta um símbolo</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>fn hello() {
     print("hello")</code></pre>
-<pre class="out bad"><code class="text">  File "example.az", line 1
-    fn hello() {
-    ^
+<pre class="out bad"><code class="text">  File "example.az", line 2
+        print("hello")
+                     ^
 SyntaxError: missing `}` to close the block — check that every `{` has a matching `}`</code></pre>
-<p>A mensagem indica o que falta e onde abriu. Se a linha indicada parecer certa, olha para a anterior.</p>
+<p>A mensagem diz o que falta. Se o ficheiro acabou antes do tempo, como aqui, aponta para o fim: a <code>{</code> por fechar está mais acima. Nos outros casos, se a linha indicada parecer certa, olha para a anterior.</p>
 </section>
 <section class="page" id="glossario">
 <p class="eyebrow">Referência</p>
