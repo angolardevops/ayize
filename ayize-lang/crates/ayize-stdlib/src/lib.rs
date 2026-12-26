@@ -78,6 +78,7 @@ pub mod trainbench;
 pub mod onnx;
 pub mod spm;
 pub mod unicode_data;
+pub mod table;
 pub mod text;
 pub mod vec;
 pub mod uuid;
