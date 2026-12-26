@@ -403,10 +403,10 @@ impl<'a, 'u> Walk<'a, 'u> {
         self.push(span, label.to_string(), msg, String::new(), Some(c));
     }
 
-    /// Usa uma função da biblioteca com o efeito `e`. `false` se não a deixa.
-    fn native(&mut self, span: Span, label: String, e: Effect) -> bool {
+    /// Usa uma função da biblioteca com o efeito `e`.
+    fn native(&mut self, span: Span, label: String, e: Effect) {
         match e {
-            Effect::Pure => return true,
+            Effect::Pure => {}
             Effect::Impure => self.impure(span, label),
             Effect::Mut => {
                 let instead = match label.rsplit('.').next().unwrap_or_default() {
@@ -424,7 +424,6 @@ impl<'a, 'u> Walk<'a, 'u> {
                 self.mutates(span, label, instead);
             }
         }
-        false
     }
 
     // ── tipos ────────────────────────────────────────────────────────────

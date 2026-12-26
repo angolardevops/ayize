@@ -3357,16 +3357,22 @@ para a testar com uma linha, e para a ler sem ver o resto do programa. Escreve <
 <pre data-doc="corre"><code>struct Item { name: string, price: float, units: int }
 
 @pure
-fn total(items: [Item]) -&gt; float =&gt; items.map(fn(i) =&gt; i.price * float(i.units)).sum()
+fn total(items: [Item]) -&gt; float {
+    items.map(fn(i) =&gt; i.price * float(i.units)).sum()
+}
 
 @pure
 fn receipt(items: [Item]) -&gt; string {
-    let lines = items.map(fn(i) =&gt; "${i.units} x ${i.name}") + ["total: ${total(items)}"]
-    lines.join("\n")
+    let lines = items.map(fn(i) =&gt; "${i.units} x ${i.name}")
+    let all = lines + ["total: ${total(items)}"]
+    all.join("\n")
 }
 
 fn main() {
-    let cart = [Item { name: "bread", price: 0.5, units: 4 }, Item { name: "tea", price: 2.5, units: 1 }]
+    let cart = [
+        Item { name: "bread", price: 0.5, units: 4 },
+        Item { name: "tea", price: 2.5, units: 1 },
+    ]
     print(receipt(cart))
 }</code></pre>
 <pre class="out"><code class="text">4 x bread
