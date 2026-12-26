@@ -4487,10 +4487,12 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="90c952b5de4d7942">
+<section class="page" id="aeps" data-src="97cbb204dc86409a">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
+
+<p>The status is that of the document, not of the code: <code>Draft</code> means that the text has not been accepted yet, and <code>Accepted</code> that it has, even if part of it is still to be implemented. What already works is in the <a href="#roadmap">roadmap</a>.</p>
 
 <table>
   <tr><th>AEP</th><th>Title</th><th>Status</th></tr>
@@ -4527,7 +4529,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="aep-31"><td>31</td><td>Parallelism of <code>spawn</code> (P &gt; 1)</td><td>Draft</td></tr>
   <tr id="aep-32"><td>32</td><td>Predictable memory</td><td>Draft</td></tr>
   <tr id="aep-33"><td>33</td><td>Observability</td><td>Draft</td></tr>
-  <tr id="aep-34"><td>34</td><td>Distributable native toolchain</td><td>Draft</td></tr>
+  <tr id="aep-34"><td>34</td><td>Distributable, multi-platform toolchain</td><td>Accepted</td></tr>
   <tr id="aep-35"><td>35</td><td>Data I/O at scale</td><td>Draft</td></tr>
   <tr id="aep-36"><td>36</td><td>Shuffle of the distributed Frame</td><td>Draft</td></tr>
   <tr id="aep-37"><td>37</td><td>FFI for C</td><td>Accepted</td></tr>
@@ -4537,24 +4539,57 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="aep-41"><td>41</td><td>The <code>bytes</code> type: compact buffers with slices without a copy</td><td>Draft</td></tr>
   <tr id="aep-42"><td>42</td><td><code>task.guard</code>: containing a runtime error without losing the task</td><td>Accepted</td></tr>
   <tr id="aep-43"><td>43</td><td>Static typing with inference and the types of Rust and Go</td><td>Accepted</td></tr>
+  <tr id="aep-44"><td>44</td><td>Plan: LLM training and cloud native services</td><td>Draft</td></tr>
+  <tr id="aep-45"><td>45</td><td>Complete <code>nn</code>: layers, optimizers, schedules and tensor checkpoints</td><td>Draft</td></tr>
+  <tr id="aep-46"><td>46</td><td>The training loop written in the language</td><td>Draft</td></tr>
+  <tr id="aep-47"><td>47</td><td>Everyday tensors: indexing, slices, <code>einsum</code> and <code>no_grad</code></td><td>Draft</td></tr>
+  <tr id="aep-48"><td>48</td><td>Language ergonomics: formatting, <code>const</code>, slices and default parameters</td><td>Draft</td></tr>
+  <tr id="aep-49"><td>49</td><td>Systems standard library: dates and time zones, compression, processes with pipes and <code>bigint</code></td><td>Draft</td></tr>
+  <tr id="aep-50"><td>50</td><td>HTTP services: typed struct (de)serialization and <code>http.router</code></td><td>Draft</td></tr>
+  <tr id="aep-51"><td>51</td><td>Network protocols: HTTP/2, protobuf, WebSocket, Unix sockets, DNS and mTLS</td><td>Draft</td></tr>
+  <tr id="aep-52"><td>52</td><td>Cloud operations: JSON logs, OTLP, cryptography, credentials and container limits</td><td>Draft</td></tr>
+  <tr id="aep-53"><td>53</td><td>Fine-tuning in <code>train</code>, with <code>from:</code> and <code>method:</code></td><td>Accepted</td></tr>
+  <tr id="aep-54"><td>54</td><td>Function types</td><td>Accepted</td></tr>
+  <tr id="aep-55"><td>55</td><td>Patterns: tuple, struct, list with rest, alternatives, <code>nil</code> and guards</td><td>Accepted</td></tr>
+  <tr id="aep-56"><td>56</td><td>Functions: local <code>fn</code>, methods as values and the value of a body</td><td>Accepted</td></tr>
+  <tr id="aep-57"><td>57</td><td>Data without mutation</td><td>Accepted</td></tr>
+  <tr id="aep-58"><td>58</td><td>Checked purity: <code>@pure</code> and <code>@file:pure</code></td><td>Accepted</td></tr>
+  <tr id="aep-59"><td>59</td><td>Guaranteed tail calls</td><td>Accepted</td></tr>
+  <tr id="aep-60"><td>60</td><td>Combinators: <code>Result</code>, optionals, lists and iterators</td><td>Accepted</td></tr>
+  <tr id="aep-67"><td>67</td><td>Toolchain fixes: minimal versions, <code>ayize test</code> without <code>main()</code> and the end of the <code>deploy</code>/<code>serve</code> descriptors</td><td>Accepted</td></tr>
+  <tr id="aep-68"><td>68</td><td>Managing a project: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces and <code>ayize ci</code></td><td>Accepted</td></tr>
 </table>
 </section>
 
-<section class="page" id="roadmap" data-src="95e207a08a2df891">
+<section class="page" id="roadmap" data-src="3a0ed0af4690a5d1">
 <p class="eyebrow">Reference</p>
 <h1>Roadmap</h1>
 <p class="lead">What is done and tested, and what is still a plan.</p>
 
-<p>An honest reading of the current state, without over-promising. The <strong>algorithm/subset</strong> is implemented and tested; the <em>production runtime</em> (native binary, top GPU kernels, network transport) is the plan, specified in AEPs 19–25.</p>
+<p>The language, the interpreter and the standard library exist and are tested. The native compiler, the GPU and training on several machines also work already, but only in part: the second table says what each one lacks.</p>
+
+<h2 id="roadmap-feito">What is done</h2>
 <table>
   <tr><th>Milestone</th><th>What it brings</th><th>Status</th></tr>
-  <tr><td><strong>v0.1</strong></td><td>Core language (types, closures, structs, enums, Result/<code>?</code>, CSP concurrency), tree-walking interpreter, AI standard library (linalg, nn, autograd, gpt) validated by gradient checking, LLVM JIT for the numeric subset, CUDA + wgpu GPU (matmul/attention fwd+bwd).</td><td>Done</td></tr>
-  <tr><td><strong>v0.2</strong></td><td><strong>Script mode</strong> (optional <code>fn main()</code>), <strong>named arguments</strong> (AEP-0026), <strong>AI-native expressions</strong> <code>train</code>/<code>finetune</code>/<code>infer</code>/<code>embed</code> with a typed <code>TrainResult</code> (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, task heads (classifier/generator/embedder).</td><td>Done</td></tr>
+  <tr><td><strong>v0.1</strong></td><td>Core language (types, closures, structs, enums, Result/<code>?</code>, CSP concurrency), interpreter, AI standard library (linalg, nn, autograd, gpt) validated by gradient checking, LLVM JIT for the numeric subset, CUDA + wgpu GPU (matmul/attention fwd+bwd).</td><td>Done</td></tr>
+  <tr><td><strong>v0.2</strong></td><td><strong>Script mode</strong> (optional <code>fn main()</code>), <strong>named arguments</strong> (AEP-0026), <strong>AI-native expressions</strong> <code>train</code>/<code>infer</code>/<code>embed</code> with a typed <code>TrainResult</code> (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, task heads (classifier/generator/embedder).</td><td>Done</td></tr>
   <tr><td><strong>v0.3</strong></td><td>New declarative AI constructs: <code>struct</code>/<code>impl</code>/<code>model</code>/<code>graph</code>/<code>dataset</code>/<code>checkpoint</code>/<code>@annotations</code>; a critical fix to the GPT architecture (separate Q/K/V projections per block, <code>layers:</code> creates N real blocks instead of 1); <code>cross_entropy</code> with a numerically stable log-sum-exp; an <code>@</code> operator that is differentiable between <code>Var</code> (autograd); dead keywords removed (<code>extern</code>, <code>pipeline</code>, <code>with</code>, <code>is</code>); <code>data.parquet</code> with Int32/Float32/Date support; standard library updates.</td><td>Done</td></tr>
-  <tr><td><strong>v1.0</strong></td><td>Native AOT backend with full coverage of the standard library (AEP-19/22/25), production GPU kernels with self-tuned tiling, fusion and device-resident training (AEP-20), real multi-node MPI/NCCL distributed transport (AEP-21), distributed Frame through Arrow IPC (AEP-23), n-d generality on the GPU + mixed precision (AEP-24).</td><td>In progress (AEPs 19–25 in Draft, partial deliveries already released and tested)</td></tr>
+</table>
+<p>The interpreter began by walking the tree of the program. Since December 2026 it runs <a href="#f-execucao">bytecode</a>, and the old engine was deleted.</p>
+
+<h2 id="roadmap-v1">On the way to v1.0</h2>
+<table>
+  <tr><th>Area</th><th>Already works</th><th>Missing</th><th>AEPs</th></tr>
+  <tr><td><strong>Native compiler</strong></td><td><code>ayize build --native</code> produces a binary with the core of the language and a large part of the standard library; <code>--jit</code> compiles what it can and leaves the rest to the interpreter.</td><td>Fixed-size numbers, bit operators, generics, <code>parallel.map</code> and <code>print</code> with several arguments. Today, <code>build --native</code> rejects these programs with an error.</td><td>19, 22, 25, 43</td></tr>
+  <tr><td><strong>Static types</strong></td><td>Compound annotations, fixed-size numbers and signatures for the whole standard library.</td><td>Mandatory signatures, checking the body of closures and fixed-size lists.</td><td>43</td></tr>
+  <tr><td><strong>Tasks</strong></td><td>Each <code>spawn</code> is a coroutine; <code>task.scope</code> and <code>task.guard</code>. <code>AYIZE_PROCS</code> turns on several cores.</td><td>Using several cores by default.</td><td>29, 30, 31, 42</td></tr>
+  <tr><td><strong>GPU</strong></td><td>Matrix multiplication, attention and its gradient on wgpu and CUDA; <code>f16</code> and <code>bf16</code> on CUDA.</td><td>Blocks tuned to each GPU, <code>f16</code> on wgpu and a padding mask on the GPU.</td><td>20, 24</td></tr>
+  <tr><td><strong>Several machines</strong></td><td>Collective operations over TCP, and over MPI in a build with the <code>mpi</code> feature; <code>shuffle</code> and <code>gather</code> of the Frame over TCP.</td><td>NCCL, for several GPUs, and the Frame over MPI. The tests use several processes on the same machine.</td><td>21, 23, 36</td></tr>
+  <tr><td><strong>Toolchain</strong></td><td>Reproducible native builds without installing LLVM, <code>ayize doctor</code>, minimal versions, <code>--offline</code> and <code>--locked</code>. <code>ayize build --target</code> makes the executable for another platform, with the interpreter inside.</td><td>Publishing the runtimes that <code>--target</code> uses, compiling native code for other platforms, workspaces and <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
+  <tr><td><strong>Training and services</strong></td><td>Fine-tuning in <code>train</code>.</td><td>The rest of AEPs 44 to 52, still in <code>Draft</code>.</td><td>44 to 53</td></tr>
 </table>
 <p>Each delivered item has a PR + tests. The correctness of the scale algorithms is what the tests guarantee (for example, data-parallel ≡ full-batch; ZeRO-1 ≡ the reference Adam). See the AEPs for details.</p>
-<p class="note"><strong>Performance and energy that are measured, not estimated.</strong> <code>ayize bench train</code> trains a reference GPT and returns a JSON with tokens/s, MFU, peak memory and <strong>joules per token</strong> (IOReport on macOS; RAPL and NVML on Linux; without a sensor, the field is <code>null</code> with the reason). Current baseline, <code>f64</code> CPU on an Apple M5 Pro: ~810 tokens/s and ~40–44 mJ/token for a GPT with 12 M parameters, the starting point against which improvements to the numeric core will be measured (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
+<p class="note"><strong>Performance and energy that are measured, not estimated.</strong> <code>ayize bench train</code> trains a reference GPT and returns a JSON with tokens/s, MFU, peak memory and <strong>joules per token</strong> (IOReport on macOS; RAPL and NVML on Linux; without a sensor, the field is <code>null</code> with the reason). On 20 December 2026, on an Apple M5 Pro using only the <code>f64</code> CPU, a GPT with 12 M parameters trained at 808–814 tokens/s and used 40–44 mJ/token, in three runs. It is the starting point for measuring later improvements; the machine, the commit and the data are in <a href="https://github.com/angolardevops/ayize/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>.</p>
 <p class="note"><strong>Reproducible comparisons with Rust and Go.</strong> <code>ayize bench compare</code> compiles the Rust and Go references from the sources in the repository and runs them next to Ayize (CPU, concurrency and an HTTP server with <code>http.serve</code>): 10 rounds in rotating order, the median with a 95% confidence interval, and "better" only when the intervals do not overlap. <code>ayize bench claims</code> checks each published performance claim (<code>docs/claims.toml</code>) against those results; the CI fails if one is no longer true (LE-020, <code>docs/CLI.md</code>).</p>
 </section>
 
