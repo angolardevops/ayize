@@ -46,11 +46,11 @@ execução.
 | `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
 | `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
 | `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
-| `E0620` | um padrão que pode não casar num `let`, parâmetro, `for` ou compreensão (`let [a, b] = xs`). Uma lista pode sempre falhar (AEP-0055) | usa `match`, com um braço para os outros casos |
-| `E0621` | nomes de um padrão: o mesmo nome duas vezes, ou alternativas de `\|` que não ligam os mesmos nomes com o mesmo tipo (AEP-0055) | dá nomes diferentes, ou usa `_` |
-| `E0622` | assinatura incompleta: um parâmetro ou um campo de `struct` sem tipo, uma função que devolve um valor (ou usa `?`) sem `->` (AEP-0043). A `main` pode usar `?` sem `->` | `ayize fix` escreve o que consegue deduzir; `dyn` aceita qualquer valor |
-| `E0623` | `match` sobre um tipo conhecido sem cobrir todos os casos, nem `_` nem uma ligação; a mensagem dá exemplos do que falta (`(true, Verde)`, `[_]`). Um braço com um campo refutável, `Circulo(0.0)`, cobre só em parte, e um braço com guarda não conta | acrescenta os braços em falta, ou `_ =>` |
-| `E0624` | não se deduz o tipo de uma variável, ou de um parâmetro de uma função anónima: nada o diz (`let xs = []` sem mais uso), há valores de tipos diferentes (`[1, "a"]`), ou a biblioteca dá um de vários (`A \| B`) (AEP-0043) | escreve o tipo; `ayize fix` escreve `list<dyn>` e `map<string, dyn>` onde se misturam |
+| `E0624` | um padrão que pode não casar num `let`, parâmetro, `for` ou compreensão (`let [a, b] = xs`). Uma lista pode sempre falhar (AEP-0055) | usa `match`, com um braço para os outros casos |
+| `E0625` | nomes de um padrão: o mesmo nome duas vezes, ou alternativas de `\|` que não ligam os mesmos nomes com o mesmo tipo (AEP-0055) | dá nomes diferentes, ou usa `_` |
+| `E0626` | assinatura incompleta: um parâmetro ou um campo de `struct` sem tipo, uma função que devolve um valor (ou usa `?`) sem `->` (AEP-0043). A `main` pode usar `?` sem `->` | `ayize fix` escreve o que consegue deduzir; `dyn` aceita qualquer valor |
+| `E0627` | `match` sobre um tipo conhecido sem cobrir todos os casos, nem `_` nem uma ligação; a mensagem dá exemplos do que falta (`(true, Verde)`, `[_]`). Um braço com um campo refutável, `Circulo(0.0)`, cobre só em parte, e um braço com guarda não conta | acrescenta os braços em falta, ou `_ =>` |
+| `E0628` | não se deduz o tipo de uma variável, ou de um parâmetro de uma função anónima: nada o diz (`let xs = []` sem mais uso), há valores de tipos diferentes (`[1, "a"]`), ou a biblioteca dá um de vários (`A \| B`) (AEP-0043) | escreve o tipo; `ayize fix` escreve `list<dyn>` e `map<string, dyn>` onde se misturam |
 
 Exemplo (`E0317`):
 
@@ -194,7 +194,7 @@ deep: the native stack limit was reached` e exit 1. O limite é a pilha real da 
 
 Causa: nenhum braço do `match` casou e não há `_`. Remediação: acrescenta um braço
 `_` (ou cobre todas as variantes). Quando o tipo do alvo é
-conhecido, o programa nem chega a correr: é `E0623`, com o que falta.
+conhecido, o programa nem chega a correr: é `E0627`, com o que falta.
 
 ```ayize
 fn main() {

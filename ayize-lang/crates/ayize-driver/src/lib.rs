@@ -141,7 +141,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     Ok(diags)
 }
 
-/// Os erros de assinatura (E0622) de uma entrada do REPL. Vazio quando ela não parseia: quem a avalia
+/// Os erros de assinatura (E0626) de uma entrada do REPL. Vazio quando ela não parseia: quem a avalia
 /// mostra esse erro.
 pub fn signature_errors(src: &str) -> Vec<Diagnostic> {
     let Ok(toks) = ayize_lexer::tokenize(src) else { return Vec::new() };

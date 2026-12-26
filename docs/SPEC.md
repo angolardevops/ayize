@@ -70,7 +70,7 @@ stmt        = let_stmt | assign_stmt | expr_stmt | return_stmt
             | if_stmt | while_stmt | loop_stmt | for_stmt | match_stmt
             | 'break' | 'continue' | 'defer' expr | spawn_stmt | select_stmt ;
 
-let_stmt    = 'let' ( [ 'mut' ] ident | pattern ) [ ':' type ] '=' expr ;   (* o padrão casa sempre: E0620 *)
+let_stmt    = 'let' ( [ 'mut' ] ident | pattern ) [ ':' type ] '=' expr ;   (* o padrão casa sempre: E0624 *)
 assign_stmt = lvalue ( '=' | '+=' | '-=' | '*=' ) expr ;
 return_stmt = 'return' [ expr ] ;
 for_stmt    = 'for' pattern 'in' expr block ;
@@ -204,18 +204,18 @@ tipo desconhecido `dyn` é **consistente** (`~`) com qualquer tipo:
 ```
 
 **Assinaturas.** Uma função com nome e um método declaram o tipo de cada parâmetro e o do retorno; sem `->`,
-o retorno é `()`. Um campo de `struct` declara o seu. O que faltar é `E0622`. Na `main`, um `?` não obriga a
+o retorno é `()`. Um campo de `struct` declara o seu. O que faltar é `E0626`. Na `main`, um `?` não obriga a
 um `->`.
 
 **Inferência.** Um `let`, um parâmetro de uma função anónima e um argumento de tipo genérico têm o tipo que
 o valor ou o contexto dão. Se o valor não o diz por inteiro (`[]`, `{}`, `nil`, `chan()`), diz-o o uso que se faz
-da variável. Um tipo que fica por saber, ou um literal com valores de tipos diferentes, é `E0624`: `dyn` nunca é
+da variável. Um tipo que fica por saber, ou um literal com valores de tipos diferentes, é `E0628`: `dyn` nunca é
 inferido. Uma variável tem um só tipo: atribuir-lhe um valor de outro é `E0510`.
 
 **Sem conversões implícitas.** Os dois operandos de `+ - * / % **` e das comparações de ordem têm o mesmo
 tipo; `int` com `float` é `E0510`. Um literal inteiro não é um `float`. `==` compara valores de qualquer tipo.
 
-**Cobertura.** Um `match` sobre um tipo conhecido cobre todos os valores dele (`E0623`).
+**Cobertura.** Um `match` sobre um tipo conhecido cobre todos os valores dele (`E0627`).
 
 **Opcionais.** Um `?T` não serve onde se pede um `T` (`E0510`). Uma variável `?T` é um `T` onde a condição o
 garante: no ramo de `x != nil`, à direita de `x != nil &&` e de `x == nil ||`, e depois de um `if x == nil` que

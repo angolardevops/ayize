@@ -1,9 +1,9 @@
 [W0001] warning: parameter `a` is never used (prefix with `_` if intentional)
-[E0624] error: cannot infer the type of `xs` (list<_>): nothing says what goes in the `_`; write it (`let xs: …`)
-[E0624] error: cannot infer the type of `c` (chan<_>): nothing says what goes in the `_`; write it (`let c: …`)
-[E0624] error: `misto` mixes values of different types: use a struct or an enum, or write `let misto: list<dyn>`
-[E0624] error: `registo` mixes values of different types: use a struct or an enum, or write `let registo: map<string, dyn>`
-[E0624] error: cannot infer the type of the parameter `a`: write it (`a: …`)
+[E0628] error: cannot infer the type of `xs` (list<_>): nothing says what goes in the `_`; write it (`let xs: …`)
+[E0628] error: cannot infer the type of `c` (chan<_>): nothing says what goes in the `_`; write it (`let c: …`)
+[E0628] error: `misto` mixes values of different types: use a struct or an enum, or write `let misto: list<dyn>`
+[E0628] error: `registo` mixes values of different types: use a struct or an enum, or write `let registo: map<string, dyn>`
+[E0628] error: cannot infer the type of the parameter `a`: write it (`a: …`)
 [E0510] error: `push`: the elements are int, but this is string (for mixed elements declare `list<dyn>`)
 [E0510] error: `t` may be nil: its type is ?int, not int; check it first (`if t != nil { … }`)
 [E0510] error: `u` may be nil: its type is ?int, not int; a closure changes it, so keep it in a new `let` and check that (`if x != nil { … }`)

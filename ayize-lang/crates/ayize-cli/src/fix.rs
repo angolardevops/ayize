@@ -100,7 +100,7 @@ pub fn rewrite_finetune(src: &str) -> Result<(String, usize), String> {
     Ok((apply(src, edits)?, n))
 }
 
-/// Escreve as anotações que faltam nas assinaturas e se conseguem inferir (E0622). Devolve a fonte nova,
+/// Escreve as anotações que faltam nas assinaturas e se conseguem inferir (E0626). Devolve a fonte nova,
 /// quantas escreveu e quantas ficam por fazer à mão.
 pub fn rewrite_signatures(src: &str) -> Result<(String, usize, usize), String> {
     let toks = tokenize(src).map_err(|e| format!("a fonte não lexa: {e:?}"))?;
@@ -135,14 +135,14 @@ fn type_errors(src: &str) -> Option<Vec<ayize_sema::Diagnostic>> {
     Some(diags.into_iter().filter(|d| d.is_error()).collect())
 }
 
-/// Escreve `list<dyn>` ou `map<string, dyn>` numa variável que junta valores de tipos diferentes (E0624): é o que
+/// Escreve `list<dyn>` ou `map<string, dyn>` numa variável que junta valores de tipos diferentes (E0628): é o que
 /// ela já era. Devolve a fonte nova e quantas mudou; o tipo das outras tem de o dizer quem as escreveu.
 pub fn rewrite_mixed(src: &str) -> Result<(String, usize), String> {
     let toks = tokenize(src).map_err(|e| format!("a fonte não lexa: {e:?}"))?;
     let edits: Vec<Edit> = type_errors(src)
         .unwrap_or_default()
         .iter()
-        .filter(|d| d.code == "E0624")
+        .filter(|d| d.code == "E0628")
         .filter_map(|d| {
             let (name, ty) = d.msg.split_once("or write `let ")?.1.trim_end_matches('`').split_once(": ")?;
             let from = toks.partition_point(|(_, s)| s.start < d.span_start.unwrap_or(usize::MAX));

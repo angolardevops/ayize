@@ -9,15 +9,15 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 **Quebra.** `ayize fix` faz a maior parte da migração.
 
-- Uma função com nome, um método e um campo de `struct` têm de dizer os seus tipos (`E0622`). Sem `->`, uma
+- Uma função com nome, um método e um campo de `struct` têm de dizer os seus tipos (`E0626`). Sem `->`, uma
   função não devolve nada.
 - `int` e `float` já não se misturam numa conta, numa comparação ou num argumento: escreve `5.0` ou `float(n)`.
 - Uma variável guarda sempre o mesmo tipo, e `nil` só entra num `?T`. O interior de um `Result` e os campos de um
   enum também se verificam. Eram os avisos `W0024`, `W0026` e `W0027`; agora são `E0510`.
-- Um `match` incompleto sobre um tipo conhecido é `E0623` (era o aviso `W0025`).
+- Um `match` incompleto sobre um tipo conhecido é `E0627` (era o aviso `W0025`).
 - O `dyn` só existe onde alguém o escreve. O tipo de `let xs = []`, `{}`, `nil` e `chan()` vem do que se faz com a
   variável; se nada o disser, se os valores forem de tipos diferentes (`[1, "a"]`) ou se ninguém disser o que uma
-  closure recebe, é `E0624`.
+  closure recebe, é `E0628`.
 - Um `?T` da biblioteca (`xs.max()`, `os.env(…)`) já não é `dyn`: verifica-se antes de usar. `if x != nil`,
   `if x == nil { return }`, `&&`, `||`, `while` e `assert` contam.
 - `spawn f(x)` é uma `Task<Result<T, …>>`, e `Iter<T>` sabe o tipo dos seus elementos.
@@ -29,7 +29,7 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - `match` aceita padrões de tuplo, struct, lista com resto (`[x, ..r]`), alternativa (`1 | 2`), `nil` e
   guardas (`n if n > 3`).
 - Os padrões que casam sempre servem em `let`, parâmetros, `for` e compreensões: `fn((k, v)) => …`.
-- A cobertura do `match` verifica-se em todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0620` e `E0621`.
+- A cobertura do `match` verifica-se em todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0624` e `E0625`.
 - Uma função cujo `match` devolve em todos os braços já não é `E0317`.
 - `ayize fmt` já não tira os parênteses de `(fn(x) => x)(1)`, que mudavam o programa.
 

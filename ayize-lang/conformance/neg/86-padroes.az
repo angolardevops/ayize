@@ -1,5 +1,5 @@
-// AEP-0055: E0620 (pode não casar), E0621 (nomes), E0541 (campos), E0515 (nunca casa), E0617,
-// E0623 (casos por cobrir) e o aviso W0007 (braço que nunca corre).
+// AEP-0055: E0624 (pode não casar), E0625 (nomes), E0541 (campos), E0515 (nunca casa), E0617,
+// E0627 (casos por cobrir) e o aviso W0007 (braço que nunca corre).
 struct Ponto { x: int, y: int }
 enum Cor { Azul, Verde }
 

@@ -1,5 +1,5 @@
 //! Assinaturas completas (AEP-0043, F4): uma função com nome e um método dizem o tipo de cada parâmetro e do
-//! que devolvem, e um campo de struct o seu (E0622). Assim, um erro de tipo aparece na função que o tem, e
+//! que devolvem, e um campo de struct o seu (E0626). Assim, um erro de tipo aparece na função que o tem, e
 //! não em quem a chama. Sem `->`, a função não devolve nada.
 
 use crate::diag::Diagnostic;
@@ -40,7 +40,7 @@ pub fn check_signatures(prog: &Program) -> Vec<Diagnostic> {
 }
 
 fn incomplete(msg: String, at: &Span) -> Diagnostic {
-    Diagnostic::error_span("E0622", msg, at).with_hint(HINT)
+    Diagnostic::error_span("E0626", msg, at).with_hint(HINT)
 }
 
 fn fields(owner: &str, fs: &[Field], at: &Span, out: &mut Vec<Diagnostic>) {
@@ -146,12 +146,12 @@ mod tests {
     fn o_que_falta_e_e0622() {
         assert_eq!(
             msgs("fn f(x, y: int) { return x }"),
-            ["E0622 parameter `x` of `f` has no type", "E0622 `f` returns a value, but its signature has no `->`"]
+            ["E0626 parameter `x` of `f` has no type", "E0626 `f` returns a value, but its signature has no `->`"]
         );
         assert_eq!(msgs("fn f() { if true { for x in [1] { return x } } }").len(), 1);
-        assert_eq!(msgs("fn f() { let x = g()? print(x) }"), ["E0622 `f` uses `?`, which returns the error, but its signature has no `->`"]);
-        assert_eq!(msgs("struct P { x } fn main() { }"), ["E0622 field `x` of `P` has no type"]);
-        assert_eq!(msgs("contract C { fn f(self, x) -> int } fn main() { }"), ["E0622 parameter `x` of `f` has no type"]);
+        assert_eq!(msgs("fn f() { let x = g()? print(x) }"), ["E0626 `f` uses `?`, which returns the error, but its signature has no `->`"]);
+        assert_eq!(msgs("struct P { x } fn main() { }"), ["E0626 field `x` of `P` has no type"]);
+        assert_eq!(msgs("contract C { fn f(self, x) -> int } fn main() { }"), ["E0626 parameter `x` of `f` has no type"]);
         assert_eq!(msgs("fn main() { return 1 }").len(), 1);
     }
 }

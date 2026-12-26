@@ -2,7 +2,7 @@
 //!
 //! Cada corpo é verificado com o tipo de cada nome: o anotado, ou o do valor de um `let`. Um nome guarda
 //! sempre o mesmo tipo. O de `let xs = []` vem do que se faz com `xs`: por isso os corpos percorrem-se até não se
-//! saber mais nada, e o que sobra é E0624. `Ty::Dyn` é sempre um `dyn` que alguém escreveu, ou um caso que o
+//! saber mais nada, e o que sobra é E0628. `Ty::Dyn` é sempre um `dyn` que alguém escreveu, ou um caso que o
 //! AEP-0043 lista como por fazer: passa aqui, e o runtime confere-o.
 //!
 //! `==` entre tipos diferentes dá `false` em runtime, e não é erro.
@@ -308,7 +308,7 @@ fn define_structs(prog: &Program, env: &mut TypeEnv) {
     }
 }
 
-/// Ambiente de uma função: o global, com os parâmetros por cima. Um parâmetro sem anotação já deu E0622, e fica
+/// Ambiente de uma função: o global, com os parâmetros por cima. Um parâmetro sem anotação já deu E0626, e fica
 /// `Dyn`.
 fn fn_env(name: &str, global: &TypeEnv, params: &[ayize_parser::ast::Param], tps: &[String]) -> TypeEnv {
     let mut env = global.clone();
@@ -329,7 +329,7 @@ fn fn_env(name: &str, global: &TypeEnv, params: &[ayize_parser::ast::Param], tps
     env
 }
 
-/// `()`, para uma função sem `->` que não devolve nada. As outras têm a assinatura incompleta (E0622).
+/// `()`, para uma função sem `->` que não devolve nada. As outras têm a assinatura incompleta (E0626).
 fn gives_nothing(b: &Block) -> Option<Ty> {
     fn value(b: &Block) -> bool {
         b.iter().any(|s| {
@@ -364,7 +364,7 @@ fn checked(
         if env.learned().last {
             for p in open {
                 let msg = format!("cannot infer the type of the parameter `{p}`: write it (`{p}: …`)");
-                out.push(TypeDiag { code: "E0624", msg, span: span_of(sp) });
+                out.push(TypeDiag { code: "E0628", msg, span: span_of(sp) });
             }
         }
         let ret = match ret {
@@ -925,7 +925,7 @@ fn exits(b: &Block) -> bool {
         })
 }
 
-/// O tipo de uma variável nova. O que nenhum uso disse é um erro (E0624), e fica `dyn` para não dar outros.
+/// O tipo de uma variável nova. O que nenhum uso disse é um erro (E0628), e fica `dyn` para não dar outros.
 fn complete_or_report(name: &str, t: Ty, value: Option<&Expr>, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) -> Ty {
     let Some(why) = t.missing().filter(|_| env.learned().last) else { return t };
     // O erro de uma closure é o dos parâmetros ou o do corpo, que já saiu.
@@ -948,7 +948,7 @@ fn complete_or_report(name: &str, t: Ty, value: Option<&Expr>, sp: &Span, env: &
         Why::Mixed => format!("`{name}` mixes values of different types: use a struct or an enum, or write `let {name}: {like}`"),
         Why::Either => format!("the value of `{name}` can be of more than one type: write the one you expect (`let {name}: …`)"),
     };
-    out.push(TypeDiag { code: "E0624", msg, span: span_of(sp) });
+    out.push(TypeDiag { code: "E0628", msg, span: span_of(sp) });
     t.settled()
 }
 
@@ -964,7 +964,7 @@ fn check_send(chan: &Ty, value: &Expr, sp: &Span, env: &TypeEnv, out: &mut Vec<T
 /// Liga os nomes de um padrão com os tipos que o valor lhes dá.
 fn bind_pattern(p: &Pattern, t: &Ty, sp: &Span, scope: &mut TypeEnv, out: &mut Vec<TypeDiag>) {
     let bound = patterns::bindings(p, t, scope).unwrap_or_else(|msg| {
-        out.push(TypeDiag { code: "E0621", msg, span: span_of(sp) });
+        out.push(TypeDiag { code: "E0625", msg, span: span_of(sp) });
         p.names().into_iter().map(|n| (n, Ty::Dyn)).collect()
     });
     let (names, ts): (Vec<&str>, Vec<Ty>) = bound.into_iter().map(|(n, t)| (n.as_str(), t)).unzip();
@@ -1279,7 +1279,7 @@ fn scan_matches(e: &Expr, env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
 /// Exaustividade de um `match` sobre um tipo conhecido (AEP-0055 §3). Alvo `Dyn`: nada (o runtime dá
 /// E0547 se nenhum braço casar).
 /// - um braço que nunca casa com o tipo: erro E0515;
-/// - casos por cobrir: erro E0623, com exemplos.
+/// - casos por cobrir: erro E0627, com exemplos.
 fn check_match(scrutinee: &Expr, arms: &[MatchArm], env: &TypeEnv, sp: &Span, out: &mut Vec<TypeDiag>) {
     let mut inf = Infer::new();
     let Ok(t) = inf.check_expr(scrutinee, env) else { return };
@@ -1298,7 +1298,7 @@ fn check_match(scrutinee: &Expr, arms: &[MatchArm], env: &TypeEnv, sp: &Span, ou
         None => display_ty(&t),
     };
     out.push(TypeDiag {
-        code: "E0623",
+        code: "E0627",
         msg: format!(
             "non-exhaustive match on {on}: not covered: {} (add the missing arms, or `_ =>`)",
             missing.join(", ")
@@ -1393,7 +1393,7 @@ mod tests {
     fn variaveis_por_resolver_nao_passam_para_o_statement_seguinte() {
         // `[]` tem uma variável de tipo que só existe na inferência do seu statement.
         let src = "fn main() { let xs = [] let ys = [nil, xs] for y in ys { print(y) } return xs[0] + 1 }";
-        assert_eq!(codes(src), ["E0624"], "{:?}", diags(src));
+        assert_eq!(codes(src), ["E0628"], "{:?}", diags(src));
     }
 
     #[test]
@@ -1559,7 +1559,7 @@ mod tests {
         let src = format!("{COR}fn f(c: Cor) -> int {{ return match c {{ Vermelho => 1 Verde => 2 }} }}");
         let d = diags(&src);
         assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!(d[0].code, "E0623");
+        assert_eq!(d[0].code, "E0627");
         assert!(d[0].msg.contains("not covered: Azul"), "{}", d[0].msg);
     }
 
@@ -1593,13 +1593,13 @@ mod tests {
     fn payload_refutavel_cobre_so_em_parte() {
         let src = "enum F { L(int), V } fn f(x: F) -> int { return match x { L(0) => 0 V => 1 } }";
         let d = diags(src);
-        assert_eq!(codes(src), ["E0623"], "{d:?}");
+        assert_eq!(codes(src), ["E0627"], "{d:?}");
         assert!(d[0].msg.contains("not covered: L(_)"), "{}", d[0].msg);
     }
 
     #[test]
     fn alvo_dinamico_fica_para_o_runtime() {
-        // `c` sem anotação já deu E0622: E0547 em runtime se nenhum braço casar.
+        // `c` sem anotação já deu E0626: E0547 em runtime se nenhum braço casar.
         let src = format!("{COR}fn g(c) {{ match c {{ Vermelho => print(1) }} }}");
         assert!(codes(&src).is_empty(), "{:?}", diags(&src));
     }
@@ -1731,14 +1731,14 @@ mod tests {
     #[test]
     fn o_que_ninguem_disse_e_e0624() {
         expect(&[
-            ("let xs = [] print(len(xs))", &[("E0624", "`xs` (list<_>)")]),
-            ("let c = chan(1) print(<- c)", &[("E0624", "`c` (chan<_>)")]),
-            ("let x = nil print(x)", &[("E0624", "`x`")]),
-            ("let h = fn(a) => a print(1)", &[("E0624", "parameter `a`")]),
-            ("let h = fn(a: int) => fn(b) => a + b print(h(1))", &[("E0624", "parameter `b`")]),
-            ("let xs = [1, \"a\"] print(xs)", &[("E0624", "write `let xs: list<dyn>`")]),
-            ("let m = {\"a\": 1, \"b\": \"x\"} print(m)", &[("E0624", "write `let m: map<string, dyn>`")]),
-            ("for x in [1, \"a\"] { print(x) }", &[("E0624", "`x` takes values of different types")]),
+            ("let xs = [] print(len(xs))", &[("E0628", "`xs` (list<_>)")]),
+            ("let c = chan(1) print(<- c)", &[("E0628", "`c` (chan<_>)")]),
+            ("let x = nil print(x)", &[("E0628", "`x`")]),
+            ("let h = fn(a) => a print(1)", &[("E0628", "parameter `a`")]),
+            ("let h = fn(a: int) => fn(b) => a + b print(h(1))", &[("E0628", "parameter `b`")]),
+            ("let xs = [1, \"a\"] print(xs)", &[("E0628", "write `let xs: list<dyn>`")]),
+            ("let m = {\"a\": 1, \"b\": \"x\"} print(m)", &[("E0628", "write `let m: map<string, dyn>`")]),
+            ("for x in [1, \"a\"] { print(x) }", &[("E0628", "`x` takes values of different types")]),
             // Um erro no corpo não dá outro por não se saber o que a closure devolve.
             ("let h = fn(a: int) => a + \"b\" print(h(1))", &[("E0510", "")]),
         ]);
@@ -1748,7 +1748,7 @@ mod tests {
     fn um_contentor_de_si_proprio_nao_prende_o_check() {
         for body in ["let xs = [] xs.push(xs)", "let a = [] let b = [] a.push(b) b.push(a)", "let c = chan(1) c <- c", "let m = {} m[\"x\"] = m"] {
             let d = in_main(body);
-            assert!(!d.is_empty() && d.iter().all(|d| d.code == "E0624" && d.msg.contains("would hold itself")), "{body}\n{d:#?}");
+            assert!(!d.is_empty() && d.iter().all(|d| d.code == "E0628" && d.msg.contains("would hold itself")), "{body}\n{d:#?}");
         }
     }
 

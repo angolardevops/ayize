@@ -330,7 +330,7 @@ fn soma(a: int, b: int) -> int { return a + b }
 fn mostra(n: int) { print(n) }          // sem `->`: não devolve nada
 ```
 
-Cada parâmetro tem um tipo (`E0622`). Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
+Cada parâmetro tem um tipo (`E0626`). Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
 (senão `E0317`, em compile time).
 
 ### Funções anónimas (closures)
@@ -448,7 +448,7 @@ let Ponto { x, .. } = p                     // também em parâmetros, `for` e c
 pares.map(fn((k, v)) => "${k}=${v}")
 ```
 
-Com o tipo do alvo conhecido, um caso por cobrir é erro (`E0623`).
+Com o tipo do alvo conhecido, um caso por cobrir é erro (`E0627`).
 
 ## Erros como valores
 
@@ -863,7 +863,7 @@ let emb = base.embedder()                    // extração de embeddings
 
 ## Tipos
 
-As funções com nome, os métodos e os campos de `struct` dizem os seus tipos (senão `E0622`); sem `->`, uma
+As funções com nome, os métodos e os campos de `struct` dizem os seus tipos (senão `E0626`); sem `->`, uma
 função não devolve nada. Dentro das funções os tipos deduzem-se: `let a = 1` é `int`, e `a + "x"` é `E0510`.
 Uma variável guarda sempre o mesmo tipo. `ayize fix` escreve as assinaturas que consegue deduzir.
 
@@ -891,7 +891,7 @@ um nome que a função não tem é `E0581`. Os argumentos também se passam por 
 `json.parse`. `ayize doc` escreve todas as assinaturas.
 
 O tipo de `let xs = []` ou de `chan()` vem da primeira coisa que se faz com eles. Se nada o disser, ou se
-houver valores de tipos diferentes, é `E0624`: o `dyn` só aparece quando alguém o escreve. Um `?T` não se usa
+houver valores de tipos diferentes, é `E0628`: o `dyn` só aparece quando alguém o escreve. Um `?T` não se usa
 como um `T` sem ver primeiro se é `nil`:
 
 ```ayize

@@ -181,7 +181,7 @@ git diff main...HEAD  # ver o diff
 - `clippy::all` tem de passar.
 
 ### Ayize (.az)
-- Funções com nome, métodos e campos de `struct` têm todos os tipos escritos (`E0622`); `ayize fix` ajuda.
+- Funções com nome, métodos e campos de `struct` têm todos os tipos escritos (`E0626`); `ayize fix` ajuda.
 - Segue a gramática actual: `let`, `fn`, `type`, `contract`, `enum`, `struct`, `impl`.
 - Named args para construtores com ≥3 parâmetros.
 - Expressões AI-native (`train`, `infer`, `embed`) em vez de chamadas de método.

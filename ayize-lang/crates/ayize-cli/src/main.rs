@@ -1504,7 +1504,7 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
         eprintln!("{path}: {manual} byte-list form(s) left for you to migrate by hand (see W0028 in `ayize check {path}`)");
     }
     if left > 0 {
-        eprintln!("{path}: {left} type(s) left for you to write (see E0622 in `ayize check {path}`)");
+        eprintln!("{path}: {left} type(s) left for you to write (see E0626 in `ayize check {path}`)");
     }
     if types + trains + bytes + sigs + nums == 0 {
         println!("{path}: nothing to migrate automatically");

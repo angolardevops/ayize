@@ -3,7 +3,7 @@
 // o `ayize check` verifica os braços:
 // - um braço com uma variante que o enum não tem, ou com o nº de campos errado, nunca
 //   casa: erro E0515;
-// - variantes por cobrir (sem `_` nem ligação): erro E0623 com a lista.
+// - variantes por cobrir (sem `_` nem ligação): erro E0627 com a lista.
 // Este ficheiro mostra o que passa sem diagnósticos; os rejeitados estão em
 // `conformance/neg/62-match-exaustivo-*.az`. Um alvo `dyn` fica como antes (E0547 em
 // runtime se nenhum braço casar).
