@@ -12,7 +12,10 @@
 //!   o `copy()`.
 
 use crate::codes::{err, Code};
+use crate::num;
 use crate::value::{type_name, Value};
+use ayize_parser::num::NumKind;
+use ayize_stdlib::cursor::Cursor;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -267,6 +270,67 @@ pub(crate) fn builder_method(c: &BuilderCell, name: &str, args: &[Value]) -> Res
         other => {
             Err(err(Code::E0542, format!("BytesBuilder has no method `{other}` (try push, extend, len, build)")))
         }
+    }
+}
+
+/// O conteúdo de um `BytesReader`: o buffer e onde a leitura vai.
+pub(crate) struct Reader {
+    bytes: Bytes,
+    at: RefCell<Cursor>,
+}
+
+/// `bytes.reader(b)` → um `BytesReader`, para ler campos de dados que vieram de fora.
+pub(crate) fn bytes_reader(args: &[Value]) -> Result<Value, String> {
+    arity(args, 1, "bytes.reader")?;
+    let Value::Bytes(b) = &args[0] else {
+        return Err(err(
+            Code::E0531,
+            format!("bytes.reader expects bytes, got {} (`bytes.from(x)` converts)", type_name(&args[0])),
+        ));
+    };
+    let reader = Reader { bytes: b.clone(), at: RefCell::default() };
+    Ok(Value::Object { type_name: Rc::new("BytesReader".into()), data: Rc::new(reader) })
+}
+
+/// Ler para lá do fim é um `Err`, e não um erro de runtime: um pacote curto é culpa de quem o mandou, e não
+/// pode terminar a tarefa que o recebeu.
+pub(crate) fn reader_method(r: &Reader, name: &str, args: &[Value]) -> Result<Value, String> {
+    let mut at = r.at.borrow_mut();
+    let result = |x: Result<Value, String>| match x {
+        Ok(v) => Value::Result(true, Rc::new(v)),
+        Err(e) => Value::Result(false, Rc::new(Value::Str(Rc::new(e)))),
+    };
+    let count = || {
+        arity(args, 1, name)?;
+        num::as_int(&args[0]).ok_or_else(|| err(Code::E0531, format!("{name} expects an int, got {}", type_name(&args[0]))))
+    };
+    let mut uint = |k: NumKind, size: u8, big: bool| {
+        arity(args, 0, name)?;
+        Ok(result(at.uint(&r.bytes, size, big).map(|n| Value::Num(k, n))))
+    };
+    match name {
+        "u8" => uint(NumKind::U8, 1, true),
+        "u16_be" => uint(NumKind::U16, 2, true),
+        "u16_le" => uint(NumKind::U16, 2, false),
+        "u32_be" => uint(NumKind::U32, 4, true),
+        "u32_le" => uint(NumKind::U32, 4, false),
+        "u64_be" => uint(NumKind::U64, 8, true),
+        "u64_le" => uint(NumKind::U64, 8, false),
+        "take" => {
+            let part = at.take(&r.bytes, count()?);
+            Ok(result(part.map(|p| r.bytes.slice(p.start, p.end).map_or(Value::Nil, Value::Bytes))))
+        }
+        "skip" => Ok(result(at.take(&r.bytes, count()?).map(|_| Value::Nil))),
+        "left" => arity(args, 0, name).map(|()| Value::Int(at.left(&r.bytes) as i64)),
+        "pos" => arity(args, 0, name).map(|()| Value::Int(at.pos() as i64)),
+        "end" => arity(args, 0, name).map(|()| result(at.end(&r.bytes).map(|()| Value::Nil))),
+        other => Err(err(
+            Code::E0542,
+            format!(
+                "BytesReader has no method `{other}` (try u8, u16_be, u16_le, u32_be, u32_le, u64_be, u64_le, take, \
+                 skip, left, pos, end)"
+            ),
+        )),
     }
 }
 

@@ -1,0 +1,46 @@
+// Inteiros em bytes e de volta (AEP-0062, §1): a ordem está sempre no nome.
+
+fn volta(b: bytes) {
+    print(b, b.len())
+}
+
+fn main() {
+    // O exemplo do AEP: um cabeçalho com um u16 e um u32.
+    let cab = u16(443).to_be() + u32(7).to_be()
+    print(cab)
+    print(u16.from_be(cab), u32.from_be(cab, at: 2), u32.from_be(cab, 2))
+
+    // A ordem muda os bytes; o tamanho é o do tipo, e o `int` tem 8.
+    volta(u32(0x01020304).to_be())
+    volta(u32(0x01020304).to_le())
+    volta(1.to_be())
+    volta((-2).to_le())
+    volta(u8(7).to_be())
+
+    // Ida e volta nos limites de cada largura, nas duas ordens.
+    let a: i8 = -128             let b: i8 = 127
+    print(i8.from_be(a.to_be()) == a, i8.from_le(b.to_le()) == b)
+    let c: i16 = -32768          let d: i16 = 32767
+    print(i16.from_be(c.to_be()) == c, i16.from_le(d.to_le()) == d)
+    let e: i32 = -2147483648     let f: i32 = 2147483647
+    print(i32.from_be(e.to_be()) == e, i32.from_le(f.to_le()) == f)
+    let g = -9223372036854775808 let h = 9223372036854775807
+    print(int.from_be(g.to_be()) == g, int.from_le(h.to_le()) == h)
+    print(u8.from_be(b"\xff"), u16.from_be(b"\xff\xff"), u32.from_le(b"\xff\xff\xff\xff"))
+    print(u64.from_be(b"\xff\xff\xff\xff\xff\xff\xff\xff"), i64.from_be(b"\xff\xff\xff\xff\xff\xff\xff\xff"))
+    print(u16.from_le(b"\x01\x02"), i16.from_be(b"\xff\xfe"))
+
+    // O que se lê tem o tipo pedido, e serve nas contas com literais.
+    print(u16.from_be(cab) + 1, (u8.from_be(cab, at: 1) >> 4) & 0x0F)
+
+    // Uma fatia lê-se a partir do princípio dela; `at` aceita qualquer inteiro.
+    print(u16.from_be(cab[1..3]), u16.from_be(cab, at: u8(4)))
+
+    // Construir uma mensagem campo a campo.
+    let w = bytes.builder()
+    w.extend(u16(80).to_be())
+    w.extend(u8(1).to_be())
+    print(w.build())
+}
+
+import bytes

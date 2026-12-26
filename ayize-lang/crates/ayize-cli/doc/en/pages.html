@@ -1018,7 +1018,7 @@
 <pre data-n="3"></pre>
 </section>
 
-<section class="page" id="types" data-src="e20a5195c280eada">
+<section class="page" id="types" data-src="c14898e933e3bf62">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1062,6 +1062,7 @@
 <pre data-n="7"></pre>
 <pre data-n="8"></pre>
 <p>The names from Rust and Go work too: <code>i64</code> and <code>isize</code> are <code>int</code>, <code>f64</code> is <code>float</code>, <code>byte</code> is <code>u8</code>, <code>uint</code> and <code>usize</code> are <code>u64</code>.</p>
+<p>To write an integer to <code>bytes</code>, or read it from there, see <a href="#bytes-inteiros">integers in bytes</a>.</p>
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
@@ -3015,7 +3016,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
-<section class="page" id="bytes" data-src="430c4006e030fe3f">
+<section class="page" id="bytes" data-src="cc90f25b70a81391">
 <p class="eyebrow">Library · data</p>
 <h1>bytes</h1>
 <p class="lead"><code>bytes</code> is a type of the language: an <strong>immutable</strong>, compact sequence (one byte takes one byte; in a list of integers it takes ≈ 54). The literal is <code>b"..."</code>, with only ASCII and the escapes <code>\n \t \r \0 \\ \" \' \xNN</code>, and without interpolation. It needs no <code>import</code>; the <code>bytes</code> module is for reading and building.</p>
@@ -3037,6 +3038,28 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 <p>The standard library functions that receive bytes (<code>hash</code>, <code>encoding</code>, <code>io.write_bytes</code>, <code>net</code>, <code>http</code>, SQL parameters) accept <code>bytes</code> or a list of integers. <strong>Those that already returned a list still return it</strong>, and where the data can be large there is a form that returns <code>bytes</code>: <code>s.to_bytes()</code> (instead of <code>s.bytes()</code>), <code>bytes.read</code> (<code>io.read_bytes</code>), <code>recv_bytes</code> (<code>recv</code>), <code>opts.raw</code> in <a href="#http">http</a> (<code>r["bytes"]</code>) and <code>objstore.get</code>. For the rest (<code>hash.sha256</code>, <code>base64_decode</code>, SQL blobs…) use <code>bytes.from(list)</code>. <code>s.bytes()</code>, <code>bytes(s)</code> and <code>io.read_bytes</code> give the warning <a href="#W0028"><code>W0028</code></a>, and will be an error in a future edition. <code>ayize fix</code> rewrites the first two without changing the result: <code>s.to_bytes()</code> where the receiver accepts <code>bytes</code>, <code>s.to_bytes().to_list()</code> elsewhere. <code>ayize run --jit</code> and <code>ayize build --native</code> compile <code>bytes</code>: the literal, the operations of the table, parameters, returns and fields annotated with <code>bytes</code>, and <code>bytes.from</code>, <code>read</code> and <code>builder</code>. With <code>import bytes</code>, the name becomes the module and the function <code>bytes(s)</code> is no longer reachable in that file. <code>bytes</code> crosses channels and workers without copying the buffer, and is not serialized to JSON (<code>E0535</code>: choose <code>hex</code>, <code>base64</code> or <code>to_str</code>).</p>
 <pre data-n="1"></pre>
+<h2 id="bytes-inteiros">Integers in bytes</h2>
+<p>Protocols and binary formats store a number in several bytes, and there are two orders. <code>be</code> (<em>big-endian</em>) puts the most significant byte first, as almost every network protocol does. <code>le</code> (<em>little-endian</em>) puts it last. The order is always in the name of the function.</p>
+<table>
+  <tr><th>Operation</th><th>Result</th></tr>
+  <tr><td><code>x.to_be()</code> · <code>x.to_le()</code></td><td>the <code>bytes</code> of <code>x</code>, as many as the type takes: 2 for a <code>u16</code>, 8 for an <code>int</code></td></tr>
+  <tr><td><code>u16.from_be(b, at: 0)</code> · <code>u16.from_le(b, at: 0)</code></td><td>the <code>u16</code> that starts at byte <code>at</code>; if it does not fit, it is <code>E0502</code></td></tr>
+</table>
+<pre data-n="2"></pre>
+<p>They exist on every <a href="#types">integer type</a>, <code>int</code> included. They run in the interpreter: <code>build --native</code> does not compile them yet.</p>
+<h2 id="bytes-reader">Reading data that comes from outside</h2>
+<p>A truncated packet is the fault of whoever sent it, and it must not end the task that received it. <code>bytes.reader(b)</code> moves along the bytes, and each read returns a <code>Result</code>. One that fails says where and what was missing, and does not move.</p>
+<table>
+  <tr><th>Method</th><th>Result</th></tr>
+  <tr><td><code>r.u8()</code> · <code>r.u16_be()</code> · <code>r.u16_le()</code> · <code>r.u32_be()</code> · <code>r.u32_le()</code> · <code>r.u64_be()</code> · <code>r.u64_le()</code></td><td><code>Result</code> with the integer</td></tr>
+  <tr><td><code>r.take(n)</code></td><td><code>Result&lt;bytes&gt;</code> with the next <code>n</code> bytes, without a copy</td></tr>
+  <tr><td><code>r.skip(n)</code></td><td><code>Result</code>; skips <code>n</code> bytes</td></tr>
+  <tr><td><code>r.end()</code></td><td><code>Err</code> if there are bytes left</td></tr>
+  <tr><td><code>r.left()</code> · <code>r.pos()</code></td><td>how many bytes are left, and which byte it is at</td></tr>
+</table>
+<p>An example with the start of a DNS message:</p>
+<pre data-n="3"></pre>
+<p>For a signed integer, read the bytes and convert them: <code>i16.from_be(r.take(2)?)</code>. A negative size in <code>take</code> or <code>skip</code> is also an <code>Err</code>, because it usually comes from a calculation with a number in the packet. The reader does not cross a channel: send the <code>bytes</code>. It runs only in the interpreter.</p>
 </section>
 
 <section class="page" id="objstore" data-src="25782e92c15bc08c">

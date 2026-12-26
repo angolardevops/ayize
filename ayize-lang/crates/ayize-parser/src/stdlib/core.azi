@@ -147,12 +147,28 @@ module bytes
 fn from(data: bytes | string | list<int>) -> bytes
 fn read(path: string) -> Result<bytes, string>
 fn builder() -> BytesBuilder
+fn reader(data: bytes) -> BytesReader
 
 type BytesBuilder
 fn push(byte: int)
 fn extend(data: bytes | string | list<int>)
 fn len() -> int
 fn build() -> bytes
+
+type BytesReader
+fn u8() -> Result<u8, string>
+fn u16_be() -> Result<u16, string>
+fn u16_le() -> Result<u16, string>
+fn u32_be() -> Result<u32, string>
+fn u32_le() -> Result<u32, string>
+fn u64_be() -> Result<u64, string>
+fn u64_le() -> Result<u64, string>
+fn take(n: integer) -> Result<bytes, string>
+fn skip(n: integer) -> Result<(), string>
+fn left() -> int
+fn pos() -> int
+// `Err` se sobrarem bytes.
+fn end() -> Result<(), string>
 
 module deque
 named fn new(items?: list<dyn> | tuple | set<dyn> | Deque, *, maxlen?: ?int) -> Deque
