@@ -1,0 +1,23 @@
+// AEP-0045 F1: um erro de quem chama é E0562 com as formas na mensagem (E0531 para um tipo
+// errado), nunca um pânico do núcleo.
+import nn
+import linalg
+import random
+import task
+fn main() {
+  let t = nn.param(linalg.randn(5, 4, 1))
+  let x = nn.embedding(t, [0, 1, 2])
+  let r = random.Rng(1)
+  print(task.guard(fn() => nn.embedding(t, [0, 5])))
+  print(task.guard(fn() => nn.layernorm(x, nn.param(linalg.ones([1, 3])), nn.param(linalg.zeros([1, 4])))))
+  print(task.guard(fn() => nn.attention(x, nn.slice(x, 0, 2), x)))
+  print(task.guard(fn() => nn.attention_masked(x, x, x, [false, true, true])))
+  print(task.guard(fn() => nn.attention_masked(x, x, x, [true, true])))
+  print(task.guard(fn() => nn.dropout(x, 1.0, r)))
+  print(task.guard(fn() => nn.cat([x, x], axis: 0)))
+  print(task.guard(fn() => nn.cat([x, t], axis: 1)))
+  print(task.guard(fn() => nn.slice(x, 2, 2)))
+  print(task.guard(fn() => nn.slice(x, 0, 9, axis: 0)))
+  print(task.guard(fn() => t.set_value(linalg.zeros([4, 5]))))
+  print(task.guard(fn() => nn.attention(x, x, x, causal: 1)))
+}

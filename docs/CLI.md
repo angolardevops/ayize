@@ -22,8 +22,8 @@ Commands:
   add          Adiciona uma dependência ao projecto
   remove       Tira uma dependência do `Ayize.toml` e volta a resolver
   run          Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayize.toml
-  check        Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr
-  fmt          Formata um ficheiro .az (canónico). Com --check, só verifica
+  check        Analisa os `.az` (nomes, tipos, retornos e `import`) sem os correr. Sem argumento, todos os de `src/` e `tests/` do projecto
+  fmt          Reescreve os `.az` na forma canónica. Sem argumento, todos os de `src/` e `tests/` do projecto. Um ficheiro com erros de sintaxe fica como estava
   test         Corre as funções `fn test_*()` de um ficheiro .az
   serve        Serve a documentação oficial num browser (`ayize serve doc`)
   completions  Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`)
@@ -39,7 +39,7 @@ Commands:
   doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
-  lint         Linter estático: avisos de imports/variáveis não usados, código morto, shadowing
+  lint         Linter estático: avisos de imports/variáveis não usados, código morto, shadowing. Sem argumento, em todos os `.az` de `src/` e `tests/` do projecto
   doc          Gera a referência da API (stdlib + pacote actual) em markdown e HTML
   help         Print this message or the help of the given subcommand(s)
 
@@ -63,10 +63,10 @@ ayize: unknown edition `2099` (supported: 2026)
 Hoje só existe a edição `2026`; a flag e o campo preparam as quebras futuras, que só
 entram numa edição nova, com um aviso numa release anterior.
 
-**Descoberta do *entrypoint*.** Os comandos que aceitam um `[FICHEIRO]` opcional
-(`run`, `check`, `fmt`, `test`, `bench`, `lint`) descobrem o ficheiro a partir do
-`Ayize.toml` quando corres dentro de um projecto sem passar argumento — usam a
-chave `entry` (default `src/main.az`), tal como o `cargo` usa o `Cargo.toml`. Os
+**Que ficheiros.** Sem argumento, `run` e `bench` usam o ficheiro de entrada do
+`Ayize.toml` (chave `entry`, default `src/main.az`), na raiz do projecto. `check`,
+`lint`, `fmt` e `test` vêem todos os `.az` de `src/` e `tests/`, de qualquer pasta do
+projecto, e aceitam também um ficheiro ou uma pasta. Os
 comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 `run` sem ficheiro) sobem a árvore à procura do `Ayize.toml`.
 
@@ -237,11 +237,16 @@ trace: 1204 events → traco.json
 
 ### `check`
 
-Análise estática (resolução de nomes, retornos) **sem correr**. Imprime
-diagnósticos; sai com código ≠ 0 se houver erros. Ideal para CI.
+Análise estática (nomes, tipos, retornos e `import`) **sem correr**. Sem argumento, vê todos os `.az` de `src/`
+e `tests/` do projecto, pela ordem do caminho, também os que nenhum programa importa. Um ficheiro com erros
+não pára os outros. Sai com 1 se algum tiver erros; os avisos não contam.
 
 ```
-Usage: ayize check [FICHEIRO]
+Usage: ayize check [OPTIONS] [FICHEIRO|PASTA]
+
+Options:
+      --offline  Não usa a rede para as dependências
+      --locked   Falha em vez de alterar o `Ayize.lock`
 ```
 
 ```console
@@ -249,26 +254,44 @@ $ ayize check src/main.az
 ✓ src/main.az: no problems
 ```
 
-Com um erro, lista o código e a mensagem (e sai com `1`):
+Num projecto:
 
 ```console
-$ ayize check bad.az
-[E0425] error: name `undefined_name` is not in scope
+$ ayize check
+  File "src/cart.az", line 1
+    import stok
+    ^^^^^^^^^^^
+[E0426] error: module `stok`: not found (looked for `stok.az` next to the file and `ayize_modules/stok/src/stok.az`; did you run `ayize add stok`?)
+
+src/cart.az: 1 error(s) — static analysis failed.
+
+3 files: 1 error(s), 0 warning(s)
 $ echo $?
 1
 ```
 
+- Cada `import` é procurado pelas regras do `run`: a stdlib, a pasta do ficheiro, `src/` (para os de `tests/`)
+  e as dependências. Um módulo que não existe é `E0426`. Um nome que o módulo não tem só dá erro a correr.
+- As dependências do projecto onde se está são resolvidas primeiro, como no `run`: pode escrever o `Ayize.lock` e
+  usar a rede. O [`--offline` e o `--locked`](#--offline-e---locked) impedem-no.
+- Ficam de fora `vendor/`, `ayize_modules/`, `build/`, as pastas escondidas e as ligações simbólicas.
+- Uma pasta sem nenhum `.az` é um erro, e não «sem problemas».
+- `ayize run` e `ayize build` continuam a analisar só o que o programa alcança.
+
 ### `fmt`
 
 Formatador **canónico** (sem opções de estilo): reparseia para a AST e
-reimprime-a. Por defeito escreve o ficheiro; com `--check` não altera nada e
-falha se algo não estiver formatado (para CI).
+reimprime-a. **Reescreve os ficheiros**: sem argumento, todos os `.az` de `src/` e `tests/` do projecto. Com
+`--check` não altera nada e falha se algo não estiver formatado (para CI).
+
+Um ficheiro com erros de sintaxe fica como estava, conta como erro e não pára os outros. Com vários ficheiros,
+só são nomeados os que mudaram.
 
 ```
-Usage: ayize fmt [OPTIONS] [FICHEIRO]
+Usage: ayize fmt [OPTIONS] [FICHEIRO|PASTA]
 
 Options:
-      --check
+      --check  Não escreve: falha se algum ficheiro não estiver formatado
   -h, --help
 ```
 
@@ -299,19 +322,14 @@ $ echo $?
 0
 ```
 
-> **Aviso (v0.1.112):** o `fmt` instalado pode reescrever literais (ex.: `2.0`→`2`)
-> e, em ficheiros com linhas `import`, omiti-las na saída. Evita `fmt` em ficheiros
-> que dependem de `import` até esta limitação ser corrigida; nos ficheiros sem
-> `import` (como o exemplo acima) o comportamento é o esperado.
-
 ### `lint`
 
-Análise estática **mais** avisos extra: variáveis não usadas (`W0001`), código
-morto (`W0002`) e `import` não usados (`W0003`). Erros saem com código ≠ 0;
-avisos não.
+A mesma análise do `check`, sobre os mesmos ficheiros e com as mesmas flags, com um diagnóstico por linha no
+*stdout*: `ficheiro:linha: [código] error|warning: mensagem`. Os que não têm posição saem sem a linha.
+Sai com 1 se houver erros; os avisos não contam.
 
 ```
-Usage: ayize lint [FICHEIRO]
+Usage: ayize lint [OPTIONS] [FICHEIRO|PASTA]
 ```
 
 ```console
@@ -319,14 +337,14 @@ $ ayize lint src/main.az
 ✓ src/main.az: no lint findings
 ```
 
-Com avisos:
+Com um erro e um aviso:
 
 ```console
 $ ayize lint dirty.az
-[W0001] warning: variable `unused` is never used (prefix with `_` if intentional)
-[W0003] warning: imported module `math` is never used
+dirty.az:4: [W0009] warning: variable `total` is declared `mut` but never reassigned (use `let`)
+dirty.az:1: [E0432] error: imported module `math` is never used
 
-dirty.az: 0 error(s), 2 warning(s)
+dirty.az: 1 error(s), 1 warning(s)
 ```
 
 ### `test`
@@ -563,7 +581,7 @@ ayize: dependency resolution failed: Ayize.lock is out of date, and --locked doe
 
 - Sem dependências, um projecto sem lock passa no `--locked`: não há nada para fixar.
 - O `--locked` sozinho pode usar a rede, para descarregar os commits que o lock fixa.
-- O `run` e o `bench` com um ficheiro explícito, o `check`, o `lint` e o `build --native` só resolvem as
+- O `run` e o `bench` com um ficheiro explícito e o `build --native` só resolvem as
   dependências quando recebem uma destas flags. Verificam então as do projecto onde se está.
 - `ayize add --offline` aceita `--path`, ou uma versão que já esteja na cache; sem `--tag` nem `--rev` é erro.
   `ayize update --offline` é sempre erro: procurar versões novas é o seu trabalho.
@@ -831,14 +849,22 @@ A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT 
 
 **Limitação (subset compilável):** compila uma parte da linguagem: números, strings, `bytes`, listas, mapas,
 conjuntos, structs, closures, `Result`/`?` e grande parte da stdlib, incluindo o `ffi`. Ficam de fora, por
-exemplo, tarefas e canais, `assert` e `print` com vários argumentos. O `main` pode devolver um número, um
+exemplo, tarefas e canais, `assert`, `print` com vários argumentos, os números de tamanho fixo (`u8`,
+`i32`, `f32`, …) e os operadores de bits. O `main` pode devolver um número, um
 `bool`, um `Result` (um `Err` sai com `E0524` e código 1) ou nada. Um programa fora do subset dá um **erro
 claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback silencioso):
 
+A mensagem diz que função sai do subset e em que linha:
+
 ```console
 $ ayize build --native uses_channels.az
-ayize build --native: native build: this program uses features outside the compiled subset …
+ayize build --native: native build: this function is outside the compiled subset:
+  `main`, line 2: let c = chan(1)
+The native backend does not compile this yet (docs/CLI.md, `build --native`, lists what it does); `ayize run` runs the program as it is.
 ```
+
+Uma função com nome usada como valor (`http.serve(addr, handler)`, `xs.map(dobro)`) compila: é
+tratada como a closure que lhe passa os argumentos.
 
 **Erros no binário nativo.** Uma verificação de runtime que falha (overflow, divisão por zero,
 índice fora de limites, erro de tipo dinâmico) pára o programa nesse ponto com o código
