@@ -8,7 +8,7 @@
 //! O percurso é um só para todas as funções. Nas que não são puras não regista nada: passa por lá à procura
 //! das `@pure fn` locais, que precisam do escopo onde estão.
 
-use crate::check::{erase_generics, item_ty, ty_of_annotation, FnSig, StructInfo, TypeEnv};
+use crate::check::{covers, erase_generics, join, item_ty, ty_of_annotation, FnSig, StructInfo, TypeEnv};
 use crate::infer::Infer;
 use crate::native::methods_of;
 use crate::program::{collect_assigns, global_env, Assigns};
@@ -56,7 +56,7 @@ pub fn check_purity(sources: &[Source]) -> Vec<PurityDiag> {
     for (i, u) in units.iter().enumerate() {
         for (f, owner, tps) in functions(&u.source.prog) {
             let mut w = Walk::new(&units, i, false);
-            w.function(f, owner, tps, u.source.prog.is_pure(f));
+            w.settled(|w| w.function(f, owner, tps, u.source.prog.is_pure(f)));
             for v in w.found {
                 let d = v.report(&units);
                 if !out.iter().any(|o: &PurityDiag| o.source == i && o.span == d.span && o.msg == d.msg) {
@@ -189,7 +189,7 @@ fn sigs(ms: &[MethodSig]) -> StructInfo {
 }
 
 /// O que acontece ao chamar o valor de uma variável.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Gives {
     /// Uma função que já se verificou, ou de que responde quem a passou (AEP-0058 §6).
     Checked,
@@ -205,6 +205,8 @@ struct Var {
     depth: usize,
     mutable: bool,
     gives: Gives,
+    /// Onde foi declarada, se for uma `let mut`.
+    at: usize,
 }
 
 #[derive(Clone)]
@@ -296,7 +298,7 @@ fn chain<'a>(units: &[Unit<'a>], c: Callee<'a>, seen: &mut HashSet<*const Functi
         return None;
     }
     let mut w = Walk::new(units, c.unit, true);
-    w.function(c.f, c.owner, c.tps, true);
+    w.settled(|w| w.function(c.f, c.owner, c.tps, true));
     for v in w.found {
         match v.callee {
             None => return Some((Vec::new(), v)),
@@ -325,11 +327,26 @@ struct Walk<'a, 'u> {
     /// O ambiente de cada lambda, já com o tipo dos parâmetros que quem o recebe lhe dá.
     lambdas: HashMap<*const Block, (TypeEnv, Rc<Infer>)>,
     found: Vec<Violation<'a>>,
+    /// As variáveis a que se dá, algures, um valor de outro tipo, pelo sítio da declaração: o que têm em
+    /// comum todos os valores. Uma leitura pode vir antes da atribuição, num ciclo, ou depois de um `if`.
+    widened: HashMap<usize, (Ty, Gives)>,
 }
 
 impl<'a, 'u> Walk<'a, 'u> {
     fn new(units: &'u [Unit<'a>], me: usize, exploring: bool) -> Self {
-        Walk { units, me, who: None, depth: 0, stmt: 0..0, exploring, lambdas: HashMap::new(), found: Vec::new() }
+        Walk { units, me, who: None, depth: 0, stmt: 0..0, exploring, lambdas: HashMap::new(), found: Vec::new(), widened: HashMap::new() }
+    }
+
+    /// Percorre até não mudar o que se sabe de cada variável. Acaba, porque cada volta só perde tipos.
+    fn settled(&mut self, mut walk: impl FnMut(&mut Self)) {
+        loop {
+            let before = self.widened.clone();
+            self.found.clear();
+            walk(self);
+            if self.widened == before {
+                return;
+            }
+        }
     }
 
     fn unit(&self) -> &'u Unit<'a> {
@@ -472,7 +489,7 @@ impl<'a, 'u> Walk<'a, 'u> {
     /// Liga os nomes de `p`. Ao contrário do `patterns::bindings`, segue também os tipos declarados do
     /// interior de um `Result` e das variantes de um enum, que o runtime não verifica.
     fn bind_pattern(&self, p: &Pattern, t: &Ty, s: &mut Scope) {
-        let var = Var { depth: self.depth, mutable: false, gives: Gives::Unknown };
+        let var = Var { depth: self.depth, mutable: false, gives: Gives::Unknown, at: 0 };
         match p {
             Pattern::Binding(n) => s.bind(*n, t.clone(), var),
             Pattern::Tuple(ps) => {
@@ -527,7 +544,7 @@ impl<'a, 'u> Walk<'a, 'u> {
         self.stmt = f.name_span.clone();
         self.params(&f.params, &mut s);
         if let (Some(o), Some(me)) = (owner, f.params.first().filter(|p| p.ty.is_none())) {
-            let var = Var { depth: 0, mutable: false, gives: Gives::Unknown };
+            let var = Var { depth: 0, mutable: false, gives: Gives::Unknown, at: 0 };
             s.bind(me.name, Ty::Named(o.to_string()), var);
         }
         self.no_iter(f.ret.as_ref(), &f.name_span);
@@ -555,7 +572,7 @@ impl<'a, 'u> Walk<'a, 'u> {
         self.no_iter(ty, span);
         let t = strip(ty.map_or(Ty::Dyn, ty_of_annotation));
         let gives = if matches!(t, Ty::Func(..)) { Gives::Checked } else { Gives::Unknown };
-        s.bind(name, t, Var { depth: self.depth, mutable: false, gives });
+        s.bind(name, t, Var { depth: self.depth, mutable: false, gives, at: 0 });
     }
 
     /// Um iterador gasta-se ao ler: receber ou devolver um é partilhar estado.
@@ -594,8 +611,12 @@ impl<'a, 'u> Walk<'a, 'u> {
             Stmt::Let { name, ty, value, mutable, .. } => {
                 self.value(value, s);
                 let t = ty.as_ref().map(ty_of_annotation).filter(|t| *t != Ty::Dyn).unwrap_or_else(|| self.ty(value, s));
-                let gives = self.gives(value, s);
-                s.bind(*name, t, Var { depth: self.depth, mutable: *mutable, gives });
+                let at = self.stmt.start;
+                let (t, gives) = match self.widened.get(&at).filter(|_| *mutable) {
+                    Some(w) => w.clone(),
+                    None => (strip(t), self.gives(value, s)),
+                };
+                s.bind(*name, t, Var { depth: self.depth, mutable: *mutable, gives, at });
             }
             Stmt::LetPat { pattern, ty, value } => {
                 self.value(value, s);
@@ -605,17 +626,16 @@ impl<'a, 'u> Walk<'a, 'u> {
             Stmt::Assign { name, value } => {
                 self.value(value, s);
                 self.rebinds(*name, s);
-                let (now, gives) = (self.ty(value, s), self.gives(value, s));
-                if let Some(v) = s.vars.get(name).cloned() {
-                    let was = s.env.lookup(name).unwrap_or(Ty::Dyn);
-                    let t = if crate::check::conflict(&was, &now, &s.env) { Ty::Dyn } else { was };
-                    s.bind(*name, t, Var { gives: if gives == v.gives { gives } else { Gives::Unknown }, ..v });
-                }
+                self.widens(*name, self.ty(value, s), self.gives(value, s), s);
             }
-            Stmt::CompoundAssign { target, value, .. } => {
+            Stmt::CompoundAssign { target, op, value } => {
                 self.expr(value, s);
                 match target {
-                    Expr::Ident(n, _) => self.rebinds(*n, s),
+                    Expr::Ident(n, _) => {
+                        self.rebinds(*n, s);
+                        let sum = Expr::Binary { op: op.clone(), left: Box::new(target.clone()), right: Box::new(value.clone()) };
+                        self.widens(*n, self.ty(&sum, s), Gives::Unknown, s);
+                    }
                     Expr::Field { base, name } => self.sets_field(base, name, s),
                     Expr::Index { base, index } => self.sets_index(base, index, s),
                     _ => {}
@@ -647,7 +667,7 @@ impl<'a, 'u> Walk<'a, 'u> {
                     match &c.op {
                         SelectOp::Recv { var, chan } => {
                             self.expr(chan, s);
-                            let v = Var { depth: self.depth, mutable: false, gives: Gives::Unknown };
+                            let v = Var { depth: self.depth, mutable: false, gives: Gives::Unknown, at: 0 };
                             var.iter().for_each(|n| inner.bind(*n, Ty::Dyn, v.clone()));
                         }
                         SelectOp::Send { chan, value } => {
@@ -668,14 +688,14 @@ impl<'a, 'u> Walk<'a, 'u> {
             Stmt::IfLet { name, expr, then_block, else_block } => {
                 self.value(expr, s);
                 let mut inner = s.clone();
-                inner.bind(*name, self.ty(expr, s), Var { depth: self.depth, mutable: false, gives: self.gives(expr, s) });
+                inner.bind(*name, self.ty(expr, s), Var { depth: self.depth, mutable: false, gives: self.gives(expr, s), at: 0 });
                 self.block(then_block, &inner);
                 else_block.iter().for_each(|b| self.block(b, s));
             }
             Stmt::For { vars, iter, body } => {
                 let t = self.iterates(iter, s);
                 let mut inner = s.clone();
-                let var = Var { depth: self.depth, mutable: false, gives: Gives::Unknown };
+                let var = Var { depth: self.depth, mutable: false, gives: Gives::Unknown, at: 0 };
                 let item = match &t {
                     Ty::Dict(k, v) if takes_pairs(vars) => Ty::Tuple(vec![(**k).clone(), (**v).clone()]),
                     t => item_ty(t, &s.env),
@@ -707,6 +727,16 @@ impl<'a, 'u> Walk<'a, 'u> {
             self.bind_pattern(&a.pattern, &t, &mut inner);
             a.guard.iter().for_each(|g| self.expr(g, &inner));
             self.block(&a.body, &inner);
+        }
+    }
+
+    /// A variável `name` recebe também um valor de tipo `now`.
+    fn widens(&mut self, name: Name, now: Ty, gives: Gives, s: &Scope) {
+        let Some(v) = s.vars.get(&name) else { return };
+        let was = s.env.lookup(&name).unwrap_or(Ty::Dyn);
+        if !covers(&was, &now) || gives != v.gives {
+            let gives = if gives == v.gives { gives } else { Gives::Unknown };
+            self.widened.insert(v.at, (join(&was, &now), gives));
         }
     }
 
@@ -751,7 +781,7 @@ impl<'a, 'u> Walk<'a, 'u> {
             self.who = None;
         }
         let gives = if self.who.is_some() || def.pure { Gives::Checked } else { Gives::Unmarked };
-        let me = Var { depth: self.depth, mutable: false, gives };
+        let me = Var { depth: self.depth, mutable: false, gives, at: 0 };
         let mut inner = s.clone();
         inner.bind(name, t.clone(), me.clone());
         self.type_params(def.type_params.iter(), &mut inner);
@@ -770,7 +800,7 @@ impl<'a, 'u> Walk<'a, 'u> {
                 Some(t) => self.param(*p, Some(t), &span, &mut inner),
                 None => {
                     let t = known.as_ref().and_then(|(e, inf)| Some(inf.zonk(&e.lookup(p)?))).unwrap_or(Ty::Dyn);
-                    inner.bind(*p, t, Var { depth: self.depth, mutable: false, gives: Gives::Unknown });
+                    inner.bind(*p, t, Var { depth: self.depth, mutable: false, gives: Gives::Unknown, at: 0 });
                 }
             }
         }

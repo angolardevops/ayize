@@ -283,6 +283,7 @@ impl Infer {
                 return Err(Reject::Shape(format!("{m}{hint}")));
             }
         };
+        let start = self.lambdas.len();
         let mut bound = call.bound.clone();
         let generics = [call.outer, &sig.generics[..]];
         for (i, (arg, param)) in call.args.iter().zip(placed).enumerate() {
@@ -337,9 +338,44 @@ impl Infer {
                 return Err(Reject::Type(TypeError::Annotated { msg }));
             }
         }
+        if let Some(loose) = self.loose_generics(sig, call, &generics, &bound, env) {
+            // Volta a ligar os lambdas, já sem o tipo que não é certo.
+            self.lambdas.truncate(start);
+            let bound = call.bound.iter().chain(&loose).map(|(k, t)| (k.clone(), t.clone())).collect();
+            let again = Call { label: call.label.clone(), base: call.base, outer: call.outer, bound, args: call.args };
+            return self.try_sig(sig, &again, env);
+        }
         let mut rets = sig.ret.iter().map(|t| trusted(&instantiate(&lower(t), &generics, &bound, env), env));
         let first = rets.next().unwrap_or(Ty::Dyn);
         Ok(if rets.all(|t| t == first) { first } else { Ty::Dyn })
+    }
+
+    /// Os parâmetros de tipo da função a que algum argumento dá outro tipo, ou um que não se conhece, quando
+    /// se acredita em tudo: em `xs.reduce(f, p)`, o acumulador só é do tipo de `p` se `f` o devolver.
+    fn loose_generics(&mut self, sig: &Sig, call: &Call<'_>, generics: &[&[String]], bound: &Bound, env: &TypeEnv) -> Option<Bound> {
+        if !env.trusts_all() || sig.generics.is_empty() {
+            return None;
+        }
+        let names: Vec<Option<&str>> =
+            call.args.iter().map(|a| if let CallArg::Named(n, _) = a { Some(n.as_str()) } else { None }).collect();
+        let mut loose = Bound::new();
+        for (arg, param) in call.args.iter().zip(place(&call.label, sig, &names).ok()?) {
+            for t in &param.types {
+                let pat = lower(t);
+                let want = instantiate(&pat, generics, bound, env);
+                let found = match self.lambda_as(&want, arg.expr(), env) {
+                    Some(t) => t,
+                    None => {
+                        let mark = self.lambdas.len();
+                        let t = self.check_expr(arg.expr(), env).unwrap_or(Ty::Dyn);
+                        self.lambdas.truncate(mark);
+                        self.zonk(&t)
+                    }
+                };
+                mismatched(&pat, &found, &sig.generics, bound, &mut loose);
+            }
+        }
+        (!loose.is_empty()).then_some(loose)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -389,6 +425,37 @@ fn shown(t: &Type, generics: &[&[String]], bound: &Bound, env: &TypeEnv) -> Stri
     match t {
         Type::Named(n) if n == "tuple" || n == "function" => n.clone(),
         t => display_ty(&instantiate(&lower(t), generics, bound, env)),
+    }
+}
+
+/// Junta a `loose` cada parâmetro de tipo de `pat` cujo tipo ligado não cobre o que está em `found`.
+fn mismatched(pat: &Ty, found: &Ty, generics: &[String], bound: &Bound, loose: &mut Bound) {
+    match (pat, found) {
+        (Ty::Named(n), f) if generics.contains(n) => {
+            if let Some(b) = bound.get(n).filter(|b| **b != Ty::Dyn && !crate::check::covers(b, f)) {
+                let t = crate::check::join(b, f);
+                loose.insert(n.clone(), t);
+            }
+        }
+        (Ty::List(p), Ty::List(f)) | (Ty::Set(p), Ty::Set(f)) => mismatched(p, f, generics, bound, loose),
+        (Ty::Optional(p), Ty::Optional(f)) => mismatched(p, f, generics, bound, loose),
+        (Ty::Optional(p), f) => mismatched(p, f, generics, bound, loose),
+        (Ty::Dict(_, p), Ty::Dict(_, f)) => mismatched(p, f, generics, bound, loose),
+        (Ty::Tuple(ps), Ty::Tuple(fs)) if ps.len() == fs.len() => {
+            ps.iter().zip(fs).for_each(|(p, f)| mismatched(p, f, generics, bound, loose));
+        }
+        (Ty::Func(_, p), Ty::Func(_, f)) => mismatched(p, f, generics, bound, loose),
+        // De um valor desconhecido não sai nenhum tipo certo.
+        (Ty::Dyn, _) => {}
+        (p, Ty::Dyn) => {
+            for n in generics {
+                let has = p.map_named(&|m| (m == n).then_some(Ty::Dyn)) != *p;
+                if has && bound.get(n).is_some_and(|b| *b != Ty::Dyn) {
+                    loose.insert(n.clone(), Ty::Dyn);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

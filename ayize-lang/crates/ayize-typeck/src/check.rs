@@ -456,6 +456,9 @@ impl TypeEnv {
         self.define_struct(name, info);
         Rc::make_mut(&mut self.open).insert(name.into());
     }
+    pub(crate) fn trusts_all(&self) -> bool {
+        self.trusting
+    }
     pub(crate) fn trust_all(&mut self) {
         self.trusting = true;
     }
@@ -673,6 +676,34 @@ pub(crate) fn solid(t: &Ty, env: &TypeEnv) -> bool {
         Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) | Ty::Result(..) => true,
         Ty::Named(n) => n == "bytes" || env.is_nominal(t) || env.is_native(n),
         _ => false,
+    }
+}
+
+/// `true` se tudo o que tem o tipo `now` é também do tipo `was`.
+pub(crate) fn covers(was: &Ty, now: &Ty) -> bool {
+    match (was, now) {
+        (Ty::Dyn | Ty::Var(_), _) => true,
+        (Ty::List(a), Ty::List(b)) | (Ty::Set(a), Ty::Set(b)) | (Ty::Chan(a), Ty::Chan(b)) => covers(a, b),
+        (Ty::Optional(a), Ty::Optional(b)) => covers(a, b),
+        (Ty::Optional(a), b) => covers(a, b),
+        (Ty::Dict(k, v), Ty::Dict(l, w)) | (Ty::Result(k, v), Ty::Result(l, w)) => covers(k, l) && covers(v, w),
+        (Ty::Tuple(a), Ty::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| covers(a, b)),
+        (Ty::Func(_, a), Ty::Func(_, b)) => covers(a, b),
+        (a, b) => a == b,
+    }
+}
+
+/// O tipo mais preciso que cobre os dois.
+pub(crate) fn join(a: &Ty, b: &Ty) -> Ty {
+    let j = |a: &Ty, b: &Ty| Box::new(join(a, b));
+    match (a, b) {
+        (a, b) if a == b => a.clone(),
+        (Ty::List(a), Ty::List(b)) => Ty::List(j(a, b)),
+        (Ty::Set(a), Ty::Set(b)) => Ty::Set(j(a, b)),
+        (Ty::Dict(k, v), Ty::Dict(l, w)) => Ty::Dict(j(k, l), j(v, w)),
+        (Ty::Result(k, v), Ty::Result(l, w)) => Ty::Result(j(k, l), j(v, w)),
+        (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => Ty::Tuple(a.iter().zip(b).map(|(a, b)| join(a, b)).collect()),
+        _ => Ty::Dyn,
     }
 }
 

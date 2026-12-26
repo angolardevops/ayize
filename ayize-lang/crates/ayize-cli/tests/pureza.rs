@@ -85,6 +85,29 @@ fn tipos_que_nao_se_conhecem() {
     recusa("guardada_arg", "struct P { g: fn(int) -> int }\n@pure\nfn f(p: P, xs: [int]) -> [int] => xs.map(p.g)", &["a function that was stored in a value"]);
 }
 
+/// Um valor de outro tipo que chega a uma variável ou a um acumulador não passa pelo tipo que lá estava.
+#[test]
+fn um_tipo_que_muda_nao_esconde_um_metodo() {
+    let p = "struct P { x: int }\nimpl P {\n    @pure\n    fn a(self) -> int => 1\n}\n@pure\n";
+    for (name, f) in [
+        ("se", "fn f(q: dyn, c: bool) -> int {\n    let mut x = P { x: 1 }\n    if c { x = q }\n    x.a()\n}"),
+        ("ciclo", "fn f(q: dyn) -> int {\n    let mut x = P { x: 1 }\n    let mut n = 0\n    while n < 5 {\n        n = n + x.a()\n        x = q\n    }\n    n\n}"),
+        ("soma", "fn f(q: [dyn]) -> [int] {\n    let mut xs = [P { x: 1 }]\n    xs += q\n    xs.map(fn(x) => x.a())\n}"),
+        ("reduce", "fn f(q: dyn) -> dyn => [1, 2].reduce(fn(acc, i) => if i == 1 { q } else { acc }, P { x: 1 }).a()"),
+        ("reduce_dentro", "fn f(q: dyn) -> dyn => [1, 2].reduce(fn(acc, i) => if acc.a() == i { q } else { acc }, P { x: 1 })"),
+        ("return", "fn f(q: dyn, c: bool) -> [int] {\n    let g = fn(x) {\n        if c { return q }\n        P { x: x }\n    }\n    let one = [1]\n    one.map(g).map(fn(x) => x.a())\n}"),
+        ("with", "fn f(q: dyn) -> [int] => [P { x: 1 }].with(0, q).map(fn(x) => x.a())"),
+        ("if_expr", "fn f(q: dyn, c: bool) -> int {\n    let x = if c { q } else { P { x: 1 } }\n    x.a()\n}"),
+    ] {
+        recusa(name, &format!("{p}{f}"), &["`.a()` on a value whose type is not known"]);
+    }
+    aceita(
+        "igual",
+        &format!("{p}fn f(ps: [P]) -> int {{\n    let mut best = P {{ x: 0 }}\n    for p in ps {{ if p.x > best.x {{ best = p }} }}\n    ps.reduce(fn(acc, p) => if p.x > acc.x {{ p }} else {{ acc }}, best).a() + best.a()\n}}\nfn main() {{ print(f([P {{ x: 3 }}])) }}\n"),
+        "2\n",
+    );
+}
+
 #[test]
 fn a_cadeia_de_chamadas() {
     let base = "fn arredonda(x: float) -> float { print(x) x }\nfn desconto(x: float) -> float => arredonda(x) * 0.9\n@pure\n";
