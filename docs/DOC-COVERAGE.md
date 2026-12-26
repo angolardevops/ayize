@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 345 | 297 | 155 | 154 |
+| Biblioteca padrão | 355 | 307 | 163 | 162 |
 | Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
 | Códigos de erro | 141 | 141 | 30 | 30 |
 
@@ -43,11 +43,11 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `gpt` | 3/7 | **sem exemplo executado:** `gpt.classifier`, `gpt.full`, `gpt.load`, `gpt.prompt` |
 | `hash` | 2/6 | **por documentar:** `hash.hmac_sha256`<br>**sem exemplo executado:** `hash.sha256`, `hash.sha512`, `hash.sha512_hex` |
 | `heap` | 2/2 |  |
-| `http` | 0/8 | **sem exemplo executado:** `http.delete`, `http.dispatch`, `http.get`, `http.post`, `http.put`, `http.request`, `http.serve`, `http.stream` |
+| `http` | 2/9 | **sem exemplo executado:** `http.delete`, `http.get`, `http.post`, `http.put`, `http.request`, `http.serve`, `http.stream` |
 | `image` | 0/2 | **sem exemplo executado:** `image.from_ppm`, `image.new` |
 | `io` | 4/7 | **sem exemplo executado:** `io.read_bytes`, `io.read_line`, `io.write_bytes` |
 | `iter` | 2/4 | **sem exemplo executado:** `iter.range`, `iter.repeat` |
-| `json` | 3/4 | **sem exemplo executado:** `json.jq` |
+| `json` | 3/5 | **sem exemplo executado:** `json.jq`, `json.parse_list` |
 | `kvcache` | 1/1 |  |
 | `linalg` | 7/11 | **por documentar:** `linalg.arange`, `linalg.full`, `linalg.num_threads`<br>**sem exemplo executado:** `linalg.vector` |
 | `llama` | 1/1 |  |
@@ -55,7 +55,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `math` | 16/37 | **sem exemplo executado:** `math.abs`, `math.acos`, `math.asin`, `math.atan`, `math.atan2`, `math.cbrt`, `math.ceil`, `math.cos`, `math.e`, `math.floor`, `math.inf`, `math.lcm`, `math.ln`, `math.log`, `math.log10`, `math.log2`, `math.max`, `math.min`, `math.sin`, `math.tan`, `math.tau` |
 | `metrics` | 4/6 | **sem exemplo executado:** `metrics.f1`, `metrics.perplexity` |
 | `net` | 2/3 | **sem exemplo executado:** `net.udp_bind` |
-| `nn` | 6/24 | **por documentar:** `nn.add_bias`, `nn.dpo_loss`, `nn.permute`, `nn.reshape`, `nn.seq_logprob`, `nn.transpose`<br>**sem exemplo executado:** `nn.adam`, `nn.add`, `nn.div`, `nn.gelu`, `nn.mul`, `nn.relu`, `nn.rms_norm`, `nn.rope`, `nn.silu`, `nn.softmax_rows`, `nn.sub`, `nn.sum` |
+| `nn` | 12/32 | **por documentar:** `nn.add_bias`, `nn.dpo_loss`, `nn.permute`, `nn.reshape`, `nn.seq_logprob`, `nn.transpose`<br>**sem exemplo executado:** `nn.attention_masked`, `nn.cat`, `nn.div`, `nn.gelu`, `nn.mul`, `nn.relu`, `nn.rms_norm`, `nn.rope`, `nn.scale`, `nn.silu`, `nn.slice`, `nn.softmax_rows`, `nn.sub`, `nn.sum` |
 | `objstore` | 0/5 | **sem exemplo executado:** `objstore.download`, `objstore.get`, `objstore.list`, `objstore.put`, `objstore.upload` |
 | `onnx` | 0/3 | **sem exemplo executado:** `onnx.info`, `onnx.load`, `onnx.run` |
 | `os` | 5/8 | **por documentar:** `os.vars`<br>**sem exemplo executado:** `os.set_env`, `os.signal` |
