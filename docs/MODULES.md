@@ -876,6 +876,9 @@ Mini-*DataFrame* colunar (`Frame`) + análise. `read_csv`/`from_csv` devolvem
 | `data.scan_parquet(path, columns:, where:, batch_rows:) -> Iter` · `data.scan_ipc(path, columns:, batch_rows:)` | o mesmo para Parquet e Arrow IPC (*feature* `parquet`); só lê as colunas pedidas. `where: {"col": [op, v]}` (ou `{"col": [[op, v], …]}`, `op` em `> >= < <= == !=`) salta, só no Parquet, os *row groups* cujo min/max mostra que nenhuma linha casa; não filtra linhas (isso é `df.filter`) |
 | `data.sink_csv(it, path) -> int` · `data.sink_parquet(it, path, row_group_rows:) -> int` | escreve um iterador (ou lista) de `Frame`s com as mesmas colunas à medida que chegam; devolve as linhas escritas. Um lote que diverge é `E0562` e o destino fica como estava |
 
+`print(df)` e `print(coluna)` mostram uma tabela, com tipos, dimensões e nulos (até 20 linhas; acima, as 5
+primeiras e as 5 últimas). Dentro de uma lista ou mapa um `Frame` é uma linha: `Frame[1000 × 4]`.
+
 **`Frame`** — `shape() -> [nrows, ncols]`, `nrows()`, `ncols()`,
 `columns() -> list[string]`, `schema() -> map`, `head(n?: int = 5)`,
 `select(cols) -> Result`, `col(name) -> Result<Column>`, `filter(mask) -> Result`,
@@ -972,7 +975,17 @@ Estas funções devolvem o valor, não um `Result`: `nn.adam([w], 0.1)?` dá E05
 errado é um erro de execução com o código indicado, que pára o programa (ou a tarefa, dentro de um
 `task.guard`).
 
-**`Var`** — `value() -> Tensor`, `grad() -> Tensor`, `zero_grad() -> nil`.
+| `nn.embedding(table: Var, ids: list[int]) -> Var` | `[len(ids), d]`; a linha `i` é `table[ids[i]]`, ids repetidos somam o gradiente; um id fora da tabela é E0562 |
+| `nn.layernorm(x: Var, gamma: Var, beta: Var, eps?: float = 1e-5) -> Var` | normaliza cada linha; `gamma`/`beta` com forma `[d]` ou `[1, d]` |
+| `nn.attention(q, k, v: Var, causal?: bool = true, scale?: float = 1/√d) -> Var` | `softmax(q kᵀ · scale) v`; com `causal`, a posição `i` só vê `j ≤ i` |
+| `nn.attention_masked(q, k, v, key_mask: list[bool], causal?: bool = true, scale?: float) -> Var` | as chaves com `false` não recebem atenção; uma linha sem chave visível é E0562 |
+| `nn.dropout(x: Var, p: float, rng: Rng, training?: bool = true) -> Var` | zera com probabilidade `p` e escala por `1/(1-p)`; a máscara sai do `random.Rng` dado (mesmo `seed`, mesma máscara); `p` fora de `[0, 1)` é E0562 |
+| `nn.cat(parts: list[Var], axis: int) -> Var` | concatena; por agora só `axis: 1` (colunas), outro eixo é E0562 |
+| `nn.slice(x: Var, start: int, end: int, axis?: int = 1) -> Var` | colunas (ou, com `axis: 0`, linhas) `start..end`; o gradiente volta só à fatia |
+| `nn.scale(x: Var, s: float) -> Var` | `x · s` |
+
+**`Var`** — `value() -> Tensor`, `grad() -> Tensor`, `zero_grad() -> nil`, `set_value(t: Tensor) -> nil`
+(mesma forma, senão E0562; apaga o gradiente), `numel() -> int`.
 **`Sgd` / `Adam`** — `step() -> nil` (uma actualização), `zero_grad() -> nil`.
 
 ### `gpt`

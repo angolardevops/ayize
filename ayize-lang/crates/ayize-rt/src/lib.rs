@@ -1024,6 +1024,12 @@ unsafe fn ay_str_as_str<'a>(s: *const AyStr) -> &'a str {
 /// # Safety
 /// Os payloads de heap (`Str`/`List`) têm de apontar para objectos válidos.
 unsafe fn ay_display(v: AyValue) -> String {
+    ay_display_at(v, false)
+}
+
+/// Como [`ay_display`]; `nested` diz se `v` está dentro de outro valor (um `Frame` é uma tabela no topo
+/// e uma linha numa lista).
+unsafe fn ay_display_at(v: AyValue, nested: bool) -> String {
     match v.tag {
         TAG_INT => v.as_int().to_string(),
         TAG_FLOAT => {
@@ -1044,7 +1050,7 @@ unsafe fn ay_display(v: AyValue) -> String {
             if (*l).header.kind == KIND_DYNLIST {
                 let n = ayize_rt_dyn_list_len(l);
                 let parts: Vec<String> =
-                    (0..n).map(|i| ay_display(ayize_rt_dyn_list_get(l, i))).collect();
+                    (0..n).map(|i| ay_display_at(ayize_rt_dyn_list_get(l, i), true)).collect();
                 format!("[{}]", parts.join(", "))
             } else {
                 // lista escalar embrulhada como dinâmica (raro nesta fatia): mostra os i64.
@@ -1057,7 +1063,7 @@ unsafe fn ay_display(v: AyValue) -> String {
         TAG_RESULT => {
             // `Ok(<display do interior>)` / `Err(<...>)`, idêntico a `value::display` do interp.
             let r = v.as_ptr() as *const AyResult;
-            let inner = ay_display((*r).payload);
+            let inner = ay_display_at((*r).payload, true);
             if (*r).is_ok != 0 {
                 format!("Ok({inner})")
             } else {
@@ -1071,7 +1077,7 @@ unsafe fn ay_display(v: AyValue) -> String {
             let parts: Vec<String> = (0..n)
                 .map(|i| {
                     let k = ay_str_as_str(map_key_at(m, i));
-                    let val = ay_display(map_val_at(m, i));
+                    let val = ay_display_at(map_val_at(m, i), true);
                     format!("{k}: {val}")
                 })
                 .collect();
@@ -1081,7 +1087,7 @@ unsafe fn ay_display(v: AyValue) -> String {
             // `set{e1, e2, ...}` por ordem de inserção, idêntico a `value::display`.
             let s = v.as_ptr() as *const AySet;
             let n = ayize_rt_set_len(s);
-            let parts: Vec<String> = (0..n).map(|i| ay_display(set_elem_at(s, i))).collect();
+            let parts: Vec<String> = (0..n).map(|i| ay_display_at(set_elem_at(s, i), true)).collect();
             format!("set{{{}}}", parts.join(", "))
         }
         TAG_ENUM => {
@@ -1096,7 +1102,7 @@ unsafe fn ay_display(v: AyValue) -> String {
                 name
             } else {
                 let parts: Vec<String> =
-                    (0..n).map(|i| ay_display(enum_field_at(e, i))).collect();
+                    (0..n).map(|i| ay_display_at(enum_field_at(e, i), true)).collect();
                 format!("{name}({})", parts.join(", "))
             }
         }
@@ -1110,7 +1116,7 @@ unsafe fn ay_display(v: AyValue) -> String {
             let type_name = struct_type_name((*s).type_id);
             // pares (nome-do-campo, valor) na ordem de declaração; depois ordena por nome.
             let mut parts: Vec<(String, String)> = (0..n)
-                .map(|i| (struct_field_name((*s).type_id, i), ay_display(struct_field_at(s, i))))
+                .map(|i| (struct_field_name((*s).type_id, i), ay_display_at(struct_field_at(s, i), true)))
                 .collect();
             parts.sort_by(|a, b| a.0.cmp(&b.0));
             let body: Vec<String> = parts.iter().map(|(k, val)| format!("{k}: {val}")).collect();
@@ -1120,7 +1126,7 @@ unsafe fn ay_display(v: AyValue) -> String {
             // `(e1, e2, ...)` — IDÊNTICO ao `value::display` do interpretador para um `Tuple`.
             let t = v.as_ptr() as *const AyTuple;
             let n = tuple_nelems(t);
-            let parts: Vec<String> = (0..n).map(|i| ay_display(tuple_elem_at(t, i))).collect();
+            let parts: Vec<String> = (0..n).map(|i| ay_display_at(tuple_elem_at(t, i), true)).collect();
             format!("({})", parts.join(", "))
         }
         // `<fn>` — IDÊNTICO ao `value::display` do interpretador para uma `Closure` (o `print`
@@ -1138,8 +1144,8 @@ unsafe fn ay_display(v: AyValue) -> String {
                 "<object>".to_string()
             } else {
                 // SAFETY: `f` foi registado por `ayize_rt_set_object_display` com a assinatura certa.
-                let cb: unsafe extern "C" fn(AyValue) -> *mut AyStr = std::mem::transmute(f);
-                let s = cb(v);
+                let cb: unsafe extern "C" fn(AyValue, bool) -> *mut AyStr = std::mem::transmute(f);
+                let s = cb(v, nested);
                 if s.is_null() {
                     "<object>".to_string()
                 } else {
@@ -1162,13 +1168,14 @@ static OBJECT_DISPLAY: std::sync::atomic::AtomicPtr<()> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// Regista o callback de `Display` de Objects (chamado pela ponte no arranque do `main`). `f` recebe
-/// um `AyValue::Object` e devolve uma `AyStr` (+1) com o `value::display` do objecto.
+/// um `AyValue::Object` e se ele está dentro de outro valor, e devolve uma `AyStr` (+1) com o
+/// `value::display` (ou `display_nested`) do objecto.
 ///
 /// # Safety
-/// `f` tem de ter a assinatura `unsafe extern "C" fn(AyValue) -> *mut AyStr` e devolver uma `AyStr` válida
+/// `f` tem de ter a assinatura `unsafe extern "C" fn(AyValue, bool) -> *mut AyStr` e devolver uma `AyStr` válida
 /// (+1) ou NULL.
 #[no_mangle]
-pub unsafe extern "C" fn ayize_rt_set_object_display(f: unsafe extern "C" fn(AyValue) -> *mut AyStr) {
+pub unsafe extern "C" fn ayize_rt_set_object_display(f: unsafe extern "C" fn(AyValue, bool) -> *mut AyStr) {
     OBJECT_DISPLAY.store(f as *mut (), Ordering::Relaxed);
 }
 

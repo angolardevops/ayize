@@ -1,0 +1,4 @@
+parâmetros: 1232
+gradcheck: true
+a perda desce: true
+dropout reprodutível: true
