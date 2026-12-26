@@ -117,7 +117,7 @@ fn needs_proof(enums: &[MirEnum], t: &Type) -> bool {
 }
 
 /// O tipo que a expressão tem em qualquer execução, quando a fonte o diz: a variante de um enum, um
-/// lambda, a chamada a uma função com o retorno anotado, ou um nome que guarda um destes.
+/// lambda, uma função com nome, a chamada a uma função com o retorno anotado, ou um nome que guarda um destes.
 fn declared(ctx: &Ctx, e: &Expr) -> Option<Type> {
     let variant = |n: &str| {
         let &(type_id, _, _) = ctx.variant_idx.get(n)?;
@@ -126,7 +126,11 @@ fn declared(ctx: &Ctx, e: &Expr) -> Option<Type> {
     match e {
         Expr::Ident(n, _) => match ctx.lookup(n) {
             Some((l, _)) => ctx.local_decl.get(&l.0).cloned(),
-            None => variant(n),
+            // Uma função com nome, usada como valor, vale o mesmo que a lambda que a chama.
+            None => variant(n).or_else(|| {
+                let &idx = ctx.prog.func_idx.get(n.as_str())?;
+                Some(Type::Func(vec![Type::Dyn; ctx.sigs.get(idx as usize)?.0.len()], None))
+            }),
         },
         Expr::Lambda { params, .. } => Some(Type::Func(vec![Type::Dyn; params.len()], None)),
         Expr::Call { callee, .. } => match &**callee {
@@ -1075,6 +1079,8 @@ struct Ctx<'a> {
     field_mutated: std::collections::HashSet<String>,
     /// O span (bytes) do statement a baixar: a chave da side-table de tipos.
     span: (usize, usize),
+    /// O span do primeiro statement (o mais interior) em que `poisoned` passou a `true`.
+    first_poison: Option<(usize, usize)>,
     /// O tipo que cada `return` de um lambda anotado tem de devolver.
     ret_check: Option<Ty>,
     /// O tipo de retorno que cada `return` desta função tem de provar (ver `needs_proof`).
@@ -1312,6 +1318,7 @@ fn lower_function(
         ret_want: lifted.borrow().rets.get(name).cloned(),
         local_decl: HashMap::new(),
         elem_decl: None,
+        first_poison: None,
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1351,6 +1358,7 @@ fn lower_function(
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
         mf.ret = Ty::Unsupported;
+        mf.unsupported_at = Some(ctx.first_poison.unwrap_or((0, 0)));
     }
     mf
 }
@@ -1367,7 +1375,14 @@ fn lower_block(ctx: &mut Ctx, block: &Block) -> bool {
             break;
         }
         ctx.span = (sp.span.start, sp.span.end);
-        if lower_stmt(ctx, &sp.node) {
+        let was_poisoned = ctx.poisoned;
+        let ends = lower_stmt(ctx, &sp.node);
+        // o primeiro statement que envenena; os aninhados (corpo de `if`/`for`) registam-se
+        // antes do statement que os contém, por isso fica o mais interior.
+        if ctx.poisoned && !was_poisoned && ctx.first_poison.is_none() {
+            ctx.first_poison = Some((sp.span.start, sp.span.end));
+        }
+        if ends {
             terminated = true;
             break;
         }
@@ -2771,6 +2786,25 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             }
             // Uma variante NULÁRIA de enum (`Empty`) resolve directamente para o valor de enum
             // (como o interpretador, que define `Empty` no env como `Value::Enum{payload: []}`).
+            // Uma função de TOPO usada como valor (`http.serve(addr, h)`, `xs.map(dobro)`) é a
+            // lambda que lhe reencaminha os argumentos, `fn(a0, …) { return h(a0, …) }` — o
+            // caminho das closures já compila. Antes caía fora do subset, e um `http.serve` com
+            // um handler com nome não tinha build nativo (AEP-0044, B5).
+            None if ctx.prog.func_idx.contains_key(name.as_str()) => {
+                let idx = ctx.prog.func_idx[name.as_str()] as usize;
+                let arity = ctx.sigs.get(idx).map(|(p, _)| p.len()).unwrap_or(0);
+                let params: Vec<ayize_parser::name::Name> =
+                    (0..arity).map(|i| ayize_parser::name::Name::new(&format!("__fnref{i}"))).collect();
+                let call = Expr::Call {
+                    callee: Box::new(Expr::Ident(*name, 0..0)),
+                    args: params
+                        .iter()
+                        .map(|p| ayize_parser::ast::CallArg::Positional(Expr::Ident(*p, 0..0)))
+                        .collect(),
+                };
+                let body = Block::new(vec![ayize_parser::ast::Spanned::no_span(0, Stmt::Return(Some(call)))], 0);
+                lower_lambda(ctx, &texts(&params), None, &body)
+            }
             None => match ctx.variant_idx.get(name.as_str()).copied() {
                 Some((type_id, variant_id, 0)) => {
                     lower_enum_ctor(ctx, type_id, variant_id, 0, &[])
@@ -3878,6 +3912,11 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         //   `unwrap_or(r, d)`    → diamante is_ok ? payload : d.
         match n.as_str() {
             "Ok" | "Err" if args.len() == 1 => return lower_result_ctor(ctx, n == "Ok", &args[0]),
+            // `Ok()`, o valor de um `Result<(), E>`, é `Ok(nil)`.
+            "Ok" if args.is_empty() => {
+                let nil = ctx.b.emit(MInst::BoxNil, Ty::Dynamic);
+                return ctx.b.emit(MInst::ResultOk { value: nil }, Ty::Dynamic);
+            }
             "is_ok" | "is_err" if args.len() == 1 => {
                 return lower_result_is_ok(ctx, &args[0], n == "is_err");
             }
@@ -4738,6 +4777,7 @@ fn lower_lifted_lambda(
         ret_want: None,
         local_decl: HashMap::new(),
         elem_decl: None,
+        first_poison: None,
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.
@@ -4769,6 +4809,7 @@ fn lower_lifted_lambda(
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
         mf.ret = Ty::Unsupported;
+        mf.unsupported_at = Some(ctx.first_poison.unwrap_or((0, 0)));
     }
     mf
 }

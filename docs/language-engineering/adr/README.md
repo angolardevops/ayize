@@ -7,7 +7,7 @@ runtime, compilador, toolchain e especificação. Resultam da
 
 LE-022 a LE-024 vêm do [plano de paridade de escala](../AYIZE_SCALE_PARITY_PLAN.md) e estão em `Proposto`.
 
-**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 e LE-011 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006, LE-007, LE-016 (com ajuste). Os restantes estão em `Proposto`. O LE-021 e parte do LE-016 já estão implementados. A decisão cabe ao Steering Committee,
+**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-014, LE-015, LE-018, LE-021; LE-020 e LE-011 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006, LE-007, LE-016 (com ajuste). Os restantes estão em `Proposto`. O LE-021 e parte do LE-016 já estão implementados. A decisão cabe ao Steering Committee,
 pelo mesmo processo dos [ADRs do projecto](../../adr/README.md): `Proposto` → `Aceite` →
 (`Substituído` | `Rejeitado`). Mudanças de superfície exigem AEPs *Standards Track*.
 
@@ -44,7 +44,7 @@ específico até o Steering Committee decidir.
 | [LE-011](LE-011-gestor-de-pacotes.md) | Gestor de pacotes **(Aceite com ajuste)** | Git descentralizado + MVS + hash de conteúdo; workspaces reais ou erro | P0 (workspaces) / P2 | — |
 | [LE-012](LE-012-interoperabilidade-e-abi.md) | Interoperabilidade e ABI | FFI restrito sobre a C ABI como capacidade explícita; DEFER | P2 | LE-006, LE-013 |
 | [LE-013](LE-013-seguranca.md) | Segurança **(Aceite)** | Garantias por camada; testes negativos; cargo-fuzz; `forbid(unsafe_code)` no front-end | P1 | — |
-| [LE-014](LE-014-portabilidade.md) | Portabilidade | Tier 1 linux-x86_64 + macos-arm64 com CI; `--target` só testado | P1 | LE-007, LE-010 |
+| [LE-014](LE-014-portabilidade.md) | Portabilidade **(Aceite)** | Tier 1 linux-x64 + linux-arm64 (musl) + macos-arm64; um alvo só se anuncia se a CI o executar | P1 | LE-007, LE-010 |
 | [LE-015](LE-015-compatibilidade-retroactiva.md) | Compatibilidade retroactiva **(Aceite)** | Política v0.x escrita; `edition` efectiva; promessa estilo Go 1 na 1.0 | P1 | LE-018 |
 | [LE-016](LE-016-engenharia-de-desempenho.md) | Engenharia de desempenho **(Aceite, condicionado, com ajuste)** | Perfilar; slots resolvidos; protótipo bytecode vs closures; alvo = paridade com CPython | P2 | — |
 | [LE-017](LE-017-developer-experience.md) | Developer Experience | LSP (hover, goto-def, rename); `test` sem `main`; `doctor`/`remove`/`clean`; sem duplicados | P1 / P2 | LE-007 |

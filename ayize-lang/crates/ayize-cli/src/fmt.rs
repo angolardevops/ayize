@@ -1536,7 +1536,7 @@ mod tests {
             // Ao lado dos `//`, pela ordem em que foram escritos; uma linha vazia não ganha espaços.
             ("// n\n/// a\n///\n/// b\n// m\nfn f() {\n}\n", "// n\n/// a\n///\n/// b\n// m\nfn f() {\n}\n"),
             // Depois das anotações: antes delas a linguagem não o aceita.
-            ("// n\n@x\n/// a\nstruct P { x: int }\n", "// n\n@x\n/// a\nstruct P {\n    x: int\n}\n"),
+            ("// n\n@model\n/// a\nstruct P { x: int }\n", "// n\n@model\n/// a\nstruct P {\n    x: int\n}\n"),
         ]);
         // E continua a recusar um `///` onde a linguagem o recusa.
         assert!(format_program("let xs = [\n/// a\n1]\n").is_err());

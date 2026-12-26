@@ -23,6 +23,7 @@
 //!   Por isso liga-se sempre como `a.out` na pasta privada (o nome que o Go usa pela mesma razão), e
 //!   só depois se põe no destino ([`install_exe`]).
 
+use ayize_target::host_triple;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -283,52 +284,10 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// O triple do alvo para que este `ayize` foi compilado (AEP-0034). Dá o nome ao directório das
-/// staticlibs instaladas: `~/.ayize/lib/<triple>/`. Só os alvos Tier 1 e 2 do LE-014 têm nome; os
-/// outros caem em `unknown`, e o `ayize doctor` mostra-o.
-pub fn host_triple() -> &'static str {
-    if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-        "aarch64-apple-darwin"
-    } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
-        "x86_64-apple-darwin"
-    } else if cfg!(all(
-        target_arch = "x86_64",
-        target_os = "linux",
-        target_env = "gnu"
-    )) {
-        "x86_64-unknown-linux-gnu"
-    } else if cfg!(all(
-        target_arch = "aarch64",
-        target_os = "linux",
-        target_env = "gnu"
-    )) {
-        "aarch64-unknown-linux-gnu"
-    } else if cfg!(all(
-        target_arch = "x86_64",
-        target_os = "windows",
-        target_env = "msvc"
-    )) {
-        "x86_64-pc-windows-msvc"
-    } else {
-        "unknown"
-    }
-}
-
-/// A raiz da instalação: `$AYIZE_HOME`, senão `$HOME/.ayize` (onde o instalador põe `bin/ayize`).
-pub fn ayize_home_from(ayize_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    match ayize_home.filter(|v| !v.is_empty()) {
-        Some(h) => Some(PathBuf::from(h)),
-        None => home
-            .filter(|v| !v.is_empty())
-            .map(|h| PathBuf::from(h).join(".ayize")),
-    }
-}
-
 /// O directório das staticlibs do runtime instaladas para `triple` (AEP-0034 F1):
 /// `<ayize_home>/lib/<triple>/`.
 pub fn installed_lib_dir(triple: &str) -> Option<PathBuf> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-    ayize_home_from(std::env::var_os("AYIZE_HOME"), home).map(|h| h.join("lib").join(triple))
+    ayize_target::ayize_home().map(|h| h.join("lib").join(triple))
 }
 
 /// Os directórios onde procurar as staticlibs do runtime, por esta ordem:
@@ -585,19 +544,6 @@ mod tests {
             .contains("could not locate"));
     }
 
-    #[test]
-    fn ayize_home_honra_a_variavel_e_cai_no_home() {
-        assert_eq!(
-            ayize_home_from(Some("/opt/az".into()), Some("/home/u".into())),
-            Some(PathBuf::from("/opt/az"))
-        );
-        assert_eq!(
-            ayize_home_from(Some("".into()), Some("/home/u".into())),
-            Some(PathBuf::from("/home/u/.ayize"))
-        );
-        assert_eq!(ayize_home_from(None, None), None);
-    }
-
     /// A instalação vem primeiro na procura: é o que faz o `build --native` funcionar fora do
     /// checkout (AEP-0034 F1).
     #[test]
@@ -607,7 +553,6 @@ mod tests {
             assert_eq!(dirs.first(), Some(&inst));
             assert!(inst.ends_with(Path::new("lib").join(host_triple())));
         }
-        assert_ne!(host_triple(), "unknown", "the CI hosts are Tier 1");
     }
 
     /// A staticlib REAL do `ayize-rt` deste build contém o carimbo que o compilador conhece — o

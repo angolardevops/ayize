@@ -1,0 +1,96 @@
+# Publica os runtimes do `ayize toolchain add` numa release já criada (AEP-0034, Fase 1).
+#
+# ANTES de guardar a chave, o mantenedor cria o ambiente `release` (Settings → Environments) com um revisor
+# obrigatório e só para tags `v*`. Se não existir, o GitHub cria-o sem protecção nenhuma na primeira corrida.
+#
+# Só o job `sign` vê a chave privada, nesse ambiente (segredo AYIZE_TOOLCHAIN_KEY, um PEM
+# Ed25519 criado com tools/release/new-signing-key.sh). A pública está em crates/ayize-cli/toolchain-keys.txt.
+name: release-runtimes
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Tag da release (vX.Y.Z)", required: true, type: string }
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: ayize-lang
+
+jobs:
+  build:
+    name: build ${{ matrix.triple }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - { triple: x86_64-unknown-linux-musl, runner: ubuntu-24.04 }
+          - { triple: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+          - { triple: aarch64-apple-darwin, runner: macos-15 }
+          - { triple: x86_64-apple-darwin, runner: macos-15-intel }
+          - { triple: x86_64-pc-windows-msvc, runner: windows-2022 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install musl-gcc (ring compiles C)
+        if: endsWith(matrix.triple, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add ${{ matrix.triple }}
+      # Sem cache: o que se publica compila-se do zero.
+      - run: tools/release/build-runtime.sh ${{ matrix.triple }} dist/${{ matrix.triple }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.triple }}
+          path: ayize-lang/dist/${{ matrix.triple }}
+          retention-days: 3
+
+  sign:
+    name: sign and publish
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-*
+          merge-multiple: true
+          path: ayize-lang/dist
+      - name: Sign
+        env:
+          AYIZE_TOOLCHAIN_KEY: ${{ secrets.AYIZE_TOOLCHAIN_KEY }}
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/ayize-cli/Cargo.toml | head -1)
+          [ "$TAG" = "v$VERSION" ] || { echo "the tag is $TAG and the code is $VERSION" >&2; exit 1; }
+          [ -n "$AYIZE_TOOLCHAIN_KEY" ] || { echo "the AYIZE_TOOLCHAIN_KEY secret is not set" >&2; exit 1; }
+          (umask 077 && printf '%s\n' "$AYIZE_TOOLCHAIN_KEY" > "$RUNNER_TEMP/key.pem")
+          for f in dist/*-*; do
+            python3 tools/release/pack-runtime.py "$VERSION" "$(basename "$f")" "$f" "$RUNNER_TEMP/key.pem" dist/package
+          done
+          rm "$RUNNER_TEMP/key.pem"
+      # O próprio ayize desta release tem de aceitar cada pacote: apanha uma chave que não é a do repositório.
+      - name: The released ayize accepts them
+        run: |
+          chmod +x dist/x86_64-unknown-linux-musl
+          for f in dist/package/*.aytc; do dist/x86_64-unknown-linux-musl toolchain add --file "$f"; done
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist/package && sha256sum *.aytc > SHA256SUMS-runtimes)
+          gh release upload "$TAG" dist/package/* --clobber --repo "$GITHUB_REPOSITORY"

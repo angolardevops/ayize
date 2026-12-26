@@ -29,7 +29,7 @@ A sintaxe e a saída de cada comando estão em [`CLI.md`](CLI.md); aqui está o
 ```
 ola/
 ├── Ayize.toml         # manifesto: [package] + [dependencies]
-├── .gitignore         # ignora /ayize_modules/
+├── .gitignore         # ignora /build/ e /ayize_modules/
 └── src/
     └── main.az        # entrypoint (fn main)
 ```
@@ -43,7 +43,7 @@ version = "0.1.0"
 edition = "2026"
 entry = "src/main.az"
 
-# Dependências locais: adiciona com `ayize add <nome> --path <dir>`.
+# Dependências: `ayize add <nome> --git <url>` ou `ayize add <nome> --path <dir>`.
 [dependencies]
 ```
 
@@ -58,12 +58,24 @@ entry = "src/main.az"
 | `[package] name` | nome do pacote (e do binário produzido por `build`/`install`) |
 | `[package] version` | versão **semver** (`vX.Y.Z` é a tag que `publish` cria) |
 | `[package] edition` | edição da linguagem (`"2026"`, a única hoje). Sem campo: a mais antiga suportada. Uma edição desconhecida é erro ([AEP-0038](aep/AEP-0038.md)) |
+| `[package] ayize` | a versão mínima da toolchain (`"0.55.0"`, sem operadores). Vale também nas dependências: com um `ayize` mais antigo, os comandos recusam e dizem quem a pede |
 | `[package] entry` | *entrypoint* do binário (default `src/main.az`) |
 | `[package] lib` | ficheiro da API pública, se for biblioteca (`src/<nome>.az`) |
 | `[dependencies]` | uma linha por dependência (ver formas abaixo) |
 | `[ffi] allow` | as bibliotecas C que o programa pode carregar com `ffi.open`, por nome (`"z"`) ou caminho (`"./native/libgeo.so"`). Só conta no projecto que se corre: numa dependência é ignorado ([AEP-0037](aep/AEP-0037.md)) |
 | `[ffi] needs` | as bibliotecas C que este pacote precisa. É um pedido: o `ayize add` e o `ayize update` mostram-no a quem o usa, e não autoriza nada |
+| `[tool.<nome>]` | livre, para ferramentas externas: o `ayize` não a lê |
 | `[workspace]` | **ainda não implementado** — a secção dá o aviso [`W0023`](ERRORS.md) e não faz nada; passa a erro na release seguinte |
+
+Uma chave que não está nesta tabela (nem é `license`, `description` ou `authors`, os metadados de `[package]`)
+é erro no teu projecto, com a chave parecida. No manifesto de uma dependência é ignorada, para que um pacote
+mais novo continue a servir ([AEP-0068](aep/AEP-0068.md)).
+
+```console
+$ ayize run
+ayize: invalid Ayize.toml: unknown key `dependecies`
+  hint: did you mean `dependencies`?
+```
 
 As três formas de uma dependência em `[dependencies]`:
 
@@ -171,6 +183,17 @@ sem `git`, sem rede e sem a cache. Uma cópia editada é recusada como a cache.
   tenha o `modules.txt` (não foi ele que o criou).
 - Para mudar de versão: `ayize update` (precisa de `git`, ignora o `vendor/`) e
   depois `ayize vendor` outra vez.
+
+### 3.2 `--offline` e `--locked` — exigir em vez de esperar
+
+Com o lock em dia e os commits em `vendor/` ou na cache, o ayize já não usa a rede nem muda o lock. Estas
+flags tornam isso uma garantia: se não puder ser assim, o comando falha em vez de o fazer na mesma.
+
+- `--offline`: falha se faltar um commit, sem tentar nenhuma ligação.
+- `--locked`: falha se o `Ayize.lock` não existir ou não corresponder ao `Ayize.toml`, e mostra o que mudaria.
+
+Numa CI, `ayize test --locked` apanha um `Ayize.toml` editado sem o lock correspondente. Os comandos que as
+aceitam e as mensagens estão no [`CLI.md`](CLI.md#--offline-e---locked).
 
 ## 4. Exemplo completo — executado de ponta a ponta
 
@@ -319,6 +342,10 @@ $ ayize update
 greet  v0.1.0 → v0.1.2  (v0.2.0 exists, not compatible)
 ```
 
+### 4.7 Retirar
+
+`ayize remove greet` tira a dependência do `Ayize.toml` e do lock, e avisa se algum ficheiro ainda a importa.
+
 ## 5. Dependências locais (`--path`)
 
 Para desenvolver lado-a-lado, usa um caminho local — instalado como *symlink*
@@ -355,9 +382,12 @@ dois caminhos (diamante) é permitido.
 | `ayize add <nome> --path <dir>` | dependência local (symlink) |
 | `ayize add <nome> --git <url> [--tag vX.Y.Z\|--rev <sha>]` | dependência git; sem versão, escreve a estável mais alta |
 | `ayize add <nome> <url>@<tag>` | dependência git (forma curta) |
+| `ayize remove <nome>` | tira a dependência do manifesto e do lock |
 | `ayize update` | sobe os mínimos do `Ayize.toml` para as versões compatíveis mais altas; actualiza o lock |
 | `ayize vendor` | copia as deps git para `vendor/` (verificadas); depois resolve sem `git` |
 | `ayize tree` | imprime o grafo de dependências resolvidas |
+| `… --offline` | não usa a rede; falha se faltar um commit (§3.2) |
+| `… --locked` | não muda o `Ayize.lock`; falha se estiver desactualizado (§3.2) |
 | `ayize run` | corre o `entry` do `Ayize.toml` (resolve deps via lock+cache) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |
 | `ayize install [path]` | constrói e instala em `~/.ayize/bin/<nome>` |

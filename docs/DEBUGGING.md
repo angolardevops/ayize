@@ -54,7 +54,8 @@ Lê-se assim: `main` (linha 9) chamou `outer` (linha 5), que chamou `inner`
 
 Muitos erros são **estáticos** (`E03xx`/`E04xx`/`E05xx` de análise): `ayize check`
 apanha-os sem correr o programa — nomes fora de scope, tipos incompatíveis,
-caminhos sem `return`, `break` fora de ciclo. Corre-o cedo e em CI.
+caminhos sem `return`, `break` fora de ciclo, `import` de um módulo que não existe.
+Num projecto, sem argumentos, vê todos os ficheiros. Corre-o cedo e em CI.
 
 Como em Go, **variáveis locais não usadas (`E0431`) e imports não usados
 (`E0432`) são erros** que tanto o `ayize check` como o `ayize run` recusam —
@@ -72,7 +73,7 @@ $ ayize check undef.az
 [E0425] error: name `y` is not in scope
 ```
 
-O `ayize lint` vai mais longe (imports/variáveis não usados, código morto). Ver o
+O `ayize lint` faz a mesma análise, com um diagnóstico por linha (`ficheiro:linha: …`). Ver o
 [README](../README.md#a-toolchain) para a lista de comandos.
 
 ### Lints estilo `go vet`
@@ -84,12 +85,12 @@ O `ayize lint` (e o `ayize check`) inclui ainda um conjunto de *lints* estilo
 - `W0002` — código inalcançável (após `return`, `break` ou `continue`);
 - `W0004` — variável que faz *shadow* de uma ligação anterior;
 - `W0005` — auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`);
-- `W0006` — comparação de um valor consigo próprio (`x == x`, sempre constante);
+- `W0006` — comparação de um valor consigo próprio (`x == x`, que só muda de resultado com NaN);
 - `W0007` — braço de `match` inalcançável (após um curinga ou literal duplicado);
 - `W0008` — resultado `Result` ignorado (analogia ao errcheck do Go): trata-o,
   liga-o, usa `?`, ou descarta com `_ = f()`;
 - `W0009` — variável `let mut` nunca re-atribuída (mutar contentores não exige `mut`);
-- `W0010` — divisão/módulo por zero literal (`a / 0`, `a % 0`);
+- `W0010` — divisão/módulo por zero literal (`a / 0`, `a % 0`; a divisão de decimais dá `inf` e não dispara);
 - `W0011` — condição constante (`if true`/`if false`, `while false`);
 - `W0012` — comparação com um literal booleano (`x == true` → `x`);
 - `W0013` — alias de import redundante (`import x as x`);
@@ -99,8 +100,8 @@ O `ayize lint` (e o `ayize check`) inclui ainda um conjunto de *lints* estilo
 
 ```console
 $ ayize lint app.az
-[W0006] warning: comparison `x == x` is always true
-[W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
+app.az: [W0006] warning: comparison `x == x` is true unless NaN is involved (to test for NaN use `math.is_nan`)
+app.az: [W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
 ```
 
 Ver [ERRORS.md](ERRORS.md#lints-estilo-go-vet) para a causa, remediação e um

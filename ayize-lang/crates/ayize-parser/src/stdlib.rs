@@ -272,6 +272,15 @@ impl Parser {
 mod tests {
     use super::*;
 
+    /// Um tipo que uma assinatura devolve tem de se poder escrever numa anotação (E0617).
+    #[test]
+    fn os_tipos_das_assinaturas_podem_escrever_se() {
+        use crate::builtin_types::{PRIMITIVES, STDLIB_OBJECTS, STDLIB_STRUCTS};
+        let known = [PRIMITIVES, STDLIB_OBJECTS, STDLIB_STRUCTS, &["list", "set", "chan"]].concat();
+        let missing: Vec<_> = stdlib().types.keys().filter(|t| !known.contains(&t.as_str())).collect();
+        assert!(missing.is_empty(), "faltam em builtin_types.rs: {missing:?}");
+    }
+
     #[test]
     fn as_declaracoes_leem_se_todas() {
         let (lib, errors) = read(FILES);

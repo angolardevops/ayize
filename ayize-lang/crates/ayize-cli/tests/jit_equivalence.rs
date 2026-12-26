@@ -304,6 +304,8 @@ const CORPUS: &[Case] = &[
     // text: levenshtein (str, str) → int.
     c("import text\nfn main() { print(text.levenshtein(\"kitten\", \"sitting\")) }\n"),
     // ── AEP-0022 Fase 2: handles OPACOS (Object) cruzam a fronteira → ML/dados/regex/random compilam ──
+    // data: um Frame é uma tabela no topo e uma linha dentro de uma lista, também no nativo.
+    c("import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\"], \"v\": [1, 20]})  print(df)  print([df, df])  print(df.col(\"v\")) }\n"),
     // complex: construtor → Object (Complex); `.abs()` devolve Float (→ 5.0). COMPILA agora.
     c("import complex\nfn main() { let z = complex.new(3.0, 4.0)  print(z.abs()) }\n"),
     // complex: ENCADEAMENTO de métodos que devolvem Objects (`conj`/`scale` → Complex) + leitura.

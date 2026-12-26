@@ -17,6 +17,20 @@
     set(k, v) { try { localStorage.setItem(k, v); } catch { /* sem armazenamento */ } },
   };
 
+  // ── Idioma: o texto que este ficheiro escreve; o resto vem traduzido do servidor ──
+  const TEXT = { en: {
+    "Copiar": "Copy", "Copiado": "Copied", "Não foi possível copiar": "Could not copy",
+    "o que a Ayize responde": "what Ayize answers", "saída": "output", "texto": "text",
+    "Ligação para esta secção": "Link to this section", "Nesta página": "On this page",
+    "Página anterior e seguinte": "Previous and next page", "Anterior": "Previous", "Seguinte": "Next",
+    "Lição feita": "Lesson done", "Marcar como feita": "Mark as done",
+    "Procura uma função, uma mensagem de erro ou um conceito. Exemplos: http.serve, E0547, canal. Entre aspas, a frase exacta.":
+      "Search for a function, an error message or a concept. Examples: http.serve, E0547, channel. Use quotes for an exact phrase.",
+    "Nada encontrado para “%”.": "Nothing found for “%”.",
+    "Sem resultados para “%”. A mostrar: ": "No results for “%”. Showing: ",
+  } }[root.lang] || {};
+  const tr = (s, v) => (TEXT[s] || s).replace("%", () => v);
+
   // ── Realce de sintaxe ─────────────────────────────────────────────────────
   const COM = ["com", /\/\/[^\n]*/y];
   const STR = ["str", /"(?:[^"\\]|\\.)*"/y];
@@ -77,15 +91,24 @@
   }
 
   function copyBtn(text) {
-    const b = el("button", "copy", "Copiar");
+    const b = el("button", "copy", tr("Copiar"));
     b.type = "button";
     b.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(text); b.textContent = "Copiado"; }
-      catch { b.textContent = "Não foi possível copiar"; }
-      setTimeout(() => { b.textContent = "Copiar"; }, 1600);
+      try { await navigator.clipboard.writeText(text); b.textContent = tr("Copiado"); }
+      catch { b.textContent = tr("Não foi possível copiar"); }
+      setTimeout(() => { b.textContent = tr("Copiar"); }, 1600);
     });
     return b;
   }
+
+  // Antes de o realce mexer no HTML: é este texto que a pesquisa lê. As linhas das tabelas ganham
+  // uma âncora com a mesma conta de search.js, para um resultado poder apontar a uma função.
+  const source = $$(".page").map(p => {
+    const a = $$(".side a").find(a => a.hash === "#" + p.id);
+    const page = { id: p.id, name: a ? a.textContent : $("h1", p).textContent.trim(), html: p.innerHTML };
+    $$("tr", p).filter(r => $("td", r)).forEach((r, n) => { if (!r.id) r.id = `${p.id}-r${n}`; });
+    return page;
+  });
 
   $$("pre > code").forEach(code => {
     const pre = code.parentElement;
@@ -97,14 +120,14 @@
     // Saída do exemplo anterior: cola-se a ele, sem botão de copiar.
     if (pre.classList.contains("out")) {
       const out = el("div", "code res" + (pre.classList.contains("bad") ? " bad" : ""));
-      const title = pre.classList.contains("bad") ? "o que a Ayize responde" : "saída";
+      const title = pre.classList.contains("bad") ? tr("o que a Ayize responde") : tr("saída");
       pre.replaceWith(out);
       out.append(el("div", "code-h", title), pre);
       return;
     }
     const box = el("div", "code" + (lang === "shell" ? " term" : ""));
     const head = el("div", "code-h");
-    head.append(el("span", "", pre.dataset.file || { shell: "terminal", az: "ayize", rs: "rust", text: "texto" }[lang] || lang));
+    head.append(el("span", "", pre.dataset.file || { shell: "terminal", az: "ayize", rs: "rust", text: tr("texto") }[lang] || lang));
     if (pre.dataset.nota) head.append(el("em", "", pre.dataset.nota));
     head.append(copyBtn(text));
     pre.replaceWith(box);
@@ -129,7 +152,7 @@
   $$(".page :is(h2, h3)[id]").forEach(h => {
     const a = el("a", "hash", "#");
     a.href = "#" + h.id;
-    a.setAttribute("aria-label", "Ligação para esta secção");
+    a.setAttribute("aria-label", tr("Ligação para esta secção"));
     h.append(a);
   });
   const headText = h => [...h.childNodes].filter(n => !(n.classList && n.classList.contains("hash"))).map(n => n.textContent).join("").trim();
@@ -140,7 +163,7 @@
     if (watch) watch.disconnect();
     const heads = $$(":is(h2, h3)[id]", page);
     if (heads.length < 2) return;
-    toc.append(el("p", "", "Nesta página"));
+    toc.append(el("p", "", tr("Nesta página")));
     const by = new Map(heads.map(h => {
       const a = el("a", h.tagName === "H3" ? "l3" : "", headText(h));
       a.href = "#" + h.id;
@@ -181,8 +204,8 @@
 
   pages.forEach((p, i) => {
     const nav = el("nav", "pn");
-    nav.setAttribute("aria-label", "Página anterior e seguinte");
-    [[pages[i - 1], "prev", "Anterior"], [pages[i + 1], "next", "Seguinte"]].forEach(([q, cls, txt]) => {
+    nav.setAttribute("aria-label", tr("Página anterior e seguinte"));
+    [[pages[i - 1], "prev", tr("Anterior")], [pages[i + 1], "next", tr("Seguinte")]].forEach(([q, cls, txt]) => {
       if (!q) return;
       const a = el("a", cls);
       a.href = "#" + q.id;
@@ -209,7 +232,7 @@
       const on = done.has(e.dataset.licao);
       e.classList.toggle("ok", on);
       if (e.tagName !== "BUTTON") return;
-      e.textContent = on ? "Lição feita" : "Marcar como feita";
+      e.textContent = on ? tr("Lição feita") : tr("Marcar como feita");
       e.setAttribute("aria-pressed", String(on));
     });
     links.forEach(a => a.classList.toggle("ok", done.has(a.hash.slice(1))));
@@ -234,6 +257,16 @@
     root.dataset.theme = t;
     store.set("ayize-theme", t);
   });
+  // As âncoras são iguais em todos os idiomas: trocar mantém o leitor na mesma secção.
+  const lang = $("#lang");
+  if (lang) {
+    lang.value = root.lang;
+    lang.addEventListener("change", () => {
+      store.set("ayize-lang", lang.value);
+      const base = root.lang === "pt" ? "./" : "../";
+      location.href = base + (lang.value === "pt" ? "?lang=pt" : lang.value + "/") + location.hash;
+    });
+  }
   const az = $("#az-toggle");
   if (az) {
     const set = on => {
@@ -245,54 +278,50 @@
     az.addEventListener("click", () => set(!root.classList.contains("show-az")));
   }
 
-  // ── Pesquisa: páginas, secções e a primeira coluna das tabelas ────────────
+  // ── Pesquisa em todo o texto: o índice e a ordem vivem em search.js ───────
   const dlg = $("#search"), box = $("#search input"), hits = $("#hits");
-  const fold = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   let index, sel = 0;
-  function buildIndex() {
-    index = [];
-    const add = (rank, id, title, sub) => index.push({ rank, id, title, sub, t: fold(title), s: fold(sub) });
-    pages.forEach(p => {
-      const name = navName(p);
-      add(0, p.id, name, ($(".lead", p) || p).textContent.trim().slice(0, 160));
-      $$(":is(h2, h3)[id]", p).forEach(h => add(1, h.id, headText(h), name));
-      $$("td:first-child", p).forEach((td, n) => {
-        const row = td.parentElement;
-        if (!row.id) row.id = `${p.id}-r${n}`;
-        add(2, row.id, td.textContent.trim().replace(/\s+/g, " "),
-          `${name} · ${[...row.cells].slice(1).map(c => c.textContent.trim()).join(" · ").replace(/\s+/g, " ").slice(0, 160)}`);
-      });
-    });
+  const marked = (e, s, marks) => {
+    for (const [t, on] of AyizeSearch.highlight(s, marks)) e.append(on ? el("mark", "", t) : t);
+    return e;
+  };
+  function choose(i) {
+    const as = $$("a", hits);
+    if (!as.length) return;
+    sel = (i + as.length) % as.length;
+    as.forEach((a, n) => a.setAttribute("aria-selected", String(n === sel)));
+    as[sel].scrollIntoView({ block: "nearest" });
+    box.setAttribute("aria-activedescendant", as[sel].id);
   }
   function search() {
-    const q = fold(box.value.trim());
+    const q = box.value.trim();
     hits.replaceChildren();
-    sel = 0;
-    if (!q) { hits.append(el("p", "", "Procura um módulo, uma função ou um código de erro. Exemplos: http.serve, E0547, canal.")); return; }
-    const words = q.split(/\s+/);
-    const found = index
-      .filter(e => words.every(w => e.t.includes(w) || e.s.includes(w)))
-      .map(e => ({ e, n: (e.t === q ? 0 : e.t.startsWith(q) ? 10 : e.t.includes(q) ? 20 : 40) + e.rank }))
-      .sort((a, b) => a.n - b.n).slice(0, 30);
-    if (!found.length) { hits.append(el("p", "", `Nada encontrado para “${box.value.trim()}”.`)); return; }
-    found.forEach(({ e }, i) => {
-      const a = el("a", "", e.title);
-      a.href = "#" + e.id;
+    box.removeAttribute("aria-activedescendant");
+    if (!q) { hits.append(el("p", "", tr("Procura uma função, uma mensagem de erro ou um conceito. Exemplos: http.serve, E0547, canal. Entre aspas, a frase exacta."))); return; }
+    const { results, terms, fixed } = index.search(q);
+    if (!results.length) { hits.append(el("p", "", tr("Nada encontrado para “%”.", q))); return; }
+    if (fixed) hits.append(el("p", "", tr("Sem resultados para “%”. A mostrar: ", q) + terms.join(" ")));
+    results.forEach((r, i) => {
+      const a = marked(el("a"), r.title, terms);
+      a.id = "hit-" + i;
+      a.href = "#" + r.id;
       a.setAttribute("role", "option");
-      a.setAttribute("aria-selected", String(i === 0));
-      a.append(el("small", "", e.sub));
+      if (r.title !== r.page) a.prepend(el("i", "", r.page));
+      a.append(marked(el("small"), r.snippet, terms));
       a.addEventListener("click", () => dlg.close());
       hits.append(a);
     });
+    choose(0);
   }
   function openSearch() {
     if (dlg.open) return;
-    if (!index) buildIndex();
+    if (!index) index = AyizeSearch.build(source);
     box.value = "";
     search();
     dlg.showModal();
   }
   $("#find").addEventListener("click", openSearch);
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) $("#find kbd").textContent = "⌘ K";
   box.addEventListener("input", search);
   dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
   dlg.addEventListener("keydown", e => {
@@ -302,13 +331,10 @@
     const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (!d) return;
     e.preventDefault();
-    as[sel].setAttribute("aria-selected", "false");
-    sel = (sel + d + as.length) % as.length;
-    as[sel].setAttribute("aria-selected", "true");
-    as[sel].scrollIntoView({ block: "nearest" });
+    choose(sel + d);
   });
   addEventListener("keydown", e => {
-    if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName))) {
+    if ((e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName))) {
       e.preventDefault();
       openSearch();
     } else if (e.key === "Escape") menu(false);

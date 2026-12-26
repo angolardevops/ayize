@@ -1,0 +1,30 @@
+# Tier 1 (LE-014): gerado em cada host Tier 1. O que se prova está em target.yml.
+name: linux-arm64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-arm64-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-arm64:
+    uses: ./.github/workflows/target.yml
+    with:
+      target: linux-arm64
+      triple: aarch64-unknown-linux-musl
+      runner: ubuntu-24.04-arm
+      host_count: 3
+      hosts: |
+        [
+          {"name": "linux-x64", "runner": "ubuntu-24.04", "triple": "x86_64-unknown-linux-musl"},
+          {"name": "linux-arm64", "runner": "ubuntu-24.04-arm", "triple": "aarch64-unknown-linux-musl"},
+          {"name": "macos-arm64", "runner": "macos-15", "triple": "aarch64-apple-darwin"}
+        ]

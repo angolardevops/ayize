@@ -33,6 +33,10 @@ fn conformance_suite() {
     }
 }
 
+/// Chamadas que só fazem sentido em Unix: em Windows, os casos que as usam ficam de fora. Os
+/// sinais (E0534) e o `sh` (E0536) são lá um erro com causa, e o CPU do processo é `nil`.
+const UNIX_ONLY: [&str; 3] = ["context.with_signal", "e2e.shell", "cpu_seconds"];
+
 fn run_suite(edition: Edition) {
     let dir = suite_dir(edition);
     let bin = env!("CARGO_BIN_EXE_ayize");
@@ -58,6 +62,9 @@ fn run_suite(edition: Edition) {
         let expected = std::fs::read_to_string(az.with_extension("out"))
             .unwrap_or_else(|e| panic!("missing .out for {}: {e}", az.display()));
         let src = std::fs::read_to_string(az).unwrap_or_default();
+        if cfg!(windows) && UNIX_ONLY.iter().any(|call| src.contains(call)) {
+            continue;
+        }
         // `http.serve` cria uma tarefa por ligação por dentro, sem `spawn` no programa.
         let concurrent = src.contains("spawn") || src.contains("http.serve");
         let backends: &[&str] = if concurrent {

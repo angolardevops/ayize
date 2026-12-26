@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""A aceitação do `ayize build --target` (AEP-0034): gera a conformance como executáveis, e corre-os no alvo.
+
+Uso:
+  target-check.py build <ayize> <alvo> <pasta> [--all]   em qualquer máquina, com o runtime do alvo já instalado
+  target-check.py run <alvo> <pasta> [--all] [prefixo…]  no alvo (o prefixo é, p. ex., um `docker run …`)
+
+O `build` guarda em <pasta> o SHA-256 de cada executável (`hashes.json`) e alguns executáveis inteiros. Os
+hashes têm de ser iguais em todas as máquinas: assim, correr os que foram gerados numa delas prova os de
+todas, sem transportar 1 GB. Com `--all`, o `build` guarda os executáveis todos, e o `run` exige-os
+todos: um que falte é uma falha, e não um programa a menos.
+"""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+SUITE = pathlib.Path(__file__).resolve().parents[2] / "conformance"
+CONCURRENT = ("spawn", "http.serve")
+# O que só existe em Unix: em Windows, estes casos geram-se mas não se correm (e o `run` diz quantos foram).
+UNIX_ONLY = ("context.with_signal", "e2e.shell", "cpu_seconds")
+# Alguns programas chegam a cada alvo vindos de cada máquina, e correm.
+SAMPLE = 3
+# Um sinal entregue a sério, que a conformance não pode ter: precisa de alguém de fora que o envie.
+SIGNAL = "signal-int"
+SIGNAL_SOURCE = """import os
+fn main() {
+    let signals = os.signal("INT")
+    print("ready")
+    let v = <- signals
+    print("got", v)
+}
+"""
+
+
+def expected_output(path: pathlib.Path) -> bytes:
+    """O `.out` do caso. Só muda a dica do FFI: num executável já construído, a lista não se altera ao correr."""
+    text = path.with_suffix(".out").read_bytes().decode()  # há casos com `\r\n`
+    text = text.replace("To allow it, add to Ayize.toml:", "The list is fixed when the executable is built. "
+                        "To allow it, add to Ayize.toml and build again:")
+    return re.sub(r"\n +or run with --allow-ffi=.*", "", text).encode()
+
+
+def cases() -> list[tuple[str, str, pathlib.Path]]:
+    """(nome, edição, ficheiro) de cada programa: os da primeira edição na raiz, os das outras em pastas."""
+    found = []
+    for path in sorted(SUITE.rglob("*.az")):
+        parent = path.parent.relative_to(SUITE).as_posix()
+        if path.with_suffix(".out").exists() and (parent == "." or parent.isdigit()):
+            edition = "2026" if parent == "." else parent
+            found.append((f"c{edition}-{path.stem}", edition, path))
+    if not found:
+        sys.exit(f"no conformance cases in {SUITE}")
+    return found
+
+
+def build(ayize: str, target: str, out: pathlib.Path, keep_all: bool) -> None:
+    ayize = str(pathlib.Path(ayize).resolve())
+    out.mkdir(parents=True, exist_ok=True)
+    hashes = {}
+    programs = [(name, edition, path.read_bytes()) for name, edition, path in cases()]
+    programs.append((SIGNAL, "2026", SIGNAL_SOURCE.encode()))
+    for i, (name, edition, source) in enumerate(programs):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            (project / "src").mkdir()
+            (project / "src/main.az").write_bytes(source)
+            manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "{edition}"\nentry = "src/main.az"\n'
+            if b"import conformod" in source:  # o módulo de utilizador da suite
+                shutil.copytree(SUITE / "ayize_modules/conformod", project / "conformod")
+                (project / "conformod/Ayize.toml").write_text(
+                    '[package]\nname = "conformod"\nversion = "0.1.0"\nlib = "src/conformod.az"\n', encoding="utf-8"
+                )
+                manifest += '\n[dependencies]\nconformod = { path = "conformod" }\n'
+            (project / "Ayize.toml").write_text(manifest, encoding="utf-8", newline="\n")
+            r = subprocess.run([ayize, "build", "--target", target], cwd=project, capture_output=True, text=True)
+            if r.returncode != 0:
+                sys.exit(f"{name}: build failed\n{r.stdout}{r.stderr}")
+            (exe,) = [p for p in (project / "build" / target).iterdir()]
+            hashes[exe.name] = hashlib.sha256(exe.read_bytes()).hexdigest()
+            if keep_all or i < SAMPLE or name == SIGNAL:
+                shutil.move(exe, out / exe.name)
+    (out / "hashes.json").write_text(json.dumps(hashes, indent=1, sort_keys=True), encoding="utf-8")
+    print(f"built {len(hashes)} programs for {target}")
+
+
+def check_signal(exe: pathlib.Path) -> str | None:
+    """O programa recebe o Ctrl-C e acaba por si. Em Windows envia-se o Ctrl-Break, o único que se pode dirigir
+    a um processo; o Ayize trata os dois como `INT`."""
+    windows = os.name == "nt"
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0
+    p = subprocess.Popen([str(exe)], stdout=subprocess.PIPE, text=True, creationflags=flags)
+    try:
+        first = p.stdout.readline().strip()
+        p.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGINT)
+        rest = p.communicate(timeout=30)[0].strip()
+    except subprocess.TimeoutExpired:
+        p.kill()
+        return f"{SIGNAL}: the signal did not arrive"
+    if (first, rest, p.returncode) != ("ready", "got INT", 0):
+        return f"{SIGNAL}: got {first!r}, {rest!r}, exit {p.returncode}"
+    return None
+
+
+def run(target: str, folder: pathlib.Path, need_all: bool, prefix: list[str]) -> None:
+    pathlib.Path("/tmp").mkdir(exist_ok=True)  # os casos escrevem em /tmp; em Windows é C:\tmp
+    hashes = json.loads((folder / "hashes.json").read_text(encoding="utf-8"))
+
+    suffix = ".exe" if target.startswith("windows") else ""
+    names = [name for name, _, _ in cases()]
+    expected_files = {f"{n}{suffix}" for n in [*(names if need_all else names[:SAMPLE]), SIGNAL]}
+    if set(hashes) != {f"{n}{suffix}" for n in [*names, SIGNAL]}:
+        sys.exit("hashes.json does not list the whole conformance suite")
+    if missing := sorted(f for f in expected_files if not (folder / f).exists()):
+        sys.exit(f"missing programs: {', '.join(missing)}")
+
+    skipped: list[str] = []
+
+    def run_case(case: tuple[str, str, pathlib.Path]) -> list[str | None]:
+        """Um resultado por corrida: `None` se passou, ou a falha."""
+        name, _, path = case
+        exe = (folder / f"{name}{suffix}").resolve()
+        if not exe.exists():
+            return []
+        if hashlib.sha256(exe.read_bytes()).hexdigest() != hashes[exe.name]:
+            return [f"{name}: the file does not match hashes.json"]
+        expected = expected_output(path)
+        source = path.read_text(encoding="utf-8")
+        if target.startswith("windows") and any(call in source for call in UNIX_ONLY):
+            skipped.append(name)
+            return []
+        results: list[str | None] = []
+        for sched in ("green", "threads") if any(w in source for w in CONCURRENT) else ("green",):  # `green` é o de omissão
+            env = {k: v for k, v in os.environ.items() if not k.startswith("AYIZE_")}
+            try:
+                r = subprocess.run([*prefix, str(exe)], capture_output=True, timeout=120, env={**env, "AYIZE_SCHED": sched})
+            except subprocess.TimeoutExpired:
+                results.append(f"{name} [{sched}]: timed out")
+                continue
+            ok = r.returncode == 0 and r.stdout == expected
+            results.append(None if ok else
+                f"{name} [{sched}]: exit {r.returncode}\n--- expected\n{expected.decode()}--- got\n"
+                f"{r.stdout.decode(errors='replace')}--- stderr\n{r.stderr.decode(errors='replace')}"
+            )
+        return results
+
+    # O `upload-artifact` perde a permissão de execução.
+    for name in hashes:
+        if (folder / name).exists():
+            (folder / name).chmod(0o755)
+    with ThreadPoolExecutor(4) as pool:
+        results = [r for rs in pool.map(run_case, cases()) for r in rs]
+    if not prefix:  # através de um `docker run`, o sinal não chega ao programa da mesma maneira
+        results.append(check_signal((folder / f"{SIGNAL}{suffix}").resolve()))
+    failures, ran = [r for r in results if r], len(results)
+    print(f"{ran} runs, {len(failures)} failures")
+    if skipped:
+        print(f"skipped, Unix only: {', '.join(sorted(skipped))}")
+    if failures or ran == 0:
+        sys.exit("\n\n".join(failures) or "nothing ran")
+
+
+def main() -> None:
+    args = sys.argv[1:]
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    if args[:1] == ["build"] and len(args) in (4, 5):
+        build(args[1], args[2], pathlib.Path(args[3]), args[4:] == ["--all"])
+    elif args[:1] == ["run"] and len(args) >= 3:
+        need_all = args[3:4] == ["--all"]
+        run(args[1], pathlib.Path(args[2]), need_all, args[4 if need_all else 3:])
+    else:
+        sys.exit(__doc__)
+
+
+main()

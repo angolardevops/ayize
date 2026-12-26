@@ -1,0 +1,28 @@
+# Tier 2 (LE-014): gerado só em Linux. O que se prova está em target.yml.
+name: windows-x64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-x64-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-x64:
+    uses: ./.github/workflows/target.yml
+    with:
+      target: windows-x64
+      triple: x86_64-pc-windows-msvc
+      runner: windows-2022
+      host_count: 1
+      hosts: |
+        [
+          {"name": "linux-x64", "runner": "ubuntu-24.04", "triple": "x86_64-unknown-linux-musl"}
+        ]

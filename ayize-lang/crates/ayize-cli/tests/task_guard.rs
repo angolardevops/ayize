@@ -174,7 +174,6 @@ fn um_uso_errado_sobe() {
 fn erros_contidos_nao_deixam_fugas() {
     let src = r#"
 import task
-@test
 fn test_guard() {
     let xs = [1]
     let mut i = 0

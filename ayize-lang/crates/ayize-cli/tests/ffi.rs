@@ -2,7 +2,7 @@
 //!
 //! A biblioteca de teste é compilada aqui com o `cc`, que já é preciso para ligar o próprio teste. O
 //! construtor dela escreve num ficheiro: é assim que se vê se foi carregada, e não só se foi chamada.
-#![cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#![cfg(all(unix, not(all(target_env = "musl", target_feature = "crt-static")), any(target_arch = "x86_64", target_arch = "aarch64")))]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -254,13 +254,14 @@ fn conversoes_e_erros_do_programa() {
         ("abs(1.5)", "E0531"),
         ("abs()", "E0581"),
         ("c.fn(\"abs\", [\"int\"], ffi.i32)", "E0534"),
-        ("c.fn(\"abs\", ffi.i32, ffi.i32)", "E0531"),
+        ("c.fn(\"abs\", ffi.i32, ffi.i32)", "E0510"),
+        ("c.fn(\"abs\", dinamico(ffi.i32), ffi.i32)", "E0531"),
         ("c.nada()", "E0542"),
         ("ffi.open(1)", "E0510"),
         ("ffi.open(\"c\", {\"x\": 1})", "E0534"),
     ] {
         let (ok, t) = p.run(&format!(
-            "import ffi\nfn main() {{\n    let c = ffi.open(\"c\")?\n    let abs = c.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(abs(1))\n    print({chamada})\n}}\n"
+            "import ffi\nfn dinamico(v: dyn) -> dyn {{ return v }}\nfn main() {{\n    let c = ffi.open(\"c\")?\n    let abs = c.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(abs(1))\n    print({chamada})\n}}\n"
         ));
         assert!(!ok && t.contains(codigo), "{chamada}: {t}");
     }
@@ -488,12 +489,12 @@ mod nativo {
             ("abs(1.5)", "E0531"),
             ("abs()", "E0581"),
             ("abs(1, 2)", "E0581"),
-            ("c.nada()", "E0542"),
+            ("dinamico(c).nada()", "E0542"),
             ("ffi.open(\"c\", {\"x\": 1})", "E0534"),
             ("ffi.buffer(8).get(ffi.i64, 1)", "E0534"),
         ] {
             let (t, e) = p.tres(&format!(
-                "import ffi\nfn main() {{\n    let c = ffi.open(\"c\")?\n    let abs = c.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(abs(-1))\n    print({chamada})\n}}\n"
+                "import ffi\nfn dinamico(v: dyn) -> dyn {{ return v }}\nfn main() {{\n    let c = ffi.open(\"c\")?\n    let abs = c.fn(\"abs\", [ffi.i32], ffi.i32)?\n    print(abs(-1))\n    print({chamada})\n}}\n"
             ));
             assert!(t == "1\n" && e.contains(codigo), "{chamada}: {t}{e}");
         }

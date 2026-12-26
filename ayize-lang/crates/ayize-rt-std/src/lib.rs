@@ -119,7 +119,7 @@ unsafe extern "C" fn object_drop(payload: *mut ()) {
 ///
 /// # Safety
 /// `v` tem de ser um `AyValue::Object` válido (a célula guarda um `Box<Value>`).
-unsafe extern "C" fn object_display(v: AyValue) -> *mut AyStr {
+unsafe extern "C" fn object_display(v: AyValue, nested: bool) -> *mut AyStr {
     if v.tag != TAG_OBJECT {
         return std::ptr::null_mut();
     }
@@ -129,7 +129,7 @@ unsafe extern "C" fn object_display(v: AyValue) -> *mut AyStr {
         if p.is_null() {
             return std::ptr::null_mut();
         }
-        let s = ayize_interp::value::display(&*p);
+        let s = if nested { ayize_interp::value::display_nested(&*p) } else { ayize_interp::value::display(&*p) };
         ayize_rt_str_from(s.as_ptr(), s.len())
     }
 }

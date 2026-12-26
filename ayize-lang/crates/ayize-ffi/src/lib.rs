@@ -9,10 +9,12 @@
 
 mod mem;
 pub mod policy;
-#[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+// Um executável musl estático compila o `dlopen`, mas ele falha sempre: conta como não ter FFI, para o
+// erro dizer a razão. As condições são as de `ayize_target::supports` para `Feature::Ffi`.
+#[cfg(all(unix, not(all(target_env = "musl", target_feature = "crt-static")), any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "unix.rs"]
 mod sys;
-#[cfg(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(all(unix, not(all(target_env = "musl", target_feature = "crt-static")), any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[path = "unsupported.rs"]
 mod sys;
 
@@ -388,5 +390,5 @@ impl Buffer {
     }
 }
 
-#[cfg(all(test, unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(test, unix, not(all(target_env = "musl", target_feature = "crt-static")), any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests;

@@ -37,6 +37,11 @@ pub fn set(p: Policy) -> bool {
     POLICY.set(p).is_ok()
 }
 
+/// A política em vigor, se já foi fixada: o `ayize test` passa-a ao processo de cada ficheiro.
+pub fn current() -> Option<&'static Policy> {
+    POLICY.get()
+}
+
 /// Um nome de biblioteca que se pode pôr numa lista. Recusa o que pareceria autorizar tudo.
 pub fn check_entry(name: &str) -> Result<(), String> {
     if name.trim().is_empty() {

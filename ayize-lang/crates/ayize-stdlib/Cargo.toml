@@ -39,6 +39,9 @@ mpi = []
 # backend `ring` (puro, sem C/cmake) em vez do default aws-lc-rs.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
+# O gerador aleatório do sistema (`crypto.rs`). É o provider do `rustls` acima: já vinha no binário.
+ring = "0.17"
+ayize-target = { path = "../ayize-target" }
 ayize-hal = { path = "../ayize-hal", optional = true }
 # Interop colunar (feature `parquet`). default-features=false p/ evitar arrastar tudo.
 arrow = { version = "60", optional = true, default-features = false, features = ["ipc"] }

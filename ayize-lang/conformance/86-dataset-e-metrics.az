@@ -14,7 +14,7 @@ fn main() {
     print(dataset.text(f)?.len(), dataset.lines(f)?.len(), dataset.jsonl(f)?)
     io.write(f, "{\"a\": 1}\nnope\n")?
     print(dataset.jsonl(f))
-    print(dataset.text("/nao/existe"))
+    print(str(dataset.text("/nao/existe")).contains("Err(E0536: dataset.text: could not read '/nao/existe': ")) // o resto é texto do SO
     print(dataset.lines("/nao/existe").is_err())
     print(task.guard(fn() => dinamico(dataset).text(3)))
 

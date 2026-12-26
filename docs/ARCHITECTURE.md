@@ -42,6 +42,7 @@ ayize-driver  → orquestração de execução de programas
 ayize-runtime → paralelismo de CPU (work-stealing)
 ayize-hal     → camada de abstração de hardware (CPU-only hoje; GPU é design)
 ayize-ffi     → chamadas a bibliotecas C: autorização e convenção de chamada (AEP-0037)
+ayize-target  → os alvos: triple, CPU base, funcionalidades de cada um, pasta pessoal (AEP-0034)
 ayize-compiler→ IR mínimo de demonstração (sem backend LLVM — ver ROADMAP)
 ayize-lsp     → Language Server (diagnostics, hover, completion)
 ```

@@ -72,8 +72,9 @@ impl Meter {
             Ok(r) => sources.push(Source::Rapl(r)),
             Err(e) => unavailable.push(format!("RAPL: {e}")),
         }
+        // Num executável estático o `dlopen` falha sempre, e a mensagem dizia que faltava o driver.
         #[cfg(target_os = "linux")]
-        match nvml::Nvml::open() {
+        match ayize_target::host_supports(ayize_target::Feature::GpuEnergy).and_then(|()| nvml::Nvml::open()) {
             Ok((n, skipped)) => {
                 unavailable.extend(skipped.into_iter().map(|s| format!("NVML: {s}")));
                 sources.push(Source::Nvml(n));
@@ -81,7 +82,7 @@ impl Meter {
             Err(e) => unavailable.push(format!("NVML: {e}")),
         }
         #[cfg(not(target_os = "linux"))]
-        unavailable.push("NVML: only supported on Linux for now".into());
+        unavailable.extend(ayize_target::host_supports(ayize_target::Feature::GpuEnergy).err());
         if sources.is_empty() {
             return Err(format!(
                 "no energy sensor available — {}",

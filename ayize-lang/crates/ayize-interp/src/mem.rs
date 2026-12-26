@@ -23,7 +23,9 @@
 //! passa a `fetch_max` quando o pico sobe). Medido no A/B da F2 (AEP-0032). Depois de o programa usar
 //! várias threads ([`going_parallel`]), um `fetch_add` num contador que quase nunca é partilhado.
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::{GlobalAlloc, Layout};
+#[cfg(not(target_env = "musl"))]
+use std::alloc::System;
 use crate::codes::Code;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
@@ -122,10 +124,15 @@ static EXCEEDED: AtomicBool = AtomicBool::new(false);
 /// O processo está a terminar por falta de memória: as alocações da mensagem passam.
 static DYING: AtomicBool = AtomicBool::new(false);
 
+/// O alocador da musl é lento em programas que alocam muito (medido no AEP-0034): lá usa-se o mimalloc.
+#[cfg(target_env = "musl")]
+#[allow(non_upper_case_globals)]
+static System: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// O alocador do sistema com contagem de bytes vivos e do pico.
 pub struct Counting;
 
-// SAFETY: delega todas as operações no alocador do sistema com o mesmo `Layout`; só soma e
+// SAFETY: delega todas as operações no `System` com o mesmo `Layout`; só soma e
 // subtrai os tamanhos em contadores atómicos, sem alocar nem tocar na memória devolvida.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {

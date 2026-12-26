@@ -541,8 +541,19 @@ pub fn type_name(v: &Value) -> &'static str {
     }
 }
 
-/// Representação amigável de um valor (para `print`, ao contrário do `Debug`).
+/// Representação amigável de um valor (para `print`, ao contrário do `Debug`). Um `Frame` ou uma
+/// `Column` são uma tabela; dentro de outro valor, uma linha (ver [`display_nested`]).
 pub fn display(v: &Value) -> String {
+    if let Value::Object { data, .. } = v {
+        if let Some(t) = crate::modules::table_text(data) {
+            return t;
+        }
+    }
+    display_nested(v)
+}
+
+/// A representação de um valor dentro de uma lista, de um mapa…: numa só linha.
+pub fn display_nested(v: &Value) -> String {
     display_guarded(v, &mut Vec::new())
 }
 
@@ -656,7 +667,9 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             Some(h) => crate::ds::heap_display(h),
             None => "<Heap>".to_string(),
         },
-        Value::Object { type_name, .. } => format!("<{type_name}>"),
+        Value::Object { type_name, data } => {
+            crate::modules::table_summary(data).unwrap_or_else(|| format!("<{type_name}>"))
+        }
         Value::Channel(c) => format!("<channel {}>", c.id()),
         Value::Enum { variant, payload, .. } => {
             if payload.is_empty() {

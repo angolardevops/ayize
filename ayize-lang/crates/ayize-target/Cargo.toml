@@ -1,0 +1,9 @@
+[package]
+name = "ayize-target"
+version = "0.43.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Os alvos da Ayize (AEP-0034): triple, CPU base, funcionalidades de cada um e a pasta pessoal."
+
+[dependencies]

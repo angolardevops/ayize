@@ -593,7 +593,7 @@ Desempacota um tuplo ou lista em vários nomes (a aridade tem de bater, senão
 `E0552`):
 
 ```ayize
-fn minmax(xs) { ... return (lo, hi) }
+fn minmax(xs: list<int>) -> (int, int) { ... return (lo, hi) }
 
 let (lo, hi) = minmax([3, 1, 4])
 let (a, b, c) = [10, 20, 30]
