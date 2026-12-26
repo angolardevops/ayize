@@ -3921,41 +3921,81 @@ fn la_set_gpu_threshold(args: &[Value]) -> Result<Value, String> {
 
 // ── math: funções numéricas (aceitam int ou float; devolvem float, exceto floor/ceil/
 // round/abs que preservam inteiros úteis para indexar) ──────────────────────────────────
-fn math_sqrt(a: &[Value]) -> Result<Value, String> {
+fn math_sqrt(a: &[Value]) -> Result<Value, String> { math_arity(a, "sqrt", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "sqrt")?.sqrt()))
 }
-fn math_exp(a: &[Value]) -> Result<Value, String> {
+fn math_exp(a: &[Value]) -> Result<Value, String> { math_arity(a, "exp", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "exp")?.exp()))
 }
-fn math_ln(a: &[Value]) -> Result<Value, String> {
+fn math_ln(a: &[Value]) -> Result<Value, String> { math_arity(a, "ln", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "ln")?.ln()))
 }
-fn math_log10(a: &[Value]) -> Result<Value, String> {
+fn math_log10(a: &[Value]) -> Result<Value, String> { math_arity(a, "log10", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "log10")?.log10()))
 }
-fn math_sin(a: &[Value]) -> Result<Value, String> {
+fn math_sin(a: &[Value]) -> Result<Value, String> { math_arity(a, "sin", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "sin")?.sin()))
 }
-fn math_cos(a: &[Value]) -> Result<Value, String> {
+fn math_cos(a: &[Value]) -> Result<Value, String> { math_arity(a, "cos", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "cos")?.cos()))
 }
-fn math_tan(a: &[Value]) -> Result<Value, String> {
+fn math_tan(a: &[Value]) -> Result<Value, String> { math_arity(a, "tan", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "tan")?.tan()))
 }
-fn math_floor(a: &[Value]) -> Result<Value, String> {
+fn math_floor(a: &[Value]) -> Result<Value, String> { math_arity(a, "floor", 1, 1)?;
     Ok(Value::Int(as_float(a, 0, "floor")?.floor() as i64))
 }
-fn math_ceil(a: &[Value]) -> Result<Value, String> {
+fn math_ceil(a: &[Value]) -> Result<Value, String> { math_arity(a, "ceil", 1, 1)?;
     Ok(Value::Int(as_float(a, 0, "ceil")?.ceil() as i64))
 }
-fn math_round(a: &[Value]) -> Result<Value, String> {
-    Ok(Value::Int(as_float(a, 0, "round")?.round() as i64))
+/// `math.round(x)` → `int`, a metade para longe de zero (`2.5 → 3`). `math.round(x, casas)` →
+/// `float` com `casas` (0 a 22) casas decimais, com a MESMA regra sobre o valor exacto do `double`
+/// (`0.125 → 0.13`; `2.675`, que é `2.67499999…`, dá `2.67`). Antes, o segundo argumento era
+/// ignorado em silêncio e `math.round(3.14159, 2)` dava `3`. Um `int` com casas fica igual.
+fn math_round(a: &[Value]) -> Result<Value, String> { math_arity(a, "round", 1, 2)?;
+    let Some(d) = a.get(1) else {
+        return Ok(Value::Int(as_float(a, 0, "round")?.round() as i64));
+    };
+    let d = as_int(d, "round digits")?;
+    if !(0..=22).contains(&d) {
+        return Err(crate::codes::err(Code::E0534, format!("round: digits must be between 0 and 22, got {d}")));
+    }
+    if let Some(Value::Int(n)) = a.first() {
+        return Ok(Value::Int(*n));
+    }
+    Ok(Value::Float(round_digits(as_float(a, 0, "round")?, d as u32)))
 }
-fn math_pow(a: &[Value]) -> Result<Value, String> {
+
+/// Arredonda `x` a `d` casas decimais (`d <= 22`), a metade para longe de zero, sobre o valor
+/// EXACTO de `x` (`m·2^e`): `x·10^d = m·10^d / 2^s` em inteiros (`m < 2^53`, `10^22 < 2^74`, cabe
+/// em `u128`), e o resultado lê-se de `"{q}e-{d}"`, que o `parse` arredonda correctamente.
+fn round_digits(x: f64, d: u32) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    let bits = x.abs().to_bits();
+    let (exp, frac) = (((bits >> 52) & 0x7ff) as i32, bits & ((1u64 << 52) - 1));
+    // subnormal: expoente efectivo 1, sem o 1 implícito
+    let (m, e) = if exp == 0 { (frac, 1 - 1075) } else { (frac | (1u64 << 52), exp - 1075) };
+    if e >= 0 {
+        return x; // já é inteiro
+    }
+    let s = (-e) as u32;
+    let n = (m as u128) * 10u128.pow(d);
+    let q = if s >= 128 {
+        0 // |x·10^d| < 2^127 / 2^128 < 0.5
+    } else {
+        let (q, r) = (n >> s, n & ((1u128 << s) - 1));
+        if r >= (1u128 << (s - 1)) { q + 1 } else { q }
+    };
+    let v: f64 = format!("{q}e-{d}").parse().unwrap_or(0.0);
+    v.copysign(x)
+}
+fn math_pow(a: &[Value]) -> Result<Value, String> { math_arity(a, "pow", 2, 2)?;
     Ok(Value::Float(as_float(a, 0, "pow")?.powf(as_float(a, 1, "pow")?)))
 }
 /// `abs` preserva o tipo: int → int, float → float.
-fn math_abs(a: &[Value]) -> Result<Value, String> {
+fn math_abs(a: &[Value]) -> Result<Value, String> { math_arity(a, "abs", 1, 1)?;
     match a.first() {
         Some(Value::Int(n)) => n.checked_abs().map(Value::Int).ok_or_else(|| int_overflow(&format!("abs({n})"))),
         Some(Value::Float(x)) => Ok(Value::Float(x.abs())),
@@ -3968,41 +4008,41 @@ fn math_abs(a: &[Value]) -> Result<Value, String> {
     }
 }
 /// `min`/`max` comparam numericamente e devolvem o valor vencedor (tipo preservado).
-fn math_min(a: &[Value]) -> Result<Value, String> {
+fn math_min(a: &[Value]) -> Result<Value, String> { math_arity(a, "min", 2, 2)?;
     let (x, y) = (as_float(a, 0, "min")?, as_float(a, 1, "min")?);
     Ok(if x <= y { a[0].clone() } else { a[1].clone() })
 }
-fn math_max(a: &[Value]) -> Result<Value, String> {
+fn math_max(a: &[Value]) -> Result<Value, String> { math_arity(a, "max", 2, 2)?;
     let (x, y) = (as_float(a, 0, "max")?, as_float(a, 1, "max")?);
     Ok(if x >= y { a[0].clone() } else { a[1].clone() })
 }
 
 // novas funções escalares (trig inversa/hiperbólica, logs, utilitários, testes IEEE)
-fn math_asin(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "asin")?.asin())) }
-fn math_acos(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "acos")?.acos())) }
-fn math_atan(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "atan")?.atan())) }
-fn math_atan2(a: &[Value]) -> Result<Value, String> {
+fn math_asin(a: &[Value]) -> Result<Value, String> { math_arity(a, "asin", 1, 1)?; Ok(Value::Float(as_float(a, 0, "asin")?.asin())) }
+fn math_acos(a: &[Value]) -> Result<Value, String> { math_arity(a, "acos", 1, 1)?; Ok(Value::Float(as_float(a, 0, "acos")?.acos())) }
+fn math_atan(a: &[Value]) -> Result<Value, String> { math_arity(a, "atan", 1, 1)?; Ok(Value::Float(as_float(a, 0, "atan")?.atan())) }
+fn math_atan2(a: &[Value]) -> Result<Value, String> { math_arity(a, "atan2", 2, 2)?;
     Ok(Value::Float(as_float(a, 0, "atan2")?.atan2(as_float(a, 1, "atan2")?)))
 }
-fn math_sinh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "sinh")?.sinh())) }
-fn math_cosh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "cosh")?.cosh())) }
-fn math_tanh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "tanh")?.tanh())) }
-fn math_log2(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "log2")?.log2())) }
-fn math_log(a: &[Value]) -> Result<Value, String> {
+fn math_sinh(a: &[Value]) -> Result<Value, String> { math_arity(a, "sinh", 1, 1)?; Ok(Value::Float(as_float(a, 0, "sinh")?.sinh())) }
+fn math_cosh(a: &[Value]) -> Result<Value, String> { math_arity(a, "cosh", 1, 1)?; Ok(Value::Float(as_float(a, 0, "cosh")?.cosh())) }
+fn math_tanh(a: &[Value]) -> Result<Value, String> { math_arity(a, "tanh", 1, 1)?; Ok(Value::Float(as_float(a, 0, "tanh")?.tanh())) }
+fn math_log2(a: &[Value]) -> Result<Value, String> { math_arity(a, "log2", 1, 1)?; Ok(Value::Float(as_float(a, 0, "log2")?.log2())) }
+fn math_log(a: &[Value]) -> Result<Value, String> { math_arity(a, "log", 2, 2)?;
     Ok(Value::Float(as_float(a, 0, "log")?.log(as_float(a, 1, "log")?)))
 }
-fn math_hypot(a: &[Value]) -> Result<Value, String> {
+fn math_hypot(a: &[Value]) -> Result<Value, String> { math_arity(a, "hypot", 2, 2)?;
     Ok(Value::Float(as_float(a, 0, "hypot")?.hypot(as_float(a, 1, "hypot")?)))
 }
-fn math_cbrt(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "cbrt")?.cbrt())) }
-fn math_signum(a: &[Value]) -> Result<Value, String> {
+fn math_cbrt(a: &[Value]) -> Result<Value, String> { math_arity(a, "cbrt", 1, 1)?; Ok(Value::Float(as_float(a, 0, "cbrt")?.cbrt())) }
+fn math_signum(a: &[Value]) -> Result<Value, String> { math_arity(a, "signum", 1, 1)?;
     // preserva int/float (signum de int → int)
     Ok(match a.first() {
         Some(Value::Int(n)) => Value::Int(n.signum()),
         _ => Value::Float(as_float(a, 0, "signum")?.signum()),
     })
 }
-fn math_clamp(a: &[Value]) -> Result<Value, String> {
+fn math_clamp(a: &[Value]) -> Result<Value, String> { math_arity(a, "clamp", 3, 3)?;
     let (x, lo, hi) = (as_float(a, 0, "clamp")?, as_float(a, 1, "clamp")?, as_float(a, 2, "clamp")?);
     if lo > hi {
         return Err(crate::codes::err(Code::E0534, "clamp: lo must be <= hi"));
@@ -4017,6 +4057,7 @@ fn int_overflow(what: &str) -> String {
 /// Os dois inteiros de `gcd`/`lcm` e o seu maior divisor comum. Sem sinal, porque `|int mínimo|` não
 /// cabe em `i64`.
 fn two_ints_gcd(a: &[Value], what: &str) -> Result<(i64, i64, u64), String> {
+    math_arity(a, what, 2, 2)?;
     let int = |i: usize| {
         as_int(a.get(i).ok_or_else(|| crate::codes::err(Code::E0533, format!("{what} needs two integers")))?, what)
     };
@@ -4042,9 +4083,20 @@ fn math_lcm(a: &[Value]) -> Result<Value, String> {
         .map(Value::Int)
         .ok_or_else(|| int_overflow(&format!("lcm({x}, {y})")))
 }
-fn math_is_nan(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_nan")?.is_nan())) }
-fn math_is_inf(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_inf")?.is_infinite())) }
-fn math_is_finite(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_finite")?.is_finite())) }
+fn math_is_nan(a: &[Value]) -> Result<Value, String> { math_arity(a, "is_nan", 1, 1)?; Ok(Value::Bool(as_float(a, 0, "is_nan")?.is_nan())) }
+fn math_is_inf(a: &[Value]) -> Result<Value, String> { math_arity(a, "is_inf", 1, 1)?; Ok(Value::Bool(as_float(a, 0, "is_inf")?.is_infinite())) }
+fn math_is_finite(a: &[Value]) -> Result<Value, String> { math_arity(a, "is_finite", 1, 1)?; Ok(Value::Bool(as_float(a, 0, "is_finite")?.is_finite())) }
+
+/// Quantos argumentos uma função do `math` aceita. Sem isto, um argumento a mais era ignorado em
+/// silêncio (`math.sqrt(4.0, 9)` dava `2.0`, `math.round(x, 2)` dava um inteiro).
+fn math_arity(a: &[Value], name: &str, min: usize, max: usize) -> Result<(), String> {
+    if a.len() > max || a.len() < min {
+        let want = if min == max { format!("{min}") } else { format!("{min} or {max}") };
+        let s = if max == 1 { "" } else { "s" };
+        return Err(crate::codes::err(Code::E0533, format!("math.{name} takes {want} argument{s}, got {}", a.len())));
+    }
+    Ok(())
+}
 
 /// O módulo `math`: funções escalares + constantes (`pi`/`e`/`tau`/`inf`/`nan`).
 fn math_module() -> Value {
