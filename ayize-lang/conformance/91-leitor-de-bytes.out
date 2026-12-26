@@ -1,0 +1,18 @@
+cabeçalho => Header { answers: 2, code: 3, id: 4660, questions: 1, reply: true }
+nome => example.com
+25 4
+tipo => 1
+classe => 1
+fim => nil
+cortado falhou: need 4 bytes at offset 8, have 1
+nome mentiroso falhou: need 9 bytes at offset 1, have 3
+u32 falhou: need 4 bytes at offset 0, have 3
+take falhou: need 9223372036854775807 bytes at offset 0, have 3
+take falhou: cannot read -2 bytes at offset 0
+skip falhou: need 4 bytes at offset 0, have 3
+fim falhou: 3 unread bytes at offset 0
+0 3
+1 515 67438087 579005069656919567 0
+1 770 117835012 1084818905618843912 0
+18446744073709551615
+true b""

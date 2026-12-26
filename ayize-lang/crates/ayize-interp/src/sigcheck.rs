@@ -163,6 +163,7 @@ mod tests {
         ("set", "modules.rs", "set_method"),
         ("bytes", "bytes.rs", "method"),
         ("BytesBuilder", "bytes.rs", "builder_method"),
+        ("BytesReader", "bytes.rs", "reader_method"),
         ("Deque", "ds.rs", "deque_method"),
         ("Heap", "ds.rs", "heap_method"),
         ("Iter", "fp.rs", "iter_method"),

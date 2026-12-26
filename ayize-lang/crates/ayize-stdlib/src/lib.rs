@@ -18,6 +18,7 @@ pub mod context;
 pub mod signal;
 pub mod crypto;
 pub mod csv;
+pub mod cursor;
 pub mod deque;
 pub mod encoding;
 pub mod error;

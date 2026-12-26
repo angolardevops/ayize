@@ -415,7 +415,12 @@ pub fn load_module(name: &str) -> Option<Value> {
         "queue" => Some(module("queue", &[("new", queue_new)])),
         "bytes" => Some(module(
             "bytes",
-            &[("from", crate::bytes::bytes_from), ("read", crate::bytes::bytes_read), ("builder", crate::bytes::bytes_builder)],
+            &[
+                ("from", crate::bytes::bytes_from),
+                ("read", crate::bytes::bytes_read),
+                ("builder", crate::bytes::bytes_builder),
+                ("reader", crate::bytes::bytes_reader),
+            ],
         )),
         "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
         "objstore" => Some(module(
@@ -672,6 +677,9 @@ fn call_method_inner(
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
         "BytesBuilder" => {
             data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
+        }
+        "BytesReader" => {
+            data.downcast_ref::<crate::bytes::Reader>().map(|r| crate::bytes::reader_method(r, method, args))
         }
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
         "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {

@@ -167,6 +167,7 @@ Ler e construir valores do tipo `bytes` (imutável, um byte por byte, fatias sem
 | `bytes.read(path: string) -> Result<bytes>` | um ficheiro inteiro |
 | `bytes.from(x: string \| list[int] \| bytes) -> bytes` | conversão (`E0534` se um inteiro não couber em 0–255) |
 | `bytes.builder() -> BytesBuilder` | `push(int)`, `extend(bytes \| string \| list)`, `len()`, `build() -> bytes` (esvazia-o) |
+| `bytes.reader(b) -> BytesReader` | `u8()`, `u16_be()`/`u16_le()` até `u64`, `take(n)`, `skip(n)` e `end()` devolvem `Result`; `left()`, `pos()` |
 
 As funções que recebem bytes aceitam `bytes` ou `list[int]`. As que já devolviam `list[int]` não
 mudaram; devolvem `bytes`: `s.to_bytes()`, `bytes.read`, `recv_bytes`, `opts.raw` no `http` e

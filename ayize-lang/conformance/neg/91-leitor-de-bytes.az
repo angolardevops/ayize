@@ -1,0 +1,11 @@
+// O que o `check` recusa no `bytes.reader` (AEP-0062, §2).
+import bytes
+
+fn main() {
+    let r = bytes.reader("texto")
+    let s = bytes.reader(b"\x01\x02")
+    print(s.take("2"))
+    print(s.u16_be(1))
+    let n: u8 = s.u16_be()?
+    print(r, n)
+}

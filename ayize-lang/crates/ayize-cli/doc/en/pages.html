@@ -2978,7 +2978,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
-<section class="page" id="bytes" data-src="17f81744f4a42606">
+<section class="page" id="bytes" data-src="cc90f25b70a81391">
 <p class="eyebrow">Library · data</p>
 <h1>bytes</h1>
 <p class="lead"><code>bytes</code> is a type of the language: an <strong>immutable</strong>, compact sequence (one byte takes one byte; in a list of integers it takes ≈ 54). The literal is <code>b"..."</code>, with only ASCII and the escapes <code>\n \t \r \0 \\ \" \' \xNN</code>, and without interpolation. It needs no <code>import</code>; the <code>bytes</code> module is for reading and building.</p>
@@ -3009,6 +3009,19 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 <pre data-n="2"></pre>
 <p>They exist on every <a href="#types">integer type</a>, <code>int</code> included. They run in the interpreter: <code>build --native</code> does not compile them yet.</p>
+<h2 id="bytes-reader">Reading data that comes from outside</h2>
+<p>A truncated packet is the fault of whoever sent it, and it must not end the task that received it. <code>bytes.reader(b)</code> moves along the bytes, and each read returns a <code>Result</code>. One that fails says where and what was missing, and does not move.</p>
+<table>
+  <tr><th>Method</th><th>Result</th></tr>
+  <tr><td><code>r.u8()</code> · <code>r.u16_be()</code> · <code>r.u16_le()</code> · <code>r.u32_be()</code> · <code>r.u32_le()</code> · <code>r.u64_be()</code> · <code>r.u64_le()</code></td><td><code>Result</code> with the integer</td></tr>
+  <tr><td><code>r.take(n)</code></td><td><code>Result&lt;bytes&gt;</code> with the next <code>n</code> bytes, without a copy</td></tr>
+  <tr><td><code>r.skip(n)</code></td><td><code>Result</code>; skips <code>n</code> bytes</td></tr>
+  <tr><td><code>r.end()</code></td><td><code>Err</code> if there are bytes left</td></tr>
+  <tr><td><code>r.left()</code> · <code>r.pos()</code></td><td>how many bytes are left, and which byte it is at</td></tr>
+</table>
+<p>An example with the start of a DNS message:</p>
+<pre data-n="3"></pre>
+<p>For a signed integer, read the bytes and convert them: <code>i16.from_be(r.take(2)?)</code>. A negative size in <code>take</code> or <code>skip</code> is also an <code>Err</code>, because it usually comes from a calculation with a number in the packet. The reader does not cross a channel: send the <code>bytes</code>. It runs only in the interpreter.</p>
 </section>
 
 <section class="page" id="objstore" data-src="25782e92c15bc08c">

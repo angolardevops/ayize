@@ -17,7 +17,7 @@ pub const DTYPES: &[&str] = &[
 /// declarado no módulo tem precedência (é resolvido primeiro). O teste
 /// `stdlib_objects_cobre_os_kinds_da_ponte` garante que a lista não fica para trás.
 pub const STDLIB_OBJECTS: &[&str] = &[
-    "Adam", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "CharTokenizer", "ChatSession", "Classifier",
+    "Adam", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "BytesReader", "CharTokenizer", "ChatSession", "Classifier",
     "Column", "Complex", "Context", "Dataset", "Deque", "DlCapsule", "Duration", "Error", "Expectation",
     "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KnowledgeBase", "KvAttention", "Lazy",
     "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
