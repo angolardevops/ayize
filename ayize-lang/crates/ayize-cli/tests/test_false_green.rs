@@ -205,9 +205,10 @@ fn sair_no_topo_do_ficheiro_ou_numa_tarefa_reprova() {
 #[test]
 fn processo_que_morre_reprova_o_teste_que_corria() {
     // Um sinal termina o processo sem passar pelo `os.exit`, como uma biblioteca nativa que rebenta.
+    // O `sleep` mantém o `os.exec` à espera: o SIGKILL não é imediato, e sem ele o teste podia acabar antes.
     let src = "import os\n\
         fn test_antes() { assert(false, \"antes\") }\n\
-        fn test_morre() { let _r = os.exec(\"sh\", [\"-c\", \"kill -9 $PPID\"]) }\n\
+        fn test_morre() { let _r = os.exec(\"sh\", [\"-c\", \"kill -9 $PPID; sleep 5\"]) }\n\
         fn test_ok() { assert(true, \"x\") }\n";
     reprova("morre.az", src, &["FAIL test_antes", "FAIL test_morre", "E0620", "signal 9", "1 passed, 2 failed"]);
 }
