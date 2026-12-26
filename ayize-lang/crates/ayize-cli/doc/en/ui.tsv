@@ -175,6 +175,7 @@ usa o módulo acima	uses the module above
 acaba em erro de propósito	ends in an error on purpose
 src/main.az de um projecto	src/main.az of a project
 corre com ayize test	run with ayize test
+corre com ayize bench	run with ayize bench
 fragmento	fragment
 substitui o ciclo de treino acima	replaces the training loop above
 precisa de um tokenizer.json	needs a tokenizer.json

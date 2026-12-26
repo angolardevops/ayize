@@ -2277,7 +2277,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="c3051b411953ef79">
+<section class="page" id="cli" data-src="d21bcab92a80135f">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2294,7 +2294,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
 <tr><td><code>ayize lint</code></td><td>the same as <code>check</code>, with one diagnostic per line: <code>file:line: [code] …</code></td></tr>
 <tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff</td></tr>
-<tr><td><code>ayize bench</code></td><td>runs the <code>bench_*</code> functions of a file</td></tr>
+<tr><td><code>ayize bench</code></td><td>measures the <code>bench_*</code> functions of a file (<a href="#bench">measuring time</a>)</td></tr>
 <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">debugger</a>, started by the editor</td></tr>
 <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, remove, raise versions, copy into the project, see the graph</td></tr>
 <tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
@@ -2332,7 +2332,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="5"></pre>
 </section>
 
-<section class="page" id="testing" data-src="72c77b30b624a12a">
+<section class="page" id="testing" data-src="10b56789560b8c3d">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2363,6 +2363,20 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="10"></pre>
 <h2 id="test-leaks">Memory leaks</h2>
 <p>With <code>ayize test --leaks</code>, a test that passes but leaves containers in reference cycles (unreachable; see <a href="#runtime"><code>runtime</code></a>) fails with <code>E0584</code>. A closure that uses the variable it is stored in also counts (<code>let mut f = nil</code> and then <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
+<h2 id="bench">Measuring time</h2>
+<p><code>ayize bench</code> measures the <code>bench_*</code> functions of a file. One that takes a parameter is measured at several sizes. If there is a <code>setup_*</code> with the same name, it prepares the value from the size, outside the measured time:</p>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<p>Each benchmark shows the median per iteration, the 95&nbsp;% confidence interval, the spread (<code>cv</code>) and the allocations. The measurement is repeated in 10 new processes, because times inside a single process look more alike than they should. The number of iterations is chosen so that each process measures for about 100&nbsp;ms, in 20 batches, and the fastest one counts: interruptions by the machine can only add time.</p>
+<ul>
+<li><strong>The prepared value</strong> is the same in every iteration. A benchmark that changes it fails, because each iteration would measure something else. Work on a copy.</li>
+<li><strong>What nobody uses</strong> is still computed: there is no need to store the result.</li>
+<li><strong>What the program prints</strong> does not appear during the measurement.</li>
+<li><strong>Tasks</strong> (<code>spawn</code> and channels) do not run in a benchmark yet (<code>E0570</code>).</li>
+</ul>
+<p>To find out whether a change made the code slower, save a measurement before it and compare afterwards:</p>
+<pre data-n="13"></pre>
+<p>The second command exits with 1 if a benchmark gets more than 5&nbsp;% worse (change it with <code>--threshold</code>) and the two intervals do not overlap. The baseline is stored in <code>.ayize/bench/</code> and is only valid on the machine where it was measured. Measure on an idle machine: there is a warning if it is busy, or if the measurement is unstable.</p>
 </section>
 
 <section class="page" id="debug" data-src="c4a0b7a902861740">

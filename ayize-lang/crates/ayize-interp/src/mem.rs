@@ -27,7 +27,7 @@ use std::alloc::{GlobalAlloc, Layout};
 #[cfg(not(target_env = "musl"))]
 use std::alloc::System;
 use crate::codes::Code;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
 
 /// Os bytes vivos já publicados: o total é este mais o que está em [`SHARDS`] (ver [`total`]).
 static LIVE: AtomicIsize = AtomicIsize::new(0);
@@ -59,29 +59,72 @@ fn shard() -> &'static AtomicIsize {
     &SHARDS[(mib.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - SHARD_BITS)) as usize].0
 }
 
+/// O que o alocador faz além do caminho simples: uma combinação de [`PARALLEL`] e [`COUNTING`].
+///
+/// PORQUÊ um só átomo para as duas perguntas: cada alocação do programa lê-o, e contar alocações não
+/// pode custar nada a quem não está a medir.
+static MODE: AtomicU8 = AtomicU8::new(0);
 /// O programa já pediu trabalho em várias threads? Antes disso, os contadores partidos só custavam o
 /// cálculo de qual usar (3 a 5 % num programa sequencial).
-static PARALLEL: AtomicBool = AtomicBool::new(false);
+const PARALLEL: u8 = 1;
+/// Está a decorrer um [`count_allocs`] (o `ayize bench`).
+const COUNTING: u8 = 2;
+
+/// Alocações e bytes pedidos enquanto `COUNTING` esteve ligado.
+static ALLOCS: AtomicU64 = AtomicU64::new(0);
+static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// A partir daqui há várias threads a alocar ao mesmo tempo (`parallel.*`, `http.serve`). Não volta atrás.
 pub(crate) fn going_parallel() {
-    PARALLEL.store(true, Ordering::Relaxed);
+    MODE.fetch_or(PARALLEL, Ordering::Relaxed);
 }
 
 #[inline]
 fn grow(n: isize) {
-    if PARALLEL.load(Ordering::Relaxed) {
-        return count(n);
+    if MODE.load(Ordering::Relaxed) != 0 {
+        return grow_special(n);
     }
+    grow_simple(n);
+}
+
+#[inline]
+fn grow_simple(n: isize) {
     let now = LIVE.fetch_add(n, Ordering::Relaxed) + n;
     if now > PEAK.load(Ordering::Relaxed) {
         PEAK.fetch_max(now, Ordering::Relaxed);
     }
 }
 
+/// O crescimento com várias threads, ou com as alocações a serem contadas.
+#[inline(never)]
+fn grow_special(n: isize) {
+    let mode = MODE.load(Ordering::Relaxed);
+    if mode & COUNTING != 0 {
+        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(n.max(0) as u64, Ordering::Relaxed);
+    }
+    if mode & PARALLEL != 0 {
+        count(n);
+    } else {
+        grow_simple(n);
+    }
+}
+
+/// Corre `f` e devolve também quantas alocações fez o processo entretanto e quantos bytes pediu.
+/// Um `realloc` conta como uma alocação, com os bytes que acrescentou. `None` sem o alocador.
+pub(crate) fn count_allocs<R>(f: impl FnOnce() -> R) -> (R, Option<(u64, u64)>) {
+    ALLOCS.store(0, Ordering::Relaxed);
+    ALLOC_BYTES.store(0, Ordering::Relaxed);
+    MODE.fetch_or(COUNTING, Ordering::Relaxed);
+    let r = f();
+    MODE.fetch_and(!COUNTING, Ordering::Relaxed);
+    let n = (ALLOCS.load(Ordering::Relaxed), ALLOC_BYTES.load(Ordering::Relaxed));
+    (r, INSTALLED.load(Ordering::Relaxed).then_some(n))
+}
+
 #[inline]
 fn shrink(n: isize) {
-    if PARALLEL.load(Ordering::Relaxed) {
+    if MODE.load(Ordering::Relaxed) & PARALLEL != 0 {
         return count(-n);
     }
     LIVE.fetch_sub(n, Ordering::Relaxed);

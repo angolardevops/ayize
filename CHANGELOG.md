@@ -5,6 +5,17 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Toolchain — `ayize bench` mede com rigor
+
+- Mede em 10 processos e mostra mediana, intervalo de 95 %, dispersão e alocações por iteração. Antes eram
+  1000 iterações fixas num processo, e só a média.
+- **`fn bench_x(n)`** corre com vários tamanhos (`--sizes`) e estima o crescimento; `setup_x` prepara os
+  dados fora do tempo medido.
+- **`--save-baseline`** e **`--baseline`**: exit 1 se piorar acima de `--threshold`, fora do ruído.
+- **`--filter`**, **`--rounds`**, **`--target-ms`** e **`--out`**.
+- O formato do texto mudou: quem o lia deve passar a usar o JSON do `--out`.
+- `ayize bench compare --against` recusa uma linguagem que não conhece, em vez de a ignorar.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que

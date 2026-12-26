@@ -135,7 +135,7 @@ fn new_aceita_a_pasta_actual_e_um_caminho() {
 
     d.ok("", &["new", "a/b"]);
     assert!(d.read("a/b/Ayize.toml").contains("name = \"b\""));
-    assert_eq!(d.read("a/b/.gitignore"), "/build/\n/ayize_modules/\n");
+    assert_eq!(d.read("a/b/.gitignore"), "/build/\n/ayize_modules/\n/.ayize/\n");
     // um ficheiro de entrada que já lá esteja também não é tocado.
     d.write("so_main/src/main.az", MAIN);
     d.fails("so_main", &["new", "."], &["main.az already exists"]);

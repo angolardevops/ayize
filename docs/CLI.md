@@ -118,7 +118,7 @@ lib = "src/greet.az"
 ```
 
 Um binário fica com `entry = "src/main.az"` e corre com `ayize run`. Cada
-projecto leva também um `.gitignore` que ignora `build/` e `ayize_modules/`. Detalhes do
+projecto leva também um `.gitignore` que ignora `build/`, `ayize_modules/` e `.ayize/`. Detalhes do
 manifesto e do modelo de pacotes em [`PACKAGES.md`](PACKAGES.md).
 
 - `ayize new .` cria o projecto na pasta actual, com o nome dela.
@@ -136,7 +136,8 @@ ayize new: `meu-pacote` cannot be imported: a library name is an identifier
 ### `clean`
 
 Apaga `build/` e `ayize_modules/`, que o `ayize` volta a criar. A cache (`~/.ayize/cache`) é comum a todos os
-projectos e o `vendor/` pode ser a única cópia sem rede: nenhum dos dois é tocado.
+projectos e o `vendor/` pode ser a única cópia sem rede: nenhum dos dois é tocado. As baselines do `ayize bench`
+(`.ayize/`) também ficam.
 
 ```console
 $ ayize clean
@@ -383,17 +384,40 @@ passem por sucesso na CI. Com `--allow-empty`, sai com `0`.
 
 ### `bench`
 
-Corre as funções `fn bench_*()`, reportando o tempo **médio** por iteração
-(1000 iterações por benchmark).
+Mede as funções `fn bench_*` de um ficheiro. Guia com exemplos:
+[TESTING.md](TESTING.md#ayize-bench-medir-desempenho).
 
 ```
-Usage: ayize bench [FICHEIRO]
+Usage: ayize bench [FICHEIRO] [--filter TEXTO] [--sizes 100,1000,10000] [--rounds N] [--target-ms N]
+                   [--out F] [--save-baseline NOME] [--baseline NOME] [--threshold PCT]
 ```
 
-```console
-$ ayize bench bn.az
-  bench_fib10  64611 ns/iter  (1000 iters)
-```
+| Flag | Efeito |
+|---|---|
+| `--filter TEXTO` | só os benchmarks cujo nome contém o texto; se nenhum contiver, é um erro |
+| `--sizes a,b,c` | tamanhos para os benchmarks que recebem um (por omissão `100,1000,10000`) |
+| `--rounds N` | processos por benchmark (por omissão 10; mínimo 3) |
+| `--target-ms N` | milissegundos medidos por benchmark em cada processo (por omissão 100) |
+| `--out F` | grava o JSON em `F`, com as amostras brutas (schema `ayize.bench/1`) |
+| `--save-baseline NOME` | guarda o resultado em `.ayize/bench/NOME.json`, a partir do directório actual |
+| `--baseline NOME` | compara com o resultado guardado; exit 1 se algum benchmark piorou |
+| `--threshold PCT` | quanto pode piorar em relação à baseline (por omissão 5 %) |
+
+**Medição.** Cada ronda é um processo novo, que aquece, escolhe as iterações para durar `--target-ms`,
+reparte-as por 20 lotes e contribui com o tempo do lote mais rápido: o resto da máquina só acrescenta
+tempo. Trabalho mais raro do que um lote, como algumas recolhas de ciclos, pode por isso não aparecer. A ordem dos benchmarks roda de ronda para ronda. O resultado é a
+mediana desses valores, com o intervalo de confiança de 95 % por bootstrap (seed fixa) e o coeficiente
+de variação. As alocações contam-se à parte, depois de medir o tempo.
+
+**Comparação.** Um benchmark piorou quando os dois intervalos não se sobrepõem **e** a mediana subiu
+mais do que o limite. Uma baseline de outra plataforma ou de outro CPU é recusada. Uma corrida em que
+algo falhou ou piorou não substitui a baseline.
+
+**Avisos.** Máquina com carga acima de metade dos núcleos, nesta corrida ou na da baseline; medição instável (cv acima de 10 %); corpo
+que custa menos do dobro da chamada a uma função vazia, medida no mesmo processo.
+
+**Exit 1:** um benchmark falhou ou piorou, o ficheiro não carregou, ou uma opção não se aplica (as de
+`compare`, `train` e `claims` são recusadas aqui, e vice-versa).
 
 ### `bench train`
 
@@ -451,7 +475,7 @@ Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go] [--wor
 | Flag | Efeito |
 |---|---|
 | `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn), `net` (servidor HTTP `hello`) ou `all`; por omissão todas |
-| `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas |
+| `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas; outro nome é um erro |
 | `--workloads` | só estes workloads |
 | `--rounds N` | rondas por implementação (por omissão 10; mínimo 3) |
 | `--dir D` | directório da suite (por omissão encontra `docs/language-engineering/benchmarks` a subir a partir do directório actual) |
