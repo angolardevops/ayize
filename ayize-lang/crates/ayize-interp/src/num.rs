@@ -9,7 +9,7 @@ use crate::eval::{op_sym, rt, EvalResult};
 use crate::typing::Check;
 use crate::value::{display, type_name, Value};
 use ayize_parser::ast::BinOp;
-use ayize_parser::num::{self, NumKind};
+use ayize_parser::num::{self, IntArg, NumKind};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -318,45 +318,93 @@ pub(crate) fn not(v: &Value) -> EvalResult<Value> {
     }
 }
 
-/// Os métodos dos inteiros: `x.to_be()`, `x.to_le()`, e `x.wrapping_add(y)` e os irmãos (a mesma conta, sem
-/// erro quando transborda).
+/// Os métodos dos inteiros ([`num::int_method`]).
+///
+/// Nenhum corre em tempo constante: servem para checksums, tabelas e números de sequência, e não para escrever
+/// criptografia.
 pub(crate) fn method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
     let w = match recv {
         Value::Int(_) => Width::Int,
         Value::Num(k, _) if k.is_int() => Width::Num(*k),
         _ => return None,
     };
-    if matches!(name, "to_be" | "to_le") {
-        if !args.is_empty() {
-            return Some(Err(rt(Code::E0581, format!("`{name}` expects 0 argument(s), got {}", args.len()))));
-        }
+    let params = num::int_method(name)?;
+    Some(int_method(w, as_int(recv)?, name, params, args))
+}
+
+fn int_method(w: Width, x: i128, name: &str, params: &[IntArg], args: &[Value]) -> EvalResult<Value> {
+    if args.len() != params.len() {
+        return Err(rt(Code::E0581, format!("`{name}` expects {} argument(s), got {}", params.len(), args.len())));
+    }
+    let mut given = [0; 2];
+    for ((slot, p), v) in given.iter_mut().zip(params).zip(args) {
+        let same_type = match (w, v) {
+            (Width::Int, Value::Int(_)) => true,
+            (Width::Num(k), Value::Num(j, _)) => k == *j,
+            _ => false,
+        };
+        *slot = as_int(v).filter(|_| same_type || *p == IntArg::Count).ok_or_else(|| {
+            let want = if *p == IntArg::T { w.name() } else { "an integer" };
+            rt(Code::E0546, format!("`{name}` on {} expects {want}, got {}", w.name(), type_name(v)))
+        })?;
+    }
+    let [a, b] = given;
+    let bits = w.bits();
+    // Os bits de `x`, sem o sinal estendido.
+    let raw = x as u64 & (u64::MAX >> (64 - bits));
+    let count = |n: u32| Ok(Value::Int(n.into()));
+    Ok(match name {
         // Em complemento para dois, os bytes de baixo de um `i128` são os do tipo mais estreito.
-        let mut b = as_int(recv)?.to_le_bytes()[..w.bytes()].to_vec();
-        if name == "to_be" {
-            b.reverse();
+        "to_be" => crate::bytes::value(x.to_le_bytes()[..w.bytes()].iter().rev().copied().collect()),
+        "to_le" => crate::bytes::value(x.to_le_bytes()[..w.bytes()].to_vec()),
+        "wrapping_add" => w.wrap(x.wrapping_add(a)),
+        "wrapping_sub" => w.wrap(x.wrapping_sub(a)),
+        "wrapping_mul" => w.wrap(x.wrapping_mul(a)),
+        "add_mod" => w.wrap((x + a).rem_euclid(modulus(name, b)?)),
+        "sub_mod" => w.wrap((x - a).rem_euclid(modulus(name, b)?)),
+        "mul_mod" => w.wrap(mul_mod(x, a, modulus(name, b)?)),
+        "pow_mod" => {
+            let m = modulus(name, b)?;
+            if a < 0 {
+                return Err(rt(Code::E0534, format!("pow_mod: the exponent must be >= 0, got {a}")));
+            }
+            let (mut base, mut e, mut r) = (x.rem_euclid(m), a, 1 % m);
+            while e > 0 {
+                if e & 1 == 1 {
+                    r = mul_mod(r, base, m);
+                }
+                base = mul_mod(base, base, m);
+                e >>= 1;
+            }
+            w.wrap(r)
         }
-        return Some(Ok(crate::bytes::value(b)));
-    }
-    if !matches!(name, "wrapping_add" | "wrapping_sub" | "wrapping_mul") {
-        return None;
-    }
-    let same_type = |v: &Value| match (w, v) {
-        (Width::Int, Value::Int(_)) => true,
-        (Width::Num(k), Value::Num(j, _)) => k == *j,
-        _ => false,
-    };
-    let (a, b) = match args {
-        [v] if same_type(v) => (as_int(recv)?, as_int(v)?),
-        [v] => {
-            return Some(Err(rt(Code::E0546, format!("`{name}` on {} expects {}, got {}", w.name(), w.name(), type_name(v)))))
+        "rotate_left" | "rotate_right" => {
+            let n = a.rem_euclid(bits.into()) as u32;
+            let left = if name == "rotate_left" { n } else { (bits - n) % bits };
+            let wide = u128::from(raw) << left;
+            w.wrap((wide | wide >> bits) as i128)
         }
-        _ => return Some(Err(rt(Code::E0546, format!("`{name}` expects 1 argument(s), got {}", args.len())))),
-    };
-    Some(Ok(w.wrap(match name {
-        "wrapping_add" => a.wrapping_add(b),
-        "wrapping_sub" => a.wrapping_sub(b),
-        _ => a.wrapping_mul(b),
-    })))
+        "count_ones" => return count(raw.count_ones()),
+        "leading_zeros" => return count(raw.leading_zeros() - (64 - bits)),
+        "trailing_zeros" => return count(raw.trailing_zeros().min(bits)),
+        _ => return Err(rt(Code::E0543, format!("cannot call method `{name}` on {}", w.name()))),
+    })
+}
+
+/// O módulo de uma conta `*_mod`, que tem de ser positivo.
+fn modulus(name: &str, m: i128) -> EvalResult<i128> {
+    match m {
+        0 => Err(rt(Code::E0501, format!("{name}: modulo by zero"))),
+        m if m < 0 => Err(rt(Code::E0534, format!("{name}: the modulus must be > 0, got {m}"))),
+        m => Ok(m),
+    }
+}
+
+/// `x * y` módulo `m`, em `0..m`. Com `m` até 64 bits, o produto dos restos cabe sempre num `u128` (e não num
+/// `i128`).
+fn mul_mod(x: i128, y: i128, m: i128) -> i128 {
+    let of = |n: i128| n.rem_euclid(m).unsigned_abs();
+    (of(x) * of(y) % m.unsigned_abs()) as i128
 }
 
 // ── Os tipos como funções: `u8(x)`, `u8.try_from(x)`, `u8.wrapping(x)` ──
@@ -601,6 +649,92 @@ mod tests {
         check!(u32, To::Num(NumKind::U32), |n: u32| num(NumKind::U32)(n.into()));
         check!(u64, To::Num(NumKind::U64), |n: u64| num(NumKind::U64)(n.into()));
         check!(i64, To::Int, Value::Int);
+    }
+
+    /// 10 000 casos por tipo, com seed: a conta certa em 128 bits, e os métodos de bits do Rust.
+    #[test]
+    fn aritmetica_modular_e_bits_como_no_rust() {
+        // SplitMix64
+        let mut seed = 0x0062_0003_u64;
+        let mut next = || {
+            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let z = (seed ^ (seed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        macro_rules! check {
+            ($t:ty, $value:expr) => {{
+                // Um em cada quatro valores é um extremo, onde as contas transbordam.
+                let mut pick = || match next() % 16 {
+                    0 => <$t>::MAX,
+                    1 => <$t>::MIN,
+                    2 => <$t>::MAX - 1,
+                    3 => 0,
+                    _ => next() as $t,
+                };
+                for _ in 0..10_000 {
+                    let (x, y, n) = (pick(), pick(), pick());
+                    let m = match pick().checked_abs_or_self() {
+                        0 => 1,
+                        m => m,
+                    };
+                    let run = |name: &str, args: &[Value]| method(&$value(x), name, args).unwrap().unwrap();
+                    // O resto de cada operando em `0..m`, antes de qualquer conta: nada disto passa de 128 bits.
+                    let of = |v: $t| (v as i128).rem_euclid(m as i128) as u128;
+                    let (a, b, wide) = (of(x), of(y), m as u128);
+                    let args = [$value(y), $value(m)];
+                    assert_eq!(run("add_mod", &args), $value(((a + b) % wide) as $t), "{x} + {y} mod {m}");
+                    assert_eq!(run("sub_mod", &args), $value(((a + wide - b) % wide) as $t), "{x} - {y} mod {m}");
+                    assert_eq!(run("mul_mod", &args), $value((a * b % wide) as $t), "{x} * {y} mod {m}");
+                    let e = (n as u64 % 40) as u32;
+                    let pow = (0..e).fold(1 % wide, |r, _| r * a % wide);
+                    assert_eq!(run("pow_mod", &[Value::Int(e.into()), $value(m)]), $value(pow as $t), "{x} ^ {e} mod {m}");
+
+                    let by = [Value::Int((n as i64).into())];
+                    let turn = (n as i64).rem_euclid(<$t>::BITS.into()) as u32;
+                    assert_eq!(run("rotate_left", &by), $value(x.rotate_left(turn)), "{x} rotate_left {n}");
+                    assert_eq!(run("rotate_right", &by), $value(x.rotate_right(turn)), "{x} rotate_right {n}");
+                    assert_eq!(run("count_ones", &[]), Value::Int(x.count_ones().into()), "{x}");
+                    assert_eq!(run("leading_zeros", &[]), Value::Int(x.leading_zeros().into()), "{x}");
+                    assert_eq!(run("trailing_zeros", &[]), Value::Int(x.trailing_zeros().into()), "{x}");
+                }
+            }};
+        }
+        /// Um módulo positivo a partir de qualquer valor.
+        trait Modulus {
+            fn checked_abs_or_self(self) -> Self;
+        }
+        macro_rules! modulus {
+            ($($t:ty)*) => { $(impl Modulus for $t {
+                fn checked_abs_or_self(self) -> Self {
+                    #[allow(unused_comparisons)]
+                    if self < 0 { !self } else { self }
+                }
+            })* };
+        }
+        modulus!(i8 i16 i32 i64 u8 u16 u32 u64);
+        let num = |k: NumKind| move |n: i128| int(k, n).unwrap();
+        check!(i8, |n: i8| num(NumKind::I8)(n.into()));
+        check!(i16, |n: i16| num(NumKind::I16)(n.into()));
+        check!(i32, |n: i32| num(NumKind::I32)(n.into()));
+        check!(u8, |n: u8| num(NumKind::U8)(n.into()));
+        check!(u16, |n: u16| num(NumKind::U16)(n.into()));
+        check!(u32, |n: u32| num(NumKind::U32)(n.into()));
+        check!(u64, |n: u64| num(NumKind::U64)(n.into()));
+        check!(i64, Value::Int);
+    }
+
+    /// Expoentes grandes: o pequeno teorema de Fermat, com primos perto do limite de cada tipo.
+    #[test]
+    fn pow_mod_com_expoentes_grandes() {
+        for (k, p) in [(NumKind::U8, 251), (NumKind::U32, 4_294_967_291), (NumKind::U64, 18_446_744_073_709_551_557)] {
+            let v = |n: i128| int(k, n).unwrap();
+            for x in [2, 3, 200, p - 1] {
+                let pow = |e: i128| method(&v(x), "pow_mod", &[v(e), v(p)]).unwrap().unwrap();
+                assert_eq!(pow(p - 1), v(1), "{x} ^ (p - 1) mod {p}");
+                assert_eq!(pow(p), v(x), "{x} ^ p mod {p}");
+            }
+        }
     }
 
     /// O que o `check` não vê, porque o tipo é `dyn`.

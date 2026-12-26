@@ -124,6 +124,26 @@ pub fn is_bitwise(op: &BinOp) -> bool {
     matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
 }
 
+/// O que um método de um inteiro recebe: `T` é o tipo do próprio inteiro, `Count` um inteiro qualquer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IntArg {
+    T,
+    Count,
+}
+
+/// Os métodos dos inteiros. O `check` e o interpretador lêem-nos daqui.
+pub fn int_method(name: &str) -> Option<&'static [IntArg]> {
+    use IntArg::*;
+    Some(match name {
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" => &[T],
+        "add_mod" | "sub_mod" | "mul_mod" => &[T, T],
+        "pow_mod" => &[Count, T],
+        "rotate_left" | "rotate_right" => &[Count],
+        "to_be" | "to_le" | "count_ones" | "leading_zeros" | "trailing_zeros" => &[],
+        _ => return None,
+    })
+}
+
 /// Os tipos que também são funções de conversão: `u8(x)`, `int(x)`, `u8.try_from(x)`.
 pub fn is_conversion(n: &str) -> bool {
     let n = canonical(n);

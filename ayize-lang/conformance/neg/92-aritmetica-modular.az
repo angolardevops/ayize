@@ -1,0 +1,12 @@
+// O que o `check` recusa na aritmética modular (AEP-0062, §3).
+fn main() {
+    let a: u8 = 5
+    let b: u16 = 7
+    print(a.mul_mod(b, 11))
+    print(a.add_mod(1, 300))
+    print(a.add_mod(1))
+    print(a.pow_mod("2", 11))
+    print(a.count_ones(1))
+    let n: u8 = a.count_ones()
+    print(n)
+}

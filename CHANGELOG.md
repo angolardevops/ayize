@@ -11,6 +11,9 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   lêem-no de volta. Existem em todos os tipos inteiros. Fora dos limites é `E0502`.
 - **`bytes.reader(b)`** lê os campos de dados que vêm de fora, um a um, e devolve um `Result`: um pacote cortado é
   um `Err` com a posição, e não termina a tarefa.
+- **Aritmética modular e bits nos inteiros:** `add_mod`, `sub_mod`, `mul_mod` e `pow_mod` contam em 128 bits e
+  devolvem sempre um valor entre `0` e `m - 1`; `rotate_left`, `rotate_right`, `count_ones`, `leading_zeros` e
+  `trailing_zeros` seguem a largura do tipo. Não são de tempo constante: não servem para escrever criptografia.
 
 ### Toolchain — `ayize test` sem falsos verdes
 

@@ -3,7 +3,7 @@
 use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, NumKind, Ty};
 use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
-use ayize_parser::num;
+use ayize_parser::num::{self, IntArg};
 use ayize_parser::stdlib::{stdlib, Sig};
 use ayize_parser::ast::{BinOp, CallArg, Expr, InterpPart, Type, UnOp};
 use std::cell::Cell;
@@ -949,16 +949,41 @@ impl Infer {
             return Ok(t);
         }
         match (&b, name, args) {
-            (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", [CallArg::Positional(v)]) if is_integer(t) => {
-                self.fits(t, v, env)?;
-                Ok(b)
-            }
-            (t, "to_be" | "to_le", []) if is_integer(t) => Ok(Ty::Named("bytes".into())),
-            (t, "to_be" | "to_le", _) if is_integer(t) => {
-                Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` expects 0 argument(s), got {}", args.len()) })
-            }
+            (t, name, args) if is_integer(t) => match num::int_method(name) {
+                Some(params) => self.int_method(t, name, params, args, env),
+                None => Ok(Ty::Dyn),
+            },
             _ => Ok(Ty::Dyn),
         }
+    }
+
+    /// `x.wrapping_add(y)`, `x.pow_mod(e, m)`, `x.to_be()`…, com `x` de um tipo inteiro `t`.
+    fn int_method(&mut self, t: &Ty, name: &str, params: &[IntArg], args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        if args.len() != params.len() {
+            return Err(TypeError::Coded {
+                code: "E0581",
+                msg: format!("`{name}` expects {} argument(s), got {}", params.len(), args.len()),
+            });
+        }
+        for (p, a) in params.iter().zip(args) {
+            let CallArg::Positional(v) = a else {
+                return Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` takes its arguments by position") });
+            };
+            if *p == IntArg::T {
+                self.fits(t, v, env)?;
+                continue;
+            }
+            let found = self.check_expr(v, env)?;
+            let found = self.zonk(&found);
+            if solid(&found, env) && !is_integer(&found) {
+                return Err(TypeError::Annotated { msg: format!("`{name}` expects an integer, found {}", display_ty(&found)) });
+            }
+        }
+        Ok(match name {
+            "to_be" | "to_le" => Ty::Named("bytes".into()),
+            "count_ones" | "leading_zeros" | "trailing_zeros" => Ty::Int,
+            _ => t.clone(),
+        })
     }
 
     /// Guardar `value` num contentor `base` de elementos `elem`. Se o tipo do contentor foi

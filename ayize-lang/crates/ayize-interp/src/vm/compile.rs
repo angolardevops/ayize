@@ -13,7 +13,7 @@ use crate::value::{Closure, Value};
 use ayize_lexer::Span;
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
 use ayize_parser::name::Name;
-use ayize_parser::num::{keeps_type, untyped, NumKind};
+use ayize_parser::num::{keeps_type, untyped, IntArg, NumKind};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -477,8 +477,9 @@ impl Gen {
 
     fn call_ty(&self, callee: &Expr) -> Option<Check> {
         if let Expr::Field { base, name } = callee {
-            if name.starts_with("wrapping_") {
-                return self.ty(base);
+            if let Some(params) = ayize_parser::num::int_method(name) {
+                // Um inteiro do mesmo tipo, menos nos que dão bytes ou uma contagem (os sem argumentos).
+                return if params.is_empty() { None } else { self.ty(base) };
             }
             if matches!(name.as_str(), "wrapping" | "from_be" | "from_le") {
                 return num::converts_to(&self.target(base)?.0);
@@ -499,11 +500,14 @@ impl Gen {
         if let Expr::Field { base, name } = callee {
             let elem = match (self.ty(base), name.as_str(), args.len()) {
                 (Some(Check::ListOf(c)), "push", 1) | (Some(Check::SetOf(c)), "add" | "contains" | "remove", 1) => Some(*c),
-                (Some(c @ Check::Num(_)), _, 1) if name.starts_with("wrapping_") => Some(c),
                 _ => None,
             };
             if elem.is_some() {
                 return vec![elem];
+            }
+            if let (Some(c @ Check::Num(_)), Some(params)) = (self.ty(base), ayize_parser::num::int_method(name)) {
+                let of = |i: usize| params.get(i).filter(|p| **p == IntArg::T).map(|_| c.clone());
+                return (0..args.len()).map(of).collect();
             }
         }
         let Some((Value::Closure(f), method)) = self.target(callee) else { return none() };

@@ -2876,6 +2876,32 @@ Traceback (most recent call last):
 [E0521] integer overflow: 255 + 1 does not fit in u8</code></pre>
 <p>Os nomes do Rust e do Go também servem: <code>i64</code> e <code>isize</code> são <code>int</code>, <code>f64</code> é <code>float</code>, <code>byte</code> é <code>u8</code>, <code>uint</code> e <code>usize</code> são <code>u64</code>.</p>
 <p>Para escrever um inteiro em <code>bytes</code>, ou lê-lo de lá, vê <a href="#bytes-inteiros">inteiros em bytes</a>.</p>
+<h2 id="types-modular">Aritmética modular e bits</h2>
+<p>Um checksum, uma tabela de dispersão ou um número de sequência fazem contas módulo <code>m</code>. Com
+<code>(x * y) % m</code>, o produto pode passar do limite do tipo antes de chegar ao resto. Estes métodos fazem a
+conta inteira em 128 bits, e existem em todos os tipos inteiros:</p>
+<table>
+  <tr><th>Método</th><th>Resultado</th></tr>
+  <tr><td><code>x.add_mod(y, m)</code> · <code>x.sub_mod(y, m)</code> · <code>x.mul_mod(y, m)</code></td><td>a conta módulo <code>m</code>, sempre entre <code>0</code> e <code>m - 1</code></td></tr>
+  <tr><td><code>x.pow_mod(e, m)</code></td><td><code>x</code> elevado a <code>e</code>, módulo <code>m</code></td></tr>
+  <tr><td><code>x.rotate_left(n)</code> · <code>x.rotate_right(n)</code></td><td>os bits que saem por um lado entram pelo outro</td></tr>
+  <tr><td><code>x.count_ones()</code></td><td>quantos bits estão a 1, como <code>int</code></td></tr>
+  <tr><td><code>x.leading_zeros()</code> · <code>x.trailing_zeros()</code></td><td>quantos zeros há no princípio e no fim, na largura do tipo</td></tr>
+</table>
+<pre><code>let p: u64 = 18446744073709551557
+let x: u64 = 18446744073709551000
+print(x.mul_mod(x, p))              // =&gt; 310249
+print(3.sub_mod(8, 10))             // =&gt; 5
+print(2.pow_mod(100, 1000007))      // =&gt; 698635
+
+let h: u32 = 0x12345678
+print(h.rotate_left(8) == 0x34567812)   // =&gt; true
+print(h.count_ones(), h.leading_zeros(), h.trailing_zeros())   // =&gt; 13 3 3</code></pre>
+<p>O <code>y</code> e o <code>m</code> são do tipo de <code>x</code>; o expoente e a contagem podem ser de qualquer
+tipo inteiro. Um <code>m</code> igual a zero é o erro <code>E0501</code>, e um <code>m</code> ou um expoente
+negativo é <code>E0534</code>.</p>
+<p class="note"><strong>Não escrevas criptografia com isto.</strong> O tempo destas contas depende dos valores, e
+quem o medir pode descobrir uma chave. Para cifrar e assinar, usa o módulo <a href="#crypto">crypto</a>.</p>
 <div class="note"><p><strong>Os limites de hoje.</strong> Um índice pode ser de qualquer tipo inteiro, mas os extremos de um intervalo (<code>0..n</code>) e quase todas as funções da biblioteca pedem <code>int</code> ou <code>float</code>: passa-lhes <code>int(n)</code> ou <code>float(x)</code>. Um programa com estes tipos ainda não compila com <code>build --native</code>, e o <code>--jit</code> corre-o no interpretador.</p></div>
 </section>
 

@@ -1018,7 +1018,7 @@
 <pre data-n="3"></pre>
 </section>
 
-<section class="page" id="types" data-src="c14898e933e3bf62">
+<section class="page" id="types" data-src="8ab2a1385326a4ef">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1063,6 +1063,19 @@
 <pre data-n="8"></pre>
 <p>The names from Rust and Go work too: <code>i64</code> and <code>isize</code> are <code>int</code>, <code>f64</code> is <code>float</code>, <code>byte</code> is <code>u8</code>, <code>uint</code> and <code>usize</code> are <code>u64</code>.</p>
 <p>To write an integer to <code>bytes</code>, or read it from there, see <a href="#bytes-inteiros">integers in bytes</a>.</p>
+<h2 id="types-modular">Modular arithmetic and bits</h2>
+<p>A checksum, a hash table or a sequence number calculate modulo <code>m</code>. With <code>(x * y) % m</code>, the product can go past the limit of the type before it reaches the remainder. These methods do the whole calculation in 128 bits, and exist on every integer type:</p>
+<table>
+  <tr><th>Method</th><th>Result</th></tr>
+  <tr><td><code>x.add_mod(y, m)</code> · <code>x.sub_mod(y, m)</code> · <code>x.mul_mod(y, m)</code></td><td>the calculation modulo <code>m</code>, always between <code>0</code> and <code>m - 1</code></td></tr>
+  <tr><td><code>x.pow_mod(e, m)</code></td><td><code>x</code> to the power of <code>e</code>, modulo <code>m</code></td></tr>
+  <tr><td><code>x.rotate_left(n)</code> · <code>x.rotate_right(n)</code></td><td>the bits that leave on one side enter on the other</td></tr>
+  <tr><td><code>x.count_ones()</code></td><td>how many bits are 1, as an <code>int</code></td></tr>
+  <tr><td><code>x.leading_zeros()</code> · <code>x.trailing_zeros()</code></td><td>how many zeros there are at the start and at the end, in the width of the type</td></tr>
+</table>
+<pre data-n="9"></pre>
+<p><code>y</code> and <code>m</code> have the type of <code>x</code>; the exponent and the count can be of any integer type. An <code>m</code> equal to zero is the error <code>E0501</code>, and a negative <code>m</code> or exponent is <code>E0534</code>.</p>
+<p class="note"><strong>Do not write cryptography with this.</strong> The time these calculations take depends on the values, and someone who measures it can discover a key. To encrypt and sign, use the <a href="#crypto">crypto</a> module.</p>
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
