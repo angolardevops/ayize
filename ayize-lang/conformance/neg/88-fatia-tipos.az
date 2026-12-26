@@ -1,0 +1,10 @@
+// Uma fatia é de list, string ou bytes, com limites `int` (AEP-0048 §3).
+fn main() {
+    let t = (1, 2, 3)
+    print(t[0..2])
+    let m = {"a": 1}
+    print(m[..1])
+    let xs = [1, 2, 3]
+    print(xs[1.5..2])
+    print(xs[..u8(2)])
+}

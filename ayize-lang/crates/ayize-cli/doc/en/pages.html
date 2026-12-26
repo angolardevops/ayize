@@ -1018,7 +1018,7 @@
 <pre data-n="3"></pre>
 </section>
 
-<section class="page" id="types" data-src="e20a5195c280eada">
+<section class="page" id="types" data-src="e2522c59202e774c">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1041,31 +1041,53 @@
 </table>
 <pre data-n="1"></pre>
 <p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a>.</p>
+<h2 id="types-fatias">Slices</h2>
+<p>A <strong>slice</strong> is a piece of a list, a string or <code>bytes</code>, with a range inside the
+<code>[]</code>. <code>xs[a..b]</code> goes from <code>a</code> up to before <code>b</code>; <code>xs[a..=b]</code>
+includes <code>b</code>. Without the start, it begins at the beginning; without the end, it goes to the end.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<ul>
+  <li>A list gives a <strong>new list</strong>, with the same elements (a shallow copy): a <code>push</code> on the
+    slice does not change the original, but an element that is a list is the same in both.</li>
+  <li>A string is cut in characters, like <code>s[i]</code>, not in bytes.</li>
+  <li><code>bytes</code> give a view <strong>without a copy</strong> of the same buffer (see <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>The bounds are <code>int</code>. A bound outside <code>0..=len</code>, negative included, or a start after the
+    end, is the error <code>E0502</code>: the slice is <strong>not cut down silently</strong>, unlike Python. To cut
+    to size, use <code>xs.slice(a, b)</code>.</li>
+  <li>The open forms (<code>a..</code>, <code>..b</code>, <code>..</code>) exist only inside <code>[]</code>: in a
+    <code>for</code>, a range has both bounds. <code>..=</code> always has an end.</li>
+  <li>A slice is a value, not a place: <code>xs[0..2] = ys</code> is a syntax error.</li>
+</ul>
+<div class="note"><p><strong>Limits today.</strong> A slice of a tuple, a map or a tensor is the error
+<code>E0503</code> (tensors belong to AEP-0047). Natively (<code>build --native</code>), slices of <code>bytes</code>
+are instructions of their own and those of strings and lists go through the library bridge, with the same rules; a
+<code>for</code> or an index over the slice of a list of numbers still sends the program to the interpreter.</p></div>
 <h2 id="types-tamanho-fixo">Fixed-size numbers</h2>
 <p>For most programs, <code>int</code> and <code>float</code> are enough. The others are for when size matters: a binary format, a colour, a counter that has to fit in 32 bits.</p>
 <p>A number written in the code takes the type of the place where it is. That can come from an annotation, a field, a parameter or the other side of the calculation:</p>
-<pre data-n="2"></pre>
-<pre data-n="3"></pre>
-<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
-<p>Two different types do not mix in a calculation. Convert one of them:</p>
 <pre data-n="4"></pre>
 <pre data-n="5"></pre>
+<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
+<p>Two different types do not mix in a calculation. Convert one of them:</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
 <table>
 <tr><th>Conversion</th><th>If the value does not fit</th></tr>
 <tr><td><code>u8(x)</code></td><td>error <code>E0521</code></td></tr>
 <tr><td><code>u8.try_from(x)</code></td><td>returns <code>Err</code>; if it fits, <code>Ok(value)</code></td></tr>
 <tr><td><code>u8.wrapping(x)</code></td><td>keeps the lowest 8 bits</td></tr>
 </table>
-<pre data-n="6"></pre>
+<pre data-n="8"></pre>
 <p>The same three forms exist on every integer type, <code>int</code> included. <code>float</code> and <code>f32</code> lack only <code>wrapping</code>. A decimal with a fractional part is not converted to an integer: round it first.</p>
 <p>A calculation that goes past the limit is the error <code>E0521</code>, at any size. If you want it to wrap around, as in a <em>hash</em>, use <code>wrapping_add</code>, <code>wrapping_sub</code> or <code>wrapping_mul</code>:</p>
-<pre data-n="7"></pre>
-<pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
 <p>The names from Rust and Go work too: <code>i64</code> and <code>isize</code> are <code>int</code>, <code>f64</code> is <code>float</code>, <code>byte</code> is <code>u8</code>, <code>uint</code> and <code>usize</code> are <code>u64</code>.</p>
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
-<section class="page" id="strings" data-src="0d3380fd0654fae6">
+<section class="page" id="strings" data-src="1806fe3f9eb97a8c">
 <p class="eyebrow">Language</p>
 <h1>Strings and interpolation</h1>
 <p class="lead">Strings support interpolation with <code>${expr}</code> (any expression) and a rich set of methods.</p>
@@ -2977,7 +2999,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
-<section class="page" id="bytes" data-src="430c4006e030fe3f">
+<section class="page" id="bytes" data-src="a157f87dd81f2cbb">
 <p class="eyebrow">Library · data</p>
 <h1>bytes</h1>
 <p class="lead"><code>bytes</code> is a type of the language: an <strong>immutable</strong>, compact sequence (one byte takes one byte; in a list of integers it takes ≈ 54). The literal is <code>b"..."</code>, with only ASCII and the escapes <code>\n \t \r \0 \\ \" \' \xNN</code>, and without interpolation. It needs no <code>import</code>; the <code>bytes</code> module is for reading and building.</p>
@@ -2985,7 +3007,7 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Operation</th><th>Result</th></tr>
   <tr><td><code>b[i]</code></td><td>the byte, as an <code>int</code> (negatives count from the end)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>a slice <strong>without a copy</strong>; out of bounds is <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>a <a href="#types-fatias">slice</a> <strong>without a copy</strong>; out of bounds is <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>the same, but bounds that go too far are cut to the size</td></tr>
   <tr><td><code>b.copy()</code></td><td>a copy of its own (a slice keeps alive the buffer it came from)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenate, compare, search, iterate (integers)</td></tr>
@@ -3604,7 +3626,7 @@ task B:             reads 10                writes 11</code></pre>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="9f6614ce166f0487">
+<section class="page" id="gramatica" data-src="75a48bf735531254">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>
@@ -3642,7 +3664,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparison and membership</td><td>to the left</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>and</td><td>to the left</td></tr>
 <tr><td><code>||</code></td><td>or</td><td>to the left</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>range</td><td>to the left</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>range; inside <code>[]</code>, a <a href="#types-fatias">slice</a></td><td>to the left</td></tr>
 <tr><td><code>|&gt;</code></td><td>pass to a function</td><td>to the left</td></tr>
 </table>
 <div class="note warn"><p><strong>A sign in the middle of a calculation covers the products that follow it.</strong> <code>10 / -2 * 5</code> is read as <code>10 / -(2 * 5)</code>. Put the negative number in parentheses:</p></div>
@@ -3655,7 +3677,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="cace805912db7c83">
+<section class="page" id="gramatica-completa" data-src="b06f6a6a18fd5559">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>
