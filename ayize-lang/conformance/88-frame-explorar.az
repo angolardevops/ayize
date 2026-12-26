@@ -1,0 +1,21 @@
+// Conhecer uma tabela: describe, corr, value_counts, unique e sample. Quem conta valores conta o nulo.
+import data
+
+fn main() {
+    let df = data.from_csv("loja,qtd,preco,fixo\nA,3,1.5,7\nB,,2.0,7\nA,8,0.5,7\nC,6,4.0,7\nA,,2.5,7\n")
+    print(df.describe())
+    print(df.corr())
+    print(df["loja"].value_counts())
+    print(df["qtd"].value_counts())
+    print(df["qtd"].unique().to_list(), df["loja"].unique().len())
+
+    // A mesma seed dá as mesmas linhas, sem repetir nenhuma.
+    let a = df.sample(3, seed: 42)
+    print(a.to_rows() == df.sample(3, seed: 42).to_rows(), a.nrows())
+    print(df.sample(5, seed: 1).sort("preco")["preco"].to_list())
+
+    // Compõem com o resto: as lojas com mais de uma venda.
+    let vezes = df["loja"].value_counts()
+    print(vezes.filter(vezes["count"] > 1)["value"].to_list())
+    print(df.head(0).describe().shape(), df["loja"].value_counts().schema())
+}

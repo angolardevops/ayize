@@ -22,6 +22,8 @@ pub mod deque;
 pub mod encoding;
 pub mod error;
 pub mod flags;
+pub mod column;
+pub mod explore;
 pub mod frame;
 pub mod fs;
 pub mod gguf;
@@ -53,6 +55,7 @@ pub mod path;
 #[cfg(feature = "sql")]
 pub mod postgres;
 pub mod quant;
+pub mod reshape;
 pub mod random;
 pub mod regex;
 pub mod s3;
