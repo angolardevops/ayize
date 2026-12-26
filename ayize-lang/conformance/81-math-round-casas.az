@@ -1,0 +1,21 @@
+// `math.round(x, casas)` arredonda a `casas` decimais (antes, o segundo argumento
+// era ignorado e `math.round(3.14159, 2)` dava `3`). A metade vai para longe de
+// zero, como em `math.round(x)`, sobre o valor exacto do float.
+import math
+import task
+
+fn main() {
+    print(math.round(3.14159, 2))
+    print(math.round(0.125, 2))
+    print(math.round(-0.125, 2))
+    print(math.round(2.675, 2))
+    print(math.round(2.5, 0))
+    print(math.round(2.5))
+    print(math.round(-2.5))
+    print(math.round(0.1 + 0.2, 1))
+    print(math.round(7, 2))
+    print(task.guard(fn() => math.round(1.0, 23)))
+    // nenhuma função do `math` ignora um argumento a mais
+    print(task.guard(fn() => math.sqrt(4.0, 9)))
+    print(task.guard(fn() => math.round(1.5, 1, 2)))
+}

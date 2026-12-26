@@ -3582,7 +3582,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="math" data-src="cecf9a8956c304b2">
+<section class="page" id="math" data-src="a4cc793868c338b3">
 <p class="eyebrow">Library · mathematics</p>
 <h1>math</h1>
 <p class="lead">Scalar numeric functions (they accept <code>int</code> or <code>float</code>).</p>
@@ -3594,7 +3594,8 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>math.sinh / cosh / tanh(x)</code> · <code>math.hypot(x, y)</code></td><td>hyperbolic; <code>hypot</code> is the hypotenuse, <code>sqrt(x² + y²)</code></td></tr>
   <tr><td><code>math.is_nan / is_inf / is_finite(x) -&gt; bool</code></td><td>tests for special values. <code>x == math.nan</code> is always <code>false</code>, so only <code>is_nan</code> will do</td></tr>
   <tr><td><code>math.signum(x)</code></td><td>the sign of the number</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>rounding</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>rounding; <code>round</code> takes the half away from zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 to 22) decimal places, with the same rule, on the exact value of the <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude and limits</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>greatest common divisor / least common multiple</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constants (float)</td></tr>
@@ -3602,6 +3603,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
+<p>An argument too many or too few is the error <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> does not ignore the <code>9</code>.</p>
 </section>
 
 <section class="page" id="random" data-src="87bbdf3022dc6df0">
