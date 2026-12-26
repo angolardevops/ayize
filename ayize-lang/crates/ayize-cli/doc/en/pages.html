@@ -2583,7 +2583,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="054b945cac3d1b05">
+<section class="page" id="nn" data-src="29f3f0ac196ea567">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2602,15 +2602,26 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — rotary position (preserves the norm)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU with <code>nn.mul</code>)</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>optimizers</td></tr>
+  <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, row <code>i</code> is <code>table[ids[i]]</code>; repeated ids add up their gradients</td></tr>
+  <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normalizes each row; <code>gamma</code>/<code>beta</code> of shape <code>[d]</code> or <code>[1, d]</code></td></tr>
+  <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>; without <code>scale</code> it is <code>1/√d</code>; with <code>causal</code>, position <code>i</code> only sees <code>j ≤ i</code></td></tr>
+  <tr><td><code>nn.attention_masked</code></td><td><code>(q, k, v, key_mask: list[bool], causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td>the keys with <code>false</code> receive no attention (padding); a row without a visible key is <code>E0562</code></td></tr>
+  <tr><td><code>nn.dropout</code></td><td><code>(x: Var, p: float, rng: Rng, training: bool = true) -&gt; Var</code></td><td>the mask comes from the <code>random.Rng</code> you pass: the same <code>seed</code> gives the same mask</td></tr>
+  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatenates; for now only <code>axis: 1</code> (columns)</td></tr>
+  <tr><td><code>nn.slice</code></td><td><code>(x: Var, start: int, end: int, axis: int = 1) -&gt; Var</code></td><td>columns (or, with <code>axis: 0</code>, rows) <code>start..end</code>; the gradient goes back only to the slice</td></tr>
+  <tr><td><code>nn.scale</code></td><td><code>(x: Var, s: float) -&gt; Var</code></td><td><code>x · s</code></td></tr>
 </table>
+<p>An argument of the wrong shape, an id outside the table or a <code>p</code> outside <code>[0, 1)</code> is <code>E0562</code>, with the shapes in the message.</p>
 <p>The three pieces <code>rms_norm</code>+<code>rope</code>+<code>silu</code> are the basis of modern architectures (Llama/Mistral); the <a href="#llama"><code>llama</code></a> module already combines them (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
-<code>zero_grad()</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<code>zero_grad()</code>, <code>set_value(t: Tensor)</code> (same shape, otherwise <code>E0562</code>; it clears the gradient), <code>numel() -&gt; int</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<p>A transformer block is written with these pieces:</p>
 <pre data-n="1"></pre>
-<p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="2"></pre>
-<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="3"></pre>
+<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<pre data-n="4"></pre>
 </section>
 
 <section class="page" id="linalg" data-src="9ac63407f3912bbc">
@@ -2837,7 +2848,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="b112d8041b17c953">
+<section class="page" id="data" data-src="1b75c1bf6e75ed89">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -2873,6 +2884,15 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>len()</code> · <code>items()</code></td><td>size / list of examples</td></tr>
 </table>
 <p><strong>Ragged CSV:</strong> by default parsing is <em>strict</em>: a line whose number of fields differs from the header is an explicit <code>E0563</code> error that names the line (<code>row 3 has 1 fields, header has 2</code>). The documented opt-out is <code>read_csv(path, "lenient")</code> (or <code>mode: "lenient"</code>): missing fields are filled with <code>null</code> <em>and</em> extra fields are cut off.</p>
+<h3 id="data-ver">Looking at the data</h3>
+<p><code>print(df)</code> shows the table, and in the REPL writing <code>df</code> is enough. Under each name is the type; at the end, the dimensions and how many nulls there are in each column.</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<ul>
+  <li>With more than 20 rows, the first 5 and the last 5 appear. Columns that do not fit in 100 characters are named at the end, under <code>not shown</code>.</li>
+  <li>Decimals are rounded to 6 places <strong>only on the screen</strong>, and texts longer than 32 characters are cut with <code>…</code>. <code>to_list()</code> and <code>to_rows()</code> give the whole values.</li>
+  <li>The output does not depend on the width of the terminal: the same program always writes the same. To store data use <code>to_csv()</code>; the table format is for reading, and may change.</li>
+</ul>
 <h3 id="data-metodos-de-frame">Methods of <code>Frame</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2887,7 +2907,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 <p><strong>Join and grouping keys:</strong> <code>join</code>, <code>group_by</code> and <code>pivot</code> unify numeric keys. <code>1</code> (int) and <code>1.0</code> (integral float) are the SAME key, so two CSVs that infer different types match again. <code>null</code> keys <em>never</em> match in a <code>join</code> (SQL semantics): in <code>inner</code> those rows are left out; in <code>left/right/outer</code> they are kept with <code>null</code> on the opposite side.</p>
 <p><strong><code>to_tensor()</code> is schema-first:</strong> without arguments it selects the columns by their <em>PERSISTED dtype</em> (int/float). The width of the tensor follows the <em>schema</em> fixed at construction and <strong>carried by the operations</strong> (<code>filter</code>/<code>head</code>/<code>shard</code>/<code>select</code>/<code>sort</code>/<code>join</code>/…), never the content. A filter that empties a <code>float</code> column, or a column that is all <code>null</code> but <code>float</code>, is still selected: the tensor is <code>[0, ncols]</code>, never <code>[0, 0]</code>, and a <code>null</code> that is present gives the actionable error <code>E0546</code> (do <code>dropna()</code>/ <code>fillna(v)</code> first, or leave the column out) instead of the column disappearing and silently narrowing the tensor.</p>
-<pre data-n="3"></pre>
+<pre data-n="5"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2901,7 +2921,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>add/sub/mul/div(col|v)</code></td><td>arithmetic element by element or with a scalar</td></tr>
   <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>skip-null aggregations; without numeric cells → <code>nil</code>; <code>sample</code> is <code>true</code> by default (÷N-1)</td></tr>
 </table>
-<pre data-n="4"></pre>
+<pre data-n="6"></pre>
 <p>Complete null semantics: <code>eq(nil)</code> ≡ <code>isnull()</code>; a null cell PASSES an <code>ne(x)</code> filter (pandas style); <code>gt/lt/ge/le</code> give <code>false</code> for null; <em>join</em> keys follow SQL (null never matches). <code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 
@@ -2919,7 +2939,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="json" data-src="1f8ee6d89bbd2036">
+<section class="page" id="json" data-src="e7a2034fe0372ed1">
 <p class="eyebrow">Library · data</p>
 <h1>json</h1>
 <p class="lead">Reads, writes and repairs JSON.</p>
@@ -2927,12 +2947,30 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializes compactly; a value that contains itself, or with more than 256 levels, gives <code>E0535</code></td></tr>
+  <tr><td><code>json.parse(text, T, strict: bool = false) -&gt; Result&lt;T&gt;</code></td><td>reads a declared <code>struct</code> or <code>enum</code>, field by field (see below)</td></tr>
+  <tr><td><code>json.parse_list(text, T, strict: bool = false) -&gt; Result&lt;list[T]&gt;</code></td><td>a JSON array of <code>T</code></td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializes compactly, structs and enums included; a value that contains itself, or with more than 256 levels, gives <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repairs almost-valid JSON from an LLM</td></tr>
 </table>
 <p class="note"><code>json.parse</code> follows the number grammar of RFC 8259: <code>007</code>, <code>1.</code> and <code>1e999</code> are <code>Err</code>. With a repeated key <strong>the last one wins</strong>, as in Go's <code>encoding/json</code> and in serde_json (<code>{"role": "admin", "role": "user"}</code> gives <code>role = "user"</code>). <code>json.to_string</code> escapes every control character and U+2028/U+2029.</p>
 <pre data-n="1"></pre>
+<h2>Structs and enums</h2>
+<p><code>json.to_string</code> writes a <code>struct</code> as an object with the fields in declaration order, and an <code>enum</code> variant as <code>"Name"</code> (no data), <code>{"Name": v}</code> (one value) or <code>{"Name": [a, b]}</code> (several). <code>json.parse(text, T)</code> does the reverse: <code>T</code> is the name of the type, as in <code>reflect(T)</code>, and each field is read according to its annotation.</p>
+<table>
+  <tr><th>Field</th><th>Accepts</th><th>Rejects</th></tr>
+  <tr><td><code>int</code></td><td>a JSON integer that fits in 64 bits</td><td><code>1.5</code>, <code>2.0</code>, <code>"1"</code>, <code>1e30</code></td></tr>
+  <tr><td><code>float</code></td><td>any number</td><td><code>"1.0"</code></td></tr>
+  <tr><td><code>bool</code>, <code>string</code>, <code>char</code></td><td>the same JSON type (a <code>char</code> is a string of one character)</td><td>the others</td></tr>
+  <tr><td><code>?T</code></td><td><code>null</code>, or a missing field, which gives <code>nil</code></td><td>—</td></tr>
+  <tr><td><code>list&lt;T&gt;</code>, <code>map&lt;string, T&gt;</code>, <code>tuple&lt;A, B&gt;</code></td><td>array, object, array of the right length</td><td>—</td></tr>
+  <tr><td>another <code>struct</code> or <code>enum</code></td><td>recursively</td><td>—</td></tr>
+  <tr><td>without an annotation</td><td>any value (dynamic)</td><td>—</td></tr>
+</table>
+<p>Nothing is converted silently. A missing required field is <code>Err</code>; a field that the type does not have is ignored, except with <code>strict: true</code>. The <code>Err</code> gives the path, what was expected and what was received, and the first error stops the reading. A second argument that is not a type is <code>E0531</code>. The types of an imported <code>.az</code> module are used by their qualified name: <code>json.parse(text, lib.User)</code>.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p class="note"><code>yaml.to_string</code> and <code>toml.to_string</code> share this conversion, so they also write structs and enums (TOML still rejects <code>nil</code>). Typed reading in those two formats does not exist yet. Structs and enums in JSON belong to the interpreter (<code>ayize run</code>): <code>build --native</code> rejects a program with <code>json.parse(text, T)</code>, and a <code>json.to_string</code> of a compiled struct fails at run time with <code>E0539</code>.</p>
 </section>
 
 <section class="page" id="csv" data-src="9c20ddf42e0644af">
@@ -3119,7 +3157,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="http" data-src="022f6702cbc135a6">
+<section class="page" id="http" data-src="fe3fc52bb98afe52">
 <p class="eyebrow">Library · system and network</p>
 <h1>http</h1>
 <p class="lead">HTTP client and server, safe by default (SSRF defence, timeouts, validated TLS in the client, HTTPS in the server).</p>
@@ -3138,7 +3176,8 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>http.put(url, body, opts?)</code> · <code>http.delete(url, opts?)</code></td><td>like <code>post</code> / like <code>get</code></td></tr>
   <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>any method; the body comes in <code>opts.body</code> or <code>opts.bytes</code></td></tr>
   <tr><td><code>http.serve(addr | listener, handler, opts?) -&gt; Result&lt;nil&gt;</code></td><td>concurrent HTTP/1.1 server (see below)</td></tr>
-  <tr><td><code>http.dispatch(handler, req)</code></td><td>runs a handler over a request map, without sockets (tests)</td></tr>
+  <tr><td><code>http.dispatch(handler, req)</code></td><td>runs a handler (or a <code>Router</code>) over a request map, without sockets (tests)</td></tr>
+  <tr><td><code>http.router() -&gt; Router</code></td><td>routes by method and path (see <a href="#http-router">below</a>)</td></tr>
 </table>
 <p>They all return <code>{status, headers, body, bytes, ok}</code>. The <code>opts</code>:</p>
 <table>
@@ -3189,21 +3228,44 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>workers</code></td><td>—</td><td>1 to 256: multi-core mode, with the handler isolated in N interpreters (see below)</td></tr>
   <tr><td><code>raw</code></td><td><code>false</code></td><td>delivers the request body in <code>req["raw"]</code>, of type <code>bytes</code>. Use it for large binary bodies: the list takes ≈ 54 B per byte</td></tr>
 </table>
+<h3 id="http-router">Routes: <code>http.router</code></h3>
+<p>A <code>Router</code> is a handler: it is passed to <code>http.serve</code> and <code>http.dispatch</code> like a function. It chooses the handler by the method and the path.</p>
+<table>
+  <tr><th>Method</th><th>Description</th></tr>
+  <tr><td><code>r.get(padrao, h)</code> · <code>post</code> · <code>put</code> · <code>patch</code> · <code>delete</code> · <code>options</code></td><td>registers <code>h(req)</code> for that method</td></tr>
+  <tr><td><code>r.handle(metodo, padrao, h)</code></td><td>the same, for a method in upper case (<code>"PURGE"</code>)</td></tr>
+  <tr><td><code>r.use(mw)</code></td><td>adds a middleware <code>mw(req, next)</code></td></tr>
+  <tr><td><code>r.mount(prefixo, sub)</code></td><td>serves the routes of <code>sub</code> under a prefix (<code>"/api"</code>)</td></tr>
+  <tr><td><code>r.not_found(h)</code></td><td>the handler for when no route matches (by default, 404 <code>not found</code>)</td></tr>
+  <tr><td><code>r.routes() -&gt; list[string]</code></td><td>the routes (<code>"GET /users/:id"</code>), prefixes included, in the order in which they are chosen</td></tr>
+</table>
+<ul>
+  <li><strong>Patterns:</strong> literal segments, <code>:name</code> (one non-empty segment) and <code>*name</code> (the rest of the path, only at the end): <code>/users/:id</code>, <code>/files/*path</code>.</li>
+  <li><strong>Precedence by specificity</strong>, segment by segment from left to right: a literal beats a <code>:param</code>, and a <code>:param</code> beats a <code>*rest</code>. The order of registration does not matter.</li>
+  <li>Two patterns that match the same paths for the same method (<code>/a/:x</code> and <code>/a/:y</code>) are <code>E0562</code> when registering, with both in the message. So is a badly written pattern.</li>
+  <li>The handler receives the request with two more keys: <code>path_params</code> (the parameters, already decoded) and <code>route</code> (the pattern that matched, for metrics and logs with few distinct values). The path is decoded after it is split: <code>%2F</code> does not open a new segment, and <code>+</code> stays <code>+</code>.</li>
+  <li>No route for the path: 404 (or the <code>not_found</code>). A route for the path but not for the method: 405 with the <code>Allow</code> header. <code>HEAD</code> uses the <code>GET</code>. A path with a trailing <code>/</code> is a different path. A path with an invalid <code>%</code> is 400.</li>
+  <li><strong>Middleware:</strong> <code>r.use(a)</code> and then <code>r.use(b)</code> give <code>a(req, fn(req) =&gt; b(req, h))</code>. A middleware can answer without calling <code>next</code>. Those of the router also run on the 404 and the 405 (with <code>route</code> as <code>nil</code>); those of a mounted router, only on its own routes.</li>
+</ul>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p class="note">In <code>http.serve</code>, each connection runs in its own task and finds the functions by name, so the handlers and the middleware of a router have to be top-level functions (a lambda is <code>E0531</code> when serving; in <code>http.dispatch</code> it can be any function). The router is served as it is when <code>http.serve</code> starts. With <code>opts.workers</code> or <code>opts.args</code> it is <code>E0534</code>, for now. A conflict between a route registered in a router after it was mounted and a route of the one that mounted it only shows when serving or in <code>dispatch</code>. In <code>build --native</code>, the router compiles, but a handler that reads the request (<code>req["path"]</code>) does not yet, just like a simple <code>http.dispatch</code> handler.</p>
+
 <h3 id="http-shutdown">Clean shutdown: <code>opts.ctx</code></h3>
 <p>When <code>opts.ctx</code> ends, <code>http.serve</code> stops accepting connections; connections idle between requests close at once; a request in progress finishes, and its response carries <code>Connection: close</code>. The server waits up to <code>drain_ms</code> for the connections to end and returns <code>Ok(nil)</code>; those still in progress are reported on stderr and are abandoned when <code>main</code> ends. With <code>context.with_signal("INT", "TERM")</code>, Ctrl-C or the <code>SIGTERM</code> of an orchestrator stops the server this way; a second Ctrl-C ends the process immediately. For the handler to see the same context (and stop long work), pass it in <code>opts.args</code>.</p>
-<pre data-n="2"></pre>
+<pre data-n="4"></pre>
 <p>Refused by the server, closing the connection: headers above 64 KiB (<code>431</code>), two different <code>Content-Length</code>s, folded or malformed header lines (<code>400</code>), <code>Transfer-Encoding</code> in the request (<code>501</code>: send <code>Content-Length</code>), versions other than HTTP/1.0 or 1.1 (<code>505</code>). <code>Expect: 100-continue</code> is answered.</p>
 <h3 id="http-serve-workers">Several cores: <code>opts.workers</code></h3>
 <p>With <code>{"workers": N}</code>, connections are no longer tasks: N event loops in Rust (kqueue on macOS, epoll on Linux) manage them, and the handler runs in N <strong>isolated</strong> interpreters, in parallel, one per core (AEP-0040, in <em>Draft</em>). Without the option, nothing changes.</p>
 <p>The price of isolation: inside the handler there are no channels, <code>spawn</code> or <code>select</code> (they give <code>E0570</code>, which becomes <code>500</code>), and <code>opts.args</code> cannot carry channels (<code>E0534</code> from the start). Share state between requests through a <code>queue</code> or the standard library. With <code>workers: 1</code> there is a single interpreter and requests are served one at a time. In this mode <code>max_conns</code> is 10,000 by default. It does not accept <code>opts.tls</code> or the clean shutdown with <code>opts.ctx</code> yet (they give <code>E0534</code>).</p>
-<pre data-n="3"></pre>
+<pre data-n="5"></pre>
 <h3 id="http-serve-tls">HTTPS: <code>opts.tls</code></h3>
 <p>With <code>{"tls": {"cert": …, "key": …}}</code>, <code>http.serve</code> speaks TLS 1.2/1.3 (rustls, the same as <code>http.get</code>), announcing <code>http/1.1</code> through ALPN. <code>cert</code> is a PEM file with the chain, the server certificate first (Let's Encrypt's <code>fullchain.pem</code> works as it is); <code>key</code> is the private key in PEM (PKCS#8, PKCS#1/RSA or SEC1/EC). Both are loaded before the port opens: a missing file, a PEM without a certificate or a key that does not match the certificate return <code>Err</code> with the cause, and the server does not start.</p>
 <p>The handshake has the deadline of <code>request_ms</code>, so a client that sends one byte at a time does not hold the connection. A failed handshake (plain HTTP on the TLS port, a certificate that the client refuses) closes the connection without writing anything to stderr, because on the internet that is normal traffic. Above <code>max_conns</code>, on a TLS port the connection closes without a <code>503</code>: answering would require a handshake, precisely the resource that is missing.</p>
-<pre data-n="4"></pre>
+<pre data-n="6"></pre>
 <p>To experiment without a domain, there are test certificates in the repository (<code>crates/ayize-stdlib/testdata/tls/</code>; do not trust them for anything else): <code>curl --cacert ca.pem https://localhost:8443/</code>.</p>
 <p><strong>Honest limits.</strong> There is no client authentication by certificate (mTLS), no HTTP/2, and changing the certificate requires restarting the server: put a proxy in front if you need that. To redirect <code>http://</code> to <code>https://</code>, run a second plain <code>http.serve</code> that answers <code>301</code> with <code>Location</code>. Each connection takes an OS thread, so the number of open connections is in the thousands, not the tens of thousands: on a Mac (Apple M5 Pro) 4000 connections open at the same time were all served, with about 170 MB of memory, and macOS limits each process to 6144 threads (<code>kern.num_taskthreads</code>). On Linux the ceiling depends on <code>ulimit -u</code>, on <code>threads-max</code> and on memory. In a native handler (compiled code) or outside <code>ayize run</code> (REPL), there is nowhere to create tasks: the server handles one connection at a time and closes it after each response.</p>
-<pre data-n="5"></pre>
+<pre data-n="7"></pre>
 <p>In another terminal: <code>curl "http://127.0.0.1:8099/hello?name=Ana"</code> and <code>curl http://127.0.0.1:8099/visits</code>.</p>
 <p>A model is served in the same way: it does not pass from one task to another (<code>E0571</code>), so it stays in the task that trained or loaded it, and the handlers send it the requests through a channel. <code>examples/stdlib/serve.az</code> is a complete generation server.</p>
 </section>
@@ -4384,10 +4446,12 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="90c952b5de4d7942">
+<section class="page" id="aeps" data-src="97cbb204dc86409a">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
+
+<p>The status is that of the document, not of the code: <code>Draft</code> means that the text has not been accepted yet, and <code>Accepted</code> that it has, even if part of it is still to be implemented. What already works is in the <a href="#roadmap">roadmap</a>.</p>
 
 <table>
   <tr><th>AEP</th><th>Title</th><th>Status</th></tr>
@@ -4424,7 +4488,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="aep-31"><td>31</td><td>Parallelism of <code>spawn</code> (P &gt; 1)</td><td>Draft</td></tr>
   <tr id="aep-32"><td>32</td><td>Predictable memory</td><td>Draft</td></tr>
   <tr id="aep-33"><td>33</td><td>Observability</td><td>Draft</td></tr>
-  <tr id="aep-34"><td>34</td><td>Distributable native toolchain</td><td>Draft</td></tr>
+  <tr id="aep-34"><td>34</td><td>Distributable, multi-platform toolchain</td><td>Accepted</td></tr>
   <tr id="aep-35"><td>35</td><td>Data I/O at scale</td><td>Draft</td></tr>
   <tr id="aep-36"><td>36</td><td>Shuffle of the distributed Frame</td><td>Draft</td></tr>
   <tr id="aep-37"><td>37</td><td>FFI for C</td><td>Accepted</td></tr>
@@ -4434,24 +4498,57 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="aep-41"><td>41</td><td>The <code>bytes</code> type: compact buffers with slices without a copy</td><td>Draft</td></tr>
   <tr id="aep-42"><td>42</td><td><code>task.guard</code>: containing a runtime error without losing the task</td><td>Accepted</td></tr>
   <tr id="aep-43"><td>43</td><td>Static typing with inference and the types of Rust and Go</td><td>Accepted</td></tr>
+  <tr id="aep-44"><td>44</td><td>Plan: LLM training and cloud native services</td><td>Draft</td></tr>
+  <tr id="aep-45"><td>45</td><td>Complete <code>nn</code>: layers, optimizers, schedules and tensor checkpoints</td><td>Draft</td></tr>
+  <tr id="aep-46"><td>46</td><td>The training loop written in the language</td><td>Draft</td></tr>
+  <tr id="aep-47"><td>47</td><td>Everyday tensors: indexing, slices, <code>einsum</code> and <code>no_grad</code></td><td>Draft</td></tr>
+  <tr id="aep-48"><td>48</td><td>Language ergonomics: formatting, <code>const</code>, slices and default parameters</td><td>Draft</td></tr>
+  <tr id="aep-49"><td>49</td><td>Systems standard library: dates and time zones, compression, processes with pipes and <code>bigint</code></td><td>Draft</td></tr>
+  <tr id="aep-50"><td>50</td><td>HTTP services: typed struct (de)serialization and <code>http.router</code></td><td>Draft</td></tr>
+  <tr id="aep-51"><td>51</td><td>Network protocols: HTTP/2, protobuf, WebSocket, Unix sockets, DNS and mTLS</td><td>Draft</td></tr>
+  <tr id="aep-52"><td>52</td><td>Cloud operations: JSON logs, OTLP, cryptography, credentials and container limits</td><td>Draft</td></tr>
+  <tr id="aep-53"><td>53</td><td>Fine-tuning in <code>train</code>, with <code>from:</code> and <code>method:</code></td><td>Accepted</td></tr>
+  <tr id="aep-54"><td>54</td><td>Function types</td><td>Accepted</td></tr>
+  <tr id="aep-55"><td>55</td><td>Patterns: tuple, struct, list with rest, alternatives, <code>nil</code> and guards</td><td>Accepted</td></tr>
+  <tr id="aep-56"><td>56</td><td>Functions: local <code>fn</code>, methods as values and the value of a body</td><td>Accepted</td></tr>
+  <tr id="aep-57"><td>57</td><td>Data without mutation</td><td>Accepted</td></tr>
+  <tr id="aep-58"><td>58</td><td>Checked purity: <code>@pure</code> and <code>@file:pure</code></td><td>Accepted</td></tr>
+  <tr id="aep-59"><td>59</td><td>Guaranteed tail calls</td><td>Accepted</td></tr>
+  <tr id="aep-60"><td>60</td><td>Combinators: <code>Result</code>, optionals, lists and iterators</td><td>Accepted</td></tr>
+  <tr id="aep-67"><td>67</td><td>Toolchain fixes: minimal versions, <code>ayize test</code> without <code>main()</code> and the end of the <code>deploy</code>/<code>serve</code> descriptors</td><td>Accepted</td></tr>
+  <tr id="aep-68"><td>68</td><td>Managing a project: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces and <code>ayize ci</code></td><td>Accepted</td></tr>
 </table>
 </section>
 
-<section class="page" id="roadmap" data-src="95e207a08a2df891">
+<section class="page" id="roadmap" data-src="3a0ed0af4690a5d1">
 <p class="eyebrow">Reference</p>
 <h1>Roadmap</h1>
 <p class="lead">What is done and tested, and what is still a plan.</p>
 
-<p>An honest reading of the current state, without over-promising. The <strong>algorithm/subset</strong> is implemented and tested; the <em>production runtime</em> (native binary, top GPU kernels, network transport) is the plan, specified in AEPs 19–25.</p>
+<p>The language, the interpreter and the standard library exist and are tested. The native compiler, the GPU and training on several machines also work already, but only in part: the second table says what each one lacks.</p>
+
+<h2 id="roadmap-feito">What is done</h2>
 <table>
   <tr><th>Milestone</th><th>What it brings</th><th>Status</th></tr>
-  <tr><td><strong>v0.1</strong></td><td>Core language (types, closures, structs, enums, Result/<code>?</code>, CSP concurrency), tree-walking interpreter, AI standard library (linalg, nn, autograd, gpt) validated by gradient checking, LLVM JIT for the numeric subset, CUDA + wgpu GPU (matmul/attention fwd+bwd).</td><td>Done</td></tr>
-  <tr><td><strong>v0.2</strong></td><td><strong>Script mode</strong> (optional <code>fn main()</code>), <strong>named arguments</strong> (AEP-0026), <strong>AI-native expressions</strong> <code>train</code>/<code>finetune</code>/<code>infer</code>/<code>embed</code> with a typed <code>TrainResult</code> (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, task heads (classifier/generator/embedder).</td><td>Done</td></tr>
+  <tr><td><strong>v0.1</strong></td><td>Core language (types, closures, structs, enums, Result/<code>?</code>, CSP concurrency), interpreter, AI standard library (linalg, nn, autograd, gpt) validated by gradient checking, LLVM JIT for the numeric subset, CUDA + wgpu GPU (matmul/attention fwd+bwd).</td><td>Done</td></tr>
+  <tr><td><strong>v0.2</strong></td><td><strong>Script mode</strong> (optional <code>fn main()</code>), <strong>named arguments</strong> (AEP-0026), <strong>AI-native expressions</strong> <code>train</code>/<code>infer</code>/<code>embed</code> with a typed <code>TrainResult</code> (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, task heads (classifier/generator/embedder).</td><td>Done</td></tr>
   <tr><td><strong>v0.3</strong></td><td>New declarative AI constructs: <code>struct</code>/<code>impl</code>/<code>model</code>/<code>graph</code>/<code>dataset</code>/<code>checkpoint</code>/<code>@annotations</code>; a critical fix to the GPT architecture (separate Q/K/V projections per block, <code>layers:</code> creates N real blocks instead of 1); <code>cross_entropy</code> with a numerically stable log-sum-exp; an <code>@</code> operator that is differentiable between <code>Var</code> (autograd); dead keywords removed (<code>extern</code>, <code>pipeline</code>, <code>with</code>, <code>is</code>); <code>data.parquet</code> with Int32/Float32/Date support; standard library updates.</td><td>Done</td></tr>
-  <tr><td><strong>v1.0</strong></td><td>Native AOT backend with full coverage of the standard library (AEP-19/22/25), production GPU kernels with self-tuned tiling, fusion and device-resident training (AEP-20), real multi-node MPI/NCCL distributed transport (AEP-21), distributed Frame through Arrow IPC (AEP-23), n-d generality on the GPU + mixed precision (AEP-24).</td><td>In progress (AEPs 19–25 in Draft, partial deliveries already released and tested)</td></tr>
+</table>
+<p>The interpreter began by walking the tree of the program. Since December 2026 it runs <a href="#f-execucao">bytecode</a>, and the old engine was deleted.</p>
+
+<h2 id="roadmap-v1">On the way to v1.0</h2>
+<table>
+  <tr><th>Area</th><th>Already works</th><th>Missing</th><th>AEPs</th></tr>
+  <tr><td><strong>Native compiler</strong></td><td><code>ayize build --native</code> produces a binary with the core of the language and a large part of the standard library; <code>--jit</code> compiles what it can and leaves the rest to the interpreter.</td><td>Fixed-size numbers, bit operators, generics, <code>parallel.map</code> and <code>print</code> with several arguments. Today, <code>build --native</code> rejects these programs with an error.</td><td>19, 22, 25, 43</td></tr>
+  <tr><td><strong>Static types</strong></td><td>Compound annotations, fixed-size numbers and signatures for the whole standard library.</td><td>Mandatory signatures, checking the body of closures and fixed-size lists.</td><td>43</td></tr>
+  <tr><td><strong>Tasks</strong></td><td>Each <code>spawn</code> is a coroutine; <code>task.scope</code> and <code>task.guard</code>. <code>AYIZE_PROCS</code> turns on several cores.</td><td>Using several cores by default.</td><td>29, 30, 31, 42</td></tr>
+  <tr><td><strong>GPU</strong></td><td>Matrix multiplication, attention and its gradient on wgpu and CUDA; <code>f16</code> and <code>bf16</code> on CUDA.</td><td>Blocks tuned to each GPU, <code>f16</code> on wgpu and a padding mask on the GPU.</td><td>20, 24</td></tr>
+  <tr><td><strong>Several machines</strong></td><td>Collective operations over TCP, and over MPI in a build with the <code>mpi</code> feature; <code>shuffle</code> and <code>gather</code> of the Frame over TCP.</td><td>NCCL, for several GPUs, and the Frame over MPI. The tests use several processes on the same machine.</td><td>21, 23, 36</td></tr>
+  <tr><td><strong>Toolchain</strong></td><td>Reproducible native builds without installing LLVM, <code>ayize doctor</code>, minimal versions, <code>--offline</code> and <code>--locked</code>. <code>ayize build --target</code> makes the executable for another platform, with the interpreter inside.</td><td>Publishing the runtimes that <code>--target</code> uses, compiling native code for other platforms, workspaces and <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
+  <tr><td><strong>Training and services</strong></td><td>Fine-tuning in <code>train</code>.</td><td>The rest of AEPs 44 to 52, still in <code>Draft</code>.</td><td>44 to 53</td></tr>
 </table>
 <p>Each delivered item has a PR + tests. The correctness of the scale algorithms is what the tests guarantee (for example, data-parallel ≡ full-batch; ZeRO-1 ≡ the reference Adam). See the AEPs for details.</p>
-<p class="note"><strong>Performance and energy that are measured, not estimated.</strong> <code>ayize bench train</code> trains a reference GPT and returns a JSON with tokens/s, MFU, peak memory and <strong>joules per token</strong> (IOReport on macOS; RAPL and NVML on Linux; without a sensor, the field is <code>null</code> with the reason). Current baseline, <code>f64</code> CPU on an Apple M5 Pro: ~810 tokens/s and ~40–44 mJ/token for a GPT with 12 M parameters, the starting point against which improvements to the numeric core will be measured (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
+<p class="note"><strong>Performance and energy that are measured, not estimated.</strong> <code>ayize bench train</code> trains a reference GPT and returns a JSON with tokens/s, MFU, peak memory and <strong>joules per token</strong> (IOReport on macOS; RAPL and NVML on Linux; without a sensor, the field is <code>null</code> with the reason). On 20 December 2026, on an Apple M5 Pro using only the <code>f64</code> CPU, a GPT with 12 M parameters trained at 808–814 tokens/s and used 40–44 mJ/token, in three runs. It is the starting point for measuring later improvements; the machine, the commit and the data are in <a href="https://github.com/angolardevops/ayize/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>.</p>
 <p class="note"><strong>Reproducible comparisons with Rust and Go.</strong> <code>ayize bench compare</code> compiles the Rust and Go references from the sources in the repository and runs them next to Ayize (CPU, concurrency and an HTTP server with <code>http.serve</code>): 10 rounds in rotating order, the median with a 95% confidence interval, and "better" only when the intervals do not overlap. <code>ayize bench claims</code> checks each published performance claim (<code>docs/claims.toml</code>) against those results; the CI fails if one is no longer true (LE-020, <code>docs/CLI.md</code>).</p>
 </section>
 
