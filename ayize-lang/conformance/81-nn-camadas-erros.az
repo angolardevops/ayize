@@ -7,7 +7,7 @@ import task
 fn main() {
   let t = nn.param(linalg.randn(5, 4, 1))
   let x = nn.embedding(t, [0, 1, 2])
-  let r = random.Rng(1); let one: dyn = 1  // `causal: 1` nem chega a correr
+  let r = random.Rng(1)
   print(task.guard(fn() => nn.embedding(t, [0, 5])))
   print(task.guard(fn() => nn.layernorm(x, nn.param(linalg.ones([1, 3])), nn.param(linalg.zeros([1, 4])))))
   print(task.guard(fn() => nn.attention(x, nn.slice(x, 0, 2), x)))
@@ -19,5 +19,6 @@ fn main() {
   print(task.guard(fn() => nn.slice(x, 2, 2)))
   print(task.guard(fn() => nn.slice(x, 0, 9, axis: 0)))
   print(task.guard(fn() => t.set_value(linalg.zeros([4, 5]))))
+  let one: dyn = 1 // `causal: 1` nem chega a correr
   print(task.guard(fn() => nn.attention(x, x, x, causal: one)))
 }
