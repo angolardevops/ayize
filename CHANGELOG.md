@@ -24,6 +24,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
 - Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
 
+### Rede — HTTP com fuzzing (AEP-0061)
+
+- **`http.stream`**: um evento de várias linhas `data:` já não se parte, nem perde o resto, quando a leitura
+  acaba entre elas.
+- **Cliente HTTP**: um servidor hostil já não o põe em ciclo infinito com um tamanho de chunk enorme. As respostas
+  `100` e `103` são saltadas; antes eram tomadas pela resposta. Cabeçalhos cortados a meio e um chunk sem CRLF no
+  fim são um erro.
+- **`http.serve`** recusa com `400` um cabeçalho com CR, LF ou NUL solto no valor.
+- Os pedidos e as respostas HTTP passam a ter alvos de fuzzing, todas as noites na CI.
+
 ### Runtime — `green` por omissão (AEP-0029, F3)
 
 - As tarefas `spawn` passam a ser corrotinas, e não threads do sistema. A ordem, o output e os erros são os

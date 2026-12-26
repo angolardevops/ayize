@@ -175,7 +175,8 @@ impl RequestParser {
                     self.continue_pending = true;
                 }
                 self.head = Some((req, end, len));
-            } else if self.buf.len() > self.limits.max_head_bytes {
+            // Os últimos 3 bytes podem ser o princípio do `\r\n\r\n`, que não conta para o limite.
+            } else if self.buf.len().saturating_sub(3) > self.limits.max_head_bytes {
                 return Err(reject(431, "request header fields too large"));
             }
         }
@@ -291,6 +292,11 @@ fn parse_head(raw: &[u8]) -> Result<ServerRequest, Reject> {
         };
         if !is_token(k) {
             return Err(reject(400, "malformed header name"));
+        }
+        // As linhas separam-se por CRLF. Um CR ou LF solto fica no valor, e outro servidor no caminho
+        // podia lê-lo como o fim da linha (request smuggling, RFC 9110 §5.5).
+        if v.contains(['\r', '\n', '\0']) {
+            return Err(reject(400, "CR, LF or NUL in a header value"));
         }
         headers.push((k.to_ascii_lowercase(), v.trim_matches([' ', '\t']).to_string()));
     }
@@ -465,6 +471,39 @@ pub fn encode_reject(r: &Reject, unix_now: i64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_steps(raw: &[u8], step: usize, limits: ServerLimits) -> Result<Option<ServerRequest>, Reject> {
+        let now = Instant::now();
+        let mut parser = RequestParser::new(limits);
+        for part in raw.chunks(step) {
+            parser.feed(part, now);
+            if let Some(r) = parser.next(now)? {
+                return Ok(Some(r));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Um cabeçalho com o tamanho máximo certo é aceite, venha o CRLF CRLF numa leitura ou em duas.
+    #[test]
+    fn limite_do_cabecalho_nao_depende_do_corte_das_leituras() {
+        let raw = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+        let limits = |max| ServerLimits { max_head_bytes: max, ..ServerLimits::default() };
+        for step in 1..=raw.len() {
+            assert!(read_steps(raw, step, limits(raw.len() - 4)).unwrap().is_some(), "leituras de {step}");
+            assert_eq!(read_steps(raw, step, limits(raw.len() - 5)).unwrap_err().status, 431, "leituras de {step}");
+        }
+    }
+
+    /// Um CR, LF ou NUL solto dentro de um valor é recusado (RFC 9110 §5.5): outro servidor à frente
+    /// deste podia ler ali um segundo cabeçalho.
+    #[test]
+    fn cr_lf_ou_nul_num_cabecalho_sao_recusados() {
+        for bad in ["a\nContent-Length: 5", "a\rb", "a\0b"] {
+            let raw = format!("GET / HTTP/1.1\r\nX: {bad}\r\n\r\n");
+            assert_eq!(read_steps(raw.as_bytes(), 1000, ServerLimits::default()).unwrap_err().status, 400, "{bad:?}");
+        }
+    }
 
     /// Um "socket" de teste: lê de `input` aos bocados de `step` bytes, guarda o que se escreve.
     struct Fake {

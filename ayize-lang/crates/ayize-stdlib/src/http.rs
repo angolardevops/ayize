@@ -113,30 +113,7 @@ pub fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
 /// corpo vem em BYTES: uma conversão para texto com perdas estragava ficheiros binários
 /// (imagens, protobuf, gzip) sem erro nenhum.
 pub fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    // Separa cabeçalho/corpo nos BYTES (o corpo pode não ser UTF-8 limpo).
-    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n");
-    let (head_b, body_b): (&[u8], &[u8]) = match sep {
-        Some(p) => (&raw[..p], &raw[p + 4..]),
-        None => (raw, &[]),
-    };
-    let head = String::from_utf8_lossy(head_b);
-    let status_line = head.lines().next().ok_or("empty HTTP response")?;
-    let code = status_line
-        .split_whitespace()
-        .nth(1)
-        .ok_or("malformed status line")?
-        .parse::<u16>()
-        .map_err(|_| "invalid status code".to_string())?;
-    let chunked = head.lines().any(|l| {
-        let l = l.to_ascii_lowercase();
-        l.starts_with("transfer-encoding:") && l.contains("chunked")
-    });
-    let body = if chunked {
-        decode_chunked(body_b)?
-    } else {
-        body_b[..check_content_length(&head, body_b)?].to_vec()
-    };
-    Ok((code, body))
+    parse_response_full(raw).map(|(status, _, body)| (status, body))
 }
 
 /// `(status, cabeçalhos, corpo em bytes)` de uma resposta HTTP.
@@ -152,10 +129,19 @@ pub fn parse_response_full(raw: &[u8]) -> Result<FullResponse, String> {
 /// aí, e nos status 1xx/204/304, o `Content-Length` descreve o corpo que um `GET` teria e não
 /// é um corpo em falta (RFC 9110 §6.4.1).
 fn parse_response_full_for(raw: &[u8], no_body_method: bool) -> Result<FullResponse, String> {
-    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n");
-    let (head_b, body_b): (&[u8], &[u8]) = match sep {
-        Some(p) => (&raw[..p], &raw[p + 4..]),
-        None => (raw, &[]),
+    let mut rest = raw;
+    let (head_b, body_b) = loop {
+        if rest.is_empty() {
+            return Err(err(Code::E0564, "empty HTTP response"));
+        }
+        let Some(p) = rest.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return Err(err(Code::E0564, "truncated HTTP response headers"));
+        };
+        let (head, after) = (&rest[..p], &rest[p + 4..]);
+        if !is_interim(head) {
+            break (head, after);
+        }
+        rest = after;
     };
     let head = String::from_utf8_lossy(head_b);
     let mut lines = head.lines();
@@ -174,15 +160,36 @@ fn parse_response_full_for(raw: &[u8], no_body_method: bool) -> Result<FullRespo
     Ok((code, headers, body))
 }
 
+/// Uma resposta intermédia (`100 Continue`, `103 Early Hints`): vem antes da resposta a sério, e
+/// o cliente salta-a (RFC 9110 §15.2). O `101` não: muda de protocolo, e nada HTTP vem a seguir.
+fn is_interim(head: &[u8]) -> bool {
+    let line = head.split(|&b| b == b'\n').next().unwrap_or_default();
+    let code = String::from_utf8_lossy(line).split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok());
+    code.is_some_and(|c| (100..200).contains(&c) && c != 101)
+}
+
+/// O tamanho de um chunk, da sua linha `<hex>[;extensões]`. Só dígitos: o `from_str_radix` aceita
+/// também um `+`, que outro programa no caminho pode ler de outra maneira.
+fn chunk_size(line: &[u8]) -> Result<usize, String> {
+    let line = std::str::from_utf8(line).map_err(|_| "chunked: bad size line")?;
+    let hex = line.split(';').next().unwrap_or("").trim();
+    let digits = hex.bytes().all(|c| c.is_ascii_hexdigit());
+    usize::from_str_radix(hex, 16).ok().filter(|_| digits).ok_or_else(|| format!("chunked: bad size `{hex}`"))
+}
+
+/// O valor de um `Content-Length`: só dígitos (RFC 9110 §8.6).
+fn content_length(v: &str) -> Result<usize, String> {
+    let digits = v.bytes().all(|c| c.is_ascii_digit());
+    v.parse().ok().filter(|_| digits).ok_or_else(|| err(Code::E0564, "invalid Content-Length"))
+}
+
 /// Descodifica um corpo `Transfer-Encoding: chunked`: sequência de
 /// `<tamanho-hex>\r\n<dados>\r\n`, terminada por um chunk de tamanho 0.
 fn decode_chunked(mut b: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
         let nl = b.windows(2).position(|w| w == b"\r\n").ok_or("chunked: missing size CRLF")?;
-        let size_line = std::str::from_utf8(&b[..nl]).map_err(|_| "chunked: bad size line")?;
-        let hex = size_line.split(';').next().unwrap_or("").trim(); // ignora chunk-extensions
-        let size = usize::from_str_radix(hex, 16).map_err(|_| format!("chunked: bad size `{hex}`"))?;
+        let size = chunk_size(&b[..nl])?;
         b = &b[nl + 2..];
         if size == 0 {
             break;
@@ -191,10 +198,7 @@ fn decode_chunked(mut b: &[u8]) -> Result<Vec<u8>, String> {
             return Err("chunked: truncated chunk data".to_string());
         }
         out.extend_from_slice(&b[..size]);
-        b = &b[size..];
-        if b.starts_with(b"\r\n") {
-            b = &b[2..]; // CRLF a seguir aos dados do chunk
-        }
+        b = b[size..].strip_prefix(b"\r\n").ok_or("chunked: missing CRLF after chunk data")?;
     }
     Ok(out)
 }
@@ -468,7 +472,7 @@ fn check_content_length(head: &str, body: &[u8]) -> Result<usize, String> {
     for l in head.lines().skip(1) {
         if let Some((k, v)) = l.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
-                let n = v.trim().parse::<usize>().map_err(|_| format!("{}: invalid Content-Length", Code::E0564.as_str()))?;
+                let n = content_length(v.trim())?;
                 if declared.is_some_and(|d| d != n) {
                     return Err(format!("{}: conflicting Content-Length headers", Code::E0564.as_str()));
                 }
@@ -549,15 +553,30 @@ enum ReadFail {
     Other(String),
 }
 
+/// Uma leitura: enche o buffer e diz quantos bytes vieram (0 = a ligação fechou). O protocolo lê
+/// daqui e não do socket, para o fuzzing (`fuzz/`) lhe poder cortar os bytes em qualquer sítio.
+type Source<'a> = dyn FnMut(&mut [u8]) -> Result<usize, String> + 'a;
+
 /// Lê UMA resposta da ligação e pára assim que ela acaba (em vez de esperar que o servidor
 /// feche): `(resposta, a ligação pode voltar ao pool)`.
 fn read_response(conn: &mut Conn, method: &str, limits: &crate::netsec::Limits) -> Result<(FullResponse, bool), ReadFail> {
-    let no_body_method = method.eq_ignore_ascii_case("HEAD");
+    read_response_from(&mut |b| conn.read(b, limits), method.eq_ignore_ascii_case("HEAD"), limits.max_body_bytes)
+}
+
+/// [`read_response`] sobre bytes, sem rede: só para o alvo de fuzzing `http_response`.
+#[doc(hidden)]
+pub fn fuzz_read_response(read: &mut Source, head: bool, max_body: usize) -> Result<(FullResponse, bool), String> {
+    read_response_from(read, head, max_body).map_err(|e| match e {
+        ReadFail::Nothing(e) | ReadFail::Other(e) => e,
+    })
+}
+
+fn read_response_from(read: &mut Source, no_body_method: bool, max_body: usize) -> Result<(FullResponse, bool), ReadFail> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 16384];
     let mut frame = Framing::default();
     loop {
-        let n = match conn.read(&mut chunk, limits) {
+        let n = match read(&mut chunk) {
             Ok(n) => n,
             Err(e) if buf.is_empty() => return Err(ReadFail::Nothing(e)),
             Err(e) => return Err(ReadFail::Other(e)),
@@ -571,11 +590,11 @@ fn read_response(conn: &mut Conn, method: &str, limits: &crate::netsec::Limits) 
             return Ok((resp, false));
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > limits.max_body_bytes {
+        if buf.len() > max_body {
             return Err(ReadFail::Other(format!(
                 "{}: response exceeds max body size ({} bytes)",
                 Code::E0564.as_str(),
-                limits.max_body_bytes
+                max_body
             )));
         }
         if let Some((end, reusable)) = frame.advance(&buf, no_body_method).map_err(ReadFail::Other)? {
@@ -592,6 +611,8 @@ fn read_response(conn: &mut Conn, method: &str, limits: &crate::netsec::Limits) 
 struct Framing {
     /// Fim dos cabeçalhos (a seguir ao `\r\n\r\n`), quando já se encontrou.
     body_start: Option<usize>,
+    /// Onde começam os cabeçalhos: depois das respostas intermédias (1xx), se as houver.
+    head_start: usize,
     /// Até onde já se procurou o fim dos cabeçalhos.
     scanned: usize,
     kind: Option<BodyKind>,
@@ -614,29 +635,34 @@ impl Framing {
     fn advance(&mut self, buf: &[u8], no_body_method: bool) -> Result<Option<(usize, bool)>, String> {
         let start = match self.body_start {
             Some(s) => s,
-            None => {
-                let from = self.scanned.saturating_sub(3);
+            None => loop {
+                let from = self.scanned.saturating_sub(3).max(self.head_start);
                 let Some(p) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") else {
                     self.scanned = buf.len();
                     return Ok(None);
                 };
                 let s = from + p + 4;
+                if is_interim(&buf[self.head_start..s]) {
+                    (self.head_start, self.scanned) = (s, s);
+                    continue;
+                }
                 self.body_start = Some(s);
-                self.head(&buf[..s], no_body_method)?;
-                s
-            }
+                self.head(&buf[self.head_start..s], no_body_method)?;
+                break s;
+            },
         };
         let keep = self.keep;
         match self.kind.as_mut() {
             Some(BodyKind::Empty) => Ok(Some((start, keep))),
-            Some(BodyKind::Length(n)) => Ok((buf.len() >= start + *n).then_some((start + *n, keep))),
+            Some(BodyKind::Length(n)) => {
+                let end = start.checked_add(*n).ok_or_else(|| err(Code::E0564, "invalid Content-Length"))?;
+                Ok((buf.len() >= end).then_some((end, keep)))
+            }
             Some(BodyKind::UntilClose) | None => Ok(None),
             Some(BodyKind::Chunked { next }) => loop {
                 let rest = &buf[*next..];
                 let Some(nl) = rest.windows(2).position(|w| w == b"\r\n") else { return Ok(None) };
-                let line = std::str::from_utf8(&rest[..nl]).map_err(|_| "chunked: bad size line")?;
-                let hex = line.split(';').next().unwrap_or("").trim();
-                let size = usize::from_str_radix(hex, 16).map_err(|_| format!("chunked: bad size `{hex}`"))?;
+                let size = chunk_size(&rest[..nl])?;
                 let data = *next + nl + 2;
                 if size == 0 {
                     // trailers opcionais e uma linha vazia
@@ -646,9 +672,17 @@ impl Framing {
                     }
                     return Ok(tail.windows(4).position(|w| w == b"\r\n\r\n").map(|p| (data + p + 4, keep)));
                 }
-                let after = data + size + 2; // dados + CRLF
+                // dados + CRLF. O tamanho vem do servidor: a soma sem verificação dava a volta, e
+                // `next` podia recuar para este mesmo chunk (ciclo infinito).
+                let after = data
+                    .checked_add(size)
+                    .and_then(|e| e.checked_add(2))
+                    .ok_or("chunked: chunk size too large")?;
                 if buf.len() < after {
                     return Ok(None);
+                }
+                if &buf[after - 2..after] != b"\r\n" {
+                    return Err("chunked: missing CRLF after chunk data".to_string());
                 }
                 *next = after;
             },
@@ -672,7 +706,7 @@ impl Framing {
             } else if k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked") {
                 chunked = true;
             } else if k.eq_ignore_ascii_case("content-length") {
-                let n: usize = v.parse().map_err(|_| format!("{}: invalid Content-Length", Code::E0564.as_str()))?;
+                let n = content_length(v)?;
                 if length.is_some_and(|d| d != n) {
                     return Err(format!("{}: conflicting Content-Length headers", Code::E0564.as_str()));
                 }
@@ -682,7 +716,7 @@ impl Framing {
         self.kind = Some(if no_body_method || (100..200).contains(&code) || code == 204 || code == 304 {
             BodyKind::Empty
         } else if chunked {
-            BodyKind::Chunked { next: self.body_start.unwrap_or(head.len()) }
+            BodyKind::Chunked { next: self.body_start.unwrap_or_default() }
         } else if let Some(n) = length {
             BodyKind::Length(n)
         } else {
@@ -713,7 +747,16 @@ pub fn stream_sse(
         hdrs.push(("Accept".to_string(), "text/event-stream".to_string()));
     }
     conn.stream.write_all(&build_request(method, &host, &path, &hdrs, body, false)?).map_err(|e| e.to_string())?;
+    read_sse_from(&mut |b| conn.read(b, limits), limits.max_body_bytes, on_event)
+}
 
+/// A leitura do [`stream_sse`] sobre bytes, sem rede: só para o alvo de fuzzing `http_response`.
+#[doc(hidden)]
+pub fn fuzz_read_sse(read: &mut Source, max_body: usize, on_event: &mut dyn FnMut(&str) -> Result<bool, String>) -> Result<u16, String> {
+    read_sse_from(read, max_body, on_event)
+}
+
+fn read_sse_from(read: &mut Source, max_body: usize, on_event: &mut dyn FnMut(&str) -> Result<bool, String>) -> Result<u16, String> {
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut head_end: Option<usize> = None;
@@ -721,17 +764,20 @@ pub fn stream_sse(
     let mut chunked = false;
     let mut emitted = 0usize; // nº de eventos já entregues (re-parse incremental)
     loop {
-        let n = conn.read(&mut chunk, limits)?;
+        let n = read(&mut chunk)?;
         if n == 0 {
             break;
         }
         raw.extend_from_slice(&chunk[..n]);
-        if raw.len() > limits.max_body_bytes {
-            return Err(format!("{}: stream exceeds max body size ({} bytes)", Code::E0564.as_str(), limits.max_body_bytes));
+        if raw.len() > max_body {
+            return Err(format!("{}: stream exceeds max body size ({} bytes)", Code::E0564.as_str(), max_body));
         }
         // assim que o cabeçalho fechar, lê status + transfer-encoding.
-        if head_end.is_none() {
-            if let Some(p) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        while head_end.is_none() {
+            let Some(p) = raw.windows(4).position(|w| w == b"\r\n\r\n") else { break };
+            if is_interim(&raw[..p]) {
+                raw.drain(..p + 4);
+            } else {
                 head_end = Some(p + 4);
                 let head = String::from_utf8_lossy(&raw[..p]);
                 status = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -766,15 +812,7 @@ pub fn stream_sse(
 fn decode_chunked_available(mut b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(nl) = b.windows(2).position(|w| w == b"\r\n") {
-        let size_line = match std::str::from_utf8(&b[..nl]) {
-            Ok(s) => s,
-            Err(_) => break,
-        };
-        let hex = size_line.split(';').next().unwrap_or("").trim();
-        let size = match usize::from_str_radix(hex, 16) {
-            Ok(s) => s,
-            Err(_) => break,
-        };
+        let Ok(size) = chunk_size(&b[..nl]) else { break };
         if size == 0 {
             break;
         }
@@ -786,10 +824,8 @@ fn decode_chunked_available(mut b: &[u8]) -> Vec<u8> {
             _ => break, // chunk ainda incompleto (ou tamanho impossível)
         };
         out.extend_from_slice(&b[start..end]);
-        b = &b[end..];
-        if b.starts_with(b"\r\n") {
-            b = &b[2..];
-        }
+        let Some(rest) = b[end..].strip_prefix(b"\r\n") else { break };
+        b = rest;
     }
     out
 }
@@ -799,7 +835,9 @@ fn decode_chunked_available(mut b: &[u8]) -> Vec<u8> {
 fn parse_sse_events(text: &str) -> Vec<String> {
     let mut events = Vec::new();
     let mut cur: Vec<String> = Vec::new();
-    for line in text.split('\n') {
+    // Só linhas acabadas: o que está depois do último `\n` ainda pode estar a chegar.
+    let complete = text.rfind('\n').map_or("", |end| &text[..end]);
+    for line in complete.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() {
             if !cur.is_empty() {
@@ -887,6 +925,84 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lê `raw` como resposta, em leituras de `step` bytes.
+    fn read_steps(mut raw: &[u8], step: usize) -> Result<(FullResponse, bool), String> {
+        fuzz_read_response(
+            &mut |b| {
+                let n = step.min(raw.len()).min(b.len());
+                b[..n].copy_from_slice(&raw[..n]);
+                raw = &raw[n..];
+                Ok(n)
+            },
+            false,
+            1 << 20,
+        )
+    }
+
+    /// Um evento `data:` de várias linhas não se parte quando a leitura acaba entre elas.
+    #[test]
+    fn sse_nao_depende_do_corte_das_leituras() {
+        let raw = b"HTTP/1.1 200 OK\r\n\r\ndata: a\ndata: b\n\ndata: c\r\n\r\n";
+        for step in 1..=raw.len() {
+            let (mut rest, mut got) = (&raw[..], Vec::new());
+            let status = fuzz_read_sse(
+                &mut |b| {
+                    let n = step.min(rest.len()).min(b.len());
+                    b[..n].copy_from_slice(&rest[..n]);
+                    rest = &rest[n..];
+                    Ok(n)
+                },
+                1 << 20,
+                &mut |e| {
+                    got.push(e.to_string());
+                    Ok(true)
+                },
+            );
+            assert_eq!((status, got), (Ok(200), vec!["a\nb".to_string(), "c".to_string()]), "leituras de {step}");
+        }
+    }
+
+    /// Um tamanho perto de `usize::MAX` dava a volta na soma: ciclo infinito ou um corte errado.
+    #[test]
+    fn tamanhos_impossiveis_sao_um_erro() {
+        // `…ec` é -20 em 64 bits: somado à linha do tamanho e aos dois CRLF, voltava a este chunk
+        for size in ["ffffffffffffffff", "ffffffffffffffec", "ffffffffffffffee", "+5", "-1", ""] {
+            let raw = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nhello\r\n0\r\n\r\n");
+            assert!(read_steps(raw.as_bytes(), 7).is_err(), "chunk `{size}`");
+        }
+        for len in ["18446744073709551615", "18446744073709551600", "+5", "-1", ""] {
+            let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\nhello");
+            assert!(read_steps(raw.as_bytes(), 7).is_err(), "Content-Length `{len}`");
+        }
+    }
+
+    /// Os dados de um chunk acabam em CRLF. Sem isso, o tamanho não bate certo com o corpo.
+    #[test]
+    fn chunk_sem_crlf_no_fim_e_um_erro() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabXX0\r\n\r\n";
+        assert!(read_steps(raw, 1000).is_err());
+        assert!(parse_response_full(raw).is_err());
+    }
+
+    /// Uma ligação cortada a meio dos cabeçalhos não é uma resposta com corpo vazio.
+    #[test]
+    fn cabecalhos_cortados_sao_um_erro() {
+        assert!(read_steps(b"HTTP/1.1 200 OK\r\nContent-Le", 1000).is_err());
+    }
+
+    /// `100 Continue` e `103 Early Hints` vêm antes da resposta. Tomá-los por ela devolvia o
+    /// status errado, e a resposta a sério ficava na ligação para o pedido seguinte.
+    #[test]
+    fn respostas_intermedias_nao_sao_a_resposta() {
+        let raw = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        for step in [1, 25, 1000] {
+            let ((status, headers, body), reusable) = read_steps(raw, step).unwrap();
+            assert_eq!((status, body.as_slice(), reusable), (200, &b"ok"[..], true));
+            assert_eq!(headers, [("Content-Length".to_string(), "2".to_string())]);
+        }
+        assert!(read_steps(b"HTTP/1.1 100 Continue\r\n\r\n", 1000).is_err());
+    }
 
     #[test]
     fn url_decompoe() {

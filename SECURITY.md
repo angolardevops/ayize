@@ -40,7 +40,7 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   - **JSON** (parse + `repair` de saída de LLM).
   - **regex** (compilação + correspondência) e os tokenizers internos (minbpe/char).
 - **Fuzzing com cobertura guiada (cargo-fuzz), todas as noites no CI:** além destes testes
-  deterministas, os parsers de ficheiro e o lexer+parser de `.az` têm alvos libFuzzer em
+  deterministas, os parsers de ficheiro, os de HTTP/1.1 e o lexer+parser de `.az` têm alvos libFuzzer em
   `ayize-lang/fuzz/` (lista e limites em "O que ainda NÃO está coberto", abaixo).
 - **Tetos de recurso (anti-DoS):** profundidade de recursão (`MAX_CALL_DEPTH`),
   profundidade de aninhamento em JSON/YAML/TOML, tamanho máximo de corpo HTTP, limites de
@@ -137,8 +137,8 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 - **Fuzzing com cobertura guiada — o que cobre e o que não cobre:** há alvos cargo-fuzz
   (libFuzzer + AddressSanitizer, em `ayize-lang/fuzz/`) para JSON (incl. `repair`), TOML,
   YAML, CSV, GGUF, ONNX (`parse` + `run`), safetensors, checkpoints (`load_state` e os
-  conversores HF Llama/GPT-2), o lexer+parser de `.az`, SentencePiece, BPE (`tokenizer.json`)
-  e o leitor SQLite. O workflow `fuzz.yml` corre cada alvo **15 min por noite** (e 60 s num
+  conversores HF Llama/GPT-2), o lexer+parser de `.az`, SentencePiece, BPE (`tokenizer.json`),
+  o leitor SQLite e o HTTP/1.1 (pedidos no servidor; respostas, `chunked` e SSE no cliente). O workflow `fuzz.yml` corre cada alvo **15 min por noite** (e 60 s num
   PR que mexa nos parsers), com o corpus guardado entre noites. Isto é fuzzing **periódico e
   com tempo limitado**, não uma campanha contínua (sem OSS-Fuzz/ClusterFuzz, sem
   máquinas dedicadas): erros raros que precisam de muitas horas de CPU podem ainda não ter
@@ -147,12 +147,14 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   alocava o tamanho de payload declarado no ficheiro (≈5×10¹⁸ bytes → *abort*, que o
   `catch_unwind` não apanha); (2) o conversor HF Llama indexava fora dos limites quando a
   largura do `q_proj`/`k_proj` não era `n_heads·head_dim` (pânico), e com `head_dim` ímpar
-  deixava colunas a zero em silêncio. **Fora** dos alvos:
+  deixava colunas a zero em silêncio. Os alvos HTTP apanharam outros dois, em segundos: um evento
+  SSE de várias linhas partia-se se a leitura acabasse a meio dele, e um pedido com o cabeçalho no
+  limite era aceite ou recusado conforme o corte das leituras. **Fora** dos alvos:
   o resto do pipeline de `.az` (sema, typeck, interpretador — só lexer e parser são
-  fuzzados), os protocolos de rede (HTTP, TLS, Postgres/MySQL), regex, imagem, Arrow/Parquet.
+  fuzzados), os outros protocolos de rede (TLS, Postgres/MySQL), regex, imagem, Arrow/Parquet.
   O fuzzer só detecta pânico, *abort*, erro de memória, *timeout* (>10 s) e OOM (>2 GiB);
   um resultado errado mas sem crash só é apanhado nas propriedades de *round-trip*
-  verificadas (JSON, CSV, safetensors). Também não há auditoria de segurança formal.
+  verificadas (JSON, CSV, safetensors, HTTP). Também não há auditoria de segurança formal.
 - **Regex e *hangs* (não-pânicos):** o motor é uma Pike VM (simulação de Thompson numa
   só passagem, a que `find`, `captures`, `find_all`, `replace_all` e `split` partilham) —
   **sem** *backtracking*, por isso sem ReDoS exponencial; os caps de profundidade,
@@ -178,9 +180,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 
 ## Roteiro de hardening (planeado)
 
-1. *Fuzzing* com cobertura guiada: **feito** para os parsers de ficheiro e o lexer+parser
-   de `.az` (cargo-fuzz, nightly no CI — ver acima). Falta: alvos para os protocolos de rede
-   (HTTP, Postgres/MySQL), regex, sema/typeck/interpretador de `.az`, e uma campanha
+1. *Fuzzing* com cobertura guiada: **feito** para os parsers de ficheiro, o HTTP/1.1 e o lexer+parser
+   de `.az` (cargo-fuzz, nightly no CI — ver acima). Falta: alvos para os outros protocolos de
+   rede (Postgres/MySQL), regex, sema/typeck/interpretador de `.az`, e uma campanha
    contínua de verdade (p.ex. OSS-Fuzz) em vez de 15 min por alvo e por noite.
 2. Auditoria de **cobertura de testes por builtin** (cada módulo: caminho feliz + erros +
    limites + segurança).
