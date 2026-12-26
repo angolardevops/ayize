@@ -235,7 +235,7 @@ pub(crate) fn method(self_value: &Value, cell: &RouterCell, method: &str, args: 
                 .iter()
                 .map(|r| Value::Str(Rc::new(format!("{} {}", r.method, r.pattern.text))))
                 .collect();
-            Ok(Value::List(Rc::new(RefCell::new(items))))
+            Ok(Value::list(items))
         }
         other => Err(err(
             Code::E0542,
