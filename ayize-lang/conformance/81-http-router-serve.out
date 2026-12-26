@@ -1,0 +1,5 @@
+GET /users/42: 200 router nil {"id":"42","rota":"/users/:id"}
+POST /users: 201 router nil criado: ana
+DELETE /users: 405 router POST method not allowed
+GET /: 200 router nil olá
+GET /nada: 404 router nil not found

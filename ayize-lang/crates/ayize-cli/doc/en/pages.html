@@ -3183,7 +3183,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="http" data-src="022f6702cbc135a6">
+<section class="page" id="http" data-src="fe3fc52bb98afe52">
 <p class="eyebrow">Library · system and network</p>
 <h1>http</h1>
 <p class="lead">HTTP client and server, safe by default (SSRF defence, timeouts, validated TLS in the client, HTTPS in the server).</p>
@@ -3202,7 +3202,8 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>http.put(url, body, opts?)</code> · <code>http.delete(url, opts?)</code></td><td>like <code>post</code> / like <code>get</code></td></tr>
   <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>any method; the body comes in <code>opts.body</code> or <code>opts.bytes</code></td></tr>
   <tr><td><code>http.serve(addr | listener, handler, opts?) -&gt; Result&lt;nil&gt;</code></td><td>concurrent HTTP/1.1 server (see below)</td></tr>
-  <tr><td><code>http.dispatch(handler, req)</code></td><td>runs a handler over a request map, without sockets (tests)</td></tr>
+  <tr><td><code>http.dispatch(handler, req)</code></td><td>runs a handler (or a <code>Router</code>) over a request map, without sockets (tests)</td></tr>
+  <tr><td><code>http.router() -&gt; Router</code></td><td>routes by method and path (see <a href="#http-router">below</a>)</td></tr>
 </table>
 <p>They all return <code>{status, headers, body, bytes, ok}</code>. The <code>opts</code>:</p>
 <table>
@@ -3253,21 +3254,44 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>workers</code></td><td>—</td><td>1 to 256: multi-core mode, with the handler isolated in N interpreters (see below)</td></tr>
   <tr><td><code>raw</code></td><td><code>false</code></td><td>delivers the request body in <code>req["raw"]</code>, of type <code>bytes</code>. Use it for large binary bodies: the list takes ≈ 54 B per byte</td></tr>
 </table>
+<h3 id="http-router">Routes: <code>http.router</code></h3>
+<p>A <code>Router</code> is a handler: it is passed to <code>http.serve</code> and <code>http.dispatch</code> like a function. It chooses the handler by the method and the path.</p>
+<table>
+  <tr><th>Method</th><th>Description</th></tr>
+  <tr><td><code>r.get(padrao, h)</code> · <code>post</code> · <code>put</code> · <code>patch</code> · <code>delete</code> · <code>options</code></td><td>registers <code>h(req)</code> for that method</td></tr>
+  <tr><td><code>r.handle(metodo, padrao, h)</code></td><td>the same, for a method in upper case (<code>"PURGE"</code>)</td></tr>
+  <tr><td><code>r.use(mw)</code></td><td>adds a middleware <code>mw(req, next)</code></td></tr>
+  <tr><td><code>r.mount(prefixo, sub)</code></td><td>serves the routes of <code>sub</code> under a prefix (<code>"/api"</code>)</td></tr>
+  <tr><td><code>r.not_found(h)</code></td><td>the handler for when no route matches (by default, 404 <code>not found</code>)</td></tr>
+  <tr><td><code>r.routes() -&gt; list[string]</code></td><td>the routes (<code>"GET /users/:id"</code>), prefixes included, in the order in which they are chosen</td></tr>
+</table>
+<ul>
+  <li><strong>Patterns:</strong> literal segments, <code>:name</code> (one non-empty segment) and <code>*name</code> (the rest of the path, only at the end): <code>/users/:id</code>, <code>/files/*path</code>.</li>
+  <li><strong>Precedence by specificity</strong>, segment by segment from left to right: a literal beats a <code>:param</code>, and a <code>:param</code> beats a <code>*rest</code>. The order of registration does not matter.</li>
+  <li>Two patterns that match the same paths for the same method (<code>/a/:x</code> and <code>/a/:y</code>) are <code>E0562</code> when registering, with both in the message. So is a badly written pattern.</li>
+  <li>The handler receives the request with two more keys: <code>path_params</code> (the parameters, already decoded) and <code>route</code> (the pattern that matched, for metrics and logs with few distinct values). The path is decoded after it is split: <code>%2F</code> does not open a new segment, and <code>+</code> stays <code>+</code>.</li>
+  <li>No route for the path: 404 (or the <code>not_found</code>). A route for the path but not for the method: 405 with the <code>Allow</code> header. <code>HEAD</code> uses the <code>GET</code>. A path with a trailing <code>/</code> is a different path. A path with an invalid <code>%</code> is 400.</li>
+  <li><strong>Middleware:</strong> <code>r.use(a)</code> and then <code>r.use(b)</code> give <code>a(req, fn(req) =&gt; b(req, h))</code>. A middleware can answer without calling <code>next</code>. Those of the router also run on the 404 and the 405 (with <code>route</code> as <code>nil</code>); those of a mounted router, only on its own routes.</li>
+</ul>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p class="note">In <code>http.serve</code>, each connection runs in its own task and finds the functions by name, so the handlers and the middleware of a router have to be top-level functions (a lambda is <code>E0531</code> when serving; in <code>http.dispatch</code> it can be any function). The router is served as it is when <code>http.serve</code> starts. With <code>opts.workers</code> or <code>opts.args</code> it is <code>E0534</code>, for now. A conflict between a route registered in a router after it was mounted and a route of the one that mounted it only shows when serving or in <code>dispatch</code>. In <code>build --native</code>, the router compiles, but a handler that reads the request (<code>req["path"]</code>) does not yet, just like a simple <code>http.dispatch</code> handler.</p>
+
 <h3 id="http-shutdown">Clean shutdown: <code>opts.ctx</code></h3>
 <p>When <code>opts.ctx</code> ends, <code>http.serve</code> stops accepting connections; connections idle between requests close at once; a request in progress finishes, and its response carries <code>Connection: close</code>. The server waits up to <code>drain_ms</code> for the connections to end and returns <code>Ok(nil)</code>; those still in progress are reported on stderr and are abandoned when <code>main</code> ends. With <code>context.with_signal("INT", "TERM")</code>, Ctrl-C or the <code>SIGTERM</code> of an orchestrator stops the server this way; a second Ctrl-C ends the process immediately. For the handler to see the same context (and stop long work), pass it in <code>opts.args</code>.</p>
-<pre data-n="2"></pre>
+<pre data-n="4"></pre>
 <p>Refused by the server, closing the connection: headers above 64 KiB (<code>431</code>), two different <code>Content-Length</code>s, folded or malformed header lines (<code>400</code>), <code>Transfer-Encoding</code> in the request (<code>501</code>: send <code>Content-Length</code>), versions other than HTTP/1.0 or 1.1 (<code>505</code>). <code>Expect: 100-continue</code> is answered.</p>
 <h3 id="http-serve-workers">Several cores: <code>opts.workers</code></h3>
 <p>With <code>{"workers": N}</code>, connections are no longer tasks: N event loops in Rust (kqueue on macOS, epoll on Linux) manage them, and the handler runs in N <strong>isolated</strong> interpreters, in parallel, one per core (AEP-0040, in <em>Draft</em>). Without the option, nothing changes.</p>
 <p>The price of isolation: inside the handler there are no channels, <code>spawn</code> or <code>select</code> (they give <code>E0570</code>, which becomes <code>500</code>), and <code>opts.args</code> cannot carry channels (<code>E0534</code> from the start). Share state between requests through a <code>queue</code> or the standard library. With <code>workers: 1</code> there is a single interpreter and requests are served one at a time. In this mode <code>max_conns</code> is 10,000 by default. It does not accept <code>opts.tls</code> or the clean shutdown with <code>opts.ctx</code> yet (they give <code>E0534</code>).</p>
-<pre data-n="3"></pre>
+<pre data-n="5"></pre>
 <h3 id="http-serve-tls">HTTPS: <code>opts.tls</code></h3>
 <p>With <code>{"tls": {"cert": …, "key": …}}</code>, <code>http.serve</code> speaks TLS 1.2/1.3 (rustls, the same as <code>http.get</code>), announcing <code>http/1.1</code> through ALPN. <code>cert</code> is a PEM file with the chain, the server certificate first (Let's Encrypt's <code>fullchain.pem</code> works as it is); <code>key</code> is the private key in PEM (PKCS#8, PKCS#1/RSA or SEC1/EC). Both are loaded before the port opens: a missing file, a PEM without a certificate or a key that does not match the certificate return <code>Err</code> with the cause, and the server does not start.</p>
 <p>The handshake has the deadline of <code>request_ms</code>, so a client that sends one byte at a time does not hold the connection. A failed handshake (plain HTTP on the TLS port, a certificate that the client refuses) closes the connection without writing anything to stderr, because on the internet that is normal traffic. Above <code>max_conns</code>, on a TLS port the connection closes without a <code>503</code>: answering would require a handshake, precisely the resource that is missing.</p>
-<pre data-n="4"></pre>
+<pre data-n="6"></pre>
 <p>To experiment without a domain, there are test certificates in the repository (<code>crates/ayize-stdlib/testdata/tls/</code>; do not trust them for anything else): <code>curl --cacert ca.pem https://localhost:8443/</code>.</p>
 <p><strong>Honest limits.</strong> There is no client authentication by certificate (mTLS), no HTTP/2, and changing the certificate requires restarting the server: put a proxy in front if you need that. To redirect <code>http://</code> to <code>https://</code>, run a second plain <code>http.serve</code> that answers <code>301</code> with <code>Location</code>. Each connection takes an OS thread, so the number of open connections is in the thousands, not the tens of thousands: on a Mac (Apple M5 Pro) 4000 connections open at the same time were all served, with about 170 MB of memory, and macOS limits each process to 6144 threads (<code>kern.num_taskthreads</code>). On Linux the ceiling depends on <code>ulimit -u</code>, on <code>threads-max</code> and on memory. In a native handler (compiled code) or outside <code>ayize run</code> (REPL), there is nowhere to create tasks: the server handles one connection at a time and closes it after each response.</p>
-<pre data-n="5"></pre>
+<pre data-n="7"></pre>
 <p>In another terminal: <code>curl "http://127.0.0.1:8099/hello?name=Ana"</code> and <code>curl http://127.0.0.1:8099/visits</code>.</p>
 <p>A model is served in the same way: it does not pass from one task to another (<code>E0571</code>), so it stays in the task that trained or loaded it, and the handlers send it the requests through a channel. <code>examples/stdlib/serve.az</code> is a complete generation server.</p>
 </section>
