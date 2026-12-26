@@ -559,7 +559,7 @@ pub enum Pattern {
 /// Uma dimensão de um tensor na anotação de tipo: simbólica (`s`, `d`, `k` — uma
 /// variável ao nível de tipo) ou literal (`512`, `2`). Permite ao type-checker
 /// validar `[s,d] @ [d,k] -> [s,k]` e apanhar *shape mismatch* em compile time.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Dim {
     Named(String),
     Lit(usize),
@@ -627,6 +627,8 @@ pub struct LocalFn {
     pub type_params: Vec<TypeParam>,
     /// Os spans dos nomes dos parâmetros.
     pub params: Vec<Span>,
+    /// `@pure` (AEP-0058).
+    pub pure: bool,
 }
 
 /// As anotações de um lambda: `fn(x: int, y) -> string => …`.
@@ -665,6 +667,8 @@ pub struct MethodSig {
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub doc: Option<String>,
+    /// `@pure`: só um método também `@pure` a satisfaz.
+    pub pure: bool,
 }
 
 /// Um `contract Nome { fn metodo(self, ...) -> Ret ... }` — uma interface estrutural
@@ -859,6 +863,15 @@ pub struct Program {
     /// Os statements de topo de um ficheiro que também tem `fn main()`. Não correm; guardam-se para o
     /// formatter não os apagar do ficheiro.
     pub loose_stmts: Vec<Spanned<Stmt>>,
+    /// O span de `@file:pure`, se o ficheiro o tiver (AEP-0058).
+    pub file_pure: Option<Span>,
+}
+
+impl Program {
+    /// `true` se `f`, declarada neste programa, promete ser pura.
+    pub fn is_pure(&self, f: &Function) -> bool {
+        f.pure || self.file_pure.is_some()
+    }
 }
 
 /// Declaração de um `enum` (tipo-soma): `enum Shape { Circle(float), Empty }`.
@@ -902,6 +915,9 @@ pub struct Function {
     /// de cada tarefa copiar a árvore (AEP-0029).
     pub body: Arc<Block>,
     pub doc: Option<String>,
+    /// `@pure`, escrito nesta função. Num ficheiro `@file:pure` são todas puras sem o ter: usar
+    /// [`Program::is_pure`].
+    pub pure: bool,
 }
 
 /// O interior de um literal `"..."` que dá este texto (o inverso do parser).

@@ -8,7 +8,7 @@ use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
 use ayize_parser::name::Name;
 use ayize_parser::num;
 use ayize_parser::stdlib::{stdlib, Sig};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -144,6 +144,16 @@ pub struct TypeEnv {
     soft: Cell<bool>,
     /// `u8`, `int`…: os tipos que se chamam para converter, menos os que o programa redefine.
     conversions: Rc<HashSet<&'static str>>,
+    /// Contratos e parâmetros de tipo que têm métodos: vários tipos os satisfazem, por isso nunca entram em
+    /// conflito com nenhum. Só a verificação de pureza os define (AEP-0058).
+    open: Rc<HashSet<String>>,
+    /// Acreditar também nos tipos que o runtime não garante (`?T` conta como `T`, o interior de um tensor, o
+    /// resultado de qualquer lambda). Serve à pureza, onde não saber um tipo é que é o erro.
+    trusting: bool,
+    /// Os tipos dos lambdas já calculados, e em qual deles se está. PORQUÊ: cada chamada olha para um lambda
+    /// várias vezes, e um lambda dentro de outro custava uma potência da profundidade.
+    memo: Rc<RefCell<HashMap<LambdaKey, (usize, Ty)>>>,
+    within: usize,
     soft_vars: HashMap<String, Ty>,
 }
 
@@ -160,6 +170,15 @@ pub struct FnSig {
 }
 
 impl FnSig {
+    pub(crate) fn map_types(&self, f: &dyn Fn(&Ty) -> Ty) -> FnSig {
+        FnSig {
+            params: self.params.iter().map(|t| t.as_ref().map(f)).collect(),
+            ret: self.ret.as_ref().map(f),
+            generics: self.generics.clone(),
+            ret_result: self.ret_result.as_ref().map(|(t, e)| (f(t), f(e))),
+        }
+    }
+
     /// O tipo da função como valor. O que não está anotado é `dyn`, e os parâmetros de tipo também.
     fn as_value(&self) -> Ty {
         let tps: Vec<String> = self.generics.iter().map(|(g, _)| g.clone()).collect();
@@ -176,6 +195,19 @@ pub struct StructInfo {
     pub props: HashMap<String, Ty>,
     /// Métodos normais, sem o `self`.
     pub methods: HashMap<String, FnSig>,
+}
+
+/// Um lambda, os tipos dos seus parâmetros, e o lambda (já com tipos) onde está escrito.
+type LambdaKey = (*const Block, Vec<Ty>, usize);
+
+impl StructInfo {
+    pub(crate) fn map_types(&self, f: &dyn Fn(&Ty) -> Ty) -> StructInfo {
+        StructInfo {
+            fields: self.fields.iter().map(|(n, t)| (n.clone(), f(t))).collect(),
+            props: self.props.iter().map(|(n, t)| (n.clone(), f(t))).collect(),
+            methods: self.methods.iter().map(|(n, s)| (n.clone(), s.map_types(f))).collect(),
+        }
+    }
 }
 
 /// Troca os parâmetros de tipo `tps` por `Dyn` (o corpo de uma função genérica vê `T`
@@ -425,6 +457,33 @@ impl TypeEnv {
     pub fn define_struct(&mut self, name: &str, info: StructInfo) {
         Rc::make_mut(&mut self.structs).insert(name.into(), info);
     }
+    /// Regista um contrato, ou um parâmetro de tipo, com os métodos que garante.
+    pub(crate) fn define_open(&mut self, name: &str, info: StructInfo) {
+        self.define_nominal(name);
+        self.define_struct(name, info);
+        Rc::make_mut(&mut self.open).insert(name.into());
+    }
+    pub(crate) fn trusts_all(&self) -> bool {
+        self.trusting
+    }
+    pub(crate) fn trust_all(&mut self) {
+        self.trusting = true;
+    }
+    /// Esquece os tipos dos lambdas: mudou o que se sabe de uma variável que eles podem ler.
+    pub(crate) fn forget_lambdas(&mut self) {
+        self.memo = Rc::default();
+        self.within = 0;
+    }
+    /// `t`, ou o `T` de `?T` se se acredita em tudo.
+    pub(crate) fn peel<'t>(&self, t: &'t Ty) -> &'t Ty {
+        match t {
+            Ty::Optional(inner) if self.trusting => self.peel(inner),
+            t => t,
+        }
+    }
+    pub(crate) fn is_open(&self, name: &str) -> bool {
+        self.open.contains(name)
+    }
     /// A declaração de `t`, se for um struct deste módulo.
     pub fn struct_of(&self, t: &Ty) -> Option<(&str, &StructInfo)> {
         match t {
@@ -435,7 +494,7 @@ impl TypeEnv {
         }
     }
     /// O tipo de `Tipo.metodo` como valor, se `base` for o nome de um struct que tem esse método.
-    fn type_method(&self, base: &Expr, name: &str) -> Option<Ty> {
+    pub(crate) fn type_method(&self, base: &Expr, name: &str) -> Option<Ty> {
         let Expr::Ident(n, _) = base else { return None };
         if self.locals.contains(n.as_str()) || self.fn_sig(n).is_some() {
             return None;
@@ -618,7 +677,8 @@ impl TypeEnv {
 /// primitivo, um struct/enum declarado, ou um contentor (AEP-0043 F1). Tensores e
 /// opcionais ficam `Dyn` (um opcional precisa de estreitamento em `if x != nil`).
 pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
-    solid(t, env) && *t != Ty::Tuple(vec![])
+    let trusted = env.trusting && matches!(t, Ty::Tensor(..) | Ty::Chan(_) | Ty::Named(_)) && !env.is_result(t);
+    (trusted || solid(t, env)) && *t != Ty::Tuple(vec![])
 }
 
 /// Um tipo que o runtime distingue de todos os outros tipos sólidos.
@@ -631,9 +691,38 @@ pub(crate) fn solid(t: &Ty, env: &TypeEnv) -> bool {
     }
 }
 
+/// `true` se tudo o que tem o tipo `now` é também do tipo `was`.
+pub(crate) fn covers(was: &Ty, now: &Ty) -> bool {
+    match (was, now) {
+        (Ty::Dyn | Ty::Var(_), _) => true,
+        (Ty::List(a), Ty::List(b)) | (Ty::Set(a), Ty::Set(b)) | (Ty::Chan(a), Ty::Chan(b)) => covers(a, b),
+        (Ty::Optional(a), Ty::Optional(b)) => covers(a, b),
+        (Ty::Optional(a), b) => covers(a, b),
+        (Ty::Dict(k, v), Ty::Dict(l, w)) | (Ty::Result(k, v), Ty::Result(l, w)) => covers(k, l) && covers(v, w),
+        (Ty::Tuple(a), Ty::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| covers(a, b)),
+        (Ty::Func(_, a), Ty::Func(_, b)) => covers(a, b),
+        (a, b) => a == b,
+    }
+}
+
+/// O tipo mais preciso que cobre os dois.
+pub(crate) fn join(a: &Ty, b: &Ty) -> Ty {
+    let j = |a: &Ty, b: &Ty| Box::new(join(a, b));
+    match (a, b) {
+        (a, b) if a == b => a.clone(),
+        (Ty::List(a), Ty::List(b)) => Ty::List(j(a, b)),
+        (Ty::Set(a), Ty::Set(b)) => Ty::Set(j(a, b)),
+        (Ty::Dict(k, v), Ty::Dict(l, w)) => Ty::Dict(j(k, l), j(v, w)),
+        (Ty::Result(k, v), Ty::Result(l, w)) => Ty::Result(j(k, l), j(v, w)),
+        (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => Ty::Tuple(a.iter().zip(b).map(|(a, b)| join(a, b)).collect()),
+        _ => Ty::Dyn,
+    }
+}
+
 /// O tipo `t` se for propagável; senão `Dyn`. Aplica-se ao que se lê de dentro de um valor
 /// (campo, elemento, retorno).
 pub(crate) fn reliable(t: &Ty, env: &TypeEnv) -> Ty {
+    let t = env.peel(t);
     if propagable(t, env) { t.clone() } else { Ty::Dyn }
 }
 
@@ -685,6 +774,7 @@ pub fn conflict(expected: &Ty, found: &Ty, env: &TypeEnv) -> bool {
         }
         (Ty::Result(a, b), Ty::Result(c, d)) => conflict(a, c, env) || conflict(b, d, env),
         (Ty::Float, Ty::Int) | (Ty::Char, Ty::Str) | (Ty::Str, Ty::Char) => false,
+        (Ty::Named(n), _) | (_, Ty::Named(n)) if env.is_open(n) => false,
         (e, f) => solid(e, env) && solid(f, env) && e != f,
     }
 }
@@ -777,6 +867,18 @@ impl Infer {
             }
             None => Ok(t_val),
         }
+    }
+
+    /// O tipo do lambda `e` já com os parâmetros que `expected` lhe dá, quando se acredita em tudo: é o que
+    /// diz o `U` de `xs.map(f)`.
+    pub(crate) fn lambda_as(&mut self, expected: &Ty, e: &Expr, env: &TypeEnv) -> Option<Ty> {
+        let (Ty::Func(ps, r), Expr::Lambda { params, types, body, def }, true) = (env.peel(expected), e, env.trusting) else {
+            return None;
+        };
+        let mark = self.lambdas.len();
+        let t = self.lambda(params, types.as_deref(), body, def.as_deref(), Some((ps, r)), env);
+        self.lambdas.truncate(mark);
+        Some(t)
     }
 
     /// Verifica que `value` serve onde se pede `expected`. Um literal de contentor é
@@ -981,18 +1083,32 @@ impl Infer {
                 }
             }
         }
+        let key = (Arc::as_ptr(body), ps.iter().map(|t| self.zonk(t)).collect(), env.within);
+        let seen = if env.trusting { env.memo.borrow().get(&key).cloned() } else { None };
+        if env.trusting {
+            let next = env.memo.borrow().len() + 1;
+            inner.within = seen.as_ref().map_or(next, |(id, _)| *id);
+            if seen.is_none() {
+                env.memo.borrow_mut().insert(key.clone(), (next, Ty::Dyn)); // o corpo já o vê como `within`
+            }
+        }
         let ret = match (declared, body.as_slice()) {
             (Some(t), _) => ty(t),
+            (None, _) if seen.is_some() => seen.map_or(Ty::Dyn, |(_, t)| t),
             (None, [Spanned { node: Stmt::Return(Some(e)), .. }]) => {
                 // Só o tipo: os erros e os lambdas de dentro aparecem ao verificar o corpo.
                 let mut inf = Infer::new();
                 match inf.check_expr(e, &inner) {
-                    Ok(t) if inner.is_known_expr(e) => reliable(&inf.zonk(&t), &inner),
+                    Ok(t) if inner.trusting || inner.is_known_expr(e) => reliable(&inf.zonk(&t), &inner),
                     _ => Ty::Dyn,
                 }
             }
+            (None, stmts) if inner.trusting => Self::last_ty(stmts, &inner),
             _ => Ty::Dyn,
         };
+        if env.trusting {
+            env.memo.borrow_mut().insert(key, (inner.within, ret.clone()));
+        }
         let ret_check = match (declared, expected) {
             (Some(t), _) => Some(LambdaRet::Declared(t.clone(), tps)),
             // Se o tipo do retorno se conhece, `fits` compara-o.
@@ -1001,6 +1117,57 @@ impl Infer {
         };
         self.lambdas.push(LambdaBody { body: body.clone(), env: inner, ret: ret_check });
         Ty::Func(ps, Box::new(ret))
+    }
+
+    /// O tipo de um `if` ou de um `match` em expressão: o que os ramos têm em comum.
+    fn branches_ty(e: &Expr, env: &TypeEnv) -> Ty {
+        let common = |ts: Vec<Ty>| ts.into_iter().reduce(|a, b| join(&a, &b)).unwrap_or(Ty::Dyn);
+        match e {
+            Expr::If { then_block, else_block: Some(b), .. } => {
+                common(vec![Self::last_ty(&then_block.stmts, env), Self::last_ty(&b.stmts, env)])
+            }
+            Expr::Match { scrutinee, arms } => {
+                let mut inf = Infer::new();
+                let t = inf.check_expr(scrutinee, env).map_or(Ty::Dyn, |t| inf.zonk(&t));
+                let arm = |a: &ayize_parser::ast::MatchArm| {
+                    let mut inner = env.clone();
+                    let found = crate::patterns::declared(&a.pattern, &t, env);
+                    found.into_iter().for_each(|(n, t)| inner.bind_annotated(&n, t));
+                    Self::last_ty(&a.body.stmts, &inner)
+                };
+                common(arms.iter().map(arm).collect())
+            }
+            _ => Ty::Dyn,
+        }
+    }
+
+    /// O tipo da última expressão de um corpo só com `let` antes dela. Qualquer outro statement podia devolver
+    /// outra coisa mais cedo.
+    fn last_ty(stmts: &[Spanned<Stmt>], env: &TypeEnv) -> Ty {
+        let Some((last, lets)) = stmts.split_last() else { return Ty::Dyn };
+        let mut env = env.clone();
+        let of = |e: &Expr, env: &TypeEnv| {
+            let mut inf = Infer::new();
+            inf.check_expr(e, env).map_or(Ty::Dyn, |t| reliable(&inf.zonk(&t), env))
+        };
+        for s in lets {
+            match &s.node {
+                Stmt::Let { name, ty, value, .. } => {
+                    let t = ty.as_ref().map_or_else(|| of(value, &env), ty_of_annotation);
+                    env.bind_annotated(name, t);
+                }
+                Stmt::LetPat { pattern, ty, value } => {
+                    let t = ty.as_ref().map_or_else(|| of(value, &env), ty_of_annotation);
+                    let found = crate::patterns::declared(pattern, &t, &env);
+                    found.into_iter().for_each(|(n, t)| env.bind_annotated(&n, t));
+                }
+                _ => return Ty::Dyn,
+            }
+        }
+        match &last.node {
+            Stmt::Return(Some(e)) | Stmt::Expr(e) => of(e, &env),
+            _ => Ty::Dyn,
+        }
     }
 
     /// Verifica os argumentos de uma chamada cuja assinatura não se conhece.
@@ -1211,6 +1378,7 @@ impl Infer {
             Expr::Str(_) => Ok(Ty::Str),
             Expr::Bytes(_) => Ok(Ty::Named("bytes".into())),
             Expr::Bool(_) => Ok(Ty::Bool),
+            Expr::If { .. } | Expr::Match { .. } if env.trusting => Ok(Self::branches_ty(e, env)),
             // `nil` é o valor de um opcional: tipo `?T` com T fresco. Como `Optional`
             // só unifica com `Optional`, `let t: int = nil` é REJEITADO (mismatch) —
             // o "erro de mil milhões" apanhado em compile time. Um valor só pode ser
@@ -1762,7 +1930,7 @@ impl Infer {
         // Um retorno struct/enum declarado também é garantido pelo runtime (E0555).
         // `-> Result<T, E>`: o runtime garante que é um `Result` (E0555), mas não o
         // que está dentro — o `T`/`E` só existem em modo "soft".
-        Ok(match ret {
+        Ok(match ret.map(|t| env.peel(&t).clone()) {
             Some(t) if propagable(&t, env) => t,
             Some(t) if env.is_result(&t) => match (ret_result, env.is_soft()) {
                 (Some((ok, err)), true) => Ty::Result(Box::new(ok.clone()), Box::new(err.clone())),

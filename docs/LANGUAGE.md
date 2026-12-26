@@ -371,6 +371,21 @@ let r = [1, 2, 3, 4, 5]
 print("${r}")                          // [4, 16]
 ```
 
+### Funções puras (`@pure`)
+
+`@pure` antes de um `fn` promete que a função só calcula: o resultado depende só dos argumentos, e chamá-la não
+muda mais nada. A promessa é verificada antes de correr, no `check` e no `run`; se não se cumprir, o erro é o
+`E0623`, com o caminho até à operação impura.
+
+```ayize
+@pure
+fn total(precos: [float]) -> float => precos.sum()
+```
+
+Uma função pura não escreve, não lê ficheiros, relógio ou canais, não sorteia números e não altera uma lista, um
+mapa ou um campo. Pode religar uma `let mut` sua. Uma função que recebe outra é tão pura como a que recebe.
+`@file:pure`, no topo, vale para todas as funções do ficheiro. A marca é opcional.
+
 ## Structs e métodos
 
 ```ayize

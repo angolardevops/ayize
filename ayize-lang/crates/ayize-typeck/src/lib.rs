@@ -6,10 +6,12 @@ pub mod check;
 mod native;
 pub mod patterns;
 pub mod program;
+mod purity;
 pub mod shape;
 pub mod table;
 
 pub use program::{check_program, check_program_with_receivers, str_bytes_receivers, TypeDiag};
+pub use purity::{check_purity, PurityDiag, Source};
 pub use table::{type_table, TypeTable};
 
 pub use check::TypeEnv;

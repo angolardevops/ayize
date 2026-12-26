@@ -1,0 +1,79 @@
+// Preparar dados e avaliar um modelo com funções puras. O treino altera o modelo e gasta tempo, por isso
+// fica no `main`, com o `print`: o que entra no treino e o que se conclui dele calcula-se à parte.
+//
+// CORRE: ayize run sentimento.az
+import data
+import gpt
+
+struct Review {
+    text: string
+    label: int
+}
+
+struct Split {
+    training: [Review]
+    test: [Review]
+}
+
+struct Score {
+    right: int
+    total: int
+}
+
+@pure
+fn words(text: string) -> [string] => text.lower().split(" ").filter(fn(w) => !w.is_empty())
+
+// Cada palavra tem um número, pela ordem em que aparece. O 0 fica para as que o modelo nunca viu.
+@pure
+fn vocabulary(reviews: [Review]) -> map<string, int> {
+    let known = reviews.flat_map(fn(r) => words(r.text)).unique()
+    {w: i + 1 for (i, w) in known.enumerate()}
+}
+
+// Todas as entradas têm `size` números: corta-se o que sobra e enche-se com zeros o que falta.
+@pure
+fn encode(text: string, vocab: map<string, int>, size: int) -> [int] {
+    let ids = words(text).map(fn(w) => vocab.get(w, 0)).take(size)
+    ids + [0 for _ in 0..size - ids.len()]
+}
+
+// Uma em cada quatro fica de fora do treino, para medir o modelo com frases que ele não viu.
+@pure
+fn split(reviews: [Review]) -> Split {
+    let (test, training) = reviews.enumerate().partition(fn((i, _)) => i % 4 == 3)
+    Split { training: training.map(fn((_, r)) => r), test: test.map(fn((_, r)) => r) }
+}
+
+@pure
+fn score(expected: [int], found: [int]) -> Score => Score {
+    right: expected.zip(found).filter(fn((a, b)) => a == b).len(),
+    total: expected.len(),
+}
+
+@pure
+fn describe(s: Score) -> string => "${s.right} of ${s.total} unseen reviews right"
+
+fn main() {
+    let reviews = [
+        Review { text: "good food", label: 1 },
+        Review { text: "bad food", label: 0 },
+        Review { text: "good service", label: 1 },
+        Review { text: "good place", label: 1 },
+        Review { text: "bad service", label: 0 },
+        Review { text: "bad place", label: 0 },
+        Review { text: "good place today", label: 1 },
+        Review { text: "bad food today", label: 0 },
+    ]
+    let Split { training, test } = split(reviews)
+    let vocab = vocabulary(training)
+    let size = 3
+
+    let base = gpt.model(vocab_size: vocab.len() + 1, seq_len: size, embedding_dim: 16, hidden_dim: 32, heads: 2, layers: 1)
+    let model = base.classifier(num_classes: 2)
+    let examples = data.dataset([data.example(input: encode(r.text, vocab, size), label: r.label) for r in training])
+    let result = train model { data: examples, epochs: 200, lr: 0.02 }
+
+    let found = [infer model on encode(r.text, vocab, size) for r in test]
+    print("learned: ${result.final_loss < result.first_loss}")
+    print(describe(score(test.map(fn(r) => r.label), found)))
+}

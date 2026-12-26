@@ -180,13 +180,14 @@ fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>, proper
 /// tipos, e corria em cada `spawn` (cada tarefa constrói o seu env): com 50 `struct` e os
 /// seus `impl`, ~2500 comparações de nomes por tarefa.
 struct ImplIndex<'a> {
+    prog: &'a ayize_parser::ast::Program,
     order: Vec<&'a str>,
     by_type: std::collections::HashMap<&'a str, Vec<&'a ayize_parser::ast::ImplBlock>>,
 }
 
 impl<'a> ImplIndex<'a> {
     fn new(prog: &'a ayize_parser::ast::Program) -> Self {
-        let mut idx = ImplIndex { order: Vec::new(), by_type: std::collections::HashMap::new() };
+        let mut idx = ImplIndex { prog, order: Vec::new(), by_type: std::collections::HashMap::new() };
         for b in &prog.impl_blocks {
             let blocks = idx.by_type.entry(b.for_type.as_str()).or_default();
             if blocks.is_empty() {
@@ -511,11 +512,10 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         .iter()
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
         .collect();
-    let mut methods: std::collections::HashSet<String> = inline.iter().map(|m| m.name.clone()).collect();
-    for blk in impls.of(name) {
-        methods.extend(blk.plain_methods().map(|m| m.name.clone()));
-    }
-    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name), shapes }
+    let all = || inline.iter().chain(impls.of(name).iter().flat_map(|blk| blk.plain_methods()));
+    let methods = all().map(|m| m.name.clone()).collect();
+    let pure = all().filter(|m| impls.prog.is_pure(m)).map(|m| m.name.clone()).collect();
+    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, pure, properties: property_names(impls, name), shapes }
 }
 
 /// O registo de um `enum` declarado: a forma dos campos de cada variante (AEP-0050).
@@ -1053,6 +1053,15 @@ pub fn import_error(name: &str, base: &Path) -> Option<String> {
         return None;
     }
     feature_gated_msg(name).or_else(|| resolve_module_file(name, base).is_none().then(|| missing_module_msg(name)))
+}
+
+/// O ficheiro que o `import name` de um ficheiro da pasta `base` carrega, ou `None` se `name` é da biblioteca
+/// ou não existe.
+pub fn user_module_file(name: &str, base: &Path) -> Option<PathBuf> {
+    if modules::is_stdlib_module(name) {
+        return None;
+    }
+    resolve_module_file(name, base).and_then(|p| sources::canonicalize(&p).ok())
 }
 
 /// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
@@ -3017,7 +3026,7 @@ mod tests {
             ("struct C { r: int }\nimpl C { @property\nfn a(self, x) { return x } }\nfn main() { }", "takes only `self`"),
             ("struct C { r: int }\nimpl C { @property\nfn a(self) { return 1 }\n@setter\nfn a(self) { } }\nfn main() { }", "new value"),
             ("struct C { r: int }\nimpl C { @cached\nfn a(self) { return 1 } }\nfn main() { }", "unknown annotation"),
-            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "at most one"),
+            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "not both"),
         ] {
             let e = err_of(src);
             assert!(e.contains("E0611") && e.contains(frag), "{src}\nveio: {e}");

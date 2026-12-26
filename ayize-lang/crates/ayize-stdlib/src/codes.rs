@@ -110,6 +110,7 @@ define_codes! {
     (E0618, "annotation that is unknown, or not allowed on this declaration"),
     (E0619, "two `fn test_*` with the same name in one file"),
     (E0620, "the process ended in the middle of a test (`os.exit`, a crash, or a memory limit)"),
+    (E0623, "`@pure` function that changes a value, does I/O, or uses something that is not pure"),
     (E0621, "a test left spawned tasks blocked or still running"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),

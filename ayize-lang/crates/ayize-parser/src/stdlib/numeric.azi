@@ -1,56 +1,56 @@
 // Números, tensores, autograd e métricas.
 module math
-fn sqrt(x: float) -> float
-fn exp(x: float) -> float
-fn ln(x: float) -> float
-fn log10(x: float) -> float
-fn log2(x: float) -> float
-fn sin(x: float) -> float
-fn cos(x: float) -> float
-fn tan(x: float) -> float
-fn asin(x: float) -> float
-fn acos(x: float) -> float
-fn atan(x: float) -> float
-fn sinh(x: float) -> float
-fn cosh(x: float) -> float
-fn tanh(x: float) -> float
-fn cbrt(x: float) -> float
-fn log(x: float, base: float) -> float
-fn atan2(y: float, x: float) -> float
-fn pow(base: float, exponent: float) -> float
-fn hypot(x: float, y: float) -> float
-fn floor(x: float) -> int
-fn ceil(x: float) -> int
-fn round(x: float) -> int
+@pure fn sqrt(x: float) -> float
+@pure fn exp(x: float) -> float
+@pure fn ln(x: float) -> float
+@pure fn log10(x: float) -> float
+@pure fn log2(x: float) -> float
+@pure fn sin(x: float) -> float
+@pure fn cos(x: float) -> float
+@pure fn tan(x: float) -> float
+@pure fn asin(x: float) -> float
+@pure fn acos(x: float) -> float
+@pure fn atan(x: float) -> float
+@pure fn sinh(x: float) -> float
+@pure fn cosh(x: float) -> float
+@pure fn tanh(x: float) -> float
+@pure fn cbrt(x: float) -> float
+@pure fn log(x: float, base: float) -> float
+@pure fn atan2(y: float, x: float) -> float
+@pure fn pow(base: float, exponent: float) -> float
+@pure fn hypot(x: float, y: float) -> float
+@pure fn floor(x: float) -> int
+@pure fn ceil(x: float) -> int
+@pure fn round(x: float) -> int
 // `abs` é a única que aceita os números de tamanho fixo.
-fn abs(x: int) -> int
-fn abs(x: float) -> float
-fn abs(x: i8) -> i8
-fn abs(x: i16) -> i16
-fn abs(x: i32) -> i32
-fn abs(x: u8) -> u8
-fn abs(x: u16) -> u16
-fn abs(x: u32) -> u32
-fn abs(x: u64) -> u64
-fn abs(x: f32) -> f32
+@pure fn abs(x: int) -> int
+@pure fn abs(x: float) -> float
+@pure fn abs(x: i8) -> i8
+@pure fn abs(x: i16) -> i16
+@pure fn abs(x: i32) -> i32
+@pure fn abs(x: u8) -> u8
+@pure fn abs(x: u16) -> u16
+@pure fn abs(x: u32) -> u32
+@pure fn abs(x: u64) -> u64
+@pure fn abs(x: f32) -> f32
 // Devolvem o argumento que ganha, com o tipo que ele trazia.
-fn min(a: int, b: int) -> int
-fn min(a: int, b: float) -> int | float
-fn min(a: float, b: int) -> int | float
-fn min(a: float, b: float) -> float
-fn max(a: int, b: int) -> int
-fn max(a: int, b: float) -> int | float
-fn max(a: float, b: int) -> int | float
-fn max(a: float, b: float) -> float
-fn signum(x: int) -> int
-fn signum(x: float) -> float
+@pure fn min(a: int, b: int) -> int
+@pure fn min(a: int, b: float) -> int | float
+@pure fn min(a: float, b: int) -> int | float
+@pure fn min(a: float, b: float) -> float
+@pure fn max(a: int, b: int) -> int
+@pure fn max(a: int, b: float) -> int | float
+@pure fn max(a: float, b: int) -> int | float
+@pure fn max(a: float, b: float) -> float
+@pure fn signum(x: int) -> int
+@pure fn signum(x: float) -> float
 // Devolve sempre um float, mesmo com três inteiros.
-fn clamp(x: float, lo: float, hi: float) -> float
-fn gcd(a: int, b: int) -> int
-fn lcm(a: int, b: int) -> int
-fn is_nan(x: float) -> bool
-fn is_inf(x: float) -> bool
-fn is_finite(x: float) -> bool
+@pure fn clamp(x: float, lo: float, hi: float) -> float
+@pure fn gcd(a: int, b: int) -> int
+@pure fn lcm(a: int, b: int) -> int
+@pure fn is_nan(x: float) -> bool
+@pure fn is_inf(x: float) -> bool
+@pure fn is_finite(x: float) -> bool
 let pi: float
 let e: float
 let tau: float
@@ -58,136 +58,136 @@ let inf: float
 let nan: float
 
 module complex
-fn new(re: float, im: float) -> Complex
-fn i() -> Complex
-fn dft(xs: list<Complex>) -> list<Complex>
-fn idft(xs: list<Complex>) -> list<Complex>
-fn fft(xs: list<Complex>) -> list<Complex>
-fn ifft(xs: list<Complex>) -> list<Complex>
+@pure fn new(re: float, im: float) -> Complex
+@pure fn i() -> Complex
+@pure fn dft(xs: list<Complex>) -> list<Complex>
+@pure fn idft(xs: list<Complex>) -> list<Complex>
+@pure fn fft(xs: list<Complex>) -> list<Complex>
+@pure fn ifft(xs: list<Complex>) -> list<Complex>
 
 type Complex
-fn re() -> float
-fn im() -> float
-fn abs() -> float
-fn arg() -> float
-fn conj() -> Complex
-fn exp() -> Complex
-fn ln() -> Complex
-fn sqrt() -> Complex
-fn scale(s: float) -> Complex
-fn add(other: Complex) -> Complex
-fn sub(other: Complex) -> Complex
-fn mul(other: Complex) -> Complex
-fn div(other: Complex) -> Complex
-fn pow(other: Complex) -> Complex
+@pure fn re() -> float
+@pure fn im() -> float
+@pure fn abs() -> float
+@pure fn arg() -> float
+@pure fn conj() -> Complex
+@pure fn exp() -> Complex
+@pure fn ln() -> Complex
+@pure fn sqrt() -> Complex
+@pure fn scale(s: float) -> Complex
+@pure fn add(other: Complex) -> Complex
+@pure fn sub(other: Complex) -> Complex
+@pure fn mul(other: Complex) -> Complex
+@pure fn div(other: Complex) -> Complex
+@pure fn pow(other: Complex) -> Complex
 
 module sci
-fn matrix(rows: int, cols: int, data: list<float>) -> Result<Matrix, string>
-fn identity(n: int) -> Matrix
-fn zeros(rows: int, cols: int) -> Matrix
-fn from_rows(rows: list<list<float>>) -> Result<Matrix, string>
+@pure fn matrix(rows: int, cols: int, data: list<float>) -> Result<Matrix, string>
+@pure fn identity(n: int) -> Matrix
+@pure fn zeros(rows: int, cols: int) -> Matrix
+@pure fn from_rows(rows: list<list<float>>) -> Result<Matrix, string>
 
 type Matrix
-fn rows() -> int
-fn cols() -> int
-fn norm() -> float
-fn norm1() -> float
-fn norm_inf() -> float
-fn trace() -> float
-fn transpose() -> Matrix
+@pure fn rows() -> int
+@pure fn cols() -> int
+@pure fn norm() -> float
+@pure fn norm1() -> float
+@pure fn norm_inf() -> float
+@pure fn trace() -> float
+@pure fn transpose() -> Matrix
 // Dentro dos limites devolve o float sem `Ok`; fora deles, um `Err`.
-fn get(i: int, j: int) -> float | Result<float, string>
-fn to_rows() -> list<list<float>>
-fn diagonal() -> list<float>
-fn matmul(other: Matrix) -> Result<Matrix, string>
-fn matvec(x: list<float>) -> Result<list<float>, string>
-fn solve(b: list<float>) -> Result<list<float>, string>
-fn lstsq(b: list<float>) -> Result<list<float>, string>
-fn det() -> Result<float, string>
-fn norm2() -> Result<float, string>
-fn cond() -> Result<float, string>
-fn rank() -> Result<int, string>
-fn inv() -> Result<Matrix, string>
-fn pinv() -> Result<Matrix, string>
-fn cholesky() -> Result<Matrix, string>
-fn lu() -> Result<(Matrix, Matrix, Matrix), string>
-fn qr() -> Result<(Matrix, Matrix), string>
-fn eig_symmetric() -> Result<(list<float>, Matrix), string>
-fn svd() -> Result<(Matrix, list<float>, Matrix), string>
+@pure fn get(i: int, j: int) -> float | Result<float, string>
+@pure fn to_rows() -> list<list<float>>
+@pure fn diagonal() -> list<float>
+@pure fn matmul(other: Matrix) -> Result<Matrix, string>
+@pure fn matvec(x: list<float>) -> Result<list<float>, string>
+@pure fn solve(b: list<float>) -> Result<list<float>, string>
+@pure fn lstsq(b: list<float>) -> Result<list<float>, string>
+@pure fn det() -> Result<float, string>
+@pure fn norm2() -> Result<float, string>
+@pure fn cond() -> Result<float, string>
+@pure fn rank() -> Result<int, string>
+@pure fn inv() -> Result<Matrix, string>
+@pure fn pinv() -> Result<Matrix, string>
+@pure fn cholesky() -> Result<Matrix, string>
+@pure fn lu() -> Result<(Matrix, Matrix, Matrix), string>
+@pure fn qr() -> Result<(Matrix, Matrix), string>
+@pure fn eig_symmetric() -> Result<(list<float>, Matrix), string>
+@pure fn svd() -> Result<(Matrix, list<float>, Matrix), string>
 
 module linalg
-fn matrix(rows: int, cols: int, data: list<float>) -> Result<Tensor, string>
-fn vector(data: list<float>) -> Tensor
-fn zeros(shape: list<int>) -> Tensor
-fn ones(shape: list<int>) -> Tensor
-fn full(shape: list<int>, value: float) -> Tensor
-fn arange(n: int, start?: float, step?: float) -> Tensor
-fn randn(rows: int, cols: int, seed: int) -> Tensor
-fn num_threads() -> int
-fn device() -> string
-fn gpu_threshold() -> int
+@pure fn matrix(rows: int, cols: int, data: list<float>) -> Result<Tensor, string>
+@pure fn vector(data: list<float>) -> Tensor
+@pure fn zeros(shape: list<int>) -> Tensor
+@pure fn ones(shape: list<int>) -> Tensor
+@pure fn full(shape: list<int>, value: float) -> Tensor
+@pure fn arange(n: int, start?: float, step?: float) -> Tensor
+@pure fn randn(rows: int, cols: int, seed: int) -> Tensor
+@impure fn num_threads() -> int
+@impure fn device() -> string
+@impure fn gpu_threshold() -> int
 // Devolve o limiar anterior.
-fn set_gpu_threshold(n: int) -> int
+@impure fn set_gpu_threshold(n: int) -> int
 
 type Tensor
-fn shape() -> list<int>
-fn to_list() -> list<float>
-fn ndim() -> int
-fn matmul(other: Tensor) -> Tensor
-fn matmul_f16(other: Tensor) -> Tensor
-fn matmul_bf16(other: Tensor) -> Tensor
-fn bmm(other: Tensor) -> Tensor
-fn add(other: Tensor) -> Tensor
-fn sub(other: Tensor) -> Tensor
-fn mul(other: Tensor) -> Tensor
-fn div(other: Tensor) -> Tensor
-fn matmul_parallel(other: Tensor, threads?: int) -> Tensor
-fn dot(other: Tensor) -> float
-fn to_frame(names: list<string>) -> Frame
-fn scale(s: float) -> Tensor
-fn pow(p: float) -> Tensor
-fn exp() -> Tensor
-fn log() -> Tensor
-fn sqrt() -> Tensor
-fn abs() -> Tensor
-fn sin() -> Tensor
-fn cos() -> Tensor
-fn neg() -> Tensor
-fn relu() -> Tensor
-fn softmax() -> Tensor
-fn transpose() -> Tensor
+@pure fn shape() -> list<int>
+@pure fn to_list() -> list<float>
+@pure fn ndim() -> int
+@pure fn matmul(other: Tensor) -> Tensor
+@pure fn matmul_f16(other: Tensor) -> Tensor
+@pure fn matmul_bf16(other: Tensor) -> Tensor
+@pure fn bmm(other: Tensor) -> Tensor
+@pure fn add(other: Tensor) -> Tensor
+@pure fn sub(other: Tensor) -> Tensor
+@pure fn mul(other: Tensor) -> Tensor
+@pure fn div(other: Tensor) -> Tensor
+@pure fn matmul_parallel(other: Tensor, threads?: int) -> Tensor
+@pure fn dot(other: Tensor) -> float
+@pure fn to_frame(names: list<string>) -> Frame
+@pure fn scale(s: float) -> Tensor
+@pure fn pow(p: float) -> Tensor
+@pure fn exp() -> Tensor
+@pure fn log() -> Tensor
+@pure fn sqrt() -> Tensor
+@pure fn abs() -> Tensor
+@pure fn sin() -> Tensor
+@pure fn cos() -> Tensor
+@pure fn neg() -> Tensor
+@pure fn relu() -> Tensor
+@pure fn softmax() -> Tensor
+@pure fn transpose() -> Tensor
 // Sem eixo reduzem tudo a um número; com eixo, tiram-no da forma.
-fn sum() -> float
-fn sum(axis: int) -> Tensor
-fn mean() -> float
-fn mean(axis: int) -> Tensor
-fn max() -> float
-fn max(axis: int) -> Tensor
-fn min() -> float
-fn min(axis: int) -> Tensor
-fn var() -> float
-fn std() -> float
-fn reshape(shape: list<int>) -> Tensor
-fn permute(axes: list<int>) -> Tensor
-fn slice(axis: int, start: int, end: int) -> Tensor
-fn argmax() -> int
-fn is_finite() -> bool
+@pure fn sum() -> float
+@pure fn sum(axis: int) -> Tensor
+@pure fn mean() -> float
+@pure fn mean(axis: int) -> Tensor
+@pure fn max() -> float
+@pure fn max(axis: int) -> Tensor
+@pure fn min() -> float
+@pure fn min(axis: int) -> Tensor
+@pure fn var() -> float
+@pure fn std() -> float
+@pure fn reshape(shape: list<int>) -> Tensor
+@pure fn permute(axes: list<int>) -> Tensor
+@pure fn slice(axis: int, start: int, end: int) -> Tensor
+@pure fn argmax() -> int
+@pure fn is_finite() -> bool
 
 module quant
-fn quantize(t: Tensor) -> QTensor
-fn dequantize(q: QTensor) -> Tensor
-fn quantize_q4(t: Tensor) -> Q4Tensor
-fn dequantize_q4(q: Q4Tensor) -> Tensor
-fn qmatmul(a: Tensor, w: QTensor) -> Tensor
-fn q4matmul(a: Tensor, w: Q4Tensor) -> Tensor
+@pure fn quantize(t: Tensor) -> QTensor
+@pure fn dequantize(q: QTensor) -> Tensor
+@pure fn quantize_q4(t: Tensor) -> Q4Tensor
+@pure fn dequantize_q4(q: Q4Tensor) -> Tensor
+@pure fn qmatmul(a: Tensor, w: QTensor) -> Tensor
+@pure fn q4matmul(a: Tensor, w: Q4Tensor) -> Tensor
 
 type QTensor
-fn bytes() -> int
+@pure fn bytes() -> int
 
 type Q4Tensor
-fn bytes() -> int
+@pure fn bytes() -> int
 
-module nn
+@impure module nn
 fn param(t: Tensor) -> Var
 fn matmul(a: Var, b: Var) -> Var
 fn add(a: Var, b: Var) -> Var
@@ -223,7 +223,7 @@ fn backward(loss: Var)
 fn sgd(params: list<Var>, lr: float) -> Sgd
 fn adam(params: list<Var>, lr: float) -> Adam
 
-type Var
+@impure type Var
 fn value() -> Tensor
 fn grad() -> Tensor
 fn zero_grad()
@@ -233,25 +233,25 @@ fn to_list() -> list<float>
 fn set_value(t: Tensor)
 fn numel() -> int
 
-type Sgd
+@impure type Sgd
 fn step()
 fn zero_grad()
 
-type Adam
+@impure type Adam
 fn step()
 fn zero_grad()
 
-module kvcache
+@impure module kvcache
 fn KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -> KvAttention
 
-type KvAttention
+@impure type KvAttention
 fn step(x: list<float>) -> list<float>
 fn cache_len() -> int
 
 module metrics
-fn accuracy(y_true: list<int>, y_pred: list<int>) -> float
-fn precision(y_true: list<int>, y_pred: list<int>, positive?: int) -> float
-fn recall(y_true: list<int>, y_pred: list<int>, positive?: int) -> float
-fn f1(y_true: list<int>, y_pred: list<int>, positive?: int) -> float
-fn perplexity(loss: float) -> float
-fn confusion(y_true: list<int>, y_pred: list<int>) -> list<list<int>>
+@pure fn accuracy(y_true: list<int>, y_pred: list<int>) -> float
+@pure fn precision(y_true: list<int>, y_pred: list<int>, positive?: int) -> float
+@pure fn recall(y_true: list<int>, y_pred: list<int>, positive?: int) -> float
+@pure fn f1(y_true: list<int>, y_pred: list<int>, positive?: int) -> float
+@pure fn perplexity(loss: float) -> float
+@pure fn confusion(y_true: list<int>, y_pred: list<int>) -> list<list<int>>

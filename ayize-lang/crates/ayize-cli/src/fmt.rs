@@ -355,6 +355,11 @@ fn format_program_inner(src: &str) -> Result<String, String> {
             pieces.push((fmt_block(&Block::new(stmts, 0), 0).trim_end_matches('\n').to_string(), false));
         }
     };
+    if let Some(at) = &prog.file_pure {
+        let line = line_of(&starts, at.start);
+        let leading = comments_leading(line, "");
+        pieces.push((format!("{leading}@file:pure{}", comments_trailing(line)), false));
+    }
     for (item, layout) in prog.item_order.iter().zip(&prog.item_layout) {
         group(layout.span.start, &mut pieces);
         let leading = comments_leading(line_of(&starts, layout.span.start), "");
@@ -368,7 +373,7 @@ fn format_program_inner(src: &str) -> Result<String, String> {
         };
         let (body, is_import) = match item {
             ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), true),
-            ItemRef::Function(i)   => (fmt_function(&prog.functions[*i]), false),
+            ItemRef::Function(i)   => (fmt_top_function(&prog.functions[*i], &lay), false),
             ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i], &lay), false),
             ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i], &lay), false),
             ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i], &lay), false),
@@ -458,7 +463,9 @@ fn fmt_impl_block(b: &ImplBlock, lay: &Layout) -> String {
             MethodKind::Setter => "@setter\n",
             MethodKind::Plain => "",
         };
-        format!("{ann}{}", fmt_function(&b.methods[i]))
+        // `@pure` vem primeiro: `fmt_function` só a põe junto do `fn`.
+        let m = &b.methods[i];
+        format!("{}{ann}{}", pure_ann(m.pure), fmt_function(m))
     }));
     out.push('}');
     out
@@ -555,7 +562,12 @@ fn fmt_method_sig(m: &MethodSig) -> String {
         Some(t) => format!(" -> {}", fmt_type(t)),
         None => String::new(),
     };
-    format!("fn {}({}){ret}", m.name, params.join(", "))
+    format!("{}fn {}({}){ret}", pure_ann(m.pure), m.name, params.join(", "))
+}
+
+/// `@pure`, numa linha antes da função.
+fn pure_ann(pure: bool) -> &'static str {
+    if pure { "@pure\n" } else { "" }
 }
 
 /// Formata uma declaração `type Nome { campos... métodos... }`.
@@ -570,7 +582,7 @@ fn fmt_type_decl(t: &TypeDecl, lay: &Layout) -> String {
     // Campos e métodos vêm misturados na fonte: o membro é o método cujo nome está lá dentro.
     let (mut fields, mut methods) = (t.fields.iter(), t.methods.iter().peekable());
     s.push_str(&fmt_members(lay, |i| match methods.next_if(|m| lay.spans[i].contains(&m.name_span.start)) {
-        Some(m) => fmt_function(m),
+        Some(m) => format!("{}{}", pure_ann(m.pure), fmt_function(m)),
         None => fields.next().map(fmt_field).unwrap_or_default(),
     }));
     s.push('}');
@@ -580,6 +592,14 @@ fn fmt_type_decl(t: &TypeDecl, lay: &Layout) -> String {
 /// Formata os statements de um bloco em linha (para `if`/`match`-expressão).
 fn fmt_block_inline(b: &Block) -> String {
     b.iter().map(|s| fmt_stmt(&s.node, 0)).collect::<Vec<_>>().join("\n")
+}
+
+/// Uma função de topo: entre o `@pure` e ela pode haver um `///`.
+fn fmt_top_function(f: &Function, lay: &Layout) -> String {
+    if !f.pure {
+        return fmt_function(f);
+    }
+    format!("{}{}{}", pure_ann(true), comments_leading(lay.head, ""), fmt_function(f))
 }
 
 fn fmt_function(f: &Function) -> String {
@@ -669,7 +689,8 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             let ty = |i: usize| types.as_ref().and_then(|t| t.params[i].as_ref());
             let params: Vec<_> = params.iter().enumerate().map(|(i, p)| (*p, ty(i))).collect();
             let ret = types.as_ref().and_then(|t| t.ret.as_ref());
-            fmt_named_fn(name, &def.type_params, &params, ret, body, depth)
+            let f = fmt_named_fn(name, &def.type_params, &params, ret, body, depth);
+            if def.pure { format!("@pure\n{}{f}", IND.repeat(depth)) } else { f }
         }
         Stmt::Let {
             name,

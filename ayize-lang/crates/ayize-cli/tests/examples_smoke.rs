@@ -72,3 +72,28 @@ fn stdlib_examples_run_clean() {
         failures.join("\n\n")
     );
 }
+
+/// Os programas de `examples/funcional/` (AEP-0058): escrevem o que está no `.out`, toda a lógica está em
+/// funções `@pure`, e nenhum usa uma variável mutável, um ciclo ou um método que altera.
+#[test]
+fn exemplos_funcionais() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/funcional");
+    let work = std::env::temp_dir().join(format!("ayize_examples_funcional_{}", std::process::id()));
+    std::fs::create_dir_all(&work).expect("mkdir");
+    for name in ["expressoes", "vendas", "sentimento"] {
+        let az = dir.join(format!("{name}.az"));
+        let src = std::fs::read_to_string(&az).expect("ler o exemplo");
+        let code: Vec<&str> = src.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
+        for banned in ["let mut ", "while ", "loop ", ".push(", ".extend(", ".insert("] {
+            assert!(!code.iter().any(|l| l.contains(banned)), "{name}: `{banned}`");
+        }
+        assert!(!code.iter().any(|l| l.starts_with("for ")), "{name}: `for`");
+        let marks = code.iter().filter(|l| **l == "@pure").count();
+        let fns = code.iter().filter(|l| l.starts_with("fn ")).count();
+        assert!(marks > 0 && marks == fns - 1, "{name}: só o `main` pode não ser `@pure` ({marks} de {fns})");
+        let out = Command::new(env!("CARGO_BIN_EXE_ayize")).arg("run").arg(&az).current_dir(&work).output().expect("ayize");
+        let want = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("ler o .out");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{name}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+    std::fs::remove_dir_all(&work).ok();
+}

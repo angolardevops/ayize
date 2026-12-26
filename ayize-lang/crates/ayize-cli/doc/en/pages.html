@@ -1188,7 +1188,7 @@ are instructions of their own and those of strings and lists go through the libr
 <pre data-n="11"></pre>
 </section>
 
-<section class="page" id="structs" data-src="1ff407af04eb57ce">
+<section class="page" id="structs" data-src="39be56728640dc2a">
 <p class="eyebrow">Language</p>
 <h1>Structs and methods</h1>
 <p class="lead">Data lives in the <code>struct</code>, methods in the <code>impl</code>, and a <code>contract</code> says what a type can do.</p>
@@ -1200,7 +1200,7 @@ are instructions of their own and those of strings and lists go through the libr
 <p>A <strong>property</strong> is read and written like a field, but it is computed by a method of the <code>impl</code>. <code>@property fn name(self)</code> is the getter (<code>x.name</code>); <code>@setter fn name(self, value)</code> is the optional setter (<code>x.name = v</code>, and also <code>x.name += v</code>, which reads through the getter and writes through the setter). Without a setter, the property is read-only. This is the most common use of Python's <em>descriptors</em> (derived values and validation), without the general <code>__get__</code>/<code>__set__</code> protocol.</p>
 <ul>
 <li>A property <strong>is not a field</strong>: it does not go in the literal (<code>T { name: … }</code> gives <code>E0556</code>), nor in <code>print</code>. It <strong>is not a method</strong> either: <code>x.name()</code> gives <code>E0612</code>, and it does not satisfy a method of a <code>contract</code>. <code>reflect(T).properties</code> lists them apart from <code>fields</code> and <code>methods</code>.</li>
-<li>Invalid declarations give <code>E0611</code> when the program loads: a getter with parameters other than <code>self</code>, a setter without a getter or without the value parameter, two getters with the same name, or a field or method with the same name. Only <code>@property</code> and <code>@setter</code> are accepted on a method.</li>
+<li>Invalid declarations give <code>E0611</code> when the program loads: a getter with parameters other than <code>self</code>, a setter without a getter or without the value parameter, two getters with the same name, or a field or method with the same name. A method accepts <code>@property</code>, <code>@setter</code> and <a href="#funcional"><code>@pure</code></a>.</li>
 <li>Assigning to a read-only property gives <code>E0612</code>. If the setter returns <code>Err(…)</code> (for example, when validating), the assignment <strong>fails</strong> with <code>E0612</code> and names the error: there is nowhere to return the value, so it is never ignored. When the caller should handle the error, use a normal method (<code>x.set_name(v)?</code>).</li>
 <li>Fields are still read directly; the property is only looked up when the name is not a field. The compiler does not support properties yet: with <code>--jit</code>, a program that has them falls back entirely to the interpreter; <code>build --native</code> refuses it with the usual error about code outside the compiled subset.</li>
 </ul>
@@ -1237,6 +1237,52 @@ are instructions of their own and those of strings and lists go through the libr
 <li>A list passed to a function in its last read leaves the variable right away. If it holds a file or a connection that nobody else keeps, those may close before the end of the block.</li>
 <li>With the debugger on, it always copies, so that the variables stay visible.</li>
 <li>In native code, lists are added with <code>+</code>, and <code>with</code> and <code>without</code> work on lists of <code>int</code> and <code>float</code>. Slices compile too, within <a href="#types-fatias">these limits</a>. With the other forms, <code>--jit</code> runs the program in the interpreter and <code>build --native</code> refuses it.</li>
+</ul>
+</section>
+<section class="page" id="funcional" data-src="6ea6853aeed78f96">
+<p class="eyebrow">Language</p>
+<h1>Functional programming</h1>
+<p class="lead">Writing the logic in functions that only compute, and leaving the effects in <code>main</code>.</p>
+<p class="see"><a href="#dados">Data that does not change</a> <a href="#fn-cauda">Tail calls</a> <a href="#iter">iter, func and opt</a></p>
+<p>A function is <strong>pure</strong> if its result depends only on its arguments, and calling it changes nothing else. You can test it with one line, and read it without looking at the rest of the program. Write <code>@pure</code> before the <code>fn</code>, and Ayize confirms it before running:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<p>The mark is optional, and it changes neither what the function does nor how fast it is. Without the mark, a function may have any effects it likes.</p>
+<h2 id="funcional-erro">When the promise is broken</h2>
+<p>A pure function only uses other pure functions. <code>ayize check</code> and <code>ayize run</code> give the same error, <a href="#E0623"><code>E0623</code></a>, with the path to the impure operation:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>If the path reaches none, only the mark is missing, and the hint says which function to write it on.</p>
+<h2 id="funcional-regras">What a pure function can do</h2>
+<table>
+  <tr><th>It can</th><th>It cannot</th></tr>
+  <tr><td>give another value to its own variables (<code>let mut</code>), and use <code>for</code> and <code>while</code></td><td>change a variable from outside, or read a <code>let mut</code> from outside</td></tr>
+  <tr><td>make new values: <code>xs + [x]</code>, <code>m.with(k, v)</code>, <code>P { ..p, x: 1 }</code></td><td>change a value: <code>xs.push(x)</code>, <code>m[k] = v</code>, <code>p.x = 1</code></td></tr>
+  <tr><td>return <code>Err</code>, use <code>?</code> and <code>assert</code></td><td>print, read files, use the network, look at the clock</td></tr>
+  <tr><td>generate numbers from a <em>seed</em>, as in <code>data.shuffle(seed: 1)</code></td><td>use channels, <code>spawn</code>, <code>train</code>, <code>infer</code> and <code>embed</code></td></tr>
+  <tr><td>call the functions it receives</td><td>call a function it took out of a field or a list</td></tr>
+  <tr><td>chain from <code>iter.from(xs)</code> to the end</td><td>keep, receive or return an <code>Iter</code>, which is used up as it is read</td></tr>
+</table>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
+<p>A function that receives another one is <strong>as pure as the one it receives</strong>. <code>twice</code> keeps its promise, but <code>twice(fn(n) { print(n) n }, 1)</code> prints. If the caller is <code>@pure</code> too, that anonymous function is checked along with it.</p>
+<p><a href="#cli"><code>ayize doc</code></a> and the editor show <code>@pure</code> on the library functions you can use.</p>
+<h2 id="funcional-contratos">Methods, contracts and files</h2>
+<p><code>@pure</code> also works on methods, with or without <code>@property</code>, and on local functions. In a contract, it requires a pure method from whoever wants to satisfy it:</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<p>To mark every function in a file, write <code>@file:pure</code> at the start, before the <code>import</code>s. That file cannot have a <code>main</code> or loose code. The <code>@pure</code> functions of the modules you import are checked too.</p>
+<h2 id="funcional-programa">A whole program</h2>
+<p>The reading and the sums are pure, the errors are values, and only <code>main</code> prints:</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<p><code>examples/funcional/</code> has three larger programs: an expression interpreter, a sales report from a CSV, and the preparation and evaluation of a model.</p>
+<h2 id="funcional-limites">Limits</h2>
+<ul>
+<li>The type of a value has to be known to tell which method is called. A parameter that is <code>dyn</code> or has no annotation gives an error when you ask it for a method or a field. The parameters of an anonymous function have a type in <code>xs.map(…)</code>, but in an <code>iter</code> chain you have to write it: <code>fn(s: string) =&gt; s.trim()</code>.</li>
+<li>The check trusts the types you write. What is inside a <code>Result</code> or an <code>enum</code> variant is not <a href="#typing">verified at run time</a>: with a wrong type there, a call may end up in another method.</li>
+<li>A pure function may fail, use up memory and never finish.</li>
+<li>The editor only shows <code>E0623</code> in files that import none of your modules. <code>ayize check</code> sees them all.</li>
 </ul>
 </section>
 <section class="page" id="enums" data-src="e475bcbc10807d62">
@@ -2380,7 +2426,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
-<section class="page" id="v03" data-src="ccdb759bfeffd008">
+<section class="page" id="v03" data-src="3833b4acec60a143">
 <p class="eyebrow">AI in the language</p>
 <h1>Declarations and annotations</h1>
 <p class="lead"><code>struct</code> and <code>impl</code>, <code>model</code>, the <code>@annotations</code>, and the forms that will leave the language.</p>
@@ -2415,7 +2461,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="annotations">@annotations — metadata</h2>
 <pre data-n="7"></pre>
 <p>Annotations are <strong>metadata</strong>: they are kept in the AST and available to tools, but they generate no code. Any automatic generation in the future (train/predict, data-parallel) will be proposed and tracked in an AEP of its own before it is promised here.</p>
-<p>Only <code>struct</code>, <code>model</code> and <code>dataset</code> accept annotations, and only <code>@model</code>, <code>@distributed</code> and <code>@checkpoint</code>. Any other one, or an annotation on a <code>fn</code>, is the error <a href="#E0618"><code>E0618</code></a>. The methods of an <code>impl</code> have their own: <code>@property</code> and <code>@setter</code>.</p>
+<p>A <code>struct</code>, a <code>model</code> and a <code>dataset</code> accept <code>@model</code>, <code>@distributed</code> and <code>@checkpoint</code>. An <code>fn</code> accepts <a href="#funcional"><code>@pure</code></a>, which is more than metadata: it is a promise that is checked. Any other one is the error <a href="#E0618"><code>E0618</code></a>. The methods of an <code>impl</code> also have <code>@property</code> and <code>@setter</code>.</p>
 </section>
 
 <section class="page" id="gpu" data-src="8703810234b0d804">
@@ -3830,7 +3876,7 @@ task B:             reads 10                writes 11</code></pre>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="75a48bf735531254">
+<section class="page" id="gramatica" data-src="ca67dab32013e80e">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>
@@ -3881,7 +3927,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="b06f6a6a18fd5559">
+<section class="page" id="gramatica-completa" data-src="fd39c73a70229b64">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>
@@ -3968,7 +4014,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>By default, only one <code>spawn</code> task runs at a time, and the order is always the same for the same program. The program ends when <code>main</code> ends, even with tasks left to finish. The details are in <a href="#conc">Concurrency</a>.</p>
 </section>
 
-<section class="page" id="keywords" data-src="cd86b7c3eec4d6a4">
+<section class="page" id="keywords" data-src="6af13e1c7751b027">
 <p class="eyebrow">Reference</p>
 <h1>Reserved words, operators and builtins</h1>
 <p class="lead">Everything that the language reserves and everything that is always available without <code>import</code>.</p>
@@ -4054,6 +4100,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><a href="#kw-resto"><code>_</code></a></td><td>accepts and throws away</td></tr>
   <tr><td><a href="#kw-property"><code>@property</code></a></td><td>a method that reads like a field</td></tr>
   <tr><td><a href="#kw-setter"><code>@setter</code></a></td><td>a method that runs when a field is written to</td></tr>
+  <tr><td><a href="#kw-pure"><code>@pure</code></a></td><td>a function that only computes</td></tr>
 </table>
 <h3 id="keywords-posso-usar-como-nome">Can I use them as names?</h3>
 <table>
@@ -4112,7 +4159,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="567abf97fe5a1724">
+<section class="page" id="error-codes" data-src="bda9d54096aaf13a">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4162,10 +4209,11 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="E0615"><td><code>E0615</code></td><td>a native library or function that does not exist or cannot be loaded, or an unsupported signature (more than 6 arguments)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>a function that is too large: more than 65,535 statements, constants or registers, or a call with more than 254 arguments. Split it into smaller functions</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>unknown type in an annotation (<code>x: Foo</code>), or a <code>map</code> whose key is not <code>string</code></td></tr>
-  <tr id="E0618"><td><code>E0618</code></td><td>an unknown <a href="#annotations">annotation</a>, or one on a declaration that does not accept them, such as a <code>fn</code></td></tr>
+  <tr id="E0618"><td><code>E0618</code></td><td>an unknown <a href="#annotations">annotation</a>, or one on a declaration that does not accept them. A <code>fn</code> only accepts <a href="#funcional"><code>@pure</code></a></td></tr>
   <tr id="E0619"><td><code>E0619</code></td><td>two <code>fn test_*</code> with the same name in the same file: only the last one ran</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>the process ended in the middle of a <a href="#test-isolado">test</a>: an <code>os.exit</code>, a signal or a native library that crashed</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>a test left <a href="#test-tarefas">tasks</a> blocked forever, or still running 5 seconds later</td></tr>
+  <tr id="E0623"><td><code>E0623</code></td><td>a <a href="#funcional"><code>@pure</code></a> function that changes a value, has an effect, or uses something that is not pure or whose type is not known</td></tr>
   <tr id="E0624"><td><code>E0624</code></td><td>a pattern that may not match in a <code>let</code>, parameter, <code>for</code> or comprehension: use <code>match</code></td></tr>
   <tr id="E0625"><td><code>E0625</code></td><td>the names of a pattern: repeated, or different (name or type) between the alternatives of <code>|</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
@@ -4183,7 +4231,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note"><strong>Runtime</strong> errors share the same renderer: the traceback brings <code>line:column</code> and a caret under the exact statement (from the real span of each frame), and the hint is chosen by the <strong>code</strong> of the error, no longer by the old heuristic that underlined the first <code>.</code> of the line. The header names the inner function (<code>File "…", line 2, in inner</code>).</p>
 </section>
 
-<section class="page" id="palavras" data-src="b529f9dd7ecde56a">
+<section class="page" id="palavras" data-src="d3622cd071886f0d">
 <p class="eyebrow">Reference</p>
 <h1>Glossary of reserved words</h1>
 <p class="lead">Each word of the language: what it is for, a complete program that you can copy and the words it usually goes with.</p>
@@ -4433,38 +4481,43 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="93"></pre>
 <pre data-n="94"></pre>
 <p>Goes with <a href="#kw-impl"><code>impl</code></a> and <a href="#kw-fn"><code>fn</code></a>.</p>
+<h3 id="kw-pure"><code>@pure</code></h3>
+<p>Before an <code>fn</code>. Ayize confirms that the function has no <a href="#funcional">effects</a>.</p>
+<pre data-n="95"></pre>
+<pre data-n="96"></pre>
+<p>Goes with <a href="#kw-fn"><code>fn</code></a> and <a href="#kw-contract"><code>contract</code></a>.</p>
 <h2 id="palavras-combinar">How to combine them</h2>
 <p>The words gain strength together. These programs show the most common combinations.</p>
 <h3 id="comb-ciclo">Filtering while repeating</h3>
 <p><a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-continue"><code>continue</code></a> <a href="#kw-break"><code>break</code></a></p>
 <p>Adds up the valid sales and stops when the till is full.</p>
-<pre data-n="95"></pre>
-<pre data-n="96"></pre>
+<pre data-n="97"></pre>
+<pre data-n="98"></pre>
 <h3 id="comb-enum">Handling each case</h3>
 <p><a href="#kw-enum"><code>enum</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-fn"><code>fn</code></a> <a href="#kw-match"><code>match</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>The <code>enum</code> says which cases exist and the <code>match</code> makes you think about all of them.</p>
-<pre data-n="97"></pre>
-<pre data-n="98"></pre>
+<pre data-n="99"></pre>
+<pre data-n="100"></pre>
 <h3 id="comb-contrato">Handling different types in the same way</h3>
 <p><a href="#kw-contract"><code>contract</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-impl"><code>impl</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-self"><code>self</code></a></p>
 <p>The loop does not know which vehicle it gets. It is enough that it fulfils the contract.</p>
-<pre data-n="99"></pre>
-<pre data-n="100"></pre>
+<pre data-n="101"></pre>
+<pre data-n="102"></pre>
 <h3 id="comb-nil">Dealing with what may be missing</h3>
 <p><a href="#kw-let"><code>let</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-else"><code>else</code></a> <a href="#kw-nil"><code>nil</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p><code>if let</code> joins the question "does it exist?" and the name for using the value.</p>
-<pre data-n="101"></pre>
-<pre data-n="102"></pre>
+<pre data-n="103"></pre>
+<pre data-n="104"></pre>
 <h3 id="comb-tarefas">Producing and consuming in tasks</h3>
 <p><a href="#kw-spawn"><code>spawn</code></a> <a href="#kw-chan"><code>chan</code></a> <a href="#kw-loop"><code>loop</code></a> <a href="#kw-select"><code>select</code></a> <a href="#kw-defer"><code>defer</code></a> <a href="#kw-case"><code>case</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>One task sends orders. The program receives them until it hears the end signal. The <code>defer</code> guarantees that the signal is sent.</p>
-<pre data-n="103"></pre>
-<pre data-n="104"></pre>
+<pre data-n="105"></pre>
+<pre data-n="106"></pre>
 <h3 id="comb-ia">Training and asking</h3>
 <p><a href="#kw-import"><code>import</code></a> <a href="#kw-let"><code>let</code></a> <a href="#kw-train"><code class="t-ai">train</code></a> <a href="#kw-infer"><code class="t-ai">infer</code></a> <a href="#kw-on"><code class="t-ai">on</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a></p>
 <p><code>train</code> adjusts the model and <code>infer … on …</code> uses it afterwards.</p>
-<pre data-n="105"></pre>
-<pre data-n="106"></pre>
+<pre data-n="107"></pre>
+<pre data-n="108"></pre>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 

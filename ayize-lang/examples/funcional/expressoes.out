@@ -1,0 +1,8 @@
+1 + 2 * 3 = 7.0
+(1 + 2) * 3 = 9.0
+8 - 2 - 1 = 5.0
+x * rate / 2 = 1.0
+1 / (x - 4): division by zero
+2 * y: unknown variable `y`
+(1 + 2: missing `)`
+3 4: unexpected `4`
