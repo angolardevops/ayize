@@ -337,6 +337,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("stream", http_stream),
                 ("dispatch", http_dispatch),
                 ("serve", http_serve),
+                ("router", crate::router::new_router),
             ],
         )),
         "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
@@ -663,6 +664,10 @@ fn call_method_inner(
         "KvAttention" => data
             .downcast_ref::<std::cell::RefCell<ayize_stdlib::kvcache::KvAttention>>()
             .map(|kv| kvcache_method(kv, method, args)),
+        crate::router::TYPE => data.downcast_ref::<crate::router::RouterCell>().map(|cell| {
+            let me = Value::Object { type_name: Rc::new(type_name.to_string()), data: data.clone() };
+            crate::router::method(&me, cell, method, args)
+        }),
         "Rng" => data
             .downcast_ref::<std::cell::RefCell<ayize_stdlib::random::Rng>>()
             .map(|cell| rng_method(cell, method, args)),
@@ -3693,11 +3698,12 @@ fn call_handler(handler: &Value, req: Value) -> Result<Value, String> {
     if !matches!(
         handler,
         Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)
-    ) {
-        return Err(crate::codes::err(Code::E0531, "handler must be a function"));
+    ) && !crate::router::is_router(handler)
+    {
+        return Err(crate::codes::err(Code::E0531, "handler must be a function or a Router"));
     }
-    // callback nativo → interpretador: corre a closure `.az` com o pedido.
-    crate::eval::call(handler.clone(), vec![req]).map_err(|c| c.into_message())
+    // callback nativo → interpretador: corre a closure `.az` (ou o router) com o pedido.
+    crate::router::call(handler, vec![req])
 }
 
 /// `http.dispatch(handler, req)` — corre o handler `.az` sobre um mapa de pedido e
