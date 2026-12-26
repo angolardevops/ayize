@@ -101,7 +101,7 @@ pub(crate) fn decode(j: &Json, shape: &Shape, path: &mut String, strict: bool) -
             for (i, item) in items.iter().enumerate() {
                 out.push(with_segment(path, &format!("[{i}]"), |p| decode(item, inner, p, strict))?);
             }
-            Value::List(Rc::new(RefCell::new(out)))
+            Value::list(out)
         }
         (Shape::Map(inner), Json::Object(pairs)) => {
             let mut out = Vec::with_capacity(pairs.len());
