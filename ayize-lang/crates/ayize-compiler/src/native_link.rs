@@ -126,7 +126,13 @@ pub fn link_args(linker: &Linker, obj: &Path, rt_lib: &Path, out: &Path) -> Vec<
 /// mínima do sistema. Sem ela, o binário pedia a versão da máquina que o compilou.
 fn target_link_args(target: Option<&Target>) -> Vec<OsString> {
     match target.and_then(|t| Some((t.apple_arch(), t.min_macos()?))) {
-        Some((arch, min)) => vec!["-arch".into(), arch.into(), format!("-mmacosx-version-min={min}").into()],
+        // O linker da Apple só assina por omissão os binários arm64; os Intel ficavam sem assinatura.
+        Some((arch, min)) => vec![
+            "-arch".into(),
+            arch.into(),
+            format!("-mmacosx-version-min={min}").into(),
+            "-Wl,-adhoc_codesign".into(),
+        ],
         None => Vec::new(),
     }
 }
