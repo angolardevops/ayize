@@ -1547,8 +1547,8 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
             Some(if pt { "apenas funções e closures podem ser chamadas com `(...)` — verifica o tipo do valor" }
                  else   { "only functions and closures can be called with `(...)` — check the value's type" }),
         // Índice fora dos limites.
-        // (numa fatia `b[a..c]` os limites negativos não contam do fim)
-        "E0502" if msg.contains("slice ") => None,
+        // (numa fatia `b[a..c]` e no `at` de `u16.from_be` os negativos não contam do fim)
+        "E0502" if msg.contains("slice ") || msg.contains(" byte(s) at index ") => None,
         "E0502" =>
             Some(if pt { "índices de lista começam em 0; usa índices negativos para contar do fim (-1 = último)" }
                  else   { "list indices start at 0; use negative indices to count from the end (-1 = last)" }),

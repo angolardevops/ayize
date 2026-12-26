@@ -803,8 +803,40 @@ impl Infer {
         Ok(Some(if order { Ty::Bool } else { t.clone() }))
     }
 
+    /// `u16.from_be(b, at: 2)` e `u16.from_le(b, at)`.
+    fn from_bytes(&mut self, to: &Ty, how: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        let name = format!("{}.{how}", display_ty(to));
+        let (b, at) = match args {
+            [CallArg::Positional(b)] => (b, None),
+            [CallArg::Positional(b), CallArg::Positional(at)] => (b, Some(at)),
+            [CallArg::Positional(b), CallArg::Named(n, at)] if n == "at" => (b, Some(at)),
+            [CallArg::Positional(_), CallArg::Named(n, _)] => {
+                return Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` has no parameter `{n}` (parameters: b, at)") })
+            }
+            _ => {
+                return Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` expects 1 to 2 argument(s), got {}", args.len()) })
+            }
+        };
+        let found = self.check_expr(b, env)?;
+        let found = self.zonk(&found);
+        if solid(&found, env) && !matches!(&found, Ty::Named(n) if n == "bytes") {
+            return Err(TypeError::Annotated { msg: format!("`{name}` expects bytes, found {}", display_ty(&found)) });
+        }
+        if let Some(at) = at {
+            let found = self.check_expr(at, env)?;
+            let found = self.zonk(&found);
+            if solid(&found, env) && !is_integer(&found) {
+                return Err(TypeError::Annotated { msg: format!("`{name}`: `at` expects int, found {}", display_ty(&found)) });
+            }
+        }
+        Ok(to.clone())
+    }
+
     /// `u8(x)`, `u8.try_from(x)` e `u8.wrapping(x)`.
     fn convert(&mut self, to: &Ty, how: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+        if matches!(how, "from_be" | "from_le") && is_integer(to) {
+            return self.from_bytes(to, how, args, env);
+        }
         let name = if how.is_empty() { display_ty(to) } else { format!("{}.{how}", display_ty(to)) };
         if !matches!(how, "" | "try_from" | "wrapping") || how == "wrapping" && !is_integer(to) {
             return Err(TypeError::Coded { code: "E0541", msg: format!("the type `{}` has no function `{how}`", display_ty(to)) });
@@ -920,6 +952,10 @@ impl Infer {
             (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", [CallArg::Positional(v)]) if is_integer(t) => {
                 self.fits(t, v, env)?;
                 Ok(b)
+            }
+            (t, "to_be" | "to_le", []) if is_integer(t) => Ok(Ty::Named("bytes".into())),
+            (t, "to_be" | "to_le", _) if is_integer(t) => {
+                Err(TypeError::Coded { code: "E0581", msg: format!("`{name}` expects 0 argument(s), got {}", args.len()) })
             }
             _ => Ok(Ty::Dyn),
         }

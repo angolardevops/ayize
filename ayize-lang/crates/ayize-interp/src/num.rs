@@ -208,6 +208,10 @@ impl Width {
         }
     }
 
+    fn bytes(self) -> usize {
+        self.bits() as usize / 8
+    }
+
     fn make(self, n: i128) -> Option<Value> {
         match self {
             Width::Int => i64::try_from(n).ok().map(Value::Int),
@@ -314,13 +318,25 @@ pub(crate) fn not(v: &Value) -> EvalResult<Value> {
     }
 }
 
-/// `x.wrapping_add(y)` e os irmãos: a mesma conta, sem erro quando transborda.
+/// Os métodos dos inteiros: `x.to_be()`, `x.to_le()`, e `x.wrapping_add(y)` e os irmãos (a mesma conta, sem
+/// erro quando transborda).
 pub(crate) fn method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
     let w = match recv {
         Value::Int(_) => Width::Int,
         Value::Num(k, _) if k.is_int() => Width::Num(*k),
         _ => return None,
     };
+    if matches!(name, "to_be" | "to_le") {
+        if !args.is_empty() {
+            return Some(Err(rt(Code::E0581, format!("`{name}` expects 0 argument(s), got {}", args.len()))));
+        }
+        // Em complemento para dois, os bytes de baixo de um `i128` são os do tipo mais estreito.
+        let mut b = as_int(recv)?.to_le_bytes()[..w.bytes()].to_vec();
+        if name == "to_be" {
+            b.reverse();
+        }
+        return Some(Ok(crate::bytes::value(b)));
+    }
     if !matches!(name, "wrapping_add" | "wrapping_sub" | "wrapping_mul") {
         return None;
     }
@@ -452,14 +468,50 @@ impl To {
         let n = self.whole(v)?;
         self.width().map(|w| w.wrap(n)).ok_or_else(|| err(Code::E0531, format!("{} does not wrap", self.name())))
     }
+
+    /// `u16.from_be(b, at: 2)`: o inteiro que começa no byte `at`. Fora dos limites é o E0502 de `b[i]`.
+    fn from_bytes(self, args: &[Value], big: bool) -> Result<Value, String> {
+        let name = format!("{}.{}", self.name(), if big { "from_be" } else { "from_le" });
+        let count = |n: usize| err(Code::E0581, format!("`{name}` expects 1 to 2 argument(s), got {n}"));
+        let (b, at) = match args {
+            [b, Value::KwArgs(kw)] => match kw.as_slice() {
+                [(k, at)] if k == "at" => (b, Some(at)),
+                [(k, _)] => return Err(err(Code::E0581, format!("`{name}` has no parameter `{k}` (parameters: b, at)"))),
+                kw => return Err(count(1 + kw.len())),
+            },
+            [b] => (b, None),
+            [b, at] => (b, Some(at)),
+            _ => return Err(count(args.len())),
+        };
+        let Value::Bytes(b) = b else {
+            return Err(err(Code::E0531, format!("{name} expects bytes, got {} (`bytes.from(x)` converts)", type_name(b))));
+        };
+        let at = match at {
+            None => 0,
+            Some(v) => as_int(v).ok_or_else(|| err(Code::E0531, format!("{name}: `at` expects an int, got {}", type_name(v))))?,
+        };
+        let w = self.width().ok_or_else(|| err(Code::E0531, format!("{} is not an integer type", self.name())))?;
+        let size = w.bytes();
+        let part = usize::try_from(at).ok().and_then(|a| b.get(a..a.checked_add(size)?)).ok_or_else(|| {
+            err(Code::E0502, format!("{name} reads {size} byte(s) at index {at}, but the bytes have {} elements", b.len()))
+        })?;
+        let push = |n: i128, x: &u8| n << 8 | i128::from(*x);
+        Ok(w.wrap(if big { part.iter().fold(0, push) } else { part.iter().rev().fold(0, push) }))
+    }
 }
 
 type Native = fn(&[Value]) -> Result<Value, String>;
 
-/// As três funções de um tipo. São ponteiros, e não closures, para poderem ir para outra thread.
+/// As funções de um tipo. São ponteiros, e não closures, para poderem ir para outra thread.
 macro_rules! natives {
     ($to:expr) => {{
-        let f: [Native; 3] = [|a| $to.convert(a), |a| $to.try_from(a), |a| $to.wrapping(a)];
+        let f: [Native; 5] = [
+            |a| $to.convert(a),
+            |a| $to.try_from(a),
+            |a| $to.wrapping(a),
+            |a| $to.from_bytes(a, true),
+            |a| $to.from_bytes(a, false),
+        ];
         ($to, f)
     }};
 }
@@ -479,13 +531,15 @@ thread_local! {
         natives!(To::Num(NumKind::F32)),
     ]
     .into_iter()
-    .map(|(to, [convert, try_from, wrapping])| {
+    .map(|(to, [convert, try_from, wrapping, from_be, from_le])| {
         let mut items = HashMap::from([
             (CALL.to_string(), Value::NativeFn(convert)),
             ("try_from".to_string(), Value::NativeFn(try_from)),
         ]);
         if to.width().is_some() {
-            items.insert("wrapping".to_string(), Value::NativeFn(wrapping));
+            for (name, f) in [("wrapping", wrapping), ("from_be", from_be), ("from_le", from_le)] {
+                items.insert(name.to_string(), Value::NativeFn(f));
+            }
         }
         (to.name(), Value::Module { name: Rc::new(to.name().to_string()), items: Rc::new(items) })
     })
@@ -517,4 +571,60 @@ pub(crate) fn converts_to(v: &Value) -> Option<Check> {
         None if name.as_str() == "int" => Check::Int,
         None => Check::Float,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Os bytes são os que o Rust dá, em cada largura e nas duas ordens, e voltam ao mesmo valor.
+    #[test]
+    fn inteiros_em_bytes_como_no_rust() {
+        macro_rules! check {
+            ($t:ty, $to:expr, $value:expr) => {
+                for n in [<$t>::MIN, <$t>::MIN + 1, 0, 1, 0x5A, <$t>::MAX / 3, <$t>::MAX - 1, <$t>::MAX] {
+                    let v: Value = $value(n);
+                    for (name, want, big) in [("to_be", n.to_be_bytes(), true), ("to_le", n.to_le_bytes(), false)] {
+                        let b = method(&v, name, &[]).unwrap().unwrap();
+                        assert_eq!(b, crate::bytes::value(want.to_vec()), "{n}.{name}");
+                        assert_eq!($to.from_bytes(&[b], big).unwrap(), v, "{n}.{name}");
+                    }
+                }
+            };
+        }
+        let num = |k: NumKind| move |n: i128| int(k, n).unwrap();
+        check!(i8, To::Num(NumKind::I8), |n: i8| num(NumKind::I8)(n.into()));
+        check!(i16, To::Num(NumKind::I16), |n: i16| num(NumKind::I16)(n.into()));
+        check!(i32, To::Num(NumKind::I32), |n: i32| num(NumKind::I32)(n.into()));
+        check!(u8, To::Num(NumKind::U8), |n: u8| num(NumKind::U8)(n.into()));
+        check!(u16, To::Num(NumKind::U16), |n: u16| num(NumKind::U16)(n.into()));
+        check!(u32, To::Num(NumKind::U32), |n: u32| num(NumKind::U32)(n.into()));
+        check!(u64, To::Num(NumKind::U64), |n: u64| num(NumKind::U64)(n.into()));
+        check!(i64, To::Int, Value::Int);
+    }
+
+    /// O que o `check` não vê, porque o tipo é `dyn`.
+    #[test]
+    fn ler_bytes_com_argumentos_errados() {
+        let b = || crate::bytes::value(vec![1, 2, 3]);
+        let named = |k: &str, v| Value::KwArgs(Rc::new(vec![(k.to_string(), v)]));
+        let u16s = To::Num(NumKind::U16);
+        assert_eq!(u16s.from_bytes(&[b(), named("at", Value::Int(1))], true).unwrap(), int(NumKind::U16, 0x0203).unwrap());
+        for (args, code) in [
+            (vec![b(), Value::Int(2)], "E0502"),
+            (vec![b(), Value::Int(-1)], "E0502"),
+            (vec![b(), Value::Int(i64::MAX)], "E0502"),
+            (vec![b(), Value::Num(NumKind::U64, u64::MAX)], "E0502"),
+            (vec![b(), Value::Float(0.0)], "E0531"),
+            (vec![Value::Int(1)], "E0531"),
+            (vec![b(), named("start", Value::Int(0))], "E0581"),
+            (vec![], "E0581"),
+            (vec![b(), Value::Int(0), Value::Int(0)], "E0581"),
+        ] {
+            let e = u16s.from_bytes(&args, true).unwrap_err();
+            assert!(e.starts_with(code), "{code}: {e}");
+        }
+        assert!(method(&Value::Int(1), "to_be", &[Value::Int(1)]).unwrap().is_err());
+        assert!(method(&Value::Float(1.0), "to_be", &[]).is_none());
+    }
 }

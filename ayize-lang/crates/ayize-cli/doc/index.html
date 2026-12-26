@@ -2875,6 +2875,7 @@ Traceback (most recent call last):
     ^^^^^^^^^^^^
 [E0521] integer overflow: 255 + 1 does not fit in u8</code></pre>
 <p>Os nomes do Rust e do Go também servem: <code>i64</code> e <code>isize</code> são <code>int</code>, <code>f64</code> é <code>float</code>, <code>byte</code> é <code>u8</code>, <code>uint</code> e <code>usize</code> são <code>u64</code>.</p>
+<p>Para escrever um inteiro em <code>bytes</code>, ou lê-lo de lá, vê <a href="#bytes-inteiros">inteiros em bytes</a>.</p>
 <div class="note"><p><strong>Os limites de hoje.</strong> Um índice pode ser de qualquer tipo inteiro, mas os extremos de um intervalo (<code>0..n</code>) e quase todas as funções da biblioteca pedem <code>int</code> ou <code>float</code>: passa-lhes <code>int(n)</code> ou <code>float(x)</code>. Um programa com estes tipos ainda não compila com <code>build --native</code>, e o <code>--jit</code> corre-o no interpretador.</p></div>
 </section>
 
@@ -5784,6 +5785,30 @@ fn main() {
     print(w.build())                          // =&gt; b"\x01caf\xc3\xa9"
     print(hash.sha256_hex(b"abc") == hash.sha256_hex("abc".to_bytes()))   // =&gt; true
 }</code></pre>
+<h2 id="bytes-inteiros">Inteiros em bytes</h2>
+<p>Os protocolos e os formatos binários guardam um número em vários bytes, e há duas ordens. <code>be</code>
+(<em>big-endian</em>) põe primeiro o byte de maior peso, como quase todos os protocolos de rede. <code>le</code>
+(<em>little-endian</em>) põe-no no fim. A ordem está sempre no nome da função.</p>
+<table>
+  <tr><th>Operação</th><th>Resultado</th></tr>
+  <tr><td><code>x.to_be()</code> · <code>x.to_le()</code></td><td>os <code>bytes</code> de <code>x</code>, tantos quantos o tipo ocupa: 2 num <code>u16</code>, 8 num <code>int</code></td></tr>
+  <tr><td><code>u16.from_be(b, at: 0)</code> · <code>u16.from_le(b, at: 0)</code></td><td>o <code>u16</code> que começa no byte <code>at</code>; se não couber, é <code>E0502</code></td></tr>
+</table>
+<pre><code>import bytes
+
+fn main() {
+    let header = u16(443).to_be() + u32(7).to_be()
+    print(header)                        // =&gt; b"\x01\xbb\x00\x00\x00\x07"
+    print(u16.from_be(header))           // =&gt; 443
+    print(u32.from_be(header, at: 2))    // =&gt; 7
+
+    let w = bytes.builder()
+    w.extend(u16(80).to_le())
+    w.extend(1.to_be())                  // an int takes 8 bytes
+    print(w.len())                       // =&gt; 10
+}</code></pre>
+<p>Existem em todos os <a href="#types">tipos inteiros</a>, <code>int</code> incluído. Correm no interpretador:
+<code>build --native</code> ainda não os compila.</p>
 </section>
 
 <section class="page" id="objstore">

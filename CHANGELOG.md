@@ -5,6 +5,11 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — inteiros em bytes (AEP-0062)
+
+- **`x.to_be()`** e **`x.to_le()`** dão os `bytes` de um inteiro, e **`u16.from_be(b, at: 0)`** e **`from_le`**
+  lêem-no de volta. Existem em todos os tipos inteiros. Fora dos limites é `E0502`.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que
