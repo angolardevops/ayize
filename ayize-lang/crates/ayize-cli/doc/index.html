@@ -5421,7 +5421,7 @@ colunar (<code>Frame</code>) para dados tabulares.</p>
   <tr><td><code>data.parquet</code></td><td><code>(path: string) → Dataset</code></td><td>lê Parquet como Dataset (feature <code>parquet</code>; ausente no binário estável, suporta Int32/Float32/Date)</td></tr>
   <tr><td><code>data.stream</code> / <code>data.from_jsonl</code></td><td><code>(path) → Dataset</code></td><td>lê JSONL linha a linha</td></tr>
   <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text[, mode]) → Result&lt;Frame&gt;</code></td><td>lê CSV → Frame tabular colunar (modo <code>"strict"</code>/<code>"lenient"</code>). Opções:
-<code>infer: false</code> (todas as colunas ficam texto), <code>dtype: {"col": "int"|"float"|"string"|"bool"}</code>
+<code>infer: false</code> (todas as colunas ficam texto), <code>dtype: {"col": "int"|"float"|"string"|"bool"|"datetime"}</code>
 (um valor que não converte é erro com o número da linha) e <code>na: ["NA", …]</code> (textos que contam
 como em falta). Por omissão só o campo vazio fica <code>nil</code>, e uma coluna com
 <code>007</code>, <code>+244…</code> ou inteiros fora de i64 fica <strong>texto</strong> — nunca se
@@ -5692,6 +5692,53 @@ B       feb     null
   <li><code>drop_duplicates([…])</code> fica com a primeira linha de cada combinação de valores destas colunas. Sem
   argumentos compara a linha inteira. Dois nulos são iguais, como no <code>group_by</code>.</li>
 </ul>
+<h3 id="data-datas">Datas</h3>
+<pre data-doc="corre"><code>import data
+import time
+
+fn main() -&gt; Result&lt;(), string&gt; {
+    let df = data.from_csv("day,qty\n2026-01-05,3\n2026-01-20,5\n2026-02-03,4\n,1\n", dtype: {"day": "datetime"})
+    let sales = df.with_column("month", df["day"].trunc("month"))
+    print(sales)
+    print(sales.group_by("month", {"qty": "sum", "day": "max"}))
+    print(df.filter(df["day"] &gt;= time.parse("2026-01-10")?)["day"].format("%d/%m").to_list())
+    return Ok(())
+}</code></pre>
+<pre class="out"><code class="text">day         qty  month
+datetime    int  datetime
+2026-01-05    3  2026-01-01
+2026-01-20    5  2026-01-01
+2026-02-03    4  2026-02-01
+null          1  null
+[4 rows × 3 columns]  nulls: day 1, month 1
+month       sum_qty  max_day
+datetime      float  datetime
+2026-01-01      8.0  2026-01-20
+2026-02-01      4.0  2026-02-03
+null            1.0  null
+[3 rows × 3 columns]  nulls: month 1, max_day 1
+[20/01, 03/02]
+Ok(())</code></pre>
+<ul>
+  <li><strong>Ler.</strong> <code>dtype: {"day": "datetime"}</code> lê <code>2026-01-05</code>,
+  <code>2026-01-05 10:30</code> e o RFC 3339. Para outra escrita, lê a coluna como texto e usa
+  <code>cast("datetime", format: "%d/%m/%Y")</code>; <code>format: "%s"</code> são segundos desde 1970. Um texto
+  nunca passa a data sem o pedires, e uma data que não existe (30 de Fevereiro) é <code>E0563</code>, ou nulo com
+  <code>strict: false</code>.</li>
+  <li><strong>Sempre UTC.</strong> Um texto sem fuso é UTC, e um com fuso é convertido. Vai de 1677 a 2262, ao
+  nanossegundo; fora disso é um erro.</li>
+  <li><strong>Agrupar.</strong> <code>trunc("month")</code> dá o começo do mês, e continua a ser uma data, por isso
+  ordena-se bem. Há <code>year</code>, <code>quarter</code>, <code>month</code>, <code>week</code> (começa à segunda),
+  <code>day</code>, <code>hour</code>, <code>minute</code> e <code>second</code>.</li>
+  <li><strong>Comparar</strong> é com outra coluna de datas ou com um <a href="#time"><code>Timestamp</code></a>, e não
+  com texto. <code>min</code>, <code>max</code> e <code>count</code> funcionam em datas; as outras agregações são
+  <code>E0531</code>.</li>
+  <li><strong>Subtrair.</strong> <code>a - b</code> entre datas é <code>E0531</code>, porque não diz a unidade.
+  <code>(b.unix_nanos() - a.unix_nanos()) / 86400000000000</code> dá os dias.</li>
+  <li><strong>Escrever.</strong> A tabela mostra só o dia quando nenhum valor tem horas. <code>to_csv()</code> e
+  <code>to_json()</code> escrevem o RFC 3339 inteiro; para outro texto há <code>format("%d/%m/%Y")</code>. No Parquet
+  as datas são datas, nos dois sentidos.</li>
+</ul>
 <h3 id="data-lazy"><code>Lazy</code>: o mesmo código, adiado</h3>
 <p><code>df.lazy()</code> guarda os passos e só os executa no <code>collect()</code>. <code>lz["qty"]</code> é uma
 <code>LazyColumn</code>: tem os mesmos operadores e métodos de limpeza da <code>Column</code>, e lê a tabela tal como
@@ -5719,9 +5766,11 @@ A         3    1.5    4.5
   <tr><td><code>unique()</code> · <code>value_counts() -&gt; Frame</code></td><td>valores distintos, pela ordem em que aparecem / quantas vezes aparece cada um; o nulo conta</td></tr>
   <tr><td><code>is_null()</code></td><td>um bool por linha, nunca nulo; <code>!c.is_null()</code> dá as linhas com valor</td></tr>
   <tr><td><code>fill_null(v)</code></td><td>preenche os nulos com <code>v</code>, do tipo da coluna; um float numa coluna int promove-a</td></tr>
-  <tr><td><code>cast(dtype[, strict:])</code></td><td>converte para <code>"int"/"float"/"string"/"bool"</code>; um valor que não se converte é <code>E0563</code>, com a linha e o texto; <code>strict: false</code> passa-o a null; bool aceita <code>true/false/yes/no/1/0</code></td></tr>
+  <tr><td><code>cast(dtype[, strict:, format:])</code></td><td>converte para <code>"int"/"float"/"string"/"bool"/"datetime"</code> (<code>format:</code> só neste); um valor que não se converte é <code>E0563</code>, com a linha e o texto; <code>strict: false</code> passa-o a null; bool aceita <code>true/false/yes/no/1/0</code></td></tr>
   <tr><td><code>contains(sub)</code> · <code>lower()</code> · <code>upper()</code> · <code>trim()</code></td><td>texto, com os nomes dos métodos de <code>string</code>; uma coluna que não é de texto é <code>E0531</code></td></tr>
   <tr><td><code>replace(from, to)</code> · <code>split_get(sep, i)</code></td><td>substituição literal de todas as ocorrências / parte <code>i</code> do split (além das partes → null)</td></tr>
+  <tr><td><code>year()</code> · <code>month()</code> · <code>day()</code> · <code>hour()</code> · <code>minute()</code> · <code>second()</code> · <code>weekday()</code></td><td>um campo de cada data, em UTC; em <code>weekday()</code>, 0 é domingo (ver <a href="#data-datas">Datas</a>)</td></tr>
+  <tr><td><code>trunc(unit)</code> · <code>format(layout?)</code> · <code>unix_nanos()</code></td><td>o começo do período / a data em texto / nanossegundos desde 1970</td></tr>
   <tr><td><code>map(f)</code></td><td>aplica uma closure célula-a-célula (erro da closure → erro com a linha)</td></tr>
   <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>agregações que saltam os nulos; só com nulos → <code>nil</code>, e texto ou bool é <code>E0531</code> (menos no <code>count</code>); <code>sample</code> default <code>true</code> (÷N-1)</td></tr>
 </table>
@@ -6645,6 +6694,7 @@ fn main() {
   <code>secs</code> (<a href="#time-tick">exemplo</a>)</td></tr>
   <tr><td><code>time.iso8601(unix: int) -&gt; string</code></td><td>formata como YYYY-MM-DDTHH:MM:SSZ</td></tr>
   <tr><td><code>time.civil(unix: int) -&gt; map</code></td><td>{year, month, day, hour, minute, second, weekday}</td></tr>
+  <tr><td><code>time.parse(s, layout?) -&gt; Result&lt;Timestamp&gt;</code></td><td>lê uma data (<a href="#time-datas">ver abaixo</a>)</td></tr>
 </table>
 <p><code>Duration</code>: <code>millis()</code>, <code>secs_f64()</code>. <code>Stopwatch.start()</code> →
 <code>elapsed() -&gt; Duration</code>. <code>Instant.now()</code> → <code>elapsed()</code>.</p>
@@ -6655,6 +6705,35 @@ fn main() {
     time.sleep(0.01)
     print(sw.elapsed().millis())          // ≈ 10
 }</code></pre>
+<h3 id="time-datas">Datas: <code>Timestamp</code></h3>
+<p>Um <code>Timestamp</code> é um instante em UTC, ao nanossegundo, de 1677 a 2262. É o valor de cada célula de uma
+<a href="#data-datas">coluna de datas</a>. Compara-se com <code>&lt;</code> e <code>==</code>, e uma lista deles
+ordena-se com <code>sort()</code>.</p>
+<pre data-doc="corre"><code>import time
+
+fn main() -&gt; Result&lt;(), string&gt; {
+    let start = time.parse("2026-01-05T10:30:00+01:00")?
+    let end = time.parse("06/01/2026 09:30", "%d/%m/%Y %H:%M")?
+    print(start, end.format("%d %b %Y"))
+    print(end &gt; start, end.sub(start).secs_f64() / 3600)
+    print(start.civil()["weekday"], start.add(time.Duration.from_secs(60)))
+    print(time.parse("2026-02-30"))
+    return Ok(())
+}</code></pre>
+<pre class="out"><code class="text">2026-01-05T09:30:00Z 06 Jan 2026
+true 24.0
+1 2026-01-05T09:31:00Z
+Err(E0563: time.parse: `2026-02-30` is not a date in this format: day 30 is out of range)
+Ok(())</code></pre>
+<ul>
+  <li>O <code>layout</code> é <code>"rfc3339"</code> (por omissão; aceita também só a data, ou sem fuso),
+  <code>"%s"</code> (segundos desde 1970) ou um padrão com <code>%Y %y %m %d %H %I %M %S %f %p %b %B %a %A %z %%</code>.
+  Os nomes de meses e dias são em inglês. Sem fuso, é UTC.</li>
+  <li>Métodos: <code>format(layout?)</code>, <code>unix_nanos()</code>, <code>civil()</code>,
+  <code>add(Duration)</code> e <code>sub(Timestamp) -&gt; Duration</code>. Um <code>Duration</code> não é negativo:
+  subtrair uma data posterior é <code>E0534</code>.</li>
+  <li>Ainda não há fusos por nome (<code>Europe/Lisbon</code>).</li>
+</ul>
 </section>
 
 <section class="page" id="log">
@@ -7108,7 +7187,7 @@ Traceback (most recent call last):
   File "example.az", line 2, in main
     print([3, "a", 1].sort_desc())
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-[E0546] `sort_desc` needs a list of all-numbers, all-strings or all-bytes</code></pre>
+[E0546] `sort_desc` needs a list of all-numbers, all-strings, all-bytes or all-Timestamps</code></pre>
 <h2 id="m-lista-escolher">Quando não usar</h2>
 <ul><li>Para perguntar muitas vezes "já vi este?", um <a href="#m-conjunto">conjunto</a> responde em O(1); <code>contains</code> percorre a lista.</li><li>Para retirar do princípio, <a href="#deque"><code>deque</code></a> evita empurrar tudo a cada vez.</li><li>Para encadear passos sobre muitos dados sem criar listas pelo meio, usa <a href="#iter"><code>iter</code></a>.</li><li>Para contas sobre muitos números, usa um tensor de <a href="#linalg"><code>linalg</code></a>.</li></ul>
 </section>

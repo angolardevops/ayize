@@ -4,9 +4,10 @@
 //! kernels já; a `LazyColumn` guarda a mesma operação numa [`Expr`] e aplica-os no `collect()`.
 
 use crate::codes::{err, Code};
+use crate::datetime::{Field, Layout, Unit};
 use crate::frame::{
     bad_cell, cell_bool, col_cast, col_contains, col_fill_null, col_is_null, col_lower, col_replace,
-    col_split_get, col_trim, col_upper, kind, len_check, num, Cell, ColDtype, Frame,
+    col_split_get, col_to_time, col_trim, col_upper, kind, map_time, len_check, num, Cell, ColDtype, Frame,
 };
 use std::rc::Rc;
 
@@ -142,16 +143,16 @@ fn compare(op: Op, a: Side, b: Side) -> Result<Vec<Cell>, String> {
             (Cell::Null, _) | (_, Cell::Null) => return Ok(Cell::Null),
             (Cell::Int(p), Cell::Int(q)) => Some(p.cmp(q)), // em f64 perdia dígitos acima de 2^53
             (Cell::Str(p), Cell::Str(q)) => Some(p.cmp(q)),
+            (Cell::Time(p), Cell::Time(q)) => Some(p.cmp(q)),
             (Cell::Bool(p), Cell::Bool(q)) if matches!(op, Op::Eq | Op::Ne) => Some(p.cmp(q)),
             _ => match (x.as_f64(), y.as_f64()) {
                 (Some(p), Some(q)) => p.partial_cmp(&q), // NaN: `None`, como no IEEE-754
                 _ => {
+                    let time = matches!(x, Cell::Time(_)) || matches!(y, Cell::Time(_));
+                    let hint = if time { "compare with time.parse(\"2024-01-31\")?, or .cast(\"datetime\") the other column" } else { "convert the column first with .cast(…)" };
                     return Err(err(
                         Code::E0531,
-                        format!(
-                            "`{sym}`: row {r} compares {} `{}` with {} `{}`\n  hint: convert the column first with .cast(…)",
-                            kind(x), x.display(), kind(y), y.display()
-                        ),
+                        format!("`{sym}`: row {r} compares {} `{}` with {} `{}`\n  hint: {hint}", kind(x), x.display(), kind(y), y.display()),
                     ))
                 }
             },
@@ -210,13 +211,18 @@ pub fn neg(a: &[Cell], dt: Option<ColDtype>) -> Result<Cells, String> {
 pub enum Func {
     IsNull,
     FillNull(Cell),
-    Cast { dtype: String, strict: bool },
+    /// `format` só no `datetime`.
+    Cast { dtype: String, strict: bool, format: Option<String> },
     Contains(String),
     Lower,
     Upper,
     Trim,
     Replace(String, String),
     SplitGet(String, usize),
+    TimeField(Field),
+    Trunc(Unit),
+    Format(Layout),
+    UnixNanos,
 }
 
 impl Func {
@@ -231,13 +237,29 @@ impl Func {
                 Ok((out, Some(dt)))
             }
             // O tipo pedido fica, mesmo numa coluna toda nula: `to_tensor` conta com ela.
-            Func::Cast { dtype, strict } => Ok((col_cast(c, dtype, *strict)?, ColDtype::from_name(dtype))),
+            Func::Cast { dtype, strict, format } => {
+                let out = match (dtype.as_str(), format) {
+                    ("datetime", Some(f)) => col_to_time(c, Some(f), *strict)?,
+                    (_, Some(_)) => {
+                        return Err(err(
+                            Code::E0534,
+                            format!("cast(\"{dtype}\"): `format` is only for \"datetime\"\n  hint: to write a date as text, use .format(\"%d/%m/%Y\")"),
+                        ))
+                    }
+                    _ => col_cast(c, dtype, *strict)?,
+                };
+                Ok((out, ColDtype::from_name(dtype)))
+            }
             Func::Contains(s) => Ok((col_contains(c, s)?, Some(ColDtype::Bool))),
             Func::Lower => text(col_lower(c)),
             Func::Upper => text(col_upper(c)),
             Func::Trim => text(col_trim(c)),
             Func::Replace(from, to) => text(col_replace(c, from, to)),
             Func::SplitGet(sep, i) => text(col_split_get(c, sep, *i)),
+            Func::TimeField(f) => Ok((map_time(c, f.name(), |t| Some(Cell::Int(f.of(t))))?, Some(ColDtype::Int))),
+            Func::Trunc(u) => Ok((map_time(c, "trunc", |t| u.trunc(t).map(Cell::Time))?, Some(ColDtype::Time))),
+            Func::Format(l) => text(map_time(c, "format", |t| Some(Cell::Str(l.format(t))))),
+            Func::UnixNanos => Ok((map_time(c, "unix_nanos", |t| Some(Cell::Int(t)))?, Some(ColDtype::Int))),
         }
     }
 }

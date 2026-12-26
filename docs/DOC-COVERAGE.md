@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 356 | 308 | 164 | 163 |
+| Biblioteca padrão | 357 | 309 | 166 | 165 |
 | Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
 | Códigos de erro | 140 | 140 | 30 | 30 |
 
@@ -76,7 +76,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `task` | 2/2 |  |
 | `test` | 3/7 | **por documentar:** `test.skip`, `test.todo`<br>**sem exemplo executado:** `test.after_each`, `test.before_each` |
 | `text` | 4/7 | **sem exemplo executado:** `text.nfd`, `text.nfkc`, `text.nfkd` |
-| `time` | 5/11 | **por documentar:** `time.Instant`, `time.timestamp`<br>**sem exemplo executado:** `time.Duration`, `time.civil`, `time.unix_millis`<br>**só em exemplo:** `time.Stopwatch` |
+| `time` | 7/12 | **por documentar:** `time.Instant`, `time.timestamp`<br>**sem exemplo executado:** `time.civil`, `time.unix_millis`<br>**só em exemplo:** `time.Stopwatch` |
 | `tokenizer` | 2/2 |  |
 | `toml` | 2/4 | **sem exemplo executado:** `toml.read`, `toml.write` |
 | `trace` | 1/1 |  |

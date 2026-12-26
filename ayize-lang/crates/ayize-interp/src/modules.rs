@@ -619,6 +619,7 @@ fn call_method_inner(
     use ayize_stdlib::time::{Duration, Instant, Stopwatch};
     match type_name {
         "Duration" => data.downcast_ref::<Duration>().map(|d| duration_method(d, method, args)),
+        "Timestamp" => data.downcast_ref::<Timestamp>().map(|t| timestamp_method(*t, method, args)),
         "Stopwatch" => data.downcast_ref::<Stopwatch>().map(|s| stopwatch_method(s, method, args)),
         "Instant" => data.downcast_ref::<Instant>().map(|i| instant_method(i, method, args)),
         crate::ffi::LIB => data.downcast_ref::<ayize_ffi::Lib>().map(|l| crate::ffi::lib_method(l, method, args)),
@@ -1390,6 +1391,7 @@ fn time_module() -> Value {
     items.insert("civil".to_string(), Value::NativeFn(time_civil));
     items.insert("timestamp".to_string(), Value::NativeFn(time_timestamp));
     items.insert("iso8601".to_string(), Value::NativeFn(time_iso8601));
+    items.insert("parse".to_string(), Value::NativeFn(time_parse));
     items.insert(
         "Duration".to_string(),
         module(
@@ -1478,6 +1480,65 @@ fn time_timestamp(args: &[Value]) -> Result<Value, String> {
 fn time_iso8601(args: &[Value]) -> Result<Value, String> {
     let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "iso8601 expects a unix timestamp"))?, "iso8601")?;
     Ok(Value::Str(Rc::new(ayize_stdlib::time::iso8601(unix))))
+}
+
+/// `time.parse(s, layout?)`: um texto que não é uma data é um `Err`; um formato inválido é um erro.
+fn time_parse(args: &[Value]) -> Result<Value, String> {
+    let s = arg_str(args, 0, "parse")?;
+    let r = time_layout(args, 1, "parse")?.parse(&s);
+    let r = r.map(|t| obj("Timestamp", Timestamp(t))).map_err(|why| {
+        let hint = if args.len() < 2 && why.contains("expected") { "\n  hint: say how it is written: time.parse(s, \"%d/%m/%Y\")" } else { "" };
+        Value::Str(Rc::new(crate::codes::err(Code::E0563, format!("time.parse: `{s}` is not a date in this format: {why}{hint}"))))
+    });
+    Ok(match r {
+        Ok(v) => Value::Result(true, Rc::new(v)),
+        Err(e) => Value::Result(false, Rc::new(e)),
+    })
+}
+
+/// O formato opcional no argumento `i`.
+fn time_layout(args: &[Value], i: usize, what: &str) -> Result<Layout, String> {
+    if args.len() <= i {
+        return Ok(Layout::Rfc3339);
+    }
+    Layout::new(&arg_str(args, i, what)?)
+}
+
+/// O `Timestamp` de um valor, se o for.
+pub(crate) fn timestamp(v: &Value) -> Option<Timestamp> {
+    match v {
+        Value::Object { data, .. } => data.downcast_ref::<Timestamp>().copied(),
+        _ => None,
+    }
+}
+
+fn timestamp_method(t: Timestamp, method: &str, args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::time::Duration;
+    match method {
+        "format" => Ok(Value::Str(Rc::new(time_layout(args, 0, "format")?.format(t.0)))),
+        "unix_nanos" => Ok(Value::Int(t.0)),
+        "civil" => {
+            let Value::Map(m) = time_civil(&[Value::Int(t.0.div_euclid(1_000_000_000))])? else {
+                return Err(crate::codes::err(Code::E0531, "civil: expected a map"));
+            };
+            m.borrow_mut().push(("nanos".to_string(), Value::Int(t.0.rem_euclid(1_000_000_000))));
+            Ok(Value::Map(m))
+        }
+        "add" => {
+            let sum = i64::try_from(arg_duration(args, 0, "add")?.nanos()).ok().and_then(|d| t.0.checked_add(d));
+            let sum = sum.ok_or_else(|| crate::codes::err(Code::E0534, "add: the result is after 2262-04-11, the last date a Timestamp holds"))?;
+            Ok(obj("Timestamp", Timestamp(sum)))
+        }
+        // Um `Duration` não tem sinal.
+        "sub" => {
+            let o = args.first().and_then(timestamp).ok_or_else(|| crate::codes::err(Code::E0531, "`sub` expects a Timestamp"))?;
+            let d = u64::try_from(t.0 as i128 - o.0 as i128).map_err(|_| {
+                crate::codes::err(Code::E0534, "sub: the other Timestamp is later, and a Duration cannot be negative\n  hint: swap them, or subtract their .unix_nanos()")
+            })?;
+            Ok(obj("Duration", Duration::from_nanos(d)))
+        }
+        _ => Err(crate::codes::err(Code::E0542, format!("Timestamp has no method `{method}`"))),
+    }
 }
 
 fn dur_from_secs(args: &[Value]) -> Result<Value, String> {
@@ -2424,6 +2485,7 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
                 "bytes cannot be serialized to JSON (convert them first: b.base64(), b.hex() or b.to_str()?)",
             ))
         }
+        Value::Object { .. } if timestamp(v).is_some() => return Ok(Json::Str(crate::value::display(v))),
         other => return Err(format!("{}: {} cannot be serialized to JSON", Code::E0535.as_str(), crate::value::type_name(other))),
     };
     if seen.contains(&container) {
@@ -4287,6 +4349,7 @@ fn reduce_method(
 
 // ── Frame colunar (R7) — mini-DataFrame ─────────────────────────────────────
 
+use ayize_stdlib::datetime::{Field, Layout, Timestamp, Unit};
 use ayize_stdlib::frame::{self, Cell, Frame};
 
 fn cell_to_value(c: &Cell) -> Value {
@@ -4296,6 +4359,7 @@ fn cell_to_value(c: &Cell) -> Value {
         Cell::Float(f) => Value::Float(*f),
         Cell::Str(s) => Value::Str(Rc::new(s.clone())),
         Cell::Bool(b) => Value::Bool(*b),
+        Cell::Time(t) => obj("Timestamp", Timestamp(*t)),
     }
 }
 
@@ -4309,8 +4373,9 @@ fn value_to_cell_strict(v: &Value, what: &str) -> Result<Cell, String> {
         Value::Float(f) => Ok(Cell::Float(*f)),
         Value::Str(s) => Ok(Cell::Str((**s).clone())),
         Value::Bool(b) => Ok(Cell::Bool(*b)),
+        Value::Object { .. } if timestamp(v).is_some() => Ok(timestamp(v).map_or(Cell::Null, |t| Cell::Time(t.0))),
         other => Err(crate::codes::err(Code::E0531,
-            format!("{what}: expected a scalar cell value (int/float/string/bool/nil), got {}",
+            format!("{what}: expected a scalar cell value (int/float/string/bool/Timestamp/nil), got {}",
                 crate::value::type_name(other)))),
     }
 }
@@ -4353,7 +4418,7 @@ fn csv_mode(args: &[Value], what: &str) -> Result<bool, String> {
 }
 
 /// Opções CSV→Frame: `mode:` (ver `csv_mode`), `infer: false` (todas as colunas
-/// string), `dtype: {"col": "int"|"float"|"string"|"bool"}` (tipo explícito por coluna)
+/// string), `dtype: {"col": "int"|"float"|"string"|"bool"|"datetime"}` (tipo explícito por coluna)
 /// e `na: ["NA", …]` (tokens extra de "em falta"; por omissão só o campo vazio).
 fn csv_opts(args: &[Value], what: &str) -> Result<ayize_stdlib::frame::CsvOptions, String> {
     let lenient = csv_mode(args, what)?;
@@ -4373,7 +4438,7 @@ fn csv_opts(args: &[Value], what: &str) -> Result<ayize_stdlib::frame::CsvOption
                     _ => {
                         return Err(crate::codes::err(
                             Code::E0531,
-                            format!("{what}: dtype for column `{k}` must be a string (int/float/string/bool)"),
+                            format!("{what}: dtype for column `{k}` must be a string (int/float/string/bool/datetime)"),
                         ))
                     }
                 }
@@ -5453,7 +5518,7 @@ fn column_func(method: &str, args: &[Value]) -> Result<Option<column::Func>, Str
         // `cast(dtype)` estrito, ou `cast(dtype, strict: false)`: o que não se converte passa a nulo.
         "cast" => {
             let (pos, kw) = extract_kwargs(args);
-            kw_check(&kw, &["strict"], "cast")?;
+            kw_check(&kw, &["strict", "format"], "cast")?;
             let strict = match kw.get("strict").or_else(|| pos.get(1)) {
                 None => true,
                 Some(Value::Bool(b)) => *b,
@@ -5462,7 +5527,12 @@ fn column_func(method: &str, args: &[Value]) -> Result<Option<column::Func>, Str
                         format!("cast: `strict` must be a bool, got {}", crate::value::type_name(other))))
                 }
             };
-            Func::Cast { dtype: arg_str(pos, 0, "cast")?, strict }
+            let format = match kw.get("format") {
+                None if pos.len() > 2 => Some(arg_str(pos, 2, "cast")?),
+                None => None,
+                Some(v) => Some(arg_str(std::slice::from_ref(v), 0, "cast: `format`")?),
+            };
+            Func::Cast { dtype: arg_str(pos, 0, "cast")?, strict, format }
         }
         // Texto, com os nomes dos métodos de `string` (o nulo propaga; outro tipo é erro).
         "contains" => Func::Contains(arg_str(args, 0, "contains")?),
@@ -5478,6 +5548,13 @@ fn column_func(method: &str, args: &[Value]) -> Result<Option<column::Func>, Str
             let i = i.ok_or_else(|| crate::codes::err(Code::E0534, "split_get expects (separator, non-negative index)"))?;
             Func::SplitGet(arg_str(args, 0, "split_get")?, i)
         }
+        "year" | "month" | "day" | "hour" | "minute" | "second" | "weekday" => match Field::from_name(method) {
+            Some(f) => Func::TimeField(f),
+            None => return Ok(None),
+        },
+        "trunc" => Func::Trunc(Unit::new(&arg_str(args, 0, "trunc")?)?),
+        "format" => Func::Format(time_layout(args, 0, "format")?),
+        "unix_nanos" => Func::UnixNanos,
         _ => return Ok(None),
     }))
 }

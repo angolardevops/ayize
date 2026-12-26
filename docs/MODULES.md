@@ -479,7 +479,7 @@ Base64, hexadecimal e percent-encoding (URL) — a base de trabalho web/API/auth
 > Conversões string↔bytes: `s.to_bytes()` (string → `bytes`) e `from_bytes(b)` (`bytes` ou lista → `Result<string>`). `bytes(s)` e `s.bytes()` dão uma lista de inteiros e o aviso `W0028`.
 
 ### `time`
-Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
+Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`/`Timestamp`.
 
 | Função | Descrição |
 |---|---|
@@ -489,6 +489,7 @@ Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
 | `time.civil(unix: int) -> map` | decompõe em `{year, month, day, hour, minute, second, weekday}` (UTC) |
 | `time.timestamp(y, mo, d, [h, mi, s]) -> int` | compõe um timestamp UNIX (UTC) |
 | `time.iso8601(unix: int) -> string` | formata como `YYYY-MM-DDTHH:MM:SSZ` |
+| `time.parse(s: string, layout?: string = "rfc3339") -> Result<Timestamp, string>` | lê uma data: RFC 3339 (ou só a data, ou sem fuso), `"%s"`, ou um padrão `strftime`. Sem fuso é UTC; uma data que não existe é `Err` |
 | `time.Duration.from_secs/from_millis/from_micros/from_nanos(n: int) -> Duration` | constrói uma duração |
 | `time.Stopwatch.start() -> Stopwatch` | inicia um cronómetro |
 | `time.Instant.now() -> Instant` | captura o instante actual |
@@ -497,6 +498,9 @@ Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
 `secs_f64() -> float`, `add(other: Duration) -> Duration`.
 **`Stopwatch`** — `elapsed() -> Duration` (tempo desde o início).
 **`Instant`** — `elapsed() -> Duration`, `since(earlier: Instant) -> Duration`.
+**`Timestamp`** — um instante UTC, de 1677 a 2262: `format(layout?) -> string`, `unix_nanos() -> int`,
+`civil() -> map` (com `nanos`), `add(d: Duration) -> Timestamp`, `sub(earlier: Timestamp) -> Duration` (`E0534`
+se o outro for posterior). Compara-se com `<`, `==`, … e ordena-se com `sort()`.
 
 ### `regex`
 Motor de expressões regulares (estilo Thompson, imune a ReDoS). Suporta classes
@@ -870,7 +874,7 @@ execução, com código. `?` sobre um `Frame` é `E0523`. `read_parquet`/`write_
 
 | Função | Descrição |
 |---|---|
-| `data.read_csv(path, mode:, infer:, dtype:, na:) -> Frame` · `data.from_csv(text, …) -> Frame` | lê CSV de ficheiro / de texto. `mode: "lenient"` aceita linhas com campos a mais ou a menos; `infer: false` deixa tudo em string; `dtype: {"col": "int"}` fixa tipos; `na: ["NA"]` são textos que contam como nulo |
+| `data.read_csv(path, mode:, infer:, dtype:, na:) -> Frame` · `data.from_csv(text, …) -> Frame` | lê CSV de ficheiro / de texto. `mode: "lenient"` aceita linhas com campos a mais ou a menos; `infer: false` deixa tudo em string; `dtype: {"col": "int"}` fixa tipos (`"datetime"` lê datas em RFC 3339 ou `2026-01-05`); `na: ["NA"]` são textos que contam como nulo |
 | `data.from_rows(rows: list[map]) -> Frame` | ponte SQL→Frame: cada mapa é uma linha (nome→valor já tipado). Colunas = união das chaves (ordem de 1ª aparição); chave em falta → `null`; um valor que não é escalar é `E0531`; tipos preservados (int+float → float; mistura → string). Lista vazia → Frame vazio |
 | `data.from_cols(cols: map[string -> list]) -> Frame` | nome de coluna → valores escalares; todas as listas têm de ter o mesmo comprimento |
 | `data.concat(tables: list[Frame]) -> Frame` | as linhas de todas, por ordem; as colunas casam pelo nome e têm de ser as mesmas |
@@ -902,9 +906,11 @@ mais parecido.
 
 **`Column`** — `to_list()`, `len() -> int`; operadores linha a linha, com outra coluna ou um valor
 (AEP-0072): `+ - *` (dois `int` dão `int`), `/` (sempre `float`), `> < >= <= == !=` (coluna de bool), `& | !`
-entre colunas de bool, e `-c`; `unique()`, `value_counts() -> Frame` (`value, count`; o nulo conta); `is_null()`, `fill_null(v)`; `cast(dtype, strict?: bool = true)`; `map(f)`;
+entre colunas de bool, e `-c`; `unique()`, `value_counts() -> Frame` (`value, count`; o nulo conta); `is_null()`, `fill_null(v)`; `cast(dtype, strict?: bool = true, format?: string)` (`"int"`, `"float"`, `"string"`, `"bool"`, `"datetime"`; `format` só neste); `map(f)`;
 texto com os nomes de `string`: `contains(s)`, `lower()`, `upper()`, `trim()`, `replace(from, to)`,
 `split_get(sep, i)`;
+datas (coluna `datetime`): `year()`, `month()`, `day()`, `hour()`, `minute()`, `second()`, `weekday()` (0 é domingo),
+`trunc(unit)`, `format(layout?)`, `unix_nanos()`, e só `min/max/count` nas agregações;
 agregações `sum/mean/min/max/count/median()`, `std/var(sample?: bool = true)` e `quantile(q)`.
 Uma operação sobre o tipo errado (somar texto, filtrar por uma coluna de inteiros) é `E0531`.
 
@@ -917,7 +923,7 @@ as agregações saltam os `null`; no `group_by` o `null` é um grupo, e no `join
 `drop_null()`, `fill_null(value)`, `rename(from, to)` e `collect() -> Frame` (executa).
 
 **`LazyColumn`** — uma expressão, como `lz["qtd"] * 2 > 5`: os operadores da `Column` e `is_null`, `fill_null`,
-`cast`, `contains`, `lower`, `upper`, `trim`, `replace` e `split_get`. É avaliada no `collect()`, contra a tabela
+`cast`, `contains`, `lower`, `upper`, `trim`, `replace`, `split_get` e os de datas. É avaliada no `collect()`, contra a tabela
 desse passo.
 
 ### `objstore`

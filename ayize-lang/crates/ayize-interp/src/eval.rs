@@ -1161,7 +1161,7 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
         (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
         (Value::Bytes(x), Value::Bytes(y)) => Some(x[..].cmp(&y[..])),
         (Value::Num(..), _) | (_, Value::Num(..)) => num::cmp(a, b),
-        _ => None,
+        _ => Some(crate::modules::timestamp(a)?.cmp(&crate::modules::timestamp(b)?)),
     }
 }
 
@@ -1184,12 +1184,13 @@ fn sort_cmp(a: &Value, b: &Value, desc: bool) -> std::cmp::Ordering {
     }
 }
 
-/// `true` se [`cmp_values`] ordena todos estes valores entre si: só números, só strings ou só
-/// bytes. É a condição de `sort` e `sort_desc` (nos elementos) e de `sort_by` (nas chaves).
+/// `true` se [`cmp_values`] ordena todos estes valores entre si: só números, só strings, só
+/// bytes ou só `Timestamp`. É a condição de `sort` e `sort_desc` (nos elementos) e de `sort_by` (nas chaves).
 fn sortable<'a>(vals: impl Iterator<Item = &'a Value> + Clone) -> bool {
     vals.clone().all(|v| matches!(v, Value::Int(_) | Value::Float(_) | Value::Num(..)))
         || vals.clone().all(|v| matches!(v, Value::Str(_)))
         || vals.clone().all(|v| matches!(v, Value::Bytes(_)))
+        || vals.clone().all(|v| crate::modules::timestamp(v).is_some())
 }
 
 /// Métodos built-in de lista: `push`/`pop`/`contains`/`get`/`sort`/`reverse`/… (E0542 se
@@ -1304,7 +1305,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         "sort" | "sort_desc" => {
             let mut items: Vec<Value> = xs.borrow().clone();
             if !sortable(items.iter()) {
-                return Err(rt(Code::E0546, format!("`{name}` needs a list of all-numbers, all-strings or all-bytes")));
+                return Err(rt(Code::E0546, format!("`{name}` needs a list of all-numbers, all-strings, all-bytes or all-Timestamps")));
             }
             items.sort_by(|a, b| sort_cmp(a, b, name == "sort_desc"));
             Ok(Value::List(Rc::new(RefCell::new(items))))
@@ -1469,7 +1470,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 keyed.push((k, x));
             }
             if !sortable(keyed.iter().map(|(k, _)| k)) {
-                return Err(rt(Code::E0546, "`sort_by` needs a key function that returns all-numbers, all-strings or all-bytes"));
+                return Err(rt(Code::E0546, "`sort_by` needs a key function that returns all-numbers, all-strings, all-bytes or all-Timestamps"));
             }
             keyed.sort_by(|a, b| sort_cmp(&a.0, &b.0, false));
             Ok(Value::List(Rc::new(RefCell::new(keyed.into_iter().map(|(_, x)| x).collect()))))
@@ -2253,6 +2254,20 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
                 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) =>
         {
             crate::modules::tensor_scalar_binop(op, &l, &r).map_err(|m| rt(Code::E0510, m))
+        }
+        // Dois `Timestamp` têm ordem; o `==` é o de todos os valores.
+        (Object { .. }, Object { .. })
+            if matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge)
+                && crate::modules::timestamp(&l).is_some()
+                && crate::modules::timestamp(&r).is_some() =>
+        {
+            let (a, b) = (crate::modules::timestamp(&l), crate::modules::timestamp(&r));
+            Ok(Bool(match op {
+                BinOp::Lt => a < b,
+                BinOp::Gt => a > b,
+                BinOp::Le => a <= b,
+                _ => a >= b,
+            }))
         }
         // Um `Frame` não tem igualdade estrutural: `==` daria sempre `false`, e um `if` seguiria em
         // frente com a resposta errada.

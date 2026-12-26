@@ -4,7 +4,7 @@
 //! função pura dos dados: não olha para a largura do terminal, para o mesmo programa dar sempre a mesma
 //! saída. Tudo o que fica de fora é dito: `…` no sítio e a contagem no rodapé.
 
-use crate::frame::{Cell, ColDtype, Frame};
+use crate::frame::{only_dates, Cell, ColDtype, Frame};
 
 /// Até este número de linhas mostram-se todas; acima, as primeiras e as últimas `EDGE_ROWS`.
 const MAX_ROWS: usize = 20;
@@ -90,7 +90,13 @@ impl TextCol {
         let (top, bottom) = if n > MAX_ROWS { (EDGE_ROWS, n - EDGE_ROWS) } else { (n, n) };
         let visible = || cells[..top].iter().chain(&cells[bottom..]);
         let decimals = visible().filter_map(decimals).max().unwrap_or(1);
-        let text = |c: &Cell| Some(cell(c, decimals));
+        let dates = only_dates(cells);
+        let text = |c: &Cell| {
+            Some(match c {
+                Cell::Time(t) => crate::datetime::short(*t, dates),
+                c => cell(c, decimals),
+            })
+        };
         let mut rows: Vec<Option<String>> = cells[..top].iter().map(text).collect();
         if top < bottom {
             rows.push(None);

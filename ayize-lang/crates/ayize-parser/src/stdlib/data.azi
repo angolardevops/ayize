@@ -158,7 +158,7 @@ fn filter(mask: Column | list<bool>) -> Frame
 fn group_by(keys: string | list<string>, aggs: map<string, dyn>) -> Frame
 fn join(other: Frame, on: string, how?: string) -> Frame
 fn sort(by: string, desc?: bool) -> Frame
-fn fill_null(value: float | string | bool | ()) -> Frame
+fn fill_null(value: float | string | bool | Timestamp | ()) -> Frame
 fn drop_null() -> Frame
 fn write_parquet(path: string)
 fn with_column(name: string, values: Column | list<dyn>) -> Frame
@@ -168,10 +168,11 @@ fn melt(keep: list<string>, names: string, values: string) -> Frame
 fn drop(columns: list<string>) -> Frame
 fn drop_duplicates(columns?: list<string>) -> Frame
 // Os agregados são sempre `float`, mesmo de uma coluna de inteiros; `nil` sem nenhum valor numérico.
+// `min` e `max` de uma coluna `datetime` dão um `Timestamp`.
 fn sum(column: string) -> ?float
 fn mean(column: string) -> ?float
-fn min(column: string) -> ?float
-fn max(column: string) -> ?float
+fn min(column: string) -> dyn
+fn max(column: string) -> dyn
 fn count(column: string) -> int
 fn median(column: string) -> ?float
 fn std(column: string) -> ?float
@@ -194,7 +195,7 @@ fn group_by(keys: string | list<string>, aggs: map<string, dyn>) -> Lazy
 fn sort(by: string, desc?: bool) -> Lazy
 fn head(n?: int) -> Lazy
 fn drop_null() -> Lazy
-fn fill_null(value: float | string | bool | ()) -> Lazy
+fn fill_null(value: float | string | bool | Timestamp | ()) -> Lazy
 fn rename(from: string, to: string) -> Lazy
 fn with_column(name: string, values: LazyColumn) -> Lazy
 fn melt(keep: list<string>, names: string, values: string) -> Lazy
@@ -209,19 +210,30 @@ fn len() -> int
 fn unique() -> Column
 fn value_counts() -> Frame
 fn is_null() -> Column
-fn fill_null(value: float | string | bool | ()) -> Column
-named fn cast(dtype: string, strict?: bool) -> Column
+fn fill_null(value: float | string | bool | Timestamp | ()) -> Column
+named fn cast(dtype: string, strict?: bool, format?: string) -> Column
 fn contains(text: string) -> Column
 fn lower() -> Column
 fn upper() -> Column
 fn trim() -> Column
 fn replace(from: string, to: string) -> Column
 fn split_get(sep: string, index: int) -> Column
+// Só numa coluna `datetime`. Em `weekday`, 0 é domingo.
+fn year() -> Column
+fn month() -> Column
+fn day() -> Column
+fn hour() -> Column
+fn minute() -> Column
+fn second() -> Column
+fn weekday() -> Column
+fn trunc(unit: string) -> Column
+fn format(layout?: string) -> Column
+fn unix_nanos() -> Column
 fn map(f: fn(dyn) -> dyn) -> Column
 fn sum() -> ?float
 fn mean() -> ?float
-fn min() -> ?float
-fn max() -> ?float
+fn min() -> dyn
+fn max() -> dyn
 fn count() -> int
 fn median() -> ?float
 named fn std(sample?: bool) -> ?float
@@ -231,14 +243,25 @@ fn quantile(q: float) -> ?float
 // `lz["coluna"]`: uma expressão, avaliada no `collect()`.
 type LazyColumn
 fn is_null() -> LazyColumn
-fn fill_null(value: float | string | bool | ()) -> LazyColumn
-named fn cast(dtype: string, strict?: bool) -> LazyColumn
+fn fill_null(value: float | string | bool | Timestamp | ()) -> LazyColumn
+named fn cast(dtype: string, strict?: bool, format?: string) -> LazyColumn
 fn contains(text: string) -> LazyColumn
 fn lower() -> LazyColumn
 fn upper() -> LazyColumn
 fn trim() -> LazyColumn
 fn replace(from: string, to: string) -> LazyColumn
 fn split_get(sep: string, index: int) -> LazyColumn
+// Só numa coluna `datetime`. Em `weekday`, 0 é domingo.
+fn year() -> LazyColumn
+fn month() -> LazyColumn
+fn day() -> LazyColumn
+fn hour() -> LazyColumn
+fn minute() -> LazyColumn
+fn second() -> LazyColumn
+fn weekday() -> LazyColumn
+fn trunc(unit: string) -> LazyColumn
+fn format(layout?: string) -> LazyColumn
+fn unix_nanos() -> LazyColumn
 
 type Dataset
 fn len() -> int

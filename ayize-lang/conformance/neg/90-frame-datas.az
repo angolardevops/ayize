@@ -1,0 +1,11 @@
+// `time.parse` dá um `Result`: compará-lo com uma coluna sem o abrir é um erro do `check`.
+import data
+import time
+
+fn main() {
+    let df = data.from_csv("dia\n2024-01-05\n", dtype: {"dia": "datetime"})
+    print(df.filter(df["dia"] > time.parse("2024-01-01")))
+    print(df["dia"].cast("datetime", formato: "%Y"))
+    print(df["dia"].trunc())
+    print(time.parse(20240105))
+}

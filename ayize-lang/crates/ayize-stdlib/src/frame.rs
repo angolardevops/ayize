@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use crate::codes::{err, Code};
+use crate::datetime::Layout;
 use crate::column::Expr;
 use crate::json::Json;
 
@@ -18,6 +19,8 @@ pub enum Cell {
     Float(f64),
     Str(String),
     Bool(bool),
+    /// Um instante UTC, em nanossegundos desde 1970 (ver [`crate::datetime`]).
+    Time(i64),
 }
 
 impl Cell {
@@ -37,6 +40,7 @@ impl Cell {
             Cell::Float(f) => f.to_string(),
             Cell::Str(s) => s.clone(),
             Cell::Bool(b) => b.to_string(),
+            Cell::Time(t) => crate::datetime::rfc3339(*t),
         }
     }
     /// Chave estável (string) para agrupar/juntar. Floats INTEGRAIS e finitos dentro
@@ -62,6 +66,7 @@ impl Cell {
             }
             Cell::Str(s) => format!("s{s}"),
             Cell::Bool(b) => format!("b{b}"),
+            Cell::Time(t) => format!("t{t}"),
         }
     }
 }
@@ -78,6 +83,8 @@ pub enum ColDtype {
     Bool,
     Int,
     Float,
+    /// `datetime`. Não se mistura com os números: com qualquer outro tipo, a coluna é texto.
+    Time,
     Str,
 }
 
@@ -91,6 +98,7 @@ impl ColDtype {
             "int" => Some(ColDtype::Int),
             "float" => Some(ColDtype::Float),
             "string" => Some(ColDtype::Str),
+            "datetime" => Some(ColDtype::Time),
             _ => None,
         }
     }
@@ -103,6 +111,7 @@ impl ColDtype {
             ColDtype::Int => "int",
             ColDtype::Float => "float",
             ColDtype::Str => "string",
+            ColDtype::Time => "datetime",
         }
     }
 
@@ -119,7 +128,10 @@ impl ColDtype {
                 (Cell::Float(_), ColDtype::Null | ColDtype::Bool | ColDtype::Int) => {
                     result = ColDtype::Float
                 }
-                (Cell::Str(_), _) => return ColDtype::Str, // Str é o tipo mais geral
+                (Cell::Time(_), ColDtype::Null) => result = ColDtype::Time,
+                (Cell::Time(_), ColDtype::Time) => {}
+                // Str é o tipo mais geral, e o de um instante misturado com outra coisa.
+                (Cell::Str(_), _) | (Cell::Time(_), _) | (_, ColDtype::Time) => return ColDtype::Str,
                 _ => {}
             }
         }
@@ -134,6 +146,7 @@ impl ColDtype {
             ColDtype::Int => 2,
             ColDtype::Float => 3,
             ColDtype::Str => 4,
+            ColDtype::Time => 5,
         }
     }
 
@@ -145,6 +158,7 @@ impl ColDtype {
             2 => ColDtype::Int,
             3 => ColDtype::Float,
             4 => ColDtype::Str,
+            5 => ColDtype::Time,
             _ => return None,
         })
     }
@@ -274,7 +288,7 @@ pub struct CsvOptions {
     pub lenient: bool,
     /// `false` → todas as colunas sem `dtypes` ficam string (o texto original).
     pub no_infer: bool,
-    /// Tipo explícito por coluna (`int`/`float`/`string`/`bool`): sem inferência, e um
+    /// Tipo explícito por coluna (`int`/`float`/`string`/`bool`/`datetime`): sem inferência, e um
     /// valor inconvertível é erro com a linha e o texto.
     pub dtypes: Vec<(String, String)>,
     /// Tokens extra tratados como "em falta" (ex.: `["NA", "null"]`). Por omissão só o
@@ -296,16 +310,18 @@ pub fn coerce_column(mut col: Vec<Cell>) -> Vec<Cell> {
     let mut has_float = false;
     let mut has_bool = false;
     let mut has_str = false;
+    let mut has_time = false;
     for c in &col {
         match c {
             Cell::Int(_) => has_int = true,
             Cell::Float(_) => has_float = true,
             Cell::Bool(_) => has_bool = true,
             Cell::Str(_) => has_str = true,
+            Cell::Time(_) => has_time = true,
             Cell::Null => {}
         }
     }
-    let numeric_only = (has_int || has_float) && !has_bool && !has_str;
+    let numeric_only = (has_int || has_float) && !has_bool && !has_str && !has_time;
     if numeric_only && has_float && has_int {
         // promove Int → Float (mantém Null).
         for c in &mut col {
@@ -316,7 +332,7 @@ pub fn coerce_column(mut col: Vec<Cell>) -> Vec<Cell> {
         return col;
     }
     // > 1 família de tipos (e não é o caso numérico puro) → coluna heterogénea: string.
-    let families = [has_int || has_float, has_bool, has_str].iter().filter(|&&x| x).count();
+    let families = [has_int || has_float, has_bool, has_str, has_time].iter().filter(|&&x| x).count();
     if families > 1 {
         for c in &mut col {
             if *c != Cell::Null {
@@ -533,9 +549,9 @@ impl Frame {
     /// `Cell` a nível de byte) — o blob que `Transport::all_gather_bytes` troca entre ranks. LE.
     /// Formato: `[u32 ncols]`, depois por coluna
     /// `[u32 nome_len][nome][u8 dtype_tag][u32 nrows][nrows células]` — o `dtype_tag` carrega o
-    /// dtype PERSISTIDO (0=Null,1=Bool,2=Int,3=Float,4=Str) para que um shard vazio/todo-nulo
+    /// dtype PERSISTIDO (0=Null,1=Bool,2=Int,3=Float,4=Str,5=Time) para que um shard vazio/todo-nulo
     /// mantenha o tipo através do `all_gather`. Célula = `[u8 tag]` + payload (0=Null, 1=Int i64,
-    /// 2=Float f64, 3=Str u32+utf8, 4=Bool u8).
+    /// 2=Float f64, 3=Str u32+utf8, 4=Bool u8, 5=Time i64).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(&(self.cols.len() as u32).to_le_bytes());
@@ -565,6 +581,10 @@ impl Frame {
                     Cell::Bool(x) => {
                         b.push(4);
                         b.push(*x as u8);
+                    }
+                    Cell::Time(t) => {
+                        b.push(5);
+                        b.extend_from_slice(&t.to_le_bytes());
                     }
                 }
             }
@@ -613,6 +633,7 @@ impl Frame {
                         Cell::Str(String::from_utf8(take(&mut p, sl)?.to_vec()).map_err(|_| bad())?)
                     }
                     4 => Cell::Bool(take(&mut p, 1)?[0] != 0),
+                    5 => Cell::Time(i64::from_le_bytes(take(&mut p, 8)?.try_into().unwrap())),
                     _ => return Err(bad()),
                 };
                 col.push(cell);
@@ -844,9 +865,9 @@ impl Frame {
             if !header.contains(name) {
                 return Err(format!("{}: dtype given for unknown column `{name}`", Code::E0533.as_str()));
             }
-            if !matches!(dt.as_str(), "int" | "float" | "string" | "bool") {
+            if !is_dtype(dt) {
                 return Err(format!(
-                    "{}: unknown dtype `{dt}` for column `{name}` (use int/float/string/bool)",
+                    "{}: unknown dtype `{dt}` for column `{name}` (use {DTYPES})",
                     Code::E0533.as_str()
                 ));
             }
@@ -865,8 +886,13 @@ impl Frame {
                             v.push(Cell::Str(s.clone()));
                         } else {
                             let c = cast_cell(&Cell::Str(s.clone()), dt).ok_or_else(|| {
+                                let hint = if dt == "datetime" {
+                                    format!("\n  hint: read it as \"string\", and then use .cast(\"datetime\", format: \"%d/%m/%Y\") on df[\"{name}\"]")
+                                } else {
+                                    String::new()
+                                };
                                 format!(
-                                    "{}: row {}: column `{name}` value `{s}` is not a valid {dt}",
+                                    "{}: row {}: column `{name}` value `{s}` is not a valid {dt}{hint}",
                                     Code::E0563.as_str(),
                                     r + 2
                                 )
@@ -961,6 +987,10 @@ impl Frame {
                 Code::E0531,
                 format!("`{op}` needs a numeric column, but `{col}` is {}{CAST_HINT}", d.as_str()),
             )),
+            ColDtype::Time if !matches!(op, "count" | "min" | "max") => Err(err(
+                Code::E0531,
+                format!("`{op}` needs a numeric column, but `{col}` is datetime\n  hint: a datetime column has count, min and max"),
+            )),
             _ => Ok(()),
         }
     }
@@ -997,7 +1027,7 @@ impl Frame {
         for (col, op) in aggs {
             out_names.push(format!("{op}_{col}"));
             out_cols.push(Vec::new());
-            out_dtypes.push(agg_dtype(op));
+            out_dtypes.push(agg_dtype(op, self.dtypes[self.col_idx(col)?]));
         }
         for gk in &order {
             let rows = &groups[gk];
@@ -1191,12 +1221,16 @@ impl Frame {
             groups.entry((ik, ck)).or_default().push(r);
         }
         let mut names = vec![index.to_string()];
+        let dates = only_dates(&self.cols[ci]);
         for ck in &col_order {
-            names.push(col_cell[ck].display());
+            names.push(match &col_cell[ck] {
+                Cell::Time(t) => crate::datetime::short(*t, dates),
+                c => c.display(),
+            });
         }
         // dtypes: a coluna-índice mantém o seu dtype; as colunas-valor têm o dtype da agregação.
         let mut dtypes = vec![self.dtypes[ii]];
-        dtypes.extend(std::iter::repeat_n(agg_dtype(agg), col_order.len()));
+        dtypes.extend(std::iter::repeat_n(agg_dtype(agg, self.dtypes[self.col_idx(values)?]), col_order.len()));
         let mut cols: Vec<Vec<Cell>> = vec![Vec::new(); names.len()];
         for ik in &idx_order {
             cols[0].push(idx_cell[ik].clone());
@@ -1308,6 +1342,7 @@ fn cell_to_json(c: &Cell) -> Json {
         Cell::Float(f) => Json::Num(*f),
         Cell::Str(s) => Json::Str(s.clone()),
         Cell::Bool(b) => Json::Bool(*b),
+        Cell::Time(_) => Json::Str(c.display()),
     }
 }
 
@@ -1327,6 +1362,7 @@ fn cmp_cell(a: &Cell, b: &Cell) -> std::cmp::Ordering {
             },
             _ => match (a, b) {
                 (Cell::Str(x), Cell::Str(y)) => x.cmp(y),
+                (Cell::Time(x), Cell::Time(y)) => x.cmp(y),
                 _ => Ordering::Equal,
             },
         },
@@ -1334,6 +1370,19 @@ fn cmp_cell(a: &Cell, b: &Cell) -> std::cmp::Ordering {
 }
 
 const CAST_HINT: &str = "\n  hint: convert it first with .cast(\"float\")";
+const TIME_HINT: &str = "\n  hint: .unix_nanos() gives the instants as numbers";
+
+/// Os tipos que `cast` e `dtype:` aceitam.
+const DTYPES: &str = "int/float/string/bool/datetime";
+
+fn is_dtype(name: &str) -> bool {
+    matches!(name, "int" | "float" | "string" | "bool" | "datetime")
+}
+
+/// Uma coluna de datas sem horas, que se mostra como `2024-01-05`.
+pub(crate) fn only_dates(col: &[Cell]) -> bool {
+    col.iter().all(|c| !matches!(c, Cell::Time(t) if !crate::datetime::is_date(*t)))
+}
 
 /// O erro de uma célula com o tipo errado para `what`, com a linha e o valor.
 pub(crate) fn bad_cell(what: &str, needs: &str, r: usize, c: &Cell, hint: &str) -> String {
@@ -1349,6 +1398,7 @@ pub(crate) fn kind(c: &Cell) -> &'static str {
 pub(crate) fn num(what: &str, r: usize, c: &Cell) -> Result<Option<f64>, String> {
     match c {
         Cell::Null => Ok(None),
+        Cell::Time(_) => Err(bad_cell(what, "numbers", r, c, TIME_HINT)),
         _ => c.as_f64().map(Some).ok_or_else(|| bad_cell(what, "numbers", r, c, CAST_HINT)),
     }
 }
@@ -1402,7 +1452,7 @@ pub fn col_is_null(a: &[Cell]) -> Vec<Cell> {
     a.iter().map(|c| Cell::Bool(*c == Cell::Null)).collect()
 }
 
-/// Converte UMA célula para `dtype` ("int"/"float"/"string"/"bool"). `None` =
+/// Converte UMA célula para `dtype` ("int"/"float"/"string"/"bool"/"datetime"). `None` =
 /// inconvertível (→ `Null` em modo leniente; erro em modo estrito). `Null` converte
 /// sempre para `Null`. Regras:
 ///   - int: float só se INTEGRAL e dentro do alcance de i64 (senão inconvertível —
@@ -1438,6 +1488,8 @@ pub fn cast_cell(c: &Cell, dtype: &str) -> Option<Cell> {
         (Cell::Int(1), "bool") => Some(Cell::Bool(true)),
         (Cell::Float(f), "bool") if *f == 0.0 => Some(Cell::Bool(false)),
         (Cell::Float(f), "bool") if *f == 1.0 => Some(Cell::Bool(true)),
+        (Cell::Time(t), "datetime") => Some(Cell::Time(*t)),
+        (Cell::Str(s), "datetime") => Layout::Rfc3339.parse(s).ok().map(Cell::Time),
         _ => None,
     }
 }
@@ -1446,11 +1498,17 @@ pub fn cast_cell(c: &Cell, dtype: &str) -> Option<Cell> {
 /// PRIMEIRA célula não-nula inconvertível é E0563 com a linha e o texto ofensivo. Com
 /// `strict: false`, essa célula passa a `Null`. Dtype desconhecido → E0533.
 pub fn col_cast(col: &[Cell], dtype: &str, strict: bool) -> Result<Vec<Cell>, String> {
-    if !matches!(dtype, "int" | "float" | "string" | "bool") {
-        return Err(format!(
-            "{}: cast: unknown dtype `{dtype}` (use int/float/string/bool)",
-            Code::E0533.as_str()
-        ));
+    if !is_dtype(dtype) {
+        return Err(format!("{}: cast: unknown dtype `{dtype}` (use {DTYPES})", Code::E0533.as_str()));
+    }
+    if dtype == "datetime" {
+        return col_to_time(col, None, strict);
+    }
+    if dtype != "string" {
+        // Um instante não é um número sem se dizer em que unidade: nem com `strict: false`.
+        if let Some((r, c)) = col.iter().enumerate().find(|(_, c)| matches!(c, Cell::Time(_))) {
+            return Err(bad_cell(&format!("cast(\"{dtype}\")"), "numbers, text or booleans", r, c, TIME_HINT));
+        }
     }
     let mut out = Vec::with_capacity(col.len());
     for (r, c) in col.iter().enumerate() {
@@ -1467,6 +1525,59 @@ pub fn col_cast(col: &[Cell], dtype: &str, strict: bool) -> Result<Vec<Cell>, St
         }
     }
     Ok(out)
+}
+
+/// `cast("datetime")`. Sem `format`, o texto está em RFC 3339 ou é só uma data (`2024-01-05`).
+/// Um número só é um instante com um formato: sozinho não diz se conta segundos ou milissegundos.
+pub fn col_to_time(col: &[Cell], format: Option<&str>, strict: bool) -> Result<Vec<Cell>, String> {
+    let layout = format.map_or(Ok(Layout::Rfc3339), Layout::new)?;
+    let what = "cast(\"datetime\")";
+    let needs_text = |r, c| bad_cell(what, "text", r, c, "\n  hint: for seconds since 1970, use .cast(\"datetime\", format: \"%s\")");
+    let mut out = Vec::with_capacity(col.len());
+    for (r, c) in col.iter().enumerate() {
+        let t = match c {
+            Cell::Null | Cell::Time(_) => {
+                out.push(c.clone());
+                continue;
+            }
+            Cell::Str(s) => layout.parse(s),
+            // `20240105` lido de um CSV é um inteiro.
+            Cell::Int(n) if format.is_some() => layout.parse(&n.to_string()),
+            // Os segundos com fracção de um `time.time()` são exactos até ao microssegundo.
+            Cell::Float(x) if layout == Layout::Unix => {
+                let us = (x * 1e6).round();
+                let fits = us.abs() < i64::MAX as f64 / 1e3;
+                if fits { Ok(us as i64 * 1000) } else { Err("outside 1677-2262".to_string()) }
+            }
+            _ => return Err(needs_text(r, c)),
+        };
+        out.push(match t {
+            Ok(t) => Cell::Time(t),
+            Err(_) if !strict => Cell::Null,
+            Err(why) => {
+                let other = if format.is_none() && why.contains("expected") { "say how it is written, like format: \"%d/%m/%Y\", or " } else { "" };
+                return Err(err(
+                    Code::E0563,
+                    format!("{what}: row {r} cannot be cast: `{}` ({why})\n  hint: {other}use strict: false to turn such values into null", c.display()),
+                ));
+            }
+        });
+    }
+    Ok(out)
+}
+
+/// Aplica `f` a cada instante; `Null` propaga e outro tipo → E0531.
+pub(crate) fn map_time(col: &[Cell], what: &str, f: impl Fn(i64) -> Option<Cell>) -> Result<Vec<Cell>, String> {
+    col.iter()
+        .enumerate()
+        .map(|(r, c)| match c {
+            Cell::Time(t) => {
+                f(*t).ok_or_else(|| err(Code::E0534, format!("{what}: row {r}: the result for `{}` is before 1677-09-21", c.display())))
+            }
+            Cell::Null => Ok(Cell::Null),
+            _ => Err(bad_cell(what, "datetimes", r, c, "\n  hint: convert it first with .cast(\"datetime\")")),
+        })
+        .collect()
 }
 
 /// Aplica `f` a cada célula `Str`; `Null` propaga e outro tipo → E0531.
@@ -1640,9 +1751,11 @@ fn is_agg_op(op: &str) -> bool {
 /// preserva `Int` em `sum`/`min`/`max` — mudá-lo estreitaria a coerência célula↔dtype e
 /// alteraria resultados já fixados; o dtype segue a realidade das células.) `op` inválida
 /// nunca chega aqui (validada a montante) → cai em `Float`.
-fn agg_dtype(op: &str) -> ColDtype {
+/// O primeiro e o último instante são instantes.
+fn agg_dtype(op: &str, of: ColDtype) -> ColDtype {
     match op {
         "count" => ColDtype::Int,
+        "min" | "max" if of == ColDtype::Time => ColDtype::Time,
         _ => ColDtype::Float,
     }
 }
@@ -1653,6 +1766,15 @@ fn agg_dtype(op: &str) -> ColDtype {
 fn aggregate(col: &[Cell], rows: &[usize], op: &str) -> Cell {
     if op == "count" {
         return Cell::Int(rows.iter().filter(|&&r| col[r] != Cell::Null).count() as i64);
+    }
+    let times = rows.iter().filter_map(|&r| if let Cell::Time(t) = col[r] { Some(t) } else { None });
+    let time = match op {
+        "min" => times.min(),
+        "max" => times.max(),
+        _ => None,
+    };
+    if let Some(t) = time {
+        return Cell::Time(t);
     }
     let nums: Vec<f64> = rows.iter().filter_map(|&r| col[r].as_f64()).filter(|x| !x.is_nan()).collect();
     if nums.is_empty() {
@@ -1684,7 +1806,8 @@ fn aggregate(col: &[Cell], rows: &[usize], op: &str) -> Cell {
 pub fn agg_column(col: &[Cell], op: &str) -> Result<Cell, String> {
     let all: Vec<usize> = (0..col.len()).collect();
     if is_agg_op(op) {
-        if op != "count" {
+        let times = matches!(op, "min" | "max") && ColDtype::from_cells(col) == ColDtype::Time;
+        if op != "count" && !times {
             check_numeric(col, op)?;
         }
         Ok(aggregate(col, &all, op))
@@ -2652,5 +2775,36 @@ mod audit_csv_tests {
         assert!(Frame::from_csv_rows_opts(rows(), &o).unwrap_err().contains("unknown column"));
         let o = CsvOptions { dtypes: vec![("n".into(), "decimal".into())], ..Default::default() };
         assert!(Frame::from_csv_rows_opts(rows(), &o).unwrap_err().contains("unknown dtype"));
+    }
+
+    #[test]
+    fn datas_guardam_o_tipo_e_nao_se_misturam() {
+        let t = Cell::Time;
+        assert_eq!(ColDtype::from_cells(&[Cell::Null, t(1)]), ColDtype::Time);
+        for other in [Cell::Int(1), Cell::Float(1.0), Cell::Bool(true), Cell::Str("a".into())] {
+            assert_eq!(ColDtype::from_cells(&[t(1), other.clone()]), ColDtype::Str);
+            assert_eq!(ColDtype::from_cells(&[other.clone(), t(1)]), ColDtype::Str);
+            assert_eq!(coerce_column(vec![t(0), other.clone()])[0], Cell::Str("1970-01-01T00:00:00Z".into()));
+            assert_ne!(t(1).key(), other.key());
+        }
+        // Dois instantes a um nanossegundo não são o mesmo, e um `f64` não os distinguia.
+        let big = 1_704_450_600_000_000_000;
+        let f = Frame::from_cols(vec![("d".into(), vec![t(big + 1), Cell::Null, t(big)])]).unwrap();
+        assert_eq!(f.sort("d", false).unwrap().cols[0], [t(big), t(big + 1), Cell::Null]);
+        assert_eq!(agg_column(&f.cols[0], "max").unwrap(), t(big + 1));
+        let back = Frame::from_bytes(&f.to_bytes()).unwrap();
+        assert_eq!((back.schema(), back.cols), (f.schema(), f.cols.clone()));
+        // Um grupo só com nulos não muda o tipo.
+        let g = f.group_by(&["d".into()], &[("d".into(), "min".into())]).unwrap();
+        assert_eq!(g.schema()[1], ("min_d".to_string(), "datetime".to_string()));
+        assert_eq!(g.cols[1][1], Cell::Null);
+    }
+
+    #[test]
+    fn segundos_de_1970_com_fraccao() {
+        let c = col_to_time(&[Cell::Float(1_704_450_600.25), Cell::Int(-1)], Some("%s"), true).unwrap();
+        assert_eq!(c, [Cell::Time(1_704_450_600_250_000_000), Cell::Time(-1_000_000_000)]);
+        assert!(col_to_time(&[Cell::Float(f64::NAN)], Some("%s"), true).unwrap_err().contains("E0563"));
+        assert_eq!(col_to_time(&[Cell::Float(1e300)], Some("%s"), false).unwrap(), [Cell::Null]);
     }
 }

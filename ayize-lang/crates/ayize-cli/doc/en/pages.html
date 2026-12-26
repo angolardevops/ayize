@@ -2834,7 +2834,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="44246cd1cc98d484">
+<section class="page" id="data" data-src="b437ee3706995e7b">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -2847,7 +2847,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>data.csv</code></td><td><code>(path: string) → Dataset</code></td><td>reads CSV as a Dataset of rows (new in v0.3, fixed)</td></tr>
   <tr><td><code>data.parquet</code></td><td><code>(path: string) → Dataset</code></td><td>reads Parquet as a Dataset (<code>parquet</code> feature; missing from the stable binary, supports Int32/Float32/Date)</td></tr>
   <tr><td><code>data.stream</code> / <code>data.from_jsonl</code></td><td><code>(path) → Dataset</code></td><td>reads JSONL line by line</td></tr>
-  <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text[, mode]) → Result&lt;Frame&gt;</code></td><td>reads CSV → a columnar tabular Frame (mode <code>"strict"</code>/<code>"lenient"</code>). Options: <code>infer: false</code> (every column stays text), <code>dtype: {"col": "int"|"float"|"string"|"bool"}</code> (a value that does not convert is an error with the line number) and <code>na: ["NA", …]</code> (texts that count as missing). By default only the empty field becomes <code>nil</code>, and a column with <code>007</code>, <code>+244…</code> or integers outside i64 stays <strong>text</strong>: leading zeros and digits are never lost.</td></tr>
+  <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text[, mode]) → Result&lt;Frame&gt;</code></td><td>reads CSV → a columnar tabular Frame (mode <code>"strict"</code>/<code>"lenient"</code>). Options: <code>infer: false</code> (every column stays text), <code>dtype: {"col": "int"|"float"|"string"|"bool"|"datetime"}</code> (a value that does not convert is an error with the line number) and <code>na: ["NA", …]</code> (texts that count as missing). By default only the empty field becomes <code>nil</code>, and a column with <code>007</code>, <code>+244…</code> or integers outside i64 stays <strong>text</strong>: leading zeros and digits are never lost.</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>SQL→Frame bridge</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>a Frame from columns (columnar construction)</td></tr>
   <tr><td><code>data.concat</code></td><td><code>(tables: list[Frame]) → Frame</code></td><td>the rows of several tables with the same columns</td></tr>
@@ -2929,19 +2929,32 @@ task B:             reads 10                writes 11</code></pre>
   <li><code>drop([…])</code> removes columns. A name that does not exist is <code>E0553</code>.</li>
   <li><code>drop_duplicates([…])</code> keeps the first row of each combination of values in these columns. Without arguments it compares the whole row. Two nulls are equal, as in <code>group_by</code>.</li>
 </ul>
-<h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
-<p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
+<h3 id="data-datas">Dates</h3>
 <pre data-n="14"></pre>
 <pre data-n="15"></pre>
+<ul>
+  <li><strong>Reading.</strong> <code>dtype: {"day": "datetime"}</code> reads <code>2026-01-05</code>, <code>2026-01-05 10:30</code> and RFC 3339. For any other notation, read the column as text and use <code>cast("datetime", format: "%d/%m/%Y")</code>; <code>format: "%s"</code> is seconds since 1970. Text never becomes a date unless you ask, and a date that does not exist (30 February) is <code>E0563</code>, or null with <code>strict: false</code>.</li>
+  <li><strong>Always UTC.</strong> Text without a zone is UTC, and text with one is converted. The range is 1677 to 2262, to the nanosecond; anything outside is an error.</li>
+  <li><strong>Grouping.</strong> <code>trunc("month")</code> gives the start of the month, and is still a date, so it sorts correctly. There are <code>year</code>, <code>quarter</code>, <code>month</code>, <code>week</code> (starts on Monday), <code>day</code>, <code>hour</code>, <code>minute</code> and <code>second</code>.</li>
+  <li><strong>Comparing</strong> is with another column of dates or with a <a href="#time"><code>Timestamp</code></a>, not with text. <code>min</code>, <code>max</code> and <code>count</code> work on dates; the other aggregations are <code>E0531</code>.</li>
+  <li><strong>Subtracting.</strong> <code>a - b</code> between dates is <code>E0531</code>, because it does not say the unit. <code>(b.unix_nanos() - a.unix_nanos()) / 86400000000000</code> gives the days.</li>
+  <li><strong>Writing.</strong> The table shows only the day when no value has a time. <code>to_csv()</code> and <code>to_json()</code> write the full RFC 3339; for other text there is <code>format("%d/%m/%Y")</code>. In Parquet dates are dates, both ways.</li>
+</ul>
+<h3 id="data-lazy"><code>Lazy</code>: the same code, deferred</h3>
+<p><code>df.lazy()</code> stores the steps and only runs them at <code>collect()</code>. <code>lz["qty"]</code> is a <code>LazyColumn</code>: it has the same operators and cleaning methods as <code>Column</code>, and reads the table as it is at that step. Aggregations and <code>to_list()</code> need data, so they come after <code>collect()</code>.</p>
+<pre data-n="16"></pre>
+<pre data-n="17"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
   <tr><td><code>unique()</code> · <code>value_counts() -&gt; Frame</code></td><td>distinct values, in the order they appear / how many times each one appears; null counts</td></tr>
   <tr><td><code>is_null()</code></td><td>one bool per row, never null; <code>!c.is_null()</code> gives the rows with a value</td></tr>
   <tr><td><code>fill_null(v)</code></td><td>fills the nulls with <code>v</code>, of the type of the column; a float in an int column promotes it</td></tr>
-  <tr><td><code>cast(dtype[, strict:])</code></td><td>converts to <code>"int"/"float"/"string"/"bool"</code>; a value that does not convert is <code>E0563</code>, with the line and the text; <code>strict: false</code> turns it into null; bool accepts <code>true/false/yes/no/1/0</code></td></tr>
+  <tr><td><code>cast(dtype[, strict:, format:])</code></td><td>converts to <code>"int"/"float"/"string"/"bool"/"datetime"</code> (<code>format:</code> only for this one); a value that does not convert is <code>E0563</code>, with the line and the text; <code>strict: false</code> turns it into null; bool accepts <code>true/false/yes/no/1/0</code></td></tr>
   <tr><td><code>contains(sub)</code> · <code>lower()</code> · <code>upper()</code> · <code>trim()</code></td><td>text, with the names of the <code>string</code> methods; a column that is not text is <code>E0531</code></td></tr>
   <tr><td><code>replace(from, to)</code> · <code>split_get(sep, i)</code></td><td>literal replacement of every occurrence / part <code>i</code> of the split (beyond the parts → null)</td></tr>
+  <tr><td><code>year()</code> · <code>month()</code> · <code>day()</code> · <code>hour()</code> · <code>minute()</code> · <code>second()</code> · <code>weekday()</code></td><td>one field of each date, in UTC; in <code>weekday()</code>, 0 is Sunday (see <a href="#data-datas">Dates</a>)</td></tr>
+  <tr><td><code>trunc(unit)</code> · <code>format(layout?)</code> · <code>unix_nanos()</code></td><td>the start of the period / the date as text / nanoseconds since 1970</td></tr>
   <tr><td><code>map(f)</code></td><td>applies a closure cell by cell (an error in the closure → an error with the row)</td></tr>
   <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>aggregations that skip nulls; only nulls → <code>nil</code>, and text or bool is <code>E0531</code> (except in <code>count</code>); <code>sample</code> is <code>true</code> by default (÷N-1)</td></tr>
 </table>
@@ -2952,11 +2965,11 @@ task B:             reads 10                writes 11</code></pre>
   <li><strong>Aggregations skip nulls.</strong> <code>count</code> says how many values went in.</li>
   <li><strong>In <code>group_by</code> null is a group; in <code>join</code> it never matches.</strong></li>
 </ul>
-<pre data-n="16"></pre>
-<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
-<pre data-n="17"></pre>
 <pre data-n="18"></pre>
+<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between two <code>Frame</code>s is <code>E0510</code>: compare the rows, with <code>a.to_rows() == b.to_rows()</code>.</p>
 <pre data-n="19"></pre>
+<pre data-n="20"></pre>
+<pre data-n="21"></pre>
 <p><code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 
@@ -3308,7 +3321,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="time" data-src="99778c0b11de9b0d">
+<section class="page" id="time" data-src="cc3b1708002d2dec">
 <p class="eyebrow">Library · system and network</p>
 <h1>time</h1>
 <p class="lead">Clock, pauses, timers and stopwatches.</p>
@@ -3321,10 +3334,20 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>time.tick(secs: number | Duration) -&gt; chan</code></td><td>a channel that receives every <code>secs</code> (<a href="#time-tick">example</a>)</td></tr>
   <tr><td><code>time.iso8601(unix: int) -&gt; string</code></td><td>formats as YYYY-MM-DDTHH:MM:SSZ</td></tr>
   <tr><td><code>time.civil(unix: int) -&gt; map</code></td><td>{year, month, day, hour, minute, second, weekday}</td></tr>
+  <tr><td><code>time.parse(s, layout?) -&gt; Result&lt;Timestamp&gt;</code></td><td>reads a date (<a href="#time-datas">see below</a>)</td></tr>
 </table>
 <p><code>Duration</code>: <code>millis()</code>, <code>secs_f64()</code>. <code>Stopwatch.start()</code> →
 <code>elapsed() -&gt; Duration</code>. <code>Instant.now()</code> → <code>elapsed()</code>.</p>
 <pre data-n="1"></pre>
+<h3 id="time-datas">Dates: <code>Timestamp</code></h3>
+<p>A <code>Timestamp</code> is an instant in UTC, to the nanosecond, from 1677 to 2262. It is the value of each cell of a <a href="#data-datas">column of dates</a>. It compares with <code>&lt;</code> and <code>==</code>, and a list of them sorts with <code>sort()</code>.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<ul>
+  <li>The <code>layout</code> is <code>"rfc3339"</code> (the default; it also accepts only the date, or no zone), <code>"%s"</code> (seconds since 1970) or a pattern with <code>%Y %y %m %d %H %I %M %S %f %p %b %B %a %A %z %%</code>. Month and day names are in English. Without a zone, it is UTC.</li>
+  <li>Methods: <code>format(layout?)</code>, <code>unix_nanos()</code>, <code>civil()</code>, <code>add(Duration)</code> and <code>sub(Timestamp) -&gt; Duration</code>. A <code>Duration</code> is never negative: subtracting a later date is <code>E0534</code>.</li>
+  <li>There are no zones by name yet (<code>Europe/Lisbon</code>).</li>
+</ul>
 </section>
 
 <section class="page" id="log" data-src="e7fef50e969b80e3">

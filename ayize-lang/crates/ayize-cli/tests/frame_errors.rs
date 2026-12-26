@@ -5,7 +5,8 @@
 use std::process::Command;
 
 /// Funções com parâmetros por anotar: o `check` não sabe o que recebem.
-const DYN: &str = "fn dyn_and(a, b) { return a && b }
+const DYN: &str = "fn dia() { return data.column([\"2024-01-05\", nil]).cast(\"datetime\") }
+fn dyn_and(a, b) { return a && b }
 fn dyn_bits(a, b) { return a & b }
 fn dyn_if(c) { if c { return 1 }  return 0 }
 fn dyn_at(t, i) { return t[i] }
@@ -73,6 +74,22 @@ fn operacoes_que_falhavam_em_silencio_sao_erros() {
         ("df.melt([\"loja\"], names: \"loja\", values: \"v\")", "[E0534] melt: the result would have two columns called `loja`"),
         ("df.drop([\"qtdd\"])", "[E0553] no column `qtdd` in frame\n  hint: did you mean `qtd`?"),
         ("df.drop_duplicates([])", "[E0534] drop_duplicates: the list of columns is empty\n  hint: leave it out"),
+        ("df[\"loja\"].cast(\"datetime\")", "[E0563] cast(\"datetime\"): row 0 cannot be cast: `A` (expected a 4-digit year at `A`)\n  hint: say how it is written, like format:"),
+        ("data.column([\"31/02/2024\"]).cast(\"datetime\", format: \"%d/%m/%Y\")", "`31/02/2024` (day 31 is out of range)\n  hint: use strict: false"),
+        // O tipo errado é erro mesmo com `strict: false`: uma coluna toda nula escondia-o.
+        ("df[\"qtd\"].cast(\"datetime\", strict: false)", "[E0531] cast(\"datetime\") needs text, but row 0 is int `3`\n  hint: for seconds since 1970"),
+        ("df[\"loja\"].cast(\"int\", format: \"%Y\")", "[E0534] cast(\"int\"): `format` is only for \"datetime\""),
+        ("df[\"loja\"].cast(\"datetime\", format: \"%Q\")", "[E0534] invalid date format `%Q`: unknown directive `%Q`"),
+        ("df[\"loja\"].month()", "[E0531] month needs datetimes, but row 0 is string `A`\n  hint: convert it first with .cast(\"datetime\")"),
+        ("dia().cast(\"int\")", "[E0531] cast(\"int\") needs numbers, text or booleans, but row 0 is datetime"),
+        ("dia().trunc(\"mes\")", "[E0534] trunc: unknown unit `mes` (use year/quarter/month"),
+        ("dia() - dia()", "[E0531] `-` needs numbers, but row 0 is datetime `2024-01-05T00:00:00Z`\n  hint: .unix_nanos()"),
+        ("dia() > \"2024-01-01\"", "[E0531] `>`: row 0 compares datetime `2024-01-05T00:00:00Z` with string `2024-01-01`\n  hint: compare with time.parse("),
+        ("dia().mean()", "[E0531] mean needs numbers, but row 0 is datetime"),
+        ("df.with_column(\"d\", data.column([\"2024-01-05\", nil]).cast(\"datetime\")).group_by(\"loja\", {\"d\": \"mean\"})", "`d` is datetime\n  hint: a datetime column has count, min and max"),
+        ("data.concat([df, df.with_column(\"qtd\", data.column([nil, \"2024-01-05\"]).cast(\"datetime\"))])", "[E0531] concat: column `qtd` is int in table 1 and datetime in table 2"),
+        ("data.from_csv(\"d\\n05/01/2024\\n\", dtype: {\"d\": \"datetime\"})", "[E0563] row 2: column `d` value `05/01/2024` is not a valid datetime\n  hint: read it as \"string\""),
+        ("data.from_csv(\"d\\n1\\n\", dtype: {\"d\": \"date\"})", "unknown dtype `date` for column `d` (use int/float/string/bool/datetime)"),
     ];
     for (i, (expr, want)) in cases.iter().enumerate() {
         let err = error_of(&i.to_string(), expr);

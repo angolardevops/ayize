@@ -675,6 +675,8 @@ fn column_op(op: &BinOp, l: &Ty, r: &Ty, env: &TypeEnv) -> Result<Ty, TypeError>
         t if !solid(t, env) => {}
         Ty::Bool => {}
         Ty::Int | Ty::Float | Ty::Str | Ty::Char if !mask => {}
+        Ty::Named(n) if n == "Timestamp" && !mask => {}
+        Ty::Result(..) => return invalid(": take the value out of the Result first, with `?`, `match` or `unwrap_or`"),
         _ if mask => return invalid(&format!("\n  hint: put each comparison in parentheses: (a > 1) {} (b == 2)", op_symbol(op))),
         _ => return invalid(""),
     }

@@ -169,6 +169,7 @@ mod tests {
         ("FfiBuffer", "ffi.rs", "buffer_method"),
         ("FfiPtr", "ffi.rs", "ptr_method"),
         ("Duration", "modules.rs", "duration_method"),
+        ("Timestamp", "modules.rs", "timestamp_method"),
         ("Router", "router.rs", "method"),
         ("Stopwatch", "modules.rs", "stopwatch_method"),
         ("Instant", "modules.rs", "instant_method"),

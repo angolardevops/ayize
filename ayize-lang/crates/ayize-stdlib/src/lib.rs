@@ -19,6 +19,7 @@ pub mod signal;
 pub mod crypto;
 pub mod csv;
 pub mod deque;
+pub mod datetime;
 pub mod encoding;
 pub mod error;
 pub mod flags;

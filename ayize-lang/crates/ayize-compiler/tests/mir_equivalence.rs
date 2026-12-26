@@ -450,6 +450,10 @@ const CORPUS: &[(&str, &str)] = &[
         "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\", \"a\"], \"v\": [1, 20, 3]})  let v = df[\"v\"]  print((v * 2).to_list())  print((30 - v).to_list())  print((-v).to_list())  print(df.filter((v > 5) | (df[\"k\"] == \"a\")))  print(df.filter(!(v > 5)).nrows())  print(df[\"k\"].upper().contains(\"A\").to_list())  print(data.column([1, 2]) == 2)  let lz = df.lazy()  print(lz.with_column(\"w\", lz[\"v\"] + 1).filter(lz[\"w\"] >= 2).collect()) }\n",
     ),
     (
+        "data: colunas datetime",
+        "import data\nfn main() { let df = data.from_csv(\"dia,v\\n2024-01-05,1\\n,2\\n2024-02-03,20\\n\", dtype: {\"dia\": \"datetime\"})  print(df)  let d = df[\"dia\"]  print(d.month().to_list())  let m = df.with_column(\"mes\", d.trunc(\"month\"))  print(m.group_by(\"mes\", {\"v\": \"sum\"}))  print(m[\"mes\"].format(\"%Y-%m\").to_list())  print(d.max())  print(df.filter(d == d.max()))  let lz = m.lazy()  print(lz.filter(lz[\"mes\"].year() > 2000).collect()) }\n",
+    ),
+    (
         "data: concat, melt, drop e drop_duplicates",
         "import data\nfn main() { let a = data.from_cols({\"k\": [\"a\", \"b\"], \"v\": [1, 20]})  let b = data.from_cols({\"v\": [0.5, 2.0], \"k\": [\"a\", \"c\"]})  let t = data.concat([a, b])  print(t)  print(t.drop_duplicates([\"k\"]).drop([\"v\"]))  print(t.drop_duplicates().nrows())  let m = t.with_column(\"w\", t[\"v\"] * 2).melt([\"k\"], \"n\", \"x\")  print(m)  print(t.lazy().melt([\"k\"], \"n\", \"x\").drop([\"n\"]).drop_duplicates([\"k\"]).collect()) }\n",
     ),
