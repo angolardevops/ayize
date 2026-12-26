@@ -241,6 +241,7 @@ struct Violation<'a> {
     op: String,
     /// O que se segue a «`f` is @pure but …».
     msg: String,
+    /// Vazia se só há a saída do costume (ver [`outside`]).
     hint: String,
     /// A função sem `@pure`, para lhe seguir os passos.
     callee: Option<Callee<'a>>,
@@ -251,20 +252,24 @@ fn say(en: String, pt: String) -> String {
     if std::env::var("AYIZE_LANG").is_ok_and(|v| v == "pt") { pt } else { en }
 }
 
+/// O que fazer a uma operação que nunca pode ser pura: `who` é a função que promete.
+fn outside(who: &str) -> String {
+    say(
+        format!("return the value and do this in `main`, or remove `@pure` from `{who}`"),
+        format!("devolve o valor e faz isto no `main`, ou tira o `@pure` de `{who}`"),
+    )
+}
+
 impl<'a> Violation<'a> {
     fn report(self, units: &[Unit<'a>]) -> PurityDiag {
         let Violation { unit, who, span, op, msg, hint, callee } = self;
         let (msg, hint) = match callee.map(|c| (c, chain(units, c, &mut HashSet::new()))) {
             None => (say(format!("`{who}` is @pure but {msg}"), format!("`{who}` é @pure mas {msg}")), hint),
-            Some((c, None)) => {
-                let how = match c.f.pure {
-                    // Só acontece com uma função pura que falhou a sua própria verificação.
-                    true => hint,
-                    false => say(
-                        format!("nothing in `{op}` is impure: write `@pure` before its `fn`"),
-                        format!("nada em `{op}` é impuro: escreve `@pure` antes do `fn`"),
-                    ),
-                };
+            Some((_, None)) => {
+                let how = say(
+                    format!("nothing in `{op}` is impure: write `@pure` before its `fn`"),
+                    format!("nada em `{op}` é impuro: escreve `@pure` antes do `fn`"),
+                );
                 (say(format!("`{who}` is @pure but {msg}"), format!("`{who}` é @pure mas {msg}")), how)
             }
             Some((_, Some((path, leaf)))) => {
@@ -280,6 +285,7 @@ impl<'a> Violation<'a> {
                 (msg, leaf.hint)
             }
         };
+        let hint = if hint.is_empty() { outside(&who) } else { hint };
         PurityDiag { source: unit, msg, hint, span }
     }
 }
@@ -346,15 +352,8 @@ impl<'a, 'u> Walk<'a, 'u> {
 
     /// Uma operação que nunca é pura: I/O, canais, estado.
     fn impure(&mut self, span: Span, op: String) {
-        let hint = match self.who.as_deref() {
-            Some(who) => say(
-                format!("return the value and do this in `main`, or remove `@pure` from `{who}`"),
-                format!("devolve o valor e faz isto no `main`, ou tira o `@pure` de `{who}`"),
-            ),
-            None => return,
-        };
         let msg = say(format!("calls an impure operation: `{op}`"), format!("chama uma operação impura: `{op}`"));
-        self.refuse(span, op, msg, hint);
+        self.refuse(span, op, msg, String::new());
     }
 
     /// `op` altera um valor que quem chamou pode ter com outro nome.

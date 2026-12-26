@@ -10,3 +10,4 @@ description = "Motor de análise para o Language Server da Ayize (Parte 13). O s
 ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
 ayize-sema = { path = "../ayize-sema" }
+ayize-typeck = { path = "../ayize-typeck" }

@@ -247,6 +247,20 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
         other => other,
     };
     match (inner_c, v) {
+        (Check::AllOf(cs), v) => match cs.iter().find(|c| !c.matches(v)) {
+            Some(c) => explain_mismatch(c, v),
+            None => describe_value(v),
+        },
+        (Check::Contract { methods, .. }, Value::Struct { type_name, .. }) => {
+            let info = type_info(type_name);
+            let marked = info.and_then(|i| {
+                methods.iter().find(|(m, pure)| *pure && i.methods.contains(m) && !i.pure.contains(m)).map(|(m, _)| m.clone())
+            });
+            match marked {
+                Some(m) => format!("{}, whose method `{m}` is not `@pure`", describe_value(v)),
+                None => describe_value(v),
+            }
+        }
         (Check::ListOf(inner), Value::List(xs)) => {
             let xs = xs.borrow();
             first_bad(xs.iter().enumerate(), inner, "list").unwrap_or_else(|| describe_value(v))
