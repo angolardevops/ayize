@@ -14,6 +14,7 @@ use super::git;
 use super::lock::{LockedDep, Lockfile};
 use super::manifest::{DepSource, Dependency, GitRef, Manifest};
 use super::semver::{compat_name, Compat, Version};
+use super::workspace::{relative, Project};
 
 /// Uma dependência completamente resolvida.
 #[derive(Debug, Clone)]
@@ -28,14 +29,13 @@ pub struct ResolvedDep {
     pub children: Vec<String>,
 }
 
-/// O resultado de resolver: o grafo achatado + a raiz (nome do pacote do projecto).
+/// O resultado de resolver: o grafo achatado de todos os membros do projecto.
 #[derive(Debug, Clone)]
 pub struct Resolution {
-    pub root_name: String,
     /// Deps resolvidas, indexadas por nome (determinístico: BTreeMap).
     pub deps: BTreeMap<String, ResolvedDep>,
-    /// Deps DIRECTAS do projecto (para a árvore).
-    pub direct: Vec<String>,
+    /// O nome de cada membro e as suas dependências directas.
+    pub direct: Vec<(String, Vec<String>)>,
     /// O hash dos pedidos a que esta resolução responde (vai para o lock).
     pub requirements: String,
 }
@@ -46,6 +46,20 @@ impl Resolution {
         let mut packages: Vec<LockedDep> = self.deps.values().map(|d| d.locked.clone()).collect();
         packages.sort_by(|a, b| a.name.cmp(&b.name));
         Lockfile { requirements: Some(self.requirements.clone()), packages }
+    }
+
+    /// Só o que um membro usa: ele não importa, nem leva no executável, o que só outro pediu.
+    pub fn scope(&self, member: &str) -> Resolution {
+        let direct: Vec<_> = self.direct.iter().filter(|(n, _)| n == member).cloned().collect();
+        let mut queue: Vec<&String> = direct.iter().flat_map(|(_, d)| d).collect();
+        let mut deps = BTreeMap::new();
+        while let Some(name) = queue.pop() {
+            if let (false, Some(dep)) = (deps.contains_key(name), self.deps.get(name)) {
+                deps.insert(name.clone(), dep.clone());
+                queue.extend(&dep.children);
+            }
+        }
+        Resolution { deps, direct, requirements: self.requirements.clone() }
     }
 
     /// As bibliotecas nativas que as dependências pedem: `(pacote, biblioteca)` (AEP-0037). O `allow`
@@ -84,32 +98,39 @@ pub enum Mode {
 }
 
 /// Resolve o grafo de dependências de um projecto. Não escreve nada no projecto.
-pub fn resolve_project(project_dir: &Path, manifest: &Manifest, mode: Mode) -> Result<Resolution, String> {
-    let lock = Lockfile::load(project_dir)?.unwrap_or_default();
-    let requirements = requirements(project_dir, manifest)?;
+pub fn resolve_project(project: &Project, mode: Mode) -> Result<Resolution, String> {
+    // Por pasta, e não pela ordem de `members`, que não pode mudar o lock.
+    let mut project = project.clone();
+    project.members.sort_by(|a, b| a.dir.cmp(&b.dir));
+    let project = &project;
+    let lock = Lockfile::load(&project.root)?.unwrap_or_default();
+    let requirements = requirements(project)?;
     let mut deps = BTreeMap::new();
-    let vendor = project_dir.join(VENDOR_DIR);
+    let vendor = project.root.join(VENDOR_DIR);
     let vendor = (mode == Mode::Normal && vendor.join(VENDOR_MARKER).is_file()).then_some(vendor);
     let answers = mode != Mode::Refresh && lock.requirements.as_ref() == Some(&requirements);
-    if !(answers && from_lock(project_dir, manifest, &lock, vendor.as_deref(), &mut deps)?) {
-        deps = Mvs { lock: &lock, refresh: mode == Mode::Refresh, pkgs: Vec::new(), index: BTreeMap::new() }
-            .resolve(project_dir, manifest)?;
+    if !(answers && from_lock(project, &lock, vendor.as_deref(), &mut deps)?) {
+        deps = Mvs { project, lock: &lock, refresh: mode == Mode::Refresh, pkgs: Vec::new(), index: BTreeMap::new() }.resolve()?;
     }
-    let direct: Vec<String> = manifest.dependencies.iter().map(|d| d.name.clone()).collect();
-    check_cycles(&direct, &deps)?;
+    let direct: Vec<(String, Vec<String>)> = project
+        .members
+        .iter()
+        .map(|m| (m.manifest.name.clone(), m.manifest.dependencies.iter().map(|d| d.name.clone()).collect()))
+        .collect();
+    check_cycles(direct.iter().flat_map(|(_, d)| d), &deps)?;
     for (name, dep) in &deps {
-        let man = Manifest::load(&dep.root.join("Ayize.toml"))?;
+        let man = project.manifest_at(&dep.root)?;
         if let Some(min) = &man.ayize {
             let who = format!("`{name}` v{}", man.version);
             super::manifest::check_toolchain(&who, min, &format!("update ayize, or ask for an older version of `{name}`"))?;
         }
     }
-    Ok(Resolution { root_name: manifest.name.clone(), deps, direct, requirements })
+    Ok(Resolution { deps, direct, requirements })
 }
 
 /// `true` se o lock responde aos pedidos que os manifestos fazem agora.
-pub fn lock_answers(project_dir: &Path, manifest: &Manifest, lock: &Lockfile) -> bool {
-    requirements(project_dir, manifest).is_ok_and(|r| lock.requirements == Some(r))
+pub fn lock_answers(project: &Project, lock: &Lockfile) -> bool {
+    requirements(project).is_ok_and(|r| lock.requirements == Some(r))
 }
 
 /// A mensagem do `--offline` quando `wants` (uma versão ou um commit) de `name` não está na cache.
@@ -117,11 +138,11 @@ fn not_cached(name: &str, wants: &str) -> String {
     format!("`{name}` {wants} is {}\n  hint: run `ayize vendor` once with network access, and commit vendor/", git::NOT_CACHED)
 }
 
-/// O hash dos pedidos que os manifestos editáveis fazem: o do projecto e os das dependências `path`
+/// O hash dos pedidos que os manifestos editáveis fazem: os do projecto e os das dependências `path`
 /// (também as transitivas). Os manifestos dos pacotes git não entram: são imutáveis, e o checksum
 /// já os fixa.
-fn requirements(project_dir: &Path, manifest: &Manifest) -> Result<String, String> {
-    fn visit(dir: &Path, man: &Manifest, seen: &mut BTreeSet<PathBuf>, out: &mut BTreeSet<String>) -> Result<(), String> {
+fn requirements(project: &Project) -> Result<String, String> {
+    fn visit(project: &Project, dir: &Path, man: &Manifest, seen: &mut BTreeSet<PathBuf>, out: &mut BTreeSet<String>) -> Result<(), String> {
         for dep in &man.dependencies {
             let spec = match &dep.source {
                 DepSource::Path(p) => format!("path+{p}"),
@@ -132,14 +153,17 @@ fn requirements(project_dir: &Path, manifest: &Manifest) -> Result<String, Strin
             if let DepSource::Path(p) = &dep.source {
                 let root = path_root(dir, &dep.name, p)?;
                 if seen.insert(root.clone()) {
-                    visit(&root, &Manifest::load(&root.join("Ayize.toml"))?, seen, out)?;
+                    visit(project, &root, &project.manifest_at(&root)?, seen, out)?;
                 }
             }
         }
         Ok(())
     }
     let mut out = BTreeSet::new();
-    visit(project_dir, manifest, &mut BTreeSet::new(), &mut out)?;
+    let mut seen = BTreeSet::new();
+    for m in &project.members {
+        visit(project, &m.dir, &m.manifest, &mut seen, &mut out)?;
+    }
     let text: String = out.into_iter().collect();
     Ok(format!("{}{}", checksum::PREFIX, ayize_stdlib::hash::sha256_hex(text.as_bytes())))
 }
@@ -164,21 +188,24 @@ fn same_url(source: &str, url: &str) -> bool {
 /// Reconstrói o grafo só com o lock: sem rede, e sem `git` se os commits estiverem em `vendor/` ou
 /// na cache. `Ok(false)` se o lock não chega (foi editado à mão): resolve-se de novo.
 fn from_lock(
-    project_dir: &Path,
-    manifest: &Manifest,
+    project: &Project,
     lock: &Lockfile,
     vendor: Option<&Path>,
     deps: &mut BTreeMap<String, ResolvedDep>,
 ) -> Result<bool, String> {
     let mut queue: VecDeque<(PathBuf, Dependency)> =
-        manifest.dependencies.iter().map(|d| (project_dir.to_path_buf(), d.clone())).collect();
+        project.members.iter().flat_map(|m| m.manifest.dependencies.iter().map(|d| (m.dir.clone(), d.clone()))).collect();
     while let Some((base, dep)) = queue.pop_front() {
         if deps.contains_key(&dep.name) {
             continue;
         }
         let Some(pin) = lock.get(&dep.name) else { return Ok(false) };
         let (root, locked) = match &dep.source {
-            DepSource::Path(p) => (path_root(&base, &dep.name, p)?, path_entry(&dep.name, p)),
+            DepSource::Path(p) => {
+                let root = path_root(&base, &dep.name, p)?;
+                let entry = path_entry(project, &dep.name, p, &root);
+                (root, entry)
+            }
             DepSource::Git { url, .. } => {
                 let (true, Some(rev)) = (same_url(&pin.source, url), &pin.rev) else { return Ok(false) };
                 let copy = vendor.map(|v| v.join(&dep.name)).filter(|c| pin.checksum.is_some() && c.join("Ayize.toml").is_file());
@@ -197,7 +224,7 @@ fn from_lock(
                 (root, LockedDep { checksum: Some(sum), ..pin.clone() })
             }
         };
-        let man = Manifest::load(&root.join("Ayize.toml"))?;
+        let man = project.manifest_at(&root)?;
         let children = man.dependencies.iter().map(|d| d.name.clone()).collect();
         queue.extend(man.dependencies.into_iter().map(|d| (root.clone(), d)));
         deps.insert(dep.name.clone(), ResolvedDep { name: dep.name, root, locked, children });
@@ -205,7 +232,9 @@ fn from_lock(
     Ok(true)
 }
 
-fn path_entry(name: &str, p: &str) -> LockedDep {
+/// Num workspace, o caminho conta a partir da raiz: cada membro escreve o seu, e o lock é um só.
+fn path_entry(project: &Project, name: &str, p: &str, root: &Path) -> LockedDep {
+    let p = if project.workspace { relative(&project.root, root) } else { p.to_string() };
     LockedDep { name: name.to_string(), source: format!("path+{p}"), tag: None, rev: None, checksum: None }
 }
 
@@ -251,6 +280,7 @@ struct Edge {
 type Slot = (String, Option<Compat>);
 
 struct Mvs<'a> {
+    project: &'a Project,
     lock: &'a Lockfile,
     refresh: bool,
     pkgs: Vec<Pkg>,
@@ -259,20 +289,24 @@ struct Mvs<'a> {
 }
 
 impl Mvs<'_> {
-    fn resolve(mut self, project_dir: &Path, manifest: &Manifest) -> Result<BTreeMap<String, ResolvedDep>, String> {
+    fn resolve(mut self) -> Result<BTreeMap<String, ResolvedDep>, String> {
+        let project = self.project;
         // 1. Todos os pedidos, também os das versões que não vierem a ser escolhidas.
-        let direct = self.edges(project_dir, manifest)?;
+        let mut direct = Vec::new();
+        for m in &project.members {
+            direct.push((m.manifest.name.as_str(), self.edges(&m.dir, &m.manifest)?));
+        }
         let mut next = 0;
         while next < self.pkgs.len() {
             let root = self.pkgs[next].root.clone();
-            let man = Manifest::load(&root.join("Ayize.toml"))?;
+            let man = project.manifest_at(&root)?;
             self.pkgs[next].deps = self.edges(&root, &man)?;
             next += 1;
         }
         // 2. Por pacote e classe de compatibilidade, a versão mais alta das pedidas.
         let chosen = self.select()?;
         // 3. O que se alcança a partir do projecto só pelas versões escolhidas.
-        self.reach(&manifest.name, &direct, &chosen)
+        self.reach(&direct, &chosen)
     }
 
     fn edges(&mut self, base: &Path, man: &Manifest) -> Result<Vec<Edge>, String> {
@@ -282,7 +316,8 @@ impl Mvs<'_> {
                 DepSource::Path(p) => {
                     let root = path_root(base, &dep.name, p)?;
                     let id = root.display().to_string();
-                    let pkg = self.add((id, String::new()), None, root, path_entry("", p));
+                    let entry = path_entry(self.project, "", p, &root);
+                    let pkg = self.add((id, String::new()), None, root, entry);
                     (pkg, format!("path {p}"), p.clone())
                 }
                 DepSource::Git { url, reference } => {
@@ -394,12 +429,12 @@ impl Mvs<'_> {
         Ok(chosen)
     }
 
-    fn reach(&self, root: &str, direct: &[Edge], chosen: &BTreeMap<Slot, usize>) -> Result<BTreeMap<String, ResolvedDep>, String> {
+    fn reach(&self, direct: &[(&str, Vec<Edge>)], chosen: &BTreeMap<Slot, usize>) -> Result<BTreeMap<String, ResolvedDep>, String> {
         // nome → os pedidos que chegam até ele: (pacote escolhido, pedido, quem pede).
         let mut by_name: BTreeMap<&str, Vec<(usize, &Edge, String)>> = BTreeMap::new();
         let mut by_id: BTreeMap<&str, Vec<(usize, &Edge, String)>> = BTreeMap::new();
         let mut seen = BTreeSet::new();
-        let mut queue: VecDeque<(&[Edge], String)> = VecDeque::from([(direct, root.to_string())]);
+        let mut queue: VecDeque<(&[Edge], String)> = direct.iter().map(|(name, e)| (e.as_slice(), name.to_string())).collect();
         while let Some((edges, via)) = queue.pop_front() {
             for e in edges {
                 let Some(&pick) = chosen.get(&self.slot(e.pkg)) else { continue };
@@ -419,12 +454,13 @@ impl Mvs<'_> {
             rows.iter().map(|(a, via)| format!("  {a:w$}  required by {via}\n")).collect::<String>()
         };
         let differ = |reqs: &[(usize, &Edge, String)]| reqs.iter().any(|r| r.0 != reqs[0].0);
+        let whole = if self.project.workspace { "workspace" } else { "program" };
         for (id, reqs) in &by_id {
             if differ(reqs) {
                 let classes: BTreeSet<Compat> = reqs.iter().filter_map(|r| self.pkgs[r.0].version.as_ref()).map(Version::compat).collect();
                 let names: Vec<String> = classes.into_iter().map(compat_name).collect();
                 return Err(format!(
-                    "incompatible versions of `{}` ({id}):\n{}  {} are not compatible, and a program uses one version of each package\n  \
+                    "incompatible versions of `{}` ({id}):\n{}  {} are not compatible, and a {whole} uses one version of each package\n  \
                      hint: choose versions of the packages above that agree on one of them",
                     reqs[0].1.name, table(reqs, |e| e.wants.clone()), names.join(" and ")
                 ));
@@ -459,7 +495,7 @@ fn show(v: &Option<Version>) -> String {
 }
 
 /// Um ciclo entre pacotes é erro: os `import` não o conseguiriam carregar (E0427).
-fn check_cycles(direct: &[String], deps: &BTreeMap<String, ResolvedDep>) -> Result<(), String> {
+fn check_cycles<'a>(direct: impl IntoIterator<Item = &'a String>, deps: &BTreeMap<String, ResolvedDep>) -> Result<(), String> {
     fn visit(name: &str, deps: &BTreeMap<String, ResolvedDep>, stack: &mut Vec<String>, done: &mut BTreeSet<String>) -> Result<(), String> {
         if stack.iter().any(|s| s == name) {
             stack.push(name.to_string());
@@ -476,7 +512,7 @@ fn check_cycles(direct: &[String], deps: &BTreeMap<String, ResolvedDep>) -> Resu
         Ok(())
     }
     let mut done = BTreeSet::new();
-    direct.iter().try_for_each(|n| visit(n, deps, &mut Vec::new(), &mut done))
+    direct.into_iter().try_for_each(|n| visit(n, deps, &mut Vec::new(), &mut done))
 }
 
 /// O que muda de um lock para o seguinte, uma linha por pacote.
@@ -506,6 +542,9 @@ pub fn lock_changes(old: &Lockfile, new: &Lockfile) -> Vec<(String, String)> {
 /// cache/caminho local), de onde o interpretador resolve `import <nome>`.
 pub fn materialize_modules(project_dir: &Path, res: &Resolution) -> Result<(), String> {
     let modules = project_dir.join("ayize_modules");
+    if res.deps.is_empty() && !modules.exists() {
+        return Ok(());
+    }
     std::fs::create_dir_all(&modules)
         .map_err(|e| format!("could not create ayize_modules/: {e}"))?;
     // as ligações de dependências que já não existem: senão, um `import` delas continuava a funcionar.

@@ -8,6 +8,7 @@
 //! - [`checksum`] — hash do conteúdo de um pacote (o `checksum` do lock) e cópia para `vendor/`.
 //! - [`git`]      — fetch/cache de deps git via o binário `git` (content-addressed).
 //! - [`resolve`]  — grafo transitivo + detecção de ciclos/conflitos.
+//! - [`workspace`] — o projecto: um pacote, ou os membros de um workspace.
 //! - [`payload`]  — empacotamento self-contained (`ayize build`/`install`).
 
 pub mod checksum;
@@ -19,36 +20,32 @@ pub mod payload;
 pub mod resolve;
 pub mod semver;
 pub mod toolchain;
+pub mod workspace;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub use manifest::Manifest;
 use manifest::{DepSource, GitRef};
 pub use resolve::{Mode, Resolution};
+pub use workspace::Project;
 
 /// Nome do env-var que a CLI usa para dizer ao interpretador onde estão os módulos
 /// resolvidos (deps git/path do lock → caminho na cache). Formato: entradas
 /// `nome=caminho` separadas por `\n`. O interpretador consulta-o em `import`.
 pub const MODULE_PATH_ENV: &str = "AYIZE_MODULE_PATH";
 
-/// `true` se há alguma coisa a resolver: dependências, ou um lock que pode ter ficado de outras.
-pub fn has_deps(project_dir: &Path, manifest: &Manifest) -> bool {
-    !manifest.dependencies.is_empty() || project_dir.join("Ayize.lock").is_file()
-}
-
 /// Resolve as dependências de um projecto, escreve o `Ayize.lock` e liga-as em `ayize_modules/`.
 /// Se um lock que já existia mudar, diz o que mudou em stderr. Com `locked`, essa mudança é um erro, e
 /// o lock nunca é escrito.
-pub fn resolve_and_lock(project_dir: &Path, locked: bool) -> Result<Resolution, String> {
-    let manifest = Manifest::load_project(&project_dir.join("Ayize.toml"))?;
+pub fn resolve_and_lock(project: &Project, locked: bool) -> Result<Resolution, String> {
     if locked {
-        let res = resolve_locked(project_dir, &manifest, Mode::Normal)?;
-        resolve::materialize_modules(project_dir, &res)?;
+        let res = resolve_locked(project, Mode::Normal)?;
+        materialize(project, &res)?;
         return Ok(res);
     }
-    let res = resolve::resolve_project(project_dir, &manifest, Mode::Normal)?;
-    let had_lock = project_dir.join("Ayize.lock").is_file();
-    let changes = commit(project_dir, &res)?;
+    let res = resolve::resolve_project(project, Mode::Normal)?;
+    let had_lock = project.root.join("Ayize.lock").is_file();
+    let changes = commit(project, &res)?;
     if had_lock && !changes.is_empty() {
         eprintln!("Ayize.lock updated to match Ayize.toml:");
         for (_, line) in changes {
@@ -59,18 +56,20 @@ pub fn resolve_and_lock(project_dir: &Path, locked: bool) -> Result<Resolution, 
 }
 
 /// `--locked`: resolve, e falha se o resultado não for o que está no `Ayize.lock`. Não escreve nada.
-fn resolve_locked(project_dir: &Path, manifest: &Manifest, mode: Mode) -> Result<Resolution, String> {
-    const HINT: &str = "hint: run `ayize run` without --locked, and commit Ayize.lock";
-    let Some(mut old) = lock::Lockfile::load(project_dir)? else {
-        if manifest.dependencies.is_empty() {
-            return resolve::resolve_project(project_dir, manifest, mode);
+fn resolve_locked(project: &Project, mode: Mode) -> Result<Resolution, String> {
+    // na raiz de um workspace, o `ayize run` pode não saber que programa correr.
+    let cmd = if project.workspace { "check" } else { "run" };
+    let hint = format!("hint: run `ayize {cmd}` without --locked, and commit Ayize.lock");
+    let Some(mut old) = lock::Lockfile::load(&project.root)? else {
+        if !project.has_deps() {
+            return resolve::resolve_project(project, mode);
         }
-        return Err(format!("there is no Ayize.lock, and --locked does not create it\n  {HINT}"));
+        return Err(format!("there is no Ayize.lock, and --locked does not create it\n  {hint}"));
     };
-    let stale = |why: &str| format!("Ayize.lock is out of date, and --locked does not change it:\n{why}\n  {HINT}");
-    let res = resolve::resolve_project(project_dir, manifest, mode).map_err(|e| {
+    let stale = |why: &str| format!("Ayize.lock is out of date, and --locked does not change it:\n{why}\n  {hint}");
+    let res = resolve::resolve_project(project, mode).map_err(|e| {
         // Com um lock desactualizado, a causa é essa, e não a versão nova que não se conseguiu ir buscar.
-        if resolve::lock_answers(project_dir, manifest, &old) { e } else { stale(&format!("  {e}")) }
+        if resolve::lock_answers(project, &old) { e } else { stale(&format!("  {e}")) }
     })?;
     let new = res.to_lockfile();
     old.packages.sort_by(|a, b| a.name.cmp(&b.name));
@@ -86,22 +85,32 @@ fn resolve_locked(project_dir: &Path, manifest: &Manifest, mode: Mode) -> Result
 }
 
 /// Escreve o lock e as ligações de uma resolução; devolve o que mudou no lock, `(pacote, linha)`.
-fn commit(project_dir: &Path, res: &Resolution) -> Result<Vec<(String, String)>, String> {
-    let old = lock::Lockfile::load(project_dir)?.unwrap_or_default();
+fn commit(project: &Project, res: &Resolution) -> Result<Vec<(String, String)>, String> {
+    let old = lock::Lockfile::load(&project.root)?.unwrap_or_default();
     let new = res.to_lockfile();
-    new.write(project_dir)?;
-    resolve::materialize_modules(project_dir, res)?;
+    new.write(&project.root)?;
+    materialize(project, res)?;
     Ok(resolve::lock_changes(&old, &new))
 }
 
-/// Resolve com um `Ayize.toml` novo e só depois o escreve: se a resolução falhar, o projecto fica
-/// como estava. É o caminho do `ayize add` e do `ayize update`.
-pub fn apply_manifest(project_dir: &Path, content: &str, mode: Mode) -> Result<(Resolution, Vec<(String, String)>), String> {
-    let manifest = Manifest::parse_project(content)?;
-    let res = resolve::resolve_project(project_dir, &manifest, mode)?;
-    let path = project_dir.join("Ayize.toml");
-    std::fs::write(&path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    let changes = commit(project_dir, &res)?;
+/// As ligações em `ayize_modules/`: cada membro tem as suas.
+fn materialize(project: &Project, res: &Resolution) -> Result<(), String> {
+    project.members.iter().try_for_each(|m| resolve::materialize_modules(&m.dir, &res.scope(&m.manifest.name)))
+}
+
+/// Resolve com os `Ayize.toml` novos de alguns membros, `(índice, conteúdo)`, e só depois os escreve: se a
+/// resolução falhar, o projecto fica como estava. É o caminho do `ayize add` e do `ayize update`.
+pub fn apply_manifests(project: &Project, edited: &[(usize, String)], mode: Mode) -> Result<(Resolution, Vec<(String, String)>), String> {
+    let mut project = project.clone();
+    for (i, content) in edited {
+        project.members[*i].manifest = Manifest::parse_project(content)?;
+    }
+    let res = resolve::resolve_project(&project, mode)?;
+    for (i, content) in edited {
+        let path = project.members[*i].dir.join("Ayize.toml");
+        std::fs::write(&path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    }
+    let changes = commit(&project, &res)?;
     Ok((res, changes))
 }
 
@@ -220,15 +229,14 @@ pub fn remove_dep(content: &str, name: &str) -> Result<String, String> {
 /// sem `git` nem rede. As deps `path` não são copiadas (já vivem no disco do projecto).
 /// Devolve `(copiadas, deps path ignoradas)`. Com `locked`, um lock desactualizado é erro, antes de
 /// tocar em `vendor/`.
-pub fn vendor(project_dir: &Path, locked: bool) -> Result<(usize, Vec<String>), String> {
+pub fn vendor(project: &Project, locked: bool) -> Result<(usize, Vec<String>), String> {
     use resolve::{VENDOR_DIR, VENDOR_MARKER};
-    let manifest = Manifest::load_project(&project_dir.join("Ayize.toml"))?;
     let res = if locked {
-        resolve_locked(project_dir, &manifest, Mode::IgnoreVendor)?
+        resolve_locked(project, Mode::IgnoreVendor)?
     } else {
-        resolve::resolve_project(project_dir, &manifest, Mode::IgnoreVendor)?
+        resolve::resolve_project(project, Mode::IgnoreVendor)?
     };
-    let dir = project_dir.join(VENDOR_DIR);
+    let dir = project.root.join(VENDOR_DIR);
     if dir.exists() {
         let managed = dir.join(VENDOR_MARKER).is_file();
         let empty = std::fs::read_dir(&dir).map(|mut d| d.next().is_none()).unwrap_or(false);
@@ -264,10 +272,10 @@ pub fn vendor(project_dir: &Path, locked: bool) -> Result<(usize, Vec<String>), 
     std::fs::write(dir.join(VENDOR_MARKER), listing)
         .map_err(|e| format!("cannot write {VENDOR_DIR}/{VENDOR_MARKER}: {e}"))?;
     if !locked {
-        res.to_lockfile().write(project_dir)?;
+        res.to_lockfile().write(&project.root)?;
     }
     // As ligações de `ayize_modules/` passam a apontar para as cópias.
-    resolve_and_lock(project_dir, locked)?;
+    resolve_and_lock(project, locked)?;
     Ok((copied, skipped))
 }
 

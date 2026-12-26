@@ -382,9 +382,7 @@ desconhecida é um erro. Hoje só existe a <code>2026</code>.</p>
 <p>O campo <code>ayize = "0.55.0"</code> diz a versão mínima da toolchain de que o projecto precisa: com
 uma mais antiga, os comandos recusam e dizem porquê. Uma chave mal escrita no <code>Ayize.toml</code> é
 erro, com a chave parecida. O que é de ferramentas externas vai em <code>[tool.&lt;name&gt;]</code>.</p>
-<p><strong>Workspaces ainda não existem.</strong> Uma secção <code>[workspace]</code> no
-<code>Ayize.toml</code> dá o aviso <a href="#W0023"><code>W0023</code></a> e não faz nada (antes
-era ignorada em silêncio). Na release seguinte passa a erro, até a funcionalidade existir.</p>
+<p>Quando um projecto cresce para vários pacotes, junta-os num <a href="#pkgs-workspaces">workspace</a>.</p>
 </section>
 
 <section class="page" id="repl">
@@ -4366,7 +4364,8 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
 <h2 id="cli-project">O projecto inteiro</h2>
 <p>Sem argumentos, <code>ayize check</code>, <code>ayize lint</code> e <code>ayize fmt</code> vêem todos os
 <code>.az</code> de <code>src/</code> e <code>tests/</code>, também os que nenhum programa importa. Podes chamá-los
-de qualquer pasta do projecto. Um ficheiro com erros não pára os outros, e a saída é 1 se algum tiver erros; os
+de qualquer pasta do projecto. Na raiz de um <a href="#pkgs-workspaces">workspace</a>, vêem os de todos os
+membros. Um ficheiro com erros não pára os outros, e a saída é 1 se algum tiver erros; os
 avisos não contam.</p>
 <pre><code class="shell">$ ayize check
   File "src/cart.az", line 1
@@ -4668,7 +4667,37 @@ ayize: dependency resolution failed: Ayize.lock is out of date, and --locked doe
   greet  v1.2.0 → v1.5.0
   hint: run `ayize run` without --locked, and commit Ayize.lock</code></pre>
 <p>Nenhuma das duas impede o teu programa de usar a rede.</p>
-<p><strong>Limites de hoje.</strong></p>
+<h2 id="pkgs-workspaces">Workspaces</h2>
+<p>Um workspace junta vários pacotes na mesma pasta: por exemplo, um programa e as bibliotecas que só ele usa. O
+<code>Ayize.toml</code> da raiz diz que pastas são:</p>
+<pre data-file="Ayize.toml"><code class="toml">[workspace]
+members = ["core", "app", "tools/gen"]</code></pre>
+<p>Cada membro é um pacote normal, e usa outro pelo caminho:</p>
+<pre data-file="app/Ayize.toml"><code class="toml">[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+core = { path = "../core" }</code></pre>
+<p>Há um só <code>Ayize.lock</code> e um só <code>vendor/</code>, na raiz, e cada dependência tem a mesma versão em
+todos os membros. Se dois pedirem versões incompatíveis, é erro, com o nome de quem pede cada uma.</p>
+<pre><code class="shell">$ ayize check          # all the members
+✓ 4 files: no problems
+$ ayize run            # the only member that is a program
+3.6
+$ ayize test -p core   # one member, from any folder of the workspace</code></pre>
+<ul>
+  <li>Na raiz, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code> e <code>update</code> são de
+  todos os membros, e <code>run</code> e <code>build</code> do único que é um programa. Com vários programas, escolhe
+  um com <code>-p</code>.</li>
+  <li>Na pasta de um membro, cada comando é desse membro. O <code>add</code> e o <code>remove</code> alteram o
+  <code>Ayize.toml</code> dele, ou o do <code>-p</code>.</li>
+  <li>Um membro só importa as dependências que declara, e o <code>[ffi] allow</code> de um não autoriza os outros.</li>
+  <li>O programa corre com a pasta do membro como pasta actual, também quando o chamas da raiz.</li>
+  <li>Um pacote que <code>members</code> não lista é independente, com o seu próprio lock.</li>
+</ul>
+<p>Um membro ainda não se publica sozinho: uma tag é do repositório inteiro.</p>
+<h2 id="pkgs-limites">Limites de hoje</h2>
 <ul>
   <li>O ayize não traz um git embebido: resolver (<code>add</code>, <code>update</code>, ou um
   lock numa máquina sem cache nem <code>vendor/</code>) precisa do comando <code>git</code> no
@@ -8719,7 +8748,6 @@ selecção dos mais comuns:</p>
   <tr id="E0621"><td><code>E0621</code></td><td>um teste deixou <a href="#test-tarefas">tarefas</a> bloqueadas para sempre, ou ainda a correr 5 segundos depois</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
-  <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
   <tr id="W0025"><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um enum conhecido sem todas as variantes, nem <code>_</code> (lista as que faltam)</td></tr>
   <tr id="W0026"><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
@@ -9053,7 +9081,7 @@ treino em várias máquinas também já funcionam, mas em parte: a segunda tabel
   <tr><td><strong>Tarefas</strong></td><td>Cada <code>spawn</code> é uma corrotina; <code>task.scope</code> e <code>task.guard</code>. <code>AYIZE_PROCS</code> liga vários núcleos.</td><td>Usar vários núcleos por omissão.</td><td>29, 30, 31, 42</td></tr>
   <tr><td><strong>GPU</strong></td><td>Multiplicação de matrizes, atenção e o seu gradiente em wgpu e CUDA; <code>f16</code> e <code>bf16</code> em CUDA.</td><td>Blocos ajustados a cada GPU, <code>f16</code> em wgpu e máscara de padding na GPU.</td><td>20, 24</td></tr>
   <tr><td><strong>Várias máquinas</strong></td><td>Operações colectivas por TCP, e por MPI num build com a feature <code>mpi</code>; <code>shuffle</code> e <code>gather</code> do Frame por TCP.</td><td>NCCL, para várias GPUs, e o Frame por MPI. Os testes usam vários processos na mesma máquina.</td><td>21, 23, 36</td></tr>
-  <tr><td><strong>Toolchain</strong></td><td>Builds nativos reprodutíveis sem instalar o LLVM, <code>ayize doctor</code>, versões mínimas, <code>--offline</code> e <code>--locked</code>. <code>ayize build --target</code> gera o executável de outra plataforma, com o interpretador lá dentro.</td><td>Publicar os runtimes que o <code>--target</code> usa, compilar código nativo para outras plataformas, workspaces e <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
+  <tr><td><strong>Toolchain</strong></td><td>Builds nativos reprodutíveis sem instalar o LLVM, <code>ayize doctor</code>, versões mínimas, <code>--offline</code> e <code>--locked</code>, workspaces. <code>ayize build --target</code> gera o executável de outra plataforma, com o interpretador lá dentro.</td><td>Publicar os runtimes que o <code>--target</code> usa, compilar código nativo para outras plataformas, <code>ayize ci</code> e publicar um membro de um workspace.</td><td>34, 67, 68</td></tr>
   <tr><td><strong>Treino e serviços</strong></td><td>O ajuste fino no <code>train</code>.</td><td>O resto dos AEPs 44 a 52, ainda em <code>Draft</code>.</td><td>44 a 53</td></tr>
 </table>
 <p>Cada item entregue tem PR + testes. A correção dos algoritmos de escala é o que os testes garantem
