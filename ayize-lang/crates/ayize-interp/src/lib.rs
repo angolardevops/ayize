@@ -20,6 +20,7 @@ pub use ffi::type_constant as ffi_type_name;
 pub(crate) mod fp;
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
+pub(crate) mod router;
 pub mod modules;
 pub mod parallel;
 mod pprof;

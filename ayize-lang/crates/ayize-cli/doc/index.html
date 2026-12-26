@@ -6276,7 +6276,8 @@ servidor).</p>
   <tr><td><code>http.put(url, body, opts?)</code> · <code>http.delete(url, opts?)</code></td><td>como o <code>post</code> / o <code>get</code></td></tr>
   <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>método arbitrário; o corpo vem em <code>opts.body</code> ou <code>opts.bytes</code></td></tr>
   <tr><td><code>http.serve(addr | listener, handler, opts?) -&gt; Result&lt;nil&gt;</code></td><td>servidor HTTP/1.1 concorrente (ver abaixo)</td></tr>
-  <tr><td><code>http.dispatch(handler, req)</code></td><td>corre um handler sobre um mapa de pedido, sem sockets (testes)</td></tr>
+  <tr><td><code>http.dispatch(handler, req)</code></td><td>corre um handler (ou um <code>Router</code>) sobre um mapa de pedido, sem sockets (testes)</td></tr>
+  <tr><td><code>http.router() -&gt; Router</code></td><td>encaminha pelo método e pelo caminho (ver <a href="#http-router">abaixo</a>)</td></tr>
 </table>
 <p>Todos devolvem <code>{status, headers, body, bytes, ok}</code>. As <code>opts</code>:</p>
 <table>
@@ -6357,6 +6358,70 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>workers</code></td><td>—</td><td>1 a 256: o modo multi-núcleo, com o handler isolado em N interpretadores (ver abaixo)</td></tr>
   <tr><td><code>raw</code></td><td><code>false</code></td><td>entrega o corpo do pedido em <code>req["raw"]</code>, do tipo <code>bytes</code>. Usa-o para corpos binários grandes: a lista gasta ≈ 54 B por byte</td></tr>
 </table>
+<h3 id="http-router">Rotas: <code>http.router</code></h3>
+<p>Um <code>Router</code> é um handler: passa-se ao <code>http.serve</code> e ao <code>http.dispatch</code>
+como uma função. Escolhe o handler pelo método e pelo caminho.</p>
+<table>
+  <tr><th>Método</th><th>Descrição</th></tr>
+  <tr><td><code>r.get(padrao, h)</code> · <code>post</code> · <code>put</code> · <code>patch</code> · <code>delete</code> · <code>options</code></td><td>regista <code>h(req)</code> para esse método</td></tr>
+  <tr><td><code>r.handle(metodo, padrao, h)</code></td><td>o mesmo, para um método em maiúsculas (<code>"PURGE"</code>)</td></tr>
+  <tr><td><code>r.use(mw)</code></td><td>acrescenta um middleware <code>mw(req, next)</code></td></tr>
+  <tr><td><code>r.mount(prefixo, sub)</code></td><td>serve as rotas de <code>sub</code> debaixo de <code>prefixo</code> (<code>"/api"</code>)</td></tr>
+  <tr><td><code>r.not_found(h)</code></td><td>o handler quando nenhuma rota casa (por omissão, 404 <code>not found</code>)</td></tr>
+  <tr><td><code>r.routes() -&gt; list[string]</code></td><td>as rotas (<code>"GET /users/:id"</code>), já com os prefixos, pela ordem em que se escolhem</td></tr>
+</table>
+<ul>
+  <li><strong>Padrões:</strong> segmentos literais, <code>:nome</code> (um segmento não vazio) e <code>*nome</code>
+  (o resto do caminho, só no fim): <code>/users/:id</code>, <code>/files/*caminho</code>.</li>
+  <li><strong>Precedência por especificidade</strong>, segmento a segmento da esquerda para a direita: um literal
+  ganha a um <code>:param</code>, e um <code>:param</code> a um <code>*resto</code>. A ordem de registo não conta.</li>
+  <li>Dois padrões que casam com os mesmos caminhos no mesmo método (<code>/a/:x</code> e <code>/a/:y</code>) são
+  <code>E0562</code> no registo, com os dois na mensagem. Um padrão mal escrito também.</li>
+  <li>O handler recebe o pedido com mais duas chaves: <code>path_params</code> (os parâmetros, já
+  descodificados) e <code>route</code> (o padrão que casou, para métricas e logs com poucos valores
+  diferentes). O caminho descodifica-se depois de partido: <code>%2F</code> não abre um segmento novo, e
+  <code>+</code> fica <code>+</code>.</li>
+  <li>Sem rota para o caminho: 404 (ou o <code>not_found</code>). Rota para o caminho mas não para o método: 405
+  com o cabeçalho <code>Allow</code>. <code>HEAD</code> usa o <code>GET</code>. Um caminho com <code>/</code> final
+  é outro caminho. Um caminho com um <code>%</code> inválido é 400.</li>
+  <li><strong>Middleware:</strong> <code>r.use(a)</code> e depois <code>r.use(b)</code> dão
+  <code>a(req, fn(req) =&gt; b(req, h))</code>. Um middleware pode responder sem chamar <code>next</code>. Os do
+  router correm também no 404 e no 405 (com <code>route</code> a <code>nil</code>); os de um router montado só
+  nas rotas dele.</li>
+</ul>
+<pre data-doc="corre"><code>import http
+
+fn ver(req) { return {"body": {"id": req["path_params"]["id"], "rota": req["route"]}} }
+fn eu(_req) { return "eu" }
+fn so_com_token(req, next) {
+    if req["headers"].get("x-token") != "ok" { return {"status": 401, "body": "sem token"} }
+    return next(req)
+}
+
+fn main() {
+    let r = http.router()
+    r.use(so_com_token)
+    r.get("/users/:id", ver)
+    r.get("/users/me", eu)
+    let pedido = fn(m, p) =&gt; {"method": m, "path": p, "headers": {"x-token": "ok"}}
+    print(http.dispatch(r, pedido("GET", "/users/42")))
+    print(http.dispatch(r, pedido("GET", "/users/me")))
+    print(http.dispatch(r, pedido("POST", "/users/42")))
+    print(http.dispatch(r, {"method": "GET", "path": "/users/42", "headers": {}}))
+}</code></pre>
+<pre class="out"><code class="text">{body: {id: 42, rota: /users/:id}}
+eu
+{status: 405, headers: {Allow: GET, HEAD}, body: method not allowed}
+{status: 401, body: sem token}</code></pre>
+<p class="note">No <code>http.serve</code>, cada ligação corre na sua tarefa e encontra as funções pelo
+nome, por isso os handlers e os middleware de um router têm de ser funções de topo (uma lambda é
+<code>E0531</code> ao servir; no <code>http.dispatch</code> pode ser qualquer função). O router serve-se como
+está quando o <code>http.serve</code> arranca. Com <code>opts.workers</code> ou <code>opts.args</code> é
+<code>E0534</code>, por agora. Um conflito entre uma rota registada num router depois de ele ser montado e
+uma rota de quem o montou só se vê ao servir ou no <code>dispatch</code>. No <code>build --native</code>, o
+router compila, mas um handler que lê o pedido (<code>req["path"]</code>) ainda não, tal como um handler
+simples do <code>http.dispatch</code>.</p>
+
 <h3 id="http-shutdown">Paragem limpa: <code>opts.ctx</code></h3>
 <p>Quando o <code>opts.ctx</code> termina, o <code>http.serve</code> deixa de aceitar ligações; as ligações
 paradas entre pedidos fecham logo; um pedido a meio acaba, e a resposta leva <code>Connection: close</code>.
