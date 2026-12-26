@@ -55,21 +55,37 @@ impl From<String> for DriverError {
 /// Devolve a lista de diagnósticos (vazia = programa limpo). Corre na stack grande.
 pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let s = src.to_string();
-    on_big_stack("analysis", move || analyse_inner(&s))
+    on_big_stack("analysis", move || analyse_inner(&s, None))
 }
 
-/// Como [`analyse`], para o programa do ficheiro `path`: analisa também os módulos `.az` que
-/// ele importa. Um módulo com um erro de sintaxe é um erro do programa, que não pode correr.
-pub fn analyse_file(path: &std::path::Path, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
-    let (p, s) = (path.to_path_buf(), src.to_string());
+/// Como [`analyse`], para correr ou compilar o ficheiro `path`: analisa também os módulos `.az` que ele
+/// importa. Um módulo com um erro de sintaxe é um erro do programa, que não pode correr. Um que não
+/// existe é o E0426 do carregamento.
+pub fn analyse_program(path: &std::path::Path, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    analyse_with_imports(path, src, None)
+}
+
+/// Como [`analyse_program`], mais os `import` de módulos que não existem (E0426), procurados a partir de
+/// `path` como ao correr. As dependências do projecto têm de já estar resolvidas.
+pub fn analyse_file(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    let path = std::path::Path::new(path);
+    analyse_with_imports(path, src, Some(path.parent().unwrap_or(std::path::Path::new("."))))
+}
+
+fn analyse_with_imports(
+    path: &std::path::Path,
+    src: &str,
+    base: Option<&std::path::Path>,
+) -> Result<Vec<Diagnostic>, DriverError> {
+    let (p, s, base) = (path.to_path_buf(), src.to_string(), base.map(std::path::Path::to_path_buf));
     on_big_stack("analysis", move || {
-        let diags = analyse_inner(&s)?;
+        let diags = analyse_inner(&s, base.as_deref())?;
         ayize_interp::check_imports(&s, &p).map_err(DriverError::Parse)?;
         Ok(diags)
     })
 }
 
-fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         // Erro de léxico: caractere não reconhecido
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
@@ -87,6 +103,13 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let mut resolver = Resolver::new();
     resolver.resolve_program(&prog);
     let mut diags = resolver.diags;
+    if let Some(base) = base {
+        for imp in &prog.imports {
+            if let Some(msg) = ayize_interp::import_error(&imp.module, base) {
+                diags.push(Diagnostic::error_span("E0426", msg, &imp.span));
+            }
+        }
+    }
     // Imports não usados → ERRO E0432 (estilo Go). Heurística conservadora: um import
     // `binding` é considerado usado sse `binding.` aparecer em qualquer parte do código
     // (uso por membro, ex.: `math.sqrt(..)`). Só erra quando NUNCA aparece — seguro.

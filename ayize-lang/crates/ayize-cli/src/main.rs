@@ -12,9 +12,9 @@ mod fmt;
 mod pkg;
 mod testproc;
 
-use ayize_driver::{analyse, analyse_file, run_benches, run_file_diag, DriverError};
+use ayize_driver::{analyse, analyse_program, run_benches, run_file_diag, DriverError};
 use ayize_interp::TestOutcomeV2;
-use ayize_sema::{Diagnostic, Severity};
+use ayize_sema::Diagnostic;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 
@@ -27,6 +27,23 @@ struct Cli {
     edition: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+/// As flags dos comandos que resolvem dependências (AEP-0068 §3).
+#[derive(clap::Args, Clone, Copy, Default)]
+struct DepFlags {
+    /// Não usa a rede para as dependências: só `vendor/` e a cache. Falha se faltar alguma.
+    #[arg(long)]
+    offline: bool,
+    /// Não muda o `Ayize.lock`: falha se ele não existir ou não corresponder ao `Ayize.toml`.
+    #[arg(long)]
+    locked: bool,
+}
+
+impl DepFlags {
+    fn any(self) -> bool {
+        self.offline || self.locked
+    }
 }
 
 #[derive(Subcommand)]
@@ -59,6 +76,9 @@ enum Cmd {
         /// Commit git exacto (full ou short SHA).
         #[arg(long)]
         rev: Option<String>,
+        /// Não usa a rede: a versão pedida tem de já estar na cache.
+        #[arg(long)]
+        offline: bool,
     },
     /// Tira uma dependência do `Ayize.toml` e volta a resolver. Avisa se algum ficheiro ainda a importa.
     Remove {
@@ -94,12 +114,25 @@ enum Cmd {
         /// `[ffi] allow` do `Ayize.toml` já autoriza. Várias: `--allow-ffi=z,./libgeo.so`.
         #[arg(long, value_name = "BIBLIOTECA", require_equals = true, value_delimiter = ',')]
         allow_ffi: Vec<String>,
+        #[command(flatten)]
+        deps: DepFlags,
     },
-    /// Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr.
-    Check { ficheiro: Option<String> },
-    /// Formata um ficheiro .az (canónico). Com --check, só verifica.
+    /// Analisa os `.az` (nomes, tipos, retornos e `import`) sem os correr. Sem argumento, todos os de `src/`
+    /// e `tests/` do projecto.
+    Check {
+        /// Um ficheiro `.az` ou uma pasta.
+        #[arg(value_name = "FICHEIRO|PASTA")]
+        alvo: Option<String>,
+        #[command(flatten)]
+        deps: DepFlags,
+    },
+    /// Reescreve os `.az` na forma canónica. Sem argumento, todos os de `src/` e `tests/` do projecto. Um
+    /// ficheiro com erros de sintaxe fica como estava.
     Fmt {
-        ficheiro: Option<String>,
+        /// Um ficheiro `.az` ou uma pasta.
+        #[arg(value_name = "FICHEIRO|PASTA")]
+        alvo: Option<String>,
+        /// Não escreve: falha se algum ficheiro não estiver formatado.
         #[arg(long)]
         check: bool,
     },
@@ -134,6 +167,8 @@ enum Cmd {
         /// Não encontrar nenhum teste deixa de ser um erro.
         #[arg(long)]
         allow_empty: bool,
+        #[command(flatten)]
+        deps: DepFlags,
     },
     /// O processo de um ficheiro do `ayize test` (ver `testproc`).
     #[command(name = testproc::WORKER, hide = true)]
@@ -183,22 +218,48 @@ enum Cmd {
         /// arquitectura; `native` usa as instruções desta, e o binário pode não correr noutra.
         #[arg(long, value_enum, default_value = "base", requires = "native")]
         cpu: CpuArg,
+        /// Gera o executável para outro alvo, em `build/<alvo>/`: `linux-x64`, `linux-arm64`,
+        /// `macos-arm64`, `macos-x64`, `windows-x64` (ver `ayize toolchain`).
+        #[arg(long, value_name = "ALVO", conflicts_with = "all_targets")]
+        target: Option<String>,
+        /// Gera um executável para cada alvo instalado.
+        #[arg(long)]
+        all_targets: bool,
+        #[command(flatten)]
+        deps: DepFlags,
+    },
+    /// Instala, lista e remove os runtimes que o `ayize build --target` usa.
+    Toolchain {
+        #[command(subcommand)]
+        cmd: ToolchainCmd,
     },
     /// Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`).
     Install {
         /// Caminho de um projecto a instalar (default: o projecto actual).
         path: Option<String>,
+        #[command(flatten)]
+        deps: DepFlags,
     },
     /// Sobe a versão mínima de cada dependência, no `Ayize.toml`, para a compatível mais alta; mostra
     /// o que mudou e actualiza o `Ayize.lock`.
-    Update,
+    Update {
+        // aceite só para o erro dizer porquê.
+        #[arg(long, hide = true)]
+        offline: bool,
+    },
     /// Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`.
     Clean,
     /// Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do
     /// conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede.
-    Vendor,
+    Vendor {
+        #[command(flatten)]
+        deps: DepFlags,
+    },
     /// Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`.
-    Tree,
+    Tree {
+        #[command(flatten)]
+        deps: DepFlags,
+    },
     /// Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz
     /// o comando para resolver o que falta (AEP-0034).
     Doctor,
@@ -249,9 +310,18 @@ enum Cmd {
         /// [train, compare] grava o JSON neste ficheiro.
         #[arg(long)]
         out: Option<String>,
+        #[command(flatten)]
+        deps: DepFlags,
     },
-    /// Linter estático: avisos de imports/variáveis não usados, código morto, shadowing.
-    Lint { ficheiro: Option<String> },
+    /// Linter estático: avisos de imports/variáveis não usados, código morto, shadowing. Sem argumento, em
+    /// todos os `.az` de `src/` e `tests/` do projecto.
+    Lint {
+        /// Um ficheiro `.az` ou uma pasta.
+        #[arg(value_name = "FICHEIRO|PASTA")]
+        alvo: Option<String>,
+        #[command(flatten)]
+        deps: DepFlags,
+    },
     /// Gera a referência da API (stdlib + pacote actual) em markdown e HTML.
     Doc {
         /// Diretório de saída (default: `./doc`).
@@ -296,8 +366,13 @@ fn main() -> ExitCode {
     // Auto-detecção de bundle (deno-compile style): se o binário em execução tem
     // um payload anexado, corre o programa embebido em vez de fazer parse da CLI.
     // Assim `./build/<name>` (e `~/.ayize/bin/<name>`) correm standalone.
-    if let Some(payload) = pkg::payload::detect_self() {
-        return run_embedded(payload);
+    match pkg::payload::detect_self() {
+        Ok(Some(payload)) => return run_embedded(payload),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("error: this executable is damaged: {e}");
+            return ExitCode::FAILURE;
+        }
     }
     // `ayize` sem argumentos entra no REPL — como `python` ou `node`.
     // Assim o utilizador pode experimentar a linguagem sem subcomandos.
@@ -316,8 +391,11 @@ fn main() -> ExitCode {
         Cmd::New { nome, lib } => report("new", cmd_new(&nome, lib)),
         Cmd::Remove { nome } => report("remove", cmd_remove(&nome)),
         Cmd::Clean => report("clean", cmd_clean()),
-        Cmd::Add { nome, spec, path, git, tag, rev } => cmd_add(&nome, spec, path, git, tag, rev),
-        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, allow_ffi } => {
+        Cmd::Add { nome, spec, path, git, tag, rev, offline } => {
+            pkg::git::set_offline(offline);
+            cmd_add(&nome, spec, path, git, tag, rev)
+        }
+        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, allow_ffi, deps } => {
             let profile = profile.map(|out| {
                 let (format, default) = match profile_format {
                     ProfileFormat::Folded => (ayize_interp::profile::Format::Folded, "perfil.folded"),
@@ -325,15 +403,15 @@ fn main() -> ExitCode {
                 };
                 Profile { out: out.unwrap_or_else(|| default.into()), hz: profile_hz, format }
             });
-            with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref(), allow_ffi)
+            with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref(), allow_ffi, deps)
         }
-        Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
-        Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
+        Cmd::Check { alvo, deps } => with_deps(true, deps, || cmd_check(alvo.as_deref())),
+        Cmd::Fmt { alvo, check } => cmd_fmt(alvo.as_deref(), check),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
         Cmd::TestFile { dir } => testproc::worker(&dir),
-        Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty } => {
+        Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty, deps } => {
             // As dependências vêm do lock, como no `run`: um clone limpo também testa.
-            let deps = match resolve_deps() {
+            let deps = match resolve_deps(deps) {
                 Ok(d) => d,
                 Err(e) => {
                     eprintln!("ayize: {e}");
@@ -362,17 +440,28 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Cmd::Build { native, ficheiro, output, cpu } => {
-            if native {
-                cmd_build_native(ficheiro, output, cpu.into())
+        Cmd::Toolchain { cmd } => cmd_toolchain(cmd),
+        Cmd::Build { native, ficheiro, output, cpu, target, all_targets, deps } => {
+            if native && (target.is_some() || all_targets) {
+                eprintln!(
+                    "ayize build: `--native` only builds for this machine for now; without it, `--target` packs the program for any target"
+                );
+                ExitCode::FAILURE
+            } else if native {
+                with_deps(false, deps, || cmd_build_native(ficheiro, output, cpu.into()))
             } else {
-                cmd_build()
+                let what = match target {
+                    Some(t) => BuildFor::Target(t),
+                    None if all_targets => BuildFor::AllTargets,
+                    None => BuildFor::Host,
+                };
+                cmd_build(what, deps)
             }
         }
-        Cmd::Install { path } => cmd_install(path),
-        Cmd::Update => cmd_update(),
-        Cmd::Vendor => cmd_vendor(),
-        Cmd::Tree => cmd_tree(),
+        Cmd::Install { path, deps } => cmd_install(path, deps),
+        Cmd::Update { offline } => cmd_update(offline),
+        Cmd::Vendor { deps } => cmd_vendor(deps),
+        Cmd::Tree { deps } => cmd_tree(deps),
         Cmd::Doctor => doctor::cmd_doctor(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
         Cmd::Bench {
@@ -387,8 +476,12 @@ fn main() -> ExitCode {
             rounds,
             dir,
             file,
+            deps,
         } => {
-            if ficheiro.as_deref() == Some("compare") {
+            if deps.any() && matches!(ficheiro.as_deref(), Some("train" | "compare" | "claims")) {
+                eprintln!("error: --offline/--locked only apply to the benchmarks of a project");
+                ExitCode::FAILURE
+            } else if ficheiro.as_deref() == Some("compare") {
                 bench_compare::cmd_compare(bench_compare::CompareOpts {
                     dir,
                     suites: suite,
@@ -408,30 +501,18 @@ fn main() -> ExitCode {
                 );
                 ExitCode::FAILURE
             } else {
-                with_entry(ficheiro, cmd_bench)
+                with_deps(ficheiro.is_none(), deps, || with_entry(ficheiro, cmd_bench))
             }
         }
-        Cmd::Lint { ficheiro } => with_entry(ficheiro, cmd_lint),
+        Cmd::Lint { alvo, deps } => with_deps(true, deps, || cmd_lint(alvo.as_deref())),
         Cmd::Doc { out } => cmd_doc(&out),
     }
 }
 
-/// Corre um programa embebido (payload anexado ao binário): desempacota-o para uma pasta temporária e
-/// corre a entry, com as dependências no `AYIZE_MODULE_PATH`, como o `ayize run` de um projecto.
+/// Corre um programa embebido (o payload deste executável), a partir da memória: não escreve no disco.
 fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
-    let dir = match payload.unpack(&std::env::temp_dir()) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("error: could not unpack the embedded program: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    ayize_interp::modules::remove_on_exit(&dir);
-    let entry = dir.join(&payload.entry);
-    std::env::set_var(
-        pkg::MODULE_PATH_ENV,
-        pkg::module_path_lines(payload.deps.iter().map(|(name, path)| (name.as_str(), dir.join(path)))),
-    );
+    let files = payload.files.into_iter().map(|f| (f.name, f.data)).collect();
+    let entry = ayize_interp::sources::mount(files, payload.deps.into_iter().collect(), &payload.entry);
     // A lista que o projecto tinha no `ayize build`. Os caminhos relativos contam a partir da pasta do
     // executável: a do projecto pode já não existir, e a actual é de quem o corre.
     let allow = payload
@@ -443,9 +524,7 @@ fn run_embedded(payload: pkg::payload::Payload) -> ExitCode {
         .unwrap_or_default();
     let base = std::env::current_exe().ok().and_then(|p| p.parent().map(Into::into)).unwrap_or_default();
     ayize_ffi::policy::set(ayize_ffi::policy::Policy { base, allow, needs: Vec::new(), bundled: true });
-    let code = cmd_run(&entry.to_string_lossy(), false, None, None);
-    let _ = std::fs::remove_dir_all(&dir);
-    code
+    cmd_run(&entry.to_string_lossy(), false, None, None)
 }
 
 /// Os valores do `--cpu`.
@@ -487,8 +566,9 @@ fn with_project_run(
     profile: Option<&Profile>,
     trace: Option<&std::path::Path>,
     allow_ffi: Vec<String>,
+    flags: DepFlags,
 ) -> ExitCode {
-    let resolved = if ficheiro.is_none() { resolve_deps() } else { Ok(None) };
+    let resolved = if ficheiro.is_none() || flags.any() { resolve_deps(flags) } else { Ok(None) };
     let resolved = match resolved {
         Ok(r) => r,
         Err(e) => {
@@ -505,15 +585,28 @@ fn with_project_run(
 
 /// Resolve as dependências do projecto onde se está e diz ao interpretador onde estão
 /// (`AYIZE_MODULE_PATH`). `None` fora de um projecto, ou se ele não tiver dependências.
-fn resolve_deps() -> Result<Option<pkg::Resolution>, String> {
+fn resolve_deps(flags: DepFlags) -> Result<Option<pkg::Resolution>, String> {
     let Some(root) = pkg::find_project_root() else { return Ok(None) };
     let manifest = pkg::Manifest::load_project(&root.join("Ayize.toml"))?;
-    if manifest.dependencies.is_empty() {
+    if !pkg::has_deps(&root, &manifest) {
         return Ok(None);
     }
-    let res = pkg::resolve_and_lock(&root).map_err(|e| format!("dependency resolution failed: {e}"))?;
+    pkg::git::set_offline(flags.offline);
+    let res = pkg::resolve_and_lock(&root, flags.locked).map_err(|e| format!("dependency resolution failed: {e}"))?;
     std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res));
     Ok(Some(res))
+}
+
+/// Corre um comando que não precisa sempre das dependências: resolve-as antes se `needed`, ou se uma das
+/// flags pedir uma garantia sobre elas (que assim vale também com um ficheiro explícito).
+fn with_deps(needed: bool, flags: DepFlags, run: impl FnOnce() -> ExitCode) -> ExitCode {
+    if needed || flags.any() {
+        if let Err(e) = resolve_deps(flags) {
+            eprintln!("ayize: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    run()
 }
 
 /// Fixa que bibliotecas nativas o programa pode carregar (AEP-0037): as do `[ffi] allow` do projecto
@@ -757,11 +850,12 @@ _ayize() {
     fi
     case "${COMP_WORDS[1]}" in
         new)         COMPREPLY=( $(compgen -W "--lib" -- "$cur") ) ;;
-        add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev" -- "$cur") ) ;;
-        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
-        build)       COMPREPLY=( $(compgen -W "--native -o --output" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev --offline" -- "$cur") ) ;;
+        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        build)       COMPREPLY=( $(compgen -W "--native -o --output --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fmt|fix)     COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
-        check|test|bench|lint) COMPREPLY=( $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        install|vendor|tree) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") ) ;;
+        check|test|bench|lint) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         publish)     COMPREPLY=( $(compgen -W "--tag --push" -- "$cur") ) ;;
         doc)         COMPREPLY=( $(compgen -W "--out" -- "$cur") ) ;;
         serve)       COMPREPLY=( $(compgen -W "doc --port" -- "$cur") ) ;;
@@ -782,12 +876,13 @@ if (( CURRENT == 2 )); then
 fi
 case ${words[2]} in
     new)         _arguments '--lib[criar biblioteca]' ;;
-    add)         _arguments '--path[caminho local]:dir:_files -/' '--git[url git]:' '--tag[tag semver]:' '--rev[commit]:' ;;
-    run)         _arguments '--jit[backend JIT]' '*:ficheiro:_files -g "*.az"' ;;
-    build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '*:ficheiro:_files -g "*.az"' ;;
+    add)         _arguments '--path[caminho local]:dir:_files -/' '--git[url git]:' '--tag[tag semver]:' '--rev[commit]:' '--offline[sem rede]' ;;
+    run)         _arguments '--jit[backend JIT]' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
     fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
     fix)         _arguments '--check[só mostra o diff]' '*:ficheiro:_files -g "*.az"' ;;
-    check|test|bench|lint) _arguments '*:ficheiro:_files -g "*.az"' ;;
+    install|vendor|tree) _arguments '--offline[sem rede]' '--locked[lock fixo]' ;;
+    check|test|bench|lint) _arguments '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
     publish)     _arguments '--tag[tag]:' '--push[empurra]' ;;
     doc)         _arguments '--out[diretório]:dir:_files -/' ;;
     serve)       _arguments '1:alvo:(doc)' '--port[porta]:porta:' ;;
@@ -825,6 +920,8 @@ complete -c ayize -n '__fish_seen_subcommand_from add' -l path   -d 'caminho loc
 complete -c ayize -n '__fish_seen_subcommand_from add' -l git    -d 'url git'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l tag    -d 'tag semver'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l rev    -d 'commit'
+complete -c ayize -n '__fish_seen_subcommand_from add run test check lint build install vendor tree bench' -l offline -d 'sem rede'
+complete -c ayize -n '__fish_seen_subcommand_from run test check lint build install vendor tree bench' -l locked -d 'não muda o Ayize.lock'
 complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -l native -d 'binário nativo AOT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -s o -l output -d 'output' -r
@@ -1151,7 +1248,7 @@ fn jit_failed_msg(path: &str, code: i64) -> String {
 }
 
 fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std::path::Path>) -> ExitCode {
-    let src = match std::fs::read_to_string(path) {
+    let src = match ayize_interp::sources::read(std::path::Path::new(path)) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error reading '{path}': {e}");
@@ -1159,7 +1256,7 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
         }
     };
     // Análise estática primeiro: recusa correr se houver ERROS (avisos não bloqueiam).
-    match analyse_file(path.as_ref(), &src) {
+    match analyse_program(path.as_ref(), &src) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -1239,42 +1336,111 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
     }
 }
 
-fn cmd_check(path: &str) -> ExitCode {
+/// Os ficheiros do `check`, do `lint` e do `fmt`: os do projecto, os de uma pasta, ou um só. Não haver
+/// nenhum é um erro: um caminho enganado não pode passar por «sem problemas».
+fn source_files(target: Option<&str>, cmd: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    use std::path::{Path, PathBuf};
+    let files = match target {
+        Some(t) if Path::new(t).is_dir() => {
+            let mut files = Vec::new();
+            collect_az(Path::new(t), &mut files)?;
+            files
+        }
+        Some(t) => vec![PathBuf::from(t)],
+        None => {
+            let root = pkg::find_project_root().ok_or_else(|| {
+                format!(
+                    "no file given and no Ayize.toml here or above\n  \
+                     → pass a file or a folder (e.g. `ayize {cmd} src/`) or run inside a project"
+                )
+            })?;
+            std::env::set_current_dir(&root).map_err(|e| format!("could not enter `{}`: {e}", root.display()))?;
+            project_sources(Path::new(""))?
+        }
+    };
+    if files.is_empty() {
+        return Err(format!("no .az files in {}", target.unwrap_or("this project")));
+    }
+    Ok(files)
+}
+
+/// O que um comando encontrou num ficheiro.
+#[derive(Default)]
+struct Found {
+    errors: usize,
+    warnings: usize,
+}
+
+/// Corre `each` em todos os ficheiros: um com erros não pára os outros. Com mais do que um, acaba com
+/// `summary(ficheiros, erros, avisos)`. Sai com 1 se algum tiver erros.
+fn for_each_source(
+    target: Option<&str>,
+    cmd: &str,
+    each: impl Fn(&str, bool) -> Found,
+    summary: impl Fn(usize, &Found),
+) -> ExitCode {
+    let files = match source_files(target, cmd) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let many = files.len() > 1;
+    let mut total = Found::default();
+    for f in &files {
+        let found = each(&f.to_string_lossy(), many);
+        total.errors += found.errors;
+        total.warnings += found.warnings;
+    }
+    if many {
+        summary(files.len(), &total);
+    }
+    if total.errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// Lê e analisa um ficheiro, com os `import`. O que impede a análise (leitura, sintaxe) sai já no stderr.
+fn analyse_source(path: &str) -> Option<(String, Vec<Diagnostic>)> {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error reading '{path}': {e}");
-            return ExitCode::FAILURE;
+            return None;
         }
     };
-    // Usa o mesmo formato Python-style que cmd_run — File/line/caret/[Exxxx] error/hint.
-    match analyse_file(path.as_ref(), &src) {
-        Ok(diags) if diags.is_empty() => {
-            eprintln!("✓ {path}: no problems");
-            ExitCode::SUCCESS
-        }
-        Ok(diags) => {
-            let mut n_errors = 0;
-            for (i, d) in diags.iter().enumerate() {
-                if i < MAX_SHOWN_DIAGS {
-                    eprintln!("{}", fmt_diag_python(path, &src, d));
-                }
-                if d.is_error() { n_errors += 1; }
-            }
-            note_hidden_diags(diags.len());
-            if n_errors > 0 {
-                eprintln!("\n{path}: {n_errors} error(s) — static analysis failed.");
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            }
-        }
+    match ayize_driver::analyse_file(path, &src) {
+        Ok(diags) => Some((src, diags)),
         Err(e) => {
-            // Erro de parse: o contexto de fonte já vem formatado em fmt_driver_error.
             eprintln!("{}", fmt_driver_error(path, e));
-            ExitCode::FAILURE
+            None
         }
     }
+}
+
+/// `ayize check [ficheiro|pasta]`
+fn cmd_check(target: Option<&str>) -> ExitCode {
+    for_each_source(target, "check", check_file, |files, t| {
+        if t.errors + t.warnings == 0 {
+            eprintln!("✓ {files} files: no problems");
+        } else {
+            eprintln!("\n{files} files: {} error(s), {} warning(s)", t.errors, t.warnings);
+        }
+    })
+}
+
+fn check_file(path: &str, many: bool) -> Found {
+    let Some((src, diags)) = analyse_source(path) else { return Found { errors: 1, warnings: 0 } };
+    for d in diags.iter().take(MAX_SHOWN_DIAGS) {
+        eprintln!("{}", fmt_diag_python(path, &src, d));
+    }
+    note_hidden_diags(diags.len());
+    let errors = diags.iter().filter(|d| d.is_error()).count();
+    if diags.is_empty() && !many {
+        eprintln!("✓ {path}: no problems");
+    } else if errors > 0 {
+        eprintln!("\n{path}: {errors} error(s) — static analysis failed.");
+    }
+    Found { errors, warnings: diags.len() - errors }
 }
 
 // ── Formatação de erros ao estilo Python ──────────────────────────────────────
@@ -1475,36 +1641,55 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
     }
 }
 
-fn cmd_fmt(path: &str, check: bool) -> ExitCode {
+/// `ayize fmt [ficheiro|pasta] [--check]`. Com vários ficheiros, só nomeia os que mudou.
+fn cmd_fmt(target: Option<&str>, check: bool) -> ExitCode {
+    for_each_source(target, "fmt", |path, many| fmt_file(path, check, many), |files, t| {
+        if t.errors > 0 {
+            // Os que falharam ficam como estavam, com ou sem `--check`.
+            eprintln!("\n{files} files: {} failed", t.errors);
+        } else {
+            println!("✓ {files} files formatted");
+        }
+    })
+}
+
+fn fmt_file(path: &str, check: bool, many: bool) -> Found {
+    let failed = Found { errors: 1, warnings: 0 };
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error reading '{path}': {e}");
-            return ExitCode::FAILURE;
+            return failed;
         }
     };
-    match fmt::format_program(&src) {
-        Ok(formatado) if check => {
-            if formatado == src {
-                ExitCode::SUCCESS
-            } else {
-                eprintln!("{path}: not formatted (run `ayize fmt {path}`)");
-                ExitCode::FAILURE
-            }
-        }
-        Ok(formatado) => {
-            if let Err(e) = std::fs::write(path, formatado) {
-                eprintln!("error writing '{path}': {e}");
-                return ExitCode::FAILURE;
-            }
-            println!("formatted: {path}");
-            ExitCode::SUCCESS
-        }
+    let formatted = match fmt::format_program(&src) {
+        Ok(f) => f,
         Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
+            // Um erro de sintaxe sai como no `check`, com o ficheiro e a linha.
+            match analyse(&src) {
+                Err(syntax) => eprintln!("{}", fmt_driver_error(path, syntax)),
+                Ok(_) => eprintln!("{path}: {e}"),
+            }
+            return failed;
+        }
+    };
+    if check {
+        if formatted != src {
+            eprintln!("{path}: not formatted (run `ayize fmt {path}`)");
+            return failed;
+        }
+        return Found::default();
+    }
+    if formatted != src {
+        if let Err(e) = std::fs::write(path, &formatted) {
+            eprintln!("error writing '{path}': {e}");
+            return failed;
         }
     }
+    if formatted != src || !many {
+        println!("formatted: {path}");
+    }
+    Found::default()
 }
 
 /// `ayize fix <ficheiro> [--check]` — migra `type` de registo (W0021) para
@@ -1861,14 +2046,15 @@ fn collect_dir(
 
 /// Reúne o payload de um projecto: os ficheiros do programa e os de cada dependência (git/path, também
 /// as transitivas, resolvidas pelo lock+cache), cada pacote na sua pasta, e o manifesto.
-fn collect_payload(root: &std::path::Path) -> Result<(String, pkg::payload::Payload), String> {
+fn collect_payload(root: &std::path::Path, flags: DepFlags) -> Result<(String, pkg::payload::Payload), String> {
     let manifest_path = root.join("Ayize.toml");
     let manifest = pkg::Manifest::load_project(&manifest_path)?;
     let mut files = Vec::new();
     let entry = collect_dir(&root.join(manifest.entry_file()), "app", &mut files)?;
     let mut deps = Vec::new();
-    if !manifest.dependencies.is_empty() {
-        let res = pkg::resolve_and_lock(root)?;
+    if pkg::has_deps(root, &manifest) {
+        pkg::git::set_offline(flags.offline);
+        let res = pkg::resolve_and_lock(root, flags.locked)?;
         for (i, (name, path)) in res.module_paths().into_iter().enumerate() {
             let path = collect_dir(&path, &format!("deps/{i}"), &mut files).map_err(|e| format!("module `{name}`: {e}"))?;
             deps.push((name, path));
@@ -1892,40 +2078,150 @@ fn check_features(triple: &str, payload: &pkg::payload::Payload) -> Result<(), S
         .map_err(|e| format!("{e}\n  Ayize.toml allows native libraries: {}", allow.join(", ")))
 }
 
-/// `ayize build` — produz `./build/<name>` (executável self-contained).
-fn cmd_build() -> ExitCode {
-    let root = match pkg::find_project_root() {
-        Some(r) => r,
-        None => {
-            eprintln!("ayize build: not inside a project (no Ayize.toml)");
-            return ExitCode::FAILURE;
-        }
-    };
-    let (name, payload) = match collect_payload(&root) {
-        Ok(x) => x,
+/// Que runtimes o `ayize build` usa.
+enum BuildFor {
+    /// Este `ayize`, para esta máquina.
+    Host,
+    Target(String),
+    AllTargets,
+}
+
+/// Gera um executável: o `runtime` com o programa dentro.
+fn write_bundle(
+    runtime: Vec<u8>,
+    triple: &str,
+    name: &str,
+    payload: &pkg::payload::Payload,
+    dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let bytes = pkg::payload::bundle(runtime, payload, name)?;
+    let out = dir.join(format!("{name}{}", ayize_target::exe_suffix(triple)));
+    pkg::payload::write_executable(&bytes, &out)?;
+    Ok(out)
+}
+
+/// O próprio `ayize`, como runtime para esta máquina.
+fn host_runtime() -> Result<Vec<u8>, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate the ayize runtime: {e}"))?;
+    std::fs::read(&exe).map_err(|e| format!("could not read runtime `{}`: {e}", exe.display()))
+}
+
+/// `ayize build` — produz `./build/<name>`, ou `./build/<alvo>/<name>` com `--target` e `--all-targets`.
+fn cmd_build(target: BuildFor, deps: DepFlags) -> ExitCode {
+    match build(target, deps) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ayize build: {e}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn build(what: BuildFor, deps: DepFlags) -> Result<(), String> {
+    // O nome do alvo primeiro: um erro de escrita não deve esperar pela resolução das dependências.
+    let targets: Vec<&ayize_target::Target> = match &what {
+        BuildFor::Host => Vec::new(),
+        BuildFor::Target(t) => vec![ayize_target::parse(t)?],
+        BuildFor::AllTargets => {
+            let v: Vec<_> = ayize_target::build_targets().filter(|t| pkg::toolchain::installed(t).is_some()).collect();
+            if v.is_empty() {
+                return Err("no targets are installed\n  fix: ayize toolchain add <target>".into());
+            }
+            v
         }
     };
-    if let Err(e) = check_features(ayize_target::host_triple(), &payload) {
-        eprintln!("ayize build: {e}");
-        return ExitCode::FAILURE;
+    let root = pkg::find_project_root().ok_or("not inside a project (no Ayize.toml)")?;
+    let (name, payload) = collect_payload(&root, deps)?;
+    let dir = root.join("build");
+    if let BuildFor::Host = what {
+        let triple = ayize_target::host_triple();
+        check_features(triple, &payload)?;
+        let out = write_bundle(host_runtime()?, triple, &name, &payload, &dir)?;
+        println!("built {name} → {}", out.display());
+        return Ok(());
     }
-    let runtime = match std::env::current_exe() {
-        Ok(p) => p,
+    // Um alvo que falha não impede os outros; no fim diz-se quais falharam.
+    let mut failed = Vec::new();
+    for t in targets {
+        let built = check_features(t.triple, &payload)
+            .and_then(|()| pkg::toolchain::runtime(t))
+            .and_then(|rt| write_bundle(rt, t.triple, &name, &payload, &dir.join(t.name())));
+        match built {
+            Ok(out) => println!("built {name} for {} → {}", t.name(), out.display()),
+            Err(e) => failed.push((t.name(), e)),
+        }
+    }
+    match failed.as_slice() {
+        [] => Ok(()),
+        [(_, e)] if matches!(what, BuildFor::Target(_)) => Err(e.clone()),
+        many => {
+            for (t, e) in many {
+                eprintln!("{t}: {e}");
+            }
+            Err(format!("failed for: {}", many.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", ")))
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ToolchainCmd {
+    /// Instala o runtime de um alvo, da release desta versão ou de um ficheiro.
+    Add {
+        /// O alvo: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, ou o triple.
+        #[arg(required_unless_present = "file")]
+        target: Option<String>,
+        /// Um pacote `.aytc` já descarregado (não usa a rede; a verificação é a mesma).
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
+    /// Mostra os alvos, e a versão dos que estão instalados.
+    List,
+    /// Remove o runtime de um alvo.
+    Remove { target: String },
+}
+
+fn cmd_toolchain(cmd: ToolchainCmd) -> ExitCode {
+    let run = || -> Result<(), String> {
+        match cmd {
+            ToolchainCmd::Add { target, file } => {
+                let target = target.map(|t| ayize_target::parse(&t)).transpose()?;
+                let t = match (file, target) {
+                    (Some(f), t) => pkg::toolchain::add_file(&f, t)?,
+                    (None, Some(t)) => {
+                        pkg::toolchain::add_download(t)?;
+                        t
+                    }
+                    (None, None) => return Err("name a target".into()),
+                };
+                println!("installed {} (ayize {})", t.name(), env!("CARGO_PKG_VERSION"));
+            }
+            ToolchainCmd::List => {
+                for t in ayize_target::build_targets() {
+                    let state = match pkg::toolchain::installed(t) {
+                        None => "not installed".to_string(),
+                        Some(Ok(v)) => format!("installed, ayize {v}"),
+                        Some(Err(e)) => format!("unusable: {e}"),
+                    };
+                    println!("{:<12} {:<28} {state}", t.name(), t.triple);
+                }
+            }
+            ToolchainCmd::Remove { target } => {
+                let t = ayize_target::parse(&target)?;
+                if !pkg::toolchain::remove(t)? {
+                    return Err(format!("{} is not installed", t.name()));
+                }
+                println!("removed {}", t.name());
+            }
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ayize build: cannot locate the ayize runtime: {e}");
-            return ExitCode::FAILURE;
+            eprintln!("ayize toolchain: {e}");
+            ExitCode::FAILURE
         }
-    };
-    let out = root.join("build").join(&name);
-    if let Err(e) = pkg::payload::write_bundle(&runtime, &payload, &out) {
-        eprintln!("ayize build: {e}");
-        return ExitCode::FAILURE;
     }
-    println!("built {} → {}", name, out.display());
-    ExitCode::SUCCESS
 }
 
 /// Compila `src` para um binário nativo em `out`. Sem a feature `jit`, recusa de forma
@@ -1963,7 +2259,7 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>, cpu: ayize
         }
     };
     // análise estática primeiro: recusa compilar se houver ERROS (avisos não bloqueiam).
-    match analyse_file(&path, &src) {
+    match analyse_program(&path, &src) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -2015,7 +2311,7 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>, cpu: ayize
 }
 
 /// `ayize install [path]` — constrói e instala em `~/.ayize/bin/<name>`.
-fn cmd_install(path: Option<String>) -> ExitCode {
+fn cmd_install(path: Option<String>, flags: DepFlags) -> ExitCode {
     let root = match path {
         Some(p) => match std::path::PathBuf::from(&p).canonicalize() {
             Ok(r) => r,
@@ -2032,17 +2328,10 @@ fn cmd_install(path: Option<String>) -> ExitCode {
             }
         },
     };
-    let (name, payload) = match collect_payload(&root) {
+    let (name, payload) = match collect_payload(&root, flags) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("ayize install: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let runtime = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("ayize install: cannot locate the ayize runtime: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -2053,17 +2342,28 @@ fn cmd_install(path: Option<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let out = bin_dir.join(&name);
-    if let Err(e) = pkg::payload::write_bundle(&runtime, &payload, &out) {
-        eprintln!("ayize install: {e}");
-        return ExitCode::FAILURE;
+    let triple = ayize_target::host_triple();
+    let installed = check_features(triple, &payload)
+        .and_then(|()| host_runtime())
+        .and_then(|rt| write_bundle(rt, triple, &name, &payload, &bin_dir));
+    match installed {
+        Ok(out) => {
+            println!("installed {} → {}", name, out.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ayize install: {e}");
+            ExitCode::FAILURE
+        }
     }
-    println!("installed {} → {}", name, out.display());
-    ExitCode::SUCCESS
 }
 
 /// `ayize update` — sobe os mínimos do `Ayize.toml` (ver `pkg::upgrades`) e resolve de novo.
-fn cmd_update() -> ExitCode {
+fn cmd_update(offline: bool) -> ExitCode {
+    if offline {
+        eprintln!("ayize update: it looks for new versions, and --offline does not use the network\n  hint: run it with network access; the other commands accept --offline");
+        return ExitCode::FAILURE;
+    }
     let root = match pkg::find_project_root() {
         Some(r) => r,
         None => {
@@ -2104,12 +2404,13 @@ fn cmd_update() -> ExitCode {
 }
 
 /// `ayize vendor` — copia as deps git para `vendor/` (ver `pkg::vendor`).
-fn cmd_vendor() -> ExitCode {
+fn cmd_vendor(flags: DepFlags) -> ExitCode {
     let Some(root) = pkg::find_project_root() else {
         eprintln!("ayize vendor: not inside a project (no Ayize.toml)");
         return ExitCode::FAILURE;
     };
-    match pkg::vendor(&root) {
+    pkg::git::set_offline(flags.offline);
+    match pkg::vendor(&root, flags.locked) {
         Ok((n, skipped)) => {
             println!("vendored {n} git dependency(ies) into vendor/ (content hashes verified)");
             if !skipped.is_empty() {
@@ -2125,7 +2426,7 @@ fn cmd_vendor() -> ExitCode {
 }
 
 /// `ayize tree` — imprime o grafo de dependências (indentado).
-fn cmd_tree() -> ExitCode {
+fn cmd_tree(flags: DepFlags) -> ExitCode {
     let root = match pkg::find_project_root() {
         Some(r) => r,
         None => {
@@ -2133,7 +2434,8 @@ fn cmd_tree() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let res = match pkg::resolve_and_lock(&root) {
+    pkg::git::set_offline(flags.offline);
+    let res = match pkg::resolve_and_lock(&root, flags.locked) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("ayize tree: {e}");
@@ -2213,7 +2515,7 @@ fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str
     if errors > 0 {
         return Err(format!("package has {errors} error(s); fix them first"));
     }
-    let deps = resolve_deps()?;
+    let deps = resolve_deps(DepFlags::default())?;
     set_ffi_policy(Vec::new(), deps.as_ref())?;
     if !run_test_files(&files, "this package", TestOptions { procs: None, allow_empty: true }) {
         return Err("tests failing; fix them first".to_string());
@@ -2376,44 +2678,39 @@ fn cmd_bench_train(
     ExitCode::SUCCESS
 }
 
-/// `ayize lint <ficheiro>` — análise estática + avisos extra (imports não usados).
-fn cmd_lint(path: &str) -> ExitCode {
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error reading '{path}': {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let diags = match analyse_file(path.as_ref(), &src) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("{}", fmt_driver_error(path, e));
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut warnings = 0;
-    let mut errors = 0;
-    // diagnósticos da sema (W0001 var não usada, W0002 código morto, erros).
-    for (i, d) in diags.iter().enumerate() {
-        let show = i < MAX_SHOWN_DIAGS;
-        if d.severity == Severity::Error {
-            errors += 1;
-            if show { println!("[{}] error: {}", d.code, d.msg); }
+/// `ayize lint [ficheiro|pasta]` — a mesma análise do `check`, com um diagnóstico por linha.
+fn cmd_lint(target: Option<&str>) -> ExitCode {
+    for_each_source(target, "lint", lint_file, |files, t| {
+        if t.errors + t.warnings == 0 {
+            println!("✓ {files} files: no lint findings");
         } else {
-            warnings += 1;
-            if show { println!("[{}] warning: {}", d.code, d.msg); }
+            println!("\n{files} files: {} error(s), {} warning(s)", t.errors, t.warnings);
         }
+    })
+}
+
+fn lint_file(path: &str, many: bool) -> Found {
+    let Some((src, diags)) = analyse_source(path) else { return Found { errors: 1, warnings: 0 } };
+    for d in diags.iter().take(MAX_SHOWN_DIAGS) {
+        // Sem posição real, não se inventa uma linha.
+        let line = match (d.span_start, d.span_end) {
+            (Some(start), Some(end)) if end > start => format!(":{}", ayize_lexer::line_col(&src, start).0),
+            _ => String::new(),
+        };
+        let kind = if d.is_error() { "error" } else { "warning" };
+        println!("{path}{line}: [{}] {kind}: {}", d.code, d.msg);
     }
     note_hidden_diags(diags.len());
-    // Nota: imports não usados são agora reportados via `analyse` como erros E0432
-    // (estilo Go), e já aparecem no laço acima — não há W0003 duplicado.
-    if warnings == 0 && errors == 0 {
-        println!("✓ {path}: no lint findings");
-    } else {
-        println!("\n{path}: {errors} error(s), {warnings} warning(s)");
+    let errors = diags.iter().filter(|d| d.is_error()).count();
+    let warnings = diags.len() - errors;
+    if !many {
+        if diags.is_empty() {
+            println!("✓ {path}: no lint findings");
+        } else {
+            println!("\n{path}: {errors} error(s), {warnings} warning(s)");
+        }
     }
-    if errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    Found { errors, warnings }
 }
 
 /// `ayize doc [--out dir]` — gera a referência da API (stdlib + pacote actual) em

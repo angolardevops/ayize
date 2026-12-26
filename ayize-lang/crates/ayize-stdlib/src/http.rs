@@ -235,10 +235,7 @@ fn client_config() -> Result<Arc<rustls::ClientConfig>, String> {
 
 /// Estabelece o túnel TLS sobre um TCP já ligado, validando o certificado do
 /// servidor contra o trust store do SO (rustls — a única dep de terceiros).
-fn tls_wrap(
-    tcp: std::net::TcpStream,
-    host: &str,
-) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
+fn tls_wrap(tcp: SharedTcp, host: &str) -> Result<rustls::StreamOwned<rustls::ClientConnection, SharedTcp>, String> {
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("invalid TLS server name: {host}"))?;
     let conn = rustls::ClientConnection::new(client_config()?, server_name).map_err(|e| format!("TLS setup failed: {e}"))?;
@@ -259,12 +256,36 @@ fn request(
     Ok((status, b))
 }
 
-/// Uma ligação do cliente: o stream (em claro ou TLS) e um clone do socket TCP por baixo,
-/// para mexer nos timeouts (que são do socket, e valem para os dois). `peer` é o IP onde
+/// O socket TCP de uma ligação, partilhado entre o stream que lê e quem lhe mexe nos timeouts.
+/// É o MESMO socket, e não um `try_clone`: em Windows o timeout de leitura fica no descritor
+/// onde se pôs, e mudá-lo num clone não chegava ao stream — o prazo do `ctx` era ignorado.
+#[derive(Clone)]
+struct SharedTcp(Arc<std::net::TcpStream>);
+
+impl Read for SharedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for SharedTcp {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+    fn write_vectored(&mut self, bufs: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
+        (&*self.0).write_vectored(bufs)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
+/// Uma ligação do cliente: o stream (em claro ou TLS) e o socket TCP por baixo, para mexer
+/// nos timeouts (que são do socket, e valem para os dois). `peer` é o IP onde
 /// ligou: o pool volta a passá-lo pela regra do SSRF antes de cada reutilização.
 struct Conn {
     stream: Box<dyn ReadWrite + Send>,
-    tcp: std::net::TcpStream,
+    tcp: Arc<std::net::TcpStream>,
     peer: Option<std::net::IpAddr>,
 }
 
@@ -293,10 +314,11 @@ fn dial(tls: bool, host: &str, port: u16, limits: &crate::netsec::Limits) -> Res
     // `Finished` e o pedido), e com Nagle a segunda esperava pelo ACK da primeira — medido:
     // ≈ 110 ms a mais por ligação HTTPS nova (como no Go, um cliente HTTP liga-o sempre).
     let _ = tcp.set_nodelay(true);
-    let probe = tcp.try_clone().map_err(|e| e.to_string())?;
     let peer = tcp.peer_addr().ok().map(|a| a.ip());
-    let stream: Box<dyn ReadWrite + Send> = if tls { Box::new(tls_wrap(tcp, host)?) } else { Box::new(tcp) };
-    Ok(Conn { stream, tcp: probe, peer })
+    let tcp = Arc::new(tcp);
+    let shared = SharedTcp(tcp.clone());
+    let stream: Box<dyn ReadWrite + Send> = if tls { Box::new(tls_wrap(shared, host)?) } else { Box::new(shared) };
+    Ok(Conn { stream, tcp, peer })
 }
 
 // ── pool de ligações keep-alive ──────────────────────────────────────────────

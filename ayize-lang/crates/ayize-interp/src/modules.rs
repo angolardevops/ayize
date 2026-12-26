@@ -3285,13 +3285,6 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
-static ON_EXIT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-/// Um `os.exit` apaga também `dir`: a pasta onde um executável do `ayize build` se desempacotou.
-pub fn remove_on_exit(dir: &std::path::Path) {
-    let _ = ON_EXIT.set(dir.to_path_buf());
-}
-
 /// Escreve o perfil e o traço, se estiverem ligados, e diz onde ficaram. `false` se uma escrita falhou.
 pub fn report_measurements() -> bool {
     let mut ok = true;
@@ -3329,9 +3322,6 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
     crate::testrun::exiting(code);
     // Quem escreve o perfil e o traço é o CLI, depois da `main`; daqui o processo não volta lá.
     report_measurements();
-    if let Some(dir) = ON_EXIT.get() {
-        let _ = std::fs::remove_dir_all(dir);
-    }
     std::process::exit(code);
 }
 
@@ -5710,22 +5700,52 @@ pub(super) fn sql_sqlite_query(args: &[Value]) -> Result<Value, String> {
     let sql = arg_str(args, 1, "sqlite_query")?;
     let params = sqlite_free_params_arg(args, 2)?;
     Ok(match ayize_stdlib::sqlite_write::query_params(&path, &sql, &params) {
-        Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+        Ok((cols, rows)) => result_v(sqlite_rows_to_maps(&cols, &rows)),
         Err(e) => err(e),
     })
 }
 
+/// `Result` do Rust → `Result` da Ayize (`Ok(valor)` / `Err(mensagem)`).
+fn result_v(r: Result<Value, String>) -> Value {
+    match r {
+        Ok(v) => ok(v),
+        Err(e) => err(e),
+    }
+}
+
+/// Um mapa guarda um só valor por chave: com duas colunas do mesmo nome, uma perdia-se sem
+/// aviso. A verificação olha só para os nomes, por isso a mesma query falha sempre, mesmo
+/// quando não devolve linhas. Compara com maiúsculas e minúsculas distintas, como as chaves
+/// do mapa: `id` e `ID` cabem as duas.
+fn check_unique_columns(columns: &[String]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::with_capacity(columns.len());
+    match columns.iter().find(|c| !seen.insert(c.as_str())) {
+        None => Ok(()),
+        Some(c) => Err(format!(
+            "{}: the query returns more than one column named `{c}`, and a map keeps only one; \
+             name each one with `AS`, or read the columns by position with `rows`",
+            Code::E0534.as_str()
+        )),
+    }
+}
+
+/// Linhas → `list[map]`, com `cell` a converter cada célula. Partilhado pelos três clientes
+/// SQL; colunas repetidas são `Err` (ver `check_unique_columns`).
+fn rows_to_maps<C>(columns: &[String], rows: &[Vec<C>], cell: fn(&C) -> Value) -> Result<Value, String> {
+    check_unique_columns(columns)?;
+    Ok(list_v(
+        rows.iter()
+            .map(|r| map_v(columns.iter().zip(r).map(|(c, v)| (c.clone(), cell(v))).collect()))
+            .collect(),
+    ))
+}
+
 /// Constrói uma `list[map]` a partir de colunas + linhas (partilhado por query/read_table).
-pub(super) fn sqlite_rows_to_maps(cols: &[String], rows: &[Vec<ayize_stdlib::sqlite::Cell>]) -> Value {
-    let out: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let pairs: Vec<(String, Value)> =
-                cols.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sqlite_cell_to_value(v))).collect();
-            Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
-        })
-        .collect();
-    list_v(out)
+pub(super) fn sqlite_rows_to_maps(
+    cols: &[String],
+    rows: &[Vec<ayize_stdlib::sqlite::Cell>],
+) -> Result<Value, String> {
+    rows_to_maps(cols, rows, sqlite_cell_to_value)
 }
 
 pub(super) fn sqlite_cell_to_value(c: &ayize_stdlib::sqlite::Cell) -> Value {
@@ -5836,7 +5856,7 @@ pub(super) fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &
         "read_table" => {
             let t = arg_str(args, 0, "read_table")?;
             Ok(match with_fresh_sqlite(db, |d| Ok((d.columns(&t)?, d.rows(&t)?))) {
-                Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+                Ok((cols, rows)) => result_v(sqlite_rows_to_maps(&cols, &rows)),
                 Err(e) => err(e),
             })
         }
@@ -5850,7 +5870,7 @@ pub(super) fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &
                 Err(e) => return Ok(e),
             };
             Ok(match ayize_stdlib::sqlite_write::query_params(&path, &sql, &params) {
-                Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+                Ok((cols, rows)) => result_v(sqlite_rows_to_maps(&cols, &rows)),
                 Err(e) => err(e),
             })
         }
@@ -6036,16 +6056,11 @@ pub(super) fn sql_cell_to_value(c: &ayize_stdlib::sql_wire::Cell) -> Value {
 
 /// Linhas → lista de mapas `{coluna: valor}` (ergonómico, como `sqlite.query`).
 /// Partilhado por todos os clientes SQL (Postgres/MySQL).
-pub(super) fn sql_result_maps(columns: &[String], rows: &[Vec<ayize_stdlib::sql_wire::Cell>]) -> Value {
-    let out: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let pairs: Vec<(String, Value)> =
-                columns.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sql_cell_to_value(v))).collect();
-            map_v(pairs)
-        })
-        .collect();
-    list_v(out)
+pub(super) fn sql_result_maps(
+    columns: &[String],
+    rows: &[Vec<ayize_stdlib::sql_wire::Cell>],
+) -> Result<Value, String> {
+    rows_to_maps(columns, rows, sql_cell_to_value)
 }
 
 /// Linhas → lista de listas posicionais. Partilhado por todos os clientes SQL.
@@ -6394,22 +6409,47 @@ pub(super) fn pg_pipeline_arg(args: &[Value]) -> Result<Vec<PipelineStatement>, 
 /// é um mapa: `{ok: bool, command_tag, affected, rows}` — `rows` é a lista de mapas
 /// `{coluna: valor}` (como `.query`). Um statement falhado tem `ok=false` e a mensagem
 /// no `command_tag`; um saltado tem `ok=false` e `command_tag` a começar por "SKIPPED".
+/// Um statement com colunas repetidas também tem `ok=false` e `rows` vazio, mas o servidor
+/// executou-o: a mensagem di-lo, e `affected` e os outros resultados mantêm-se.
 pub(super) fn pipeline_results_to_value(results: &[ayize_stdlib::postgres::QueryResult]) -> Value {
     list_v(
         results
             .iter()
             .map(|r| {
-                let ok_flag = !(r.command_tag.starts_with("ERROR")
+                let ran = !(r.command_tag.starts_with("ERROR")
                     || r.command_tag.starts_with("SKIPPED"));
+                let (ok_flag, tag, rows) = match sql_result_maps(&r.columns, &r.rows) {
+                    Ok(rows) => (ran, r.command_tag.clone(), rows),
+                    Err(e) => (
+                        false,
+                        format!("ERROR: {e} (the server did run this statement: {})", r.command_tag),
+                        list_v(Vec::new()),
+                    ),
+                };
                 map_v(vec![
                     ("ok".to_string(), Value::Bool(ok_flag)),
-                    ("command_tag".to_string(), Value::Str(Rc::new(r.command_tag.clone()))),
+                    ("command_tag".to_string(), Value::Str(Rc::new(tag))),
                     ("affected".to_string(), Value::Int(r.affected)),
-                    ("rows".to_string(), sql_result_maps(&r.columns, &r.rows)),
+                    ("rows".to_string(), rows),
                 ])
             })
             .collect(),
     )
+}
+
+/// Num SQL com vários statements (`SELECT …; SELECT …`), só um pode devolver linhas: juntas,
+/// ficavam todas com os nomes de coluna do último. `SET …; SELECT …` tem um só resultado e
+/// passa; `exec` não lê linhas e aceita qualquer script.
+pub(super) fn check_single_result(res: &ayize_stdlib::postgres::QueryResult) -> Result<(), String> {
+    if res.result_sets <= 1 {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: {} statements in this SQL return a result, and only one can be read; send each in its own \
+         call, or use `pipeline` (the server did run all the statements)",
+        Code::E0534.as_str(),
+        res.result_sets
+    ))
 }
 
 pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -6431,7 +6471,7 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
             let sql = arg_str(args, 0, "query")?;
             pg_params_arg(args)?; // valida os params cedo (erro claro)
             Ok(match run(&sql) {
-                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
+                Ok(res) => result_v(check_single_result(&res).and_then(|()| sql_result_maps(&res.columns, &res.rows))),
                 Err(e) => io_err(e),
             })
         }
@@ -6440,7 +6480,7 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
             let sql = arg_str(args, 0, "rows")?;
             pg_params_arg(args)?;
             Ok(match run(&sql) {
-                Ok(res) => ok(sql_result_rows(&res.rows)),
+                Ok(res) => result_v(check_single_result(&res).map(|()| sql_result_rows(&res.rows))),
                 Err(e) => io_err(e),
             })
         }
@@ -6757,7 +6797,7 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
         "query" => {
             let sql = arg_str(args, 0, "query")?;
             Ok(match run(&sql) {
-                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
+                Ok(res) => result_v(sql_result_maps(&res.columns, &res.rows)),
                 Err(e) => io_err(e),
             })
         }
@@ -6777,11 +6817,12 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
                 Err(e) => io_err(e),
             })
         }
-        // .insert(sql [, params]) → último AUTO_INCREMENT (após INSERT).
+        // .insert(sql [, params]) → último AUTO_INCREMENT (após INSERT); string se não couber
+        // num `int`, como na leitura da coluna.
         "insert" => {
             let sql = arg_str(args, 0, "insert")?;
             Ok(match run(&sql) {
-                Ok(res) => ok(Value::Int(res.last_insert_id)),
+                Ok(res) => ok(sql_cell_to_value(&res.last_insert_id)),
                 Err(e) => io_err(e),
             })
         }
@@ -6801,7 +6842,7 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
             }
             let batch = batch.min(u32::MAX as usize) as u32;
             Ok(match crate::conc::blocking(|| c.query_cursor(&sql, &p, batch)) {
-                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
+                Ok(res) => result_v(sql_result_maps(&res.columns, &res.rows)),
                 Err(e) => io_err(e),
             })
         }
@@ -9162,5 +9203,140 @@ mod http_client_tests {
         let v = crate::conc::run_program(src, None).unwrap();
         let s = crate::value::display(&v);
         assert!(s.starts_with("Err(") && s.contains("opts.allow_hosts"), "{s}");
+    }
+}
+
+/// Colunas com o mesmo nome num resultado SQL: `Err`, nunca um mapa com uma coluna a menos.
+/// O SQLite, que não precisa de servidor, está em `conformance/85-sql-colunas-repetidas.az`.
+#[cfg(all(test, feature = "sql"))]
+mod sql_duplicate_columns_tests {
+    use super::*;
+    use crate::value::display;
+    use ayize_stdlib::{postgres::QueryResult, sql_wire::Cell};
+
+    fn nomes(cols: &[&str]) -> Vec<String> {
+        cols.iter().map(|c| c.to_string()).collect()
+    }
+
+    #[test]
+    fn colunas_repetidas_sao_err_que_sugere_as() {
+        let linha = vec![vec![Cell::Int(1), Cell::Int(2)]];
+        let e = sql_result_maps(&nomes(&["id", "id"]), &linha).unwrap_err();
+        for parte in ["E0534", "`id`", "`AS`", "`rows`"] {
+            assert!(e.contains(parte), "falta {parte}; veio: {e}");
+        }
+        // depende da query e não dos dados: sem linhas também falha.
+        assert!(sql_result_maps(&nomes(&["id", "id"]), &[]).is_err());
+        // nomes que só diferem em maiúsculas são chaves diferentes: nada se perde.
+        assert_eq!(display(&sql_result_maps(&nomes(&["id", "ID"]), &linha).unwrap()), "[{id: 1, ID: 2}]");
+        // um INSERT não devolve colunas.
+        assert_eq!(display(&sql_result_maps(&[], &[]).unwrap()), "[]");
+    }
+
+    #[test]
+    fn pipeline_marca_so_o_statement_com_colunas_repetidas() {
+        let res = |cols: &[&str], linha: Vec<Cell>| QueryResult {
+            columns: nomes(cols),
+            rows: vec![linha],
+            affected: 1,
+            command_tag: "SELECT 1".into(),
+            result_sets: 1,
+        };
+        let v = pipeline_results_to_value(&[
+            res(&["id", "id"], vec![Cell::Int(1), Cell::Int(2)]),
+            res(&["x"], vec![Cell::Int(3)]),
+        ]);
+        let s = display(&v);
+        assert!(s.starts_with("[{ok: false, command_tag: ERROR: E0534"), "veio: {s}");
+        assert!(s.contains("the server did run this statement: SELECT 1), affected: 1, rows: []}"), "veio: {s}");
+        assert!(s.ends_with("{ok: true, command_tag: SELECT 1, affected: 1, rows: [{x: 3}]}]"), "veio: {s}");
+    }
+
+    #[test]
+    fn varios_resultados_num_so_sql_sao_err() {
+        let com = |result_sets| QueryResult { result_sets, ..Default::default() };
+        assert!(check_single_result(&com(0)).is_ok()); // INSERT, ou query com parâmetros
+        assert!(check_single_result(&com(1)).is_ok());
+        let e = check_single_result(&com(2)).unwrap_err();
+        assert!(e.starts_with("E0534: 2 statements") && e.contains("`pipeline`"), "veio: {e}");
+    }
+
+    /// Corre `corpo` com `db` ligado e devolve o que `main` devolve.
+    fn corre(ligar: &str, corpo: &str) -> String {
+        let src = format!("import sql\nfn main() {{\n    let db = {ligar}?\n    return {corpo}\n}}\n");
+        display(&crate::conc::run_program(&src, None).unwrap_or_else(|e| panic!("{corpo}: {e}")))
+    }
+
+    fn env(nome: &str, omissao: &str) -> String {
+        std::env::var(nome).unwrap_or_else(|_| omissao.into())
+    }
+
+    /// Só corre com `AYIZE_MY_HOST` definida, como os testes de integração da stdlib.
+    #[test]
+    fn integration_mysql_colunas_repetidas() {
+        let Ok(host) = std::env::var("AYIZE_MY_HOST") else {
+            return;
+        };
+        let ligar = format!(
+            "sql.mysql({{\"host\": \"{host}\", \"port\": \"{}\", \"user\": \"{}\", \"password\": \"{}\", \"database\": \"{}\"}})",
+            env("AYIZE_MY_PORT", "3306"),
+            env("AYIZE_MY_USER", "root"),
+            env("AYIZE_MY_PASSWORD", ""),
+            env("AYIZE_MY_DB", ""),
+        );
+        for q in [
+            r#"db.query("SELECT 1 AS id, 2 AS id")"#,
+            r#"db.query("SELECT ? AS id, 2 AS id", [1])"#,
+            r#"db.query_cursor("SELECT 1 AS id, 2 AS id", [], 1)"#,
+        ] {
+            let s = corre(&ligar, q);
+            assert!(s.starts_with("Err(E0534") && s.contains("`AS`"), "{q}: {s}");
+        }
+        assert_eq!(corre(&ligar, r#"db.rows("SELECT 1 AS id, 2 AS id")"#), "Ok([[1, 2]])");
+        // depois do `Err` a ligação continua utilizável.
+        assert_eq!(
+            corre(&ligar, r#"[db.query("SELECT 1 AS id, 2 AS id").is_err(), db.query("SELECT 1 AS a, 2 AS b")?]"#),
+            "[true, [{a: 1, b: 2}]]"
+        );
+    }
+
+    /// Só corre com `AYIZE_PG_HOST` definida, como os testes de integração da stdlib.
+    #[test]
+    fn integration_postgres_colunas_repetidas() {
+        let Ok(host) = std::env::var("AYIZE_PG_HOST") else {
+            return;
+        };
+        let ligar = format!(
+            "sql.postgres({{\"host\": \"{host}\", \"port\": \"{}\", \"user\": \"{}\", \"password\": \"{}\", \"database\": \"{}\"}})",
+            env("AYIZE_PG_PORT", "5432"),
+            env("AYIZE_PG_USER", "postgres"),
+            env("AYIZE_PG_PASSWORD", ""),
+            env("AYIZE_PG_DB", &env("AYIZE_PG_USER", "postgres")),
+        );
+        for q in [
+            r#"db.query("SELECT 1 AS id, 2 AS id")"#,
+            r#"db.query("SELECT 1 AS id, 2 AS id WHERE $1 = 'a'", ["a"])"#,
+            // sem `AS`, o Postgres chama `?column?` às duas.
+            r#"db.query("SELECT 1, 2")"#,
+        ] {
+            let s = corre(&ligar, q);
+            assert!(s.starts_with("Err(E0534") && s.contains("`AS`"), "{q}: {s}");
+        }
+        assert_eq!(corre(&ligar, r#"db.rows("SELECT 1 AS id, 2 AS id")"#), "Ok([[1, 2]])");
+        // vários SELECT num só SQL: antes, as linhas vinham todas com os nomes do último.
+        for q in [
+            r#"db.query("SELECT 1 AS a; SELECT 2 AS b")"#,
+            r#"db.rows("SELECT 1 AS a; SELECT 2 AS b")"#,
+            r#"db.query("SELECT 1 AS id, 2 AS id; SELECT 3 AS x")"#,
+            r#"db.query("SELECT 1 AS a WHERE false; SELECT 2 AS b")"#,
+        ] {
+            let s = corre(&ligar, q);
+            assert!(s.starts_with("Err(E0534: 2 statements") && s.contains("`pipeline`"), "{q}: {s}");
+        }
+        assert_eq!(corre(&ligar, r#"db.query("SET search_path = public; SELECT 2 AS b")"#), "Ok([{b: 2}])");
+        assert_eq!(corre(&ligar, r#"db.exec("SELECT 1; SELECT 2; CREATE TEMP TABLE z (a int); INSERT INTO z VALUES (1), (2)")"#), "Ok(2)");
+        let s = corre(&ligar, r#"db.pipeline(["SELECT 1 AS id, 2 AS id", "SELECT 3 AS x"])"#);
+        assert!(s.starts_with("Ok([{ok: false, command_tag: ERROR: E0534"), "veio: {s}");
+        assert!(s.ends_with("{ok: true, command_tag: SELECT 1, affected: 1, rows: [{x: 3}]}])"), "veio: {s}");
     }
 }

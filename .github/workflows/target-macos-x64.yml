@@ -1,0 +1,28 @@
+# Tier 2 (LE-014): gerado só em Linux. O que se prova está em target.yml.
+name: macos-x64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-x64-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos-x64:
+    uses: ./.github/workflows/target.yml
+    with:
+      target: macos-x64
+      triple: x86_64-apple-darwin
+      runner: macos-15-intel
+      host_count: 1
+      hosts: |
+        [
+          {"name": "linux-x64", "runner": "ubuntu-24.04", "triple": "x86_64-unknown-linux-musl"}
+        ]

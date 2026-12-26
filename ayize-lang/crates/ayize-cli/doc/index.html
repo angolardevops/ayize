@@ -3719,21 +3719,23 @@ listas, strings, conjuntos e mapas (<code>sort</code>, <code>join</code>, <code>
   dados (uma fila, uma tarefa, um servidor, …).</li>
 </ul>
 <p>O resultado nunca muda; muda só o quanto as outras tarefas avançam durante a operação.</p>
-<h2 id="sched-green">Muitas tarefas vivas: <code>AYIZE_SCHED=green</code></h2>
-<p>Por omissão
-cada tarefa <code>spawn</code> é uma OS-thread, e o sistema limita quantas pode haver por processo
-(no macOS ~6 000): acima disso o <code>spawn</code> falha com <code>E0575</code>. Com
-<code>AYIZE_SCHED=green</code> cada tarefa é uma corrotina leve, e 100 000 tarefas vivas cabem.
-Criar e trocar de tarefa fica também muito mais barato: 100 000 <code>spawn</code> seguidos de
-tarefas curtas levam ~0,1 s (com OS-threads, ~3 s). O output, a ordem de execução e os erros
-são os mesmos nos dois modos. Cada tarefa reserva 128 MiB de memória <em>virtual</em> para a stack
-(só a que usa conta como memória real): uns 11 KiB de memória real por tarefa parada em Linux, 19 KiB
-em macOS arm64 (páginas de 16 KiB). Se o espaço de
-endereços acabar, o <code>spawn</code> falha com <code>E0575</code>. Em Linux cada tarefa gasta também
-dois mapeamentos de memória, e o kernel limita-os por processo (<code>vm.max_map_count</code>: 65 530
-por omissão no kernel, ~32 000 tarefas vivas; algumas distribuições recentes já trazem 1 048 576). O <code>E0575</code> diz quando é esse o limite; sobe-se
-com <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
-<pre><code class="shell">AYIZE_SCHED=green ayize run server.az</code></pre>
+<h2 id="sched-green">Muitas tarefas vivas</h2>
+<p>Cada tarefa <code>spawn</code> é uma corrotina leve, e não uma thread do sistema: 100 000 tarefas vivas cabem
+num programa, e criar 100 000 tarefas curtas leva ~0,1 s. Uma tarefa parada gasta uns 11 KiB de memória real em
+Linux e 19 KiB em macOS arm64 (páginas de 16 KiB).</p>
+<p>Há dois limites, e o <code>spawn</code> que os passa falha com <code>E0575</code>:</p>
+<ul>
+  <li><strong>Memória virtual.</strong> Cada tarefa reserva 128 MiB para a stack. Só a parte que usa conta como
+  memória real.</li>
+  <li><strong>Mapeamentos, em Linux.</strong> Cada tarefa gasta dois, e o kernel limita-os por processo
+  (<code>vm.max_map_count</code>: 65 530 por omissão no kernel, ~32 000 tarefas vivas; algumas distribuições
+  recentes já trazem 1 048 576). Sobe-se com <code>sudo sysctl -w vm.max_map_count=262144</code>.</li>
+</ul>
+<p>Com <code>AYIZE_SCHED=threads</code>, cada tarefa é uma thread do sistema. O output, a ordem de execução e os
+erros são os mesmos, mas criar e trocar de tarefa custa muito mais, e o sistema limita quantas pode haver (no
+macOS ~6 000). Serve para comparar, ou para uma biblioteca C que exija que uma tarefa fique sempre na mesma
+thread.</p>
+<pre><code class="shell">AYIZE_SCHED=threads ayize run server.az</code></pre>
 <h2 id="select">Esperar por vários canais: <code>select</code></h2>
 <pre><code>import time
 
@@ -4343,22 +4345,63 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;folder&gt;</code></td><td>cria um projecto novo; <code>ayize new .</code> usa a pasta actual</td></tr>
   <tr><td><code>ayize clean</code></td><td>apaga <code>build/</code> e <code>ayize_modules/</code>, que o <code>ayize</code> volta a criar</td></tr>
-  <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
-  <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
+  <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos, <code>import</code>) <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro</td></tr>
+  <tr><td><code>ayize fmt [--check]</code></td><td>formata, sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>), <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro; <code>--check</code> não escreve</td></tr>
   <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
-  <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
+  <tr><td><code>ayize lint</code></td><td>o mesmo que o <code>check</code>, com um diagnóstico por linha: <code>ficheiro:linha: [código] …</code></td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, retirar, subir versões, copiar para o projecto, ver o grafo</td></tr>
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
+  <tr><td><code>ayize build --target linux-arm64</code></td><td>o mesmo executável, para outra plataforma, em <code>build/linux-arm64/</code>; <code>--all-targets</code> gera um por alvo instalado (<a href="#build-target">ver abaixo</a>)</td></tr>
+  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes desses alvos</td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
   <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completar para <code>bash</code>, <code>zsh</code> ou <code>fish</code></td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
+<h2 id="cli-project">O projecto inteiro</h2>
+<p>Sem argumentos, <code>ayize check</code>, <code>ayize lint</code> e <code>ayize fmt</code> vêem todos os
+<code>.az</code> de <code>src/</code> e <code>tests/</code>, também os que nenhum programa importa. Podes chamá-los
+de qualquer pasta do projecto. Um ficheiro com erros não pára os outros, e a saída é 1 se algum tiver erros; os
+avisos não contam.</p>
+<pre><code class="shell">$ ayize check
+  File "src/cart.az", line 1
+    import stok
+    ^^^^^^^^^^^
+[E0426] error: module `stok`: not found (looked for `stok.az` next to the file and `ayize_modules/stok/src/stok.az`; did you run `ayize add stok`?)
+
+src/cart.az: 1 error(s) — static analysis failed.
+
+3 files: 1 error(s), 0 warning(s)</code></pre>
+<p>Cada <code>import</code> é procurado como no <code>run</code>: um módulo que não existe é
+<a href="#E0426"><code>E0426</code></a>. Por isso, o <code>check</code> e o <code>lint</code> resolvem primeiro as
+<a href="#pkgs">dependências</a> do projecto. Um nome que o módulo não tem (<code>math.nada()</code>) só dá erro a
+correr.</p>
+<p><strong>O <code>ayize fmt</code> reescreve os ficheiros.</strong> Um com erros de sintaxe fica como estava.
+<code>ayize fmt --check</code> não escreve: diz quais não estão formatados e sai com 1.</p>
+<h2 id="build-target">Construir para outra plataforma</h2>
+<p>O <code>ayize build</code> junta o programa a um <em>runtime</em>: o próprio <code>ayize</code>. Com o runtime de
+outro alvo, o executável corre lá, sem instalar mais nada:</p>
+<pre><code class="shell">ayize toolchain add linux-arm64          # descarrega e verifica
+ayize build --target linux-arm64         # → build/linux-arm64/&lt;nome&gt;
+ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
+<p><strong>Ainda não há runtimes publicados:</strong> até à primeira release que os traga, o
+<code>toolchain add</code> dá erro.</p>
+<p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> e
+<code>windows-x64</code>. O README mostra quais a CI gera e corre com sucesso.</p>
+<ul>
+  <li>O runtime é <strong>assinado</strong>, e verifica-se ao instalar e em cada <code>build</code>. Tem de ser da
+  mesma versão do <code>ayize</code>.</li>
+  <li>Em Linux o executável é estático: corre em qualquer distribuição e até numa imagem vazia, só de leitura.</li>
+  <li>Um projecto com <code>[ffi]</code> é recusado para Linux e Windows: esses executáveis não carregam
+  bibliotecas nativas.</li>
+  <li>Em macOS, o executável corre, mas para o distribuir pela Internet tens de o assinar com o teu Developer ID.</li>
+</ul>
+
 <h2 id="build-native">Binário nativo</h2>
 <p>O <code>ayize build --native</code> precisa de um <code>ayize</code> com o backend LLVM e das
 staticlibs do runtime, que a instalação nativa (<code>tools/release/install-native.sh</code>) põe em
@@ -4601,6 +4644,16 @@ greet  v1.0.0 → v1.5.3  (v2.0.0 exists, not compatible)</code></pre>
 mudou depois do lock, o <code>run</code> recusa com <code>checksum mismatch for dependency …</code>.
 Depois de <code>ayize vendor</code>, com o lock presente, as dependências resolvem-se das cópias
 sem chamar o <code>git</code>.</p>
+<p>Duas flags tornam isto uma exigência, em <code>run</code>, <code>test</code>, <code>check</code>,
+<code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> e
+<code>bench</code>. Com <code>--offline</code>, o ayize não usa a rede para as dependências, e falha se faltar um
+commit em <code>vendor/</code> e na cache. Com <code>--locked</code>, falha se o <code>Ayize.lock</code> não existir
+ou não corresponder ao <code>Ayize.toml</code>, em vez de o actualizar. Numa CI, usa <code>--locked</code>:</p>
+<pre><code class="shell">$ ayize test --locked
+ayize: dependency resolution failed: Ayize.lock is out of date, and --locked does not change it:
+  greet  v1.2.0 → v1.5.0
+  hint: run `ayize run` without --locked, and commit Ayize.lock</code></pre>
+<p>Nenhuma das duas impede o teu programa de usar a rede.</p>
 <p><strong>Limites de hoje.</strong></p>
 <ul>
   <li>O ayize não traz um git embebido: resolver (<code>add</code>, <code>update</code>, ou um
@@ -5618,6 +5671,7 @@ PostgreSQL (wire protocol v3) e MySQL/MariaDB. Os três clientes partilham os me
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>abre um ficheiro SQLite EXISTENTE (usa <code>sql.sqlite_exec</code> para criar). Uma BD com um <code>-wal</code> não-vazio ao lado é recusada (<code>E0536</code>): faz primeiro <code>PRAGMA wal_checkpoint(TRUNCATE)</code></td></tr>
+  <tr><td><code>sql.sqlite_query(path, sql [, params]) -&gt; Result&lt;list[map]&gt;</code></td><td>uma leitura num só passo: o mesmo que <code>sql.sqlite(path)?.query(sql, params)</code></td></tr>
   <tr><td><code>sql.postgres(url) -&gt; Result&lt;PgConn&gt;</code></td><td>liga a postgres://...</td></tr>
   <tr><td><code>sql.mysql(url) -&gt; Result&lt;MyConn&gt;</code></td><td>liga a mysql://... (MySQL/MariaDB)</td></tr>
 </table>
@@ -5632,6 +5686,25 @@ fn main() {
     let db = sql.sqlite("data.db")?                                           // opens the existing one
     db.exec("INSERT INTO t VALUES (?, ?)", [1, "Ana"])?
     print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // =&gt; [{id: 1, name: Ana}]
+}</code></pre>
+<p><strong>Colunas com o mesmo nome.</strong> Uma linha de <code>query</code> é um mapa, que só guarda um
+valor por chave. Se o resultado tiver duas colunas com o mesmo nome, como num <code>SELECT *</code> sobre
+uma junção, <code>query</code> devolve <code>Err</code> (<code>E0534</code>), mesmo sem linhas. Dá um nome a
+cada uma com <code>AS</code>, ou usa <code>rows</code>, que lê por posição. É igual nos três clientes, em
+<code>sql.sqlite_query</code> e no <code>query_cursor</code> do MySQL. No <code>pipeline</code> do PostgreSQL,
+só esse statement vem com <code>ok: false</code> e <code>rows</code> vazio. O SQL já correu quando o erro
+aparece: um <code>INSERT … RETURNING</code> com colunas repetidas já escreveu.</p>
+<pre><code>import sql
+fn main() {
+    sql.sqlite_exec("shop.db", "CREATE TABLE customers (id INTEGER, name TEXT)")?
+    sql.sqlite_exec("shop.db", "CREATE TABLE orders (id INTEGER, customer INTEGER)")?
+    sql.sqlite_exec("shop.db", "INSERT INTO customers VALUES (1, 'Ana')")?
+    sql.sqlite_exec("shop.db", "INSERT INTO orders VALUES (7, 1)")?
+    let db = sql.sqlite("shop.db")?
+    let joined = "FROM customers c JOIN orders o ON o.customer = c.id"
+    print(db.query("SELECT c.id, o.id " + joined).is_err())                  // =&gt; true
+    print(db.query("SELECT c.id AS customer, o.id AS order_id " + joined)?)   // =&gt; [{customer: 1, order_id: 7}]
+    print(db.rows("SELECT c.id, o.id " + joined)?)                           // =&gt; [[1, 7]]
 }</code></pre>
 <p class="note"><strong>Escrita SQLite: o que é garantido e o que é recusado.</strong>
 Cada escrita reescreve o ficheiro inteiro de forma atómica (temporário exclusivo 0600 → <code>fsync</code>
@@ -5669,6 +5742,15 @@ fn main() {
     print(pg.query("SELECT * FROM users WHERE id = $1", [1])?)
     pg.close()
 }</code></pre>
+<p>No MySQL/MariaDB, os inteiros <code>UNSIGNED</code> leem-se sem sinal, com e sem parâmetros. Um
+<code>BIGINT UNSIGNED</code> acima de <code>9223372036854775807</code> não cabe num <code>int</code> e vem
+como <code>string</code> com todos os dígitos; o id que <code>insert</code> devolve segue a mesma regra.
+Numa coluna <code>FLOAT</code> lida sem parâmetros, o servidor só envia 6 algarismos (<code>16777215</code>
+vem como <code>16777200</code>); com parâmetros vêm todos. Usa <code>DOUBLE</code> quando a precisão conta.</p>
+<p>No PostgreSQL, um só <code>query</code> ou <code>rows</code> sem parâmetros aceita vários statements, mas
+só um pode devolver um resultado. <code>SELECT …; SELECT …</code> é <code>Err</code> (<code>E0534</code>), e o
+servidor já os correu: faz uma chamada por cada, ou usa <code>pipeline</code>.
+Um <code>float4</code> lê-se com os mesmos dígitos com e sem parâmetros.</p>
 </section>
 
 <section class="page" id="bytes">
@@ -5828,7 +5910,7 @@ fn main() {
 
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>path.join(a, b) -&gt; string</code></td><td>junta dois segmentos</td></tr>
+  <tr><td><code>path.join(a, b) -&gt; string</code></td><td>junta dois segmentos com o separador do sistema (<code>\</code> em Windows)</td></tr>
   <tr><td><code>path.parent(p) -&gt; string?</code> · <code>path.basename(p) -&gt; string?</code></td><td>directoria-pai / componente final</td></tr>
   <tr><td><code>path.ext(p) -&gt; string?</code> · <code>path.stem(p) -&gt; string?</code></td><td>extensão / nome sem extensão</td></tr>
   <tr><td><code>path.is_absolute(p) -&gt; bool</code></td><td>se é absoluto</td></tr>
@@ -5855,7 +5937,7 @@ fn main() {
   <tr><td><code>os.exec(cmd, args?, timeout?) -&gt; Result&lt;map&gt;</code></td><td>subprocesso → {code, stdout, stderr, ok}</td></tr>
   <tr><td><code>os.exit(code?: int)</code></td><td>termina o processo</td></tr>
   <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>canal que recebe o nome de cada sinal pedido
-  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; só Unix). Enquanto alguém guardar o canal, esses
+  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; em Windows não há <code>"HUP"</code>). Enquanto alguém guardar o canal, esses
   sinais já não terminam o processo; esperar por ele não é deadlock</td></tr>
 </table>
 <pre><code>import os
@@ -6153,7 +6235,7 @@ fn main() {
 <p>Um <code>Context</code> leva um <strong>prazo</strong> e um <strong>cancelamento</strong> a quem está à
 espera, como no Go. <code>context.background()</code> nunca expira por si; <code>context.with_timeout(secs)</code>
 termina ao fim de <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> cancela-se no primeiro
-desses sinais (só Unix), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
+desses sinais (em Windows, sem <code>"HUP"</code>), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
 <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> ou
 <code>"context cancelled"</code>) e <code>done() -&gt; chan</code>, um canal que <strong>fecha</strong> quando o
 contexto termina (quem recebe dele recebe <code>nil</code>). É sempre o mesmo canal, por isso pode ficar
