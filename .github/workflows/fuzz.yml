@@ -66,6 +66,7 @@ jobs:
           - spm
           - bpe
           - sqlite
+          - bytes_reader
     env:
       FUZZ_SECS: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '900' }}
     steps:

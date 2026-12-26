@@ -108,3 +108,10 @@ path = "fuzz_targets/sqlite.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "bytes_reader"
+path = "fuzz_targets/bytes_reader.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,12 @@
+// O que o `check` recusa ao passar inteiros a bytes e de volta (AEP-0062, §1).
+fn main() {
+    print(u16.from_be("ab"))
+    print(u16.from_be([1, 2]))
+    print(u16.from_be(b"ab", start: 1))
+    print(u16.from_be(b"ab", at: "1"))
+    print(u16.from_le())
+    print(u16(1).to_be(2))
+    print(f32.from_be(b"abcd"))
+    let x: u8 = u16.from_be(b"ab")
+    print(x)
+}

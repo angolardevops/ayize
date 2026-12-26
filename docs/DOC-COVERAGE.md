@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 355 | 307 | 163 | 162 |
+| Biblioteca padrão | 356 | 308 | 164 | 163 |
 | Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
 | Códigos de erro | 140 | 140 | 30 | 30 |
 
@@ -18,7 +18,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 |---|---:|---|
 | `agent` | 2/2 |  |
 | `bpe` | 0/1 | **sem exemplo executado:** `bpe.from_file` |
-| `bytes` | 1/3 | **sem exemplo executado:** `bytes.from`, `bytes.read` |
+| `bytes` | 2/4 | **sem exemplo executado:** `bytes.from`, `bytes.read` |
 | `chat` | 0/1 | **por documentar:** `chat.render` |
 | `checkpoint` | 3/3 |  |
 | `collections` | 2/2 |  |

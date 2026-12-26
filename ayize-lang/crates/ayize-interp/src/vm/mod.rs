@@ -1250,10 +1250,16 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Method { n, d, a, k } => {
                 leave!();
                 let (a, n) = (usize::from(a), usize::from(n));
-                if n == 1 && matches!(r[a], Value::Num(..)) && c.literal_args(pc) == 1 {
-                    // `x.wrapping_add(1)`
-                    if let Some(v) = crate::num::adapt(&r[a + 1], &crate::num::check_of(&r[a])) {
-                        r[a + 1] = v?;
+                if n > 0 && matches!(r[a], Value::Num(..)) {
+                    // `x.wrapping_add(1)`: o literal toma o tipo de `x`.
+                    let params = ayize_parser::num::int_method(&c.texts[usize::from(k)]).unwrap_or(&[]);
+                    let literals = if params.is_empty() { 0 } else { c.literal_args(pc) };
+                    for (i, p) in params.iter().enumerate().take(n) {
+                        if literals >> i & 1 == 1 && *p == ayize_parser::num::IntArg::T {
+                            if let Some(v) = crate::num::adapt(&r[a + 1 + i], &crate::num::check_of(&r[a])) {
+                                r[a + 1 + i] = v?;
+                            }
+                        }
                     }
                 }
                 let (recv, args) = match r[a..=a + n].split_first() {
