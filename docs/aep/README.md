@@ -74,6 +74,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [60](AEP-0060.md) | Combinadores: `Result`, opcionais, listas e iteradores com os mesmos nomes | Standards Track | Accepted |
 | [68](AEP-0068.md) | Gerir um projecto: `remove`, `clean`, `--offline`, `--locked`, workspaces, `ayize ci`, JSON | Standards Track | Accepted |
 | [67](AEP-0067.md) | Correcções da toolchain: versões mínimas (MVS), `ayize test` sem `main()`, fim dos descritores `deploy`/`serve` | Standards Track | Accepted |
+| [72](AEP-0072.md) | Operadores entre colunas, `df["coluna"]` e `Lazy` com o mesmo código | Standards Track | Accepted |
 
 > Os AEPs 54–60 são os blocos do [ADR-0012](../adr/0012-paradigma-funcional.md) (paradigma funcional).
 

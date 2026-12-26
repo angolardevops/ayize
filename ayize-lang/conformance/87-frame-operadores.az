@@ -1,0 +1,43 @@
+// Operadores entre colunas (AEP-0072): contas, comparações e máscaras, linha a linha. O `Lazy` usa o mesmo código.
+import data
+
+fn main() {
+    let df = data.from_csv("loja,qtd,preco\nA,3,1.5\nB,,2.0\nA,8,0.5\nC,6,4.0\n")
+    let qtd = df["qtd"]
+
+    // Contas: dois `int` dão `int`, menos na divisão. O escalar pode estar de qualquer lado.
+    print((qtd * 2).to_list(), (qtd / 2).to_list(), (10 - qtd).to_list(), (-qtd).to_list())
+    print((qtd * df["preco"]).to_list())
+    print((qtd - qtd.mean()).to_list())
+
+    // Máscaras: `&`, `|` e `!`, com cada comparação entre parênteses.
+    print(df.filter((qtd > 5) & (df["loja"] == "A")))
+    print(df.filter((qtd > 7) | qtd.is_null())["loja"].to_list())
+    print(df.filter(!(df["loja"] == "A"))["loja"].to_list())
+    print((5 < qtd).to_list())
+
+    // Texto, com os nomes dos métodos de `string`.
+    let nomes = data.column([" ana ", nil, "RUI-2"])
+    print(nomes.trim().upper().to_list(), nomes.contains("a").to_list())
+    print(nomes.lower().replace("-", "_").to_list(), nomes.split_get("-", 1).to_list())
+
+    // Um valor calculado fica com o tipo certo no esquema.
+    let total = df.with_column("total", qtd * df["preco"]).with_column("dobro", qtd * 2)
+    print(total.schema())
+
+    // Várias agregações da mesma coluna.
+    print(df.group_by("loja", {"qtd": ["sum", "count"], "preco": "max"}))
+
+    // O mesmo no Lazy. A expressão lê a tabela desse passo: aqui, a que já tem `total`.
+    let lz = df.lazy()
+    let caro = lz.with_column("total", lz["qtd"] * lz["preco"]).filter((lz["total"] > 4) & !(lz["loja"] == "B")).sort("total", desc: true).collect()
+    print(caro)
+    print(lz.with_column("loja", lz["loja"].lower()).filter(lz["loja"] == "a").collect().nrows())
+
+    // Uma função que recebe uma coluna sem anotação.
+    print(df.filter(acima(qtd, 5)).nrows(), acima(9, 5))
+}
+
+fn acima(x, limite) {
+    return x > limite
+}

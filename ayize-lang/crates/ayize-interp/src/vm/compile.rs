@@ -594,10 +594,11 @@ impl Gen {
         match e {
             Expr::Int(_) | Expr::Big(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil => true,
             Expr::Ident(n, _) => self.locals.iter().rev().find(|l| l.name == *n).is_some_and(|l| l.plain),
-            Expr::Unary { op: UnOp::Not, .. } => true,
             Expr::Unary { expr, .. } => self.plain(expr),
             Expr::Binary { op, left, right } => match op {
-                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::And | BinOp::Or => true,
+                BinOp::And | BinOp::Or => true,
+                // Entre valores que não se conhecem, `a > b` pode ser uma `Column` (AEP-0072).
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => self.plain(left) && self.plain(right),
                 op if keeps_type(op) => self.plain(left) && self.plain(right),
                 _ => false,
             },

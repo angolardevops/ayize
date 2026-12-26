@@ -139,6 +139,7 @@ fn barrier()
 fn rank() -> int
 fn world_size() -> int
 
+// `aggs`: `{coluna: operação}` ou `{coluna: [operação, …]}`, que podem vir misturados.
 type Frame
 fn shape() -> list<int>
 fn nrows() -> int
@@ -148,14 +149,13 @@ fn schema() -> map<string, string>
 fn head(n?: int) -> Frame
 fn shard(rank: int, world: int) -> Frame
 fn select(columns: list<string>) -> Frame
-fn col(name: string) -> Column
 fn to_tensor(columns?: list<string>) -> Tensor
 fn filter(mask: Column | list<bool>) -> Frame
-fn group_by(keys: string | list<string>, aggs: map<string, string> | list<list<string>> | list<(string, string)>) -> Frame
+fn group_by(keys: string | list<string>, aggs: map<string, dyn>) -> Frame
 fn join(other: Frame, on: string, how?: string) -> Frame
 fn sort(by: string, desc?: bool) -> Frame
-fn fillna(value: float | string | bool | ()) -> Frame
-fn dropna() -> Frame
+fn fill_null(value: float | string | bool | ()) -> Frame
+fn drop_null() -> Frame
 fn write_parquet(path: string)
 fn with_column(name: string, values: Column | list<dyn>) -> Frame
 fn rename(from: string, to: string) -> Frame
@@ -177,49 +177,35 @@ fn shuffle(by: string | list<string>, transport: TcpTransport | MpiTransport) ->
 fn all_gather(transport: TcpTransport | MpiTransport) -> Frame
 // `nil` em todos os ranks menos o `root`.
 fn gather(root: int, transport: TcpTransport | MpiTransport) -> ?Frame
-fn group_by_dist(keys: string | list<string>, aggs: map<string, string> | list<list<string>> | list<(string, string)>, transport: TcpTransport | MpiTransport) -> Frame
+fn group_by_dist(keys: string | list<string>, aggs: map<string, dyn>, transport: TcpTransport | MpiTransport) -> Frame
 named fn join_dist(other: Frame, on: string, how: string, transport: TcpTransport | MpiTransport) -> Frame
 
 type Lazy
 fn select(columns: list<string>) -> Lazy
-fn filter(column: string, op: string, value: float | string | bool | ()) -> Lazy
-fn group_by(keys: string | list<string>, aggs: map<string, string> | list<list<string>> | list<(string, string)>) -> Lazy
+fn filter(where: LazyColumn) -> Lazy
+fn group_by(keys: string | list<string>, aggs: map<string, dyn>) -> Lazy
 fn sort(by: string, desc?: bool) -> Lazy
 fn head(n?: int) -> Lazy
-fn dropna() -> Lazy
-fn fillna(value: float | string | bool | ()) -> Lazy
+fn drop_null() -> Lazy
+fn fill_null(value: float | string | bool | ()) -> Lazy
 fn rename(from: string, to: string) -> Lazy
-// `right`: uma string é o nome de uma coluna.
-fn with_column(name: string, left: string, op: string, right: float | string | bool | ()) -> Lazy
+fn with_column(name: string, values: LazyColumn) -> Lazy
 fn collect() -> Frame
 
-// Nas comparações e na aritmética, `()` está aceite porque os agregados (`c.sub(c.mean())`) dão `?float`.
+// Os operadores (`+`, `>`, `&`, `!`) são do verificador: `Infer::column_op`.
 type Column
 fn to_list() -> list<dyn>
 fn len() -> int
-fn gt(other: Column | float | string | bool | ()) -> Column
-fn lt(other: Column | float | string | bool | ()) -> Column
-fn ge(other: Column | float | string | bool | ()) -> Column
-fn le(other: Column | float | string | bool | ()) -> Column
-fn eq(other: Column | float | string | bool | ()) -> Column
-fn ne(other: Column | float | string | bool | ()) -> Column
-fn and(other: Column) -> Column
-fn or(other: Column) -> Column
-fn not() -> Column
-fn isnull() -> Column
-fn notnull() -> Column
+fn is_null() -> Column
+fn fill_null(value: float | string | bool | ()) -> Column
 named fn cast(dtype: string, strict?: bool) -> Column
-fn str_contains(text: string) -> Column
-fn str_lower() -> Column
-fn str_upper() -> Column
-fn str_strip() -> Column
-fn str_replace(from: string, to: string) -> Column
-fn str_split_get(sep: string, index: int) -> Column
+fn contains(text: string) -> Column
+fn lower() -> Column
+fn upper() -> Column
+fn trim() -> Column
+fn replace(from: string, to: string) -> Column
+fn split_get(sep: string, index: int) -> Column
 fn map(f: fn(dyn) -> dyn) -> Column
-fn add(other: Column | float | ()) -> Column
-fn sub(other: Column | float | ()) -> Column
-fn mul(other: Column | float | ()) -> Column
-fn div(other: Column | float | ()) -> Column
 fn sum() -> ?float
 fn mean() -> ?float
 fn min() -> ?float
@@ -229,6 +215,18 @@ fn median() -> ?float
 named fn std(sample?: bool) -> ?float
 named fn var(sample?: bool) -> ?float
 fn quantile(q: float) -> ?float
+
+// `lz["coluna"]`: uma expressão, avaliada no `collect()`.
+type LazyColumn
+fn is_null() -> LazyColumn
+fn fill_null(value: float | string | bool | ()) -> LazyColumn
+named fn cast(dtype: string, strict?: bool) -> LazyColumn
+fn contains(text: string) -> LazyColumn
+fn lower() -> LazyColumn
+fn upper() -> LazyColumn
+fn trim() -> LazyColumn
+fn replace(from: string, to: string) -> LazyColumn
+fn split_get(sep: string, index: int) -> LazyColumn
 
 type Dataset
 fn len() -> int
