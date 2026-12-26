@@ -240,6 +240,20 @@ Result<list[string]>`, `columns(t) -> Result<list[string]>`. Despejo de uma tabe
 > é nativa de cada backend: `?` no SQLite e MySQL, `$1` no Postgres — só a assinatura ao nível
 > da Ayize (`verbo(sql [, params])`) é que é idêntica.
 
+**Colunas com o mesmo nome** — uma linha de `query` é um mapa, que só guarda um valor por
+chave. Se o resultado tiver duas colunas com o mesmo nome (`SELECT * FROM a JOIN b …` com um
+`id` em cada tabela; no Postgres, também `SELECT 1, 2`, que chama `?column?` às duas), o
+resultado é `Err` (`E0534`), mesmo que não haja linhas. Dá um nome a cada uma com `AS`
+(`SELECT a.id AS a_id, b.id AS b_id …`) ou usa `rows`, que lê por posição e as devolve todas.
+Vale para `query` nos três clientes, `sql.sqlite_query`, `query_cursor` (MySQL) e `pipeline`
+(Postgres). `id` e `ID` são chaves diferentes e não dão erro. O `Err` só aparece depois de o
+servidor correr o SQL: um `INSERT … RETURNING` com colunas repetidas já escreveu.
+
+**Vários statements num só SQL** — no Postgres, `query(sql)` e `rows(sql)` sem `params` aceitam
+vários statements, mas só um pode devolver um resultado (`SET …; SELECT …`). Com dois ou mais
+(`SELECT …; SELECT …`) é `Err` (`E0534`), depois de o servidor os ter corrido: faz uma chamada por
+cada, ou usa `pipeline`. `exec` aceita qualquer script.
+
 **Parâmetros (`?`) no SQLite** — `query`/`rows`/`exec` (e as free fns `sqlite_query`/
 `sqlite_exec`) aceitam uma lista `params` opcional. Cada `?` é ligado **ao nível do token**
 ao valor correspondente (tipado: int/float/string/bool/`nil`/blob como lista de bytes) — o
@@ -311,7 +325,9 @@ Devolve uma lista de mapas, um por statement, na ordem: `{ok: bool, command_tag,
 rows}` (`rows` como `.query`). Se um statement falhar (`ErrorResponse`), o Postgres salta
 os restantes até ao `Sync`: esse statement vem com `ok=false` e o erro no `command_tag`, e
 os seguintes com `ok=false` e `command_tag` a começar por `SKIPPED` — o chamador recebe
-sempre **um resultado por statement** (nunca falha em silêncio). Validado contra Postgres 15
+sempre **um resultado por statement** (nunca falha em silêncio). Um statement com **colunas
+repetidas** vem também com `ok=false`, `rows` vazio e o `E0534` no `command_tag`, mas o servidor
+executou-o: `affected` é o valor real e os outros statements mantêm os seus resultados. Validado contra Postgres 15
 (100 INSERTs numa só ida-e-volta; erro a meio reportado + restantes saltados).
 
 Com `params` (lista) usa *prepared statements* `$1, $2, …` — **defesa contra
@@ -320,6 +336,7 @@ usa **formato binário por coluna** — descreve o *statement* antes do Bind par
 binário só nos OIDs que sabe descodificar (int2/4/8, oid, float4/8, bool, bytea, **numeric**
 exato, **date**, **timestamp/timestamptz**, época Postgres 2000-01-01) e texto nos restantes
 (json/array/uuid → `decode_text`); o *simple query* (`query(sql)`) continua em texto.
+Um `float4` lê-se com os dígitos da coluna (`0.1`, e não `0.10000000149011612`), igual com e sem `params`.
 Autenticação `trust`/`cleartext`/`MD5`/
 **SCRAM-SHA-256** (cripto via módulo `hash`, sem deps). Tipos descodificados por OID:
 int/float/bool/`nil`/bytea (lista de bytes); numeric/timestamp/json/array como texto fiel.
@@ -348,7 +365,7 @@ processo)** em `stderr`, em inglês, a nomear o risco e a correção
 
 **`MyConn`** (MySQL/MariaDB) — `query(sql [, params]) -> Result<list[map]>`,
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
-afetadas), `insert(sql [, params]) -> Result<int>` (último AUTO_INCREMENT),
+afetadas), `insert(sql [, params]) -> Result<int>` (último AUTO_INCREMENT; `string` se não couber num `int`),
 `query_cursor(sql, params, batch) -> Result<list[map]>` (mesma forma que `query`, mas usa um
 **cursor server-side read-only**: `COM_STMT_EXECUTE` com `CURSOR_TYPE_READ_ONLY` + lotes de
 `batch` linhas via `COM_STMT_FETCH`, parando no `SERVER_STATUS_LAST_ROW_SENT` — baixa o pico
@@ -359,7 +376,14 @@ o equivalente MySQL ao `COPY` do Postgres; ver abaixo),
 (protocolo binário) — **defesa contra injeção**. Autenticação `mysql_native_password` (SHA-1)
 e `caching_sha2_password` (SHA-256 *fast-auth*, default do MySQL 8); cripto via módulo `hash`,
 sem deps. Tipos: int/float/`nil`/texto; BLOB/VARBINARY → lista de bytes; decimal/datetime/json
-como texto fiel.
+como texto fiel. Os inteiros `UNSIGNED` leem-se sem sinal, com e sem `params`. Um `BIGINT
+UNSIGNED` acima de `9223372036854775807` não cabe num `int` e vem como **string** com todos os
+dígitos (`"18446744073709551615"`), igual em `query`, `rows` e `query_cursor`.
+O id que `insert` devolve segue a mesma regra. O protocolo envia-o sempre sem sinal, por isso um
+id **negativo** escrito à mão numa coluna `AUTO_INCREMENT` volta como esse número sem sinal.
+Um `FLOAT` lê-se com os dígitos da coluna (`0.1`, e não `0.10000000149011612`). Sem `params`, é o
+servidor que arredonda o `FLOAT` a 6 algarismos ao escrevê-lo em texto (`16777215` vem como
+`16777200`): com `params` ou `query_cursor` vem inteiro, e uma coluna `DOUBLE` não tem este limite.
 **`load_data(table, rows [, opts])`** — *bulk load* que faz *stream* das linhas para o
 servidor via `LOAD DATA LOCAL INFILE`, **muito** mais rápido do que N `INSERT`s (validado:
 50 000 linhas em ~157 ms vs ~2.4 s para 5 000 `INSERT`s linha-a-linha — ~160× por linha).
@@ -608,7 +632,7 @@ Variáveis de ambiente, argumentos, directoria actual e subprocessos.
 | `os.cwd() -> Result<string>` | directoria de trabalho actual |
 | `os.exec(cmd: string, args?: list[string], timeout?: float) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}`; com `timeout` (segundos) mata o processo e devolve erro se exceder |
 | `os.exit(code?: int) -> nunca` | termina o processo (0 = sucesso) |
-| `os.signal(names...: string) -> chan` | canal que recebe o nome de cada sinal pedido (`"INT"`, `"TERM"`, `"HUP"`; só Unix); enquanto alguém guardar o canal, esses sinais não terminam o processo |
+| `os.signal(names...: string) -> chan` | canal que recebe o nome de cada sinal pedido (`"INT"`, `"TERM"`, `"HUP"`; em Windows, `INT` é o Ctrl-C, `TERM` é o fecho da janela da consola, e `HUP` não existe); enquanto alguém guardar o canal, esses sinais não terminam o processo |
 
 ### `flags`
 Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
@@ -694,7 +718,7 @@ Um contexto atravessa `spawn` e canais a partilhar o estado. O I/O de rede aceit
 `TcpStream.send(bytes, ctx)`, `UdpSocket.recv(max, ctx)`, `http.*` com `opts.ctx` e o
 `http.serve` com `opts.ctx` (paragem limpa). Um contexto que termina pára a espera com `Err` (o
 cancelamento chega em até 50 ms); a ligação continua utilizável.
-`context.with_signal(names...)` dá um contexto que se cancela no primeiro desses sinais (só Unix);
+`context.with_signal(names...)` dá um contexto que se cancela no primeiro desses sinais (em Windows, sem `HUP`);
 depois disso, um segundo sinal termina o processo.
 
 Exemplo: [`examples/stdlib/errors_context.az`](../ayize-lang/examples/stdlib/errors_context.az).
@@ -937,11 +961,15 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.rope(x: Var, base?: float = 10000) -> Var` | RoPE — posição rotativa (preserva a norma) |
 | `nn.silu(x: Var) -> Var` · `nn.mul(a: Var, b: Var) -> Var` | SiLU/swish e produto elemento-a-elemento (SwiGLU; broadcasting) |
 | `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio; as duas formas têm de ser iguais |
-| `nn.cross_entropy(logits: Var, targets: list[int]) -> Result<Var>` | entropia cruzada |
-| `nn.seq_logprob(logits, targets) -> Result<Var>` | log-probabilidade da sequência |
-| `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Result<Var>` | perda DPO |
-| `nn.backward(loss: Var) -> Result<nil>` | retropropaga; erra se a perda não for finita |
-| `nn.sgd(params: list[Var], lr: float) -> Result<Sgd>` · `nn.adam(params, lr) -> Result<Adam>` | optimizadores |
+| `nn.cross_entropy(logits: Var, targets: list[int]) -> Var` | entropia cruzada; um alvo fora do vocabulário é erro E0534 |
+| `nn.seq_logprob(logits, targets) -> Var` | log-probabilidade da sequência |
+| `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Var` | perda DPO |
+| `nn.backward(loss: Var) -> nil` | retropropaga; uma perda que não é escalar (E0562) ou não é finita (E0549) é erro |
+| `nn.sgd(params: list[Var], lr: float) -> Sgd` · `nn.adam(params, lr) -> Adam` | optimizadores |
+
+Estas funções devolvem o valor, não um `Result`: `nn.adam([w], 0.1)?` dá E0523. Um argumento
+errado é um erro de execução com o código indicado, que pára o programa (ou a tarefa, dentro de um
+`task.guard`).
 
 **`Var`** — `value() -> Tensor`, `grad() -> Tensor`, `zero_grad() -> nil`.
 **`Sgd` / `Adam`** — `step() -> nil` (uma actualização), `zero_grad() -> nil`.

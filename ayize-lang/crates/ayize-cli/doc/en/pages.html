@@ -2314,7 +2314,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="ffc6af5e0c0c1f50">
+<section class="page" id="cli" data-src="c3051b411953ef79">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2326,29 +2326,47 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize repl</code></td><td>interactive REPL (read-eval-print)</td></tr>
 <tr><td><code>ayize new &lt;folder&gt;</code></td><td>creates a new project; <code>ayize new .</code> uses the current folder</td></tr>
 <tr><td><code>ayize clean</code></td><td>deletes <code>build/</code> and <code>ayize_modules/</code>, which <code>ayize</code> creates again</td></tr>
-<tr><td><code>ayize check</code></td><td>analyses without executing (errors, types)</td></tr>
-<tr><td><code>ayize fmt [--check]</code></td><td>formats the code without loss (keeps comments, order and <code>+=</code>/<code>in</code>)</td></tr>
+<tr><td><code>ayize check</code></td><td>analyses without executing (errors, types, <code>import</code>) <a href="#cli-project">the whole project</a>, a folder or a file</td></tr>
+<tr><td><code>ayize fmt [--check]</code></td><td>formats, without loss (keeps comments, order and <code>+=</code>/<code>in</code>), <a href="#cli-project">the whole project</a>, a folder or a file; <code>--check</code> does not write</td></tr>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
-<tr><td><code>ayize lint</code></td><td>warnings about unused variables and imports, dead code and shadowing</td></tr>
+<tr><td><code>ayize lint</code></td><td>the same as <code>check</code>, with one diagnostic per line: <code>file:line: [code] …</code></td></tr>
 <tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff</td></tr>
 <tr><td><code>ayize bench</code></td><td>runs the <code>bench_*</code> functions of a file</td></tr>
 <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">debugger</a>, started by the editor</td></tr>
 <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, remove, raise versions, copy into the project, see the graph</td></tr>
 <tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
 <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>an executable with the program and its dependencies inside / installs it in <code>~/.ayize/bin</code></td></tr>
+<tr><td><code>ayize build --target linux-arm64</code></td><td>the same executable, for another platform, in <code>build/linux-arm64/</code>; <code>--all-targets</code> makes one for each installed target (<a href="#build-target">see below</a>)</td></tr>
+<tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>installs, lists and removes the runtimes of those targets</td></tr>
 <tr><td><code>ayize build --native</code></td><td>compiles to a native binary (AOT, through LLVM)</td></tr>
 <tr><td><code>ayize doctor</code></td><td>checks the installation (native backend, runtime static libraries, C linker, git) and gives the command that fixes what is missing</td></tr>
 <tr><td><code>ayize doc</code></td><td>generates the API reference in markdown and HTML, with the signature of each function and method</td></tr>
 <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completion for <code>bash</code>, <code>zsh</code> or <code>fish</code></td></tr>
 <tr><td><code>ayize serve doc [--port N]</code></td><td>opens this documentation in the browser (default port: 8099)</td></tr>
 </table>
+<h2 id="cli-project">The whole project</h2>
+<p>Without arguments, <code>ayize check</code>, <code>ayize lint</code> and <code>ayize fmt</code> look at every <code>.az</code> file in <code>src/</code> and <code>tests/</code>, including the ones no program imports. You can call them from any folder of the project. A file with errors does not stop the others, and the exit code is 1 if any has errors; warnings do not count.</p>
+<pre data-n="1"></pre>
+<p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
+<p><strong><code>ayize fmt</code> rewrites the files.</strong> One with syntax errors stays as it was. <code>ayize fmt --check</code> does not write: it says which ones are not formatted and exits with 1.</p>
+<h2 id="build-target">Building for another platform</h2>
+<p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
+<pre data-n="2"></pre>
+<p><strong>No runtimes have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
+<p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
+<ul>
+<li>The runtime is <strong>signed</strong>, and it is verified when it is installed and on every <code>build</code>. It has to be of the same version as <code>ayize</code>.</li>
+<li>On Linux the executable is static: it runs on any distribution, and even in an empty, read-only image.</li>
+<li>A project with <code>[ffi]</code> is refused for Linux and Windows: those executables do not load native libraries.</li>
+<li>On macOS the executable runs, but to distribute it over the Internet you have to sign it with your own Developer ID.</li>
+</ul>
 <h2 id="build-native">Native binary</h2>
 <p><code>ayize build --native</code> needs an <code>ayize</code> with the LLVM backend and the runtime static libraries, which the native installation (<code>tools/release/install-native.sh</code>) puts in <code>~/.ayize/lib/&lt;triple&gt;/</code>. LLVM is inside the binary, so the machine that compiles only needs a C linker (<code>cc</code>), and the one that runs the resulting binary needs nothing. If a piece is missing, <code>ayize doctor</code> says which one and how to fix it:</p>
-<pre data-n="1"></pre>
-<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
-<pre data-n="2"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
 <pre data-n="3"></pre>
+<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
+<pre data-n="4"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="5"></pre>
 </section>
 
 <section class="page" id="testing" data-src="72c77b30b624a12a">
@@ -2972,7 +2990,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="sql" data-src="e5f09c5db8d08d52">
+<section class="page" id="sql" data-src="2c0e320f81ac783b">
 <p class="eyebrow">Library · data</p>
 <h1>sql and sqlite</h1>
 <p class="lead">Databases <strong>without an external driver</strong>: SQLite (reading + writing + rich SELECT), PostgreSQL (wire protocol v3) and MySQL/MariaDB. The three clients share the same verbs.</p>
@@ -2980,15 +2998,20 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>opens an EXISTING SQLite file (use <code>sql.sqlite_exec</code> to create one). A database with a non-empty <code>-wal</code> next to it is refused (<code>E0536</code>): run <code>PRAGMA wal_checkpoint(TRUNCATE)</code> first</td></tr>
+  <tr><td><code>sql.sqlite_query(path, sql [, params]) -&gt; Result&lt;list[map]&gt;</code></td><td>a read in a single step: the same as <code>sql.sqlite(path)?.query(sql, params)</code></td></tr>
   <tr><td><code>sql.postgres(url) -&gt; Result&lt;PgConn&gt;</code></td><td>connects to postgres://...</td></tr>
   <tr><td><code>sql.mysql(url) -&gt; Result&lt;MyConn&gt;</code></td><td>connects to mysql://... (MySQL/MariaDB)</td></tr>
 </table>
 <p>Shared verbs (<code>SqliteDb</code>/<code>PgConn</code>/<code>MyConn</code>): <code>query(sql [, params]) -&gt; Result&lt;list[map]&gt;</code>, <code>rows(sql [, params]) -&gt; Result&lt;list[list]&gt;</code>, <code>exec(sql [, params]) -&gt; Result&lt;int&gt;</code> (writing; execute), <code>close()</code>. Parameters are bound <strong>safely</strong> (injection-proof).</p>
 <pre data-n="1"></pre>
-<p class="note"><strong>Writing SQLite: what is guaranteed and what is refused.</strong> Each write rewrites the whole file atomically (exclusive 0600 temporary file → <code>fsync</code> → <code>rename</code> → <code>fsync</code> of the directory), keeping the mode, the target of a symlink and the header (<code>user_version</code>, <code>application_id</code>). Concurrent Ayize writers are serialized by a lock in <code>&lt;db&gt;-ayize.lock</code> (it waits up to 30 s and then gives <code>Err("database is locked")</code>). That lock does <strong>not</strong> interoperate with the locks of <code>sqlite3</code>: do not write with another SQLite tool at the same time (an active <code>-wal</code> or <code>-journal</code> is detected and the write is refused). <code>PRIMARY KEY</code>, <code>UNIQUE</code>, <code>NOT NULL</code> and literal <code>DEFAULT</code> are enforced. What the writer cannot reproduce exactly returns <code>Err</code> and leaves the file intact: WAL mode, triggers, <code>DESC</code>/<code>COLLATE</code>/partial/expression indexes, <code>CHECK</code>, generated columns, <code>STRICT</code>, virtual tables and non-UTF-8 encodings. Each call to <code>sqlite_exec</code> rewrites the database (cost O(size of the database)); all the statements of one call, including <code>BEGIN</code>/<code>COMMIT</code>/<code>ROLLBACK</code>, count as a single rewrite. For bulk loads use <code>sql.sqlite_exec_many(path, sql, rows)</code> (also in the native binary of <code>ayize build --native</code>): it runs one statement over a list of parameters in a single rewrite, and an invalid row makes the whole batch fail without touching the file. For intense, concurrent writing use PostgreSQL. The <code>sql.sqlite</code> reader refuses a UTF-16 database with a clear message.</p>
+<p><strong>Columns with the same name.</strong> A row from <code>query</code> is a map, which keeps only one value per key. If the result has two columns with the same name, as in a <code>SELECT *</code> over a join, <code>query</code> returns <code>Err</code> (<code>E0534</code>), even with no rows. Name each one with <code>AS</code>, or use <code>rows</code>, which reads by position. It is the same in the three clients, in <code>sql.sqlite_query</code> and in MySQL's <code>query_cursor</code>. In PostgreSQL's <code>pipeline</code>, only that statement comes with <code>ok: false</code> and empty <code>rows</code>. The SQL has already run when the error appears: an <code>INSERT … RETURNING</code> with repeated columns has already written.</p>
 <pre data-n="2"></pre>
-<p>The same verbs (<code>query</code>/<code>rows</code>/<code>exec</code>/<code>close</code>) work in PostgreSQL and MySQL. Only the placeholder syntax changes with the backend (<code>?</code> in SQLite/MySQL, <code>$1</code> in Postgres):</p>
+<p class="note"><strong>Writing SQLite: what is guaranteed and what is refused.</strong> Each write rewrites the whole file atomically (exclusive 0600 temporary file → <code>fsync</code> → <code>rename</code> → <code>fsync</code> of the directory), keeping the mode, the target of a symlink and the header (<code>user_version</code>, <code>application_id</code>). Concurrent Ayize writers are serialized by a lock in <code>&lt;db&gt;-ayize.lock</code> (it waits up to 30 s and then gives <code>Err("database is locked")</code>). That lock does <strong>not</strong> interoperate with the locks of <code>sqlite3</code>: do not write with another SQLite tool at the same time (an active <code>-wal</code> or <code>-journal</code> is detected and the write is refused). <code>PRIMARY KEY</code>, <code>UNIQUE</code>, <code>NOT NULL</code> and literal <code>DEFAULT</code> are enforced. What the writer cannot reproduce exactly returns <code>Err</code> and leaves the file intact: WAL mode, triggers, <code>DESC</code>/<code>COLLATE</code>/partial/expression indexes, <code>CHECK</code>, generated columns, <code>STRICT</code>, virtual tables and non-UTF-8 encodings. Each call to <code>sqlite_exec</code> rewrites the database (cost O(size of the database)); all the statements of one call, including <code>BEGIN</code>/<code>COMMIT</code>/<code>ROLLBACK</code>, count as a single rewrite. For bulk loads use <code>sql.sqlite_exec_many(path, sql, rows)</code> (also in the native binary of <code>ayize build --native</code>): it runs one statement over a list of parameters in a single rewrite, and an invalid row makes the whole batch fail without touching the file. For intense, concurrent writing use PostgreSQL. The <code>sql.sqlite</code> reader refuses a UTF-16 database with a clear message.</p>
 <pre data-n="3"></pre>
+<p>The same verbs (<code>query</code>/<code>rows</code>/<code>exec</code>/<code>close</code>) work in PostgreSQL and MySQL. Only the placeholder syntax changes with the backend (<code>?</code> in SQLite/MySQL, <code>$1</code> in Postgres):</p>
+<pre data-n="4"></pre>
+<p>In MySQL/MariaDB, <code>UNSIGNED</code> integers are read without a sign, with and without parameters. A <code>BIGINT UNSIGNED</code> above <code>9223372036854775807</code> does not fit in an <code>int</code> and comes as a <code>string</code> with all its digits; the id that <code>insert</code> returns follows the same rule. In a <code>FLOAT</code> column read without parameters, the server only sends 6 digits (<code>16777215</code> comes as <code>16777200</code>); with parameters they all come. Use <code>DOUBLE</code> when precision matters.</p>
+<p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
 <section class="page" id="bytes" data-src="430c4006e030fe3f">
@@ -3080,7 +3103,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="os" data-src="394ae85181bf7e9b">
+<section class="page" id="os" data-src="6597a3bbca01d6b0">
 <p class="eyebrow">Library · system and network</p>
 <h1>os</h1>
 <p class="lead">Environment variables, arguments, subprocesses and signals.</p>
@@ -3092,7 +3115,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>os.cwd() -&gt; Result&lt;string&gt;</code></td><td>working directory</td></tr>
   <tr><td><code>os.exec(cmd, args?, timeout?) -&gt; Result&lt;map&gt;</code></td><td>subprocess → {code, stdout, stderr, ok}</td></tr>
   <tr><td><code>os.exit(code?: int)</code></td><td>ends the process</td></tr>
-  <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>a channel that receives the name of each requested signal (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; Unix only). While someone holds the channel, those signals no longer end the process; waiting on it is not a deadlock</td></tr>
+  <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>a channel that receives the name of each requested signal (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; on Windows there is no <code>"HUP"</code>). While someone holds the channel, those signals no longer end the process; waiting on it is not a deadlock</td></tr>
 </table>
 <pre data-n="1"></pre>
 </section>
@@ -3201,12 +3224,12 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="context" data-src="53b4d21f846115e9">
+<section class="page" id="context" data-src="8be8892fb0072988">
 <p class="eyebrow">Library · system and network</p>
 <h1>context</h1>
 <p class="lead">A deadline and a cancellation for whoever is waiting, as in Go.</p>
 
-<p>A <code>Context</code> carries a <strong>deadline</strong> and a <strong>cancellation</strong> to whoever is waiting, as in Go. <code>context.background()</code> never expires by itself; <code>context.with_timeout(secs)</code> ends after <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> is cancelled by the first of those signals (Unix only), like Go's <code>signal.NotifyContext</code>. Methods: <code>cancel()</code>, <code>is_done() -&gt; bool</code>, <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> or <code>"context cancelled"</code>) and <code>done() -&gt; chan</code>, a channel that <strong>closes</strong> when the context ends (whoever receives from it gets <code>nil</code>). It is always the same channel, so it can stay in a <code>select</code> inside a loop. A context crosses <code>spawn</code> and channels: the copies share the state, and a <code>cancel()</code> in one task wakes the ones waiting in another.</p>
+<p>A <code>Context</code> carries a <strong>deadline</strong> and a <strong>cancellation</strong> to whoever is waiting, as in Go. <code>context.background()</code> never expires by itself; <code>context.with_timeout(secs)</code> ends after <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> is cancelled by the first of those signals (on Windows, without <code>"HUP"</code>), like Go's <code>signal.NotifyContext</code>. Methods: <code>cancel()</code>, <code>is_done() -&gt; bool</code>, <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> or <code>"context cancelled"</code>) and <code>done() -&gt; chan</code>, a channel that <strong>closes</strong> when the context ends (whoever receives from it gets <code>nil</code>). It is always the same channel, so it can stay in a <code>select</code> inside a loop. A context crosses <code>spawn</code> and channels: the copies share the state, and a <code>cancel()</code> in one task wakes the ones waiting in another.</p>
 <p>Network I/O accepts a context as its last argument: <code>net.dial(addr, ctx)</code>, <code>TcpListener.accept(ctx)</code>, <code>TcpStream.recv(max, ctx)</code>, <code>TcpStream.send(bytes, ctx)</code>, <code>UdpSocket.recv(max, ctx)</code>, the <code>http</code> client with <code>opts.ctx</code> and <a href="#http-shutdown"><code>http.serve</code></a> with <code>opts.ctx</code>. If the context has already ended, the operation does not even start; if it ends halfway, the wait stops with <code>Err</code> and the message of the context. The connection remains usable afterwards, and the socket's own timeout (<code>set_timeout</code>) still applies. The wait looks at the context in slices of <strong>50 ms</strong>: that is the maximum delay for a <code>cancel()</code> to reach a waiting operation. In an interrupted <code>send</code>, the bytes already written stay written.</p>
 <pre data-n="1"></pre>
 </section>
