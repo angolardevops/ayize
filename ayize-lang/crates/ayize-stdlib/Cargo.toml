@@ -33,14 +33,18 @@ sql = []
 # `dist.mpi()` devolve um erro limpo. Alvo: OpenMPI (handles = ponteiros para símbolos globais).
 mpi = []
 
-# A ÚNICA dependência de terceiros do projeto: TLS. Cripto NÃO se faz à mão —
-# `rustls` (puro-Rust, vetado) é a forma responsável de ter HTTPS seguro.
+# Cripto NÃO se faz à mão: o TLS é do `rustls`; o SHA-2, o HMAC, o PBKDF2, o SHA-1 e o MD5 são do
+# RustCrypto; e os bytes aleatórios vêm do sistema pelo `getrandom` (LE-010).
 [dependencies]
 # backend `ring` (puro, sem C/cmake) em vez do default aws-lc-rs.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
-# O gerador aleatório do sistema (`crypto.rs`). É o provider do `rustls` acima: já vinha no binário.
-ring = "0.17"
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+md-5 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+getrandom = { version = "0.4", features = ["std"] }
 ayize-target = { path = "../ayize-target" }
 ayize-hal = { path = "../ayize-hal", optional = true }
 # Interop colunar (feature `parquet`). default-features=false p/ evitar arrastar tudo.

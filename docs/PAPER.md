@@ -17,8 +17,8 @@ verificador de tipos; e (iv) **correção numérica verificável** — cada oper
 *autograd* é validada contra diferenças finitas, o treino reproduz a curva de *loss*
 byte-a-byte, e os *parsers* de input hostil têm testes de *fuzz* e limites de
 profundidade/alocação. A implementação de referência, em Rust, é construída **de raiz
-e sem dependências de terceiros** (exceto `rustls`/Arrow, opcionais e ligadas por
-*feature*). Sobre este núcleo, o Ayize fornece uma pilha de IA completa (tensores,
+e sem dependências de terceiros** (exceto a criptografia, de `rustls`, RustCrypto e
+`getrandom`, e o Arrow, opcional e ligado por *feature*). Sobre este núcleo, o Ayize fornece uma pilha de IA completa (tensores,
 *autograd* reverse-mode, atenção, *transformer*, treino e geração) e um núcleo
 científico em dupla precisão (álgebra linear densa, FFT).
 

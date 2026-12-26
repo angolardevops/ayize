@@ -31,7 +31,7 @@ Estados como na [GAP analysis](AYIZE_RUST_GO_GAP_ANALYSIS.md#0-como-ler).
 | Net | `net` (TCP dial/listen, UDP), `netsec` (guarda SSRF e limites) | PARTIAL | Sem API DNS. Sockets sem fecho automático (B5). O `net` cru não passa pela guarda SSRF (documentado) |
 | HTTP | `http` (cliente get/post/request/stream SSE e servidor HTTP/1.1 artesanal, `http.rs` 702 LOC) | PARTIAL | O servidor herda o défice do escalonador (B2) |
 | TLS | `tls` (rustls 0.23 com ring, rustls-native-certs) | IMPLEMENTED | Certificado expirado rejeitado (testado) |
-| Crypto | `crypto` (CSPRNG, `token_hex`), `hash` (SHA-1/256/512, HMAC-SHA256, PBKDF2, MD5) | PARTIAL | Os hashes são **artesanais** (`hash.rs`). O CSPRNG lê `/dev/urandom` incondicionalmente (`crypto.rs:18`) e por isso falha em Windows (B12). Sem AEAD nem assinaturas |
+| Crypto | `crypto` (CSPRNG, `token_hex`), `hash` (SHA-1/256/512, HMAC-SHA256, PBKDF2, MD5) | PARTIAL | Os hashes são do RustCrypto e o CSPRNG do `getrandom` (LE-010, feito). Sem AEAD nem assinaturas |
 | Time | `time` | PARTIAL | Não há `after`/`tick`/timers utilizáveis em `select` ([concorrência](evidence/audit-concurrency.md)) |
 | Context | `context` (`background`, `with_timeout`, `cancel`, `is_done`, `err`) | PARTIAL | Só por polling. Não atravessa `spawn` (E0571) (`modules.rs:1594-1616`) |
 | Process | `os.exec` | PARTIAL | Sem pipes, sinais nem gestão de processos filhos. O nível de detalhe não foi auditado (UNKNOWN) |
@@ -81,8 +81,8 @@ migração anunciada (ver a [LE-015](adr/LE-015-compatibilidade-retroactiva.md))
 
 | Código | Hoje | Decisão | Justificação |
 |---|---|---|---|
-| SHA-1, SHA-256, SHA-512, HMAC-SHA256, PBKDF2, MD5 (`hash.rs`) | Artesanais. Os vectores FIPS passam (`sha256("abc")` e o HMAC de referência), sem revisão de tempo constante | **REPLACE** por RustCrypto (`sha2`, `sha1`, `md-5`, `hmac`, `pbkdf2`) atrás da mesma API `.az` | Princípio do pedido: não implementar criptografia própria quando existem implementações consolidadas |
-| CSPRNG (`crypto.rs:18`, lê `/dev/urandom`) | Só Unix | **REPLACE** por `getrandom` | Corrige o Windows (B12) e usa a syscall certa em cada SO |
+| SHA-1, SHA-256, SHA-512, HMAC-SHA256, PBKDF2, MD5 (`hash.rs`) | **Feito** (LE-010): RustCrypto. Eram artesanais, sem revisão de tempo constante | **REPLACE** por RustCrypto (`sha2`, `sha1`, `md-5`, `hmac`, `pbkdf2`) atrás da mesma API `.az` | Princípio do pedido: não implementar criptografia própria quando existem implementações consolidadas |
+| CSPRNG (`crypto.rs`) | **Feito** (LE-010): `getrandom`. Lia `/dev/urandom`, só Unix | **REPLACE** por `getrandom` | Corrige o Windows (B12) e usa a syscall certa em cada SO |
 | Servidor HTTP/1.1 (`http.rs`) | Artesanal | **KEEP + fuzz** | Não há alternativa pequena sem runtime async (hyper puxa tokio). Alvos de fuzz na [LE-013](adr/LE-013-seguranca.md) |
 | Parsers JSON, YAML, TOML, GGUF, ONNX, safetensors, tokenizers | Artesanais, com fuzz-smoke LCG | **KEEP + cargo-fuzz** | São entrada não confiável (pesos descarregados); ver o [modelo de segurança](AYIZE_SECURITY_MODEL.md#6-fuzzing) |
 | Clientes SQL wire | Artesanais | Ver §3.1 | |

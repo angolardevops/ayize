@@ -1328,7 +1328,7 @@ json:  {"level":"info","ts":1718000000,"msg":"request","path":"/v1/chat/completi
                 <p>Auditoria Graydon: usar um PRNG rápido para segredos é uma vulnerabilidade. A Ayize separa os dois,
                 e o <em>tipo de erro</em> também: o <code>random</code> (xoshiro) é <strong>reprodutível</strong> a
                 partir da seed — ótimo para simulação/ML, <strong>nunca</strong> para segredos. O <code>crypto</code>
-                lê do <strong>CSPRNG do sistema operativo</strong> (<code>getrandom</code> em Linux, o equivalente em macOS e Windows) — <em>nunca inventamos
+                lê do <strong>CSPRNG do sistema operativo</strong> (pelo crate <code>getrandom</code>) — <em>nunca inventamos
                 cripto</em>. <code>token_hex</code>/<code>rand_bytes</code>/<code>rand_below</code> (sem viés de módulo).</p>
                 <div class="code-block">
                   <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">crypto_demo — saída real</span></div>

@@ -24,6 +24,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
 - Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
 
+### Stdlib — criptografia por crates mantidos (LE-010)
+
+- **`hash`** usa os crates RustCrypto em vez de código escrito à mão. A API e os resultados são os mesmos, e o
+  SHA-256 fica cerca de 9 vezes mais rápido em Apple Silicon.
+- **`crypto`** pede os bytes aleatórios ao sistema pelo `getrandom`, em vez de abrir `/dev/urandom`.
+
 ### Runtime — `green` por omissão (AEP-0029, F3)
 
 - As tarefas `spawn` passam a ser corrotinas, e não threads do sistema. A ordem, o output e os erros são os
