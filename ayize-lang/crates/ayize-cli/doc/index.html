@@ -4703,10 +4703,10 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;folder&gt;</code></td><td>cria um projecto novo; <code>ayize new .</code> usa a pasta actual</td></tr>
   <tr><td><code>ayize clean</code></td><td>apaga <code>build/</code> e <code>ayize_modules/</code>, que o <code>ayize</code> volta a criar</td></tr>
-  <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
-  <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
+  <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos, <code>import</code>) <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro</td></tr>
+  <tr><td><code>ayize fmt [--check]</code></td><td>formata, sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>), <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro; <code>--check</code> não escreve</td></tr>
   <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
-  <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
+  <tr><td><code>ayize lint</code></td><td>o mesmo que o <code>check</code>, com um diagnóstico por linha: <code>ficheiro:linha: [código] …</code></td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff. <code>--return-nil</code>: ver <a href="#fn-valor">o valor de um corpo</a></td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
@@ -4721,6 +4721,26 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completar para <code>bash</code>, <code>zsh</code> ou <code>fish</code></td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
+<h2 id="cli-project">O projecto inteiro</h2>
+<p>Sem argumentos, <code>ayize check</code>, <code>ayize lint</code> e <code>ayize fmt</code> vêem todos os
+<code>.az</code> de <code>src/</code> e <code>tests/</code>, também os que nenhum programa importa. Podes chamá-los
+de qualquer pasta do projecto. Um ficheiro com erros não pára os outros, e a saída é 1 se algum tiver erros; os
+avisos não contam.</p>
+<pre><code class="shell">$ ayize check
+  File "src/cart.az", line 1
+    import stok
+    ^^^^^^^^^^^
+[E0426] error: module `stok`: not found (looked for `stok.az` next to the file and `ayize_modules/stok/src/stok.az`; did you run `ayize add stok`?)
+
+src/cart.az: 1 error(s) — static analysis failed.
+
+3 files: 1 error(s), 0 warning(s)</code></pre>
+<p>Cada <code>import</code> é procurado como no <code>run</code>: um módulo que não existe é
+<a href="#E0426"><code>E0426</code></a>. Por isso, o <code>check</code> e o <code>lint</code> resolvem primeiro as
+<a href="#pkgs">dependências</a> do projecto. Um nome que o módulo não tem (<code>math.nada()</code>) só dá erro a
+correr.</p>
+<p><strong>O <code>ayize fmt</code> reescreve os ficheiros.</strong> Um com erros de sintaxe fica como estava.
+<code>ayize fmt --check</code> não escreve: diz quais não estão formatados e sai com 1.</p>
 <h2 id="build-target">Construir para outra plataforma</h2>
 <p>O <code>ayize build</code> junta o programa a um <em>runtime</em>: o próprio <code>ayize</code>. Com o runtime de
 outro alvo, o executável corre lá, sem instalar mais nada:</p>
@@ -6008,6 +6028,7 @@ PostgreSQL (wire protocol v3) e MySQL/MariaDB. Os três clientes partilham os me
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>abre um ficheiro SQLite EXISTENTE (usa <code>sql.sqlite_exec</code> para criar). Uma BD com um <code>-wal</code> não-vazio ao lado é recusada (<code>E0536</code>): faz primeiro <code>PRAGMA wal_checkpoint(TRUNCATE)</code></td></tr>
+  <tr><td><code>sql.sqlite_query(path, sql [, params]) -&gt; Result&lt;list[map]&gt;</code></td><td>uma leitura num só passo: o mesmo que <code>sql.sqlite(path)?.query(sql, params)</code></td></tr>
   <tr><td><code>sql.postgres(url) -&gt; Result&lt;PgConn&gt;</code></td><td>liga a postgres://...</td></tr>
   <tr><td><code>sql.mysql(url) -&gt; Result&lt;MyConn&gt;</code></td><td>liga a mysql://... (MySQL/MariaDB)</td></tr>
 </table>
@@ -6022,6 +6043,25 @@ fn main() {
     let db = sql.sqlite("data.db")?                                           // opens the existing one
     db.exec("INSERT INTO t VALUES (?, ?)", [1, "Ana"])?
     print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // =&gt; [{id: 1, name: Ana}]
+}</code></pre>
+<p><strong>Colunas com o mesmo nome.</strong> Uma linha de <code>query</code> é um mapa, que só guarda um
+valor por chave. Se o resultado tiver duas colunas com o mesmo nome, como num <code>SELECT *</code> sobre
+uma junção, <code>query</code> devolve <code>Err</code> (<code>E0534</code>), mesmo sem linhas. Dá um nome a
+cada uma com <code>AS</code>, ou usa <code>rows</code>, que lê por posição. É igual nos três clientes, em
+<code>sql.sqlite_query</code> e no <code>query_cursor</code> do MySQL. No <code>pipeline</code> do PostgreSQL,
+só esse statement vem com <code>ok: false</code> e <code>rows</code> vazio. O SQL já correu quando o erro
+aparece: um <code>INSERT … RETURNING</code> com colunas repetidas já escreveu.</p>
+<pre><code>import sql
+fn main() {
+    sql.sqlite_exec("shop.db", "CREATE TABLE customers (id INTEGER, name TEXT)")?
+    sql.sqlite_exec("shop.db", "CREATE TABLE orders (id INTEGER, customer INTEGER)")?
+    sql.sqlite_exec("shop.db", "INSERT INTO customers VALUES (1, 'Ana')")?
+    sql.sqlite_exec("shop.db", "INSERT INTO orders VALUES (7, 1)")?
+    let db = sql.sqlite("shop.db")?
+    let joined = "FROM customers c JOIN orders o ON o.customer = c.id"
+    print(db.query("SELECT c.id, o.id " + joined).is_err())                  // =&gt; true
+    print(db.query("SELECT c.id AS customer, o.id AS order_id " + joined)?)   // =&gt; [{customer: 1, order_id: 7}]
+    print(db.rows("SELECT c.id, o.id " + joined)?)                           // =&gt; [[1, 7]]
 }</code></pre>
 <p class="note"><strong>Escrita SQLite: o que é garantido e o que é recusado.</strong>
 Cada escrita reescreve o ficheiro inteiro de forma atómica (temporário exclusivo 0600 → <code>fsync</code>
@@ -6059,6 +6099,15 @@ fn main() {
     print(pg.query("SELECT * FROM users WHERE id = $1", [1])?)
     pg.close()
 }</code></pre>
+<p>No MySQL/MariaDB, os inteiros <code>UNSIGNED</code> leem-se sem sinal, com e sem parâmetros. Um
+<code>BIGINT UNSIGNED</code> acima de <code>9223372036854775807</code> não cabe num <code>int</code> e vem
+como <code>string</code> com todos os dígitos; o id que <code>insert</code> devolve segue a mesma regra.
+Numa coluna <code>FLOAT</code> lida sem parâmetros, o servidor só envia 6 algarismos (<code>16777215</code>
+vem como <code>16777200</code>); com parâmetros vêm todos. Usa <code>DOUBLE</code> quando a precisão conta.</p>
+<p>No PostgreSQL, um só <code>query</code> ou <code>rows</code> sem parâmetros aceita vários statements, mas
+só um pode devolver um resultado. <code>SELECT …; SELECT …</code> é <code>Err</code> (<code>E0534</code>), e o
+servidor já os correu: faz uma chamada por cada, ou usa <code>pipeline</code>.
+Um <code>float4</code> lê-se com os mesmos dígitos com e sem parâmetros.</p>
 </section>
 
 <section class="page" id="bytes">

@@ -1,9 +1,10 @@
 //! Primitivas partilhadas pelos clientes de base de dados (`postgres`, `mysql`).
 //!
 //! Aqui vive só o que é **idêntico** entre os clientes — o tipo de valor (`Cell`), o
-//! construtor de erro (`proto`) e a resolução de endereço (`FirstAddr`). O *framing* e
-//! a leitura/escrita de inteiros ficam em cada cliente porque a ordem de bytes difere
-//! (PostgreSQL é *big-endian*; MySQL é *little-endian* + *length-encoded*).
+//! construtor de erro (`proto`), a leitura de um `f32` (`f32_decimal`) e a resolução de
+//! endereço (`FirstAddr`). O *framing* e a leitura/escrita de inteiros ficam em
+//! cada cliente porque a ordem de bytes difere (PostgreSQL é *big-endian*; MySQL é
+//! *little-endian* + *length-encoded*).
 
 use std::io;
 
@@ -22,6 +23,13 @@ pub enum Cell {
 /// Constrói um `io::Error` de protocolo (dados de rede inválidos/truncados).
 pub fn proto(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
+}
+
+/// Um `f32` → o `f64` com os mesmos dígitos decimais: 0.1 dá 0.1, como no protocolo de texto.
+/// `as f64` dava 0.10000000149011612, dígitos que a coluna não tem. Usa a escrita decimal mais
+/// curta que volta ao mesmo `f32`, por isso nada se perde: `f64 as f32` devolve o original.
+pub fn f32_decimal(x: f32) -> f64 {
+    x.to_string().parse().unwrap_or(x as f64)
 }
 
 /// Resolve `(host, port)` ao primeiro `SocketAddr` (para `TcpStream::connect_timeout`).
