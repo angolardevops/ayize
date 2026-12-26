@@ -275,6 +275,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("stream",     data_stream_jsonl),
                 ("from_jsonl", data_stream_jsonl),
                 ("dataset",    data_dataset),
+                ("loader",     data_loader),
                 ("example",    data_example),
             ],
         )),
@@ -694,6 +695,7 @@ fn call_method_inner(
             data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
         }
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
+        "Loader" => data.clone().downcast::<ayize_stdlib::loader::Loader>().ok().map(|l| loader_method(&l, method, args)),
         "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {
             let track = (method.starts_with("push") || method.starts_with("extend"))
                 && args.iter().any(|a| crate::gc::tracks_in(data, a));
@@ -8014,6 +8016,162 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             Ok(dataset_from_values(batches))
         }
         other => Err(format!("{}: Dataset has no method `{other}` (try map/filter/shuffle/split/batch/take/len/items/first)", Code::E0542.as_str())),
+    }
+}
+
+
+/// `data.loader(fonte, seq_len, batch_size:, stride:, shuffle:, seed:, drop_last:)` (AEP-0046 §1).
+/// A fonte é uma `list<int>` (um corpus) ou os documentos, numa lista ou num `Iter` de `list<int>`.
+fn data_loader(args: &[Value]) -> Result<Value, String> {
+    use crate::value::type_name;
+    const WHAT: &str = "data.loader";
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["seq_len", "batch_size", "stride", "shuffle", "seed", "drop_last"], WHAT)?;
+    if pos.len() > 2 {
+        return Err(crate::codes::err(
+            Code::E0533,
+            format!("{WHAT} takes the source and seq_len by position, and the rest by name, as in {WHAT}(ids, 64, batch_size: 8)"),
+        ));
+    }
+    let source = pos.first().ok_or_else(|| {
+        crate::codes::err(Code::E0533, format!("{WHAT} expects a source and a seq_len, as in {WHAT}(ids, seq_len: 64)"))
+    })?;
+    let int_of = |name: &str, v: &Value| match v {
+        Value::Int(n) => Ok(*n),
+        other => Err(crate::codes::err(Code::E0531, format!("{WHAT}: `{name}` is an int, got {}", type_name(other)))),
+    };
+    let bool_of = |name: &str| match kw.get(name) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(crate::codes::err(Code::E0531, format!("{WHAT}: `{name}` is a bool, got {}", type_name(other)))),
+    };
+    let seq_len = match (pos.get(1), kw.get("seq_len")) {
+        (Some(_), Some(_)) => return Err(crate::codes::err(Code::E0533, format!("{WHAT}: `seq_len` is given twice"))),
+        (Some(v), None) | (None, Some(v)) => int_of("seq_len", v)?,
+        (None, None) => {
+            return Err(crate::codes::err(Code::E0533, format!("{WHAT} needs a seq_len, as in {WHAT}(ids, seq_len: 64)")))
+        }
+    };
+    let batch_size = kw.get("batch_size").map(|v| int_of("batch_size", v)).transpose()?.unwrap_or(1);
+    let stride = match kw.get("stride") {
+        None | Some(Value::Nil) => None,
+        Some(v) => Some(int_of("stride", v)?),
+    };
+    let seed = kw.get("seed").map(|v| int_of("seed", v)).transpose()?.unwrap_or(0);
+    let ids = |v: &Value, at: &str| -> Result<Vec<i64>, String> {
+        let Value::List(xs) = v else {
+            return Err(crate::codes::err(Code::E0531, format!("{WHAT}: {at} is a list<int>, got {}", type_name(v))));
+        };
+        xs.borrow()
+            .iter()
+            .map(|x| match x {
+                Value::Int(n) => Ok(*n),
+                other => Err(crate::codes::err(
+                    Code::E0531,
+                    format!("{WHAT}: {at} holds token ids (int), got {}", type_name(other)),
+                )),
+            })
+            .collect()
+    };
+    let docs: Vec<Vec<i64>> = match source {
+        // Um corpus: uma lista de ids, ou de documentos (listas de ids).
+        Value::List(xs) if xs.borrow().first().is_some_and(|x| matches!(x, Value::List(_))) => {
+            let xs = xs.borrow().clone();
+            xs.iter().enumerate().map(|(i, d)| ids(d, &format!("document {i}"))).collect::<Result<_, _>>()?
+        }
+        Value::List(_) => vec![ids(source, "the source")?],
+        Value::Object { type_name: t, .. } if t.as_str() == "Iter" => {
+            let mut docs = Vec::new();
+            crate::fp::drain(source, WHAT, |d| {
+                let at = format!("document {}", docs.len());
+                docs.push(ids(&d, &at)?);
+                Ok(())
+            })?;
+            docs
+        }
+        other => {
+            return Err(crate::codes::err(
+                Code::E0531,
+                format!("{WHAT}: the source is a list<int>, or documents in a list or an Iter, got {}", type_name(other)),
+            ))
+        }
+    };
+    let l = ayize_stdlib::loader::Loader::new(
+        docs,
+        seq_len,
+        batch_size,
+        stride,
+        bool_of("shuffle")?,
+        seed,
+        bool_of("drop_last")?,
+    )?;
+    Ok(obj("Loader", l))
+}
+
+/// Um lote: a lista dos pares `(x, y)`.
+fn loader_batch(l: &ayize_stdlib::loader::Loader, order: &[usize], b: usize) -> Value {
+    let ints = |xs: Vec<i64>| Value::List(Rc::new(std::cell::RefCell::new(xs.into_iter().map(Value::Int).collect())));
+    let pairs: Vec<Value> =
+        l.batch(order, b).into_iter().map(|(x, y)| Value::Tuple(Rc::new(vec![ints(x), ints(y)]))).collect();
+    Value::List(Rc::new(std::cell::RefCell::new(pairs)))
+}
+
+/// Os lotes de uma época, pela ordem dessa época.
+pub(crate) fn loader_epoch_batches(l: &ayize_stdlib::loader::Loader, epoch: i64) -> Vec<Value> {
+    let order = l.order(epoch);
+    (0..l.len()).map(|b| loader_batch(l, &order, b)).collect()
+}
+
+/// `l.epoch(e)`, `l.len()`, `l.examples()`, e os campos de configuração.
+fn loader_method(l: &Rc<ayize_stdlib::loader::Loader>, method: &str, args: &[Value]) -> Result<Value, String> {
+    let none = |m: &str| {
+        if args.is_empty() {
+            Ok(())
+        } else {
+            Err(crate::codes::err(Code::E0533, format!("Loader.{m}() takes no arguments, got {}", args.len())))
+        }
+    };
+    let int = |n: usize| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    match method {
+        "epoch" => {
+            let e = match args {
+                [Value::Int(e)] if *e >= 0 => *e,
+                [Value::Int(e)] => {
+                    return Err(crate::codes::err(Code::E0562, format!("Loader.epoch: the epoch is >= 0, got {e}")))
+                }
+                [other] => {
+                    return Err(crate::codes::err(
+                        Code::E0531,
+                        format!("Loader.epoch: the epoch is an int, got {}", crate::value::type_name(other)),
+                    ))
+                }
+                _ => {
+                    return Err(crate::codes::err(
+                        Code::E0533,
+                        format!("Loader.epoch takes 1 argument (the epoch), got {}", args.len()),
+                    ))
+                }
+            };
+            // Os lotes copiam-se só quando o ciclo os pede.
+            let l = l.clone();
+            let order = l.order(e);
+            let mut b = 0;
+            Ok(crate::fp::iter_source(move || {
+                if b >= l.len() {
+                    return Ok(None);
+                }
+                b += 1;
+                Ok(Some(loader_batch(&l, &order, b - 1)))
+            }))
+        }
+        "len" => none("len").map(|_| int(l.len())),
+        "examples" => none("examples").map(|_| int(l.examples())),
+        "seq_len" => none("seq_len").map(|_| int(l.seq_len)),
+        "batch_size" => none("batch_size").map(|_| int(l.batch_size)),
+        other => Err(crate::codes::err(
+            Code::E0542,
+            format!("Loader has no method `{other}` (try epoch/len/examples/seq_len/batch_size)"),
+        )),
     }
 }
 

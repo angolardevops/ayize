@@ -728,6 +728,13 @@ pub(crate) fn for_items(iterable: Value, vars: usize) -> EvalResult<Vec<Value>> 
             })
             .collect(),
         Value::Set(s) => s.borrow().to_vec(),
+        // Um `Loader` dá os lotes da época 0 (`l.epoch(e)` escolhe outra) (AEP-0046 §1).
+        Value::Object { ref type_name, ref data } if type_name.as_str() == "Loader" => {
+            match data.downcast_ref::<ayize_stdlib::loader::Loader>() {
+                Some(l) => crate::modules::loader_epoch_batches(l, 0),
+                None => return Err(rt(Code::E0504, "bad Loader")),
+            }
+        }
         // Deque: snapshot da frente para trás (mutá-la no corpo não afecta a volta).
         Value::Object { ref type_name, ref data } if type_name.as_str() == "Deque" => {
             match data.downcast_ref::<crate::ds::DequeCell>() {
@@ -737,7 +744,7 @@ pub(crate) fn for_items(iterable: Value, vars: usize) -> EvalResult<Vec<Value>> 
         }
         other => {
             return Err(rt(Code::E0504,
-                format!("`for` only iterates over lists, maps, sets, bytes, deques and iterators, but this is {}", type_name(&other)),
+                format!("`for` only iterates over lists, maps, sets, bytes, deques, loaders and iterators, but this is {}", type_name(&other)),
             ))
         }
     })

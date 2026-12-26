@@ -401,7 +401,7 @@ Traceback (most recent call last):
   File "<case>", line 34, in body
     for x in 5 { print(x) }
     ^^^^^^^^^^^^^^^^^^^^^^^
-[E0504] `for` only iterates over lists, maps, sets, bytes, deques and iterators, but this is integer
+[E0504] `for` only iterates over lists, maps, sets, bytes, deques, loaders and iterators, but this is integer
 exit 1
 
 === case ===

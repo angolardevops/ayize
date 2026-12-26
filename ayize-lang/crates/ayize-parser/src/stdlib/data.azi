@@ -38,6 +38,8 @@ fn column(values: list<dyn>) -> Column
 fn read_parquet(path: string) -> Frame
 fn parquet(path: string) -> Frame
 // `where`: `{"col": [op, valor]}` ou `{"col": [[op, valor], …]}`.
+// AEP-0046 §1: janelas de `seq_len + 1` tokens sobre um corpus (ou sobre cada documento), em lotes.
+named fn loader(source: list<int> | list<list<int>> | Iter<list<int>>, seq_len: int, *, batch_size?: int, stride?: int, shuffle?: bool, seed?: int, drop_last?: bool) -> Loader
 named fn scan_parquet(path: string, *, columns?: list<string>, where?: map<string, list<dyn>>, batch_rows?: int) -> Iter<Frame>
 named fn scan_ipc(path: string, *, columns?: list<string>, batch_rows?: int) -> Iter<Frame>
 named fn scan_csv(path: string, *, columns?: list<string>, batch_rows?: int, mode?: string, infer?: bool, dtype?: map<string, string>, na?: list<string>) -> Iter<Frame>
@@ -138,6 +140,14 @@ fn broadcast(buffer: list<float>, root: int) -> list<float>
 fn barrier()
 fn rank() -> int
 fn world_size() -> int
+
+type Loader
+// Os lotes da época `e`; com `shuffle`, pela ordem de `(seed, e)`. Um lote é a lista dos pares `(x, y)`.
+fn epoch(e: int) -> Iter<list<(list<int>, list<int>)>>
+fn len() -> int
+fn examples() -> int
+fn seq_len() -> int
+fn batch_size() -> int
 
 type Frame
 fn shape() -> list<int>

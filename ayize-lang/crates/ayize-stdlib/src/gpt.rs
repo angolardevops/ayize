@@ -649,10 +649,9 @@ fn sample(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
 }
 
 /// Parte um corpus em janelas de `block + 1` tokens (`block` entradas + o alvo seguinte) que,
-/// juntas, cobrem TODOS os tokens como alvo. As janelas começam em `0, block, 2·block, …`
-/// (cada uma partilha um token com a seguinte: o último alvo de uma é a primeira entrada da
-/// outra); se o fim do corpus ficar de fora, uma última janela alinhada ao fim apanha-o.
-/// Um corpus que já cabe (`<= block + 1` tokens) é uma janela só, ele próprio.
+/// juntas, cobrem TODOS os tokens como alvo: as de `data.loader(ids, seq_len: block)`
+/// ([`crate::loader::window_starts`], AEP-0046 §6). Um corpus que já cabe (`<= block + 1`
+/// tokens) é uma janela só, ele próprio.
 ///
 /// Porquê: antes, um corpus maior do que o `block_size` era cortado aos últimos `block + 1`
 /// tokens, em silêncio — `g.train` sobre 4009 tokens aprendia só os 9 do fim (AEP-0044, B1).
@@ -661,18 +660,7 @@ pub fn windows(ids: &[usize], block: usize) -> Vec<&[usize]> {
     if ids.len() <= w || block == 0 {
         return vec![ids];
     }
-    let mut out = Vec::new();
-    let mut start = 0;
-    while start + w <= ids.len() {
-        out.push(&ids[start..start + w]);
-        start += block;
-    }
-    // `start` é o início da próxima janela; o último alvo coberto é `start` (= fim da
-    // anterior). Se ainda há tokens depois dele, uma janela alinhada ao fim cobre-os.
-    if start < ids.len() - 1 {
-        out.push(&ids[ids.len() - w..]);
-    }
-    out
+    crate::loader::window_starts(ids.len(), block, block).into_iter().map(|s| &ids[s..s + w]).collect()
 }
 
 /// Treina o GPT a prever o próximo token de `ids` (uma sequência) por `steps`
