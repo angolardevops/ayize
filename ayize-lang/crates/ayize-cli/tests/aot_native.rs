@@ -53,6 +53,9 @@ fn native_binary_matches_interpreter() {
         "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n",
         "fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n",
         "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
+        // uma função de topo usada como VALOR (AEP-0044, B5): vira a lambda que lhe reencaminha os
+        // argumentos — em `map`/`reduce`, num `let` e como argumento de outra função.
+        "fn dobro(x) { return x * 2 }\nfn soma(a, b) { return a + b }\nfn aplica(f, x) { return f(x) }\nfn main() {\n  print([1, 2, 3].map(dobro)[2])\n  print(aplica(dobro, 21))\n  let g = soma\n  print(g(2, 3))\n  print([1, 2, 3].reduce(soma, 0))\n}\n",
         // interpolação num laço (smoke test de refcount — sem double-free, memória limitada).
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    print(\"i = ${i}, double = ${i * 2}\")\n    i = i + 1\n  }\n}\n",
         // ── listas escalares (AEP-0019 Fase 4): índice, len, for, float, passar/retornar ──
@@ -448,7 +451,43 @@ fn native_build_rejects_out_of_subset() {
         stderr.contains("outside the compiled subset"),
         "expected a clean out-of-subset error, got: {stderr}"
     );
+    // a mensagem diz QUE função e que linha (AEP-0044, B5), não uma lista fixa do que compila
+    assert!(
+        stderr.contains("`main`, line 1: fn main() -> int { let xs = []  return xs.len() }"),
+        "expected the function and line that leave the subset, got: {stderr}"
+    );
     let _ = std::fs::remove_file(&src_path);
+}
+
+/// AEP-0044, B5: um `http.serve` com um handler COM NOME tem build nativo (antes, a função usada
+/// como valor caía fora do subset, e a mensagem afirmava que o `http serve` compilava).
+#[test]
+fn native_build_http_serve_with_named_handler() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_http_named.az");
+    let bin_path = dir.join("ayize_aot_http_named.bin");
+    let _ = std::fs::remove_file(&bin_path);
+    std::fs::write(
+        &src_path,
+        "import http\nfn h(req) { return {\"body\": \"ok\"} }\nfn main() -> int { http.serve(\"127.0.0.1:0\", h)  return 0 }\n",
+    )
+    .unwrap();
+    let out = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(bin_path.exists());
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
 }
 
 /// AEP-0022 Fase 5 (gestão de tamanho): o binário nativo é *stripped* + `--gc-sections` por
@@ -787,6 +826,36 @@ fn native_deep_recursion_is_e0522_not_sigsegv() {
     }
 }
 
+/// `--cpu` só muda as instruções: a base (a omissão) e a desta máquina dão a mesma saída. Um valor
+/// desconhecido, ou a opção sem `--native`, é recusado.
+#[test]
+fn native_cpu_option() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ayize-cpu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("p.az"),
+        "fn main() {\n  let mut s = 0.0\n  let mut i = 0\n  while i < 1000 { s = s * 0.5 + 1.25  i = i + 1 }\n  print(s)\n}\n",
+    )
+    .unwrap();
+    let ayize = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ayize")).current_dir(&dir).args(args).output().unwrap();
+    for (out, cpu) in [("omissao", None), ("base", Some("--cpu=base")), ("nativo", Some("--cpu=native"))] {
+        let mut args = vec!["build", "--native", "p.az", "-o", out];
+        args.extend(cpu);
+        let o = ayize(&args);
+        assert!(o.status.success(), "{out}: {}", String::from_utf8_lossy(&o.stderr));
+        let run = Command::new(dir.join(out)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "2.5\n", "{out}");
+    }
+    assert!(std::fs::read(dir.join("omissao")).unwrap() == std::fs::read(dir.join("base")).unwrap());
+    assert!(!ayize(&["build", "--native", "p.az", "--cpu=z80"]).status.success());
+    assert!(!ayize(&["build", "--cpu=native"]).status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Builds reprodutíveis (AEP-0034 F2): o mesmo código dá o mesmo binário, byte a byte, com outro nome
 /// de saída, noutra pasta, com outra pasta temporária e com a toolchain instalada noutro sítio.
 #[cfg(feature = "jit")] // o crate do compilador só existe com a feature
@@ -812,7 +881,7 @@ fn native_build_is_reproducible() {
             std::fs::write(d.join("p.az"), src).unwrap();
             let home = d.join("home");
             if tag == "core" {
-                let libs = home.join("lib").join(ayize_compiler::native_link::host_triple());
+                let libs = home.join("lib").join(ayize_target::host_triple());
                 std::fs::create_dir_all(&libs).unwrap();
                 std::fs::copy(&lib, libs.join("libayize_rt.a")).unwrap();
             }

@@ -83,6 +83,11 @@ pub(crate) struct TaskCtx {
     /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
     /// `spawn` começa com o caminho de quem a criou.
     pub(crate) test_path: RefCell<Vec<String>>,
+    /// Os `test.expect(x)` desta tarefa que ainda não compararam nada: `(id, linha)`. Os que
+    /// sobram no fim de um teste fazem-no falhar (ver `testrun::check_expects`).
+    pub(crate) open_expects: RefCell<Vec<(u64, u32)>>,
+    /// O teste a que esta tarefa pertence: o que ela está a correr, ou o que a criou.
+    pub(crate) test_case: RefCell<Option<std::sync::Arc<crate::testrun::TestCase>>>,
     /// Endereço do `Yielder` da corrotina desta tarefa (backend `green`, AEP-0029 F2);
     /// `0` no backend `threads`.
     pub(crate) yielder: Cell<usize>,
@@ -117,6 +122,8 @@ impl TaskCtx {
             lazy_types: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
+            open_expects: RefCell::new(Vec::new()),
+            test_case: RefCell::new(None),
             yielder: Cell::new(0),
             debug_frames: RefCell::new(Vec::new()),
             debug_loading_file: RefCell::new(None),
@@ -153,10 +160,12 @@ fn current() -> *const TaskCtx {
     }
 }
 
-/// Muda o estado corrente desta thread. Não inlinada, pela mesma razão de [`current`].
+/// Muda o estado corrente desta thread e devolve o que lá estava. Não inlinada, pela mesma razão de
+/// [`current`]: um `CURRENT.get()` na raiz da corrotina deixava lá guardada a base dos thread-locals da
+/// thread onde a tarefa começou, e largar a tarefa noutra, com a primeira já terminada, dava SIGSEGV.
 #[inline(never)]
-fn set_current(t: *const TaskCtx) {
-    CURRENT.set(t);
+fn set_current(t: *const TaskCtx) -> *const TaskCtx {
+    CURRENT.replace(t)
 }
 
 /// Acesso ao estado da tarefa corrente.
@@ -206,8 +215,7 @@ pub(crate) fn enter<R>(t: &TaskCtx, f: impl FnOnce() -> R) -> R {
             set_current(self.0);
         }
     }
-    let _leave = Leave(CURRENT.get());
-    set_current(t);
+    let _leave = Leave(set_current(t));
     f()
 }
 
@@ -222,9 +230,7 @@ pub(crate) fn enter_here<R>(f: impl FnOnce() -> R) -> R {
 /// Esta thread deixa de ter uma corrotina a correr: chama-se antes de ela se suspender. Devolve o estado
 /// dela, para [`resume`].
 pub(crate) fn leave() -> *const TaskCtx {
-    let t = CURRENT.get();
-    set_current(std::ptr::null());
-    t
+    set_current(std::ptr::null())
 }
 
 /// A corrotina de quem é `t` (o que [`leave`] lhe devolveu) voltou a correr, talvez noutra thread.

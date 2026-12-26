@@ -27,7 +27,6 @@ execução.
 
 | Código | Causa | Remediação |
 |---|---|---|
-| `E0308` | tipos incompatíveis (*mismatched types*) | alinha os tipos das duas pontas |
 | `E0317` | a função declara tipo de retorno mas um caminho não retorna | garante um `return` em todos os ramos (incl. o `else`) |
 | `E0410` | `dropout` fora de `[0, 1)` | usa uma probabilidade válida |
 | `E0411` | conjunto de treino vazio (batch/classificação/instrução) | fornece pelo menos um exemplo |
@@ -236,6 +235,9 @@ error running 'try.az': [E0523] `?` applied to a non-Result value (got integer)
 Causa: `assert(cond, msg)` com `cond` falsa. É o erro que `ayize test` reporta numa
 falha. Remediação: a mensagem diz o que era esperado (ver [TESTING.md](TESTING.md)).
 
+Um teste que chama `test.expect(x)` sem comparar nada (falta o `.to_equal(…)`) também falha com
+este código: não verificou coisa nenhuma.
+
 ```ayize
 fn main() {
     assert(1 + 1 == 3, "math is broken")
@@ -275,6 +277,7 @@ Conjunto fechado, com a causa única de cada código. Núcleo da execução:
 | Código | Causa | Remediação |
 |---|---|---|
 | `E0420` | nome não definido em runtime | declara-o antes de usar |
+| `E0526` | o programa não tem `fn main` | acrescenta `fn main() { … }`, ou escreve o ficheiro em modo script (instruções no topo) |
 | `E0426` | módulo desconhecido, ou atribuição a nome não declarado | usa `let`; confirma o nome do módulo |
 | `E0427` | import circular de um módulo | quebra o ciclo de imports |
 | `E0500` | erro interno do interpretador (ou do runtime de um binário `build --native`) | é um **bug** — reporta com o exemplo |
@@ -313,6 +316,9 @@ Structs, mapas, métodos e módulos:
 | `E0555` | o valor devolvido não corresponde ao tipo de retorno anotado | corrige o `return`, ou a anotação |
 | `E0556` | literal de `struct` ou atribuição `p.x = …` não corresponde à declaração (campo desconhecido, em falta ou de tipo errado) | usa os campos e tipos declarados |
 | `E0557` | membro `_`-prefixado de um módulo é privado (não exportado) | expõe uma função pública no módulo |
+| `E0559` | limite de alocação excedido: `repeat` acima de 1 GiB, ou um intervalo grande demais | produz os dados por partes, ou percorre o intervalo sem o guardar numa lista |
+| `E0566` | o valor não corresponde ao tipo anotado em `let x: T = …` (verificado em runtime quando a análise estática não o sabe) | corrige o valor ou a anotação |
+| `E0616` | a função é grande demais (mais de 65 535 instruções, constantes ou registos) | parte-a em funções mais pequenas |
 
 Funções nativas, I/O e formatos:
 
@@ -333,8 +339,13 @@ Funções nativas, I/O e formatos:
 | `E0612` | mau uso de uma propriedade: atribuir uma só de leitura (sem `@setter`), chamá-la como método (`x.p()`), ou o setter devolveu `Err` (uma atribuição não tem onde o devolver) | lê-a sem parênteses (`x.p`); acrescenta o `@setter`; para erros que quem chama deve tratar, usa um método (`x.set_p(v)?`) |
 | `E0614` | `ffi.open` de uma biblioteca nativa que não foi autorizada | acrescenta-a a `[ffi] allow` no `Ayize.toml`, ou corre com `--allow-ffi=<nome>` |
 | `E0615` | uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada | confirma o nome; para uma biblioteca fora das pastas do sistema usa o caminho, com `/` |
+| `E0618` | uma anotação `@nome` desconhecida, ou num sítio onde não tem efeito (uma `fn`, `enum`, `type`, …) | remove-a; só `struct`, `model` e `dataset` aceitam anotações, e só `@model`, `@distributed` e `@checkpoint` |
+| `E0619` | duas `fn test_*` com o mesmo nome no mesmo ficheiro: só a última corria | muda o nome de uma delas |
+| `E0620` | o processo acabou a meio de um teste: um `os.exit`, um sinal ou uma biblioteca nativa que rebentou | para testar um programa que sai, corre-o com `os.exec` |
+| `E0621` | um teste acabou e deixou tarefas `spawn` bloqueadas para sempre, ou ainda a correr 5 s depois | fecha o canal em que esperam, espera por elas com `wait()` ou cancela-as com `cancel()` |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
+| `E0588` | regex: o orçamento de passos esgotou-se (um padrão que volta a percorrer o texto vezes sem conta) | simplifica o padrão, ou aplica-o a textos mais curtos |
 
 Treino/tensores:
 
@@ -342,6 +353,7 @@ Treino/tensores:
 |---|---|---|
 | `E0549` | *loss* não-finita (NaN/Inf): o treino divergiu | baixa o learning rate / normaliza dados |
 | `E0562` | shape mismatch de tensor/frame | confere as dimensões |
+| `E0589` | erro da GPU: falta de memória, falha do kernel ou do driver, ou dispositivo inutilizável depois de um erro fatal | reduz o tamanho do lote ou do modelo; depois de um erro fatal, reinicia o programa |
 
 Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 
@@ -349,18 +361,23 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 |---|---|---|
 | `E0570` | uma op de concorrência precisa de um programa a correr; também dentro de um handler de `http.serve` com `opts.workers`, que corre isolado fora do escalonador | usa `ayize run` (não o REPL); num handler com `workers`, partilha estado por uma `queue` em vez de canais |
 | `E0571` | valor não atravessa um canal (não transferível) | envia só dados (não closures/structs) |
+| `E0558` | a função dada a `parallel.go`/`parallel.map` altera uma variável capturada; a mudança perdia-se, porque corre sobre uma cópia | devolve o resultado, ou envia-o por uma `queue` |
 | `E0572` | envio num canal já fechado | não envies depois de `close` |
+| `E0565` | `close` chamado duas vezes no mesmo canal | fecha-o num só sítio: quem envia |
 | `E0573` | esperava-se um canal | passa um canal |
 | `E0574` | capacidade de canal inválida | usa uma capacidade ≥ 0 |
-| `E0575` | o `spawn` falhou: função desconhecida, ou o SO recusou a thread da tarefa (tecto de threads por processo; falta de memória virtual para a stack, também no modo `AYIZE_SCHED=green`; em Linux, o limite de mapeamentos `vm.max_map_count`) | confirma o nome da função; com muitas tarefas, corre com `AYIZE_SCHED=green` (sem tecto de threads) ou mantém menos vivas ao mesmo tempo (ex.: um pool fixo de workers a ler de um canal); se a mensagem nomear o `vm.max_map_count`, sobe-o com `sudo sysctl -w vm.max_map_count=262144` |
+| `E0575` | o `spawn` falhou: função desconhecida, ou o SO recusou a tarefa (falta de memória virtual para a stack; com `AYIZE_SCHED=threads`, o tecto de threads por processo; em Linux, o limite de mapeamentos `vm.max_map_count`) | confirma o nome da função; com muitas tarefas, corre sem `AYIZE_SCHED=threads` (sem tecto de threads) ou mantém menos vivas ao mesmo tempo (ex.: um pool fixo de workers a ler de um canal); se a mensagem nomear o `vm.max_map_count`, sobe-o com `sudo sysctl -w vm.max_map_count=262144` |
 | `E0576` | deadlock: todas as tarefas bloqueadas | revê quem fecha/envia |
 | `E0577` | `close` espera um canal | passa um canal a `close` |
 | `E0578` | um caso de envio do `select` não tem valor | dá um valor ao envio |
 | `E0579` | aridade errada num construtor de enum. Quando a variante é conhecida, o `ayize check` já o dá antes de correr (AEP-0039 F3) | usa o nº certo de campos |
 | `E0580` | `return`/`break`/`continue` num ramo de `if`/`match` usado como expressão | usa `if`/`match` como statement |
 | `E0582` | `recv_ok` espera um canal | passa um canal |
+| `E0583` | uma ou mais tarefas `spawn` falharam (erro não tratado ou pânico interno) | corrige o erro da tarefa, que vem na mensagem, ou contém-no com `task.guard` |
 | `E0584` | `ayize test --leaks`: o teste passou mas deixou contentores em ciclos (inalcançáveis; só o colector os liberta) | parte o ciclo (p.ex. `n.next = nil` no fim) ou guarda a closure fora do escopo que ela captura |
 | `E0585` | o programa passou o limite de memória de `AYIZE_MEMLIMIT` | processa os dados por lotes (`data.scan_*`) em vez de os carregar inteiros, ou sobe o limite |
+| `E0586` | a tarefa foi cancelada (`t.cancel()`, ou o seu `task.scope` parou) | se era esperado, trata o cancelamento em quem espera pela tarefa |
+| `E0587` | o prazo do `task.scope` passou | aumenta o prazo, ou divide o trabalho |
 
 ## Avisos
 
@@ -372,11 +389,11 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0002` | código inalcançável (depois de `return`, `break` ou `continue`) | remove o código morto |
 | `W0004` | uma variável faz *shadow* de uma ligação anterior (de um escopo exterior ou re-`let` no mesmo escopo) | renomeia uma das ligações, ou usa `_` se o descarte for intencional |
 | `W0005` | auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`) | remove a atribuição, ou corrige o lado direito |
-| `W0006` | comparação redundante de um valor consigo próprio (`e == e` é sempre verdadeiro; `e != e` sempre falso; etc.) | compara valores diferentes, ou remove a comparação |
+| `W0006` | comparação redundante de um valor consigo próprio (`e == e` só é falso com NaN; `e < e` é sempre falso; etc.) | compara valores diferentes, ou remove a comparação; para detectar NaN, usa `math.is_nan(e)` |
 | `W0007` | braço de `match` inalcançável (depois de um curinga `_`/ligação, ou literal duplicado) | remove o braço, ou reordena os braços |
 | `W0008` | resultado `Result` de uma função do utilizador, ou do `task.guard`, é ignorado (analogia ao errcheck do Go) | trata-o, liga-o (`let r = f()`), usa `?`, ou descarta com `_ = f()` |
 | `W0009` | variável declarada `mut` mas nunca re-atribuída — em Ayize a mutação de contentores (`xs.push(..)`, `m[k] = v`) passa por `Rc<RefCell>` e **não** exige `mut`; só a re-atribuição da ligação (`x = ..`) o exige | troca `let mut x` por `let x` |
-| `W0010` | divisão ou módulo por zero literal (`a / 0`, `a % 0`, `a / 0.0`) — falha sempre em runtime (`E0501`) | corrige o divisor, ou trata o zero antes da operação |
+| `W0010` | divisão ou módulo por zero literal (`a / 0`, `a % 0`) — com inteiros falha em runtime (`E0501`); a divisão de decimais dá `inf` ou `NaN` e não dispara (`1.0 / 0`, `a / 0.0`) | corrige o divisor, ou trata o zero antes da operação |
 | `W0011` | condição constante (`if true`/`if false`, `while false`) — ramo redundante ou ciclo morto (`while true` é o ciclo infinito idiomático e **não** dispara) | remove o `if`/ciclo, ou usa uma condição real |
 | `W0012` | comparação com um literal booleano (`x == true`, `x != false`, …) | simplifica para `x` ou `!x` |
 | `W0013` | alias de import redundante (`import x as x` é igual a `import x`) | remove o `as x` |
@@ -416,7 +433,7 @@ fn main() {
 
 ```console
 $ ayize lint shadow.az
-[W0004] warning: variable `x` shadows an earlier binding
+shadow.az:4: [W0004] warning: variable `x` shadows an earlier binding
 ```
 
 `W0005` — auto-atribuição:
@@ -431,21 +448,21 @@ fn main() {
 
 ```console
 $ ayize lint selfassign.az
-[W0005] warning: self-assignment of `x` has no effect
+selfassign.az:3: [W0005] warning: self-assignment of `x` has no effect
 ```
 
 `W0006` — comparação consigo próprio:
 
 ```ayize
 fn check(x) {
-    if x == x { return 1 }   // sempre verdadeiro → aviso
+    if x == x { return 1 }   // só é falso com NaN → aviso
     return 0
 }
 ```
 
 ```console
 $ ayize lint selfcompare.az
-[W0006] warning: comparison `x == x` is always true
+selfcompare.az: [W0006] warning: comparison `x == x` is true unless NaN is involved (to test for NaN use `math.is_nan`)
 ```
 
 (Operandos com chamadas — `g() == g()` — são ignorados: podem ter efeitos.)
@@ -463,7 +480,7 @@ fn classify(x) {
 
 ```console
 $ ayize lint deadarm.az
-[W0007] warning: unreachable match arm (a previous arm always matches)
+deadarm.az: [W0007] warning: unreachable match arm (a previous arm always matches)
 ```
 
 `W0008` — `Result` ignorado (errcheck): só dispara em chamadas a funções **do
@@ -481,7 +498,7 @@ fn main() {
 
 ```console
 $ ayize lint errcheck.az
-[W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
+errcheck.az: [W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
 ```
 
 A escotilha de fuga é o descarte explícito: `let _ = save(1)` ou `_ = save(1)`
@@ -501,7 +518,7 @@ fn main() {
 
 ```console
 $ ayize lint mut.az
-[W0009] warning: variable `total` is declared `mut` but never reassigned (use `let`)
+mut.az:2: [W0009] warning: variable `total` is declared `mut` but never reassigned (use `let`)
 ```
 
 `W0010` — divisão/módulo por zero literal: apanha estaticamente o que de outra
@@ -510,13 +527,13 @@ forma seria o erro de runtime `E0501`.
 ```ayize
 fn main() {
     let n = 10
-    return n / 0          // divisão por zero → aviso (falha sempre em runtime)
+    return n / 0          // divisão por zero → aviso (`n` é inteiro: falha em runtime)
 }
 ```
 
 ```console
 $ ayize lint divzero.az
-[W0010] warning: division or modulo by zero (always fails at runtime)
+divzero.az: [W0010] warning: division by zero (fails at runtime if the dividend is an integer)
 ```
 
 `W0011` — condição constante: `if true`/`if false` (ramo redundante) e `while false`
@@ -531,7 +548,7 @@ fn main() {
 
 ```console
 $ ayize lint constcond.az
-[W0011] warning: condition is always false
+constcond.az:2: [W0011] warning: condition is always false
 ```
 
 `W0012` — comparação com um literal booleano: `x == true`/`x != false` é o próprio
@@ -546,7 +563,7 @@ fn check(x) {
 
 ```console
 $ ayize lint boolcmp.az
-[W0012] warning: comparison with a bool literal — simplify to `x`
+boolcmp.az: [W0012] warning: comparison with a bool literal — simplify to `x`
 ```
 
 `W0013` — alias de import redundante: `import x as x` é idêntico a `import x`.
@@ -560,7 +577,7 @@ fn main() { return math.floor(3.7) }
 
 ```console
 $ ayize lint alias.az
-[W0013] warning: redundant import alias — `import math as math` is the same as `import math`
+alias.az:1: [W0013] warning: redundant import alias — `import math as math` is the same as `import math`
 ```
 
 `W0017` foi **promovido a erro**: é agora o `E0434` (ver a tabela acima); o

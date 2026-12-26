@@ -40,4 +40,7 @@ ayize-interp = { path = "../ayize-interp" }
 ayize-driver = { path = "../ayize-driver" }
 ayize-ffi = { path = "../ayize-ffi" }
 ayize-stdlib = { path = "../ayize-stdlib" }
+ayize-target = { path = "../ayize-target" }
+# A assinatura dos runtimes e a dos executáveis de macOS. Já vinha no binário, pela stdlib.
+ring = "0.17"
 ayize-compiler = { path = "../ayize-compiler", optional = true }

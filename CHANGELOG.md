@@ -5,6 +5,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Toolchain — `ayize test` sem falsos verdes
+
+- Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que
+  corria (`E0620`), e os que faltavam correm na mesma.
+- Um teste só acaba quando acabam as tarefas `spawn` que criou. Uma que falhe (`E0583`), fique bloqueada ou não
+  acabe em 5 s (`E0621`) reprova esse teste.
+- **Quebra:** não encontrar nenhum teste é um erro, também num projecto; `--allow-empty` aceita-o. O
+  `ayize publish` continua a aceitar um pacote sem testes.
+- `test.expect(x)` sem comparação também se detecta em tarefas e no topo do ficheiro.
+
 ### Runtime — a `main` como corrotina (AEP-0029)
 
 - Com `AYIZE_SCHED=green`, a `main` também é uma corrotina: trocar mensagens entre ela e uma tarefa deixa de
@@ -13,6 +23,18 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   2 000 tarefas paradas, em `green`: 374 → 50 ms de CPU. Com poucas tarefas, cada troca custa 5 a 8 % mais.
 - Em `green`, cada troca entre tarefas gasta menos 27 % de CPU, e menos 30 % com `AYIZE_PROCS=4`.
 - Um programa corrido dentro de outro (só pela API em Rust) já não tira a corrotina ao de fora.
+
+### Runtime — `green` por omissão (AEP-0029, F3)
+
+- As tarefas `spawn` passam a ser corrotinas, e não threads do sistema. A ordem, o output e os erros são os
+  mesmos; acaba o tecto de ~6 000 tarefas vivas em macOS. `AYIZE_SCHED=threads` volta ao modo anterior.
+
+### Windows
+
+- `uuid.v4`, `uuid.v7` e `crypto.*` passam a funcionar: a aleatoriedade vem do sistema, e não de `/dev/urandom`.
+- O prazo e o cancelamento de um contexto passam a valer em `http.get` e nos outros pedidos, e nas ligações
+  paradas de um `http.serve` com `ctx`. Eram ignorados.
+- Uma ligação MySQL com TLS mantém o tempo máximo de leitura pedido.
 
 ### Language — ajuste fino no `train` (AEP-0053)
 
