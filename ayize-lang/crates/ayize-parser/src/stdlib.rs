@@ -18,6 +18,10 @@
 //! tipo ou o outro; `named fn` é uma função que lê ela própria os argumentos com nome; `integer` é qualquer
 //! inteiro e `number` qualquer número; `function` é uma função com quaisquer parâmetros. O mesmo nome duas
 //! vezes são duas formas de chamar. Sem `->`, devolve `()`.
+//!
+//! Antes de cada função vai o efeito dela (AEP-0058): `@pure` não tem nenhum; `@mut` altera o valor sobre o
+//! qual se chama; `@impure` tem outro. `@impure` antes de `module` ou `type` vale para todas as funções dele.
+//! Uma função sem marca conta como impura, e o teste daqui falha: a verificação de `@pure` depende disto.
 
 use crate::ast::Type;
 use crate::Parser;
@@ -35,6 +39,17 @@ pub struct Param {
     pub variadic: bool,
 }
 
+/// O que uma função da biblioteca faz além de devolver um valor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Nada, a não ser o que fizerem as funções que recebe.
+    Pure,
+    /// Altera o valor sobre o qual se chama (`xs.push`).
+    Mut,
+    /// I/O, relógio, aleatoriedade, canais, ou estado que fica guardado.
+    Impure,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sig {
     pub name: String,
@@ -43,6 +58,7 @@ pub struct Sig {
     pub ret: Vec<Type>,
     /// `named fn`: a função nativa lê ela própria os argumentos com nome. Às outras, o runtime põe-nos na posição.
     pub reads_names: bool,
+    pub effect: Effect,
     /// A linha tal como está escrita, sem o `fn`: é o que se mostra.
     pub text: String,
 }
@@ -51,6 +67,8 @@ pub struct Sig {
 #[derive(Debug, Default)]
 pub struct Group {
     pub generics: Vec<String>,
+    /// `@impure module …`: todas as funções dele o são.
+    pub impure: bool,
     /// Cada nome tem uma ou mais formas de chamar.
     pub fns: BTreeMap<String, Vec<Sig>>,
     /// As constantes de um módulo, ou os campos de um struct.
@@ -69,6 +87,12 @@ impl Group {
     /// `list<T>`: o nome com os parâmetros de tipo.
     pub fn title(&self, name: &str) -> String {
         if self.generics.is_empty() { name.to_string() } else { format!("{name}<{}>", self.generics.join(", ")) }
+    }
+
+    /// O efeito de `name`, o pior das suas formas de chamar. `None` se não existe.
+    pub fn effect(&self, name: &str) -> Option<Effect> {
+        let sigs = self.fns.get(name)?;
+        Some(sigs.iter().map(|s| s.effect).max_by_key(|e| *e as u8).unwrap_or(Effect::Impure))
     }
 }
 
@@ -124,6 +148,12 @@ fn word(s: &str) -> Result<(&str, &str), String> {
 }
 
 fn declaration(line: &str, lib: &mut Stdlib, open: &mut (bool, String)) -> Result<(), String> {
+    let (effect, line) = match line.split_once(' ') {
+        Some(("@pure", l)) => (Some(Effect::Pure), l),
+        Some(("@mut", l)) => (Some(Effect::Mut), l),
+        Some(("@impure", l)) => (Some(Effect::Impure), l),
+        _ => (None, line),
+    };
     let (reads_names, line) = line.strip_prefix("named ").map_or((false, line), |l| (true, l));
     let (kind, rest) = word(line)?;
     let (mut name, mut rest) = word(rest)?;
@@ -139,7 +169,11 @@ fn declaration(line: &str, lib: &mut Stdlib, open: &mut (bool, String)) -> Resul
             *open = (kind == "type", name.to_string());
             let generics = p.generic_names().map_err(|e| e.msg)?;
             let map = if open.0 { &mut lib.types } else { &mut lib.modules };
-            if map.insert(open.1.clone(), Group { generics, ..Group::default() }).is_some() {
+            if effect.is_some_and(|e| e != Effect::Impure) {
+                return Err(format!("only `@impure` applies to the whole of `{name}`"));
+            }
+            let group = Group { generics, impure: effect.is_some(), ..Group::default() };
+            if map.insert(open.1.clone(), group).is_some() {
                 return Err(format!("`{name}` is declared twice"));
             }
         }
@@ -149,6 +183,16 @@ fn declaration(line: &str, lib: &mut Stdlib, open: &mut (bool, String)) -> Resul
             if kind == "fn" {
                 let mut sig = p.signature(name, format!("{name}{rest}"), rest).map_err(|e| e.msg)?;
                 sig.reads_names = reads_names;
+                sig.effect = match (effect, group.impure) {
+                    (Some(e), false) => e,
+                    (None, true) => Effect::Impure,
+                    (Some(_), true) => return Err(format!("`{name}` is already marked by its `@impure` group")),
+                    // Fica lá, como impura: sem ela, o verificador de tipos perdia a função.
+                    (None, false) => {
+                        group.fns.entry(name.to_string()).or_default().push(sig);
+                        return Err(format!("`{name}` has no effect mark (`@pure`, `@mut` or `@impure`)"));
+                    }
+                };
                 group.fns.entry(name.to_string()).or_default().push(sig);
             } else {
                 p.expect(Token::Colon).map_err(|e| e.msg)?;
@@ -264,7 +308,7 @@ impl Parser {
         }
         self.expect(Token::RParen)?;
         let ret = if self.eat(&Token::Arrow) { self.union()? } else { vec![Type::Tuple(Vec::new())] };
-        Ok(Sig { name: name.to_string(), generics, params, ret, reads_names: false, text })
+        Ok(Sig { name: name.to_string(), generics, params, ret, reads_names: false, effect: Effect::Impure, text })
     }
 }
 
@@ -281,8 +325,8 @@ mod tests {
 
     #[test]
     fn le_o_formato() {
-        let src = "module m\nfn f(a: int | string, b?: float, *, model?: list<int>) -> Result<int, string>\nfn g(*xs: dyn)\nlet pi: float\n\
-                   type caixa<T>\nfn map<U>(f: fn(T) -> U) -> U | ()";
+        let src = "@impure module m\nfn f(a: int | string, b?: float, *, model?: list<int>) -> Result<int, string>\nfn g(*xs: dyn)\nlet pi: float\n\
+                   type caixa<T>\n@pure fn map<U>(f: fn(T) -> U) -> U | ()";
         let (lib, errors) = read(&[("t", src)]);
         assert_eq!(errors, Vec::<String>::new());
         let f = &lib.modules["m"].fns["f"][0];
@@ -291,7 +335,17 @@ mod tests {
         let g = &lib.modules["m"].fns["g"][0];
         assert!(g.params[0].variadic && g.ret == [Type::Tuple(Vec::new())]);
         assert_eq!((lib.types["caixa"].generics.len(), lib.types["caixa"].fns["map"][0].ret.len()), (1, 2));
-        for bad in ["fn f()", "module m\nfn f(1: int)", "module m\nfn f() -> ", "module m\nfn f() x", "module m\nmodule m"] {
+        assert_eq!((lib.modules["m"].effect("f"), lib.types["caixa"].effect("map")), (Some(Effect::Impure), Some(Effect::Pure)));
+        for bad in [
+            "fn f()",
+            "@impure module m\nfn f(1: int)",
+            "@impure module m\nfn f() -> ",
+            "@impure module m\nfn f() x",
+            "module m\nmodule m",
+            "module m\nfn f()",
+            "@pure module m",
+            "@impure module m\n@pure fn f()",
+        ] {
             assert_eq!(read(&[("t", bad)]).1.len(), 1, "{bad}");
         }
     }

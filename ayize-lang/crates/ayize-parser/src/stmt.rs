@@ -35,6 +35,9 @@ fn compound_op(t: &Token) -> Option<BinOp> {
     }
 }
 
+/// A anotação que promete uma função sem efeitos (AEP-0058).
+const PURE: &str = "pure";
+
 impl Parser {
     /// `[/// doc]* fn nome(params) [-> tipo] { ... }`
     pub fn parse_function(&mut self) -> Result<Function, ParseError> {
@@ -120,6 +123,7 @@ impl Parser {
             ret,
             body: std::sync::Arc::new(body),
             doc,
+            pure: false,
         })
     }
 
@@ -153,8 +157,19 @@ impl Parser {
         }
     }
 
+    /// `@pure fn nome(…) …` dentro de um corpo: outra anotação não teria efeito.
+    fn parse_pure_local_fn(&mut self) -> Result<Stmt, ParseError> {
+        let at = self.cur_span();
+        let anns = self.collect_annotations()?;
+        if self.peek() != Some(&Token::Fn) {
+            return Err(self.error_at(&at, &format!("E0618: annotation `@{}` must be followed by a `fn`", anns[0])));
+        }
+        self.check_annotations(&anns, &at)?;
+        self.parse_local_fn(true)
+    }
+
     /// `fn nome(…) …` dentro de um corpo.
-    fn parse_local_fn(&mut self) -> Result<Stmt, ParseError> {
+    fn parse_local_fn(&mut self, pure: bool) -> Result<Stmt, ParseError> {
         let f = self.parse_function_with_doc(None)?;
         self.forget_implied(&f.body); // não as havia antes
         let name: Name = f.name.into();
@@ -165,6 +180,7 @@ impl Parser {
             name,
             type_params: f.type_params,
             params: f.params.iter().map(|p| p.name_span.clone()).collect(),
+            pure,
         };
         let value = Expr::Lambda {
             params: f.params.iter().map(|p| p.name).collect(),
@@ -586,8 +602,9 @@ impl Parser {
     fn parse_stmt_inner(&mut self) -> Result<Stmt, ParseError> {
         match self.peek() {
             Some(Token::Fn) if !matches!(self.toks.get(self.pos + 1), Some((Token::LParen, _)) | None) => {
-                self.parse_local_fn()
+                self.parse_local_fn(false)
             }
+            Some(Token::At) => self.parse_pure_local_fn(),
             Some(Token::If) => self.parse_if(),
             Some(Token::Match) => self.parse_match(),
             Some(Token::Select) => self.parse_select(),
@@ -780,6 +797,7 @@ impl Parser {
             }
             self.parse_item_into(&mut prog)?;
         }
+        self.check_pure_file(&prog, None)?;
         Ok(prog)
     }
 
@@ -831,6 +849,7 @@ impl Parser {
                 script_stmts.push(self.parse_spanned_stmt()?);
             }
         }
+        self.check_pure_file(&prog, script_stmts.first())?;
         // Se o ficheiro já tem fn main(), não criar um sintético
         let has_main = prog.functions.iter().any(|f| f.name == "main");
         if !script_stmts.is_empty() && !has_main {
@@ -844,6 +863,7 @@ impl Parser {
                 // comentários finais são despejados ao nível de topo pelo flush final.
                 body: std::sync::Arc::new(script_stmts.into()),
                 doc: None,
+                pure: false,
             });
             // Não entra em `item_order`: o formatter reimprime o seu corpo ao nível de
             // topo (sem o wrapper `fn main`), guiado por esta flag.
@@ -919,15 +939,19 @@ impl Parser {
                     )),
                 }
             }
-            Some(Token::Fn) => Err(self.error_at(
-                span,
-                &format!(
-                    "E0618: annotation `@{first}` has no effect on a function — remove it (`ayize test` runs the functions named `test_*`)"
-                ),
-            )),
+            Some(Token::Fn) => match anns {
+                [a] if a == PURE => Ok(()),
+                [a, ..] if a == PURE => Err(self.error_at(span, "E0618: a function takes a single annotation, `@pure`")),
+                _ => Err(self.error_at(
+                    span,
+                    &format!(
+                        "E0618: annotation `@{first}` has no effect on a function — remove it (a function takes only `@pure`; `ayize test` runs the functions named `test_*`)"
+                    ),
+                )),
+            },
             _ => Err(self.error_at(
                 span,
-                &format!("E0618: annotation `@{first}` is not allowed here — only a `struct`, `model` or `dataset` takes annotations"),
+                &format!("E0618: annotation `@{first}` is not allowed here — only a `fn`, `struct`, `model` or `dataset` takes annotations"),
             )),
         }
     }
@@ -947,11 +971,51 @@ impl Parser {
     /// Lê **uma** declaração de topo e acumula-a em `prog`. (Extraído de
     /// `parse_program` para o REPL poder intercalar declarações e statements.)
     pub fn parse_item_into(&mut self, prog: &mut Program) -> Result<(), ParseError> {
+        if self.file_annotation(prog)? {
+            return Ok(());
+        }
         let start = self.cur_span().start;
         self.members.clear();
         self.parse_item(prog)?;
         prog.item_layout.push(ItemLayout { span: start..self.prev_end(), members: std::mem::take(&mut self.members) });
         Ok(())
+    }
+
+    /// `@file:pure`, que só pode ser o primeiro item: mais abaixo parecia valer só para o que vem a seguir.
+    fn file_annotation(&mut self, prog: &mut Program) -> Result<bool, ParseError> {
+        let tok = |i: usize| self.toks.get(self.pos + i).map(|(t, _)| t);
+        let file = matches!((tok(0), tok(1), tok(2)), (Some(Token::At), Some(Token::Ident(f)), Some(Token::Colon)) if f == "file");
+        if !file {
+            return Ok(false);
+        }
+        let start = self.cur_span().start;
+        let first = self.toks[..self.pos].iter().all(|(t, _)| matches!(t, Token::DocComment(_) | Token::Semicolon));
+        self.pos += 3;
+        let what = self.advance();
+        let span = start..self.prev_end();
+        if !matches!(&what, Some(Token::Ident(w)) if w == PURE) {
+            return Err(self.error_at(&span, "E0618: unknown file annotation — the only one is `@file:pure`"));
+        }
+        if !first {
+            return Err(self.error_at(&span, "E0618: `@file:pure` must be the first item of the file"));
+        }
+        prog.file_pure = Some(span);
+        Ok(true)
+    }
+
+    /// Num ficheiro `@file:pure` só há declarações: o que corre ao arrancar serve para ter efeitos.
+    fn check_pure_file(&self, prog: &Program, loose: Option<&Spanned<Stmt>>) -> Result<(), ParseError> {
+        if prog.file_pure.is_none() {
+            return Ok(());
+        }
+        let main = prog.functions.iter().find(|f| f.name == "main").map(|f| (&f.name_span, "`main`"));
+        match main.or(loose.map(|s| (&s.span, "a statement outside a function"))) {
+            Some((at, what)) => Err(self.error_at(
+                at,
+                &format!("E0618: a `@file:pure` file has only declarations, but this is {what} — move it to the file that imports this one"),
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Regista o membro que começou no byte `start` e acaba no último token consumido.
@@ -1001,7 +1065,8 @@ impl Parser {
             Some(Token::Dataset)    => { prog.datasets.push(self.parse_dataset_decl(doc, annotations)?); ItemRef::Dataset(prog.datasets.len() - 1) }
             Some(Token::Checkpoint) => { prog.checkpoints.push(self.parse_checkpoint_decl(doc)?);       ItemRef::Checkpoint(prog.checkpoints.len() - 1) }
             _                       => {
-                let f = self.parse_function_with_doc(doc)?;
+                let mut f = self.parse_function_with_doc(doc)?;
+                f.pure = !annotations.is_empty(); // `check_annotations` só deixa passar `@pure`
                 self.check_duplicate_test(prog, &f)?;
                 prog.functions.push(f);
                 ItemRef::Function(prog.functions.len() - 1)
@@ -1050,7 +1115,8 @@ impl Parser {
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
             let mdoc = self.collect_doc();
             let start = self.cur_span().start;
-            methods.push(self.parse_method_sig(mdoc)?);
+            let pure = self.pure_member()?;
+            methods.push(MethodSig { pure, ..self.parse_method_sig(mdoc)? });
             self.end_member(start);
         }
         self.expect(Token::RBrace)?;
@@ -1087,7 +1153,20 @@ impl Parser {
             params,
             ret,
             doc,
+            pure: false,
         })
+    }
+
+    /// `@pure` antes de um membro que só aceita essa anotação.
+    fn pure_member(&mut self) -> Result<bool, ParseError> {
+        let at = self.cur_span();
+        let anns = self.collect_annotations()?;
+        match anns.as_slice() {
+            [] => Ok(false),
+            _ if self.peek() != Some(&Token::Fn) => Err(self.error_at(&at, "E0611: `@pure` must be followed by a `fn`")),
+            [a] if a == PURE => Ok(true),
+            _ => Err(self.error_at(&at, "E0611: a method here accepts only `@pure`")),
+        }
     }
 
     // ── v0.3 parsers ──────────────────────────────────────────────────────────
@@ -1141,7 +1220,13 @@ impl Parser {
             let mut mdoc = self.collect_doc();
             // `@property` / `@setter` antes do `fn` (o doc-comment pode vir antes ou depois).
             let ann_span = self.cur_span();
-            let anns = self.collect_annotations()?;
+            let mut anns = self.collect_annotations()?;
+            let written = anns.len();
+            anns.retain(|a| a != PURE);
+            let pure = written != anns.len();
+            if written > anns.len() + 1 {
+                return Err(self.error_at(&ann_span, "E0611: `@pure` is written twice"));
+            }
             if mdoc.is_none() {
                 mdoc = self.collect_doc();
             }
@@ -1153,20 +1238,23 @@ impl Parser {
                     return Err(self.error_at(
                         &ann_span,
                         &format!(
-                            "E0611: unknown annotation `@{a}` on a method — methods accept only `@property` or `@setter`"
+                            "E0611: unknown annotation `@{a}` on a method — methods accept only `@pure`, `@property` or `@setter`"
                         ),
                     ))
                 }
                 _ => {
                     return Err(self.error_at(
                         &ann_span,
-                        "E0611: a method takes at most one annotation (`@property` or `@setter`)",
+                        "E0611: a method is either a `@property` or a `@setter`, not both",
                     ))
                 }
             };
+            if pure && kind == MethodKind::Setter {
+                return Err(self.error_at(&ann_span, "E0611: a `@setter` changes the value, so it cannot be `@pure`"));
+            }
             if matches!(self.peek(), Some(Token::Fn)) {
                 let fn_span = self.cur_span();
-                let f = self.parse_function_with_doc(mdoc)?;
+                let f = Function { pure, ..self.parse_function_with_doc(mdoc)? };
                 let want = match kind {
                     MethodKind::Plain => None,
                     MethodKind::Getter => Some((1, "`@property fn name(self)` takes only `self`")),
@@ -1181,8 +1269,8 @@ impl Parser {
                 self.end_member(fn_span.start);
                 methods.push(f);
                 kinds.push(kind);
-            } else if kind != MethodKind::Plain {
-                return Err(self.error("E0611: `@property`/`@setter` must be followed by a `fn`"));
+            } else if written > 0 {
+                return Err(self.error("E0611: `@pure`/`@property`/`@setter` must be followed by a `fn`"));
             } else {
                 // Token inesperado dentro de impl — erro explícito (não silêncio).
                 // `impl Foo { let x = 1 }` não é válido: todos os membros devem ser fn.
@@ -1306,8 +1394,9 @@ impl Parser {
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
             let mdoc = self.collect_doc();
             let start = self.cur_span().start;
+            let pure = self.pure_member()?;
             if self.peek() == Some(&Token::Fn) {
-                methods.push(self.parse_function_with_doc(mdoc)?);
+                methods.push(Function { pure, ..self.parse_function_with_doc(mdoc)? });
             } else {
                 // campo: `nome: Tipo` (o tipo é obrigatório nos campos).
                 let fname = self.ident()?;
