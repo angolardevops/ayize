@@ -23,6 +23,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 SUITE = pathlib.Path(__file__).resolve().parents[2] / "conformance"
+# Os módulos de utilizador que os casos importam.
+MODULES = sorted(p.name for p in (SUITE / "ayize_modules").iterdir() if p.is_dir())
 CONCURRENT = ("spawn", "http.serve")
 # O que só existe em Unix: em Windows, estes casos geram-se mas não se correm (e o `run` diz quantos foram).
 UNIX_ONLY = ("context.with_signal", "e2e.shell", "cpu_seconds")
@@ -73,12 +75,14 @@ def build(ayize: str, target: str, out: pathlib.Path, keep_all: bool) -> None:
             (project / "src").mkdir()
             (project / "src/main.az").write_bytes(source)
             manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "{edition}"\nentry = "src/main.az"\n'
-            if b"import conformod" in source:  # o módulo de utilizador da suite
-                shutil.copytree(SUITE / "ayize_modules/conformod", project / "conformod")
-                (project / "conformod/Ayize.toml").write_text(
-                    '[package]\nname = "conformod"\nversion = "0.1.0"\nlib = "src/conformod.az"\n', encoding="utf-8"
+            modules = [m for m in MODULES if re.search(rf"^import {m}\b", source.decode(), re.M)]
+            for module in modules:
+                shutil.copytree(SUITE / "ayize_modules" / module, project / module)
+                (project / module / "Ayize.toml").write_text(
+                    f'[package]\nname = "{module}"\nversion = "0.1.0"\nlib = "src/{module}.az"\n', encoding="utf-8"
                 )
-                manifest += '\n[dependencies]\nconformod = { path = "conformod" }\n'
+            if modules:
+                manifest += "\n[dependencies]\n" + "".join(f'{m} = {{ path = "{m}" }}\n' for m in modules)
             (project / "Ayize.toml").write_text(manifest, encoding="utf-8", newline="\n")
             r = subprocess.run([ayize, "build", "--target", target], cwd=project, capture_output=True, text=True)
             if r.returncode != 0:
