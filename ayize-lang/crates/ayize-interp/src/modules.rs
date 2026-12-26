@@ -3268,6 +3268,10 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
 /// Escreve o perfil e o traço, se estiverem ligados, e diz onde ficaram. `false` se uma escrita falhou.
 pub fn report_measurements() -> bool {
     let mut ok = true;
+    // Primeiro: escrever o perfil e o traço não é tempo do programa.
+    if let Some(report) = crate::timing::finish() {
+        eprintln!("{report}");
+    }
     if let Some(profile) = crate::profile::finish() {
         match profile {
             Ok(s) => eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display()),

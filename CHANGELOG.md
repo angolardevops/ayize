@@ -25,6 +25,13 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **Quebra:** o JSON passa ao schema 2: `comparisons` deixa de ter o interpretador contra Rust e Go. Uma chave
   desconhecida na `suite.toml` é um erro.
 
+### Toolchain — `ayize run --time` e `ayize bench cmd`
+
+- **`ayize run --time`** diz, no fim, o tempo de arranque e de execução, o CPU, o pico de memória e o tempo do
+  colector de ciclos.
+- **`ayize bench cmd "a" "b"`** compara comandos quaisquer em tempo, CPU e memória, com as regras do
+  `bench compare`.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que

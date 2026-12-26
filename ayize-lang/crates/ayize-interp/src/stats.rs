@@ -79,7 +79,7 @@ fn render(metrics: &[Metric]) -> String {
 
 /// O CPU gasto pelo processo (utilizador + sistema), em segundos.
 #[cfg(unix)]
-fn cpu_seconds() -> Option<f64> {
+pub(crate) fn cpu_seconds() -> Option<f64> {
     let mut u = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: `u` é um `rusage` válido para escrita, que o `getrusage` só preenche.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, u.as_mut_ptr()) } != 0 {
@@ -92,7 +92,7 @@ fn cpu_seconds() -> Option<f64> {
 }
 
 #[cfg(not(unix))]
-fn cpu_seconds() -> Option<f64> {
+pub(crate) fn cpu_seconds() -> Option<f64> {
     None
 }
 

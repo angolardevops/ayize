@@ -34,6 +34,7 @@ mod turn;
 pub mod trace;
 pub mod task_ctx;
 mod testrun;
+pub mod timing;
 mod train;
 pub(crate) mod typing;
 pub mod vm;
@@ -1038,6 +1039,7 @@ pub(crate) fn run_loaded_diag(g: Env) -> Result<Value, RunError> {
         span: (0, 0),
         trace: Vec::new(),
     })?;
+    timing::main_starts();
     call(main, vec![]).map_err(RunError::from)
 }
 

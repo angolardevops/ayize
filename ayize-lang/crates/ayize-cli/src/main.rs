@@ -4,6 +4,7 @@
 //! `completions`. Assenta no `ayize-driver`.
 
 mod doc_i18n;
+mod bench_cmd;
 mod bench_compare;
 mod bench_init;
 mod bench_run;
@@ -112,6 +113,10 @@ enum Cmd {
         #[arg(long, value_name = "SAIDA", num_args = 0..=1, require_equals = true,
               default_missing_value = "traco.json", conflicts_with = "jit")]
         trace: Option<std::path::PathBuf>,
+        /// No fim, escreve em stderr o tempo de arranque e de execução, o CPU, o pico de memória e o
+        /// tempo do colector de ciclos.
+        #[arg(long, conflicts_with = "jit")]
+        time: bool,
         /// Autoriza este programa a carregar uma biblioteca nativa com `ffi.open`, além das que o
         /// `[ffi] allow` do `Ayize.toml` já autoriza. Várias: `--allow-ffi=z,./libgeo.so`.
         #[arg(long, value_name = "BIBLIOTECA", require_equals = true, value_delimiter = ',')]
@@ -271,10 +276,12 @@ enum Cmd {
     /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`; com
     /// `ayize bench train`, o benchmark de treino de referência (ADR-0010); com
     /// `ayize bench compare`, a suite contra Rust, Go e Python (LE-020); com `ayize bench init`,
-    /// cria uma suite no projecto; com `ayize bench claims`, verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
+    /// cria uma suite no projecto; com `ayize bench cmd "a" "b"`, compara comandos quaisquer; com `ayize bench claims`, verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
     Bench {
-        /// Ficheiro `.az`, ou `train`, `compare`, `init` ou `claims`.
+        /// Ficheiro `.az`, ou `train`, `compare`, `cmd`, `init` ou `claims`.
         ficheiro: Option<String>,
+        /// [cmd] os comandos a comparar, cada um entre aspas. O primeiro compara-se com os outros.
+        comandos: Vec<String>,
         #[command(flatten)]
         opts: Box<BenchArgs>,
     },
@@ -314,10 +321,10 @@ struct BenchArgs {
     /// Quanto pode piorar em relação à baseline, em percentagem (por omissão 5).
     #[arg(long)]
     threshold: Option<f64>,
-    /// [ficheiro, compare] processos por benchmark, ou rondas por implementação (por omissão 10).
+    /// [ficheiro, compare, cmd] processos por benchmark, ou rondas por implementação ou comando (por omissão 10).
     #[arg(long)]
     rounds: Option<usize>,
-    /// [ficheiro, train, compare] grava o JSON neste ficheiro.
+    /// [ficheiro, train, compare, cmd] grava o JSON neste ficheiro.
     #[arg(long)]
     out: Option<String>,
     /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc`, `net` ou `all`.
@@ -369,8 +376,8 @@ impl BenchArgs {
             ("--save-baseline", self.save_baseline.is_some(), &[FILE]),
             ("--baseline", self.baseline.is_some(), &[FILE]),
             ("--threshold", self.threshold.is_some(), &[FILE]),
-            ("--rounds", self.rounds.is_some(), &[FILE, "compare"]),
-            ("--out", self.out.is_some(), &[FILE, "train", "compare"]),
+            ("--rounds", self.rounds.is_some(), &[FILE, "compare", "cmd"]),
+            ("--out", self.out.is_some(), &[FILE, "train", "compare", "cmd"]),
             ("--suite", !self.suite.is_empty(), &["compare"]),
             ("--against", !self.against.is_empty(), &["compare"]),
             ("--workloads", !self.workloads.is_empty(), &["compare"]),
@@ -391,10 +398,14 @@ impl BenchArgs {
     }
 }
 
-fn cmd_bench(ficheiro: Option<String>, o: BenchArgs) -> ExitCode {
-    let mode = ficheiro.as_deref().filter(|m| matches!(*m, "compare" | "init" | "claims" | "train")).unwrap_or("<file>");
+fn cmd_bench(ficheiro: Option<String>, comandos: Vec<String>, o: BenchArgs) -> ExitCode {
+    let mode = ficheiro.as_deref().filter(|m| matches!(*m, "compare" | "cmd" | "init" | "claims" | "train")).unwrap_or("<file>");
     if let Err(e) = o.reject_foreign(mode) {
         eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Some(extra) = comandos.first().filter(|_| mode != "cmd") {
+        eprintln!("error: unexpected argument `{extra}`; to compare commands: ayize bench cmd \"a\" \"b\"");
         return ExitCode::FAILURE;
     }
     if o.deps.any() && mode != "<file>" {
@@ -411,6 +422,7 @@ fn cmd_bench(ficheiro: Option<String>, o: BenchArgs) -> ExitCode {
             rounds: o.rounds.unwrap_or(10),
             out: o.out,
         }),
+        "cmd" => bench_cmd::cmd_commands(&comandos, o.rounds.unwrap_or(10), o.out.as_deref()),
         "init" => bench_init::cmd_init(o.dir.as_deref()),
         "claims" => bench_compare::cmd_claims(o.file.as_deref()),
         "train" => cmd_bench_train(o.preset.as_deref(), o.steps, o.peak_tflops, o.out.as_deref()),
@@ -456,6 +468,7 @@ fn output_failure(panic: Option<&String>) {
 }
 
 fn main() -> ExitCode {
+    let process_start = ayize_interp::timing::Start::now();
     ayize_interp::mem::mark_installed();
     if let Err(e) = ayize_interp::mem::init_limit_from_env() {
         eprintln!("ayize: {e}");
@@ -498,7 +511,10 @@ fn main() -> ExitCode {
             pkg::git::set_offline(offline);
             cmd_add(&nome, spec, path, git, tag, rev)
         }
-        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, allow_ffi, deps } => {
+        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, time, allow_ffi, deps } => {
+            if time {
+                ayize_interp::timing::start(process_start);
+            }
             let profile = profile.map(|out| {
                 let (format, default) = match profile_format {
                     ProfileFormat::Folded => (ayize_interp::profile::Format::Folded, "perfil.folded"),
@@ -567,7 +583,7 @@ fn main() -> ExitCode {
         Cmd::Tree { deps } => cmd_tree(deps),
         Cmd::Doctor => doctor::cmd_doctor(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
-        Cmd::Bench { ficheiro, opts } => cmd_bench(ficheiro, *opts),
+        Cmd::Bench { ficheiro, comandos, opts } => cmd_bench(ficheiro, comandos, *opts),
         Cmd::Lint { ficheiro, deps } => with_deps(false, deps, || with_entry(ficheiro, cmd_lint)),
         Cmd::Doc { out } => cmd_doc(&out),
     }
@@ -915,7 +931,7 @@ _ayize() {
     case "${COMP_WORDS[1]}" in
         new)         COMPREPLY=( $(compgen -W "--lib" -- "$cur") ) ;;
         add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev --offline" -- "$cur") ) ;;
-        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace --time --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         build)       COMPREPLY=( $(compgen -W "--native -o --output --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fmt|fix)     COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         install|vendor|tree) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") ) ;;

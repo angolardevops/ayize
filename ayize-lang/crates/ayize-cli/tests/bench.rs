@@ -313,3 +313,44 @@ fn init_cria_uma_suite_que_corre() {
     assert!(!o.status.success() && stderr(&o).contains("already exists; nothing was changed"), "{}", stderr(&o));
     assert_eq!(std::fs::read_to_string(d.0.join("bench/suite.toml")).unwrap(), "meu");
 }
+
+/// Uma diferença enorme é vista, e o JSON diz o mesmo que o ecrã.
+#[test]
+fn cmd_compara_dois_comandos() {
+    let d = Dir::new("cmd");
+    let ayize = env!("CARGO_BIN_EXE_ayize");
+    d.write("print(1)");
+    std::fs::write(d.0.join("lento.az"), "import time\ntime.sleep(0.4)").unwrap();
+    let (fast, slow) = (format!("'{ayize}' run b.az"), format!("'{ayize}' run lento.az"));
+    let o = d.run(&["cmd", &fast, &slow, "--rounds", "3", "--out", "r.json"]);
+    assert!(o.status.success() && stdout(&o).contains("[1] vs [2]  time better"), "{}{}", stdout(&o), stderr(&o));
+    let j = d.json("r.json");
+    let c = &list(j.get("comparisons"))[0];
+    assert_eq!((text(c, "command"), text(c, "against"), text(c, "time")), (fast.clone(), slow, "better".into()));
+    assert_eq!(list(list(j.get("results"))[1].get("samples_ms")).len(), 3);
+
+    let o = d.run(&["cmd", &fast, "--rounds", "3"]);
+    assert!(o.status.success() && !stdout(&o).contains(" vs "), "um só comando mede-se sem veredicto: {}", stdout(&o));
+}
+
+/// Um comando que falha não pode dar um tempo: costuma ser o mais rápido.
+#[test]
+fn cmd_recusa_o_que_nao_consegue_medir() {
+    let d = Dir::new("cmderr");
+    d.write("import os\nos.exit(3)");
+    let ayize = env!("CARGO_BIN_EXE_ayize");
+    let failing = format!("'{ayize}' run b.az");
+    let version = format!("'{ayize}' --version");
+    for (args, want) in [
+        (vec!["cmd"], "no command to measure"),
+        (vec!["cmd", version.as_str(), failing.as_str()], "exited with 3"),
+        (vec!["cmd", "a | b"], "shell syntax"),
+        (vec!["cmd", "nao-existe-este-comando"], "cannot run `nao-existe-este-comando`"),
+        (vec!["cmd", version.as_str(), "--rounds", "2"], "at least 3"),
+        (vec!["cmd", version.as_str(), "--suite", "cpu"], "--suite does not apply here"),
+        (vec!["b.az", "outro.az"], "unexpected argument `outro.az`"),
+    ] {
+        let o = d.run(&args);
+        assert!(!o.status.success() && stderr(&o).contains(want), "{args:?}: {}", stderr(&o));
+    }
+}
