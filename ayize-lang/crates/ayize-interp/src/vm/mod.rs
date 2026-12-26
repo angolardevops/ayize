@@ -139,6 +139,9 @@ pub(crate) enum I {
     /// Lança a função de topo `k` com `n` argumentos.
     Spawn { n: u8, a: u16, k: u16 },
     SpawnTask { n: u8, d: u16, a: u16, k: u16 },
+    /// O mesmo para `spawn m.f(args)`: o módulo está em `a`, e os `n` argumentos a seguir.
+    SpawnIn { n: u8, a: u16, k: u16 },
+    SpawnTaskIn { n: u8, d: u16, a: u16, k: u16 },
     /// Os canais e os valores estão a partir de `a`; o que se recebeu fica em `v`.
     Select { a: u16, v: u16, k: u16 },
     /// Corre os `defer` em `to`, e volta.
@@ -1327,7 +1330,8 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 leave!();
                 crate::debug::on_stmt(c.places[usize::from(c.at[pc - 1])].0, scope!());
             }
-            I::Lambda { .. } | I::Go { .. } | I::Spawn { .. } | I::SpawnTask { .. } | I::CompPrep { .. } | I::CopyList { .. }
+            I::Lambda { .. } | I::Go { .. } | I::Spawn { .. } | I::SpawnTask { .. } | I::SpawnIn { .. }
+            | I::SpawnTaskIn { .. } | I::CompPrep { .. } | I::CopyList { .. }
             | I::Pack { .. } | I::Ai { .. } | I::Fail { .. } => {
                 leave!();
                 create(i, c, scope!(), r)?;
@@ -1450,10 +1454,22 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
         I::Lambda { d, k } => (d, c.sites[usize::from(k)].closure(scope)),
         I::Go { d, k } => (d, eval::launch_go(&c.sites[usize::from(k)].closure(scope))?),
         I::Spawn { n, a, k } => {
-            return crate::conc::spawn(&c.texts[usize::from(k)], &args(n, a)).map_err(native_err).map(drop);
+            let f = crate::conc::Target::named(&c.texts[usize::from(k)], scope).map_err(native_err)?;
+            return crate::conc::spawn(f, &args(n, a)).map_err(native_err);
         }
         I::SpawnTask { n, d, a, k } => {
-            (d, crate::conc::spawn_task(&c.texts[usize::from(k)], &args(n, a)).map_err(native_err)?)
+            let f = crate::conc::Target::named(&c.texts[usize::from(k)], scope).map_err(native_err)?;
+            (d, crate::conc::spawn_task(f, &args(n, a)).map_err(native_err)?)
+        }
+        I::SpawnIn { n, a, k } => {
+            let mut xs = args(n + 1, a);
+            let f = eval::spawn_member(&xs.remove(0), &c.texts[usize::from(k)])?;
+            return crate::conc::spawn(f, &xs).map_err(native_err);
+        }
+        I::SpawnTaskIn { n, d, a, k } => {
+            let mut xs = args(n + 1, a);
+            let f = eval::spawn_member(&xs.remove(0), &c.texts[usize::from(k)])?;
+            (d, crate::conc::spawn_task(f, &xs).map_err(native_err)?)
         }
         I::CompPrep { a } => {
             let items = eval::comp_values(&take(&mut r[usize::from(a) + 1]))?;

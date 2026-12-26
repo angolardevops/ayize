@@ -846,6 +846,20 @@ fn missing_member(mname: &str, name: &str) -> Control {
     }
 }
 
+/// A função de `spawn m.f(..)`, com `m` já avaliado.
+pub(crate) fn spawn_member(m: &Value, name: &str) -> EvalResult<crate::conc::Target> {
+    let Value::Module { name: mname, items } = m else {
+        return Err(rt(Code::E0575, SPAWN_TARGET));
+    };
+    match items.get(name) {
+        Some(f) => crate::conc::Target::of(f).ok_or_else(|| {
+            rt(Code::E0575, format!("`{mname}.{name}` cannot run in a task: spawn needs a top-level function of a `.az` file, not a native one"))
+        }),
+        None if name.starts_with('_') => Err(missing_member(mname, name)),
+        None => Err(rt(Code::E0575, format!("module `{mname}` has no function `{name}` to spawn"))),
+    }
+}
+
 /// Encontra o método `name` de um struct de tipo `tn`. Um tipo declarado resolve os
 /// métodos no env do módulo que o DEFINE (identidade qualificada, ver `typing`) — o
 /// `struct P` + `impl P` homónimo do chamador não pode sequestrar um `lib.P`. Tipos
