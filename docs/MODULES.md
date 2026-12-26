@@ -875,6 +875,9 @@ Mini-*DataFrame* colunar (`Frame`) + análise. `read_csv`/`from_csv` devolvem
 | `data.scan_parquet(path, columns:, where:, batch_rows:) -> Iter` · `data.scan_ipc(path, columns:, batch_rows:)` | o mesmo para Parquet e Arrow IPC (*feature* `parquet`); só lê as colunas pedidas. `where: {"col": [op, v]}` (ou `{"col": [[op, v], …]}`, `op` em `> >= < <= == !=`) salta, só no Parquet, os *row groups* cujo min/max mostra que nenhuma linha casa; não filtra linhas (isso é `df.filter`) |
 | `data.sink_csv(it, path) -> int` · `data.sink_parquet(it, path, row_group_rows:) -> int` | escreve um iterador (ou lista) de `Frame`s com as mesmas colunas à medida que chegam; devolve as linhas escritas. Um lote que diverge é `E0562` e o destino fica como estava |
 
+`print(df)` e `print(coluna)` mostram uma tabela, com tipos, dimensões e nulos (até 20 linhas; acima, as 5
+primeiras e as 5 últimas). Dentro de uma lista ou mapa um `Frame` é uma linha: `Frame[1000 × 4]`.
+
 **`Frame`** — `shape() -> [nrows, ncols]`, `nrows()`, `ncols()`,
 `columns() -> list[string]`, `schema() -> map`, `head(n?: int = 5)`,
 `select(cols) -> Result`, `col(name) -> Result<Column>`, `filter(mask) -> Result`,
