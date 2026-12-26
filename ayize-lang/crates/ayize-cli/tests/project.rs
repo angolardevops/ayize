@@ -362,6 +362,6 @@ fn format_json_tem_um_objecto_por_linha_e_o_resumo_no_fim() {
     // cada linha é aceite pelo `json.parse` da própria Ayize.
     let (_, lines) = json_lines(&d, &["check", "--format", "json"]);
     d.write("saida.txt", &lines.join("\n"));
-    d.write("ler.az", "import fs\nimport json\nfn main() {\n    for l in fs.read_lines(\"saida.txt\")? { print(json.parse(l)?[\"type\"]) }\n}\n");
+    d.write("ler.az", "import io\nimport json\nfn main() {\n    for l in io.read_lines(\"saida.txt\")? { print(json.parse(l)?[\"type\"]) }\n}\n");
     assert_eq!(d.ok("", &["run", "ler.az"]).matches("diagnostic").count(), 5);
 }
