@@ -272,35 +272,27 @@ impl Parser {
     }
 
     /// `fn(params) { ... }` ou `fn(params) => expr` — função anónima. O `fn` já foi
-    /// consumido. Tipos de parâmetro/retorno são opcionais e ignorados (a Ayize é gradual).
+    /// consumido. As anotações são opcionais e verificadas em cada chamada, como numa função com nome.
     fn parse_lambda(&mut self) -> Result<Expr, ParseError> {
         self.expect(Token::LParen)?;
-        let mut params = Vec::new();
+        let mut params: Vec<String> = Vec::new();
+        let mut types = Vec::new();
+        let mut opens = Vec::new();
         while self.peek() != Some(&Token::RParen) {
-            params.push(self.ident()?);
-            if self.eat(&Token::Colon) {
-                let _ = self.parse_type()?; // anotação ignorada
-            }
+            let name = self.parse_param_name(&|n| params.iter().any(|p| p == n), &mut opens)?;
+            params.push(name);
+            types.push(if self.eat(&Token::Colon) { Some(self.parse_type()?) } else { None });
             if !self.eat(&Token::Comma) {
                 break;
             }
         }
         self.expect(Token::RParen)?;
-        if self.eat(&Token::Arrow) {
-            let _ = self.parse_type()?; // tipo de retorno ignorado
-        }
-        let body = if self.eat(&Token::FatArrow) {
-            // `=> expr` ≡ `{ return expr }`
-            let line = self.cur_line();
-            let start = self.cur_span().start;
-            let e = self.parse_expr(0)?;
-            let span = start..self.prev_end();
-            // Forma concisa sem chavetas: `close_line = 0` (via `From<Vec>`).
-            vec![Spanned { line, span, node: Stmt::Return(Some(e)) }].into()
-        } else {
-            self.parse_block()?
-        };
-        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), body: std::sync::Arc::new(body) })
+        let ret = if self.eat(&Token::Arrow) { Some(self.parse_type()?) } else { None };
+        let gives = !ret.as_ref().is_some_and(crate::ast::Type::is_unit);
+        let types = (ret.is_some() || types.iter().any(Option::is_some))
+            .then(|| std::sync::Arc::new(crate::ast::LambdaTypes { params: types, ret }));
+        let body = std::sync::Arc::new(self.parse_fn_body(gives, opens)?);
+        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), types, body, def: None })
     }
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
@@ -492,7 +484,7 @@ impl Parser {
                 // Comprehension: `[expr for var in iter (if cond)?]`.
                 if self.peek() == Some(&Token::For) {
                     self.advance();
-                    let var = self.ident()?;
+                    let pattern = self.parse_comp_pattern()?;
                     self.expect(Token::In)?;
                     let iter = self.parse_expr(0)?;
                     let cond = if self.eat(&Token::If) {
@@ -504,7 +496,7 @@ impl Parser {
                     self.expect(Token::RBracket)?;
                     return Ok(Expr::ListComp {
                         expr: Box::new(first),
-                        var: var.into(),
+                        pattern,
                         iter: Box::new(iter),
                         cond,
                     });

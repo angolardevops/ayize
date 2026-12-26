@@ -134,6 +134,10 @@ pub(crate) enum I {
     GetOwn { d: u16, s: u16, k: u16 },
     SetOwn { a: u16, s: u16, k: u16 },
     Lambda { d: u16, k: u16 },
+    /// A função que está a correr.
+    Me { d: u16 },
+    /// `Tipo.metodo`, ou um campo: o texto é `Tipo.nome`.
+    GetMember { d: u16, a: u16, k: u16 },
     /// `spawn go`: lança a closure do sítio `k`.
     Go { d: u16, k: u16 },
     /// Lança a função de topo `k` com `n` argumentos.
@@ -145,7 +149,7 @@ pub(crate) enum I {
     Defers { to: i16 },
     EndDefers,
     /// Como `ForPrep` e `NextItem`, mas de uma comprehension: não cede a vez.
-    CompPrep { a: u16 },
+    CompPrep { a: u16, pairs: bool },
     CompNext { a: u16, to: i16 },
     /// Move `a` para o fim da lista `d`.
     Push { d: u16, a: u16 },
@@ -163,6 +167,8 @@ pub(crate) enum I {
     Stmt,
     Match { a: u16, k: u16, to: i16 },
     NoArm,
+    /// Desfaz `a` com o padrão `k`, que tem de casar: é o `Match` de fora de um `match`.
+    Fit { a: u16, k: u16 },
     CheckLet { a: u16, k: u16 },
     MakeChan { cap: bool, d: u16, a: u16 },
     Recv { d: u16, a: u16 },
@@ -257,6 +263,9 @@ struct Site {
     name: Rc<str>,
     params: std::sync::Arc<[Name]>,
     body: std::sync::Arc<ayize_parser::ast::Block>,
+    sig: Option<std::sync::Arc<crate::typing::Sig>>,
+    /// Ver [`Slot::me`].
+    me: Option<Name>,
     code: Rc<Slot>,
 }
 
@@ -267,8 +276,8 @@ impl Site {
             params: self.params.clone(),
             body: self.body.clone(),
             env: env.clone(),
-            sig: None,
-            code: Slot { site: Some(self.code.clone()), ..Slot::default() },
+            sig: self.sig.clone(),
+            code: Slot { site: Some(self.code.clone()), me: self.me, ..Slot::default() },
         }))
     }
 }
@@ -358,6 +367,22 @@ pub(crate) struct Slot {
     /// PORQUÊ: uma lambda dentro de um ciclo é outra closure em cada volta, e cada uma pagava a compilação.
     /// Pode partilhar-se porque o código não depende do escopo dela.
     site: Option<Rc<Slot>>,
+    /// O nome com que uma `fn` local se chama a si própria. Lê-se do frame, e não do ambiente capturado:
+    /// senão cada `fn` local era um ciclo de referências.
+    pub(crate) me: Option<Name>,
+    /// Num método: o código dele quando `self` já está ligado ([`eval::bind_method`]).
+    bound: OnceCell<Rc<Slot>>,
+}
+
+impl Slot {
+    pub(crate) fn named(me: Option<Name>) -> Slot {
+        Slot { me, ..Slot::default() }
+    }
+
+    /// O de um método com `self` já ligado, que partilha o código com os outros.
+    pub(crate) fn of_bound(method: &Slot) -> Slot {
+        Slot { site: Some(method.bound.get_or_init(Rc::default).clone()), ..Slot::default() }
+    }
 }
 
 /// Compila `c`, se ainda não o foi.
@@ -1327,6 +1352,11 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 leave!();
                 crate::debug::on_stmt(c.places[usize::from(c.at[pc - 1])].0, scope!());
             }
+            I::Me { d } => r!(d) = Value::Closure(f.clone()),
+            I::GetMember { d, a, k } => {
+                leave!();
+                r!(d) = eval::get_member(&r!(a), &c.texts[usize::from(k)], env)?;
+            }
             I::Lambda { .. } | I::Go { .. } | I::Spawn { .. } | I::SpawnTask { .. } | I::CompPrep { .. } | I::CopyList { .. }
             | I::Pack { .. } | I::Ai { .. } | I::Fail { .. } => {
                 leave!();
@@ -1383,13 +1413,28 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             }
             I::Match { a, k, to } => {
                 let (p, first) = &c.patterns[usize::from(k)];
-                match eval::pattern_match(p, &r!(a)) {
+                match eval::pattern_match(p, &r!(a), false) {
                     Some(binds) => {
-                        for (slot, (_, v)) in r[usize::from(*first)..].iter_mut().zip(binds) {
+                        for (slot, v) in r[usize::from(*first)..].iter_mut().zip(binds) {
                             *slot = v;
                         }
                     }
                     None => jump!(to),
+                }
+            }
+            I::Fit { a, k } => {
+                let (p, first) = &c.patterns[usize::from(k)];
+                let v = take(&mut r!(a));
+                match eval::pattern_match(p, &v, true) {
+                    Some(binds) => {
+                        for (slot, v) in r[usize::from(*first)..].iter_mut().zip(binds) {
+                            *slot = v;
+                        }
+                    }
+                    None => {
+                        place!();
+                        return Err(eval::no_fit(p, &v));
+                    }
                 }
             }
             I::NoArm => {
@@ -1455,8 +1500,12 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
         I::SpawnTask { n, d, a, k } => {
             (d, crate::conc::spawn_task(&c.texts[usize::from(k)], &args(n, a)).map_err(native_err)?)
         }
-        I::CompPrep { a } => {
-            let items = eval::comp_values(&take(&mut r[usize::from(a) + 1]))?;
+        I::CompPrep { a, pairs } => {
+            let from = take(&mut r[usize::from(a) + 1]);
+            let items = match from {
+                Value::Map(_) if pairs => eval::for_items(from, 2)?,
+                from => eval::comp_values(&from)?,
+            };
             r[usize::from(a)] = Value::Int(0);
             (a + 1, Value::List(Rc::new(RefCell::new(items))))
         }

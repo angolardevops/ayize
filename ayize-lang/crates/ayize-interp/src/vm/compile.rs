@@ -194,7 +194,13 @@ fn generate(f: &Closure, top: bool, long: bool) -> R<Code> {
             g.c.checks.push((idx(reg)?, idx(i)?));
         }
     }
-    g.open(&f.params, if top { &[] } else { &f.body })?;
+    let names: Vec<Name> = f.code.me.into_iter().chain(f.params.iter().copied()).collect();
+    g.open(&names, if top { &[] } else { &f.body })?;
+    if let Some(me) = f.code.me {
+        let d = g.temp()?;
+        g.emit(I::Me { d })?;
+        g.own(me, d, false)?;
+    }
     for (i, p) in f.params.iter().enumerate() {
         g.own(*p, idx(i)?, false)?;
         let ty = f.sig.as_ref().and_then(|s| s.params.iter().find(|(n, _)| n == p)).map(|(_, c)| c.clone());
@@ -235,7 +241,7 @@ fn taints(b: &Block, out: &mut Vec<Name>, any: &mut bool) {
 /// As expressões de um statement (sem as dos blocos dele).
 fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
     match s {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => vec![value],
+        Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => vec![value],
         Stmt::CompoundAssign { target, value, .. } => vec![target, value],
         Stmt::SetField { object, value, .. } => vec![object, value],
         Stmt::SetIndex { base, index, value } => vec![base, index, value],
@@ -244,7 +250,9 @@ fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
         Stmt::If { cond, .. } | Stmt::While { cond, .. } => vec![cond],
         Stmt::IfLet { expr, .. } => vec![expr],
         Stmt::For { iter, .. } => vec![iter],
-        Stmt::Match { scrutinee, .. } => vec![scrutinee],
+        Stmt::Match { scrutinee, arms } => {
+            std::iter::once(scrutinee).chain(arms.iter().filter_map(|a| a.guard.as_ref())).collect()
+        }
         Stmt::Select { cases, .. } => cases
             .iter()
             .flat_map(|c| match &c.op {
@@ -294,15 +302,6 @@ fn may_assign(e: &Expr) -> bool {
         }
         Expr::Infer { model, input } | Expr::Embed { model, input } => may_assign(model) || may_assign(input),
         _ => false,
-    }
-}
-
-/// Os nomes que um padrão liga, pela ordem em que [`eval::pattern_match`] os dá.
-fn bound(p: &Pattern, out: &mut Vec<Name>) {
-    match p {
-        Pattern::Binding(n) => out.push(*n),
-        Pattern::Ctor(_, args) => args.iter().for_each(|a| bound(a, out)),
-        _ => {}
     }
 }
 
@@ -452,7 +451,7 @@ impl Gen {
     }
 
     fn struct_ty(&self, name: &str) -> Check {
-        Check::Struct(Rc::from(eval::struct_name(name, &self.env).as_str()))
+        Check::Struct(std::sync::Arc::from(eval::struct_name(name, &self.env).as_str()))
     }
 
     fn field_ty(&self, base: Check, name: &str) -> Option<Check> {
@@ -881,7 +880,16 @@ impl Gen {
             }
             Expr::Field { base, name } => {
                 let a = self.reg(base, &[])?;
-                I::GetField { d, a, k: self.text(name)? }
+                // `Ponto.norma` é o método do tipo; o valor de `Ponto` não o distingue de um `Ponto` sem campos.
+                let last = match base.as_ref() {
+                    Expr::Ident(n, _) if self.home(*n).is_none() => Some(n.as_str()),
+                    Expr::Field { name, .. } => Some(name.as_str()),
+                    _ => None,
+                };
+                match last.filter(|n| n.starts_with(char::is_uppercase)) {
+                    Some(n) => I::GetMember { d, a, k: self.text(&format!("{n}.{name}"))? },
+                    None => I::GetField { d, a, k: self.text(name)? },
+                }
             }
             Expr::Try { expr } => {
                 let a = self.temp()?;
@@ -911,10 +919,17 @@ impl Gen {
             }
             Expr::If { cond, then_block, else_block } => return self.if_value(cond, then_block, else_block.as_ref(), d, want.as_ref()),
             Expr::Match { scrutinee, arms } => return self.matches(scrutinee, arms, Some(d), want.as_ref()),
-            Expr::Lambda { params, body } => I::Lambda { d, k: self.site("<lambda>", params.clone(), body.clone())? },
-            Expr::ListComp { expr, var, iter, cond } => return self.comprehension((expr, elem), *var, iter, cond.as_deref(), d),
+            Expr::Lambda { params, types, body, def } => {
+                let name = def.as_ref().map_or(crate::typing::LAMBDA, |d| d.name.as_str());
+                let sig = types.as_ref().and_then(|t| crate::typing::lambda_sig(name, params, t));
+                let me = def.as_ref().map(|d| d.name).filter(|n| crate::parallel::uses(body, params, *n));
+                let k = self.site(name, params.clone(), body.clone(), sig)?;
+                self.c.sites[usize::from(k)].me = me;
+                I::Lambda { d, k }
+            }
+            Expr::ListComp { expr, pattern, iter, cond } => return self.comprehension((expr, elem), pattern, iter, cond.as_deref(), d),
             Expr::Go(e) => {
-                let k = self.site(eval::GO_NAME, Vec::new().into(), eval::go_body(e))?;
+                let k = self.site(eval::GO_NAME, Vec::new().into(), eval::go_body(e), None)?;
                 I::Go { d, k }
             }
             Expr::Spawn(e) => {
@@ -1176,7 +1191,7 @@ impl Gen {
         let scope = names.iter().any(|n| self.is_captured(*n))
             || stmts.iter().any(|s| match &s.node {
                 Stmt::Let { name, .. } => self.is_captured(*name),
-                Stmt::LetTuple { names, .. } => names.iter().any(|n| self.is_captured(*n)),
+                Stmt::LetPat { pattern, .. } => pattern.names().iter().any(|n| self.is_captured(*n)),
                 _ => false,
             });
         if scope {
@@ -1334,6 +1349,9 @@ impl Gen {
                 Stmt::Expr(e) => g.fill_as(e, d, want)?,
                 Stmt::If { cond, then_block, else_block } => g.if_value(cond, then_block, else_block.as_ref(), d, want)?,
                 Stmt::Match { scrutinee, arms } => g.matches(scrutinee, arms, Some(d), want)?,
+                Stmt::IfLet { name, expr, then_block, else_block } => {
+                    g.if_let(*name, expr, then_block, else_block.as_ref(), Some(d), want)?;
+                }
                 Stmt::Spawn(e) => {
                     let (n, a, k) = g.spawn_target(e)?;
                     g.emit(I::SpawnTask { n, d, a, k })?;
@@ -1371,6 +1389,46 @@ impl Gen {
         self.patch(end)
     }
 
+    /// Um `if let`, com valor (para `d`) ou sem ele.
+    fn if_let(&mut self, name: Name, e: &Expr, then: &Block, other: Option<&Block>, d: Option<u16>, want: Option<&Check>) -> R<()> {
+        let outer = self.dirty.take();
+        let saved = self.next;
+        let v = self.temp()?;
+        let ty = match self.ty(e) {
+            Some(Check::Optional(c)) => Some(*c),
+            _ => None,
+        };
+        self.into(e, v)?;
+        let dirty = self.dirty.take();
+        self.clear(dirty)?;
+        let j = self.emit(I::JNil { a: v, to: 0 })?;
+        self.scoped(&[name], if d.is_some() { &[] } else { then }, |g| {
+            g.own(name, v, false)?;
+            g.typed(name, ty);
+            match d {
+                Some(d) => g.block_value(then, d, want),
+                None => g.stmts(then),
+            }
+        })?;
+        let end = match (other, d) {
+            (None, None) => None,
+            _ => Some(self.emit(I::Jmp { to: 0 })?),
+        };
+        self.patch(j)?;
+        match (other, d) {
+            (Some(b), Some(d)) => self.block_value(b, d, want)?,
+            (Some(b), None) => self.block(b)?,
+            (None, Some(d)) => self.load(Value::Nil, d)?,
+            (None, None) => {}
+        }
+        if let Some(end) = end {
+            self.patch(end)?;
+        }
+        self.next = saved;
+        self.dirty = outer;
+        Ok(())
+    }
+
     /// Um `match`, com valor (para `d`) ou sem ele.
     fn matches(&mut self, scrutinee: &Expr, arms: &[MatchArm], d: Option<u16>, want: Option<&Check>) -> R<()> {
         let outer = self.dirty.take();
@@ -1382,18 +1440,23 @@ impl Gen {
         self.clear(dirty)?;
         let mut ends = Vec::new();
         for arm in arms {
-            let mut names = Vec::new();
-            bound(&arm.pattern, &mut names);
+            let names = arm.pattern.names();
             let first = self.next;
             self.c.patterns.push((arm.pattern.clone(), first));
             let k = idx(self.c.patterns.len() - 1)?;
             let miss = self.emit(I::Match { a: v, k, to: 0 })?;
+            let mut refused = (Vec::new(), false);
             self.scoped(&names, if d.is_some() { &[] } else { &arm.body }, |g| {
                 for _ in &names {
                     g.temp()?;
                 }
                 for (i, n) in names.iter().enumerate() {
                     g.own(*n, first + idx(i)?, false)?;
+                }
+                if let Some(c) = &arm.guard {
+                    refused = (g.unless(c)?, g.blocks.last().is_some_and(|b| b.scope));
+                    let tested = g.dirty.take();
+                    g.clear(tested)?;
                 }
                 match d {
                     Some(d) => g.block_value(&arm.body, d, want),
@@ -1402,6 +1465,17 @@ impl Gen {
                 }
             })?;
             ends.push(self.emit(I::Jmp { to: 0 })?);
+            if arm.guard.is_some() {
+                // A guarda disse que não: larga o que o padrão ligou e segue para o braço seguinte.
+                let (js, scope) = refused;
+                self.patch_all(js)?;
+                if scope {
+                    self.emit(I::Close)?;
+                }
+                if !names.is_empty() {
+                    self.clear(Some((first, first + idx(names.len())?)))?;
+                }
+            }
             self.patch(miss)?;
         }
         self.place = place;
@@ -1450,6 +1524,28 @@ impl Gen {
         Ok((reg, true))
     }
 
+    /// Verifica a anotação de um `let` com padrão, no valor ainda inteiro.
+    fn check_let(&mut self, p: &Pattern, check: Option<Rc<crate::typing::Check>>, a: u16) -> R<()> {
+        if let Some(check) = check {
+            self.c.lets.push((p.to_string().as_str().into(), check));
+            let k = idx(self.c.lets.len() - 1)?;
+            self.emit(I::CheckLet { a, k })?;
+        }
+        Ok(())
+    }
+
+    /// Desfaz o registo `v` com um padrão que tem de casar. Devolve o primeiro registo das ligações.
+    fn fit(&mut self, p: &Pattern, v: u16) -> R<u16> {
+        let first = self.next;
+        for _ in p.names() {
+            self.temp()?;
+        }
+        self.c.patterns.push((p.clone(), first));
+        let k = idx(self.c.patterns.len() - 1)?;
+        self.emit(I::Fit { a: v, k })?;
+        Ok(first)
+    }
+
     /// Devolve se o statement declarou uma variável (e o registo dela fica).
     fn stmt_inner(&mut self, s: &Stmt) -> R<bool> {
         match s {
@@ -1484,21 +1580,40 @@ impl Gen {
                 // O valor de uma variável de escopo saiu do registo.
                 return Ok(new && self.local(*name).is_some());
             }
-            Stmt::LetTuple { names, value } => {
+            Stmt::LetPat { pattern, ty, value } => {
+                let check = ty.as_ref().and_then(|t| crate::typing::let_check(s, t));
                 // Os valores ficam em registos seguidos; um nome repetido no bloco passa a ser o novo.
-                let a = self.next;
-                for _ in 0..names.len().max(1) {
-                    self.temp()?;
-                }
-                let types = match self.ty(value) {
-                    Some(Check::TupleOf(cs)) if cs.len() == names.len() => cs.into_iter().map(Some).collect(),
-                    _ => vec![None; names.len()],
+                let types = match check.as_deref().cloned().or_else(|| self.ty(value)) {
+                    Some(Check::TupleOf(cs)) if pattern.flat().is_some_and(|ns| ns.len() == cs.len()) => {
+                        cs.into_iter().map(Some).collect()
+                    }
+                    _ => vec![None; pattern.names().len()],
                 };
-                self.into(value, a)?;
-                self.emit(I::Unpack { who_let: true, a, n: idx(names.len())? })?;
+                let (a, names) = match pattern.flat() {
+                    Some(names) if names.len() > 1 => {
+                        let a = self.next;
+                        for _ in 0..names.len() {
+                            self.temp()?;
+                        }
+                        self.fill_as(value, a, check.as_deref())?;
+                        self.check_let(pattern, check, a)?;
+                        self.emit(I::Unpack { who_let: true, a, n: idx(names.len())? })?;
+                        (a, names)
+                    }
+                    _ => {
+                        let v = self.temp()?;
+                        self.fill_as(value, v, check.as_deref())?;
+                        self.check_let(pattern, check, v)?;
+                        (self.fit(pattern, v)?, pattern.names().into_iter().map(Some).collect())
+                    }
+                };
                 let first = self.blocks.last().map_or(0, |b| b.first);
                 for (i, n) in names.iter().enumerate() {
                     let from = a + idx(i)?;
+                    let Some(n) = n else {
+                        self.clear(Some((from, from + 1)))?;
+                        continue;
+                    };
                     // Um nome que o bloco já tem é a mesma variável.
                     match self.locals[first..].iter_mut().rev().find(|l| l.name == *n) {
                         Some(Local { home: Home::Reg(d), plain, .. }) => {
@@ -1510,7 +1625,7 @@ impl Gen {
                     }
                 }
                 if !(self.top && self.blocks.len() == 1) {
-                    names.iter().zip(types).for_each(|(n, ty)| self.typed(*n, ty));
+                    names.iter().zip(types).for_each(|(n, ty)| n.iter().for_each(|n| self.typed(*n, ty.clone())));
                 }
                 return Ok(true);
             }
@@ -1623,29 +1738,7 @@ impl Gen {
                 }
             }
             Stmt::IfLet { name, expr, then_block, else_block } => {
-                let v = self.temp()?;
-                let ty = match self.ty(expr) {
-                    Some(Check::Optional(c)) => Some(*c),
-                    _ => None,
-                };
-                self.into(expr, v)?;
-                let dirty = self.dirty.take();
-                self.clear(dirty)?;
-                let j = self.emit(I::JNil { a: v, to: 0 })?;
-                self.scoped(&[*name], then_block, |g| {
-                    g.own(*name, v, false)?;
-                    g.typed(*name, ty);
-                    g.stmts(then_block)
-                })?;
-                match else_block {
-                    Some(b) => {
-                        let end = self.emit(I::Jmp { to: 0 })?;
-                        self.patch(j)?;
-                        self.block(b)?;
-                        self.patch(end)?;
-                    }
-                    None => self.patch(j)?,
-                }
+                self.if_let(*name, expr, then_block, else_block.as_ref(), None, None)?;
             }
             Stmt::Match { scrutinee, arms } => self.matches(scrutinee, arms, None, None)?,
             Stmt::While { cond, body } => {
@@ -1796,7 +1889,7 @@ impl Gen {
             true
         } else {
             self.into(iter, state)?;
-            self.emit(I::ForPrep { a, vars: idx(vars.len())? })?;
+            self.emit(I::ForPrep { a, vars: if ayize_parser::pattern::takes_pairs(vars) { 2 } else { 1 } })?;
             false
         };
         let dirty = self.dirty.take();
@@ -1838,8 +1931,14 @@ impl Gen {
     // ── Closures, tarefas, `select` e comprehensions ──
 
     /// Um sítio do programa onde se cria uma closure.
-    fn site(&mut self, name: &str, params: std::sync::Arc<[Name]>, body: std::sync::Arc<Block>) -> R<u16> {
-        self.c.sites.push(Site { name: Rc::from(name), params, body, code: Rc::default() });
+    fn site(
+        &mut self,
+        name: &str,
+        params: std::sync::Arc<[Name]>,
+        body: std::sync::Arc<Block>,
+        sig: Option<std::sync::Arc<crate::typing::Sig>>,
+    ) -> R<u16> {
+        self.c.sites.push(Site { name: Rc::from(name), params, body, sig, me: None, code: Rc::default() });
         idx(self.c.sites.len() - 1)
     }
 
@@ -1913,7 +2012,7 @@ impl Gen {
     }
 
     /// `[expr for var in iter if cond]`. Não cede a vez.
-    fn comprehension(&mut self, (expr, want): (&Expr, Option<&Check>), var: Name, iter: &Expr, cond: Option<&Expr>, d: u16) -> R<()> {
+    fn comprehension(&mut self, (expr, want): (&Expr, Option<&Check>), pattern: &Pattern, iter: &Expr, cond: Option<&Expr>, d: u16) -> R<()> {
         let outer = self.dirty.take();
         let out = self.temp()?;
         self.emit(I::List { d: out, a: out, n: 0 })?;
@@ -1931,18 +2030,28 @@ impl Gen {
             true
         } else {
             self.into(iter, state)?;
-            self.emit(I::CompPrep { a })?;
+            self.emit(I::CompPrep { a, pairs: matches!(pattern, Pattern::Tuple(_)) })?;
             false
         };
         let dirty = self.dirty.take();
         self.clear(dirty)?;
         let top = self.here();
         let done = self.emit(I::CompNext { a, to: 0 })?;
-        self.scoped(&[var], &[], |g| {
+        self.scoped(&pattern.names(), &[], |g| {
             let reg = g.temp()?;
-            let plain = ints && !g.is_tainted(var);
-            g.own(var, reg, plain)?;
-            g.typed(var, ty);
+            match pattern {
+                Pattern::Binding(var) => {
+                    let plain = ints && !g.is_tainted(*var);
+                    g.own(*var, reg, plain)?;
+                    g.typed(*var, ty);
+                }
+                p => {
+                    let first = g.fit(p, reg)?;
+                    for (i, n) in p.names().into_iter().enumerate() {
+                        g.own(n, first + idx(i)?, false)?;
+                    }
+                }
+            }
             let (js, tested) = match cond {
                 Some(c) => (g.unless(c)?, g.dirty.take()),
                 None => (Vec::new(), None),

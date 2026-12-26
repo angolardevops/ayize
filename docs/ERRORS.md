@@ -33,10 +33,10 @@ execução.
 | `E0425` | nome não está em scope | declara-o com `let`/`fn`, ou corrige o typo |
 | `E0431` | variável local nunca usada (`let`/`for`/`match`) — estilo Go | usa-a, remove-a, ou prefixa com `_` (`let _x = ...`) |
 | `E0432` | módulo importado nunca usado — estilo Go | remove o `import`, ou usa-o (`mod.fn(...)`) |
-| `E0433` | valor de uma expressão calculado e nunca usado (ex.: `fn(x) { x * 2 }` devolvia `nil`) — estilo Go | `return <expr>`, a forma `fn(x) => <expr>`, ou `let` |
+| `E0433` | valor de uma expressão calculado e nunca usado (ex.: `fn f(x) { x * 2 }`) — estilo Go | `return <expr>`, declarar o retorno (`-> int`), ou `let` |
 | `E0434` | re-atribuição (`x = ..`, `x += ..`) de uma ligação `let` declarada **sem** `mut` (até à v0.4 era o aviso `W0017`); inclui uma closure que re-atribui uma variável de fora. Sai uma vez por ligação, com o caret na declaração. Corre na análise estática (`run`/`check`/`lint`/`build --native`/LSP), ainda não no REPL, em `ayize test` nem em módulos importados | declara a ligação com `let mut x` (o LSP tem a correcção); mutar *através* da ligação (`xs.push(..)`, `p.x = ..`) não precisa de `mut` |
 | `E0451` | `break`/`continue` fora de um ciclo | só dentro de `for`/`while`/`loop` |
-| `E0515` | braço de `match` que nunca casa: a variante não existe no enum do alvo, ou o padrão tem o número de campos errado (`Rect(w)` para `Rect(float, float)`). Só quando o tipo do alvo é conhecido (parâmetro anotado, variável com tipo propagado, construtor); a mensagem lista as variantes (AEP-0039 F2) | corrige o nome da variante, ou o número de campos (`Rect(_, _)`) |
+| `E0515` | braço de `match` que nunca casa: a variante não existe no enum do alvo, o padrão tem o número de campos errado (`Rect(w)` para `Rect(float, float)`), ou é de outro tipo (`"um"` para um `int`, um tuplo de 3 para `(int, int)`). Também num `let`. Só quando o tipo do alvo é conhecido (parâmetro anotado, variável com tipo propagado, construtor); a mensagem lista as variantes (AEP-0039 F2) | corrige o nome da variante, ou o número de campos (`Rect(_, _)`) |
 | `E0510` | operação inválida entre tipos (ex.: `1 + "x"`, ou `a + "x"` depois de `let a = 1`: o tipo de uma variável inicializada com um tipo conhecido propaga-se, AEP-0039 F1), ou `let t: int = nil` | corrige os tipos dos operandos |
 | `E0513` | *shape mismatch* de tensores (formas incompatíveis em `@`, detetado em compile time) | anota/ajusta as dimensões |
 | `E0514` | tipo infinito / recursivo não resolúvel | quebra a recursão de tipos |
@@ -45,6 +45,8 @@ execução.
 | `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
 | `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
 | `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
+| `E0624` | um padrão que pode não casar num `let`, parâmetro, `for` ou compreensão (`let [a, b] = xs`). Uma lista pode sempre falhar (AEP-0055) | usa `match`, com um braço para os outros casos |
+| `E0625` | nomes de um padrão: o mesmo nome duas vezes, ou alternativas de `\|` que não ligam os mesmos nomes com o mesmo tipo (AEP-0055) | dá nomes diferentes, ou usa `_` |
 
 Exemplo (`E0317`):
 
@@ -301,7 +303,7 @@ Structs, mapas, métodos e módulos:
 | Código | Causa | Remediação |
 |---|---|---|
 | `E0540` | acesso a campo num valor que não é struct | confirma que é uma struct |
-| `E0541` | a struct não tem esse campo | corrige o nome do campo |
+| `E0541` | a struct não tem esse campo; ou um padrão de struct não menciona todos os campos nem tem `..` | corrige o nome do campo |
 | `E0542` | o tipo não tem esse método | confirma o método ([MODULES.md](MODULES.md)) |
 | `E0543` | chamada de método inválida sobre o valor | método certo para o tipo |
 | `E0544` | o módulo não tem esse membro | confirma o nome ([MODULES.md](MODULES.md)) |
@@ -405,7 +407,7 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0028` | uma forma que devolve uma **lista** de bytes, com par no tipo `bytes` (AEP-0041 F3): `s.bytes()`, `bytes(s)`, `io.read_bytes(p)`. Só avisa quando é certo: `x.bytes()` exige que `x` seja um literal ou um nome de tipo `string` conhecido e nunca reatribuído (`QTensor.bytes()` é outro método). `conn.recv` e `r["bytes"]` têm par mas não avisam, porque o tipo do receptor não se conhece. Aviso na edição 2026, erro numa seguinte | `ayize fix` reescreve as duas primeiras; `io.read_bytes` passa à mão para `bytes.read`. |
 | `W0029` | instruções fora de `fn main()` num ficheiro que a tem: só o `main` corre, e elas são ignoradas. Um aviso por ficheiro, na primeira. Uma chamada solta a `main()` também conta: o `main` já corre sozinho | passa-as para dentro de `fn main()`, ou tira o `fn main()` para o ficheiro correr como script |
 | `W0030` | **`finetune` deprecado**: `finetune m { ... }` é a grafia antiga de `train m { ... }`, com as mesmas chaves e o mesmo resultado (AEP-0053); sai da linguagem na edição seguinte | `ayize fix <ficheiro>` troca a palavra |
-| `W0025` | `match` sobre um enum de tipo conhecido sem cobrir todas as variantes, nem `_` nem uma ligação; a mensagem lista as que faltam (um braço com payload refutável, `Circulo(0)`, cobre só em parte). O programa corre enquanto essas variantes não chegarem ao `match` (aí é `E0547`); aviso na edição 2026, erro na seguinte (AEP-0038, AEP-0039 F2) | acrescenta os braços em falta, ou `_ =>` |
+| `W0025` | `match` sobre um tipo conhecido sem cobrir todos os casos, nem `_` nem uma ligação; a mensagem dá exemplos do que falta (`(true, Verde)`, `[_]`). Um braço com um campo refutável, `Circulo(0)`, cobre só em parte, e um braço com guarda não conta. O programa corre enquanto esses casos não chegarem ao `match` (aí é `E0547`); aviso na edição 2026, erro na seguinte (AEP-0038, AEP-0039 F2, AEP-0055) | acrescenta os braços em falta, ou `_ =>` |
 | `W0024` | um `let mut` com tipo conhecido (propagado do valor, AEP-0039 F1, ou anotado) é reatribuído com um valor de **outro** tipo conhecido (`let mut x = 0` e depois `x = "s"`). `int` ↔ `float` não conta (o runtime alarga). Depois do aviso a variável é `dyn`. É aviso na edição 2026; passa a erro na edição seguinte (AEP-0038) | usa uma ligação nova (`let s = "s"`), ou declara `let mut x: dyn = 0` se a mudança de tipo é de propósito |
 | `W0021` | **`type` de registo deprecado** — um `type N { campos … métodos }` (com campos e/ou métodos inline). O `struct`+`impl` atingiu paridade total (contratos, proxy estático, JIT/AOT, LSP); **em v0.5 o `type` de registo passa a erro** | `ayize fix <ficheiro>` reescreve `type` em `struct N { campos }` + `impl N { métodos }` (+ um `impl C for N {}` por contrato) automaticamente |
 | `W0022` | **keyword AI inerte deprecada** — `graph`/`dataset`/`checkpoint` avaliam para structs `__kind__`-tagged sem semântica real (o `graph` até descarta os args dos nós); **removidas em v0.5**. (O `model` **não** é demovido — mantém-se como struct de configuração.) | compõe pipelines com `\|>`; usa `data.dataset(...)` e `checkpoint.save(model, path)`/`checkpoint.load(...)` da stdlib |

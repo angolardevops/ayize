@@ -99,7 +99,9 @@ Os extremos de um intervalo e quase toda a stdlib pedem `int` ou `float`: conver
 
 ## Variáveis
 
-`let` declara; por omissão é imutável. `let mut` permite reatribuir.
+`let` declara um nome que não se reatribui (`E0434`); `let mut` permite reatribuir. A
+protecção é da ligação, não do valor: com `let xs = [1]`, `xs.push(2)` é permitido, e com
+`let p = P { x: 0 }`, `p.x = 1` também.
 
 ```ayize
 let x = 10
@@ -125,16 +127,16 @@ let _y = 1    // ok: prefixo `_` = intencionalmente não usado
 Do mesmo modo, um `import` nunca usado é um erro (`E0432`) — ver Módulos/Erros.
 
 E uma **expressão cujo valor se perde** é um erro (`E0433`), como `x * 2 is not used`
-em Go. Um corpo `{ ... }` não devolve a sua última expressão (o `return` é explícito),
-por isso `fn(x) { x * 2 }` devolveria `nil` em silêncio. Só disparam expressões sem
+em Go. A última expressão de um corpo é o seu valor num lambda, numa função com `->` e nos
+ramos de um `if`/`match` usado como expressão. Numa função sem `->` perde-se. Só disparam expressões sem
 efeitos (literais, nomes, aritmética, comparações, campos, índices, literais de
-lista/mapa/struct); chamadas, `|>`, `&&`/`||`, `<-` e `?` nunca disparam. Os ramos de
-um `if`/`match` usado como **expressão** são valores e também não disparam.
+lista/mapa/struct); chamadas, `|>`, `&&`/`||`, `<-` e `?` nunca disparam.
 
 ```ayize
-let f = fn(x) { x * 2 }        // erro E0433: o valor de `x * 2` nunca é usado
-let g = fn(x) => x * 2         // ok: a forma concisa devolve a expressão
-let h = fn(x) { return x * 2 } // ok
+fn f(x) { x * 2 }              // erro E0433: o valor de `x * 2` nunca é usado
+fn g(x: int) -> int { x * 2 }  // ok: devolve a última expressão
+fn h(x) => x * 2               // ok: a forma concisa
+let k = fn(x) { x * 2 }        // ok: um lambda devolve-a sempre
 ```
 
 ## Operadores
@@ -251,7 +253,8 @@ let ultimo = xs.pop()               // 4   (remove e devolve; nil se vazia)
 
 Mais métodos de lista (os transformadores devolvem uma **nova** lista — encadeáveis):
 `map(f)`, `filter(f)`, `reduce(f, init)`, `find(f)`, `position(f)`, `sort()`, `sort_by(f)`,
-`sort_desc()`, `reverse()`, `unique()`, `flatten()`, `flat_map(f)`, `zip(other)`,
+`sort_desc()`, `reverse()`, `unique()`, `flatten()`, `flat_map(f)`, `try_map(f)` (`f` devolve
+`Result`; pára no primeiro `Err`), `group_by(f)` (pares `(chave, elementos)`), `partition(f)`, `zip(other)`,
 `enumerate()`, `slice(a, b)`/`take(n)`/`drop(n)`, `index_of(v)`/`count(v)`, `contains(v)`,
 `is_empty()`, `sum()`/`min()`/`max()`/`mean()`, `join(sep)`. Mutam: `push`/`pop`/`insert(i, v)`/
 `remove_at(i)`/`extend(other)`/`clear()`.
@@ -334,8 +337,13 @@ Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
 
 ### Funções anónimas (closures)
 
-`fn(params) => expr` (forma concisa) ou `fn(params) { ... }` (bloco, com `return`) é um
+`fn(params) => expr` (forma concisa) ou `fn(params) { ... }` (bloco; o valor é a última expressão) é um
 **valor**: captura o ambiente onde é criada e pode ser passada, devolvida ou guardada.
+Pode ter anotações, `fn(x: int) -> int => x + 1`, verificadas em cada chamada como as de uma
+função com nome. O seu tipo escreve-se `fn(int) -> int`.
+
+Uma `fn nome(...)` declarada dentro de outra função é também uma closure, e pode chamar-se a si
+própria. Um método sem parênteses é um valor: `p.norma` tem o `p` ligado, `Ponto.norma` recebe-o.
 
 ```ayize
 let base = 100
@@ -425,6 +433,21 @@ Convenção: variantes/construtores são **PascalCase** (`Circle`, `Empty`); um 
 **snake_case** num padrão é uma ligação. Se nenhum braço casar (e não houver `_`),
 é erro (`E0547`) — nunca um resultado errado em silêncio.
 
+Há também padrões de tuplo, lista com resto, struct, `nil`, alternativa (`|`) e guardas (`if`):
+
+```ayize
+match (a, b) {
+    ([], ys) => ys,
+    ([x, ..], [y, ..]) if x == y => [x],
+    (_, [_, ..resto]) => resto,
+    _ => [],
+}
+let Ponto { x, .. } = p                     // também em parâmetros, `for` e compreensões
+pares.map(fn((k, v)) => "${k}=${v}")
+```
+
+Com o tipo do alvo conhecido, `ayize check` avisa do que falta cobrir (`W0025`).
+
 ## Erros como valores
 
 Não há exceções. Um `Result` é `Ok(v)` ou `Err(e)`. O operador sufixo `?`
@@ -446,7 +469,8 @@ fn main() {
 }
 ```
 
-Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`.
+Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`. Métodos de `Result`: `map(f)`,
+`and_then(f)`, `map_err(f)`, `is_ok()`, `is_err()`, `unwrap_or(d)`.
 
 ## Concorrência
 

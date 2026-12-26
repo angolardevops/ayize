@@ -5,29 +5,12 @@
 
 use ayize_parser::ast::{
     BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Field, Function,
-    GraphDecl, ImplBlock, ItemRef, MethodKind, MethodSig, ModelDecl, Pattern, SelectOp, Spanned, Stmt,
+    GraphDecl, ImplBlock, ItemRef, MethodKind, MethodSig, ModelDecl, SelectOp, Spanned, Stmt,
     StructDecl, Type, TypeDecl, UnOp,
 };
 
-/// Formata um padrão de `match`.
-fn fmt_pattern(p: &Pattern) -> String {
-    match p {
-        Pattern::Int(n) => n.to_string(),
-        Pattern::Str(s) => format!("{s:?}"),
-        Pattern::Bool(b) => b.to_string(),
-        Pattern::Wildcard => "_".to_string(),
-        Pattern::Binding(name) => name.to_string(),
-        Pattern::Ctor(name, args) => {
-            if args.is_empty() {
-                name.clone()
-            } else {
-                let parts: Vec<String> = args.iter().map(fmt_pattern).collect();
-                format!("{name}({})", parts.join(", "))
-            }
-        }
-    }
-}
 use ayize_lexer::Token;
+use ayize_parser::ast::escape_str as escape;
 use ayize_parser::Parser;
 use std::cell::RefCell;
 
@@ -600,28 +583,33 @@ fn fmt_block_inline(b: &Block) -> String {
 }
 
 fn fmt_function(f: &Function) -> String {
-    let mut s = String::new();
-    s.push_str("fn ");
-    s.push_str(&f.name);
-    s.push_str(&fmt_type_params(&f.type_params));
-    s.push('(');
-    let params: Vec<String> = f
-        .params
+    let params: Vec<_> = f.params.iter().map(|p| (p.name, p.ty.as_ref())).collect();
+    fmt_named_fn(&f.name, &f.type_params, &params, f.ret.as_ref(), &f.body, 0)
+}
+
+/// Uma `fn` com nome, de topo ou local.
+fn fmt_named_fn(
+    name: &str,
+    type_params: &[ayize_parser::ast::TypeParam],
+    params: &[(ayize_parser::name::Name, Option<&Type>)],
+    ret: Option<&Type>,
+    body: &Block,
+    depth: usize,
+) -> String {
+    let params: Vec<String> = params
         .iter()
-        .map(|p| match &p.ty {
-            Some(t) => format!("{}: {}", p.name, fmt_type(t)),
-            None => p.name.to_string(),
+        .map(|(p, ty)| match ty {
+            Some(t) => format!("{}: {}", param_name(p, body), fmt_type(t)),
+            None => param_name(p, body),
         })
         .collect();
-    s.push_str(&params.join(", "));
-    s.push(')');
-    if let Some(r) = &f.ret {
-        s.push_str(&format!(" -> {}", fmt_type(r)));
+    let ret = ret.map_or(String::new(), |r| format!(" -> {}", fmt_type(r)));
+    let head = format!("fn {name}{}({}){ret}", fmt_type_params(type_params), params.join(", "));
+    match body.last().map(|s| &s.node) {
+        // Escrita com `=>`: só esses corpos não têm a linha do `}`.
+        Some(Stmt::Return(Some(e))) if body.close_line == 0 => format!("{head} => {}", fmt_expr(e, 0)),
+        _ => format!("{head} {{\n{}{}}}", fmt_block(body, depth + 1), IND.repeat(depth)),
     }
-    s.push_str(" {\n");
-    s.push_str(&fmt_block(&f.body, 1));
-    s.push('}');
-    s
 }
 
 fn fmt_block(b: &Block, depth: usize) -> String {
@@ -629,7 +617,8 @@ fn fmt_block(b: &Block, depth: usize) -> String {
     let indent = IND.repeat(depth);
     // `first`: ainda nada emitido neste bloco — nunca uma linha em branco logo a seguir a `{`.
     let mut first = true;
-    for stmt in b {
+    // O `let` que desfaz um parâmetro escreve-se na assinatura.
+    for stmt in b.iter().filter(|s| !ayize_parser::pattern::is_opening(&s.node)) {
         // Comentários de linha própria entre o statement anterior e este.
         out.push_str(&comments_leading_spaced(stmt.line, &indent, &mut first));
         // Uma linha em branco na fonte antes do statement (agrupamento do autor) é mantida —
@@ -639,7 +628,10 @@ fn fmt_block(b: &Block, depth: usize) -> String {
         }
         first = false;
         out.push_str(&indent);
-        out.push_str(&fmt_stmt(&stmt.node, depth));
+        out.push_str(&match &stmt.node {
+            Stmt::Return(Some(e)) if b.tail && b.last().is_some_and(|l| std::ptr::eq(l, stmt)) => fmt_expr(e, 0),
+            s => fmt_stmt(s, depth),
+        });
         // Comentário de fim-de-linha na mesma linha do statement. Em `fn f() { return 1 } // nota`
         // está depois do `}`: fica para quem o fecha.
         let last = last_line(stmt);
@@ -658,8 +650,27 @@ fn fmt_block(b: &Block, depth: usize) -> String {
     out
 }
 
+/// Um parâmetro ou variável de `for`: o nome, ou o padrão com que o corpo o desfaz.
+fn param_name(name: &str, body: &Block) -> String {
+    ayize_parser::pattern::opened(name, body).map_or_else(|| name.to_string(), |p| p.to_string())
+}
+
+/// O padrão e a guarda de um braço.
+fn fmt_arm_head(arm: &ayize_parser::ast::MatchArm) -> String {
+    match &arm.guard {
+        Some(g) => format!("{} if {}", arm.pattern, fmt_expr(g, 0)),
+        None => arm.pattern.to_string(),
+    }
+}
+
 fn fmt_stmt(s: &Stmt, depth: usize) -> String {
     match s {
+        Stmt::Let { name, value: Expr::Lambda { params, types, body, def: Some(def) }, .. } => {
+            let ty = |i: usize| types.as_ref().and_then(|t| t.params[i].as_ref());
+            let params: Vec<_> = params.iter().enumerate().map(|(i, p)| (*p, ty(i))).collect();
+            let ret = types.as_ref().and_then(|t| t.ret.as_ref());
+            fmt_named_fn(name, &def.type_params, &params, ret, body, depth)
+        }
         Stmt::Let {
             name,
             mutable,
@@ -674,8 +685,9 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             };
             format!("let {m}{name}{t} = {}", fmt_expr(value, 0))
         }
-        Stmt::LetTuple { names, value } => {
-            format!("let ({}) = {}", names.join(", "), fmt_expr(value, 0))
+        Stmt::LetPat { pattern, ty, value } => {
+            let t = ty.as_ref().map_or(String::new(), |t| format!(": {}", fmt_type(t)));
+            format!("let {pattern}{t} = {}", fmt_expr(value, 0))
         }
         Stmt::Assign { name, value } => format!("{name} = {}", fmt_expr(value, 0)),
         Stmt::SetField {
@@ -744,7 +756,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         }
         Stmt::For { vars, iter, body } => {
             let pat = if vars.len() == 1 {
-                vars[0].to_string()
+                param_name(&vars[0], body)
             } else {
                 format!("({})", vars.join(", "))
             };
@@ -776,7 +788,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
                 let arm_line = arm.body.first().map_or(arm.body.close_line, |s0| s0.line);
                 s.push_str(&comments_leading(arm_line, &arm_indent));
                 s.push_str(&arm_indent);
-                s.push_str(&format!("{} => {{\n", fmt_pattern(&arm.pattern)));
+                s.push_str(&format!("{} => {{\n", fmt_arm_head(arm)));
                 s.push_str(&fmt_block(&arm.body, depth + 2));
                 s.push_str(&arm_indent);
                 s.push_str("}\n");
@@ -923,23 +935,6 @@ fn op_sym(op: &BinOp) -> &'static str {
     }
 }
 
-/// Re-escapa uma string para a reemitir como literal de código (inverso do
-/// `unescape` do parser) — garante que `fmt(fmt(x)) == fmt(x)` e o round-trip.
-fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
 
 fn fmt_expr(e: &Expr, min_bp: u8) -> String {
     match e {
@@ -1012,17 +1007,29 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 ayize_parser::ast::CallArg::Positional(e) => fmt_expr(e, 0),
                 ayize_parser::ast::CallArg::Named(n, e) => format!("{n}: {}", fmt_expr(e, 0)),
             }).collect();
-            format!("{}({})", fmt_expr(callee, 19), a.join(", "))
+            // `(fn(x) => x)(1)`: sem os parênteses, a chamada passava para o corpo.
+            let f = match callee.as_ref() {
+                Expr::Lambda { .. } | Expr::If { .. } | Expr::Match { .. } => format!("({})", fmt_expr(callee, 0)),
+                c => fmt_expr(c, 19),
+            };
+            format!("{f}({})", a.join(", "))
         }
-        Expr::Lambda { params, body } => {
-            let ps = params.join(", ");
+        Expr::Lambda { params, types, body, .. } => {
+            let ps: Vec<String> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| match types.as_ref().and_then(|t| t.params[i].as_ref()) {
+                    Some(t) => format!("{}: {}", param_name(p, body), fmt_type(t)),
+                    None => param_name(p, body),
+                })
+                .collect();
+            let ps = ps.join(", ");
+            let ret = types.as_ref().and_then(|t| t.ret.as_ref()).map_or(String::new(), |t| format!(" -> {}", fmt_type(t)));
             // corpo = um único `return e` → forma concisa `fn(p) => e`.
-            match body.as_slice() {
-                [only] => match &only.node {
-                    Stmt::Return(Some(e)) => format!("fn({ps}) => {}", fmt_expr(e, 0)),
-                    _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
-                },
-                _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
+            let written: Vec<_> = body.iter().filter(|s| !ayize_parser::pattern::is_opening(&s.node)).collect();
+            match written.as_slice() {
+                [Spanned { node: Stmt::Return(Some(e)), .. }] if !body.tail => format!("fn({ps}){ret} => {}", fmt_expr(e, 0)),
+                _ => format!("fn({ps}){ret} {{\n{}}}", fmt_block(body, 1)),
             }
         }
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 19), fmt_expr(index, 0)),
@@ -1034,8 +1041,8 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("set{{{}}}", parts.join(", "))
         }
-        Expr::ListComp { expr, var, iter, cond } => {
-            let base = format!("[{} for {} in {}", fmt_expr(expr, 0), var, fmt_expr(iter, 0));
+        Expr::ListComp { expr, pattern, iter, cond } => {
+            let base = format!("[{} for {} in {}", fmt_expr(expr, 0), pattern, fmt_expr(iter, 0));
             match cond {
                 Some(c) => format!("{base} if {}]", fmt_expr(c, 0)),
                 None => format!("{base}]"),
@@ -1088,7 +1095,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Match { scrutinee, arms } => {
             let parts: Vec<String> = arms
                 .iter()
-                .map(|a| format!("{} => {{ {} }}", fmt_pattern(&a.pattern), fmt_block_inline(&a.body)))
+                .map(|a| format!("{} => {{ {} }}", fmt_arm_head(a), fmt_block_inline(&a.body)))
                 .collect();
             format!("match {} {{ {} }}", fmt_expr(scrutinee, 0), parts.join(", "))
         }
@@ -1488,6 +1495,17 @@ mod lossless_props {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AEP-0056: `=>` com nome, `fn` local, e um valor escrito sem `return` ficam como estavam.
+    #[test]
+    fn fmt_guarda_a_forma_das_funcoes() {
+        let src = "fn f(x: int) -> int => x + 1\n\nfn g(n: int) -> int {\n    fn h<T>(a: T, b) -> T {\n        a\n    }\n    \
+                   fn k(x) => x\n    if n > 1 {\n        return k(n)\n    }\n    if n == 0 {\n        h(1, 2)\n    } else {\n        \
+                   n\n    }\n}\n\nfn i() -> int {\n    return 1\n}\n";
+        assert_eq!(format_program(src).unwrap(), src);
+        let block = format_program("fn main() { print(fn(x) { x }, fn(x) => x) }").unwrap();
+        assert!(block.contains("fn(x) {\n    x\n}, fn(x) => x"), "{block}");
+    }
 
     /// `@property`/`@setter` fazem parte do método: o `fmt` tem de os reimprimir (sem
     /// eles, um getter passava a método normal) e o resultado tem de ser estável.

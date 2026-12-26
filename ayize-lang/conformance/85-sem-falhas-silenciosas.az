@@ -19,9 +19,9 @@ fn main() {
 
     // argumentos a mais eram ignorados
     print(path.join("a", "b").replace("\\", "/")) // em Windows o separador é `\`
-    print(task.guard(fn() => path.join("a", "b", "c")))
-    print(task.guard(fn() => fs.walk("a", "b")))
-    print(task.guard(fn() => fs.walk("a", true)))
+    print(task.guard(fn() => dinamico(path.join)("a", "b", "c")))
+    print(task.guard(fn() => dinamico(fs.walk)("a", "b")))
+    print(task.guard(fn() => dinamico(fs.walk)("a", true)))
 
     // fatias: os limites, e mais ranks do que itens
     print(task.guard(fn() => dataset.shard([1, 2, 3], 0, -1)))
@@ -64,11 +64,14 @@ fn main() {
     fs.remove_file(f)?
 
     // as mensagens são em inglês, como as outras
-    print(task.guard(fn() => retry.run(2, 0, 3)))
-    print(task.guard(fn() => collections.counter(3)))
+    print(task.guard(fn() => dinamico(retry.run)(2, 0, 3)))
+    print(task.guard(fn() => dinamico(collections.counter)(3)))
     let q = queue.new()
     q.close()
     print(q.push(1))
     print(uuid.parse("zz"))
     print(uuid.version(uuid.v4()?)?, uuid.version(uuid.v7()?)?)
 }
+
+// Sem tipo conhecido, o erro só aparece ao correr: é esse que este caso mostra.
+fn dinamico(v: dyn) -> dyn { return v }

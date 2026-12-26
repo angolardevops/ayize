@@ -159,7 +159,7 @@ runtime
 trace
 collections
 deque · heap
-iter · func
+iter · func · opt
 text
 regex
 uuid

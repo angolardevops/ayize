@@ -142,6 +142,10 @@ enum Cmd {
     /// Com `--check`, só mostra o diff.
     Fix {
         ficheiro: Option<String>,
+        /// Acrescenta `return nil` aos corpos que acabam numa chamada e devolviam `nil` antes de a última
+        /// expressão passar a ser o valor (AEP-0056). Para programas escritos antes disso.
+        #[arg(long)]
+        return_nil: bool,
         /// Não escreve: mostra o diff do que seria reescrito (dry-run).
         #[arg(long)]
         check: bool,
@@ -407,7 +411,7 @@ fn main() -> ExitCode {
         }
         Cmd::Check { alvo, deps } => with_deps(true, deps, || cmd_check(alvo.as_deref())),
         Cmd::Fmt { alvo, check } => cmd_fmt(alvo.as_deref(), check),
-        Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
+        Cmd::Fix { ficheiro, return_nil, check } => with_entry(ficheiro, |p| cmd_fix(p, check, return_nil)),
         Cmd::TestFile { dir } => testproc::worker(&dir),
         Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty, deps } => {
             // As dependências vêm do lock, como no `run`: um clone limpo também testa.
@@ -1596,27 +1600,30 @@ fn fmt_runtime_error(file: &str, src: &str, e: &ayize_interp::RunError) -> Strin
 /// Dicas contextuais para erros de runtime — chaveadas no CÓDIGO do erro (estável),
 /// não em `msg.contains(...)` (que quebra ao reformular a mensagem ou em PT). O único
 /// olhar à mensagem é para escolher QUAL lista de métodos mostrar no "has no method"
-/// — selecção de dados, não reconstrução de estrutura.
+/// — selecção de dados, não reconstrução de estrutura (ver [`method_receiver`]).
 fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
     let pt = use_pt();
     match code {
-        // "has no method" — o tipo do receptor está na mensagem; escolhe a lista.
-        // A mensagem do `bytes` já lista os métodos dele.
-        "E0542" if msg.contains("bytes has no method") => None,
-        "E0542" | "E0543" => {
-            if msg.contains("map") {
+        // "has no method" — o tipo do receptor está na mensagem; escolhe a lista. Os
+        // objectos da stdlib e o `bytes` já listam os métodos deles na própria mensagem.
+        "E0542" if msg.contains("no method `fold`") =>
+            Some(if pt { "usa `reduce(f, inicial)`: é a mesma operação" }
+                 else   { "use `reduce(f, init)`: it is the same operation" }),
+        "E0542" | "E0543" => match method_receiver(msg) {
+            Some("map") =>
                 Some(if pt { "métodos de mapa disponíveis: get, keys, values, len, remove" }
-                     else   { "available map methods: get, keys, values, len, remove" })
-            } else if msg.contains("list") || msg.contains("List") {
+                     else   { "available map methods: get, keys, values, len, remove" }),
+            Some("list") =>
                 Some(if pt { "métodos de lista disponíveis: len, push, pop, map, filter, find, sort, contains, join" }
-                     else   { "available list methods: len, push, pop, map, filter, find, sort, contains, join" })
-            } else if msg.contains("string") || msg.contains("Str") {
+                     else   { "available list methods: len, push, pop, map, filter, find, sort, contains, join" }),
+            Some("string") =>
                 Some(if pt { "métodos de string: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" }
-                     else   { "string methods: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" })
-            } else {
-                None
-            }
-        }
+                     else   { "string methods: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" }),
+            Some("result") =>
+                Some(if pt { "métodos de Result: map, and_then, map_err, is_ok, is_err, unwrap_or; para chegar ao valor usa `match` ou `?`" }
+                     else   { "Result methods: map, and_then, map_err, is_ok, is_err, unwrap_or; to reach the value use `match` or `?`" }),
+            _ => None,
+        },
         // Nome desconhecido em runtime.
         "E0420" | "E0425" | "E0426" =>
             Some(if pt { "verifica se a variável foi declarada com `let nome = valor` antes de ser usada" }
@@ -1632,6 +1639,16 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
             Some(if pt { "índices de lista começam em 0; usa índices negativos para contar do fim (-1 = último)" }
                  else   { "list indices start at 0; use negative indices to count from the end (-1 = last)" }),
         _ => None,
+    }
+}
+
+/// O tipo do receptor numa mensagem E0542 (``list has no method `m` ``) ou E0543
+/// (``cannot call method `m` on result``). Lê a posição e não procura a palavra na mensagem
+/// inteira: `Ok(1).map(f)` tem `map` no nome do método e recebia a dica dos mapas.
+fn method_receiver(msg: &str) -> Option<&str> {
+    match msg.split_once(" has no method ") {
+        Some((recv, _)) => Some(recv),
+        None => msg.split_once("` on ")?.1.split_whitespace().next(),
     }
 }
 
@@ -1691,7 +1708,7 @@ fn fmt_file(path: &str, check: bool, many: bool) -> Found {
 /// Reescrita TEXTUAL preservando spans (não passa pelo formatador). Com `--check`, mostra
 /// o diff sem escrever. O resultado é re-parseado antes de ser escrito (aborta sem tocar
 /// no ficheiro se partir).
-fn cmd_fix(path: &str, check: bool) -> ExitCode {
+fn cmd_fix(path: &str, check: bool, return_nil: bool) -> ExitCode {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -1703,8 +1720,12 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
         .and_then(|(s, types)| fix::rewrite_finetune(&s).map(|(s, trains)| (s, types, trains)))
         .and_then(|(s, types, trains)| {
             fix::rewrite_bytes(&s).map(|(s, bytes, manual)| (s, types, trains, bytes, manual))
+        })
+        .and_then(|(s, types, trains, bytes, manual)| {
+            let (s, nils) = if return_nil { fix::return_nil(&s)? } else { (s, 0) };
+            Ok((s, types, trains, bytes, manual, nils))
         });
-    let (fixed, types, trains, bytes, manual) = match done {
+    let (fixed, types, trains, bytes, manual, nils) = match done {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -1714,7 +1735,7 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
     if manual > 0 {
         eprintln!("{path}: {manual} byte-list form(s) left for you to migrate by hand (see W0028 in `ayize check {path}`)");
     }
-    if types + trains + bytes == 0 {
+    if types + trains + bytes + nils == 0 {
         println!("{path}: nothing to migrate automatically");
         return ExitCode::SUCCESS;
     }
@@ -1727,6 +1748,9 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
     }
     if bytes > 0 {
         what.push(format!("{bytes} byte list(s) → `bytes`"));
+    }
+    if nils > 0 {
+        what.push(format!("{nils} `return nil`"));
     }
     let what = what.join(", ");
     if check {
@@ -2831,7 +2855,20 @@ mod tests {
         assert_eq!(check_features("x86_64-unknown-linux-musl", &payload("")), Ok(()));
     }
 
-    use super::{doc_response, DEV_HTML, DOC_HTML};
+    use super::{doc_response, runtime_hint_for_code, DEV_HTML, DOC_HTML};
+
+    /// A dica vem do tipo do receptor, nunca do nome do método nem da lista de sugestões.
+    #[test]
+    fn dica_de_metodo_segue_o_receptor() {
+        let dica = |code, msg| runtime_hint_for_code(code, msg).unwrap_or("");
+        assert!(dica("E0543", "cannot call method `map` on result").contains("is_ok, is_err, unwrap_or"));
+        assert!(dica("E0542", "map has no method `list`").contains("keys, values"));
+        assert!(dica("E0542", "list has no method `map_ok`").contains("push, pop"));
+        assert!(dica("E0542", "string has no method `map`").contains("trim, upper"));
+        assert_eq!(dica("E0543", "cannot call method `map` on integer"), "");
+        assert_eq!(dica("E0542", "Dataset has no method `x` (try map/filter/len)"), "");
+        assert_eq!(dica("E0542", "bytes has no method `map` (bytes are immutable)"), "");
+    }
 
     #[test]
     fn serve_doc_entrega_pagina_estilo_e_script() {

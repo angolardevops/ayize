@@ -6,7 +6,7 @@ use crate::num;
 use crate::codes::Code;
 use crate::env::{lookup, Env};
 use crate::task_ctx;
-use crate::value::{type_name, Value};
+use crate::value::{type_name, Closure, Value};
 use ayize_parser::name::Name;
 use ayize_parser::ast::{BinOp, Block, Expr, Pattern, Spanned, Stmt, UnOp};
 use std::cell::RefCell;
@@ -260,6 +260,13 @@ pub(crate) fn native_err(m: String) -> Control {
             return rt(c, rest);
         }
     }
+    // Um erro que já passou por `Control::into_message` (uma função do utilizador chamada por um
+    // iterador): `[E0502] causa`. Sem isto, o código verdadeiro ficava dentro de um E0531.
+    if let Some((code, rest)) = m.strip_prefix('[').and_then(|s| s.split_once("] ")) {
+        if let Some(c) = crate::codes::Code::from_code(code) {
+            return rt(c, rest);
+        }
+    }
     rt(crate::codes::Code::E0531, m)
 }
 
@@ -444,17 +451,59 @@ pub(crate) fn get_field(b: &Value, name: &str, env: &Env) -> EvalResult<Value> {
             }
             match find_method(tn, &format!("@get:{name}"), env) {
                 Some(getter) => call(getter, vec![b.clone()]),
-                None => Err(rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
+                None => match find_method(tn, name, env) {
+                    Some(Value::Closure(m)) => Ok(bind_method(b, &m)),
+                    _ => Err(rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
+                },
             }
         }
         Value::Module { name: mname, items } => items
             .get(name)
             .cloned()
             .ok_or_else(|| missing_member(mname, name)),
-        other => Err(rt(Code::E0540,
-            format!("cannot access field `{name}` on {}", type_name(other)),
-        )),
+        other => {
+            let note = if crate::arity::is_method(other, name) {
+                format!(" (a method of a built-in type is not a value: write `fn(x) => x.{name}(...)`)")
+            } else {
+                String::new()
+            };
+            Err(rt(Code::E0540, format!("cannot access field `{name}` on {}{note}", type_name(other))))
+        }
     }
+}
+
+/// `Tipo.metodo` (em `path`), sem parênteses: a função, com `self` como primeiro parâmetro. Se `b` não é
+/// esse tipo, é um campo de `b`.
+#[inline(never)]
+pub(crate) fn get_member(b: &Value, path: &str, env: &Env) -> EvalResult<Value> {
+    let (ty, name) = path.split_once('.').unwrap_or(("", path));
+    if let Value::Struct { type_name: tn, fields } = b {
+        let bare = tn.rsplit('.').next().unwrap_or(tn);
+        if bare == ty && fields.borrow().is_empty() {
+            return find_method(tn, name, env)
+                .ok_or_else(|| rt(Code::E0541, format!("type `{tn}` has no method `{name}`")));
+        }
+    }
+    get_field(b, name, env)
+}
+
+/// O método `m` com `self` já ligado a `recv`. O corpo é o mesmo, num escopo que tem `self`.
+fn bind_method(recv: &Value, m: &Rc<Closure>) -> Value {
+    let Some((me, rest)) = m.params.split_first() else { return Value::Closure(m.clone()) };
+    let env = crate::env::child(&m.env);
+    env.borrow_mut().define(me, recv.clone());
+    let sig = m.sig.as_ref().map(|s| match s.params.iter().any(|(n, _)| n == me) {
+        true => std::sync::Arc::new(s.without(*me)),
+        false => s.clone(),
+    });
+    Value::Closure(Rc::new(Closure {
+        name: m.name.clone(),
+        params: rest.into(),
+        body: m.body.clone(),
+        env,
+        sig,
+        code: crate::vm::Slot::of_bound(&m.code),
+    }))
 }
 
 /// O que `recv.name(args)` quer dizer.
@@ -1114,23 +1163,110 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
         }
         return run();
     }
-    // Métodos de Result: a forma fluente (`r.unwrap_or(x)`, `r.is_ok()`), a ler da
-    // esquerda p/ a direita como o resto da linguagem (os builtins-livres mantêm-se).
     if let Value::Result(ok, inner) = recv {
-        match name {
-            "unwrap_or" => {
-                // O default é obrigatório (antes faltava em silêncio e virava `nil`).
-                let Some(default) = args.first().cloned() else {
-                    return Some(Err(rt(Code::E0533, "`unwrap_or` needs a default value: r.unwrap_or(d)")));
-                };
-                return Some(Ok(if *ok { (**inner).clone() } else { default }));
-            }
-            "is_ok" => return Some(Ok(Value::Bool(*ok))),
-            "is_err" => return Some(Ok(Value::Bool(!*ok))),
-            _ => {}
-        }
+        return result_method(*ok, inner, name, args);
     }
     None
+}
+
+/// Métodos de `Result`: a forma fluente (`r.unwrap_or(x)`, `r.map(f)`), a ler da esquerda para a
+/// direita como o resto da linguagem (as funções livres mantêm-se). `None` = não é um deles.
+fn result_method(ok: bool, inner: &Rc<Value>, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
+    // Verificada mesmo quando não vai ser chamada: `Err(e).map(3)` é um engano, não um `Err`.
+    let func = || crate::fp::callable(args.first(), name).map_err(native_err);
+    let same = || Value::Result(ok, inner.clone());
+    let apply = |f: Value| call(f, vec![(**inner).clone()]);
+    Some(match name {
+        "unwrap_or" => match args.first() {
+            // O default é obrigatório (antes faltava em silêncio e virava `nil`).
+            None => Err(rt(Code::E0533, "`unwrap_or` needs a default value: r.unwrap_or(d)")),
+            Some(default) => Ok(if ok { (**inner).clone() } else { default.clone() }),
+        },
+        "is_ok" => Ok(Value::Bool(ok)),
+        "is_err" => Ok(Value::Bool(!ok)),
+        // `map(f)` → `Ok(f(v))`; um `Err` passa.
+        "map" => func().and_then(|f| if ok { Ok(Value::Result(true, Rc::new(apply(f)?))) } else { Ok(same()) }),
+        // `map_err(f)` → `Err(f(e))`; um `Ok` passa.
+        "map_err" => func().and_then(|f| if ok { Ok(same()) } else { Ok(Value::Result(false, Rc::new(apply(f)?))) }),
+        // `and_then(f)` → o `Result` de `f(v)`; um `Err` passa.
+        "and_then" => func().and_then(|f| {
+            if !ok {
+                return Ok(same());
+            }
+            match apply(f)? {
+                r @ Value::Result(..) => Ok(r),
+                other => Err(rt(Code::E0533, format!(
+                    "`and_then` function must return a Result, got {} — to transform the value, use `map(f)`",
+                    type_name(&other)
+                ))),
+            }
+        }),
+        _ => return None,
+    })
+}
+
+/// O valor dentro do `Result` que a função de `try_map` devolveu: `Ok(v)`, ou `Err(e)` já embrulhado
+/// para sair tal como está.
+pub(crate) fn try_map_step(r: Value) -> Result<Result<Value, Value>, String> {
+    match r {
+        Value::Result(true, v) => Ok(Ok(Rc::try_unwrap(v).unwrap_or_else(|v| (*v).clone()))),
+        e @ Value::Result(false, _) => Ok(Err(e)),
+        other => Err(crate::codes::err(Code::E0533, format!(
+            "`try_map` function must return a Result, got {} — if it cannot fail, use `map(f)`",
+            type_name(&other)
+        ))),
+    }
+}
+
+/// Os grupos de `group_by`, pela ordem em que cada chave aparece. As chaves comparam-se com o `==` da
+/// linguagem; as `int`, `bool` e `string` têm um índice, para o custo ser linear.
+#[derive(Default)]
+struct Groups {
+    groups: Vec<(Value, Vec<Value>)>,
+    index: std::collections::HashMap<GroupKey, usize>,
+    /// Os grupos cuja chave não está no índice (`float`, tuplos, structs, …).
+    loose: Vec<usize>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum GroupKey {
+    Int(i64),
+    Bool(bool),
+    Str(Rc<String>),
+}
+
+impl Groups {
+    fn add(&mut self, key: Value, x: Value) {
+        let hashed = match &key {
+            Value::Int(n) => Some(GroupKey::Int(*n)),
+            Value::Bool(b) => Some(GroupKey::Bool(*b)),
+            Value::Str(s) => Some(GroupKey::Str(s.clone())),
+            _ => None,
+        };
+        // Uma chave indexada pode ser igual a uma que o não está (`1 == 1.0`), e vice-versa.
+        let at = match &hashed {
+            Some(h) => {
+                self.index.get(h).copied().or_else(|| self.loose.iter().copied().find(|&i| self.groups[i].0 == key))
+            }
+            None => self.groups.iter().position(|(k, _)| *k == key),
+        };
+        if let Some(i) = at {
+            self.groups[i].1.push(x);
+            return;
+        }
+        let i = self.groups.len();
+        match hashed {
+            Some(h) => {
+                self.index.insert(h, i);
+            }
+            None => self.loose.push(i),
+        }
+        self.groups.push((key, vec![x]));
+    }
+}
+
+fn new_list(items: Vec<Value>) -> Value {
+    Value::List(Rc::new(RefCell::new(items)))
 }
 
 /// Ordem total entre valores comparáveis (números entre si; strings entre si). `None` se
@@ -1489,6 +1625,42 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 }
             }
             Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        // `try_map(f)` → `f` devolve um `Result`: `Ok` com todos os valores, ou o primeiro `Err`.
+        "try_map" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let mut out = Vec::with_capacity(snap.len());
+            for x in snap {
+                match try_map_step(call(f.clone(), vec![x])?).map_err(native_err)? {
+                    Ok(v) => out.push(v),
+                    Err(e) => return Ok(e),
+                }
+            }
+            Ok(Value::Result(true, Rc::new(new_list(out))))
+        }
+        // `group_by(f)` → `[(chave, [elementos])]`, pela ordem em que cada chave aparece. São pares e
+        // não um mapa porque as chaves de um mapa têm de ser strings.
+        "group_by" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let mut groups = Groups::default();
+            for x in snap {
+                let key = call(f.clone(), vec![x.clone()])?;
+                groups.add(key, x);
+            }
+            let pairs = groups.groups.into_iter().map(|(k, xs)| Value::Tuple(Rc::new(vec![k, new_list(xs)])));
+            Ok(new_list(pairs.collect()))
+        }
+        // `partition(f)` → `(os que passam, os que não passam)`.
+        "partition" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let (mut yes, mut no) = (Vec::new(), Vec::new());
+            for x in snap {
+                if passes(&f, x.clone(), name)? { yes.push(x) } else { no.push(x) }
+            }
+            Ok(Value::Tuple(Rc::new(vec![new_list(yes), new_list(no)])))
         }
         // `zip(other)` → lista de tuplos `(a, b)` (até ao mais curto).
         "zip" => {
@@ -2024,55 +2196,93 @@ fn norm_index(idx: i64, len: usize) -> Option<usize> {
     }
 }
 
-/// Casa um padrão com um valor. `Some(binding)` = casa, com `binding = Some(nome)` para um
-/// padrão de ligação e `None` para os restantes; `None` (externo) = não casa.
-/// Casa um padrão com um valor. Devolve `None` se não casa, ou `Some(bindings)` com
-/// os pares `(nome, valor)` a ligar no corpo do braço (vários, para construtores).
-pub(crate) fn pattern_match(pat: &Pattern, v: &Value) -> Option<Vec<(Name, Value)>> {
-    match pat {
-        Pattern::Wildcard => Some(Vec::new()),
-        Pattern::Binding(name) => Some(vec![(*name, v.clone())]),
-        Pattern::Int(n) => match v {
-            Value::Int(m) if m == n => Some(Vec::new()),
-            Value::Num(..) if num::as_int(v) == Some((*n).into()) => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Bool(b) => match v {
-            Value::Bool(m) if m == b => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Str(s) => match v {
-            Value::Str(m) if m.as_str() == s => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Ctor(name, args) => match_ctor(name, args, v),
+/// Casa um padrão com um valor. Devolve `None` se não casa, ou os valores a ligar, pela ordem de
+/// [`Pattern::names`]. `loose`: fora de um `match`, em que `(a, b)` também desfaz uma lista de dois, como
+/// sempre fez o `let`.
+pub(crate) fn pattern_match(pat: &Pattern, v: &Value, loose: bool) -> Option<Vec<Value>> {
+    let mut out = Vec::new();
+    matches(pat, v, loose, &mut out).then_some(out)
+}
+
+fn matches(pat: &Pattern, v: &Value, loose: bool, out: &mut Vec<Value>) -> bool {
+    let all = |ps: &[Pattern], vs: &[Value], out: &mut Vec<Value>| {
+        ps.len() == vs.len() && ps.iter().zip(vs).all(|(p, v)| matches(p, v, loose, out))
+    };
+    match (pat, v) {
+        (Pattern::Wildcard, _) | (Pattern::Nil, Value::Nil) => true,
+        (Pattern::Binding(_), v) => {
+            out.push(v.clone());
+            true
+        }
+        (Pattern::Int(n), Value::Int(m)) => n == m,
+        (Pattern::Int(n), Value::Num(..)) => num::as_int(v) == Some((*n).into()),
+        (Pattern::Bool(b), Value::Bool(m)) => b == m,
+        (Pattern::Str(s), Value::Str(m)) => s == m.as_str(),
+        (Pattern::Ctor(name, ps), Value::Result(ok, inner)) => {
+            name == (if *ok { "Ok" } else { "Err" }) && all(ps, std::slice::from_ref(&**inner), out)
+        }
+        (Pattern::Ctor(name, ps), Value::Enum { variant, payload, .. }) => {
+            variant.as_str() == name && all(ps, payload, out)
+        }
+        (Pattern::Tuple(ps), Value::Tuple(vs)) => all(ps, vs, out),
+        (Pattern::Tuple(ps), Value::List(vs)) if loose => all(ps, &vs.borrow(), out),
+        (Pattern::List { before, rest, after }, Value::List(vs)) => {
+            let vs = vs.borrow();
+            let (b, a) = (before.len(), after.len());
+            if vs.len() < b + a || (rest.is_none() && vs.len() != b + a) {
+                return false;
+            }
+            let end = vs.len() - a;
+            if !all(before, &vs[..b], out) {
+                return false;
+            }
+            if let Some(Some(_)) = rest {
+                out.push(Value::List(Rc::new(RefCell::new(vs[b..end].to_vec()))));
+            }
+            all(after, &vs[end..], out)
+        }
+        (Pattern::Struct { name, fields, .. }, Value::Struct { type_name, fields: vs }) => {
+            let vs = vs.borrow();
+            type_name.as_str() == name
+                && fields.iter().all(|(f, p)| vs.get(f).is_some_and(|v| matches(p, v, loose, out)))
+        }
+        (Pattern::Or(ps), v) => {
+            let start = out.len();
+            for p in ps {
+                if matches(p, v, loose, out) {
+                    return in_order(p, &ps[0], &mut out[start..]);
+                }
+                out.truncate(start);
+            }
+            false
+        }
+        _ => false,
     }
 }
 
-/// Casa um padrão de construtor: `Ok(p)`/`Err(p)` (o `Result` embutido) ou uma
-/// variante de `enum` (`Variant(p, ...)` / `Variant`).
-fn match_ctor(name: &str, args: &[Pattern], v: &Value) -> Option<Vec<(Name, Value)>> {
-    // Result embutido.
-    match (name, v) {
-        ("Ok", Value::Result(true, inner)) if args.len() == 1 => {
-            return pattern_match(&args[0], inner);
-        }
-        ("Err", Value::Result(false, inner)) if args.len() == 1 => {
-            return pattern_match(&args[0], inner);
-        }
-        _ => {}
+/// Põe os valores que `p` ligou na ordem em que `first` liga os mesmos nomes.
+fn in_order(p: &Pattern, first: &Pattern, vs: &mut [Value]) -> bool {
+    let (mut have, want) = (p.names(), first.names());
+    if have.len() != want.len() {
+        return false; // a análise recusa-o (E0625)
     }
-    // Variante de enum.
-    if let Value::Enum { variant, payload, .. } = v {
-        if variant.as_str() == name && payload.len() == args.len() {
-            let mut binds = Vec::new();
-            for (p, val) in args.iter().zip(payload.iter()) {
-                binds.extend(pattern_match(p, val)?);
+    for (i, n) in want.iter().enumerate() {
+        match have[i..].iter().position(|h| h == n) {
+            Some(j) => {
+                have.swap(i, i + j);
+                vs.swap(i, i + j);
             }
-            return Some(binds);
+            None => return false,
         }
     }
-    None
+    true
+}
+
+/// O erro de um valor que não tem a forma do padrão de um `let`, parâmetro, `for` ou compreensão.
+#[cold]
+#[inline(never)]
+pub(crate) fn no_fit(pat: &Pattern, v: &Value) -> Control {
+    rt(Code::E0551, format!("cannot destructure {} into `{pat}`: the value does not have that shape", type_name(v)))
 }
 
 /// `needle in container`.

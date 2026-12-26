@@ -558,24 +558,24 @@ nil
 exit 0
 
 === case ===
-let (a, b) = (1, 2, 3)
+let (a, b) = id((1, 2, 3))
 print(a, b)
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 34, in body
-    let (a, b) = (1, 2, 3)
-    ^^^^^^^^^^^^^^^^^^^^^^
+    let (a, b) = id((1, 2, 3))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0552] destructuring mismatch: 2 names but the value has 3 element(s)
 exit 1
 
 === case ===
-let (a, b) = 7
+let (a, b) = id(7)
 print(a, b)
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 34, in body
-    let (a, b) = 7
-    ^^^^^^^^^^^^^^
+    let (a, b) = id(7)
+    ^^^^^^^^^^^^^^^^^^
 [E0551] cannot destructure a value of type integer (expected a tuple or list)
 exit 1
 

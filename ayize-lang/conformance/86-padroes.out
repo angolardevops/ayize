@@ -1,0 +1,46 @@
+10 [1, 2, 3, 4, 6, 9]
+origem eixo diagonal 2 x=5
+ninguém ANA
+nada um: 7 1..3
+3 4 -1 6 0
+a=x b=y a=y b=x outro
+true false
+[2, 3, 99] [1, 2, 3]
+[1, 2, 300]
+1 2 c 1 4
+10 20
+10
+[a=1, b=2]
+3
+0 p q
+m 3
+[a1, b2] [8]
+[12]
+[E0552] destructuring mismatch: 2 names but the value has 3 element(s)
+  traceback (most recent call last):
+    main (line 115)
+    falha (line 63)
+    <lambda> (line 115)
+    <lambda> (line 115)
+[E0551] cannot destructure integer into `Ponto { x, .. }`: the value does not have that shape
+  traceback (most recent call last):
+    main (line 116)
+    falha (line 63)
+    <lambda> (line 116)
+    <lambda> (line 116)
+[E0551] cannot destructure integer into `(p, (q, r))`: the value does not have that shape
+  traceback (most recent call last):
+    main (line 117)
+    falha (line 63)
+    <lambda> (line 117)
+    <lambda> (line 117)
+[E0551] cannot destructure tuple into `(p, (q, _))`: the value does not have that shape
+  traceback (most recent call last):
+    main (line 118)
+    falha (line 63)
+    <lambda> (line 118)
+[E0547] no match arm matched the value (add a `_` arm)
+  traceback (most recent call last):
+    main (line 119)
+    falha (line 63)
+    <lambda> (line 119)

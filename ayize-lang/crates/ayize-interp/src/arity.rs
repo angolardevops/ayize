@@ -13,7 +13,8 @@ fn list(method: &str) -> Option<usize> {
         "pop" | "first" | "last" | "reverse" | "sort" | "sort_desc" | "sum" | "min" | "max" | "mean" | "is_empty"
         | "unique" | "flatten" | "enumerate" | "clear" => 0,
         "push" | "contains" | "index_of" | "join" | "map" | "any" | "all" | "filter" | "find" | "position"
-        | "count" | "sort_by" | "flat_map" | "zip" | "take" | "drop" | "remove_at" | "extend" => 1,
+        | "count" | "sort_by" | "flat_map" | "try_map" | "group_by" | "partition" | "zip" | "take" | "drop"
+        | "remove_at" | "extend" => 1,
         "get" | "reduce" | "slice" | "insert" => 2,
         _ => return None,
     })
@@ -49,7 +50,7 @@ fn string(method: &str) -> Option<usize> {
 fn result(method: &str) -> Option<usize> {
     Some(match method {
         "is_ok" | "is_err" => 0,
-        "unwrap_or" => 1,
+        "unwrap_or" | "map" | "and_then" | "map_err" => 1,
         _ => return None,
     })
 }
@@ -57,8 +58,9 @@ fn result(method: &str) -> Option<usize> {
 fn iter(method: &str) -> Option<usize> {
     Some(match method {
         "enumerate" | "next" | "collect" | "to_list" | "count" | "first" => 0,
-        "map" | "filter" | "take" | "skip" | "take_while" | "zip" | "chain" | "find" | "any" | "all" => 1,
-        "reduce" => 2,
+        "map" | "filter" | "take" | "skip" | "take_while" | "flat_map" | "try_map" | "zip" | "chain" | "find" | "any"
+        | "all" => 1,
+        "reduce" | "scan" => 2,
         _ => return None,
     })
 }
@@ -81,15 +83,23 @@ pub(crate) fn check(recv: &Value, method: &str, args: &[Value]) -> Result<(), St
     if args.is_empty() {
         return Ok(()); // o caso comum: nada a mais
     }
-    let max = match recv {
+    verdict(of(recv, method), method, args)
+}
+
+fn of(recv: &Value, method: &str) -> Option<usize> {
+    match recv {
         Value::List(_) => list(method),
         Value::Str(_) => string(method),
         Value::Map(_) => map(method),
         Value::Set(_) => set(method),
         Value::Result(..) => result(method),
         _ => None,
-    };
-    verdict(max, method, args)
+    }
+}
+
+/// Se `method` é um método embutido de `recv`.
+pub(crate) fn is_method(recv: &Value, method: &str) -> bool {
+    of(recv, method).is_some()
 }
 
 /// O mesmo, para os objectos `Iter` e `Tensor`.
@@ -167,10 +177,11 @@ mod tests {
     fn todos_os_metodos_estao_na_tabela() {
         let (eval, modules, fp) = (include_str!("eval.rs"), include_str!("modules.rs"), include_str!("fp.rs"));
         type Table = fn(&str) -> Option<usize>;
-        let all: [(&str, &str, Table, usize); 6] = [
+        let all: [(&str, &str, Table, usize); 7] = [
             (eval, "list_method", list, 35),
             (eval, "map_method", map, 7),
             (eval, "str_method", string, 25),
+            (eval, "result_method", result, 6),
             (modules, "set_method", set, 9),
             (fp, "iter_method", iter, 15),
             (modules, "tensor_method_inner", tensor, 30),
