@@ -4799,7 +4799,7 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
 <h3 id="gpt-metodos-de-gpt">Métodos de <code>Gpt</code></h3>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train g { … }</code></a>. A forma posicional, <code>train(ids, steps, lr)</code>, treina o próximo token e devolve um mapa <code>{first, last}</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>as chaves de <a href="#ai-native-chaves"><code>train g { … }</code></a>. A forma posicional, <code>train(ids, steps, lr)</code>, treina o próximo token sobre as janelas de <a href="#data-loader"><code>data.loader(ids, seq_len: block_size)</code></a>, uma por passo, e devolve um mapa <code>{first, last}</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>o mesmo que <code>train</code> com nomes</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada). Cada par tem de caber no contexto, <code>prompt + response &lt;= block_size + 1</code> tokens; um que não cabe é <code>E0534</code></td></tr>
   <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → GenerationResult</code></td><td><code>.tokens, .length</code>; sem nomes, <code>generate(ids, n, temperature, seed)</code> devolve só a lista de ids</td></tr>
@@ -5415,6 +5415,7 @@ colunar (<code>Frame</code>) para dados tabulares.</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>data.dataset</code></td><td><code>(examples: list) → Dataset</code></td><td>dataset com pipeline fluente (.map/.shuffle/.split/.batch)</td></tr>
+  <tr><td><code>data.loader</code></td><td><code>(source, seq_len, batch_size:, stride:, shuffle:, seed:, drop_last:) → Loader</code></td><td>janelas de um corpus de ids, em lotes de pares <code>(x, y)</code> (ver <a href="#data-loader">abaixo</a>)</td></tr>
   <tr><td><code>data.example</code></td><td><code>(input:, label:) → tuple</code></td><td>par supervisionado com named args</td></tr>
   <tr><td><code>data.json</code></td><td><code>(path: string) → Dataset</code></td><td>lê JSON e devolve Dataset (novo v0.3)</td></tr>
   <tr><td><code>data.csv</code></td><td><code>(path: string) → Dataset</code></td><td>lê CSV como Dataset de linhas (novo v0.3, corrigido)</td></tr>
@@ -5495,6 +5496,51 @@ fn main() {
         .reduce(fn(a, b) =&gt; a + b, 0)
     print(n)                                                    // 1 — where read 1000 rows, filter kept 1
 }</code></pre>
+<h3 id="data-loader">Janelas de um corpus: <code>data.loader</code></h3>
+<p>Um modelo de linguagem aprende a prever o token seguinte, e o seu contexto tem um tamanho fixo.
+<code>data.loader(ids, seq_len: n)</code> parte o corpus em <strong>janelas</strong> de <code>n + 1</code>
+tokens: cada uma dá um exemplo <code>(x, y)</code>, em que <code>x</code> são os primeiros <code>n</code>
+tokens e <code>y</code> os mesmos deslocados de um. As janelas começam de <code>stride</code> em
+<code>stride</code> tokens (por omissão, <code>seq_len</code>), e se os últimos alvos ficarem de fora,
+uma janela alinhada ao fim apanha-os: todos os tokens a partir do segundo são alvo de alguma janela.
+Os exemplos agrupam-se em lotes de <code>batch_size</code> (por omissão 1), e um lote é a lista dos
+pares. O último lote pode vir incompleto; com <code>drop_last: true</code>, fica de fora.</p>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let ids = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    let dl = data.loader(ids, seq_len: 4, batch_size: 2)
+    print(dl.examples(), dl.len())
+    for batch in dl {
+        print(batch)
+    }
+    let (x, y) = dl.epoch(0).collect()[0][0]
+    print(x, y)
+}</code></pre>
+<pre class="out"><code class="text">3 2
+[([0, 1, 2, 3], [1, 2, 3, 4]), ([4, 5, 6, 7], [5, 6, 7, 8])]
+[([5, 6, 7, 8], [6, 7, 8, 9])]
+[0, 1, 2, 3] [1, 2, 3, 4]</code></pre>
+<p><code>for batch in dl</code> percorre a época 0. <code>dl.epoch(e)</code> devolve os lotes da época
+<code>e</code> num <code>Iter</code>, que copia os tokens de cada lote só quando o ciclo o pede. Com
+<code>shuffle: true</code>, a ordem dos exemplos é uma permutação que depende só de
+<code>(seed, e)</code>: a mesma época dá sempre a mesma ordem, e outra época dá outra. Sem
+<code>shuffle</code>, todas as épocas seguem a ordem do corpus.</p>
+<p>A fonte também pode ser uma lista de <strong>documentos</strong> (<code>list&lt;list&lt;int&gt;&gt;</code>)
+ou um <code>Iter</code> deles. Nesse caso, uma janela nunca atravessa a fronteira entre dois documentos, e
+um documento com menos de <code>seq_len + 1</code> tokens não dá janelas. O <code>Iter</code> é lido
+todo quando o loader é criado. Um <code>seq_len</code>, <code>batch_size</code> ou <code>stride</code>
+menor do que 1 é <code>E0562</code>, e um corpus sem nenhuma janela também (a mensagem diz quantos
+tokens faltam).</p>
+<table>
+  <tr><th>Método de <code>Loader</code></th><th>Descrição</th></tr>
+  <tr><td><code>epoch(e)</code></td><td>os lotes da época <code>e</code> (≥ 0), num <code>Iter</code></td></tr>
+  <tr><td><code>len()</code> · <code>examples()</code></td><td>lotes por época / exemplos (janelas) por época</td></tr>
+  <tr><td><code>seq_len()</code> · <code>batch_size()</code></td><td>as opções com que foi criado</td></tr>
+</table>
+<p>A forma posicional <code>g.train(ids, steps, lr)</code> do <a href="#gpt">GPT</a> treina com as janelas de
+<code>data.loader(ids, seq_len: g.block_size)</code>, uma por passo e por ordem, por isso aprende
+o corpus todo e não só o fim.</p>
 <h3 id="data-metodos-de-dataset">Métodos de <code>Dataset</code></h3>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>

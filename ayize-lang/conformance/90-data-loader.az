@@ -1,0 +1,69 @@
+// data.loader (AEP-0046 §1): janelas de `seq_len + 1` tokens que cobrem o corpus inteiro, em
+// lotes de pares (x, y); a ordem baralhada só depende de (seed, época). E o gpt.train com o
+// corpus inteiro (§6, o B1 do AEP-0044): com um fim de 3s, aprende mesmo assim o ciclo 0..6.
+import data
+import gpt
+import iter
+import task
+
+fn erro(f) {
+    return match task.guard(f) {
+        Ok(v) => "Ok(${v})"
+        Err(e) => str(e).split("\n")[0]
+    }
+}
+
+fn main() {
+    // 10 tokens, seq_len 4: janelas em 0 e 4, e uma alinhada ao fim (5) para o último alvo.
+    let ids = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    let dl = data.loader(ids, seq_len: 4, batch_size: 2)
+    print(dl.len(), dl.examples())
+    for lote in dl {
+        print(lote)
+    }
+    let (x, y) = dl.epoch(0).collect()[0][0]
+    print(x, y)
+    print(data.loader(ids, 4, batch_size: 2, drop_last: true).len())
+    print(data.loader(ids, 4, stride: 2).examples())
+
+    // Todos os alvos, do segundo token ao último, aparecem numa janela.
+    let corpus = iter.range(0, 103).collect()
+    let alvos = set{}
+    for lote in data.loader(corpus, seq_len: 8, batch_size: 4) {
+        for (_, ys) in lote {
+            for t in ys { alvos.add(t) }
+        }
+    }
+    print(alvos.len())
+
+    // Shuffle: a mesma (seed, época) dá a mesma ordem; outra época ou outra seed, outra.
+    let sh = data.loader(corpus, 4, batch_size: 3, shuffle: true, seed: 7)
+    print(sh.epoch(1).collect() == sh.epoch(1).collect())
+    print(sh.epoch(1).collect() == sh.epoch(2).collect())
+    let outra = data.loader(corpus, 4, batch_size: 3, shuffle: true, seed: 8)
+    print(sh.epoch(1).collect() == outra.epoch(1).collect())
+    print(data.loader(corpus, 4, batch_size: 3).epoch(0).collect() == data.loader(corpus, 4, batch_size: 3).epoch(5).collect())
+
+    // Documentos: uma janela não atravessa a fronteira do seguinte; um documento curto não dá janelas.
+    print(data.loader([[1, 2, 3], [7, 8, 9, 10], [5]], 2, batch_size: 8).epoch(0).collect())
+    print(data.loader(iter.from([[1, 2, 3, 4], [5, 6, 7]]), seq_len: 2, stride: 1).len())
+
+    // Os erros.
+    print(erro(fn() => data.loader(ids, seq_len: 0)))
+    print(erro(fn() => data.loader([1, 2, 3], seq_len: 4)))
+    print(erro(fn() => data.loader(ids, 4, batch_size: 0)))
+    print(erro(fn() => data.loader(ids, 4, stride: 0)))
+    print(erro(fn() => data.loader(ids, 4, shuffle: 1)))
+    print(erro(fn() => data.loader([1, "a"], 1)))
+    print(erro(fn() => dl.epoch(-1)))
+
+    // gpt.train com o corpus inteiro: 400 tokens do ciclo 0..6 e nove 3s no fim.
+    let ciclo = []
+    for i in 0..400 { ciclo.push(i % 7) }
+    for _ in 0..9 { ciclo.push(3) }
+    let g = gpt.new(8, 16, 8, 32, 2, 1, 1)
+    let r = g.train(ciclo, 400, 0.02)
+    print(r["last"] < r["first"])
+    print(g.generate([0, 1, 2], max_tokens: 4, temperature: 0.0, seed: 1.0).tokens)
+    return Ok(0)
+}

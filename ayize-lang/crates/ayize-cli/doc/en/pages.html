@@ -2508,7 +2508,7 @@ task B:             reads 10                writes 11</code></pre>
 </div>
 </section>
 
-<section class="page" id="gpt" data-src="1b9b9415bff072e3">
+<section class="page" id="gpt" data-src="f08e019320ae2e5e">
 <p class="eyebrow">Library · models and training</p>
 <h1>gpt</h1>
 <p class="lead">An N-block transformer, with training, generation, classification, embeddings and LoRA.</p>
@@ -2528,7 +2528,7 @@ task B:             reads 10                writes 11</code></pre>
 <h3 id="gpt-metodos-de-gpt">Methods of <code>Gpt</code></h3>
 <table>
   <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
-  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train g { … }</code></a>. The positional form, <code>train(ids, steps, lr)</code>, trains the next token and returns a map <code>{first, last}</code></td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:?, …) → TrainResult</code></td><td>the keys of <a href="#ai-native-chaves"><code>train g { … }</code></a>. The positional form, <code>train(ids, steps, lr)</code>, trains the next token on the windows of <a href="#data-loader"><code>data.loader(ids, seq_len: block_size)</code></a>, one per step, and returns a map <code>{first, last}</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, …) → TrainResult</code></td><td>the same as <code>train</code> with names</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction tuning (masked loss). Each pair has to fit in the context, <code>prompt + response &lt;= block_size + 1</code> tokens; one that does not fit is <code>E0534</code></td></tr>
   <tr><td><code>generate</code></td><td><code>(prompt: list[int], max_tokens: int, temperature:?, seed:?) → GenerationResult</code></td><td><code>.tokens, .length</code>; without names, <code>generate(ids, n, temperature, seed)</code> returns only the list of ids</td></tr>
@@ -2834,7 +2834,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="1b75c1bf6e75ed89">
+<section class="page" id="data" data-src="adc8ac1348a45e26">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -2842,6 +2842,7 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Function</th><th>Signature</th><th>Description</th></tr>
   <tr><td><code>data.dataset</code></td><td><code>(examples: list) → Dataset</code></td><td>a dataset with a fluent pipeline (.map/.shuffle/.split/.batch)</td></tr>
+  <tr><td><code>data.loader</code></td><td><code>(source, seq_len, batch_size:, stride:, shuffle:, seed:, drop_last:) → Loader</code></td><td>windows over a corpus of ids, in batches of <code>(x, y)</code> pairs (see <a href="#data-loader">below</a>)</td></tr>
   <tr><td><code>data.example</code></td><td><code>(input:, label:) → tuple</code></td><td>a supervised pair with named arguments</td></tr>
   <tr><td><code>data.json</code></td><td><code>(path: string) → Dataset</code></td><td>reads JSON and returns a Dataset (new in v0.3)</td></tr>
   <tr><td><code>data.csv</code></td><td><code>(path: string) → Dataset</code></td><td>reads CSV as a Dataset of rows (new in v0.3, fixed)</td></tr>
@@ -2861,6 +2862,37 @@ task B:             reads 10                writes 11</code></pre>
 <p>The <code>sink_*</code> functions want batches with the same columns: a batch that differs is an <code>E0562</code> error that names the batch, and the destination file stays as it was (it is written to a temporary file next to it, which only replaces the destination at the end). In <code>sink_parquet</code> the schema is that of the first batch; a later batch may bring <code>int</code> in a <code>float</code> column or <code>nil</code>s, but no other type. In <code>scan_csv</code> the types are inferred <strong>per batch</strong>: if a column can have batches with only numbers and others with text, fix it with <code>dtype:</code>. A read error (corrupted file, malformed line) stops the terminal with the code and the line or batch where it happened, like <code>read_parquet</code>. The <code>path</code> can also be <code>s3://</code> (see <a href="#objstore">objstore</a>).</p>
 <p><strong><code>where:</code> in <code>scan_parquet</code>.</strong> A Parquet file stores the minimum and maximum of each column in each <em>row group</em> (a block of rows; <code>sink_parquet</code> makes one every <code>row_group_rows</code>, 1,048,576 by default). With <code>where: {"col": [op, value]}</code>, or several terms <code>{"col": [["&gt;=", a], ["&lt;", b]]}</code>, the row groups in which no row can satisfy all the terms <strong>are not read</strong> from disk. <code>op</code> is <code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>==</code> or <code>!=</code>; the value is an int, float, string or bool. <code>where</code> <strong>does not filter rows</strong>: a row group that is read comes whole, and <code>df.filter</code> is left to the program. It only saves work when the data is arranged by the filter column (by date, by id…); in a shuffled file it almost never skips anything. A column that does not exist is <code>E0533</code>, and a comparison that can never hold (text with int) is <code>E0562</code>; a row group without statistics is always read.</p>
 <pre data-n="2"></pre>
+<h3 id="data-loader">Windows over a corpus: <code>data.loader</code></h3>
+<p>A language model learns to predict the next token, and its context has a fixed size.
+<code>data.loader(ids, seq_len: n)</code> splits the corpus into <strong>windows</strong> of <code>n + 1</code>
+tokens. Each window gives one example <code>(x, y)</code>: <code>x</code> is the first <code>n</code>
+tokens and <code>y</code> is the same tokens shifted by one. Windows start every <code>stride</code>
+tokens (by default, <code>seq_len</code>). If the last targets are left out, one more window aligned
+to the end picks them up, so every token from the second one on is the target of some window.
+Examples are grouped into batches of <code>batch_size</code> (by default 1), and a batch is the list of
+pairs. The last batch may be incomplete; with <code>drop_last: true</code>, it is left out.</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p><code>for batch in dl</code> goes through epoch 0. <code>dl.epoch(e)</code> returns the batches of epoch
+<code>e</code> in an <code>Iter</code>, which copies the tokens of each batch only when the loop asks for it.
+With <code>shuffle: true</code>, the order of the examples is a permutation that depends only on
+<code>(seed, e)</code>: the same epoch always gives the same order, and another epoch gives another one.
+Without <code>shuffle</code>, every epoch follows the order of the corpus.</p>
+<p>The source can also be a list of <strong>documents</strong> (<code>list&lt;list&lt;int&gt;&gt;</code>) or an
+<code>Iter</code> of them. Then a window never crosses the boundary between two documents, and a document
+with fewer than <code>seq_len + 1</code> tokens gives no windows. The <code>Iter</code> is read in full
+when the loader is created. A <code>seq_len</code>, <code>batch_size</code> or <code>stride</code> below 1
+is <code>E0562</code>, and so is a corpus with no window at all (the message says how many tokens are
+missing).</p>
+<table>
+  <tr><th>Method of <code>Loader</code></th><th>Description</th></tr>
+  <tr><td><code>epoch(e)</code></td><td>the batches of epoch <code>e</code> (≥ 0), in an <code>Iter</code></td></tr>
+  <tr><td><code>len()</code> · <code>examples()</code></td><td>batches per epoch / examples (windows) per epoch</td></tr>
+  <tr><td><code>seq_len()</code> · <code>batch_size()</code></td><td>the options it was created with</td></tr>
+</table>
+<p>The positional form <code>g.train(ids, steps, lr)</code> of the <a href="#gpt">GPT</a> trains on the windows
+of <code>data.loader(ids, seq_len: g.block_size)</code>, one per step and in order, so it learns the whole
+corpus and not only its end.</p>
 <h3 id="data-metodos-de-dataset">Methods of <code>Dataset</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2872,8 +2904,8 @@ task B:             reads 10                writes 11</code></pre>
 <p><strong>Ragged CSV:</strong> by default parsing is <em>strict</em>: a line whose number of fields differs from the header is an explicit <code>E0563</code> error that names the line (<code>row 3 has 1 fields, header has 2</code>). The documented opt-out is <code>read_csv(path, "lenient")</code> (or <code>mode: "lenient"</code>): missing fields are filled with <code>null</code> <em>and</em> extra fields are cut off.</p>
 <h3 id="data-ver">Looking at the data</h3>
 <p><code>print(df)</code> shows the table, and in the REPL writing <code>df</code> is enough. Under each name is the type; at the end, the dimensions and how many nulls there are in each column.</p>
-<pre data-n="3"></pre>
-<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<pre data-n="6"></pre>
 <ul>
   <li>With more than 20 rows, the first 5 and the last 5 appear. Columns that do not fit in 100 characters are named at the end, under <code>not shown</code>.</li>
   <li>Decimals are rounded to 6 places <strong>only on the screen</strong>, and texts longer than 32 characters are cut with <code>…</code>. <code>to_list()</code> and <code>to_rows()</code> give the whole values.</li>
@@ -2893,7 +2925,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 <p><strong>Join and grouping keys:</strong> <code>join</code>, <code>group_by</code> and <code>pivot</code> unify numeric keys. <code>1</code> (int) and <code>1.0</code> (integral float) are the SAME key, so two CSVs that infer different types match again. <code>null</code> keys <em>never</em> match in a <code>join</code> (SQL semantics): in <code>inner</code> those rows are left out; in <code>left/right/outer</code> they are kept with <code>null</code> on the opposite side.</p>
 <p><strong><code>to_tensor()</code> is schema-first:</strong> without arguments it selects the columns by their <em>PERSISTED dtype</em> (int/float). The width of the tensor follows the <em>schema</em> fixed at construction and <strong>carried by the operations</strong> (<code>filter</code>/<code>head</code>/<code>shard</code>/<code>select</code>/<code>sort</code>/<code>join</code>/…), never the content. A filter that empties a <code>float</code> column, or a column that is all <code>null</code> but <code>float</code>, is still selected: the tensor is <code>[0, ncols]</code>, never <code>[0, 0]</code>, and a <code>null</code> that is present gives the actionable error <code>E0546</code> (do <code>dropna()</code>/ <code>fillna(v)</code> first, or leave the column out) instead of the column disappearing and silently narrowing the tensor.</p>
-<pre data-n="5"></pre>
+<pre data-n="7"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2907,7 +2939,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>add/sub/mul/div(col|v)</code></td><td>arithmetic element by element or with a scalar</td></tr>
   <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>skip-null aggregations; without numeric cells → <code>nil</code>; <code>sample</code> is <code>true</code> by default (÷N-1)</td></tr>
 </table>
-<pre data-n="6"></pre>
+<pre data-n="8"></pre>
 <p>Complete null semantics: <code>eq(nil)</code> ≡ <code>isnull()</code>; a null cell PASSES an <code>ne(x)</code> filter (pandas style); <code>gt/lt/ge/le</code> give <code>false</code> for null; <em>join</em> keys follow SQL (null never matches). <code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 

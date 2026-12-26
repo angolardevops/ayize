@@ -20,7 +20,7 @@ pub const STDLIB_OBJECTS: &[&str] = &[
     "Adam", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "CharTokenizer", "ChatSession", "Classifier",
     "Column", "Complex", "Context", "Dataset", "Deque", "DlCapsule", "Duration", "Error", "Expectation",
     "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KnowledgeBase", "KvAttention", "Lazy",
-    "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
+    "Llama", "Loader", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
     "QTensor", "Queue", "RagChat", "Regex", "Rng", "Scope", "Sgd", "Spm", "SqliteDb", "Stopwatch", "Task",
     "TcpListener", "TcpStream", "TcpTransport", "Tensor", "TypeInfo", "UdpSocket", "Var",
 ];
