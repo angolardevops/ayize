@@ -3026,7 +3026,7 @@ mod tests {
             ("struct C { r: int }\nimpl C { @property\nfn a(self, x) { return x } }\nfn main() { }", "takes only `self`"),
             ("struct C { r: int }\nimpl C { @property\nfn a(self) { return 1 }\n@setter\nfn a(self) { } }\nfn main() { }", "new value"),
             ("struct C { r: int }\nimpl C { @cached\nfn a(self) { return 1 } }\nfn main() { }", "unknown annotation"),
-            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "at most one"),
+            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "not both"),
         ] {
             let e = err_of(src);
             assert!(e.contains("E0611") && e.contains(frag), "{src}\nveio: {e}");
