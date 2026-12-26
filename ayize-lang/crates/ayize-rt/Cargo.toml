@@ -16,4 +16,13 @@ description = "Runtime nativo mínimo da Ayize: refcount + alocador (malloc) + s
 # `ayize-compiler` (JIT, via `add_global_mapping` aos símbolos `ayize_rt_*`).
 crate-type = ["staticlib", "rlib"]
 
+[features]
+# O alocador da musl deixava o código nativo que aloca muito 2,7 a 3,5 vezes mais lento (medido no AEP-0034).
+# É uma feature, e não o normal na musl, porque só um crate de cada binário pode escolher o alocador: liga-a o
+# tools/release/build-native-libs.sh, nas staticlibs.
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
+
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false, optional = true }

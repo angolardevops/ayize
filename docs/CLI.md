@@ -35,7 +35,7 @@ Commands:
   clean        Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
-  toolchain    Instala, lista e remove os runtimes que o `ayize build --target` usa
+  toolchain    Instala, lista e remove o que o `ayize build --target` usa: runtimes e bibliotecas nativas
   doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
@@ -683,20 +683,22 @@ app
 
 ### `toolchain`
 
-Gere os runtimes que o [`build --target`](#build-target) usa, um por alvo.
+Gere o que o [`build --target`](#build-target) usa: um runtime por alvo e, para o
+[`build --native --target`](#build---native---target), as bibliotecas nativas dele.
 
 ```
-Usage: ayize toolchain add <ALVO>
+Usage: ayize toolchain add <ALVO> [--native]
        ayize toolchain add --file <PACOTE>
        ayize toolchain list
        ayize toolchain remove <ALVO>
 ```
 
-> **Ainda não há runtimes publicados.** A v0.54.0 não os traz, e falta a chave que os assina. Até à primeira
+> **Ainda não há pacotes publicados.** A v0.54.0 não os traz, e falta a chave que os assina. Até à primeira
 > release que os inclua, o `toolchain add` dá erro.
 
 `add <alvo>` descarrega da release desta versão do `ayize`. `add --file` instala um pacote `.aytc` já
-descarregado, sem rede. Fica em `~/.ayize/lib/<triple>/runtime.aytc`.
+descarregado, sem rede. Fica em `~/.ayize/lib/<triple>/`, em `runtime.aytc` ou `native.aytc`. Com `--native`,
+descarrega as bibliotecas nativas em vez do runtime. `remove` tira os dois.
 
 ```console
 $ ayize toolchain list
@@ -796,16 +798,18 @@ built app for linux-arm64 → /tmp/ayize-pkg-demo/app/build/linux-arm64/app
   até o assinares com o teu Developer ID (`codesign -f -s …`) e o notarizares.
 - **Windows:** o executável não vem assinado. O `signtool` pode assiná-lo depois. `[ffi]` também é recusado, e
   `os.signal` tem `INT` (Ctrl-C) e `TERM` (fecho da janela da consola).
-- Com `--native` ainda não se junta: esse compila só para a própria máquina.
+- Com `--native`, gera código nativo: ver [`build --native --target`](#build---native---target).
 
 #### `build --native` (AOT)
 
 Com `--native`, compila um `.az` para um **binário nativo** (AOT, AEP-0019 Fase 3) via
-ficheiro-objecto LLVM + o linker do sistema (`cc`/`clang`/`gcc`) — um executável (ELF em Linux, Mach-O em macOS)
+ficheiro-objecto LLVM + um linker (o `cc` do sistema, para a própria máquina) — um executável (ELF em Linux, Mach-O em macOS)
 que corre sem qualquer toolchain Ayize.
 
 ```
 Usage: ayize build --native [FICHEIRO] [-o OUT] [--cpu base|native]
+       ayize build --native [FICHEIRO] --target <ALVO> [-o OUT]
+       ayize build --native [FICHEIRO] --all-targets
 ```
 
 ```console
@@ -898,6 +902,29 @@ saltada, e a procura continua no `target/` do checkout. Se o `--native` falhar, 
 [`ayize doctor`](#doctor) diz qual das peças falta.
 
 Um `ayize` sem a feature `jit` recusa o `--native` de forma limpa.
+
+#### `build --native --target`
+
+Gera código nativo para outra plataforma, com as bibliotecas dela instaladas pelo [`toolchain`](#toolchain):
+
+```console
+$ ayize toolchain add linux-arm64 --native
+$ ayize build --native fib.az --target linux-arm64
+built native binary for linux-arm64 → build/linux-arm64/fib
+```
+
+| Alvo | Gera-se em | Linker |
+|---|---|---|
+| `linux-x64`, `linux-arm64` | macOS e Linux | nenhum: o `lld` vem dentro do `ayize` |
+| `macos-arm64`, `macos-x64` | só num Mac, de qualquer dos dois tipos | o `cc` das Command Line Tools, com o SDK da Apple |
+| `windows-x64` | ainda não | |
+
+- **Linux:** o executável é estático (musl) e corre em qualquer distribuição. Um projecto com `[ffi]` é recusado.
+- **macOS:** corre a partir do macOS 11.0 (Apple Silicon) ou 10.12 (Intel).
+- Onde o nativo não chega, o `build --target` sem `--native` gera para todos os alvos a partir de qualquer máquina.
+- Usa sempre a CPU base do alvo; o `--cpu=native` é recusado.
+- Um projecto dá os mesmos bytes com o mesmo `ayize`. Entre máquinas diferentes não se garante: a versão do LLVM
+  com que cada `ayize` foi compilado pode não ser a mesma.
 
 ### `install`
 

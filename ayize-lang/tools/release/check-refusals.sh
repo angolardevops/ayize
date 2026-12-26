@@ -32,7 +32,7 @@ cd "$WORK"
 cd demo
 refused "is not installed" "$AYIZE" build --target "$TARGET"
 refused "signature is not valid" "$AYIZE" toolchain add --file "$PACKAGES"/other-key/*.aytc
-refused "the runtime is from ayize 0.0.1" "$AYIZE" toolchain add --file "$PACKAGES"/other-version/*.aytc
+refused "the package is from ayize 0.0.1" "$AYIZE" toolchain add --file "$PACKAGES"/other-version/*.aytc
 cp "$GOOD" "$WORK/bad.aytc"
 damage "$WORK/bad.aytc"
 refused "does not match its signed SHA-256" "$AYIZE" toolchain add --file "$WORK/bad.aytc"

@@ -28,3 +28,9 @@ jobs:
           {"name": "linux-arm64", "runner": "ubuntu-24.04-arm", "triple": "aarch64-unknown-linux-musl"},
           {"name": "macos-arm64", "runner": "macos-15", "triple": "aarch64-apple-darwin"}
         ]
+      native_hosts: |-
+        [
+          {"name": "linux-x64", "runner": "ubuntu-24.04"},
+          {"name": "linux-arm64", "runner": "ubuntu-24.04-arm"},
+          {"name": "macos-arm64", "runner": "macos-15"}
+        ]

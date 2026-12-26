@@ -53,6 +53,53 @@ impl Target {
     pub fn exe_suffix(&self) -> &'static str {
         exe_suffix(self.triple)
     }
+
+    /// Ligado em estático com a musl: não precisa de nada do sistema onde corre.
+    pub fn is_musl(&self) -> bool {
+        self.triple.ends_with("-musl")
+    }
+
+    /// A versão mais antiga do macOS em que o binário corre: a que o `rustc` usa nas staticlibs
+    /// (`rustc --print deployment-target`). `None` nos outros sistemas.
+    pub fn min_macos(&self) -> Option<&'static str> {
+        match self.triple {
+            "aarch64-apple-darwin" => Some("11.0"),
+            "x86_64-apple-darwin" => Some("10.12"),
+            _ => None,
+        }
+    }
+
+    /// A arquitectura, com o nome que as ferramentas da Apple lhe dão.
+    pub fn apple_arch(&self) -> &'static str {
+        if self.triple.starts_with("aarch64") { "arm64" } else { "x86_64" }
+    }
+
+    /// O triple que o LLVM recebe. Em macOS leva a versão mínima; sem ela, o binário pedia a da máquina
+    /// que o compilou.
+    pub fn llvm_triple(&self) -> String {
+        match self.min_macos() {
+            Some(v) => format!("{}-apple-macosx{v}.0", self.apple_arch()),
+            None => self.triple.to_string(),
+        }
+    }
+
+    /// `Ok` se uma máquina `host` consegue gerar código nativo (`build --native`) para este alvo.
+    ///
+    /// Para Linux basta a musl, que vai no pacote do alvo. Para macOS são precisas as bibliotecas do SDK da
+    /// Apple, que não se podem distribuir: só num Mac, que as tem.
+    pub fn native_from(&self, host: &str) -> Result<(), String> {
+        let why = if self.triple.contains("-windows-") {
+            "native code for Windows is not supported yet"
+        } else if self.min_macos().is_some() && !host.ends_with("-apple-darwin") {
+            "it needs Apple's SDK, which only a Mac has"
+        } else {
+            return Ok(());
+        };
+        let name = self.name();
+        Err(format!(
+            "cannot build native code for {name}: {why}\n  fix: `ayize build --target {name}`, without `--native`, works from any machine"
+        ))
+    }
 }
 
 pub fn exe_suffix(triple: &str) -> &'static str {
@@ -211,6 +258,25 @@ mod tests {
         // A glibc é a de quem desenvolve, não um alvo.
         let e = parse("x86_64-unknown-linux-gnu").unwrap_err();
         assert!(e.contains("linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64"), "{e}");
+    }
+
+    #[test]
+    fn de_onde_se_gera_codigo_nativo() {
+        let (mac, linux) = ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu");
+        let from = |t: &str, host| parse(t).unwrap().native_from(host);
+        for host in [mac, linux] {
+            assert!(from("linux-x64", host).is_ok() && from("linux-arm64", host).is_ok());
+            assert!(from("windows-x64", host).unwrap_err().contains("not supported yet"));
+        }
+        assert!(from("macos-arm64", mac).is_ok() && from("macos-x64", mac).is_ok());
+        assert!(from("macos-x64", linux).unwrap_err().contains("Apple's SDK"));
+    }
+
+    #[test]
+    fn o_triple_do_llvm_leva_a_versao_minima_do_macos() {
+        assert_eq!(parse("macos-arm64").unwrap().llvm_triple(), "arm64-apple-macosx11.0.0");
+        assert_eq!(parse("macos-x64").unwrap().llvm_triple(), "x86_64-apple-macosx10.12.0");
+        assert_eq!(parse("linux-x64").unwrap().llvm_triple(), "x86_64-unknown-linux-musl");
     }
 
     #[test]
