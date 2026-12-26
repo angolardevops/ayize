@@ -1,0 +1,44 @@
+dia         loja      qtd  preco
+string      string    int  float
+2026-01-02  A           3   1.50
+2026-01-03  Benfica  null  20.25
+2026-01-04  A           5   null
+[3 rows × 4 columns]  nulls: qtd 1, preco 1
+ int
+   3
+null
+   5
+[3 values]  nulls: 1
+bool
+false
+true
+false
+[3 values]
+  n
+int
+  0
+  1
+  2
+  3
+  4
+  …
+995
+996
+997
+998
+999
+[1000 rows × 1 column]
+[Frame[3 × 4], Column[3]]
+{vendas: Frame[3 × 4]}
+Ok(Frame[3 × 4])
+nota
+string
+a\nb
+日本
+
+[3 rows × 1 column]
+[0 rows × 0 columns]
+dia         loja    qtd  preco
+string      string  int  float
+2026-01-02  A         3    1.5
+[1 row × 4 columns]

@@ -26,6 +26,7 @@ mod pprof;
 pub mod profile;
 pub mod queue;
 mod ready;
+pub mod sources;
 pub mod sched;
 pub(crate) mod stats;
 mod turn;
@@ -607,13 +608,8 @@ pub(crate) fn define_program_into(
         }
         if let Some(m) = modules::load_module(module) {
             env.borrow_mut().define(binding, m); // módulo da stdlib (ligado a `binding`)
-        } else if let Some(feature) = modules::feature_gated_module(module) {
-            // Módulo da stdlib que existe, mas foi compilado para fora deste binário
-            // por uma feature desligada. Erro dedicado (não "unknown module").
-            return Err(format!(
-                "{}: module `{module}` not available: built without the '{feature}' feature",
-                Code::E0426.as_str()
-            ));
+        } else if let Some(why) = feature_gated_msg(module) {
+            return Err(format!("{}: {why}", Code::E0426.as_str()));
         } else if let Some(base) = base {
             let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
             env.borrow_mut().define(binding, m);
@@ -858,8 +854,13 @@ pub(crate) fn define_program_into(
 /// o pacote em `ayize_modules/`.
 fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
     let sibling = base.join(format!("{name}.az"));
-    if sibling.is_file() {
+    if sources::is_file(&sibling) {
         return Some(sibling);
+    }
+    // Um executável do `ayize build` só importa o que traz: nem o ambiente nem a pasta actual de quem o
+    // corre lhe mudam os módulos.
+    if sources::mounted() {
+        return sources::dependency(name);
     }
     // Um teste do projecto (`tests/`) importa os módulos de `src/` como se lá estivesse.
     if let Some(p) = source_dir_for_test(base).map(|d| d.join(format!("{name}.az"))).filter(|p| p.is_file()) {
@@ -997,23 +998,40 @@ fn load_user_module(
     })
 }
 
+/// Um módulo da stdlib que existe, mas ficou fora deste binário por uma feature desligada.
+fn feature_gated_msg(name: &str) -> Option<String> {
+    modules::feature_gated_module(name)
+        .map(|feature| format!("module `{name}` not available: built without the '{feature}' feature"))
+}
+
+fn missing_module_msg(name: &str) -> String {
+    match modules::removed_module(name) {
+        Some(why) => format!("module `{name}` was removed: {why}"),
+        None => format!(
+            "module `{name}`: not found (looked for `{name}.az` next to the file \
+             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)"
+        ),
+    }
+}
+
+/// A mensagem do E0426 que o `import name` de um ficheiro da pasta `base` daria a correr, ou `None` se o
+/// módulo existe. É o que o `ayize check` usa: não lê nem carrega o módulo.
+pub fn import_error(name: &str, base: &Path) -> Option<String> {
+    if modules::is_stdlib_module(name) {
+        return None;
+    }
+    feature_gated_msg(name).or_else(|| resolve_module_file(name, base).is_none().then(|| missing_module_msg(name)))
+}
+
 /// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
 fn read_user_module(
     name: &str,
     base: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(PathBuf, ayize_parser::ast::Program), String> {
-    let path = resolve_module_file(name, base).ok_or_else(|| {
-        if let Some(why) = modules::removed_module(name) {
-            return format!("{}: module `{name}` was removed: {why}", Code::E0426.as_str());
-        }
-        format!(
-            "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
-             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
-            Code::E0426.as_str()
-        )
-    })?;
-    let canon = path.canonicalize().map_err(|_| {
+    let path = resolve_module_file(name, base)
+        .ok_or_else(|| format!("{}: {}", Code::E0426.as_str(), missing_module_msg(name)))?;
+    let canon = sources::canonicalize(&path).map_err(|_| {
         format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
             path.display()
         )
@@ -1021,7 +1039,7 @@ fn read_user_module(
     if !visited.insert(canon.clone()) {
         return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
     }
-    let src = std::fs::read_to_string(&canon)
+    let src = sources::read(&canon)
         .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
     let prog = parse_src(&src)?;
     Ok((canon, prog))
@@ -1082,7 +1100,7 @@ pub fn try_run_diag(src: &str) -> Result<Value, RunError> {
 
 /// Como `try_run_file`, mas com o erro ESTRUTURADO (`RunError`).
 pub fn try_run_file_diag(path: &Path) -> Result<Value, RunError> {
-    let src = std::fs::read_to_string(path).map_err(|e| RunError {
+    let src = sources::read(path).map_err(|e| RunError {
         code: "E0536".to_string(),
         msg: format!("could not read '{}': {e}", path.display()),
         span: (0, 0),
