@@ -511,6 +511,14 @@ pub(crate) fn methods_of(v: &Value) -> Option<&str> {
     })
 }
 
+/// Como [`type_name`], com o nome do próprio objecto (`Column`, `Frame`) em vez de `object`.
+pub(crate) fn kind_name(v: &Value) -> &str {
+    match v {
+        Value::Object { type_name, .. } => type_name,
+        v => type_name(v),
+    }
+}
+
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
 /// (ex.: "operação `+` inválida entre inteiro e booleano").
 pub fn type_name(v: &Value) -> &'static str {

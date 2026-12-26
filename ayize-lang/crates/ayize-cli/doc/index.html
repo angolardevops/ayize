@@ -5453,7 +5453,7 @@ fn main() {
     let batches = data.scan_csv("/tmp/parts.csv", batch_rows: 6)
     print(batches.map(fn(df) =&gt; df.nrows()).collect())                    // [6, 6, 6, 2]
     print(data.scan_csv("/tmp/parts.csv", columns: ["id"])
-        .map(fn(df) =&gt; df.col("id").sum())
+        .map(fn(df) =&gt; df["id"].sum())
         .reduce(fn(a, b) =&gt; a + b))                                        // 190.0
 }</code></pre>
 <p>Os <code>sink_*</code> pedem lotes com as mesmas colunas: um lote que diverge é um erro
@@ -5489,9 +5489,9 @@ fn main() {
     data.sink_parquet(iter.range(0, 10).map(part), "/tmp/ids.parquet", row_group_rows: 1000)
     let batches = data.scan_parquet("/tmp/ids.parquet", where: {"id": [["&gt;=", 4000], ["&lt;", 6000]]},
                                   batch_rows: 1000)
-    print(batches.map(fn(df) =&gt; df.col("id").min()).collect())  // [4000.0, 5000.0] — 2 of 10 row groups
+    print(batches.map(fn(df) =&gt; df["id"].min()).collect())  // [4000.0, 5000.0] — 2 of 10 row groups
     let n = data.scan_parquet("/tmp/ids.parquet", where: {"id": ["==", 4321]})
-        .map(fn(df) =&gt; df.filter(df.col("id").eq(4321)).nrows())
+        .map(fn(df) =&gt; df.filter(df["id"] == 4321).nrows())
         .reduce(fn(a, b) =&gt; a + b, 0)
     print(n)                                                    // 1 — where read 1000 rows, filter kept 1
 }</code></pre>
@@ -5514,23 +5514,23 @@ o tipo; no fim, as dimensões e quantos nulos há em cada coluna.</p>
 <pre data-doc="corre"><code>import data
 
 fn main() {
-    let df = data.from_csv("dia,loja,qtd,preco\n2026-01-02,A,3,1.5\n2026-01-03,Benfica,,20.25\n2026-01-04,A,5,\n")
+    let df = data.from_csv("day,store,qty,price\n2026-01-02,A,3,1.5\n2026-01-03,Benfica,,20.25\n2026-01-04,A,5,\n")
     print(df)
-    print(df.col("qtd"))
-    print({"vendas": df})
+    print(df["qty"])
+    print({"sales": df})
 }</code></pre>
-<pre class="out"><code class="text">dia         loja      qtd  preco
+<pre class="out"><code class="text">day         store     qty  price
 string      string    int  float
 2026-01-02  A           3   1.50
 2026-01-03  Benfica  null  20.25
 2026-01-04  A           5   null
-[3 rows × 4 columns]  nulls: qtd 1, preco 1
+[3 rows × 4 columns]  nulls: qty 1, price 1
  int
    3
 null
    5
 [3 values]  nulls: 1
-{vendas: Frame[3 × 4]}</code></pre>
+{sales: Frame[3 × 4]}</code></pre>
 <ul>
   <li>Com mais de 20 linhas aparecem as 5 primeiras e as 5 últimas. Colunas que não cabem em 100 caracteres
   são nomeadas no fim, em <code>not shown</code>.</li>
@@ -5543,12 +5543,13 @@ null
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
   <tr><td><code>shape() -&gt; [nrows, ncols]</code> · <code>columns() -&gt; list[string]</code> · <code>schema()</code></td><td>forma / nomes / tipos de coluna</td></tr>
-  <tr><td><code>col(name) -&gt; Column</code> · <code>with_column(name, col)</code> · <code>rename(old, new)</code></td><td>série tipada / anexar/substituir coluna / renomear</td></tr>
+  <tr><td><code>df["name"] -&gt; Column</code> · <code>with_column(name, col)</code> · <code>rename(old, new)</code></td><td>série tipada / anexar/substituir coluna / renomear (para um nome já usado é <code>E0534</code>)</td></tr>
   <tr><td><code>select(cols)</code> · <code>filter(mask)</code> · <code>head(n?)</code></td><td>projeção / filtro / primeiras linhas</td></tr>
-  <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação / junção / ordenação / long→wide</td></tr>
+  <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação (<code>{"qty": "sum"}</code>, ou <code>{"qty": ["sum", "mean"]}</code> para várias) / junção / ordenação / long→wide</td></tr>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>agregações globais skip-null (std/var amostrais, ÷N-1)</td></tr>
-  <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>tratamento de nulos / ponte para o mundo numérico</td></tr>
+  <tr><td><code>fill_null(v)</code> · <code>drop_null()</code> · <code>to_tensor(cols?)</code></td><td>preenche os nulos de todas as colunas (uma com nulos de outro tipo é <code>E0531</code>) / tira as linhas com nulos / ponte para o mundo numérico</td></tr>
   <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>dados repartidos por vários processos (ver <a href="#frame-dist">Frame distribuído</a>)</td></tr>
+  <tr><td><code>describe()</code> · <code>corr()</code> · <code>sample(n, seed)</code></td><td>resumo por coluna / correlações / linhas à sorte (ver <a href="#data-explorar">Conhecer os dados</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
 </table>
 <p><strong>Chaves de junção/agrupamento:</strong> <code>join</code>, <code>group_by</code> e
@@ -5562,28 +5563,159 @@ pelo <em>dtype PERSISTIDO</em> (int/float) — a largura do tensor segue o <em>e
 construção e <strong>carregado pelas operações</strong> (<code>filter</code>/<code>head</code>/<code>shard</code>/<code>select</code>/<code>sort</code>/<code>join</code>/…),
 nunca o conteúdo. Um filtro que esvazia uma coluna <code>float</code>, ou uma coluna toda-<code>null</code>
 mas <code>float</code>, continua a ser selecionada: o tensor é <code>[0, ncols]</code>, nunca <code>[0, 0]</code>,
-e um <code>null</code> presente dá o erro acionável <code>E0546</code> (fazer <code>dropna()</code>/
-<code>fillna(v)</code> primeiro, ou omitir a coluna) em vez de a coluna desaparecer e estreitar o tensor em silêncio.</p>
+e um <code>null</code> presente dá o erro acionável <code>E0546</code> (fazer <code>drop_null()</code>/
+<code>fill_null(v)</code> primeiro, ou omitir a coluna) em vez de a coluna desaparecer e estreitar o tensor em silêncio.</p>
 <pre><code>import data
 
 let df = data.from_cols({"a": [1, 2, 3], "b": [1.5, 2.5, 3.5], "c": ["x", "y", "z"]})
-let empty = df.filter(df.col("a").gt(100))   // 0 rows
+let empty = df.filter(df["a"] &gt; 100)      // 0 rows
 print(empty.schema())                        // =&gt; {a: int, b: float, c: string}  — schema preserved
 print(empty.to_tensor().shape())             // =&gt; [0, 2]  — the width follows the schema, not the content
 print(df.to_tensor().shape())                // =&gt; [3, 2]</code></pre>
+<h3 id="data-explorar">Conhecer os dados</h3>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let df = data.from_csv("store,qty,price\nA,3,1.5\nB,,2.0\nA,8,0.5\nC,6,4.0\n")
+    print(df.describe())
+    print(df.corr())
+    print(df["store"].value_counts())
+    print(df["qty"].unique().to_list())
+    print(df.sample(2, seed: 42).nrows())
+}</code></pre>
+<pre class="out"><code class="text">column  type    count  nulls      mean       std    min    q25  median    q75    max
+string  string    int    int     float     float  float  float   float  float  float
+store   string      4      0      null      null   null   null    null   null   null
+qty     int         3      1  5.666667  2.516611    3.0   4.50    6.00    7.0    8.0
+price   float       4      0  2.000000  1.471960    0.5   1.25    1.75    2.5    4.0
+[3 rows × 11 columns]  nulls: mean 1, std 1, min 1, q25 1, median 1, q75 1, max 1
+column        qty      price
+string      float      float
+qty      1.000000  -0.165312
+price   -0.165312   1.000000
+[2 rows × 3 columns]
+value   count
+string    int
+A           2
+B           1
+C           1
+[3 rows × 2 columns]
+[3, nil, 8, 6]
+2</code></pre>
+<ul>
+  <li><code>describe()</code> tem uma linha por coluna. As de texto e de bool só têm a contagem e os nulos;
+  <code>std</code> é amostral, e <code>q25</code> e <code>q75</code> são os quartis.</li>
+  <li><code>corr()</code> dá a correlação de Pearson entre as colunas numéricas, com as linhas onde ambas têm valor.
+  Uma coluna constante não tem correlação, e fica a nulo.</li>
+  <li><code>value_counts()</code> dá uma tabela <code>value, count</code>, do mais frequente para o menos. Ele e o
+  <code>unique()</code> contam o nulo como um valor.</li>
+  <li><code>sample(n, seed:)</code> tira <code>n</code> linhas diferentes. A <code>seed</code> é obrigatória, para o
+  resultado se poder repetir; pedir mais linhas do que há é <code>E0534</code>.</li>
+</ul>
+<h3 id="data-operadores">Contas, comparações e máscaras</h3>
+<p><code>df["qty"]</code> é uma <code>Column</code>. Os operadores aplicam-se linha a linha, entre duas colunas ou
+com um valor, de qualquer lado.</p>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let df = data.from_csv("store,qty,price\nA,3,1.5\nB,,2.0\nA,8,0.5\n")
+    let sales = df.with_column("total", df["qty"] * df["price"])
+    print(sales.filter((sales["qty"] &gt; 2) &amp; (sales["store"] == "A")))
+}</code></pre>
+<pre class="out"><code class="text">store   qty  price  total
+string  int  float  float
+A         3    1.5    4.5
+A         8    0.5    4.0
+[2 rows × 4 columns]</code></pre>
+<table>
+  <tr><th>Operador</th><th>Dá</th></tr>
+  <tr><td><code>+ - *</code> e <code>-c</code></td><td><code>int</code> entre dois <code>int</code> (com <code>E0521</code> se transbordar), senão <code>float</code>; texto ou bool é <code>E0531</code></td></tr>
+  <tr><td><code>/</code></td><td>sempre <code>float</code>, ao contrário de <code>7 / 2</code> entre dois números: uma razão truncada seria um erro difícil de ver</td></tr>
+  <tr><td><code>&gt; &lt; &gt;= &lt;= == !=</code></td><td>uma coluna de bool; int e float comparam-se entre si, e outros tipos diferentes são <code>E0531</code></td></tr>
+  <tr><td><code>&amp; | !</code></td><td>juntam colunas de bool. O nulo é «desconhecido»: <code>null &amp; false</code> é <code>false</code>, <code>null | true</code> é <code>true</code>, e o resto fica nulo</td></tr>
+</table>
+<p>Cada comparação vai entre parênteses, porque <code>&amp;</code> e <code>|</code> ligam mais do que <code>&gt;</code>.
+<code>&amp;&amp;</code> e <code>||</code> são só para um <code>bool</code>, e o erro sugere o operador certo:</p>
+<pre data-doc="falha"><code>import data
+
+fn main() {
+    let df = data.from_csv("store,qty\nA,3\n")
+    print(df.filter(df["qty"] &gt; 2 &amp;&amp; df["store"] == "A"))
+}</code></pre>
+<pre class="out"><code class="text">  File "example.az", line 5
+        print(df.filter(df["qty"] &gt; 2 &amp;&amp; df["store"] == "A"))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0510] error: invalid operation `&amp;&amp;` between Column and Column
+  hint: use `&amp;` to combine columns, with each comparison in parentheses
+
+example.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<h3 id="data-lazy"><code>Lazy</code>: o mesmo código, adiado</h3>
+<p><code>df.lazy()</code> guarda os passos e só os executa no <code>collect()</code>. <code>lz["qty"]</code> é uma
+<code>LazyColumn</code>: tem os mesmos operadores e métodos de limpeza da <code>Column</code>, e lê a tabela tal como
+está nesse passo. As agregações e o <code>to_list()</code> precisam de dados, por isso vêm depois do
+<code>collect()</code>.</p>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let lz = data.from_csv("store,qty,price\nA,3,1.5\nB,6,2.0\nA,8,0.5\n").lazy()
+    let expensive = lz
+        .with_column("total", lz["qty"] * lz["price"])
+        .filter(lz["total"] &gt; 4)
+        .sort("total", desc: true)
+        .collect()
+    print(expensive)
+}</code></pre>
+<pre class="out"><code class="text">store   qty  price  total
+string  int  float  float
+B         6    2.0   12.0
+A         3    1.5    4.5
+[2 rows × 4 columns]</code></pre>
 <h3 id="data-metodos-de-column">Métodos de <code>Column</code></h3>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
-  <tr><td><code>gt/lt/ge/le/eq/ne(v)</code></td><td>comparações → máscara Bool (eq/ne unificam int↔float: <code>20 == 20.0</code>)</td></tr>
-  <tr><td><code>and(col)</code> · <code>or(col)</code> · <code>not()</code></td><td>lógica booleana de <strong>Kleene</strong> (3 valores): <code>null</code> é "desconhecido" — <code>null.and(false) = false</code>, <code>null.and(true) = null</code>; <code>null.or(true) = true</code>, <code>null.or(false) = null</code>; <code>null.not() = null</code></td></tr>
-  <tr><td><code>isnull()</code> · <code>notnull()</code></td><td>máscaras de nulidade TOTAIS (cada célula dá um Bool, nunca null)</td></tr>
-  <tr><td><code>cast(dtype[, strict:])</code></td><td>converte para <code>"int"/"float"/"string"/"bool"</code>; leniente por omissão (inconvertível → null); <code>strict: true</code> → E0563 com linha e texto ofensivo; bool aceita <code>true/false/yes/no/1/0</code></td></tr>
-  <tr><td><code>str_contains(sub)</code> · <code>str_lower()</code> · <code>str_upper()</code> · <code>str_strip()</code></td><td>operações de string vetorizadas (null/não-string → null)</td></tr>
-  <tr><td><code>str_replace(from, to)</code> · <code>str_split_get(sep, i)</code></td><td>substituição literal de todas as ocorrências / parte <code>i</code> do split (além das partes → null)</td></tr>
+  <tr><td><code>unique()</code> · <code>value_counts() -&gt; Frame</code></td><td>valores distintos, pela ordem em que aparecem / quantas vezes aparece cada um; o nulo conta</td></tr>
+  <tr><td><code>is_null()</code></td><td>um bool por linha, nunca nulo; <code>!c.is_null()</code> dá as linhas com valor</td></tr>
+  <tr><td><code>fill_null(v)</code></td><td>preenche os nulos com <code>v</code>, do tipo da coluna; um float numa coluna int promove-a</td></tr>
+  <tr><td><code>cast(dtype[, strict:])</code></td><td>converte para <code>"int"/"float"/"string"/"bool"</code>; um valor que não se converte é <code>E0563</code>, com a linha e o texto; <code>strict: false</code> passa-o a null; bool aceita <code>true/false/yes/no/1/0</code></td></tr>
+  <tr><td><code>contains(sub)</code> · <code>lower()</code> · <code>upper()</code> · <code>trim()</code></td><td>texto, com os nomes dos métodos de <code>string</code>; uma coluna que não é de texto é <code>E0531</code></td></tr>
+  <tr><td><code>replace(from, to)</code> · <code>split_get(sep, i)</code></td><td>substituição literal de todas as ocorrências / parte <code>i</code> do split (além das partes → null)</td></tr>
   <tr><td><code>map(f)</code></td><td>aplica uma closure célula-a-célula (erro da closure → erro com a linha)</td></tr>
-  <tr><td><code>add/sub/mul/div(col|v)</code></td><td>aritmética elemento-a-elemento ou com escalar</td></tr>
-  <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>agregações skip-null; sem células numéricas → <code>nil</code>; <code>sample</code> default <code>true</code> (÷N-1)</td></tr>
+  <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>agregações que saltam os nulos; só com nulos → <code>nil</code>, e texto ou bool é <code>E0531</code> (menos no <code>count</code>); <code>sample</code> default <code>true</code> (÷N-1)</td></tr>
 </table>
+<h3 id="data-nulos">Valores em falta</h3>
+<ul>
+  <li><strong>Contas e comparações propagam.</strong> <code>null + 1</code> e <code>null &gt; 1</code> são
+  <code>null</code>: não se sabe a resposta. Para procurar nulos há <code>is_null()</code>; comparar com
+  <code>nil</code> é um erro que o diz.</li>
+  <li><strong>O <code>filter</code> só guarda as linhas <code>true</code>.</strong> Uma linha com nulo não passa
+  num filtro nem na sua negação, <code>!mask</code>.</li>
+  <li><strong>As agregações saltam os nulos.</strong> <code>count</code> diz quantos valores entraram.</li>
+  <li><strong>No <code>group_by</code> o nulo é um grupo; no <code>join</code> nunca casa.</strong></li>
+</ul>
+<pre><code>import data
+
+fn main() {
+    let df = data.from_csv("store,qty\nA,3\nB,\nC,5\n")
+    let qty = df["qty"]
+    print((qty &gt; 3).to_list())                     // =&gt; [false, nil, true]
+    print(df.filter(!(qty &gt; 3)).nrows())          // =&gt; 1
+    print(df.filter((qty &gt; 3) | qty.is_null()).nrows())   // =&gt; 2
+    print(qty.fill_null(0).to_list())                     // =&gt; [3, 0, 5]
+}</code></pre>
+<p>Um nome de coluna errado é <code>E0553</code>, com o mais parecido. <code>==</code> entre dois
+<code>Frame</code>s é <code>E0510</code>: compara as linhas, com <code>a.to_rows() == b.to_rows()</code>.</p>
+<pre data-doc="falha"><code>import data
+
+fn main() {
+    let df = data.from_csv("store,qty\nA,3\n")
+    print(df["qtyy"].sum())
+}</code></pre>
+<pre class="out"><code class="text">Traceback (most recent call last):
+  File "example.az", line 5, in main
+        print(df["qtyy"].sum())
+        ^^^^^^^^^^^^^^^^^^^^^^^
+[E0553] no column `qtyy` in frame
+  hint: did you mean `qty`?</code></pre>
 <pre><code>import data
 
 fn main() {
@@ -5613,13 +5745,13 @@ fn main() {
 
     // chained cleaning of dirty data: "$1,234" → 1234.0 ("n/a" → null)
     let raw = data.from_csv("product,price\ntv,\"$1,234\"\nradio,n/a\n")
-    let price = raw.col("price").str_replace("$", "").str_replace(",", "").cast("float")
+    let price = raw["price"].replace("$", "").replace(",", "").cast("float", strict: false)
     let df = raw.with_column("price", price)
-    print(df.col("price").to_list())    // =&gt; [1234.0, nil]
-    print(df.col("price").isnull().to_list())  // =&gt; [false, true]
-    print(df.col("price").median())     // =&gt; 1234.0  (skip-null)
+    print(df["price"].to_list())    // =&gt; [1234.0, nil]
+    print(df["price"].is_null().to_list())  // =&gt; [false, true]
+    print(df["price"].median())     // =&gt; 1234.0  (skip-null)
 }</code></pre>
-<p>Semântica de null completa: <code>eq(nil)</code> ≡ <code>isnull()</code>; uma célula null PASSA um filtro <code>ne(x)</code> (estilo pandas); <code>gt/lt/ge/le</code> dão <code>false</code> para null; chaves de <em>join</em> seguem SQL (null nunca casa). <code>strict:</code> e <code>sample:</code> têm de ser booleanos — qualquer outro tipo é erro, nunca ignorado.</p>
+<p><code>strict:</code> e <code>sample:</code> têm de ser booleanos — qualquer outro tipo é erro, nunca ignorado.</p>
 </section>
 
 <section class="page" id="dataset">
@@ -5965,7 +6097,7 @@ fn main() {
     print(objstore.get("s3://my-bucket/note.txt")?.to_str()?)   // hello
     print(objstore.list("s3://my-bucket/ids/")?.map(fn(o) =&gt; o["key"]))   // [ids/a.csv]
     print(data.scan_csv("s3://my-bucket/ids/*.csv")
-        .map(fn(df) =&gt; df.col("id").sum())
+        .map(fn(df) =&gt; df["id"].sum())
         .reduce(fn(a, b) =&gt; a + b))                             // 6.0
 }</code></pre>
 </section>
@@ -9010,6 +9142,7 @@ aceite, e <code>Accepted</code> que foi, mesmo que falte implementar uma parte. 
   <tr id="aep-60"><td>60</td><td>Combinadores: <code>Result</code>, opcionais, listas e iteradores</td><td>Accepted</td></tr>
   <tr id="aep-67"><td>67</td><td>Correcções da toolchain: versões mínimas, <code>ayize test</code> sem <code>main()</code> e fim dos descritores <code>deploy</code>/<code>serve</code></td><td>Accepted</td></tr>
   <tr id="aep-68"><td>68</td><td>Gerir um projecto: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces e <code>ayize ci</code></td><td>Accepted</td></tr>
+  <tr id="aep-72"><td>72</td><td>Operadores entre colunas, <code>df["coluna"]</code> e <code>Lazy</code> com o mesmo código</td><td>Accepted</td></tr>
 </table>
 </section>
 

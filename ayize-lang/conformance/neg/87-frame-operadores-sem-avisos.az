@@ -1,0 +1,13 @@
+// Uma coluna atrás de um `dyn` não pode ser confundida com um `bool`: nada disto é um erro.
+import data
+
+fn main() {
+    let df = data.from_csv("a,b\n1,x\n2,y\n")
+    print(df.filter(entre(df["a"], 0, 2)), df.filter(!igual(df["b"], "x")).nrows())
+    let media = df["a"].mean()
+    print((df["a"] - media).to_list())
+}
+
+fn entre(x, a, b) { return (x > a) & (x < b) }
+
+fn igual(x, y) { return x == y }
