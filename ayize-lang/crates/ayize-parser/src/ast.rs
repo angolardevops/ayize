@@ -178,6 +178,8 @@ pub enum Expr {
     /// corpo de cada vez pagava a árvore inteira.
     Lambda {
         params: Arc<[Name]>,
+        /// `None` se não há nenhuma anotação (o caso comum).
+        types: Option<Arc<LambdaTypes>>,
         body: Arc<Block>,
     },
     Index {
@@ -540,6 +542,14 @@ pub struct Param {
     /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
     pub name_span: Span,
     pub ty: Option<Type>,
+}
+
+/// As anotações de um lambda: `fn(x: int, y) -> string => …`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LambdaTypes {
+    /// Um por parâmetro.
+    pub params: Vec<Option<Type>>,
+    pub ret: Option<Type>,
 }
 
 /// Um campo de um `type` (struct): nome + tipo opcional.

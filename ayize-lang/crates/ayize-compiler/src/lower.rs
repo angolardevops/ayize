@@ -275,7 +275,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(a.expr(), bound, out);
             }
         }
-        Expr::Lambda { params, body } => {
+        Expr::Lambda { params, body, .. } => {
             // Lambda aninhada: os seus params são locais ao seu corpo; as suas variáveis livres
             // que não sejam locais a ESTA lambda também são livres aqui (capturas transitivas).
             let mark = bound.len();
@@ -967,6 +967,34 @@ struct Ctx<'a> {
     span: (usize, usize),
     /// O span do primeiro statement (o mais interior) em que `poisoned` passou a `true`.
     first_poison: Option<(usize, usize)>,
+    /// O tipo que cada `return` de um lambda anotado tem de devolver.
+    ret_check: Option<Ty>,
+}
+
+/// As anotações de um lambda. O valor continua `Dynamic` (um `float` pode receber um `int`, e fica `int`):
+/// o `Unbox` só confere a etiqueta, e um tipo errado acende o erro.
+struct LambdaChecks {
+    params: Vec<Option<Ty>>,
+    ret: Option<Ty>,
+}
+
+/// O tipo que o nativo sabe conferir numa anotação. `Some(None)`: não há nada a conferir. `None`: há, e o
+/// nativo não sabe (elementos de uma lista, structs, funções…); o lambda fica no interpretador.
+fn checkable(ctx: &Ctx, t: Option<&ayize_parser::ast::Type>) -> Option<Option<Ty>> {
+    use ayize_parser::ast::Type;
+    match t {
+        None | Some(Type::Dyn) => Some(None),
+        Some(Type::Named(n)) if ctx.struct_idx.contains_key(n) => None,
+        Some(Type::Named(n)) => match n.as_str() {
+            "int" => Some(Some(Ty::I64)),
+            "float" => Some(Some(Ty::F64)),
+            "bool" => Some(Some(Ty::Bool)),
+            "string" | "str" => Some(Some(Ty::Str)),
+            "any" => Some(None),
+            _ => None,
+        },
+        Some(_) => None,
+    }
 }
 
 /// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
@@ -1111,6 +1139,13 @@ impl Ctx<'_> {
         }
     }
 
+    /// Confere o valor de um `return` contra a anotação do lambda.
+    fn check_ret(&mut self, v: MVal) {
+        if let Some(want) = self.ret_check.clone() {
+            self.b.emit(MInst::Unbox { value: v, to_ty: want.clone() }, want);
+        }
+    }
+
     /// Marca um `ValueId` como um mapa/conjunto conhecido (para o despacho específico).
     fn mark_kind(&mut self, v: MVal, k: DynKind) -> MVal {
         self.dyn_kind.insert(v.0, k);
@@ -1160,6 +1195,7 @@ fn lower_function(
         assigned,
         field_mutated,
         span: (0, 0),
+        ret_check: None,
         first_poison: None,
     };
 
@@ -1283,6 +1319,7 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 ctx.poisoned = true;
                 v
             };
+            ctx.check_ret(rv);
             ctx.b.terminate(Terminator::Ret(Some(rv)));
             true
         }
@@ -2604,7 +2641,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                         .collect(),
                 };
                 let body = Block::new(vec![ayize_parser::ast::Spanned::no_span(0, Stmt::Return(Some(call)))], 0);
-                lower_lambda(ctx, &texts(&params), &body)
+                lower_lambda(ctx, &texts(&params), None, &body)
             }
             None => match ctx.variant_idx.get(name.as_str()).copied() {
                 Some((type_id, variant_id, 0)) => {
@@ -2967,7 +3004,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
         Expr::Interp(parts) => lower_interp(ctx, parts),
         // closure `fn(x) => ...` → lambda içada + `ClosureNew` (AEP-0019 Fase 4).
-        Expr::Lambda { params, body } => lower_lambda(ctx, &texts(params), body),
+        Expr::Lambda { params, types, body } => lower_lambda(ctx, &texts(params), types.as_deref(), body),
         // listas, sets, maps, ranges soltos, if-expr, ?, etc. → fora desta fatia
         // (fallback ao interpretador).
         _ => ctx.poison(),
@@ -3947,6 +3984,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     // runtime verifica o tipo real. Mutantes (push/pop) continuam em fallback. (Pike)
                     (m, _)
                         if crate::stdlib_allow::is_list_hof(m)
+                            || crate::stdlib_allow::is_result_hof(m)
                             || crate::stdlib_allow::is_list_value_method(m) =>
                     {
                         return lower_dyn_bridge_method(ctx, bv, name, args);
@@ -4353,6 +4391,11 @@ fn lower_dyn_bridge_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr
         },
         Ty::Dynamic,
     );
+    // Sobre um `Dynamic`, `map` tanto pode ser o da lista como o do `Result` (AEP-0060): desboxar a
+    // lista fazia `"8".to_int().map(f)` falhar com E0510 no nativo. Fica `Dynamic`.
+    if method == "map" {
+        return result;
+    }
     // Receptor `Dynamic` → o tipo do elemento é desconhecido; os métodos dependentes do elemento
     // ficam `Dynamic` (fallback honesto se um tipo concreto for exigido).
     unbox_list_bridge_result(ctx, result, method, None)
@@ -4399,7 +4442,19 @@ fn lower_closure_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
 ///   3. **Lambda lifting:** o corpo vira uma função de topo `(env, params...) -> Dynamic`, com os
 ///      params e as capturas como locais `Dynamic` (as capturas inicializadas por `Inst::Capture`).
 ///   4. **Construção:** `ClosureNew` com os valores actuais das capturas (boxados para `AyValue`).
-fn lower_lambda(ctx: &mut Ctx, params: &[String], body: &Block) -> MVal {
+///
+/// As anotações são verificadas à entrada e no `return` ([`checkable`]).
+fn lower_lambda(ctx: &mut Ctx, params: &[String], types: Option<&ayize_parser::ast::LambdaTypes>, body: &Block) -> MVal {
+    let checks = match types {
+        None => LambdaChecks { params: Vec::new(), ret: None },
+        Some(t) => {
+            let params = t.params.iter().map(|t| checkable(ctx, t.as_ref())).collect::<Option<Vec<_>>>();
+            match (params, checkable(ctx, t.ret.as_ref())) {
+                (Some(params), Some(ret)) => LambdaChecks { params, ret },
+                _ => return ctx.poison(),
+            }
+        }
+    };
     // 1) variáveis livres → só as que resolvem para um LOCAL envolvente são capturas.
     let free = lambda_free_vars(params, body);
     let mut captures: Vec<(String, LocalId, Ty)> = Vec::new();
@@ -4446,6 +4501,7 @@ fn lower_lambda(ctx: &mut Ctx, params: &[String], body: &Block) -> MVal {
         ctx.variant_idx,
         lifted_idx,
         params,
+        checks,
         body,
         &captures.iter().map(|(n, _, _)| n.clone()).collect::<Vec<_>>(),
         &capture_tys,
@@ -4500,6 +4556,7 @@ fn lower_lifted_lambda(
     variant_idx: &HashMap<String, (u32, u32, usize)>,
     lifted_idx: u32,
     params: &[String],
+    checks: LambdaChecks,
     body: &Block,
     capture_names: &[String],
     _capture_tys: &[Ty],
@@ -4532,6 +4589,7 @@ fn lower_lifted_lambda(
         assigned,
         field_mutated,
         span: (0, 0),
+        ret_check: checks.ret,
         first_poison: None,
     };
 
@@ -4544,15 +4602,20 @@ fn lower_lifted_lambda(
         ctx.define(name, l, Ty::Dynamic);
     }
     // depois os PARÂMETROS da lambda (locais `Dynamic`, preenchidos pelo codegen a partir dos args).
-    for p in params {
+    for (i, p) in params.iter().enumerate() {
         let l = ctx.b.new_local(p, Ty::Dynamic);
         ctx.define(p, l, Ty::Dynamic);
+        if let Some(Some(want)) = checks.params.get(i) {
+            let v = ctx.b.emit(MInst::Load(l), Ty::Dynamic);
+            ctx.b.emit(MInst::Unbox { value: v, to_ty: want.clone() }, want.clone());
+        }
     }
 
     let terminated = lower_block(&mut ctx, body);
     // cair fora sem `return` → o interpretador devolve `nil`. Emitimos um `nil` dinâmico e retornamos.
     if !terminated && !ctx.b.is_terminated() {
         let nil = ctx.b.emit(MInst::BoxNil, Ty::Dynamic);
+        ctx.check_ret(nil);
         ctx.b.terminate(Terminator::Ret(Some(nil)));
     }
 

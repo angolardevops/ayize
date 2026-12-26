@@ -20,7 +20,7 @@ pub fn check_type_names(prog: &Program) -> Vec<Diagnostic> {
     known.extend(prog.graphs.iter().map(|t| t.name.as_str()));
     known.extend(prog.datasets.iter().map(|t| t.name.as_str()));
     known.extend(prog.checkpoints.iter().map(|t| t.name.as_str()));
-    let mut c = Checker { known, params: Vec::new(), diags: Vec::new() };
+    let mut c = Checker { known, params: Vec::new(), stmt: 0..0, diags: Vec::new() };
 
     for f in &prog.functions {
         c.function(f, &[]);
@@ -64,6 +64,8 @@ struct Checker<'a> {
     known: HashSet<&'a str>,
     /// Parâmetros de tipo em escopo.
     params: Vec<&'a str>,
+    /// O statement corrente: é onde se aponta a anotação de um lambda.
+    stmt: Span,
     diags: Vec<Diagnostic>,
 }
 
@@ -149,7 +151,9 @@ impl<'a> Checker<'a> {
     }
 
     fn block(&mut self, b: &Block) {
+        let outer = self.stmt.clone();
         for s in b {
+            self.stmt = s.span.clone();
             match &s.node {
                 Stmt::Let { name_span, ty, value, .. } => {
                     self.check(ty.as_ref(), name_span);
@@ -194,12 +198,19 @@ impl<'a> Checker<'a> {
                 Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
             }
         }
+        self.stmt = outer;
     }
 
     /// Só interessam os blocos dentro de `e` (closures, `if`/`match` em expressão).
     fn expr(&mut self, e: &Expr) {
         match e {
-            Expr::Lambda { body, .. } => self.block(body),
+            Expr::Lambda { types, body, .. } => {
+                if let Some(t) = types {
+                    let at = self.stmt.clone();
+                    t.params.iter().chain([&t.ret]).for_each(|t| self.check(t.as_ref(), &at));
+                }
+                self.block(body)
+            }
             Expr::If { cond, then_block, else_block } => {
                 self.expr(cond);
                 self.block(then_block);

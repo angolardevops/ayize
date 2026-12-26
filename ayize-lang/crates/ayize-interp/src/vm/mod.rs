@@ -257,6 +257,7 @@ struct Site {
     name: Rc<str>,
     params: std::sync::Arc<[Name]>,
     body: std::sync::Arc<ayize_parser::ast::Block>,
+    sig: Option<std::sync::Arc<crate::typing::Sig>>,
     code: Rc<Slot>,
 }
 
@@ -267,7 +268,7 @@ impl Site {
             params: self.params.clone(),
             body: self.body.clone(),
             env: env.clone(),
-            sig: None,
+            sig: self.sig.clone(),
             code: Slot { site: Some(self.code.clone()), ..Slot::default() },
         }))
     }

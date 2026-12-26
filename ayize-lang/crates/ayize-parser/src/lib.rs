@@ -561,8 +561,9 @@ mod tests {
     fn lambda_parse() {
         // `fn(x) => x + 1` — corpo conciso vira `{ return x + 1 }`.
         match pe("fn(x) => x + 1") {
-            Expr::Lambda { params, body } => {
+            Expr::Lambda { params, types, body } => {
                 assert_eq!(&params[..], ["x"]);
+                assert!(types.is_none());
                 assert_eq!(body.len(), 1);
                 assert!(matches!(body[0].node, Stmt::Return(Some(_))));
             }
@@ -570,6 +571,14 @@ mod tests {
         }
         // bloco: `fn(a, b) { return a }`
         assert!(matches!(pe("fn(a, b) { return a }"), Expr::Lambda { .. }));
+        // as anotações ficam, uma por parâmetro
+        match pe("fn(a: int, b) -> [int] => a") {
+            Expr::Lambda { types: Some(t), .. } => {
+                assert_eq!(t.params, [Some(Type::Named("int".into())), None]);
+                assert_eq!(t.ret, Some(Type::List(Box::new(Type::Named("int".into())))));
+            }
+            other => panic!("esperava anotações, veio {other:?}"),
+        }
     }
 
     #[test]

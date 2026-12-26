@@ -606,7 +606,7 @@ impl Resolver {
                 }
             }
             // Lambda: novo escopo com os parâmetros; o corpo vê o exterior (captura).
-            Expr::Lambda { params, body } => {
+            Expr::Lambda { params, body, .. } => {
                 self.begin();
                 for p in params.iter() {
                     // params de lambda: aviso, não erro; a AST não guarda o span

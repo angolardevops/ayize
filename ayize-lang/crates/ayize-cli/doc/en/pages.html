@@ -179,7 +179,7 @@
 <p>Do <a href="#a-erros">lesson 9</a>, on errors, and <a href="#a-tarefas">lesson 10</a>, on tasks. They are where Ayize differs most from Python and JavaScript. Then the <a href="#vars">guide</a> covers each topic in depth.</p>
 </section>
 
-<section class="page" id="m-lista" data-src="9bc2ea925febda1e">
+<section class="page" id="m-lista" data-src="1d6a1c90e5862282">
 <p class="eyebrow">Library · built-in types</p>
 <h1>List methods</h1>
 <p class="lead">A list is a contiguous block of values: reaching a position is immediate, making room in the middle means moving the rest.</p>
@@ -223,6 +223,9 @@
   <tr id="m-lista-filter"><td><code>filter(f)</code></td><td>list</td><td>O(n)</td><td>keeps those that give <code>true</code>; <code>f</code> must return a boolean</td></tr>
   <tr id="m-lista-reduce"><td><code>reduce(f, init)</code></td><td>value</td><td>O(n)</td><td>accumulates from left to right: <code>acc = f(acc, x)</code>; <code>init</code> is required</td></tr>
   <tr id="m-lista-flat_map"><td><code>flat_map(f)</code></td><td>list</td><td>O(n)</td><td><code>map</code> followed by <code>flatten</code></td></tr>
+  <tr id="m-lista-try_map"><td><code>try_map(f)</code></td><td><code>Result</code></td><td>O(n)</td><td><code>f</code> returns a <code>Result</code>: gives <code>Ok</code> with the whole list, or the first <code>Err</code>, and stops there</td></tr>
+  <tr id="m-lista-group_by"><td><code>group_by(f)</code></td><td>list of pairs</td><td>O(n)</td><td>pairs <code>(key, elements)</code>, in the order in which each key <code>f(x)</code> appears</td></tr>
+  <tr id="m-lista-partition"><td><code>partition(f)</code></td><td>pair of lists</td><td>O(n)</td><td>those that give <code>true</code> and those that give <code>false</code></td></tr>
   <tr id="m-lista-flatten"><td><code>flatten()</code></td><td>list</td><td>O(n)</td><td>undoes <strong>one</strong> level of lists</td></tr>
   <tr id="m-lista-zip"><td><code>zip(ys)</code></td><td>list of pairs</td><td>O(n)</td><td>joins by position and stops at the shorter one</td></tr>
   <tr id="m-lista-enumerate"><td><code>enumerate()</code></td><td>list of pairs</td><td>O(n)</td><td>pairs <code>(position, element)</code></td></tr>
@@ -1002,12 +1005,12 @@
 <p class="more"><strong>The concept behind it:</strong> <a href="#f-aprender">How a model learns</a></p>
 <p class="more"><strong>Find out more:</strong> <a href="#ai-native">train, infer and embed</a> · <a href="#gpt">gpt</a> · <a href="#metrics">metrics</a></p>
 </section>
-<section class="page" id="vars" data-src="623378938386173d">
+<section class="page" id="vars" data-src="2e05142a1b29cf99">
 <p class="eyebrow">Language</p>
 <h1>Variables</h1>
 <p class="lead"><code>let</code> declares, <code>let mut</code> allows reassignment. A name that is not declared, or never used, is an error.</p>
 <p class="see"><a href="#f-valores">The concept behind it</a> <a href="#a-valores">Learn step by step: lesson 1</a> <a href="#gramatica-instrucoes">Exact rule</a></p>
-<p><code>let</code> declares (immutable by default); <code>let mut</code> allows reassignment. Reassigning an undeclared name is an <strong>error</strong> (E0426), never a silent slip. A local variable that is never used is an error too (E0431): use the prefix <code>_</code> to mark it as intentional.</p>
+<p><code>let</code> declares a name that cannot be reassigned; <code>let mut</code> allows reassignment. The protection is on the binding, not on the value: a list, a map or a struct bound with <code>let</code> can still change inside. Reassigning an undeclared name is an <strong>error</strong> (E0426), never a silent slip. A local variable that is never used is an error too (E0431): use the prefix <code>_</code> to mark it as intentional.</p>
 <pre data-n="1"></pre>
 <p class="note"><strong>v0.4, a change in behaviour:</strong> compound assignment (<code>a[i] += 1</code>, <code>p.x += 1</code>) evaluates the <em>place</em> only once. Before, it was parser sugar (<code>a[i] = a[i] + 1</code>) that evaluated the index or receiver TWICE: in <code>xs[f()] += 1</code> the function <code>f()</code> ran twice. Now it runs exactly once. (<code>+=</code> and <code>in</code> became AST nodes of their own, also so that the formatter prints them as they were written.)</p>
 <p><strong>Reassigning without <code>mut</code> is an error (<code>E0434</code>):</strong> up to v0.4 it was only the warning <code>W0017</code>, and the program still ran; now <code>ayize run</code> refuses to run. The error points at the <em>declaration</em> (where the <code>mut</code> is missing), appears once per binding, and the LSP offers the fix "Declare <code>x</code> as <code>let mut x</code>". A closure that reassigns an outer variable also needs <code>let mut</code> in its declaration. You do <strong>not</strong> need <code>mut</code> to mutate <em>through</em> the binding (<code>xs.push(..)</code>, <code>xs[0] = ..</code>, <code>p.x = ..</code>: containers are shared by reference), nor to <code>let</code> again (shadowing is a new binding), nor for <code>for</code> variables or parameters. The opposite warning, <code>W0009</code>, catches an unnecessary <code>mut</code> (declared but never reassigned).</p>
@@ -1124,7 +1127,7 @@
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="fn" data-src="3de1d35c70c24fb4">
+<section class="page" id="fn" data-src="5eb643bbba81ee45">
 <p class="eyebrow">Language</p>
 <h1>Functions and closures</h1>
 <p class="lead">Functions are declared with <code>fn</code>. Type annotations are optional (gradual typing); if you declare the return type, every path has to return (E0317).</p>
@@ -1135,7 +1138,9 @@
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
 <p>List methods (<code>map</code>, <code>filter</code>, <code>reduce</code>…) are <em>eager</em>: each one returns a new list. When the source is large or infinite, or you want to stop early, there are the <strong>lazy</strong> iterators of the <a href="#iter"><code>iter</code></a> module. To build functions out of others, there are <a href="#iter"><code>func.compose</code> and <code>func.partial</code></a>. <code>any(f)</code> and <code>all(f)</code> say whether some element, or all of them, pass <code>f</code>, and stop at the first one that decides the answer. Without a function, they work on lists of booleans: <code>[true, false].any()</code>.</p>
+<p><code>group_by(f)</code> gathers the elements with the same key and returns pairs, in the order in which each key appears. <code>partition(f)</code> separates the ones that pass from the ones that do not. For an <code>f</code> that can fail there is <a href="#errors-combinadores"><code>try_map</code></a>.</p>
 <pre data-n="4"></pre>
+<pre data-n="5"></pre>
 </section>
 
 <section class="page" id="structs" data-src="1ff407af04eb57ce">
@@ -1182,7 +1187,7 @@
 <p><strong>Limits today.</strong> Type arguments in an annotation (<code>Box&lt;int&gt;</code>, <code>Result&lt;int, string&gt;</code>) are accepted and <code>ayize fmt</code> keeps them, but they are checked like the name alone: <code>Box&lt;int&gt;</code> accepts a <code>Box</code> with any value. The <code>T</code> in the variants of a generic <code>enum</code> is not checked either. There is no explicit instantiation (<code>id&lt;int&gt;(3)</code> reads as comparisons). A bound has to be a <code>contract</code> of the same module (otherwise <code>E0561</code>); a parameter cannot shadow a built-in type, and <code>impl Box&lt;T&gt;</code> has to repeat the names of the <code>struct</code> in the same order (<code>E0613</code>). A program with generic declarations does not compile to native: <code>--jit</code> falls back to the interpreter and <code>build --native</code> refuses it.</p>
 </section>
 
-<section class="page" id="typing" data-src="a8b35cefa683ef1d">
+<section class="page" id="typing" data-src="5384bbea415a6515">
 <p class="eyebrow">Language</p>
 <h1>Gradual typing</h1>
 <p class="lead">Annotate where you want guarantees. What you do not annotate stays dynamic.</p>
@@ -1209,26 +1214,31 @@
 </table>
 <p>The type flows through indices, fields, methods, comprehensions and <code>for</code>: after <code>let xs = [1, 2]</code>, <code>xs[0]</code> is <code>int</code>, and <code>xs.push("a")</code> is <code>E0510</code> in <code>ayize check</code>. Reading a field that the <code>struct</code> does not have is <code>E0541</code>. A list with elements of different types has <code>dyn</code> elements, and so do the values of a map without an annotation. A type name that does not exist is <code>E0617</code>.</p>
 <pre data-n="5"></pre>
-<h2 id="tipos-biblioteca">The types of the library</h2>
-<p>Each function and each method of the <a href="#stdlib">library</a> has a signature, and a call is checked against it before running: the type and number of the arguments, the names, and what is done with the result. So <code>"a,b".split(",")</code> is <code>list&lt;string&gt;</code>, and so is <code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code>.</p>
+<h3 id="tipos-de-funcao">The type of a function</h3>
+<p>An anonymous function checks its annotations on every call, like one with a name. Where <code>fn(int) -&gt; int</code> is asked for, parameters without an annotation get the type asked for: in <code>apply(fn(n) =&gt; n + "a", xs)</code>, <code>n</code> is <code>int</code> and the sum is <code>E0510</code> in <code>check</code>. The name of a function is also a value with a type.</p>
 <pre data-n="6"></pre>
 <pre data-n="7"></pre>
-<p>A library function accepts its arguments by name, like one written in Ayize. A name that it does not have is <code>E0581</code>.</p>
+<p>A function fits where another is asked for if it has the same number of parameters, accepts what will be passed to it and returns what is expected. If the type asked for does not say what it returns (<code>fn(int)</code>), it can return anything. A <code>let</code> without an annotation does not generalise: for a function that works on several types, write <code>fn id&lt;T&gt;(x: T) -&gt; T</code>.</p>
+<h2 id="tipos-biblioteca">The types of the library</h2>
+<p>Each function and each method of the <a href="#stdlib">library</a> has a signature, and a call is checked against it before running: the type and number of the arguments, the names, and what is done with the result. So <code>"a,b".split(",")</code> is <code>list&lt;string&gt;</code>, and so is <code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code>. The signature also tells the lambda what it receives: in <code>[1, 2].map(fn(x) =&gt; x + "a")</code>, <code>x</code> is <code>int</code> and the sum is <code>E0510</code>.</p>
 <pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<p>A library function accepts its arguments by name, like one written in Ayize. A name that it does not have is <code>E0581</code>.</p>
+<pre data-n="10"></pre>
 <p>Results that are only known at run time stay <code>dyn</code>: what comes from <code>json.parse</code>, what can be <code>nil</code> (<code>?T</code>), and what has one type or another (<code>A | B</code>). To see the signatures, hover over the name in the editor, open the parenthesis of the call, or run <code>ayize doc</code>.</p>
 <h2 id="tipos-limites">Limits</h2>
-<p>The body of a closure is not checked, and the types of its parameters are ignored; a type declared in an imported module cannot be named (use <code>dyn</code>). The language is moving to static typing (AEP-0043).</p>
+<p>The body of an <code>if</code> or <code>match</code> used as an expression is not checked; a type declared in an imported module cannot be named (use <code>dyn</code>). The language is moving to static typing (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Checked annotations</h2>
 <p>An annotation is a <strong>checked promise</strong>, not documentation. When the type is known during static analysis, the error comes before running (<code>E0510</code>, also in <code>ayize check</code>); when it is only known at run time, the call fails at the exact point: <code>E0554</code> (argument), <code>E0555</code> (returned value), <code>E0556</code> (a <code>struct</code> field, in the literal <em>and</em> in every assignment <code>p.x = …</code>) and <code>E0566</code> (<code>let x: T = …</code>, when the value comes from code without annotations). Code without annotations stays dynamic and pays nothing.</p>
 <p><strong>The check goes down to the elements.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> and <code>set&lt;T&gt;</code> check every element, nested ones too (<code>[[int]]</code>, <code>?[float]</code>), and the message points at the first wrong element. This costs O(n) per check (~0.5 ns per element); in a hot call that does not need it, annotate <code>list</code> or <code>[any]</code>, which is O(1). The stdlib types (<code>Tensor</code>, <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) are checked by the type of the object; a <code>struct</code> with the same name declared in the module takes precedence. <code>tensor&lt;T&gt;[…]</code> accepts a <code>Tensor</code> or a <code>Var</code>, and the shape and dtype are still checked only by static analysis. A tuple is checked position by position, and a <code>map&lt;string, V&gt;</code> in all its values. Limits: <code>Result&lt;…&gt;</code> only checks the outer shape, a function only that it is a function, and <code>chan&lt;T&gt;</code> only that it is a channel.</p>
-<pre data-n="9"></pre>
-<pre data-n="10"></pre>
-<p>Without the <code>dyn</code>, <code>add_up([1, "two"])</code> does not even run: it is <code>E0510</code> in <code>check</code>.</p>
 <pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<p>Without the <code>dyn</code>, <code>add_up([1, "two"])</code> does not even run: it is <code>E0510</code> in <code>check</code>.</p>
+<pre data-n="13"></pre>
 <p class="note">Rules: <code>int</code> widens to <code>float</code>; <code>?T</code> accepts <code>nil</code>; a <code>contract</code> accepts any value that implements it. A type name that does not exist is <code>E0617</code>.</p>
 </section>
 
-<section class="page" id="errors" data-src="c5fc133faf6797ad">
+<section class="page" id="errors" data-src="272f44b24bdbd3b6">
 <p class="eyebrow">Language</p>
 <h1>Errors as values</h1>
 <p class="lead">There are no exceptions. A <code>Result</code> is <code>Ok(v)</code> or <code>Err(e)</code>. The suffix operator <code>?</code> unwraps an <code>Ok</code> or <strong>propagates</strong> the <code>Err</code> to the caller.</p>
@@ -1246,6 +1256,18 @@
 <li><code>nil</code> in a variable of a known non-optional type (<code>let mut a = 1</code> and then <code>a = nil</code>): warning <a href="#W0027"><code>W0027</code></a>. Only a <code>?T</code> (or a <code>dyn</code>) holds <code>nil</code>.</li>
 </ul>
 <pre data-n="2"></pre>
+<h2 id="errors-combinadores">Composing failures without <code>match</code></h2>
+<p>A <code>Result</code> has methods that work only on the side that matters and let the other one through:</p>
+<table>
+  <tr><th>Method</th><th>On an <code>Ok(v)</code></th><th>On an <code>Err(e)</code></th></tr>
+  <tr><td><code>r.map(f)</code></td><td><code>Ok(f(v))</code></td><td>unchanged</td></tr>
+  <tr><td><code>r.and_then(f)</code></td><td><code>f(v)</code>, which has to be a <code>Result</code></td><td>unchanged</td></tr>
+  <tr><td><code>r.map_err(f)</code></td><td>unchanged</td><td><code>Err(f(e))</code></td></tr>
+  <tr><td><code>r.unwrap_or(d)</code></td><td><code>v</code></td><td><code>d</code></td></tr>
+</table>
+<p>On a list, or on an <a href="#iter">iterator</a>, <code>xs.try_map(f)</code> applies a function that can fail: it gives <code>Ok</code> with all the values, or the first <code>Err</code>, and stops there.</p>
+<pre data-n="3"></pre>
+<p>An optional (<code>?T</code>) is the value itself or <code>nil</code>, with no wrapper, so it has no methods of its own: use the <a href="#opt"><code>opt</code></a> module.</p>
 </section>
 
 <section class="page" id="conc" data-src="53a3bd9d5e1af952">
@@ -2430,7 +2452,7 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <p>The full model is in <code>docs/PACKAGES.md</code> and the syntax of the commands in <code>docs/CLI.md</code> (both in Portuguese).</p>
 </section>
-<section class="page" id="stdlib" data-src="a286dbe84a7592e6">
+<section class="page" id="stdlib" data-src="86248373e5d1628b">
 <p class="eyebrow">Library · models and training</p>
 <h1>The standard library</h1>
 <p class="lead">Every module is imported with <code>import name</code> and ships inside the binary.</p>
@@ -2492,7 +2514,7 @@ task B:             reads 10                writes 11</code></pre>
 <div class="cards">
   <a class="card" href="#collections"><b class="m">collections</b>Counts, groupings and other operations over lists and maps.</a>
   <a class="card" href="#deque"><b class="m">deque · heap</b>A queue with two ends and a priority queue.</a>
-  <a class="card" href="#iter"><b class="m">iter · func</b>iter gives lazy iterators.</a>
+  <a class="card" href="#iter"><b class="m">iter · func · opt</b>Lazy iterators, functions that build functions, and values that may be missing.</a>
   <a class="card" href="#text"><b class="m">text</b>Unicode normalization and edit distance (tokenization fidelity).</a>
   <a class="card" href="#regex"><b class="m">regex</b>Regular expressions in linear time over the text, safe with patterns you do not control.</a>
   <a class="card" href="#uuid"><b class="m">uuid</b>Unique identifiers.</a>
@@ -3501,15 +3523,15 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="iter" data-src="72c9c87fbcea287c">
+<section class="page" id="iter" data-src="e04d084c4d1f2d9b">
 <p class="eyebrow">Library · collections and text</p>
-<h1>iter and func</h1>
+<h1>iter, func and opt</h1>
 <p class="lead"><code>iter</code> gives <strong>lazy</strong> iterators: <code>map</code>/<code>filter</code>/… run nothing, they only build the pipeline. Each element goes all the way through when a <em>terminal</em> asks for it, one at a time. That allows infinite sources, stopping early and not creating intermediate lists. The rules:</p>
 
 <ul>
   <li><strong>Single pass</strong>, as in Python and Rust: a consumed <code>Iter</code> is empty, and adapters pull from the iterator they come from (they consume it).</li>
   <li><code>iter.from(xs)</code> copies the elements at the moment of creation: mutating <code>xs</code> afterwards does not change what the iterator produces.</li>
-  <li><code>collect</code>/<code>reduce</code>/<code>count</code> over an iterator known to be infinite (<code>iter.count()</code> or <code>iter.repeat(x)</code> without <code>take</code>) give <code>E0546</code> instead of hanging the program. <code>take_while</code> counts as "may end". <code>first</code>, <code>find</code>, <code>any</code>, <code>all</code> and <code>for</code> with <code>break</code> work on infinite sources.</li>
+  <li><code>collect</code>/<code>reduce</code>/<code>count</code>/<code>try_map</code> over an iterator known to be infinite (<code>iter.count()</code>, <code>iter.iterate(f, x)</code> or <code>iter.repeat(x)</code> without <code>take</code>) give <code>E0546</code> instead of hanging the program. <code>take_while</code> counts as "may end". <code>first</code>, <code>find</code>, <code>any</code>, <code>all</code> and <code>for</code> with <code>break</code> work on infinite sources.</li>
   <li>A function of the pipeline that pulls from the very iterator that is calling it gives <code>E0546</code>. An <code>iter.count</code> that goes past <code>int</code> gives <code>E0521</code>.</li>
   <li>An <code>Iter</code> and the functions of <code>func</code> do not cross <code>spawn go</code>/<code>parallel</code>.</li>
 </ul>
@@ -3517,15 +3539,27 @@ task B:             reads 10                writes 11</code></pre>
   <tr><th>Function / method</th><th>Description</th></tr>
   <tr><td><code>iter.from(xs)</code></td><td>over a list, tuple, set, map (the keys), <code>str</code> (the characters), deque or another <code>Iter</code></td></tr>
   <tr><td><code>iter.count(start = 0, step = 1)</code> · <code>iter.repeat(x, n?)</code></td><td>integers without end · <code>x</code> repeated (without <code>n</code>: without end)</td></tr>
+  <tr><td><code>iter.iterate(f, x)</code></td><td><code>x</code>, <code>f(x)</code>, <code>f(f(x))</code>, … without end; each one is computed only when asked for</td></tr>
   <tr><td><code>iter.range(end)</code> · <code>iter.range(start, end, step = 1)</code></td><td>like <code>range</code>, without creating the list; <code>step</code> can be negative</td></tr>
   <tr><td><code>it.map(f)</code> · <code>it.filter(p)</code> · <code>it.take(n)</code> · <code>it.skip(n)</code> · <code>it.take_while(p)</code></td><td>adapters: they return a new <code>Iter</code>; predicates have to return a <code>bool</code></td></tr>
+  <tr><td><code>it.scan(f, initial)</code> · <code>it.flat_map(f)</code></td><td>the accumulator after each element, with <code>f(acc, x)</code> · the elements of each list or <code>Iter</code> that <code>f</code> returns</td></tr>
   <tr><td><code>it.enumerate()</code> · <code>it.zip(other)</code> · <code>it.chain(other)</code></td><td><code>(i, x)</code> · <code>(x, y)</code> until the shorter one ends · one after the other</td></tr>
   <tr><td><code>it.collect()</code> · <code>it.count()</code> · <code>it.reduce(f, init?)</code></td><td>terminals that consume everything; <code>reduce</code> without <code>init</code> uses the 1st element</td></tr>
+  <tr><td><code>it.try_map(f)</code></td><td><code>f</code> returns a <code>Result</code>: gives <code>Ok</code> with the whole list, or the first <code>Err</code>, and does not read the rest</td></tr>
   <tr><td><code>it.next()</code> · <code>it.first()</code> · <code>it.find(p)</code> · <code>it.any(p)</code> · <code>it.all(p)</code> · <code>for x in it</code></td><td>they stop early; <code>nil</code> when there is no element</td></tr>
   <tr><td><code>func.compose(f, g, …)</code></td><td><code>compose(f, g)(x) == f(g(x))</code>: the order of mathematics, the last one is applied first. From left to right you write it with <code>|&gt;</code></td></tr>
   <tr><td><code>func.partial(f, args…, name: v…)</code></td><td>fixes the first arguments (and named arguments); the named ones of the final call replace the fixed ones</td></tr>
 </table>
 <pre data-n="1"></pre>
+<h2 id="opt">opt: values that may be missing</h2>
+<p>A <code>?T</code> is the value itself or <code>nil</code>. As a method, <code>o.map(f)</code> on an optional list would be the <code>map</code> of the list; that is why these are functions, made for <code>|&gt;</code>.</p>
+<table>
+  <tr><th>Function</th><th>If there is a value</th><th>If it is <code>nil</code></th></tr>
+  <tr><td><code>opt.map(o, f)</code></td><td><code>f(o)</code></td><td><code>nil</code></td></tr>
+  <tr><td><code>opt.unwrap_or(o, d)</code></td><td><code>o</code></td><td><code>d</code></td></tr>
+  <tr><td><code>opt.ok_or(o, e)</code></td><td><code>Ok(o)</code></td><td><code>Err(e)</code></td></tr>
+</table>
+<pre data-n="2"></pre>
 </section>
 
 <section class="page" id="text" data-src="9b708a731855885e">
@@ -3666,7 +3700,7 @@ task B:             reads 10                writes 11</code></pre>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="9f6614ce166f0487">
+<section class="page" id="gramatica" data-src="5d83ee0999f1b0c8">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>

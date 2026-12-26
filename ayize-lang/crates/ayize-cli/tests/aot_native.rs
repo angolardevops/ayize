@@ -151,6 +151,10 @@ fn native_binary_matches_interpreter() {
         "fn main() { let xs = [1, 2, 3, 4, 5, 6]  print(\"r = ${xs.filter(fn(x) => x % 2 == 0)}\") }\n",
         // `reduce` (callback de aridade 2) → escalar 10.
         "fn main() { let xs = [1, 2, 3, 4]  print(xs.reduce(fn(a, b) => a + b, 0)) }\n",
+        // combinadores (AEP-0060). O `map` de um `Result` não se pode confundir com o da lista.
+        "import opt\nfn main() {\n  let xs = [1, 2, 3]\n  print(xs.try_map(fn(x) => Ok(x * 2)))\n  print(\"8\".to_int().map(fn(x) => x + 1).unwrap_or(0))\n  print(\"z\".to_int().map_err(fn(e) => \"x: ${e}\"))\n  let (a, b) = xs.partition(fn(x) => x > 1)\n  print(\"r = ${a} ${b}\")\n  print(\"r = ${xs.group_by(fn(x) => x % 2)}\")\n  print(opt.unwrap_or(xs.find(fn(x) => x > 5), 0))\n}\n",
+        // lambda anotado com escalares (AEP-0054).
+        "fn main() { let f = fn(x: int, s: string) -> string => \"${s}${x}\"  print(f(1, \"a\"))  let g = fn(x: float) -> float => x  print(g(3)) }\n",
         // `retry.run` (callback de módulo, síncrono) → Ok(42).
         "import retry\nfn main() { print(retry.run(3, 0, fn() => Ok(42))) }\n",
         // `parallel.map` (callback em THREADS-WORKER, AEP-0022): o trampolim *snapshotável* atravessa

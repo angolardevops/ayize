@@ -111,7 +111,7 @@ field       = '.' ident ;
 method      = '.' ident '(' [ args ] ')' ;
 primary     = literal | ident | '(' expr ')' | list_lit | map_lit | set_lit
             | tuple_lit | lambda | if_expr | match_expr | block ;
-lambda      = 'fn' '(' [ params ] ')' ( '=>' expr | block ) ;
+lambda      = 'fn' '(' [ params ] ')' [ '->' type ] ( '=>' expr | block ) ;
 list_lit    = '[' [ expr { ',' expr } ] ']'
             | '[' expr 'for' pattern 'in' expr [ 'if' expr ] ']' ; (* comprehension *)
 set_lit     = 'set' '{' [ expr { ',' expr } ] '}' ;

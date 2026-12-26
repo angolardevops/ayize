@@ -22,7 +22,7 @@
 
 use crate::conc::ExecCtx;
 use crate::eval::StrIndex;
-use crate::typing::{EnumInfo, LetEntry, TypeInfo};
+use crate::typing::{EnumInfo, LambdaEntry, LetEntry, TypeInfo};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, DefaultHasher};
@@ -70,6 +70,7 @@ pub(crate) struct TaskCtx {
     /// Tipagem gradual: `let` anotados, assinaturas e tipos declarados, registados
     /// quando a tarefa constrói o seu env a partir do programa.
     pub(crate) lets: RefCell<FixedMap<usize, LetEntry>>,
+    pub(crate) lambdas: RefCell<FixedMap<usize, LambdaEntry>>,
     /// `None` = procurado e não declarado (não volta a procurar-se: ver `lazy_types`).
     pub(crate) types: RefCell<FixedMap<String, Option<Rc<TypeInfo>>>>,
     /// Os `enum` declarados, como `types` (AEP-0050: a leitura tipada de JSON).
@@ -117,6 +118,7 @@ impl TaskCtx {
             frames: RefCell::new(Vec::new()),
             str_index: RefCell::new(None),
             lets: RefCell::new(fixed_map()),
+            lambdas: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
             enums: RefCell::new(fixed_map()),
             lazy_types: RefCell::new(Vec::new()),

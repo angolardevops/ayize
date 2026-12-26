@@ -486,7 +486,7 @@ fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
     let body = f.body.clone();
     debug::register_body(&body);
     let sig = typing::sig_for(name, &f.params, f.ret.as_ref(), &ctx);
-    typing::register_lets(&body, &ctx);
+    typing::register_body(&body, &ctx);
     Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig, code: Default::default() }))
 }
 

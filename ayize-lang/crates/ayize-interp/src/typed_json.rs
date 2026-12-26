@@ -16,6 +16,7 @@ use ayize_stdlib::json::Json;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Os campos de um struct, pela ordem em que se escrevem em JSON: a da declaração, se o
 /// tipo estiver registado; senão (structs da stdlib, como o `TypeInfo`), por nome, para a
@@ -42,8 +43,8 @@ pub(crate) fn struct_fields_in_order(type_name: &str, fields: &HashMap<String, V
 
 /// O tipo que o segundo argumento de `json.parse(texto, T)` nomeia: um struct ou um enum.
 pub(crate) enum Target {
-    Struct(Rc<str>),
-    Enum(Rc<str>),
+    Struct(Arc<str>),
+    Enum(Arc<str>),
 }
 
 impl Target {
@@ -62,9 +63,9 @@ impl Target {
             }
         };
         if typing::type_info(&name).is_some() {
-            Ok(Target::Struct(Rc::from(name.as_str())))
+            Ok(Target::Struct(Arc::from(name.as_str())))
         } else if typing::enum_info(&name).is_some() {
-            Ok(Target::Enum(Rc::from(name.as_str())))
+            Ok(Target::Enum(Arc::from(name.as_str())))
         } else {
             Err(crate::codes::err(
                 crate::codes::Code::E0531,

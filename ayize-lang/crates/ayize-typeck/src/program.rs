@@ -20,7 +20,7 @@
 //! em runtime dá `false`) não dispara sobre eles.
 
 use crate::check::{propagable, TypeEnv};
-use crate::infer::{Infer, TypeError};
+use crate::infer::{Infer, LambdaBody, LambdaRet, TypeError};
 use crate::ty::{display_ty, Ty};
 use ayize_lexer::Span;
 use ayize_parser::ast::{Block, Expr, Function, MatchArm, Pattern, Program, SelectOp, Stmt};
@@ -59,6 +59,13 @@ pub(crate) struct Assigns<'a> {
 struct Ctx<'a> {
     global: TypeEnv,
     assigns: Assigns<'a>,
+}
+
+impl Assigns<'_> {
+    /// `true` se alguma atribuição muda `name`.
+    pub(crate) fn changes(&self, name: &str) -> bool {
+        self.compound.contains(name) || self.values.contains_key(name)
+    }
 }
 
 impl Ctx<'_> {
@@ -386,6 +393,7 @@ fn checked(
     e: Option<&Expr>,
     env: &TypeEnv,
     sp: &Span,
+    ctx: &Ctx,
     out: &mut Vec<TypeDiag>,
     f: impl Fn(&mut Infer, &TypeEnv) -> Result<Ty, TypeError>,
 ) -> Option<Ty> {
@@ -397,6 +405,14 @@ fn checked(
     }
     let failed = r.is_err();
     record(r, sp, out);
+    for LambdaBody { body, env, ret } in std::mem::take(&mut inf.lambdas) {
+        let ret = match ret {
+            Some(LambdaRet::Declared(t)) => body_ret(Some(&t), &[], &env),
+            Some(LambdaRet::Expected(t)) => Some(t),
+            None => None,
+        };
+        check_block(&body, &env, ret.as_ref(), ctx, out);
+    }
     if !failed && e.is_some_and(|e| env.has_soft(e)) {
         let mut inf2 = Infer::new();
         let r2 = env.in_soft(|soft| f(&mut inf2, soft));
@@ -666,7 +682,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(a.expr(), names);
             }
         }
-        Expr::Lambda { params, body } => {
+        Expr::Lambda { params, body, .. } => {
             for p in params.iter() {
                 names.insert(p.to_string());
             }
@@ -734,7 +750,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
             // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
             Stmt::Let { name, ty, value, mutable, .. } => {
                 scan_matches(value, &scope, sp, out);
-                let found = checked(Some(value), &scope, sp, out, |inf, env| inf.check_let(ty.as_ref(), value, env));
+                let found = checked(Some(value), &scope, sp, ctx, out, |inf, env| inf.check_let(ty.as_ref(), value, env));
                 // Avaliado ANTES de ligar `name`: em `let v = v + 1` o `v` é o de fora.
                 let known = scope.is_known_expr(value);
                 // `let x = f()?` com `-> Result<T, E>`: `x` fica com `T`, mas só em modo
@@ -779,13 +795,13 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
             // Um tuplo de tipo conhecido dá o tipo a cada nome; o resto é dinâmico (a
             // aridade é validada em runtime).
             Stmt::LetTuple { names, value } => {
-                let t = check_typed(value, sp, &scope, out);
+                let t = check_typed(value, sp, &scope, ctx, out);
                 let names: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
                 bind_items(&names, &t, &mut scope, ctx);
             }
             Stmt::Assign { name, value } => {
                 scan_matches(value, &scope, sp, out);
-                let found = checked(Some(value), &scope, sp, out, |inf, env| inf.check_expr(value, env));
+                let found = checked(Some(value), &scope, sp, ctx, out, |inf, env| inf.check_expr(value, env));
                 // `nil` numa variável de tipo conhecido não-opcional (GAP R11): corre, mas
                 // só um `?T` deve guardar `nil` — aviso W0027 (AEP-0039 F3).
                 if let (Expr::Nil, Some(decl)) = (value, scope.mut_type(name)) {
@@ -822,8 +838,8 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 }
             }
             Stmt::SetField { object, field, value } => {
-                let t = check_typed(object, sp, &scope, out);
-                check_one(value, sp, &scope, out);
+                let t = check_typed(object, sp, &scope, ctx, out);
+                check_one(value, sp, &scope, ctx, out);
                 let mut inf = Infer::new();
                 match inf.field_ty(&t, field, &scope) {
                     Ok(Some(decl)) => {
@@ -848,9 +864,9 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 }
             }
             Stmt::SetIndex { base, index, value } => {
-                let t = check_typed(base, sp, &scope, out);
-                check_one(index, sp, &scope, out);
-                check_one(value, sp, &scope, out);
+                let t = check_typed(base, sp, &scope, ctx, out);
+                check_one(index, sp, &scope, ctx, out);
+                check_one(value, sp, &scope, ctx, out);
                 if let Ty::List(elem) | Ty::Dict(_, elem) = &t {
                     let r = Infer::new().store(base, elem, value, &scope, "index assignment");
                     // Os outros erros de `value` já saíram acima.
@@ -862,36 +878,36 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 }
             }
             Stmt::CompoundAssign { target, op, value } => {
-                let t = check_typed(target, sp, &scope, out);
+                let t = check_typed(target, sp, &scope, ctx, out);
                 if matches!(t, Ty::Num(_)) {
                     let sum = Expr::Binary { op: op.clone(), left: Box::new(target.clone()), right: Box::new(value.clone()) };
-                    check_one(&sum, sp, &scope, out);
+                    check_one(&sum, sp, &scope, ctx, out);
                 } else {
-                    check_one(value, sp, &scope, out);
+                    check_one(value, sp, &scope, ctx, out);
                 }
             }
             Stmt::Return(e) => {
                 if let Some(e) = e {
                     scan_matches(e, &scope, sp, out);
                 }
-                checked(e.as_ref(), &scope, sp, out, |inf, env| check_return(e.as_ref(), ret, env, inf));
+                checked(e.as_ref(), &scope, sp, ctx, out, |inf, env| check_return(e.as_ref(), ret, env, inf));
             }
-            Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => check_one(e, sp, &scope, out),
+            Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => check_one(e, sp, &scope, ctx, out),
             Stmt::Send { chan, value } => {
-                check_one(chan, sp, &scope, out);
-                check_one(value, sp, &scope, out);
+                check_one(chan, sp, &scope, ctx, out);
+                check_one(value, sp, &scope, ctx, out);
             }
             Stmt::Select { cases, default } => {
                 for c in cases {
                     let mut binders = Vec::new();
                     match &c.op {
                         SelectOp::Recv { chan, var } => {
-                            check_one(chan, sp, &scope, out);
+                            check_one(chan, sp, &scope, ctx, out);
                             binders.extend(var.as_deref());
                         }
                         SelectOp::Send { chan, value } => {
-                            check_one(chan, sp, &scope, out);
-                            check_one(value, sp, &scope, out);
+                            check_one(chan, sp, &scope, ctx, out);
+                            check_one(value, sp, &scope, ctx, out);
                         }
                     }
                     check_block_with(&c.body, &scope, &binders, ret, ctx, out);
@@ -906,7 +922,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 then_block,
                 else_block,
             } => {
-                check_one(cond, sp, &scope, out);
+                check_one(cond, sp, &scope, ctx, out);
                 check_block(then_block, &scope, ret, ctx, out);
                 if let Some(eb) = else_block {
                     check_block(eb, &scope, ret, ctx, out);
@@ -919,7 +935,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 else_block,
             } => {
                 let mut inner = scope.clone();
-                match check_typed(expr, sp, &scope, out) {
+                match check_typed(expr, sp, &scope, ctx, out) {
                     Ty::Optional(t) => bind_items(&[name.as_str()], &Ty::Tuple(vec![*t]), &mut inner, ctx),
                     _ => inner.bind_dyn(name),
                 }
@@ -929,7 +945,7 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 }
             }
             Stmt::For { vars, iter, body } => {
-                let t = check_typed(iter, sp, &scope, out);
+                let t = check_typed(iter, sp, &scope, ctx, out);
                 let names: Vec<&str> = vars.iter().map(|v| v.as_str()).collect();
                 let item = match (&t, names.len()) {
                     (_, 1) => Ty::Tuple(vec![crate::check::item_ty(&t, &scope)]),
@@ -942,12 +958,12 @@ fn check_block_with(b: &Block, env: &TypeEnv, binders: &[&str], ret: Option<&Ty>
                 check_block(body, &inner, ret, ctx, out);
             }
             Stmt::While { cond, body } => {
-                check_one(cond, sp, &scope, out);
+                check_one(cond, sp, &scope, ctx, out);
                 check_block(body, &scope, ret, ctx, out);
             }
             Stmt::Loop { body } => check_block(body, &scope, ret, ctx, out),
             Stmt::Match { scrutinee, arms } => {
-                check_one(scrutinee, sp, &scope, out);
+                check_one(scrutinee, sp, &scope, ctx, out);
                 check_match(scrutinee, arms, &scope, sp, out);
                 for arm in arms {
                     let mut bound = HashSet::new();
@@ -1153,14 +1169,14 @@ fn span_of(sp: &Span) -> Option<Span> {
     if sp.end > sp.start { Some(sp.clone()) } else { None }
 }
 
-fn check_one(e: &Expr, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
-    check_typed(e, sp, env, out);
+fn check_one(e: &Expr, sp: &Span, env: &TypeEnv, ctx: &Ctx, out: &mut Vec<TypeDiag>) {
+    check_typed(e, sp, env, ctx, out);
 }
 
 /// [`check_one`] que devolve o tipo de `e` (`Dyn` se não se conhece ou houve erro).
-fn check_typed(e: &Expr, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) -> Ty {
+fn check_typed(e: &Expr, sp: &Span, env: &TypeEnv, ctx: &Ctx, out: &mut Vec<TypeDiag>) -> Ty {
     scan_matches(e, env, sp, out);
-    checked(Some(e), env, sp, out, |inf, env| inf.check_expr(e, env)).unwrap_or(Ty::Dyn)
+    checked(Some(e), env, sp, ctx, out, |inf, env| inf.check_expr(e, env)).unwrap_or(Ty::Dyn)
 }
 
 /// Procura `match` em expressão dentro de `e` e verifica-os com o escopo do statement.
@@ -1509,7 +1525,7 @@ mod tests {
         }"#;
         let c = codes(src);
         assert!(!c.contains(&"E0510"), "{:?}", diags(src));
-        assert_eq!(c, ["W0024"], "a closure não é visitada; o `if` sim");
+        assert_eq!(c, ["W0024", "W0024"], "o `if` e a closure");
     }
 
     #[test]

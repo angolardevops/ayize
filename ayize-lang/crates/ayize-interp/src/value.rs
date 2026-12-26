@@ -346,7 +346,7 @@ pub struct Closure {
     pub body: std::sync::Arc<Block>,
     pub env: Env,
     /// As anotações a verificar em cada chamada (`None` = nenhuma).
-    pub(crate) sig: Option<Rc<crate::typing::Sig>>,
+    pub(crate) sig: Option<std::sync::Arc<crate::typing::Sig>>,
     /// O bytecode dela, quando compensa compilá-la (`vm`).
     pub(crate) code: crate::vm::Slot,
 }
