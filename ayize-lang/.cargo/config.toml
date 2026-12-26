@@ -1,0 +1,6 @@
+# O mimalloc, que só entra nos alvos musl, com as páginas grandes transparentes desligadas no processo (e nos
+# que ele lançar). Com elas, os ciclos do interpretador ficavam 15 a 35% mais lentos (medido no AEP-0034). A
+# feature `no_thp` do crate não chega: não desliga as que o Linux dá sem se pedir.
+[env]
+CFLAGS_x86_64_unknown_linux_musl = "-DMI_DEFAULT_ALLOW_THP=0"
+CFLAGS_aarch64_unknown_linux_musl = "-DMI_DEFAULT_ALLOW_THP=0"

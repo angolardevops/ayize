@@ -5,9 +5,10 @@ Um guia *aprender-fazendo* ao estilo de Sebastian Raschka
 gerar texto — tudo em `.az`. No fim tens um modelo que aprende, classifica e
 completa texto, com suporte a fine-tuning, treino distribuído e serviço HTTP.
 
-> **Versão.** Este guia cobre a API v0.2.0 do Ayize, incluindo args nomeados,
+> **Versão.** Este guia usa a API que entrou na v0.2.0 do Ayize: args nomeados,
 > os construtos nativos `train`/`infer`, `data.dataset`/`data.example` e as
-> cabeças de tarefa `base.classifier()`, `.generator()` e `.embedder()`.
+> cabeças de tarefa `base.classifier()`, `.generator()` e `.embedder()`. A
+> saída de exemplo do `ayize --version` é a da 0.54.0.
 >
 > **Âmbito honesto.** Os internos do transformer (atenção causal multi-head,
 > LayerNorm, GELU, cross-entropy e o **autograd reverse-mode**) são a
@@ -46,7 +47,7 @@ Este guia percorre todos os passos com exemplos `.az` completos e executáveis.
 
 ```console
 $ ayize --version
-ayize 0.2.0
+ayize 0.54.0
 ```
 
 ---
@@ -94,10 +95,11 @@ para vocabulários maiores — útil quando escalas para corpus reais.
 
 ## Parte 2: Tensores e o operador `@`
 
-O módulo `linalg` fornece tensores densos `f32` como objectos de 1.ª classe.
-O operador `@` é o *headline ergonómico* do Ayize para multiplicação matricial —
-o mesmo que `@` no Python/NumPy, mas tipado e verificado em tempo de compilação
-quando usas anotações `tensor<f32>[s,d]`.
+O módulo `linalg` fornece tensores densos como objectos de 1.ª classe; os valores
+são guardados em `f64`. O operador `@` é o *headline ergonómico* do Ayize para
+multiplicação matricial — o mesmo que `@` no Python/NumPy. Quando anotas as formas
+(`tensor<f32>[s,d]`), o `ayize check` verifica-as antes de correr: `[2, 3] @ [4, 5]`
+dá E0513. O `f32` da anotação não muda o armazenamento, que continua a ser `f64`.
 
 ```ayize
 // Ficheiro: examples/stdlib/linalg.az
