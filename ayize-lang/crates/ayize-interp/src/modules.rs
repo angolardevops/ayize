@@ -519,6 +519,15 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("backward", nn_backward),
                 ("sgd", nn_sgd),
                 ("adam", nn_adam),
+                // AEP-0045 F1: as camadas de um transformer, que já existiam no autograd
+                ("embedding", heavy_nn::nn_embedding),
+                ("layernorm", heavy_nn::nn_layernorm),
+                ("attention", heavy_nn::nn_attention),
+                ("attention_masked", heavy_nn::nn_attention_masked),
+                ("dropout", nn_dropout),
+                ("cat", heavy_nn::nn_cat),
+                ("slice", nn_slice),
+                ("scale", nn_scale),
             ],
         )),
         _ => None,
@@ -5106,6 +5115,22 @@ fn head_count(args: &[Value]) -> Result<usize, String> {
     }
 }
 
+/// A tabela de um `Frame` ou de uma `Column` (o `print`); `None` para outro objecto.
+pub(crate) fn table_text(data: &std::rc::Rc<dyn std::any::Any>) -> Option<String> {
+    if let Some(f) = data.downcast_ref::<Frame>() {
+        return Some(ayize_stdlib::table::frame(f));
+    }
+    column_cells(data).map(|c| ayize_stdlib::table::column(c, column_dtype(data)))
+}
+
+/// O mesmo numa linha, para dentro de listas e mapas: `Frame[1000 × 4]`, `Column[1000]`.
+pub(crate) fn table_summary(data: &std::rc::Rc<dyn std::any::Any>) -> Option<String> {
+    if let Some(f) = data.downcast_ref::<Frame>() {
+        return Some(format!("Frame[{} × {}]", f.nrows(), f.ncols()));
+    }
+    column_cells(data).map(|c| format!("Column[{}]", c.len()))
+}
+
 type ColumnPayload = (Vec<ayize_stdlib::frame::Cell>, Option<ayize_stdlib::frame::ColDtype>);
 
 /// Constrói um valor `Column` com um dtype OPCIONAL carregado (de `cast`/`frame.col`;
@@ -8874,7 +8899,8 @@ mod heavy_nn {
     }
     heavy!(nn_sum, nn_add, nn_sub, nn_div, nn_add_bias, nn_relu, nn_gelu, nn_silu, nn_mul,
         nn_reshape, nn_permute, nn_transpose, nn_rms_norm, nn_rope, nn_softmax_rows, nn_mse,
-        nn_cross_entropy, nn_seq_logprob, nn_dpo_loss);
+        nn_cross_entropy, nn_seq_logprob, nn_dpo_loss, nn_embedding, nn_layernorm, nn_attention,
+        nn_attention_masked, nn_cat);
 }
 
 fn nn_param(args: &[Value]) -> Result<Value, String> {
@@ -9019,6 +9045,285 @@ fn nn_dpo_loss(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::dpo_loss(pc, pr, ref_c, ref_r, beta)))
 }
 
+// ── AEP-0045 F1: camadas ─────────────────────────────────────────────────────────────────────
+// As primitivas são as do autograd (gradient-checked em Rust). Aqui só se valida o que vem do
+// `.az` — forma, índices, probabilidades — para que um erro de quem chama seja E0562 com as formas
+// na mensagem, e nunca um pânico do núcleo (que chegaria ao `.az` como E0500).
+
+/// A forma `[linhas, colunas]` de um `Var` 2-D; outra forma é E0562.
+fn var_2d(v: &Var, what: &str) -> Result<(usize, usize), String> {
+    match v.shape().as_slice() {
+        [r, c] => Ok((*r, *c)),
+        other => Err(crate::codes::err(Code::E0562, format!("{what} must be 2-D [rows, cols], got shape {other:?}"))),
+    }
+}
+
+/// Um `bool` posicional ou nomeado, com omissão.
+fn kw_bool(
+    kw: &std::collections::HashMap<String, Value>,
+    key: &str,
+    args: &[Value],
+    pos: usize,
+    default: bool,
+    ctx: &str,
+) -> Result<bool, String> {
+    match kw.get(key).or_else(|| args.get(pos)) {
+        None => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{ctx}: `{key}` must be a bool, got {}", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// Um inteiro (pode ser 0 ou negativo, para a mensagem dizer qual) posicional ou nomeado.
+fn kw_index(
+    kw: &std::collections::HashMap<String, Value>,
+    key: &str,
+    args: &[Value],
+    pos: usize,
+    default: Option<i64>,
+    ctx: &str,
+) -> Result<i64, String> {
+    match kw.get(key).or_else(|| args.get(pos)) {
+        Some(v) => as_int(v, key),
+        None => default.ok_or_else(|| crate::codes::err(Code::E0533, format!("{ctx}: missing `{key}`"))),
+    }
+}
+
+/// `nn.embedding(tabela, ids)` → `[len(ids), d]`; a linha `i` é `tabela[ids[i]]`.
+fn nn_embedding(args: &[Value]) -> Result<Value, String> {
+    let table = arg_var(args, 0, "embedding")?;
+    let (rows, _) = var_2d(table, "embedding: the table")?;
+    let ids = match args.get(1) {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for x in xs.borrow().iter() {
+                let id = as_int(x, "embedding id")?;
+                if id < 0 || id as usize >= rows {
+                    return Err(crate::codes::err(
+                        Code::E0562,
+                        format!("embedding: id {id} is out of range for a table of {rows} rows"),
+                    ));
+                }
+                out.push(id as usize);
+            }
+            out
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "embedding expects a list of ids")),
+    };
+    if ids.is_empty() {
+        return Err(crate::codes::err(Code::E0562, "embedding: the list of ids must not be empty"));
+    }
+    Ok(obj("Var", ag::embedding(table, &ids)))
+}
+
+/// `nn.layernorm(x, gamma, beta, eps = 1e-5)` — normaliza cada linha de `x` `[n, d]`.
+fn nn_layernorm(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["eps"], "nn.layernorm")?;
+    let x = arg_var(pos, 0, "layernorm")?;
+    let (gamma, beta) = (arg_var(pos, 1, "layernorm")?, arg_var(pos, 2, "layernorm")?);
+    let (_, d) = var_2d(x, "layernorm: x")?;
+    for (name, p) in [("gamma", gamma), ("beta", beta)] {
+        let shape = p.shape();
+        if !(shape == [d] || shape == [1, d]) {
+            return Err(crate::codes::err(
+                Code::E0562,
+                format!("layernorm: {name} must have shape [{d}] or [1, {d}] for x of shape {:?}, got {shape:?}", x.shape()),
+            ));
+        }
+    }
+    let eps = kw_float(&kw, "eps", pos, 3, Some(1e-5), "nn.layernorm")?;
+    if !(eps > 0.0 && eps.is_finite()) {
+        return Err(crate::codes::err(Code::E0562, format!("layernorm: eps must be > 0, got {eps}")));
+    }
+    Ok(obj("Var", ag::layernorm(x, gamma, beta, eps)))
+}
+
+/// Os argumentos comuns da atenção: `q`, `k`, `v` (todos `[s, d]`), `causal`, `scale`.
+fn attention_args(
+    pos: &[Value],
+    kw: &std::collections::HashMap<String, Value>,
+    flag_pos: usize,
+    what: &str,
+) -> Result<(Var, Var, Var, bool, f64), String> {
+    let (q, k, v) = (arg_var(pos, 0, what)?, arg_var(pos, 1, what)?, arg_var(pos, 2, what)?);
+    let (s, d) = var_2d(q, &format!("{what}: q"))?;
+    if s == 0 || d == 0 {
+        return Err(crate::codes::err(Code::E0562, format!("{what}: q must not be empty, got shape {:?}", q.shape())));
+    }
+    for (name, t) in [("k", k), ("v", v)] {
+        if t.shape() != q.shape() {
+            return Err(crate::codes::err(
+                Code::E0562,
+                format!("{what}: q, k and v must have the same shape, got q {:?} and {name} {:?}", q.shape(), t.shape()),
+            ));
+        }
+    }
+    let causal = kw_bool(kw, "causal", pos, flag_pos, true, what)?;
+    let scale = match kw.get("scale").or_else(|| pos.get(flag_pos + 1)) {
+        None | Some(Value::Nil) => 1.0 / (d as f64).sqrt(),
+        Some(Value::Float(f)) => *f,
+        Some(Value::Int(n)) => *n as f64,
+        Some(other) => {
+            return Err(crate::codes::err(
+                Code::E0531,
+                format!("{what}: `scale` must be a number or nil, got {}", crate::value::type_name(other)),
+            ))
+        }
+    };
+    Ok((q.clone(), k.clone(), v.clone(), causal, scale))
+}
+
+/// `nn.attention(q, k, v, causal = true, scale = nil)` → `softmax(q kᵀ · scale) v`.
+fn nn_attention(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["causal", "scale"], "nn.attention")?;
+    let (q, k, v, causal, scale) = attention_args(pos, &kw, 3, "attention")?;
+    Ok(obj("Var", ag::attention(&q, &k, &v, scale, causal)))
+}
+
+/// `nn.attention_masked(q, k, v, key_mask, causal = true, scale = nil)` — as chaves com `false`
+/// não recebem atenção. Uma linha sem nenhuma chave visível é E0562 (o núcleo daria zeros).
+fn nn_attention_masked(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["causal", "scale"], "nn.attention_masked")?;
+    let mask: Vec<bool> = match pos.get(3) {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for x in xs.borrow().iter() {
+                match x {
+                    Value::Bool(b) => out.push(*b),
+                    other => {
+                        return Err(crate::codes::err(
+                            Code::E0531,
+                            format!("attention_masked: key_mask must be a list of bool, got a {}", crate::value::type_name(other)),
+                        ))
+                    }
+                }
+            }
+            out
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "attention_masked expects key_mask: list<bool>")),
+    };
+    let without_mask: Vec<Value> = pos.iter().enumerate().filter(|(i, _)| *i != 3).map(|(_, v)| v.clone()).collect();
+    let (q, k, v, causal, scale) = attention_args(&without_mask, &kw, 3, "attention_masked")?;
+    let s = q.shape()[0];
+    if mask.len() != s {
+        return Err(crate::codes::err(
+            Code::E0562,
+            format!("attention_masked: key_mask has {} entries, but there are {s} keys", mask.len()),
+        ));
+    }
+    for i in 0..s {
+        let visible = if causal { &mask[..=i] } else { &mask[..] };
+        if !visible.iter().any(|&m| m) {
+            return Err(crate::codes::err(
+                Code::E0562,
+                format!("attention_masked: query {i} has no visible key (every key it may see is masked)"),
+            ));
+        }
+    }
+    Ok(obj("Var", ag::attention_masked(&q, &k, &v, scale, causal, mask)))
+}
+
+/// `nn.dropout(x, p, rng, training = true)` — a máscara sai do `random.Rng` de quem chama: o mesmo
+/// `seed` dá a mesma máscara, e não há RNG global (invariante 2).
+fn nn_dropout(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["training"], "nn.dropout")?;
+    let x = arg_var(pos, 0, "dropout")?;
+    let p = as_float(pos, 1, "dropout p")?;
+    if !(0.0..1.0).contains(&p) {
+        return Err(crate::codes::err(Code::E0562, format!("dropout: p must be in [0, 1), got {p}")));
+    }
+    let rng = match pos.get(2) {
+        Some(Value::Object { data, .. }) => data
+            .downcast_ref::<std::cell::RefCell<ayize_stdlib::random::Rng>>()
+            .ok_or_else(|| crate::codes::err(Code::E0531, "dropout expects a random.Rng as its third argument"))?,
+        _ => return Err(crate::codes::err(Code::E0531, "dropout expects a random.Rng as its third argument")),
+    };
+    let training = kw_bool(&kw, "training", pos, 3, true, "dropout")?;
+    let mut r = rng.borrow_mut();
+    Ok(obj("Var", ag::dropout(x, p, training, &mut r)))
+}
+
+/// `nn.cat(partes, axis)` — nesta fase só `axis: 1` (colunas); o AEP-0047 generaliza.
+fn nn_cat(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["axis"], "nn.cat")?;
+    let parts: Vec<Var> = match pos.first() {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for x in xs.borrow().iter() {
+                match x {
+                    Value::Object { data, .. } => match data.downcast_ref::<Var>() {
+                        Some(v) => out.push(v.clone()),
+                        None => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
+                    },
+                    _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
+                }
+            }
+            out
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
+    };
+    let axis = kw_index(&kw, "axis", pos, 1, None, "nn.cat")?;
+    if axis != 1 {
+        return Err(crate::codes::err(
+            Code::E0562,
+            format!("cat: only axis: 1 (columns) is supported for now, got axis: {axis} (AEP-0047 adds the others)"),
+        ));
+    }
+    if parts.is_empty() {
+        return Err(crate::codes::err(Code::E0562, "cat: the list of parts must not be empty"));
+    }
+    let (rows, _) = var_2d(&parts[0], "cat: part 0")?;
+    for (i, p) in parts.iter().enumerate() {
+        let (r, _) = var_2d(p, &format!("cat: part {i}"))?;
+        if r != rows {
+            return Err(crate::codes::err(
+                Code::E0562,
+                format!("cat on axis 1: every part needs {rows} rows, but part {i} has shape {:?}", p.shape()),
+            ));
+        }
+    }
+    Ok(obj("Var", ag::concat_cols(&parts)))
+}
+
+/// `nn.slice(x, start, end, axis = 1)` — colunas (ou, com `axis: 0`, linhas) `start..end`.
+fn nn_slice(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["axis"], "nn.slice")?;
+    let x = arg_var(pos, 0, "slice")?;
+    let (rows, cols) = var_2d(x, "slice: x")?;
+    let start = kw_index(&kw, "start", pos, 1, None, "nn.slice")?;
+    let end = kw_index(&kw, "end", pos, 2, None, "nn.slice")?;
+    let axis = kw_index(&kw, "axis", pos, 3, Some(1), "nn.slice")?;
+    let dim = match axis {
+        0 => rows,
+        1 => cols,
+        _ => return Err(crate::codes::err(Code::E0562, format!("slice: axis must be 0 or 1, got {axis}"))),
+    };
+    if start < 0 || end > dim as i64 || start >= end {
+        return Err(crate::codes::err(
+            Code::E0562,
+            format!("slice: {start}..{end} is not a non-empty range inside 0..{dim} (axis {axis} of shape {:?})", x.shape()),
+        ));
+    }
+    let (a, len) = (start as usize, (end - start) as usize);
+    Ok(obj("Var", if axis == 0 { ag::slice_rows(x, a, len) } else { ag::slice_cols(x, a, len) }))
+}
+
+/// `nn.scale(x, s)` → `x · s`.
+fn nn_scale(args: &[Value]) -> Result<Value, String> {
+    let x = arg_var(args, 0, "scale")?;
+    let s = as_float(args, 1, "scale")?;
+    Ok(obj("Var", ag::scale(x, s)))
+}
+
 /// Devolve como `Err` (E0589) uma falha de GPU IRRECUPERÁVEL que o autograd registou (os dados só
 /// existiam num device envenenado → o valor seria NaN). Sem isto, o programa via NaN — e o guarda de
 /// loss não-finita reportava um E0549 ("training diverged") enganador.
@@ -9093,6 +9398,20 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
         "value" => { let t = v.value(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
         "grad"  => { let t = v.grad(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
         "zero_grad" => { v.zero_grad(); Ok(Value::Nil) }
+        // AEP-0045 F1: substituir o valor (mesma forma) e contar os elementos
+        "set_value" => {
+            let t = arg_tensor(_args, 0, "set_value")?;
+            if t.shape != v.shape() {
+                return Err(crate::codes::err(
+                    Code::E0562,
+                    format!("set_value: the new value has shape {:?}, but the Var has shape {:?}", t.shape, v.shape()),
+                ));
+            }
+            v.set_value(t.clone());
+            v.zero_grad();
+            Ok(Value::Nil)
+        }
+        "numel" => Ok(Value::Int(v.shape().iter().product::<usize>() as i64)),
         // shape(), to_list() — delegam ao tensor de valores
         "shape" => {
             let t = v.value();
@@ -9106,7 +9425,7 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
             ))))
         }
         other => Err(crate::codes::err(Code::E0542,
-            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad)"))),
+            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel)"))),
     }
 }
 
