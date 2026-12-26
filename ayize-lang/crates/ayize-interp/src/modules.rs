@@ -175,7 +175,13 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "json" => Some(module(
             "json",
-            &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq), ("repair", json_repair)],
+            &[
+                ("parse", json_parse),
+                ("parse_list", json_parse_list),
+                ("to_string", json_to_string),
+                ("jq", json_jq),
+                ("repair", json_repair),
+            ],
         )),
         "toml" => Some(module(
             "toml",
@@ -512,6 +518,15 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("backward", nn_backward),
                 ("sgd", nn_sgd),
                 ("adam", nn_adam),
+                // AEP-0045 F1: as camadas de um transformer, que já existiam no autograd
+                ("embedding", heavy_nn::nn_embedding),
+                ("layernorm", heavy_nn::nn_layernorm),
+                ("attention", heavy_nn::nn_attention),
+                ("attention_masked", heavy_nn::nn_attention_masked),
+                ("dropout", nn_dropout),
+                ("cat", heavy_nn::nn_cat),
+                ("slice", nn_slice),
+                ("scale", nn_scale),
             ],
         )),
         _ => None,
@@ -2348,7 +2363,7 @@ fn csv_write(args: &[Value]) -> Result<Value, String> {
 use ayize_stdlib::json::Json;
 
 /// Converte uma árvore `Json` num `Value` do interpretador (Object→Map, Array→List).
-fn json_to_value(j: Json) -> Value {
+pub(crate) fn json_to_value(j: Json) -> Value {
     match j {
         Json::Null => Value::Nil,
         Json::Bool(b) => Value::Bool(b),
@@ -2378,6 +2393,10 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
         Value::Set(xs) => Rc::as_ptr(xs) as *const (),
         Value::Tuple(xs) => Rc::as_ptr(xs) as *const (),
         Value::Map(m) => Rc::as_ptr(m) as *const (),
+        // AEP-0050: um struct é um objecto com os campos pela ordem da declaração; uma
+        // variante de enum é `"Nome"`, `{"Nome": v}` ou `{"Nome": [a, b]}`.
+        Value::Struct { fields, .. } => Rc::as_ptr(fields) as *const (),
+        Value::Enum { payload, .. } => Rc::as_ptr(payload) as *const (),
         Value::Nil => return Ok(Json::Null),
         Value::Bool(b) => return Ok(Json::Bool(*b)),
         Value::Int(n) => return Ok(Json::Int(*n)),
@@ -2424,16 +2443,85 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
             .map(|(k, v)| Ok((k.clone(), value_to_json_guarded(v, seen)?)))
             .collect::<Result<_, String>>()
             .map(Json::Object),
+        Value::Struct { type_name, fields } => {
+            let ordered = crate::typed_json::struct_fields_in_order(type_name, &fields.borrow());
+            ordered.and_then(|fs| {
+                fs.iter()
+                    .map(|(k, v)| Ok((k.clone(), value_to_json_guarded(v, seen)?)))
+                    .collect::<Result<_, String>>()
+                    .map(Json::Object)
+            })
+        }
+        Value::Enum { variant, payload, .. } => match payload.as_slice() {
+            [] => Ok(Json::Str(variant.to_string())),
+            [one] => value_to_json_guarded(one, seen).map(|j| Json::Object(vec![(variant.to_string(), j)])),
+            many => array(&mut many.iter()).map(|a| Json::Object(vec![(variant.to_string(), a)])),
+        },
         _ => Ok(Json::Null), // só contentores chegam aqui
     };
     seen.pop();
     r
 }
 
+/// `json.parse(texto)` → o valor dinâmico; `json.parse(texto, T, strict: false)` → um `T`
+/// (struct ou enum declarado), com as regras do AEP-0050. Os dois devolvem `Result`: um
+/// texto que não é JSON, ou que não é um `T`, é `Err` com o caminho do erro.
 fn json_parse(args: &[Value]) -> Result<Value, String> {
-    let text = arg_str(args, 0, "parse")?;
-    Ok(match ayize_stdlib::json::parse(&text) {
-        Ok(j) => ok(json_to_value(j)),
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["strict"], "json.parse")?;
+    let text = arg_str(pos, 0, "parse")?;
+    let target = match pos.get(1) {
+        None => {
+            if kw.contains_key("strict") {
+                return Err(crate::codes::err(Code::E0531, "json.parse: `strict` needs a type: json.parse(text, User, strict: true)"));
+            }
+            None
+        }
+        Some(t) => Some(crate::typed_json::Target::from_value(t, "json.parse")?),
+    };
+    let strict = json_strict(&kw, "json.parse")?;
+    let j = match ayize_stdlib::json::parse(&text) {
+        Ok(j) => j,
+        Err(e) => return Ok(err(e)),
+    };
+    Ok(match target {
+        None => ok(json_to_value(j)),
+        Some(t) => match crate::typed_json::decode(&j, &t.shape(), &mut "$".to_string(), strict) {
+            Ok(v) => ok(v),
+            Err(e) => err(e),
+        },
+    })
+}
+
+/// O `strict:` de `json.parse`/`parse_list` (omisso: `false`).
+fn json_strict(kw: &std::collections::HashMap<String, Value>, what: &str) -> Result<bool, String> {
+    match kw.get("strict") {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{what}: `strict` must be a bool, got {}", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// `json.parse_list(texto, T, strict: false)` → `Result<list<T>>`: um array JSON de `T`.
+fn json_parse_list(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["strict"], "json.parse_list")?;
+    let text = arg_str(pos, 0, "parse_list")?;
+    let t = crate::typed_json::Target::from_value(
+        pos.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "json.parse_list expects a type: json.parse_list(text, User)"))?,
+        "json.parse_list",
+    )?;
+    let strict = json_strict(&kw, "json.parse_list")?;
+    let j = match ayize_stdlib::json::parse(&text) {
+        Ok(j) => j,
+        Err(e) => return Ok(err(e)),
+    };
+    let shape = crate::typing::Shape::List(Box::new(t.shape()));
+    Ok(match crate::typed_json::decode(&j, &shape, &mut "$".to_string(), strict) {
+        Ok(v) => ok(v),
         Err(e) => err(e),
     })
 }
@@ -3271,13 +3359,6 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
-static ON_EXIT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-/// Um `os.exit` apaga também `dir`: a pasta onde um executável do `ayize build` se desempacotou.
-pub fn remove_on_exit(dir: &std::path::Path) {
-    let _ = ON_EXIT.set(dir.to_path_buf());
-}
-
 /// Escreve o perfil e o traço, se estiverem ligados, e diz onde ficaram. `false` se uma escrita falhou.
 pub fn report_measurements() -> bool {
     let mut ok = true;
@@ -3315,9 +3396,6 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
     crate::testrun::exiting(code);
     // Quem escreve o perfil e o traço é o CLI, depois da `main`; daqui o processo não volta lá.
     report_measurements();
-    if let Some(dir) = ON_EXIT.get() {
-        let _ = std::fs::remove_dir_all(dir);
-    }
     std::process::exit(code);
 }
 
@@ -5782,22 +5860,52 @@ pub(super) fn sql_sqlite_query(args: &[Value]) -> Result<Value, String> {
     let sql = arg_str(args, 1, "sqlite_query")?;
     let params = sqlite_free_params_arg(args, 2)?;
     Ok(match ayize_stdlib::sqlite_write::query_params(&path, &sql, &params) {
-        Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+        Ok((cols, rows)) => result_v(sqlite_rows_to_maps(&cols, &rows)),
         Err(e) => err(e),
     })
 }
 
+/// `Result` do Rust → `Result` da Ayize (`Ok(valor)` / `Err(mensagem)`).
+fn result_v(r: Result<Value, String>) -> Value {
+    match r {
+        Ok(v) => ok(v),
+        Err(e) => err(e),
+    }
+}
+
+/// Um mapa guarda um só valor por chave: com duas colunas do mesmo nome, uma perdia-se sem
+/// aviso. A verificação olha só para os nomes, por isso a mesma query falha sempre, mesmo
+/// quando não devolve linhas. Compara com maiúsculas e minúsculas distintas, como as chaves
+/// do mapa: `id` e `ID` cabem as duas.
+fn check_unique_columns(columns: &[String]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::with_capacity(columns.len());
+    match columns.iter().find(|c| !seen.insert(c.as_str())) {
+        None => Ok(()),
+        Some(c) => Err(format!(
+            "{}: the query returns more than one column named `{c}`, and a map keeps only one; \
+             name each one with `AS`, or read the columns by position with `rows`",
+            Code::E0534.as_str()
+        )),
+    }
+}
+
+/// Linhas → `list[map]`, com `cell` a converter cada célula. Partilhado pelos três clientes
+/// SQL; colunas repetidas são `Err` (ver `check_unique_columns`).
+fn rows_to_maps<C>(columns: &[String], rows: &[Vec<C>], cell: fn(&C) -> Value) -> Result<Value, String> {
+    check_unique_columns(columns)?;
+    Ok(list_v(
+        rows.iter()
+            .map(|r| map_v(columns.iter().zip(r).map(|(c, v)| (c.clone(), cell(v))).collect()))
+            .collect(),
+    ))
+}
+
 /// Constrói uma `list[map]` a partir de colunas + linhas (partilhado por query/read_table).
-pub(super) fn sqlite_rows_to_maps(cols: &[String], rows: &[Vec<ayize_stdlib::sqlite::Cell>]) -> Value {
-    let out: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let pairs: Vec<(String, Value)> =
-                cols.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sqlite_cell_to_value(v))).collect();
-            Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
-        })
-        .collect();
-    list_v(out)
+pub(super) fn sqlite_rows_to_maps(
+    cols: &[String],
+    rows: &[Vec<ayize_stdlib::sqlite::Cell>],
+) -> Result<Value, String> {
+    rows_to_maps(cols, rows, sqlite_cell_to_value)
 }
 
 pub(super) fn sqlite_cell_to_value(c: &ayize_stdlib::sqlite::Cell) -> Value {
@@ -5908,7 +6016,7 @@ pub(super) fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &
         "read_table" => {
             let t = arg_str(args, 0, "read_table")?;
             Ok(match with_fresh_sqlite(db, |d| Ok((d.columns(&t)?, d.rows(&t)?))) {
-                Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+                Ok((cols, rows)) => result_v(sqlite_rows_to_maps(&cols, &rows)),
                 Err(e) => err(e),
             })
         }
@@ -5922,7 +6030,7 @@ pub(super) fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &
                 Err(e) => return Ok(e),
             };
             Ok(match ayize_stdlib::sqlite_write::query_params(&path, &sql, &params) {
-                Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+                Ok((cols, rows)) => result_v(sqlite_rows_to_maps(&cols, &rows)),
                 Err(e) => err(e),
             })
         }
@@ -6108,16 +6216,11 @@ pub(super) fn sql_cell_to_value(c: &ayize_stdlib::sql_wire::Cell) -> Value {
 
 /// Linhas → lista de mapas `{coluna: valor}` (ergonómico, como `sqlite.query`).
 /// Partilhado por todos os clientes SQL (Postgres/MySQL).
-pub(super) fn sql_result_maps(columns: &[String], rows: &[Vec<ayize_stdlib::sql_wire::Cell>]) -> Value {
-    let out: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let pairs: Vec<(String, Value)> =
-                columns.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sql_cell_to_value(v))).collect();
-            map_v(pairs)
-        })
-        .collect();
-    list_v(out)
+pub(super) fn sql_result_maps(
+    columns: &[String],
+    rows: &[Vec<ayize_stdlib::sql_wire::Cell>],
+) -> Result<Value, String> {
+    rows_to_maps(columns, rows, sql_cell_to_value)
 }
 
 /// Linhas → lista de listas posicionais. Partilhado por todos os clientes SQL.
@@ -6466,22 +6569,47 @@ pub(super) fn pg_pipeline_arg(args: &[Value]) -> Result<Vec<PipelineStatement>, 
 /// é um mapa: `{ok: bool, command_tag, affected, rows}` — `rows` é a lista de mapas
 /// `{coluna: valor}` (como `.query`). Um statement falhado tem `ok=false` e a mensagem
 /// no `command_tag`; um saltado tem `ok=false` e `command_tag` a começar por "SKIPPED".
+/// Um statement com colunas repetidas também tem `ok=false` e `rows` vazio, mas o servidor
+/// executou-o: a mensagem di-lo, e `affected` e os outros resultados mantêm-se.
 pub(super) fn pipeline_results_to_value(results: &[ayize_stdlib::postgres::QueryResult]) -> Value {
     list_v(
         results
             .iter()
             .map(|r| {
-                let ok_flag = !(r.command_tag.starts_with("ERROR")
+                let ran = !(r.command_tag.starts_with("ERROR")
                     || r.command_tag.starts_with("SKIPPED"));
+                let (ok_flag, tag, rows) = match sql_result_maps(&r.columns, &r.rows) {
+                    Ok(rows) => (ran, r.command_tag.clone(), rows),
+                    Err(e) => (
+                        false,
+                        format!("ERROR: {e} (the server did run this statement: {})", r.command_tag),
+                        list_v(Vec::new()),
+                    ),
+                };
                 map_v(vec![
                     ("ok".to_string(), Value::Bool(ok_flag)),
-                    ("command_tag".to_string(), Value::Str(Rc::new(r.command_tag.clone()))),
+                    ("command_tag".to_string(), Value::Str(Rc::new(tag))),
                     ("affected".to_string(), Value::Int(r.affected)),
-                    ("rows".to_string(), sql_result_maps(&r.columns, &r.rows)),
+                    ("rows".to_string(), rows),
                 ])
             })
             .collect(),
     )
+}
+
+/// Num SQL com vários statements (`SELECT …; SELECT …`), só um pode devolver linhas: juntas,
+/// ficavam todas com os nomes de coluna do último. `SET …; SELECT …` tem um só resultado e
+/// passa; `exec` não lê linhas e aceita qualquer script.
+pub(super) fn check_single_result(res: &ayize_stdlib::postgres::QueryResult) -> Result<(), String> {
+    if res.result_sets <= 1 {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: {} statements in this SQL return a result, and only one can be read; send each in its own \
+         call, or use `pipeline` (the server did run all the statements)",
+        Code::E0534.as_str(),
+        res.result_sets
+    ))
 }
 
 pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -6503,7 +6631,7 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
             let sql = arg_str(args, 0, "query")?;
             pg_params_arg(args)?; // valida os params cedo (erro claro)
             Ok(match run(&sql) {
-                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
+                Ok(res) => result_v(check_single_result(&res).and_then(|()| sql_result_maps(&res.columns, &res.rows))),
                 Err(e) => io_err(e),
             })
         }
@@ -6512,7 +6640,7 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
             let sql = arg_str(args, 0, "rows")?;
             pg_params_arg(args)?;
             Ok(match run(&sql) {
-                Ok(res) => ok(sql_result_rows(&res.rows)),
+                Ok(res) => result_v(check_single_result(&res).map(|()| sql_result_rows(&res.rows))),
                 Err(e) => io_err(e),
             })
         }
@@ -6829,7 +6957,7 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
         "query" => {
             let sql = arg_str(args, 0, "query")?;
             Ok(match run(&sql) {
-                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
+                Ok(res) => result_v(sql_result_maps(&res.columns, &res.rows)),
                 Err(e) => io_err(e),
             })
         }
@@ -6849,11 +6977,12 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
                 Err(e) => io_err(e),
             })
         }
-        // .insert(sql [, params]) → último AUTO_INCREMENT (após INSERT).
+        // .insert(sql [, params]) → último AUTO_INCREMENT (após INSERT); string se não couber
+        // num `int`, como na leitura da coluna.
         "insert" => {
             let sql = arg_str(args, 0, "insert")?;
             Ok(match run(&sql) {
-                Ok(res) => ok(Value::Int(res.last_insert_id)),
+                Ok(res) => ok(sql_cell_to_value(&res.last_insert_id)),
                 Err(e) => io_err(e),
             })
         }
@@ -6873,7 +7002,7 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
             }
             let batch = batch.min(u32::MAX as usize) as u32;
             Ok(match crate::conc::blocking(|| c.query_cursor(&sql, &p, batch)) {
-                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
+                Ok(res) => result_v(sql_result_maps(&res.columns, &res.rows)),
                 Err(e) => io_err(e),
             })
         }
@@ -8916,7 +9045,8 @@ mod heavy_nn {
     }
     heavy!(nn_sum, nn_add, nn_sub, nn_div, nn_add_bias, nn_relu, nn_gelu, nn_silu, nn_mul,
         nn_reshape, nn_permute, nn_transpose, nn_rms_norm, nn_rope, nn_softmax_rows, nn_mse,
-        nn_cross_entropy, nn_seq_logprob, nn_dpo_loss);
+        nn_cross_entropy, nn_seq_logprob, nn_dpo_loss, nn_embedding, nn_layernorm, nn_attention,
+        nn_attention_masked, nn_cat);
 }
 
 fn nn_param(args: &[Value]) -> Result<Value, String> {
@@ -9061,6 +9191,285 @@ fn nn_dpo_loss(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::dpo_loss(pc, pr, ref_c, ref_r, beta)))
 }
 
+// ── AEP-0045 F1: camadas ─────────────────────────────────────────────────────────────────────
+// As primitivas são as do autograd (gradient-checked em Rust). Aqui só se valida o que vem do
+// `.az` — forma, índices, probabilidades — para que um erro de quem chama seja E0562 com as formas
+// na mensagem, e nunca um pânico do núcleo (que chegaria ao `.az` como E0500).
+
+/// A forma `[linhas, colunas]` de um `Var` 2-D; outra forma é E0562.
+fn var_2d(v: &Var, what: &str) -> Result<(usize, usize), String> {
+    match v.shape().as_slice() {
+        [r, c] => Ok((*r, *c)),
+        other => Err(crate::codes::err(Code::E0562, format!("{what} must be 2-D [rows, cols], got shape {other:?}"))),
+    }
+}
+
+/// Um `bool` posicional ou nomeado, com omissão.
+fn kw_bool(
+    kw: &std::collections::HashMap<String, Value>,
+    key: &str,
+    args: &[Value],
+    pos: usize,
+    default: bool,
+    ctx: &str,
+) -> Result<bool, String> {
+    match kw.get(key).or_else(|| args.get(pos)) {
+        None => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(crate::codes::err(
+            Code::E0531,
+            format!("{ctx}: `{key}` must be a bool, got {}", crate::value::type_name(other)),
+        )),
+    }
+}
+
+/// Um inteiro (pode ser 0 ou negativo, para a mensagem dizer qual) posicional ou nomeado.
+fn kw_index(
+    kw: &std::collections::HashMap<String, Value>,
+    key: &str,
+    args: &[Value],
+    pos: usize,
+    default: Option<i64>,
+    ctx: &str,
+) -> Result<i64, String> {
+    match kw.get(key).or_else(|| args.get(pos)) {
+        Some(v) => as_int(v, key),
+        None => default.ok_or_else(|| crate::codes::err(Code::E0533, format!("{ctx}: missing `{key}`"))),
+    }
+}
+
+/// `nn.embedding(tabela, ids)` → `[len(ids), d]`; a linha `i` é `tabela[ids[i]]`.
+fn nn_embedding(args: &[Value]) -> Result<Value, String> {
+    let table = arg_var(args, 0, "embedding")?;
+    let (rows, _) = var_2d(table, "embedding: the table")?;
+    let ids = match args.get(1) {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for x in xs.borrow().iter() {
+                let id = as_int(x, "embedding id")?;
+                if id < 0 || id as usize >= rows {
+                    return Err(crate::codes::err(
+                        Code::E0562,
+                        format!("embedding: id {id} is out of range for a table of {rows} rows"),
+                    ));
+                }
+                out.push(id as usize);
+            }
+            out
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "embedding expects a list of ids")),
+    };
+    if ids.is_empty() {
+        return Err(crate::codes::err(Code::E0562, "embedding: the list of ids must not be empty"));
+    }
+    Ok(obj("Var", ag::embedding(table, &ids)))
+}
+
+/// `nn.layernorm(x, gamma, beta, eps = 1e-5)` — normaliza cada linha de `x` `[n, d]`.
+fn nn_layernorm(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["eps"], "nn.layernorm")?;
+    let x = arg_var(pos, 0, "layernorm")?;
+    let (gamma, beta) = (arg_var(pos, 1, "layernorm")?, arg_var(pos, 2, "layernorm")?);
+    let (_, d) = var_2d(x, "layernorm: x")?;
+    for (name, p) in [("gamma", gamma), ("beta", beta)] {
+        let shape = p.shape();
+        if !(shape == [d] || shape == [1, d]) {
+            return Err(crate::codes::err(
+                Code::E0562,
+                format!("layernorm: {name} must have shape [{d}] or [1, {d}] for x of shape {:?}, got {shape:?}", x.shape()),
+            ));
+        }
+    }
+    let eps = kw_float(&kw, "eps", pos, 3, Some(1e-5), "nn.layernorm")?;
+    if !(eps > 0.0 && eps.is_finite()) {
+        return Err(crate::codes::err(Code::E0562, format!("layernorm: eps must be > 0, got {eps}")));
+    }
+    Ok(obj("Var", ag::layernorm(x, gamma, beta, eps)))
+}
+
+/// Os argumentos comuns da atenção: `q`, `k`, `v` (todos `[s, d]`), `causal`, `scale`.
+fn attention_args(
+    pos: &[Value],
+    kw: &std::collections::HashMap<String, Value>,
+    flag_pos: usize,
+    what: &str,
+) -> Result<(Var, Var, Var, bool, f64), String> {
+    let (q, k, v) = (arg_var(pos, 0, what)?, arg_var(pos, 1, what)?, arg_var(pos, 2, what)?);
+    let (s, d) = var_2d(q, &format!("{what}: q"))?;
+    if s == 0 || d == 0 {
+        return Err(crate::codes::err(Code::E0562, format!("{what}: q must not be empty, got shape {:?}", q.shape())));
+    }
+    for (name, t) in [("k", k), ("v", v)] {
+        if t.shape() != q.shape() {
+            return Err(crate::codes::err(
+                Code::E0562,
+                format!("{what}: q, k and v must have the same shape, got q {:?} and {name} {:?}", q.shape(), t.shape()),
+            ));
+        }
+    }
+    let causal = kw_bool(kw, "causal", pos, flag_pos, true, what)?;
+    let scale = match kw.get("scale").or_else(|| pos.get(flag_pos + 1)) {
+        None | Some(Value::Nil) => 1.0 / (d as f64).sqrt(),
+        Some(Value::Float(f)) => *f,
+        Some(Value::Int(n)) => *n as f64,
+        Some(other) => {
+            return Err(crate::codes::err(
+                Code::E0531,
+                format!("{what}: `scale` must be a number or nil, got {}", crate::value::type_name(other)),
+            ))
+        }
+    };
+    Ok((q.clone(), k.clone(), v.clone(), causal, scale))
+}
+
+/// `nn.attention(q, k, v, causal = true, scale = nil)` → `softmax(q kᵀ · scale) v`.
+fn nn_attention(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["causal", "scale"], "nn.attention")?;
+    let (q, k, v, causal, scale) = attention_args(pos, &kw, 3, "attention")?;
+    Ok(obj("Var", ag::attention(&q, &k, &v, scale, causal)))
+}
+
+/// `nn.attention_masked(q, k, v, key_mask, causal = true, scale = nil)` — as chaves com `false`
+/// não recebem atenção. Uma linha sem nenhuma chave visível é E0562 (o núcleo daria zeros).
+fn nn_attention_masked(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["causal", "scale"], "nn.attention_masked")?;
+    let mask: Vec<bool> = match pos.get(3) {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for x in xs.borrow().iter() {
+                match x {
+                    Value::Bool(b) => out.push(*b),
+                    other => {
+                        return Err(crate::codes::err(
+                            Code::E0531,
+                            format!("attention_masked: key_mask must be a list of bool, got a {}", crate::value::type_name(other)),
+                        ))
+                    }
+                }
+            }
+            out
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "attention_masked expects key_mask: list<bool>")),
+    };
+    let without_mask: Vec<Value> = pos.iter().enumerate().filter(|(i, _)| *i != 3).map(|(_, v)| v.clone()).collect();
+    let (q, k, v, causal, scale) = attention_args(&without_mask, &kw, 3, "attention_masked")?;
+    let s = q.shape()[0];
+    if mask.len() != s {
+        return Err(crate::codes::err(
+            Code::E0562,
+            format!("attention_masked: key_mask has {} entries, but there are {s} keys", mask.len()),
+        ));
+    }
+    for i in 0..s {
+        let visible = if causal { &mask[..=i] } else { &mask[..] };
+        if !visible.iter().any(|&m| m) {
+            return Err(crate::codes::err(
+                Code::E0562,
+                format!("attention_masked: query {i} has no visible key (every key it may see is masked)"),
+            ));
+        }
+    }
+    Ok(obj("Var", ag::attention_masked(&q, &k, &v, scale, causal, mask)))
+}
+
+/// `nn.dropout(x, p, rng, training = true)` — a máscara sai do `random.Rng` de quem chama: o mesmo
+/// `seed` dá a mesma máscara, e não há RNG global (invariante 2).
+fn nn_dropout(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["training"], "nn.dropout")?;
+    let x = arg_var(pos, 0, "dropout")?;
+    let p = as_float(pos, 1, "dropout p")?;
+    if !(0.0..1.0).contains(&p) {
+        return Err(crate::codes::err(Code::E0562, format!("dropout: p must be in [0, 1), got {p}")));
+    }
+    let rng = match pos.get(2) {
+        Some(Value::Object { data, .. }) => data
+            .downcast_ref::<std::cell::RefCell<ayize_stdlib::random::Rng>>()
+            .ok_or_else(|| crate::codes::err(Code::E0531, "dropout expects a random.Rng as its third argument"))?,
+        _ => return Err(crate::codes::err(Code::E0531, "dropout expects a random.Rng as its third argument")),
+    };
+    let training = kw_bool(&kw, "training", pos, 3, true, "dropout")?;
+    let mut r = rng.borrow_mut();
+    Ok(obj("Var", ag::dropout(x, p, training, &mut r)))
+}
+
+/// `nn.cat(partes, axis)` — nesta fase só `axis: 1` (colunas); o AEP-0047 generaliza.
+fn nn_cat(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["axis"], "nn.cat")?;
+    let parts: Vec<Var> = match pos.first() {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for x in xs.borrow().iter() {
+                match x {
+                    Value::Object { data, .. } => match data.downcast_ref::<Var>() {
+                        Some(v) => out.push(v.clone()),
+                        None => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
+                    },
+                    _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
+                }
+            }
+            out
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
+    };
+    let axis = kw_index(&kw, "axis", pos, 1, None, "nn.cat")?;
+    if axis != 1 {
+        return Err(crate::codes::err(
+            Code::E0562,
+            format!("cat: only axis: 1 (columns) is supported for now, got axis: {axis} (AEP-0047 adds the others)"),
+        ));
+    }
+    if parts.is_empty() {
+        return Err(crate::codes::err(Code::E0562, "cat: the list of parts must not be empty"));
+    }
+    let (rows, _) = var_2d(&parts[0], "cat: part 0")?;
+    for (i, p) in parts.iter().enumerate() {
+        let (r, _) = var_2d(p, &format!("cat: part {i}"))?;
+        if r != rows {
+            return Err(crate::codes::err(
+                Code::E0562,
+                format!("cat on axis 1: every part needs {rows} rows, but part {i} has shape {:?}", p.shape()),
+            ));
+        }
+    }
+    Ok(obj("Var", ag::concat_cols(&parts)))
+}
+
+/// `nn.slice(x, start, end, axis = 1)` — colunas (ou, com `axis: 0`, linhas) `start..end`.
+fn nn_slice(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["axis"], "nn.slice")?;
+    let x = arg_var(pos, 0, "slice")?;
+    let (rows, cols) = var_2d(x, "slice: x")?;
+    let start = kw_index(&kw, "start", pos, 1, None, "nn.slice")?;
+    let end = kw_index(&kw, "end", pos, 2, None, "nn.slice")?;
+    let axis = kw_index(&kw, "axis", pos, 3, Some(1), "nn.slice")?;
+    let dim = match axis {
+        0 => rows,
+        1 => cols,
+        _ => return Err(crate::codes::err(Code::E0562, format!("slice: axis must be 0 or 1, got {axis}"))),
+    };
+    if start < 0 || end > dim as i64 || start >= end {
+        return Err(crate::codes::err(
+            Code::E0562,
+            format!("slice: {start}..{end} is not a non-empty range inside 0..{dim} (axis {axis} of shape {:?})", x.shape()),
+        ));
+    }
+    let (a, len) = (start as usize, (end - start) as usize);
+    Ok(obj("Var", if axis == 0 { ag::slice_rows(x, a, len) } else { ag::slice_cols(x, a, len) }))
+}
+
+/// `nn.scale(x, s)` → `x · s`.
+fn nn_scale(args: &[Value]) -> Result<Value, String> {
+    let x = arg_var(args, 0, "scale")?;
+    let s = as_float(args, 1, "scale")?;
+    Ok(obj("Var", ag::scale(x, s)))
+}
+
 /// Devolve como `Err` (E0589) uma falha de GPU IRRECUPERÁVEL que o autograd registou (os dados só
 /// existiam num device envenenado → o valor seria NaN). Sem isto, o programa via NaN — e o guarda de
 /// loss não-finita reportava um E0549 ("training diverged") enganador.
@@ -9135,6 +9544,20 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
         "value" => { let t = v.value(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
         "grad"  => { let t = v.grad(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
         "zero_grad" => { v.zero_grad(); Ok(Value::Nil) }
+        // AEP-0045 F1: substituir o valor (mesma forma) e contar os elementos
+        "set_value" => {
+            let t = arg_tensor(_args, 0, "set_value")?;
+            if t.shape != v.shape() {
+                return Err(crate::codes::err(
+                    Code::E0562,
+                    format!("set_value: the new value has shape {:?}, but the Var has shape {:?}", t.shape, v.shape()),
+                ));
+            }
+            v.set_value(t.clone());
+            v.zero_grad();
+            Ok(Value::Nil)
+        }
+        "numel" => Ok(Value::Int(v.shape().iter().product::<usize>() as i64)),
         // shape(), to_list() — delegam ao tensor de valores
         "shape" => {
             let t = v.value();
@@ -9148,7 +9571,7 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
             ))))
         }
         other => Err(crate::codes::err(Code::E0542,
-            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad)"))),
+            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel)"))),
     }
 }
 
@@ -9234,5 +9657,140 @@ mod http_client_tests {
         let v = crate::conc::run_program(src, None).unwrap();
         let s = crate::value::display(&v);
         assert!(s.starts_with("Err(") && s.contains("opts.allow_hosts"), "{s}");
+    }
+}
+
+/// Colunas com o mesmo nome num resultado SQL: `Err`, nunca um mapa com uma coluna a menos.
+/// O SQLite, que não precisa de servidor, está em `conformance/85-sql-colunas-repetidas.az`.
+#[cfg(all(test, feature = "sql"))]
+mod sql_duplicate_columns_tests {
+    use super::*;
+    use crate::value::display;
+    use ayize_stdlib::{postgres::QueryResult, sql_wire::Cell};
+
+    fn nomes(cols: &[&str]) -> Vec<String> {
+        cols.iter().map(|c| c.to_string()).collect()
+    }
+
+    #[test]
+    fn colunas_repetidas_sao_err_que_sugere_as() {
+        let linha = vec![vec![Cell::Int(1), Cell::Int(2)]];
+        let e = sql_result_maps(&nomes(&["id", "id"]), &linha).unwrap_err();
+        for parte in ["E0534", "`id`", "`AS`", "`rows`"] {
+            assert!(e.contains(parte), "falta {parte}; veio: {e}");
+        }
+        // depende da query e não dos dados: sem linhas também falha.
+        assert!(sql_result_maps(&nomes(&["id", "id"]), &[]).is_err());
+        // nomes que só diferem em maiúsculas são chaves diferentes: nada se perde.
+        assert_eq!(display(&sql_result_maps(&nomes(&["id", "ID"]), &linha).unwrap()), "[{id: 1, ID: 2}]");
+        // um INSERT não devolve colunas.
+        assert_eq!(display(&sql_result_maps(&[], &[]).unwrap()), "[]");
+    }
+
+    #[test]
+    fn pipeline_marca_so_o_statement_com_colunas_repetidas() {
+        let res = |cols: &[&str], linha: Vec<Cell>| QueryResult {
+            columns: nomes(cols),
+            rows: vec![linha],
+            affected: 1,
+            command_tag: "SELECT 1".into(),
+            result_sets: 1,
+        };
+        let v = pipeline_results_to_value(&[
+            res(&["id", "id"], vec![Cell::Int(1), Cell::Int(2)]),
+            res(&["x"], vec![Cell::Int(3)]),
+        ]);
+        let s = display(&v);
+        assert!(s.starts_with("[{ok: false, command_tag: ERROR: E0534"), "veio: {s}");
+        assert!(s.contains("the server did run this statement: SELECT 1), affected: 1, rows: []}"), "veio: {s}");
+        assert!(s.ends_with("{ok: true, command_tag: SELECT 1, affected: 1, rows: [{x: 3}]}]"), "veio: {s}");
+    }
+
+    #[test]
+    fn varios_resultados_num_so_sql_sao_err() {
+        let com = |result_sets| QueryResult { result_sets, ..Default::default() };
+        assert!(check_single_result(&com(0)).is_ok()); // INSERT, ou query com parâmetros
+        assert!(check_single_result(&com(1)).is_ok());
+        let e = check_single_result(&com(2)).unwrap_err();
+        assert!(e.starts_with("E0534: 2 statements") && e.contains("`pipeline`"), "veio: {e}");
+    }
+
+    /// Corre `corpo` com `db` ligado e devolve o que `main` devolve.
+    fn corre(ligar: &str, corpo: &str) -> String {
+        let src = format!("import sql\nfn main() {{\n    let db = {ligar}?\n    return {corpo}\n}}\n");
+        display(&crate::conc::run_program(&src, None).unwrap_or_else(|e| panic!("{corpo}: {e}")))
+    }
+
+    fn env(nome: &str, omissao: &str) -> String {
+        std::env::var(nome).unwrap_or_else(|_| omissao.into())
+    }
+
+    /// Só corre com `AYIZE_MY_HOST` definida, como os testes de integração da stdlib.
+    #[test]
+    fn integration_mysql_colunas_repetidas() {
+        let Ok(host) = std::env::var("AYIZE_MY_HOST") else {
+            return;
+        };
+        let ligar = format!(
+            "sql.mysql({{\"host\": \"{host}\", \"port\": \"{}\", \"user\": \"{}\", \"password\": \"{}\", \"database\": \"{}\"}})",
+            env("AYIZE_MY_PORT", "3306"),
+            env("AYIZE_MY_USER", "root"),
+            env("AYIZE_MY_PASSWORD", ""),
+            env("AYIZE_MY_DB", ""),
+        );
+        for q in [
+            r#"db.query("SELECT 1 AS id, 2 AS id")"#,
+            r#"db.query("SELECT ? AS id, 2 AS id", [1])"#,
+            r#"db.query_cursor("SELECT 1 AS id, 2 AS id", [], 1)"#,
+        ] {
+            let s = corre(&ligar, q);
+            assert!(s.starts_with("Err(E0534") && s.contains("`AS`"), "{q}: {s}");
+        }
+        assert_eq!(corre(&ligar, r#"db.rows("SELECT 1 AS id, 2 AS id")"#), "Ok([[1, 2]])");
+        // depois do `Err` a ligação continua utilizável.
+        assert_eq!(
+            corre(&ligar, r#"[db.query("SELECT 1 AS id, 2 AS id").is_err(), db.query("SELECT 1 AS a, 2 AS b")?]"#),
+            "[true, [{a: 1, b: 2}]]"
+        );
+    }
+
+    /// Só corre com `AYIZE_PG_HOST` definida, como os testes de integração da stdlib.
+    #[test]
+    fn integration_postgres_colunas_repetidas() {
+        let Ok(host) = std::env::var("AYIZE_PG_HOST") else {
+            return;
+        };
+        let ligar = format!(
+            "sql.postgres({{\"host\": \"{host}\", \"port\": \"{}\", \"user\": \"{}\", \"password\": \"{}\", \"database\": \"{}\"}})",
+            env("AYIZE_PG_PORT", "5432"),
+            env("AYIZE_PG_USER", "postgres"),
+            env("AYIZE_PG_PASSWORD", ""),
+            env("AYIZE_PG_DB", &env("AYIZE_PG_USER", "postgres")),
+        );
+        for q in [
+            r#"db.query("SELECT 1 AS id, 2 AS id")"#,
+            r#"db.query("SELECT 1 AS id, 2 AS id WHERE $1 = 'a'", ["a"])"#,
+            // sem `AS`, o Postgres chama `?column?` às duas.
+            r#"db.query("SELECT 1, 2")"#,
+        ] {
+            let s = corre(&ligar, q);
+            assert!(s.starts_with("Err(E0534") && s.contains("`AS`"), "{q}: {s}");
+        }
+        assert_eq!(corre(&ligar, r#"db.rows("SELECT 1 AS id, 2 AS id")"#), "Ok([[1, 2]])");
+        // vários SELECT num só SQL: antes, as linhas vinham todas com os nomes do último.
+        for q in [
+            r#"db.query("SELECT 1 AS a; SELECT 2 AS b")"#,
+            r#"db.rows("SELECT 1 AS a; SELECT 2 AS b")"#,
+            r#"db.query("SELECT 1 AS id, 2 AS id; SELECT 3 AS x")"#,
+            r#"db.query("SELECT 1 AS a WHERE false; SELECT 2 AS b")"#,
+        ] {
+            let s = corre(&ligar, q);
+            assert!(s.starts_with("Err(E0534: 2 statements") && s.contains("`pipeline`"), "{q}: {s}");
+        }
+        assert_eq!(corre(&ligar, r#"db.query("SET search_path = public; SELECT 2 AS b")"#), "Ok([{b: 2}])");
+        assert_eq!(corre(&ligar, r#"db.exec("SELECT 1; SELECT 2; CREATE TEMP TABLE z (a int); INSERT INTO z VALUES (1), (2)")"#), "Ok(2)");
+        let s = corre(&ligar, r#"db.pipeline(["SELECT 1 AS id, 2 AS id", "SELECT 3 AS x"])"#);
+        assert!(s.starts_with("Ok([{ok: false, command_tag: ERROR: E0534"), "veio: {s}");
+        assert!(s.ends_with("{ok: true, command_tag: SELECT 1, affected: 1, rows: [{x: 3}]}])"), "veio: {s}");
     }
 }

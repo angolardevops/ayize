@@ -1523,6 +1523,24 @@ pub fn slice_cols(x: &Var, start: usize, len: usize) -> Var {
     )
 }
 
+/// Fatia as linhas `[start, start+len)` de `[r, c]` → `[len, c]` (`nn.slice(x, a, b, axis: 0)`,
+/// AEP-0045). Backward: o gradiente volta só a essas linhas.
+pub fn slice_rows(x: &Var, start: usize, len: usize) -> Var {
+    let xv = x.value();
+    let (r, c) = (xv.shape[0], xv.shape[1]);
+    let data = xv.data[start * c..(start + len) * c].to_vec();
+    let xc = x.clone();
+    Var::from(
+        Tensor { shape: vec![len, c], data },
+        vec![x.clone()],
+        Box::new(move |g| {
+            let mut grad = vec![0.0f64; r * c];
+            grad[start * c..(start + len) * c].copy_from_slice(&g.data);
+            accumulate(&xc, Tensor { shape: vec![r, c], data: grad });
+        }),
+    )
+}
+
 /// Concatena `[r, c_k]` por colunas → `[r, Σ c_k]`. Junta as cabeças da atenção.
 /// Backward: reparte as colunas do gradiente por cada parte.
 pub fn concat_cols(parts: &[Var]) -> Var {
@@ -2670,6 +2688,23 @@ mod tests {
         let z = matmul(&Var::new(x.clone()), &w);
         backward(&sum(&gelu(&concat_cols(&[slice_cols(&z, 0, 1), slice_cols(&z, 1, 2)]))));
         assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn gradcheck_slice_rows() {
+        // loss = sum(gelu(slice_rows(z, 1, 2))) — z = X@W [3,2]; a linha 0 não recebe gradiente
+        let x = Tensor::matrix(3, 2, vec![0.5, -1.0, 1.0, 0.3, -0.4, 0.8]).unwrap();
+        let w0 = vec![0.2, -0.1, 0.4, 0.5]; // [2,2]
+        let loss_of = |wd: &[f64]| -> f64 {
+            let z = matmul(&Var::new(x.clone()), &Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap()));
+            sum(&gelu(&slice_rows(&z, 1, 2))).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+        let xv = Var::new(x.clone());
+        let z = matmul(&xv, &w);
+        backward(&sum(&gelu(&slice_rows(&z, 1, 2))));
+        assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
+        assert_eq!(&xv.grad().data[0..2], &[0.0, 0.0], "a linha fora da fatia não tem gradiente");
     }
 
     #[test]
