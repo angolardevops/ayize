@@ -4905,10 +4905,14 @@ fn main() {
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio; as duas formas têm de ser iguais</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>entropia cruzada</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga (erra/raise se a loss não for finita)</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga, e <strong>soma</strong> ao gradiente de cada parâmetro até ao <code>zero_grad</code> seguinte (ver <a href="#nn-modelos">abaixo</a>); uma loss não finita é <code>E0549</code></td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — posição rotativa (preserva a norma)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU com <code>nn.mul</code>)</td></tr>
+  <tr><td><code>nn.params</code></td><td><code>(model) -&gt; list[Var]</code></td><td>os <code>Var</code> de um modelo escrito como <code>struct</code>, pela ordem da declaração (ver <a href="#nn-modelos">abaixo</a>)</td></tr>
+  <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>o mesmo, com o caminho de cada um (<code>blocos.0.q</code>)</td></tr>
+  <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>uma cópia do valor de cada parâmetro, pelo nome</td></tr>
+  <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>põe os valores no modelo; um nome em falta, uma forma diferente ou (com <code>strict</code>) um nome a mais é <code>Err</code>, e nada muda</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>otimizadores</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, a linha <code>i</code> é <code>table[ids[i]]</code>; ids repetidos somam o gradiente</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normaliza cada linha; <code>gamma</code>/<code>beta</code> com forma <code>[d]</code> ou <code>[1, d]</code></td></tr>
@@ -4980,6 +4984,62 @@ fn main() {
     nn.backward(loss)
     print(loss.value().to_list())
 }</code></pre>
+<h3 id="nn-modelos">Um modelo é um <code>struct</code>: <code>nn.params</code></h3>
+<p>Não há classe base nem registo de camadas. Um modelo é um <code>struct</code> com campos
+<code>Var</code>, listas e mapas de <code>Var</code>, e outros <code>struct</code>s. <code>nn.params(m)</code>
+percorre-o em profundidade e devolve os <code>Var</code>:</p>
+<ul>
+<li>os campos vêm pela ordem em que estão declarados, por isso a ordem é a mesma em todas as execuções;</li>
+<li>uma lista dá os nomes <code>campo.0</code>, <code>campo.1</code>, e um mapa dá <code>campo.&lt;chave&gt;</code>, pela ordem de inserção;</li>
+<li>o mesmo <code>Var</code> alcançado por dois caminhos (pesos partilhados) aparece uma vez, com o primeiro nome, para o optimizador não lhe dar dois passos;</li>
+<li>um <code>Tensor</code> num campo não é parâmetro: é um valor fixo, como uma máscara ou a tabela do RoPE.</li>
+</ul>
+<pre data-doc="corre"><code>import linalg
+import nn
+
+struct Bloco { q: Var, o: Var }
+struct Mini { emb: Var, blocos: list&lt;Bloco&gt;, cabeca: Var }
+
+impl Mini {
+    fn forward(self, ids: list&lt;int&gt;) -&gt; Var {
+        let mut h = nn.embedding(self.emb, ids)
+        for b in self.blocos {
+            h = nn.add(h, nn.matmul(nn.relu(nn.matmul(h, b.q)), b.o))
+        }
+        return nn.matmul(h, self.cabeca)
+    }
+}
+
+fn main() {
+    let w = fn(r: int, c: int, s: int) =&gt; nn.param(linalg.randn(r, c, s) * 0.3)
+    let m = Mini {
+        emb: w(6, 4, 1),
+        blocos: [Bloco { q: w(4, 4, 2), o: w(4, 4, 3) }, Bloco { q: w(4, 4, 4), o: w(4, 4, 5) }],
+        cabeca: w(4, 6, 6),
+    }
+    print(nn.named_params(m).map(fn(t) =&gt; t[0]))
+    let opt = nn.adam(nn.params(m), 0.05)
+    for _ in 0..30 {
+        opt.zero_grad()
+        nn.backward(nn.cross_entropy(m.forward([0, 1, 2, 3, 4]), [1, 2, 3, 4, 5]))
+        opt.step()
+    }
+    let estado = nn.state(m)
+    print(estado.keys().len())
+    print(nn.load_params(m, estado))
+}</code></pre>
+<pre class="out"><code class="text">[emb, blocos.0.q, blocos.0.o, blocos.1.q, blocos.1.o, cabeca]
+6
+Ok(nil)</code></pre>
+<p><code>nn.load_params(m, tensores)</code> confere tudo antes de escrever. Se faltar um nome, se uma forma
+não bater certo ou, com <code>strict: true</code> (por omissão), se sobrar um nome, devolve um
+<code>Err</code> que lista os problemas, e o modelo fica como estava. Com <code>strict: false</code>, os
+nomes a mais são ignorados.</p>
+<p><strong>O gradiente acumula.</strong> <code>nn.backward</code> soma ao gradiente de cada parâmetro, e só
+o <code>zero_grad</code> o limpa. Por isso, <code>k</code> backwards de <code>loss_i / k</code> dão o mesmo
+gradiente que um backward da média do lote. Para treinar com um lote maior do que cabe na memória,
+faz o <code>backward</code> de cada parte e um único <code>opt.step()</code> no fim. Quem se esquece do
+<code>zero_grad</code> soma os gradientes do passo anterior.</p>
 <p class="note"><strong>Divergência é <em>loud</em> por omissão.</strong> Se a loss for não-finita
 (NaN/Inf), <code>nn.backward</code> levanta <code>E0549</code> em vez de corromper silenciosamente
 os gradientes do modelo — um erro codificado e propagado, não um pânico nem um silêncio. Para

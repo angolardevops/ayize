@@ -225,6 +225,11 @@ fn dpo_loss(policy_chosen: Var, policy_rejected: Var, ref_chosen: float, ref_rej
 fn backward(loss: Var)
 fn sgd(params: list<Var>, lr: float) -> Sgd
 fn adam(params: list<Var>, lr: float) -> Adam
+// AEP-0046 §2: os Var de um modelo escrito como struct, pela ordem da declaração dos campos.
+fn params(model: dyn) -> list<Var>
+fn named_params(model: dyn) -> list<(string, Var)>
+fn state(model: dyn) -> map<string, Tensor>
+named fn load_params(model: dyn, tensors: map<string, Tensor>, *, strict?: bool) -> Result<(), string>
 
 type Var
 fn value() -> Tensor

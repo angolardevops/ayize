@@ -1,0 +1,22 @@
+emb [6, 4]
+blocos.0.q [4, 4]
+blocos.0.o [4, 4]
+blocos.1.q [4, 4]
+blocos.1.o [4, 4]
+cabeca [4, 6]
+6
+[a, camadas.1, extra.bias2]
+true
+[emb, blocos.0.q, blocos.0.o, blocos.1.q, blocos.1.o, cabeca]
+false
+Ok(nil)
+true
+true
+Err(nn.load_params: nothing was changed: `blocos.1.o` is missing)
+Err(nn.load_params: nothing was changed: `cabeca` has shape [6, 4], but the model has [4, 6])
+true
+Err(nn.load_params: nothing was changed: `optim.passo` is not a parameter of the model (pass strict: false to ignore it))
+Ok(nil)
+true
+true
+true
