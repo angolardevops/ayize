@@ -22,8 +22,8 @@ Commands:
   add          Adiciona uma dependência ao projecto
   remove       Tira uma dependência do `Ayize.toml` e volta a resolver
   run          Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayize.toml
-  check        Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr
-  fmt          Formata um ficheiro .az (canónico). Com --check, só verifica
+  check        Analisa os `.az` (nomes, tipos, retornos e `import`) sem os correr. Sem argumento, todos os de `src/` e `tests/` do projecto
+  fmt          Reescreve os `.az` na forma canónica. Sem argumento, todos os de `src/` e `tests/` do projecto. Um ficheiro com erros de sintaxe fica como estava
   test         Corre as funções `fn test_*()` de um ficheiro .az
   serve        Serve a documentação oficial num browser (`ayize serve doc`)
   completions  Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`)
@@ -35,10 +35,11 @@ Commands:
   clean        Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`
   vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
+  toolchain    Instala, lista e remove os runtimes que o `ayize build --target` usa
   doctor       Verifica a instalação (backend nativo, staticlibs do runtime, linker C, git, dylibs) e diz o comando para resolver o que falta
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
-  lint         Linter estático: avisos de imports/variáveis não usados, código morto, shadowing
+  lint         Linter estático: avisos de imports/variáveis não usados, código morto, shadowing. Sem argumento, em todos os `.az` de `src/` e `tests/` do projecto
   doc          Gera a referência da API (stdlib + pacote actual) em markdown e HTML
   help         Print this message or the help of the given subcommand(s)
 
@@ -62,10 +63,10 @@ ayize: unknown edition `2099` (supported: 2026)
 Hoje só existe a edição `2026`; a flag e o campo preparam as quebras futuras, que só
 entram numa edição nova, com um aviso numa release anterior.
 
-**Descoberta do *entrypoint*.** Os comandos que aceitam um `[FICHEIRO]` opcional
-(`run`, `check`, `fmt`, `test`, `bench`, `lint`) descobrem o ficheiro a partir do
-`Ayize.toml` quando corres dentro de um projecto sem passar argumento — usam a
-chave `entry` (default `src/main.az`), tal como o `cargo` usa o `Cargo.toml`. Os
+**Que ficheiros.** Sem argumento, `run` e `bench` usam o ficheiro de entrada do
+`Ayize.toml` (chave `entry`, default `src/main.az`), na raiz do projecto. `check`,
+`lint`, `fmt` e `test` vêem todos os `.az` de `src/` e `tests/`, de qualquer pasta do
+projecto, e aceitam também um ficheiro ou uma pasta. Os
 comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 `run` sem ficheiro) sobem a árvore à procura do `Ayize.toml`.
 
@@ -78,7 +79,7 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 - **Projecto:** [`new`](#new) · [`clean`](#clean)
 - **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
 - **Dependências:** [`add`](#add) · [`remove`](#remove) · [`update`](#update) · [`tree`](#tree)
-- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`doctor`](#doctor)
+- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish) · [`toolchain`](#toolchain) · [`doctor`](#doctor)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
 
 ---
@@ -236,11 +237,16 @@ trace: 1204 events → traco.json
 
 ### `check`
 
-Análise estática (resolução de nomes, retornos) **sem correr**. Imprime
-diagnósticos; sai com código ≠ 0 se houver erros. Ideal para CI.
+Análise estática (nomes, tipos, retornos e `import`) **sem correr**. Sem argumento, vê todos os `.az` de `src/`
+e `tests/` do projecto, pela ordem do caminho, também os que nenhum programa importa. Um ficheiro com erros
+não pára os outros. Sai com 1 se algum tiver erros; os avisos não contam.
 
 ```
-Usage: ayize check [FICHEIRO]
+Usage: ayize check [OPTIONS] [FICHEIRO|PASTA]
+
+Options:
+      --offline  Não usa a rede para as dependências
+      --locked   Falha em vez de alterar o `Ayize.lock`
 ```
 
 ```console
@@ -248,26 +254,44 @@ $ ayize check src/main.az
 ✓ src/main.az: no problems
 ```
 
-Com um erro, lista o código e a mensagem (e sai com `1`):
+Num projecto:
 
 ```console
-$ ayize check bad.az
-[E0425] error: name `undefined_name` is not in scope
+$ ayize check
+  File "src/cart.az", line 1
+    import stok
+    ^^^^^^^^^^^
+[E0426] error: module `stok`: not found (looked for `stok.az` next to the file and `ayize_modules/stok/src/stok.az`; did you run `ayize add stok`?)
+
+src/cart.az: 1 error(s) — static analysis failed.
+
+3 files: 1 error(s), 0 warning(s)
 $ echo $?
 1
 ```
 
+- Cada `import` é procurado pelas regras do `run`: a stdlib, a pasta do ficheiro, `src/` (para os de `tests/`)
+  e as dependências. Um módulo que não existe é `E0426`. Um nome que o módulo não tem só dá erro a correr.
+- As dependências do projecto onde se está são resolvidas primeiro, como no `run`: pode escrever o `Ayize.lock` e
+  usar a rede. O [`--offline` e o `--locked`](#--offline-e---locked) impedem-no.
+- Ficam de fora `vendor/`, `ayize_modules/`, `build/`, as pastas escondidas e as ligações simbólicas.
+- Uma pasta sem nenhum `.az` é um erro, e não «sem problemas».
+- `ayize run` e `ayize build` continuam a analisar só o que o programa alcança.
+
 ### `fmt`
 
 Formatador **canónico** (sem opções de estilo): reparseia para a AST e
-reimprime-a. Por defeito escreve o ficheiro; com `--check` não altera nada e
-falha se algo não estiver formatado (para CI).
+reimprime-a. **Reescreve os ficheiros**: sem argumento, todos os `.az` de `src/` e `tests/` do projecto. Com
+`--check` não altera nada e falha se algo não estiver formatado (para CI).
+
+Um ficheiro com erros de sintaxe fica como estava, conta como erro e não pára os outros. Com vários ficheiros,
+só são nomeados os que mudaram.
 
 ```
-Usage: ayize fmt [OPTIONS] [FICHEIRO]
+Usage: ayize fmt [OPTIONS] [FICHEIRO|PASTA]
 
 Options:
-      --check
+      --check  Não escreve: falha se algum ficheiro não estiver formatado
   -h, --help
 ```
 
@@ -298,19 +322,14 @@ $ echo $?
 0
 ```
 
-> **Aviso (v0.1.112):** o `fmt` instalado pode reescrever literais (ex.: `2.0`→`2`)
-> e, em ficheiros com linhas `import`, omiti-las na saída. Evita `fmt` em ficheiros
-> que dependem de `import` até esta limitação ser corrigida; nos ficheiros sem
-> `import` (como o exemplo acima) o comportamento é o esperado.
-
 ### `lint`
 
-Análise estática **mais** avisos extra: variáveis não usadas (`W0001`), código
-morto (`W0002`) e `import` não usados (`W0003`). Erros saem com código ≠ 0;
-avisos não.
+A mesma análise do `check`, sobre os mesmos ficheiros e com as mesmas flags, com um diagnóstico por linha no
+*stdout*: `ficheiro:linha: [código] error|warning: mensagem`. Os que não têm posição saem sem a linha.
+Sai com 1 se houver erros; os avisos não contam.
 
 ```
-Usage: ayize lint [FICHEIRO]
+Usage: ayize lint [OPTIONS] [FICHEIRO|PASTA]
 ```
 
 ```console
@@ -318,14 +337,14 @@ $ ayize lint src/main.az
 ✓ src/main.az: no lint findings
 ```
 
-Com avisos:
+Com um erro e um aviso:
 
 ```console
 $ ayize lint dirty.az
-[W0001] warning: variable `unused` is never used (prefix with `_` if intentional)
-[W0003] warning: imported module `math` is never used
+dirty.az:4: [W0009] warning: variable `total` is declared `mut` but never reassigned (use `let`)
+dirty.az:1: [E0432] error: imported module `math` is never used
 
-dirty.az: 0 error(s), 2 warning(s)
+dirty.az: 1 error(s), 1 warning(s)
 ```
 
 ### `test`
@@ -526,6 +545,36 @@ de `parallel.*` e o `spawn go` nunca param. Corre sempre no interpretador.
 > Modelo de ecossistema completo (manifesto, lockfile, cache git, publicação) em
 > [`PACKAGES.md`](PACKAGES.md). Aqui ficam só a sintaxe e a saída dos comandos.
 
+### `--offline` e `--locked`
+
+São aceites por `run`, `test`, `check`, `lint`, `build`, `install`, `vendor`, `tree` e `bench`, e podem usar-se
+juntas. Numa CI, usa `--locked`: o que se testa é o que está no repositório.
+
+| Flag | Garante | Falha quando |
+|---|---|---|
+| `--offline` | o gestor de pacotes não usa a rede | falta um commit em `vendor/` e na cache |
+| `--locked` | o `Ayize.lock` não muda | não existe, ou não corresponde ao `Ayize.toml` |
+
+```console
+$ ayize run --offline
+ayize: dependency resolution failed: `greet` v1.2.0 is not in the cache, and --offline does not use the network
+  hint: run `ayize vendor` once with network access, and commit vendor/
+
+$ ayize run --locked
+ayize: dependency resolution failed: Ayize.lock is out of date, and --locked does not change it:
+  greet  v1.2.0 → v1.5.0
+  hint: run `ayize run` without --locked, and commit Ayize.lock
+```
+
+- Sem dependências, um projecto sem lock passa no `--locked`: não há nada para fixar.
+- O `--locked` sozinho pode usar a rede, para descarregar os commits que o lock fixa.
+- O `run` e o `bench` com um ficheiro explícito e o `build --native` só resolvem as
+  dependências quando recebem uma destas flags. Verificam então as do projecto onde se está.
+- `ayize add --offline` aceita `--path`, ou uma versão que já esteja na cache; sem `--tag` nem `--rev` é erro.
+  `ayize update --offline` é sempre erro: procurar versões novas é o seu trabalho.
+- `add`, `remove` e `update` não aceitam `--locked`: existem para mudar o lock.
+- Nenhuma das duas impede o **programa** de usar a rede.
+
 ### `add`
 
 Adiciona uma dependência ao `Ayize.toml` e resolve o grafo, escrevendo o
@@ -544,6 +593,7 @@ Options:
       --git <GIT>    URL git da dependência
       --tag <TAG>    Tag git (semver), ex.: `v1.2.0`
       --rev <REV>    Commit git exacto (full ou short SHA)
+      --offline      Não usa a rede: a versão pedida tem de já estar na cache
   -h, --help         Print help
 ```
 
@@ -597,7 +647,7 @@ o lock presente, a resolução passa a usar as cópias sem chamar o `git`. As
 dependências `path` não são copiadas. Ver [`PACKAGES.md` §3.1](PACKAGES.md).
 
 ```
-Usage: ayize vendor
+Usage: ayize vendor [--offline] [--locked]
 ```
 
 ```console
@@ -618,7 +668,7 @@ Imprime o grafo de dependências resolvidas (indentado), com o SHA fixado de cad
 dependência git, estilo `cargo tree`.
 
 ```
-Usage: ayize tree
+Usage: ayize tree [--offline] [--locked]
 ```
 
 ```console
@@ -630,6 +680,33 @@ app
 ---
 
 ## Distribuir
+
+### `toolchain`
+
+Gere os runtimes que o [`build --target`](#build-target) usa, um por alvo.
+
+```
+Usage: ayize toolchain add <ALVO>
+       ayize toolchain add --file <PACOTE>
+       ayize toolchain list
+       ayize toolchain remove <ALVO>
+```
+
+> **Ainda não há runtimes publicados.** A v0.54.0 não os traz, e falta a chave que os assina. Até à primeira
+> release que os inclua, o `toolchain add` dá erro.
+
+`add <alvo>` descarrega da release desta versão do `ayize`. `add --file` instala um pacote `.aytc` já
+descarregado, sem rede. Fica em `~/.ayize/lib/<triple>/runtime.aytc`.
+
+```console
+$ ayize toolchain list
+linux-x64    x86_64-unknown-linux-musl    not installed
+linux-arm64  aarch64-unknown-linux-musl   installed, ayize 0.54.0
+```
+
+Cada pacote é assinado (Ed25519) e verificado ao instalar **e em cada `build`**. É recusado se foi alterado, se
+não foi assinado pela chave das releases, ou se é de outra versão do `ayize`. Não há opção para saltar a
+verificação. Um `ayize` compilado da fonte só aceita os runtimes da release com a mesma versão.
 
 ### `doctor`
 
@@ -672,7 +749,7 @@ ficheiros internos. O binário corre sem o código-fonte e sem a `ayize` instala
 `import` resolvem-se como no `ayize run`.
 
 ```
-Usage: ayize build
+Usage: ayize build [--target <ALVO> | --all-targets]
 ```
 
 ```console
@@ -693,6 +770,34 @@ hello, world, from greet!
 HELLO, AYIZE!
 ```
 
+O programa lê-se da memória: o executável não escreve em disco, e corre num contentor só de leitura. Só
+importa os módulos que traz.
+
+#### `build --target`
+
+Gera o executável para outra plataforma, com o runtime dela instalado pelo [`toolchain`](#toolchain):
+
+```console
+$ ayize toolchain add linux-arm64
+$ ayize build --target linux-arm64
+built app for linux-arm64 → /tmp/ayize-pkg-demo/app/build/linux-arm64/app
+```
+
+- Alvos: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, ou o triple. O estado de cada um
+  está no [README](../README.md#construir-para-outras-plataformas).
+- O resultado fica em `build/<alvo>/<nome>`, com `.exe` em Windows.
+- `--all-targets` gera um por cada alvo instalado. Se um falhar, os outros geram-se na mesma, e o comando sai
+  com erro e diz quais falharam.
+- O mesmo projecto dá os mesmos bytes, seja qual for a máquina que o constrói.
+- **Linux:** o executável é estático (musl) e corre em qualquer distribuição. Por isso não carrega bibliotecas
+  nativas: um projecto com `[ffi]` é recusado. HTTPS precisa dos certificados do sistema, que uma imagem
+  `scratch` não tem: copia-os, ou indica o ficheiro em `SSL_CERT_FILE`.
+- **macOS:** a assinatura é ad-hoc. Chega para correr, mas um programa descarregado pelo browser é bloqueado
+  até o assinares com o teu Developer ID (`codesign -f -s …`) e o notarizares.
+- **Windows:** o executável não vem assinado. O `signtool` pode assiná-lo depois. `[ffi]` também é recusado, e
+  `os.signal` tem `INT` (Ctrl-C) e `TERM` (fecho da janela da consola).
+- Com `--native` ainda não se junta: esse compila só para a própria máquina.
+
 #### `build --native` (AOT)
 
 Com `--native`, compila um `.az` para um **binário nativo** (AOT, AEP-0019 Fase 3) via
@@ -700,7 +805,7 @@ ficheiro-objecto LLVM + o linker do sistema (`cc`/`clang`/`gcc`) — um executá
 que corre sem qualquer toolchain Ayize.
 
 ```
-Usage: ayize build --native [FICHEIRO] [-o OUT]
+Usage: ayize build --native [FICHEIRO] [-o OUT] [--cpu base|native]
 ```
 
 ```console
@@ -731,14 +836,22 @@ A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT 
 
 **Limitação (subset compilável):** compila uma parte da linguagem: números, strings, `bytes`, listas, mapas,
 conjuntos, structs, closures, `Result`/`?` e grande parte da stdlib, incluindo o `ffi`. Ficam de fora, por
-exemplo, tarefas e canais, `assert` e `print` com vários argumentos. O `main` pode devolver um número, um
+exemplo, tarefas e canais, `assert`, `print` com vários argumentos, os números de tamanho fixo (`u8`,
+`i32`, `f32`, …) e os operadores de bits. O `main` pode devolver um número, um
 `bool`, um `Result` (um `Err` sai com `E0524` e código 1) ou nada. Um programa fora do subset dá um **erro
 claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback silencioso):
 
+A mensagem diz que função sai do subset e em que linha:
+
 ```console
 $ ayize build --native uses_channels.az
-ayize build --native: native build: this program uses features outside the compiled subset …
+ayize build --native: native build: this function is outside the compiled subset:
+  `main`, line 2: let c = chan(1)
+The native backend does not compile this yet (docs/CLI.md, `build --native`, lists what it does); `ayize run` runs the program as it is.
 ```
+
+Uma função com nome usada como valor (`http.serve(addr, handler)`, `xs.map(dobro)`) compila: é
+tratada como a closure que lhe passa os argumentos.
 
 **Erros no binário nativo.** Uma verificação de runtime que falha (overflow, divisão por zero,
 índice fora de limites, erro de tipo dinâmico) pára o programa nesse ponto com o código
@@ -754,10 +867,18 @@ ayize build --native: native build: this program uses features outside the compi
 
 Nos dois casos não há traceback no binário. Corre o mesmo ficheiro com `ayize run` para o ver.
 
+**Para que CPU.** Por omissão (`--cpu=base`), o binário só usa instruções que todas as máquinas da mesma
+arquitectura têm: `x86-64` e ARMv8-A em Linux, M1 em macOS arm64. Com `--cpu=native` usa as desta máquina:
+código numérico pode ficar mais rápido, mas o binário pode não arrancar numa CPU mais antiga.
+
+```console
+$ ayize build --native fib.az --cpu=native
+```
+
 **Builds reprodutíveis.** O mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta de
 trabalho, o nome em `-o`, a pasta temporária ou a pasta onde o `ayize` está instalado. A garantia
 vale para o mesmo `ayize` (com as suas staticlibs), o mesmo linker C e, em macOS, o mesmo SDK: o
-linker faz parte do resultado.
+linker faz parte do resultado. Com `--cpu=native`, a CPU também.
 
 ```console
 $ ayize build --native fib.az -o a

@@ -22,7 +22,7 @@
 
 use crate::conc::ExecCtx;
 use crate::eval::StrIndex;
-use crate::typing::{LetEntry, TypeInfo};
+use crate::typing::{EnumInfo, LetEntry, TypeInfo};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, DefaultHasher};
@@ -72,6 +72,8 @@ pub(crate) struct TaskCtx {
     pub(crate) lets: RefCell<FixedMap<usize, LetEntry>>,
     /// `None` = procurado e não declarado (não volta a procurar-se: ver `lazy_types`).
     pub(crate) types: RefCell<FixedMap<String, Option<Rc<TypeInfo>>>>,
+    /// Os `enum` declarados, como `types` (AEP-0050: a leitura tipada de JSON).
+    pub(crate) enums: RefCell<FixedMap<String, Option<Rc<EnumInfo>>>>,
     /// Os programas carregados num env preguiçoso, cujos tipos só se registam quando
     /// alguém os pede (ver `typing::type_info`). O env é fraco: o registo não pode
     /// segurar o env de uma tarefa (ou da `main` de uma corrida) depois do `teardown`.
@@ -116,6 +118,7 @@ impl TaskCtx {
             str_index: RefCell::new(None),
             lets: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
+            enums: RefCell::new(fixed_map()),
             lazy_types: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
@@ -157,10 +160,12 @@ fn current() -> *const TaskCtx {
     }
 }
 
-/// Muda o estado corrente desta thread. Não inlinada, pela mesma razão de [`current`].
+/// Muda o estado corrente desta thread e devolve o que lá estava. Não inlinada, pela mesma razão de
+/// [`current`]: um `CURRENT.get()` na raiz da corrotina deixava lá guardada a base dos thread-locals da
+/// thread onde a tarefa começou, e largar a tarefa noutra, com a primeira já terminada, dava SIGSEGV.
 #[inline(never)]
-fn set_current(t: *const TaskCtx) {
-    CURRENT.set(t);
+fn set_current(t: *const TaskCtx) -> *const TaskCtx {
+    CURRENT.replace(t)
 }
 
 /// Acesso ao estado da tarefa corrente.
@@ -210,8 +215,7 @@ pub(crate) fn enter<R>(t: &TaskCtx, f: impl FnOnce() -> R) -> R {
             set_current(self.0);
         }
     }
-    let _leave = Leave(CURRENT.get());
-    set_current(t);
+    let _leave = Leave(set_current(t));
     f()
 }
 
@@ -226,9 +230,7 @@ pub(crate) fn enter_here<R>(f: impl FnOnce() -> R) -> R {
 /// Esta thread deixa de ter uma corrotina a correr: chama-se antes de ela se suspender. Devolve o estado
 /// dela, para [`resume`].
 pub(crate) fn leave() -> *const TaskCtx {
-    let t = CURRENT.get();
-    set_current(std::ptr::null());
-    t
+    set_current(std::ptr::null())
 }
 
 /// A corrotina de quem é `t` (o que [`leave`] lhe devolveu) voltou a correr, talvez noutra thread.

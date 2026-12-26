@@ -1,0 +1,191 @@
+# A prova de um alvo do `ayize build --target` (AEP-0034, Fase 1). Cada alvo tem o seu workflow
+# (target-<alvo>.yml), que chama este: os distintivos do GitHub são por workflow, e o README só anuncia um
+# alvo com o distintivo dele.
+#
+#   runtime  constrói o runtime no próprio sistema do alvo e assina-o
+#   build    em cada host, um `ayize` desse host gera a conformance inteira para o alvo
+#   run      no alvo: os hashes de todos os hosts são iguais, e os executáveis correm
+name: target
+
+on:
+  workflow_call:
+    inputs:
+      target: { type: string, required: true, description: nome curto }
+      triple: { type: string, required: true }
+      runner: { type: string, required: true, description: uma máquina do próprio alvo }
+      hosts: { type: string, required: true, description: "JSON: [{name, runner, triple}]" }
+      host_count: { type: number, required: true, description: quantos são os hosts }
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: ayize-lang
+
+jobs:
+  # Um PR que não toca no código salta o resto. Não se filtra com `paths:`, porque um check obrigatório que
+  # nunca arranca deixa o PR à espera para sempre.
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # num PR, HEAD é o merge, e HEAD^1 a base
+      - id: diff
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- ayize-lang .github/workflows .gitattributes; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  runtime:
+    name: runtime
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ inputs.runner }}
+    outputs:
+      pubkey: ${{ steps.key.outputs.pubkey }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install musl-gcc (ring compiles C)
+        if: endsWith(inputs.triple, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add ${{ inputs.triple }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+          key: runtime-${{ inputs.triple }}
+      - name: OpenSSL 3 (macOS ships LibreSSL)
+        if: runner.os == 'macOS'
+        run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      # A chave só vive neste job: assina aqui, e os outros recebem a pública. Não é a das releases.
+      - name: One-off signing key
+        id: key
+        run: |
+          PUBKEY=$(tools/release/new-signing-key.sh "$RUNNER_TEMP/key.pem")
+          echo "pubkey=$PUBKEY" >> "$GITHUB_OUTPUT"
+      - name: Build the runtime
+        env:
+          AYIZE_TOOLCHAIN_PUBKEY: ${{ steps.key.outputs.pubkey }}
+        run: tools/release/build-runtime.sh ${{ inputs.triple }} dist/runtime
+      - name: Pack and sign
+        run: |
+          PY=$(command -v python3 || command -v python)
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/ayize-cli/Cargo.toml | head -1)
+          "$PY" tools/release/pack-runtime.py "$VERSION" ${{ inputs.triple }} dist/runtime "$RUNNER_TEMP/key.pem" dist/package
+          # A mesma versão e o mesmo alvo, assinados por outra chave, para provar que se recusa.
+          tools/release/new-signing-key.sh "$RUNNER_TEMP/other.pem" > /dev/null
+          "$PY" tools/release/pack-runtime.py "$VERSION" ${{ inputs.triple }} dist/runtime "$RUNNER_TEMP/other.pem" dist/package/other-key
+          "$PY" tools/release/pack-runtime.py 0.0.1 ${{ inputs.triple }} dist/runtime "$RUNNER_TEMP/key.pem" dist/package/other-version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ inputs.target }}
+          path: ayize-lang/dist/package
+          retention-days: 3
+
+  build:
+    name: build on ${{ matrix.host.name }}
+    needs: runtime
+    runs-on: ${{ matrix.host.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        host: ${{ fromJSON(inputs.hosts) }}
+    env:
+      AYIZE_TOOLCHAIN_PUBKEY: ${{ needs.runtime.outputs.pubkey }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install musl-gcc (ring compiles C)
+        if: endsWith(matrix.host.triple, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add ${{ matrix.host.triple }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+          key: host-${{ matrix.host.triple }}
+      - name: Build ayize for this host
+        run: tools/release/build-runtime.sh ${{ matrix.host.triple }} dist/ayize
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-${{ inputs.target }}
+          path: ayize-lang/dist/package
+      - name: Bad packages are refused
+        run: tools/release/check-refusals.sh dist/ayize ${{ inputs.target }} dist/package
+      - name: Install the runtime
+        run: |
+          dist/ayize toolchain add --file dist/package/ayize-runtime-*.aytc
+          dist/ayize toolchain list
+          dist/ayize doctor || true
+      - name: Build the conformance suite for ${{ inputs.target }}
+        run: python3 tools/release/target-check.py build dist/ayize ${{ inputs.target }} dist/bundles ${{ matrix.host.name == 'linux-x64' && '--all' || '' }}
+      # Só um dos hosts manda os executáveis todos (1 GB). Dos outros vão alguns, e os hashes de todos.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundles-${{ inputs.target }}-${{ matrix.host.name }}
+          path: ayize-lang/dist/bundles
+          retention-days: 1
+
+  run:
+    name: run on ${{ inputs.target }}
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundles-${{ inputs.target }}-*
+          path: ayize-lang/dist
+      - name: Every host builds the same bytes
+        env:
+          # Quantos hosts o geraram: num alvo Tier 2 é um só, e a comparação não prova nada.
+          HOSTS: ${{ inputs.host_count }}
+        run: |
+          [ "$(ls dist/bundles-*/hashes.json | wc -l)" -eq "$HOSTS" ]
+          for f in dist/bundles-*/hashes.json; do cmp "$f" dist/bundles-${{ inputs.target }}-linux-x64/hashes.json; done
+      - name: The programs run, from every host
+        run: |
+          PY=$(command -v python3 || command -v python)
+          for d in dist/bundles-*; do
+            echo "== $d"
+            case "$d" in *-linux-x64) ALL=--all ;; *) ALL= ;; esac
+            "$PY" tools/release/target-check.py run ${{ inputs.target }} "$d" $ALL
+          done
+      - name: The signature is valid (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          for f in dist/bundles-*/c2026-*; do codesign -v --strict "$f"; done
+          echo "$(ls dist/bundles-*/c2026-* | wc -l) signatures verified"
+      - name: No dependencies, on Alpine, Ubuntu 20.04 and a read-only empty image (Linux)
+        if: runner.os == 'Linux'
+        run: tools/release/check-linux.sh ${{ inputs.target }} dist/bundles-${{ inputs.target }}-linux-x64
+
+  # O check a tornar obrigatório: um job saltado conta como sucesso, e os de cima saltam-se se um anterior falhar.
+  result:
+    name: result
+    needs: [changes, runtime, build, run]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - working-directory: .
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          RUN: ${{ needs.run.result }}
+        run: |
+          [ "$CHANGES" = success ] || exit 1
+          [ "$CODE" = false ] || [ "$RUN" = success ]

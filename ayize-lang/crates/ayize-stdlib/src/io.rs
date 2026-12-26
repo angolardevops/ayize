@@ -57,16 +57,10 @@ pub fn atomic_write(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
     atomic_replace(&real, data, mode)
 }
 
-/// Nome aleatório para o temporário (entropia do SO; sem ela, pid+tempo+contador).
-fn temp_suffix() -> String {
-    match crate::crypto::rand_bytes(12) {
-        Ok(rnd) => rnd.iter().map(|b| format!("{b:02x}")).collect(),
-        Err(_) => {
-            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            format!("{}-{t}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-        }
-    }
+/// Nome aleatório para o temporário. Sem o gerador do sistema é um erro: um nome feito do pid e do
+/// relógio adivinha-se, e quem partilha a pasta podia ocupá-lo antes.
+fn temp_suffix() -> std::io::Result<String> {
+    crate::crypto::token_hex(12)
 }
 
 /// Núcleo de `atomic_write` sobre um caminho JÁ resolvido (sem symlinks). `mode`: o
@@ -79,7 +73,7 @@ pub fn atomic_replace(real: &std::path::Path, data: &[u8], mode: Option<u32>) ->
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("'{}' is not a file path", real.display())))?
         .to_string_lossy()
         .into_owned();
-    let tmp = dir.join(format!(".{fname}.ayize-tmp-{}", temp_suffix()));
+    let tmp = dir.join(format!(".{fname}.ayize-tmp-{}", temp_suffix()?));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]

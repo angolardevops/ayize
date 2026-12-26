@@ -1725,7 +1725,7 @@ mod tests {
             "import fs\nimport helper\nfn w(c) {{ c <- helper.v() }}\n\
              fn main() {{ fs.remove_file(\"{}\")?\n let c = chan(2)\n spawn w(c)\n spawn w(c)\n \
              return [<- c, <- c] }}",
-            file.display()
+            file.display().to_string().replace('\\', "/") // numa string da Ayize, `\` é um escape
         );
         let v = super::run_program(&src, Some(&dir)).unwrap();
         assert_eq!(crate::value::display(&v), "[1, 1]");
@@ -2404,6 +2404,7 @@ mod tests {
 
     /// Esperar no `done()` de um contexto de sinais não é deadlock (o sinal ainda pode vir);
     /// e os nomes inválidos são um erro com os válidos.
+    #[cfg(unix)] // fora do Unix, `context.with_signal` devolve um erro (E0534)
     #[test]
     fn with_signal_e_nomes_invalidos() {
         let v = crate::try_run(

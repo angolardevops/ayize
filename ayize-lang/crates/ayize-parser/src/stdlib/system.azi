@@ -280,7 +280,8 @@ type MyConn
 fn query(sql: string, params?: list<dyn>) -> Result<list<map<string, dyn>>, string>
 fn rows(sql: string, params?: list<dyn>) -> Result<list<list<dyn>>, string>
 fn exec(sql: string, params?: list<dyn>) -> Result<int, string>
-fn insert(sql: string, params?: list<dyn>) -> Result<int, string>
+// `string` se o id não couber num `int` (`BIGINT UNSIGNED`).
+fn insert(sql: string, params?: list<dyn>) -> Result<int, string> | Result<string, string>
 fn load_data(table: string, rows: list<list<dyn>>, opts?: ?map<string, dyn>) -> Result<int, string>
 fn query_cursor(sql: string, params: list<dyn>, batch: int) -> Result<list<map<string, dyn>>, string>
 fn server_version() -> string
