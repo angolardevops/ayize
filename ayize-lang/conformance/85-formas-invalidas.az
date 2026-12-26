@@ -1,0 +1,61 @@
+// Uma forma, um tamanho ou um número inválido é um erro com a causa, que o programa pode tratar:
+// nunca E0500 («erro interno») nem uma conta feita com os dados que couberam.
+import gpt
+import kvcache
+import linalg
+import math
+import nn
+import quant
+import sample
+import task
+
+fn main() {
+    let x = nn.param(linalg.ones([2, 3]))
+    let v = nn.param(linalg.ones([3]))
+    let cubo = nn.param(linalg.ones([2, 3, 4]))
+
+    print("nn")
+    print(task.guard(fn() => nn.reshape(x, [5])))
+    print(task.guard(fn() => nn.permute(x, [0, 0])))
+    print(task.guard(fn() => nn.transpose(cubo)))
+    print(task.guard(fn() => nn.add_bias(x, nn.param(linalg.ones([2])))))
+    print(task.guard(fn() => nn.add_bias(x, nn.param(linalg.ones([7])))))   // usava só os 3 primeiros
+    print(task.guard(fn() => nn.rms_norm(x, nn.param(linalg.ones([2])))))
+    print(task.guard(fn() => nn.rope(v)))
+    print(task.guard(fn() => nn.softmax_rows(v)))
+    print(task.guard(fn() => nn.softmax_rows(cubo)))                        // devolvia só parte
+    print(task.guard(fn() => nn.mse(x, linalg.zeros([2]))))                 // cortava pelo mais curto
+
+    // um bias [1, d] continua a servir, e o gradiente tem a forma dele
+    let b = nn.param(linalg.ones([1, 3]))
+    nn.backward(nn.mse(nn.add_bias(x, b), linalg.zeros([2, 3])))
+    print(b.grad().shape())
+
+    print("quant, kvcache, linalg")
+    let m = linalg.ones([2, 2])
+    print(task.guard(fn() => quant.quantize(linalg.ones([3]))))
+    print(task.guard(fn() => quant.quantize_q4(linalg.ones([2, 2, 2]))))
+    print(task.guard(fn() => kvcache.KvAttention(m, linalg.ones([2, 1]), m)))
+    let kv = kvcache.KvAttention(m, m, m)
+    print(task.guard(fn() => kv.step([1.0])))
+    print(kv.cache_len())                                                   // o erro não entrou na cache
+    print(task.guard(fn() => linalg.randn(2, -1, 0)))
+    print(task.guard(fn() => linalg.zeros([4000000000, 4000000000])))
+
+    print("math")
+    let menor = -9223372036854775807 - 1
+    print(task.guard(fn() => math.abs(menor)))
+    print(task.guard(fn() => math.gcd(menor, 0)))
+    print(task.guard(fn() => math.lcm(menor, 3)))
+    print(math.gcd(menor, 6), math.gcd(-12, 18), math.lcm(-4, 6))
+
+    print("sample")
+    print(task.guard(fn() => sample.top_k([], 1, 1.0, 0)))
+    print(task.guard(fn() => sample.top_p([], 0.9, 1.0, 0)))
+    print(task.guard(fn() => sample.multinomial([], 0)))
+
+    print("gpt")
+    print(task.guard(fn() => gpt.new(8, 8, 4, 8, 3, 0)))
+    print(task.guard(fn() => gpt.classifier(8, 8, 4, 8, 3, 2, 0)))
+    print(gpt.load("/nao/existe", vocab_size: 8, seq_len: 4, embedding_dim: 7, hidden_dim: 8, heads: 2, layers: 1))
+}

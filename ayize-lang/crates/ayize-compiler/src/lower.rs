@@ -60,9 +60,11 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
         // `Result<int, string>` / `Caixa<int>`: como o nome sozinho (o `Result` é sempre
         // `Dynamic`; um struct genérico já tem os campos envenenados).
         Some(Type::Applied(n, _)) => resolve_ty(struct_idx, Some(&Type::Named(n.clone()))),
-        Some(Type::Named(n)) if n == "float" || n == "f64" || n == "f32" => Some(Ty::F64),
+        Some(Type::Named(n)) if n == "float" => Some(Ty::F64),
         Some(Type::Named(n)) if n == "int" => Some(Ty::I64),
         Some(Type::Named(n)) if n == "bool" => Some(Ty::Bool),
+        // Os números de tamanho fixo só correm no interpretador, até à F5 do AEP-0043.
+        Some(t @ Type::Named(_)) if ayize_parser::num::in_type(t) => Some(Ty::Unsupported),
         // Strings nativas: `string`/`str` → `Ty::Str` (refcontada no runtime).
         Some(Type::Named(n)) if n == "string" || n == "str" => Some(Ty::Str),
         // `Result` (com ou sem parâmetro de tipo) → o `AyValue` dinâmico de primeira classe
@@ -261,7 +263,7 @@ fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
     match e {
         Expr::Ident(n, _) => record_free(n, bound, out),
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Unary { expr, .. } => free_in_expr(expr, bound, out),
         Expr::Binary { left, right, .. } => {
             free_in_expr(left, bound, out);
@@ -491,7 +493,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
 
 fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
     match e {
-        Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
+        Expr::Ident(..) | Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
         | Expr::Nil => {}
         Expr::Unary { expr, .. } => assigned_names_in_expr(expr, out),
         Expr::Binary { left, right, .. } => {
@@ -963,6 +965,8 @@ struct Ctx<'a> {
     field_mutated: std::collections::HashSet<String>,
     /// O span (bytes) do statement a baixar: a chave da side-table de tipos.
     span: (usize, usize),
+    /// O span do primeiro statement (o mais interior) em que `poisoned` passou a `true`.
+    first_poison: Option<(usize, usize)>,
 }
 
 /// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
@@ -1156,6 +1160,7 @@ fn lower_function(
         assigned,
         field_mutated,
         span: (0, 0),
+        first_poison: None,
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1192,6 +1197,7 @@ fn lower_function(
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
         mf.ret = Ty::Unsupported;
+        mf.unsupported_at = Some(ctx.first_poison.unwrap_or((0, 0)));
     }
     mf
 }
@@ -1208,7 +1214,14 @@ fn lower_block(ctx: &mut Ctx, block: &Block) -> bool {
             break;
         }
         ctx.span = (sp.span.start, sp.span.end);
-        if lower_stmt(ctx, &sp.node) {
+        let was_poisoned = ctx.poisoned;
+        let ends = lower_stmt(ctx, &sp.node);
+        // o primeiro statement que envenena; os aninhados (corpo de `if`/`for`) registam-se
+        // antes do statement que os contém, por isso fica o mais interior.
+        if ctx.poisoned && !was_poisoned && ctx.first_poison.is_none() {
+            ctx.first_poison = Some((sp.span.start, sp.span.end));
+        }
+        if ends {
             terminated = true;
             break;
         }
@@ -2574,6 +2587,25 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             }
             // Uma variante NULÁRIA de enum (`Empty`) resolve directamente para o valor de enum
             // (como o interpretador, que define `Empty` no env como `Value::Enum{payload: []}`).
+            // Uma função de TOPO usada como valor (`http.serve(addr, h)`, `xs.map(dobro)`) é a
+            // lambda que lhe reencaminha os argumentos, `fn(a0, …) { return h(a0, …) }` — o
+            // caminho das closures já compila. Antes caía fora do subset, e um `http.serve` com
+            // um handler com nome não tinha build nativo (AEP-0044, B5).
+            None if ctx.prog.func_idx.contains_key(name.as_str()) => {
+                let idx = ctx.prog.func_idx[name.as_str()] as usize;
+                let arity = ctx.sigs.get(idx).map(|(p, _)| p.len()).unwrap_or(0);
+                let params: Vec<ayize_parser::name::Name> =
+                    (0..arity).map(|i| ayize_parser::name::Name::new(&format!("__fnref{i}"))).collect();
+                let call = Expr::Call {
+                    callee: Box::new(Expr::Ident(*name, 0..0)),
+                    args: params
+                        .iter()
+                        .map(|p| ayize_parser::ast::CallArg::Positional(Expr::Ident(*p, 0..0)))
+                        .collect(),
+                };
+                let body = Block::new(vec![ayize_parser::ast::Spanned::no_span(0, Stmt::Return(Some(call)))], 0);
+                lower_lambda(ctx, &texts(&params), &body)
+            }
             None => match ctx.variant_idx.get(name.as_str()).copied() {
                 Some((type_id, variant_id, 0)) => {
                     lower_enum_ctor(ctx, type_id, variant_id, 0, &[])
@@ -4500,6 +4532,7 @@ fn lower_lifted_lambda(
         assigned,
         field_mutated,
         span: (0, 0),
+        first_poison: None,
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.
@@ -4526,6 +4559,7 @@ fn lower_lifted_lambda(
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
         mf.ret = Ty::Unsupported;
+        mf.unsupported_at = Some(ctx.first_poison.unwrap_or((0, 0)));
     }
     mf
 }

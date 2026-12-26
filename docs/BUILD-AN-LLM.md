@@ -5,9 +5,10 @@ Um guia *aprender-fazendo* ao estilo de Sebastian Raschka
 gerar texto — tudo em `.az`. No fim tens um modelo que aprende, classifica e
 completa texto, com suporte a fine-tuning, treino distribuído e serviço HTTP.
 
-> **Versão.** Este guia cobre a API v0.2.0 do Ayize, incluindo args nomeados,
+> **Versão.** Este guia usa a API que entrou na v0.2.0 do Ayize: args nomeados,
 > os construtos nativos `train`/`infer`, `data.dataset`/`data.example` e as
-> cabeças de tarefa `base.classifier()`, `.generator()` e `.embedder()`.
+> cabeças de tarefa `base.classifier()`, `.generator()` e `.embedder()`. A
+> saída de exemplo do `ayize --version` é a da 0.54.0.
 >
 > **Âmbito honesto.** Os internos do transformer (atenção causal multi-head,
 > LayerNorm, GELU, cross-entropy e o **autograd reverse-mode**) são a
@@ -46,7 +47,7 @@ Este guia percorre todos os passos com exemplos `.az` completos e executáveis.
 
 ```console
 $ ayize --version
-ayize 0.2.0
+ayize 0.54.0
 ```
 
 ---
@@ -94,10 +95,11 @@ para vocabulários maiores — útil quando escalas para corpus reais.
 
 ## Parte 2: Tensores e o operador `@`
 
-O módulo `linalg` fornece tensores densos `f32` como objectos de 1.ª classe.
-O operador `@` é o *headline ergonómico* do Ayize para multiplicação matricial —
-o mesmo que `@` no Python/NumPy, mas tipado e verificado em tempo de compilação
-quando usas anotações `tensor<f32>[s,d]`.
+O módulo `linalg` fornece tensores densos como objectos de 1.ª classe; os valores
+são guardados em `f64`. O operador `@` é o *headline ergonómico* do Ayize para
+multiplicação matricial — o mesmo que `@` no Python/NumPy. Quando anotas as formas
+(`tensor<f32>[s,d]`), o `ayize check` verifica-as antes de correr: `[2, 3] @ [4, 5]`
+dá E0513. O `f32` da anotação não muda o armazenamento, que continua a ser `f64`.
 
 ```ayize
 // Ficheiro: examples/stdlib/linalg.az
@@ -715,39 +717,51 @@ rank 1/2: gen [0, 1, 2, 0, 1, 2]
 
 ## Parte 9: Servir o modelo
 
-Depois de treinar e guardar um modelo, podes expô-lo como uma API compatível
-com a OpenAI. Qualquer cliente que fale o protocolo OpenAI funciona sem
-alterações.
+O `http.serve` atende cada ligação na sua própria tarefa, e um modelo não passa de uma tarefa para
+outra. Por isso a `main` fica com o modelo e os handlers mandam-lhe os pedidos por um canal:
 
 ```ayize
-// Ficheiro: examples/stdlib/serve.az
-import serve
-import nn
+import gpt
+import http
+import json
+
+fn gerar(req, pedidos) {
+    match json.parse(req["body"]) {
+        Ok(corpo) => {
+            let resposta = chan(1)
+            pedidos <- (corpo["tokens"], resposta)
+            return {"body": {"tokens": <- resposta}}
+        }
+        Err(e) => { return {"status": 400, "body": {"error": "${e}"}} }
+    }
+}
+
+fn servir(pedidos) {
+    http.serve("127.0.0.1:8080", gerar, {"args": [pedidos]})?
+}
 
 fn main() {
-    // carrega os pesos do disco (safetensors)
-    let modelo = nn.load("modelo.safetensors")
+    let modelo = gpt.new(3, 16, 12, 32, 2, 7)
+    let _r = modelo.train([0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], 150, 0.02)
 
-    // serve.openai expõe /v1/chat/completions + /v1/models
-    let app = serve.openai(modelo)
-    app.stream(true)   // streaming SSE token-a-token
-
-    print("a servir em http://0.0.0.0:8080 (compatível com a API da OpenAI)")
-    app.listen("0.0.0.0:8080")
+    let pedidos = chan(16)
+    spawn servir(pedidos)
+    while true {
+        let (tokens, resposta) = <- pedidos
+        resposta <- modelo.generate(tokens, 6, 0.0, 0)
+    }
 }
 ```
 
 Testa com `curl`:
 
 ```console
-curl http://localhost:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"ayize","messages":[{"role":"user","content":"ayize "}]}'
+$ curl http://127.0.0.1:8080/generate -d '{"tokens": [0, 1, 2]}'
+{"tokens":[0,1,2,0,1,2,0,1,2]}
 ```
 
-O servidor responde com o formato JSON da OpenAI — o mesmo que o GPT-4 ou o
-Claude. Podes ligar qualquer cliente OpenAI-compatible (LangChain, LlamaIndex,
-open-webui, etc.) sem modificações.
+O [`examples/stdlib/serve.az`](../ayize-lang/examples/stdlib/serve.az) faz o mesmo e termina depois de um
+pedido. Ainda não há um servidor compatível com a API da OpenAI na linguagem.
 
 ---
 

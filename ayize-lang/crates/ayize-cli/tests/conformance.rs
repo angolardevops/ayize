@@ -33,6 +33,10 @@ fn conformance_suite() {
     }
 }
 
+/// Chamadas que só fazem sentido em Unix: em Windows, os casos que as usam ficam de fora. Os
+/// sinais (E0534) e o `sh` (E0536) são lá um erro com causa, e o CPU do processo é `nil`.
+const UNIX_ONLY: [&str; 3] = ["context.with_signal", "e2e.shell", "cpu_seconds"];
+
 fn run_suite(edition: Edition) {
     let dir = suite_dir(edition);
     let bin = env!("CARGO_BIN_EXE_ayize");
@@ -51,10 +55,16 @@ fn run_suite(edition: Edition) {
 
     let mut failures = Vec::new();
     let mut green_cases = 0;
+    // Cada chamada nativa da suite é confrontada com a assinatura que o `check` usa (AEP-0043, F3).
+    let calls = std::env::temp_dir().join(format!("ayize-sigcheck-{}-{edition}", std::process::id()));
+    let _ = std::fs::remove_file(&calls);
     for az in &cases {
         let expected = std::fs::read_to_string(az.with_extension("out"))
             .unwrap_or_else(|e| panic!("missing .out for {}: {e}", az.display()));
         let src = std::fs::read_to_string(az).unwrap_or_default();
+        if cfg!(windows) && UNIX_ONLY.iter().any(|call| src.contains(call)) {
+            continue;
+        }
         // `http.serve` cria uma tarefa por ligação por dentro, sem `spawn` no programa.
         let concurrent = src.contains("spawn") || src.contains("http.serve");
         let backends: &[&str] = if concurrent {
@@ -72,6 +82,7 @@ fn run_suite(edition: Edition) {
                 // Nem a saída de emergência do colector de ciclos: a suite testa a omissão.
                 .env_remove("AYIZE_GC")
                 .env("AYIZE_SCHED", backend)
+                .env("AYIZE_SIGCHECK", &calls)
                 .output()
                 .unwrap_or_else(|e| panic!("failed to launch {}: {e}", az.display()));
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -89,6 +100,10 @@ fn run_suite(edition: Edition) {
             }
         }
     }
+    // `refuses` não conta: a assinatura não promete que um `dyn` traga o tipo certo.
+    let wrong = std::fs::read_to_string(&calls).unwrap_or_default();
+    let _ = std::fs::remove_file(&calls);
+    failures.extend(wrong.lines().filter(|l| !l.contains(": refuses (")).map(|l| format!("wrong library signature: {l}")));
     assert!(
         green_cases > 0,
         "edition {edition}: no conformance case uses `spawn`: the green backend went untested"

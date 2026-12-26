@@ -435,7 +435,6 @@ fn close_gracefully(s: TcpStream) {
 /// pedido a meio não se perde. O prazo de inactividade (`opts.idle_ms`) continua a valer.
 struct Watched<'a> {
     conn: &'a mut Conn,
-    tcp: &'a TcpStream,
     ctx: Option<&'a AzCtx>,
     idle_timeout: Duration,
     idle: bool,
@@ -447,8 +446,14 @@ impl std::io::Read for Watched<'_> {
             Some(c) if self.idle => c,
             _ => return self.conn.read(buf),
         };
-        let (conn, tcp) = (&mut *self.conn, self.tcp);
-        let r = ayize_stdlib::net::with_ctx(Some(ctx), Some(self.idle_timeout), &|t| tcp.set_read_timeout(t), || conn.read(buf));
+        // Os timeouts vão para o próprio socket que lê: num clone, em Windows, não chegavam lá.
+        let conn = RefCell::new(&mut *self.conn);
+        let r = ayize_stdlib::net::with_ctx(
+            Some(ctx),
+            Some(self.idle_timeout),
+            &|t| conn.borrow().tcp().set_read_timeout(t),
+            || conn.borrow_mut().read(buf),
+        );
         match r {
             Ok(n) => {
                 self.idle = n == 0;
@@ -500,6 +505,14 @@ impl Write for Conn {
 }
 
 impl Conn {
+    /// O socket por baixo (para timeouts).
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Conn::Plain(t) => t,
+            Conn::Tls(t) => t.tcp(),
+        }
+    }
+
     /// Fecha sem RST; no TLS, primeiro o `close_notify`.
     fn close(self) {
         match self {
@@ -658,14 +671,6 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
     let _ = tcp.set_read_timeout(Some(opts.idle));
     let _ = tcp.set_write_timeout(Some(opts.request));
     let _ = tcp.set_nodelay(true);
-    // Um clone do socket para mexer nos timeouts por baixo do TLS (só com `opts.ctx`).
-    let probe = match &opts.ctx {
-        Some(_) => match tcp.try_clone() {
-            Ok(p) => Some(p),
-            Err(_) => return,
-        },
-        None => None,
-    };
     let mut s = match &opts.tls {
         None => Conn::Plain(tcp),
         // Handshake fora do token, com o prazo de um pedido. Um handshake falhado (HTTP em
@@ -683,9 +688,9 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
     let mut rd = ConnReader::new(limits(opts));
     let mut served = 0usize;
     loop {
-        let next = conc::blocking(|| match &probe {
-            Some(tcp) => {
-                let mut w = Watched { conn: &mut s, tcp, ctx: opts.ctx.as_ref(), idle_timeout: opts.idle, idle: true };
+        let next = conc::blocking(|| match &opts.ctx {
+            Some(ctx) => {
+                let mut w = Watched { conn: &mut s, ctx: Some(ctx), idle_timeout: opts.idle, idle: true };
                 rd.next(&mut w)
             }
             None => rd.next(&mut s),
@@ -792,7 +797,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                 for (hk, hv) in hm.borrow().iter() {
                     let hv = match hv {
                         Value::Str(t) => (**t).clone(),
-                        Value::Int(_) | Value::Float(_) | Value::Bool(_) => crate::value::display(hv),
+                        Value::Int(_) | Value::Float(_) | Value::Num(..) | Value::Bool(_) => crate::value::display(hv),
                         other => return Err(format!("response header `{hk}` must be a string, got {}", type_name(other))),
                     };
                     hs::check_response_header(hk, &hv)?;
@@ -816,6 +821,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                     for b in xs.borrow().iter() {
                         match b {
                             Value::Int(n) if (0..=255).contains(n) => out.push(*n as u8),
+                            Value::Num(ayize_parser::num::NumKind::U8, n) => out.push(*n as u8),
                             _ => return Err(format!("response bytes must be integers 0..=255, got {}", crate::value::display(b))),
                         }
                     }
@@ -882,7 +888,7 @@ mod tests {
 
     fn tls_fixture(name: &str) -> String {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ayize-stdlib/testdata/tls").join(name);
-        p.to_string_lossy().into_owned()
+        p.to_string_lossy().replace('\\', "/") // vai para uma string da Ayize, onde `\` é um escape
     }
 
     /// Uma resposta muito maior do que o buffer do socket, com um cliente que só começa a ler

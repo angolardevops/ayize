@@ -1,6 +1,5 @@
 //! Green threads para `spawn` (AEP-0029, F2): cada tarefa é uma corrotina com stack
-//! própria, e não uma OS-thread. Activam-se com `AYIZE_SCHED=green`; o backend por
-//! omissão continua a ser `threads`.
+//! própria, e não uma OS-thread. É o backend por omissão; `AYIZE_SCHED=threads` escolhe o outro.
 //!
 //! **O que não muda.** O [`Sched`](crate::sched) continua a ser a única fonte de verdade:
 //! quem tem o token (`current`), o round-robin (`pick_next`) e o detector de deadlock.
@@ -16,18 +15,21 @@
 //! continua o round-robin ([`ensure_driver`]). Os drivers parados esperam em `driver_cv`
 //! e terminam com o `shutdown`.
 //!
-//! **A tarefa `main`** não é uma corrotina: corre na thread do programa e espera pela vez
-//! no seu `Condvar`, como no backend `threads`. Assim, quando `main` termina, o programa
-//! termina já, mesmo com tarefas presas num `sleep`. O custo é que passar o token entre
-//! `main` e uma tarefa acorda uma OS-thread; entre duas tarefas `spawn`, não.
+//! **A tarefa `main`** também é uma corrotina ([`run_main`]). A thread do programa não é um
+//! driver: só espera que `main` termine. Se corresse tarefas, podia ficar presa no `sleep` de
+//! uma delas, e o programa não terminava quando `main` termina.
 //!
-//! **`unsafe`.** Está todo neste módulo, e é o de [`SendCoroutine`]: uma corrotina que
-//! muda de OS-thread. Ver a justificação lá.
+//! **`unsafe`.** Está todo neste módulo: uma corrotina que muda de OS-thread
+//! ([`SendCoroutine`]), o corpo de `main`, que pode ter referências a quem chama
+//! ([`run_main`]), e as stacks. A justificação está em cada um.
 
 use crate::sched::{Ctx, Sched, Scheduler};
+use crate::task_ctx::TaskCtx;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, Condvar, MutexGuard};
 
 /// A corrotina de uma tarefa: não recebe nem produz valores, só se suspende e termina.
 /// Devolve, ao terminar, a maior profundidade de chamadas que a tarefa atingiu.
@@ -47,7 +49,7 @@ type TaskCoroutine = Coroutine<(), (), usize, TaskStack>;
 ///   os valores entram como `OwnedValue`), por isso nenhuma outra thread lhes toca, nem
 ///   em paralelo com uma chamada bloqueante que corra fora do token;
 /// - **thread-locals:** o estado do avaliador que pertence à tarefa viaja com ela no
-///   `TaskState` (`task_ctx::take`/`install`). O acesso ao `TaskCtx` não é cacheado entre
+///   `TaskCtx` dela, que está na sua stack (`task_ctx::enter`). O acesso ao `TaskCtx` não é cacheado entre
 ///   uma suspensão e a retoma (ver `task_ctx::with`). Os restantes thread-locals do
 ///   workspace estão no `THREAD_LOCAL_ALLOWLIST`, com a prova de que nenhuma suspensão
 ///   acontece dentro do seu escopo.
@@ -100,18 +102,45 @@ pub(crate) const STACK_SIZE: usize = if cfg!(debug_assertions) {
 /// o avaliador corre na stack de cada corrotina.
 const DRIVER_STACK: usize = 8 * 1024 * 1024;
 
+/// As corrotinas suspensas, por id de tarefa.
+pub(crate) type Parked = HashMap<usize, SendCoroutine, BuildHasherDefault<IdHasher>>;
+
+/// O hash de um id de tarefa: uma multiplicação.
+///
+/// PORQUÊ não o SipHash por omissão: cada troca tira uma corrotina do mapa e põe outra, e o hash era 12 % do
+/// tempo. A protecção que ele dá não faz falta: os ids são um contador, ninguém de fora os escolhe.
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write_usize(&mut self, id: usize) {
+        // O mapa usa os bits de baixo (o sítio) e os de cima (a etiqueta): a rotação mistura os dois.
+        self.0 = (self.0 ^ id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(32);
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_usize(usize::from(*b));
+        }
+    }
+}
+
 /// O estado do backend `green` (vive dentro do `Sched`, sob o mesmo mutex).
 #[derive(Default)]
 pub(crate) struct GreenPool {
     /// Corrotinas suspensas, à espera de receberem o token. Uma corrotina a correr não
     /// está aqui (o driver que a corre tirou-a).
-    pub(crate) parked: HashMap<usize, SendCoroutine>,
+    pub(crate) parked: Parked,
     /// Drivers parados em `driver_cv`, disponíveis.
     pub(crate) idle: usize,
     /// Dos parados, os que já foram acordados e ainda não chegaram ao mutex (só com `procs > 1`).
     pub(crate) waking: usize,
     /// Drivers vivos.
     pub(crate) drivers: usize,
+    /// Onde a thread do programa espera que `main` termine (ver [`run_main`]).
+    pub(crate) main_cv: Arc<Condvar>,
     stacks: Vec<PooledStack>,
 }
 
@@ -281,34 +310,32 @@ pub(crate) fn new_task(
     f: Box<dyn FnOnce(Ctx) + Send>,
 ) -> SendCoroutine {
     let co = Coroutine::with_stack(stack, move |yielder: &Yielder<(), ()>, ()| {
-        // A thread do driver tem o estado de uma tarefa nova; a partir daqui é desta.
-        crate::task_ctx::set_yielder(yielder as *const Yielder<(), ()> as usize);
-        {
+        let state = TaskCtx::new();
+        crate::task_ctx::enter(&state, || {
+            crate::task_ctx::set_yielder(yielder as *const Yielder<(), ()> as usize);
             let _fin = crate::sched::FinishGuard::new(sched.clone(), id);
             f(Ctx { sched, id });
-        }
-        let depth = crate::task_ctx::with(|t| t.max_call_depth.get());
-        // O estado da tarefa larga-se aqui, na stack dela, e não no driver.
-        drop(crate::task_ctx::take());
-        depth
+        });
+        state.max_call_depth.get()
     });
     SendCoroutine(co)
 }
 
-/// Suspende a corrotina corrente (o seu `Yielder` é `y`, lido com
-/// `task_ctx::yielder` ANTES de o estado da tarefa sair da thread): volta ao driver que a
+/// Suspende a corrotina corrente (o seu `Yielder` é `y`, de `task_ctx::yielder`): volta ao driver que a
 /// retomou. Devolve quando um driver a retomar, talvez outro, noutra OS-thread.
 pub(crate) fn suspend(y: usize) {
     // SAFETY: `y` foi posto em `new_task` a partir do `&Yielder` que a corosensei dá à
     // corrotina, válido durante toda a vida dela; e só a própria corrotina o lê, de dentro
     // da sua stack, enquanto corre.
     let yielder = unsafe { &*(y as *const Yielder<(), ()>) };
+    let state = crate::task_ctx::leave();
     yielder.suspend(());
+    crate::task_ctx::resume(state);
 }
 
 /// Garante que há um driver para retomar a corrotina que acabou de receber o token,
-/// quando quem o passou não vai voltar a um driver: `main`, ou uma tarefa que entra numa
-/// chamada bloqueante. Acorda um driver parado ou cria um.
+/// quando quem o passou não vai voltar a um driver: uma tarefa que entra numa chamada
+/// bloqueante, ou alguém de fora (um temporizador). Acorda um driver parado ou cria um.
 pub(crate) fn ensure_driver(sched: &Arc<Scheduler>, g: &mut Sched) {
     if g.green.idle > g.green.waking {
         if g.procs > 1 {
@@ -317,18 +344,7 @@ pub(crate) fn ensure_driver(sched: &Arc<Scheduler>, g: &mut Sched) {
         g.driver_cv.notify_one();
         return;
     }
-    if g.procs > 1 {
-        g.green.waking += 1; // conta como a caminho até entrar no ciclo
-    }
-    g.green.drivers += 1;
-    let s = sched.clone();
-    let spawned = std::thread::Builder::new()
-        .name("ayize-green".into())
-        .stack_size(DRIVER_STACK)
-        .spawn(move || drive(s));
-    if let Err(e) = spawned {
-        g.green.drivers -= 1;
-        g.green.waking = g.green.waking.saturating_sub(1);
+    if let Err(e) = start_driver(sched, g) {
         // Sem driver, a corrotina com o token nunca corre: é preferível parar já, com a
         // causa, a deixar o programa parado para sempre.
         eprintln!("error: [E0575] cannot create a green-thread driver thread: {e}");
@@ -336,70 +352,178 @@ pub(crate) fn ensure_driver(sched: &Arc<Scheduler>, g: &mut Sched) {
     }
 }
 
+/// Cria um driver.
+fn start_driver(sched: &Arc<Scheduler>, g: &mut Sched) -> std::io::Result<()> {
+    let s = sched.clone();
+    std::thread::Builder::new()
+        .name("ayize-green".into())
+        .stack_size(DRIVER_STACK)
+        .spawn(move || drive(s))?;
+    // O driver novo espera pelo mutex, que é de quem chama: só vê as contagens já feitas.
+    g.green.drivers += 1;
+    if g.procs > 1 {
+        g.green.waking += 1; // conta como a caminho até entrar no ciclo
+    }
+    Ok(())
+}
+
 /// O ciclo de um driver: retoma a corrotina que tem o token, enquanto houver; espera em
-/// `driver_cv` quando o token está com alguém que não é uma corrotina suspensa (`main`,
-/// uma tarefa presa numa chamada bloqueante, ou ninguém); termina com o `shutdown`.
+/// `driver_cv` quando o token está com alguém que não é uma corrotina suspensa (uma tarefa
+/// presa numa chamada bloqueante, ou ninguém); termina com o `shutdown`.
 fn drive(sched: Arc<Scheduler>) {
-    {
-        let mut g = sched.lock();
+    let mut g = sched.lock();
+    g.green.waking = g.green.waking.saturating_sub(1);
+    loop {
+        if g.shutdown {
+            g.green.drivers -= 1;
+            return;
+        }
+        let cur = if g.procs > 1 {
+            g.running.iter().find(|t| g.green.parked.contains_key(t)).copied()
+        } else {
+            Some(g.current)
+        };
+        if let Some((id, co)) = cur.and_then(|t| g.green.parked.remove(&t).map(|co| (t, co))) {
+            if g.procs > 1 {
+                // Uma corrotina que voltou a ter lugar antes de se suspender não tinha driver.
+                sched.wake_drivers(&mut g, 0);
+            }
+            drop(g);
+            g = resume(&sched, id, co);
+            continue;
+        }
+        g.green.idle += 1;
+        let cv = g.driver_cv.clone();
+        g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        g.green.idle -= 1;
         g.green.waking = g.green.waking.saturating_sub(1);
     }
-    loop {
-        let (id, mut co) = {
+}
+
+/// Retoma a corrotina da tarefa `id` até ela se suspender (volta a `parked`) ou terminar. Devolve o mutex
+/// trancado: quem chama vai logo procurar a seguinte, e largá-lo para o voltar a trancar custava em cada troca.
+fn resume(sched: &Scheduler, id: usize, mut co: SendCoroutine) -> MutexGuard<'_, Sched> {
+    // Um pânico dentro da corrotina (um bug do interpretador) já foi contado pelo
+    // `FinishGuard` da tarefa; o driver só tem de sobreviver e largar a corrotina.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| co.0.resume(())));
+    match r {
+        Ok(CoroutineResult::Yield(())) => {
             let mut g = sched.lock();
-            loop {
-                if g.shutdown {
-                    g.green.drivers -= 1;
-                    return;
-                }
-                let cur = if g.procs > 1 {
-                    g.running.iter().find(|t| g.green.parked.contains_key(t)).copied()
-                } else {
-                    Some(g.current)
-                };
-                if let Some((id, co)) = cur.and_then(|t| g.green.parked.remove(&t).map(|co| (t, co))) {
-                    if g.procs > 1 {
-                        // Uma corrotina que voltou a ter lugar antes de se suspender não tinha driver.
-                        sched.wake_drivers(&mut g, 0);
-                    }
-                    break (id, co);
-                }
-                g.green.idle += 1;
-                let cv = g.driver_cv.clone();
-                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
-                g.green.idle -= 1;
-                g.green.waking = g.green.waking.saturating_sub(1);
+            g.green.parked.insert(id, co);
+            if id == 0 && g.shutdown {
+                // O `shutdown` veio enquanto `main` se suspendia: a thread do programa não a
+                // encontrou em `parked`, e os drivers já não a retomam.
+                g.green.main_cv.notify_one();
             }
-        };
-        // Um pânico dentro da corrotina (um bug do interpretador) já foi contado pelo
-        // `FinishGuard` da tarefa; o driver só tem de sobreviver e largar a corrotina.
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| co.0.resume(())));
-        match r {
-            Ok(CoroutineResult::Yield(())) => {
-                sched.lock().green.parked.insert(id, co);
-            }
-            Ok(CoroutineResult::Return(depth)) => {
-                let stack = co.0.into_stack();
+            g
+        }
+        Ok(CoroutineResult::Return(depth)) => {
+            let stack = co.0.into_stack();
+            let mut g = sched.lock();
+            match g.green.recycle(stack, depth) {
+                None => g,
                 // O `munmap` (pool cheio, ou stack funda) fora do mutex: com páginas
                 // tocadas, custa µs.
-                let excess = sched.lock().green.recycle(stack, depth);
-                drop(excess);
-            }
-            Err(_) => {
-                // A corrotina terminou em pânico: o estado dela ficou na thread do
-                // driver; larga-o para o driver continuar limpo.
-                drop(crate::task_ctx::take());
-                drop(co);
+                Some(excess) => {
+                    drop(g);
+                    drop(excess);
+                    sched.lock()
+                }
             }
         }
+        Err(_) => {
+            drop(co);
+            let g = sched.lock();
+            if id == 0 {
+                g.green.main_cv.notify_one(); // ver `run_main`
+            }
+            g
+        }
     }
+}
+
+/// Corre `main` (a tarefa 0) numa corrotina e espera, na thread de quem chama, que ela termine.
+/// `Err` se não houver memória virtual para a stack ou uma thread para o driver.
+///
+/// Depois de um `shutdown` os drivers terminam sem retomar ninguém. `main` é a excepção: tem de
+/// ver que foi abortada (um deadlock) e devolver o erro. É a thread que espera por ela que a retoma.
+pub(crate) fn run_main<F, R>(sched: &Arc<Scheduler>, main: F) -> Result<R, String>
+where
+    F: FnOnce(Ctx) -> R,
+{
+    let refused = |e: &std::io::Error, what: &str| {
+        format!("{}: cannot start `main`: {what}{e}", crate::codes::Code::E0575.as_str())
+    };
+    // A mesma stack que `main` tem no backend `threads`.
+    let stack = TaskStack::new(crate::eval::EVAL_STACK).map_err(|e| refused(&e, "no virtual memory for its stack: "))?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    // `main` continua com o estado que esta thread já tinha.
+    let state = crate::task_ctx::with(std::ptr::from_ref::<TaskCtx>);
+    let s = sched.clone();
+    let body = move |yielder: &Yielder<(), ()>, ()| {
+        // SAFETY: o estado é o de quem chama, que está parado até receber o resultado.
+        let r = crate::task_ctx::enter(unsafe { &*state }, || {
+            // Quem chama também pode ser uma corrotina (um programa dentro de outro): volta no fim.
+            let outer = crate::task_ctx::yielder();
+            crate::task_ctx::set_yielder(yielder as *const Yielder<(), ()> as usize);
+            let ctx = Ctx { sched: s.clone(), id: 0 };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main(ctx)));
+            crate::task_ctx::set_yielder(outer);
+            r
+        });
+        let _ = tx.send(r);
+        s.lock().green.main_cv.notify_one(); // sob o mutex: quem espera não o perde
+        usize::MAX // esta stack é maior do que as das tarefas: não vai para o pool
+    };
+    // SAFETY: `body` pode ter referências que só vivem enquanto esta função corre, e pode ter
+    // valores `!Send` (os `Rc` de quem chama).
+    // - Tempo de vida: esta função só devolve `Ok` (ou propaga o pânico) depois de receber o
+    //   resultado, e nessa altura `main` já foi consumida e o resultado já saiu da corrotina. O que
+    //   falta correr só usa `s` e `tx`, que não têm referências de quem chama. Nos dois `return Err`,
+    //   a corrotina já foi largada: ou não chegou a começar, ou entrou em pânico.
+    // - Threads: esta thread está parada enquanto `main` corre noutra, e a passagem nos dois
+    //   sentidos é ordenada pelo mutex do escalonador, como em `SendCoroutine`.
+    let co = SendCoroutine(unsafe { Coroutine::with_stack_unchecked(stack, body) });
+    let mut g = sched.lock();
+    g.green.parked.insert(0, co);
+    if let Err(e) = start_driver(sched, &mut g) {
+        let unstarted = g.green.parked.remove(&0);
+        drop(g);
+        drop(unstarted);
+        return Err(refused(&e, "no thread for its driver: "));
+    }
+    let r = loop {
+        match rx.try_recv() {
+            Ok(done) => break done,
+            Err(TryRecvError::Empty) => {}
+            // O pânico de `main` vem no resultado. Este foi à volta dela, e a corrotina já foi largada.
+            Err(TryRecvError::Disconnected) => {
+                return Err("[E0500] internal interpreter error (this is a bug; please report)".into())
+            }
+        }
+        if g.shutdown {
+            if let Some(co) = g.green.parked.remove(&0) {
+                drop(g);
+                // `main` retoma e acaba aqui: o estado desta thread volta depois (pode ser o de outro
+                // programa, à espera deste).
+                let mine = crate::task_ctx::leave();
+                g = resume(sched, 0, co);
+                crate::task_ctx::resume(mine);
+                continue;
+            }
+        }
+        let cv = g.green.main_cv.clone();
+        g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+    };
+    drop(g);
+    r.map_err(|p| std::panic::resume_unwind(p))
 }
 
 /// Larga, numa thread à parte, as corrotinas que ficaram suspensas quando `main`
 /// terminou. Largar uma corrotina suspensa desenrola a sua stack (`force_unwind`), o que
 /// corre os destrutores da tarefa. Fazê-lo noutra thread não atrasa a saída do programa
 /// e não suja o `TaskCtx` da thread de `main`.
-pub(crate) fn reap(parked: HashMap<usize, SendCoroutine>) {
+pub(crate) fn reap(parked: Parked) {
     if parked.is_empty() {
         return;
     }

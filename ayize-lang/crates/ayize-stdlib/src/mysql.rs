@@ -9,7 +9,7 @@
 //! Segurança (pilar "nunca falhar em silêncio"): **toda** a resposta de rede é
 //! *bounds-checked* — um pacote truncado/malicioso devolve `Err`, nunca um pânico.
 
-use crate::sql_wire::{proto, FirstAddr};
+use crate::sql_wire::{f32_decimal, proto, FirstAddr};
 pub use crate::sql_wire::Cell; // tipo de célula partilhado; re-exportado como `mysql::Cell`
 use std::cell::{Cell as StdCell, RefCell};
 use std::io::{self, Read, Write};
@@ -130,6 +130,10 @@ impl Transport {
 /// Charset `binary` — distingue BLOB (bytes) de TEXT (string) no protocolo de texto.
 const CHARSET_BINARY: u16 = 63;
 
+/// `UNSIGNED_FLAG` da definição de coluna: a coluna é um inteiro sem sinal. No protocolo
+/// de texto os dígitos já o mostram; no binário só esta flag diz como ler os bytes.
+const UNSIGNED_FLAG: u16 = 0x0020;
+
 // ── Tipos de coluna (de `enum_field_types`) ──────────────────────────────────
 #[allow(dead_code)] // alguns só são referenciados pelo protocolo binário (fase 3)
 mod coltype {
@@ -157,12 +161,20 @@ mod coltype {
 // nunca produz `Cell::Bool` (não tem tipo booleano nativo) — usa Int 0/1.
 
 /// O resultado de uma query: colunas + linhas + linhas afetadas + último id inserido.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct QueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
     pub affected: i64,
-    pub last_insert_id: i64,
+    /// O id gerado, `Int(0)` se não houve. O protocolo envia-o sem sinal: acima de i64::MAX
+    /// é texto, como na leitura de uma coluna `BIGINT UNSIGNED` (ver `unsigned_cell`).
+    pub last_insert_id: Cell,
+}
+
+impl Default for QueryResult {
+    fn default() -> Self {
+        QueryResult { columns: Vec::new(), rows: Vec::new(), affected: 0, last_insert_id: Cell::Int(0) }
+    }
 }
 
 /// Opções de formatação do `LOAD DATA LOCAL INFILE` (bulk load).
@@ -198,6 +210,8 @@ struct ColumnDef {
     name: String,
     charset: u16,
     type_code: u8,
+    /// Inteiro sem sinal (`UNSIGNED_FLAG`).
+    unsigned: bool,
 }
 
 /// Uma ligação MySQL/MariaDB ativa. I/O por `&TcpStream` (que implementa `Read`/`Write`),
@@ -378,6 +392,8 @@ impl<'a> Reader<'a> {
 fn decode_text(type_code: u8, charset: u16, raw: &[u8]) -> Cell {
     use coltype::*;
     match type_code {
+        // Um BIGINT UNSIGNED acima de i64::MAX não cabe num `int`: fica como texto, com
+        // todos os dígitos. `decode_binary` faz o mesmo (ver `unsigned_cell`).
         TINY | SHORT | LONG | LONGLONG | INT24 | YEAR => {
             let s = String::from_utf8_lossy(raw);
             s.parse::<i64>().map(Cell::Int).unwrap_or_else(|_| Cell::Text(s.into_owned()))
@@ -397,20 +413,30 @@ fn decode_text(type_code: u8, charset: u16, raw: &[u8]) -> Cell {
     }
 }
 
+/// Um inteiro sem sinal → `Int` se couber num i64; senão texto com os dígitos exactos,
+/// igual ao que o protocolo de texto dá para o mesmo valor. Nunca troca o sinal.
+fn unsigned_cell(n: u64) -> Cell {
+    i64::try_from(n).map(Cell::Int).unwrap_or_else(|_| Cell::Text(n.to_string()))
+}
+
 /// Descodifica um valor no **protocolo binário** (resposta de `COM_STMT_EXECUTE`),
 /// consumindo os bytes do `Reader`. Datas/horas vêm em formato componente → texto.
-fn decode_binary(type_code: u8, charset: u16, r: &mut Reader) -> io::Result<Cell> {
+fn decode_binary(type_code: u8, charset: u16, unsigned: bool, r: &mut Reader) -> io::Result<Cell> {
     use coltype::*;
     const TIMESTAMP: u8 = 7;
     const DATE: u8 = 10;
     const TIME: u8 = 11;
     const DATETIME: u8 = 12;
     Ok(match type_code {
+        TINY if unsigned => unsigned_cell(r.u8()?.into()),
+        SHORT | YEAR if unsigned => unsigned_cell(r.u16()?.into()),
+        LONG | INT24 if unsigned => unsigned_cell(r.u32()?.into()),
+        LONGLONG if unsigned => unsigned_cell(r.u64()?),
         TINY => Cell::Int(r.u8()? as i8 as i64),
         SHORT | YEAR => Cell::Int(r.u16()? as i16 as i64),
         LONG | INT24 => Cell::Int(r.u32()? as i32 as i64),
         LONGLONG => Cell::Int(r.u64()? as i64),
-        FLOAT => Cell::Float(r.f32()? as f64),
+        FLOAT => Cell::Float(f32_decimal(r.f32()?)),
         DOUBLE => Cell::Float(r.f64()?),
         DATE | DATETIME | TIMESTAMP => {
             // Consome EXATAMENTE `len` bytes (sub-leitor), para um `len` malformado
@@ -617,7 +643,12 @@ impl Conn {
     /// pelo túnel TLS. Só chamado quando o transporte ainda é `Plain`.
     fn upgrade_to_tls(&mut self, host: &str, sslmode: SslMode) -> io::Result<()> {
         let tcp = match &self.transport {
-            Transport::Plain(s) => s.try_clone()?, // clona o handle do socket (mesmo FD)
+            Transport::Plain(s) => {
+                let c = s.try_clone()?;
+                // Em Windows o timeout fica no descritor onde se pôs: o clone nasce sem ele.
+                c.set_read_timeout(s.read_timeout()?)?;
+                c
+            }
             Transport::Tls(_) => return Ok(()),    // já encriptado (não deveria acontecer)
         };
         let verify = sslmode.verifies_chain();
@@ -757,8 +788,8 @@ impl Conn {
             // OK (a contagem de colunas de um SELECT nunca é 0); o `0xfe` curto é o
             // EOF/OK (resultado vazio / DEPRECATE_EOF). NÃO usar `len < 9` para o 0x00:
             // um OK com last_insert_id/affected ≥ 251 ocupa ≥ 9 bytes.
-            Some(0x00) => Ok(self.parse_ok(&first)),
-            Some(0xfe) if first.len() < 9 => Ok(self.parse_ok(&first)),
+            Some(0x00) => Ok(parse_ok(&first)),
+            Some(0xfe) if first.len() < 9 => Ok(parse_ok(&first)),
             Some(0xff) => Err(parse_err_packet(&first[1..])),
             Some(0xfb) => Err(proto("LOCAL INFILE not supported")),
             _ => {
@@ -813,26 +844,15 @@ impl Conn {
         }
     }
 
-    /// Analisa um pacote `OK` (afetadas + last_insert_id). O `header` (0x00/0xfe) é o
-    /// 1.º byte e já foi classificado pelo chamador.
-    fn parse_ok(&self, payload: &[u8]) -> QueryResult {
-        let mut res = QueryResult::default();
-        let mut r = Reader::new(payload);
-        let _ = r.u8(); // header
-        res.affected = r.lenenc_int().ok().flatten().unwrap_or(0) as i64;
-        res.last_insert_id = r.lenenc_int().ok().flatten().unwrap_or(0) as i64;
-        res
-    }
-
     /// Metadados de um pacote terminador de result-set. Com `CLIENT_DEPRECATE_EOF` o
     /// terminador é um OK packet (traz `affected`/`last_insert_id`); sem ele é um EOF
     /// clássico (só `warnings`+`status`), que não tem essa informação → `(0, 0)`.
-    fn terminator_meta(&self, payload: &[u8]) -> (i64, i64) {
+    fn terminator_meta(&self, payload: &[u8]) -> (i64, Cell) {
         if self.capabilities & CLIENT_DEPRECATE_EOF != 0 {
-            let ok = self.parse_ok(payload);
+            let ok = parse_ok(payload);
             (ok.affected, ok.last_insert_id)
         } else {
-            (0, 0)
+            (0, Cell::Int(0))
         }
     }
 
@@ -945,8 +965,8 @@ impl Conn {
         // 5) OK final (linhas afetadas).
         let (_s, ok) = self.read_packet()?;
         match ok.first().copied() {
-            Some(0x00) => Ok(self.parse_ok(&ok).affected),
-            Some(0xfe) if ok.len() < 9 => Ok(self.parse_ok(&ok).affected),
+            Some(0x00) => Ok(parse_ok(&ok).affected),
+            Some(0xfe) if ok.len() < 9 => Ok(parse_ok(&ok).affected),
             Some(0xff) => Err(parse_err_packet(&ok[1..])),
             other => Err(proto(&format!("unexpected LOAD DATA result header {other:?}"))),
         }
@@ -1031,8 +1051,8 @@ impl Conn {
         // Resposta: OK (DML) ou result set binário.
         let (_s, first) = self.read_packet()?;
         match first.first().copied() {
-            Some(0x00) => Ok(self.parse_ok(&first)),
-            Some(0xfe) if first.len() < 9 => Ok(self.parse_ok(&first)),
+            Some(0x00) => Ok(parse_ok(&first)),
+            Some(0xfe) if first.len() < 9 => Ok(parse_ok(&first)),
             Some(0xff) => Err(parse_err_packet(&first[1..])),
             _ => {
                 let mut r = Reader::new(&first);
@@ -1364,10 +1384,21 @@ fn decode_binary_row(payload: &[u8], cols: &[ColumnDef]) -> io::Result<Vec<Cell>
         if bitmap[bit / 8] & (1 << (bit % 8)) != 0 {
             row.push(Cell::Null);
         } else {
-            row.push(decode_binary(c.type_code, c.charset, &mut r)?);
+            row.push(decode_binary(c.type_code, c.charset, c.unsigned, &mut r)?);
         }
     }
     Ok(row)
+}
+
+/// Analisa um pacote `OK` (afetadas + last_insert_id). O `header` (0x00/0xfe) é o
+/// 1.º byte e já foi classificado pelo chamador.
+fn parse_ok(payload: &[u8]) -> QueryResult {
+    let mut res = QueryResult::default();
+    let mut r = Reader::new(payload);
+    let _ = r.u8(); // header
+    res.affected = r.lenenc_int().ok().flatten().unwrap_or(0) as i64;
+    res.last_insert_id = unsigned_cell(r.lenenc_int().ok().flatten().unwrap_or(0));
+    res
 }
 
 fn parse_column_def(payload: &[u8]) -> io::Result<ColumnDef> {
@@ -1382,9 +1413,9 @@ fn parse_column_def(payload: &[u8]) -> io::Result<ColumnDef> {
     let charset = r.u16()?;
     let _column_length = r.u32()?;
     let type_code = r.u8()?;
-    let _flags = r.u16()?;
+    let flags = r.u16()?;
     let _decimals = r.u8()?;
-    Ok(ColumnDef { name, charset, type_code })
+    Ok(ColumnDef { name, charset, type_code, unsigned: flags & UNSIGNED_FLAG != 0 })
 }
 
 /// Constrói um `io::Error` legível a partir de um `ERR` packet (sem o byte 0xff).
@@ -1803,32 +1834,215 @@ mod tests {
         conn.close();
     }
 
+    /// Um pacote de definição de coluna, como o servidor o envia.
+    fn column_def_packet(name: &str, type_code: u8, flags: u16) -> Vec<u8> {
+        let mut b = Buf::default();
+        for s in ["def", "t", "c", "c", name, name] {
+            b.lenenc_str(s.as_bytes());
+        }
+        b.lenenc_int(0x0c);
+        b.raw(&CHARSET_BINARY.to_le_bytes());
+        b.u32(20); // column_length
+        b.u8(type_code);
+        b.raw(&flags.to_le_bytes());
+        b.u8(0); // decimals
+        b.zeros(2);
+        b.b
+    }
+
+    /// Os dois protocolos têm de dar a mesma célula para o mesmo inteiro, com e sem sinal,
+    /// nos extremos de cada tipo. Antes, o binário ignorava a flag `UNSIGNED` e lia
+    /// 18446744073709551615 como -1.
+    #[test]
+    fn inteiros_iguais_no_protocolo_de_texto_e_no_binario() {
+        use coltype::*;
+        let casos: [(u8, usize, u16, i128, Cell); 14] = [
+            (TINY, 1, UNSIGNED_FLAG, 255, Cell::Int(255)),
+            (TINY, 1, 0, -128, Cell::Int(-128)),
+            (SHORT, 2, UNSIGNED_FLAG, 65_535, Cell::Int(65_535)),
+            (SHORT, 2, 0, -32_768, Cell::Int(-32_768)),
+            (YEAR, 2, UNSIGNED_FLAG, 2155, Cell::Int(2155)),
+            (INT24, 4, UNSIGNED_FLAG, 16_777_215, Cell::Int(16_777_215)),
+            (INT24, 4, 0, -8_388_608, Cell::Int(-8_388_608)),
+            (LONG, 4, UNSIGNED_FLAG, 4_294_967_295, Cell::Int(4_294_967_295)),
+            (LONG, 4, 0, -2_147_483_648, Cell::Int(-2_147_483_648)),
+            (LONGLONG, 8, UNSIGNED_FLAG, i64::MAX as i128, Cell::Int(i64::MAX)),
+            // acima de i64::MAX não cabe num `int`: texto exacto, nunca o sinal trocado.
+            (LONGLONG, 8, UNSIGNED_FLAG, i64::MAX as i128 + 1, Cell::Text("9223372036854775808".into())),
+            (LONGLONG, 8, UNSIGNED_FLAG, u64::MAX as i128, Cell::Text("18446744073709551615".into())),
+            (LONGLONG, 8, 0, i64::MIN as i128, Cell::Int(i64::MIN)),
+            (LONGLONG, 8, 0, -1, Cell::Int(-1)),
+        ];
+        for (tipo, largura, flags, valor, esperado) in casos {
+            let col = parse_column_def(&column_def_packet("u", tipo, flags)).unwrap();
+            assert_eq!(col.name, "u");
+            assert_eq!(decode_text(tipo, col.charset, valor.to_string().as_bytes()), esperado, "texto, tipo {tipo}: {valor}");
+            // linha binária: header 0x00, NULL-bitmap de 1 byte, valor little-endian.
+            let mut linha = vec![0u8, 0];
+            linha.extend_from_slice(&valor.to_le_bytes()[..largura]);
+            assert_eq!(decode_binary_row(&linha, &[col]).unwrap(), vec![esperado], "binário, tipo {tipo}: {valor}");
+        }
+    }
+
+    /// O FLOAT binário lia 0.1 como 0.10000000149011612. Tem de dar o que o texto dá e, com mais
+    /// algarismos do que o servidor escreve em texto, voltar exactamente ao mesmo `f32`.
+    #[test]
+    fn float_binario_tem_os_digitos_da_coluna() {
+        let binario = |x: f32| {
+            let bytes = x.to_le_bytes();
+            decode_binary(coltype::FLOAT, 63, false, &mut Reader::new(&bytes)).unwrap()
+        };
+        for s in ["0.1", "-0.3", "3.3", "1234.56", "0", "-1.5"] {
+            assert_eq!(binario(s.parse().unwrap()), decode_text(coltype::FLOAT, 63, s.as_bytes()), "{s}");
+        }
+        for x in [123.45678_f32, 16_777_215.0, f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::from_bits(1)] {
+            let Cell::Float(d) = binario(x) else { panic!("{x} não deu Float") };
+            assert_eq!((d as f32).to_bits(), x.to_bits(), "{x} perdeu precisão");
+        }
+        assert_eq!(binario(123.45678), Cell::Float(123.45678));
+    }
+
+    /// O id gerado vem sem sinal no pacote OK; acima de i64::MAX, `insert` dava um negativo.
+    #[test]
+    fn last_insert_id_nao_troca_o_sinal() {
+        for (id, esperado) in [
+            (0, Cell::Int(0)),
+            (42, Cell::Int(42)),
+            (i64::MAX as u64, Cell::Int(i64::MAX)),
+            (9_223_372_036_854_775_900, Cell::Text("9223372036854775900".into())),
+        ] {
+            let mut b = Buf::default();
+            b.u8(0); // header OK
+            b.lenenc_int(1); // afetadas
+            b.lenenc_int(id);
+            b.zeros(4); // status + warnings
+            let res = parse_ok(&b.b);
+            assert_eq!((res.affected, res.last_insert_id), (1, esperado));
+        }
+    }
+
+    /// Contra um MySQL/MariaDB real: um FLOAT dá os mesmos dígitos com e sem parâmetros. Só
+    /// corre se `AYIZE_MY_HOST` estiver definida.
+    #[test]
+    fn integration_float_real() {
+        let Ok(host) = std::env::var("AYIZE_MY_HOST") else {
+            return;
+        };
+        let port: u16 =
+            std::env::var("AYIZE_MY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3306);
+        let user = std::env::var("AYIZE_MY_USER").unwrap_or_else(|_| "root".into());
+        let db = std::env::var("AYIZE_MY_DB").unwrap_or_default();
+        let pw = std::env::var("AYIZE_MY_PASSWORD").unwrap_or_default();
+        let conn = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000, SslMode::Preferred)
+            .expect("connect failed");
+
+        conn.query("DROP TABLE IF EXISTS ayize_float_test").expect("drop");
+        conn.query("CREATE TABLE ayize_float_test (f FLOAT, g FLOAT(7,2), d DOUBLE)").expect("create");
+        conn.query("INSERT INTO ayize_float_test VALUES (0.1, 1234.56, 0.1)").expect("insert");
+        let texto = conn.query("SELECT * FROM ayize_float_test").expect("float texto");
+        let um = [Some("1".to_string())];
+        let binario = conn.query_params("SELECT * FROM ayize_float_test WHERE 1 = ?", &um).expect("float binário");
+        conn.query("DROP TABLE ayize_float_test").expect("drop");
+        assert_eq!(texto.rows, [[Cell::Float(0.1), Cell::Float(1234.56), Cell::Float(0.1)]]);
+        assert_eq!(binario.rows, texto.rows);
+        conn.close();
+    }
+
+    /// O mesmo contra um MySQL/MariaDB real: `query`, `query_params` e `query_cursor` dão as
+    /// mesmas células. Só corre se `AYIZE_MY_HOST` estiver definida.
+    #[test]
+    fn integration_inteiros_sem_sinal_real() {
+        let Ok(host) = std::env::var("AYIZE_MY_HOST") else {
+            return;
+        };
+        let port: u16 =
+            std::env::var("AYIZE_MY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3306);
+        let user = std::env::var("AYIZE_MY_USER").unwrap_or_else(|_| "root".into());
+        let db = std::env::var("AYIZE_MY_DB").unwrap_or_default();
+        let pw = std::env::var("AYIZE_MY_PASSWORD").unwrap_or_default();
+        let conn = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000, SslMode::Preferred)
+            .expect("connect failed");
+
+        conn.query("DROP TABLE IF EXISTS ayize_unsigned_test").expect("drop");
+        conn.query(
+            "CREATE TABLE ayize_unsigned_test (id INT PRIMARY KEY, t TINYINT UNSIGNED, s SMALLINT UNSIGNED, \
+             m MEDIUMINT UNSIGNED, l INT UNSIGNED, u BIGINT UNSIGNED, y YEAR, n BIGINT)",
+        )
+        .expect("create");
+        conn.query(
+            "INSERT INTO ayize_unsigned_test VALUES \
+             (1, 255, 65535, 16777215, 4294967295, 18446744073709551615, 2155, -1), \
+             (2, 1, 1, 1, 1, 9223372036854775807, 1999, -9223372036854775808)",
+        )
+        .expect("insert");
+
+        let texto = conn.query("SELECT * FROM ayize_unsigned_test WHERE id < 9 ORDER BY id").expect("query");
+        let sql = "SELECT * FROM ayize_unsigned_test WHERE id < ? ORDER BY id";
+        let params = [Some("9".to_string())];
+        let binario = conn.query_params(sql, &params).expect("query_params");
+        let cursor = conn.query_cursor(sql, &params, 1).expect("query_cursor");
+        conn.query("DROP TABLE ayize_unsigned_test").expect("drop");
+
+        // o id que o INSERT devolve é o que se lê na tabela, também acima de i64::MAX.
+        conn.query("DROP TABLE IF EXISTS ayize_autoinc_test").expect("drop");
+        conn.query(
+            "CREATE TABLE ayize_autoinc_test (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, v INT) \
+             AUTO_INCREMENT = 9223372036854775807",
+        )
+        .expect("create");
+        let ids: Vec<Cell> = (0..2)
+            .map(|_| conn.query("INSERT INTO ayize_autoinc_test (v) VALUES (1)").expect("insert").last_insert_id)
+            .collect();
+        let lidos = conn.query("SELECT id FROM ayize_autoinc_test ORDER BY id").expect("ids");
+        conn.query("DROP TABLE ayize_autoinc_test").expect("drop");
+        assert_eq!(ids, [Cell::Int(i64::MAX), Cell::Text("9223372036854775808".into())]);
+        assert_eq!(lidos.rows.concat(), ids);
+        conn.close();
+
+        assert_eq!(
+            texto.rows[0],
+            vec![
+                Cell::Int(1),
+                Cell::Int(255),
+                Cell::Int(65_535),
+                Cell::Int(16_777_215),
+                Cell::Int(4_294_967_295),
+                Cell::Text("18446744073709551615".into()),
+                Cell::Int(2155),
+                Cell::Int(-1),
+            ]
+        );
+        assert_eq!(texto.rows[1][5], Cell::Int(i64::MAX));
+        assert_eq!(binario.rows, texto.rows, "query_params != query");
+        assert_eq!(cursor.rows, texto.rows, "query_cursor != query");
+    }
+
     #[test]
     fn decode_binary_datas_e_horas() {
         // DATE (type 10), len=4: 2024-01-15 → SEM componente de hora.
         let date = [4u8, 0xE8, 0x07, 1, 15]; // year=2024 (LE), month=1, day=15
         let mut r = Reader::new(&date);
-        assert_eq!(decode_binary(10, 63, &mut r).unwrap(), Cell::Text("2024-01-15".into()));
+        assert_eq!(decode_binary(10, 63, false, &mut r).unwrap(), Cell::Text("2024-01-15".into()));
 
         // DATETIME (type 12), len=7: 2024-01-15 10:30:00.
         let dt = [7u8, 0xE8, 0x07, 1, 15, 10, 30, 0];
         let mut r = Reader::new(&dt);
-        assert_eq!(decode_binary(12, 63, &mut r).unwrap(), Cell::Text("2024-01-15 10:30:00".into()));
+        assert_eq!(decode_binary(12, 63, false, &mut r).unwrap(), Cell::Text("2024-01-15 10:30:00".into()));
 
         // DATETIME len=4 (só data) → "... 00:00:00" (com hora, ao contrário do DATE).
         let dt0 = [4u8, 0xE8, 0x07, 1, 15];
         let mut r = Reader::new(&dt0);
-        assert_eq!(decode_binary(12, 63, &mut r).unwrap(), Cell::Text("2024-01-15 00:00:00".into()));
+        assert_eq!(decode_binary(12, 63, false, &mut r).unwrap(), Cell::Text("2024-01-15 00:00:00".into()));
 
         // TIME (type 11), len=8: 10:30:00.
         let t = [8u8, 0, 0, 0, 0, 0, 10, 30, 0]; // neg=0, days=0(LE 4), h,mi,s
         let mut r = Reader::new(&t);
-        assert_eq!(decode_binary(11, 63, &mut r).unwrap(), Cell::Text("10:30:00".into()));
+        assert_eq!(decode_binary(11, 63, false, &mut r).unwrap(), Cell::Text("10:30:00".into()));
 
         // len malformado curto não entra em pânico nem desalinha (sub-leitor consome `len`).
         let bad = [2u8, 0xE8, 0x07];
         let mut r = Reader::new(&bad);
-        assert!(decode_binary(10, 63, &mut r).is_ok());
+        assert!(decode_binary(10, 63, false, &mut r).is_ok());
     }
 
     /// Descodifica um payload `LOAD DATA` (formato default) de volta para linhas, para

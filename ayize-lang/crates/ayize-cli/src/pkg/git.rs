@@ -3,26 +3,43 @@
 //! Modelo content-addressed (Go-style, reprodutível): cada commit resolvido é
 //! materializado UMA vez em `~/.ayize/cache/git/<host>/<path>/<sha>/`, imutável.
 //! Resolver a mesma tag/rev devolve sempre o mesmo SHA → o `Ayize.lock` é estável.
+//!
+//! Cada URL tem um só espelho (`_repo.git`), de onde saem todos os commits: o MVS lê o manifesto
+//! de várias versões do mesmo pacote, e um clone por versão repetiria o download.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::semver::{Constraint, Version};
+use super::semver::Version;
 
 /// O diretório `~/.ayize` (raiz da cache e dos binários instalados).
 pub fn ayize_home() -> Result<PathBuf, String> {
-    if let Ok(h) = std::env::var("AYIZE_HOME") {
-        return Ok(PathBuf::from(h));
-    }
-    let home = std::env::var("HOME").map_err(|_| {
-        "cannot locate home directory (set HOME or AYIZE_HOME)".to_string()
-    })?;
-    Ok(PathBuf::from(home).join(".ayize"))
+    ayize_target::ayize_home().ok_or_else(|| {
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        format!("cannot locate home directory (set {var} or AYIZE_HOME)")
+    })
 }
 
 /// A raiz da cache git: `~/.ayize/cache/git`.
 pub fn git_cache_root() -> Result<PathBuf, String> {
     Ok(ayize_home()?.join("cache").join("git"))
+}
+
+static OFFLINE: AtomicBool = AtomicBool::new(false);
+
+/// O erro de quando, com `--offline`, falta um commit ou uma tag na cache. Quem conhece o nome da
+/// dependência troca-o por uma mensagem completa.
+pub const NOT_CACHED: &str = "not in the cache, and --offline does not use the network";
+
+/// `--offline`: daqui em diante, o processo só usa o que já está na cache. Vale para todo o processo, e
+/// verifica-se no único sítio que fala com um remoto (`refresh`), para nenhum caminho escapar.
+pub fn set_offline(on: bool) {
+    OFFLINE.store(on, Ordering::Relaxed);
+}
+
+pub fn offline() -> bool {
+    OFFLINE.load(Ordering::Relaxed)
 }
 
 /// Verifica que o binário `git` existe. Erro limpo (inglês) se faltar.
@@ -128,154 +145,163 @@ fn url_to_subpath(url: &str) -> String {
     url.replace([':', '@'], "_").trim_end_matches(".git").to_string()
 }
 
+/// Um URL sem o que não o distingue (`/` e `.git` finais): a identidade de um pacote git.
+pub fn normalize_url(url: &str) -> &str {
+    let u = url.trim_end_matches('/');
+    u.strip_suffix(".git").unwrap_or(u)
+}
+
 /// O resultado de resolver uma dependência git: o SHA exacto e o caminho na cache
 /// onde a árvore está materializada.
 #[derive(Debug, Clone)]
 pub struct Resolved {
     pub sha: String,
     pub path: PathBuf,
-    /// O nome de tag concreto escolhido (ex.: `v1.1.0` quando a constraint era
-    /// `^1.0.0`). `None` se a resolução foi por rev directo.
-    pub tag: Option<String>,
 }
 
-/// Lista as tags do repositório remoto, parseadas como versões semver (com o nome
-/// original da tag preservado, para o checkout). Tags não-semver são ignoradas.
-fn list_semver_tags(url: &str) -> Result<Vec<(String, Version)>, String> {
-    validate_url(url)?;
-    let out = git()
-        .args(["ls-remote", "--tags", "--", url])
-        .output()
-        .map_err(|e| format!("git ls-remote failed for `{url}`: {e}"))?;
+fn run_git(cmd: &mut Command, what: &str) -> Result<String, String> {
+    let out = cmd.output().map_err(|e| format!("{what} failed: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "git ls-remote failed for `{url}`: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("{what} failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn repo_dir(url: &str) -> Result<PathBuf, String> {
+    Ok(git_cache_root()?.join(url_to_subpath(url)))
+}
+
+/// Traz os ramos e as tags do remoto para o espelho local, uma vez por processo e por URL. As tags
+/// são forçadas: o espelho mostra sempre o estado do remoto, e é o lock que apanha uma tag movida. Com
+/// `--offline`, o espelho fica como está.
+fn refresh(url: &str) -> Result<PathBuf, String> {
+    static DONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    validate_url(url)?;
+    let mirror = repo_dir(url)?.join("_repo.git");
+    if offline() {
+        // o `HEAD` é do `git init`: sem ele, este URL nunca foi descarregado.
+        return if mirror.join("HEAD").is_file() { require_git().map(|()| mirror) } else { Err(NOT_CACHED.into()) };
+    }
+    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    if done.iter().any(|u| u == url) {
+        return Ok(mirror);
+    }
+    require_git()?;
+    std::fs::create_dir_all(&mirror).map_err(|e| format!("could not create cache dir {}: {e}", mirror.display()))?;
+    // `init` + `fetch <url>` em vez de `clone`: o URL (que pode trazer credenciais) não fica
+    // guardado na configuração do espelho. O `init` é idempotente.
+    run_git(git().args(["init", "--quiet", "--bare"]).arg(&mirror), "git init")?;
+    run_git(
+        git()
+            .arg("--git-dir")
+            .arg(&mirror)
+            .args(["fetch", "--quiet", "--prune", "--force", "--no-tags", "--", url])
+            .args(["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"]),
+        &format!("git fetch for `{url}`"),
+    )?;
+    done.push(url.to_string());
+    Ok(mirror)
+}
+
+/// As tags semver do remoto: `(nome, versão, commit)`. As outras são ignoradas.
+pub fn remote_tags(url: &str) -> Result<Vec<(String, Version, String)>, String> {
+    let mirror = refresh(url)?;
+    let text = run_git(
+        git().arg("--git-dir").arg(&mirror).args([
+            "for-each-ref",
+            "--format=%(refname:strip=2) %(objectname) %(*objectname)",
+            "refs/tags",
+        ]),
+        "git for-each-ref",
+    )?;
     let mut tags = Vec::new();
     for line in text.lines() {
-        // formato: "<sha>\trefs/tags/<tag>" (ignoramos os "^{}" desreferenciados)
-        let Some((_, refname)) = line.split_once('\t') else { continue };
-        let Some(tag) = refname.strip_prefix("refs/tags/") else { continue };
-        if tag.ends_with("^{}") || validate_ref(tag).is_err() {
-            continue; // tags do remoto são não-confiáveis: ignora as que o git leria como opção
+        let mut it = line.split_whitespace();
+        let (Some(tag), Some(obj)) = (it.next(), it.next()) else { continue };
+        // as tags do remoto são não-confiáveis: ignora as que o git leria como opção.
+        if validate_ref(tag).is_err() {
+            continue;
         }
         if let Some(v) = Version::parse(tag) {
-            tags.push((tag.to_string(), v));
+            // numa tag anotada, o terceiro campo é o commit para onde aponta.
+            tags.push((tag.to_string(), v, it.next().unwrap_or(obj).to_string()));
         }
     }
     Ok(tags)
 }
 
-/// Resolve uma constraint de tag para o nome de tag git concreto (a mais alta que
-/// satisfaz). Erro legível se nenhuma tag servir.
-pub fn resolve_tag(url: &str, constraint: &Constraint) -> Result<String, String> {
-    let tags = list_semver_tags(url)?;
-    if tags.is_empty() {
-        return Err(format!("`{url}` has no semver tags to select from"));
+/// A tag que tem exactamente a versão pedida: `(nome, commit)`. Prefere o nome escrito no
+/// manifesto; `v1.2` e `v1.2.0` são a mesma versão.
+pub fn find_tag(url: &str, wanted: &str, version: &Version) -> Result<(String, String), String> {
+    let tags = remote_tags(url)?;
+    let mut same: Vec<_> = tags.iter().filter(|(_, v, _)| v == version).collect();
+    same.sort_by_key(|(name, ..)| (name == wanted, name.clone()));
+    match same.last() {
+        Some((name, _, sha)) => Ok((name.clone(), sha.clone())),
+        None if offline() => Err(NOT_CACHED.into()),
+        None => {
+            let mut avail: Vec<_> = tags.iter().map(|(n, v, _)| (v, n.as_str())).collect();
+            avail.sort();
+            let names: Vec<&str> = avail.into_iter().map(|(_, n)| n).collect();
+            let list = if names.is_empty() { "it has no version tags".into() } else { format!("available: {}", names.join(", ")) };
+            Err(format!("`{url}` has no tag `{wanted}` ({list})"))
+        }
     }
-    let versions: Vec<Version> = tags.iter().map(|(_, v)| *v).collect();
-    let chosen = constraint.select(&versions).ok_or_else(|| {
-        let avail: Vec<String> = tags.iter().map(|(t, _)| t.clone()).collect();
-        format!(
-            "no tag of `{url}` satisfies the requested version (available: {})",
-            avail.join(", ")
-        )
-    })?;
-    // devolve o NOME de tag original correspondente à versão escolhida (a mais alta
-    // — ordenação estável).
-    let name = tags
-        .iter()
-        .filter(|(_, v)| v == chosen)
-        .map(|(t, _)| t.clone())
-        .max() // determinístico se houver "v1.0" e "v1.0.0"
-        .unwrap();
-    Ok(name)
 }
 
-/// Garante que o commit `sha_or_ref` do repo `url` está materializado na cache;
-/// devolve o SHA exacto + o caminho. Idempotente: se já existir (pelo SHA), não
-/// volta a clonar.
+/// Garante que o commit `sha_or_ref` do repo `url` está materializado na cache; devolve o SHA
+/// exacto e o caminho. Um commit já em cache não precisa de rede nem do `git`.
 pub fn ensure_checkout(url: &str, sha_or_ref: &str) -> Result<Resolved, String> {
     validate_url(url)?;
     validate_ref(sha_or_ref)?;
-    require_git()?;
-    let root = git_cache_root()?;
-    let repo_dir = root.join(url_to_subpath(url));
-
-    // Se `sha_or_ref` já parece um SHA completo e a árvore existe, reutiliza-a.
+    let repo_dir = repo_dir(url)?;
+    let cached = |sha: &str| {
+        let dest = repo_dir.join(sha);
+        dest.join(".git_ok").is_file().then(|| Resolved { sha: sha.to_string(), path: dest })
+    };
     if is_full_sha(sha_or_ref) {
-        let dest = repo_dir.join(sha_or_ref);
-        if dest.join(".git_ok").is_file() {
-            return Ok(Resolved { sha: sha_or_ref.to_string(), path: dest, tag: None });
+        if let Some(r) = cached(sha_or_ref) {
+            return Ok(r);
         }
     }
-
-    // Clona (uma vez) para um "bare-ish" working repo partilhado por este URL, e dele
-    // faz checkout do ref num diretório por-SHA. Para simplicidade e robustez,
-    // clonamos um working tree numa staging e resolvemos o SHA aí.
-    let staging = repo_dir.join("_staging");
+    let mirror = refresh(url)?;
+    let sha = run_git(
+        git().arg("--git-dir").arg(&mirror).args(["rev-parse", "--verify", "--quiet"]).arg(format!("{sha_or_ref}^{{commit}}")),
+        "git rev-parse",
+    )
+    .map_err(|_| if offline() { NOT_CACHED.into() } else { format!("commit `{sha_or_ref}` was not found in `{url}`") })?
+    .trim()
+    .to_string();
+    if let Some(r) = cached(&sha) {
+        return Ok(r);
+    }
+    // Numa pasta própria deste processo, e só depois promovida: dois `ayize` em paralelo não se pisam.
+    let staging = repo_dir.join(format!("_staging-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&repo_dir)
-        .map_err(|e| format!("could not create cache dir {}: {e}", repo_dir.display()))?;
-
-    let clone = git()
-        .args(["clone", "--quiet", "--", url])
-        .arg(&staging)
-        .output()
-        .map_err(|e| format!("git clone failed for `{url}`: {e}"))?;
-    if !clone.status.success() {
-        return Err(format!(
-            "git clone failed for `{url}`: {}",
-            String::from_utf8_lossy(&clone.stderr).trim()
-        ));
-    }
-
-    let co = git()
-        .args(["-C"])
-        .arg(&staging)
-        .args(["checkout", "--quiet", sha_or_ref, "--"])
-        .output()
-        .map_err(|e| format!("git checkout `{sha_or_ref}` failed: {e}"))?;
-    if !co.status.success() {
+    let made = run_git(
+        git().args(["clone", "--quiet", "--shared", "--no-checkout", "--"]).arg(&mirror).arg(&staging),
+        &format!("git clone for `{url}`"),
+    )
+    .and_then(|_| {
+        run_git(
+            git().arg("-C").arg(&staging).args(["checkout", "--quiet", "--detach", &sha, "--"]),
+            &format!("git checkout `{sha_or_ref}` in `{url}`"),
+        )
+    });
+    if let Err(e) = made {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!(
-            "git checkout `{sha_or_ref}` failed in `{url}`: {}",
-            String::from_utf8_lossy(&co.stderr).trim()
-        ));
+        return Err(e);
     }
-
-    // SHA exacto agora.
-    let rev = git()
-        .args(["-C"])
-        .arg(&staging)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .map_err(|e| format!("git rev-parse failed: {e}"))?;
-    let sha = String::from_utf8_lossy(&rev.stdout).trim().to_string();
-    if sha.is_empty() {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("could not resolve commit SHA for `{url}`@`{sha_or_ref}`"));
-    }
-
-    let dest = repo_dir.join(&sha);
-    if dest.join(".git_ok").is_file() {
-        // já existia (corrida ou re-resolução) — descarta a staging.
-        let _ = std::fs::remove_dir_all(&staging);
-        return Ok(Resolved { sha, path: dest, tag: None });
-    }
-    // remove o histórico git (não é preciso na cache imutável) e promove a staging.
+    // O histórico não é preciso na cache imutável.
     let _ = std::fs::remove_dir_all(staging.join(".git"));
-    let _ = std::fs::remove_dir_all(&dest);
-    std::fs::rename(&staging, &dest)
-        .map_err(|e| format!("could not finalize cache entry {}: {e}", dest.display()))?;
-    // marca como completa.
-    std::fs::write(dest.join(".git_ok"), &sha)
-        .map_err(|e| format!("could not write cache marker: {e}"))?;
-
-    Ok(Resolved { sha, path: dest, tag: None })
+    std::fs::write(staging.join(".git_ok"), &sha).map_err(|e| format!("could not write cache marker: {e}"))?;
+    let dest = repo_dir.join(&sha);
+    if let Err(e) = std::fs::rename(&staging, &dest) {
+        let _ = std::fs::remove_dir_all(&staging);
+        // outro processo acabou primeiro com o mesmo commit: serve o dele.
+        return cached(&sha).ok_or_else(|| format!("could not finalize cache entry {}: {e}", dest.display()));
+    }
+    Ok(Resolved { sha, path: dest })
 }
 
 fn is_full_sha(s: &str) -> bool {
@@ -285,6 +311,20 @@ fn is_full_sha(s: &str) -> bool {
 /// `true` se `dir` é um repositório git (tem `.git`).
 pub fn is_git_repo(dir: &Path) -> bool {
     dir.join(".git").exists()
+}
+
+/// O que está por submeter em `dir` (o `git status --porcelain`); vazio se nada.
+pub fn uncommitted(dir: &Path) -> Result<String, String> {
+    let out = git()
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain", "--", "."])
+        .output()
+        .map_err(|e| format!("git status failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git status failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
 /// Cria uma tag anotada `tag` no repositório em `dir`.
@@ -365,10 +405,10 @@ mod tests {
 
     #[test]
     fn dep_transitiva_maliciosa_nao_executa_comando() {
-        // `ensure_checkout`/`resolve_tag` recusam ANTES de lançar o git.
+        // `ensure_checkout`/`remote_tags` recusam ANTES de lançar o git.
         let marker = std::env::temp_dir().join(format!("ayize-pwn-{}", std::process::id()));
         let url = format!("--upload-pack=touch {};", marker.display());
-        assert!(resolve_tag(&url, &Constraint::Latest).is_err());
+        assert!(remote_tags(&url).is_err());
         assert!(ensure_checkout(&url, "v1.0.0").is_err());
         assert!(ensure_checkout("https://h/r", "--orphan=x").is_err());
         assert!(!marker.exists(), "o comando injectado correu");

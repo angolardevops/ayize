@@ -55,14 +55,22 @@ impl From<String> for DriverError {
 /// Devolve a lista de diagnósticos (vazia = programa limpo). Corre na stack grande.
 pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let s = src.to_string();
-    on_big_stack("analysis", move || analyse_inner(&s))
+    on_big_stack("analysis", move || analyse_inner(&s, None))
 }
 
-fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+/// Como [`analyse`], mais os `import` de módulos que não existem (E0426), procurados a partir de `path` como
+/// ao correr. As dependências do projecto têm de já estar resolvidas.
+pub fn analyse_file(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    let s = src.to_string();
+    let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    on_big_stack("analysis", move || analyse_inner(&s, Some(&base)))
+}
+
+fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         // Erro de léxico: caractere não reconhecido
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-        DriverError::Lex(format!("{ctx}\nLexError: caractere inesperado {:?}", e.text))
+        DriverError::Lex(format!("{ctx}\nLexError: {}", e.message()))
     })?;
     let prog = Parser::new(toks.clone())
         .parse_script()
@@ -76,6 +84,13 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let mut resolver = Resolver::new();
     resolver.resolve_program(&prog);
     let mut diags = resolver.diags;
+    if let Some(base) = base {
+        for imp in &prog.imports {
+            if let Some(msg) = ayize_interp::import_error(&imp.module, base) {
+                diags.push(Diagnostic::error_span("E0426", msg, &imp.span));
+            }
+        }
+    }
     // Imports não usados → ERRO E0432 (estilo Go). Heurística conservadora: um import
     // `binding` é considerado usado sse `binding.` aparecer em qualquer parte do código
     // (uso por membro, ex.: `math.sqrt(..)`). Só erra quando NUNCA aparece — seguro.
@@ -263,9 +278,24 @@ pub fn run_tests(path: &str) -> Result<Vec<ayize_interp::TestOutcome>, String> {
 }
 
 /// Versão rica: inclui timing, kind (unit/fuzz/e2e), path hierárquico.
-pub fn run_tests_v2(path: &str) -> Result<Vec<ayize_interp::TestOutcomeV2>, String> {
+pub fn run_tests_v2(path: &str) -> Result<ayize_interp::TestRun, String> {
     let p = std::path::PathBuf::from(path);
     on_big_stack("test-runner", move || ayize_interp::try_run_tests_v2(&p))
+}
+
+/// O que há para testar num ficheiro, sem o correr (ver [`ayize_interp::scan_tests`]).
+pub fn scan_tests(path: &str) -> Result<(ayize_interp::TestRun, bool), String> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("test-scan", move || ayize_interp::scan_tests(&p))
+}
+
+/// Corre os testes de um ficheiro num processo que é só dele, a escrever cada passo na sessão.
+pub fn run_tests_reporting(path: &str, session: ayize_interp::TestSession) -> Result<(), String> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("test-runner", move || {
+        ayize_interp::run_tests_reporting(&p, session);
+        Ok(())
+    })
 }
 
 /// Corre as funções `fn bench_*()` de um ficheiro (na stack grande), `iters`
@@ -341,6 +371,23 @@ mod tests {
         .unwrap();
         let err = run_file_display(dir.join("bad.az").to_str().unwrap()).unwrap_err();
         assert!(err.contains("E0426"), "veio: {err}");
+    }
+
+    #[test]
+    fn modulos_removidos_dizem_a_alternativa() {
+        let dir = std::env::temp_dir().join(format!("ayize_removidos_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("main.az");
+        for m in ["serve", "deploy"] {
+            std::fs::write(&main, format!("import {m}\nfn main() {{ return 0 }}\n")).unwrap();
+            let err = run_file_display(main.to_str().unwrap()).unwrap_err();
+            assert!(err.contains("E0426") && err.contains("was removed") && err.contains("http.serve"), "veio: {err}");
+        }
+        // um `serve.az` do utilizador é um módulo como outro qualquer.
+        std::fs::write(dir.join("serve.az"), "fn porta() { return 42 }\n").unwrap();
+        std::fs::write(&main, "import serve\nfn main() { return serve.porta() }\n").unwrap();
+        assert_eq!(run_file_display(main.to_str().unwrap()).unwrap(), "Int(42)");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
