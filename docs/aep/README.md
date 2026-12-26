@@ -27,9 +27,9 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [13](AEP-0013.md) | Carregar checkpoints HuggingFace Llama (GQA, N camadas) | Standards Track | Final |
 | [14](AEP-0014.md) | Tokenizer BPE byte-level (HuggingFace tokenizer.json) | Standards Track | Final |
 | [15](AEP-0015.md) | Tokenizer SentencePiece (tokenizer.model — Llama-1/2, Mistral) | Standards Track | Final |
-| [16](AEP-0016.md) | Builtins com foco LLM — auditoria e roadmap (uuid, sample, …) | Process | Ativo |
+| [16](AEP-0016.md) | Builtins com foco LLM — auditoria e roadmap (uuid, sample, …) | Process | Ativo (vivo) |
 | [17](AEP-0017.md) | Filas nativas (queue) — prioridade, pop bloqueante, consumo paralelo | Standards Track | Final |
-| [18](AEP-0018.md) | Bases de dados (sql) — SQLite (leitura); PostgreSQL faseado | Standards Track | Ativo |
+| [18](AEP-0018.md) | Bases de dados (sql) — SQLite, PostgreSQL e MySQL/MariaDB, sem drivers | Standards Track | Final |
 | [19](AEP-0019.md) | Backend AOT LLVM nativo (do JIT-subset ao binário nativo) | Standards Track | Draft |
 | [20](AEP-0020.md) | Kernels GPU de produção (tiling, fusão, quantização, treino residente) | Standards Track | Draft |
 | [21](AEP-0021.md) | Transporte distribuído (trait `Transport`; in-process/MPI/NCCL) | Standards Track | Draft |

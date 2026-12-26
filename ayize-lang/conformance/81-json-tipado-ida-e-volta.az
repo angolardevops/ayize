@@ -1,0 +1,84 @@
+// AEP-0050 F1: `json.to_string` escreve structs e enums, e `json.parse(texto, T)` lê-os de
+// volta. Cada caso faz a ida e volta e compara com o valor de partida.
+import json
+
+enum Cor { Vermelho, Verde, Azul }
+enum Forma { Vazio, Circulo(float), Rect(float, float) }
+struct Ponto { x: int, y: int }
+enum Evento { Clique(Ponto), Tecla(string, bool) }
+
+struct Inteiro { v: int }
+struct Real { v: float }
+struct Logico { v: bool }
+struct Texto { v: string }
+struct Letra { v: char }
+struct Talvez { v: ?int }
+struct Lista { v: list<int> }
+struct Matriz { v: list<list<float>> }
+struct Mapa { v: map<string, int> }
+struct MapaDeListas { v: map<string, list<string>> }
+struct TuploLivre { v: tuple }
+struct Par { v: tuple<int, string> }
+struct ParNovo { v: (int, string) }
+struct Linha { a: Ponto, b: Ponto }
+struct Poligono { pontos: list<Ponto> }
+struct Opcional { p: ?Ponto }
+struct Pintura { cor: Cor }
+struct Desenho { formas: list<Forma> }
+struct Legenda { cores: map<string, Cor> }
+struct Registo { eventos: list<Evento> }
+struct Livre { v }
+struct Vazios { l: list<int>, m: map<string, int> }
+struct Caixa<T> { dono: string, conteudo: T }
+
+fn ida_e_volta(nome, v, T) {
+    let texto = json.to_string(v)
+    let lido = json.parse(texto, T)?
+    print("${nome}: ${texto} ${lido == v}")
+}
+
+fn main() {
+    ida_e_volta("int", Inteiro { v: 42 }, Inteiro)
+    ida_e_volta("int negativo", Inteiro { v: -7 }, Inteiro)
+    ida_e_volta("int grande", Inteiro { v: 9007199254740993 }, Inteiro)
+    ida_e_volta("float", Real { v: 2.5 }, Real)
+    ida_e_volta("float com expoente", Real { v: 1.5e-9 }, Real)
+    ida_e_volta("bool", Logico { v: true }, Logico)
+    ida_e_volta("string", Texto { v: "olá \"mundo\"" }, Texto)
+    ida_e_volta("char", Letra { v: "ç" }, Letra)
+    ida_e_volta("?int com valor", Talvez { v: 3 }, Talvez)
+    ida_e_volta("?int nil", Talvez { v: nil }, Talvez)
+    ida_e_volta("list<int>", Lista { v: [1, 2, 3] }, Lista)
+    ida_e_volta("list<list<float>>", Matriz { v: [[1.0, 2.0], [3.5]] }, Matriz)
+    ida_e_volta("map<string, int>", Mapa { v: {"a": 1, "b": 2} }, Mapa)
+    ida_e_volta("map<string, list<string>>", MapaDeListas { v: {"x": ["p", "q"]} }, MapaDeListas)
+    ida_e_volta("tuple", TuploLivre { v: (1, "a", true) }, TuploLivre)
+    ida_e_volta("tuple<int, string>", Par { v: (7, "sete") }, Par)
+    ida_e_volta("(int, string)", ParNovo { v: (8, "oito") }, ParNovo)
+    ida_e_volta("struct dentro de struct", Linha { a: Ponto { x: 0, y: 0 }, b: Ponto { x: 3, y: 4 } }, Linha)
+    ida_e_volta("list<struct>", Poligono { pontos: [Ponto { x: 1, y: 2 }, Ponto { x: 3, y: 4 }] }, Poligono)
+    ida_e_volta("?struct nil", Opcional { p: nil }, Opcional)
+    ida_e_volta("?struct com valor", Opcional { p: Ponto { x: 5, y: 6 } }, Opcional)
+    ida_e_volta("enum sem dados", Pintura { cor: Verde }, Pintura)
+    ida_e_volta("list<enum>", Desenho { formas: [Vazio, Circulo(1.5), Rect(2.0, 3.0)] }, Desenho)
+    ida_e_volta("map<string, enum>", Legenda { cores: {"fundo": Azul, "texto": Vermelho} }, Legenda)
+    ida_e_volta("enum com struct", Registo { eventos: [Clique(Ponto { x: 1, y: 1 }), Tecla("a", false)] }, Registo)
+    ida_e_volta("campo sem anotação", Livre { v: {"qualquer": [1, "coisa"]} }, Livre)
+    ida_e_volta("lista e mapa vazios", Vazios { l: [], m: {} }, Vazios)
+    ida_e_volta("struct genérico", Caixa { dono: "Ana", conteudo: [1.5, 2.5] }, Caixa)
+    ida_e_volta("enum no topo, sem dados", Azul, Cor)
+    ida_e_volta("enum no topo, um valor", Circulo(2.0), Forma)
+    ida_e_volta("enum no topo, dois valores", Rect(1.0, 2.0), Forma)
+
+    // `parse_list`: um array de `T`
+    let pontos = json.parse_list("[{\"x\": 1, \"y\": 2}, {\"x\": 3, \"y\": 4}]", Ponto)?
+    print("parse_list: ${pontos}")
+
+    // Um campo desconhecido é ignorado; com `strict: true`, é erro.
+    print(json.parse("{\"x\": 1, \"y\": 2, \"z\": 3}", Ponto))
+    print(json.parse("{\"x\": 1, \"y\": 2, \"z\": 3}", Ponto, strict: true))
+    // Um `?T` ausente é nil.
+    print(json.parse("{}", Talvez))
+    // Sem tipo, `json.parse` devolve o valor dinâmico de sempre.
+    print(json.parse("{\"x\": 1}"))
+}
