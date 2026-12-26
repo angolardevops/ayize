@@ -4,7 +4,7 @@
 // invisível ao detector de deadlock E0576.
 import queue
 
-fn producer(q) {
+fn producer(q: Queue) {
     q <- 1
     q <- 2
     q <- 3

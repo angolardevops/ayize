@@ -18,8 +18,8 @@ fn main() {
     let fresh = gpt.new(3, 16, 9, 32, 2, 999)
     fresh.load("/tmp/ayize_model.safetensors")?
 
-    let a = m.generate([0, 1], 4, 0.0, 0)
-    let b = fresh.generate([0, 1], 4, 0.0, 0)
+    let a: list<int> = m.generate([0, 1], 4, 0.0, 0)
+    let b: list<int> = fresh.generate([0, 1], 4, 0.0, 0)
     print("treinado  = ${a}")
     print("carregado = ${b}")
     print("inferência idêntica: ${a == b}")   // true

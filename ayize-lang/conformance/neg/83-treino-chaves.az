@@ -1,5 +1,5 @@
 // As chaves e os literais do `train` verificam-se sem saber que modelo é (AEP-0053).
-fn treina(m, d) {
+fn treina(m: dyn, d: dyn) {
     train m { data: d, epohcs: 2 }
     train m { data: d, warmup: 2, steps: 1 }
     train m { data: d, epochs: 2, steps: 3 }

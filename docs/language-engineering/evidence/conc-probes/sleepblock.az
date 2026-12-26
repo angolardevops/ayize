@@ -1,9 +1,9 @@
 import time
-fn dorme(c) {
+fn dorme(c: chan<string>) {
     time.sleep(1.0)
     c <- "acordei"
 }
-fn rapida(c) { c <- "rapida" }
+fn rapida(c: chan<string>) { c <- "rapida" }
 fn main() {
     let t0 = time.unix_millis()
     let a = chan(1)

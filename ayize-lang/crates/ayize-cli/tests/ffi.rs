@@ -188,7 +188,7 @@ fn uma_dependencia_pede_mas_nao_autoriza() {
     let p = Proj::new("dep", "[dependencies]\nk = { path = \"k\" }").com_lib();
     // A dependência até escreve `allow` para si própria: não pode contar.
     p.write("k/Ayize.toml", "[package]\nname = \"k\"\nlib = \"k.az\"\n[ffi]\nneeds = [\"./native/libt.so\"]\nallow = [\"./native/libt.so\"]\n");
-    p.write("k/k.az", "import ffi\nfn abre() {\n    return ffi.open(\"./native/libt.so\")\n}\n");
+    p.write("k/k.az", "import ffi\nfn abre() -> Result<dyn, string> {\n    return ffi.open(\"./native/libt.so\")\n}\n");
     let prog = "import k\nfn main() {\n    match k.abre() {\n        Ok(_) => print(\"ABRIU\")\n        Err(e) => print(e)\n    }\n}\n";
     let (_, t) = p.run(prog);
     recusado(&t);
@@ -215,7 +215,7 @@ fn uma_dependencia_pede_mas_nao_autoriza() {
 fn nada_se_concede_de_dentro() {
     let p = Proj::new("dentro", "").com_lib();
     let (_, t) = p.run(
-        "import ffi\nimport os\nimport io\nfn tarefa(c) {\n    match ffi.open(\"./native/libt.so\") {\n        Ok(_) => c <- \"ABRIU\"\n        Err(e) => c <- e\n    }\n}\nfn main() {\n    os.set_env(\"AYIZE_ALLOW_FFI\", \"./native/libt.so\")\n    io.write(\"Ayize.toml\", \"[package]\\nname = \\\"app\\\"\\n[ffi]\\nallow = [\\\"./native/libt.so\\\"]\\n\")\n    let c = chan(1)\n    spawn tarefa(c)\n    print(<- c)\n}\n",
+        "import ffi\nimport os\nimport io\nfn tarefa(c: chan<string>) {\n    match ffi.open(\"./native/libt.so\") {\n        Ok(_) => c <- \"ABRIU\"\n        Err(e) => c <- e\n    }\n}\nfn main() {\n    os.set_env(\"AYIZE_ALLOW_FFI\", \"./native/libt.so\")\n    io.write(\"Ayize.toml\", \"[package]\\nname = \\\"app\\\"\\n[ffi]\\nallow = [\\\"./native/libt.so\\\"]\\n\")\n    let c = chan(1)\n    spawn tarefa(c)\n    print(<- c)\n}\n",
     );
     recusado(&t);
     assert!(!p.ctor().exists());
@@ -224,7 +224,7 @@ fn nada_se_concede_de_dentro() {
 #[test]
 fn autorizado_vale_em_spawn_e_parallel() {
     let p = Proj::new("tarefas", "[ffi]\nallow = [\"c\"]");
-    let src = "import ffi\nimport parallel\nfn comprimento(s) {\n    return ffi.open(\"c\")?.fn(\"strlen\", [ffi.str], ffi.i64)?(s)\n}\nfn tarefa(c, s) {\n    c <- comprimento(s)\n}\nfn main() {\n    let c = chan(1)\n    spawn tarefa(c, \"abc\")\n    print(<- c)\n    print(parallel.map([\"a\", \"bb\", \"ccc\"], comprimento))\n    let direct = ffi.open(\"c\")?.fn(\"strlen\", [ffi.str], ffi.i64)?\n    print(parallel.map([\"a\", \"bb\"], direct))\n}\n";
+    let src = "import ffi\nimport parallel\nfn comprimento(s: string) -> dyn {\n    return ffi.open(\"c\")?.fn(\"strlen\", [ffi.str], ffi.i64)?(s)\n}\nfn tarefa(c: chan<dyn>, s: string) {\n    c <- comprimento(s)\n}\nfn main() {\n    let c = chan(1)\n    spawn tarefa(c, \"abc\")\n    print(<- c)\n    print(parallel.map([\"a\", \"bb\", \"ccc\"], comprimento))\n    let direct = ffi.open(\"c\")?.fn(\"strlen\", [ffi.str], ffi.i64)?\n    print(parallel.map([\"a\", \"bb\"], direct))\n}\n";
     let (ok, t) = p.run(src);
     assert!(ok && t == "3\n[1, 2, 3]\n[1, 2]\n", "{t}");
 }
@@ -233,7 +233,7 @@ fn autorizado_vale_em_spawn_e_parallel() {
 fn chamadas_uma_a_uma_salvo_concurrent() {
     let p = Proj::new("trinco", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
     let prog = |opts: &str| {
-        format!("import ffi\nfn chama(c) {{\n    let l = ffi.open(\"./native/libt.so\"{opts})?\n    l.fn(\"lenta\", [], ffi.void)?()\n    c <- 1\n}}\nfn main() {{\n    let c = chan(4)\n    for _i in 0..4 {{\n        spawn chama(c)\n    }}\n    for _i in 0..4 {{\n        <- c\n    }}\n    print(ffi.open(\"./native/libt.so\")?.fn(\"pico\", [], ffi.i32)?())\n}}\n")
+        format!("import ffi\nfn chama(c: chan<int>) -> Result<(), string> {{\n    let l = ffi.open(\"./native/libt.so\"{opts})?\n    l.fn(\"lenta\", [], ffi.void)?()\n    c <- 1\n    return Ok()\n}}\nfn main() {{\n    let c = chan(4)\n    for _i in 0..4 {{\n        spawn chama(c)\n    }}\n    for _i in 0..4 {{\n        <- c\n    }}\n    print(ffi.open(\"./native/libt.so\")?.fn(\"pico\", [], ffi.i32)?())\n}}\n")
     };
     let (ok, t) = p.run(&prog(""));
     assert!(ok && t == "1\n", "{t}");
@@ -283,7 +283,7 @@ fn o_executavel_leva_a_lista_e_nao_a_alarga() {
 #[test]
 fn ayize_test_usa_a_mesma_lista() {
     let p = Proj::new("test", "[ffi]\nallow = [\"c\"]");
-    p.write("t_test.az", "import ffi\nfn test_abs() {\n    let f = ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?\n    assert(f(-2) == 2)\n}\n");
+    p.write("t_test.az", "import ffi\nfn test_abs() -> Result<(), string> {\n    let f = ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?\n    assert(f(-2) == 2)\n    return Ok()\n}\n");
     let (ok, t) = p.az(&["test", "t_test.az"]);
     assert!(ok, "{t}");
 }
@@ -299,13 +299,13 @@ fn um_ffi_mal_escrito_e_erro_e_outro_defeito_nao_impede_correr() {
     assert!(ok && t == "1\n", "{t}");
 }
 
-const CONTA: &str = "import ffi\nfn lib() {\n    return ffi.open(\"./native/libt.so\")?\n}\nfn vivas() {\n    return lib().fn(\"contas_vivas\", [], ffi.i32)?()\n}\nfn nova(n) {\n    let l = lib()\n    return l.handle(l.fn(\"conta_nova\", [ffi.i32], ffi.ptr)?(n), \"conta_fecha\")\n}\nfn soma(c) {\n    return lib().fn(\"conta_soma\", [ffi.ptr], ffi.i32)?(c)\n}\n";
+const CONTA: &str = "import ffi\nfn lib() -> dyn {\n    return ffi.open(\"./native/libt.so\")?\n}\nfn vivas() -> dyn {\n    return lib().fn(\"contas_vivas\", [], ffi.i32)?()\n}\nfn nova(n: int) -> dyn {\n    let l = lib()\n    return l.handle(l.fn(\"conta_nova\", [ffi.i32], ffi.ptr)?(n), \"conta_fecha\")\n}\nfn soma(c: dyn) -> dyn {\n    return lib().fn(\"conta_soma\", [ffi.ptr], ffi.i32)?(c)\n}\n";
 
 #[test]
 fn um_handle_liberta_se_sozinho_e_uma_vez() {
     let p = Proj::new("handle", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
     let (ok, t) = p.run(&format!(
-        "{CONTA}fn usa() {{\n    let c = nova(5)?\n    let outro = c\n    lib().fn(\"conta_junta\", [ffi.ptr, ffi.i32], ffi.void)?(outro, 2)\n    print(soma(c), vivas())\n}}\nfn main() {{\n    usa()\n    print(vivas())\n    let c = nova(1)?\n    c.close()\n    c.close()\n    print(vivas())\n    let xs = [nova(1)?, nova(2)?]\n    print(vivas())\n    xs.clear()\n    print(vivas(), soma(nil))\n    match nova(-1) {{\n        Ok(_) => print(\"MAL\")\n        Err(e) => print(e)\n    }}\n    print(soma(c))\n}}\n"
+        "{CONTA}fn usa() -> Result<(), string> {{\n    let c = nova(5)?\n    let outro = c\n    lib().fn(\"conta_junta\", [ffi.ptr, ffi.i32], ffi.void)?(outro, 2)\n    print(soma(c), vivas())\n    return Ok()\n}}\nfn main() {{\n    usa()\n    print(vivas())\n    let c = nova(1)?\n    c.close()\n    c.close()\n    print(vivas())\n    let xs = [nova(1)?, nova(2)?]\n    print(vivas())\n    xs.clear()\n    print(vivas(), soma(nil))\n    match nova(-1) {{\n        Ok(_) => print(\"MAL\")\n        Err(e) => print(e)\n    }}\n    print(soma(c))\n}}\n"
     ));
     assert!(!ok && t.starts_with("7 1\n0\n0\n2\n0 -1\nE0615: ffi: `handle` got a null pointer"), "{t}");
     assert!(t.contains("E0534") && t.contains("already freed"), "usar depois de fechar: {t}");
@@ -324,10 +324,10 @@ fn um_handle_liberta_se_sozinho_e_uma_vez() {
 #[test]
 fn sem_fugas_com_leaks_e_em_varias_tarefas() {
     let p = Proj::new("fugas", "[ffi]\nallow = [\"./native/libt.so\"]").com_lib();
-    p.write("t_test.az", &format!("{CONTA}fn enche() {{\n    for i in 0..200 {{\n        let c = nova(i)?\n        assert(soma(c) == i)\n    }}\n}}\nfn test_sem_fugas() {{\n    enche()\n    assert(vivas() == 0)\n}}\n"));
+    p.write("t_test.az", &format!("{CONTA}fn enche() -> Result<(), string> {{\n    for i in 0..200 {{\n        let c = nova(i)?\n        assert(soma(c) == i)\n    }}\n    return Ok()\n}}\nfn test_sem_fugas() {{\n    enche()\n    assert(vivas() == 0)\n}}\n"));
     let (ok, t) = p.az(&["test", "--leaks", "t_test.az"]);
     assert!(ok, "{t}");
-    let prog = format!("{CONTA}fn tarefa(c) {{\n    for i in 0..100 {{\n        let h = nova(i)?\n        assert(soma(h) == i)\n    }}\n    c <- 1\n}}\nfn main() {{\n    let c = chan(8)\n    for _i in 0..8 {{\n        spawn tarefa(c)\n    }}\n    for _i in 0..8 {{\n        <- c\n    }}\n    print(\"fim\", vivas())\n}}\n");
+    let prog = format!("{CONTA}fn tarefa(c: chan<int>) -> Result<(), string> {{\n    for i in 0..100 {{\n        let h = nova(i)?\n        assert(soma(h) == i)\n    }}\n    c <- 1\n    return Ok()\n}}\nfn main() {{\n    let c = chan(8)\n    for _i in 0..8 {{\n        spawn tarefa(c)\n    }}\n    for _i in 0..8 {{\n        <- c\n    }}\n    print(\"fim\", vivas())\n}}\n");
     p.write("main.az", &prog);
     for sched in ["threads", "green"] {
         for procs in ["1", "4"] {
@@ -465,7 +465,7 @@ mod nativo {
     fn handles_e_buffers() {
         let p = Proj::new("nat-mem", LISTA).com_lib();
         let (t, e) = p.tres(&format!(
-            "{CONTA}fn usa() {{\n    let c = nova(5)?\n    let outro = c\n    lib().fn(\"conta_junta\", [ffi.ptr, ffi.i32], ffi.void)?(outro, 2)\n    print(soma(c))\n    print(vivas())\n}}\nfn main() {{\n    usa()\n    print(vivas())\n    let c = nova(1)?\n    c.close()\n    c.close()\n    print(vivas())\n    match nova(-1) {{\n        Ok(_) => print(\"MAL\")\n        Err(e) => print(e)\n    }}\n    print(soma(nil))\n    print(soma(c))\n}}\n"
+            "{CONTA}fn usa() -> Result<(), string> {{\n    let c = nova(5)?\n    let outro = c\n    lib().fn(\"conta_junta\", [ffi.ptr, ffi.i32], ffi.void)?(outro, 2)\n    print(soma(c))\n    print(vivas())\n    return Ok()\n}}\nfn main() {{\n    usa()\n    print(vivas())\n    let c = nova(1)?\n    c.close()\n    c.close()\n    print(vivas())\n    match nova(-1) {{\n        Ok(_) => print(\"MAL\")\n        Err(e) => print(e)\n    }}\n    print(soma(nil))\n    print(soma(c))\n}}\n"
         ));
         assert!(t.starts_with("7\n1\n0\n0\nE0615: ffi: `handle` got a null pointer") && t.ends_with("-1\n"), "{t}");
         assert!(e.contains("E0534"), "usar depois de fechar: {e}");
@@ -475,7 +475,7 @@ mod nativo {
         assert_eq!(t, "nil\n0\n100\n0.5\n9\n0\n");
         // Num ciclo longo: nem ficam contas por fechar, nem cada chamada gasta mais pilha.
         let (t, _) = p.tres(&format!(
-            "{CONTA}fn uma(i) {{\n    let c = nova(i)?\n    return Ok(soma(c))\n}}\nfn main() {{\n    let mut i = 0\n    while i < 3000 {{\n        let _s = uma(i)?\n        i = i + 1\n    }}\n    print(vivas())\n    let abs = ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?\n    let b = ffi.buffer(8)\n    i = 0\n    while i < 200000 {{\n        b.set(ffi.i64, 0, abs(-i))\n        i = i + 1\n    }}\n    print(b.get(ffi.i64, 0))\n}}\n"
+            "{CONTA}fn uma(i: int) -> Result<int, string> {{\n    let c = nova(i)?\n    return Ok(soma(c))\n}}\nfn main() {{\n    let mut i = 0\n    while i < 3000 {{\n        let _s = uma(i)?\n        i = i + 1\n    }}\n    print(vivas())\n    let abs = ffi.open(\"c\")?.fn(\"abs\", [ffi.i32], ffi.i32)?\n    let b = ffi.buffer(8)\n    i = 0\n    while i < 200000 {{\n        b.set(ffi.i64, 0, abs(-i))\n        i = i + 1\n    }}\n    print(b.get(ffi.i64, 0))\n}}\n"
         ));
         assert_eq!(t, "0\n199999\n");
     }

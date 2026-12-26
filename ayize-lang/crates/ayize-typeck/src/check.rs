@@ -1,15 +1,16 @@
 //! Verificação de tipos das expressões, sobre a AST do `ayize-parser`.
 
 use crate::infer::{Infer, TypeError};
-use crate::ty::{display_ty, NumKind, Ty};
+use crate::ty::{display_ty, generic_object, NumKind, Ty, OPEN};
 use crate::infer::{LambdaBody, LambdaRet};
 use ayize_parser::ast::{BinOp, Block, CallArg, Expr, InterpPart, LambdaTypes, Pattern, Spanned, Stmt, Type, UnOp};
 use ayize_parser::builtin_types::{STDLIB_OBJECTS, STDLIB_STRUCTS};
 use ayize_parser::name::Name;
 use ayize_parser::num;
 use ayize_parser::stdlib::{stdlib, Sig};
-use std::cell::Cell;
+use crate::signatures::Observer;
 use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -21,8 +22,12 @@ pub fn ty_of_annotation(t: &Type) -> Ty {
         Type::Applied(n, args) if matches!(n.as_str(), "map" | "dict") && args.len() == 2 => {
             Ty::Dict(Box::new(Ty::Str), Box::new(ty_of_annotation(&args[1])))
         }
-        // Genéricos apagados: os argumentos (`Result<int, string>`) não entram.
-        Type::Applied(n, _) => ty_of_annotation(&Type::Named(n.clone())),
+        Type::Applied(n, args) if n == "Result" && args.len() == 2 => {
+            Ty::Result(Box::new(ty_of_annotation(&args[0])), Box::new(ty_of_annotation(&args[1])))
+        }
+        // Os argumentos de um tipo genérico do programa estão apagados.
+        Type::Applied(n, args) => generic_object(n, &args.iter().map(ty_of_annotation).collect::<Vec<_>>())
+            .unwrap_or_else(|| ty_of_annotation(&Type::Named(n.clone()))),
         Type::Named(n) => match n.as_str() {
             "int" => Ty::Int,
             "float" => Ty::Float,
@@ -30,6 +35,7 @@ pub fn ty_of_annotation(t: &Type) -> Ty {
             "string" | "str" => Ty::Str,
             "char" => Ty::Char,
             "map" | "dict" => Ty::Dict(Box::new(Ty::Str), Box::new(Ty::Dyn)),
+            "Result" => Ty::Result(Box::new(Ty::Dyn), Box::new(Ty::Dyn)),
             "any" | "tuple" | "function" => Ty::Dyn,
             _ => NumKind::from_name(n).map_or_else(|| Ty::Named(n.clone()), Ty::Num),
         },
@@ -114,10 +120,18 @@ pub struct TypeEnv {
     /// Só alimentam a verificação CONSERVADORA de primitivos em chamadas diretas
     /// `f(args)` (ver [`prim_conflict`]); um nome local que sombreia a função sai daqui.
     fns: Layered<FnSig>,
-    /// Propagação local (AEP-0039 F1): os `let` cujo tipo veio do valor (não de uma
-    /// anotação). Os diagnósticos que o runtime NÃO garante como falha (`==` entre
-    /// tipos diferentes dá `false`) não se apoiam nestes tipos.
-    propagated: HashSet<String>,
+    /// As variáveis cujo tipo ainda tem partes por saber → o sítio do seu `let`.
+    open: HashMap<String, usize>,
+    /// O que já se descobriu delas, comum a todos os ambientes do programa.
+    learned: Rc<RefCell<Learned>>,
+    /// As variáveis `?T` que aqui já se sabe não serem `nil` → o seu tipo declarado.
+    narrowed: HashMap<String, Ty>,
+    /// As que uma closure da função muda: qualquer chamada as pode voltar a pôr a `nil`.
+    shared: Option<Rc<HashSet<String>>>,
+    /// O tipo de cada `return` do corpo da closure onde se está.
+    gives: Option<Rc<RefCell<Vec<Ty>>>>,
+    /// As closures em cujo corpo se está, cada uma com os tipos que os seus parâmetros têm aqui.
+    within: String,
     /// Nomes ligados dentro da função corrente (parâmetros, `let`, `for`, padrões…):
     /// sombreiam os construtores de enum homónimos.
     locals: HashSet<String>,
@@ -125,9 +139,9 @@ pub struct TypeEnv {
     /// (E0554/E0555/E0556), por isso um `Named` destes é um tipo fiável.
     nominal: Rc<HashSet<String>>,
     /// Variante de enum → (enum, tipos declarados dos campos). Só variantes sem
-    /// ambiguidade. Os tipos dos campos não são verificados pelo runtime (W0026).
+    /// ambiguidade. Os tipos dos campos não são verificados pelo runtime.
     ctors: Rc<HashMap<String, (String, Vec<Ty>)>>,
-    /// `let mut` com tipo conhecido → esse tipo (alimenta o W0024).
+    /// `let mut` com tipo conhecido → esse tipo (o que as atribuições têm de respeitar).
     mut_decl: HashMap<String, Ty>,
     /// Enums declarados → as suas variantes `(nome, nº de campos)`, pela ordem da
     /// declaração (exaustividade de `match`, AEP-0039 F2).
@@ -138,13 +152,45 @@ pub struct TypeEnv {
     declared: Rc<HashSet<String>>,
     /// Structs declarados → campos, propriedades e métodos (AEP-0043 F1).
     structs: Rc<HashMap<String, StructInfo>>,
-    /// Modo "soft" (AEP-0039 F3): o `T` de um `Result<T, E>` anotado e as variáveis
-    /// ligadas a ele (`let x = f()?`) só existem neste modo. O runtime não verifica o
-    /// interior de um `Result`, por isso um diagnóstico que dependa deles é aviso (W0026).
-    soft: Cell<bool>,
     /// `u8`, `int`…: os tipos que se chamam para converter, menos os que o programa redefine.
     conversions: Rc<HashSet<&'static str>>,
-    soft_vars: HashMap<String, Ty>,
+    /// Quem regista as chamadas e os retornos (`ayize fix`).
+    observer: Option<Watch>,
+}
+
+/// O tipo mais fundo que se aprende pelo uso.
+pub(crate) const MAX_DEPTH: usize = 16;
+
+/// O que o uso diz das variáveis sem tipo completo (`let xs = []`). O verificador percorre o programa até não
+/// descobrir mais nada; na última volta, o que ficou por saber é um erro.
+#[derive(Default)]
+pub(crate) struct Learned {
+    pub(crate) lets: HashMap<usize, Ty>,
+    /// Alguma variável ficou por saber nesta volta, ou soube-se mais alguma coisa.
+    pub missing: bool,
+    pub changed: bool,
+    pub last: bool,
+    /// Já só falta o que se passa a um parâmetro `chan<dyn>` do programa: esse `dyn` está escrito, e serve.
+    pub loose: bool,
+    /// O retorno de cada closure, por `TypeEnv::within`: sem isto, closures dentro de closures verificavam-se um
+    /// número exponencial de vezes.
+    closures: HashMap<String, Ty>,
+}
+
+impl Learned {
+    /// Começa outra volta com o que já se sabe.
+    pub(crate) fn next_round(&mut self, loose: bool, last: bool) {
+        *self = Self { lets: std::mem::take(&mut self.lets), loose, last, ..Self::default() };
+    }
+}
+
+/// O observador, e a função em cujo corpo se está.
+#[derive(Clone)]
+struct Watch {
+    by: Observer,
+    /// Vazio numa closure: o que ela devolve não é da função.
+    returns: Rc<str>,
+    owner: Rc<str>,
 }
 
 /// Assinatura anotada de uma função de topo. Em `params`/`ret`, um parâmetro de tipo
@@ -155,8 +201,6 @@ pub struct FnSig {
     pub ret: Option<Ty>,
     /// `(nome, tem bounds?)` dos parâmetros de tipo (`fn f<T: Show, U>` → T com, U sem).
     pub generics: Vec<(String, bool)>,
-    /// `-> Result<T, E>`: os tipos `T` e `E` anotados (não verificados pelo runtime).
-    pub ret_result: Option<(Ty, Ty)>,
 }
 
 /// O que o typeck sabe de um struct declarado. Os parâmetros de tipo estão apagados.
@@ -170,24 +214,12 @@ pub struct StructInfo {
 }
 
 /// Troca os parâmetros de tipo `tps` por `Dyn` (o corpo de uma função genérica vê `T`
-/// como gradual: os tipos são apagados, não há monomorfização).
+/// como `dyn`: os tipos são apagados, não há monomorfização).
 pub fn erase_generics(t: &Ty, tps: &[String]) -> Ty {
-    if tps.is_empty() {
-        return t.clone();
-    }
-    let e = |x: &Ty| Box::new(erase_generics(x, tps));
     match t {
-        Ty::Named(n) if tps.iter().any(|tp| tp == n) => Ty::Dyn,
-        Ty::Tensor(x, d) => Ty::Tensor(e(x), d.clone()),
-        Ty::Chan(x) => Ty::Chan(e(x)),
-        Ty::List(x) => Ty::List(e(x)),
-        Ty::Set(x) => Ty::Set(e(x)),
-        Ty::Optional(x) => Ty::Optional(e(x)),
-        Ty::Dict(k, v) => Ty::Dict(e(k), e(v)),
-        Ty::Result(a, b) => Ty::Result(e(a), e(b)),
-        Ty::Tuple(xs) => Ty::Tuple(xs.iter().map(|x| erase_generics(x, tps)).collect()),
-        Ty::Func(ps, r) => Ty::Func(ps.iter().map(|x| erase_generics(x, tps)).collect(), e(r)),
-        other => other.clone(),
+        Ty::Named(n) if tps.contains(n) => Ty::Dyn,
+        t if tps.is_empty() => t.clone(),
+        t => t.map(&mut |t| erase_generics(t, tps)),
     }
 }
 
@@ -197,9 +229,7 @@ fn concrete_prim(t: &Ty) -> bool {
 }
 
 /// Liga os parâmetros de tipo de `pat` (a anotação do parâmetro) ao tipo `found` do
-/// argumento, de forma CONSERVADORA: só primitivos concretos fixam um `T`, e só um
-/// primitivo concreto diferente o contradiz (`int` e `float` combinam em `float`, como
-/// o alargamento do runtime). Tudo o resto (dyn, structs, variáveis livres) passa.
+/// argumento. Só dois primitivos concretos diferentes se contradizem: o resto fica com o tipo comum.
 /// `Err((T, ligado, encontrado))` no conflito.
 fn bind_generics(
     pat: &Ty,
@@ -209,24 +239,22 @@ fn bind_generics(
 ) -> Result<(), (String, Ty, Ty)> {
     match (pat, found) {
         (Ty::Named(n), f) if generics.iter().any(|(g, _)| g == n) => {
-            if !concrete_prim(f) {
-                return Ok(());
-            }
             match bound.get(n).cloned() {
-                None => {
-                    bound.insert(n.clone(), f.clone());
-                }
-                Some(b) if b == *f => {}
-                Some(Ty::Int) if *f == Ty::Float => {
-                    bound.insert(n.clone(), Ty::Float);
-                }
-                Some(Ty::Float) if *f == Ty::Int => {}
-                Some(b) => return Err((n.clone(), b, f.clone())),
+                Some(b) if b != *f && concrete_prim(&b) && concrete_prim(f) => return Err((n.clone(), b, f.clone())),
+                b => _ = bound.insert(n.clone(), b.map_or_else(|| f.clone(), |b| b.joined(f))),
             }
             Ok(())
         }
         (Ty::List(p), Ty::List(f)) | (Ty::Optional(p), Ty::Optional(f)) | (Ty::Chan(p), Ty::Chan(f)) => {
             bind_generics(p, f, generics, bound)
+        }
+        (Ty::Obj(_, p), Ty::Obj(_, f)) => bind_generics(p, f, generics, bound),
+        (Ty::Set(p), Ty::Set(f)) | (Ty::Dict(_, p), Ty::Dict(_, f)) | (Ty::Func(_, p), Ty::Func(_, f)) => {
+            bind_generics(p, f, generics, bound)
+        }
+        (Ty::Result(p, q), Ty::Result(f, g)) => {
+            bind_generics(p, f, generics, bound)?;
+            bind_generics(q, g, generics, bound)
         }
         (Ty::Tuple(ps), Ty::Tuple(fs)) if ps.len() == fs.len() => {
             ps.iter().zip(fs).try_for_each(|(p, f)| bind_generics(p, f, generics, bound))
@@ -236,19 +264,11 @@ fn bind_generics(
 }
 
 /// O retorno de uma chamada genérica com os `T` já ligados substituídos; `T` por ligar
-/// fica `Dyn`.
-fn instantiate(t: &Ty, bound: &HashMap<String, Ty>) -> Ty {
+/// fica por saber.
+fn instantiate(t: &Ty, generics: &[(String, bool)], bound: &HashMap<String, Ty>) -> Ty {
     match t {
-        Ty::Named(n) => bound.get(n).cloned().unwrap_or(Ty::Dyn),
-        Ty::List(x) => Ty::List(Box::new(instantiate(x, bound))),
-        Ty::Optional(x) => Ty::Optional(Box::new(instantiate(x, bound))),
-        Ty::Set(x) => Ty::Set(Box::new(instantiate(x, bound))),
-        Ty::Dict(k, v) => Ty::Dict(k.clone(), Box::new(instantiate(v, bound))),
-        Ty::Tuple(xs) => Ty::Tuple(xs.iter().map(|x| instantiate(x, bound)).collect()),
-        Ty::Func(ps, r) => {
-            Ty::Func(ps.iter().map(|x| instantiate(x, bound)).collect(), Box::new(instantiate(r, bound)))
-        }
-        other => other.clone(),
+        Ty::Named(n) if generics.iter().any(|(g, _)| g == n) => bound.get(n).cloned().unwrap_or(OPEN),
+        t => t.map(&mut |t| instantiate(t, generics, bound)),
     }
 }
 
@@ -298,70 +318,196 @@ impl TypeEnv {
         }
         stdlib().modules.get("builtins")?.fns.get(name).map(Vec::as_slice)
     }
+    pub(crate) fn observe(&mut self, by: Observer) {
+        self.observer = Some(Watch { by, returns: "".into(), owner: "".into() });
+    }
+    /// Este ambiente passa a ser o do corpo de `f`.
+    pub(crate) fn enter(&mut self, f: &str) {
+        if let Some(w) = &mut self.observer {
+            (w.returns, w.owner) = (f.into(), f.into());
+        }
+    }
+    pub(crate) fn learned(&self) -> std::cell::RefMut<'_, Learned> {
+        self.learned.borrow_mut()
+    }
+    /// O tipo de um `let` em `at`, com o que as voltas anteriores descobriram.
+    pub(crate) fn recalled(&self, at: usize, t: Ty) -> Ty {
+        match (t.missing(), self.learned.borrow().lets.get(&at)) {
+            (Some(_), Some(seen)) => t.filled(seen),
+            _ => t,
+        }
+    }
+    /// Esta variável acaba de ficar com um tipo incompleto: aprende-se do que se fizer com ela.
+    pub(crate) fn watch(&mut self, name: &str, at: usize) {
+        self.open.insert(name.into(), at);
+        self.learned.borrow_mut().missing = true;
+    }
+    /// `e` tem de ser um `t`.
+    fn learn(&self, e: &Expr, t: &Ty) {
+        // `xs.push(xs)`: uma lista de si própria não tem tipo, e crescia a cada volta.
+        if t.is_open() || t.depth() > MAX_DEPTH {
+            return;
+        }
+        match e {
+            Expr::Ident(n, _) => {
+                let Some(at) = self.open.get(n.as_str()) else { return };
+                let mut l = self.learned.borrow_mut();
+                let was = l.lets.get(at).cloned().unwrap_or(OPEN);
+                let now = was.filled(t);
+                if now != was {
+                    l.lets.insert(*at, now);
+                    l.changed = true;
+                }
+            }
+            Expr::Index { base, .. } if !self.open.is_empty() => {
+                let mut inf = Infer::new();
+                match inf.check_expr(base, self).map(|b| inf.zonk(&b)) {
+                    Ok(Ty::Dict(..)) => self.learn(base, &Ty::Dict(Box::new(Ty::Str), Box::new(t.clone()))),
+                    Ok(Ty::List(_)) => self.learn(base, &Ty::List(Box::new(t.clone()))),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    /// `true` se `e` é uma variável (ou um elemento dela) de tipo ainda incompleto.
+    pub(crate) fn is_watched(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(n, _) => self.open.contains_key(n.as_str()),
+            Expr::Index { base, .. } => self.is_watched(base),
+            _ => false,
+        }
+    }
+    /// `b` é um bloco que vai ser verificado; o primeiro é o corpo da função.
+    pub(crate) fn enter_body(&mut self, b: &Block) {
+        self.shared.get_or_insert_with(|| Rc::new(crate::program::changed_by_closures(b)));
+    }
+    /// `name` passa a ser um `t`, e não um `?T`.
+    fn narrow(&mut self, name: &str, t: Ty) {
+        if self.is_shared(name) {
+            return;
+        }
+        if let Some(was) = self.vars.get(name).cloned() {
+            self.narrowed.entry(name.into()).or_insert(was);
+            self.vars.insert(name, t);
+        }
+    }
+    fn is_shared(&self, name: &str) -> bool {
+        self.shared.as_ref().is_some_and(|s| s.contains(name))
+    }
+    /// `name` volta ao tipo que declarou.
+    fn widen(&mut self, name: &str) {
+        if let Some(t) = self.narrowed.remove(name) {
+            self.vars.insert(name, t);
+        }
+    }
+    /// Depois de `b` correr, as variáveis que ele muda podem voltar a ser `nil`.
+    pub(crate) fn widen_assigned(&mut self, b: &[Spanned<Stmt>]) {
+        if self.narrowed.is_empty() {
+            return;
+        }
+        let mut acc = crate::program::Assigns::default();
+        crate::program::collect_assigns(b, &mut acc);
+        acc.values.keys().map(String::as_str).chain(acc.compound.iter().map(String::as_str)).for_each(|n| self.widen(n));
+    }
+    /// `name = v`, com `v` de tipo `found`.
+    pub(crate) fn reassigned(&mut self, name: &str, found: &Ty) {
+        self.widen(name);
+        if let Some(Ty::Optional(t)) = self.mut_decl.get(name).cloned() {
+            if !found.is_open() && !matches!(found, Ty::Optional(_)) {
+                self.narrow(name, *t);
+            }
+        }
+    }
+    /// O que se sabe onde `cond` deu `truth`: `x != nil` diz que `x` não é `nil`.
+    pub(crate) fn assume(&mut self, cond: &Expr, truth: bool) {
+        match (cond, truth) {
+            (Expr::Unary { op: UnOp::Not, expr }, _) => self.assume(expr, !truth),
+            (Expr::Binary { op: BinOp::And, left, right }, true) | (Expr::Binary { op: BinOp::Or, left, right }, false) => {
+                self.assume(left, truth);
+                self.assume(right, truth);
+            }
+            (Expr::Binary { op: BinOp::Ne, left, right }, true) | (Expr::Binary { op: BinOp::Eq, left, right }, false) => {
+                let ((Expr::Ident(n, _), Expr::Nil) | (Expr::Nil, Expr::Ident(n, _))) = (&**left, &**right) else { return };
+                if let Some(Ty::Optional(t)) = self.vars.get(n).cloned() {
+                    self.narrow(n, *t);
+                }
+            }
+            _ => {}
+        }
+    }
+    /// O que se sabe depois de um `if`: as variáveis que nenhum dos `ends` deixa a `nil`. Cada um traz o seu bloco,
+    /// porque um `let` lá de dentro com o mesmo nome é outra variável.
+    pub(crate) fn narrow_common(&mut self, ends: &[(TypeEnv, Option<&Block>)]) {
+        let Some(((first, _), _)) = ends.split_first() else { return };
+        for (name, t) in first.narrowed.keys().filter_map(|n| Some((n, first.vars.get(n)?))) {
+            let known = |(env, b): &(TypeEnv, Option<&Block>)| {
+                let own = |s: &Spanned<Stmt>| matches!(&s.node, Stmt::Let { name: n, .. } if n.as_str() == name);
+                env.narrowed.contains_key(name) && !b.is_some_and(|b| b.iter().any(own))
+            };
+            if ends.iter().all(known) && matches!(self.vars.get(name), Some(Ty::Optional(_))) {
+                self.narrow(name, t.clone());
+            }
+        }
+    }
+    pub(crate) fn assuming(&self, cond: &Expr, truth: bool) -> TypeEnv {
+        let mut env = self.clone();
+        env.assume(cond, truth);
+        env
+    }
+    pub(crate) fn gave(&self, t: &Ty) {
+        if let Some(g) = &self.gives {
+            g.borrow_mut().push(t.clone());
+        }
+    }
+    fn enter_closure(&mut self) {
+        if let Some(w) = &mut self.observer {
+            w.returns = "".into();
+        }
+    }
+    /// O que se sabe da variável `e` por aquilo que se faz com ela: `c <- 1`, `xs.push(1)`, `f(c)`.
+    pub(crate) fn saw_use(&self, e: &Expr, t: Ty) {
+        self.learn(e, &t);
+        if let (Some(w), Expr::Ident(n, _)) = (&self.observer, e) {
+            w.by.borrow_mut().local(&w.owner, n, &t);
+        }
+    }
+    /// O tipo de um `let name = …`, com o que a volta anterior viu dele.
+    pub(crate) fn completed(&self, name: &str, t: Ty) -> Ty {
+        match &self.observer {
+            Some(w) => w.by.borrow().complete(&w.owner, name, t),
+            None => t,
+        }
+    }
+    pub(crate) fn observing(&self) -> bool {
+        self.observer.is_some()
+    }
+    pub(crate) fn saw_arg(&self, f: &str, i: usize, t: &Ty) {
+        if let Some(w) = &self.observer {
+            w.by.borrow_mut().arg(f, i, t);
+        }
+    }
+    /// A função deste ambiente devolve um `t`.
+    pub(crate) fn saw_return(&self, t: &Ty) {
+        if let Some(w) = self.observer.as_ref().filter(|w| !w.returns.is_empty()) {
+            w.by.borrow_mut().returned(&w.returns, t);
+        }
+    }
+    /// A função deste ambiente devolve o erro de um `?`.
+    fn saw_propagation(&self, e: Ty) {
+        if let Some(w) = self.observer.as_ref().filter(|w| !w.returns.is_empty()) {
+            w.by.borrow_mut().propagated(&w.returns, e);
+        }
+    }
     pub fn define(&mut self, name: &str, ty: Ty) {
         self.vars.insert(name, ty);
     }
     pub fn lookup(&self, name: &str) -> Option<Ty> {
-        if self.soft.get() {
-            if let Some(t) = self.soft_vars.get(name) {
-                return Some(t.clone());
-            }
-        }
         self.vars.get(name).cloned()
-    }
-    /// Corre `f` com este ambiente em modo "soft" (ver `soft`), sem o copiar: o
-    /// ambiente leva todos os nomes do programa, e uma cópia por statement com `?`
-    /// custava 4× no `check` de um ficheiro grande.
-    pub fn in_soft<R>(&self, f: impl FnOnce(&TypeEnv) -> R) -> R {
-        let prev = self.soft.replace(true);
-        let r = f(self);
-        self.soft.set(prev);
-        r
-    }
-    /// `true` em modo "soft".
-    pub fn is_soft(&self) -> bool {
-        self.soft.get()
-    }
-    /// Liga `name` a um tipo que só vale em modo "soft" (`let x = f()?`).
-    pub fn bind_soft(&mut self, name: &str, ty: Ty) {
-        self.bind_dyn(name);
-        self.soft_vars.insert(name.into(), ty);
-    }
-    /// `true` se `t` é o `Result` embutido (e não um struct do utilizador com esse nome).
-    pub fn is_result(&self, t: &Ty) -> bool {
-        matches!(t, Ty::Named(n) if n == "Result" && !self.nominal.contains(n))
-    }
-    /// A assinatura de `e`, se for uma chamada directa a uma função com `-> Result<T, E>`.
-    fn result_call(&self, e: &Expr) -> Option<&FnSig> {
-        let Expr::Call { callee, .. } = e else { return None };
-        let Expr::Ident(n, _) = callee.as_ref() else { return None };
-        self.fn_sig(n).filter(|s| s.ret_result.is_some() && s.generics.is_empty())
-    }
-    /// `true` se `e` usa informação que só o modo "soft" tem: um `?` sobre uma chamada
-    /// com `-> Result<T, E>`, ou uma variável ligada a um (não entra em blocos).
-    pub fn has_soft(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Ident(n, _) => self.soft_vars.contains_key(n.as_str()),
-            Expr::Try { expr } => self.result_call(expr).is_some() || self.has_soft(expr),
-            Expr::Unary { expr, .. } | Expr::Field { base: expr, .. } => self.has_soft(expr),
-            Expr::Binary { left, right, .. } | Expr::Index { base: left, index: right } => {
-                self.has_soft(left) || self.has_soft(right)
-            }
-            Expr::Call { callee, args } => self.has_soft(callee) || args.iter().any(|a| self.has_soft(a.expr())),
-            Expr::List(xs) | Expr::Tuple(xs) => xs.iter().any(|x| self.has_soft(x)),
-            _ => false,
-        }
     }
     /// Regista a assinatura anotada de uma função de topo.
     pub fn define_fn(&mut self, name: &str, params: Vec<Option<Ty>>, ret: Option<Ty>) {
-        self.fns.insert(name, FnSig { params, ret, generics: Vec::new(), ret_result: None });
-    }
-    /// Regista os `T`/`E` de um `-> Result<T, E>` de uma função de topo.
-    pub fn set_ret_result(&mut self, name: &str, ok: Ty, err: Ty) {
-        if let Some(mut sig) = self.fns.get(name).cloned() {
-            sig.ret_result = Some((ok, err));
-            self.fns.insert(name, sig);
-        }
+        self.fns.insert(name, FnSig { params, ret, generics: Vec::new() });
     }
     /// Regista a assinatura de uma função GENÉRICA (`generics` = os seus `T`).
     pub fn define_generic_fn(&mut self, name: &str, sig: FnSig) {
@@ -376,7 +522,7 @@ impl TypeEnv {
     }
     /// O tipo do nome de uma função usado como valor: `xs.map(dobro)`. O que não está anotado é `dyn`, e os
     /// parâmetros de tipo também. Os campos de uma variante de enum ficam `dyn` porque o runtime não os
-    /// verifica (W0026).
+    /// verifica.
     pub fn func_value(&self, name: &str) -> Option<Ty> {
         if self.locals.contains(name) {
             return None;
@@ -421,12 +567,10 @@ impl TypeEnv {
             Ty::Named(n) if self.nominal.contains(n) => {
                 self.structs.get_key_value(n).map(|(k, v)| (k.as_str(), v))
             }
+            // Um `struct Iter<T>` do programa esconde o da biblioteca.
+            Ty::Obj(n, _) => self.structs.get_key_value(*n).filter(|_| self.nominal.contains(*n)).map(|(k, v)| (k.as_str(), v)),
             _ => None,
         }
-    }
-    /// `true` se o tipo da variável `name` veio do valor, e não de uma anotação.
-    pub fn is_propagated(&self, name: &str) -> bool {
-        self.propagated.contains(name)
     }
     /// Se `t` é um enum declarado: o seu nome e as variantes `(nome, nº de campos)`.
     pub fn enum_of(&self, t: &Ty) -> Option<(&str, &[(String, usize)])> {
@@ -469,23 +613,22 @@ impl TypeEnv {
     pub fn bind_dyn(&mut self, name: &str) {
         self.shadow_fn(name);
         self.locals.insert(name.into());
-        self.propagated.remove(name);
+        self.open.remove(name);
+        self.narrowed.remove(name);
         self.mut_decl.remove(name);
-        self.soft_vars.remove(name);
         self.vars.insert(name, Ty::Dyn);
     }
-    /// Uma ligação local com o tipo `ty` de uma anotação (não propagado).
+    /// Uma ligação local com o tipo `ty` de uma anotação.
     pub fn bind_annotated(&mut self, name: &str, ty: Ty) {
         self.bind_dyn(name);
         self.vars.insert(name, ty);
     }
-    /// Uma ligação local com o tipo `ty` propagado do valor (AEP-0039 F1).
-    pub fn bind_propagated(&mut self, name: &str, ty: Ty) {
+    /// Uma ligação local com o tipo `ty` do seu valor.
+    pub fn bind_value(&mut self, name: &str, ty: Ty) {
         self.bind_dyn(name);
         self.vars.insert(name, ty);
-        self.propagated.insert(name.into());
     }
-    /// Regista o tipo conhecido de um `let mut` (para o W0024).
+    /// Regista o tipo conhecido de um `let mut`.
     pub fn declare_mut(&mut self, name: &str, ty: Ty) {
         self.mut_decl.insert(name.into(), ty);
     }
@@ -493,104 +636,9 @@ impl TypeEnv {
     pub fn mut_type(&self, name: &str) -> Option<&Ty> {
         self.mut_decl.get(name)
     }
-    /// `true` se `e` usa informação que só a propagação local dá (um `let` propagado,
-    /// um construtor, uma string interpolada, uma chamada com retorno nominal). Os
-    /// diagnósticos que o runtime não garante como falha não disparam sobre isto.
-    pub fn uses_new_info(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Ident(n, _) => {
-                self.propagated.contains(n.as_str()) || self.ctor(n, 0).is_some() || self.func_value(n).is_some()
-            }
-            Expr::StructLit { name, .. } => self.nominal.contains(name),
-            Expr::Interp(_)
-            | Expr::List(_)
-            | Expr::SetLit(_)
-            | Expr::Tuple(_)
-            | Expr::Map(_)
-            | Expr::ListComp { .. }
-            | Expr::Range { .. }
-            | Expr::Lambda { .. }
-            | Expr::Index { .. }
-            | Expr::Field { .. } => true,
-            Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Field { .. }) => true,
-            Expr::Call { callee, args } => {
-                if let Expr::Ident(n, _) = callee.as_ref() {
-                    if self.fn_sig(n).is_none() && self.ctor(n, args.len()).is_some() {
-                        return true;
-                    }
-                    if let Some(FnSig { ret: Some(r), .. }) = self.fn_sig(n) {
-                        return self.is_nominal(r) || self.is_result(r);
-                    }
-                }
-                false
-            }
-            Expr::Unary { expr, .. } | Expr::Try { expr } => self.uses_new_info(expr),
-            Expr::Binary { left, right, .. } => self.uses_new_info(left) || self.uses_new_info(right),
-            _ => false,
-        }
-    }
-    /// `true` se `e` nomeia um módulo da biblioteca.
-    fn in_module(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Ident(n, _) => self.module(n).is_some(),
-            Expr::Field { base, .. } => self.in_module(base),
-            _ => false,
-        }
-    }
-    /// `true` se o tipo de `e` é conhecido no sentido do AEP-0039 F1: um literal, uma
-    /// chamada a uma função com retorno anotado (genérica incluída), um construtor de
-    /// struct ou enum, um `let` já propagado, ou um operador sobre operandos conhecidos.
-    pub fn is_known_expr(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Int(_)
-            | Expr::Big(_)
-            | Expr::Float(_)
-            | Expr::Str(_)
-            | Expr::Bytes(_)
-            | Expr::Bool(_)
-            | Expr::Interp(_) => true,
-            Expr::Ident(n, _) => {
-                self.ctor(n, 0).is_some()
-                    || self.func_value(n).is_some()
-                    || (self.locals.contains(n.as_str()) && self.vars.get(n).is_some_and(|t| *t != Ty::Dyn))
-                    || (self.soft.get() && self.soft_vars.contains_key(n.as_str()))
-            }
-            // `f()?` com `-> Result<T, E>`: o `T`, só em modo "soft".
-            Expr::Try { expr } => match self.result_call(expr) {
-                Some(_) => self.soft.get(),
-                None => self.is_known_expr(expr),
-            },
-            Expr::StructLit { name, .. } => self.nominal.contains(name),
-            Expr::List(_)
-            | Expr::SetLit(_)
-            | Expr::Tuple(_)
-            | Expr::Map(_)
-            | Expr::ListComp { .. }
-            | Expr::Range { .. }
-            | Expr::Lambda { .. } => true,
-            Expr::Index { base, .. } | Expr::Field { base, .. } => self.is_known_expr(base) || self.in_module(base),
-            Expr::Call { callee, args } => match callee.as_ref() {
-                Expr::Field { base, .. } => self.is_known_expr(base) || self.in_module(base),
-                Expr::Ident(n, _) => match self.fn_sig(n) {
-                    Some(sig) => sig.ret.is_some(),
-                    None => self.ctor(n, args.len()).is_some() || self.conversion(n).is_some() || self.builtin(n).is_some(),
-                },
-                _ => false,
-            },
-            Expr::Unary { expr, .. } => self.is_known_expr(expr),
-            Expr::Binary { op, left, right } => {
-                !matches!(op, BinOp::Pipe | BinOp::In)
-                    && self.is_known_expr(left)
-                    && self.is_known_expr(right)
-            }
-            _ => false,
-        }
-    }
 }
 
-/// Um tipo que a propagação local (AEP-0039 F1) aceita dar a uma variável: um
-/// primitivo, um struct/enum declarado, ou um contentor (AEP-0043 F1). Tensores e
-/// opcionais ficam `Dyn` (um opcional precisa de estreitamento em `if x != nil`).
+/// Um tipo de que se pode afirmar alguma coisa.
 pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
     solid(t, env) && *t != Ty::Tuple(vec![])
 }
@@ -599,41 +647,43 @@ pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
 pub(crate) fn solid(t: &Ty, env: &TypeEnv) -> bool {
     match t {
         Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_) => true,
-        Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) | Ty::Result(..) => true,
+        Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) | Ty::Result(..) | Ty::Chan(_) | Ty::Obj(..) => true,
+        Ty::Optional(t) => solid(t, env),
         Ty::Named(n) => n == "bytes" || env.is_nominal(t) || env.is_native(n),
         _ => false,
     }
 }
 
-/// O tipo `t` se for propagável; senão `Dyn`. Aplica-se ao que se lê de dentro de um valor
-/// (campo, elemento, retorno).
+/// O tipo `t`, ou `dyn` se é um nome que este módulo não conhece (um contrato, um tipo de outro módulo).
 pub(crate) fn reliable(t: &Ty, env: &TypeEnv) -> Ty {
-    if propagable(t, env) { t.clone() } else { Ty::Dyn }
+    match t {
+        Ty::Named(_) if !solid(t, env) => Ty::Dyn,
+        t => t.clone(),
+    }
 }
 
-/// O tipo comum de `ts`: o de todos, ou `Dyn` se diferem.
+/// O tipo comum de `ts`.
 fn common(ts: &[Ty], env: &TypeEnv) -> Ty {
-    match ts.split_first() {
-        Some((t, rest)) if rest.iter().all(|x| x == t) => reliable(t, env),
-        _ => Ty::Dyn,
-    }
+    reliable(&ts.iter().fold(OPEN, |a, b| a.joined(b)), env)
 }
 
 /// O tipo de cada elemento ao iterar `t` com uma variável (um mapa dá as chaves).
 pub fn item_ty(t: &Ty, env: &TypeEnv) -> Ty {
     match t {
-        Ty::List(x) | Ty::Set(x) => reliable(x, env),
-        Ty::Dict(..) => Ty::Str,
+        Ty::List(x) | Ty::Set(x) | Ty::Obj("Iter", x) => reliable(x, env),
+        Ty::Dict(..) | Ty::Str => Ty::Str,
+        Ty::Named(n) if n == "bytes" => Ty::Int,
+        Ty::Unknown(_) => t.clone(),
         _ => Ty::Dyn,
     }
 }
 
 /// `true` se um valor de tipo `found` não pode satisfazer `expected`. Só entre tipos
-/// conhecidos dos dois lados: `Dyn`, contratos e tipos de fora do módulo passam. `int`
-/// serve um `float`, porque o runtime o aceita.
+/// conhecidos dos dois lados: `Dyn`, contratos e tipos de fora do módulo passam. Um `int` não é um
+/// `float`: não há conversões implícitas (AEP-0043, F4).
 pub fn conflict(expected: &Ty, found: &Ty, env: &TypeEnv) -> bool {
     match (expected, found) {
-        (Ty::Dyn | Ty::Var(_), _) | (_, Ty::Dyn | Ty::Var(_)) => false,
+        (e, f) if e.is_open() || f.is_open() => false,
         (Ty::Optional(a), Ty::Optional(b)) => conflict(a, b, env),
         (Ty::Optional(a), f) => conflict(a, f, env),
         // `()` é o `nil` de quem não devolve nada.
@@ -650,9 +700,34 @@ pub fn conflict(expected: &Ty, found: &Ty, env: &TypeEnv) -> bool {
                 || !is_unit(r) && conflict(r, s, env)
         }
         (Ty::Result(a, b), Ty::Result(c, d)) => conflict(a, c, env) || conflict(b, d, env),
-        (Ty::Float, Ty::Int) | (Ty::Char, Ty::Str) | (Ty::Str, Ty::Char) => false,
+        (Ty::Char, Ty::Str) | (Ty::Str, Ty::Char) => false,
+        (Ty::Obj(n, a), Ty::Obj(m, b)) => n != m || conflict(a, b, env),
+        (Ty::Obj(m, _), Ty::Named(n)) | (Ty::Named(n), Ty::Obj(m, _)) if m == n => false,
+        (Ty::Chan(a), Ty::Chan(b)) => conflict(a, b, env),
         (e, f) => solid(e, env) && solid(f, env) && e != f,
     }
+}
+
+/// `t` sem o que os seus `dyn` dizem.
+fn undyn(t: &Ty) -> Ty {
+    match t {
+        Ty::Dyn => OPEN,
+        t => t.map(&mut undyn),
+    }
+}
+
+/// Usar um `?T` como se fosse um `T`.
+pub(crate) fn may_be_nil(e: &Expr, t: &Ty, env: &TypeEnv) -> Option<TypeError> {
+    let Ty::Optional(inner) = t else { return None };
+    let (what, fix) = match e {
+        Expr::Ident(n, _) if env.is_shared(n) => {
+            (format!("`{n}`"), "a closure changes it, so keep it in a new `let` and check that (`if x != nil { … }`)".to_string())
+        }
+        Expr::Ident(n, _) => (format!("`{n}`"), format!("check it first (`if {n} != nil {{ … }}`)")),
+        _ => ("this value".to_string(), "keep it in a `let` and check it first (`if x != nil { … }`)".to_string()),
+    };
+    let (shown, inner) = (display_ty(t), display_ty(inner));
+    Some(TypeError::Annotated { msg: format!("{what} may be nil: its type is {shown}, not {inner}; {fix}") })
 }
 
 /// `()`, o tipo de quem não devolve valor.
@@ -660,24 +735,44 @@ fn is_unit(t: &Ty) -> bool {
     matches!(t, Ty::Tuple(ts) if ts.is_empty())
 }
 
-/// `int` e `float` misturam-se como no runtime (`apply_binop` alarga `int` para
-/// `float`): o resultado é `float`. `None` se o par não é numérico misto.
-fn numeric_widen(a: &Ty, b: &Ty) -> Option<Ty> {
-    match (a, b) {
-        (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => Some(Ty::Float),
-        _ => None,
+/// Uma conta em que entra um objecto da biblioteca. Só os tensores têm operadores.
+fn object_op(op: &BinOp, l: &Ty, r: &Ty, env: &TypeEnv) -> Result<Option<Ty>, TypeError> {
+    let native = |t: &Ty| matches!(t, Ty::Named(n) if env.is_native(n));
+    if !native(l) && !native(r) || matches!(op, BinOp::And | BinOp::Or | BinOp::In | BinOp::Pipe) {
+        return Ok(None);
     }
+    if matches!(op, BinOp::Eq | BinOp::Ne) {
+        return Ok(Some(Ty::Bool));
+    }
+    let named = |t: &Ty, n: &str| matches!(t, Ty::Named(m) if m == n);
+    let tensor = |t: &Ty| named(t, "Tensor") || named(t, "Var") || matches!(t, Ty::Tensor(..));
+    let scalar = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+    let arith = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
+    let fits = |a: &Ty, b: &Ty| tensor(a) && (tensor(b) || b.is_open() || arith && scalar(b));
+    if (arith || *op == BinOp::MatMul) && (fits(l, r) || fits(r, l)) {
+        // Uma conta com um `Var` entra no grafo de gradientes.
+        let var = named(l, "Var") || named(r, "Var");
+        return Ok(Some(match l.is_open() || r.is_open() {
+            true if !var => Ty::Dyn,
+            _ => Ty::Named(if var { "Var" } else { "Tensor" }.into()),
+        }));
+    }
+    if l.is_open() || r.is_open() {
+        return Ok(Some(Ty::Dyn));
+    }
+    Err(TypeError::Annotated { msg: format!("invalid operation `{}` between {} and {}", op_symbol(op), display_ty(l), display_ty(r)) })
 }
 
-/// `true` se `t` é, ou guarda, um número de tamanho fixo.
-fn has_num(t: &Ty) -> bool {
-    match t {
-        Ty::Num(_) => true,
-        Ty::List(t) | Ty::Set(t) | Ty::Optional(t) | Ty::Chan(t) | Ty::Dict(_, t) => has_num(t),
-        Ty::Tuple(ts) => ts.iter().any(has_num),
-        Ty::Func(ps, r) => ps.iter().any(has_num) || has_num(r),
-        _ => false,
-    }
+/// `1 + 2.5`: não há conversões implícitas. `None` se o par não é `int` com `float`.
+fn mixed_numbers(op: &BinOp, a: &Ty, b: &Ty) -> Option<TypeError> {
+    matches!((a, b), (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)).then(|| TypeError::Annotated {
+        msg: format!(
+            "invalid operation `{}` between {} and {}: convert one side (`float(x)`), or write the literal with a decimal point (`5.0`)",
+            op_symbol(op),
+            display_ty(a),
+            display_ty(b)
+        ),
+    })
 }
 
 fn is_integer(t: &Ty) -> bool {
@@ -689,9 +784,21 @@ fn out_of_range(n: i128, k: NumKind) -> TypeError {
     TypeError::Coded { code: "E0521", msg: k.does_not_fit(n) }
 }
 
+/// O que dão `infer m on x` e `embed x with m`, conforme o modelo.
+fn ai_result(model: &Ty, embed: bool) -> Ty {
+    let Ty::Named(m) = model else { return Ty::Dyn };
+    let has = |method: &str| stdlib().types.get(m.as_str()).is_some_and(|g| g.fns.contains_key(method));
+    match embed {
+        true if has("embed") || has("features") => Ty::List(Box::new(Ty::Float)),
+        false if has("predict") => Ty::Int,
+        false if has("generate") => Ty::List(Box::new(Ty::Int)),
+        _ => Ty::Dyn,
+    }
+}
+
 /// Um contentor ou função: sem operadores aritméticos nem de ordem no runtime.
 fn no_operators(t: &Ty) -> bool {
-    matches!(t, Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..))
+    matches!(t, Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..) | Ty::Chan(_))
 }
 
 fn op_symbol(op: &BinOp) -> &'static str {
@@ -710,8 +817,32 @@ fn op_symbol(op: &BinOp) -> &'static str {
         BinOp::BitXor => "^",
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
+        BinOp::MatMul => "@",
         _ => ">=",
     }
+}
+
+/// O que devolve uma closure sem retorno escrito: o tipo comum dos seus `return`, ou nada.
+fn gives(body: &Block, env: &TypeEnv) -> Ty {
+    if let Some(t) = env.learned().closures.get(&env.within) {
+        return t.clone();
+    }
+    let mut inner = env.clone();
+    let gives = Rc::new(RefCell::new(Vec::new()));
+    inner.gives = Some(gives.clone());
+    // Os erros aparecem ao verificar o corpo.
+    crate::program::check_block(body, &inner, None, &mut Vec::new());
+    let mut ts = gives.take();
+    let t = if ts.is_empty() {
+        Ty::Tuple(vec![])
+    } else {
+        if !ayize_sema::always_returns(body) {
+            ts.push(Ty::Optional(Box::new(OPEN)));
+        }
+        common(&ts, env)
+    };
+    env.learned().closures.insert(env.within.clone(), t.clone());
+    t
 }
 
 impl Infer {
@@ -727,30 +858,41 @@ impl Infer {
             let t = ty_of_annotation(a);
             return self.fits(&t, value, env).map(|()| t);
         }
+        let mark = self.lambdas.len();
         let t_val = self.check_expr(value, env)?;
         match annotation {
             Some(a) => {
                 let t_ann = ty_of_annotation(a);
-                // Valor cujo tipo só a propagação local conhece (AEP-0039 F1): só os
-                // conflitos que o runtime garante (E0554) — `int` serve um `float`, e um
-                // struct serve uma anotação de contrato.
-                if env.uses_new_info(value) || num::in_type(a) || has_num(&t_val) {
-                    self.fits(&t_ann, value, env)?;
-                    return Ok(t_ann);
+                if matches!(t_ann, Ty::Tensor(..)) {
+                    // As formas têm de ser iguais.
+                    self.unify(&t_ann, &t_val)?;
+                    return Ok(self.resolve(&t_ann));
                 }
-                self.unify(&t_ann, &t_val)?;
-                Ok(self.resolve(&t_ann))
+                self.lambdas.truncate(mark); // `fits` volta a encontrá-los
+                self.fits(&t_ann, value, env)?;
+                Ok(t_ann)
             }
             None => Ok(t_val),
         }
     }
 
     /// Verifica que `value` serve onde se pede `expected`. Um literal de contentor é
-    /// verificado elemento a elemento: `[1, "a"]` tem elementos `Dyn`, mas não serve um
+    /// verificado elemento a elemento: `[1, "a"]` tem elementos sem um tipo comum, e não serve um
     /// `list<int>`.
     pub fn fits(&mut self, expected: &Ty, value: &Expr, env: &TypeEnv) -> Result<(), TypeError> {
+        // Um `list<dyn>` aceita qualquer lista: não diz de que são os elementos desta.
+        if env.is_watched(value) {
+            let loose = env.learned().loose && !self.native;
+            env.learn(value, &if loose { expected.clone() } else { undyn(expected) });
+        }
         match (expected, value) {
             (Ty::Optional(t), v @ Expr::Lambda { .. }) => self.fits(t, v, env),
+            (Ty::Dyn, v @ Expr::Lambda { .. }) => self.expr_for(Some(&Ty::Dyn), v, env).map(drop),
+            // `xs.map(dobro)` chama `dobro` com cada elemento.
+            (Ty::Func(ps, _), Expr::Ident(n, _)) if env.observing() && env.func_value(n).is_some() => {
+                ps.iter().enumerate().for_each(|(i, t)| env.saw_arg(n, i, t));
+                Ok(())
+            }
             // O tipo esperado entra no lambda.
             (Ty::Func(ps, r), Expr::Lambda { params, types, body }) => {
                 let found = self.lambda(params, types.as_deref(), body, Some((ps, r)), env);
@@ -759,6 +901,7 @@ impl Infer {
                 }
                 Ok(())
             }
+            (want, e @ (Expr::If { .. } | Expr::Match { .. })) => self.branches(e, Some(want), env).map(drop),
             (Ty::Num(_), v) if num::untyped(v) => {
                 self.check_expr(v, env)?;
                 self.literal_fits(expected, v)
@@ -840,7 +983,7 @@ impl Infer {
         let count = matches!(op, BinOp::Shl | BinOp::Shr) || *op == BinOp::Pow && is_integer(lt);
         if count {
             let ok = (open(lt) || is_integer(lt)) && (open(rt) || is_integer(rt));
-            return if ok { Ok(Some(if open(lt) { Ty::Dyn } else { lt.clone() })) } else { bad() };
+            return if ok { Ok(Some(lt.clone())) } else { bad() };
         }
         let t = match (lt, rt) {
             _ if num::untyped(left) && matches!(rt, Ty::Num(_)) => {
@@ -851,7 +994,7 @@ impl Infer {
                 self.literal_fits(lt, right)?;
                 lt
             }
-            (l, r) if open(l) && open(r) => &Ty::Dyn,
+            (l, r) if open(l) && open(r) => if l.missing().is_some() { l } else { r },
             // Um lado `Dyn`: o runtime exige que seja do mesmo tipo.
             (l, r) if open(l) => r,
             (l, r) if open(r) || l == r => l,
@@ -883,7 +1026,7 @@ impl Infer {
         if how.is_empty() && is_integer(to) && found == Ty::Int && num::untyped(e) {
             self.literal_fits(to, e)?;
         }
-        Ok(if how == "try_from" { Ty::Result(Box::new(Ty::Dyn), Box::new(Ty::Dyn)) } else { to.clone() })
+        Ok(if how == "try_from" { Ty::Result(Box::new(to.clone()), Box::new(Ty::Str)) } else { to.clone() })
     }
 
     /// O tipo de cada elemento, sem variáveis por resolver.
@@ -898,8 +1041,7 @@ impl Infer {
 
     /// O tipo de um lambda. `expected` é o tipo pedido onde ele está: dá o tipo aos parâmetros sem anotação.
     ///
-    /// O retorno é o anotado; sem anotação, o da expressão de `fn(x) => e`, se for conhecido. Um corpo com
-    /// chavetas fica `dyn`. O corpo fica em `self.lambdas` para ser verificado.
+    /// O retorno é o anotado; sem anotação, o da expressão de `fn(x) => e`, ou o dos `return` do corpo. O corpo fica em `self.lambdas` para ser verificado.
     fn lambda(
         &mut self,
         params: &[Name],
@@ -911,9 +1053,13 @@ impl Infer {
         // Com outro número de parâmetros, nenhum tipo esperado diz respeito a este lambda.
         let expected = expected.filter(|(ps, _)| ps.len() == params.len());
         let mut inner = env.clone();
-        let mut changed = crate::program::Assigns::default();
-        crate::program::collect_assigns(body, &mut changed);
+        inner.enter_closure();
+        inner.gives = None;
+        // A closure pode correr depois de a variável voltar a mudar.
+        let mutable: Vec<String> = inner.narrowed.keys().filter(|n| inner.mut_decl.contains_key(*n)).cloned().collect();
+        mutable.iter().for_each(|n| inner.widen(n));
         let mut ps = Vec::with_capacity(params.len());
+        let mut open = Vec::new();
         for (i, p) in params.iter().enumerate() {
             let known = expected.and_then(|(ps, _)| ps.get(i));
             match types.and_then(|t| t.params[i].as_ref()) {
@@ -923,40 +1069,63 @@ impl Infer {
                     ps.push(t);
                 }
                 None => {
-                    match known {
-                        Some(t) if propagable(t, env) && !changed.changes(p) => inner.bind_propagated(p, t.clone()),
-                        _ => inner.bind_dyn(p),
+                    let t = known.map_or(OPEN, |t| reliable(t, env));
+                    let mut seen = t.clone();
+                    // Um `_x` não se usa: o seu tipo não interessa.
+                    if t.missing().is_some() && !p.starts_with('_') {
+                        open.push(*p);
+                        let mut l = env.learned();
+                        l.missing = true;
+                        if l.last {
+                            seen = t.settled(); // o erro é o do parâmetro, e não o de cada uso
+                        }
                     }
-                    ps.push(known.cloned().unwrap_or(Ty::Dyn));
+                    inner.bind_value(p, seen);
+                    ps.push(t);
                 }
             }
         }
         let declared = types.and_then(|t| t.ret.as_ref());
-        let ret = match (declared, body.as_slice()) {
-            (Some(t), _) => ty_of_annotation(t),
-            (None, [Spanned { node: Stmt::Return(Some(e)), .. }]) => {
-                // Só o tipo: os erros e os lambdas de dentro aparecem ao verificar o corpo.
-                let mut inf = Infer::new();
-                match inf.check_expr(e, &inner) {
-                    Ok(t) if inner.is_known_expr(e) => reliable(&inf.zonk(&t), &inner),
-                    _ => Ty::Dyn,
-                }
-            }
-            _ => Ty::Dyn,
-        };
+        let types: Vec<String> = ps.iter().map(display_ty).collect();
+        inner.within.push_str(&format!("{:p}({})", Arc::as_ptr(body), types.join(",")));
+        let ret = declared.map_or_else(|| gives(body, &inner), ty_of_annotation);
         let ret_check = match (declared, expected) {
             (Some(t), _) => Some(LambdaRet::Declared(t.clone())),
             // Se o tipo do retorno se conhece, `fits` compara-o.
-            (None, Some((_, r))) if ret == Ty::Dyn && !is_unit(r) => Some(LambdaRet::Expected(r.clone())),
+            (None, Some((_, r))) if ret.missing().is_some() && !is_unit(r) => Some(LambdaRet::Expected(r.clone())),
             _ => None,
         };
-        self.lambdas.push(LambdaBody { body: body.clone(), env: inner, ret: ret_check });
+        self.lambdas.push(LambdaBody { body: body.clone(), env: inner, open, ret: ret_check });
         Ty::Func(ps, Box::new(ret))
+    }
+
+    /// O tipo de `e`, que vai para um sítio de tipo `want`: um lambda tira daí o tipo dos seus parâmetros.
+    pub(crate) fn expr_for(&mut self, want: Option<&Ty>, e: &Expr, env: &TypeEnv) -> Result<Ty, TypeError> {
+        let want = if let Some(Ty::Optional(t)) = want { Some(&**t) } else { want };
+        match (want, e) {
+            (Some(Ty::Func(ps, r)), Expr::Lambda { params, types, body }) => {
+                Ok(self.lambda(params, types.as_deref(), body, Some((ps, r)), env))
+            }
+            // Quem recebe a closure é um `dyn`: o que lhe passarem também o é.
+            (Some(Ty::Dyn), Expr::Lambda { params, types, body }) => {
+                Ok(self.lambda(params, types.as_deref(), body, Some((&vec![Ty::Dyn; params.len()], &OPEN)), env))
+            }
+            _ => self.check_expr(e, env),
+        }
+    }
+
+    /// Os tipos de `args`, que a chamada volta a verificar.
+    fn arg_types(&mut self, args: &[CallArg], env: &TypeEnv) -> Result<Vec<Ty>, TypeError> {
+        let mark = self.lambdas.len();
+        let ts = args.iter().map(|a| self.check_expr(a.expr(), env).map(|t| self.zonk(&t))).collect();
+        self.lambdas.truncate(mark);
+        ts
     }
 
     /// Verifica os argumentos de uma chamada cuja assinatura não se conhece.
     pub(crate) fn check_args(&mut self, args: &[CallArg], env: &TypeEnv) -> Result<(), TypeError> {
-        args.iter().try_for_each(|a| self.check_expr(a.expr(), env).map(drop))
+        // Quem recebe os argumentos é um valor `dyn`.
+        args.iter().try_for_each(|a| self.expr_for(Some(&Ty::Dyn), a.expr(), env).map(drop))
     }
 
     /// Chama um valor de tipo `fn(ps) -> r`.
@@ -992,6 +1161,9 @@ impl Infer {
     fn index_ty(&mut self, base: &Expr, index: &Expr, env: &TypeEnv) -> Result<Ty, TypeError> {
         let b = self.check_expr(base, env)?;
         let b = self.zonk(&b);
+        if let Some(e) = may_be_nil(base, &b, env) {
+            return Err(e);
+        }
         let i = self.check_expr(index, env)?;
         let i = self.zonk(&i);
         // `b[i..j]` é uma fatia de `bytes`; nos outros tipos, um intervalo não é um índice.
@@ -1002,6 +1174,7 @@ impl Infer {
             Ty::Dict(..) => Ty::Str,
             Ty::List(_) | Ty::Tuple(_) | Ty::Str => Ty::Int,
             Ty::Named(n) if n == "bytes" => Ty::Int,
+            t @ Ty::Unknown(_) => return Ok(t.clone()),
             _ => return Ok(Ty::Dyn),
         };
         if conflict(&want, &i, env) && !(want == Ty::Int && is_integer(&i)) {
@@ -1039,9 +1212,19 @@ impl Infer {
             if let Some(to) = env.conversion(n) {
                 return self.convert(&to, name, args, env);
             }
+            // `Rect.novo(…)`: chamado pelo nome do tipo.
+            let of = Ty::Named(n.to_string());
+            if let (None, Some((sname, info))) = (env.lookup(n).filter(|_| env.locals.contains(n.as_str())), env.struct_of(&of)) {
+                if let Some(sig) = info.methods.get(name).filter(|s| s.params.len() == args.len()) {
+                    return self.call_sig(&format!("{sname}.{name}"), sig, args, env);
+                }
+            }
         }
         let b = self.check_expr(base, env)?;
         let b = self.zonk(&b);
+        if let Some(e) = may_be_nil(base, &b, env) {
+            return Err(e);
+        }
         if let Some((sname, info)) = env.struct_of(&b) {
             if let Some(sig) = info.methods.get(name) {
                 let label = format!("{sname}.{name}");
@@ -1057,30 +1240,22 @@ impl Infer {
                 self.fits(t, v, env)?;
                 Ok(b)
             }
+            (Ty::Unknown(_), ..) => Ok(b),
             _ => Ok(Ty::Dyn),
         }
     }
 
-    /// Guardar `value` num contentor `base` de elementos `elem`. Se o tipo do contentor foi
-    /// inferido, um `float` ainda entra numa lista de `int` (o runtime mistura-os).
-    pub fn store(
-        &mut self,
-        base: &Expr,
-        elem: &Ty,
-        value: &Expr,
-        env: &TypeEnv,
-        what: &str,
-    ) -> Result<(), TypeError> {
-        let found = self.check_expr(value, env)?;
-        let found = self.zonk(&found);
-        let inferred = matches!(base, Expr::Ident(n, _) if env.is_propagated(n));
-        if inferred && *elem == Ty::Int && found == Ty::Float {
-            return Ok(());
-        }
+    /// `m[k] = value`, num contentor de tipo `t`.
+    pub fn store(&mut self, t: &Ty, value: &Expr, env: &TypeEnv) -> Result<(), TypeError> {
+        let (elem, what, like) = match t {
+            Ty::List(e) => (e, "elements", "list<dyn>"),
+            Ty::Dict(_, e) => (e, "values", "map<string, dyn>"),
+            _ => return Ok(()),
+        };
         self.fits(elem, value, env).map_err(|e| match e {
             TypeError::Mismatch { expected, found } => TypeError::Annotated {
                 msg: format!(
-                    "{what}: the elements are {}, but this is {} (for mixed elements declare `list<dyn>`)",
+                    "index assignment: the {what} are {}, but this is {} (for mixed {what} declare `{like}`)",
                     display_ty(&expected),
                     display_ty(&found)
                 ),
@@ -1164,9 +1339,9 @@ impl Infer {
                 let ts = self.elem_tys(xs, env)?;
                 Ok(Ty::Tuple(ts.iter().map(|t| reliable(t, env)).collect()))
             }
-            // Os valores de um literal sem anotação ficam `Dyn`: é assim que se escreve um
-            // registo (`{"nome": "Ana"}` e depois `m["idade"] = 3`).
+            // Um registo (`{"nome": "Ana", "idade": 30}`) é um struct, ou diz que é um `map<string, dyn>`.
             Expr::Map(kvs) => {
+                let mut ts = Vec::with_capacity(kvs.len());
                 for (k, v) in kvs {
                     let t = self.check_expr(k, env)?;
                     let t = self.zonk(&t);
@@ -1176,9 +1351,10 @@ impl Infer {
                             msg: format!("map keys must be strings, got {}", display_ty(&t)),
                         });
                     }
-                    self.check_expr(v, env)?;
+                    let t = self.check_expr(v, env)?;
+                    ts.push(self.zonk(&t));
                 }
-                Ok(Ty::Dict(Box::new(Ty::Str), Box::new(Ty::Dyn)))
+                Ok(Ty::Dict(Box::new(Ty::Str), Box::new(common(&ts, env))))
             }
             Expr::Range { start, end, .. } => {
                 for bound in [start, end] {
@@ -1193,6 +1369,9 @@ impl Infer {
             }
             Expr::ListComp { expr, pattern, iter, cond } => {
                 let it = self.check_expr(iter, env)?;
+                if let Some(e) = may_be_nil(iter, &self.zonk(&it), env) {
+                    return Err(e);
+                }
                 let mut inner = env.clone();
                 let item = match (self.zonk(&it), pattern) {
                     (Ty::Dict(k, v), Pattern::Tuple(_)) => Ty::Tuple(vec![*k, *v]),
@@ -1202,10 +1381,7 @@ impl Infer {
                     return Err(TypeError::Coded { code: "E0515", msg });
                 }
                 for (n, t) in crate::patterns::bindings(pattern, &item, env).unwrap_or_default() {
-                    match t {
-                        Ty::Dyn => inner.bind_dyn(&n),
-                        t => inner.bind_propagated(&n, t),
-                    }
+                    inner.bind_value(&n, t);
                 }
                 if let Some(c) = cond {
                     self.check_expr(c, &inner)?;
@@ -1218,6 +1394,9 @@ impl Infer {
             Expr::Field { base, name } => {
                 let b = self.check_expr(base, env)?;
                 let b = self.zonk(&b);
+                if let Some(e) = may_be_nil(base, &b, env) {
+                    return Err(e);
+                }
                 let t = match self.field_ty(&b, name, env)? {
                     None => self.native_field(base, &b, name, env)?,
                     t => t,
@@ -1233,8 +1412,8 @@ impl Infer {
                     UnOp::Neg => {
                         let r = self.resolve(&t);
                         match r {
-                            Ty::Named(n) if env.is_native(&n) => Ok(Ty::Dyn),
-                            Ty::Int | Ty::Float | Ty::Dyn | Ty::Var(_) | Ty::Tensor(..) => Ok(r),
+                            Ty::Named(n) if env.is_native(&n) => Ok(Ty::Named(n)),
+                            Ty::Int | Ty::Float | Ty::Dyn | Ty::Unknown(_) | Ty::Var(_) | Ty::Tensor(..) => Ok(r),
                             Ty::Num(k) if k.range().0 != 0 || !k.is_int() => Ok(r),
                             Ty::Num(k) => Err(TypeError::Annotated {
                                 msg: format!("invalid operation: `-` on {}, which has no negative values", k.name()),
@@ -1251,11 +1430,10 @@ impl Infer {
                     }
                     UnOp::BitNot => match self.resolve(&t) {
                         t if is_integer(&t) => Ok(t),
-                        Ty::Named(n) if env.is_native(&n) => Ok(Ty::Dyn),
                         t if solid(&t, env) => {
                             Err(TypeError::Annotated { msg: format!("invalid operation: `~` on {}", display_ty(&t)) })
                         }
-                        _ => Ok(Ty::Dyn),
+                        t => Ok(t),
                     },
                 }
             }
@@ -1272,14 +1450,24 @@ impl Infer {
 
             Expr::Binary { op, left, right } => {
                 let lt = self.check_expr(left, env)?;
-                let rt = self.check_expr(right, env)?;
+                let rt = match op {
+                    // `x != nil && x > 3`: o lado direito só corre se o esquerdo o deixar.
+                    BinOp::And | BinOp::Or => self.check_expr(right, &env.assuming(left, *op == BinOp::And))?,
+                    _ => self.check_expr(right, env)?,
+                };
+                if !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::In) {
+                    for (e, t) in [(left, &lt), (right, &rt)] {
+                        if let Some(e) = may_be_nil(e, &self.zonk(t), env) {
+                            return Err(e);
+                        }
+                    }
+                }
                 // Um `char` é, em runtime, uma string.
                 let as_str = |t: Ty| if t == Ty::Char { Ty::Str } else { t };
                 let (lt, rt) = (as_str(self.resolve(&lt)), as_str(self.resolve(&rt)));
-                // `Tensor`, `Column` e os outros têm operadores próprios.
-                let own_operators = |t: &Ty| matches!(t, Ty::Named(n) if env.is_native(n));
-                if (own_operators(&lt) || own_operators(&rt)) && !matches!(op, BinOp::And | BinOp::Or | BinOp::In) {
-                    return Ok(Ty::Dyn);
+                // `Tensor` e `Var` têm aritmética própria.
+                if let Some(t) = object_op(op, &self.zonk(&lt), &self.zonk(&rt), env)? {
+                    return Ok(t);
                 }
                 if let Some(t) = self.num_op(op, (&lt, left), (&rt, right), env)? {
                     return Ok(t);
@@ -1298,12 +1486,17 @@ impl Infer {
                             ),
                         });
                     }
-                    return Ok(if order { Ty::Bool } else { Ty::Dyn });
+                    return Ok(if order { Ty::Bool } else if lt.is_open() { lt } else { rt });
+                }
+                if arith || order {
+                    if let Some(e) = mixed_numbers(op, &lt, &rt) {
+                        return Err(e);
+                    }
                 }
                 // `"total: " + 5`: a mensagem do runtime, com o operador e os dois tipos.
                 if arith {
                     let prim = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str);
-                    if prim(&lt) && prim(&rt) && lt != rt && numeric_widen(&lt, &rt).is_none() {
+                    if prim(&lt) && prim(&rt) && lt != rt {
                         return Err(TypeError::Annotated {
                             msg: format!(
                                 "invalid operation `{}` between {} and {}",
@@ -1321,7 +1514,7 @@ impl Infer {
                         (Ty::Result(..), o) | (o, Ty::Result(..)) => Some(o),
                         _ => None,
                     };
-                    if other.is_some_and(|o| !matches!(o, Ty::Dyn | Ty::Var(_))) {
+                    if other.is_some_and(|o| !o.is_open()) {
                         let msg = format!(
                             "invalid operation `{}` between {} and {}: take the value out of the Result first, with `?`, `match` or `unwrap_or`",
                             op_symbol(op),
@@ -1362,9 +1555,10 @@ impl Infer {
                                 let shape = crate::shape::broadcast_dims(ls, rs)?;
                                 Ok(Ty::Tensor(Box::new(self.resolve(le)), shape))
                             }
-                            (Ty::Tensor(..), Ty::Int | Ty::Float | Ty::Dyn) => Ok(lr),
-                            (Ty::Int | Ty::Float | Ty::Dyn, Ty::Tensor(..)) => Ok(rr),
-                            (a, b) if numeric_widen(a, b).is_some() => Ok(Ty::Float),
+                            (Ty::Tensor(..), Ty::Int | Ty::Float | Ty::Dyn | Ty::Unknown(_)) => Ok(lr),
+                            (Ty::Int | Ty::Float | Ty::Dyn | Ty::Unknown(_), Ty::Tensor(..)) => Ok(rr),
+                            // `1 + t`: um `dyn` pode ser um tensor.
+                            (Ty::Dyn, _) | (_, Ty::Dyn) => Ok(Ty::Dyn),
                             _ => {
                                 self.unify(&lt, &rt)?;
                                 let r = self.resolve(&lt);
@@ -1391,9 +1585,6 @@ impl Infer {
                         }
                         if matches!(rr, Ty::Tensor(..)) {
                             return Err(TypeError::Mismatch { expected: Ty::Int, found: rr });
-                        }
-                        if let Some(w) = numeric_widen(&lr, &rr) {
-                            return Ok(w);
                         }
                         self.unify(&lt, &rt)?;
                         let r = self.resolve(&lt);
@@ -1423,9 +1614,6 @@ impl Infer {
                         if matches!(rr, Ty::Tensor(..)) {
                             return Err(TypeError::Mismatch { expected: Ty::Int, found: rr });
                         }
-                        if numeric_widen(&lr, &rr).is_some() {
-                            return Ok(Ty::Bool);
-                        }
                         self.unify(&lt, &rt)?;
                         Ok(Ty::Bool)
                     }
@@ -1446,13 +1634,17 @@ impl Infer {
             // O operador `?`: o operando tem de ser um Result<T, E>; devolve T.
             Expr::Try { expr } => {
                 let inner = self.check_expr(expr, env)?;
-                // Um parâmetro anotado `Result<…>`: é um `Result`, com o interior apagado.
-                if env.is_result(&inner) {
-                    return Ok(Ty::Dyn);
+                let inner = self.zonk(&inner);
+                if inner.is_open() {
+                    return Ok(inner);
+                }
+                if let Some(e) = may_be_nil(expr, &inner, env) {
+                    return Err(e);
                 }
                 let t = self.fresh();
                 let e2 = self.fresh();
-                self.unify(&inner, &Ty::Result(Box::new(t.clone()), Box::new(e2)))?;
+                self.unify(&inner, &Ty::Result(Box::new(t.clone()), Box::new(e2.clone())))?;
+                env.saw_propagation(self.zonk(&e2));
                 Ok(self.resolve(&t))
             }
 
@@ -1479,13 +1671,29 @@ impl Infer {
                     }
                     // Uma variável anotada `fn(A) -> B`.
                     if let Expr::Ident(n, _) = callee.as_ref() {
-                        if let Some(Ty::Func(ps, r)) = env.lookup(n).filter(|_| env.locals.contains(n.as_str())) {
+                        let found = env.lookup(n).filter(|_| env.locals.contains(n.as_str()));
+                        if let Some(e) = found.as_ref().and_then(|t| may_be_nil(callee, t, env)) {
+                            return Err(e);
+                        }
+                        if let Some(Ty::Func(ps, r)) = found {
+                            if env.is_watched(callee) {
+                                let ts = self.arg_types(args, env)?;
+                                env.learn(callee, &Ty::Func(ts, Box::new(OPEN)));
+                            }
                             return self.call_value(n, ps, *r, args, env);
                         }
                     } else {
-                        // `f(1)(2)`, `(fn(x) => x)(3)`, `fs[0](x)`.
-                        let f = self.check_expr(callee, env)?;
-                        if let Ty::Func(ps, r) = self.zonk(&f) {
+                        // `f(1)(2)`, `(fn(x) => x)(3)`, `fs[0](x)`. Um lambda recebe o que aqui se lhe passa.
+                        let used = match &**callee {
+                            Expr::Lambda { .. } => Some(Ty::Func(self.arg_types(args, env)?, Box::new(OPEN))),
+                            _ => None,
+                        };
+                        let f = self.expr_for(used.as_ref(), callee, env)?;
+                        let f = self.zonk(&f);
+                        if let Some(e) = may_be_nil(callee, &f, env) {
+                            return Err(e);
+                        }
+                        if let Ty::Func(ps, r) = f {
                             return self.call_value("<lambda>", ps, *r, args, env);
                         }
                     }
@@ -1499,9 +1707,7 @@ impl Infer {
                     }
                     self.check_args(args, env)?;
                     // Construtor de uma variante de enum declarado (`Circulo(2.0)`): a
-                    // aridade errada falha sempre em runtime (E0579), por isso é erro;
-                    // um campo de tipo conhecido diferente do declarado corre (o runtime
-                    // não o verifica), por isso é o aviso W0026 (AEP-0039 F3).
+                    // aridade errada é o E0579 do runtime; o tipo de cada campo é o declarado.
                     if let Expr::Ident(n, _) = callee.as_ref() {
                         if let Some((ename, fields)) = env.ctor_fields(n) {
                             if fields.len() != args.len() {
@@ -1516,22 +1722,17 @@ impl Infer {
                             }
                             for (i, (arg, decl)) in args.iter().zip(fields).enumerate() {
                                 let CallArg::Positional(e) = arg else { continue };
-                                if !env.is_known_expr(e) {
-                                    continue;
-                                }
-                                let Ok(found) = self.check_expr(e, env) else { continue };
-                                let found = self.resolve(&found);
-                                if propagable(&found, env) && conflict(decl, &found, env) {
-                                    self.warns.push((
-                                        "W0026",
-                                        format!(
-                                            "field {} of `{n}` (enum `{ename}`) is declared {}, but this is {} (the runtime does not check enum fields; this becomes an error in a later edition)",
+                                self.fits(decl, e, env).map_err(|err| match err {
+                                    TypeError::Mismatch { expected, found } => TypeError::Annotated {
+                                        msg: format!(
+                                            "field {} of `{n}` (enum `{ename}`) is declared {}, but this is {}",
                                             i + 1,
-                                            display_ty(decl),
+                                            display_ty(&expected),
                                             display_ty(&found)
                                         ),
-                                    ));
-                                }
+                                    },
+                                    err => err,
+                                })?;
                             }
                             return Ok(Ty::Named(ename.to_string()));
                         }
@@ -1540,8 +1741,129 @@ impl Infer {
                 };
                 self.call_sig(&fname, &sig, args, env)
             }
-            _ => Ok(Ty::Dyn),
+            // `wait()` dá o próprio valor numa tarefa de `spawn go`, e um `Result` na de `spawn`: o da função,
+            // ou um `Err` com o texto do erro que a parou.
+            Expr::Go(e) => {
+                let t = self.check_expr(e, env)?;
+                Ok(Ty::Obj("Task", Box::new(self.zonk(&t))))
+            }
+            Expr::Spawn(e) => {
+                let t = self.check_expr(e, env)?;
+                let r = match self.zonk(&t) {
+                    Ty::Result(t, e) if *e == Ty::Str => Ty::Result(t, e),
+                    Ty::Result(t, _) => Ty::Result(t, Box::new(Ty::Dyn)),
+                    t if t.is_open() => t,
+                    t => Ty::Result(Box::new(t), Box::new(Ty::Str)),
+                };
+                Ok(Ty::Obj("Task", Box::new(r)))
+            }
+            Expr::Recv(e) => {
+                let t = self.check_expr(e, env)?;
+                let t = self.zonk(&t);
+                if let Some(e) = may_be_nil(e, &t, env) {
+                    return Err(e);
+                }
+                Ok(match t {
+                    Ty::Chan(t) => reliable(&t, env),
+                    t @ Ty::Unknown(_) => t,
+                    _ => Ty::Dyn,
+                })
+            }
+            Expr::MakeChan(n) => {
+                n.iter().try_for_each(|n| self.check_expr(n, env).map(drop))?;
+                Ok(Ty::Chan(Box::new(OPEN)))
+            }
+            Expr::If { .. } | Expr::Match { .. } => self.branches(e, None, env),
+            Expr::StructLit { .. } => Ok(Ty::Dyn),
+            Expr::Train { .. } => Ok(Ty::Named("TrainResult".into())),
+            Expr::Infer { model, .. } | Expr::Embed { model, .. } => {
+                let m = self.check_expr(model, env)?;
+                Ok(ai_result(&self.zonk(&m), matches!(e, Expr::Embed { .. })))
+            }
         }
+    }
+
+    /// Um `if` ou `match` em expressão: o tipo comum dos ramos. `want` é o tipo que se pede a cada um.
+    fn branches(&mut self, e: &Expr, want: Option<&Ty>, env: &TypeEnv) -> Result<Ty, TypeError> {
+        let mut ts = Vec::new();
+        match e {
+            Expr::If { cond, then_block, else_block } => {
+                self.check_expr(cond, env)?;
+                ts.push(self.value_block(then_block, want, &env.assuming(cond, true))?);
+                match else_block {
+                    Some(b) => ts.push(self.value_block(b, want, &env.assuming(cond, false))?),
+                    None => ts.push(Some(Ty::Optional(Box::new(OPEN)))),
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                let t = self.check_expr(scrutinee, env)?;
+                let mut t = self.zonk(&t);
+                for a in arms {
+                    let mut inner = env.clone();
+                    // Um padrão mal escrito tem o seu próprio erro.
+                    for (n, t) in crate::patterns::bindings(&a.pattern, &t, env).unwrap_or_default() {
+                        inner.bind_value(&n, t);
+                    }
+                    if let Some(g) = &a.guard {
+                        self.check_expr(g, &inner)?;
+                    }
+                    ts.push(self.value_block(&a.body, want, &inner)?);
+                    t = crate::patterns::after(a, t);
+                }
+            }
+            _ => return self.check_expr(e, env),
+        }
+        Ok(common(&ts.into_iter().flatten().collect::<Vec<_>>(), env))
+    }
+
+    /// O tipo do valor de um bloco (`if`/`match` em expressão): o da última expressão. `None` se o bloco nunca
+    /// chega a dar um valor. O corpo fica em `self.lambdas` para ser verificado.
+    fn value_block(&mut self, b: &Block, want: Option<&Ty>, env: &TypeEnv) -> Result<Option<Ty>, TypeError> {
+        self.lambdas.push(LambdaBody { body: Arc::new(b.clone()), env: env.clone(), open: vec![], ret: Some(LambdaRet::Enclosing) });
+        let Some((last, init)) = b.split_last() else { return Ok(Some(Ty::Tuple(vec![]))) };
+        let mut inner = env.clone();
+        for s in init {
+            match &s.node {
+                Stmt::Let { name, ty: Some(t), .. } => inner.bind_annotated(name, ty_of_annotation(t)),
+                Stmt::Let { name, value, .. } => {
+                    let mut inf = Infer::new();
+                    let t = inf.check_expr(value, &inner).map(|t| inf.zonk(&t)).unwrap_or(Ty::Dyn);
+                    inner.bind_value(name, inner.recalled(s.span.start, t));
+                }
+                Stmt::LetPat { pattern, value, .. } => {
+                    let mut inf = Infer::new();
+                    let t = inf.check_expr(value, &inner).map(|t| inf.zonk(&t)).unwrap_or(Ty::Dyn);
+                    pattern.names().iter().for_each(|n| inner.bind_dyn(n));
+                    for (n, t) in crate::patterns::bindings(pattern, &t, env).unwrap_or_default() {
+                        inner.bind_value(&n, t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Os erros e os lambdas de dentro aparecem ao verificar o corpo.
+        let mut inf = Infer::new();
+        Ok(match &last.node {
+            Stmt::Expr(e) => {
+                let t = inf.check_expr(e, &inner).map(|t| inf.zonk(&t)).unwrap_or(OPEN);
+                if let Some(want) = want {
+                    inf.fits(want, e, &inner)?;
+                }
+                Some(t)
+            }
+            Stmt::Return(_) | Stmt::Break | Stmt::Continue => None,
+            // `else if`, e um `match` dentro de um ramo.
+            Stmt::If { cond, then_block, else_block } => {
+                let (cond, then_block) = (Box::new(cond.clone()), then_block.clone());
+                Some(inf.branches(&Expr::If { cond, then_block, else_block: else_block.clone() }, want, &inner)?)
+            }
+            Stmt::Match { scrutinee, arms } => {
+                let scrutinee = Box::new(scrutinee.clone());
+                Some(inf.branches(&Expr::Match { scrutinee, arms: arms.clone() }, want, &inner)?)
+            }
+            Stmt::Spawn(e) => Some(inf.check_expr(&Expr::Spawn(Box::new(e.clone())), &inner).unwrap_or(OPEN)),
+            _ => Some(Ty::Tuple(vec![])),
+        })
     }
 
     /// O argumento `i` de `fname` contra o tipo do parâmetro, se se conhece.
@@ -1563,7 +1885,20 @@ impl Infer {
 
     /// Verifica os argumentos posicionais contra a assinatura e devolve o tipo do retorno.
     fn call_sig(&mut self, fname: &str, sig: &FnSig, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
-        let FnSig { params, ret, generics, ret_result } = sig;
+        let FnSig { params, ret, generics } = sig;
+        if env.observing() {
+            for (i, a) in args.iter().enumerate() {
+                if let CallArg::Positional(e) = a {
+                    let mut inf = Infer::new();
+                    if let Ok(t) = inf.check_expr(e, env) {
+                        env.saw_arg(fname, i, &inf.zonk(&t));
+                        if let Some(Some(p)) = params.get(i).filter(|_| generics.is_empty()) {
+                            env.saw_use(e, p.clone());
+                        }
+                    }
+                }
+            }
+        }
         let positional = args.iter().take_while(|a| matches!(a, CallArg::Positional(_)));
         // Genéricos: cada chamada liga os seus `T` de novo (instanciação por
         // chamada). `pair(1, "x")` com `fn pair<T>(a: T, b: T)` é demonstrável.
@@ -1608,6 +1943,10 @@ impl Infer {
                 }
                 continue;
             }
+            if let (true, Some(Some(t))) = (env.is_watched(e), params.get(i)) {
+                let loose = env.learned().loose;
+                env.learn(e, &if loose { t.clone() } else { undyn(t) });
+            }
             // Só um literal de contentor diz mais do que o seu tipo; voltar a verificar o resto custava o dobro
             // por cada nível de `f(f(f(x)))`.
             let literal = matches!(e, Expr::List(_) | Expr::SetLit(_) | Expr::Map(_) | Expr::Tuple(_));
@@ -1620,20 +1959,11 @@ impl Infer {
             self.check_expr(a.expr(), env)?;
         }
         let ret = match (ret, generics.is_empty()) {
-            (Some(r), false) => Some(instantiate(r, &bound)),
+            (Some(r), false) => Some(instantiate(r, generics, &bound)),
             _ => ret.clone(),
         };
         // Um retorno struct/enum declarado também é garantido pelo runtime (E0555).
-        // `-> Result<T, E>`: o runtime garante que é um `Result` (E0555), mas não o
-        // que está dentro — o `T`/`E` só existem em modo "soft".
-        Ok(match ret {
-            Some(t) if propagable(&t, env) => t,
-            Some(t) if env.is_result(&t) => match (ret_result, env.is_soft()) {
-                (Some((ok, err)), true) => Ty::Result(Box::new(ok.clone()), Box::new(err.clone())),
-                _ => Ty::Result(Box::new(Ty::Dyn), Box::new(Ty::Dyn)),
-            },
-            _ => Ty::Dyn,
-        })
+        Ok(ret.map_or(Ty::Dyn, |t| reliable(&t, env)))
     }
 }
 

@@ -557,6 +557,13 @@ pub struct Param {
     pub ty: Option<Type>,
 }
 
+impl Param {
+    /// O receptor de um método: `self`, ou `_self` quando o corpo não o usa. Não leva tipo.
+    pub fn is_self(&self) -> bool {
+        matches!(self.name.as_str(), "self" | "_self")
+    }
+}
+
 /// As anotações de um lambda: `fn(x: int, y) -> string => …`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LambdaTypes {

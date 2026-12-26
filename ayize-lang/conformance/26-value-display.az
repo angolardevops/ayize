@@ -2,6 +2,6 @@
 // REPL e do JIT — e não com o `Debug` do enum interno. Uma lista aninhada imprime
 // `[1, 2, [3, 4]]`, não `List([Int(1), Int(2), List([Int(3), Int(4)])])`. (Ronda 5:
 // fix do Debug-leak no caminho `ayize run`, revisor Guido.)
-fn main() {
+fn main() -> list<dyn> {
     return [1, 2, [3, 4]]
 }

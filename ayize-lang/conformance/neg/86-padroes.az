@@ -1,9 +1,9 @@
-// AEP-0055: E0620 (pode não casar), E0621 (nomes), E0541 (campos), E0515 (nunca casa), E0617, e os
-// avisos W0025 (casos por cobrir) e W0007 (braço que nunca corre).
+// AEP-0055: E0620 (pode não casar), E0621 (nomes), E0541 (campos), E0515 (nunca casa), E0617,
+// E0623 (casos por cobrir) e o aviso W0007 (braço que nunca corre).
 struct Ponto { x: int, y: int }
 enum Cor { Azul, Verde }
 
-fn f([a, b]) { print(a, b) }
+fn f([a, b]: [int]) { print(a, b) }
 fn g(xs: [int], p: Ponto, o: ?int, t: (bool, Cor), n: int) {
     let (1, a) = (1, 2)
     let Ok(b) = Ok(1)

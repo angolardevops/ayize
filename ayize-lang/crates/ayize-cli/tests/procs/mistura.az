@@ -1,10 +1,10 @@
 import time
 import task
-fn prod(c, k, n) { for i in 0..n { c <- k * 1000 + i } }
-fn eco(p, r) { loop { let v = <- p  if v == nil { break }  r <- v + 1 }  close(r) }
-fn mult(x) { return Ok(x * x) }
-fn falha() { return Err("f") }
-fn longa() { let c = chan()  let v = <- c  return v }
+fn prod(c: chan<int>, k: int, n: int) { for i in 0..n { c <- k * 1000 + i } }
+fn eco(p: chan<int>, r: chan<int>) { loop { let v = <- p  if v == nil { break }  r <- v + 1 }  close(r) }
+fn mult(x: int) -> Result<int, dyn> { return Ok(x * x) }
+fn falha() -> Result<dyn, string> { return Err("f") }
+fn longa() -> int { let c: chan<int> = chan()  let v = <- c  return v }
 fn main() {
     // vários emissores num canal sem buffer
     let c = chan()

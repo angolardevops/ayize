@@ -38,7 +38,7 @@ execução.
 | `E0434` | re-atribuição (`x = ..`, `x += ..`) de uma ligação `let` declarada **sem** `mut` (até à v0.4 era o aviso `W0017`); inclui uma closure que re-atribui uma variável de fora. Sai uma vez por ligação, com o caret na declaração. Corre na análise estática (`run`/`check`/`lint`/`build --native`/LSP), ainda não no REPL, em `ayize test` nem em módulos importados | declara a ligação com `let mut x` (o LSP tem a correcção); mutar *através* da ligação (`xs.push(..)`, `p.x = ..`) não precisa de `mut` |
 | `E0451` | `break`/`continue` fora de um ciclo | só dentro de `for`/`while`/`loop` |
 | `E0515` | braço de `match` que nunca casa: a variante não existe no enum do alvo, o padrão tem o número de campos errado (`Rect(w)` para `Rect(float, float)`), ou é de outro tipo (`"um"` para um `int`, um tuplo de 3 para `(int, int)`). Também num `let`. Só quando o tipo do alvo é conhecido (parâmetro anotado, variável com tipo propagado, construtor); a mensagem lista as variantes (AEP-0039 F2) | corrige o nome da variante, ou o número de campos (`Rect(_, _)`) |
-| `E0510` | operação inválida entre tipos (ex.: `1 + "x"`, ou `a + "x"` depois de `let a = 1`: o tipo de uma variável inicializada com um tipo conhecido propaga-se, AEP-0039 F1), ou `let t: int = nil` | corrige os tipos dos operandos |
+| `E0510` | operação inválida entre tipos (ex.: `1 + "x"`, ou `a + "x"` depois de `let a = 1`), `int` com `float` na mesma conta ou comparação, ou um valor de outro tipo onde se pede um: numa variável, num argumento, num campo, num `return`, num `Ok`/`Err`, ou `nil` fora de um `?T` (AEP-0043) | corrige os tipos dos operandos |
 | `E0513` | *shape mismatch* de tensores (formas incompatíveis em `@`, detetado em compile time) | anota/ajusta as dimensões |
 | `E0514` | tipo infinito / recursivo não resolúvel | quebra a recursão de tipos |
 | `E0530` | valor anotado como não chamável é chamado | confirma que é uma função |
@@ -48,6 +48,9 @@ execução.
 | `E0617` | tipo desconhecido numa anotação (`x: Foo`, `x: Int`), ou um `map` cuja chave não é `string` | corrige o nome (a dica sugere-o), declara o tipo, ou usa `dyn` |
 | `E0620` | um padrão que pode não casar num `let`, parâmetro, `for` ou compreensão (`let [a, b] = xs`). Uma lista pode sempre falhar (AEP-0055) | usa `match`, com um braço para os outros casos |
 | `E0621` | nomes de um padrão: o mesmo nome duas vezes, ou alternativas de `\|` que não ligam os mesmos nomes com o mesmo tipo (AEP-0055) | dá nomes diferentes, ou usa `_` |
+| `E0622` | assinatura incompleta: um parâmetro ou um campo de `struct` sem tipo, uma função que devolve um valor (ou usa `?`) sem `->` (AEP-0043). A `main` pode usar `?` sem `->` | `ayize fix` escreve o que consegue deduzir; `dyn` aceita qualquer valor |
+| `E0623` | `match` sobre um tipo conhecido sem cobrir todos os casos, nem `_` nem uma ligação; a mensagem dá exemplos do que falta (`(true, Verde)`, `[_]`). Um braço com um campo refutável, `Circulo(0.0)`, cobre só em parte, e um braço com guarda não conta | acrescenta os braços em falta, ou `_ =>` |
+| `E0624` | não se deduz o tipo de uma variável, ou de um parâmetro de uma função anónima: nada o diz (`let xs = []` sem mais uso), há valores de tipos diferentes (`[1, "a"]`), ou a biblioteca dá um de vários (`A \| B`) (AEP-0043) | escreve o tipo; `ayize fix` escreve `list<dyn>` e `map<string, dyn>` onde se misturam |
 
 Exemplo (`E0317`):
 
@@ -66,7 +69,7 @@ $ ayize check noret.az
 Exemplo (`E0431` — variável local nunca usada, estilo Go):
 
 ```ayize
-fn main() {
+fn main() -> int {
     let x = 1      // declarada mas nunca usada → erro
     return 0
 }
@@ -86,7 +89,7 @@ Exemplo (`E0432` — import nunca usado):
 
 ```ayize
 import math       // importado mas `math.` nunca aparece → erro
-fn main() { return 0 }
+fn main() -> int { return 0 }
 ```
 
 ```console
@@ -164,10 +167,10 @@ um *stack overflow* que abortaria o processo). Remediação: adiciona um caso ba
 converte para iteração. O traceback mostra a mesma função repetida — o sinal claro.
 
 ```ayize
-fn loop_forever(n) {
+fn loop_forever(n: int) -> int {
     return loop_forever(n + 1)     // sem caso base
 }
-fn main() {
+fn main() -> int {
     return loop_forever(0)
 }
 ```
@@ -190,12 +193,12 @@ deep: the native stack limit was reached` e exit 1. O limite é a pilha real da 
 ### `E0547` — match não-exaustivo
 
 Causa: nenhum braço do `match` casou e não há `_`. Remediação: acrescenta um braço
-`_` (ou cobre todas as variantes). Quando o alvo é um enum de tipo conhecido, o
-`ayize check` já avisa antes de correr (`W0025`, com as variantes em falta).
+`_` (ou cobre todas as variantes). Quando o tipo do alvo é
+conhecido, o programa nem chega a correr: é `E0623`, com o que falta.
 
 ```ayize
 fn main() {
-    let n = 5
+    let n: dyn = 5
     match n {
         0 => print("zero"),
         1 => print("one"),
@@ -216,7 +219,7 @@ Causa: o operador `?` foi aplicado a algo que não é `Ok(_)`/`Err(_)`. Remedia�
 garante que a função devolve sempre um `Result`.
 
 ```ayize
-fn get(flag) {
+fn get(flag: bool) -> dyn {
     if flag { return Ok(1) }
     return 99                  // não é Result quando flag=false
 }
@@ -259,7 +262,7 @@ envio/receção (ver [CONCURRENCY.md](CONCURRENCY.md)).
 
 ```ayize
 fn main() {
-    let c = chan()
+    let c: chan<int> = chan()
     let v = <- c          // ninguém envia
     print("${v}")
 }
@@ -385,13 +388,9 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0014` | `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`) | tira o corpo do `else` (segue direto a seguir ao `if`) |
 | `W0015` | operando booleano literal redundante (`x && true`, `x || false`, `!true`) | simplifica (`x`, ou o literal) |
 | `W0016` | chave duplicada num literal de mapa, ou elemento duplicado em `set{...}` | remove o duplicado (o último valor ganha / o elemento é ignorado) |
-| `W0026` | o interior de um enum ou de um `Result` contradiz a declaração, com tipos conhecidos: um campo de construtor (`Circulo("s")` para `Circulo(float)`), um `Ok(..)`/`Err(..)` numa função `-> Result<T, E>` (`return Ok("x")` em `-> Result<int, string>`), ou um conflito tirado do `T` de um `?` sobre uma chamada `-> Result<T, E>`. O runtime não verifica o interior de enums nem de `Result`, por isso o programa corre: aviso na edição 2026, erro na seguinte (AEP-0039 F3). Um `int` serve um `float`; um campo genérico (`Algum(T)`) aceita tudo | corrige o valor, ou a anotação |
-| `W0027` | `nil` atribuído a uma variável `let mut` de tipo conhecido não-opcional (`let mut a = 1` e depois `a = nil`). Só um `?T` (ou `dyn`) deve guardar `nil` (GAP R11, AEP-0039 F3); aviso na edição 2026, erro na seguinte | declara `let mut a: ?int = 1`, ou usa outro valor |
 | `W0028` | uma forma que devolve uma **lista** de bytes, com par no tipo `bytes` (AEP-0041 F3): `s.bytes()`, `bytes(s)`, `io.read_bytes(p)`. Só avisa quando é certo: `x.bytes()` exige que `x` seja um literal ou um nome de tipo `string` conhecido e nunca reatribuído (`QTensor.bytes()` é outro método). `conn.recv` e `r["bytes"]` têm par mas não avisam, porque o tipo do receptor não se conhece. Aviso na edição 2026, erro numa seguinte | `ayize fix` reescreve as duas primeiras; `io.read_bytes` passa à mão para `bytes.read`. |
 | `W0029` | instruções fora de `fn main()` num ficheiro que a tem: só o `main` corre, e elas são ignoradas. Um aviso por ficheiro, na primeira. Uma chamada solta a `main()` também conta: o `main` já corre sozinho | passa-as para dentro de `fn main()`, ou tira o `fn main()` para o ficheiro correr como script |
 | `W0030` | **`finetune` deprecado**: `finetune m { ... }` é a grafia antiga de `train m { ... }`, com as mesmas chaves e o mesmo resultado (AEP-0053); sai da linguagem na edição seguinte | `ayize fix <ficheiro>` troca a palavra |
-| `W0025` | `match` sobre um tipo conhecido sem cobrir todos os casos, nem `_` nem uma ligação; a mensagem dá exemplos do que falta (`(true, Verde)`, `[_]`). Um braço com um campo refutável, `Circulo(0)`, cobre só em parte, e um braço com guarda não conta. O programa corre enquanto esses casos não chegarem ao `match` (aí é `E0547`); aviso na edição 2026, erro na seguinte (AEP-0038, AEP-0039 F2, AEP-0055) | acrescenta os braços em falta, ou `_ =>` |
-| `W0024` | um `let mut` com tipo conhecido (propagado do valor, AEP-0039 F1, ou anotado) é reatribuído com um valor de **outro** tipo conhecido (`let mut x = 0` e depois `x = "s"`). `int` ↔ `float` não conta (o runtime alarga). Depois do aviso a variável é `dyn`. É aviso na edição 2026; passa a erro na edição seguinte (AEP-0038) | usa uma ligação nova (`let s = "s"`), ou declara `let mut x: dyn = 0` se a mudança de tipo é de propósito |
 | `W0021` | **`type` de registo deprecado** — um `type N { campos … métodos }` (com campos e/ou métodos inline). O `struct`+`impl` atingiu paridade total (contratos, proxy estático, JIT/AOT, LSP); **em v0.5 o `type` de registo passa a erro** | `ayize fix <ficheiro>` reescreve `type` em `struct N { campos }` + `impl N { métodos }` (+ um `impl C for N {}` por contrato) automaticamente |
 | `W0022` | **keyword AI inerte deprecada** — `graph`/`dataset`/`checkpoint` avaliam para structs `__kind__`-tagged sem semântica real (o `graph` até descarta os args dos nós); **removidas em v0.5**. (O `model` **não** é demovido — mantém-se como struct de configuração.) | compõe pipelines com `\|>`; usa `data.dataset(...)` e `checkpoint.save(model, path)`/`checkpoint.load(...)` da stdlib |
 | `W0023` | **`[workspace]` ignorado** — o `Ayize.toml` tem uma secção `[workspace]`, mas os workspaces **ainda não estão implementados**: os membros não são compilados, resolvidos nem trancados em conjunto. Antes era lida e ignorada em silêncio (LE-011); **na release seguinte passa a erro** até a funcionalidade existir | remove a secção `[workspace]` e compila cada membro a partir do seu directório |
@@ -406,7 +405,7 @@ inferência de tipos completa), por isso são fiáveis e sem ruído.
 `W0004` — *shadowing*:
 
 ```ayize
-fn main() {
+fn main() -> int {
     let x = 1
     if x > 0 {
         let x = 2      // faz shadow do `x` exterior → aviso
@@ -424,7 +423,7 @@ $ ayize lint shadow.az
 `W0005` — auto-atribuição:
 
 ```ayize
-fn main() {
+fn main() -> int {
     let mut x = 1
     x = x              // sem efeito → aviso
     return x
@@ -439,7 +438,7 @@ $ ayize lint selfassign.az
 `W0006` — comparação consigo próprio:
 
 ```ayize
-fn check(x) {
+fn check(x: int) -> int {
     if x == x { return 1 }   // sempre verdadeiro → aviso
     return 0
 }
@@ -455,7 +454,7 @@ $ ayize lint selfcompare.az
 `W0007` — braço de `match` inalcançável:
 
 ```ayize
-fn classify(x) {
+fn classify(x: int) -> int {
     return match x {
         _ => 0
         1 => 1            // inalcançável: o `_` já casou tudo → aviso
@@ -474,8 +473,8 @@ statement. Chamadas de stdlib (sem anotação visível) não disparam — conser
 excepto o `task.guard`: largar o resultado dele calava um erro de execução.
 
 ```ayize
-fn save(n) -> Result<int, string> { return Ok(n) }
-fn main() {
+fn save(n: int) -> Result<int, string> { return Ok(n) }
+fn main() -> int {
     save(1)            // resultado ignorado → aviso
     return 0
 }
@@ -495,7 +494,7 @@ Em Ayize, mutar um contentor (`xs.push(..)`, `m[k] = v`, `r.shuffle(d)`) passa p
 ou o compound `x += ..`) o exige. O `_`-prefixo silencia o aviso.
 
 ```ayize
-fn main() {
+fn main() -> int {
     let mut total = 0     // nunca re-atribuído (só lido) → aviso
     return total
 }
@@ -510,7 +509,7 @@ $ ayize lint mut.az
 forma seria o erro de runtime `E0501`.
 
 ```ayize
-fn main() {
+fn main() -> int {
     let n = 10
     return n / 0          // divisão por zero → aviso (falha sempre em runtime)
 }
@@ -525,7 +524,7 @@ $ ayize lint divzero.az
 (ciclo morto). O `while true` é o ciclo infinito idiomático e **não** dispara.
 
 ```ayize
-fn main() {
+fn main() -> int {
     if false { print("nunca corre") }   // condição constante → aviso
     return 0
 }
@@ -540,7 +539,7 @@ $ ayize lint constcond.az
 `x`; `x == false`/`x != true` é `!x`.
 
 ```ayize
-fn check(x) {
+fn check(x: bool) -> int {
     if x == true { return 1 }   // redundante → aviso
     return 0
 }
@@ -557,7 +556,7 @@ Detectado por varredura de tokens (a AST sozinha não distingue `import x` de
 
 ```ayize
 import math as math       // alias redundante → aviso
-fn main() { return math.floor(3.7) }
+fn main() -> int { return math.floor(3.7) }
 ```
 
 ```console

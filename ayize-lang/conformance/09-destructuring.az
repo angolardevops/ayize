@@ -1,4 +1,4 @@
-fn minmax(xs) {
+fn minmax(xs: list<int>) -> (dyn, dyn) {
     return (xs.min(), xs.max())
 }
 fn main() {

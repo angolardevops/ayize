@@ -12,11 +12,12 @@
 import net
 
 // Servidor de eco: aceita UMA ligação, devolve o que recebe, e fecha.
-fn echo_once(listener) {
+fn echo_once(listener: TcpListener) -> Result<(), string> {
     let (conn, _peer) = listener.accept()?     // bloqueia até o cliente ligar
     let pedido = conn.recv(4096)?              // lê o pedido (lista de bytes)
     conn.send(pedido)?                          // eco: escreve-o de volta
     conn.close()
+    return Ok()
 }
 
 fn main() {

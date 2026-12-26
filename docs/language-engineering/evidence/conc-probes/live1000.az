@@ -1,4 +1,4 @@
-fn w(gate, c) {
+fn w(gate: chan<dyn>, c: chan<int>) {
     let _g = <- gate
     c <- 1
 }

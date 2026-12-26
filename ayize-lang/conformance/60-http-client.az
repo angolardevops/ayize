@@ -8,7 +8,7 @@
 import net
 import http
 
-fn app(req) {
+fn app(req: map<string, dyn>) -> dyn {
     let p = req["path"]
     if p == "/bin" {
         // 0xff e 0xfe nunca aparecem em UTF-8 válido.
@@ -26,8 +26,9 @@ fn app(req) {
     return {"status": 404, "body": "sem ${p}"}
 }
 
-fn servidor(l) {
+fn servidor(l: TcpListener) -> Result<(), string> {
     http.serve(l, app)?
+    return Ok()
 }
 
 fn main() {

@@ -1,0 +1,14 @@
+// `match` sobre um enum conhecido sem uma das variantes: E0623, com a lista das que
+// faltam (AEP-0043).
+enum Cor { Vermelho, Verde, Azul }
+
+fn nome(c: Cor) -> string {
+    return match c {
+        Vermelho => "vermelho"
+        Verde => "verde"
+    }
+}
+
+fn main() {
+    print(nome(Verde))
+}

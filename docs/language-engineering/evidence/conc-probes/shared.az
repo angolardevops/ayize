@@ -1,4 +1,4 @@
-fn inc(xs, c) {
+fn inc(xs: list<int>, c: chan<int>) {
     xs.push(99)
     c <- len(xs)
 }

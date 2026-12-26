@@ -241,7 +241,7 @@ fn main() {
     let r = m.train(ids, 200, 0.02)
     print("treino: loss ${r["first"]} -> ${r["last"]}")
 
-    let out = m.generate(tok.encode("ayize "), 16, 0.0, 0)
+    let out: list<int> = m.generate(tok.encode("ayize "), 16, 0.0, 0)
     print("gerado: ${tok.decode(out)}")
 }
 ```
@@ -451,7 +451,7 @@ fn main() {
     // temperatura = 0.0 → guloso (determinístico)
     // temperatura > 0   → amostrado (variado)
     let prompt = tok.encode("ayize ")
-    let out    = m.generate(prompt, 22, 0.0, 0)
+    let out: list<int> = m.generate(prompt, 22, 0.0, 0)
     print("gerado = ${tok.decode(out)}")
 }
 ```
@@ -485,7 +485,7 @@ fn main() {
 
     // geração autoregressiva
     let prompt = tok.encode("ayize ")
-    let out    = gen.generate(prompt, 22, 0.0, 0)
+    let out: list<int> = gen.generate(prompt, 22, 0.0, 0)
     print("gerado = ${tok.decode(out)}")
 }
 ```
@@ -559,7 +559,7 @@ fn main() {
     let pares = [([0, 1], [2, 3])]                // prompt → resposta
     let ri    = train model { data: pares, epochs: 500, lr: 0.02 }
     print("instrução: loss ${ri.first_loss} → ${ri.final_loss}")
-    let resposta = model.generate([0, 1], 2, 0.0, 0)
+    let resposta: list<int> = model.generate([0, 1], 2, 0.0, 0)
     print("generate([0, 1]) = ${resposta}")        // [0, 1, 2, 3]
 }
 ```
@@ -615,8 +615,10 @@ import gpt
 import dist
 import os
 
-fn run() {
-    let rank  = os.env("RANK").to_int()?
+fn run() -> Result<int, dyn> {
+    let quem = os.env("RANK")
+    if quem == nil { return Err("falta a variável RANK") }
+    let rank  = quem.to_int()?
     let world = 2
 
     // mesma seed em todos os ranks → pesos iniciais idênticos
@@ -637,7 +639,7 @@ fn run() {
     print("rank ${rank}: loss ${r["first"]} -> ${r["last"]}")
 
     // geração idêntica em todos os ranks (pesos sincronizados)
-    let out = model.generate([0, 1], 6, 0.0, 0)
+    let out: list<int> = model.generate([0, 1], 6, 0.0, 0)
     print("rank ${rank}: gen ${out}")
     return Ok(0)
 }
@@ -672,7 +674,7 @@ O backend MPI usa `MPI_COMM_WORLD` — requer o binário compilado com
 import gpt
 import dist
 
-fn run() {
+fn run() -> Result<int, dyn> {
     let t     = dist.mpi()           // rank/size de MPI_COMM_WORLD
     let rank  = t.rank()
     let world = t.world_size()
@@ -723,7 +725,7 @@ import gpt
 import http
 import json
 
-fn gerar(req, pedidos) {
+fn gerar(req: map<string, dyn>, pedidos: chan<(dyn, chan<dyn>)>) -> dyn {
     match json.parse(req["body"]) {
         Ok(corpo) => {
             let resposta = chan(1)
@@ -734,8 +736,9 @@ fn gerar(req, pedidos) {
     }
 }
 
-fn servir(pedidos) {
+fn servir(pedidos: chan<dyn>) -> Result<(), string> {
     http.serve("127.0.0.1:8080", gerar, {"args": [pedidos]})?
+    return Ok()
 }
 
 fn main() {

@@ -48,13 +48,22 @@ const CORPUS: &[Case] = &[
     // nome inexistente: o interpretador dá E0581 → fallback, mesma saída.
     fb("fn f(a: int) -> int { return a }\nfn main() -> int { return f(b: 1) }\n"),
     // ── AEP-0039 F4: retornos sem anotação que a side-table do typeck prova (I64/F64/Str) ──
-    c("fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n-1) }\nfn metade(x: int) { return x / 2.0 }\nfn main() -> float { return fact(10) + metade(5) }\n"),
+    c("fn fact(n: int) -> int { if n <= 1 { return 1 } return n * fact(n-1) }\nfn metade(x: int) -> float { return float(x) / 2.0 }\nfn main() -> float { return float(fact(10)) + metade(5) }\n"),
     // um `main` com `?`: acaba em nil, devolve um Result ou um valor dinâmico.
-    c("fn f(n) { if n > 2 { return Err(\"grande\") } return Ok(n) }\nfn main() { let a = f(1)?  print(a) }\n"),
-    c("fn f(n) { return Ok(n) }\nfn main() { let a = f(1)?  return Ok(a) }\n"),
+    c("fn f(n: int) -> Result<int, string> { if n > 2 { return Err(\"grande\") } return Ok(n) }\nfn main() { let a = f(1)?  print(a) }\n"),
+    c("fn f(n: int) -> Result<int, dyn> { return Ok(n) }\nfn main() -> Result<dyn, dyn> { let a = f(1)?  return Ok(a) }\n"),
     c("fn main() { print(len(\"olá\"))  print(len([1, 2]))  print(len([\"a\"]))  print(len(b\"abc\")) }\n"),
-    c("fn eh(x) { return x }\nfn main() { print(eh(nil))  print(eh([])) }\n"),
-    c("fn eco(s: string) { return s + \"!\" }\nfn main() { print(eco(\"ola\")) }\n"),
+    c("fn eh(x: ?list<dyn>) -> ?list<dyn> { return x }\nfn main() { print(eh(nil))  print(eh([])) }\n"),
+    // um enum, uma função e um opcional só compilam com o tipo provado; um `dyn` confere-se no interpretador.
+    fb("enum E { A(int), B }\nfn f(e: E) -> int { return match e { A(n) => n, B => 0 } }\nfn main() { let d: dyn = A(1)  print(f(d)) }\n"),
+    fb("enum E { A(int), B }\nfn f(e: E) -> int { return 1 }\nfn main() { let d: dyn = 3  print(f(d)) }\n"),
+    fb("enum E { A(int), B }\nfn f(d: dyn) -> E { return d }\nfn main() { print(f(3)) }\n"),
+    // um `int` guardado num `dyn` sai `int` de uma função `-> float`: 3, e não 3.0.
+    c("fn f(d: dyn) -> float { return d }\nfn main() { print(f(3))  print(f(2.5)) }\n"),
+    c("fn f(d: dyn) -> string { return d }\nfn main() { print(f(\"a\")) }\n"),
+    fb("fn f(x: ?int) -> ?int { return x }\nfn main() { let d: dyn = \"a\"  print(f(d)) }\n"),
+    c("fn f(x: ?int) -> ?int { return x }\nfn main() { print(f(nil))  print(f(3)) }\n"),
+    c("fn eco(s: string) -> string { return s + \"!\" }\nfn main() { print(eco(\"ola\")) }\n"),
     // ── núcleo: aritmética, recursão, controlo de fluxo ──
     c("fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n"),
     c("fn fact(n: int) -> int { if n <= 1 { return 1 } return n * fact(n-1) }\nfn main() -> int { return fact(10) }\n"),
@@ -75,17 +84,17 @@ const CORPUS: &[Case] = &[
     fb("fn main() -> int { return if 3 > 2 && 1 < 0 { 10 } else { 20 } }\n"),
     fb("fn main() -> int { let x = 7  return match x { 0 => 100, 7 => 777, _ => -1 } }\n"),
     // ── structs: método (leitura) ──
-    c("type P { x: int  y: int\n  fn soma(self) -> int { return self.x + self.y } }\nfn main() -> int { let p = P { x: 3, y: 4 }  return p.soma() }\n"),
+    c("struct P { x: int  y: int\n}\n\nimpl P {\n  fn soma(self) -> int { return self.x + self.y } }\nfn main() -> int { let p = P { x: 3, y: 4 }  return p.soma() }\n"),
     // ── struct: MUTAÇÃO DE CAMPO (cobertura preservada pela MIR `StructSet`) ──
-    c("type P { x: int  y: int }\nfn main() -> int { let mut p = P { x: 1, y: 2 }  p.x = p.x + 10  return p.x + p.y }\n"),
+    c("struct P { x: int  y: int }\nfn main() -> int { let mut p = P { x: 1, y: 2 }  p.x = p.x + 10  return p.x + p.y }\n"),
     // ── struct: método que MUTA self (semântica de referência) ──
-    c("type Conta { saldo: int\n  fn deposita(self, x: int) -> int { self.saldo = self.saldo + x  return self.saldo } }\nfn main() -> int { let c = Conta { saldo: 100 }  c.deposita(50)  return c.deposita(25) }\n"),
+    c("struct Conta { saldo: int\n}\n\nimpl Conta {\n  fn deposita(self, x: int) -> int { self.saldo = self.saldo + x  return self.saldo } }\nfn main() -> int { let c = Conta { saldo: 100 }  c.deposita(50)  return c.deposita(25) }\n"),
     // ── struct passado a função de topo ──
-    c("type V { a: int  b: int }\nfn soma(v: V) -> int { return v.a + v.b }\nfn main() -> int { let v = V { a: 3, b: 4 }  return soma(v) }\n"),
+    c("struct V { a: int  b: int }\nfn soma(v: V) -> int { return v.a + v.b }\nfn main() -> int { let v = V { a: 3, b: 4 }  return soma(v) }\n"),
     // ── tuplos: construir, desempacotar, indexar, misto ──
     c("fn main() -> int { let t = (3, 4)  let (a, b) = t  return a + b }\n"),
     c("fn main() -> int { let t = (10, 20, 30)  return t[0] + t[1] + t[2] }\n"),
-    c("fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return a + b }\n"),
+    c("fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return float(a) + b }\n"),
     c("fn dist2(a: int, b: int) -> int { let t = (a, b)  let (x, y) = t  return x * x + y * y }\nfn main() -> int { return dist2(3, 4) }\n"),
     // ── `&&`/`||` com CURTO-CIRCUITO + efeito lateral: o lado direito NUNCA é avaliado
     //    quando o esquerdo decide, por isso `(10 / x)` (x=0) e `(10 / 0)` JAMAIS executam.
@@ -143,7 +152,7 @@ const CORPUS: &[Case] = &[
     c("fn main() { let mut s = 0  s += 5  s += 7  print(s) }\n"),
     c("fn main() { let mut xs = [1, 2, 3]  xs[1] += 10  print(xs[1]) }\n"),
     c("fn main() { let mut xs = [10, 20, 30]  xs[2] -= 5  print(xs[2]) }\n"),
-    c("type P { x: int  y: int }\nfn main() { let mut p = P { x: 1, y: 2 }  p.x += 10  print(p.x + p.y) }\n"),
+    c("struct P { x: int  y: int }\nfn main() { let mut p = P { x: 1, y: 2 }  p.x += 10  print(p.x + p.y) }\n"),
     // aliasing (Rc<RefCell>): `ys = xs` partilha o handle; push/atribuição vistos por ambos.
     c("fn main() { let xs = [1, 2]  let ys = xs  ys.push(3)  print(xs.len()) }\n"),
     c("fn main() { let xs = [1, 2, 3]  let ys = xs  ys[0] = 42  print(xs[0]) }\n"),
@@ -153,7 +162,7 @@ const CORPUS: &[Case] = &[
     fb("fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }\n"),
     // lista de strings / heterogénea / push de string → fora do subset: JIT cai no interp.
     fb("fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }\n"),
-    fb("fn main() { let xs = [1, 2.0]  print(xs.len()) }\n"),
+    fb("fn main() { let xs: list<dyn> = [1, 2.0]  print(xs.len()) }\n"),
     fb("fn main() { let mut xs = [\"a\"]  xs.push(\"b\")  print(xs.len()) }\n"),
     // interpolação de um NÃO-escalar (lista) → AINDA fora do subset: JIT cai no interp.
     fb("fn main() { let xs = [1, 2, 3]  print(\"xs = ${xs}\") }\n"),
@@ -161,12 +170,12 @@ const CORPUS: &[Case] = &[
     fb("fn main() -> int { let t = (1, \"x\")  let (a, b) = t  return a }\n"),
     // ── Result + `?` (AEP-0019 Fase 4): compilam pelo JIT (não caem no interp) ──────────
     // o guarda clássico: `Ok(5)` / `Err(div by zero)` (Display idêntico ao interpretador).
-    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { let r = checked_div(10, 2)  print(r) }\n"),
-    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { let r = checked_div(10, 0)  print(r) }\n"),
+    c("fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { let r = checked_div(10, 2)  print(r) }\n"),
+    c("fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { let r = checked_div(10, 0)  print(r) }\n"),
     // `?` propaga o Err para uma fn que devolve Result, que o passa a `main` (que imprime).
-    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() {\n  let x = checked_div(10, 0)?\n  return Ok(x + 1)\n}\nfn main() { print(run()) }\n"),
+    c("fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() -> Result<int, string> {\n  let x = checked_div(10, 0)?\n  return Ok(x + 1)\n}\nfn main() { print(run()) }\n"),
     // `?` em Ok desempacota e continua.
-    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() {\n  let x = checked_div(20, 4)?\n  return Ok(x + 100)\n}\nfn main() { print(run()) }\n"),
+    c("fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() -> Result<int, string> {\n  let x = checked_div(20, 4)?\n  return Ok(x + 100)\n}\nfn main() { print(run()) }\n"),
     // is_ok / is_err (forma livre e fluente).
     c("fn main() { let r = Ok(1)  print(is_ok(r))  print(is_err(r)) }\n"),
     c("fn main() { let r = Err(\"x\")  print(r.is_ok())  print(r.is_err()) }\n"),
@@ -174,12 +183,12 @@ const CORPUS: &[Case] = &[
     c("fn main() { let r = Ok(42)  print(unwrap_or(r, 0)) }\n"),
     c("fn main() { let r = Err(\"boom\")  print(r.unwrap_or(7)) }\n"),
     // match Ok(x)/Err(e) sobre um Result.
-    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  let r = checked_div(9, 3)\n  match r {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n"),
-    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  let r = checked_div(9, 0)\n  match r {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n"),
+    c("fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  let r = checked_div(9, 3)\n  match r {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n"),
+    c("fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  let r = checked_div(9, 0)\n  match r {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n"),
     // Result a viver numa lista heterogénea (valor de primeira classe).
     c("fn main() { let xs = [Ok(1), Err(\"e\")]  print(xs[0])  print(xs[1]) }\n"),
     // ── Result/`?` cujo `main` devolve o payload (Dynamic) → fallback; mesma saída ──
-    fb("fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) }\nfn main() -> int { let r = safe(7)?  return r }\n"),
+    fb("fn safe(n: int) -> Result<int, string> { if n < 0 { return Err(\"neg\") } return Ok(n) }\nfn main() -> int { let r = safe(7)?  return r }\n"),
     // ── Mapas (AEP-0019 Fase 4): literal, índice, len, for-iteração (chaves), index-assign ──
     c("fn main() { let m = {\"a\": 1, \"b\": 2}  print(m[\"a\"])  print(m.len())  for k in m { print(k) } }\n"),
     // index-assign + update-in-place (re-atribuir uma chave existente mantém a ordem).
@@ -193,7 +202,7 @@ const CORPUS: &[Case] = &[
     c("fn main() { let m = {\"a\": 1, \"b\": 2}  print(m.remove(\"a\"))  print(m.len())  print(m.is_empty()) }\n"),
     c("fn main() { let m = {\"a\": 1, \"b\": 2}  for k in m.keys() { print(k) }  for v in m.values() { print(v) } }\n"),
     // valores mistos (int/string) num mapa.
-    c("fn main() { let m = {\"n\": 1, \"s\": \"hi\"}  print(m[\"n\"])  print(m[\"s\"]) }\n"),
+    c("fn main() { let m: map<string, dyn> = {\"n\": 1, \"s\": \"hi\"}  print(m[\"n\"])  print(m[\"s\"]) }\n"),
     // mapa vazio.
     c("fn main() { let m = {\"a\": 1}  m.remove(\"a\")  print(m.len())  print(m.is_empty()) }\n"),
     // chave em falta → erro (E0553), igual ao interpretador (ambos sem saída antes do erro).
@@ -218,12 +227,12 @@ const CORPUS: &[Case] = &[
     // (só `List(Dynamic)`), por isso o literal cai no interpretador; mesma saída.
     fb("fn main() { let m = {\"xs\": [1, 2, 3]}  print(m.len()) }\n"),
     // lista HETEROGÉNEA (List(Dynamic)) como valor de mapa: boxável → compila.
-    c("fn main() { let m = {\"xs\": [1, \"a\", 2]}  print(m.len()) }\n"),
+    c("fn main() { let m: map<string, list<dyn>> = {\"xs\": [1, \"a\", 2]}  print(m.len()) }\n"),
     // ── fallback: chave não-string (E0548) → ambos caem no interpretador ──
     fb("fn main() { let m = {1: 2}  print(m.len()) }\n"),
     // ── Enums (tipos-soma) + match (AEP-0019 Fase 4) ──
     // o exemplo canónico `area`: match-expr exaustivo (sem `_`) sobre um enum, payload binding.
-    c("enum Shape { Circle(float), Rect(float, float), Empty }\nfn area(s) { return match s { Circle(r) => 3.14159 * r * r, Rect(w, h) => w * h, Empty => 0.0 } }\nfn main() { print(area(Circle(2.0)))  print(area(Rect(3.0, 4.0)))  print(area(Empty)) }\n"),
+    c("enum Shape { Circle(float), Rect(float, float), Empty }\nfn area(s: Shape) -> float { return match s { Circle(r) => 3.14159 * r * r, Rect(w, h) => w * h, Empty => 0.0 } }\nfn main() { print(area(Circle(2.0)))  print(area(Rect(3.0, 4.0)))  print(area(Empty)) }\n"),
     // match como STATEMENT com catch-all `_`, ligação de payload multi-campo.
     c("enum Shape { Circle(float), Rect(float, float), Empty }\nfn main() {\n  let s = Rect(3.0, 4.0)\n  match s {\n    Rect(w, h) => { print(w * h) },\n    _ => { print(0.0) },\n  }\n}\n"),
     // print de um valor de enum (rendering: `Circle(2.0)`, `Empty`, multi-campo).
@@ -233,7 +242,7 @@ const CORPUS: &[Case] = &[
     // existente, não-enum) por isso iteramos.
     c("enum Color { Red, Green, Blue }\nfn main() { let xs = [Red, Green, Blue]  for x in xs { print(x) } }\n"),
     // um valor de enum devolvido de uma função e re-matchado.
-    c("enum Opt { Some(int), None }\nfn wrap(n: int) { return Some(n) }\nfn main() {\n  let o = wrap(7)\n  match o {\n    Some(v) => { print(v) },\n    None => { print(-1) },\n  }\n}\n"),
+    c("enum Opt { Some(int), None }\nfn wrap(n: int) -> Opt { return Some(n) }\nfn main() {\n  let o = wrap(7)\n  match o {\n    Some(v) => { print(v) },\n    None => { print(-1) },\n  }\n}\n"),
     // igualdade de enums (`==`): mesma variante+payload, e variantes diferentes.
     c("enum Color { Red, Green, Blue }\nfn main() { print(Red == Red)  print(Red == Blue) }\n"),
     c("enum Opt { Some(int), None }\nfn main() { print(Some(1) == Some(1))  print(Some(1) == Some(2))  print(Some(1) == None) }\n"),
@@ -242,41 +251,41 @@ const CORPUS: &[Case] = &[
     // ── fallback: match NÃO-exaustivo sem `_` (nem todas as variantes) → ambos no interpretador;
     //    o interpretador dá E0547 conforme o valor (aqui o valor casa, mas o subset exige
     //    exaustividade/catch-all no native → fallback; mesma saída). ──
-    fb("enum Shape { Circle(float), Rect(float, float), Empty }\nfn f(s) { return match s { Circle(r) => 1, Rect(w, h) => 2 } }\nfn main() { print(f(Circle(1.0))) }\n"),
+    fb("enum Shape { Circle(float), Rect(float, float), Empty }\nfn f(s: dyn) -> int { return match s { Circle(r) => 1, Rect(w, h) => 2 } }\nfn main() { print(f(Circle(1.0))) }\n"),
     // ── Closures + chamadas de ordem superior (AEP-0019 Fase 4) ──
     // captura de um escalar `let` (nunca reatribuído → snapshot ≡ live).
     c("fn main() { let n = 10  let add = fn(x) => x + n  print(add(5)) }\n"),
     // chamada de ordem superior: closure passada como argumento e chamada lá dentro.
-    c("fn apply(f, v) { return f(v) }\nfn main() { let g = fn(x) => x * 2  print(apply(g, 21)) }\n"),
+    c("fn apply(f: fn(dyn) -> dyn, v: int) -> dyn { return f(v) }\nfn main() { let g = fn(x) => x * 2  print(apply(g, 21)) }\n"),
     // closure DEVOLVIDA de uma função (factory/adder) — captura o parâmetro `n`.
-    c("fn adder(n) { return fn(x) => x + n }\nfn main() { let a5 = adder(5)  print(a5(100)) }\n"),
+    c("fn adder(n: int) -> fn(dyn) -> dyn { return fn(x) => x + n }\nfn main() { let a5 = adder(5)  print(a5(100)) }\n"),
     // chamada DIRECTA de uma lambda: `(fn(x) => x + 1)(41)`.
     c("fn main() { print((fn(x) => x + 1)(41)) }\n"),
     // captura de uma STRING + concatenação na closure (payload de heap capturado).
     c("fn main() { let greeting = \"Hello, \"  let greet = fn(name) => greeting + name  print(greet(\"World\")) }\n"),
     // factory de closures que capturam uma string, num laço — exercita o release recursivo do env.
-    c("fn mkgreeter(prefix) { return fn(name) => prefix + name }\nfn main() {\n  let mut i = 0\n  while i < 1000 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n"),
+    c("fn mkgreeter(prefix: string) -> fn(dyn) -> dyn { return fn(name) => prefix + name }\nfn main() {\n  let mut i = 0\n  while i < 1000 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n"),
     // closures guardadas numa lista e chamadas por índice (higher-order via lista).
-    c("fn main() { let fns = [fn(x) => x + 1, fn(x) => x * 2]  print(fns[0](10))  print(fns[1](10)) }\n"),
+    c("fn main() { let fns = [fn(x: int) => x + 1, fn(x: int) => x * 2]  print(fns[0](10))  print(fns[1](10)) }\n"),
     // display de uma closure: `print(f)` → `<fn>` (igual a `value::display`).
-    c("fn main() { let f = fn(x) => x + 1  print(f) }\n"),
+    c("fn main() { let f = fn(x: int) => x + 1  print(f) }\n"),
     // ── closure que CAPTURA UM STRUCT e acede aos seus campos (AEP-0019 Fase 4) ──
     // o caso-lacuna: `u` capturado é Dynamic, `u.age` → DynField; o struct de caminho rápido é
     // boxado (StructBoxDyn) para fluir como Dynamic. Compila para native (≡ interpretador = 35).
-    c("type U { age: int }\nfn main() { let u = U { age: 30 }  let add = fn(x) => x + u.age  print(add(5)) }\n"),
+    c("struct U { age: int }\nfn main() { let u = U { age: 30 }  let add = fn(x) => x + u.age  print(add(5)) }\n"),
     // campo STRING de um struct de heap capturado (`u.name`), concatenado na closure.
-    c("type U { name: string\n  age: int }\nfn main() { let u = U { name: \"Ana\", age: 30 }  let g = fn() => \"Hi \" + u.name  print(g()) }\n"),
+    c("struct U { name: string\n  age: int }\nfn main() { let u = U { name: \"Ana\", age: 30 }  let g = fn() => \"Hi \" + u.name  print(g()) }\n"),
     // mutação de campo de um struct de HEAP capturado (refcontado → semântica de referência ≡ interp).
-    c("type C { name: string\n  n: int }\nfn main() { let c = C { name: \"x\", n: 1 }  let bump = fn() { c.n = c.n + 10  return c.n }  print(bump())  print(bump())  print(c.n) }\n"),
+    c("struct C { name: string\n  n: int }\nfn main() { let c = C { name: \"x\", n: 1 }  let bump = fn() { c.n = c.n + 10  return c.n }  print(bump())  print(bump())  print(c.n) }\n"),
     // ── fallback: struct de CAMINHO RÁPIDO capturado e MUTADO por campo (cópia ≠ referência) →
     //    cai no interpretador (mesma saída) em vez de divergir. ──
-    fb("type C { n: int }\nfn main() { let c = C { n: 1 }  let bump = fn() { c.n = c.n + 10  return c.n }  print(bump())  print(bump())  print(c.n) }\n"),
+    fb("struct C { n: int }\nfn main() { let c = C { n: 1 }  let bump = fn() { c.n = c.n + 10  return c.n }  print(bump())  print(bump())  print(c.n) }\n"),
     // ── fallback (captura VIVA ≠ snapshot): uma captura reatribuída APÓS a criação. O backend
     //    nativo captura por valor; como o interpretador partilha o binding vivo, isto cai no
     //    interpretador (mesma saída) em vez de dar um resultado errado. ──
     fb("fn main() { let mut n = 10  let f = fn() => n  n = 20  print(f()) }\n"),
     // ── fallback: contador com estado (a closure MUTA a variável capturada). ──
-    fb("fn make() { let mut c = 0  let inc = fn() { c = c + 1  return c }  return inc }\nfn main() { let f = make()  print(f())  print(f())  print(f()) }\n"),
+    fb("fn make() -> fn() -> dyn { let mut c = 0  let inc = fn() { c = c + 1  return c }  return inc }\nfn main() { let f = make()  print(f())  print(f())  print(f()) }\n"),
 
     // ── AEP-0022 Fase 1: chamadas à stdlib VALOR-PURA pela ponte de marshalling (compilam) ──
     // math: escalares → Float (4.0 / 1024.0).
@@ -331,9 +340,9 @@ const CORPUS: &[Case] = &[
     // ── combinadores (AEP-0060): `try_map`, os métodos de `Result` e o módulo `opt` ──
     c("fn main() { let xs = [1, 2, 3]  let r = xs.try_map(fn(x) => Ok(x * 2))  print(r)  print(r.map(fn(ys) => 7)) }\n"),
     // ── lambdas anotados (AEP-0054): os escalares conferem-se no nativo; o resto recua ──
-    c("fn main() { let f = fn(x: int, s: string) -> string => \"${s}${x}\"  print(f(1, \"a\"))  let g = fn(x: float) -> float => x  print(g(3)) }\n"),
-    fb("fn d(x) { return x }\nfn main() { print(1)  let f = fn(x: int) => [x]  print(f(d(\"a\"))) }\n"),
-    fb("fn main() { print(1)  let f = fn(x) -> int => x  print(f(\"a\")) }\n"),
+    c("fn main() { let f = fn(x: int, s: string) -> string => \"${s}${x}\"  print(f(1, \"a\"))  let g = fn(x: float) -> float => x  print(g(3.0)) }\n"),
+    fb("fn d(x: dyn) -> dyn { return x }\nfn main() { print(1)  let f = fn(x: int) => [x]  print(f(d(\"a\"))) }\n"),
+    fb("fn main() { print(1)  let f = fn(x: dyn) -> int => x  print(f(\"a\")) }\n"),
     fb("fn main() { let f = fn(xs: [int]) => xs.len()  print(f([1, 2])) }\n"),
     // ── padrões (AEP-0055): guardas e formas novas recuam, com a mesma saída ──
     fb("fn main() { match 3 { n if n > 2 => print(\"g\"), _ => print(\"p\") } }\n"),
@@ -345,7 +354,7 @@ const CORPUS: &[Case] = &[
     fb("struct P { x: int }\nfn main() { let P { x } = P { x: 4 }  print(x) }\n"),
     fb("fn main() { let (a, (b, c)) = (1, (2, 3))  print(a + b + c) }\n"),
     fb("fn f((a, b): (int, int)) -> int { return a * 10 + b }\nfn main() { print(f((1, 2)))  print([(1, 2)].map(fn((a, b)) => a + b)) }\n"),
-    fb("fn d(x) { return x }\nfn main() { let (a, b) = d((1, 2, 3))  print(a, b) }\n"),
+    fb("fn d(x: dyn) -> dyn { return x }\nfn main() { let (a, b) = d((1, 2, 3))  print(a, b) }\n"),
     fb("fn main() { for (a, (b, c)) in [(1, (2, 3))] { print(a + b + c) }  print([a + b for (a, b) in [(1, 2)]]) }\n"),
     c("fn main() { let (_, b) = (1, 2)  print(b) }\n"),
     c("fn main() { print([\"1\", \"x\", \"3\"].try_map(fn(s) => s.to_int())) }\n"),
@@ -377,13 +386,13 @@ const CORPUS: &[Case] = &[
     c("import parallel\nfn main() { let k = b\"-\"  let xs = [b\"a\", b\"b\"]  print(xs.map(fn(x) => k + x))  print(parallel.map(xs, fn(x) => x + k)) }\n"),
     // `[bytes]` como parâmetro; payload de enum; `match` que dá `bytes`.
     c("fn total(xs: [bytes]) -> int { let mut t = 0  for x in xs { t = t + x.len() }  return t }\nfn main() { let mut xs = [b\"a\"]  xs.push(b\"bcd\")  print(total(xs))  print(xs) }\n"),
-    c("enum M { D(bytes), F }\nfn v(m) -> bytes { return match m { D(_b) => b\"d\", F => b\"f\" } }\nfn main() { print(v(D(b\"x\")))  print(D(b\"x\") == D(b\"x\"))  print(D(b\"\\xff\")) }\n"),
+    c("enum M { D(bytes), F }\nfn v(m: M) -> bytes { return match m { D(_b) => b\"d\", F => b\"f\" } }\nfn main() { print(v(D(b\"x\")))  print(D(b\"x\") == D(b\"x\"))  print(D(b\"\\xff\")) }\n"),
     // `slice`/`reverse` sobre um receptor dinâmico devolvem o tipo dele, não uma string.
     c("fn main() { for x in [[\"a\", \"b\"], [\"c\"]] { print(x.reverse())  print(x.slice(0, 1)) } }\n"),
     // os operadores sobre outros objectos seguem o interpretador (tensor + tensor; `==` é falso).
     c("import linalg\nfn main() { let a = linalg.ones([2])  print(a + a)  print(a == a) }\n"),
     // um método do programa com o nome de um de `bytes`: o receptor pode ser o struct.
-    fb("struct P { n: string }\nimpl P { fn hex(self) -> string { return \"p\" } }\nfn f(x) { print(x.hex()) }\nfn main() { f(P { n: \"a\" }) }\n"),
+    fb("struct P { n: string }\nimpl P { fn hex(self) -> string { return \"p\" } }\nfn f(x: P) { print(x.hex()) }\nfn main() { f(P { n: \"a\" }) }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

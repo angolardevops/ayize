@@ -1,5 +1,5 @@
 fn main() {
-    let c = chan()
+    let c: chan<int> = chan()
     close(c)
     close(c)
 }

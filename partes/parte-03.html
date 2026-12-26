@@ -102,7 +102,7 @@ fn add(a: int, b: int) -> int {
 }
 
 // Inferência: sem anotação, o tipo vem do contexto
-fn double(x) {
+fn double(x: int) -&gt; int {
     return x * 2          // x inferido como numérico no call-site
 }
 
@@ -475,7 +475,7 @@ flowchart TB
             <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">quiz.az</span></div>
 <pre><code class="language-ayize">let mut acc = 0
 let nome: string = "Ayize"
-fn quad(x) { return x @ x }
+fn quad(x: tensor) -&gt; tensor { return x @ x }
 let r = parse_port("8080")?</code></pre>
           </div>
           <details class="solution">
@@ -483,7 +483,7 @@ let r = parse_port("8080")?</code></pre>
             <ol>
               <li><code>let mut acc = 0</code> — variável <strong>mutável</strong>, tipo <code>int</code> <em>inferido</em> do literal <code>0</code>.</li>
               <li><code>let nome: string = "Ayize"</code> — imutável, tipo <code>string</code> <em>anotado</em> explicitamente.</li>
-              <li><code>fn quad(x) { return x @ x }</code> — função com parâmetro <em>sem anotação</em>; o <code>@</code> força <code>x</code> a ser <code>tensor</code> (matmul); retorno inferido <code>tensor</code>.</li>
+              <li><code>fn quad(x: tensor) -&gt; tensor { return x @ x }</code> — os tipos da assinatura são obrigatórios; o <code>@</code> (matmul) entre dois <code>tensor</code> dá um <code>tensor</code>.</li>
               <li><code>let r = parse_port("8080")?</code> — chama a função; o <code>?</code> <strong>propaga o erro</strong> se for <code>Err</code>, senão <code>r</code> recebe o <code>int</code> de dentro do <code>Ok</code>.</li>
             </ol>
           </details>

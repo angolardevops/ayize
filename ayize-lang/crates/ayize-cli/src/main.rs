@@ -557,7 +557,7 @@ fn cmd_repl() -> ExitCode {
                         ":help" => {
                             println!("  Código Ayize directo — sem fn main() necessário:");
                             println!("    let x = 42            variável");
-                            println!("    fn dobro(n) {{ return n*2 }}   função");
+                            println!("    fn dobro(n: int) -> int {{ return n * 2 }}   função");
                             println!("    dobro(x)                      avalia");
                             println!("    import math           stdlib");
                             println!("    train clf {{ ... }}    AI-native");
@@ -572,6 +572,14 @@ fn cmd_repl() -> ExitCode {
                 buffer.push('\n');
                 if ayize_interp::needs_more(&buffer) { continue; }
                 let input = std::mem::take(&mut buffer);
+                let errors = ayize_driver::signature_errors(&input);
+                if !errors.is_empty() {
+                    for d in &errors {
+                        let ctx = ayize_lexer::fmt_source_context(&input, d.span_start.unwrap_or(0), d.span_end.unwrap_or(0), "<repl>");
+                        eprintln!("{ctx}\n[{}] {}", d.code, d.msg);
+                    }
+                    continue;
+                }
                 match ayize_interp::repl_eval(&g, &input, base.as_deref()) {
                     Ok(Some(v)) => println!("{}", ayize_interp::value::display(&v)),
                     Ok(None) => {}
@@ -1475,8 +1483,17 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
         .and_then(|(s, types)| fix::rewrite_finetune(&s).map(|(s, trains)| (s, types, trains)))
         .and_then(|(s, types, trains)| {
             fix::rewrite_bytes(&s).map(|(s, bytes, manual)| (s, types, trains, bytes, manual))
+        })
+        .and_then(|(s, types, trains, bytes, manual)| {
+            fix::rewrite_signatures(&s).map(|(s, sigs, left)| (s, types, trains, bytes, manual, sigs, left))
+        })
+        .and_then(|(s, types, trains, bytes, manual, sigs, left)| {
+            fix::rewrite_numbers(&s).map(|(s, nums)| (s, types, trains, bytes, manual, sigs, left, nums))
+        })
+        .and_then(|(s, types, trains, bytes, manual, sigs, left, nums)| {
+            fix::rewrite_mixed(&s).map(|(s, mixed)| (s, types, trains, bytes, manual, sigs + mixed, left, nums))
         });
-    let (fixed, types, trains, bytes, manual) = match done {
+    let (fixed, types, trains, bytes, manual, sigs, left, nums) = match done {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -1486,7 +1503,10 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
     if manual > 0 {
         eprintln!("{path}: {manual} byte-list form(s) left for you to migrate by hand (see W0028 in `ayize check {path}`)");
     }
-    if types + trains + bytes == 0 {
+    if left > 0 {
+        eprintln!("{path}: {left} type(s) left for you to write (see E0622 in `ayize check {path}`)");
+    }
+    if types + trains + bytes + sigs + nums == 0 {
         println!("{path}: nothing to migrate automatically");
         return ExitCode::SUCCESS;
     }
@@ -1499,6 +1519,12 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
     }
     if bytes > 0 {
         what.push(format!("{bytes} byte list(s) → `bytes`"));
+    }
+    if sigs > 0 {
+        what.push(format!("{sigs} missing type(s) written"));
+    }
+    if nums > 0 {
+        what.push(format!("{nums} statement(s) mixing int and float"));
     }
     let what = what.join(", ");
     if check {

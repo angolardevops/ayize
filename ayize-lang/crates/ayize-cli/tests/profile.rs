@@ -84,7 +84,7 @@ fn a_funcao_quente_fica_com_as_amostras() {
 fn as_esperas_nao_contam() {
     let r = profile(
         "wait",
-        "fn slow(c) { time.sleep(0.4)  c <- 1 }\nfn main() { time.sleep(0.4)  let c = chan(0)  spawn slow(c)  print(<-c)  print(busy(100) > 0) }\n",
+        "fn slow(c: chan<int>) { time.sleep(0.4)  c <- 1 }\nfn main() { time.sleep(0.4)  let c = chan(0)  spawn slow(c)  print(<-c)  print(busy(100) > 0) }\n",
     );
     assert!(r.out.status.success(), "{}", r.stderr());
     // 0,8 s parados e 0,1 s a trabalhar.
@@ -95,7 +95,7 @@ fn as_esperas_nao_contam() {
 fn tarefas_e_workers_tem_a_sua_raiz() {
     let r = profile(
         "tasks",
-        "import parallel\nfn worker(c) { c <- busy(100) }\nfn main() {\n let c = chan(0)\n spawn worker(c)\n spawn worker(c)\n print(<-c > 0)\n print(<-c > 0)\n print(parallel.map([100, 100], busy).len())\n}\n",
+        "import parallel\nfn worker(c: chan<dyn>) { c <- busy(100) }\nfn main() {\n let c = chan(0)\n spawn worker(c)\n spawn worker(c)\n print(<-c > 0)\n print(<-c > 0)\n print(parallel.map([100, 100], busy).len())\n}\n",
     );
     assert!(r.out.status.success(), "{}", r.stderr());
     // as duas tarefas somam-se na mesma pilha, e a `main` não fica com o tempo delas.

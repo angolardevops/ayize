@@ -13,8 +13,10 @@ import gpt
 import dist
 import os
 
-fn run() {
-    let rank = os.env("RANK").to_int()?
+fn run() -> Result<int, dyn> {
+    let quem = os.env("RANK")
+    if quem == nil { return Err("falta a variável RANK") }
+    let rank = quem.to_int()?
     let world = 2
 
     // modelo idêntico em todos os ranks (mesma seed): vocab=3, d=16, block=9, hidden=32, heads=2.
@@ -35,7 +37,7 @@ fn run() {
     print("rank ${rank}: loss ${r["first"]} -> ${r["last"]}")
 
     // geração gulosa a partir de [0, 1] — igual em todos os ranks (pesos sincronizados).
-    let out = model.generate([0, 1], 6, 0.0, 0)
+    let out: list<int> = model.generate([0, 1], 6, 0.0, 0)
     print("rank ${rank}: gen ${out}")
     return Ok(0)
 }

@@ -117,12 +117,12 @@
           <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">pipe.az</span></div>
 <pre><code class="language-python">import stats
 
-fn dobro(n) { return n * 2 }
-fn soma(a, b) { return a + b }
+fn dobro(n: int) -&gt; int { return n * 2 }
+fn soma(a: int, b: int) -&gt; int { return a + b }
 
 fn main() {
     print(3 |&gt; dobro |&gt; soma(1))        // soma(dobro(3), 1) = 7
-    print([x*x for x in 1..6] |&gt; stats.mean)   // 11  (média de [1,4,9,16,25])
+    print([float(x*x) for x in 1..6] |&gt; stats.mean)   // 11.0  (média de [1,4,9,16,25])
 }</code></pre>
         </div>
         <div class="callout tip">
@@ -189,7 +189,7 @@ fn main() {
 fn main() {
     let df = data.from_csv("regiao,valor\nnorte,100\nsul,200\nnorte,50\n")
     let out = df.lazy()
-        .filter("valor", "gt", 80)
+        .filter("valor", "gt", 80.0)
         .sort("valor", true)
         .collect()
     print(out.to_rows())   // [{regiao: sul, valor: 200}, {regiao: norte, valor: 100}]
@@ -209,14 +209,14 @@ fn main() {
 <pre><code class="language-python">import stats
 
 fn main() {
-    let xs = [2, 4, 4, 4, 5, 5, 7, 9]
-    print(stats.mean(xs))            // 5
-    print(stats.std(xs))             // 2
+    let xs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    print(stats.mean(xs))            // 5.0
+    print(stats.std(xs))             // 2.0
     print(stats.quantile(xs, 0.75))  // 5.5
 
-    let a = [1, 2, 3, 4]
-    let b = [2, 4, 6, 8]
-    print(stats.corr(a, b))          // 1.0 (perfeitamente correlacionado)
+    let a = [1.0, 2.0, 3.0, 4.0]
+    let b = [2.0, 4.0, 6.0, 8.0]
+    print(stats.corr(a, b))          // ≈ 1.0 (perfeitamente correlacionado)
 }</code></pre>
         </div>
       </section>

@@ -70,6 +70,7 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
         // `Result` (com ou sem parâmetro de tipo) → o `AyValue` dinâmico de primeira classe
         // (tag Result no runtime). Um `Result` é sempre `Dynamic` no backend nativo.
         Some(Type::Named(n)) if n == "Result" => Some(Ty::Dynamic),
+        Some(Type::Dyn) => Some(Ty::Dynamic),
         Some(Type::Named(n)) => match struct_idx.get(n) {
             Some(&i) => Some(Ty::Struct(i)),
             None if n == "bytes" => Some(Ty::Bytes),
@@ -97,8 +98,74 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
 /// isso o backend nativo modela-o como um `AyValue` (`Ty::Dynamic`), que as ops dinâmicas tratam
 /// com a MESMA coerção/erros do interpretador. (Antes era `I64` por heurística; `Dynamic` é a
 /// representação honesta e destrava funções genéricas como `fn area(s)` sobre enums.)
-fn param_ty(struct_idx: &HashMap<String, u32>, p: &Param) -> Ty {
+fn param_ty(struct_idx: &HashMap<String, u32>, enums: &[MirEnum], p: &Param) -> Ty {
+    if p.ty.as_ref().is_some_and(|t| needs_proof(enums, t)) {
+        return Ty::Dynamic;
+    }
     resolve_ty(struct_idx, p.ty.as_ref()).unwrap_or(Ty::Dynamic)
+}
+
+/// Os tipos que circulam como `Dynamic` e que o interpretador confere à entrada e à saída da função
+/// (E0554, E0555): um enum, uma função, um opcional. O nativo não os sabe conferir, por isso só compila
+/// uma chamada ou um `return` quando o valor tem esse tipo de certeza (`proven`); senão, fallback.
+fn needs_proof(enums: &[MirEnum], t: &Type) -> bool {
+    match t {
+        Type::Named(n) => enums.iter().any(|e| &e.name == n),
+        Type::Func(..) | Type::Optional(_) => true,
+        _ => false,
+    }
+}
+
+/// O tipo que a expressão tem em qualquer execução, quando a fonte o diz: a variante de um enum, um
+/// lambda, a chamada a uma função com o retorno anotado, ou um nome que guarda um destes.
+fn declared(ctx: &Ctx, e: &Expr) -> Option<Type> {
+    let variant = |n: &str| {
+        let &(type_id, _, _) = ctx.variant_idx.get(n)?;
+        Some(Type::Named(ctx.prog.enums.get(type_id as usize)?.name.clone()))
+    };
+    match e {
+        Expr::Ident(n, _) => match ctx.lookup(n) {
+            Some((l, _)) => ctx.local_decl.get(&l.0).cloned(),
+            None => variant(n),
+        },
+        Expr::Lambda { params, .. } => Some(Type::Func(vec![Type::Dyn; params.len()], None)),
+        Expr::Call { callee, .. } => match &**callee {
+            Expr::Ident(n, _) if ctx.lookup(n).is_none() => {
+                variant(n).or_else(|| ctx.lifted.borrow().rets.get(n.as_str()).cloned())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `true` se o interpretador aceitaria de certeza este valor (de tipo `got` na MIR) onde se espera `want`.
+fn proven(ctx: &Ctx, e: &Expr, got: &Ty, want: &Type) -> bool {
+    // De uma função o interpretador confere o número de parâmetros.
+    let same = |a: &Type, b: &Type| match (a, b) {
+        (Type::Func(p, _), Type::Func(q, _)) => p.len() == q.len(),
+        _ => a == b,
+    };
+    let found = declared(ctx, e);
+    if found.as_ref().is_some_and(|f| same(f, want)) {
+        return true;
+    }
+    let Type::Optional(inner) = want else { return false };
+    match e {
+        Expr::Nil => return true,
+        Expr::List(xs) if xs.is_empty() => return matches!(**inner, Type::List(_)),
+        _ => {}
+    }
+    found.is_some_and(|f| same(&f, inner))
+        || match &**inner {
+            Type::Dyn => true,
+            // Os elementos de outra lista teriam de ser conferidos um a um.
+            Type::List(t) => **t == Type::Dyn && matches!(got, Ty::List(_)),
+            t => {
+                matches!(got, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Bytes)
+                    && resolve_ty(ctx.struct_idx, Some(t)).as_ref() == Some(got)
+            }
+        }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -574,6 +641,22 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
 /// Baixa um `Program` para a `MirProgram`. Sempre devolve um programa (nunca falha):
 /// o que não compila vira `Dynamic`, registado na MIR — a decisão é localizada.
 pub fn lower_to_mir(prog: &Program) -> MirProgram {
+    // Um `int` guardado num `dyn` sai de uma função `-> float` ainda como `int`. A função que devolva um
+    // valor dinâmico nesse caso só se descobre ao baixar o corpo: repete-se, com o retorno `Dynamic`.
+    let mut loose = std::collections::HashSet::new();
+    loop {
+        let (out, found) = lower_pass(prog, &loose);
+        let before = loose.len();
+        loose.extend(found);
+        if loose.len() == before {
+            return out;
+        }
+    }
+}
+
+/// Uma passagem do lowering. `loose` são as funções `-> float` cujo valor circula como `Dynamic`; devolve
+/// também as que se descobriram agora.
+fn lower_pass(prog: &Program, loose: &std::collections::HashSet<String>) -> (MirProgram, std::collections::HashSet<String>) {
     let mut out = MirProgram::default();
     // Os factos de tipo certos do typeck (AEP-0039 F4): o retorno inferido das funções sem
     // anotação e o tipo de cada `let` certo. Ver `ayize_typeck::table`.
@@ -651,7 +734,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     for f in &prog.functions {
         let idx = out.func_idx.len() as u32;
         out.func_idx.insert(f.name.clone(), idx);
-        sigs.push(fn_signature(&struct_idx, f, None, table.fn_ret.get(&f.name)));
+        sigs.push(fn_signature(&struct_idx, &out.enums, f, None, table.fn_ret.get(&f.name), loose.contains(&f.name)));
     }
     // A união dos métodos: os inline de cada `type` + os de cada bloco `impl`
     // (paridade com o env do interpretador, onde os `impl` são registados DEPOIS
@@ -699,7 +782,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
         sigs.push(if name.contains(".@") || generic_methods.contains(name) {
             (vec![Ty::Unsupported], Ty::Unsupported)
         } else {
-            fn_signature(&struct_idx, m, *self_ty, None)
+            fn_signature(&struct_idx, &out.enums, m, *self_ty, None, loose.contains(name))
         });
     }
 
@@ -721,13 +804,34 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     for (name, m, _) in &methods {
         params.insert(name.clone(), m.params.iter().map(|p| p.name.to_string()).collect());
     }
-    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params, table, divergences: Vec::new() });
+    // Os tipos que uma chamada ou um `return` têm de provar (ver `needs_proof`).
+    let mut wants: HashMap<String, Vec<Option<Type>>> = HashMap::new();
+    let mut rets: HashMap<String, Type> = HashMap::new();
+    let named = prog.functions.iter().map(|f| (&f.name, f));
+    for (name, f) in named.chain(methods.iter().map(|(name, m, _)| (name, *m))) {
+        let want = |t: &Option<Type>| t.clone().filter(|t| needs_proof(&out.enums, t));
+        wants.insert(name.clone(), f.params.iter().map(|p| want(&p.ty)).collect());
+        if let Some(t) = want(&f.ret) {
+            rets.insert(name.clone(), t);
+        }
+    }
+    let lifted = std::cell::RefCell::new(LiftAccum {
+        base,
+        funcs: Vec::new(),
+        imports,
+        params,
+        wants,
+        rets,
+        loose: std::collections::HashSet::new(),
+        table,
+        divergences: Vec::new(),
+    });
     for f in &prog.functions {
-        let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
+        let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f);
         out.functions.push(mf);
     }
-    for (name, m, self_ty) in &methods {
-        let mut mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, name, m, *self_ty);
+    for (name, m, _) in &methods {
+        let mut mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, name, m);
         if generic_methods.contains(name) {
             mf.ret = Ty::Unsupported;
         }
@@ -743,16 +847,18 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     }
     out.type_divergences = acc.divergences;
 
-    out
+    (out, acc.loose)
 }
 
 /// A assinatura `(tipos dos params, tipo de retorno)` de uma função/método. O 1º
 /// parâmetro de um método é `self` (o struct). Sem anotações → `I64` (como o `llvm.rs`).
 fn fn_signature(
     struct_idx: &HashMap<String, u32>,
+    enums: &[MirEnum],
     f: &Function,
     self_ty: Option<u32>,
     inferred: Option<&ayize_typeck::Ty>,
+    loose: bool,
 ) -> (Vec<Ty>, Ty) {
     // Genéricos (`fn f<T>`): apagados só no interpretador — o backend nativo não os
     // monomorfiza, por isso a assinatura é envenenada (fallback; `build --native` recusa).
@@ -767,11 +873,11 @@ fn fn_signature(
         }
         params.push(Ty::Struct(si));
         for p in &f.params[1..] {
-            params.push(param_ty(struct_idx, p));
+            params.push(param_ty(struct_idx, enums, p));
         }
     } else {
         for p in &f.params {
-            params.push(param_ty(struct_idx, p));
+            params.push(param_ty(struct_idx, enums, p));
         }
     }
     // Sem anotação de retorno, INFERIMOS: se o corpo não tem nenhum `return <valor>`,
@@ -780,6 +886,10 @@ fn fn_signature(
     // lowering envenena depois se o valor de retorno não for I64). Isto destrava um
     // `main` que só faz `print` (retorno unidade) sem mudar funções escalares existentes.
     let ret = match resolve_ty(struct_idx, f.ret.as_ref()) {
+        _ if f.ret.as_ref().is_some_and(|t| needs_proof(enums, t)) => Ty::Dynamic,
+        // `-> ()` escrito é o mesmo que não o escrever.
+        _ if matches!(&f.ret, Some(Type::Tuple(ts)) if ts.is_empty()) && !body_has_value_return(&f.body) && !body_returns_result(&f.body) => Ty::Unit,
+        Some(Ty::F64) if loose => Ty::Dynamic,
         Some(t) => t,
         // Uma função que devolve `Ok(..)`/`Err(..)` ou usa `?` produz um `Result` (Dynamic):
         // o interpretador re-embrulha um `?`-propagado como `Err(e)`, por isso o retorno é
@@ -902,6 +1012,12 @@ struct LiftAccum {
     /// Os nomes dos parâmetros de cada função de topo e de cada método `"Tipo.metodo"` (o 1º é o
     /// `self`). Só-lido; usado por `named_call_args`.
     params: HashMap<String, Vec<String>>,
+    /// Por função, o tipo de cada parâmetro que a chamada tem de provar (ver `needs_proof`). Só-lido.
+    wants: HashMap<String, Vec<Option<Type>>>,
+    /// Por função, o tipo de retorno que cada `return` tem de provar. Só-lido.
+    rets: HashMap<String, Type>,
+    /// As funções `-> float` que devolvem um valor dinâmico (ver `lower_to_mir`).
+    loose: std::collections::HashSet<String>,
     /// A side-table de tipos do typeck (AEP-0039 F4). Só-lida.
     table: ayize_typeck::TypeTable,
     /// Os `let` em que o tipo do lowering contradiz o da tabela (ver `Stmt::Let`).
@@ -961,6 +1077,12 @@ struct Ctx<'a> {
     span: (usize, usize),
     /// O tipo que cada `return` de um lambda anotado tem de devolver.
     ret_check: Option<Ty>,
+    /// O tipo de retorno que cada `return` desta função tem de provar (ver `needs_proof`).
+    ret_want: Option<Type>,
+    /// O tipo escrito na fonte de cada local que nunca é reatribuído (ver `declared`).
+    local_decl: HashMap<u32, Type>,
+    /// O tipo escrito dos elementos da lista que o `for` a baixar percorre (ver `declared`).
+    elem_decl: Option<Type>,
 }
 
 /// As anotações de um lambda. O valor continua `Dynamic` (um `float` pode receber um `int`, e fica `int`):
@@ -1159,10 +1281,8 @@ fn lower_function(
     variant_idx: &HashMap<String, (u32, u32, usize)>,
     name: &str,
     f: &Function,
-    self_ty: Option<u32>,
 ) -> MirFunction {
-    let inferred = if self_ty.is_none() { lifted.borrow().table.fn_ret.get(name).cloned() } else { None };
-    let (params, ret) = fn_signature(struct_idx, f, self_ty, inferred.as_ref());
+    let (params, ret) = sigs[prog.func_idx[name] as usize].clone();
     let poisoned_sig = params.iter().any(Ty::is_unsupported) || ret.is_unsupported();
 
     // Os nomes ALVO de uma atribuição neste corpo: uma lambda que capture um deles cai em
@@ -1187,7 +1307,11 @@ fn lower_function(
         assigned,
         field_mutated,
         span: (0, 0),
-        ret_check: None,
+        // Uma função `-> float` com o retorno dinâmico confere que devolve um número.
+        ret_check: (ret.is_dynamic() && resolve_ty(struct_idx, f.ret.as_ref()) == Some(Ty::F64)).then_some(Ty::F64),
+        ret_want: lifted.borrow().rets.get(name).cloned(),
+        local_decl: HashMap::new(),
+        elem_decl: None,
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1196,6 +1320,9 @@ fn lower_function(
     for (i, p) in f.params.iter().enumerate() {
         let ty = params.get(i).cloned().unwrap_or(Ty::Unsupported);
         let l = ctx.b.new_local(&p.name, ty.clone());
+        if let Some(t) = p.ty.as_ref().filter(|_| !ctx.assigned.contains(p.name.as_str())) {
+            ctx.local_decl.insert(l.0, t.clone());
+        }
         ctx.define(&p.name, l, ty);
     }
 
@@ -1298,10 +1425,20 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 v
             } else if ret.is_dynamic() {
                 ctx.box_to_dynamic(v)
+            } else if vty.is_dynamic() && matches!(ret, Ty::I64 | Ty::Bool | Ty::Str | Ty::Bytes) {
+                // O interpretador confere o retorno (E0555); aqui é o `Unbox` que confere a etiqueta.
+                ctx.unbox_from_dynamic(v, &ret)
             } else {
+                if vty.is_dynamic() && ret == Ty::F64 {
+                    let name = ctx.b.name.clone();
+                    ctx.lifted.borrow_mut().loose.insert(name);
+                }
                 ctx.poisoned = true;
                 v
             };
+            if ctx.ret_want.as_ref().is_some_and(|want| !proven(ctx, e, &vty, want)) {
+                ctx.poisoned = true;
+            }
             ctx.check_ret(rv);
             ctx.b.terminate(Terminator::Ret(Some(rv)));
             true
@@ -1344,6 +1481,10 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             // reconstitui) — para que `let m = {...}  m["a"]`/`for k in m` despachem certo.
             if let Some(k) = ctx.kind_of(v) {
                 ctx.local_kind.insert(l.0, k);
+            }
+            // Antes do `define`: em `let x = x`, o valor fala do `x` de fora.
+            if let Some(t) = declared(ctx, value).filter(|_| !ctx.assigned.contains(name.as_str())) {
+                ctx.local_decl.insert(l.0, t);
             }
             ctx.define(name, l, vty);
             false
@@ -1651,6 +1792,13 @@ fn lower_if(
 }
 
 fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool {
+    ctx.elem_decl = match iter {
+        Expr::List(xs) => {
+            let first = xs.first().and_then(|x| declared(ctx, x));
+            first.filter(|t| xs.iter().all(|x| declared(ctx, x).as_ref() == Some(t)))
+        }
+        _ => None,
+    };
     // só uma variável de laço entra no subset (`for k, v in map` etc. são fallback).
     let [var] = vars else {
         ctx.poison();
@@ -1766,6 +1914,7 @@ fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Bl
 
 /// O laço de `lower_for_list` sobre uma lista ou um `bytes` (`seq_ty`), com elementos `elem_ty`.
 fn lower_for_seq(ctx: &mut Ctx, var: &str, list_v: MVal, seq_ty: Ty, elem_ty: Ty, body: &Block) -> bool {
+    let decl = ctx.elem_decl.take().filter(|_| !ctx.assigned.contains(var));
     let is_bytes = matches!(seq_ty, Ty::Bytes);
     // guarda a lista num slot dedicado (retida pelo Store; libertada no fim da função).
     let list_local = ctx.b.new_local("__forlist", seq_ty.clone());
@@ -1831,6 +1980,9 @@ fn lower_for_seq(ctx: &mut Ctx, var: &str, list_v: MVal, seq_ty: Ty, elem_ty: Ty
     };
     let var_local = ctx.b.new_local(var, elem_ty.clone());
     ctx.b.emit_store(var_local, elem);
+    if let Some(t) = decl {
+        ctx.local_decl.insert(var_local.0, t);
+    }
     ctx.define(var, var_local, elem_ty);
     ctx.loops.push((incr, exit)); // continue → incr; break → exit
     let term = lower_block(ctx, body);
@@ -3732,6 +3884,15 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             "len" if args.len() == 1 && ctx.lookup(n).is_none() && !ctx.prog.func_idx.contains_key(n.as_str()) => {
                 return lower_len(ctx, &args[0]);
             }
+            // A única conversão numérica sem falha possível; `int(x)` pode dar E0521 e fica no interpretador.
+            "float" if args.len() == 1 && ctx.lookup(n).is_none() && !ctx.prog.func_idx.contains_key(n.as_str()) => {
+                let v = lower_expr_mir(ctx, &args[0]);
+                return match ctx.ty_of(v) {
+                    Ty::I64 => ctx.b.emit(MInst::IntToFloat(v), Ty::F64),
+                    Ty::F64 => v,
+                    _ => ctx.poison(),
+                };
+            }
             "unwrap_or" if args.len() == 2 => {
                 return lower_result_unwrap_or(ctx, &args[0], &args[1]);
             }
@@ -4022,13 +4183,21 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     if param_tys.len() - pi != args.len() {
         return ctx.poison();
     }
-    for (a, pty) in args.iter().zip(&param_tys[pi..]) {
+    let wants = ctx.lifted.borrow().wants.get(&fname).cloned().unwrap_or_default();
+    for (i, (a, pty)) in args.iter().zip(&param_tys[pi..]).enumerate() {
+        let want = wants.get(pi + i).and_then(Option::as_ref);
+        if matches!(a, Expr::Nil | Expr::List(_)) && want.is_some_and(|w| !proven(ctx, a, &Ty::Dynamic, w)) {
+            return ctx.poison();
+        }
         if let Some(v) = pty.is_dynamic().then(|| lower_literal_arg(ctx, a)).flatten() {
             argv.push(v);
             continue;
         }
         let v = lower_expr_mir(ctx, a);
         let vty = ctx.ty_of(v);
+        if want.is_some_and(|w| !proven(ctx, a, &vty, w)) {
+            return ctx.poison();
+        }
         let arg = if &vty == pty {
             v
         } else if pty.is_dynamic() {
@@ -4566,6 +4735,9 @@ fn lower_lifted_lambda(
         field_mutated,
         span: (0, 0),
         ret_check: checks.ret,
+        ret_want: None,
+        local_decl: HashMap::new(),
+        elem_decl: None,
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.

@@ -14,42 +14,44 @@ import http
 import time
 import context
 
-fn lento(c) {
+fn lento(c: chan<string>) {
     time.sleep(3.0)
     c <- "tarde"
 }
 
-fn rapido(c) {
+fn rapido(c: chan<string>) {
     c <- "já"
 }
 
-fn espera(ctx, out) {
+fn espera(ctx: Context, out: chan<dyn>) {
     let _v = <- ctx.done()
     out <- ctx.err()
 }
 
-fn cancela(ctx) {
+fn cancela(ctx: Context) {
     time.sleep(0.1)
     ctx.cancel()
 }
 
-fn calado(l) {
+fn calado(l: TcpListener) -> Result<(), string> {
     let (s, _p) = l.accept()?
     time.sleep(0.3)
     s.send(bytes("tarde"))?
     time.sleep(3.0)
+    return Ok()
 }
 
-fn devagar(_req) {
+fn devagar(_req: map<string, dyn>) -> dyn {
     time.sleep(3.0)
     return "tarde"
 }
 
-fn servidor(l) {
+fn servidor(l: TcpListener) -> Result<(), string> {
     http.serve(l, devagar)?
+    return Ok()
 }
 
-fn depressa(t0) {
+fn depressa(t0: int) -> bool {
     return time.unix_millis() - t0 < 2000
 }
 

@@ -35,7 +35,7 @@ fn main() {
     print("ids:    ${ids}")
 
     // 4. Geração autoregressiva (greedy) — corre o forward do Llama por dentro.
-    let out = model.generate(ids, 6, 0.0, 7)
+    let out: list<int> = model.generate(ids, 6, 0.0, 7)
 
     // 5. ids → texto.
     print("saída (ids):  ${out}")

@@ -81,7 +81,7 @@ fn main() {
     print(n / 2, n % 3, n ** 2, -n, g / 2, f32(1.0) / 3.0)
 
     // Passam por canais, por outras threads e pelo JSON.
-    let ch = chan(1)
+    let ch: chan<u8> = chan(1)
     spawn envia(ch)
     print(<- ch)
     print(parallel.map([u8(1), u8(2)], fn(x) => x + 1))

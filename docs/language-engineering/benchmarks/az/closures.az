@@ -1,9 +1,9 @@
 // Closures que capturam locais, compreensões e `defer`.
-fn somador(k) { return fn(x) => x + k }
+fn somador(k: int) -> fn(dyn) -> dyn { return fn(x) => x + k }
 
-fn nada(x) { return x }
+fn nada(x: int) -> int { return x }
 
-fn com_defer(i) {
+fn com_defer(i: int) -> int {
     defer nada(i)
     if i % 2 == 0 { return i }
     return 0

@@ -11,7 +11,7 @@ enum Shape {
     Empty
 }
 
-fn area(s) {
+fn area(s: Shape) -> float {
     match s {
         Circle(r)  => { return 3.14159 * r * r }
         Rect(w, h) => { return w * h }
@@ -20,13 +20,13 @@ fn area(s) {
 }
 
 // Erros como valores: o `?` propaga, e agora o match destrutura Ok/Err.
-fn parse_idade(linha) {
+fn parse_idade(linha: string) -> Result<int, string> {
     let n = linha.to_int()?            // Err se não for inteiro
     if n < 0 { return Err("idade negativa") }
     return Ok(n)
 }
 
-fn classifica(linha) {
+fn classifica(linha: string) -> string {
     match parse_idade(linha) {
         Ok(n)  => {
             if n >= 18 { return "adulto: ${n}" }

@@ -17,7 +17,7 @@ fn main() {
     let n = 3
     for t in 0..n {
         // embedding do token t (aqui sintético); na prática vem da tabela de embeddings.
-        let emb = [t * 1.0, t * 0.5, 1.0, 0.0]
+        let emb = [float(t), float(t) * 0.5, 1.0, 0.0]
         let out = attn.step(emb)              // K/V do passado vêm do cache
         print("t=${t} cache_len=${attn.cache_len()} out[0]=${out.first()}")
     }

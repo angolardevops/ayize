@@ -1,4 +1,4 @@
-fn w(id, c) { for i in 0..3000 { c <- id * 10000 + i } }
+fn w(id: int, c: chan<int>) { for i in 0..3000 { c <- id * 10000 + i } }
 fn main() {
     let c = chan(3)
     for k in 0..4 { spawn w(k, c) }

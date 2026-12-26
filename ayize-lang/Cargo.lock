@@ -325,6 +325,7 @@ dependencies = [
  "ayize-parser",
  "ayize-sema",
  "ayize-stdlib",
+ "ayize-typeck",
  "clap",
  "rustyline",
 ]
@@ -459,6 +460,7 @@ version = "0.43.0"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
+ "ayize-sema",
 ]
 
 [[package]]

@@ -1,16 +1,16 @@
 // Cada bloco e cada volta de um ciclo têm as suas variáveis (LE-016: o avaliador reutiliza
 // escopos, e isso não se pode ver).
-fn soma(a, b) { return a + b }
-fn conta(n) {
+fn soma(a: int, b: int) -> int { return a + b }
+fn conta(n: int) -> int {
     if n == 0 { return 0 }
     let resto = conta(n - 1)
     return resto + 1
 }
-fn faz_contador() {
+fn faz_contador() -> fn() -> int {
     let mut n = 0
     return fn() { n += 1  return n }
 }
-fn aplica(f, x) { return f(x) }
+fn aplica(f: fn(int) -> int, x: int) -> int { return f(x) }
 
 fn main() {
     // uma closure guarda as variáveis da SUA volta

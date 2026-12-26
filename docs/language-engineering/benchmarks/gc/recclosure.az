@@ -2,7 +2,7 @@ struct Node { next: any  v: int }
 fn main() {
     let mut i = 0
     while i < 400000 {
-        let mut f = nil
+        let mut f: fn(int) -> int = fn(x) => x
         f = fn(x) => if x <= 0 { 0 } else { f(x - 1) }
         f(3)
         i = i + 1

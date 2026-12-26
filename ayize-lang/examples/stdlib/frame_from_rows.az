@@ -6,7 +6,7 @@ import data
 fn main() {
     // Simula o resultado de uma query: list[map] com chaves irregulares e tipos
     // mistos (a 3ª linha não tem `bonus` → null nessa coluna).
-    let rows = [
+    let rows: list<map<string, dyn>> = [
         {"regiao": "norte", "valor": 100, "bonus": 5},
         {"regiao": "sul",   "valor": 200, "bonus": 10},
         {"regiao": "norte", "valor": 50},
@@ -18,7 +18,7 @@ fn main() {
     print("shape  = ${df.shape()}")
 
     // filter (vetorizado por coluna) + group_by, como num pipeline de dados.
-    let grandes = df.filter(df.col("valor").ge(75))
+    let grandes = df.filter(df.col("valor").ge(75.0))
     let por_regiao = grandes.group_by("regiao", {"valor": "sum"})
 
     // exporta sem Parquet: CSV e JSON.

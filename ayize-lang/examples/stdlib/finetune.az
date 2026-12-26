@@ -27,6 +27,6 @@ fn main() {
     let pares = [([0, 1], [2, 3])]
     let ri = model.finetune_instructions(pares, 500, 0.02)
     print("instrução: loss ${ri["first"]} → ${ri["last"]}")
-    let resposta = model.generate([0, 1], 2, 0.0, 0)
+    let resposta: list<int> = model.generate([0, 1], 2, 0.0, 0)
     print("generate([0, 1]) = ${resposta}")
 }

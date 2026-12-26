@@ -150,10 +150,10 @@ fn tmpdir(tag: &str) -> std::path::PathBuf {
 fn breakpoints_pilha_variaveis_e_steps() {
     let dir = tmpdir("basico");
     let prog = dir.join("prog.az");
-    std::fs::write(dir.join("helper.az"), "fn tri(x) {\n    let y = x * 3\n    return y\n}\n").unwrap();
+    std::fs::write(dir.join("helper.az"), "fn tri(x: int) -> int {\n    let y = x * 3\n    return y\n}\n").unwrap();
     std::fs::write(
         &prog,
-        "import helper\n\nstruct P { x: int, nome: string }\n\nfn dobro(n) {\n    let r = n * 2\n    return r\n}\n\n\
+        "import helper\n\nstruct P { x: int, nome: string }\n\nfn dobro(n: int) -> int {\n    let r = n * 2\n    return r\n}\n\n\
          fn main() {\n    let xs = [1, 2, 3]\n    let p = P { x: 7, nome: \"ana\" }\n    print(\"antes\", xs)\n    \
          let d = dobro(p.x)\n    print(\"d =\", d)\n    let t = helper.tri(d)\n    print(\"t =\", t)\n}\n",
     )
@@ -212,7 +212,7 @@ fn tarefas_spawn_sao_threads_e_stop_on_entry() {
     let prog = dir.join("conc.az");
     std::fs::write(
         &prog,
-        "fn trabalhador(id, c) {\n    let v = id * 10\n    c <- v\n}\n\nfn main() {\n    let c = chan()\n    \
+        "fn trabalhador(id: int, c: chan<int>) {\n    let v = id * 10\n    c <- v\n}\n\nfn main() {\n    let c = chan()\n    \
          spawn trabalhador(1, c)\n    let a = <- c\n    print(a)\n}\n",
     )
     .unwrap();
@@ -270,7 +270,7 @@ fn workers_paralelos_correm_sem_parar() {
     let prog = dir.join("par.az");
     std::fs::write(
         &prog,
-        "import parallel\n\nfn quad(x) {\n    let y = x * x\n    return y\n}\n\nfn main() {\n    \
+        "import parallel\n\nfn quad(x: int) -> int {\n    let y = x * x\n    return y\n}\n\nfn main() {\n    \
          let r = parallel.map([1, 2, 3, 4], quad)\n    print(r)\n}\n",
     )
     .unwrap();

@@ -116,15 +116,18 @@ fn classifica(n: int) -> string {
 }
 
 // erros como valores: Result + o operador `?`
-fn parse_port(s) {
+fn parse_port(s: int) -> Result<int, string> {
     if s < 0 { return Err("porta negativa") }
     return Ok(s)
 }
 
 // structs com métodos e `self`
-type Conta {
+struct Conta {
     saldo: int
-    fn deposita(self, x) { self.saldo = self.saldo + x  return self.saldo }
+}
+
+impl Conta {
+    fn deposita(self, x: int) -> int { self.saldo = self.saldo + x  return self.saldo }
 }
 
 fn main() {
@@ -150,7 +153,7 @@ completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
 | [docs/CONCURRENCY.md](docs/CONCURRENCY.md) · [docs/DEBUGGING.md](docs/DEBUGGING.md) · [docs/TESTING.md](docs/TESTING.md) | concorrência CSP · diagnóstico · testes & benchmarks |
 | [docs/MODULES.md](docs/MODULES.md) | apêndice: todos os módulos *builtin* e as suas funções |
 | [docs/PACKAGES.md](docs/PACKAGES.md) | criar um módulo do zero, `ayize add`, usar |
-| [docs/SPEC.md](docs/SPEC.md) | especificação formal (gramática EBNF, semântica, tipos graduais) |
+| [docs/SPEC.md](docs/SPEC.md) | especificação formal (gramática EBNF, semântica, tipos) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | arquitetura interna (crates, modelo de valores) |
 | [docs/REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md) | contrato de determinismo + validação numérica |
 | [docs/PAPER.md](docs/PAPER.md) | relatório técnico citável |
@@ -220,7 +223,7 @@ ayize/
 
 | Área | Hoje | Limite actual |
 |---|---|---|
-| **Linguagem e toolchain** | interpretador de referência, REPL, tipos graduais, CSP, `new/run/check/fmt/lint/test/bench/build/install/add/doc` | — |
+| **Linguagem e toolchain** | interpretador de referência, REPL, tipos estáticos com inferência, CSP, `new/run/check/fmt/lint/test/bench/build/install/add/doc` | — |
 | **Compilação** | JIT LLVM (`ayize run --jit`, subset numérico) e AOT (`ayize build --native`, núcleo da linguagem) com o contrato de equivalência do [AEP-5](docs/aep/AEP-0005.md) | chamadas à stdlib no nativo parciais ([AEP-22](docs/aep/AEP-0022.md)) |
 | **Stack de IA** | autograd reverse-mode com *gradient checking*, GPT/Llama (RMSNorm, RoPE, SwiGLU, GQA), Adam, LoRA, KV-cache; pesos HF/safetensors/GGUF; tokenizers BPE e SentencePiece | núcleo tensorial em `f64` no host; modelos treinados até hoje na ordem de 10⁴ parâmetros |
 | **GPU** | wgpu (Vulkan/Metal/DX12) e CUDA (NVRTC, sem SDK); flash-attention fwd+bwd, int8 e f16/bf16 GEMM, treino residente — features `gpu` / `gpu-cuda` | kernels `f32` sem tiling afinado; sem treino em precisão mista |

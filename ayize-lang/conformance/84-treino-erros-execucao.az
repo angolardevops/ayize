@@ -4,14 +4,14 @@ import gpt
 import llama
 import task
 
-fn tenta(m, cfg) {
+fn tenta(m: Gpt, cfg: map<string, dyn>) {
     match task.guard(fn() => m.train(data: cfg["data"], steps: 2, from: cfg["from"])) {
         Ok(_) => print("treinou"),
         Err(e) => print(str(e).split("\n")[0]),
     }
 }
 
-fn falha(f) {
+fn falha(f: fn() -> dyn) {
     match task.guard(f) {
         Ok(_) => print("não falhou"),
         Err(e) => print(str(e).split("\n")[0]),
@@ -41,12 +41,14 @@ fn main() {
     falha(fn() => train g { method: "lora", data: ids, steps: 2 })
     falha(fn() => g.lora(4))
     falha(fn() => gpt.lora(rank: 2, dropout: 1.0))
-    falha(fn() => gpt.lora(rank: 2, alpha: 0))
+    falha(fn() => gpt.lora(rank: 2, alpha: 0.0))
     falha(fn() => gpt.lora(rank: 0))
 
     // `data:` e `val:`
-    let (rotulos, pares, mistura) = ([([1], 0)], [([1], [2])], [([1], [2]), ([1], 0)])
-    let (texto, vazio, floats, longo) = ("abc", [], [1.5, 2.0], [([1, 2, 3, 4, 5], [1, 2, 3, 4, 5])])
+    let (rotulos, pares) = ([([1], 0)], [([1], [2])])
+    let mistura: list<(list<int>, dyn)> = [([1], [2]), ([1], 0)]
+    let (texto, floats, longo) = ("abc", [1.5, 2.0], [([1, 2, 3, 4, 5], [1, 2, 3, 4, 5])])
+    let vazio: list<int> = []
     falha(fn() => train g { data: rotulos, steps: 2 })
     falha(fn() => train l { data: rotulos, steps: 2 })
     falha(fn() => train clf { data: pares, steps: 2 })

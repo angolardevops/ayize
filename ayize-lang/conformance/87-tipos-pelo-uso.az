@@ -1,0 +1,47 @@
+// O tipo de uma variável vazia vem do que se faz com ela, e um `?T` verifica-se antes de usar (AEP-0043, F4).
+fn envia(c: chan<string>) {
+    c <- "olá"
+    close(c)
+}
+
+fn metade(n: int) -> ?int { return if n % 2 == 0 { n / 2 } else { nil } }
+
+fn descreve(n: int) -> string {
+    let m = metade(n)
+    if m == nil { return "${n} é ímpar" }
+    return "metade de ${n} é ${m * 1}"
+}
+
+fn main() {
+    let xs = []
+    for i in 0..4 { xs.push(i * i) }
+    print(xs[3] + 1)
+
+    let grupos = {}
+    for s in ["ana", "rui", "abel"] {
+        let letra = s[0]
+        if !(letra in grupos) { grupos[letra] = [] }
+        grupos[letra].push(s)
+    }
+    print(grupos)
+
+    let c = chan(1)
+    spawn envia(c)
+    for s in c { print(s.upper()) }
+
+    let mut maior = nil
+    for x in [3, 9, 4] {
+        if maior == nil || x > maior { maior = x }
+    }
+    print(maior)
+
+    print(descreve(8), descreve(7))
+    let mut n = metade(40)
+    while n != nil {
+        print(n + 0)
+        n = metade(n)
+    }
+
+    let t = spawn metade(6)
+    print(t.wait()?)
+}

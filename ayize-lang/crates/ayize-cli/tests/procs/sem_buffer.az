@@ -1,4 +1,4 @@
-fn manda(c, d, k) { c <- k  d <- k }
+fn manda(c: chan<int>, d: chan<int>, k: int) { c <- k  d <- k }
 fn main() {
     let mut s = 0
     for _r in 0..300 {

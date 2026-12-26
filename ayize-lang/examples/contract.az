@@ -23,7 +23,7 @@ impl User {
 
 impl Stringer for User {}
 
-fn main() {
+fn main() -> string {
     let u = User { name: "Ana" }
     return u.to_string()   // "Ana"
 }

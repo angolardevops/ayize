@@ -121,14 +121,14 @@ fn as_bibliotecas_levam_os_seus_ficheiros_internos() {
         &[
             ("app/Ayize.toml", &app("one = { path = \"../one\" }\n")),
             ("app/src/main.az", "import inner\nimport one\nfn main() { print(inner.word(), one.words()) }\n"),
-            ("app/src/inner.az", "fn word() { return \"app\" }\n"),
+            ("app/src/inner.az", "fn word() -> string { return \"app\" }\n"),
             ("one/Ayize.toml", &library("one", "two = { path = \"../two\" }\n")),
-            ("one/src/one.az", "import inner\nimport two\nfn words() { return inner.word() + \" \" + two.word() }\n"),
-            ("one/src/inner.az", "import deeper\nfn word() { return deeper.word() }\n"),
-            ("one/src/deeper.az", "fn word() { return \"one\" }\n"),
+            ("one/src/one.az", "import inner\nimport two\nfn words() -> string { return inner.word() + \" \" + two.word() }\n"),
+            ("one/src/inner.az", "import deeper\nfn word() -> string { return deeper.word() }\n"),
+            ("one/src/deeper.az", "fn word() -> string { return \"one\" }\n"),
             ("two/Ayize.toml", &library("two", "")),
-            ("two/src/two.az", "import inner\nfn word() { return inner.word() }\n"),
-            ("two/src/inner.az", "fn word() { return \"two\" }\n"),
+            ("two/src/two.az", "import inner\nfn word() -> string { return inner.word() }\n"),
+            ("two/src/inner.az", "fn word() -> string { return \"two\" }\n"),
         ],
     );
     let (code, out, err) = b.run();
@@ -144,10 +144,10 @@ fn o_ficheiro_ao_lado_ganha_a_dependencia() {
         "irmao",
         &[
             ("app/Ayize.toml", &app("two = { path = \"../two\" }\n")),
-            ("app/src/main.az", "import two\nfn f(c) { c <- two.word() }\nfn main() { let c = chan(1)  spawn f(c)  print(<- c) }\n"),
-            ("app/src/two.az", "fn word() { return \"local\" }\n"),
+            ("app/src/main.az", "import two\nfn f(c: chan<dyn>) { c <- two.word() }\nfn main() { let c = chan(1)  spawn f(c)  print(<- c) }\n"),
+            ("app/src/two.az", "fn word() -> string { return \"local\" }\n"),
             ("two/Ayize.toml", &library("two", "")),
-            ("two/src/two.az", "fn word() { return \"dependency\" }\n"),
+            ("two/src/two.az", "fn word() -> string { return \"dependency\" }\n"),
         ],
     );
     assert_eq!(b.run().1.trim(), "local");
@@ -163,7 +163,7 @@ fn o_exit_apaga_a_pasta_temporaria() {
         &[
             ("app/Ayize.toml", &manifest),
             ("app/src/start.az", "import word\nimport os\nfn main() { print(word.get())  os.exit(3) }\n"),
-            ("app/src/word.az", "fn get() { return \"beside\" }\n"),
+            ("app/src/word.az", "fn get() -> string { return \"beside\" }\n"),
             ("app/src/main.az", "fn main() { print(\"wrong entry\") }\n"),
         ],
     );
@@ -175,7 +175,7 @@ fn o_exit_apaga_a_pasta_temporaria() {
 /// O mesmo projecto dá o mesmo executável, byte a byte.
 #[test]
 fn o_build_e_reprodutivel() {
-    let files: Vec<(String, String)> = (0..12).map(|i| (format!("app/src/m{i}.az"), format!("fn f() {{ return {i} }}\n"))).collect();
+    let files: Vec<(String, String)> = (0..12).map(|i| (format!("app/src/m{i}.az"), format!("fn f() -> int {{ return {i} }}\n"))).collect();
     let manifest = app("");
     let mut all: Vec<(&str, &str)> = vec![("app/Ayize.toml", &manifest), ("app/src/main.az", "import m3\nfn main() { print(m3.f()) }\n")];
     all.extend(files.iter().map(|(p, t)| (p.as_str(), t.as_str())));

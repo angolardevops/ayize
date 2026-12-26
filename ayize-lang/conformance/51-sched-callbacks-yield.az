@@ -7,19 +7,19 @@
 import data
 import linalg
 
-fn vigia(arranque, feito) {
+fn vigia(arranque: chan<int>, feito: chan<int>) {
     let n = <- arranque
     feito <- n + 1
 }
 
-fn espreita(feito, o_que) {
+fn espreita(feito: chan<int>, o_que: string) {
     select {
         case v = <- feito: { print(o_que, "não bloqueou a vigia:", v) }
         default: { print(o_que, "bloqueou a vigia") }
     }
 }
 
-fn prepara(n) {
+fn prepara(n: int) -> chan<int> {
     let arranque = chan(1)
     let feito = chan(1)
     spawn vigia(arranque, feito)
@@ -27,14 +27,14 @@ fn prepara(n) {
     return feito
 }
 
-fn dobra(x) { return x * 2 }
+fn dobra(x: float) -> float { return x * 2.0 }
 
 fn main() {
     let xs = linalg.full([5000], 1.0).to_list()
     let df = data.from_cols({"x": xs})
 
     let f1 = prepara(1)
-    let _c = df.col("x").map(fn(x) => x * 2)
+    let _c = df.col("x").map(fn(x) => x * 2.0)
     espreita(f1, "Column.map lambda")
 
     let f2 = prepara(2)
@@ -42,15 +42,15 @@ fn main() {
     espreita(f2, "Column.map fn")
 
     let f3 = prepara(3)
-    let _ys = xs.map(fn(x) => x + 1)
+    let _ys = xs.map(fn(x) => x + 1.0)
     espreita(f3, "list.map")
 
     let f4 = prepara(4)
-    let _zs = xs.filter(fn(x) => x > 0)
+    let _zs = xs.filter(fn(x) => x > 0.0)
     espreita(f4, "list.filter")
 
     let f5 = prepara(5)
-    let _r = xs.reduce(fn(a, b) => a + b, 0)
+    let _r = xs.reduce(fn(a, b) => a + b, 0.0)
     espreita(f5, "list.reduce")
 
     let f7 = prepara(7)

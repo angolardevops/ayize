@@ -76,16 +76,16 @@ fn native_binary_matches_interpreter() {
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    let mut xs = [i]\n    xs.push(i + 1)\n    xs.push(i + 2)\n    i = i + 1\n  }\n  print(i)\n}\n",
         // ── Result + `?` (AEP-0019 Fase 4): native ≡ interp ──
         // guarda clássico: Ok(5) / Err(div by zero).
-        "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { print(checked_div(10, 2))  print(checked_div(10, 0)) }\n",
+        "fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { print(checked_div(10, 2))  print(checked_div(10, 0)) }\n",
         // `?` propaga o Err para fora de `run`, que main imprime.
-        "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() {\n  let x = checked_div(10, 0)?\n  return Ok(x + 1)\n}\nfn main() { print(run()) }\n",
+        "fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() -> Result<int, string> {\n  let x = checked_div(10, 0)?\n  return Ok(x + 1)\n}\nfn main() { print(run()) }\n",
         // `?` num Ok desempacota e continua.
-        "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() {\n  let x = checked_div(20, 4)?\n  return Ok(x + 100)\n}\nfn main() { print(run()) }\n",
+        "fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() -> Result<int, string> {\n  let x = checked_div(20, 4)?\n  return Ok(x + 100)\n}\nfn main() { print(run()) }\n",
         // is_ok/is_err/unwrap_or (forma livre e fluente).
         "fn main() { let r = Ok(1)  print(is_ok(r))  print(r.is_err())  print(unwrap_or(r, 0)) }\n",
         "fn main() { let r = Err(\"e\")  print(r.is_ok())  print(r.unwrap_or(7)) }\n",
         // match Ok(x)/Err(e) sobre um Result.
-        "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  match checked_div(9, 3) {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n  match checked_div(9, 0) {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n",
+        "fn checked_div(a: int, b: int) -> Result<int, string> {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  match checked_div(9, 3) {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n  match checked_div(9, 0) {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n",
         // Result a viver numa lista heterogénea (valor de primeira classe).
         "fn main() { let xs = [Ok(1), Err(\"e\")]  print(xs[0])  print(xs[1]) }\n",
         // ── Mapas (AEP-0019 Fase 4): literal, índice, len, for-chaves, index-assign, print ──
@@ -105,7 +105,7 @@ fn native_binary_matches_interpreter() {
         "fn main() {\n  let mut n = 0\n  let mut i = 0\n  while i < 100 {\n    let s = set{\"a\", \"b\", \"a\", \"c\"}\n    n = n + s.len()\n    i = i + 1\n  }\n  print(n)\n}\n",
         // ── Enums (tipos-soma) + match (AEP-0019 Fase 4): native ≡ interp ──
         // o exemplo canónico `area` (match-expr exaustivo, payload binding, multi-campo).
-        "enum Shape { Circle(float), Rect(float, float), Empty }\nfn area(s) { return match s { Circle(r) => 3.14159 * r * r, Rect(w, h) => w * h, Empty => 0.0 } }\nfn main() { print(area(Circle(2.0)))  print(area(Rect(3.0, 4.0)))  print(area(Empty)) }\n",
+        "enum Shape { Circle(float), Rect(float, float), Empty }\nfn area(s: Shape) -> float { return match s { Circle(r) => 3.14159 * r * r, Rect(w, h) => w * h, Empty => 0.0 } }\nfn main() { print(area(Circle(2.0)))  print(area(Rect(3.0, 4.0)))  print(area(Empty)) }\n",
         // print de valores de enum: rendering nulária / com campos / multi-campo.
         "enum Shape { Circle(float), Rect(float, float), Empty }\nfn main() { print(Circle(2.0))  print(Rect(3.0, 4.0))  print(Empty) }\n",
         // match como statement com catch-all e payload multi-campo.
@@ -121,13 +121,13 @@ fn native_binary_matches_interpreter() {
         "enum Color { Red, Green, Blue }\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    let xs = [Red, Green, Blue]\n    for x in xs { print(x) }\n    i = i + 1\n  }\n}\n",
         // ── Closures + chamadas de ordem superior (AEP-0019 Fase 4): native ≡ interp ──
         "fn main() { let n = 10  let add = fn(x) => x + n  print(add(5)) }\n",
-        "fn apply(f, v) { return f(v) }\nfn main() { let g = fn(x) => x * 2  print(apply(g, 21)) }\n",
-        "fn adder(n) { return fn(x) => x + n }\nfn main() { let a5 = adder(5)  print(a5(100)) }\n",
+        "fn apply(f: fn(dyn) -> dyn, v: int) -> dyn { return f(v) }\nfn main() { let g = fn(x) => x * 2  print(apply(g, 21)) }\n",
+        "fn adder(n: int) -> fn(dyn) -> dyn { return fn(x) => x + n }\nfn main() { let a5 = adder(5)  print(a5(100)) }\n",
         "fn main() { print((fn(x) => x + 1)(41)) }\n",
         "fn main() { let greeting = \"Hello, \"  let greet = fn(name) => greeting + name  print(greet(\"World\")) }\n",
-        "fn main() { let f = fn(x) => x + 1  print(f) }\n",
+        "fn main() { let f = fn(x: int) => x + 1  print(f) }\n",
         // factory de closures que capturam uma string, em laço — smoke de refcount (env release).
-        "fn mkgreeter(prefix) { return fn(name) => prefix + name }\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n",
+        "fn mkgreeter(prefix: string) -> fn(dyn) -> dyn { return fn(name) => prefix + name }\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n",
         // ── AEP-0022 Fase 1: chamadas à stdlib VALOR-PURA compilam para nativo (native ≡ interp) ──
         "import math\nfn main() { print(math.sqrt(16.0))  print(math.pow(2.0, 10.0)) }\n",
         "import stats\nfn main() { print(stats.mean([1.0, 2.0, 3.0])) }\n",
@@ -151,7 +151,7 @@ fn native_binary_matches_interpreter() {
         // combinadores (AEP-0060). O `map` de um `Result` não se pode confundir com o da lista.
         "import opt\nfn main() {\n  let xs = [1, 2, 3]\n  print(xs.try_map(fn(x) => Ok(x * 2)))\n  print(\"8\".to_int().map(fn(x) => x + 1).unwrap_or(0))\n  print(\"z\".to_int().map_err(fn(e) => \"x: ${e}\"))\n  let (a, b) = xs.partition(fn(x) => x > 1)\n  print(\"r = ${a} ${b}\")\n  print(\"r = ${xs.group_by(fn(x) => x % 2)}\")\n  print(opt.unwrap_or(xs.find(fn(x) => x > 5), 0))\n}\n",
         // lambda anotado com escalares (AEP-0054).
-        "fn main() { let f = fn(x: int, s: string) -> string => \"${s}${x}\"  print(f(1, \"a\"))  let g = fn(x: float) -> float => x  print(g(3)) }\n",
+        "fn main() { let f = fn(x: int, s: string) -> string => \"${s}${x}\"  print(f(1, \"a\"))  let g = fn(x: float) -> float => x  print(g(3.0)) }\n",
         // `retry.run` (callback de módulo, síncrono) → Ok(42).
         "import retry\nfn main() { print(retry.run(3, 0, fn() => Ok(42))) }\n",
         // `parallel.map` (callback em THREADS-WORKER, AEP-0022): o trampolim *snapshotável* atravessa
@@ -176,13 +176,13 @@ fn native_binary_matches_interpreter() {
         // ── AEP-0022 (TAG_TUPLE): tuplos atravessam a ponte e destructuram-se em nativo ──
         // `Matrix.lu()` devolve `Result<(Matrix, Matrix, Matrix)>` — um TUPLO de Objects via a ponte;
         // `?` desempacota e `let (l, u, p) = ...` extrai por posição (DynTupleGet). native ≡ interp.
-        "import sci\nfn run() {\n  let m = sci.identity(3)\n  let (l, u, p) = m.lu()?\n  print(l)\n  print(u)\n  print(p)\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+        "import sci\nfn run() -> Result<int, string> {\n  let m = sci.identity(3)\n  let (l, u, p) = m.lu()?\n  print(l)\n  print(u)\n  print(p)\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
         // `Matrix.qr()` → `Result<(Matrix, Matrix)>` — tuplo de 2 Objects.
-        "import sci\nfn run() {\n  let m = sci.identity(2)\n  let (q, r) = m.qr()?\n  print(q)\n  print(r)\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+        "import sci\nfn run() -> Result<int, string> {\n  let m = sci.identity(2)\n  let (q, r) = m.qr()?\n  print(q)\n  print(r)\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
         // ── AEP-0022 (Result<Object> → Object): método sobre uma conexão/objecto obtido por `?` ──
         // `regex.new(p)?` devolve `Result<Regex>`; o `?` desempacota para um Object → `re.is_match(s)`
         // despacha por StdMethod (a ponte → call_method). native ≡ interp.
-        "import regex\nfn run() {\n  let re = regex.new(\"a+\")?\n  print(re.is_match(\"aaa\"))\n  print(re.is_match(\"bbb\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+        "import regex\nfn run() -> Result<int, string> {\n  let re = regex.new(\"a+\")?\n  print(re.is_match(\"aaa\"))\n  print(re.is_match(\"bbb\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
         // `bytes` (AEP-0041 F4): o mesmo `.out` do interpretador, e um programa SEM stdlib, que tem na
         // mesma de ligar a ponte.
         include_str!("../../../conformance/67-bytes-nativo.az"),
@@ -203,7 +203,7 @@ fn native_binary_matches_interpreter() {
         // método `query` despacha por StdMethod. `DELETE` torna o efeito idempotente (mesma saída
         // em native e interp, independentemente do estado anterior do ficheiro).
         v.push(
-            "import sql\nfn run() {\n  let p = \"/tmp/ayz_aot_sql_conn_eq.db\"\n  let _c = sql.sqlite_exec(p, \"CREATE TABLE IF NOT EXISTS t (id INTEGER, name TEXT)\")\n  let _x = sql.sqlite_exec(p, \"DELETE FROM t\")\n  let _d = sql.sqlite_exec(p, \"INSERT INTO t (id, name) VALUES (1, 'alice')\")\n  let db = sql.sqlite(p)?\n  print(db.query(\"SELECT id, name FROM t ORDER BY id\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+            "import sql\nfn run() -> Result<int, string> {\n  let p = \"/tmp/ayz_aot_sql_conn_eq.db\"\n  let _c = sql.sqlite_exec(p, \"CREATE TABLE IF NOT EXISTS t (id INTEGER, name TEXT)\")\n  let _x = sql.sqlite_exec(p, \"DELETE FROM t\")\n  let _d = sql.sqlite_exec(p, \"INSERT INTO t (id, name) VALUES (1, 'alice')\")\n  let db = sql.sqlite(p)?\n  print(db.query(\"SELECT id, name FROM t ORDER BY id\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
         );
         v
     };
@@ -255,7 +255,7 @@ fn native_main_result_matches_interpreter() {
     let bin = env!("CARGO_BIN_EXE_ayize");
     let base = std::env::temp_dir().join(format!("ayize_aot_main_{}", std::process::id()));
     std::fs::create_dir_all(&base).unwrap();
-    let f = "fn f(n) { if n > 2 { return Err(\"grande\") } return Ok(n) }\n";
+    let f = "fn f(n: int) -> Result<int, string> { if n > 2 { return Err(\"grande\") } return Ok(n) }\n";
     for (corpo, code) in [
         ("let a = f(1)?  print(a)", 0),
         ("let a = f(3)?  print(a)", 1),
@@ -263,7 +263,8 @@ fn native_main_result_matches_interpreter() {
         ("return Err(\"mau\")", 1),
     ] {
         let (az, exe) = (base.join("m.az"), base.join("m"));
-        std::fs::write(&az, format!("{f}fn main() {{ print(\"antes\")  print(is_ok(f(1)))  {corpo} }}\n")).unwrap();
+        let ret = if corpo.starts_with("return") { " -> Result<string, string>" } else { "" };
+        std::fs::write(&az, format!("{f}fn main(){ret} {{ print(\"antes\")  print(is_ok(f(1)))  {corpo} }}\n")).unwrap();
         let b = Command::new(bin).args(["build", "--native"]).arg(&az).arg("-o").arg(&exe).output().unwrap();
         assert!(b.status.success(), "{corpo}: {}", String::from_utf8_lossy(&b.stderr));
         let run = Command::new(bin).arg("run").arg(&az).output().unwrap();
@@ -374,11 +375,11 @@ fn native_temporaries_across_blocks_bounded_rss() {
     let src_path = dir.join("ayize_aot_xblk_stress.az");
     let bin_path = dir.join("ayize_aot_xblk_stress.bin");
     let src = r#"enum E { A(string), B }
-fn g(n: int) { if n % 2 == 0 { return Err("e") } return Ok(n) }
+fn g(n: int) -> Result<int, string> { if n % 2 == 0 { return Err("e") } return Ok(n) }
 fn h(a: string, n: int) -> int { return a.len() + n * 0 }
 fn flag(a: string, b: bool) -> int { if b { return a.len() } return 0 }
 fn cat(a: string, b: string) -> string { return a + b }
-fn attempt(q: string, n: int) { return Ok(h("a long enough prefix to be seen in the RSS: " + q, g(n)?)) }
+fn attempt(q: string, n: int) -> Result<int, string> { return Ok(h("a long enough prefix to be seen in the RSS: " + q, g(n)?)) }
 fn main() {
   let q = "z"
   let mut i = 0
@@ -424,11 +425,11 @@ fn native_build_rejects_out_of_subset() {
     let dir = std::env::temp_dir();
     // Programa GENUINAMENTE fora do subset → MIR contém `Unsupported` → build error, SEM binário.
     // (Strings/listas/Result/enums/CLOSURES JÁ compilam — `Dynamic`, não `Unsupported`.) Usamos uma
-    // lista VAZIA (tipo de elemento desconhecido → `Unsupported`), que continua fora do subset.
+    // lista VAZIA de `dyn` (`Unsupported`), que continua fora do subset.
     let src_path = dir.join("ayize_aot_dynamic.az");
     let bin_path = dir.join("ayize_aot_dynamic.bin");
     let _ = std::fs::remove_file(&bin_path);
-    std::fs::write(&src_path, "fn main() -> int { let xs = []  return xs.len() }\n").unwrap();
+    std::fs::write(&src_path, "fn main() -> int { let xs: list<dyn> = []  return xs.len() }\n").unwrap();
 
     let out = Command::new(bin)
         .arg("build")
@@ -584,7 +585,7 @@ fn native_dynamic_list_builds_and_runs() {
     // imprime cada elemento de uma lista heterogénea (retorno unidade) — caso canónico.
     std::fs::write(
         &src_path,
-        "fn main() { let xs = [1, \"two\", true]  for x in xs { print(x) } }\n",
+        "fn main() { let xs: list<dyn> = [1, \"two\", true]  for x in xs { print(x) } }\n",
     )
     .unwrap();
 
@@ -701,7 +702,7 @@ fn native_stops_at_the_error_point() {
         ),
         (
             "bytes_param",
-            "fn f(b: bytes) -> int { return b.len() }\nfn main() {\n  print(\"antes\")\n  for x in [\"a\", 1] { let k = f(x)  while k == k { } }\n}\n",
+            "fn f(b: bytes) -> int { return b.len() }\nfn main() {\n  print(\"antes\")\n  let xs: list<dyn> = [\"a\", 1]\n  for x in xs { let k = f(x)  while k == k { } }\n}\n",
             "E0510",
         ),
         (
@@ -712,7 +713,7 @@ fn native_stops_at_the_error_point() {
         // elementos ou chaves que não se comparam: a lista nunca volta por ordenar.
         (
             "sort_desc_misto",
-            "fn main() {\n  let xs = [3, \"a\", 1]\n  print(\"antes\")\n  print(xs.sort_desc())\n}\n",
+            "fn main() {\n  let xs: list<dyn> = [3, \"a\", 1]\n  print(\"antes\")\n  print(xs.sort_desc())\n}\n",
             "E0546",
         ),
         (
@@ -723,18 +724,18 @@ fn native_stops_at_the_error_point() {
         // chamar o que não é uma função saltava para o endereço 0 (SIGSEGV).
         (
             "chama_int",
-            "fn chama(f) { return f(1, 2) }\nfn main() {\n  print(\"antes\")\n  print(chama(3))\n}\n",
+            "fn chama(f: dyn) -> dyn { return f(1, 2) }\nfn main() {\n  print(\"antes\")\n  print(chama(3))\n}\n",
             "E0530",
         ),
         // com argumentos a mais a lambda corria; com argumentos a menos lia o que ninguém passou.
         (
             "aridade_mais",
-            "fn chama(f) { return f(1, 2) }\nfn main() {\n  print(\"antes\")\n  print(chama(fn(x) => x))\n}\n",
+            "fn chama(f: dyn) -> dyn { return f(1, 2) }\nfn main() {\n  print(\"antes\")\n  print(chama(fn(x) => x))\n}\n",
             "E0581",
         ),
         (
             "aridade_menos",
-            "fn chama(f) { return f(1) }\nfn main() {\n  print(\"antes\")\n  print(chama(fn(x, y) => y))\n}\n",
+            "fn chama(f: dyn) -> dyn { return f(1) }\nfn main() {\n  print(\"antes\")\n  print(chama(fn(x, y) => y))\n}\n",
             "E0581",
         ),
     ];
@@ -790,7 +791,7 @@ fn native_deep_recursion_is_e0522_not_sigsegv() {
     let bin = env!("CARGO_BIN_EXE_ayize");
     let dir = std::env::temp_dir();
     let cases = [
-        ("ayize_aot_rec_inf", "fn f(n) { return 1 + f(n + 1) }\nfn main() { print(f(0)) }\n", None),
+        ("ayize_aot_rec_inf", "fn f(n: int) -> int { return 1 + f(n + 1) }\nfn main() { print(f(0)) }\n", None),
         (
             "ayize_aot_rec_9k",
             "fn d(n: int) -> int { if n == 0 { return 0 } return 1 + d(n - 1) }\nfn main() { print(d(9000)) }\n",
@@ -837,7 +838,7 @@ fn native_build_is_reproducible() {
     let mixed = "import hash\nimport json\n\
         struct P { x: int  y: string }\nstruct Q { z: float  w: int }\n\
         enum E { A(int), B, C(string) }\nenum F { G, H(int) }\n\
-        fn f(e) { match e { A(n) => print(n), B => print(0), C(s) => print(s) } }\n\
+        fn f(e: E) { match e { A(n) => print(n), B => print(0), C(s) => print(s) } }\n\
         fn main() {\n  let m = {\"a\": 1, \"b\": 2, \"c\": 3}\n  print(m)\n  print(json.to_string(m))\n  \
         print(hash.sha256_hex([97, 98]))\n  let g = fn(x) => x + 1\n  print(g(2))\n  \
         f(A(3))\n  f(C(\"abc\"))\n  f(B)\n  let p = P { x: 1, y: \"t\" }\n  print(p.y)\n}\n";

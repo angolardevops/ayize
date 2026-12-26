@@ -15,7 +15,7 @@ impl Area for Rect {
 impl Stringer for Rect { }
 impl Rect {
     fn to_string(self) -> string { return "rect ${self.w}x${self.h}" }
-    fn scaled(_self, r, k) { return Rect { w: r.w * k, h: r.h * k } }
+    fn scaled(_self, r: Rect, k: int) -> Rect { return Rect { w: r.w * k, h: r.h * k } }
 }
 
 fn main() {

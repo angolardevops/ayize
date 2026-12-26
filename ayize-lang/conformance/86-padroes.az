@@ -59,13 +59,13 @@ fn area(f: Forma) -> int {
 fn dist((a, b): (int, int), Ponto { x, .. }: Ponto) -> int { return a * b + x }
 
 // O erro, sem a posição.
-fn falha(f) {
+fn falha(f: fn() -> dyn) {
     match task.guard(f) {
         Ok(v) => print("não falhou:", v)
         Err(e) => print(e)
     }
 }
-fn dyn_(x) { return x }
+fn dyn_(x: dyn) -> dyn { return x }
 
 fn main() {
     print(soma([1, 2, 3, 4]), junta([1, 4, 6], [2, 3, 9]))
@@ -75,7 +75,7 @@ fn main() {
     print(area(Circulo(3)), area(Rect(4, 0)), area(Rect(200, 2)), area(Rect(2, 3)), area(Vazia))
 
     // as alternativas podem ligar os nomes por outra ordem
-    let par = fn(t) => match t { (1, a, b) | (2, b, a) => "a=${a} b=${b}", _ => "outro" }
+    let par = fn(t: (int, dyn, dyn)) => match t { (1, a, b) | (2, b, a) => "a=${a} b=${b}", _ => "outro" }
     print(par((1, "x", "y")), par((2, "x", "y")), par((3, 0, 0)))
     let vogal = fn(c: string) => match c { "a" | "e" | "i" | "o" | "u" => true, _ => false }
     print(vogal("e"), vogal("z"))

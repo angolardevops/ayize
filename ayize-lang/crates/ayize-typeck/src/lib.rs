@@ -7,6 +7,7 @@ mod native;
 pub mod patterns;
 pub mod program;
 pub mod shape;
+pub mod signatures;
 pub mod table;
 
 pub use program::{check_program, check_program_with_receivers, str_bytes_receivers, TypeDiag};
@@ -399,8 +400,8 @@ mod tests {
     fn argumento_literal_contra_parametro_anotado() {
         let m = msgs(r#"fn add(a: int, b: int) -> int { return a + b } fn main() { print(add("x", 2)) }"#);
         assert!(m.iter().any(|d| d.contains("argument 1 of `add` expects int, found string")), "{m:?}");
-        // int serve onde se pede float; sem anotação é gradual; variáveis Dyn passam.
-        assert!(msgs("fn f(x: float) { return x } fn main() { f(1) }").is_empty());
+        // Um int não serve onde se pede float; o que não tem tipo conhecido passa.
+        assert_eq!(msgs("fn f(x: float) { return x } fn main() { f(1) f(1.0) }").len(), 1);
         assert!(msgs(r#"fn g(x) { return x } fn main() { g("s") }"#).is_empty());
         assert!(msgs("fn f(x: int) { return x } fn main(y) { f(y) }").is_empty());
         // um parâmetro local homónimo sombreia a função de topo.
@@ -413,7 +414,7 @@ mod tests {
         assert!(m.iter().any(|d| d.contains("declared to return int")), "{m:?}");
         assert!(!msgs("fn f() -> int { return nil }").is_empty());
         assert!(msgs("fn f() -> ?int { return nil }").is_empty());
-        assert!(msgs("fn f() -> float { return 1 }").is_empty());
+        assert!(!msgs("fn f() -> float { return 1 }").is_empty());
         assert!(msgs("fn f(x) -> int { return x }").is_empty());
         // retornos aninhados em if/for também contam.
         assert!(!msgs(r#"fn f(c: bool) -> bool { if c { return "s" } return true }"#).is_empty());
@@ -425,8 +426,9 @@ mod tests {
         // O mesmo `T` com primitivos diferentes é demonstrável…
         let m = msgs(&format!("{g} fn main() {{ par(1, \"x\") }}"));
         assert!(m.iter().any(|e| e.contains("type parameter `T` is int from an earlier argument, found string")), "{m:?}");
-        // …mas int+float alarga, e cada chamada liga de novo (sem fuga entre chamadas).
-        assert!(msgs(&format!("{g} fn main() {{ par(1, 2.5) par(\"a\", \"b\") }}")).is_empty());
+        assert!(!msgs(&format!("{g} fn main() {{ par(1, 2.5) }}")).is_empty());
+        // …e cada chamada liga de novo (sem fuga entre chamadas).
+        assert!(msgs(&format!("{g} fn main() {{ par(1.0, 2.5) par(\"a\", \"b\") }}")).is_empty());
         // O retorno é instanciado: `id(3)` é int.
         assert!(!msgs(&format!("{g} fn main() {{ let s: string = id(3) print(s) }}")).is_empty());
         assert!(msgs(&format!("{g} fn main() {{ let n: int = id(3) print(n) }}")).is_empty());

@@ -45,7 +45,7 @@ ayize-lang/
 │   ├── ayize-lexer/      Token + Span (logos)
 │   ├── ayize-parser/     AST: Expr/Stmt/Block (Pratt + recursive descent)
 │   ├── ayize-sema/       resolução de nomes, retornos, contratos, dead code
-│   ├── ayize-typeck/     inferência gradual + shape-check de tensores
+│   ├── ayize-typeck/     inferência de tipos + shape-check de tensores
 │   ├── ayize-interp/     motor de bytecode (vm/) + CSP scheduler (sched.rs, conc.rs)
 │   │   └── modules.rs    ponte stdlib→Value (~7 kloc — MAIOR ficheiro)
 │   ├── ayize-stdlib/     stdlib de IA e utilitários (~45 módulos)
@@ -181,6 +181,7 @@ git diff main...HEAD  # ver o diff
 - `clippy::all` tem de passar.
 
 ### Ayize (.az)
+- Funções com nome, métodos e campos de `struct` têm todos os tipos escritos (`E0622`); `ayize fix` ajuda.
 - Segue a gramática actual: `let`, `fn`, `type`, `contract`, `enum`, `struct`, `impl`.
 - Named args para construtores com ≥3 parâmetros.
 - Expressões AI-native (`train`, `infer`, `embed`) em vez de chamadas de método.

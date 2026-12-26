@@ -51,9 +51,9 @@ fn check(name: &str, files: &[(&str, &str)], code: i32, stdout: &str, stderr: &s
 fn a_dona_do_estado_sobrevive_a_mil_erros() {
     let src = r#"
 import task
-fn dona(entrada, saida) {
+fn dona(entrada: chan<int>, saida: chan<string>) {
     let estado = {"boas": 0, "mas": 0}
-    let vazia = []
+    let vazia: list<int> = []
     for m in entrada {
         let r = task.guard(fn() {
             if m % 10 == 0 { return vazia[m] }
@@ -80,8 +80,8 @@ fn main() {
 fn o_cancel_passa_pelo_guard() {
     let src = r#"
 import task
-fn espera(c) { while true { let _r = task.guard(fn() => <- c) } }
-fn calcula(_c) { while true { let _r = task.guard(fn() { let mut n = 0  while n < 1000 { n = n + 1 } }) } }
+fn espera(c: chan<dyn>) { while true { let _r = task.guard(fn() => <- c) } }
+fn calcula(_c: chan<dyn>) { while true { let _r = task.guard(fn() { let mut n = 0  while n < 1000 { n = n + 1 } }) } }
 fn main() {
     let c = chan()
     for t in [spawn espera(c), spawn calcula(c)] {
@@ -100,9 +100,9 @@ fn main() {
 fn o_prazo_de_fora_passa_e_o_de_dentro_e_um_valor() {
     let src = r#"
 import task
-fn gira(c) { while true { let _r = task.guard(fn() => <- c) } }
+fn gira(c: chan<int>) { while true { let _r = task.guard(fn() => <- c) } }
 fn main() {
-    let c = chan()
+    let c: chan<int> = chan()
     print(task.scope(fn(s) { s.spawn(gira, c)  return <- c }, timeout: 0.05))
     print(task.scope(fn(_s) { while true { let _r = task.guard(fn() => <- c) } }, timeout: 0.05))
     print(task.guard(fn() => task.scope(fn(_s) => <- c, timeout: 0.05)))
@@ -119,12 +119,12 @@ fn main() {
 fn a_paragem_de_outra_tarefa_nao_e_a_desta() {
     let src = r#"
 import task
-fn espera(c) { return <- c }
+fn espera(c: chan<int>) -> int { return <- c }
 fn main() {
     let t = spawn espera(chan())
     t.cancel()
     print(str(task.guard(fn() => t.wait())).contains("E0586"))
-    print(task.guard(fn() => t.wait().unwrap()).is_err())
+    print(task.guard(fn() => assert(t.wait().is_ok())).is_err())
     print("viva")
 }
 "#;
@@ -134,7 +134,7 @@ fn main() {
 /// Um deadlock é do programa inteiro: contê-lo escondia-o.
 #[test]
 fn um_deadlock_nao_e_contido() {
-    let src = "import task\nfn main() { let c = chan()  let _r = task.guard(fn() => <- c)  print(\"nunca\") }\n";
+    let src = "import task\nfn main() { let c: chan<int> = chan()  let _r = task.guard(fn() => <- c)  print(\"nunca\") }\n";
     check("deadlock", &[("m.az", src)], 1, "", "E0576");
 }
 
@@ -148,7 +148,7 @@ fn o_exit_nao_e_contido() {
 /// O que o `spawn` não alcança: uma biblioteca isola a closure que o programa lhe deu.
 #[test]
 fn uma_biblioteca_isola_o_codigo_do_programa() {
-    let lib = "import task\nfn interna(f) { return f() }\nexport fn corre(f) { return task.guard(fn() => interna(f)) }\n";
+    let lib = "import task\nfn interna(f: fn() -> dyn) -> dyn { return f() }\nexport fn corre(f: fn() -> dyn) -> Result<dyn, string> { return task.guard(fn() => interna(f)) }\n";
     let src = r#"
 import lib
 fn main() {
@@ -195,9 +195,9 @@ fn test_guard() {
 fn a_profundidade_de_chamadas_volta_atras() {
     let src = r#"
 import task
-fn f(n) { return f(n + 1) + 1 }
+fn f(n: int) -> int { return f(n + 1) + 1 }
 fn main() {
-    let xs = []
+    let xs: list<int> = []
     for _i in 0..20000 { let _r = task.guard(fn() => xs[0]) }
     for _i in 0..3 { print(str(task.guard(fn() => f(0))).contains("E0522")) }
 }
@@ -208,7 +208,7 @@ fn main() {
 /// Com `--trace`, o erro contido aparece na tarefa, que acaba bem.
 #[test]
 fn o_traco_mostra_o_erro_contido() {
-    let src = "import task\nfn main() { let xs = []  let _r = task.guard(fn() => xs[0]) }\n";
+    let src = "import task\nfn main() { let xs: list<int> = []  let _r = task.guard(fn() => xs[0]) }\n";
     let (o, dir) = ayize("traco", "threads", &["run", "--trace=t.json", "m.az"], &[("m.az", src)]);
     let trace = std::fs::read_to_string(dir.join("t.json")).unwrap_or_else(|e| panic!("{e}: {o:?}"));
     let _ = std::fs::remove_dir_all(dir);

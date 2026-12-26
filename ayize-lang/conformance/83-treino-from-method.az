@@ -23,7 +23,8 @@ fn main() {
         seed: 3,
     }
     print(r.final_loss < r.first_loss)
-    print(r.val_loss < r.first_loss)
+    let val = r.val_loss
+    print(val != nil && val < r.first_loss)
     print((r.steps, r.epochs, r.accuracy, r.val_accuracy))
     print(base.features(ids) == antes)
     print(m.features(ids) == antes)
@@ -31,7 +32,7 @@ fn main() {
     // a mesma seed dá os mesmos pesos; outra seed, outro dropout
     let igual = gpt.new(8, 8, 8, 16, 2, 2)
     let outro = gpt.new(8, 8, 8, 16, 2, 2)
-    let lora = gpt.lora(rank: 2, alpha: 4, dropout: 0.1)
+    let lora = gpt.lora(rank: 2, alpha: 4.0, dropout: 0.1)
     train igual { from: base, method: lora, data: pares, epochs: 60, lr: 0.05, seed: 3 }
     train outro { from: base, method: lora, data: pares, epochs: 60, lr: 0.05, seed: 4 }
     print(igual.features(ids) == m.features(ids))
@@ -81,5 +82,6 @@ fn main() {
         epochs: 200,
         lr: 0.05,
     }
-    print((rc.accuracy, rc.val_accuracy, rc.val_loss < rc.first_loss))
+    let val_c = rc.val_loss
+    print((rc.accuracy, rc.val_accuracy, val_c != nil && val_c < rc.first_loss))
 }

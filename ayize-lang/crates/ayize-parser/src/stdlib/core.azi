@@ -245,12 +245,15 @@ fn first() -> ?T
 fn collect() -> list<T>
 fn to_list() -> list<T>
 fn count() -> int
-fn reduce<A>(f: fn(A, T) -> A, init?: A) -> A
+// Sem `init`, um iterador vazio é um erro.
+fn reduce(f: fn(T, T) -> T) -> T
+fn reduce<A>(f: fn(A, T) -> A, init: A) -> A
 fn find(f: fn(T) -> bool) -> ?T
 fn any(f: fn(T) -> bool) -> bool
 fn all(f: fn(T) -> bool) -> bool
 
 module func
+fn compose<A, B, C>(f: fn(B) -> C, g: fn(A) -> B) -> fn(A) -> C
 fn compose(*functions: function) -> function
 // O que se fixa pode ter nome: `func.partial(f, a, k: v)`.
 named fn partial(f: function, *args: dyn) -> function
@@ -278,11 +281,11 @@ fn guard(f: fn() -> dyn) -> Result<dyn, dyn>
 named fn scope(f: fn(Scope) -> dyn, *, timeout?: float) -> Result<dyn, dyn>
 
 type Scope
-fn spawn(f: function, *args: dyn) -> Task
+fn spawn(f: function, *args: dyn) -> Task<Result<dyn, dyn>>
 
-type Task
-// `Result` numa tarefa de `spawn f(x)`; o próprio valor numa de `spawn go` ou `parallel.go`.
-fn wait() -> dyn
+// O `T` de `spawn f(x)` é um `Result`; o de `spawn go` e de `parallel.go` é o próprio valor.
+type Task<T>
+fn wait() -> T
 fn done() -> bool
 fn cancel()
 
@@ -300,7 +303,7 @@ fn done() -> chan<dyn>
 
 module parallel
 fn map<T, U>(items: list<T>, f: fn(T) -> U) -> list<U>
-fn go(f: fn() -> dyn) -> Task
+fn go<T>(f: fn() -> T) -> Task<T>
 
 module retry
 // Repete enquanto `f` devolver `Err`; o último é o que se recebe.

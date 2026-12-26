@@ -1,4 +1,4 @@
-fn prod(c, n) {
+fn prod(c: chan<int>, n: int) {
     for i in 0..n { c <- i }
     close(c)
 }

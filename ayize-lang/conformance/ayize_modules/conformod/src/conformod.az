@@ -2,4 +2,4 @@
 struct P { x: int }
 impl P { fn get(self) -> int { return self.x } }
 fn mk(x: int) -> P { return P { x: x } }
-fn _privado() { return "nunca exportado" }
+fn _privado() -> string { return "nunca exportado" }

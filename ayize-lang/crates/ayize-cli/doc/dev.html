@@ -83,7 +83,7 @@
   └→ ayize-lexer   (tokens: Token + Span)
   └→ ayize-parser  (AST: Expr / Stmt / Block)
   └→ ayize-sema    (resolução de nomes, retornos, contratos, avisos)
-  └→ ayize-typeck  (inferência gradual + shape-check de tensores)
+  └→ ayize-typeck  (inferência de tipos + shape-check de tensores)
   └→ ayize-interp  (motor de bytecode + scheduler CSP)
          └── ayize-stdlib  (módulos de IA e utilitários em Rust)
          └── ayize-hal     (kernels CPU/GPU)
@@ -102,7 +102,7 @@
   <tr><td><code>ayize-lexer</code></td><td>Tokenização: <code>Token</code> enum + <code>Span</code></td><td><code>lib.rs</code>, <code>token.rs</code>, <code>interp.rs</code> (interpolação <code>${}</code>)</td></tr>
   <tr><td><code>ayize-parser</code></td><td>Parser Pratt + recursive descent → AST</td><td><code>ast.rs</code>, <code>expr.rs</code>, <code>stmt.rs</code></td></tr>
   <tr><td><code>ayize-sema</code></td><td>Análise semântica: resolução de nomes, retornos, contratos, dead code</td><td><code>resolver.rs</code>, <code>returns.rs</code>, <code>contracts.rs</code>, <code>deadcode.rs</code></td></tr>
-  <tr><td><code>ayize-typeck</code></td><td>Type-checker gradual + shape-check de tensores; as chamadas à biblioteca verificam-se contra as assinaturas de <code>ayize-parser/src/stdlib/*.azi</code></td><td><code>check.rs</code>, <code>native.rs</code>, <code>infer.rs</code>, <code>shape.rs</code>, <code>ty.rs</code></td></tr>
+  <tr><td><code>ayize-typeck</code></td><td>Type-checker + shape-check de tensores; <code>signatures.rs</code> deduz as assinaturas que faltam, para o <code>ayize fix</code>; as chamadas à biblioteca verificam-se contra as assinaturas de <code>ayize-parser/src/stdlib/*.azi</code></td><td><code>check.rs</code>, <code>native.rs</code>, <code>infer.rs</code>, <code>shape.rs</code>, <code>ty.rs</code></td></tr>
   <tr><td><code>ayize-interp</code></td><td>Motor de bytecode, operações sobre valores e CSP scheduler</td><td><code>vm/</code>, <code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
   <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code></td></tr>
   <tr><td><code>ayize-hal</code></td><td>Hardware Abstraction Layer: trait <code>Device</code> + CPU/wgpu/CUDA</td><td><code>lib.rs</code>, <code>wgpu_device.rs</code>, <code>cuda_device.rs</code>, <code>detect.rs</code></td></tr>
@@ -432,7 +432,7 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <strong>Estado por tarefa: <code>TaskCtx</code></strong> (<code>ayize-interp/src/task_ctx.rs</code>,
   AEP-0029 F1). O estado do avaliador que pertence a uma tarefa está todo no seu <code>TaskCtx</code>: o
   contexto de concorrência, o contador de preempção, a profundidade de chamadas, os frames do traceback, a
-  cache de <code>s[i]</code> e os registos da tipagem gradual. Cada corrotina tem o seu na própria stack, e a
+  cache de <code>s[i]</code> e os registos dos tipos anotados. Cada corrotina tem o seu na própria stack, e a
   thread só guarda um ponteiro para o da tarefa que corre: <code>task_ctx::enter</code> põe-no,
   <code>green::suspend</code> tira-o antes de suspender e volta a pô-lo depois. Trocar de tarefa custa o
   mesmo por muito estado que haja. O teste <code>thread_locals_sao_decididos</code> obriga a
@@ -850,12 +850,12 @@ fn soma(a: int, b: int) -> int {
 // Ty::Unsupported na MIR — sem `None` espalhados pelo
 // codegen (melhoria sobre o llvm.rs actual).
 
-fn dinamico(x) {   // sem anotação → Ty::Dynamic
-    return x + 1   // MIR: Dynamic, mas COMPILÁVEL (AyValue)
+fn dinamico(x: dyn) -> dyn { // Ty::Dynamic
+    return x + 1             // MIR: Dynamic, mas COMPILÁVEL (AyValue)
 }
 
-fn dobro(x: int) { // sem anotação de retorno, mas o typeck
-    return x * 2   // prova `int` → MIR: -> I64 (AEP-0039 F4)
+fn dobro(x: int) -> int {    // MIR: -> I64
+    return x * 2
 }</code></pre>
   </div>
 </div>

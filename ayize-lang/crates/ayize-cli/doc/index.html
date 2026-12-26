@@ -73,7 +73,7 @@
   <a href="#structs">Structs e métodos</a>
   <a href="#enums">Enums e match</a>
   <a href="#generics">Genéricos</a>
-  <a href="#typing">Tipagem gradual</a>
+  <a href="#typing">Tipos</a>
   <a href="#errors">Erros como valores</a>
   <a href="#conc">Concorrência</a>
   <a href="#modules">Módulos</a>
@@ -270,7 +270,7 @@ classe: 1</code></pre></li>
   <li><strong>IA na stdlib</strong> — tensores, autograd reverse-mode, transformer, otimizadores, tokenizers e treino na GPU, validados por <em>gradient checking</em>.</li>
   <li><strong>Erros como valores</strong> — sem excepções nem <code>null</code> solto; um <code>Result</code> obriga a tratar a falha.</li>
   <li><strong>Determinismo</strong> — sementes explícitas, ordem de inserção preservada nos mapas, aritmética inteira verificada.</li>
-  <li><strong>Tipagem gradual</strong> — anotas tipos quando queres mais garantias; o resto corre como código dinâmico.</li>
+  <li><strong>Tipagem estática com inferência</strong> — escreves os tipos nas assinaturas; dentro das funções, a Ayize deduz-os.</li>
   <li><strong>Portável</strong> — um único binário, sem dependências externas para instalar.</li>
 </ul>
 
@@ -282,7 +282,7 @@ ranking:</p>
   <tr><th> </th><th>Python</th><th>Go</th><th>Rust</th><th>Ayize</th></tr>
   <tr><td>Leitura/curva</td><td>muito suave</td><td>suave</td><td>exigente</td><td>suave</td></tr>
   <tr><td>Modelo de erros</td><td>excepções</td><td>valores (<code>err</code>)</td><td><code>Result</code> + <code>?</code></td><td><code>Result</code> + <code>?</code></td></tr>
-  <tr><td>Tipagem</td><td>dinâmica</td><td>estática</td><td>estática forte</td><td>gradual</td></tr>
+  <tr><td>Tipagem</td><td>dinâmica</td><td>estática</td><td>estática forte</td><td>estática, com inferência</td></tr>
   <tr><td>IA na linguagem</td><td>não (libs)</td><td>não</td><td>não (crates)</td><td><strong>sim</strong> (<code>train</code>/<code>infer</code>)</td></tr>
   <tr><td>Treino na GPU</td><td>libs</td><td>—</td><td>crates</td><td>incluído</td></tr>
   <tr><td>Distribuição</td><td>interpretador+pacotes</td><td>binário único</td><td>binário único</td><td>binário único</td></tr>
@@ -406,7 +406,7 @@ let tok = tokenizer.char("ayize treina llms.")
 let ids = tok.encode("ayize")
 
 // uma fn de topo é uma declaração — não entra no main
-fn resumo(t) { return "vocab ${t.vocab_size()}" }
+fn resumo(t: CharTokenizer) -&gt; string { return "vocab ${t.vocab_size()}" }
 
 print(resumo(tok))    // =&gt; vocab 13
 print(ids)            // =&gt; [2, 11, 4, 12, 3]</code></pre>
@@ -473,7 +473,7 @@ e todo o comentário de <code>x</code> aparece em <code>fmt(x)</code> <strong>co
 <h2 id="vir-de-surpresas-provaveis">Surpresas prováveis</h2>
 <h3 id="vd-divisao">Dividir inteiros dá um inteiro</h3>
 <p>Como em Go e Rust, e ao contrário de Python e JavaScript. O resto tem o sinal do primeiro número:</p>
-<pre data-doc="corre"><code>print(7 / 2, 7 / 2.0)
+<pre data-doc="corre"><code>print(7 / 2, 7.0 / 2.0)
 print(-7 / 2, -7 % 3)</code></pre>
 <pre class="out"><code class="text">3 3.5
 -3 -1</code></pre>
@@ -502,13 +502,19 @@ exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 <h3 id="vd-partilha">Listas, mapas e structs são partilhados</h3>
 <p>Como em Python e JavaScript: atribuir ou passar a uma função não copia.</p>
 <h3 id="vd-return"><code>return</code> lê a linha seguinte</h3>
-<p>O fim da linha não termina uma instrução. Um <code>return</code> sem valor devolve o que vier a seguir, se couber:</p>
-<pre data-doc="corre"><code>fn f() {
+<p>O fim da linha não termina uma instrução. Um <code>return</code> sem valor devolve o que vier a seguir, se couber. Numa função sem <code>-&gt;</code> isso é um erro:</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn f() {
     return
     print("isto ainda corre")
 }
 f()</code></pre>
-<pre class="out"><code class="text">isto ainda corre</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 2
+        return
+        ^^^^^^
+[E0622] error: `f` returns a value, but its signature has no `-&gt;`
+  hint: `ayize fix &lt;file&gt;` writes the types it can infer; `dyn` accepts any value
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Para sair sem valor a meio de uma função, escreve <code>return nil</code>. Pela mesma razão, uma linha que comece por <code>(</code> ou <code>[</code> continua a anterior.</p>
 <h2 id="vir-de-o-que-nao-existe">O que não existe</h2>
 <ul>
@@ -585,7 +591,7 @@ banca.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugues
 <h2 id="a-valores-inteiros-e-decimais">Inteiros e decimais</h2>
 <p><code>3</code> é um inteiro (<code>int</code>) e <code>3.0</code> é um decimal (<code>float</code>). A diferença nota-se na divisão:</p>
 <pre data-doc="corre"><code>print(7 / 2)      // dois inteiros: fica a parte inteira
-print(7 / 2.0)    // com um decimal: resultado decimal
+print(7.0 / 2.0)    // com um decimal: resultado decimal
 print(7 % 2)      // o resto da divisão inteira</code></pre>
 <pre class="out"><code class="text">3
 3.5
@@ -772,7 +778,7 @@ while n &lt; 10 {
 <p class="lead">Dar nome a um pedaço de programa e usá-lo onde for preciso.</p>
 <div class="goal"><p>Nesta lição vais</p><ul><li>escrever funções que recebem e devolvem valores</li><li>anotar tipos</li><li>perceber onde vive cada variável</li></ul></div>
 <h2 id="a-funcoes-uma-receita-com-nome">Uma receita com nome</h2>
-<pre data-doc="corre"><code>fn total(quilos, preco) {
+<pre data-doc="corre"><code>fn total(quilos: int, preco: int) -&gt; int {
     return quilos * preco
 }
 
@@ -782,11 +788,11 @@ print(total(2, 300))</code></pre>
 600</code></pre>
 <p><code>quilos</code> e <code>preco</code> são os <strong>parâmetros</strong>: nomes para os valores que chegam. <code>return</code> devolve o resultado a quem chamou.</p>
 <p>Quando uma função recebe vários valores, podes dizer qual é qual. A ordem deixa de importar:</p>
-<pre data-doc="corre"><code>fn total(quilos, preco) { return quilos * preco }
+<pre data-doc="corre"><code>fn total(quilos: int, preco: int) -&gt; int { return quilos * preco }
 print(total(preco: 500, quilos: 3))</code></pre>
 <pre class="out"><code class="text">1500</code></pre>
 <h2 id="a-funcoes-dizer-que-tipos-esperas">Dizer que tipos esperas</h2>
-<p>As anotações são opcionais. Servem de documentação e deixam a Ayize apanhar enganos antes de correr:</p>
+<p>Cada parâmetro diz o seu tipo, e <code>-&gt; int</code> diz o que a função devolve. Assim a Ayize apanha enganos antes de correr:</p>
 <pre data-doc="corre"><code>fn total(quilos: int, preco: int) -&gt; int {
     return quilos * preco
 }
@@ -804,11 +810,12 @@ print(total(3, "500"))</code></pre>
 [E0510] error: argument 2 of `total` expects int, found string
 
 loja.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
-<p>Repara que <code>a abrir a loja</code> não aparece: o engano foi apanhado antes de o programa começar. Sem as anotações, só se descobriria quando aquela linha corresse.</p>
+<p>Repara que <code>a abrir a loja</code> não aparece: o engano foi apanhado antes de o programa começar.</p>
 </div>
+<p>Uma função que não devolve nada não tem <code>-&gt;</code>. Se faltar um tipo, o erro é <a href="#E0622"><code>E0622</code></a>, e <code>ayize fix loja.az</code> escreve os que conseguir deduzir.</p>
 <h2 id="a-funcoes-o-que-se-passa-dentro-fica-dentro">O que se passa dentro fica dentro</h2>
 <p>Uma variável criada numa função só existe lá. Por isso, duas funções podem usar o mesmo nome sem se atrapalharem:</p>
-<pre data-doc="corre"><code>fn dobro(n) {
+<pre data-doc="corre"><code>fn dobro(n: int) -&gt; int {
     let resultado = n * 2
     return resultado
 }
@@ -825,7 +832,7 @@ print(dobro(21))</code></pre>
 <pre class="out"><code class="text">42</code></pre>
 <p>À direita de <code>=&gt;</code> está o que ela devolve. Vais usá-la muito com listas.</p>
 <div class="box erro"><p class="box-t"><span>Erro comum</span>Esquecer o <code>return</code></p>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn dobro(n) {
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn dobro(n: int) {
     n * 2
 }
 print(dobro(4))</code></pre>
@@ -839,7 +846,7 @@ exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 <p>A conta foi feita e deitada fora. Um corpo entre chavetas só devolve o que está depois de <code>return</code>.</p>
 </div>
 <div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
-<pre data-doc="corre"><code>fn preco_final(preco) {
+<pre data-doc="corre"><code>fn preco_final(preco: int) -&gt; int {
     if preco &gt; 1000 { return preco - 100 }
     return preco
 }
@@ -855,7 +862,7 @@ print(preco_final(1500))</code></pre>
 <details><summary>Pista</summary>
 <p>O <code>if</code> pode ser um valor, e <code>return</code> aceita qualquer valor.</p>
 </details><details><summary>Solução</summary>
-<pre data-doc="corre"><code>fn maior(a, b) {
+<pre data-doc="corre"><code>fn maior(a: int, b: int) -&gt; int {
     return if a &gt; b { a } else { b }
 }
 print(maior(3, 8))</code></pre>
@@ -863,7 +870,7 @@ print(maior(3, 8))</code></pre>
 </details></div>
 <h2 id="a-funcoes-resumo">Em resumo</h2><ul class="recap"><li>uma função recebe parâmetros e devolve com <code>return</code></li><li>as anotações de tipo apanham enganos antes de correr</li><li>as variáveis de uma função não existem fora dela</li><li><code>fn(n) =&gt; n * 2</code> é uma função sem nome</li></ul>
 <p class="done"><button type="button" class="btn" data-licao="a-funcoes">Marcar como feita</button></p>
-<p class="more"><strong>Para saber mais:</strong> <a href="#fn">Funções e closures</a> · <a href="#typing">Tipagem gradual</a></p>
+<p class="more"><strong>Para saber mais:</strong> <a href="#fn">Funções e closures</a> · <a href="#typing">Tipos</a></p>
 </section>
 <section class="page" id="a-listas">
 <p class="eyebrow">Aprender · lição 5</p>
@@ -950,7 +957,7 @@ print(a)</code></pre>
 <pre data-doc="corre"><code>let vendas = [1500, 600, 2300, 400]
 let boas = vendas.filter(fn(v) =&gt; v &gt; 500).len()
 print("acima de 500: ${boas}")
-print("média: ${vendas.sum() * 1.0 / vendas.len()}")</code></pre>
+print("média: ${float(vendas.sum()) / float(vendas.len())}")</code></pre>
 <pre class="out"><code class="text">acima de 500: 3
 média: 1200.0</code></pre>
 </details></div>
@@ -1110,7 +1117,7 @@ print(f.valor())</code></pre>
 <div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
 <pre data-doc="corre"><code>struct Fruta { nome: string, stock: int }
 
-fn esvazia(fruta) { fruta.stock = 0 }
+fn esvazia(fruta: Fruta) { fruta.stock = 0 }
 
 let f = Fruta { nome: "manga", stock: 20 }
 esvazia(f)
@@ -1180,7 +1187,7 @@ print(descreve(Fiado))</code></pre>
 paga depois</code></pre>
 <p><code>match</code> procura o ramo que corresponde. <code>Dinheiro(nota)</code> faz duas coisas: confirma que é a variante <code>Dinheiro</code> e dá o nome <code>nota</code> ao que ela traz.</p>
 <div class="box erro"><p class="box-t"><span>Erro comum</span>Esquecer uma variante</p>
-<pre data-file="pagar.az" data-doc="avisa" data-nota="dá um aviso"><code>enum Pagamento { Dinheiro(int), Cartao(string), Fiado }
+<pre data-file="pagar.az" data-doc="falha" data-nota="com um erro de propósito"><code>enum Pagamento { Dinheiro(int), Cartao(string), Fiado }
 
 fn descreve(p: Pagamento) -&gt; string {
     return match p {
@@ -1193,9 +1200,10 @@ print(descreve(Dinheiro(1000)))</code></pre>
 <pre class="out"><code class="text">  File "pagar.az", line 4
         return match p {
         ^^^^^^^^^^^^^^^^
-[W0025] warning: non-exhaustive match on enum `Pagamento`: not covered: Fiado (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)
-nota de 1000</code></pre>
-<p>O programa correu, mas o aviso <code>W0025</code> diz o que falta. É a melhor razão para usar um enum: quando juntares uma variante nova, a Ayize mostra-te todos os sítios a actualizar. O aviso só aparece quando ela sabe o tipo, por isso anota o parâmetro.</p>
+[E0623] error: non-exhaustive match on enum `Pagamento`: not covered: Fiado (add the missing arms, or `_ =&gt;`)
+
+pagar.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p>O programa não corre enquanto faltar um caso, e o erro diz qual. É a melhor razão para usar um enum: quando juntares uma variante nova, a Ayize mostra-te todos os sítios a actualizar.</p>
 </div>
 <p><code>match</code> também serve para valores simples. <code>_</code> apanha tudo o resto:</p>
 <pre data-doc="corre"><code>let dia = 6
@@ -1255,7 +1263,7 @@ print("doze".to_int())</code></pre>
 <pre class="out"><code class="text">Ok(12)
 Err(cannot parse `doze` as int)</code></pre>
 <p>Já conheces a ferramenta para abrir isto, porque <code>Result</code> se abre como um enum:</p>
-<pre data-doc="corre"><code>fn dobra(texto) {
+<pre data-doc="corre"><code>fn dobra(texto: string) {
     match texto.to_int() {
         Ok(n)  =&gt; print(n * 2)
         Err(e) =&gt; print("não percebi: ${e}")
@@ -1267,7 +1275,7 @@ dobra("doze")</code></pre>
 não percebi: cannot parse `doze` as int</code></pre>
 <h2 id="a-erros-passar-o-problema-a-quem-chamou">Passar o problema a quem chamou</h2>
 <p>Muitas vezes, a função que encontra o erro não sabe o que fazer com ele. O <code>?</code> resolve isso: se for <code>Ok</code>, tira o valor de dentro; se for <code>Err</code>, sai da função e devolve esse erro.</p>
-<pre data-file="compra.az" data-doc="corre"><code>fn total(quilos, preco) {
+<pre data-file="compra.az" data-doc="corre"><code>fn total(quilos: string, preco: string) -&gt; Result&lt;int, string&gt; {
     let q = quilos.to_int()?
     let p = preco.to_int()?
     if q &lt;= 0 { return Err("quantidade inválida: ${q}") }
@@ -1301,7 +1309,7 @@ exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 <p>Numa linguagem com excepções, qualquer linha pode saltar para outro sítio e nada no código o mostra. Aqui, o que pode falhar vê-se: devolve um <code>Result</code>, e o <code>?</code> marca o sítio exacto por onde o erro sai.</p>
 </div>
 <div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
-<pre data-doc="corre"><code>fn le(texto) {
+<pre data-doc="corre"><code>fn le(texto: string) -&gt; Result&lt;int, string&gt; {
     let n = texto.to_int()?
     print("li ${n}")
     return Ok(n)
@@ -1319,7 +1327,7 @@ false</code></pre>
 <details><summary>Pista</summary>
 <p>O <code>?</code> trata do texto inválido. Só tens de escrever a verificação dos limites.</p>
 </details><details><summary>Solução</summary>
-<pre data-doc="corre"><code>fn idade(texto) {
+<pre data-doc="corre"><code>fn idade(texto: string) -&gt; Result&lt;int, string&gt; {
     let n = texto.to_int()?
     if n &lt; 0 || n &gt; 130 { return Err("idade impossível") }
     return Ok(n)
@@ -1344,7 +1352,7 @@ true</code></pre>
 <p>Enquanto uma encomenda viaja, não ficas parado à porta. <code>spawn</code> lança uma <strong>tarefa</strong> e o programa continua:</p>
 <pre data-file="encomenda.az" data-doc="corre"><code>import time
 
-fn encomenda(fruta) {
+fn encomenda(fruta: string) -&gt; string {
     time.sleep(0.05)
     return "chegou ${fruta}"
 }
@@ -1361,7 +1369,7 @@ chegou banana</code></pre>
 <p><code>spawn</code> recebe sempre uma chamada a uma função com nome, definida fora de outras funções.</p>
 <h2 id="a-tarefas-conversar-por-um-canal">Conversar por um canal</h2>
 <p>Quando uma tarefa produz muitos valores, envia-os por um <strong>canal</strong>. <code>c &lt;- v</code> envia e <code>&lt;- c</code> recebe:</p>
-<pre data-file="canal.az" data-doc="corre"><code>fn colhe(c) {
+<pre data-file="canal.az" data-doc="corre"><code>fn colhe(c: chan&lt;string&gt;) {
     for fruta in ["manga", "banana", "ananás"] {
         c &lt;- fruta
     }
@@ -1380,7 +1388,7 @@ recebi ananás
 acabou</code></pre>
 <p>O <code>for</code> recebe até o canal ser fechado. Quem envia é que o fecha, porque só ele sabe quando acabou.</p>
 <div class="box erro"><p class="box-t"><span>Erro comum</span>Esperar por alguém que nunca vem</p>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>let c = chan()
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let c: chan&lt;int&gt; = chan()
 let v = &lt;- c
 print(v)</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
@@ -1407,7 +1415,7 @@ olá da tarefa</code></pre>
 <details><summary>Pista</summary>
 <p>Guarda as tarefas numa lista e depois percorre-a com <code>wait</code>. Lança todas antes de esperar pela primeira.</p>
 </details><details><summary>Solução</summary>
-<pre data-doc="corre"><code>fn quadrado(n) { return n * n }
+<pre data-doc="corre"><code>fn quadrado(n: int) -&gt; int { return n * n }
 
 let tarefas = [spawn quadrado(n) for n in [1, 2, 3, 4]]
 let mut soma = 0
@@ -1438,7 +1446,7 @@ print(soma)</code></pre>
 import io
 
 /// Quilos vezes preço de uma linha do ficheiro.
-fn valor(linha) {
+fn valor(linha: map&lt;string, string&gt;) -&gt; Result&lt;int, string&gt; {
     let kg = linha["kg"].to_int()?
     let preco = linha["preco"].to_int()?
     if kg &lt;= 0 { return Err("quilos inválidos: ${kg}") }
@@ -1446,7 +1454,7 @@ fn valor(linha) {
 }
 
 /// Total vendido de cada fruta. Pára na primeira linha errada.
-fn soma_por_fruta(linhas) {
+fn soma_por_fruta(linhas: list&lt;map&lt;string, string&gt;&gt;) -&gt; Result&lt;map&lt;string, dyn&gt;, string&gt; {
     let totais = {}
     for linha in linhas {
         let v = valor(linha)?
@@ -1473,15 +1481,16 @@ banana: 600</code></pre>
 <p><code>csv.parse_with_header</code> dá um mapa por linha, com as colunas como chaves. É por isso que <code>linha["kg"]</code> funciona.</p>
 <h2 id="a-projecto-os-testes">Os testes</h2>
 <p>Como sabes que funciona? Escreve o que esperas e deixa o computador confirmar. Uma função cujo nome começa por <code>test_</code> é um teste:</p>
-<pre data-file="relatorio_test.az" data-doc="testa"><code>fn valor(linha) {
+<pre data-file="relatorio_test.az" data-doc="testa"><code>fn valor(linha: map&lt;string, dyn&gt;) -&gt; Result&lt;dyn, string&gt; {
     let kg = linha["kg"].to_int()?
     let preco = linha["preco"].to_int()?
     if kg &lt;= 0 { return Err("quilos inválidos: ${kg}") }
     return Ok(kg * preco)
 }
 
-fn test_valor_normal() {
+fn test_valor_normal() -&gt; Result&lt;(), dyn&gt; {
     assert(valor({ "kg": "3", "preco": "500" })? == 1500, "3 kg a 500")
+    return Ok()
 }
 
 fn test_quilos_a_zero() {
@@ -1503,8 +1512,8 @@ fn test_texto_em_vez_de_numero() {
 <details><summary>Pista</summary>
 <p>Percorre o mapa e guarda numa variável <code>mut</code> o nome e o valor da melhor até ao momento.</p>
 </details><details><summary>Solução</summary>
-<pre data-doc="corre"><code>fn melhor(totais) {
-    let mut nome = nil
+<pre data-doc="corre"><code>fn melhor(totais: map&lt;string, int&gt;) -&gt; ?string {
+    let mut nome: ?string = nil
     let mut maximo = 0
     for (fruta, total) in totais {
         if total &gt; maximo {
@@ -1774,7 +1783,7 @@ fn main() {
 <h2 id="r-programas-desistir-ao-fim-de-um-prazo">Desistir ao fim de um prazo</h2>
 <pre data-doc="corre"><code>import time
 
-fn lento(c) {
+fn lento(c: chan&lt;string&gt;) {
     time.sleep(2.0)
     c &lt;- "resposta"
 }
@@ -1792,7 +1801,7 @@ fn main() {
 <h2 id="r-programas-usar-todos-os-nucleos">Usar todos os núcleos</h2>
 <pre data-doc="corre"><code>import parallel
 
-fn pesado(n) {
+fn pesado(n: int) -&gt; int {
     let mut soma = 0
     for i in 0..n { soma += i }
     return soma
@@ -1806,7 +1815,7 @@ fn main() {
 <h2 id="r-programas-tentar-outra-vez">Tentar outra vez</h2>
 <pre data-doc="corre"><code>import retry
 
-fn pedido() { return Ok("feito") }
+fn pedido() -&gt; Result&lt;string, dyn&gt; { return Ok("feito") }
 
 fn main() {
     print(retry.run(3, 100, pedido)?)
@@ -1814,7 +1823,7 @@ fn main() {
 <pre class="out"><code class="text">feito</code></pre>
 <p>Faz até 3 tentativas. A espera começa em 100 ms e aumenta a cada falha. Só o deves usar em acções que se possam repetir sem estragos.</p>
 <h2 id="r-programas-libertar-um-recurso-aconteca-o-que-acontecer">Libertar um recurso, aconteça o que acontecer</h2>
-<pre data-doc="corre"><code>fn trabalha(falha) {
+<pre data-doc="corre"><code>fn trabalha(falha: bool) -&gt; Result&lt;string, string&gt; {
     defer print("arrumado")
     if falha { return Err("correu mal") }
     return Ok("feito")
@@ -1886,7 +1895,7 @@ xs.push(n)                     // muta a lista: `xs` não precisa de `mut`
 print(xs)                      // =&gt; [2]</code></pre>
 <h2 id="extras">Destructuring</h2>
 <p>Desempacota um tuplo ou lista em vários nomes (a aridade tem de bater, senão E0552):</p>
-<pre><code>fn minmax(xs) { return (xs.min(), xs.max()) }
+<pre><code>fn minmax(xs: list&lt;int&gt;) -&gt; (?int, ?int) { return (xs.min(), xs.max()) }   // nil, se a lista estiver vazia
 
 fn main() {
     let (lo, hi) = minmax([3, 1, 4])
@@ -2022,7 +2031,7 @@ print(n)                               // =&gt; 42</code></pre>
 </table>
 <pre><code>import linalg
 
-fn soma(xs) { return xs.sum() }
+fn soma(xs: list&lt;int&gt;) -&gt; int { return xs.sum() }
 
 fn main() {
     print(2 ** 10)                  // =&gt; 1024
@@ -2071,7 +2080,7 @@ while resta &gt; 0 { resta -= 1 }            // enquanto verdadeiro
 loop { break }                            // para sempre; sai com break</code></pre>
 <p><code>match</code> despacha pelo valor; <code>if</code> e <code>match</code> também são
 <strong>expressões</strong> (produzem um valor):</p>
-<pre><code>fn talvez(ok) {
+<pre><code>fn talvez(ok: bool) -&gt; ?int {
     if ok { return 7 }
     return nil
 }
@@ -2096,11 +2105,11 @@ fn main() {
 <section class="page" id="fn">
 <p class="eyebrow">Linguagem</p>
 <h1>Funções e closures</h1>
-<p class="lead">As funções declaram-se com <code>fn</code>. As anotações de tipo são opcionais (tipagem gradual);
-se declaras o tipo de retorno, todos os caminhos têm de retornar (E0317).</p>
+<p class="lead">As funções declaram-se com <code>fn</code>. Cada parâmetro tem um tipo, e
+<code>-&gt;</code> diz o que a função devolve; sem ele, não devolve nada. Com ele, todos os caminhos têm de retornar (E0317).</p>
 <p class="see"><a href="#a-funcoes">Aprender passo a passo: lição 4</a> <a href="#gramatica-programa-e-declaracoes">Regra exacta</a></p>
 
-<pre><code>fn soma(a, b) { return a + b }
+<pre><code>fn soma(a: int, b: int) -&gt; int { return a + b }
 fn dobro(n: int) -&gt; int { return n * 2 }
 
 print(soma(2, 3), dobro(4))       // =&gt; 5 8</code></pre>
@@ -2128,7 +2137,7 @@ let r = [1, 2, 3, 4, 5, 6]
 print(r)    // =&gt; 56
 
 // uma função pode fabricar funções especializadas
-fn vezes(n) { return fn(x) =&gt; x * n }
+fn vezes(n: int) -&gt; fn(dyn) -&gt; dyn { return fn(x) =&gt; x * n }
 let triplo = vezes(3)
 print(triplo(10))                      // =&gt; 30</code></pre>
 <p>Os métodos de lista (<code>map</code>, <code>filter</code>, <code>reduce</code>…) são <em>eager</em>: cada um
@@ -2156,9 +2165,9 @@ let primeiros = iter.count(1)            // 1, 2, 3, … sem fim
     .collect()
 print(primeiros)                         // =&gt; [1, 4, 16, 25]
 
-let dobro_mais_um = func.compose(fn(x) =&gt; x + 1, fn(x) =&gt; x * 2)
+let dobro_mais_um = func.compose(fn(x: int) =&gt; x + 1, fn(x: int) =&gt; x * 2)
 print(dobro_mais_um(5))                  // =&gt; 11
-print([1, 2, 3].map(func.partial(fn(a, b) =&gt; a * b, 10)))   // =&gt; [10, 20, 30]</code></pre>
+print([1, 2, 3].map(func.partial(fn(a: int, b: int) =&gt; a * b, 10)))   // =&gt; [10, 20, 30]</code></pre>
 </section>
 
 <section class="page" id="structs">
@@ -2185,7 +2194,7 @@ JIT/AOT, LSP). Corrige um ficheiro inteiro com <code>ayize fix &lt;ficheiro&gt;<
 
 impl Conta {
     /// Deposita e devolve o novo saldo.
-    fn deposita(self, x) {
+    fn deposita(self, x: int) -&gt; int {
         self.saldo = self.saldo + x
         return self.saldo
     }
@@ -2236,10 +2245,10 @@ protocolo geral <code>__get__</code>/<code>__set__</code>.</p>
 
 impl Temperatura {
     @property
-    fn fahrenheit(self) { return self.celsius * 9.0 / 5.0 + 32.0 }
+    fn fahrenheit(self) -&gt; float { return self.celsius * 9.0 / 5.0 + 32.0 }
 
     @setter
-    fn fahrenheit(self, f) { self.celsius = (f - 32.0) * 5.0 / 9.0 }
+    fn fahrenheit(self, f: float) { self.celsius = (f - 32.0) * 5.0 / 9.0 }
 }
 
 fn main() {
@@ -2265,7 +2274,7 @@ fn main() {
     Empty
 }
 
-fn area(s) {
+fn area(s: Shape) -&gt; float {
     match s {
         Circle(r)  =&gt; { return 3.14159 * r * r }
         Rect(w, h) =&gt; { return w * h }     // liga w e h aos campos
@@ -2358,11 +2367,10 @@ outros padrões, <code>--jit</code> corre o programa no interpretador e <code>bu
 <p>Quando se conhece o tipo do alvo do <code>match</code> (um parâmetro anotado
 <code>s: Shape</code>, uma variável com <a href="#tipos-locais">tipo propagado</a>, um construtor), o
 <code>ayize check</code> verifica os braços. Um braço que nunca casa com esse tipo, como uma variante que o
-enum não tem (<code>Circel(r)</code>), é o erro <a href="#E0515"><code>E0515</code></a>. Um caso por cobrir é o aviso
-<a href="#W0025"><code>W0025</code></a>, com exemplos do que falta: o
-programa corre enquanto eles não chegarem ao <code>match</code>, por isso não é erro nesta edição.
+enum não tem (<code>Circel(r)</code>), é o erro <a href="#E0515"><code>E0515</code></a>. Um caso por cobrir é o erro
+<a href="#E0623"><code>E0623</code></a>, com exemplos do que falta.
 Um braço como <code>Circle(0.0)</code> cobre a variante só em parte, e um braço com guarda não conta. Com o alvo
-<code>dyn</code> (parâmetro sem anotação, como o <code>area(s)</code> acima) fica tudo para o runtime.</p>
+<code>dyn</code> fica tudo para o runtime.</p>
 <table>
   <tr><th>Tipo</th><th>Está coberto quando há</th></tr>
   <tr><td><code>bool</code></td><td><code>true</code> e <code>false</code></td></tr>
@@ -2372,7 +2380,7 @@ Um braço como <code>Circle(0.0)</code> cobre a variante só em parte, e um bra�
   <tr><td>lista</td><td>todos os tamanhos: <code>[]</code> e <code>[_, ..]</code>, por exemplo</td></tr>
   <tr><td><code>int</code>, <code>float</code>, <code>string</code></td><td><code>_</code> ou um nome</td></tr>
 </table>
-<pre data-file="junta.az" data-doc="avisa" data-nota="dá um aviso"><code>fn junta(a: [int], b: [int]) -&gt; string {
+<pre data-file="junta.az" data-doc="falha" data-nota="com um erro de propósito"><code>fn junta(a: [int], b: [int]) -&gt; string {
     return match (a, b) {
         ([], _) =&gt; "a vazia",
         ([_, ..], [_, ..]) =&gt; "nenhuma vazia",
@@ -2383,8 +2391,9 @@ print(junta([1], [2]))</code></pre>
 <pre class="out"><code class="text">  File "junta.az", line 2
         return match (a, b) {
         ^^^^^^^^^^^^^^^^^^^^^
-[W0025] warning: non-exhaustive match on (list&lt;int&gt;, list&lt;int&gt;): not covered: ([_], []), ([_, _, ..], []) (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)
-nenhuma vazia</code></pre>
+[E0623] error: non-exhaustive match on (list&lt;int&gt;, list&lt;int&gt;): not covered: ([_], []), ([_, _, ..], []) (add the missing arms, or `_ =&gt;`)
+
+junta.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Com um enum é igual:</p>
 <pre><code>enum Shape {
     Circle(float),
@@ -2403,9 +2412,9 @@ fn area(s: Shape) -&gt; float {          // alvo conhecido: braços verificados
 fn main() {
     print(area(Rect(2.0, 3.0)))       // =&gt; 6.0
 }</code></pre>
-<p>Sem o braço <code>Empty</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
+<p>Sem o braço <code>Empty</code>, o programa não corre:</p>
 <pre><code class="shell">$ ayize check shape.az
-[W0025] warning: non-exhaustive match on enum `Shape`: not covered: Empty (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)</code></pre>
+[E0623] error: non-exhaustive match on enum `Shape`: not covered: Empty (add the missing arms, or `_ =&gt;`)</code></pre>
 </section>
 
 <section class="page" id="generics">
@@ -2453,8 +2462,8 @@ Antes de correr, o <code>typeck</code> liga cada <code>T</code> de novo em cada 
 que é demonstrável (<code>E0510</code>): <code>par(1, "x")</code>
 (<code>type parameter `T` is int from an earlier argument, found string</code>), um primitivo num
 <code>T</code> com bound (<code>mostra_todos</code> espera structs) e o retorno instanciado
-(<code>let s: string = id(3)</code>). É conservador: só primitivos concretos fixam um <code>T</code>
-(<code>int</code> e <code>float</code> combinam em <code>float</code>); o resto fica gradual.</p>
+(<code>let s: string = id(3)</code>). <code>par(1, 2.5)</code> também é erro: um <code>int</code> não
+passa sozinho a <code>float</code>. Dentro do corpo da função, um valor do tipo <code>T</code> só se verifica a correr.</p>
 <p><strong>Limites de hoje.</strong> Os argumentos de tipo numa anotação (<code>Caixa&lt;int&gt;</code>,
 <code>Result&lt;int, string&gt;</code>) são aceites e o <code>ayize fmt</code> preserva-os, mas verificam-se
 como o nome sozinho: <code>Caixa&lt;int&gt;</code> aceita uma <code>Caixa</code> com qualquer valor. Também não
@@ -2468,17 +2477,19 @@ mesmo módulo (senão <code>E0561</code>); um parâmetro não pode sombrear um t
 
 <section class="page" id="typing">
 <p class="eyebrow">Linguagem</p>
-<h1>Tipagem gradual</h1>
-<p class="lead">Anota onde queres garantias. O que não anotas continua dinâmico.</p>
+<h1>Tipos</h1>
+<p class="lead">Escreves os tipos nas assinaturas e nos campos. Dentro das funções, a Ayize deduz os outros.</p>
 
-<p>As anotações são opcionais. O verificador é <strong>gradual</strong>: um nome cujo tipo não se
-conhece é <code>dyn</code>, e só se reportam conflitos entre tipos <strong>concretos</strong>
-demonstráveis (ex.: <code>1 + "x"</code> → E0510). Uma variável inicializada com um tipo conhecido
-fica com esse tipo (ver <a href="#tipos-locais">propagação local</a>). Anotar parâmetros ativa
-verificações mais fortes (ex.: shape-check de tensores).</p>
+<p>Uma função com nome e um método dizem o tipo de cada parâmetro e, com <code>-&gt;</code>, o do que devolvem.
+Sem <code>-&gt;</code>, não devolvem nada. Um campo de <code>struct</code> também diz o seu. O que faltar é
+<a href="#E0622"><code>E0622</code></a>, e <code>ayize fix</code> escreve o que conseguir deduzir das chamadas e
+do corpo. Uma função anónima, <code>fn(x) =&gt; x + 1</code>, dispensa as anotações quando o sítio onde está diz o que ela recebe.</p>
+<p>Um conflito entre tipos é <a href="#E0510"><code>E0510</code></a>, e o programa não corre. <code>dyn</code>
+aceita qualquer valor: serve para dados cuja forma só se conhece a correr, e aí o erro também só aparece a
+correr.</p>
 <pre><code>import linalg
 
-fn dobro(n) { return n * 2 }          // dinâmico: sem ruído
+fn dobro(n: int) -&gt; int { return n * 2 }
 fn area(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3, 5]) -&gt; tensor&lt;f32&gt;[2, 5] {
     return a @ b                       // forma verificada antes de correr
 }
@@ -2507,26 +2518,71 @@ fn sub_bias(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3]) -&gt; tensor&lt
 fn main() {
     print(sub_bias(linalg.ones([2, 3]), linalg.ones([3])).shape())      // =&gt; [2, 3]
 }</code></pre>
-<h2 id="tipos-locais">Propagação local de tipos</h2>
-<p>Um <code>let x = e</code> (ou <code>let mut</code>) sem anotação fica com o tipo de <code>e</code>
-quando esse tipo é conhecido: um literal, uma chamada a uma função com retorno anotado (genérica
-incluída, com o <code>T</code> já ligado), um construtor de <code>struct</code> ou de <code>enum</code>,
-ou um operador sobre operandos conhecidos. Propagam-se os primitivos
-(<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>) e os
-<code>struct</code>/<code>enum</code> declarados no módulo, e os <a href="#tipos-compostos">tipos
-compostos</a>; o resto (tensores, <code>nil</code>, parâmetros sem anotação) continua <code>dyn</code>. O tipo propagado entra nos
-diagnósticos que já existiam: <code>let a = 1</code> seguido de <code>a + "x"</code> é E0510 em
-<code>ayize check</code>, e <code>add(s, 2)</code> com <code>let s = "x"</code> e
-<code>fn add(a: int, b: int)</code> também.</p>
-<p>Sem falsos positivos: o verificador só usa estes tipos onde o runtime falharia de certeza.
-<code>int</code> e <code>float</code> misturam-se como no runtime (<code>a * 0.5</code> é
-<code>float</code>), <code>==</code> entre tipos diferentes dá <code>false</code> e não é erro, um
-<code>struct</code> serve uma anotação de contrato, e as variáveis de um padrão de
-<code>match</code> são <code>dyn</code>. Uma variável reatribuída
-algures no programa só mantém o tipo se todas as atribuições tiverem esse tipo; uma atribuição
-composta (<code>n += 1</code>) torna-a <code>dyn</code>. Um <code>let mut</code> reatribuído com
-outro tipo conhecido dá o aviso <a href="#W0024"><code>W0024</code></a>, que não bloqueia
-<code>run</code>; para mudar de tipo de propósito, declara <code>let mut x: dyn</code>.</p>
+<h2 id="tipos-locais">Tipos deduzidos</h2>
+<p>Um <code>let x = e</code> (ou <code>let mut</code>) sem anotação fica com o tipo de <code>e</code>: um literal,
+uma chamada, um construtor de <code>struct</code> ou de <code>enum</code>, um operador, um <code>if</code> ou
+<code>match</code> com o mesmo tipo em todos os ramos. Depois, <code>let a = 1</code> seguido de
+<code>a + "x"</code> é <code>E0510</code>.</p>
+<p>Uma variável guarda sempre o mesmo tipo: <code>x = "s"</code> depois de <code>let mut x = 0</code> é erro. Para
+mudar de tipo de propósito, declara <code>let mut x: dyn</code>. Se <code>x</code> começa em
+<code>nil</code> e mais abaixo recebe <code>3</code>, é um <code>?int</code>.</p>
+<p id="tipo-pelo-uso">Uma lista vazia ou um canal ainda não dizem o seu tipo. Diz-o a primeira coisa que se faz com eles:</p>
+<pre data-doc="corre"><code>fn envia(c: chan&lt;string&gt;) { c &lt;- "olá" }
+
+let xs = []                     // list&lt;int&gt;, por causa do push
+xs.push(3)
+let conta = {}                  // map&lt;string, int&gt;
+conta["a"] = 1
+let c = chan(1)                 // chan&lt;string&gt;, porque a função o pede
+spawn envia(c)
+print(xs[0] + conta["a"], &lt;- c)</code></pre>
+<pre class="out"><code class="text">4 olá</code></pre>
+<p>Se nada o disser, é <a href="#E0624"><code>E0624</code></a>: escreve o tipo. É também o que acontece quando
+se misturam tipos. A Ayize não escolhe <code>dyn</code> por ti.</p>
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>let misto = [1, "a"]            // list&lt;dyn&gt;, se for mesmo isso que queres
+let vazia = []
+let soma = fn(a, b) =&gt; a + b    // fn(a: int, b: int) =&gt; a + b
+print(misto, vazia, soma)</code></pre>
+<pre class="out bad"><code class="text">  File "exemplo.az", line 1
+    let misto = [1, "a"]            // list&lt;dyn&gt;, se for mesmo isso que queres
+    ^^^^^^^^^^^^^^^^^^^^
+[E0624] error: `misto` mixes values of different types: use a struct or an enum, or write `let misto: list&lt;dyn&gt;`
+  File "exemplo.az", line 2
+    let vazia = []
+    ^^^^^^^^^^^^^^
+[E0624] error: cannot infer the type of `vazia` (list&lt;_&gt;): nothing says what goes in the `_`; write it (`let vazia: …`)
+  File "exemplo.az", line 3
+    let soma = fn(a, b) =&gt; a + b    // fn(a: int, b: int) =&gt; a + b
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0624] error: cannot infer the type of the parameter `a`: write it (`a: …`)
+  File "exemplo.az", line 3
+    let soma = fn(a, b) =&gt; a + b    // fn(a: int, b: int) =&gt; a + b
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0624] error: cannot infer the type of the parameter `b`: write it (`b: …`)
+
+exemplo.az: 4 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<h3 id="tipo-opcional">Um valor que pode ser nil</h3>
+<p>Um <code>?T</code> não se usa como um <code>T</code> sem ver primeiro se é <code>nil</code>. Depois de
+<code>if x != nil</code>, dentro do bloco <code>x</code> é um <code>T</code>; depois de
+<code>if x == nil { return … }</code>, é-o daí para baixo. Também contam <code>&amp;&amp;</code>, <code>||</code>,
+<code>while</code> e <code>assert(x != nil)</code>. Se a variável voltar a mudar, a pergunta faz-se outra vez.</p>
+<pre data-doc="corre"><code>fn maior(xs: [int]) -&gt; string {
+    let m = xs.max()                    // ?int: nil, se a lista estiver vazia
+    if m == nil { return "nada" }
+    return "o dobro é ${m * 2}"         // aqui, m é um int
+}
+
+print(maior([3, 8, 5]))
+print(maior([]))</code></pre>
+<pre class="out"><code class="text">o dobro é 16
+nada</code></pre>
+<p>Isto vale para variáveis. Um campo ou um elemento, como <code>r.val_loss</code>, guarda-se primeiro num
+<code>let</code>. Há ainda o <code>if let</code>, o <code>match</code> com um braço <code>nil</code> e
+<code>opt.unwrap_or(x, 0)</code>.</p>
+<p id="int-e-float"><strong><code>int</code> e <code>float</code> não se misturam</strong>, nem numa conta nem
+numa comparação, e um <code>float</code> não aceita <code>5</code>: escreve <code>5.0</code>, ou
+<code>float(n)</code> para converter uma variável. <code>ayize fix</code> faz essa troca. O <code>==</code> entre
+tipos diferentes, como <code>a == "1"</code>, dá <code>false</code>.</p>
 <pre><code>struct Ponto { x: int, y: int }
 
 fn dobro(n: int) -&gt; int { return n * 2 }
@@ -2535,15 +2591,15 @@ fn main() {
     let a = 1                  // int
     let p = Ponto { x: 3, y: 4 }
     let d = dobro(a)           // int: retorno anotado
-    let custo = a * 0.5        // float: int ⊗ float alarga
+    let custo = float(a) * 0.5 // float: a conversão é explícita
     print(d, custo, p.x, a == "1")    // =&gt; 2 0.5 3 false
-    let mut estado: dyn = 0    // muda de tipo de propósito: dyn, sem aviso
+    let mut estado: dyn = 0    // muda de tipo de propósito
     estado = "pronto"
     print(estado)                     // =&gt; pronto
 }</code></pre>
-<p>Sem o <code>: dyn</code>, o <code>check</code> avisa (e o programa corre na mesma):</p>
+<p>Sem o <code>: dyn</code>, é um erro:</p>
 <pre><code class="shell">$ ayize check estado.az
-[W0024] warning: `estado` is declared as int, but is reassigned a value of type string; a variable keeps one type (use a new `let`, or declare it `let mut estado: dyn`)</code></pre>
+[E0510] error: `estado` is declared as int, but is reassigned a value of type string; a variable keeps one type (use a new `let`, or declare it `let mut estado: dyn`)</code></pre>
 <h2 id="tipos-compostos">Tipos compostos</h2>
 <table>
   <tr><th>Anotação</th><th>Valor</th></tr>
@@ -2557,16 +2613,19 @@ fn main() {
 <p>O tipo flui por índices, campos, métodos, compreensões e <code>for</code>: depois de
 <code>let xs = [1, 2]</code>, <code>xs[0]</code> é <code>int</code>, e <code>xs.push("a")</code> é
 <code>E0510</code> em <code>ayize check</code>. Ler um campo que o <code>struct</code> não tem é
-<code>E0541</code>. Uma lista com elementos de tipos diferentes tem elementos <code>dyn</code>, e os
-valores de um mapa sem anotação também. Um nome de tipo que não existe é <code>E0617</code>.</p>
+<code>E0541</code>. Os valores de um mapa também têm um só
+tipo: depois de <code>let m = {"a": 1}</code>, <code>m["b"] = "x"</code> é <code>E0510</code>. Um nome de tipo que não existe é <code>E0617</code>.</p>
 <pre><code>fn aplica(f: fn(int) -&gt; int, xs: [int]) -&gt; [int] {
     return [f(x) for x in xs]
 }
 
-fn minmax(xs: [int]) -&gt; (int, int) { return (xs.min(), xs.max()) }
+fn extremos(xs: [int]) -&gt; (int, int) {
+    let ys = xs.sort()
+    return (ys[0], ys[-1])
+}
 
 fn main() {
-    let (lo, hi) = minmax([3, 1, 4])
+    let (lo, hi) = extremos([3, 1, 4])
     print(lo, hi, aplica(fn(x) =&gt; x * hi, [1, 2]))
     let notas: map&lt;string, [int]&gt; = {"ana": [15, 17]}
     print(notas["ana"][0] + 1)
@@ -2632,22 +2691,28 @@ fn main() {
     print("a-b-c".replace(to: "+", from: "-"))        // =&gt; a+b+c
     print(stats.var([1.0, 2.0, 3.0], sample: true))   // =&gt; 1.0
 }</code></pre>
-<p>Ficam <code>dyn</code> os resultados que só se conhecem a correr: o que vem de <code>json.parse</code>,
-o que pode ser <code>nil</code> (<code>?T</code>), e o que tem um tipo ou outro (<code>A | B</code>). Para
+<p>Um resultado que só se conhece a correr, como o de <code>json.parse</code>, é <code>dyn</code>. O que pode ser de
+um tipo ou de outro (<code>A | B</code>) precisa que digas o que esperas:
+<code>let ids: list&lt;int&gt; = m.generate([0, 1], 4, 0.0, 0)</code>. Se vier o outro, é <code>E0566</code>. Para
 ver as assinaturas, passa o rato por cima do nome no editor, abre o parêntesis da chamada, ou corre
 <code>ayize doc</code>.</p>
 <h2 id="tipos-limites">Limites</h2>
-<p>O corpo de um <code>if</code> ou <code>match</code> usado como expressão não é verificado; um
-tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
-passar a estática (AEP-0043).</p>
+<p>O <code>dyn</code> só aparece quando alguém o escreve: tu, ou a assinatura de uma função da biblioteca. Mas o que
+sai de um <code>dyn</code> também o é, e estes casos ainda só se verificam a correr (AEP-0043):</p>
+<ul>
+  <li>um valor de tipo <code>T</code> dentro de uma função genérica, ou de um contrato;</li>
+  <li><code>&lt;- c</code> de um <code>chan&lt;T&gt;</code> é um <code>T</code>, mas dá <code>nil</code> depois de o canal fechar;</li>
+  <li>os elementos de uma <code>Queue</code>, <code>Deque</code> ou <code>Heap</code>;</li>
+  <li>um tipo declarado num módulo importado, que não se consegue nomear (usa <code>dyn</code>).</li>
+</ul>
 <h2 id="typing-anotacoes-verificadas">Anotações verificadas</h2>
 <p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
 conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
 <code>ayize check</code>); quando só se sabe em runtime, a chamada falha no ponto exacto:
 <code>E0554</code> (argumento), <code>E0555</code> (valor devolvido) e <code>E0556</code> (campo de
 <code>struct</code>, no literal <em>e</em> em cada atribuição <code>p.x = …</code>) e
-<code>E0566</code> (<code>let x: T = …</code>, quando o valor vem de código sem anotações). Código sem
-anotações continua dinâmico e não paga nada.</p>
+<code>E0566</code> (<code>let x: T = …</code>, quando o valor é <code>dyn</code>). Um valor
+<code>dyn</code> num sítio que também é <code>dyn</code> não paga verificação nenhuma.</p>
 <p><strong>A verificação vai até aos elementos.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> e
 <code>set&lt;T&gt;</code> verificam todos os elementos, também aninhados (<code>[[int]]</code>,
 <code>?[float]</code>), e a mensagem aponta o primeiro elemento errado. Isso custa O(n) por
@@ -2688,10 +2753,10 @@ fn talvez(n: int) -&gt; ?int { if n &gt; 0 { return n } return nil }
 
 fn main() {
     print(total(Rect { w: 6, h: 7 }))   // =&gt; 42
-    print(media(1, 2))                  // =&gt; 1.5  — int alarga para float
+    print(media(1.0, 2.0))                  // =&gt; 1.5
     print(talvez(0))                    // =&gt; nil  — `?int` aceita nil
 }</code></pre>
-<p class="note">Regras: <code>int</code> alarga para <code>float</code>; <code>?T</code> aceita
+<p class="note">Regras: um <code>float</code> não aceita um <code>int</code>; <code>?T</code> aceita
 <code>nil</code>; um <code>contract</code> aceita qualquer valor que o implemente. Um nome de tipo que não existe é
 <code>E0617</code>.</p>
 </section>
@@ -2704,7 +2769,7 @@ sufixo <code>?</code> desempacota um <code>Ok</code> ou <strong>propaga</strong>
 para o chamador.</p>
 <p class="see"><a href="#a-erros">Aprender passo a passo: lição 9</a> <a href="#semantica-dois-tipos-de-falha">Regra exacta</a></p>
 
-<pre><code>fn parse_porta(s) {
+<pre><code>fn parse_porta(s: string) -&gt; Result&lt;int, string&gt; {
     let n = s.to_int()?                // se Err, propaga já para o chamador
     if n &lt; 0 { return Err("porta negativa") }
     return Ok(n)
@@ -2734,7 +2799,7 @@ silêncio), e sem o valor por omissão dá <code>E0533</code>.</p>
 </table>
 <p>Numa lista, ou num <a href="#iter">iterador</a>, <code>xs.try_map(f)</code> aplica uma função que pode
 falhar: dá <code>Ok</code> com todos os valores, ou o primeiro <code>Err</code>, e pára aí.</p>
-<pre><code>fn porta(s) {
+<pre><code>fn porta(s: string) -&gt; Result&lt;dyn, string&gt; {
     return s.to_int()
         .and_then(fn(n) =&gt; if n &gt; 0 { Ok(n) } else { Err("tem de ser positiva") })
         .map_err(fn(e) =&gt; "porta inválida: ${e}")
@@ -2749,25 +2814,19 @@ fn main() {
 <p>Um opcional (<code>?T</code>) é o próprio valor ou <code>nil</code>, sem marca, por isso não tem métodos
 próprios: usa o módulo <a href="#opt"><code>opt</code></a>.</p>
 <h2 id="payloads-result">Payloads, <code>Result</code> e <code>nil</code> verificados antes de correr</h2>
-<p>O <code>ayize check</code> verifica o que está <em>dentro</em> dos enums e dos
-<code>Result</code> quando os tipos são conhecidos. O que falha sempre em runtime é erro; o que
-o runtime deixa passar (não verifica o interior) é aviso nesta edição, e passa a erro na
-seguinte:</p>
+<p>O <code>ayize check</code> verifica o que está <em>dentro</em> dos enums e dos <code>Result</code>:</p>
 <ul>
-  <li>aridade de um construtor de enum (<code>Circulo(1.0, 2.0)</code> para <code>Circulo(float)</code>):
-  erro <a href="#E0579"><code>E0579</code></a>, o mesmo que o runtime daria;</li>
-  <li>um campo com um tipo conhecido diferente do declarado (<code>Circulo("grande")</code>): aviso
-  <a href="#W0026"><code>W0026</code></a> (num enum genérico, <code>Algum(T)</code>, o campo aceita
-  tudo);</li>
-  <li>numa função <code>-&gt; Result&lt;T, E&gt;</code>: devolver algo que não é um
-  <code>Result</code> (<code>return 8080</code>) é erro E0510 (o runtime dá E0555); um
-  <code>Ok(..)</code>/<code>Err(..)</code> com o tipo errado é o aviso W0026;</li>
-  <li>o <code>?</code> sobre uma chamada <code>-&gt; Result&lt;T, E&gt;</code> dá o <code>T</code> ao
-  resto da expressão. Como o runtime não verifica esse <code>T</code> (a função pode ter devolvido
-  <code>Ok("três")</code>), o que se apanha com ele é aviso W0026, nunca erro;</li>
-  <li><code>nil</code> numa variável de tipo conhecido não-opcional (<code>let mut a = 1</code> e depois
-  <code>a = nil</code>): aviso <a href="#W0027"><code>W0027</code></a>. Só um <code>?T</code> (ou um
-  <code>dyn</code>) guarda <code>nil</code>.</li>
+  <li>o número de campos de um construtor (<code>Circulo(1.0, 2.0)</code> para <code>Circulo(float)</code>):
+  <a href="#E0579"><code>E0579</code></a>;</li>
+  <li>o tipo de cada campo (<code>Circulo("grande")</code>): <code>E0510</code>. Num enum genérico,
+  <code>Algum(T)</code>, o campo aceita tudo;</li>
+  <li>numa função <code>-&gt; Result&lt;T, E&gt;</code>, devolver algo que não é um <code>Result</code>
+  (<code>return 8080</code>), ou um <code>Ok(..)</code>/<code>Err(..)</code> com o tipo errado: <code>E0510</code>;</li>
+  <li>o <code>?</code> sobre uma chamada <code>-&gt; Result&lt;T, E&gt;</code> dá o <code>T</code> ao resto da
+  expressão, e o que se faz com ele é verificado;</li>
+  <li><code>nil</code> numa variável que não é opcional (<code>let mut a = 1</code> e depois
+  <code>a = nil</code>): <code>E0510</code>. Só um <code>?T</code> ou um <code>dyn</code> guarda
+  <code>nil</code>.</li>
 </ul>
 <pre><code>enum Forma {
     Circulo(float),
@@ -2785,7 +2844,7 @@ fn quarto(n: int) -&gt; Result&lt;int, string&gt; {
 }
 
 fn main() {
-    print(Circulo(2), quarto(8))      // =&gt; Circulo(2) Ok(2)  um int serve um float
+    print(Circulo(2.0), quarto(8))      // =&gt; Circulo(2.0) Ok(2)
     let mut talvez: ?int = nil        // nil só num opcional
     talvez = 5
     print(talvez)    // =&gt; 5
@@ -2814,7 +2873,7 @@ correr <a href="#procs">em vários núcleos</a>.</p>
 voo), e o seu id é reutilizado: a memória depende dos canais <em>vivos</em>, não de quantos já se
 criaram. Por isso o id mostrado (<code>&lt;channel N&gt;</code>) pode repetir-se; a reutilização é
 determinista (o menor id livre primeiro).</p>
-<pre><code>fn produtor(c, n) {
+<pre><code>fn produtor(c: chan&lt;int&gt;, n: int) {
     for i in 0..n { c &lt;- i * i }
     close(c)
 }
@@ -2830,11 +2889,11 @@ fn main() {
 <code>t.wait()</code> espera que ela acabe e devolve <code>Ok(valor)</code> ou <code>Err(erro)</code>;
 <code>t.done()</code> diz se já acabou, sem esperar. Se <code>f</code> já devolve um <code>Result</code>,
 <code>wait</code> dá esse mesmo:</p>
-<pre><code>fn busca(n) {
+<pre><code>fn busca(n: int) -&gt; Result&lt;int, string&gt; {
     if n &lt; 0 { return Err("negativo: ${n}") }
     return Ok(n * 10)
 }
-fn soma() {
+fn soma() -&gt; Result&lt;dyn, dyn&gt; {
     let a = spawn busca(1)
     let b = spawn busca(2)
     return Ok(a.wait()? + b.wait()?)
@@ -2856,11 +2915,11 @@ mesmo:</p>
 <pre><code>import task
 import time
 
-fn busca(nome, secs) {
+fn busca(nome: string, secs: float) -&gt; Result&lt;string, string&gt; {
     time.sleep(secs)
     return Ok("dados de ${nome}")
 }
-fn falha() { return Err("sem rede") }
+fn falha() -&gt; Result&lt;string, string&gt; { return Err("sem rede") }
 
 fn main() {
     // espera pelas duas
@@ -2978,7 +3037,7 @@ com <code>sudo sysctl -w vm.max_map_count=262144</code>.</p>
 <h2 id="select">Esperar por vários canais: <code>select</code></h2>
 <pre><code>import time
 
-fn trabalha(c) { c &lt;- 42 }
+fn trabalha(c: chan&lt;int&gt;) { c &lt;- 42 }
 
 fn main() {
     let c = chan(1)
@@ -3013,7 +3072,7 @@ guarda não impede a detecção de um deadlock verdadeiro. Para cancelar uma esp
 <a href="#context"><code>ctx.done()</code></a>.</p>
 <pre><code>import time
 
-fn lento(c) {
+fn lento(c: chan&lt;string&gt;) {
     time.sleep(2.0)
     c &lt;- "resposta"
 }
@@ -3045,7 +3104,7 @@ fn main() {
 <p>Por omissão corre uma tarefa de cada vez, e a ordem é sempre a mesma. Com <code>AYIZE_PROCS=4</code>, até
 quatro tarefas <code>spawn</code> correm ao mesmo tempo, cada uma num núcleo, sem mudar o programa:</p>
 <pre><code class="shell">AYIZE_PROCS=4 ayize run pipeline.az</code></pre>
-<pre><code>fn conta(de, ate) {
+<pre><code>fn conta(de: int, ate: int) -&gt; int {
     let mut n = 0
     for x in de..ate {
         if x % 7 == 3 { n = n + 1 }
@@ -3079,7 +3138,7 @@ para que parar num breakpoint pare o programa todo.</p>
 devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. Este <code>wait</code>
 devolve o valor sem o <code>Ok</code>, e propaga o erro. A comunicação faz-se por
 <code>queue</code> (que aceita os mesmos operadores de um canal):</p>
-<pre><code>fn fib(n) {
+<pre><code>fn fib(n: int) -&gt; int {
     if n &lt; 2 { return n }
     return fib(n - 1) + fib(n - 2)
 }
@@ -3109,7 +3168,7 @@ homónimo no teu programa não o substitui. Nomes começados por <code>_</code> 
 <pre data-file="ayize_modules/lib/src/lib.az" data-nota="módulo"><code>struct P { x: int }
 impl P { fn get(self) -&gt; int { return self.x } }
 fn mk(x: int) -&gt; P { return P { x: x } }
-fn _segredo() { return 42 }            // privado: não é exportado</code></pre>
+fn _segredo() -&gt; int { return 42 }            // privado: não é exportado</code></pre>
 <pre data-file="src/main.az" data-nota="usa o módulo acima"><code>import lib
 struct P { x: int }
 impl P { fn get(_self) -&gt; int { return -1 } }
@@ -3281,7 +3340,8 @@ fn main() {
         epochs: 150,
         lr:     0.02
     }
-    print(r.val_loss &lt; r.first_loss)
+    let val = r.val_loss             // ?float: só existe com `val:`
+    print(val != nil &amp;&amp; val &lt; r.first_loss)
     print(m.generate([4, 5], 2, 0.0, 0))
     print(base.generate([0, 1], 2, 0.0, 0))   // a base continua a saber o que sabia
 }</code></pre>
@@ -3474,14 +3534,14 @@ comportamento (<code>contract</code>/<code>impl</code>) e configuração AI (<co
 <p><code>struct</code> define dados sem métodos inline. Os métodos chegam por <code>impl</code>.</p>
 <pre><code>// Dados puros (sem métodos inline)
 struct Amostra {
-    entrada    // tipo gradual: omitir = dyn
-    etiqueta
+    entrada: string
+    etiqueta: int
 }
 
 // Comportamento puro — interface estrutural
 contract Trainable {
-    fn train(self, dataset) -&gt; string
-    fn predict(self, input) -&gt; int
+    fn train(self, dataset: string) -&gt; string
+    fn predict(self, input: list&lt;int&gt;) -&gt; int
 }
 
 // Struct com implementação separada: permite múltiplos contratos
@@ -3491,8 +3551,8 @@ struct GPTClassifier {
 }
 
 impl Trainable for GPTClassifier {
-    fn train(self, dataset) -&gt; string { return "trained on ${dataset}" }
-    fn predict(self, _input) -&gt; int { return 1 }
+    fn train(self, dataset: string) -&gt; string { return "trained on ${dataset}" }
+    fn predict(self, _input: list&lt;int&gt;) -&gt; int { return 1 }
 }
 
 fn main() {
@@ -3522,8 +3582,8 @@ fn main() {
 <strong>Deprecado (<a href="#W0022"><code>W0022</code></a>):</strong> o <code>graph</code> avalia
 para um struct inerte e <em>descarta os args dos nós</em> — não constrói nada real.
 Compõe pipelines com o operador <code>|&gt;</code>, que executa de facto:
-<pre><code>fn duplica(xs) { return xs.map(fn(x) =&gt; x * 2) }
-fn soma(xs) { return xs.sum() }
+<pre><code>fn duplica(xs: list&lt;int&gt;) -&gt; list&lt;int&gt; { return xs.map(fn(x) =&gt; x * 2) }
+fn soma(xs: list&lt;int&gt;) -&gt; int { return xs.sum() }
 
 print([1, 2, 3] |&gt; duplica |&gt; soma)    // =&gt; 12</code></pre></div>
 
@@ -3545,9 +3605,9 @@ fn main() {
 <h2 id="annotations">@annotations — macros semânticas</h2>
 <pre><code>@model
 struct LanguageModel {
-    vocab_size
-    hidden_size
-    layers
+    vocab_size: int
+    hidden_size: int
+    layers: int
 }
 
 @distributed
@@ -3580,7 +3640,7 @@ será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
   <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a></td></tr>
   <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
-  <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
+  <tr><td><code>ayize fix [--check]</code></td><td>escreve os tipos que consegue deduzir, <code>5.0</code>, <code>float(n)</code> e <code>list&lt;dyn&gt;</code>, e migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, re-resolver, copiar para o projecto, ver o grafo</td></tr>
@@ -3618,7 +3678,7 @@ cmp a b    # sem saída: são iguais</code></pre>
 <p class="see"><a href="#a-projecto">Aprender passo a passo: lição 11</a></p>
 
 <p>Funções chamadas <code>test_*</code> com <code>assert</code> correm via <code>ayize test</code>:</p>
-<pre data-file="mytests.az" data-nota="corre com ayize test"><code>fn dobro(n) { return n * 2 }
+<pre data-file="mytests.az" data-nota="corre com ayize test"><code>fn dobro(n: int) -&gt; int { return n * 2 }
 
 fn test_dobro() {
     assert(dobro(3) == 6, "dobro de 3")
@@ -3665,7 +3725,7 @@ aparece no relatório, como <code>top level</code>. Os testes de uma tarefa que 
 o ficheiro termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
 <pre data-doc="testa" data-nota="corre com ayize test"><code>import test
 
-fn verifica(done) {
+fn verifica(done: chan&lt;int&gt;) {
     test.it("na tarefa", fn() { test.expect(2 + 2).to_equal(4) })
     done &lt;- 1
 }
@@ -3684,7 +3744,7 @@ test.describe("concorrência", fn() {
 <p>Com <code>ayize test --leaks</code>, um teste que passa mas deixa contentores em ciclos de
 referências (inalcançáveis; ver <a href="#runtime"><code>runtime</code></a>) falha com
 <code>E0584</code>. Conta também uma closure que usa a variável onde está
-guardada (<code>let mut f = nil</code> e depois <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
+guardada (<code>let mut f: fn(int) -&gt; int = fn(n) =&gt; n</code> e depois <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
 </section>
 
 <section class="page" id="debug">
@@ -4554,7 +4614,7 @@ essa ordem (uma coluna que não existe é <code>E0533</code> logo ao abrir).</p>
 <pre data-nota="precisa de um build com --features parquet"><code>import data
 import iter
 
-fn parte(i: int) {
+fn parte(i: int) -&gt; Frame {
     let ids = iter.range(i * 5, i * 5 + 5).collect()
     return data.from_cols({"id": ids, "nome": ids.map(fn(x) =&gt; "n${x}")})
 }
@@ -4647,7 +4707,7 @@ e um <code>null</code> presente dá o erro acionável <code>E0546</code> (fazer 
 <pre><code>import data
 
 let df = data.from_cols({"a": [1, 2, 3], "b": [1.5, 2.5, 3.5], "c": ["x", "y", "z"]})
-let vazio = df.filter(df.col("a").gt(100))   // 0 linhas
+let vazio = df.filter(df.col("a").gt(100.0))   // 0 linhas
 print(vazio.schema())                        // =&gt; {a: int, b: float, c: string}  — esquema preservado
 print(vazio.to_tensor().shape())             // =&gt; [0, 2]  — a largura segue o esquema, não o conteúdo
 print(df.to_tensor().shape())                // =&gt; [3, 2]</code></pre>
@@ -5270,7 +5330,7 @@ uma ligação de cada vez e fecha-a depois de cada resposta.</p>
 <pre data-nota="fica à escuta até Ctrl-C"><code>import http
 
 // O estado (o contador) vive numa tarefa dona; os handlers falam com ela por canal.
-fn contador(pedidos) {
+fn contador(pedidos: chan&lt;dyn&gt;) {
     let mut n = 0
     while true {
         let resposta = &lt;- pedidos
@@ -5279,7 +5339,7 @@ fn contador(pedidos) {
     }
 }
 
-fn app(req, pedidos) {
+fn app(req, pedidos: chan&lt;chan&lt;dyn&gt;&gt;) {
     if req["path"] == "/visitas" {
         let r = chan(1)
         pedidos &lt;- r
@@ -5369,16 +5429,17 @@ Num <code>send</code> interrompido, os bytes já escritos ficam escritos.</p>
 import net
 import time
 
-fn vigia(ctx, out) {
+fn vigia(ctx: Context, out: chan&lt;string&gt;) {
     select {
         case _ = &lt;- ctx.done():       { out &lt;- "parou: ${ctx.err()}" }
         case _ = &lt;- time.after(5.0): { out &lt;- "continua" }
     }
 }
 
-fn cala(l) {
+fn cala(l: TcpListener) -&gt; Result&lt;(), string&gt; {
     let (_s, _p) = l.accept()?
     time.sleep(1.0)                    // aceita mas não diz nada
+    return Ok()
 }
 
 fn main() {
@@ -5620,7 +5681,7 @@ acaba (<code>E0575</code>).</p>
 <code>pop()</code>, <code>try_pop()</code>, <code>len()</code>, <code>close()</code> (também aceita os
 operadores CSP de um canal: <code>q &lt;- v</code>, <code>&lt;- q</code>, <code>for v in q</code>).</p>
 <pre><code>import parallel
-fn quad(n) { return n * n }
+fn quad(n: int) -&gt; int { return n * n }
 fn main() { print(parallel.map([1, 2, 3, 4, 5], quad)) }   // [1, 4, 9, 16, 25]</code></pre>
 <p class="note">Cada worker corre sobre uma <strong>cópia</strong> dos valores capturados. Por isso
 mutar uma lista, mapa, conjunto ou struct capturado (<code>vistos.push(x)</code>) dentro de
@@ -5629,7 +5690,7 @@ Devolve o resultado pelo valor de retorno ou envia-o por uma <code>queue</code>.
 <p>Produtor/consumidor com paralelismo real, via <code>queue</code> (mesmos operadores de um canal):</p>
 <pre><code>import queue
 
-fn produz(q, n) {
+fn produz(q: Queue, n: int) {
     for i in 0..n { q &lt;- i * i }    // mesmos operadores de um canal...
     close(q)
 }
@@ -5719,7 +5780,7 @@ fn main() {
     while i &lt; 1000 {
         let n = Node { next: nil, v: i }
         n.next = n                 // ciclo: n → n
-        let mut f = nil
+        let mut f: fn(int) -&gt; int = fn(x) =&gt; x
         f = fn(x) =&gt; if x &lt;= 0 { i } else { f(x - 1) }   // ciclo: escopo → f → escopo
         f(1)
         i = i + 1
@@ -5886,9 +5947,9 @@ fn main() {
     print(lentos)                                     // =&gt; [340, 510]
     print(iter.count().find(fn(n) =&gt; n * n &gt; 200))    // =&gt; 15
 
-    let norm = func.compose(fn(s) =&gt; s.lower(), fn(s) =&gt; s.trim())
+    let norm = func.compose(fn(s: string) =&gt; s.lower(), fn(s: string) =&gt; s.trim())
     print(["  Ana ", "RUI"].map(norm))                // =&gt; [ana, rui]
-    let fmt = fn(valor, unidade) =&gt; "${valor} ${unidade}"
+    let fmt = fn(valor: int, unidade: string) =&gt; "${valor} ${unidade}"
     let kg = func.partial(fmt, unidade: "kg")
     print(kg(3))                                      // =&gt; 3 kg
 
@@ -5976,7 +6037,7 @@ fn main() {
     let re = regex.new("(\\w+)=(\\d+)")?
     print(re.find_all("x=1 y=22"))           // =&gt; [x=1, y=22]
     let caps = re.captures("ano=2026")       // [match, grupo1, grupo2]; nil se não casar
-    print(caps[1])                            // =&gt; ano
+    if caps != nil { print(caps[1]) }         // =&gt; ano
     print(re.replace_all("a=1 b=2", "x"))    // =&gt; x x  (o texto é literal: não há $1)
 }</code></pre>
 </section>
@@ -6019,7 +6080,7 @@ fn main() {
     print(math.sqrt(16.0))              // =&gt; 4.0
     print(math.pi)                      // =&gt; 3.141592653589793
     print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (ou usa o operador **)
-    print(math.clamp(15, 0, 10))        // =&gt; 10.0
+    print(math.clamp(15.0, 0.0, 10.0))        // =&gt; 10.0
     print(math.gcd(12, 18))             // =&gt; 6
 }</code></pre>
 </section>
@@ -6430,7 +6491,7 @@ palavra_reservada = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while
 <p class="lead">O que acontece quando um programa corre: ordem, igualdade, partilha, âmbito e falhas.</p>
 <h2 id="semantica-ordem-de-avaliacao">Ordem de avaliação</h2>
 <p>Os operandos e os argumentos são avaliados da esquerda para a direita, uma vez cada:</p>
-<pre data-doc="corre"><code>fn v(n) { print("avalio ${n}")
+<pre data-doc="corre"><code>fn v(n: int) -&gt; int { print("avalio ${n}")
     return n }
 print(v(1) + v(2) * v(3))</code></pre>
 <pre class="out"><code class="text">avalio 1
@@ -6438,7 +6499,7 @@ avalio 2
 avalio 3
 7</code></pre>
 <p><code>&amp;&amp;</code> e <code>||</code> só avaliam o lado direito quando é preciso:</p>
-<pre data-doc="corre"><code>fn grande(n) {
+<pre data-doc="corre"><code>fn grande(n: int) -&gt; bool {
     print("comparo ${n}")
     return n &gt; 10
 }
@@ -6495,7 +6556,7 @@ print(x)</code></pre>
 1</code></pre>
 <p>As funções vêem-se umas às outras, seja qual for a ordem em que aparecem no ficheiro:</p>
 <pre data-doc="corre"><code>print(dobro(4))
-fn dobro(n) { return n * 2 }</code></pre>
+fn dobro(n: int) -&gt; int { return n * 2 }</code></pre>
 <pre class="out"><code class="text">8</code></pre>
 <h2 id="semantica-closures">Closures</h2>
 <p>Uma função anónima guarda a ligação às variáveis de fora, não uma fotografia do valor:</p>
@@ -6702,7 +6763,7 @@ print(dobro(4), soma(2, 3))</code></pre>
 <p>Combina com <a href="#kw-return"><code>return</code></a>, <a href="#kw-defer"><code>defer</code></a> e <a href="#kw-impl"><code>impl</code></a>.</p>
 <h3 id="kw-return"><code>return</code></h3>
 <p>Termina a função nesse ponto. Sem valor, devolve <code>nil</code>.</p>
-<pre data-doc="corre"><code>fn sinal(n) {
+<pre data-doc="corre"><code>fn sinal(n: int) -&gt; string {
     if n &lt; 0 { return "negativo" }
     return "zero ou positivo"
 }
@@ -6801,7 +6862,7 @@ if nota &gt;= 14 {
 <p>Combina com <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-match"><code>match</code></h3>
 <p>Compara com cada padrão, de cima para baixo, e corre o primeiro que serve. <code>_</code> aceita tudo.</p>
-<pre data-doc="corre"><code>fn dia(n: int) {
+<pre data-doc="corre"><code>fn dia(n: int) -&gt; string {
     return match n {
         1 =&gt; "segunda",
         2 =&gt; "terça",
@@ -6892,7 +6953,7 @@ fecho a porta</code></pre>
 <h2 id="palavras-spawn">Fazer várias coisas ao mesmo tempo</h2>
 <h3 id="kw-spawn"><code>spawn</code></h3>
 <p>A chamada corre a par do resto. <code>.wait()</code> espera pelo resultado, que é um <code>Result</code>. <code>spawn go</code> corre em paralelo, noutra thread.</p>
-<pre data-doc="corre"><code>fn dobro(n) { return n * 2 }
+<pre data-doc="corre"><code>fn dobro(n: int) -&gt; int { return n * 2 }
 fn main() {
     let t = spawn dobro(21)
     print(t.wait())
@@ -6997,7 +7058,7 @@ false</code></pre>
 <p>Combina com <a href="#kw-true"><code>true</code></a> e <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-nil"><code>nil</code></h3>
 <p>Um tipo com <code>?</code> à frente aceita <code>nil</code>. <code>if let</code> só entra se houver valor.</p>
-<pre data-doc="corre"><code>fn procura(nomes, letra) -&gt; ?string {
+<pre data-doc="corre"><code>fn procura(nomes: list&lt;string&gt;, letra: string) -&gt; ?string {
     for n in nomes {
         if n.starts_with(letra) { return n }
     }
@@ -7029,7 +7090,7 @@ true</code></pre>
 <p>Só aparece em tipos: <code>tensor&lt;f32&gt;[2, 3]</code>. A forma entre parênteses rectos é opcional.</p>
 <pre data-doc="corre"><code>import linalg
 
-fn forma(t: tensor&lt;f32&gt;[2, 3]) {
+fn forma(t: tensor&lt;f32&gt;[2, 3]) -&gt; list&lt;int&gt; {
     return t.shape()
 }
 print(forma(linalg.ones([2, 3])))</code></pre>
@@ -7051,7 +7112,7 @@ recebi um</code></pre>
 <p>Junta campos e métodos numa só declaração. Usa <code>struct</code> e <code>impl</code>; <code>ayize fix</code> faz a troca.</p>
 <pre data-doc="avisa" data-nota="dá um aviso"><code>type Ponto {
     x: int
-    fn dobro(self) { return self.x * 2 }
+    fn dobro(self) -&gt; int { return self.x * 2 }
 }
 print(Ponto { x: 4 }.dobro())</code></pre>
 <pre class="out"><code class="text">  File "exemplo.az", line 1
@@ -7101,7 +7162,7 @@ print(m.sqrt(9.0))</code></pre>
 <p>Combina com <a href="#kw-import"><code>import</code></a>.</p>
 <h3 id="kw-case"><code>case</code></h3>
 <p>Só dentro de <code>select</code>: um envio ou uma recepção, dois pontos e o que fazer.</p>
-<pre data-doc="corre"><code>let c = chan(1)
+<pre data-doc="corre"><code>let c: chan&lt;int&gt; = chan(1)
 select {
     case c &lt;- 7: print("enviei")
 }
@@ -7111,7 +7172,7 @@ print(&lt;- c)</code></pre>
 <p>Combina com <a href="#kw-select"><code>select</code></a> e <a href="#kw-chan"><code>chan</code></a>.</p>
 <h3 id="kw-default"><code>default</code></h3>
 <p>Só dentro de <code>select</code>. Com ele, o <code>select</code> nunca espera.</p>
-<pre data-doc="corre"><code>let c = chan(1)
+<pre data-doc="corre"><code>let c: chan&lt;int&gt; = chan(1)
 select {
     case v = &lt;- c: print(v)
     default: print("canal vazio")
@@ -7120,7 +7181,7 @@ select {
 <p>Combina com <a href="#kw-select"><code>select</code></a>.</p>
 <h3 id="kw-go"><code>go</code></h3>
 <p>Só a seguir a <code>spawn</code>. A tarefa trabalha com uma cópia dos dados. Aqui <code>.wait()</code> dá o valor directamente, e uma falha na tarefa pára quem espera por ela.</p>
-<pre data-doc="corre"><code>fn soma(n) {
+<pre data-doc="corre"><code>fn soma(n: int) -&gt; int {
     let mut t = 0
     for i in 0..n { t += i }
     return t
@@ -7159,7 +7220,7 @@ outro</code></pre>
 <pre data-doc="corre"><code>struct Rect { a: int, b: int }
 impl Rect {
     @property
-    fn area(self) { return self.a * self.b }
+    fn area(self) -&gt; int { return self.a * self.b }
 }
 print(Rect { a: 2, b: 5 }.area)</code></pre>
 <pre class="out"><code class="text">10</code></pre>
@@ -7169,9 +7230,9 @@ print(Rect { a: 2, b: 5 }.area)</code></pre>
 <pre data-doc="corre"><code>struct Conta { centimos: int }
 impl Conta {
     @property
-    fn kwanzas(self) { return self.centimos / 100 }
+    fn kwanzas(self) -&gt; int { return self.centimos / 100 }
     @setter
-    fn kwanzas(self, v) { self.centimos = v * 100 }
+    fn kwanzas(self, v: int) { self.centimos = v * 100 }
 }
 let c = Conta { centimos: 0 }
 c.kwanzas = 25
@@ -7230,7 +7291,8 @@ impl Transporte for Mota {
     fn preco(self, km: int) -&gt; int { return if self.capacete { 100 * km } else { 0 } }
 }
 
-for t in [Taxi { lugares: 3 }, Mota { capacete: true }] {
+let frota: list&lt;Transporte&gt; = [Taxi { lugares: 3 }, Mota { capacete: true }]
+for t in frota {
     print(t.preco(6))
 }</code></pre>
 <pre class="out"><code class="text">300
@@ -7238,7 +7300,7 @@ for t in [Taxi { lugares: 3 }, Mota { capacete: true }] {
 <h3 id="comb-nil">Lidar com o que pode faltar</h3>
 <p><a href="#kw-let"><code>let</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-else"><code>else</code></a> <a href="#kw-nil"><code>nil</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p><code>if let</code> junta a pergunta "existe?" e o nome para usar o valor.</p>
-<pre data-doc="corre"><code>fn telefone(nome) -&gt; ?string {
+<pre data-doc="corre"><code>fn telefone(nome: string) -&gt; ?string {
     let lista = { "Ana": "923 000 111" }
     return lista.get(nome)
 }
@@ -7254,8 +7316,8 @@ Rui: sem número</code></pre>
 <h3 id="comb-tarefas">Produzir e consumir em tarefas</h3>
 <p><a href="#kw-spawn"><code>spawn</code></a> <a href="#kw-chan"><code>chan</code></a> <a href="#kw-loop"><code>loop</code></a> <a href="#kw-select"><code>select</code></a> <a href="#kw-defer"><code>defer</code></a> <a href="#kw-case"><code>case</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>Uma tarefa envia pedidos. O programa recebe-os até ouvir o sinal de fim. O <code>defer</code> garante que o sinal é enviado.</p>
-<pre data-doc="corre"><code>fn avisa(fim) { fim &lt;- true }
-fn cozinha(pedidos, fim) {
+<pre data-doc="corre"><code>fn avisa(fim: chan&lt;bool&gt;) { fim &lt;- true }
+fn cozinha(pedidos: chan&lt;string&gt;, fim: chan&lt;bool&gt;) {
     defer avisa(fim)
     for prato in ["funge", "mufete"] {
         pedidos &lt;- prato
@@ -7325,7 +7387,7 @@ selecção dos mais comuns:</p>
   <tr id="E0432"><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
   <tr id="E0433"><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
   <tr id="E0434"><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
-  <tr id="E0510"><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>, ou <code>a + "x"</code> depois de <code>let a = 1</code>)</td></tr>
+  <tr id="E0510"><td><code>E0510</code></td><td>os tipos não combinam: <code>1 + "x"</code>, <code>int</code> com <code>float</code>, uma variável, um campo ou um <code>return</code> com um valor de outro tipo, <code>nil</code> fora de um <code>?T</code></td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr id="E0515"><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, número de campos errado, ou um padrão de outro tipo (só quando o tipo do alvo é conhecido)</td></tr>
   <tr id="E0521"><td><code>E0521</code></td><td>um número que não cabe no seu tipo: overflow numa conta, <code>let x: u8 = 300</code>, uma conversão, ou um deslocamento de bits maior do que o tipo</td></tr>
@@ -7358,13 +7420,12 @@ selecção dos mais comuns:</p>
   <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão: usa <code>match</code></td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>nomes de um padrão: repetidos, ou diferentes (nome ou tipo) entre as alternativas de <code>|</code></td></tr>
+  <tr id="E0622"><td><code>E0622</code></td><td>assinatura incompleta: um parâmetro ou um campo de <code>struct</code> sem tipo, ou uma função que devolve um valor sem <code>-&gt;</code> (<code>ayize fix</code> escreve os que consegue deduzir)</td></tr>
+  <tr id="E0623"><td><code>E0623</code></td><td><code>match</code> sobre um tipo conhecido sem cobrir todos os casos, nem <code>_</code> (dá exemplos do que falta)</td></tr>
+  <tr id="E0624"><td><code>E0624</code></td><td>não se consegue deduzir o tipo de uma variável ou de um parâmetro de uma função anónima: nada o diz (<code>let xs = []</code> sem mais uso), ou há mais de um (<code>[1, "a"]</code>). Escreve-o; <code>ayize fix</code> escreve <code>list&lt;dyn&gt;</code> onde se misturam tipos</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
-  <tr id="W0024"><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
-  <tr id="W0025"><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um tipo conhecido sem cobrir todos os casos, nem <code>_</code> (dá exemplos do que falta)</td></tr>
-  <tr id="W0026"><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
-  <tr id="W0027"><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
   <tr id="W0028"><td><code>W0028</code></td><td>aviso: <code>s.bytes()</code> (com <code>s</code> comprovadamente string), <code>bytes(s)</code> ou <code>io.read_bytes(p)</code> devolvem uma lista de inteiros; usa <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
   <tr id="W0029"><td><code>W0029</code></td><td>aviso: instruções fora de <code>fn main()</code>, que nunca correm (ver <a href="#script-mode-com-main">Modo script</a>)</td></tr>
   <tr id="W0030"><td><code>W0030</code></td><td>aviso: <code>finetune m { … }</code> é a grafia antiga de <a href="#kw-train"><code>train m { … }</code></a> (<code>ayize fix</code> troca a palavra)</td></tr>
@@ -7409,7 +7470,7 @@ exemplo.az: 2 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 <p>Quase sempre é um engano a escrever, e a sugestão acerta. Também acontece quando usas um módulo sem <code>import</code>, ou uma variável fora do bloco onde foi criada.</p>
 <p>O segundo erro é uma consequência: como <code>prego</code> não é <code>preco</code>, <code>preco</code> ficou por usar. Corrige o primeiro e volta a correr.</p>
 <h2 id="x-E0431">E0431: a variável não é usada</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn area(l) {
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn area(l: int) -&gt; int {
     let a = l * l
     return l
 }
@@ -7478,19 +7539,20 @@ print(precos["Manga"])</code></pre>
     ^^^^^^^^^^^^^^^^^^^^^^
 [E0553] key `Manga` not found in map</code></pre>
 <p>As maiúsculas contam. Usa <code>get</code> quando a chave pode não estar lá.</p>
-<h2 id="x-E0540">E0540: usar o que não existe</h2>
+<h2 id="x-nil">E0510: usar o que pode ser nil</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>struct Fruta { nome: string }
 let frutas = [Fruta { nome: "manga" }]
 let achada = frutas.find(fn(f) =&gt; f.nome == "pêra")
 print(achada.nome)</code></pre>
-<pre class="out bad"><code class="text">Traceback (most recent call last):
-  File "exemplo.az", line 4, in main
+<pre class="out bad"><code class="text">  File "exemplo.az", line 4
     print(achada.nome)
     ^^^^^^^^^^^^^^^^^^
-[E0540] cannot access field `nome` on nil</code></pre>
-<p><code>find</code> devolveu <code>nil</code> porque não encontrou nada. Trata os dois casos com <code>if let f = frutas.find(...) { ... } else { ... }</code>.</p>
+[E0510] error: `achada` may be nil: its type is ?Fruta, not Fruta; check it first (`if achada != nil { … }`)
+
+exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
+<p><code>find</code> devolve <code>nil</code> quando não encontra nada, e a Ayize avisa antes de o programa correr. Trata os dois casos com <code>if let f = frutas.find(...) { ... } else { ... }</code>.</p>
 <h2 id="x-E0581">E0581: número errado de argumentos</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos, preco) { return quilos * preco }
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos: int, preco: int) -&gt; int { return quilos * preco }
 print(total(3))</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "exemplo.az", line 2, in main
@@ -7507,7 +7569,7 @@ print(total(3))</code></pre>
 exemplo.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
 <p>Ignorar a função daria uma lista ordenada por outra regra, sem aviso. A mensagem indica o método certo.</p>
 <p>Um argumento com nome, ou uma chave de <code>train</code>, dado duas vezes também é <code>E0581</code>. O programa nem começa a correr:</p>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos, preco) { return quilos * preco }
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn total(quilos: int, preco: int) -&gt; int { return quilos * preco }
 print(total(quilos: 3, preco: 2, quilos: 5))</code></pre>
 <pre class="out bad"><code class="text">  File "exemplo.az", line 2
     print(total(quilos: 3, preco: 2, quilos: 5))
@@ -7522,7 +7584,7 @@ print(texto)</code></pre>
 [E0524] the program exited with an error: read_to_string failed: No such file or directory (os error 2)</code></pre>
 <p>O <code>?</code> passou o erro para cima, e em cima já não havia ninguém. Num programa pequeno pode ser o que queres. Para dar uma mensagem melhor, trata-o com <code>match</code>.</p>
 <h2 id="x-E0576">E0576: todos à espera</h2>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn conta(c) {
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn conta(c: chan&lt;int&gt;) {
     for i in 0..2 { c &lt;- i }
 }
 let c = chan(1)
@@ -7575,7 +7637,7 @@ SyntaxError: missing `}` to close the block — check that every `{` has a match
 <tr><td>string</td><td>um texto</td></tr>
 <tr><td>struct</td><td>um tipo com campos com nome (<a href="#a-structs">lição 7</a>)</td></tr>
 <tr><td>tensor</td><td>uma grelha de números com uma ou mais dimensões</td></tr>
-<tr><td>tipagem gradual</td><td>poder anotar tipos só onde ajudam (<a href="#typing">tipagem</a>)</td></tr>
+<tr><td>tipagem estática</td><td>os tipos conferem-se antes de o programa correr (<a href="#typing">tipos</a>)</td></tr>
 <tr><td>token</td><td>um pedaço de texto a que o modelo atribui um número</td></tr>
 <tr><td>tuplo</td><td>poucos valores juntos, com ordem fixa: <code>(1, "a")</code></td></tr>
 </table>

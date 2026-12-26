@@ -1,7 +1,7 @@
 // spawn go — paralelismo REAL (OS-threads M:N): devolve uma Task com
 // .wait()/.done(). Determinístico porque os resultados são recolhidos por
 // .wait() em ordem de fonte (a ordem de execução das threads não importa).
-fn quadrado(n) {
+fn quadrado(n: int) -> int {
     return n * n
 }
 

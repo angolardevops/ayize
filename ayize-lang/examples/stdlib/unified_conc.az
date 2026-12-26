@@ -12,7 +12,7 @@
 import queue
 
 // ── 1. chan: produtor cooperativo → consumidor (determinista) ─────────────────
-fn produz_chan(c, n) {
+fn produz_chan(c: chan<int>, n: int) {
     for i in 0..n {
         c <- i * i
     }
@@ -22,7 +22,7 @@ fn produz_chan(c, n) {
 // ── 2. queue: o MESMO código de stream, mas o produtor corre em paralelo (M:N) ─
 //     Repare-se: o corpo é IDÊNTICO ao `produz_chan` — os operadores `c <- v` e
 //     `close(c)` servem tanto um canal como uma fila.
-fn produz_queue(q, n) {
+fn produz_queue(q: Queue, n: int) {
     for i in 0..n {
         q <- i * i
     }

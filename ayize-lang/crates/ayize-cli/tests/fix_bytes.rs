@@ -30,7 +30,7 @@ import encoding
 type Par {
     a: int
 }
-fn dobro(s: string) {
+fn dobro(s: string) -> list<int> {
     let l = s.bytes()
     l.push(300)
     return l.map(fn(b) => b * 2)

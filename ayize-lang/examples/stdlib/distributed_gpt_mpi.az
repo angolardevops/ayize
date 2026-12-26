@@ -9,7 +9,7 @@
 import gpt
 import dist
 
-fn run() {
+fn run() -> Result<int, dyn> {
     let t = dist.mpi()                  // rank/size de MPI_COMM_WORLD
     let rank = t.rank()
     let world = t.world_size()

@@ -9,11 +9,11 @@ fn dobro(x: int) -> int { return x * 2 }
 fn aplica(f: fn(int) -> int, x: int) -> int { return f(x) }
 fn faz(f: fn(int)) { f(7) }
 fn id<T>(x: T) -> T { return x }
-// Sem anotação: o `check` não sabe o tipo do que passa por aqui, e é o runtime que confere.
-fn dyn_(x) { return x }
+// Com `dyn`, o `check` não sabe o tipo do que passa por aqui, e é o runtime que confere.
+fn dyn_(x: dyn) -> dyn { return x }
 
 // O erro, sem a posição.
-fn falha(f) {
+fn falha(f: fn() -> dyn) {
     match task.guard(f) {
         Ok(v) => print("não falhou:", v)
         Err(e) => print(e)
@@ -29,12 +29,12 @@ fn main() {
     faz(fn(x) => x + 1)
     faz(fn(x) => print("faz", x))
 
-    // um `float` aceita um `int`, e o valor não muda
+    // um `float` pede um `float`
     let meio = fn(x: float) -> float => x
-    print(meio(3), meio(2.5))
+    print(meio(3.0), meio(2.5))
     let soma = fn(a: int) => fn(b: int) => a + b
     print(soma(1)(2))
-    print([1, 2].map(Ok), [1.5].map(fn(x: float) => x * 2))
+    print([1, 2].map(Ok), [1.5].map(fn(x: float) => x * 2.0))
     let cor = fn(c: Cor) -> Cor => c
     print(cor(Verde))
 
@@ -44,15 +44,15 @@ fn main() {
     let ponto = fn(p: Ponto) => p.x
     falha(fn() => ponto(dyn_(3)))
     falha(fn() => cor(dyn_("Verde")))
-    let texto = fn(x) -> string => x
+    let texto = fn(x: dyn) -> string => x
     falha(fn() => texto(3))
-    let guarda = fn(x) {
+    let guarda = fn(x: dyn) {
         let p: Ponto = x
         return p.y
     }
     falha(fn() => guarda(1))
     // onde se pede `fn(int) -> int`, o número de parâmetros conta
-    falha(fn() => aplica(dyn_(fn(a, b) => a + b), 1))
+    falha(fn() => aplica(dyn_(fn(a: int, b: int) => a + b), 1))
     // nos métodos de lista e nos workers também
     falha(fn() => dyn_(["a"]).map(fn(x: int) => x))
     falha(fn() => dinamico(parallel.map)([1, 2], fn(x: string) => x))
