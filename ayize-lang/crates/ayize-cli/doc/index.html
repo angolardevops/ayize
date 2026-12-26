@@ -4345,22 +4345,63 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;folder&gt;</code></td><td>cria um projecto novo; <code>ayize new .</code> usa a pasta actual</td></tr>
   <tr><td><code>ayize clean</code></td><td>apaga <code>build/</code> e <code>ayize_modules/</code>, que o <code>ayize</code> volta a criar</td></tr>
-  <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
-  <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
+  <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos, <code>import</code>) <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro</td></tr>
+  <tr><td><code>ayize fmt [--check]</code></td><td>formata, sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>), <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro; <code>--check</code> não escreve</td></tr>
   <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
-  <tr><td><code>ayize lint</code></td><td>avisos de variáveis e imports não usados, código morto e shadowing</td></tr>
+  <tr><td><code>ayize lint</code></td><td>o mesmo que o <code>check</code>, com um diagnóstico por linha: <code>ficheiro:linha: [código] …</code></td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, retirar, subir versões, copiar para o projecto, ver o grafo</td></tr>
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
+  <tr><td><code>ayize build --target linux-arm64</code></td><td>o mesmo executável, para outra plataforma, em <code>build/linux-arm64/</code>; <code>--all-targets</code> gera um por alvo instalado (<a href="#build-target">ver abaixo</a>)</td></tr>
+  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes desses alvos</td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
   <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completar para <code>bash</code>, <code>zsh</code> ou <code>fish</code></td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
+<h2 id="cli-project">O projecto inteiro</h2>
+<p>Sem argumentos, <code>ayize check</code>, <code>ayize lint</code> e <code>ayize fmt</code> vêem todos os
+<code>.az</code> de <code>src/</code> e <code>tests/</code>, também os que nenhum programa importa. Podes chamá-los
+de qualquer pasta do projecto. Um ficheiro com erros não pára os outros, e a saída é 1 se algum tiver erros; os
+avisos não contam.</p>
+<pre><code class="shell">$ ayize check
+  File "src/cart.az", line 1
+    import stok
+    ^^^^^^^^^^^
+[E0426] error: module `stok`: not found (looked for `stok.az` next to the file and `ayize_modules/stok/src/stok.az`; did you run `ayize add stok`?)
+
+src/cart.az: 1 error(s) — static analysis failed.
+
+3 files: 1 error(s), 0 warning(s)</code></pre>
+<p>Cada <code>import</code> é procurado como no <code>run</code>: um módulo que não existe é
+<a href="#E0426"><code>E0426</code></a>. Por isso, o <code>check</code> e o <code>lint</code> resolvem primeiro as
+<a href="#pkgs">dependências</a> do projecto. Um nome que o módulo não tem (<code>math.nada()</code>) só dá erro a
+correr.</p>
+<p><strong>O <code>ayize fmt</code> reescreve os ficheiros.</strong> Um com erros de sintaxe fica como estava.
+<code>ayize fmt --check</code> não escreve: diz quais não estão formatados e sai com 1.</p>
+<h2 id="build-target">Construir para outra plataforma</h2>
+<p>O <code>ayize build</code> junta o programa a um <em>runtime</em>: o próprio <code>ayize</code>. Com o runtime de
+outro alvo, o executável corre lá, sem instalar mais nada:</p>
+<pre><code class="shell">ayize toolchain add linux-arm64          # descarrega e verifica
+ayize build --target linux-arm64         # → build/linux-arm64/&lt;nome&gt;
+ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
+<p><strong>Ainda não há runtimes publicados:</strong> até à primeira release que os traga, o
+<code>toolchain add</code> dá erro.</p>
+<p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> e
+<code>windows-x64</code>. O README mostra quais a CI gera e corre com sucesso.</p>
+<ul>
+  <li>O runtime é <strong>assinado</strong>, e verifica-se ao instalar e em cada <code>build</code>. Tem de ser da
+  mesma versão do <code>ayize</code>.</li>
+  <li>Em Linux o executável é estático: corre em qualquer distribuição e até numa imagem vazia, só de leitura.</li>
+  <li>Um projecto com <code>[ffi]</code> é recusado para Linux e Windows: esses executáveis não carregam
+  bibliotecas nativas.</li>
+  <li>Em macOS, o executável corre, mas para o distribuir pela Internet tens de o assinar com o teu Developer ID.</li>
+</ul>
+
 <h2 id="build-native">Binário nativo</h2>
 <p>O <code>ayize build --native</code> precisa de um <code>ayize</code> com o backend LLVM e das
 staticlibs do runtime, que a instalação nativa (<code>tools/release/install-native.sh</code>) põe em
@@ -4869,11 +4910,50 @@ fn main() {
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — posição rotativa (preserva a norma)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU com <code>nn.mul</code>)</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>otimizadores</td></tr>
+  <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, a linha <code>i</code> é <code>table[ids[i]]</code>; ids repetidos somam o gradiente</td></tr>
+  <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normaliza cada linha; <code>gamma</code>/<code>beta</code> com forma <code>[d]</code> ou <code>[1, d]</code></td></tr>
+  <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>, <code>scale</code> omisso é <code>1/√d</code>; com <code>causal</code>, a posição <code>i</code> só vê <code>j ≤ i</code></td></tr>
+  <tr><td><code>nn.attention_masked</code></td><td><code>(q, k, v, key_mask: list[bool], causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td>as chaves com <code>false</code> não recebem atenção (padding); uma linha sem chave visível é <code>E0562</code></td></tr>
+  <tr><td><code>nn.dropout</code></td><td><code>(x: Var, p: float, rng: Rng, training: bool = true) -&gt; Var</code></td><td>a máscara sai do <code>random.Rng</code> que passas: o mesmo <code>seed</code> dá a mesma máscara</td></tr>
+  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatena; por agora só <code>axis: 1</code> (colunas)</td></tr>
+  <tr><td><code>nn.slice</code></td><td><code>(x: Var, start: int, end: int, axis: int = 1) -&gt; Var</code></td><td>colunas (ou, com <code>axis: 0</code>, linhas) <code>start..end</code>; o gradiente volta só à fatia</td></tr>
+  <tr><td><code>nn.scale</code></td><td><code>(x: Var, s: float) -&gt; Var</code></td><td><code>x · s</code></td></tr>
 </table>
+<p>Um argumento com a forma errada, um id fora da tabela ou um <code>p</code> fora de <code>[0, 1)</code>
+é <code>E0562</code>, com as formas na mensagem.</p>
 <p>As três peças <code>rms_norm</code>+<code>rope</code>+<code>silu</code> são a base das arquiteturas
 modernas (Llama/Mistral); o módulo <a href="#llama"><code>llama</code></a> já as combina (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
-<code>zero_grad()</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<code>zero_grad()</code>, <code>set_value(t: Tensor)</code> (mesma forma, senão <code>E0562</code>; apaga o
+gradiente), <code>numel() -&gt; int</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>,
+<code>zero_grad()</code>.</p>
+<p>Um bloco de transformer escreve-se com estas peças:</p>
+<pre><code>import nn
+import linalg
+import random
+
+fn main() {
+    let emb = nn.param(linalg.randn(6, 8, 1))           // vocabulário 6, dimensão 8
+    let g = nn.param(linalg.ones([1, 8]))
+    let b = nn.param(linalg.zeros([1, 8]))
+    let wq = nn.param(linalg.randn(8, 8, 2))
+    let wk = nn.param(linalg.randn(8, 8, 3))
+    let wv = nn.param(linalg.randn(8, 8, 4))
+    let saida = nn.param(linalg.randn(8, 6, 5))
+    let rng = random.Rng(42)
+    let opt = nn.adam([emb, g, b, wq, wk, wv, saida], 0.01)
+    for _passo in 0..100 {
+        opt.zero_grad()
+        let x = nn.embedding(emb, [0, 1, 2, 3, 4])
+        let h = nn.layernorm(x, g, b)
+        let a = nn.attention(nn.matmul(h, wq), nn.matmul(h, wk), nn.matmul(h, wv))
+        let y = nn.add(x, nn.dropout(a, 0.1, rng))
+        let loss = nn.cross_entropy(nn.matmul(y, saida), [1, 2, 3, 4, 5])
+        nn.backward(loss)
+        opt.step()
+    }
+    print("parâmetros: ${emb.numel() + wq.numel() * 3 + saida.numel() + 16}")   // =&gt; parâmetros: 304
+}</code></pre>
 <pre><code>import nn
 import linalg
 
@@ -5428,6 +5508,37 @@ com nº de campos diferente do cabeçalho é um erro <code>E0563</code> explíci
 linha (<code>row 3 has 1 fields, header has 2</code>). O opt-out documentado é
 <code>read_csv(path, "lenient")</code> (ou <code>mode: "lenient"</code>): campos a menos são
 preenchidos com <code>null</code> <em>e</em> campos a mais são truncados.</p>
+<h3 id="data-ver">Ver os dados</h3>
+<p><code>print(df)</code> mostra a tabela, e no REPL basta escrever <code>df</code>. Por baixo de cada nome está
+o tipo; no fim, as dimensões e quantos nulos há em cada coluna.</p>
+<pre data-doc="corre"><code>import data
+
+fn main() {
+    let df = data.from_csv("dia,loja,qtd,preco\n2026-01-02,A,3,1.5\n2026-01-03,Benfica,,20.25\n2026-01-04,A,5,\n")
+    print(df)
+    print(df.col("qtd"))
+    print({"vendas": df})
+}</code></pre>
+<pre class="out"><code class="text">dia         loja      qtd  preco
+string      string    int  float
+2026-01-02  A           3   1.50
+2026-01-03  Benfica  null  20.25
+2026-01-04  A           5   null
+[3 rows × 4 columns]  nulls: qtd 1, preco 1
+ int
+   3
+null
+   5
+[3 values]  nulls: 1
+{vendas: Frame[3 × 4]}</code></pre>
+<ul>
+  <li>Com mais de 20 linhas aparecem as 5 primeiras e as 5 últimas. Colunas que não cabem em 100 caracteres
+  são nomeadas no fim, em <code>not shown</code>.</li>
+  <li>Os decimais são arredondados a 6 casas <strong>só no ecrã</strong>, e os textos com mais de 32 caracteres
+  são cortados com <code>…</code>. <code>to_list()</code> e <code>to_rows()</code> dão os valores inteiros.</li>
+  <li>A saída não depende da largura do terminal: o mesmo programa escreve sempre o mesmo. Para guardar dados
+  usa <code>to_csv()</code>; o formato da tabela é para ler, e pode mudar.</li>
+</ul>
 <h3 id="data-metodos-de-frame">Métodos de <code>Frame</code></h3>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
@@ -5573,7 +5684,9 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
+  <tr><td><code>json.parse(text, T, strict: bool = false) -&gt; Result&lt;T&gt;</code></td><td>lê um <code>struct</code> ou <code>enum</code> declarado, campo a campo (ver abaixo)</td></tr>
+  <tr><td><code>json.parse_list(text, T, strict: bool = false) -&gt; Result&lt;list[T]&gt;</code></td><td>um array JSON de <code>T</code></td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto, structs e enums incluídos; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -5590,6 +5703,49 @@ fn main() {
     let clean = json.repair("```json\n{\"ok\": true,}\n```")?
     print(json.parse(clean)?["ok"])     // =&gt; true
 }</code></pre>
+<h2>Structs e enums</h2>
+<p><code>json.to_string</code> escreve um <code>struct</code> como um objecto com os campos pela ordem
+da declaração, e uma variante de <code>enum</code> como <code>"Nome"</code> (sem dados),
+<code>{"Nome": v}</code> (um valor) ou <code>{"Nome": [a, b]}</code> (vários).
+<code>json.parse(text, T)</code> faz o caminho inverso: <code>T</code> é o nome do tipo, como no
+<code>reflect(T)</code>, e cada campo é lido com a sua anotação.</p>
+<table>
+  <tr><th>Campo</th><th>Aceita</th><th>Recusa</th></tr>
+  <tr><td><code>int</code></td><td>um inteiro JSON que caiba em 64 bits</td><td><code>1.5</code>, <code>2.0</code>, <code>"1"</code>, <code>1e30</code></td></tr>
+  <tr><td><code>float</code></td><td>qualquer número</td><td><code>"1.0"</code></td></tr>
+  <tr><td><code>bool</code>, <code>string</code>, <code>char</code></td><td>o mesmo tipo JSON (um <code>char</code> é uma string de um carácter)</td><td>os outros</td></tr>
+  <tr><td><code>?T</code></td><td><code>null</code>, ou o campo ausente, que dá <code>nil</code></td><td>—</td></tr>
+  <tr><td><code>list&lt;T&gt;</code>, <code>map&lt;string, T&gt;</code>, <code>tuple&lt;A, B&gt;</code></td><td>array, objecto, array com o comprimento certo</td><td>—</td></tr>
+  <tr><td>outro <code>struct</code> ou <code>enum</code></td><td>recursivamente</td><td>—</td></tr>
+  <tr><td>sem anotação</td><td>qualquer valor (dinâmico)</td><td>—</td></tr>
+</table>
+<p>Nada se converte em silêncio. Um campo obrigatório em falta é <code>Err</code>; um campo que o
+tipo não tem é ignorado, salvo com <code>strict: true</code>. O <code>Err</code> diz o caminho, o
+esperado e o recebido, e o primeiro erro pára a leitura. O segundo argumento ser outra coisa que não
+um tipo é <code>E0531</code>. Os tipos de um módulo <code>.az</code> importado usam-se pelo nome
+qualificado: <code>json.parse(text, lib.User)</code>.</p>
+<pre data-doc="corre"><code>import json
+
+enum Estado { Pendente, Pago(float) }
+struct Item { nome: string, preco: float }
+struct Pedido { id: int, items: list&lt;Item&gt;, estado: Estado, nota: ?string }
+
+fn main() {
+    let p = Pedido { id: 7, items: [Item { nome: "chá", preco: 2.5 }], estado: Pago(2.5), nota: nil }
+    let texto = json.to_string(p)
+    print(texto)
+    print(json.parse(texto, Pedido)? == p)
+    print(json.parse("{\"id\": 1, \"items\": [{\"nome\": \"x\", \"preco\": \"12\"}], \"estado\": \"Pendente\"}", Pedido))
+}</code></pre>
+<pre class="out"><code class="text">{"id":7,"items":[{"nome":"chá","preco":2.5}],"estado":{"Pago":2.5},"nota":null}
+true
+Err($.items[0].preco: expected float, got string "12")</code></pre>
+<p class="note"><code>yaml.to_string</code> e <code>toml.to_string</code> partilham esta conversão,
+por isso também escrevem structs e enums (o TOML continua a recusar <code>nil</code>). A leitura
+tipada nesses dois formatos ainda não existe. Structs e enums em JSON são do interpretador
+(<code>ayize run</code>): o <code>build --native</code> recusa um programa com
+<code>json.parse(text, T)</code>, e um <code>json.to_string</code> de um struct compilado falha em
+runtime com <code>E0539</code>.</p>
 </section>
 
 <section class="page" id="csv">
@@ -5661,6 +5817,7 @@ PostgreSQL (wire protocol v3) e MySQL/MariaDB. Os três clientes partilham os me
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>abre um ficheiro SQLite EXISTENTE (usa <code>sql.sqlite_exec</code> para criar). Uma BD com um <code>-wal</code> não-vazio ao lado é recusada (<code>E0536</code>): faz primeiro <code>PRAGMA wal_checkpoint(TRUNCATE)</code></td></tr>
+  <tr><td><code>sql.sqlite_query(path, sql [, params]) -&gt; Result&lt;list[map]&gt;</code></td><td>uma leitura num só passo: o mesmo que <code>sql.sqlite(path)?.query(sql, params)</code></td></tr>
   <tr><td><code>sql.postgres(url) -&gt; Result&lt;PgConn&gt;</code></td><td>liga a postgres://...</td></tr>
   <tr><td><code>sql.mysql(url) -&gt; Result&lt;MyConn&gt;</code></td><td>liga a mysql://... (MySQL/MariaDB)</td></tr>
 </table>
@@ -5675,6 +5832,25 @@ fn main() {
     let db = sql.sqlite("data.db")?                                           // opens the existing one
     db.exec("INSERT INTO t VALUES (?, ?)", [1, "Ana"])?
     print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // =&gt; [{id: 1, name: Ana}]
+}</code></pre>
+<p><strong>Colunas com o mesmo nome.</strong> Uma linha de <code>query</code> é um mapa, que só guarda um
+valor por chave. Se o resultado tiver duas colunas com o mesmo nome, como num <code>SELECT *</code> sobre
+uma junção, <code>query</code> devolve <code>Err</code> (<code>E0534</code>), mesmo sem linhas. Dá um nome a
+cada uma com <code>AS</code>, ou usa <code>rows</code>, que lê por posição. É igual nos três clientes, em
+<code>sql.sqlite_query</code> e no <code>query_cursor</code> do MySQL. No <code>pipeline</code> do PostgreSQL,
+só esse statement vem com <code>ok: false</code> e <code>rows</code> vazio. O SQL já correu quando o erro
+aparece: um <code>INSERT … RETURNING</code> com colunas repetidas já escreveu.</p>
+<pre><code>import sql
+fn main() {
+    sql.sqlite_exec("shop.db", "CREATE TABLE customers (id INTEGER, name TEXT)")?
+    sql.sqlite_exec("shop.db", "CREATE TABLE orders (id INTEGER, customer INTEGER)")?
+    sql.sqlite_exec("shop.db", "INSERT INTO customers VALUES (1, 'Ana')")?
+    sql.sqlite_exec("shop.db", "INSERT INTO orders VALUES (7, 1)")?
+    let db = sql.sqlite("shop.db")?
+    let joined = "FROM customers c JOIN orders o ON o.customer = c.id"
+    print(db.query("SELECT c.id, o.id " + joined).is_err())                  // =&gt; true
+    print(db.query("SELECT c.id AS customer, o.id AS order_id " + joined)?)   // =&gt; [{customer: 1, order_id: 7}]
+    print(db.rows("SELECT c.id, o.id " + joined)?)                           // =&gt; [[1, 7]]
 }</code></pre>
 <p class="note"><strong>Escrita SQLite: o que é garantido e o que é recusado.</strong>
 Cada escrita reescreve o ficheiro inteiro de forma atómica (temporário exclusivo 0600 → <code>fsync</code>
@@ -5712,6 +5888,15 @@ fn main() {
     print(pg.query("SELECT * FROM users WHERE id = $1", [1])?)
     pg.close()
 }</code></pre>
+<p>No MySQL/MariaDB, os inteiros <code>UNSIGNED</code> leem-se sem sinal, com e sem parâmetros. Um
+<code>BIGINT UNSIGNED</code> acima de <code>9223372036854775807</code> não cabe num <code>int</code> e vem
+como <code>string</code> com todos os dígitos; o id que <code>insert</code> devolve segue a mesma regra.
+Numa coluna <code>FLOAT</code> lida sem parâmetros, o servidor só envia 6 algarismos (<code>16777215</code>
+vem como <code>16777200</code>); com parâmetros vêm todos. Usa <code>DOUBLE</code> quando a precisão conta.</p>
+<p>No PostgreSQL, um só <code>query</code> ou <code>rows</code> sem parâmetros aceita vários statements, mas
+só um pode devolver um resultado. <code>SELECT …; SELECT …</code> é <code>Err</code> (<code>E0534</code>), e o
+servidor já os correu: faz uma chamada por cada, ou usa <code>pipeline</code>.
+Um <code>float4</code> lê-se com os mesmos dígitos com e sem parâmetros.</p>
 </section>
 
 <section class="page" id="bytes">
@@ -5898,7 +6083,7 @@ fn main() {
   <tr><td><code>os.exec(cmd, args?, timeout?) -&gt; Result&lt;map&gt;</code></td><td>subprocesso → {code, stdout, stderr, ok}</td></tr>
   <tr><td><code>os.exit(code?: int)</code></td><td>termina o processo</td></tr>
   <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>canal que recebe o nome de cada sinal pedido
-  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; só Unix). Enquanto alguém guardar o canal, esses
+  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; em Windows não há <code>"HUP"</code>). Enquanto alguém guardar o canal, esses
   sinais já não terminam o processo; esperar por ele não é deadlock</td></tr>
 </table>
 <pre><code>import os
@@ -6196,7 +6381,7 @@ fn main() {
 <p>Um <code>Context</code> leva um <strong>prazo</strong> e um <strong>cancelamento</strong> a quem está à
 espera, como no Go. <code>context.background()</code> nunca expira por si; <code>context.with_timeout(secs)</code>
 termina ao fim de <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> cancela-se no primeiro
-desses sinais (só Unix), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
+desses sinais (em Windows, sem <code>"HUP"</code>), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
 <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> ou
 <code>"context cancelled"</code>) e <code>done() -&gt; chan</code>, um canal que <strong>fecha</strong> quando o
 contexto termina (quem recebe dele recebe <code>nil</code>). É sempre o mesmo canal, por isso pode ficar
