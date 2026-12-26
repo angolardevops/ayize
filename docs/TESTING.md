@@ -282,20 +282,19 @@ fn bench_soma() {
 ```console
 $ ayize bench ordena.az
 ordena.az: 10 processes, 100 ms per benchmark in each
-  bench_ordena n=100      2.11 µs/iter  95% [1.98 µs – 2.15 µs]  cv 6.9%  4 allocs/iter, 3.2 KiB
-  bench_ordena n=1000     25.8 µs/iter  95% [23.8 µs – 27.4 µs]  cv 9.0%  5 allocs/iter, 62.6 KiB
-  bench_ordena n=10000   320.2 µs/iter  95% [313.7 µs – 382.7 µs]  cv 10.8%  5 allocs/iter, 625.1 KiB
-  bench_soma              7.57 µs/iter  95% [6.25 µs – 8.33 µs]  cv 16.6%  no allocs
+                        time/iter         95% interval    cv    allocs/iter
+  bench_ordena n=100      3.92 µs    3.84 µs – 4.04 µs  3.5%    4 (3.2 KiB)  ▏
+  bench_ordena n=1000     52.4 µs    51.5 µs – 54.1 µs  3.2%   5 (62.6 KiB)  █▌
+  bench_ordena n=10000   726.9 µs  719.0 µs – 743.6 µs  2.4%  5 (625.1 KiB)  ████████████████████
+  bench_soma              6.41 µs    5.90 µs – 6.52 µs  5.4%           none  ▏
 
-warning: unstable (cv above 10%), read as an order of magnitude: bench_ordena n=10000, bench_soma
-
-  bench_ordena: time grows about as n^1.09 from 100 to 10000
+  bench_ordena: time grows about as n^1.13 from 100 to 10000
 ```
 
 Como ler uma linha:
 
-- **tempo por iteração**: a mediana de 10 processos. Cada um contribui com o mais rápido de 20 lotes;
-- **`95% [a – b]`**: o intervalo de confiança dessa mediana. Dois benchmarks só são diferentes se os
+- **`time/iter`**: o tempo por iteração, a mediana de 10 processos. Cada um contribui com o mais rápido de 20 lotes;
+- **`95% interval`**: o intervalo de confiança dessa mediana. Dois benchmarks só são diferentes se os
   intervalos não se sobrepuserem;
 - **`cv`**: a dispersão entre processos. Acima de 10 % há um aviso, e o número é uma ordem de grandeza;
 - **`allocs/iter`**: quantas alocações de memória faz cada iteração, e quantos bytes pede;
@@ -335,6 +334,17 @@ Num Mac parado, o ensaio não deu falsas diferenças em 60 comparações e detet
 Mac, com outros testes a correr, deu diferença em 19 de 60 comparações do mesmo código e detetou só 38 de
 60 atrasos. Não uses o exit 1 como porta de CI numa máquina partilhada.
 
+### Relatórios
+
+```bash
+ayize bench ordena.az --out r.json
+ayize bench report r.json --format html --out r.html
+ayize bench report antes.json depois.json --format markdown
+```
+
+O primeiro grava o resultado, o segundo faz uma página com tabelas e barras, e o terceiro compara dois
+resultados da mesma máquina, para colar numa PR. Detalhes em [CLI.md](CLI.md#bench-report).
+
 ### Contra Python, Rust e Go
 
 ```bash
@@ -364,6 +374,11 @@ ayize test
 # (opcional) regista benchmarks como artefacto, sem reprovar o build
 ayize bench bench/hot_path.az --out bench.json
 ```
+
+Para comparar duas versões do próprio `ayize`, `ayize bench f.az --base-ayize <binário>` alterna as rondas das duas
+na mesma máquina. É o que a CI da Ayize faz em cada PR, com
+[`tools/bench/base-vs-pr.sh`](../ayize-lang/tools/bench/base-vs-pr.sh): o resultado vai para o resumo do job e não o
+reprova, porque o runner é partilhado.
 
 Combina com `ayize check` (análise estática) e `ayize lint` (avisos) no mesmo
 pipeline para apanhar problemas antes mesmo de correr os testes — ver

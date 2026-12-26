@@ -395,6 +395,12 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   <li><strong><code>ayize bench cmd</code>:</strong> <code>ayize-cli/src/bench_cmd.rs</code> mede comandos
   quaisquer com a mesma estatística. Partilha com o <code>compare</code> a função <code>run_measured</code>, que
   espera pelo filho com <code>wait4</code> para ter o CPU e o pico de memória só dele.</li>
+  <li><strong><code>ayize bench report</code>:</strong> <code>ayize-cli/src/bench_report.rs</code> lê o JSON de
+  qualquer modo para um só <code>Report</code> e escreve-o nos três formatos; a tabela que o <code>bench</code>
+  mostra ao medir é a mesma. <code>bench_env.rs</code> regista a máquina, avisa do ambiente e decide se duas
+  medições são da mesma máquina.</li>
+  <li><strong><code>--base-ayize</code>:</strong> o <code>bench_run.rs</code> alterna as rondas entre este binário e
+  o outro. <code>tools/bench/base-vs-pr.sh</code> usa-o para comparar uma PR com a base, na CI e localmente.</li>
   <li><strong><code>ayize run --time</code>:</strong> <code>ayize-interp/src/timing.rs</code> marca o início do
   processo e a chamada a <code>main</code>; quem escreve o resumo é o <code>report_measurements</code>, como no
   perfil e no traço, por isso sai também com <code>os.exit</code>.</li>

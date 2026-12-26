@@ -6,7 +6,9 @@
 mod doc_i18n;
 mod bench_cmd;
 mod bench_compare;
+mod bench_env;
 mod bench_init;
+mod bench_report;
 mod bench_run;
 mod dap;
 mod doctor;
@@ -276,11 +278,14 @@ enum Cmd {
     /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`; com
     /// `ayize bench train`, o benchmark de treino de referência (ADR-0010); com
     /// `ayize bench compare`, a suite contra Rust, Go e Python (LE-020); com `ayize bench init`,
-    /// cria uma suite no projecto; com `ayize bench cmd "a" "b"`, compara comandos quaisquer; com `ayize bench claims`, verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
+    /// cria uma suite no projecto; com `ayize bench cmd "a" "b"`, compara comandos quaisquer; com
+    /// `ayize bench report r.json`, mostra um resultado; com `ayize bench claims`, verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
     Bench {
-        /// Ficheiro `.az`, ou `train`, `compare`, `cmd`, `init` ou `claims`.
+        /// Ficheiro `.az`, ou `train`, `compare`, `cmd`, `report`, `init` ou `claims`.
         ficheiro: Option<String>,
-        /// [cmd] os comandos a comparar, cada um entre aspas. O primeiro compara-se com os outros.
+        /// [cmd] os comandos a comparar, cada um entre aspas; o primeiro compara-se com os outros.
+        /// [report] um JSON do `ayize bench`, ou dois para os comparar.
+        #[arg(value_name = "COMANDO|JSON")]
         comandos: Vec<String>,
         #[command(flatten)]
         opts: Box<BenchArgs>,
@@ -318,13 +323,19 @@ struct BenchArgs {
     /// Compara com o resultado guardado com este nome; exit 1 se algum benchmark piorou.
     #[arg(long)]
     baseline: Option<String>,
+    /// Corre os mesmos benchmarks noutro binário `ayize`, em rondas alternadas, e compara; exit 1 se algum piorou.
+    #[arg(long, value_name = "BINARIO", conflicts_with_all = ["baseline", "save_baseline"])]
+    base_ayize: Option<String>,
+    /// [report] o formato (por omissão `text`).
+    #[arg(long, value_enum)]
+    format: Option<bench_report::Format>,
     /// Quanto pode piorar em relação à baseline, em percentagem (por omissão 5).
     #[arg(long)]
     threshold: Option<f64>,
     /// [ficheiro, compare, cmd] processos por benchmark, ou rondas por implementação ou comando (por omissão 10).
     #[arg(long)]
     rounds: Option<usize>,
-    /// [ficheiro, train, compare, cmd] grava o JSON neste ficheiro.
+    /// [ficheiro, train, compare, cmd] grava o JSON neste ficheiro; [report] grava o relatório.
     #[arg(long)]
     out: Option<String>,
     /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc`, `net` ou `all`.
@@ -369,15 +380,17 @@ impl BenchArgs {
     /// Recusa as opções de outro modo: ignorá-las deixava quem as passou a julgar que valeram.
     fn reject_foreign(&self, mode: &str) -> Result<(), String> {
         const FILE: &str = "<file>";
-        let given: [(&str, bool, &[&str]); 17] = [
+        let given: [(&str, bool, &[&str]); 19] = [
             ("--filter", self.filter.is_some(), &[FILE]),
             ("--sizes", !self.sizes.is_empty(), &[FILE]),
             ("--target-ms", self.target_ms.is_some(), &[FILE]),
             ("--save-baseline", self.save_baseline.is_some(), &[FILE]),
             ("--baseline", self.baseline.is_some(), &[FILE]),
+            ("--base-ayize", self.base_ayize.is_some(), &[FILE]),
+            ("--format", self.format.is_some(), &["report"]),
             ("--threshold", self.threshold.is_some(), &[FILE]),
             ("--rounds", self.rounds.is_some(), &[FILE, "compare", "cmd"]),
-            ("--out", self.out.is_some(), &[FILE, "train", "compare", "cmd"]),
+            ("--out", self.out.is_some(), &[FILE, "train", "compare", "cmd", "report"]),
             ("--suite", !self.suite.is_empty(), &["compare"]),
             ("--against", !self.against.is_empty(), &["compare"]),
             ("--workloads", !self.workloads.is_empty(), &["compare"]),
@@ -399,12 +412,12 @@ impl BenchArgs {
 }
 
 fn cmd_bench(ficheiro: Option<String>, comandos: Vec<String>, o: BenchArgs) -> ExitCode {
-    let mode = ficheiro.as_deref().filter(|m| matches!(*m, "compare" | "cmd" | "init" | "claims" | "train")).unwrap_or("<file>");
+    let mode = ficheiro.as_deref().filter(|m| matches!(*m, "compare" | "cmd" | "report" | "init" | "claims" | "train")).unwrap_or("<file>");
     if let Err(e) = o.reject_foreign(mode) {
         eprintln!("error: {e}");
         return ExitCode::FAILURE;
     }
-    if let Some(extra) = comandos.first().filter(|_| mode != "cmd") {
+    if let Some(extra) = comandos.first().filter(|_| !matches!(mode, "cmd" | "report")) {
         eprintln!("error: unexpected argument `{extra}`; to compare commands: ayize bench cmd \"a\" \"b\"");
         return ExitCode::FAILURE;
     }
@@ -423,6 +436,7 @@ fn cmd_bench(ficheiro: Option<String>, comandos: Vec<String>, o: BenchArgs) -> E
             out: o.out,
         }),
         "cmd" => bench_cmd::cmd_commands(&comandos, o.rounds.unwrap_or(10), o.out.as_deref()),
+        "report" => bench_report::cmd_report(&comandos, o.format.unwrap_or(bench_report::Format::Text), o.out.as_deref()),
         "init" => bench_init::cmd_init(o.dir.as_deref()),
         "claims" => bench_compare::cmd_claims(o.file.as_deref()),
         "train" => cmd_bench_train(o.preset.as_deref(), o.steps, o.peak_tflops, o.out.as_deref()),
@@ -436,6 +450,7 @@ fn cmd_bench(ficheiro: Option<String>, comandos: Vec<String>, o: BenchArgs) -> E
                 save_baseline: o.save_baseline,
                 baseline: o.baseline,
                 threshold_pct: o.threshold.unwrap_or(5.0),
+                base_ayize: o.base_ayize,
             };
             match o.worker {
                 Some(result) => bench_run::worker(path, &opts, o.worker_round, &result),

@@ -372,7 +372,7 @@ fn build_step(what: &str, cmd: &mut Command) -> Result<(), String> {
 }
 
 /// Primeira linha de `prog args…`, ou `None` se o programa não existir.
-fn tool_version(prog: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn tool_version(prog: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(prog).args(args).output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     let s = if s.trim().is_empty() { String::from_utf8_lossy(&out.stderr).to_string() } else { s.to_string() };
@@ -892,32 +892,14 @@ fn compare(mut o: CompareOpts) -> Result<(), String> {
     std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let done = measure(&b, &suite, &ws, &nets, o.rounds);
     let _ = std::fs::remove_dir_all(&bin);
-    let Measured { results, comparisons, skipped, invalid, load } = done?;
+    let Measured { results, comparisons, skipped, invalid, env } = done?;
 
-    let (commit, dirty) = git_commit(&dir);
-    let meta = Json::Object(vec![
-        ("tool".into(), jstr("ayize bench compare")),
-        ("schema".into(), Json::Int(2)),
-        ("ayize_version".into(), jstr(env!("CARGO_PKG_VERSION"))),
-        ("commit".into(), jopt(commit)),
-        ("dirty".into(), Json::Bool(dirty)),
-        (
-            "unix_time".into(),
-            Json::Int(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0),
-            ),
-        ),
-        ("platform".into(), jstr(platform())),
-        ("cpu".into(), jopt(cpu_model())),
-        ("load_before".into(), load.map(jnum).unwrap_or(Json::Null)),
+    let mut meta = env.meta("ayize bench compare", Json::Int(2), &dir, o.rounds);
+    meta.extend([
         ("rustc".into(), jopt(tool_version("rustc", &["--version"]))),
         ("go".into(), jopt(tool_version("go", &["version"]))),
         ("python".into(), jopt(python_version(&o.python))),
         ("numpy".into(), jopt(numpy_version(&o.python))),
-        ("rounds".into(), Json::Int(o.rounds as i64)),
         ("bootstrap_resamples".into(), Json::Int(BOOTSTRAP_RESAMPLES as i64)),
         (
             "rules".into(),
@@ -929,7 +911,7 @@ fn compare(mut o: CompareOpts) -> Result<(), String> {
         ),
     ]);
     let doc = Json::Object(vec![
-        ("meta".into(), meta),
+        ("meta".into(), Json::Object(meta)),
         ("results".into(), Json::Array(results.clone())),
         ("comparisons".into(), Json::Array(comparisons.clone())),
     ]);
@@ -955,7 +937,7 @@ struct Measured {
     comparisons: Vec<Json>,
     skipped: Vec<(String, String)>,
     invalid: usize,
-    load: Option<f64>,
+    env: crate::bench_env::Env,
 }
 
 /// A estatística de uma implementação num workload.
@@ -982,12 +964,12 @@ fn measure(b: &Builder, suite: &Suite, ws: &[&Workload], nets: &[NetWorkload], r
     for (what, why) in &skipped {
         eprintln!("skipped {what}: {}", why.lines().next().unwrap_or_default());
     }
-    let load = crate::bench_run::warn_if_busy();
+    let env = crate::bench_env::check();
     // Antes de medir seja o que for: um programa avariado não deita fora o que já se mediu.
     for v in empty.iter().chain(variants.iter().flatten()) {
         warm_up(v)?;
     }
-    let mut m = Measured { results: Vec::new(), comparisons: Vec::new(), skipped, invalid: 0, load };
+    let mut m = Measured { results: Vec::new(), comparisons: Vec::new(), skipped, invalid: 0, env };
     for (w, vs) in ws.iter().zip(&variants) {
         if !vs.is_empty() {
             measure_workload(w, vs, &empty, rounds, &mut m)?;
