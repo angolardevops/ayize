@@ -559,7 +559,7 @@ pub enum Pattern {
 /// Uma dimensão de um tensor na anotação de tipo: simbólica (`s`, `d`, `k` — uma
 /// variável ao nível de tipo) ou literal (`512`, `2`). Permite ao type-checker
 /// validar `[s,d] @ [d,k] -> [s,k]` e apanhar *shape mismatch* em compile time.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Dim {
     Named(String),
     Lit(usize),

@@ -289,7 +289,11 @@ impl Infer {
         for (i, (arg, param)) in call.args.iter().zip(placed).enumerate() {
             let e = arg.expr();
             let mark = self.lambdas.len();
-            let found = self.check_expr(e, env).map_err(Reject::Type)?;
+            let found = match e {
+                // `accepts` volta a ele já com o tipo dos parâmetros.
+                Expr::Lambda { params, .. } if env.trusts_all() => Ty::Func(vec![Ty::Dyn; params.len()], Box::new(Ty::Dyn)),
+                e => self.check_expr(e, env).map_err(Reject::Type)?,
+            };
             let mut untyped = self.lambdas.split_off(mark);
             let found = self.zonk(&found);
             let mut refused = None;
@@ -337,6 +341,14 @@ impl Infer {
                 };
                 return Err(Reject::Type(TypeError::Annotated { msg }));
             }
+        }
+        // Um lambda escrito antes do argumento que diz o tipo de `A` ainda não o sabia.
+        let late = |n: &&String| !call.bound.contains_key(*n) && bound.get(*n).is_some_and(|t| *t != Ty::Dyn);
+        let lambdas = call.args.iter().any(|a| matches!(a.expr(), Expr::Lambda { .. }));
+        if env.trusts_all() && lambdas && sig.generics.iter().any(|n| late(&n)) {
+            self.lambdas.truncate(start);
+            let again = Call { label: call.label.clone(), base: call.base, outer: call.outer, bound, args: call.args };
+            return self.try_sig(sig, &again, env);
         }
         if let Some(loose) = self.loose_generics(sig, call, &generics, &bound, env) {
             // Volta a ligar os lambdas, já sem o tipo que não é certo.

@@ -4,7 +4,7 @@ pub use ayize_parser::ast::Dim;
 pub use ayize_parser::num::NumKind;
 
 /// Um tipo da Ayize. `Var` é o "buraco" da inferência; `Dyn` é o escape gradual.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {
     // Primitivos
     Int,

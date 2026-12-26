@@ -97,7 +97,8 @@ fn method<'a>(prog: &'a Program, ty: &str, name: &str) -> Option<(&'a Function, 
         .iter()
         .filter(|b| b.for_type == ty)
         .flat_map(|b| b.methods.iter().enumerate().map(|(i, m)| (m, b.kind(i))));
-    inline.chain(impls).filter(|(m, k)| m.name == name && *k != MethodKind::Setter).last()
+    // Com dois iguais, corre o último.
+    inline.chain(impls).rfind(|(m, k)| m.name == name && *k != MethodKind::Setter)
 }
 
 /// Uma função do programa: o ficheiro e ela.
@@ -429,33 +430,6 @@ impl<'a, 'u> Walk<'a, 'u> {
     // ── tipos ────────────────────────────────────────────────────────────
 
     fn ty(&self, e: &Expr, s: &Scope) -> Ty {
-        let one = |b: &Block, s: &Scope| match b.stmts.as_slice() {
-            [x] => match &x.node {
-                Stmt::Expr(e) | Stmt::Return(Some(e)) => self.ty(e, s),
-                _ => Ty::Dyn,
-            },
-            _ => Ty::Dyn,
-        };
-        let same = |ts: Vec<Ty>| match ts.split_first() {
-            Some((t, rest)) if rest.iter().all(|x| x == t) => t.clone(),
-            _ => Ty::Dyn,
-        };
-        match e {
-            Expr::If { then_block, else_block: Some(b), .. } => return same(vec![one(then_block, s), one(b, s)]),
-            Expr::Match { scrutinee, arms } => {
-                let t = self.ty(scrutinee, s);
-                return same(
-                    arms.iter()
-                        .map(|a| {
-                            let mut inner = s.clone();
-                            self.bind_pattern(&a.pattern, &t, &mut inner);
-                            one(&a.body, &inner)
-                        })
-                        .collect(),
-                );
-            }
-            _ => {}
-        }
         let mut inf = Infer::new();
         let found = s.env.in_soft(|env| inf.check_expr(e, env).map(|t| inf.zonk(&t)));
         match found.map(strip) {
@@ -486,52 +460,9 @@ impl<'a, 'u> Walk<'a, 'u> {
         }
     }
 
-    /// Liga os nomes de `p`. Ao contrário do `patterns::bindings`, segue também os tipos declarados do
-    /// interior de um `Result` e das variantes de um enum, que o runtime não verifica.
     fn bind_pattern(&self, p: &Pattern, t: &Ty, s: &mut Scope) {
-        let var = Var { depth: self.depth, mutable: false, gives: Gives::Unknown, at: 0 };
-        match p {
-            Pattern::Binding(n) => s.bind(*n, t.clone(), var),
-            Pattern::Tuple(ps) => {
-                for (i, p) in ps.iter().enumerate() {
-                    let t = match t {
-                        Ty::Tuple(ts) if ts.len() == ps.len() => ts[i].clone(),
-                        _ => Ty::Dyn,
-                    };
-                    self.bind_pattern(p, &t, s);
-                }
-            }
-            Pattern::Ctor(name, ps) => {
-                let ts = match (t, name.as_str(), ps.len()) {
-                    (Ty::Result(ok, _), "Ok", 1) => vec![(**ok).clone()],
-                    (Ty::Result(_, err), "Err", 1) => vec![(**err).clone()],
-                    (Ty::Named(e), v, n) => s.env.variant_fields(e, v, n),
-                    (_, _, n) => vec![Ty::Dyn; n],
-                };
-                for (p, t) in ps.iter().zip(&ts) {
-                    self.bind_pattern(p, t, s);
-                }
-            }
-            Pattern::List { before, rest, after } => {
-                let e = match t {
-                    Ty::List(e) => (**e).clone(),
-                    _ => Ty::Dyn,
-                };
-                before.iter().chain(after).for_each(|p| self.bind_pattern(p, &e, s));
-                for n in rest.iter().flatten() {
-                    s.bind(*n, Ty::List(Box::new(e.clone())), var.clone());
-                }
-            }
-            Pattern::Struct { name, fields, .. } => {
-                for (f, p) in fields {
-                    let me = Ty::Named(name.clone());
-                    let t = s.env.struct_of(&me).and_then(|(_, i)| i.fields.iter().find(|(k, _)| k == f));
-                    let t = t.map_or(Ty::Dyn, |(_, t)| t.clone());
-                    self.bind_pattern(p, &t, s);
-                }
-            }
-            Pattern::Or(ps) => ps.iter().for_each(|p| self.bind_pattern(p, t, s)),
-            Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) | Pattern::Nil | Pattern::Wildcard => {}
+        for (n, t) in crate::patterns::declared(p, t, &s.env) {
+            s.bind(n, t, Var { depth: self.depth, mutable: false, gives: Gives::Unknown, at: 0 });
         }
     }
 
@@ -539,6 +470,7 @@ impl<'a, 'u> Walk<'a, 'u> {
 
     fn function(&mut self, f: &'a Function, owner: Option<&str>, tps: &[TypeParam], pure: bool) {
         let mut s = Scope { env: self.unit().env.clone(), vars: HashMap::new() };
+        s.env.forget_lambdas();
         self.type_params(tps.iter().chain(&f.type_params), &mut s);
         self.who = pure.then(|| owner.map_or(f.name.clone(), |o| format!("{o}.{}", f.name)));
         self.stmt = f.name_span.clone();
@@ -1051,7 +983,7 @@ impl<'a, 'u> Walk<'a, 'u> {
         // Um parâmetro de tipo esconde um contrato com o mesmo nome, mas só os seus contratos lhe dão métodos.
         let has = s.env.struct_of(t).is_some_and(|(_, i)| i.methods.contains_key(name));
         let own = self.unit().contracts.get(n.as_str()).and_then(sig);
-        let any = || self.unit().contracts.values().filter_map(|c| sig(c)).min_by_key(|(c, p)| (*p, c.clone()));
+        let any = || self.unit().contracts.values().filter_map(&sig).min_by_key(|(c, p)| (*p, c.clone()));
         match own.or_else(|| if has { any() } else { None }) {
             Some((_, true)) => {}
             Some((c, false)) => {

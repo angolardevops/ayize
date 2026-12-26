@@ -88,7 +88,7 @@ fn tipos_que_nao_se_conhecem() {
 /// Um valor de outro tipo que chega a uma variável ou a um acumulador não passa pelo tipo que lá estava.
 #[test]
 fn um_tipo_que_muda_nao_esconde_um_metodo() {
-    let p = "struct P { x: int }\nimpl P {\n    @pure\n    fn a(self) -> int => 1\n}\n@pure\n";
+    let p = "struct P { x: int }\nimpl P {\n    @pure\n    fn a(self) -> int => self.x\n}\n@pure\n";
     for (name, f) in [
         ("se", "fn f(q: dyn, c: bool) -> int {\n    let mut x = P { x: 1 }\n    if c { x = q }\n    x.a()\n}"),
         ("ciclo", "fn f(q: dyn) -> int {\n    let mut x = P { x: 1 }\n    let mut n = 0\n    while n < 5 {\n        n = n + x.a()\n        x = q\n    }\n    n\n}"),
@@ -104,7 +104,7 @@ fn um_tipo_que_muda_nao_esconde_um_metodo() {
     aceita(
         "igual",
         &format!("{p}fn f(ps: [P]) -> int {{\n    let mut best = P {{ x: 0 }}\n    for p in ps {{ if p.x > best.x {{ best = p }} }}\n    ps.reduce(fn(acc, p) => if p.x > acc.x {{ p }} else {{ acc }}, best).a() + best.a()\n}}\nfn main() {{ print(f([P {{ x: 3 }}])) }}\n"),
-        "2\n",
+        "6\n",
     );
 }
 
