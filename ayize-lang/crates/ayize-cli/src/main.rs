@@ -123,6 +123,9 @@ enum Cmd {
         /// Um ficheiro `.az` ou uma pasta.
         #[arg(value_name = "FICHEIRO|PASTA")]
         alvo: Option<String>,
+        /// `json` escreve um objecto por linha no stdout, com um resumo no fim.
+        #[arg(long, value_enum, value_name = "FORMATO", default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         #[command(flatten)]
         deps: DepFlags,
     },
@@ -319,6 +322,9 @@ enum Cmd {
         /// Um ficheiro `.az` ou uma pasta.
         #[arg(value_name = "FICHEIRO|PASTA")]
         alvo: Option<String>,
+        /// `json` escreve um objecto por linha no stdout, com um resumo no fim.
+        #[arg(long, value_enum, value_name = "FORMATO", default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         #[command(flatten)]
         deps: DepFlags,
     },
@@ -405,7 +411,7 @@ fn main() -> ExitCode {
             });
             with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref(), allow_ffi, deps)
         }
-        Cmd::Check { alvo, deps } => with_deps(true, deps, || cmd_check(alvo.as_deref())),
+        Cmd::Check { alvo, format, deps } => with_deps(true, deps, || cmd_check(alvo.as_deref(), format)),
         Cmd::Fmt { alvo, check } => cmd_fmt(alvo.as_deref(), check),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
         Cmd::TestFile { dir } => testproc::worker(&dir),
@@ -504,7 +510,7 @@ fn main() -> ExitCode {
                 with_deps(ficheiro.is_none(), deps, || with_entry(ficheiro, cmd_bench))
             }
         }
-        Cmd::Lint { alvo, deps } => with_deps(true, deps, || cmd_lint(alvo.as_deref())),
+        Cmd::Lint { alvo, format, deps } => with_deps(true, deps, || cmd_lint(alvo.as_deref(), format)),
         Cmd::Doc { out } => cmd_doc(&out),
     }
 }
@@ -548,6 +554,13 @@ impl From<CpuArg> for ayize_target::Cpu {
 enum ProfileFormat {
     Folded,
     Pprof,
+}
+
+/// Os valores do `--format` do `check` e do `lint`.
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
 }
 
 /// O que o `ayize run --profile` pediu.
@@ -855,7 +868,8 @@ _ayize() {
         build)       COMPREPLY=( $(compgen -W "--native -o --output --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fmt|fix)     COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         install|vendor|tree) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") ) ;;
-        check|test|bench|lint) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        check|lint)  COMPREPLY=( $(compgen -W "--format --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        test|bench)  COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         publish)     COMPREPLY=( $(compgen -W "--tag --push" -- "$cur") ) ;;
         doc)         COMPREPLY=( $(compgen -W "--out" -- "$cur") ) ;;
         serve)       COMPREPLY=( $(compgen -W "doc --port" -- "$cur") ) ;;
@@ -882,7 +896,8 @@ case ${words[2]} in
     fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
     fix)         _arguments '--check[só mostra o diff]' '*:ficheiro:_files -g "*.az"' ;;
     install|vendor|tree) _arguments '--offline[sem rede]' '--locked[lock fixo]' ;;
-    check|test|bench|lint) _arguments '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    check|lint)  _arguments '--format[formato]:formato:(text json)' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    test|bench)  _arguments '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
     publish)     _arguments '--tag[tag]:' '--push[empurra]' ;;
     doc)         _arguments '--out[diretório]:dir:_files -/' ;;
     serve)       _arguments '1:alvo:(doc)' '--port[porta]:porta:' ;;
@@ -922,6 +937,7 @@ complete -c ayize -n '__fish_seen_subcommand_from add' -l tag    -d 'tag semver'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l rev    -d 'commit'
 complete -c ayize -n '__fish_seen_subcommand_from add run test check lint build install vendor tree bench' -l offline -d 'sem rede'
 complete -c ayize -n '__fish_seen_subcommand_from run test check lint build install vendor tree bench' -l locked -d 'não muda o Ayize.lock'
+complete -c ayize -n '__fish_seen_subcommand_from check lint' -l format -d 'text ou json' -xa 'text json'
 complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -l native -d 'binário nativo AOT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -s o -l output -d 'output' -r
@@ -1417,8 +1433,110 @@ fn analyse_source(path: &str) -> Option<(String, Vec<Diagnostic>)> {
     }
 }
 
+/// `--format json` (AEP-0068 §6): um objecto por linha no stdout, e o resumo no fim. Tudo o resto vai para
+/// o stderr. `schema` só sobe quando um campo muda de sentido ou desaparece.
+fn report_json(target: Option<&str>, cmd: &str) -> ExitCode {
+    use ayize_stdlib::json::{to_string, Json};
+    let line = |kind: &str, fields: Vec<(&str, Json)>| {
+        let mut all = vec![("type".to_string(), Json::Str(kind.into()))];
+        all.extend(fields.into_iter().map(|(k, v)| (k.to_string(), v)));
+        println!("{}", to_string(&Json::Object(all)));
+    };
+    let count = |n: usize| Json::Int(n as i64);
+    let files = match source_files(target, cmd) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (mut errors, mut warnings) = (0, 0);
+    for f in &files {
+        let path = f.to_string_lossy();
+        let (src, diags) = json_diagnostics(&path);
+        for d in diags {
+            // Sem posição real, os quatro campos são `null`.
+            let [l, c, el, ec] = match d.span {
+                Some(s) => {
+                    let (a, b) = (ayize_lexer::line_col(&src, s.start), ayize_lexer::line_col(&src, s.end));
+                    [a.0, a.1, b.0, b.1].map(count)
+                }
+                None => [Json::Null, Json::Null, Json::Null, Json::Null],
+            };
+            let text = |s: Option<String>| s.map_or(Json::Null, Json::Str);
+            line("diagnostic", vec![
+                ("file", Json::Str(path.to_string())),
+                ("severity", Json::Str(if d.error { "error" } else { "warning" }.into())),
+                ("code", text(d.code)),
+                ("message", Json::Str(d.message)),
+                ("line", l),
+                ("column", c),
+                ("end_line", el),
+                ("end_column", ec),
+                ("hint", text(d.hint)),
+            ]);
+            if d.error { errors += 1 } else { warnings += 1 }
+        }
+    }
+    line("summary", vec![
+        ("schema", Json::Int(1)),
+        ("command", Json::Str(cmd.into())),
+        ("ok", Json::Bool(errors == 0)),
+        ("files", count(files.len())),
+        ("errors", count(errors)),
+        ("warnings", count(warnings)),
+    ]);
+    if errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+struct JsonDiagnostic {
+    error: bool,
+    code: Option<String>,
+    message: String,
+    span: Option<std::ops::Range<usize>>,
+    hint: Option<String>,
+}
+
+/// A fonte e os diagnósticos de um ficheiro. O que impede a análise (leitura, sintaxe) também é um
+/// diagnóstico: quem só lê o stdout não o pode perder.
+fn json_diagnostics(path: &str) -> (String, Vec<JsonDiagnostic>) {
+    let fatal = |message: &str, span| {
+        // Alguns erros do parser trazem o código no texto (`E0618: …`), e os internos entre parênteses.
+        let bare = message.trim_start_matches('[');
+        let (code, rest) = bare.split_at_checked(5).unwrap_or(("", bare));
+        let coded = code.starts_with('E') && code[1..].bytes().all(|b| b.is_ascii_digit());
+        let (code, message) =
+            if coded { (Some(code.to_string()), rest.trim_start_matches([']', ':', ' '])) } else { (None, message) };
+        vec![JsonDiagnostic { error: true, code, message: message.to_string(), span, hint: None }]
+    };
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => return (String::new(), fatal(&format!("cannot read the file: {e}"), None)),
+    };
+    let diags = match ayize_driver::analyse_file(path, &src) {
+        Ok(diags) => diags
+            .iter()
+            .map(|d| JsonDiagnostic {
+                error: d.is_error(),
+                code: Some(d.code.to_string()),
+                message: d.msg.clone(),
+                span: d.span_start.zip(d.span_end).filter(|(a, b)| b > a).map(|(a, b)| a..b),
+                hint: diag_hint(d),
+            })
+            .collect(),
+        Err(e) => match ayize_driver::syntax_error(&src) {
+            Some(s) => fatal(&s.msg, Some(s.span).filter(|s| !s.is_empty())),
+            None => fatal(&fmt_driver_error(path, e), None),
+        },
+    };
+    (src, diags)
+}
+
 /// `ayize check [ficheiro|pasta]`
-fn cmd_check(target: Option<&str>) -> ExitCode {
+fn cmd_check(target: Option<&str>, format: OutputFormat) -> ExitCode {
+    if format == OutputFormat::Json {
+        return report_json(target, "check");
+    }
     for_each_source(target, "check", check_file, |files, t| {
         if t.errors + t.warnings == 0 {
             eprintln!("✓ {files} files: no problems");
@@ -1502,10 +1620,7 @@ fn fmt_diag_python(file: &str, src: &str, d: &Diagnostic) -> String {
     };
     // A sugestão ESTRUTURADA da análise (ex.: did-you-mean do E0425) tem
     // precedência sobre as dicas estáticas por código.
-    let hint = match &d.hint {
-        Some(h) => format!("\n  hint: {h}"),
-        None => hint_for_diag(d),
-    };
+    let hint = diag_hint(d).map(|h| format!("\n  hint: {h}")).unwrap_or_default();
     format!("{context}[{}] {sev_label}: {}{hint}", d.code, d.msg)
 }
 
@@ -1515,30 +1630,35 @@ fn use_pt() -> bool {
     std::env::var("AYIZE_LANG").map(|v| v == "pt").unwrap_or(false)
 }
 
-fn hint_for_diag(d: &Diagnostic) -> String {
+/// A sugestão de um diagnóstico: a da análise, ou a dica estática do código.
+fn diag_hint(d: &Diagnostic) -> Option<String> {
+    d.hint.clone().or_else(|| hint_for_diag(d).map(str::to_string))
+}
+
+fn hint_for_diag(d: &Diagnostic) -> Option<&'static str> {
     let msg = &d.msg;
     if use_pt() {
         if msg.contains("is never used") && d.code == "E0431" {
-            return "\n  hint: usa o valor, ou muda o nome para `_nome` para suprimir este aviso".into();
+            return Some("usa o valor, ou muda o nome para `_nome` para suprimir este aviso");
         }
         if msg.contains("is never used") && d.code == "E0432" {
-            return "\n  hint: remove a linha `import ...` ou usa o módulo no código".into();
+            return Some("remove a linha `import ...` ou usa o módulo no código");
         }
         if d.code == "W0021" {
-            return "\n  hint: `ayize fix <ficheiro>` reescreve `type` de registo em `struct` + `impl` automaticamente".into();
+            return Some("`ayize fix <ficheiro>` reescreve `type` de registo em `struct` + `impl` automaticamente");
         }
     } else {
         if msg.contains("is never used") && d.code == "E0431" {
-            return "\n  hint: use the value, or prefix the name with `_` to suppress this warning".into();
+            return Some("use the value, or prefix the name with `_` to suppress this warning");
         }
         if msg.contains("is never used") && d.code == "E0432" {
-            return "\n  hint: remove the `import ...` line or use the module in the code".into();
+            return Some("remove the `import ...` line or use the module in the code");
         }
         if d.code == "W0021" {
-            return "\n  hint: `ayize fix <file>` rewrites record `type` into `struct` + `impl` automatically".into();
+            return Some("`ayize fix <file>` rewrites record `type` into `struct` + `impl` automatically");
         }
     }
-    String::new()
+    None
 }
 
 /// Formata um DriverError (parse/lex) com contexto Python-style.
@@ -2673,7 +2793,10 @@ fn cmd_bench_train(
 }
 
 /// `ayize lint [ficheiro|pasta]` — a mesma análise do `check`, com um diagnóstico por linha.
-fn cmd_lint(target: Option<&str>) -> ExitCode {
+fn cmd_lint(target: Option<&str>, format: OutputFormat) -> ExitCode {
+    if format == OutputFormat::Json {
+        return report_json(target, "lint");
+    }
     for_each_source(target, "lint", lint_file, |files, t| {
         if t.errors + t.warnings == 0 {
             println!("✓ {files} files: no lint findings");

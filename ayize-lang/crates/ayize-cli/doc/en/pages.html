@@ -2277,7 +2277,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="c3051b411953ef79">
+<section class="page" id="cli" data-src="152388638d6f1543">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2312,9 +2312,18 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 <p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
 <p><strong><code>ayize fmt</code> rewrites the files.</strong> One with syntax errors stays as it was. <code>ayize fmt --check</code> does not write: it says which ones are not formatted and exits with 1.</p>
+<h3 id="cli-json">Output for tools</h3>
+<p>With <code>--format json</code>, <code>check</code> and <code>lint</code> write one object per line to stdout, and nothing else. The exit code is the same.</p>
+<pre data-n="2"></pre>
+<ul>
+<li><code>line</code> and <code>column</code> start at 1, the column counts characters, and the end is exclusive. They are <code>null</code> when there is no position.</li>
+<li>Decide by the <code>code</code>: the text of <code>message</code> may change. A syntax error, or a file that cannot be read, almost always has a <code>null</code> <code>code</code>.</li>
+<li>The summary is always the last line. If it is missing, the command did not reach the end: the cause is on stderr.</li>
+<li><code>schema</code> only goes up when a field changes its meaning or disappears. New fields may appear.</li>
+</ul>
 <h2 id="build-target">Building for another platform</h2>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
-<pre data-n="2"></pre>
+<pre data-n="3"></pre>
 <p><strong>No runtimes have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
 <p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
@@ -2325,11 +2334,11 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <h2 id="build-native">Native binary</h2>
 <p><code>ayize build --native</code> needs an <code>ayize</code> with the LLVM backend and the runtime static libraries, which the native installation (<code>tools/release/install-native.sh</code>) puts in <code>~/.ayize/lib/&lt;triple&gt;/</code>. LLVM is inside the binary, so the machine that compiles only needs a C linker (<code>cc</code>), and the one that runs the resulting binary needs nothing. If a piece is missing, <code>ayize doctor</code> says which one and how to fix it:</p>
-<pre data-n="3"></pre>
-<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="4"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="5"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="6"></pre>
 </section>
 
 <section class="page" id="testing" data-src="72c77b30b624a12a">
@@ -4301,7 +4310,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 
-<section class="page" id="erros-explicados" data-src="ad6e7815b4f2f30c">
+<section class="page" id="erros-explicados" data-src="d596254238f7e5b5">
 <p class="eyebrow">Reference</p>
 <h1>Errors explained</h1>
 <p class="lead">The errors that beginners meet most often: what they mean, why they happen and how to solve them.</p>
@@ -4361,7 +4370,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="x-sintaxe">SyntaxError: a symbol is missing</h2>
 <pre data-n="27"></pre>
 <pre data-n="28"></pre>
-<p>The message says what is missing and where it was opened. If the line it gives looks right, look at the one before it.</p>
+<p>The message says what is missing. If the file ended too early, as here, it points to the end: the <code>{</code> that is not closed is further up. In the other cases, if the line shown looks right, look at the previous one.</p>
 </section>
 
 <section class="page" id="glossario" data-src="5b532e3fb86154b5">

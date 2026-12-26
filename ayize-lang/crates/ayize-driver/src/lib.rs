@@ -66,20 +66,43 @@ pub fn analyse_file(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverErro
     on_big_stack("analysis", move || analyse_inner(&s, Some(&base)))
 }
 
-fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagnostic>, DriverError> {
-    let toks = ayize_lexer::tokenize(src).map_err(|e| {
-        // Erro de léxico: caractere não reconhecido
-        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-        DriverError::Lex(format!("{ctx}\nLexError: {}", e.message()))
+/// Um erro que impede a análise, com a posição por formatar.
+pub struct SyntaxError {
+    pub span: ayize_lexer::Span,
+    pub msg: String,
+    /// Do léxico (um caractere que não é da linguagem), e não da gramática.
+    pub lexical: bool,
+}
+
+type Parsed = (Vec<(ayize_lexer::Token, ayize_lexer::Span)>, ayize_parser::ast::Program);
+
+fn parse(src: &str) -> Result<Parsed, SyntaxError> {
+    let toks = ayize_lexer::tokenize(src)
+        .map_err(|e| SyntaxError { msg: e.message(), span: e.span, lexical: true })?;
+    let prog = Parser::new(toks.clone()).parse_script().map_err(|e| SyntaxError {
+        msg: ayize_lexer::improve_parse_msg(&e.msg),
+        // O parser dá `0..0` quando o ficheiro acaba antes do tempo: aponta-se o último token, e não a linha 1.
+        span: if e.span.is_empty() { toks.last().map_or(0..0, |(_, s)| s.clone()) } else { e.span },
+        lexical: false,
     })?;
-    let prog = Parser::new(toks.clone())
-        .parse_script()
-        .map_err(|e| {
-            // Erro de parse: token inesperado — mostra contexto + mensagem melhorada
-            let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-            let msg = ayize_lexer::improve_parse_msg(&e.msg);
-            DriverError::Parse(format!("{ctx}\nSyntaxError: {msg}"))
-        })?;
+    Ok((toks, prog))
+}
+
+/// O erro de sintaxe de `src`, para quem precisa da posição e não do texto que o [`analyse`] devolve.
+pub fn syntax_error(src: &str) -> Option<SyntaxError> {
+    let s = src.to_string();
+    on_big_stack("analysis", move || Ok::<_, String>(parse(&s).err())).ok().flatten()
+}
+
+fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagnostic>, DriverError> {
+    let (toks, prog) = parse(src).map_err(|e| {
+        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+        if e.lexical {
+            DriverError::Lex(format!("{ctx}\nLexError: {}", e.msg))
+        } else {
+            DriverError::Parse(format!("{ctx}\nSyntaxError: {}", e.msg))
+        }
+    })?;
 
     let mut resolver = Resolver::new();
     resolver.resolve_program(&prog);
