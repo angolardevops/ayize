@@ -2834,7 +2834,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="1b75c1bf6e75ed89">
+<section class="page" id="data" data-src="ea95d89dbf684072">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -2883,11 +2883,11 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
   <tr><td><code>shape() -&gt; [nrows, ncols]</code> · <code>columns() -&gt; list[string]</code> · <code>schema()</code></td><td>shape / names / column types</td></tr>
-  <tr><td><code>col(name) -&gt; Column</code> · <code>with_column(name, col)</code> · <code>rename(old, new)</code></td><td>typed series / append or replace a column / rename</td></tr>
+  <tr><td><code>col(name) -&gt; Column</code> · <code>with_column(name, col)</code> · <code>rename(old, new)</code></td><td>typed series / append or replace a column / rename (to a name already in use is <code>E0534</code>)</td></tr>
   <tr><td><code>select(cols)</code> · <code>filter(mask)</code> · <code>head(n?)</code></td><td>projection / filter / first rows</td></tr>
   <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>aggregation / join / sorting / long→wide</td></tr>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>global skip-null aggregations (sample std/var, ÷N-1)</td></tr>
-  <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>null handling / bridge to the numeric world</td></tr>
+  <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>fills the nulls of every column (one with nulls of another type is <code>E0531</code>) / drops the rows with nulls / bridge to the numeric world</td></tr>
   <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>data split across several processes (see <a href="#frame-dist">Distributed Frame</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exports to maps / CSV / JSON / deferred pipeline</td></tr>
 </table>
@@ -2897,18 +2897,30 @@ task B:             reads 10                writes 11</code></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
-  <tr><td><code>gt/lt/ge/le/eq/ne(v)</code></td><td>comparisons → a Bool mask (eq/ne unify int↔float: <code>20 == 20.0</code>)</td></tr>
-  <tr><td><code>and(col)</code> · <code>or(col)</code> · <code>not()</code></td><td><strong>Kleene</strong> boolean logic (3 values): <code>null</code> is "unknown" — <code>null.and(false) = false</code>, <code>null.and(true) = null</code>; <code>null.or(true) = true</code>, <code>null.or(false) = null</code>; <code>null.not() = null</code></td></tr>
+  <tr><td><code>gt/lt/ge/le/eq/ne(v)</code></td><td>comparisons → a Bool mask, with <code>null</code> where the cell is <code>null</code>; int and float compare with each other (<code>20</code> equals <code>20.0</code>), and other differing types are <code>E0531</code></td></tr>
+  <tr><td><code>and(col)</code> · <code>or(col)</code> · <code>not()</code></td><td><strong>Kleene</strong> boolean logic (3 values): <code>null</code> is "unknown" — <code>null.and(false) = false</code>, <code>null.and(true) = null</code>; <code>null.or(true) = true</code>, <code>null.or(false) = null</code>; <code>null.not() = null</code>. A column that is not bool is <code>E0531</code></td></tr>
   <tr><td><code>isnull()</code> · <code>notnull()</code></td><td>TOTAL nullity masks (each cell gives a Bool, never null)</td></tr>
-  <tr><td><code>cast(dtype[, strict:])</code></td><td>converts to <code>"int"/"float"/"string"/"bool"</code>; lenient by default (cannot convert → null); <code>strict: true</code> → E0563 with the line and the offending text; bool accepts <code>true/false/yes/no/1/0</code></td></tr>
-  <tr><td><code>str_contains(sub)</code> · <code>str_lower()</code> · <code>str_upper()</code> · <code>str_strip()</code></td><td>vectorized string operations (null/non-string → null)</td></tr>
+  <tr><td><code>fillna(v)</code></td><td>fills the nulls with <code>v</code>, of the type of the column; a float in an int column promotes it</td></tr>
+  <tr><td><code>cast(dtype[, strict:])</code></td><td>converts to <code>"int"/"float"/"string"/"bool"</code>; a value that does not convert is <code>E0563</code>, with the line and the text; <code>strict: false</code> turns it into null; bool accepts <code>true/false/yes/no/1/0</code></td></tr>
+  <tr><td><code>str_contains(sub)</code> · <code>str_lower()</code> · <code>str_upper()</code> · <code>str_strip()</code></td><td>vectorized string operations; a column that is not text is <code>E0531</code></td></tr>
   <tr><td><code>str_replace(from, to)</code> · <code>str_split_get(sep, i)</code></td><td>literal replacement of every occurrence / part <code>i</code> of the split (beyond the parts → null)</td></tr>
   <tr><td><code>map(f)</code></td><td>applies a closure cell by cell (an error in the closure → an error with the row)</td></tr>
-  <tr><td><code>add/sub/mul/div(col|v)</code></td><td>arithmetic element by element or with a scalar</td></tr>
-  <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>skip-null aggregations; without numeric cells → <code>nil</code>; <code>sample</code> is <code>true</code> by default (÷N-1)</td></tr>
+  <tr><td><code>add/sub/mul/div(col|v)</code></td><td>arithmetic element by element or with a scalar; text or bool is <code>E0531</code></td></tr>
+  <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>aggregations that skip nulls; only nulls → <code>nil</code>, and text or bool is <code>E0531</code> (except in <code>count</code>); <code>sample</code> is <code>true</code> by default (÷N-1)</td></tr>
 </table>
+<h3 id="data-nulos">Missing values</h3>
+<ul>
+  <li><strong>Arithmetic and comparisons propagate.</strong> <code>null + 1</code> and <code>null &gt; 1</code> are <code>null</code>: the answer is not known. To look for nulls there is <code>isnull()</code>; comparing with <code>nil</code> is an error that says so.</li>
+  <li><strong><code>filter</code> only keeps the <code>true</code> rows.</strong> A row with a null does not pass a filter, nor its <code>not()</code>.</li>
+  <li><strong>Aggregations skip nulls.</strong> <code>count</code> says how many values went in.</li>
+  <li><strong>In <code>group_by</code> null is a group; in <code>join</code> it never matches.</strong></li>
+</ul>
 <pre data-n="6"></pre>
-<p>Complete null semantics: <code>eq(nil)</code> ≡ <code>isnull()</code>; a null cell PASSES an <code>ne(x)</code> filter (pandas style); <code>gt/lt/ge/le</code> give <code>false</code> for null; <em>join</em> keys follow SQL (null never matches). <code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
+<p>A wrong column name is <code>E0553</code>, with the closest one. <code>==</code> between a <code>Column</code> or a <code>Frame</code> and another value is <code>E0510</code>: use <code>.eq(…)</code>.</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<p><code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 
 <section class="page" id="dataset" data-src="fded57ee588e06df">

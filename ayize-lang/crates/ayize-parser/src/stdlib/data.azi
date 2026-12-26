@@ -208,6 +208,7 @@ fn or(other: Column) -> Column
 fn not() -> Column
 fn isnull() -> Column
 fn notnull() -> Column
+fn fillna(value: float | string | bool | ()) -> Column
 named fn cast(dtype: string, strict?: bool) -> Column
 fn str_contains(text: string) -> Column
 fn str_lower() -> Column

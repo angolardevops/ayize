@@ -863,17 +863,19 @@ devolvem `Result<Tensor>`; sem `axis`, um `float`), `var() -> float`,
 `std() -> float`, `argmax() -> int`, `is_finite() -> bool`.
 
 ### `data`
-Mini-*DataFrame* colunar (`Frame`) + análise. `read_csv`/`from_csv` devolvem
-**`Result<Frame>`**. `read_parquet`/`write_parquet` exigem a *feature* `parquet`.
+Mini-*DataFrame* colunar (`Frame`) + análise. As funções e os métodos devolvem o valor, e **não** um
+`Result`: um ficheiro que não existe, uma linha CSV mal formada ou uma coluna errada são erros de
+execução, com código. `?` sobre um `Frame` é `E0523`. `read_parquet`/`write_parquet` exigem a *feature*
+`parquet`.
 
 | Função | Descrição |
 |---|---|
-| `data.read_csv(path) -> Result<Frame>` · `data.from_csv(text) -> Result<Frame>` | lê CSV de ficheiro / de texto |
-| `data.from_rows(rows: list[map]) -> Frame` | ponte SQL→Frame: cada mapa é uma linha (nome→valor já tipado). Colunas = união das chaves (ordem de 1ª aparição); chave em falta → `null`; tipos preservados (int+float → float; mistura → string). Lista vazia → Frame vazio |
-| `data.from_cols(cols: map[string -> list]) -> Result<Frame>` | nome de coluna → valores; todas as listas têm de ter o mesmo comprimento |
+| `data.read_csv(path, mode:, infer:, dtype:, na:) -> Frame` · `data.from_csv(text, …) -> Frame` | lê CSV de ficheiro / de texto. `mode: "lenient"` aceita linhas com campos a mais ou a menos; `infer: false` deixa tudo em string; `dtype: {"col": "int"}` fixa tipos; `na: ["NA"]` são textos que contam como nulo |
+| `data.from_rows(rows: list[map]) -> Frame` | ponte SQL→Frame: cada mapa é uma linha (nome→valor já tipado). Colunas = união das chaves (ordem de 1ª aparição); chave em falta → `null`; um valor que não é escalar é `E0531`; tipos preservados (int+float → float; mistura → string). Lista vazia → Frame vazio |
+| `data.from_cols(cols: map[string -> list]) -> Frame` | nome de coluna → valores escalares; todas as listas têm de ter o mesmo comprimento |
 | `data.frame() -> Frame` | Frame vazio (zero colunas, zero linhas) |
 | `data.column(values: list) -> Column` | série tipada a partir de uma lista (mesmo tipo de `frame.col(...)`) |
-| `data.read_parquet(path) -> Result<Frame>` | lê Parquet (*feature* `parquet`) |
+| `data.read_parquet(path) -> Frame` | lê Parquet (*feature* `parquet`) |
 | `data.scan_csv(path, columns:, batch_rows:, mode:, infer:, dtype:, na:) -> Iter` | lê CSV em lotes: um `Iter` preguiçoso de `Frame`s com no máximo `batch_rows` linhas (por omissão 65 536). `path` aceita um *glob* no nome do ficheiro. Os tipos inferem-se por lote (`dtype:` fixa-os) |
 | `data.scan_parquet(path, columns:, where:, batch_rows:) -> Iter` · `data.scan_ipc(path, columns:, batch_rows:)` | o mesmo para Parquet e Arrow IPC (*feature* `parquet`); só lê as colunas pedidas. `where: {"col": [op, v]}` (ou `{"col": [[op, v], …]}`, `op` em `> >= < <= == !=`) salta, só no Parquet, os *row groups* cujo min/max mostra que nenhuma linha casa; não filtra linhas (isso é `df.filter`) |
 | `data.sink_csv(it, path) -> int` · `data.sink_parquet(it, path, row_group_rows:) -> int` | escreve um iterador (ou lista) de `Frame`s com as mesmas colunas à medida que chegam; devolve as linhas escritas. Um lote que diverge é `E0562` e o destino fica como estava |
@@ -883,25 +885,34 @@ primeiras e as 5 últimas). Dentro de uma lista ou mapa um `Frame` é uma linha:
 
 **`Frame`** — `shape() -> [nrows, ncols]`, `nrows()`, `ncols()`,
 `columns() -> list[string]`, `schema() -> map`, `head(n?: int = 5)`,
-`select(cols) -> Result`, `col(name) -> Result<Column>`, `filter(mask) -> Result`,
-`group_by(keys, aggs) -> Result`, `join(other, on, how?: string = "inner") -> Result`,
-`sort(by, desc?: bool = false) -> Result`, `fillna(value)`, `dropna()`,
-`with_column(name, col) -> Result`, `rename(from, to) -> Result`,
-`pivot(index, columns, values, agg?: string = "sum") -> Result`,
-`sum/mean/min/max/count(col) -> Result`, `to_rows() -> list[map]`,
-`to_csv() -> string`, `to_json() -> string` (array de objectos-linha),
-`write_parquet(path) -> Result`, `lazy() -> Lazy`. O par
-`data.from_rows(...)` / `frame.to_rows()` fecha o *round-trip* DB→Frame→DB, e
-`to_csv`/`to_json` exportam sem precisar de Parquet.
+`select(cols)`, `col(name) -> Column`, `filter(mask)`,
+`group_by(keys, aggs)`, `join(other, on, how?: string = "inner")`,
+`sort(by, desc?: bool = false)`, `fillna(value)`, `dropna()`,
+`with_column(name, col)`, `rename(from, to)`,
+`pivot(index, columns, values, agg?: string = "sum")`,
+`sum/mean/min/max/count/median/std/var(col)`, `to_tensor(cols?) -> Tensor`,
+`to_rows() -> list[map]`, `to_csv() -> string`, `to_json() -> string` (array de objectos-linha),
+`write_parquet(path)`, `lazy() -> Lazy`. Sem outro tipo indicado, devolvem um `Frame` novo; nenhum
+altera o original. O par `data.from_rows(...)` / `frame.to_rows()` fecha o *round-trip* DB→Frame→DB, e
+`to_csv`/`to_json` exportam sem precisar de Parquet. Uma coluna que não existe é `E0553`, com o nome
+mais parecido.
 
-**`Column`** — `to_list()`, `len() -> int`; comparações elemento-a-elemento que
-dão uma coluna booleana: `gt/lt/ge/le/eq/ne(s)`; aritmética `add/sub/mul/div(o) -> Result`;
-agregações `sum/mean/min/max/count() -> Result`.
+**`Column`** — `to_list()`, `len() -> int`; comparações `gt/lt/ge/le/eq/ne(v)` com um escalar ou outra
+coluna, que dão uma coluna booleana; `and(o)`, `or(o)`, `not()` entre colunas booleanas;
+`isnull()`, `notnull()`, `fillna(v)`; aritmética `add/sub/mul/div(v)`;
+`cast(dtype, strict?: bool = true)`; `map(f)`; `str_contains(s)`, `str_lower()`, `str_upper()`,
+`str_strip()`, `str_replace(from, to)`, `str_split_get(sep, i)`;
+agregações `sum/mean/min/max/count/median()`, `std/var(sample?: bool = true)` e `quantile(q)`.
+Uma operação sobre o tipo errado (somar texto, filtrar por uma coluna de inteiros) é `E0531`.
+
+**Valores em falta** — contas e comparações com `null` dão `null`; `filter` só guarda as linhas `true`;
+as agregações saltam os `null`; no `group_by` o `null` é um grupo, e no `join` nunca casa. Comparar com
+`nil` é um erro: usa `isnull()`.
 
 **`Lazy`** (plano diferido; cada transformação devolve um novo `Lazy`):
-`select(cols)`, `filter(col, op, val)`, `group_by(keys, aggs)`,
+`select(cols)`, `filter(col, op, val)` com `op` em `gt lt ge le eq ne`, `group_by(keys, aggs)`,
 `sort(by, desc?)`, `head(n?)`, `dropna()`, `fillna(value)`, `rename(from, to)`,
-`with_column(name, left, op, right)`, e `collect() -> Result<Frame>` (executa).
+`with_column(name, left, op, right)` com `op` em `+ - * /`, e `collect() -> Frame` (executa).
 
 ### `objstore`
 Objectos em armazenamento compatível com S3. Os `data.scan_*`/`data.sink_*` aceitam os mesmos URLs

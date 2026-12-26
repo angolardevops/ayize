@@ -5543,11 +5543,11 @@ null
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
   <tr><td><code>shape() -&gt; [nrows, ncols]</code> · <code>columns() -&gt; list[string]</code> · <code>schema()</code></td><td>forma / nomes / tipos de coluna</td></tr>
-  <tr><td><code>col(name) -&gt; Column</code> · <code>with_column(name, col)</code> · <code>rename(old, new)</code></td><td>série tipada / anexar/substituir coluna / renomear</td></tr>
+  <tr><td><code>col(name) -&gt; Column</code> · <code>with_column(name, col)</code> · <code>rename(old, new)</code></td><td>série tipada / anexar/substituir coluna / renomear (para um nome já usado é <code>E0534</code>)</td></tr>
   <tr><td><code>select(cols)</code> · <code>filter(mask)</code> · <code>head(n?)</code></td><td>projeção / filtro / primeiras linhas</td></tr>
   <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação / junção / ordenação / long→wide</td></tr>
   <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>agregações globais skip-null (std/var amostrais, ÷N-1)</td></tr>
-  <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>tratamento de nulos / ponte para o mundo numérico</td></tr>
+  <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>preenche os nulos de todas as colunas (uma com nulos de outro tipo é <code>E0531</code>) / tira as linhas com nulos / ponte para o mundo numérico</td></tr>
   <tr><td><code>shard(rank, world)</code> · <code>shuffle(by, transport)</code> · <code>gather(root, transport)</code> · …</td><td>dados repartidos por vários processos (ver <a href="#frame-dist">Frame distribuído</a>)</td></tr>
   <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
 </table>
@@ -5574,16 +5574,51 @@ print(df.to_tensor().shape())                // =&gt; [3, 2]</code></pre>
 <h3 id="data-metodos-de-column">Métodos de <code>Column</code></h3>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
-  <tr><td><code>gt/lt/ge/le/eq/ne(v)</code></td><td>comparações → máscara Bool (eq/ne unificam int↔float: <code>20 == 20.0</code>)</td></tr>
-  <tr><td><code>and(col)</code> · <code>or(col)</code> · <code>not()</code></td><td>lógica booleana de <strong>Kleene</strong> (3 valores): <code>null</code> é "desconhecido" — <code>null.and(false) = false</code>, <code>null.and(true) = null</code>; <code>null.or(true) = true</code>, <code>null.or(false) = null</code>; <code>null.not() = null</code></td></tr>
+  <tr><td><code>gt/lt/ge/le/eq/ne(v)</code></td><td>comparações → máscara Bool, com <code>null</code> onde a célula é <code>null</code>; int e float comparam-se entre si (<code>20</code> é igual a <code>20.0</code>), e outros tipos diferentes são <code>E0531</code></td></tr>
+  <tr><td><code>and(col)</code> · <code>or(col)</code> · <code>not()</code></td><td>lógica booleana de <strong>Kleene</strong> (3 valores): <code>null</code> é "desconhecido" — <code>null.and(false) = false</code>, <code>null.and(true) = null</code>; <code>null.or(true) = true</code>, <code>null.or(false) = null</code>; <code>null.not() = null</code>. Uma coluna que não é de bool é <code>E0531</code></td></tr>
   <tr><td><code>isnull()</code> · <code>notnull()</code></td><td>máscaras de nulidade TOTAIS (cada célula dá um Bool, nunca null)</td></tr>
-  <tr><td><code>cast(dtype[, strict:])</code></td><td>converte para <code>"int"/"float"/"string"/"bool"</code>; leniente por omissão (inconvertível → null); <code>strict: true</code> → E0563 com linha e texto ofensivo; bool aceita <code>true/false/yes/no/1/0</code></td></tr>
-  <tr><td><code>str_contains(sub)</code> · <code>str_lower()</code> · <code>str_upper()</code> · <code>str_strip()</code></td><td>operações de string vetorizadas (null/não-string → null)</td></tr>
+  <tr><td><code>fillna(v)</code></td><td>preenche os nulos com <code>v</code>, do tipo da coluna; um float numa coluna int promove-a</td></tr>
+  <tr><td><code>cast(dtype[, strict:])</code></td><td>converte para <code>"int"/"float"/"string"/"bool"</code>; um valor que não se converte é <code>E0563</code>, com a linha e o texto; <code>strict: false</code> passa-o a null; bool aceita <code>true/false/yes/no/1/0</code></td></tr>
+  <tr><td><code>str_contains(sub)</code> · <code>str_lower()</code> · <code>str_upper()</code> · <code>str_strip()</code></td><td>operações de string vetorizadas; uma coluna que não é de texto é <code>E0531</code></td></tr>
   <tr><td><code>str_replace(from, to)</code> · <code>str_split_get(sep, i)</code></td><td>substituição literal de todas as ocorrências / parte <code>i</code> do split (além das partes → null)</td></tr>
   <tr><td><code>map(f)</code></td><td>aplica uma closure célula-a-célula (erro da closure → erro com a linha)</td></tr>
-  <tr><td><code>add/sub/mul/div(col|v)</code></td><td>aritmética elemento-a-elemento ou com escalar</td></tr>
-  <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>agregações skip-null; sem células numéricas → <code>nil</code>; <code>sample</code> default <code>true</code> (÷N-1)</td></tr>
+  <tr><td><code>add/sub/mul/div(col|v)</code></td><td>aritmética elemento-a-elemento ou com escalar; texto ou bool é <code>E0531</code></td></tr>
+  <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>agregações que saltam os nulos; só com nulos → <code>nil</code>, e texto ou bool é <code>E0531</code> (menos no <code>count</code>); <code>sample</code> default <code>true</code> (÷N-1)</td></tr>
 </table>
+<h3 id="data-nulos">Valores em falta</h3>
+<ul>
+  <li><strong>Contas e comparações propagam.</strong> <code>null + 1</code> e <code>null &gt; 1</code> são
+  <code>null</code>: não se sabe a resposta. Para procurar nulos há <code>isnull()</code>; comparar com
+  <code>nil</code> é um erro que o diz.</li>
+  <li><strong>O <code>filter</code> só guarda as linhas <code>true</code>.</strong> Uma linha com nulo não passa
+  num filtro nem no seu <code>not()</code>.</li>
+  <li><strong>As agregações saltam os nulos.</strong> <code>count</code> diz quantos valores entraram.</li>
+  <li><strong>No <code>group_by</code> o nulo é um grupo; no <code>join</code> nunca casa.</strong></li>
+</ul>
+<pre><code>import data
+
+fn main() {
+    let df = data.from_csv("store,qty\nA,3\nB,\nC,5\n")
+    let qty = df.col("qty")
+    print(qty.gt(3).to_list())                         // =&gt; [false, nil, true]
+    print(df.filter(qty.gt(3).not()).nrows())          // =&gt; 1
+    print(df.filter(qty.gt(3).or(qty.isnull())).nrows())   // =&gt; 2
+    print(qty.fillna(0).to_list())                     // =&gt; [3, 0, 5]
+}</code></pre>
+<p>Um nome de coluna errado é <code>E0553</code>, com o mais parecido. <code>==</code> entre uma
+<code>Column</code> ou um <code>Frame</code> e outro valor é <code>E0510</code>: usa <code>.eq(…)</code>.</p>
+<pre data-doc="falha"><code>import data
+
+fn main() {
+    let df = data.from_csv("store,qty\nA,3\n")
+    print(df.col("qtyy").sum())
+}</code></pre>
+<pre class="out"><code class="text">Traceback (most recent call last):
+  File "example.az", line 5, in main
+        print(df.col("qtyy").sum())
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[E0553] no column `qtyy` in frame
+  hint: did you mean `qty`?</code></pre>
 <pre><code>import data
 
 fn main() {
@@ -5613,13 +5648,13 @@ fn main() {
 
     // chained cleaning of dirty data: "$1,234" → 1234.0 ("n/a" → null)
     let raw = data.from_csv("product,price\ntv,\"$1,234\"\nradio,n/a\n")
-    let price = raw.col("price").str_replace("$", "").str_replace(",", "").cast("float")
+    let price = raw.col("price").str_replace("$", "").str_replace(",", "").cast("float", strict: false)
     let df = raw.with_column("price", price)
     print(df.col("price").to_list())    // =&gt; [1234.0, nil]
     print(df.col("price").isnull().to_list())  // =&gt; [false, true]
     print(df.col("price").median())     // =&gt; 1234.0  (skip-null)
 }</code></pre>
-<p>Semântica de null completa: <code>eq(nil)</code> ≡ <code>isnull()</code>; uma célula null PASSA um filtro <code>ne(x)</code> (estilo pandas); <code>gt/lt/ge/le</code> dão <code>false</code> para null; chaves de <em>join</em> seguem SQL (null nunca casa). <code>strict:</code> e <code>sample:</code> têm de ser booleanos — qualquer outro tipo é erro, nunca ignorado.</p>
+<p><code>strict:</code> e <code>sample:</code> têm de ser booleanos — qualquer outro tipo é erro, nunca ignorado.</p>
 </section>
 
 <section class="page" id="dataset">
