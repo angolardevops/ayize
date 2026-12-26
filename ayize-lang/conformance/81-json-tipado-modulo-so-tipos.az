@@ -1,0 +1,27 @@
+// AEP-0050: os tipos de um módulo que não exporta funções, na `main` e numa tarefa.
+import json
+import so_tipos
+
+fn le(origem: string) {
+    let u = json.parse("{\"name\": \"ana\"}", so_tipos.User)
+    print("${origem}: ${u}")
+    print(u?.ola())
+    print(json.parse_list("[{\"name\": \"ana\"}]", so_tipos.User))
+    print(json.parse("{\"a\": 1, \"dono\": {\"name\": \"rui\"}}", so_tipos.Par))
+    print(json.parse("{\"De\": {\"name\": \"eva\"}}", so_tipos.Forma))
+    print(json.parse("\"Vazio\"", so_tipos.Forma))
+    print(json.parse("{\"name\": 1}", so_tipos.User))
+    print(reflect(so_tipos.User))
+}
+
+fn tarefa(fim: chan<int>) {
+    le("tarefa")
+    fim <- 1
+}
+
+fn main() {
+    le("main")
+    let fim = chan(1)
+    spawn tarefa(fim)
+    <-fim
+}

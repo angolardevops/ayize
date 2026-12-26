@@ -631,8 +631,10 @@ pub(crate) fn define_program_into(
         } else if let Some(why) = feature_gated_msg(module) {
             return Err(format!("{}: {why}", Code::E0426.as_str()));
         } else if let Some(base) = base {
-            let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
-            env.borrow_mut().define(binding, m);
+            let (m, menv) = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
+            let mut scope = env.borrow_mut();
+            scope.define(binding, m);
+            scope.keep_module(menv);
         } else if let Some(why) = modules::removed_module(module) {
             return Err(format!("{}: module `{module}` was removed: {why}", Code::E0426.as_str()));
         } else {
@@ -960,12 +962,13 @@ fn resolve_from_module_path_env(name: &str) -> Option<PathBuf> {
 /// Carrega um ficheiro `.az` do utilizador (`<base>/<name>.az` ou um pacote
 /// instalado em `ayize_modules/`) como um `Module`: as suas funções de topo
 /// ficam acessíveis por `name.funcao(...)`. Tem o seu próprio environment
-/// (builtins + as suas funções/imports), isolado do importador.
+/// (builtins + as suas funções/imports), isolado do importador, que o recebe também:
+/// é ele que o segura (ver `Scope::keep_module`).
 fn load_user_module(
     name: &str,
     base: &Path,
     visited: &mut HashSet<PathBuf>,
-) -> Result<Value, String> {
+) -> Result<(Value, Env), String> {
     // Já lido nesta corrida (a `main`, ou outra tarefa): nem se procura nem se lê o ficheiro.
     let cache = conc::module_cache();
     let cached = cache.as_ref().and_then(|c| c.get(base, name));
@@ -1023,10 +1026,7 @@ fn load_user_module(
             items.insert(tname.clone(), v);
         }
     }
-    Ok(Value::Module {
-        name: Rc::new(name.to_string()),
-        items: Rc::new(items),
-    })
+    Ok((Value::Module { name: Rc::new(name.to_string()), items: Rc::new(items) }, menv))
 }
 
 /// Um módulo da stdlib que existe, mas ficou fora deste binário por uma feature desligada.
