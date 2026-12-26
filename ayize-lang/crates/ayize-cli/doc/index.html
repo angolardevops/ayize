@@ -5687,7 +5687,9 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
+  <tr><td><code>json.parse(text, T, strict: bool = false) -&gt; Result&lt;T&gt;</code></td><td>lê um <code>struct</code> ou <code>enum</code> declarado, campo a campo (ver abaixo)</td></tr>
+  <tr><td><code>json.parse_list(text, T, strict: bool = false) -&gt; Result&lt;list[T]&gt;</code></td><td>um array JSON de <code>T</code></td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto, structs e enums incluídos; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -5704,6 +5706,49 @@ fn main() {
     let clean = json.repair("```json\n{\"ok\": true,}\n```")?
     print(json.parse(clean)?["ok"])     // =&gt; true
 }</code></pre>
+<h2>Structs e enums</h2>
+<p><code>json.to_string</code> escreve um <code>struct</code> como um objecto com os campos pela ordem
+da declaração, e uma variante de <code>enum</code> como <code>"Nome"</code> (sem dados),
+<code>{"Nome": v}</code> (um valor) ou <code>{"Nome": [a, b]}</code> (vários).
+<code>json.parse(text, T)</code> faz o caminho inverso: <code>T</code> é o nome do tipo, como no
+<code>reflect(T)</code>, e cada campo é lido com a sua anotação.</p>
+<table>
+  <tr><th>Campo</th><th>Aceita</th><th>Recusa</th></tr>
+  <tr><td><code>int</code></td><td>um inteiro JSON que caiba em 64 bits</td><td><code>1.5</code>, <code>2.0</code>, <code>"1"</code>, <code>1e30</code></td></tr>
+  <tr><td><code>float</code></td><td>qualquer número</td><td><code>"1.0"</code></td></tr>
+  <tr><td><code>bool</code>, <code>string</code>, <code>char</code></td><td>o mesmo tipo JSON (um <code>char</code> é uma string de um carácter)</td><td>os outros</td></tr>
+  <tr><td><code>?T</code></td><td><code>null</code>, ou o campo ausente, que dá <code>nil</code></td><td>—</td></tr>
+  <tr><td><code>list&lt;T&gt;</code>, <code>map&lt;string, T&gt;</code>, <code>tuple&lt;A, B&gt;</code></td><td>array, objecto, array com o comprimento certo</td><td>—</td></tr>
+  <tr><td>outro <code>struct</code> ou <code>enum</code></td><td>recursivamente</td><td>—</td></tr>
+  <tr><td>sem anotação</td><td>qualquer valor (dinâmico)</td><td>—</td></tr>
+</table>
+<p>Nada se converte em silêncio. Um campo obrigatório em falta é <code>Err</code>; um campo que o
+tipo não tem é ignorado, salvo com <code>strict: true</code>. O <code>Err</code> diz o caminho, o
+esperado e o recebido, e o primeiro erro pára a leitura. O segundo argumento ser outra coisa que não
+um tipo é <code>E0531</code>. Os tipos de um módulo <code>.az</code> importado usam-se pelo nome
+qualificado: <code>json.parse(text, lib.User)</code>.</p>
+<pre data-doc="corre"><code>import json
+
+enum Estado { Pendente, Pago(float) }
+struct Item { nome: string, preco: float }
+struct Pedido { id: int, items: list&lt;Item&gt;, estado: Estado, nota: ?string }
+
+fn main() {
+    let p = Pedido { id: 7, items: [Item { nome: "chá", preco: 2.5 }], estado: Pago(2.5), nota: nil }
+    let texto = json.to_string(p)
+    print(texto)
+    print(json.parse(texto, Pedido)? == p)
+    print(json.parse("{\"id\": 1, \"items\": [{\"nome\": \"x\", \"preco\": \"12\"}], \"estado\": \"Pendente\"}", Pedido))
+}</code></pre>
+<pre class="out"><code class="text">{"id":7,"items":[{"nome":"chá","preco":2.5}],"estado":{"Pago":2.5},"nota":null}
+true
+Err($.items[0].preco: expected float, got string "12")</code></pre>
+<p class="note"><code>yaml.to_string</code> e <code>toml.to_string</code> partilham esta conversão,
+por isso também escrevem structs e enums (o TOML continua a recusar <code>nil</code>). A leitura
+tipada nesses dois formatos ainda não existe. Structs e enums em JSON são do interpretador
+(<code>ayize run</code>): o <code>build --native</code> recusa um programa com
+<code>json.parse(text, T)</code>, e um <code>json.to_string</code> de um struct compilado falha em
+runtime com <code>E0539</code>.</p>
 </section>
 
 <section class="page" id="csv">
