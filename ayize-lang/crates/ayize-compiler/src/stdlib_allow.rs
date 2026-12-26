@@ -206,6 +206,9 @@ pub fn is_object_fn(module: &str, func: &str) -> bool {
         "bytes" => &["builder"],
         // memória que o C pode escrever (AEP-0037).
         "ffi" => &["buffer"],
+        // o router HTTP (AEP-0050): um objecto que guarda os handlers; encaminhar é o
+        // `http.dispatch`/`http.serve`, que já são callbacks síncronos.
+        "http" => &["router"],
         _ => return false,
     };
     allowed.contains(&func)
@@ -232,6 +235,7 @@ pub fn fn_returns_object(module: &str, func: &str) -> bool {
             // data: from_rows/from_cols/frame/column devolvem um Frame/Column nu (falha → erro de
             // runtime, não Result) → marca Object p/ encadear `.group_by(...)`/`.select(...)`. AEP-0023 f3.
             | ("data", "from_rows" | "from_cols" | "frame" | "column")
+            | ("http", "router")
     )
 }
 
