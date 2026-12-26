@@ -22,7 +22,7 @@ pub const STDLIB_OBJECTS: &[&str] = &[
     "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KnowledgeBase", "KvAttention", "Lazy", "LazyColumn",
     "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
     "QTensor", "Queue", "RagChat", "Regex", "Rng", "Scope", "Sgd", "Spm", "SqliteDb", "Stopwatch", "Task",
-    "TcpListener", "TcpStream", "TcpTransport", "Tensor", "TypeInfo", "UdpSocket", "Var",
+    "TcpListener", "TcpStream", "TcpTransport", "Tensor", "Timestamp", "TypeInfo", "UdpSocket", "Var",
 ];
 
 /// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.

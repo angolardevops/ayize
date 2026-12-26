@@ -451,7 +451,7 @@ const CORPUS: &[(&str, &str)] = &[
     ),
     (
         "data: colunas datetime",
-        "import data\nfn main() { let df = data.from_csv(\"dia,v\\n2024-01-05,1\\n,2\\n2024-02-03,20\\n\", dtype: {\"dia\": \"datetime\"})  print(df)  let d = df[\"dia\"]  print(d.month().to_list())  let m = df.with_column(\"mes\", d.trunc(\"month\"))  print(m.group_by(\"mes\", {\"v\": \"sum\"}))  print(m[\"mes\"].format(\"%Y-%m\").to_list())  print(d.max())  print(df.filter(d == d.max()))  let lz = m.lazy()  print(lz.filter(lz[\"mes\"].year() > 2000).collect()) }\n",
+        "import data\nfn main() { let t = data.from_cols({\"dia\": [\"2024-01-05\", nil, \"2024-02-03\"], \"v\": [1, 2, 20]})  let df = t.with_column(\"dia\", t[\"dia\"].cast(\"datetime\"))  print(df)  let d = df[\"dia\"]  print(d.month().to_list())  let m = df.with_column(\"mes\", d.trunc(\"month\"))  print(m.group_by(\"mes\", {\"v\": \"sum\"}))  print(m[\"mes\"].format(\"%Y-%m\").to_list())  print(d.max())  print(df.filter(d == d.max()))  let lz = m.lazy()  print(lz.filter(lz[\"mes\"].year() > 2000).collect()) }\n",
     ),
     (
         "data: concat, melt, drop e drop_duplicates",
