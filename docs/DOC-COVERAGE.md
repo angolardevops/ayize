@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 358 | 310 | 165 | 164 |
+| Biblioteca padrão | 359 | 311 | 167 | 166 |
 | Métodos dos tipos nativos | 151 | 146 | 93 | 93 |
 | Códigos de erro | 142 | 142 | 30 | 30 |
 
@@ -43,7 +43,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `gpt` | 3/7 | **sem exemplo executado:** `gpt.classifier`, `gpt.full`, `gpt.load`, `gpt.prompt` |
 | `hash` | 2/6 | **por documentar:** `hash.hmac_sha256`<br>**sem exemplo executado:** `hash.sha256`, `hash.sha512`, `hash.sha512_hex` |
 | `heap` | 2/2 |  |
-| `http` | 0/8 | **sem exemplo executado:** `http.delete`, `http.dispatch`, `http.get`, `http.post`, `http.put`, `http.request`, `http.serve`, `http.stream` |
+| `http` | 2/9 | **sem exemplo executado:** `http.delete`, `http.get`, `http.post`, `http.put`, `http.request`, `http.serve`, `http.stream` |
 | `image` | 0/2 | **sem exemplo executado:** `image.from_ppm`, `image.new` |
 | `io` | 4/7 | **sem exemplo executado:** `io.read_bytes`, `io.read_line`, `io.write_bytes` |
 | `iter` | 3/5 | **sem exemplo executado:** `iter.range`, `iter.repeat` |
