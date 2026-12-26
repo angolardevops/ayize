@@ -8,7 +8,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 353 | 305 | 161 | 160 |
+| Biblioteca padrão | 354 | 306 | 161 | 160 |
 | Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
 | Códigos de erro | 140 | 140 | 30 | 30 |
 
@@ -47,7 +47,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `image` | 0/2 | **sem exemplo executado:** `image.from_ppm`, `image.new` |
 | `io` | 4/7 | **sem exemplo executado:** `io.read_bytes`, `io.read_line`, `io.write_bytes` |
 | `iter` | 2/4 | **sem exemplo executado:** `iter.range`, `iter.repeat` |
-| `json` | 3/4 | **sem exemplo executado:** `json.jq` |
+| `json` | 3/5 | **sem exemplo executado:** `json.jq`, `json.parse_list` |
 | `kvcache` | 1/1 |  |
 | `linalg` | 7/11 | **por documentar:** `linalg.arange`, `linalg.full`, `linalg.num_threads`<br>**sem exemplo executado:** `linalg.vector` |
 | `llama` | 1/1 |  |

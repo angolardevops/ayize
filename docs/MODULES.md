@@ -656,7 +656,9 @@ Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
 | Função | Descrição |
 |---|---|
 | `json.parse(text) -> Result<any>` | JSON → nil/bool/int/float/string/list/map |
-| `json.to_string(v) -> Result<string>` | serializa compacto |
+| `json.parse(text, T, strict?: bool = false) -> Result<T>` | lê um `struct`/`enum` declarado campo a campo: `int` só aceita inteiros, `float` qualquer número, nada se converte; um campo obrigatório em falta é `Err`, um desconhecido é ignorado (com `strict: true`, `Err`); o `Err` diz o caminho (`$.items[2].preco: expected float, got string "12"`) |
+| `json.parse_list(text, T, strict?: bool = false) -> Result<list[T]>` | um array JSON de `T` |
+| `json.to_string(v) -> Result<string>` | serializa compacto; um `struct` sai com os campos pela ordem da declaração, uma variante de `enum` como `"Nome"`, `{"Nome": v}` ou `{"Nome": [a, b]}` |
 | `json.jq(v, indent?: int = 2) -> Result<string>` | *pretty-print* com indentação |
 | `json.repair(s: string) -> Result<string>` | repara JSON quase-válido de um LLM (*code fences*, prosa, vírgulas finais) → JSON canónico |
 
