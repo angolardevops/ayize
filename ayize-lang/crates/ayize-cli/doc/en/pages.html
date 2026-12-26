@@ -82,7 +82,7 @@
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="first" data-src="06d134d7fe80e083">
+<section class="page" id="first" data-src="4d335b631312fcc6">
 <p class="eyebrow">Getting started</p>
 <h1>First program</h1>
 <p class="lead">Write a file, run it with one command, and create a project when it grows.</p>
@@ -100,7 +100,7 @@
 <pre data-n="7"></pre>
 <p>The <code>edition</code> field chooses the language rules for the project. A breaking change only arrives in a new edition, so a project keeps the behaviour it had until you change this field (<code>docs/COMPATIBILITY.md</code>). Without the field, the oldest supported edition applies; for a loose file, the newest; with <code>--edition</code> you choose by hand (<code>ayize run --edition 2026 main.az</code>). An unknown edition is an error. Today only <code>2026</code> exists.</p>
 <p>The field <code>ayize = "0.55.0"</code> gives the minimum toolchain version that the project needs: with an older one, the commands refuse and say why. A misspelled key in <code>Ayize.toml</code> is an error, which shows the similar key. Settings for external tools go in <code>[tool.&lt;name&gt;]</code>.</p>
-<p><strong>Workspaces do not exist yet.</strong> A <code>[workspace]</code> section in <code>Ayize.toml</code> gives the warning <a href="#W0023"><code>W0023</code></a> and does nothing (it used to be ignored silently). In the next release it becomes an error, until the feature exists.</p>
+<p>When a project grows into several packages, join them in a <a href="#pkgs-workspaces">workspace</a>.</p>
 </section>
 
 <section class="page" id="repl" data-src="5fdccb94e545dfa3">
@@ -2277,7 +2277,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="152388638d6f1543">
+<section class="page" id="cli" data-src="aa2e679510779fe0">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2308,7 +2308,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize serve doc [--port N]</code></td><td>opens this documentation in the browser (default port: 8099)</td></tr>
 </table>
 <h2 id="cli-project">The whole project</h2>
-<p>Without arguments, <code>ayize check</code>, <code>ayize lint</code> and <code>ayize fmt</code> look at every <code>.az</code> file in <code>src/</code> and <code>tests/</code>, including the ones no program imports. You can call them from any folder of the project. A file with errors does not stop the others, and the exit code is 1 if any has errors; warnings do not count.</p>
+<p>Without arguments, <code>ayize check</code>, <code>ayize lint</code> and <code>ayize fmt</code> look at every <code>.az</code> file in <code>src/</code> and <code>tests/</code>, including the ones no program imports. You can call them from any folder of the project. At the root of a <a href="#pkgs-workspaces">workspace</a>, they look at those of all the members. A file with errors does not stop the others, and the exit code is 1 if any has errors; warnings do not count.</p>
 <pre data-n="1"></pre>
 <p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
 <p><strong><code>ayize fmt</code> rewrites the files.</strong> One with syntax errors stays as it was. <code>ayize fmt --check</code> does not write: it says which ones are not formatted and exits with 1.</p>
@@ -2419,7 +2419,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The instants <code>task.spawn</code> and <code>task.end</code> mark the start and the end of tasks, with the error of the ones that failed. To mark parts of your own program, use <a href="#trace-mod"><code>trace.span</code></a>. The trace keeps the first 524,288 events and says how many were left out. It cannot be combined with <code>--jit</code>. A <code>task.guard</code> marks an error that it contained.</p>
 </section>
 
-<section class="page" id="pkgs" data-src="232c857891b24cce">
+<section class="page" id="pkgs" data-src="e42200a7546ec253">
 <p class="eyebrow">Tools</p>
 <h1>Packages</h1>
 <p class="lead">A dependency is a git repository, pinned by the commit and by the hash of its content.</p>
@@ -2431,7 +2431,22 @@ task B:             reads 10                writes 11</code></pre>
 <p>Two flags turn this into a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from both <code>vendor/</code> and the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In CI, use <code>--locked</code>:</p>
 <pre data-n="3"></pre>
 <p>Neither of them stops your program from using the network.</p>
-<p><strong>Limits today.</strong></p>
+<h2 id="pkgs-workspaces">Workspaces</h2>
+<p>A workspace joins several packages in the same folder: for example, a program and the libraries that only it uses. The <code>Ayize.toml</code> of the root says which folders they are:</p>
+<pre data-n="4"></pre>
+<p>Each member is a normal package, and uses another one by its path:</p>
+<pre data-n="5"></pre>
+<p>There is a single <code>Ayize.lock</code> and a single <code>vendor/</code>, at the root, and each dependency has the same version in all the members. If two of them ask for incompatible versions, it is an error, with the name of who asks for each one.</p>
+<pre data-n="6"></pre>
+<ul>
+<li>At the root, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code> and <code>update</code> work on all the members, and <code>run</code> and <code>build</code> on the only one that is a program. With several programs, choose one with <code>-p</code>.</li>
+<li>In the folder of a member, each command works on that member. <code>add</code> and <code>remove</code> change its <code>Ayize.toml</code>, or that of the <code>-p</code> one.</li>
+<li>A member only imports the dependencies that it declares, and the <code>[ffi] allow</code> of one does not authorise the others.</li>
+<li>The program runs with the folder of the member as the current folder, also when you call it from the root.</li>
+<li>A package that <code>members</code> does not list is independent, with a lock of its own.</li>
+</ul>
+<p>A member cannot be published on its own yet: a tag is of the whole repository.</p>
+<h2 id="pkgs-limites">Limits today</h2>
 <ul>
 <li>ayize does not ship with an embedded git: resolving (<code>add</code>, <code>update</code>, or a lock on a machine with neither a cache nor <code>vendor/</code>) needs the <code>git</code> command on the <code>PATH</code>.</li>
 <li>The checksum proves that the content is what it was when the lock was written, not that it can be trusted; there is no central checksum server.</li>
@@ -3956,7 +3971,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="6e5fb4e528465b32">
+<section class="page" id="error-codes" data-src="7c940405043403e4">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4010,7 +4025,6 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="E0621"><td><code>E0621</code></td><td>a test left <a href="#test-tarefas">tasks</a> blocked forever, or still running 5 seconds later</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
-  <tr id="W0023"><td><code>W0023</code></td><td>warning: <code>[workspace]</code> in <code>Ayize.toml</code> is ignored, because workspaces do not exist yet</td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>
   <tr id="W0025"><td><code>W0025</code></td><td>warning: a <code>match</code> over a known enum without all the variants, and without <code>_</code> (it lists the missing ones)</td></tr>
   <tr id="W0026"><td><code>W0026</code></td><td>warning: a field of an enum constructor, or the <code>Ok</code>/<code>Err</code> of a function <code>-&gt; Result&lt;T, E&gt;</code>, with a known type different from the declared one; or a conflict that comes from the <code>T</code> of a <code>?</code> (the runtime does not check the inside)</td></tr>
@@ -4493,7 +4507,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 </section>
 
-<section class="page" id="roadmap" data-src="3a0ed0af4690a5d1">
+<section class="page" id="roadmap" data-src="1461b483c91511e1">
 <p class="eyebrow">Reference</p>
 <h1>Roadmap</h1>
 <p class="lead">What is done and tested, and what is still a plan.</p>
@@ -4517,7 +4531,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><strong>Tasks</strong></td><td>Each <code>spawn</code> is a coroutine; <code>task.scope</code> and <code>task.guard</code>. <code>AYIZE_PROCS</code> turns on several cores.</td><td>Using several cores by default.</td><td>29, 30, 31, 42</td></tr>
   <tr><td><strong>GPU</strong></td><td>Matrix multiplication, attention and its gradient on wgpu and CUDA; <code>f16</code> and <code>bf16</code> on CUDA.</td><td>Blocks tuned to each GPU, <code>f16</code> on wgpu and a padding mask on the GPU.</td><td>20, 24</td></tr>
   <tr><td><strong>Several machines</strong></td><td>Collective operations over TCP, and over MPI in a build with the <code>mpi</code> feature; <code>shuffle</code> and <code>gather</code> of the Frame over TCP.</td><td>NCCL, for several GPUs, and the Frame over MPI. The tests use several processes on the same machine.</td><td>21, 23, 36</td></tr>
-  <tr><td><strong>Toolchain</strong></td><td>Reproducible native builds without installing LLVM, <code>ayize doctor</code>, minimal versions, <code>--offline</code> and <code>--locked</code>. <code>ayize build --target</code> makes the executable for another platform, with the interpreter inside.</td><td>Publishing the runtimes that <code>--target</code> uses, compiling native code for other platforms, workspaces and <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
+  <tr><td><strong>Toolchain</strong></td><td>Reproducible native builds without installing LLVM, <code>ayize doctor</code>, minimal versions, <code>--offline</code> and <code>--locked</code>, workspaces. <code>ayize build --target</code> makes the executable for another platform, with the interpreter inside.</td><td>Publishing the runtimes that <code>--target</code> uses, compiling native code for other platforms, <code>ayize ci</code> and publishing a member of a workspace.</td><td>34, 67, 68</td></tr>
   <tr><td><strong>Training and services</strong></td><td>Fine-tuning in <code>train</code>.</td><td>The rest of AEPs 44 to 52, still in <code>Draft</code>.</td><td>44 to 53</td></tr>
 </table>
 <p>Each delivered item has a PR + tests. The correctness of the scale algorithms is what the tests guarantee (for example, data-parallel ≡ full-batch; ZeRO-1 ≡ the reference Adam). See the AEPs for details.</p>

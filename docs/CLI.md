@@ -70,6 +70,19 @@ projecto, e aceitam também um ficheiro ou uma pasta. Os
 comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 `run` sem ficheiro) sobem a árvore à procura do `Ayize.toml`.
 
+**Workspaces.** Na raiz de um workspace, `check`, `lint`, `fmt`, `test`, `update`, `tree` e `clean` são de todos
+os membros, e `run` e `build` do único que é um programa. Com `-p <membro>`, os comandos `run`, `build`, `check`,
+`lint`, `fmt`, `test`, `add`, `remove` e `update` trabalham nesse membro, a partir de qualquer pasta do workspace;
+o `-p` e um ficheiro ou pasta não se juntam. As regras estão no [`PACKAGES.md` §6](PACKAGES.md#6-workspaces).
+
+```console
+$ ayize run
+ayize: this workspace has several programs: app, gen
+  hint: choose one with `-p app`
+$ ayize run -p app
+3.6
+```
+
 > **Convenção:** os exemplos abaixo são transcrições **reais** corridas com a
 > `ayize` 0.1.112. As mensagens da CLI estão em inglês (a prosa do manual está
 > em português, por convenção do projecto).
@@ -248,6 +261,7 @@ Options:
       --format <FORMATO>  `text` (omissão) ou `json`: um objecto por linha no stdout, com um resumo no fim
       --offline           Não usa a rede para as dependências
       --locked            Falha em vez de alterar o `Ayize.lock`
+  -p, --package <MEMBRO>  O membro do workspace a analisar
 ```
 
 ```console
@@ -382,6 +396,7 @@ Options:
       --procs <N>    Corre até N tarefas `spawn` ao mesmo tempo
       --allow-ffi=…  Autoriza uma biblioteca nativa, além das do `Ayize.toml`
       --allow-empty  Não encontrar nenhum teste deixa de ser um erro
+  -p, --package <MEMBRO>  O membro do workspace a testar
 ```
 
 Cada ficheiro corre num processo só para ele, e cada teste só acaba quando acabam as tarefas que criou
@@ -400,6 +415,20 @@ $ ayize test calc.az
 
 Sem testes, escreve `no tests found` e sai com `1`, para que um caminho errado ou uma pasta apagada não
 passem por sucesso na CI. Com `--allow-empty`, sai com `0`.
+
+Na raiz de um workspace, corre os testes de cada membro na pasta dele, com o nome antes. Um membro sem testes não
+é erro, desde que outro tenha. Um que falha não pára os outros, e no fim diz-se quais falharam:
+
+```console
+$ ayize test
+core:
+tests/price.az
+✓      test_price
+
+1 test(s) in 0 ms: 1 passed
+app: no tests
+gen: no tests
+```
 
 ### `bench`
 
@@ -614,6 +643,7 @@ Options:
       --tag <TAG>    Tag git (semver), ex.: `v1.2.0`
       --rev <REV>    Commit git exacto (full ou short SHA)
       --offline      Não usa a rede: a versão pedida tem de já estar na cache
+  -p, --package <MEMBRO>  O membro do workspace que a passa a ter
   -h, --help         Print help
 ```
 
@@ -639,7 +669,7 @@ mais alta, e actualiza o `Ayize.lock`. As dependências com `rev` ou `path` não
 compatibilidade estão no [`PACKAGES.md` §2.1](PACKAGES.md#21-que-versão-se-usa).
 
 ```
-Usage: ayize update
+Usage: ayize update [-p <MEMBRO>]
 ```
 
 ```console
@@ -769,7 +799,7 @@ ficheiros internos. O binário corre sem o código-fonte e sem a `ayize` instala
 `import` resolvem-se como no `ayize run`.
 
 ```
-Usage: ayize build [--target <ALVO> | --all-targets]
+Usage: ayize build [-p <MEMBRO>] [--target <ALVO> | --all-targets]
 ```
 
 ```console
@@ -944,7 +974,8 @@ anotada** `vX.Y.Z`. Com `--push`, faz `git push --tags`. Recusa criar a tag se:
 - algum ficheiro de `src/` ou `tests/` tiver erros de sintaxe ou de análise;
 - `ayize test` falhar;
 - houver alterações por submeter, que a tag não incluiria;
-- a `--tag` não for a `version` do manifesto.
+- a `--tag` não for a `version` do manifesto;
+- o pacote for membro de um workspace: a tag é do repositório inteiro.
 
 ```
 Usage: ayize publish [OPTIONS]
