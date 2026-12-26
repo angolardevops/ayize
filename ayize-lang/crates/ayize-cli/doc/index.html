@@ -7354,7 +7354,8 @@ fn main() {
   <tr><td><code>math.sinh / cosh / tanh(x)</code> · <code>math.hypot(x, y)</code></td><td>hiperbólicas; <code>hypot</code> é a hipotenusa, <code>sqrt(x² + y²)</code></td></tr>
   <tr><td><code>math.is_nan / is_inf / is_finite(x) -&gt; bool</code></td><td>testes a valores especiais. <code>x == math.nan</code> é sempre <code>false</code>, por isso só <code>is_nan</code> serve</td></tr>
   <tr><td><code>math.signum(x)</code></td><td>o sinal do número</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos; o <code>round</code> leva a metade para longe de zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 a 22) casas decimais, com a mesma regra, sobre o valor exacto do <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude e limites</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>máximo divisor comum / mínimo múltiplo comum</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constantes (float)</td></tr>
@@ -7366,6 +7367,7 @@ fn main() {
     print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (or use the ** operator)
     print(math.clamp(15, 0, 10))        // =&gt; 10.0
     print(math.gcd(12, 18))             // =&gt; 6
+    print(math.round(3.14159, 2))       // =&gt; 3.14
 }</code></pre>
 <pre data-doc="corre"><code>import math
 print(math.hypot(3.0, 4.0), math.signum(-2.5))
@@ -7376,6 +7378,7 @@ print(math.sinh(0.0), math.cosh(0.0), math.tanh(0.0))</code></pre>
 false true
 true true
 0.0 1.0 0.0</code></pre>
+<p>Um argumento a mais ou a menos é erro <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> não ignora o <code>9</code>.</p>
 </section>
 
 <section class="page" id="random">
