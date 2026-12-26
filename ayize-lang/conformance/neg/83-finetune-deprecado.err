@@ -1,0 +1,1 @@
+[W0030] warning: `finetune` is deprecated: use `train m { ... }` (run `ayize fix <file>`)

@@ -11,6 +11,7 @@
     { "include": "#ai-types" },
     { "include": "#types" },
     { "include": "#constants" },
+    { "include": "#characters" },
     { "include": "#numbers" },
     { "include": "#operators" },
     { "include": "#named-arg" },
@@ -63,7 +64,8 @@
                 "2": { "name": "punctuation.accessor.ayize" }
               }
             },
-            { "include": "#numbers" },
+            { "include": "#characters" },
+    { "include": "#numbers" },
             { "include": "#operators" },
             { "include": "$self" }
           ]
@@ -76,7 +78,12 @@
       "patterns": [
         {
           "name": "keyword.ai.train.ayize",
-          "match": "\\b(train|finetune)\\b"
+          "match": "\\btrain\\b"
+        },
+        {
+          "comment": "deprecado (W0030): grafia antiga de `train`",
+          "name": "keyword.ai.train.ayize invalid.deprecated.ayize",
+          "match": "\\bfinetune\\b"
         },
         {
           "name": "keyword.ai.infer.ayize",
@@ -126,7 +133,7 @@
 
     "types": {
       "name": "storage.type.ayize",
-      "match": "\\b(int|float|f32|f64|i32|i64|bool|string|bytes|char|tensor|dyn|list|set|dict|Result|Option|error)\\b"
+      "match": "\\b(int|float|i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|uint|byte|rune|f32|f64|bool|string|bytes|char|tensor|dyn|list|set|dict|Result|Option|error)\\b"
     },
 
     "constants": {
@@ -134,19 +141,20 @@
       "match": "\\b(true|false|nil)\\b"
     },
 
+    "characters": { "name": "constant.character.ayize", "match": "'(?:[^'\\\\]|\\\\.)'" },
     "numbers": {
       "patterns": [
         {
           "name": "constant.numeric.float.ayize",
-          "match": "\\b[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?\\b"
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?\\b"
         },
         {
           "name": "constant.numeric.float.sci.ayize",
-          "match": "\\b[0-9]+[eE][+-]?[0-9]+\\b"
+          "match": "\\b[0-9][0-9_]*[eE][+-]?[0-9]+\\b"
         },
         {
           "name": "constant.numeric.integer.ayize",
-          "match": "\\b[0-9]+\\b"
+          "match": "\\b(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)\\b"
         }
       ]
     },
@@ -156,6 +164,7 @@
         { "name": "keyword.operator.matmul.ayize",   "match": "@(?!=)" },
         { "name": "keyword.operator.pipeline.ayize", "match": "\\|>" },
         { "name": "keyword.operator.arrow.ayize",    "match": "->|<=|=>|<-" },
+        { "name": "keyword.operator.bitwise.ayize",  "match": "<<|>>" },
         { "name": "keyword.operator.range.ayize",    "match": "\\.\\.=|\\.\\." },
         { "name": "keyword.operator.power.ayize",    "match": "\\*\\*" },
         { "name": "keyword.operator.logic.ayize",    "match": "&&|\\|\\|" },

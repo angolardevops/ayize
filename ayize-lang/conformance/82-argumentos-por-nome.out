@@ -1,0 +1,18 @@
+1.25 true
+a+b+c
+007
+20.0
+0
+[2, 4]
+Err([E0581] `string.replace` has no parameter `para` (parameters: from, to)
+  traceback (most recent call last):
+    main (line 18)
+    <lambda> (line 18))
+Err([E0581] `string.replace` got `from` twice
+  traceback (most recent call last):
+    main (line 19)
+    <lambda> (line 19))
+Err([E0581] `iter.count` needs `start` too, before `step`: count(start?: int, step?: int) -> Iter<int>
+  traceback (most recent call last):
+    main (line 21)
+    <lambda> (line 21))

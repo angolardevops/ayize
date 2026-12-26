@@ -28,12 +28,12 @@
     <a href="#autograd">Autograd</a>
     <a href="#testes">Testes</a>
   </nav>
-  <button class="btn-top" id="find" type="button" aria-label="Procurar na documentação"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span>Procurar</span><kbd>/</kbd></button>
+  <button class="btn-top" id="find" type="button" aria-label="Procurar na documentação"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span>Procurar</span><kbd>Ctrl K</kbd></button>
   <button class="btn-top" id="az-toggle" type="button" aria-pressed="false" title="Mostrar o código .az ao lado do Rust">.az</button>
   <button class="btn-top" id="theme" type="button" aria-label="Alternar tema claro e escuro"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
 </header>
 
-<div class="shell">
+<div class="layout">
 <aside class="side">
 <nav aria-label="Páginas">
 <details open><summary>Começar</summary>
@@ -102,14 +102,15 @@
   <tr><td><code>ayize-lexer</code></td><td>Tokenização: <code>Token</code> enum + <code>Span</code></td><td><code>lib.rs</code>, <code>token.rs</code>, <code>interp.rs</code> (interpolação <code>${}</code>)</td></tr>
   <tr><td><code>ayize-parser</code></td><td>Parser Pratt + recursive descent → AST</td><td><code>ast.rs</code>, <code>expr.rs</code>, <code>stmt.rs</code></td></tr>
   <tr><td><code>ayize-sema</code></td><td>Análise semântica: resolução de nomes, retornos, contratos, dead code</td><td><code>resolver.rs</code>, <code>returns.rs</code>, <code>contracts.rs</code>, <code>deadcode.rs</code></td></tr>
-  <tr><td><code>ayize-typeck</code></td><td>Type-checker gradual + shape-check de tensores</td><td><code>check.rs</code>, <code>infer.rs</code>, <code>shape.rs</code>, <code>ty.rs</code></td></tr>
+  <tr><td><code>ayize-typeck</code></td><td>Type-checker gradual + shape-check de tensores; as chamadas à biblioteca verificam-se contra as assinaturas de <code>ayize-parser/src/stdlib/*.azi</code></td><td><code>check.rs</code>, <code>native.rs</code>, <code>infer.rs</code>, <code>shape.rs</code>, <code>ty.rs</code></td></tr>
   <tr><td><code>ayize-interp</code></td><td>Motor de bytecode, operações sobre valores e CSP scheduler</td><td><code>vm/</code>, <code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
   <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code></td></tr>
   <tr><td><code>ayize-hal</code></td><td>Hardware Abstraction Layer: trait <code>Device</code> + CPU/wgpu/CUDA</td><td><code>lib.rs</code>, <code>wgpu_device.rs</code>, <code>cuda_device.rs</code>, <code>detect.rs</code></td></tr>
+  <tr><td><code>ayize-target</code></td><td>Os alvos (AEP-0034): o triple, a CPU base do AOT e o que cada um não tem, com a razão que aparece no erro. É uma tabela em dados, porque um <code>cfg!</code> só descreve a máquina que compilou o <code>ayize</code></td><td><code>lib.rs</code></td></tr>
   <tr><td><code>ayize-ffi</code></td><td>Chamadas a C (AEP-0037): autorização, <code>dlopen</code> e convenção de chamada. Todo o <code>unsafe</code> do FFI está em <code>unix.rs</code>: três formas de chamada servem qualquer mistura de até 6 argumentos, porque inteiros e decimais vão em registos separados. No código nativo, uma função C é uma <code>AyClosure</code> sem <code>fn_ptr</code>: o <code>ayize_rt_closure_target</code> devolve nulo e a chamada segue pela ponte, com os argumentos num array</td><td><code>lib.rs</code>, <code>policy.rs</code>, <code>unix.rs</code></td></tr>
   <tr><td><code>ayize-compiler</code></td><td>MIR tipada + lowering AST→MIR + codegen LLVM (JIT/AOT)</td><td><code>mir.rs</code>, <code>lower.rs</code>, <code>liveness.rs</code>, <code>llvm.rs</code>, <code>eval_mir.rs</code></td></tr>
   <tr><td><code>ayize-cli</code></td><td>Toolchain: todos os subcomandos (<code>run</code>, <code>repl</code>, <code>serve</code>, …)</td><td><code>main.rs</code>, <code>fmt.rs</code>, <code>dap.rs</code> (adaptador DAP do <code>ayize debug --dap</code>), <code>pkg/</code></td></tr>
-  <tr><td><code>ayize-lsp</code></td><td>Language Server Protocol (plugin VSCode)</td><td><code>lib.rs</code>, <code>main.rs</code></td></tr>
+  <tr><td><code>ayize-lsp</code></td><td>Language Server Protocol (plugin VSCode): diagnósticos, acções, e as assinaturas da biblioteca</td><td><code>lib.rs</code>, <code>library.rs</code>, <code>main.rs</code></td></tr>
   <tr><td><code>ayize-rt</code> / <code>ayize-rt-std</code></td><td>Runtime nativo (AOT): ABI C entre .az e stdlib</td><td><code>lib.rs</code>, <code>tests.rs</code></td></tr>
   <tr><td><code>ayize-driver</code></td><td>Orquestra os passes (lex → parse → sema → interp/compile); <code>list_forms.rs</code> decide o W0028 e a reescrita do <code>ayize fix</code></td><td><code>lib.rs</code></td></tr>
 </table>
@@ -163,6 +164,8 @@ cargo build --release --features gpu-cuda</code></pre>
 pub enum Value {
     Int(i64),
     Float(f64),
+    /// Um número de tamanho fixo (`u8`, `f32`…): o tipo e os bits.
+    Num(NumKind, u64),
     Bool(bool),
     Str(Rc&lt;String&gt;),
     Nil,
@@ -403,12 +406,22 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 
 <p>
   O scheduler da Ayize implementa concorrência CSP estilo Go: cada <code>spawn</code> cria uma
-  OS-thread, mas um <strong>token</strong> (o campo <code>current</code>, sob um <code>Mutex</code>) garante
+  corrotina (ou uma OS-thread, com <code>AYIZE_SCHED=threads</code>), e um <strong>token</strong> (o campo <code>current</code>, sob um <code>Mutex</code>) garante
   que <strong>só uma tarefa corre de cada vez</strong>. O escalonamento é round-robin determinista —
   reprodutível com a mesma seed.
 </p>
 <p>
-  Cada tarefa dorme no <strong>seu</strong> <code>Condvar</code>: passar o token (<code>give_token</code>)
+  <strong>A próxima tarefa</strong> (<code>Sched::pick_next</code>) é a primeira que pode correr depois da
+  actual, por ordem de criação. Não se pergunta a cada uma: há um conjunto ordenado de
+  <em>candidatas</em> (<code>ayize-interp/src/turn.rs</code>). Quando um canal muda,
+  <code>Sched::touch</code> junta-lhe só a próxima das que esperam nele, porque as outras têm de esperar pela
+  vez dela. Assim, milhares de tarefas paradas não pesam em cada troca. Uma candidata que já não possa correr
+  sai do conjunto quando se chega a ela. Toda a mudança de um canal tem de chamar <code>touch</code>: os builds
+  de debug comparam cada escolha com a procura em todas as tarefas, e o detector de deadlock volta a procurar
+  em todas antes de abortar.
+</p>
+<p>
+  No backend <code>threads</code>, cada tarefa dorme no <strong>seu</strong> <code>Condvar</code>: passar o token (<code>give_token</code>)
   acorda só a tarefa que o recebe. Antes havia um <code>Condvar</code> partilhado com
   <code>notify_all</code>: cada troca acordava todas as threads vivas para uma só seguir, e o custo
   crescia com o número de tarefas, mesmo paradas (um ping-pong com 1000 tarefas à espera levava
@@ -418,26 +431,26 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 </p>
 <p>
   <strong>Estado por tarefa: <code>TaskCtx</code></strong> (<code>ayize-interp/src/task_ctx.rs</code>,
-  AEP-0029 F1). O estado do avaliador que pertence a uma tarefa está todo no <code>TaskCtx</code> da
-  thread: o contexto de concorrência, o contador de preempção, a profundidade de chamadas, os frames
-  do traceback, a cache de <code>s[i]</code> e os registos da tipagem gradual. Antes estava em nove
-  <code>thread_local!</code> soltos. Em cada espera pelo token, <code>Scheduler::park</code> retira
-  esse estado da thread (<code>task_ctx::take</code>) e repõe-no quando a tarefa volta
-  (<code>task_ctx::install</code>). Sobre OS-threads o resultado é o mesmo; é a troca de contexto de
-  que as green threads vão precisar, já exercitada. Um <code>borrow</code> do estado que atravesse
-  uma passagem do token falha os testes. O teste <code>thread_locals_sao_decididos</code> obriga a
+  AEP-0029 F1). O estado do avaliador que pertence a uma tarefa está todo no seu <code>TaskCtx</code>: o
+  contexto de concorrência, o contador de preempção, a profundidade de chamadas, os frames do traceback, a
+  cache de <code>s[i]</code> e os registos da tipagem gradual. Cada corrotina tem o seu na própria stack, e a
+  thread só guarda um ponteiro para o da tarefa que corre: <code>task_ctx::enter</code> põe-no,
+  <code>green::suspend</code> tira-o antes de suspender e volta a pô-lo depois. Trocar de tarefa custa o
+  mesmo por muito estado que haja. O teste <code>thread_locals_sao_decididos</code> obriga a
   que cada <code>thread_local!</code> do workspace tenha uma decisão escrita: entra no
   <code>TaskCtx</code>, ou fica em <code>THREAD_LOCAL_ALLOWLIST</code> com a razão.
 </p>
 <p>
-  <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029 F2,
-  opt-in com <code>AYIZE_SCHED=green</code>). Cada tarefa <code>spawn</code> é uma corrotina
+  <strong>Backend <code>green</code></strong> (<code>ayize-interp/src/green.rs</code>, AEP-0029,
+  por omissão). Cada tarefa, incluindo a <code>main</code>, é uma corrotina
   (crate <code>corosensei</code>) com stack própria, em vez de uma OS-thread. O token, o
   <code>pick_next</code> e o detector de deadlock são os mesmos: só muda quem espera. Em
   <code>Scheduler::park</code>, uma corrotina não dorme no <code>Condvar</code>; suspende-se e
   volta ao seu <em>driver</em> (uma OS-thread), que retoma logo a corrotina que tem o token.
-  Passar o token entre duas tarefas fica assim sem syscall. A <code>main</code> continua presa à
-  sua thread, e passar-lhe o token ainda custa um acordar do SO. Uma corrotina que entra numa
+  Passar o token entre duas tarefas fica assim sem syscall. A thread do programa não corre tarefas:
+  <code>green::run_main</code> espera nela que a <code>main</code> termine, para o programa acabar logo,
+  mesmo com outra tarefa presa num <code>sleep</code>. Depois de um <code>shutdown</code> os drivers saem,
+  e é essa thread que retoma a <code>main</code>, para ela devolver o erro. Uma corrotina que entra numa
   espera externa (<code>sleep</code>, I/O) fica com o driver; <code>wake_driver_for_current</code>
   acorda ou cria outro driver para quem recebeu o token. O ponteiro do <code>Yielder</code> viaja
   no <code>TaskCtx</code>, e <code>task_ctx::current()</code> é <code>#[inline(never)]</code>. Uma
@@ -453,8 +466,7 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   Cada canal sabe quem espera nele, por isso o custo não depende de quantas tarefas estão paradas. A
   mensagem fica reservada para a tarefa acordada, para não se acordarem outras em vão. Toda a mudança de um
   canal tem de chamar <code>Sched::touch</code>: os builds de debug verificam que nenhuma tarefa pronta
-  ficou fora da fila. Com um só lugar nada disto corre, e a ordem continua a ser a do
-  <code>pick_next</code>.
+  ficou fora da fila. Com um só lugar esta fila não se usa: a ordem é a do <code>pick_next</code>.
 </p>
 <p>
   Medido (release, macOS):
@@ -556,6 +568,7 @@ struct Sched {
     tasks: BTreeMap&lt;usize, Wait&gt;,         // tarefas vivas → bloqueio (ordem = round-robin)
     chans: Vec&lt;Channel&gt;,                  // canais (id = índice, slots reciclados)
     cvs: BTreeMap&lt;usize, Arc&lt;Condvar&gt;&gt;,   // onde cada tarefa dorme à espera do token
+    candidates: Ids,                      // quem pode ter a próxima vez (turn.rs)
     returning: BTreeSet&lt;usize&gt;,           // a voltar de uma espera externa
     shutdown: bool,                       // aborta em deadlock / fim da main
     /* … */
@@ -566,6 +579,8 @@ struct Channel {
     buf: VecDeque&lt;OwnedValue&gt;,
     cap: usize,   // 0 = unbuffered (rendezvous)
     closed: bool,
+    waiting: Waiting,   // quem espera neste canal
+    /* … */
 }
 
 /// O scheduler partilhado via Arc entre todas as OS-threads.
@@ -587,23 +602,19 @@ enum Wait {
 }
 
 impl Scheduler {
-    /// Corre `main` como tarefa 0 NA thread atual.
-    /// As filhas correm em OS-threads separadas mas coordenadas.
+    /// Corre `main` como tarefa 0. Quando ela termina, as outras tarefas são abandonadas.
     pub fn run&lt;F, R&gt;(main: F) -&gt; Result&lt;R, String&gt;
     where F: FnOnce(Ctx) -&gt; R {
         let sched = Arc::new(Scheduler { /* … */ });
-        let r = main(Ctx { sched: sched.clone(), id: 0 });
-        sched.finish(0);
-        // join todas as filhas em vagas
-        loop {
-            let hs = std::mem::take(&amp;mut *sched.handles.lock().unwrap());
-            if hs.is_empty() { break; }
-            for h in hs { let _ = h.join(); }
-        }
+        let r = match backend {
+            Backend::Green =&gt; green::run_main(&amp;sched, main)?,          // numa corrotina
+            Backend::Threads =&gt; main(Ctx { sched: sched.clone(), id: 0 }), // na thread atual
+        };
+        sched.lock().shut_down();
         Ok(r)
     }
 
-    /// Cria uma nova tarefa (OS-thread) com o token RETIDO pelo pai.
+    /// Cria uma nova tarefa com o token RETIDO pelo pai (aqui, só o backend `threads`).
     fn spawn&lt;F&gt;(sched: &amp;Arc&lt;Self&gt;, f: F)
     where F: FnOnce(Ctx) + Send + 'static {
         let s = sched.clone();
@@ -628,7 +639,7 @@ impl Scheduler {
   </div>
   <div class="pane-az">
     <div class="pane-hd">CSP em .az</div>
-<pre><code class="az">// spawn cria uma nova tarefa (OS-thread coordenada)
+<pre><code class="az">// spawn cria uma nova tarefa
 fn produtor(c, n) {
     for i in 0..n { c &lt;- i * i }   // envia (bloqueia se cheio)
     close(c)
@@ -1197,6 +1208,18 @@ fn main() {
   (<code>últimos block_size ids</code>, como o <code>generate</code>) e a ponte valida ids contra o
   vocabulário (<code>check_vocab</code>, E0534) — os dois eram pânicos alcançáveis de .az.
 </div>
+
+<div class="note">
+  <strong>Um só treino (AEP-0053):</strong> <code>train m { … }</code> e <code>m.train(data: …)</code>
+  chegam os dois a <code>ayize-interp/src/train.rs</code>, que lê as chaves e chama
+  <code>gpt::train::train</code>. Aí, <code>Learner</code> diz qual é o modelo (<code>Gpt</code>,
+  <code>Llama</code> ou <code>Classifier</code>) e <code>Examples</code> qual é a forma dos dados. A ordem é
+  validar, copiar os pesos de <code>from:</code>, aplicar <code>method:</code>, treinar e medir
+  <code>val:</code>; por isso um <code>Err</code> deixa o modelo como estava. Os nomes das chaves e os textos
+  de erro estão em <code>ayize-parser/src/train.rs</code>, que o <code>ayize check</code>
+  (<code>ayize-sema/src/train.rs</code>), o LSP e a execução partilham. O <code>finetune</code> só existe no
+  parser: dá o mesmo nó <code>Expr::Train</code>, marcado com <code>old_word</code>.
+</div>
 </section>
 
 <section class="page" id="modules">
@@ -1343,6 +1366,7 @@ members = [
     "crates/ayize-interp",
     "crates/ayize-stdlib",
     "crates/ayize-hal",
+    "crates/ayize-target",
     "crates/ayize-ffi",
     "crates/ayize-compiler",
     "crates/ayize-rt",
@@ -1409,9 +1433,10 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
 </div>
 
 <dialog id="search" aria-label="Procurar">
-  <input type="search" placeholder="Procurar módulos, funções, erros…" aria-label="Procurar" aria-controls="hits" autocomplete="off" spellcheck="false">
+  <input type="search" placeholder="Procurar em toda a documentação…" aria-label="Procurar" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="hits" autocomplete="off" spellcheck="false">
   <div id="hits" role="listbox" aria-label="Resultados"></div>
 </dialog>
+<script src="search.js"></script>
 <script src="doc.js"></script>
 </body>
 </html>

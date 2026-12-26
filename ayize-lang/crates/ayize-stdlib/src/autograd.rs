@@ -8,6 +8,7 @@
 //! A correção é garantida por **gradient checking** numérico nos testes — o padrão
 //! de ouro para validar um autograd.
 
+use crate::codes::{err, Code};
 use crate::linalg::{self, Tensor};
 use crate::random::Rng;
 use std::cell::RefCell;
@@ -140,14 +141,14 @@ impl Var {
         {
             let t = {
                 let dt = node.dev.borrow();
-                let d = dt.as_ref().expect("Var sem valor no CPU nem na GPU");
+                let d = dt.as_ref().expect("Var has no value on the CPU or the GPU");
                 download(d)
             };
             *node.value.borrow_mut() = Some(t.clone());
             t
         }
         #[cfg(not(feature = "gpu-resident"))]
-        unreachable!("Var sem valor no CPU — impossível sem a feature gpu")
+        unreachable!("Var has no value on the CPU: impossible without the gpu feature")
     }
 
     /// O gradiente acumulado (após `backward`). Materializa no CPU (descarrega se residente).
@@ -682,7 +683,7 @@ fn ensure_resident(dev: &'static linalg::GpuDev, v: &Var) -> bool {
     let node = v.0.borrow();
     if node.dev.borrow().is_none() {
         let vb = node.value.borrow();
-        let t = vb.as_ref().expect("ensure_resident: nó sem valor no CPU nem na GPU");
+        let t = vb.as_ref().expect("ensure_resident: node has no value on the CPU or the GPU");
         match dev_ok(dev.tensor(&host_to_f32(&t.data), t.shape[0], t.shape[1])) {
             Some(dt) => *node.dev.borrow_mut() = Some(dt),
             None => return false,
@@ -839,12 +840,41 @@ fn relu_resident(a: &Var) -> Option<Var> {
     Some(out)
 }
 
+/// A forma `[linhas, colunas]`; outra é E0562. `what` diz qual é o argumento.
+fn dims_2d_of(shape: &[usize], what: &str) -> Result<(usize, usize), String> {
+    match shape {
+        [r, c] => Ok((*r, *c)),
+        other => Err(err(Code::E0562, format!("{what} must be 2-D [rows, cols], got shape {other:?}"))),
+    }
+}
+fn dims_2d(t: &Tensor, what: &str) -> Result<(usize, usize), String> {
+    dims_2d_of(&t.shape, what)
+}
+
+/// Um parâmetro por coluna de `x`: `[d]` ou `[1, d]`. Um mais comprido usava só os primeiros valores,
+/// sem erro.
+fn check_row(p: &Tensor, d: usize, x: &Tensor, what: &str) -> Result<(), String> {
+    if p.shape == [d] || p.shape == [1, d] {
+        return Ok(());
+    }
+    Err(err(Code::E0562, format!(
+        "{what} must have shape [{d}] or [1, {d}] for x of shape {:?}, got {:?}", x.shape, p.shape
+    )))
+}
+
 /// Soma um bias `[out]` a cada linha de `x` `[n, out]` (broadcast).
 /// `dx = G`; `db = soma das linhas de G` (soma por coluna).
 pub fn add_bias(x: &Var, b: &Var) -> Var {
+    try_add_bias(x, b).expect("autograd add_bias: caller must pre-validate shapes (use try_add_bias for user input)")
+}
+
+/// Versão falível de [`add_bias`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_add_bias(x: &Var, b: &Var) -> Result<Var, String> {
     let xv = x.value();
     let bv = b.value();
-    let (n, out) = (xv.shape[0], xv.shape[1]);
+    let (n, out) = dims_2d(&xv, "add_bias: x")?;
+    check_row(&bv, out, &xv, "add_bias: bias")?;
+    let bshape = bv.shape.clone();
     let mut data = xv.data.clone();
     for i in 0..n {
         for j in 0..out {
@@ -853,7 +883,7 @@ pub fn add_bias(x: &Var, b: &Var) -> Var {
     }
     let xc = x.clone();
     let bc = b.clone();
-    Var::from(
+    Ok(Var::from(
         Tensor { shape: vec![n, out], data },
         vec![x.clone(), b.clone()],
         Box::new(move |g| {
@@ -864,31 +894,41 @@ pub fn add_bias(x: &Var, b: &Var) -> Var {
                     *db_j += val;
                 }
             }
-            accumulate(&bc, Tensor { shape: vec![out], data: db });
+            accumulate(&bc, Tensor { shape: bshape.clone(), data: db });
         }),
-    )
+    ))
 }
 
 /// Transposta de uma matriz 2D. `dA = transpose(G)`.
 pub fn transpose(a: &Var) -> Var {
-    let value = linalg::transpose(&a.value()).expect("autograd transpose");
+    try_transpose(a).expect("autograd transpose: caller must pre-validate shapes (use try_transpose for user input)")
+}
+
+/// Versão falível de [`transpose`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_transpose(a: &Var) -> Result<Var, String> {
+    let value = linalg::transpose(&a.value())?;
     let ac = a.clone();
-    Var::from(
+    Ok(Var::from(
         value,
         vec![a.clone()],
         Box::new(move |g| accumulate(&ac, linalg::transpose(g).expect("autograd transpose back"))),
-    )
+    ))
 }
 
 /// **Reshape**: reinterpreta os mesmos dados com uma nova forma (mesmo nº de elementos).
 /// É uma *view* sobre o mesmo layout row-major; o backward só reinterpreta o gradiente de
 /// volta à forma original (sem mover dados — o layout linear é preservado).
 pub fn reshape(a: &Var, shape: Vec<usize>) -> Var {
+    try_reshape(a, shape).expect("autograd reshape: caller must pre-validate shapes (use try_reshape for user input)")
+}
+
+/// Versão falível de [`reshape`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_reshape(a: &Var, shape: Vec<usize>) -> Result<Var, String> {
     let av = a.value();
     let orig = av.shape.clone();
-    let value = linalg::reshape(&av, shape).expect("autograd reshape");
+    let value = linalg::reshape(&av, shape)?;
     let ac = a.clone();
-    Var::from(
+    Ok(Var::from(
         value,
         vec![a.clone()],
         Box::new(move |g| {
@@ -896,26 +936,31 @@ pub fn reshape(a: &Var, shape: Vec<usize>) -> Var {
             // linear) — backward de um reshape é outro reshape.
             accumulate(&ac, linalg::reshape(g, orig.clone()).expect("autograd reshape back"));
         }),
-    )
+    ))
 }
 
 /// **Permute** (generaliza `transpose` para n-d): reordena os eixos. O backward aplica a
 /// **permutação inversa** ao gradiente, dispersando-o de volta ao layout original.
 pub fn permute(a: &Var, axes: &[usize]) -> Var {
-    let value = linalg::permute(&a.value(), axes).expect("autograd permute");
+    try_permute(a, axes).expect("autograd permute: caller must pre-validate shapes (use try_permute for user input)")
+}
+
+/// Versão falível de [`permute`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_permute(a: &Var, axes: &[usize]) -> Result<Var, String> {
+    let value = linalg::permute(&a.value(), axes)?;
     // inversa: inv[axes[i]] = i  (desfaz a reordenação no backward).
     let mut inv = vec![0usize; axes.len()];
     for (i, &ax) in axes.iter().enumerate() {
         inv[ax] = i;
     }
     let ac = a.clone();
-    Var::from(
+    Ok(Var::from(
         value,
         vec![a.clone()],
         Box::new(move |g| {
             accumulate(&ac, linalg::permute(g, &inv).expect("autograd permute back"));
         }),
-    )
+    ))
 }
 
 /// Multiplica por um escalar constante `s`. `dA = s · G`.
@@ -928,10 +973,16 @@ pub fn scale(a: &Var, s: f64) -> Var {
 /// Softmax por LINHA de `[r, c]` (estável). Jacobiano-vetor por linha:
 /// `dx_j = p_j · (g_j − Σ_k g_k p_k)`.
 pub fn softmax_rows(a: &Var) -> Var {
+    try_softmax_rows(a).expect("autograd softmax_rows: caller must pre-validate shapes (use try_softmax_rows for user input)")
+}
+
+/// Versão falível de [`softmax_rows`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_softmax_rows(a: &Var) -> Result<Var, String> {
+    dims_2d_of(&a.shape(), "softmax_rows: x")?;
     // Se a entrada já está na GPU, faz o softmax por linha lá e mantém o resultado lazy.
     #[cfg(feature = "gpu-resident")]
     if let Some(out) = softmax_rows_resident(a) {
-        return out;
+        return Ok(out);
     }
     let av = a.value();
     let (r, c) = (av.shape[0], av.shape[1]);
@@ -946,7 +997,7 @@ pub fn softmax_rows(a: &Var) -> Var {
         }
     }
     let ac = a.clone();
-    Var::from(
+    Ok(Var::from(
         Tensor { shape: vec![r, c], data: probs.clone() },
         vec![a.clone()],
         Box::new(move |g| {
@@ -959,7 +1010,7 @@ pub fn softmax_rows(a: &Var) -> Var {
             }
             accumulate(&ac, Tensor { shape: vec![r, c], data: grad });
         }),
-    )
+    ))
 }
 
 /// GELU (aproximação tanh do GPT). `0.5x(1 + tanh(√(2/π)(x + 0.044715x³)))`.
@@ -1234,9 +1285,16 @@ pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f64) -> Var {
 /// em Llama/Mistral. `y = gamma · x / sqrt(mean(x²) + eps)`. Diferenciável.
 /// `x` é `[n, d]`, `gamma` é `[d]`.
 pub fn rms_norm(x: &Var, gamma: &Var, eps: f64) -> Var {
+    try_rms_norm(x, gamma, eps).expect("autograd rms_norm: caller must pre-validate shapes (use try_rms_norm for user input)")
+}
+
+/// Versão falível de [`rms_norm`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_rms_norm(x: &Var, gamma: &Var, eps: f64) -> Result<Var, String> {
     let xv = x.value();
     let gv = gamma.value();
-    let (n, d) = (xv.shape[0], xv.shape[1]);
+    let (n, d) = dims_2d(&xv, "rms_norm: x")?;
+    check_row(&gv, d, &xv, "rms_norm: gamma")?;
+    let gshape = gv.shape.clone();
     let mut value = vec![0.0f64; n * d];
     let mut xhat = vec![0.0f64; n * d];
     let mut rinv = vec![0.0f64; n]; // 1/rms por linha
@@ -1253,7 +1311,7 @@ pub fn rms_norm(x: &Var, gamma: &Var, eps: f64) -> Var {
     }
     let gv_data = gv.data.clone();
     let (xc, gc) = (x.clone(), gamma.clone());
-    Var::from(
+    Ok(Var::from(
         Tensor { shape: vec![n, d], data: value },
         vec![x.clone(), gamma.clone()],
         Box::new(move |g| {
@@ -1273,9 +1331,9 @@ pub fn rms_norm(x: &Var, gamma: &Var, eps: f64) -> Var {
                 }
             }
             accumulate(&xc, Tensor { shape: vec![n, d], data: dx });
-            accumulate(&gc, Tensor { shape: vec![d], data: dgamma });
+            accumulate(&gc, Tensor { shape: gshape.clone(), data: dgamma });
         }),
-    )
+    ))
 }
 
 /// **RoPE** (Su et al. 2021): codificação posicional rotativa. Roda cada par de
@@ -1283,8 +1341,13 @@ pub fn rms_norm(x: &Var, gamma: &Var, eps: f64) -> Var {
 /// linha (posição na sequência). Sem parâmetros; é uma rotação (preserva a norma).
 /// Diferenciável (o backward é a rotação inversa). `base` típico = 10000.
 pub fn rope(x: &Var, base: f64) -> Var {
+    try_rope(x, base).expect("autograd rope: caller must pre-validate shapes (use try_rope for user input)")
+}
+
+/// Versão falível de [`rope`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_rope(x: &Var, base: f64) -> Result<Var, String> {
     let xv = x.value();
-    let (n, d) = (xv.shape[0], xv.shape[1]);
+    let (n, d) = dims_2d(&xv, "rope: x")?;
     let half = d / 2;
     // pré-calcula (cos, sin) por (linha, par)
     let mut cs = vec![(1.0f64, 0.0f64); n * half];
@@ -1305,7 +1368,7 @@ pub fn rope(x: &Var, base: f64) -> Var {
         }
     }
     let xc = x.clone();
-    Var::from(
+    Ok(Var::from(
         Tensor { shape: vec![n, d], data: value },
         vec![x.clone()],
         Box::new(move |g| {
@@ -1322,7 +1385,7 @@ pub fn rope(x: &Var, base: f64) -> Var {
             }
             accumulate(&xc, Tensor { shape: vec![n, d], data: dx });
         }),
-    )
+    ))
 }
 
 /// `layernorm` residente: só quando `x` já está na GPU. O forward (normalize + γ/β) corre
@@ -1593,13 +1656,28 @@ pub fn sum(a: &Var) -> Var {
 /// Erro quadrático médio entre `pred` e o alvo (constante). Escalar `[1]`.
 /// `d/dpred_i = (2/n)(pred_i - target_i)`.
 pub fn mse(pred: &Var, target: &Tensor) -> Var {
+    try_mse(pred, target).expect("autograd mse: caller must pre-validate shapes (use try_mse for user input)")
+}
+
+/// Versão falível de [`mse`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_mse(pred: &Var, target: &Tensor) -> Result<Var, String> {
     let pv = pred.value();
+    // O `zip` abaixo cortava pelo mais curto: a loss saía errada, e o gradiente com menos dados do
+    // que a forma.
+    if pv.shape != target.shape {
+        return Err(err(Code::E0562, format!(
+            "mse: pred and target must have the same shape, got {:?} and {:?}", pv.shape, target.shape
+        )));
+    }
+    if pv.data.is_empty() {
+        return Err(err(Code::E0562, format!("mse: pred and target are empty (shape {:?})", pv.shape)));
+    }
     let n = pv.data.len() as f64;
     let diff: Vec<f64> = pv.data.iter().zip(&target.data).map(|(p, t)| p - t).collect();
     let loss: f64 = diff.iter().map(|d| d * d).sum::<f64>() / n;
     let shape = pv.shape.clone();
     let pc = pred.clone();
-    Var::from(
+    Ok(Var::from(
         Tensor::vector(vec![loss]),
         vec![pred.clone()],
         Box::new(move |g| {
@@ -1607,7 +1685,7 @@ pub fn mse(pred: &Var, target: &Tensor) -> Var {
             let grad = Tensor { shape: shape.clone(), data: diff.iter().map(|d| s * 2.0 / n * d).collect() };
             accumulate(&pc, grad);
         }),
-    )
+    ))
 }
 
 /// Cross-entropy de classificação sobre `logits` `[n, c]` e índices de classe

@@ -5,6 +5,7 @@
 //! calculados UMA vez e reutilizados: cada passo só projeta o token novo e atende
 //! aos K/V em cache. É inferência pura (forward-only, `f64`), à parte do treino.
 
+use crate::codes::{err, Code};
 use crate::linalg::{self, Tensor};
 
 /// Atenção causal com KV-cache: mantém K e V acumulados entre passos.
@@ -18,17 +19,25 @@ pub struct KvAttention {
     d: usize,
 }
 
-fn row_proj(x: &[f64], w: &Tensor) -> Vec<f64> {
-    // x: [d] → x @ w : [d]
-    let xt = Tensor::matrix(1, x.len(), x.to_vec()).expect("kv x");
-    // API infalível: um erro de device recomputa no CPU (ver `linalg::cpu_fallback`).
-    linalg::cpu_fallback(|| linalg::matmul(&xt, w)).expect("kv proj").data
+fn row_proj(x: &[f64], w: &Tensor) -> Result<Vec<f64>, String> {
+    let xt = Tensor::matrix(1, x.len(), x.to_vec())?;
+    Ok(linalg::cpu_fallback(|| linalg::matmul(&xt, w))?.data)
 }
 
 impl KvAttention {
-    pub fn new(wq: Tensor, wk: Tensor, wv: Tensor) -> Self {
-        let d = wq.shape[0];
-        KvAttention { wq, wk, wv, kc: Vec::new(), vc: Vec::new(), t: 0, d }
+    /// `Err` (E0562) se as três matrizes não forem quadradas e do mesmo tamanho: a cache é lida em
+    /// linhas de `d`, e com outras formas misturava tokens em silêncio.
+    pub fn new(wq: Tensor, wk: Tensor, wv: Tensor) -> Result<Self, String> {
+        let d = wq.shape.first().copied().unwrap_or(0);
+        for (name, w) in [("wq", &wq), ("wk", &wk), ("wv", &wv)] {
+            if d == 0 || w.shape != [d, d] {
+                return Err(err(Code::E0562, format!(
+                    "KvAttention: wq, wk and wv must be square matrices [d, d] of the same size, got {name} of shape {:?} (wq is {:?})",
+                    w.shape, wq.shape
+                )));
+            }
+        }
+        Ok(KvAttention { wq, wk, wv, kc: Vec::new(), vc: Vec::new(), t: 0, d })
     }
 
     pub fn cache_len(&self) -> usize {
@@ -37,11 +46,14 @@ impl KvAttention {
 
     /// Processa o próximo token `x_t` (`[d]`): projeta q/k/v, mete k/v em cache, e
     /// atende `q` a TODOS os k/v em cache (causal por construção). Devolve `[d]`.
-    pub fn step(&mut self, x_t: &[f64]) -> Vec<f64> {
+    pub fn step(&mut self, x_t: &[f64]) -> Result<Vec<f64>, String> {
         let d = self.d;
-        let q = row_proj(x_t, &self.wq);
-        let k = row_proj(x_t, &self.wk);
-        let v = row_proj(x_t, &self.wv);
+        if x_t.len() != d {
+            return Err(err(Code::E0562, format!("KvAttention.step: x must have {d} values (the model dimension), got {}", x_t.len())));
+        }
+        let q = row_proj(x_t, &self.wq)?;
+        let k = row_proj(x_t, &self.wk)?;
+        let v = row_proj(x_t, &self.wv)?;
         self.kc.extend_from_slice(&k); // K/V deste token: calculados UMA vez
         self.vc.extend_from_slice(&v);
         self.t += 1;
@@ -69,7 +81,7 @@ impl KvAttention {
                 *o += w * vj;
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -116,9 +128,9 @@ mod tests {
         let wv = Tensor::matrix(d, d, (0..16).map(|i| 0.2 * (i % 5) as f64 - 0.4).collect()).unwrap();
 
         let full = full_causal(&x, &wq, &wk, &wv);
-        let mut cache = KvAttention::new(wq, wk, wv);
+        let mut cache = KvAttention::new(wq, wk, wv).unwrap();
         for i in 0..3 {
-            let out = cache.step(&x.data[i * d..(i + 1) * d]);
+            let out = cache.step(&x.data[i * d..(i + 1) * d]).unwrap();
             let expected = &full.data[i * d..(i + 1) * d];
             assert!(
                 out.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5),

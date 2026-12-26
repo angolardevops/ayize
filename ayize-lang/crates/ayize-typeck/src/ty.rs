@@ -1,6 +1,7 @@
 //! A representação interna dos tipos da Ayize.
 
 pub use ayize_parser::ast::Dim;
+pub use ayize_parser::num::NumKind;
 
 /// Um tipo da Ayize. `Var` é o "buraco" da inferência; `Dyn` é o escape gradual.
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +12,8 @@ pub enum Ty {
     Bool,
     Str,
     Char,
+    /// Um número de tamanho fixo (`u8`, `i32`, `f32`…).
+    Num(NumKind),
     /// Tensor com tipo de elemento + forma opcional (`Vec<Dim>` vazio = sem forma).
     /// A forma alimenta a verificação de `@` (matmul) em compile time.
     Tensor(Box<Ty>, Vec<Dim>),
@@ -39,11 +42,12 @@ pub fn display_ty(t: &Ty) -> String {
         Ty::Bool => "bool".into(),
         Ty::Str => "string".into(),
         Ty::Char => "char".into(),
+        Ty::Num(k) => k.name().into(),
         Ty::Tensor(e, _) => format!("tensor<{}>", display_ty(e)),
         Ty::Chan(e) => format!("chan<{}>", display_ty(e)),
         Ty::List(e) => format!("list<{}>", display_ty(e)),
         Ty::Set(e) => format!("set<{}>", display_ty(e)),
-        Ty::Dict(k, v) => format!("dict<{}, {}>", display_ty(k), display_ty(v)),
+        Ty::Dict(k, v) => format!("map<{}, {}>", display_ty(k), display_ty(v)),
         Ty::Tuple(ts) => {
             let parts: Vec<String> = ts.iter().map(display_ty).collect();
             format!("({})", parts.join(", "))

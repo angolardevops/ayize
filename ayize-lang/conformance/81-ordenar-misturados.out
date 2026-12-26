@@ -1,0 +1,41 @@
+[3, 2.5, 1]
+[c, b, a]
+[b"c", b"b", b"a"]
+[] []
+[uva, pêra, figo]
+[2, 1, 3]
+[(3, a), (2, b), (1, z)]
+[2, 3, 1]
+Err([E0546] `sort` needs a list of all-numbers, all-strings or all-bytes
+  traceback (most recent call last):
+    main (line 18)
+    <lambda> (line 18))
+Err([E0546] `sort_desc` needs a list of all-numbers, all-strings or all-bytes
+  traceback (most recent call last):
+    main (line 19)
+    <lambda> (line 19))
+Err([E0546] `sort_desc` needs a list of all-numbers, all-strings or all-bytes
+  traceback (most recent call last):
+    main (line 20)
+    <lambda> (line 20))
+Err([E0546] `sort_desc` needs a list of all-numbers, all-strings or all-bytes
+  traceback (most recent call last):
+    main (line 21)
+    <lambda> (line 21))
+Err([E0546] `sort_by` needs a key function that returns all-numbers, all-strings or all-bytes
+  traceback (most recent call last):
+    main (line 24)
+    <lambda> (line 24))
+Err([E0546] `sort_by` needs a key function that returns all-numbers, all-strings or all-bytes
+  traceback (most recent call last):
+    main (line 25)
+    <lambda> (line 25))
+Err([E0546] `sort_by` needs a key function that returns all-numbers, all-strings or all-bytes
+  traceback (most recent call last):
+    main (line 26)
+    <lambda> (line 26))
+Err([E0546] `sort_by` needs a key function that returns all-numbers, all-strings or all-bytes
+  traceback (most recent call last):
+    main (line 27)
+    <lambda> (line 27))
+[3, a, 1, 2]

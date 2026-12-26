@@ -32,6 +32,7 @@
 use std::collections::HashMap;
 
 use ayize_parser::Parser;
+use ayize_target::Cpu;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
@@ -129,6 +130,40 @@ fn jit_prepare_mir(src: &str) -> Option<crate::mir::MirProgram> {
     Some(mir)
 }
 
+/// A mensagem do `build --native` quando o programa sai do subset compilável: QUE funções e em
+/// que linha, com o texto da linha. Antes era uma lista fixa de tudo o que compila, que não
+/// dizia o que falhou e chegava a afirmar que um programa recusado compilava (AEP-0044, B5).
+fn unsupported_report(mir: &crate::mir::MirProgram, src: &str) -> String {
+    let line_of = |at: usize| src[..at.min(src.len())].matches('\n').count() + 1;
+    let mut items = Vec::new();
+    for f in mir.functions.iter().filter(|f| f.has_unsupported()) {
+        // as lambdas içadas são reportadas pela função que as contém
+        if f.lifted_captures.is_some() {
+            continue;
+        }
+        let item = match f.unsupported_at {
+            Some((start, end)) if end > start => {
+                let n = line_of(start);
+                let text = src.lines().nth(n - 1).unwrap_or("").trim();
+                format!("  `{}`, line {n}: {text}", f.name)
+            }
+            Some(_) => format!("  `{}`: its parameter or return types", f.name),
+            None => format!("  `{}`", f.name),
+        };
+        items.push(item);
+    }
+    if items.is_empty() {
+        items.push("  (a function created from a closure)".to_string());
+    }
+    format!(
+        "native build: {} outside the compiled subset:\n{}\n\
+         The native backend does not compile this yet (docs/CLI.md, `build --native`, lists what \
+         it does); `ayize run` runs the program as it is.",
+        if items.len() == 1 { "this function is" } else { "these functions are" },
+        items.join("\n")
+    )
+}
+
 /// **AOT** (AEP-0019 Fase 3): compila `src` para um **binário nativo** em `out_path`.
 ///
 /// Ao contrário do `jit_main` (que cai no interpretador quando algo está fora do subset),
@@ -144,8 +179,8 @@ fn jit_prepare_mir(src: &str) -> Option<crate::mir::MirProgram> {
 /// (`TargetMachine::write_to_file`) → linkagem com o `cc`/`clang`/`gcc` do sistema.
 ///
 /// `ffi_allow` são as bibliotecas nativas que o executável poderá carregar (AEP-0037): ficam gravadas
-/// nele, e nada em runtime as muda.
-pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[String]) -> Result<(), String> {
+/// nele, e nada em runtime as muda. `cpu` escolhe as instruções que o binário pode usar.
+pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[String], cpu: Cpu) -> Result<(), String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lex error: {e:?}"))?;
     let prog = Parser::new(toks)
         .with_src(src)
@@ -156,20 +191,7 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[Str
     // (1) gating ÚNICO e localizado: fora do subset compilável → erro claro, SEM fallback.
     // Nós `Dynamic` (AyValue) são suportados nativamente (esta fatia); só `Unsupported` falha.
     if mir.has_unsupported() {
-        return Err(
-            "native build: this program uses features outside the compiled subset \
-             (numeric/control-flow/struct/tuple plus strings, `print`, scalar/string \
-             interpolation, dynamic/heterogeneous scalar/string/list values, Result/`?` \
-             (Ok/Err/?/is_ok/is_err/unwrap_or/match), sets/maps/closures, value-pure stdlib \
-             calls (math/stats/json/encoding/hash/… — AEP-0022 Phase 1), object handles \
-             (Tensor/Frame/Regex/… — Phase 2), synchronous stdlib callbacks (list map/filter/\
-             reduce/…, retry, http dispatch/serve — Phase 3/4), and effectful modules \
-             (io/fs/os/net/http/sql/ffi — Phase 4) all compile to native; what stays in fallback: \
-             multi-thread parallel callbacks (parallel.map/go), and boundaries that need a Tuple \
-             tag (TcpListener.accept/UdpSocket.recv, methods on SQL connection handles). AOT is \
-             opt-in — run it with `ayize run` (interpreter) instead."
-                .to_string(),
-        );
+        return Err(unsupported_report(&mir, src));
     }
     crate::mir::verify(&mir).map_err(|e| format!("internal: MIR failed verification: {e:?}"))?;
 
@@ -204,7 +226,39 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[Str
     // AOT: aborta no ponto do erro (ver `Codegen::trap_on_error`).
     let cg = Codegen::new(&context, &mir, true)
         .ok_or_else(|| "native build: code generation failed".to_string())?;
-    cg.emit_native(out_path, main_ret, ffi_allow)
+    cg.emit_native(out_path, main_ret, ffi_allow, cpu)
+}
+
+/// O `TargetMachine` do AOT, para o sistema onde o compilador corre.
+///
+/// Por omissão, a CPU é a base do alvo e nada aqui pergunta pela desta máquina: com as instruções dela, um
+/// binário compilado num portátil novo morria com SIGILL num servidor mais antigo. O JIT usa sempre as
+/// da máquina ([`Codegen::jit_engine`]), porque o código não sai dali.
+fn aot_target_machine(cpu: Cpu) -> Result<TargetMachine, String> {
+    Target::initialize_native(&InitializationConfig::default())
+        .map_err(|e| format!("native build: target init failed: {e}"))?;
+    let triple = TargetMachine::get_default_triple();
+    let target =
+        Target::from_triple(&triple).map_err(|e| format!("native build: no target for {triple:?}: {e}"))?;
+    let (name, features) = match cpu {
+        Cpu::Native => (
+            TargetMachine::get_host_cpu_name().to_string(),
+            TargetMachine::get_host_cpu_features().to_string(),
+        ),
+        // Um host fora da tabela fica com a base que o LLVM der à arquitectura.
+        Cpu::Base => ayize_target::find(ayize_target::host_triple())
+            .map_or(("generic".into(), String::new()), |t| (t.cpu.into(), t.cpu_features.into())),
+    };
+    target
+        .create_target_machine(
+            &triple,
+            &name,
+            &features,
+            OptimizationLevel::Default,
+            RelocMode::PIC,
+            CodeModel::Default,
+        )
+        .ok_or_else(|| "native build: could not create the target machine".to_string())
 }
 
 /// O tipo de retorno de `main` para a entrada C-ABI: escalar (formatado e impresso, como
@@ -2974,7 +3028,7 @@ impl<'ctx> Codegen<'ctx> {
 
     /// **AOT**: emite um ficheiro-objecto a partir do módulo (com uma entrada C-ABI
     /// `int main()`) e liga-o num binário nativo em `out_path` via o linker do sistema.
-    fn emit_native(self, out_path: &std::path::Path, main_ret: MainRet, ffi_allow: &[String]) -> Result<(), String> {
+    fn emit_native(self, out_path: &std::path::Path, main_ret: MainRet, ffi_allow: &[String], cpu: Cpu) -> Result<(), String> {
         // A função `main` da Ayize colide com a entrada C `main`. Renomeia-a para
         // `ayize_main` (os locais de chamada referenciam o `FunctionValue`, não o nome,
         // por isso a renomeação é segura).
@@ -2989,22 +3043,8 @@ impl<'ctx> Codegen<'ctx> {
             .ok_or_else(|| "native build: failed to emit the C entry point".to_string())?;
 
         // TargetMachine para o host (objecto nativo; reloc PIC para um executável PIE).
-        Target::initialize_native(&InitializationConfig::default())
-            .map_err(|e| format!("native build: target init failed: {e}"))?;
-        let triple = TargetMachine::get_default_triple();
-        let target = Target::from_triple(&triple)
-            .map_err(|e| format!("native build: no target for {triple:?}: {e}"))?;
-        let tm = target
-            .create_target_machine(
-                &triple,
-                TargetMachine::get_host_cpu_name().to_str().unwrap_or("generic"),
-                TargetMachine::get_host_cpu_features().to_str().unwrap_or(""),
-                OptimizationLevel::Default,
-                RelocMode::PIC,
-                CodeModel::Default,
-            )
-            .ok_or_else(|| "native build: could not create the target machine".to_string())?;
-        self.module.set_triple(&triple);
+        let tm = aot_target_machine(cpu)?;
+        self.module.set_triple(&tm.get_triple());
         self.module
             .set_data_layout(&tm.get_target_data().get_data_layout());
         // LTO desligado (interacção conhecida LLVM/LTO documentada em build.rs); um O2
@@ -3799,6 +3839,17 @@ fn local_storage_ty<'ctx>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AEP-0034, Fase 0: por omissão, a CPU do código gerado é a da tabela, seja qual for a máquina.
+    #[test]
+    fn a_cpu_do_aot_e_a_base_do_alvo_e_nao_a_da_maquina() {
+        let base = ayize_target::find(ayize_target::host_triple()).expect("a known host");
+        let tm = aot_target_machine(Cpu::Base).unwrap();
+        assert_eq!(tm.get_cpu().to_str().unwrap(), base.cpu);
+        assert_eq!(tm.get_feature_string().to_str().unwrap(), base.cpu_features);
+        let tm = aot_target_machine(Cpu::Native).unwrap();
+        assert_eq!(tm.get_cpu().to_str().unwrap(), TargetMachine::get_host_cpu_name().to_str().unwrap());
+    }
 
     fn int(src: &str) -> Option<i64> {
         match jit_main_locked(src) {

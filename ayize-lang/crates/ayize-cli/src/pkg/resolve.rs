@@ -1,17 +1,19 @@
-//! O resolver: a partir do manifesto de um projecto, constrói o grafo TRANSITIVO
-//! de dependências (cada dep git/path pode ter o seu próprio `Ayize.toml`), fixa
-//! cada uma a um SHA exacto (git) ou caminho (local), detecta ciclos e conflitos
-//! de versão, e produz: (1) o `Ayize.lock`, (2) o mapa `nome → caminho .az` para a
-//! resolução de `import`, e (3) materializa as deps em `ayize_modules/`.
+//! O resolver: a partir do manifesto de um projecto, escolhe UMA versão de cada pacote por
+//! *minimal version selection* (LE-011, AEP-0067) e produz: (1) o `Ayize.lock`, (2) o mapa
+//! `nome → caminho .az` para a resolução de `import`, e (3) as ligações em `ayize_modules/`.
+//!
+//! PORQUÊ MVS: a versão escolhida é a mais alta das que alguém pediu, nunca uma que ninguém pediu.
+//! O resultado depende só dos manifestos, não da ordem das dependências, da data nem das tags que
+//! o remoto ganhou entretanto; e não precisa de um solver.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use super::checksum;
 use super::git;
 use super::lock::{LockedDep, Lockfile};
 use super::manifest::{DepSource, Dependency, GitRef, Manifest};
-use super::semver::Constraint;
+use super::semver::{compat_name, Compat, Version};
 
 /// Uma dependência completamente resolvida.
 #[derive(Debug, Clone)]
@@ -34,6 +36,8 @@ pub struct Resolution {
     pub deps: BTreeMap<String, ResolvedDep>,
     /// Deps DIRECTAS do projecto (para a árvore).
     pub direct: Vec<String>,
+    /// O hash dos pedidos a que esta resolução responde (vai para o lock).
+    pub requirements: String,
 }
 
 impl Resolution {
@@ -41,7 +45,7 @@ impl Resolution {
     pub fn to_lockfile(&self) -> Lockfile {
         let mut packages: Vec<LockedDep> = self.deps.values().map(|d| d.locked.clone()).collect();
         packages.sort_by(|a, b| a.name.cmp(&b.name));
-        Lockfile { packages }
+        Lockfile { requirements: Some(self.requirements.clone()), packages }
     }
 
     /// As bibliotecas nativas que as dependências pedem: `(pacote, biblioteca)` (AEP-0037). O `allow`
@@ -68,238 +72,434 @@ impl Resolution {
     }
 }
 
-/// Resolve o grafo completo de dependências de um projecto. Usa o lockfile
-/// existente (se presente e `use_lock`) para pins reprodutíveis; caso contrário
-/// re-resolve do zero (`ayize update`).
-pub fn resolve_project(
-    project_dir: &Path,
-    manifest: &Manifest,
-    use_lock: bool,
-    allow_vendor: bool,
-) -> Result<Resolution, String> {
-    let existing_lock = if use_lock {
-        Lockfile::load(project_dir)?.unwrap_or_default()
-    } else {
-        Lockfile::default()
-    };
-
-    let mut deps: BTreeMap<String, ResolvedDep> = BTreeMap::new();
-    // pilha de resolução para detecção de ciclos.
-    let mut stack: Vec<String> = Vec::new();
-    // `vendor/` do PROJECTO (as deps transitivas também lá estão, achatadas por nome).
-    // Só vale com o lock: é ele que diz que cópia é a certa (rev + checksum).
-    let vendor = project_dir.join(VENDOR_DIR);
-    let vendor = (use_lock && allow_vendor && vendor.join(VENDOR_MARKER).is_file()).then_some(vendor);
-
-    let direct: Vec<String> = manifest.dependencies.iter().map(|d| d.name.clone()).collect();
-
-    for dep in &manifest.dependencies {
-        resolve_one(project_dir, dep, &existing_lock, vendor.as_deref(), &mut deps, &mut stack)?;
-    }
-
-    Ok(Resolution { root_name: manifest.name.clone(), deps, direct })
+/// O que uma resolução pode reaproveitar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Usa o lock tal como está se ele responder aos pedidos dos manifestos; senão, MVS.
+    Normal,
+    /// Como `Normal`, mas sem ler as cópias de `vendor/` (é o `ayize vendor` a refazê-las).
+    IgnoreVendor,
+    /// MVS a perguntar ao remoto por todas as tags (`ayize update`).
+    Refresh,
 }
 
-/// Resolve uma dependência (e recursivamente as suas), preenchendo `deps`.
-fn resolve_one(
-    base_dir: &Path,
-    dep: &Dependency,
+/// Resolve o grafo de dependências de um projecto. Não escreve nada no projecto.
+pub fn resolve_project(project_dir: &Path, manifest: &Manifest, mode: Mode) -> Result<Resolution, String> {
+    let lock = Lockfile::load(project_dir)?.unwrap_or_default();
+    let requirements = requirements(project_dir, manifest)?;
+    let mut deps = BTreeMap::new();
+    let vendor = project_dir.join(VENDOR_DIR);
+    let vendor = (mode == Mode::Normal && vendor.join(VENDOR_MARKER).is_file()).then_some(vendor);
+    let answers = mode != Mode::Refresh && lock.requirements.as_ref() == Some(&requirements);
+    if !(answers && from_lock(project_dir, manifest, &lock, vendor.as_deref(), &mut deps)?) {
+        deps = Mvs { lock: &lock, refresh: mode == Mode::Refresh, pkgs: Vec::new(), index: BTreeMap::new() }
+            .resolve(project_dir, manifest)?;
+    }
+    let direct: Vec<String> = manifest.dependencies.iter().map(|d| d.name.clone()).collect();
+    check_cycles(&direct, &deps)?;
+    for (name, dep) in &deps {
+        let man = Manifest::load(&dep.root.join("Ayize.toml"))?;
+        if let Some(min) = &man.ayize {
+            let who = format!("`{name}` v{}", man.version);
+            super::manifest::check_toolchain(&who, min, &format!("update ayize, or ask for an older version of `{name}`"))?;
+        }
+    }
+    Ok(Resolution { root_name: manifest.name.clone(), deps, direct, requirements })
+}
+
+/// `true` se o lock responde aos pedidos que os manifestos fazem agora.
+pub fn lock_answers(project_dir: &Path, manifest: &Manifest, lock: &Lockfile) -> bool {
+    requirements(project_dir, manifest).is_ok_and(|r| lock.requirements == Some(r))
+}
+
+/// A mensagem do `--offline` quando `wants` (uma versão ou um commit) de `name` não está na cache.
+fn not_cached(name: &str, wants: &str) -> String {
+    format!("`{name}` {wants} is {}\n  hint: run `ayize vendor` once with network access, and commit vendor/", git::NOT_CACHED)
+}
+
+/// O hash dos pedidos que os manifestos editáveis fazem: o do projecto e os das dependências `path`
+/// (também as transitivas). Os manifestos dos pacotes git não entram: são imutáveis, e o checksum
+/// já os fixa.
+fn requirements(project_dir: &Path, manifest: &Manifest) -> Result<String, String> {
+    fn visit(dir: &Path, man: &Manifest, seen: &mut BTreeSet<PathBuf>, out: &mut BTreeSet<String>) -> Result<(), String> {
+        for dep in &man.dependencies {
+            let spec = match &dep.source {
+                DepSource::Path(p) => format!("path+{p}"),
+                DepSource::Git { url, reference: GitRef::Tag { version, .. } } => format!("git+{url} v{version}"),
+                DepSource::Git { url, reference: GitRef::Rev(r) } => format!("git+{url} rev {r}"),
+            };
+            out.insert(format!("{} {} {spec}\n", man.name, dep.name));
+            if let DepSource::Path(p) = &dep.source {
+                let root = path_root(dir, &dep.name, p)?;
+                if seen.insert(root.clone()) {
+                    visit(&root, &Manifest::load(&root.join("Ayize.toml"))?, seen, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut out = BTreeSet::new();
+    visit(project_dir, manifest, &mut BTreeSet::new(), &mut out)?;
+    let text: String = out.into_iter().collect();
+    Ok(format!("{}{}", checksum::PREFIX, ayize_stdlib::hash::sha256_hex(text.as_bytes())))
+}
+
+/// A raiz (canónica) de uma dependência `path`.
+fn path_root(base: &Path, name: &str, p: &str) -> Result<PathBuf, String> {
+    // `join` com um caminho absoluto devolve o próprio caminho.
+    let root = base
+        .join(p)
+        .canonicalize()
+        .map_err(|e| format!("dependency `{name}`: cannot resolve path `{p}`: {e}"))?;
+    if !root.join("Ayize.toml").is_file() {
+        return Err(format!("dependency `{name}`: `{p}` is not a package (no Ayize.toml)"));
+    }
+    Ok(root)
+}
+
+fn same_url(source: &str, url: &str) -> bool {
+    source.strip_prefix("git+").is_some_and(|s| git::normalize_url(s) == git::normalize_url(url))
+}
+
+/// Reconstrói o grafo só com o lock: sem rede, e sem `git` se os commits estiverem em `vendor/` ou
+/// na cache. `Ok(false)` se o lock não chega (foi editado à mão): resolve-se de novo.
+fn from_lock(
+    project_dir: &Path,
+    manifest: &Manifest,
     lock: &Lockfile,
     vendor: Option<&Path>,
     deps: &mut BTreeMap<String, ResolvedDep>,
-    stack: &mut Vec<String>,
-) -> Result<(), String> {
-    // detecção de ciclo.
-    if stack.contains(&dep.name) {
-        let mut chain = stack.clone();
-        chain.push(dep.name.clone());
-        return Err(format!(
-            "dependency cycle detected: {}",
-            chain.join(" -> ")
-        ));
-    }
-
-    // já resolvida? verifica conflito de versão (pin diferente).
-    if let Some(existing) = deps.get(&dep.name) {
-        check_conflict(dep, existing, base_dir)?;
-        return Ok(());
-    }
-
-    let (root, locked) = match &dep.source {
-        DepSource::Path(p) => {
-            let root = if Path::new(p).is_absolute() {
-                PathBuf::from(p)
-            } else {
-                base_dir.join(p)
-            };
-            let root = root
-                .canonicalize()
-                .map_err(|e| format!("dependency `{}`: cannot resolve path `{p}`: {e}", dep.name))?;
-            if !root.join("Ayize.toml").is_file() {
-                return Err(format!(
-                    "dependency `{}`: `{p}` is not a package (no Ayize.toml)",
-                    dep.name
-                ));
-            }
-            let locked = LockedDep {
-                name: dep.name.clone(),
-                source: format!("path+{p}"),
-                tag: None,
-                rev: None,
-                checksum: None,
-            };
-            (root, locked)
+) -> Result<bool, String> {
+    let mut queue: VecDeque<(PathBuf, Dependency)> =
+        manifest.dependencies.iter().map(|d| (project_dir.to_path_buf(), d.clone())).collect();
+    while let Some((base, dep)) = queue.pop_front() {
+        if deps.contains_key(&dep.name) {
+            continue;
         }
-        DepSource::Git { url, reference } => {
-            let pinned = lock.get(&dep.name).filter(|l| l.source == format!("git+{url}"));
-            // `vendor/<nome>` com o lock a fixar rev + checksum: usa a cópia, sem `git`.
-            if let (Some(v), Some(l)) = (vendor, pinned) {
-                let copy = v.join(&dep.name);
-                if let (Some(rev), Some(sum), true) = (&l.rev, &l.checksum, copy.join("Ayize.toml").is_file()) {
-                    verify(&dep.name, &copy, sum, "vendor/ copy")?;
-                    let locked = LockedDep {
-                        name: dep.name.clone(),
-                        source: l.source.clone(),
-                        tag: l.tag.clone(),
-                        rev: Some(rev.clone()),
-                        checksum: Some(sum.clone()),
-                    };
-                    return finish(copy, locked, dep, lock, vendor, deps, stack);
-                }
-            }
-            // reprodutível: se o lock tem um rev para esta dep, usa-o tal-e-qual.
-            let resolved = if let Some(l) = lock.get(&dep.name) {
-                if let Some(rev) = &l.rev {
-                    git::ensure_checkout(url, rev)?
-                } else {
-                    resolve_git_fresh(url, reference, &dep.name)?
-                }
-            } else {
-                resolve_git_fresh(url, reference, &dep.name)?
-            };
-            // prefere a tag CONCRETA resolvida (ex.: v1.1.0 para `^1.0.0`); se a
-            // resolução veio do lock (por rev), preserva a tag registada lá.
-            let tag = resolved
-                .tag
-                .clone()
-                .or_else(|| lock.get(&dep.name).and_then(|l| l.tag.clone()))
-                .or_else(|| match reference {
-                    GitRef::Tag(t) => Some(t.clone()),
-                    _ => None,
-                });
-            // O conteúdo tem de ser o que o lock fixou (mesmo commit → mesmos bytes).
-            let checksum = checksum::dir_hash(&resolved.path)?;
-            if let Some(l) = pinned {
-                if let (Some(rev), Some(sum)) = (&l.rev, &l.checksum) {
-                    if *rev == resolved.sha && *sum != checksum {
-                        return Err(mismatch(&dep.name, &resolved.path, sum, &checksum, "cached checkout"));
+        let Some(pin) = lock.get(&dep.name) else { return Ok(false) };
+        let (root, locked) = match &dep.source {
+            DepSource::Path(p) => (path_root(&base, &dep.name, p)?, path_entry(&dep.name, p)),
+            DepSource::Git { url, .. } => {
+                let (true, Some(rev)) = (same_url(&pin.source, url), &pin.rev) else { return Ok(false) };
+                let copy = vendor.map(|v| v.join(&dep.name)).filter(|c| pin.checksum.is_some() && c.join("Ayize.toml").is_file());
+                let (root, what) = match copy {
+                    Some(c) => (c, "vendor/ copy"),
+                    None => {
+                        let co = git::ensure_checkout(url, rev).map_err(|e| match &pin.tag {
+                            _ if e != git::NOT_CACHED => e,
+                            Some(tag) => not_cached(&dep.name, tag),
+                            None => not_cached(&dep.name, &format!("rev {rev}")),
+                        })?;
+                        (co.path, "cached checkout")
                     }
-                }
+                };
+                let sum = verified_hash(&dep.name, &root, pin.checksum.as_deref(), what)?;
+                (root, LockedDep { checksum: Some(sum), ..pin.clone() })
             }
-            let locked = LockedDep {
-                name: dep.name.clone(),
-                source: format!("git+{url}"),
-                tag,
-                rev: Some(resolved.sha.clone()),
-                checksum: Some(checksum),
-            };
-            (resolved.path, locked)
-        }
-    };
-    finish(root, locked, dep, lock, vendor, deps, stack)
+        };
+        let man = Manifest::load(&root.join("Ayize.toml"))?;
+        let children = man.dependencies.iter().map(|d| d.name.clone()).collect();
+        queue.extend(man.dependencies.into_iter().map(|d| (root.clone(), d)));
+        deps.insert(dep.name.clone(), ResolvedDep { name: dep.name, root, locked, children });
+    }
+    Ok(true)
+}
+
+fn path_entry(name: &str, p: &str) -> LockedDep {
+    LockedDep { name: name.to_string(), source: format!("path+{p}"), tag: None, rev: None, checksum: None }
 }
 
 /// Pasta das cópias (`ayize vendor`) e o marcador que diz que é gerida pelo ayize.
 pub const VENDOR_DIR: &str = "vendor";
 pub const VENDOR_MARKER: &str = "modules.txt";
 
-fn mismatch(name: &str, path: &Path, want: &str, got: &str, what: &str) -> String {
-    format!(
-        "checksum mismatch for dependency `{name}`: Ayize.lock pins {want}, but the {what} at {} hashes to {got}. \
-         The files changed after the lock was written (a modified cache or vendor/ copy). \
-         Restore them (delete the cache entry, or re-run `ayize vendor`), or run `ayize update` if the new content is intended",
-        path.display()
-    )
-}
-
-fn verify(name: &str, path: &Path, want: &str, what: &str) -> Result<(), String> {
+/// O hash do conteúdo em `path`; erro se o lock fixou outro.
+fn verified_hash(name: &str, path: &Path, want: Option<&str>, what: &str) -> Result<String, String> {
     let got = checksum::dir_hash(path)?;
-    if got != want {
-        return Err(mismatch(name, path, want, &got, what));
+    match want {
+        Some(want) if want != got => Err(format!(
+            "checksum mismatch for dependency `{name}`: Ayize.lock pins {want}, but the {what} at {} hashes to {got}. \
+             The files changed after the lock was written (a modified cache or vendor/ copy). \
+             Restore them: delete that folder, or re-run `ayize vendor`",
+            path.display()
+        )),
+        _ => Ok(got),
     }
-    Ok(())
 }
 
-/// Regista a dep resolvida e desce às SUAS dependências.
-fn finish(
+/// Um pacote numa versão concreta: um nó do grafo de pedidos.
+struct Pkg {
+    /// O URL normalizado ou o caminho canónico. O nome não identifica: cada projecto escolhe o seu.
+    id: String,
+    /// `None` numa dependência `path`, que não tem versões entre as quais escolher.
+    version: Option<Version>,
     root: PathBuf,
+    /// Sem `name` nem `checksum`, que dependem de quem pede e de ser escolhido.
     locked: LockedDep,
-    dep: &Dependency,
-    lock: &Lockfile,
-    vendor: Option<&Path>,
-    deps: &mut BTreeMap<String, ResolvedDep>,
-    stack: &mut Vec<String>,
-) -> Result<(), String> {
-
-    // carrega o manifesto da dep para descobrir as SUAS deps (transitividade).
-    let child_manifest = Manifest::load(&root.join("Ayize.toml"))?;
-    let children: Vec<String> = child_manifest.dependencies.iter().map(|d| d.name.clone()).collect();
-
-    // insere ANTES de recorrer (permite diamantes; o ciclo é apanhado pela `stack`).
-    deps.insert(
-        dep.name.clone(),
-        ResolvedDep { name: dep.name.clone(), root: root.clone(), locked, children: children.clone() },
-    );
-
-    stack.push(dep.name.clone());
-    for child in &child_manifest.dependencies {
-        resolve_one(&root, child, lock, vendor, deps, stack)?;
-    }
-    stack.pop();
-
-    Ok(())
+    deps: Vec<Edge>,
 }
 
-/// Resolve uma dep git "do zero" (sem lock): tag→tag concreta→SHA, rev→SHA.
-fn resolve_git_fresh(url: &str, reference: &GitRef, name: &str) -> Result<git::Resolved, String> {
-    match reference {
-        GitRef::Tag(tag) => {
-            let constraint = Constraint::parse(tag)
-                .ok_or_else(|| format!("dependency `{name}`: invalid version `{tag}`"))?;
-            // escolhe a tag mais alta compatível com a constraint (exacta/caret/latest).
-            let tag_name = git::resolve_tag(url, &constraint)?;
-            let mut r = git::ensure_checkout(url, &tag_name)?;
-            r.tag = Some(tag_name);
-            Ok(r)
+struct Edge {
+    name: String,
+    /// O que o manifesto pediu (`v1.2.0`, `rev abc`, `path ../x`), para as mensagens.
+    wants: String,
+    /// O URL ou caminho, como foi escrito.
+    source: String,
+    pkg: usize,
+}
+
+type Slot = (String, Option<Compat>);
+
+struct Mvs<'a> {
+    lock: &'a Lockfile,
+    refresh: bool,
+    pkgs: Vec<Pkg>,
+    /// `(id, versão ou commit)` → índice em `pkgs`.
+    index: BTreeMap<(String, String), usize>,
+}
+
+impl Mvs<'_> {
+    fn resolve(mut self, project_dir: &Path, manifest: &Manifest) -> Result<BTreeMap<String, ResolvedDep>, String> {
+        // 1. Todos os pedidos, também os das versões que não vierem a ser escolhidas.
+        let direct = self.edges(project_dir, manifest)?;
+        let mut next = 0;
+        while next < self.pkgs.len() {
+            let root = self.pkgs[next].root.clone();
+            let man = Manifest::load(&root.join("Ayize.toml"))?;
+            self.pkgs[next].deps = self.edges(&root, &man)?;
+            next += 1;
         }
-        GitRef::Rev(rev) => git::ensure_checkout(url, rev),
-        GitRef::Latest => {
-            let tag_name = git::resolve_tag(url, &Constraint::Latest)?;
-            let mut r = git::ensure_checkout(url, &tag_name)?;
-            r.tag = Some(tag_name);
-            Ok(r)
+        // 2. Por pacote e classe de compatibilidade, a versão mais alta das pedidas.
+        let chosen = self.select()?;
+        // 3. O que se alcança a partir do projecto só pelas versões escolhidas.
+        self.reach(&manifest.name, &direct, &chosen)
+    }
+
+    fn edges(&mut self, base: &Path, man: &Manifest) -> Result<Vec<Edge>, String> {
+        let mut out = Vec::new();
+        for dep in &man.dependencies {
+            let (pkg, wants, source) = match &dep.source {
+                DepSource::Path(p) => {
+                    let root = path_root(base, &dep.name, p)?;
+                    let id = root.display().to_string();
+                    let pkg = self.add((id, String::new()), None, root, path_entry("", p));
+                    (pkg, format!("path {p}"), p.clone())
+                }
+                DepSource::Git { url, reference } => {
+                    let (pkg, wants) = self.git(&dep.name, url, reference)?;
+                    (pkg, wants, url.clone())
+                }
+            };
+            out.push(Edge { name: dep.name.clone(), wants, source, pkg });
         }
+        Ok(out)
+    }
+
+    fn add(&mut self, key: (String, String), version: Option<Version>, root: PathBuf, locked: LockedDep) -> usize {
+        if let Some(i) = self.index.get(&key) {
+            return *i;
+        }
+        self.pkgs.push(Pkg { id: key.0.clone(), version, root, locked, deps: Vec::new() });
+        self.index.insert(key, self.pkgs.len() - 1);
+        self.pkgs.len() - 1
+    }
+
+    fn git(&mut self, name: &str, url: &str, reference: &GitRef) -> Result<(usize, String), String> {
+        let id = git::normalize_url(url).to_string();
+        let wants = match reference {
+            GitRef::Rev(r) => format!("rev {r}"),
+            GitRef::Tag { version, .. } => format!("v{version}"),
+        };
+        let fail = |e: String| if e == git::NOT_CACHED { not_cached(name, &wants) } else { format!("dependency `{name}`: {e}") };
+        let (tag, rev) = match reference {
+            GitRef::Rev(r) => (None, r.clone()),
+            GitRef::Tag { text, version } => {
+                if let Some(i) = self.index.get(&(id.clone(), wants.clone())) {
+                    return Ok((*i, wants));
+                }
+                // Um lock fixa o commit de cada tag que escolheu: uma tag movida não muda o build.
+                let pin = self.lock.packages.iter().find_map(|l| {
+                    let (tag, rev) = (l.tag.clone()?, l.rev.clone()?);
+                    (same_url(&l.source, url) && Version::parse(&tag).as_ref() == Some(version)).then_some((tag, rev))
+                });
+                let (tag, rev) = match pin {
+                    Some(p) if !self.refresh => p,
+                    pin => {
+                        let now = git::find_tag(url, text, version).map_err(fail)?;
+                        if let Some((tag, rev)) = pin.filter(|p| p.1 != now.1) {
+                            return Err(format!(
+                                "tag {tag} of `{name}` moved: Ayize.lock pins commit {rev}, but {url} now has {}\n  \
+                                 hint: a published tag must not change; ask for a new version, or, if you trust \
+                                 the new content, delete the `{name}` entry from Ayize.lock and try again",
+                                now.1
+                            ));
+                        }
+                        now
+                    }
+                };
+                (Some(tag), rev)
+            }
+        };
+        let co = git::ensure_checkout(url, &rev).map_err(fail)?;
+        let version = match reference {
+            GitRef::Tag { version, .. } => version.clone(),
+            // Um commit solto vale pela versão que declara: é o que permite compará-lo aos mínimos.
+            GitRef::Rev(_) => {
+                let man = Manifest::load(&co.path.join("Ayize.toml"))?;
+                Version::parse(&man.version)
+                    .ok_or_else(|| fail(format!("the package at {rev} declares an invalid version `{}`", man.version)))?
+            }
+        };
+        let key = if tag.is_some() { wants.clone() } else { format!("rev {}", co.sha) };
+        let locked = LockedDep { name: String::new(), source: format!("git+{url}"), tag, rev: Some(co.sha), checksum: None };
+        Ok((self.add((id, key), Some(version), co.path, locked), wants))
+    }
+
+    fn slot(&self, i: usize) -> Slot {
+        (self.pkgs[i].id.clone(), self.pkgs[i].version.as_ref().map(Version::compat))
+    }
+
+    /// O pacote escolhido para cada `(id, classe)`. Um `rev` fixa o commit, desde que satisfaça todos
+    /// os mínimos da classe.
+    fn select(&self) -> Result<BTreeMap<Slot, usize>, String> {
+        let mut slots: BTreeMap<Slot, Vec<usize>> = BTreeMap::new();
+        for i in 0..self.pkgs.len() {
+            slots.entry(self.slot(i)).or_default().push(i);
+        }
+        let mut chosen = BTreeMap::new();
+        for (slot, list) in slots {
+            let (revs, tags): (Vec<usize>, Vec<usize>) =
+                list.into_iter().partition(|i| self.pkgs[*i].version.is_some() && self.pkgs[*i].locked.tag.is_none());
+            let highest = tags.into_iter().max_by(|a, b| self.pkgs[*a].version.cmp(&self.pkgs[*b].version));
+            let sha = |i: usize| self.pkgs[i].locked.rev.as_deref().unwrap_or_default();
+            let pick = match (revs.as_slice(), highest) {
+                ([], Some(t)) => t,
+                ([r], t) => match t.filter(|t| self.pkgs[*t].version > self.pkgs[*r].version) {
+                    Some(t) => {
+                        return Err(format!(
+                            "`{}` is pinned to commit {} (version {}), but another package requires {}\n  \
+                             hint: pin a commit whose Ayize.toml declares at least that version, or use a `tag`",
+                            slot.0, sha(*r), show(&self.pkgs[*r].version), show(&self.pkgs[t].version)
+                        ))
+                    }
+                    None => *r,
+                },
+                (many, _) => {
+                    let shas: Vec<&str> = many.iter().map(|i| sha(*i)).collect();
+                    return Err(format!("`{}` is pinned to different commits: {}", slot.0, shas.join(", ")));
+                }
+            };
+            chosen.insert(slot, pick);
+        }
+        Ok(chosen)
+    }
+
+    fn reach(&self, root: &str, direct: &[Edge], chosen: &BTreeMap<Slot, usize>) -> Result<BTreeMap<String, ResolvedDep>, String> {
+        // nome → os pedidos que chegam até ele: (pacote escolhido, pedido, quem pede).
+        let mut by_name: BTreeMap<&str, Vec<(usize, &Edge, String)>> = BTreeMap::new();
+        let mut by_id: BTreeMap<&str, Vec<(usize, &Edge, String)>> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut queue: VecDeque<(&[Edge], String)> = VecDeque::from([(direct, root.to_string())]);
+        while let Some((edges, via)) = queue.pop_front() {
+            for e in edges {
+                let Some(&pick) = chosen.get(&self.slot(e.pkg)) else { continue };
+                by_name.entry(&e.name).or_default().push((pick, e, via.clone()));
+                by_id.entry(&self.pkgs[pick].id).or_default().push((pick, e, via.clone()));
+                if seen.insert(pick) {
+                    let label = self.pkgs[pick].version.as_ref().map(|v| format!(" v{v}")).unwrap_or_default();
+                    queue.push_back((&self.pkgs[pick].deps, format!("{via} → {}{label}", e.name)));
+                }
+            }
+        }
+        let table = |reqs: &[(usize, &Edge, String)], what: fn(&Edge) -> String| {
+            let mut rows: Vec<(String, &str)> = reqs.iter().map(|(_, e, via)| (what(e), via.as_str())).collect();
+            rows.sort();
+            rows.dedup();
+            let w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+            rows.iter().map(|(a, via)| format!("  {a:w$}  required by {via}\n")).collect::<String>()
+        };
+        let differ = |reqs: &[(usize, &Edge, String)]| reqs.iter().any(|r| r.0 != reqs[0].0);
+        for (id, reqs) in &by_id {
+            if differ(reqs) {
+                let classes: BTreeSet<Compat> = reqs.iter().filter_map(|r| self.pkgs[r.0].version.as_ref()).map(Version::compat).collect();
+                let names: Vec<String> = classes.into_iter().map(compat_name).collect();
+                return Err(format!(
+                    "incompatible versions of `{}` ({id}):\n{}  {} are not compatible, and a program uses one version of each package\n  \
+                     hint: choose versions of the packages above that agree on one of them",
+                    reqs[0].1.name, table(reqs, |e| e.wants.clone()), names.join(" and ")
+                ));
+            }
+        }
+        for (name, reqs) in &by_name {
+            if differ(reqs) {
+                return Err(format!(
+                    "the name `{name}` refers to different packages:\n{}  hint: `import {name}` can only mean one of them; use the same source everywhere",
+                    table(reqs, |e| e.source.clone())
+                ));
+            }
+        }
+        let mut deps = BTreeMap::new();
+        for (name, reqs) in by_name {
+            let p = &self.pkgs[reqs[0].0];
+            let mut locked = LockedDep { name: name.to_string(), ..p.locked.clone() };
+            if let Some(rev) = &locked.rev {
+                let pin = self.lock.packages.iter().find(|l| l.rev.as_ref() == Some(rev) && l.name == name);
+                let want = pin.and_then(|l| l.checksum.as_deref());
+                locked.checksum = Some(verified_hash(name, &p.root, want, "cached checkout")?);
+            }
+            let children = p.deps.iter().map(|e| e.name.clone()).collect();
+            deps.insert(name.to_string(), ResolvedDep { name: name.to_string(), root: p.root.clone(), locked, children });
+        }
+        Ok(deps)
     }
 }
 
-/// Reporta conflito se a mesma dep for pedida com pins incompatíveis.
-fn check_conflict(dep: &Dependency, existing: &ResolvedDep, _base: &Path) -> Result<(), String> {
-    let new_src = match &dep.source {
-        DepSource::Path(p) => format!("path+{p}"),
-        DepSource::Git { url, .. } => format!("git+{url}"),
+fn show(v: &Option<Version>) -> String {
+    v.as_ref().map(|v| format!("v{v}")).unwrap_or_default()
+}
+
+/// Um ciclo entre pacotes é erro: os `import` não o conseguiriam carregar (E0427).
+fn check_cycles(direct: &[String], deps: &BTreeMap<String, ResolvedDep>) -> Result<(), String> {
+    fn visit(name: &str, deps: &BTreeMap<String, ResolvedDep>, stack: &mut Vec<String>, done: &mut BTreeSet<String>) -> Result<(), String> {
+        if stack.iter().any(|s| s == name) {
+            stack.push(name.to_string());
+            return Err(format!("dependency cycle detected: {}", stack.join(" -> ")));
+        }
+        if !done.contains(name) {
+            stack.push(name.to_string());
+            for c in deps.get(name).map(|d| d.children.as_slice()).unwrap_or_default() {
+                visit(c, deps, stack, done)?;
+            }
+            stack.pop();
+            done.insert(name.to_string());
+        }
+        Ok(())
+    }
+    let mut done = BTreeSet::new();
+    direct.iter().try_for_each(|n| visit(n, deps, &mut Vec::new(), &mut done))
+}
+
+/// O que muda de um lock para o seguinte, uma linha por pacote.
+pub fn lock_changes(old: &Lockfile, new: &Lockfile) -> Vec<(String, String)> {
+    let label = |l: &LockedDep| match (&l.tag, &l.rev) {
+        (Some(t), _) => t.clone(),
+        (None, Some(r)) => r.chars().take(12).collect(),
+        _ => l.source.replacen("path+", "path ", 1),
     };
-    // só reportamos conflito se a ORIGEM (url/path tipo) divergir; pins diferentes
-    // do mesmo url são reconciliados pela primeira resolução (Go MVS-style: a já
-    // fixada vence, de forma determinística).
-    let existing_src_kind = existing.locked.source.split('+').next().unwrap_or("");
-    let new_src_kind = new_src.split('+').next().unwrap_or("");
-    if existing_src_kind != new_src_kind {
-        return Err(format!(
-            "version conflict for `{}`: already resolved as `{}`, but also requested as `{}`",
-            dep.name, existing.locked.source, new_src
-        ));
-    }
-    Ok(())
+    let names: BTreeSet<&str> = old.packages.iter().chain(&new.packages).map(|p| p.name.as_str()).collect();
+    names
+        .into_iter()
+        .filter_map(|n| {
+            let line = match (old.get(n), new.get(n)) {
+                (Some(a), Some(b)) if a.source != b.source => format!("{n}  {} ({}) → {} ({})", label(a), a.source, label(b), b.source),
+                (Some(a), Some(b)) if a.rev != b.rev => format!("{n}  {} → {}", label(a), label(b)),
+                (None, Some(b)) => format!("{n}  added ({})", label(b)),
+                (Some(_), None) => format!("{n}  removed"),
+                _ => return None,
+            };
+            Some((n.to_string(), line))
+        })
+        .collect()
 }
 
 /// Materializa as deps resolvidas em `ayize_modules/<nome>` (symlink → raiz na
@@ -308,6 +508,13 @@ pub fn materialize_modules(project_dir: &Path, res: &Resolution) -> Result<(), S
     let modules = project_dir.join("ayize_modules");
     std::fs::create_dir_all(&modules)
         .map_err(|e| format!("could not create ayize_modules/: {e}"))?;
+    // as ligações de dependências que já não existem: senão, um `import` delas continuava a funcionar.
+    for old in std::fs::read_dir(&modules).map_err(|e| format!("could not read ayize_modules/: {e}"))?.flatten() {
+        let is_link = old.file_type().is_ok_and(|t| t.is_symlink());
+        if is_link && !res.deps.contains_key(old.file_name().to_string_lossy().as_ref()) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
     for (name, dep) in &res.deps {
         let link = modules.join(name);
         let _ = std::fs::remove_file(&link);

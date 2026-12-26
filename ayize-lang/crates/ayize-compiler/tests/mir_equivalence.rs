@@ -440,6 +440,11 @@ const CORPUS: &[(&str, &str)] = &[
         "data: pipeline from_cols→group_by→nrows (Frame nativo encadeado)",
         "import data\nfn main() { let df = data.from_cols({\"k\": [1, 1, 2], \"v\": [10, 20, 30]})  print(df.group_by(\"k\", {\"v\": \"sum\"}).nrows()) }\n",
     ),
+    (
+        // no topo é uma tabela; dentro da lista, uma linha: o runtime nativo tem de distinguir os dois.
+        "data: print de um Frame, de uma lista de Frames e de uma Column",
+        "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\"], \"v\": [1, 20]})  print(df)  print([df, df])  print(df.col(\"v\")) }\n",
+    ),
     // AEP-0025 f2: pop() in-place numa lista DINÂMICA (remove+devolve o último, muta a célula).
     (
         "lista dinâmica: pop() remove+devolve o último, muta in-place",
@@ -633,9 +638,9 @@ fn propriedades_forcam_fallback_para_o_interpretador() {
 /// (antes eram passados pela ordem da fonte, ignorando os nomes).
 #[test]
 fn argumentos_nomeados_nao_resolvidos_forcam_fallback() {
+    // Um nome dado duas vezes, `f(a: 1, a: 2)`, já não chega aqui: é E0581 no parser.
     for src in [
         "fn f(a: int) -> int { return a }\nfn main() -> int { return f(b: 1) }\n",
-        "fn f(a: int, b: int) -> int { return a }\nfn main() -> int { return f(a: 1, a: 2) }\n",
         "fn f(a: int, b: int) -> int { return a }\nfn main() -> int { return f(a: 1) }\n",
         "fn um() -> int { return 1 }\nfn f(a: int, b: int) -> int { return a - b }\nfn main() -> int { return f(b: um(), a: um() + 1) }\n",
     ] {

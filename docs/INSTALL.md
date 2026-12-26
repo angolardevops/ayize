@@ -103,9 +103,9 @@ ayize completions fish > ~/.config/fish/completions/ayize.fish
 ayize new ola            # cria ola/ com Ayize.toml + src/main.az
 cd ola
 ayize run                # corre o entrypoint do Ayize.toml
-ayize check              # análise estática (nomes, tipos, retornos)
-ayize lint               # avisos: imports/variáveis não usados, código morto
-ayize test               # corre as funções fn test_*()
+ayize check              # análise estática de src/ e tests/ (nomes, tipos, imports)
+ayize lint               # o mesmo, com um diagnóstico por linha
+ayize test               # corre os testes de src/ e tests/
 ayize bench              # corre as funções fn bench_*() (mede ns/iter)
 ayize doc                # gera a referência da API (markdown + HTML)
 ayize build              # → ./build/ola (executável self-contained)

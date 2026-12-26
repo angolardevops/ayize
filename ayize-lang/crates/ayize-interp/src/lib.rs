@@ -2,6 +2,10 @@
 use crate::codes::{err, Code};
 
 pub mod codes;
+pub(crate) mod named;
+pub(crate) mod num;
+#[cfg(debug_assertions)]
+pub(crate) mod sigcheck;
 mod arity;
 pub mod bytes;
 pub mod conc;
@@ -22,11 +26,14 @@ mod pprof;
 pub mod profile;
 pub mod queue;
 mod ready;
+pub mod sources;
 pub mod sched;
 pub(crate) mod stats;
+mod turn;
 pub mod trace;
 pub mod task_ctx;
 mod testrun;
+mod train;
 pub(crate) mod typing;
 pub mod vm;
 pub mod value;
@@ -121,7 +128,7 @@ pub(crate) fn builtin(name: &str) -> Option<Value> {
         "recv_ok" => Value::NativeFn(ayize_recv_ok), // recv honesto: (valor, ok)
         "reflect" => Value::NativeFn(reflect_builtin),
         "__reflect__" => Value::NativeFn(reflect_builtin),
-        _ => return None,
+        _ => return num::conversion(name), // `u8(x)`, `int(x)`
     })
 }
 
@@ -325,6 +332,7 @@ fn ayize_from_bytes(args: &[Value]) -> Result<Value, String> {
     for v in xs.borrow().iter() {
         match v {
             Value::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+            Value::Num(ayize_parser::num::NumKind::U8, n) => bytes.push(*n as u8),
             _ => return Ok(Value::Result(false, std::rc::Rc::new(Value::Str(std::rc::Rc::new("from_bytes: values must be bytes 0-255".into()))))),
         }
     }
@@ -378,7 +386,7 @@ use std::path::{Path, PathBuf};
 pub(crate) fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-        format!("{ctx}\nLexError: caractere inesperado {:?}", e.text)
+        format!("{ctx}\nLexError: {}", e.message())
     })?;
     Parser::new(toks)
         .with_src(src)
@@ -587,16 +595,13 @@ pub(crate) fn define_program_into(
         }
         if let Some(m) = modules::load_module(module) {
             env.borrow_mut().define(binding, m); // módulo da stdlib (ligado a `binding`)
-        } else if let Some(feature) = modules::feature_gated_module(module) {
-            // Módulo da stdlib que existe, mas foi compilado para fora deste binário
-            // por uma feature desligada. Erro dedicado (não "unknown module").
-            return Err(format!(
-                "{}: module `{module}` not available: built without the '{feature}' feature",
-                Code::E0426.as_str()
-            ));
+        } else if let Some(why) = feature_gated_msg(module) {
+            return Err(format!("{}: {why}", Code::E0426.as_str()));
         } else if let Some(base) = base {
             let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
             env.borrow_mut().define(binding, m);
+        } else if let Some(why) = modules::removed_module(module) {
+            return Err(format!("{}: module `{module}` was removed: {why}", Code::E0426.as_str()));
         } else {
             return Err(format!("{}: unknown module `{module}` (a stdlib module, or run from a file for local `.az` imports)", Code::E0426.as_str()
             ));
@@ -836,8 +841,17 @@ pub(crate) fn define_program_into(
 /// o pacote em `ayize_modules/`.
 fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
     let sibling = base.join(format!("{name}.az"));
-    if sibling.is_file() {
+    if sources::is_file(&sibling) {
         return Some(sibling);
+    }
+    // Um executável do `ayize build` só importa o que traz: nem o ambiente nem a pasta actual de quem o
+    // corre lhe mudam os módulos.
+    if sources::mounted() {
+        return sources::dependency(name);
+    }
+    // Um teste do projecto (`tests/`) importa os módulos de `src/` como se lá estivesse.
+    if let Some(p) = source_dir_for_test(base).map(|d| d.join(format!("{name}.az"))).filter(|p| p.is_file()) {
+        return Some(p);
     }
     // Dependências git/path resolvidas pelo `ayize` (lockfile → cache): a CLI
     // exporta `AYIZE_MODULE_PATH` com entradas `nome=caminho` (uma por linha)
@@ -863,6 +877,25 @@ fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
         dir = d.parent();
     }
     None
+}
+
+/// Se `base` está dentro de `<projecto>/tests/`, a pasta do ficheiro de entrada desse projecto
+/// (`src/`, por omissão). O projecto é o `Ayize.toml` mais próximo, não o do directório actual: o
+/// resultado não depende de onde se chama o `ayize`.
+fn source_dir_for_test(base: &Path) -> Option<PathBuf> {
+    let base = base.canonicalize().ok()?;
+    let root = base.ancestors().find(|d| d.join("Ayize.toml").is_file())?;
+    if !base.strip_prefix(root).ok()?.starts_with("tests") {
+        return None;
+    }
+    let toml = std::fs::read_to_string(root.join("Ayize.toml")).ok()?;
+    let toml = ayize_stdlib::toml::parse(&toml).ok()?;
+    let field = |k: &str| match toml.get("package").and_then(|p| p.get(k)) {
+        Some(ayize_stdlib::json::Json::Str(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let entry = field("entry").or_else(|| field("lib")).unwrap_or_else(|| "src/main.az".to_string());
+    Some(root.join(entry).parent()?.to_path_buf())
 }
 
 /// Consulta o env-var `AYIZE_MODULE_PATH` (exportado pela CLI `ayize`) por uma
@@ -940,20 +973,40 @@ fn load_user_module(
     })
 }
 
+/// Um módulo da stdlib que existe, mas ficou fora deste binário por uma feature desligada.
+fn feature_gated_msg(name: &str) -> Option<String> {
+    modules::feature_gated_module(name)
+        .map(|feature| format!("module `{name}` not available: built without the '{feature}' feature"))
+}
+
+fn missing_module_msg(name: &str) -> String {
+    match modules::removed_module(name) {
+        Some(why) => format!("module `{name}` was removed: {why}"),
+        None => format!(
+            "module `{name}`: not found (looked for `{name}.az` next to the file \
+             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)"
+        ),
+    }
+}
+
+/// A mensagem do E0426 que o `import name` de um ficheiro da pasta `base` daria a correr, ou `None` se o
+/// módulo existe. É o que o `ayize check` usa: não lê nem carrega o módulo.
+pub fn import_error(name: &str, base: &Path) -> Option<String> {
+    if modules::is_stdlib_module(name) {
+        return None;
+    }
+    feature_gated_msg(name).or_else(|| resolve_module_file(name, base).is_none().then(|| missing_module_msg(name)))
+}
+
 /// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
 fn read_user_module(
     name: &str,
     base: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(PathBuf, ayize_parser::ast::Program), String> {
-    let path = resolve_module_file(name, base).ok_or_else(|| {
-        format!(
-            "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
-             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
-            Code::E0426.as_str()
-        )
-    })?;
-    let canon = path.canonicalize().map_err(|_| {
+    let path = resolve_module_file(name, base)
+        .ok_or_else(|| format!("{}: {}", Code::E0426.as_str(), missing_module_msg(name)))?;
+    let canon = sources::canonicalize(&path).map_err(|_| {
         format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
             path.display()
         )
@@ -961,7 +1014,7 @@ fn read_user_module(
     if !visited.insert(canon.clone()) {
         return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
     }
-    let src = std::fs::read_to_string(&canon)
+    let src = sources::read(&canon)
         .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
     let prog = parse_src(&src)?;
     Ok((canon, prog))
@@ -1022,7 +1075,7 @@ pub fn try_run_diag(src: &str) -> Result<Value, RunError> {
 
 /// Como `try_run_file`, mas com o erro ESTRUTURADO (`RunError`).
 pub fn try_run_file_diag(path: &Path) -> Result<Value, RunError> {
-    let src = std::fs::read_to_string(path).map_err(|e| RunError {
+    let src = sources::read(path).map_err(|e| RunError {
         code: "E0536".to_string(),
         msg: format!("could not read '{}': {e}", path.display()),
         span: (0, 0),
@@ -1073,7 +1126,7 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
     };
     let toks = ayize_lexer::tokenize(input).map_err(|e| {
         let ctx = ayize_lexer::fmt_source_context(input, e.span.start, e.span.end, "<repl>");
-        format!("{ctx}\nLexError: unexpected character {:?}", e.text)
+        format!("{ctx}\nLexError: {}", e.message())
     })?;
     let mut p = Parser::new(toks).with_src(input);
     let mut visited = HashSet::new();
@@ -1138,32 +1191,105 @@ pub struct TestOutcomeV2 {
 /// Compatibilidade retroactiva com código que usa `(String, Result<(), String>)`.
 pub type TestOutcome = (String, Result<(), String>);
 
-/// Corre todas as funções de teste de um ficheiro.
-/// Suporta dois estilos em simultâneo:
-/// - **Clássico**: `fn test_*()` descobertos pelo nome
-/// - **Moderno** (Ayize Test Suite 2.0): `test.describe(...)` / `test.it(...)`
-///   chamados como top-level statements, ou dentro de `main()`/tarefas `spawn`; todos
-///   registam na mesma sessão da corrida.
+/// O que `ayize test` encontrou num ficheiro.
+#[derive(Debug, Clone, Default)]
+pub struct TestRun {
+    pub outcomes: Vec<TestOutcomeV2>,
+    /// O ficheiro importa `test`/`e2e`/`fuzz` e tem uma `fn main()` escrita na fonte: ela não corre,
+    /// e as suites que lá estejam também não. Quem chama tem de o dizer.
+    pub ignored_main: bool,
+    /// O ficheiro importa `test`/`e2e`/`fuzz` e tem instruções de topo ou `main()`: propõe-se registar
+    /// testes, e não registar nenhum é um engano. Um módulo auxiliar, só com funções, não conta.
+    pub is_suite: bool,
+}
+
+/// Corre os testes de um ficheiro (AEP-0067 §2):
+/// - as instruções de topo, se o ficheiro importa `test`, `e2e` ou `fuzz`
+///   (`test.describe(...)`, `test.it(...)`, …);
+/// - cada `fn test_*()`, pela ordem da fonte.
+///
+/// A `fn main()` nunca corre: é o programa, não um teste.
 pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
     let results = try_run_tests_v2(path)?;
-    Ok(results.into_iter().map(|r| {
+    Ok(results.outcomes.into_iter().map(|r| {
         let name = r.path.join(" › ");
         let outcome = if r.passed { Ok(()) } else { Err(r.error.unwrap_or_default()) };
         (name, outcome)
     }).collect())
 }
 
-/// Versão rica — devolve `TestOutcomeV2` com timing, kind e nested path.
-pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
-    let src = std::fs::read_to_string(path)
-        .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let prog = parse_src(&src)?;
+pub use ayize_stdlib::testkit::TestSession;
 
-    // Uma sessão por corrida, partilhada pela `main` e pelas tarefas `spawn` (que herdam
+/// O que há para correr num ficheiro, sem correr nada.
+struct TestPlan {
+    program: ayize_parser::ast::Program,
+    info: TestRun,
+    top_level: bool,
+    functions: Vec<String>,
+}
+
+impl TestPlan {
+    fn of(src: &str) -> Result<TestPlan, String> {
+        let program = parse_src(src)?;
+        let imports_test = program.imports.iter().any(|i| matches!(i.module.as_str(), "test" | "e2e" | "fuzz"));
+        let has_main = program.functions.iter().any(|f| f.name == "main");
+        let functions = program.functions.iter().map(|f| f.name.clone()).filter(|n| n.starts_with("test_")).collect();
+        let info = TestRun {
+            outcomes: Vec::new(),
+            ignored_main: imports_test && has_main && !program.synthetic_main,
+            is_suite: imports_test && has_main,
+        };
+        // As instruções de topo são o corpo de uma `main` sintética (modo script).
+        Ok(TestPlan { info, top_level: imports_test && program.synthetic_main, functions, program })
+    }
+
+    /// Sem nada para correr, nem se carrega: a descoberta passa por todos os ficheiros do projecto.
+    fn is_empty(&self) -> bool {
+        !self.top_level && self.functions.is_empty()
+    }
+}
+
+fn read_source(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("could not read '{}': {e}", path.display()))
+}
+
+/// O que `ayize test` diz de um ficheiro antes de o correr: o [`TestRun`] ainda sem resultados, e se
+/// há alguma coisa a correr.
+pub fn scan_tests(path: &Path) -> Result<(TestRun, bool), String> {
+    let plan = TestPlan::of(&read_source(path)?)?;
+    let runs = !plan.is_empty();
+    Ok((plan.info, runs))
+}
+
+/// Versão rica — devolve `TestOutcomeV2` com timing, kind e nested path. Corre neste processo: um
+/// `os.exit` num teste termina-o. O `ayize test` usa [`run_tests_reporting`].
+pub fn try_run_tests_v2(path: &Path) -> Result<TestRun, String> {
+    run_tests_in(path, std::sync::Arc::default())
+}
+
+/// Corre os testes de um ficheiro num processo só para ele, e escreve em `session` cada passo.
+pub fn run_tests_reporting(path: &Path, session: TestSession) {
+    use ayize_stdlib::testkit::TestEvent;
+    let session = std::sync::Arc::new(session);
+    let end = match run_tests_in(path, session.clone()) {
+        Ok(_) => TestEvent::End,
+        Err(e) => TestEvent::Error(e),
+    };
+    session.emit(&end);
+}
+
+fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::TestSession>) -> Result<TestRun, String> {
+    let src = read_source(path)?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let plan = TestPlan::of(&src)?;
+    if plan.is_empty() {
+        return Ok(plan.info);
+    }
+    let TestPlan { program, info, top_level, functions } = plan;
+
+    // Uma sessão por corrida, partilhada pelas instruções de topo e pelas tarefas `spawn` (que herdam
     // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
     // `ayize run`: um `spawn` num teste funciona, e as tarefas registam na mesma sessão.
-    let session = std::sync::Arc::new(ayize_stdlib::testkit::TestSession::default());
     let fail = |name: &str, error: String| ayize_stdlib::testkit::TestResult {
         path: vec![name.to_string()],
         passed: false,
@@ -1172,79 +1298,76 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
         kind: "unit",
         fuzz_cases: None,
     };
-    let src_owned = src.clone();
     let base_buf = base.to_path_buf();
     let run = conc::run_with_test_session(
-        std::sync::Arc::new(prog.clone()),
+        std::sync::Arc::new(program),
         Some(base.to_path_buf()),
         session.clone(),
         move || -> Result<(), String> {
             let base = base_buf.as_path();
-            let g = try_load_base(&src_owned, Some(base))?;
+            let g = try_load_base(&src, Some(base))?;
 
-            // 1. Correr o ficheiro completo em modo script — executa describe/it/fuzz/e2e
-            //    que estejam ao nível de topo (fora de fn test_*). Depois `main()`, se
-            //    existir. Um erro da `main` é uma falha visível (antes era descartado, e
-            //    os testes que ela ainda não tinha corrido sumiam sem aviso).
-            if prog.functions.iter().any(|f| f.name == "main") {
-                let main = repl_eval(&g, "main()", Some(base))
-                    .and_then(|v| fail_on_err(v.unwrap_or(Value::Nil)));
-                if let Err(e) = main {
-                    testrun::TestState::record("main()".to_string(), false, Some(e), 0, "unit");
-                }
+            // 1. As instruções de topo: registam as suites. Um erro nelas é uma falha visível,
+            //    senão os testes que faltavam registar sumiam sem aviso.
+            if top_level {
+                testrun::run_case(testrun::TOP_LEVEL.to_string(), "unit", || {
+                    let main = testrun::check_expects(|| {
+                        repl_eval(&g, "main()", Some(base)).and_then(|v| fail_on_err(v.unwrap_or(Value::Nil)))
+                    });
+                    (main.map(|_| ()), None)
+                });
             }
 
-            // 2. Descobrir e correr funções `fn test_*()` (estilo clássico)
-            let test_fns: Vec<String> = prog.functions.iter()
-                .map(|f| f.name.clone())
-                .filter(|n| n.starts_with("test_"))
-                .collect();
-
-            for name in test_fns {
-                let start = std::time::Instant::now();
-                let run = || match lookup(&g, &name) {
-                    Some(f) => call_test(f, vec![]).map(|_| ()),
-                    None => Err("test function vanished".to_string()),
-                };
-                let result = with_leak_check(run);
-                let ms = start.elapsed().as_millis() as u64;
-                let (passed, error) = match result {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(e)),
-                };
-                testrun::TestState::record(name.clone(), passed, error, ms, "unit");
+            // 2. As funções `fn test_*()`.
+            for name in functions {
+                testrun::run_case(name.clone(), "unit", || {
+                    let r = match lookup(&g, &name) {
+                        Some(f) => call_test(f, vec![]).map(|_| ()),
+                        None => Err("test function vanished".to_string()),
+                    };
+                    (r, None)
+                });
             }
             Ok(())
         },
     );
+    let mut deadlocked = None;
     match run {
         Ok((Ok(()), 0)) => {}
-        Ok((Ok(()), n)) => session.record(fail(
-            "spawn",
-            codes::err(Code::E0583, conc::failed_tasks_msg(n)),
-        )),
+        // Uma tarefa que falhou depois de o teste dela acabar.
+        Ok((Ok(()), n)) => session.record(fail("spawn", codes::err(Code::E0583, conc::failed_tasks_msg(n)))),
         // O ficheiro nem carregou (erro de tipos, de topo, …): é o erro do comando.
         Ok((Err(e), _)) => return Err(e),
-        Err(deadlock) => session.record(fail("main()", deadlock)),
+        Err(deadlock) => deadlocked = Some(deadlock),
     }
 
-    // 3. Drenar todos os resultados (describe/it + fn test_*)
-    let raw = session.drain();
-    Ok(raw.into_iter().map(|r| TestOutcomeV2 {
-        path: r.path,
-        passed: r.passed,
-        error: r.error,
-        duration_ms: r.duration_ms,
-        kind: r.kind.to_string(),
-        fuzz_cases: r.fuzz_cases,
-    }).collect())
+    // 3. Todos os resultados (describe/it + fn test_*)
+    let mut raw = session.drain();
+    // Um deadlock já está, em regra, no teste em que aconteceu.
+    if let Some(e) = deadlocked.filter(|_| !raw.iter().any(|r| r.error.as_ref().is_some_and(|e| e.contains("E0576")))) {
+        raw.push(fail(testrun::TOP_LEVEL, e));
+    }
+    Ok(TestRun { outcomes: raw.into_iter().map(TestOutcomeV2::from).collect(), ..info })
+}
+
+impl From<ayize_stdlib::testkit::TestResult> for TestOutcomeV2 {
+    fn from(r: ayize_stdlib::testkit::TestResult) -> Self {
+        TestOutcomeV2 {
+            path: r.path,
+            passed: r.passed,
+            error: r.error,
+            duration_ms: r.duration_ms,
+            kind: r.kind.to_string(),
+            fuzz_cases: r.fuzz_cases,
+        }
+    }
 }
 
 /// Chama o corpo de um teste ou de um benchmark. Um `?` que se propagou até ao topo volta
 /// como `Ok(Err(e))`: é uma falha, como numa tarefa `spawn` ou na `main` do `ayize run`.
 /// Sem isto, um teste interrompido a meio contava como passado.
 pub(crate) fn call_test(f: Value, args: Vec<Value>) -> Result<Value, String> {
-    call(f, args).map_err(|e| e.into_message()).and_then(fail_on_err)
+    testrun::check_expects(|| call(f, args).map_err(|e| e.into_message()).and_then(fail_on_err))
 }
 
 fn fail_on_err(v: Value) -> Result<Value, String> {
@@ -2305,6 +2428,23 @@ mod tests {
         assert_eq!(try_run("struct Tensor { x: int } fn f(t: Tensor) { return t.x } fn main() { return f(Tensor { x: 4 }) }").unwrap(), Value::Int(4));
     }
 
+    /// Tuplos e mapas anotados são verificados por dentro, e a mensagem diz onde (AEP-0043).
+    #[test]
+    fn anotacoes_de_tuplo_mapa_e_funcao_verificadas_por_dentro() {
+        let e = try_run("fn f(t: (int, string)) { return t } fn main() { return f((1, 2)) }").unwrap_err();
+        assert!(e.contains("E0554") && e.contains("tuple whose element [1] is integer"), "veio: {e}");
+        let e = try_run("fn f(t: (int, int)) { return t } fn main() { return f((1, 2, 3)) }").unwrap_err();
+        assert!(e.contains("a tuple of 3 element(s)"), "veio: {e}");
+        let e = try_run("fn f(m: map<string, [int]>) { return m } fn main() { return f({\"k\": [1, \"a\"]}) }").unwrap_err();
+        assert!(e.contains("key `k` is list whose element [1] is string"), "veio: {e}");
+        let e = try_run("fn f(g: fn(int) -> int) { return g } fn main() { return f(1) }").unwrap_err();
+        assert!(e.contains("expects function"), "veio: {e}");
+        assert_eq!(
+            try_run("fn f(g: fn(int) -> int, t: (int, ?int)) -> int { return g(t[0]) } fn main() { return f(fn(x) => x + 1, (1, nil)) }").unwrap(),
+            Value::Int(2)
+        );
+    }
+
     /// A lista de kinds da stdlib não fica para trás da ponte: todo o `obj("Kind", …)`
     /// de `modules.rs` tem de estar em `STDLIB_OBJECTS`.
     #[test]
@@ -2555,15 +2695,49 @@ mod tests {
         assert_eq!(d("fn main() { return [1.0, 3, 2.5].max() }"), "3.0");
     }
 
+    /// Em cada largura, o que passa do limite é E0521 a correr, e nunca dá a volta (AEP-0043, F2).
+    #[test]
+    fn numeros_de_tamanho_fixo_nao_dao_a_volta() {
+        for (t, min, max) in [
+            ("i8", "-128", "127"),
+            ("i16", "-32768", "32767"),
+            ("i32", "-2147483648", "2147483647"),
+            ("int", "-9223372036854775808", "9223372036854775807"),
+            ("u8", "0", "255"),
+            ("u16", "0", "65535"),
+            ("u32", "0", "4294967295"),
+            ("u64", "0", "18446744073709551615"),
+        ] {
+            let run = |e: &str| try_run(&format!("fn main() {{ let min: {t} = {min} let max: {t} = {max} return {e} }}"));
+            for e in ["max + 1", "min - 1", "max * 2", "max ** 9", "1 << 64", "max >> 64", "1 << -1"] {
+                let r = run(e).unwrap_err();
+                assert!(r.contains("[E0521]"), "{t}: {e}: {r}");
+            }
+            for e in ["max / 0", "max % 0"] {
+                let r = run(e).unwrap_err();
+                assert!(r.contains("zero"), "{t}: {e}: {r}");
+            }
+            for (e, want) in [("max - 1 + 1", max), ("min + 1 - 1", min), ("max / 1", max), ("max ^ 0", max), ("~min", max), ("~max", min)] {
+                assert_eq!(value::display(&run(e).unwrap()), want, "{t}: {e}");
+            }
+            if min != "0" {
+                assert!(run("-min").unwrap_err().contains("[E0521]"), "{t}");
+                assert!(run("min / -1").unwrap_err().contains("[E0521]"), "{t}");
+                assert_eq!(value::display(&run("-max - 1").unwrap()), min, "{t}");
+            }
+            // Pelo valor da closure, onde o tipo do literal só se sabe a correr.
+            assert!(run("(fn(x) => x + 1)(max)").unwrap_err().contains("[E0521]"), "{t}");
+        }
+    }
+
     #[test]
     fn literal_i64_min_e_valido() {
         assert_eq!(try_run("fn main() { return -9223372036854775808 }").unwrap(), Value::Int(i64::MIN));
         assert_eq!(try_run("fn main() { match -9223372036854775808 { -9223372036854775808 => { return 1 }, _ => { return 0 } } }").unwrap(), Value::Int(1));
-        // sem o `-` (ou com um `**` a ligar mais forte) continua fora de gama — erro claro.
-        for src in ["fn main() { return 9223372036854775808 }", "fn main() { return -9223372036854775808 ** 1 }"] {
-            let e = try_run(src).unwrap_err();
-            assert!(e.contains("out of range"), "veio: {e}");
-        }
+        // sem o `-` (ou com um `**` a ligar mais forte) é um `u64`, que não tem negativos.
+        assert_eq!(value::display(&try_run("fn main() { return 9223372036854775808 }").unwrap()), "9223372036854775808");
+        let e = try_run("fn main() { return -9223372036854775808 ** 1 }").unwrap_err();
+        assert!(e.contains("no negative values"), "veio: {e}");
         assert!(try_run("fn main() { return 92233720368547758080 }").is_err());
     }
 
