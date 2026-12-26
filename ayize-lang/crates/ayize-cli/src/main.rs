@@ -12,7 +12,7 @@ mod fmt;
 mod pkg;
 mod testproc;
 
-use ayize_driver::{analyse, run_benches, run_file_diag, DriverError};
+use ayize_driver::{analyse, analyse_program, run_benches, run_file_diag, DriverError};
 use ayize_interp::TestOutcomeV2;
 use ayize_sema::Diagnostic;
 use clap::{Parser, Subcommand};
@@ -1260,7 +1260,7 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
         }
     };
     // Análise estática primeiro: recusa correr se houver ERROS (avisos não bloqueiam).
-    match analyse(&src) {
+    match analyse_program(path, &src) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -2284,7 +2284,7 @@ fn cmd_build_native(ficheiro: Option<String>, output: Option<String>, cpu: ayize
         }
     };
     // análise estática primeiro: recusa compilar se houver ERROS (avisos não bloqueiam).
-    match analyse(&src) {
+    match analyse_program(&path.to_string_lossy(), &src) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -2524,7 +2524,7 @@ fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str
     for f in &files {
         let path = f.to_string_lossy();
         let src = std::fs::read_to_string(f).map_err(|e| format!("could not read `{path}`: {e}"))?;
-        match analyse(&src) {
+        match analyse_program(&path, &src) {
             Ok(diags) => {
                 for d in diags.iter().filter(|d| d.is_error()) {
                     eprintln!("{}", fmt_diag_python(&path, &src, d));

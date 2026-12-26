@@ -55,18 +55,94 @@ impl From<String> for DriverError {
 /// Devolve a lista de diagnósticos (vazia = programa limpo). Corre na stack grande.
 pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let s = src.to_string();
-    on_big_stack("analysis", move || analyse_inner(&s, None))
+    on_big_stack("analysis", move || analyse_inner(&s, None, false))
+}
+
+/// Como [`analyse`], para um programa que vai correr a partir de `path`: verifica também o que os módulos
+/// importados prometem (`@pure`). Um `import` que não existe fica para quem o carrega.
+pub fn analyse_program(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    let (s, p) = (src.to_string(), std::path::PathBuf::from(path));
+    on_big_stack("analysis", move || analyse_inner(&s, Some(&p), false))
 }
 
 /// Como [`analyse`], mais os `import` de módulos que não existem (E0426), procurados a partir de `path` como
 /// ao correr. As dependências do projecto têm de já estar resolvidas.
 pub fn analyse_file(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
-    let s = src.to_string();
-    let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
-    on_big_stack("analysis", move || analyse_inner(&s, Some(&base)))
+    let (s, p) = (src.to_string(), std::path::PathBuf::from(path));
+    on_big_stack("analysis", move || analyse_inner(&s, Some(&p), true))
 }
 
-fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagnostic>, DriverError> {
+/// Os módulos do utilizador que `prog` importa, directa ou indirectamente, com ele à cabeça. Um que não se
+/// consiga ler fica de fora: o erro é de quem o carrega.
+fn with_modules(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::path::Path>) -> Vec<ayize_typeck::Source> {
+    let shown = |p: &std::path::Path| {
+        let here = std::env::current_dir().and_then(|d| d.canonicalize()).ok();
+        here.and_then(|d| p.strip_prefix(d).ok()).unwrap_or(p).display().to_string()
+    };
+    let mut files: Vec<Option<std::path::PathBuf>> = vec![path.map(|p| p.canonicalize().unwrap_or(p.to_path_buf()))];
+    let file = path.map(|p| p.display().to_string()).unwrap_or_default();
+    let mut out = vec![ayize_typeck::Source { file, src: src.to_string(), prog, imports: Vec::new() }];
+    let mut at = 0;
+    while at < out.len() {
+        let mut imports = Vec::new();
+        for imp in &out[at].prog.imports.clone() {
+            // O da `main` procura-se a partir do caminho que se escreveu, como ao correr.
+            let from = if at == 0 { path } else { files[at].as_deref() };
+            let Some(base) = from.map(|p| p.parent().unwrap_or(std::path::Path::new("."))) else { continue };
+            let Some(found) = ayize_interp::user_module_file(&imp.module, base) else { continue };
+            let known = files.iter().position(|f| f.as_ref() == Some(&found));
+            let unit = known.or_else(|| {
+                let src = ayize_interp::sources::read(&found).ok()?;
+                let toks = ayize_lexer::tokenize(&src).ok()?;
+                let prog = Parser::new(toks).with_src(&src).parse_script().ok()?;
+                out.push(ayize_typeck::Source { file: shown(&found), src, prog, imports: Vec::new() });
+                files.push(Some(found));
+                Some(out.len() - 1)
+            });
+            imports.push((imp.binding.clone(), imp.module.clone(), unit));
+        }
+        out[at].imports = imports;
+        at += 1;
+    }
+    out
+}
+
+/// O que não cumpre `@pure` (E0623). Um erro num módulo aponta para o `import` que o traz.
+fn purity(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::path::Path>) -> Vec<Diagnostic> {
+    let sources = with_modules(prog, src, path);
+    // Por que `import` da `main` se chega a cada ficheiro.
+    let mut via: Vec<Option<usize>> = vec![None; sources.len()];
+    let mut next: Vec<(usize, usize)> = sources[0]
+        .prog
+        .imports
+        .iter()
+        .enumerate()
+        .filter_map(|(i, imp)| Some((i, sources[0].imports.iter().find(|m| m.0 == imp.binding)?.2?)))
+        .collect();
+    while let Some((i, unit)) = next.pop() {
+        if unit != 0 && via[unit].is_none() {
+            via[unit] = Some(i);
+            next.extend(sources[unit].imports.iter().filter_map(|m| Some((i, m.2?))));
+        }
+    }
+    ayize_typeck::check_purity(&sources)
+        .into_iter()
+        .map(|d| {
+            let (span, msg) = match via[d.source] {
+                None => (d.span, d.msg),
+                Some(i) => {
+                    let s = &sources[d.source];
+                    let (l, c) = ayize_lexer::line_col(&s.src, d.span.start);
+                    (sources[0].prog.imports[i].span.clone(), format!("{}:{l}:{c}: {}", s.file, d.msg))
+                }
+            };
+            Diagnostic::error_span("E0623", msg, &span).with_hint(d.hint)
+        })
+        .collect()
+}
+
+/// `path` é o ficheiro de `src`, para encontrar os módulos que importa. `imports`: um que não existe é E0426.
+fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         // Erro de léxico: caractere não reconhecido
         let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
@@ -84,7 +160,8 @@ fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagno
     let mut resolver = Resolver::new();
     resolver.resolve_program(&prog);
     let mut diags = resolver.diags;
-    if let Some(base) = base {
+    if let Some(path) = path.filter(|_| imports) {
+        let base = path.parent().unwrap_or(std::path::Path::new("."));
         for imp in &prog.imports {
             if let Some(msg) = ayize_interp::import_error(&imp.module, base) {
                 diags.push(Diagnostic::error_span("E0426", msg, &imp.span));
@@ -152,6 +229,10 @@ fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagno
             "`ayize fix <file>` rewrites it".into()
         });
         diags.push(d);
+    }
+    // Só com os tipos certos: um erro de tipo deixava aqui valores de tipo desconhecido, que são outro erro.
+    if !diags.iter().any(|d| d.is_error() && d.code.starts_with("E05")) {
+        diags.extend(purity(prog, src, path));
     }
     Ok(diags)
 }

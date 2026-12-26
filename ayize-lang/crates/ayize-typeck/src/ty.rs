@@ -34,6 +34,26 @@ pub enum Ty {
     Var(u32),
 }
 
+impl Ty {
+    /// Este tipo com cada nome `n` trocado por `f(n)`, se o der.
+    pub(crate) fn map_named(&self, f: &dyn Fn(&str) -> Option<Ty>) -> Ty {
+        let b = |t: &Ty| Box::new(t.map_named(f));
+        match self {
+            Ty::Named(n) => f(n).unwrap_or_else(|| self.clone()),
+            Ty::Tensor(t, d) => Ty::Tensor(b(t), d.clone()),
+            Ty::Chan(t) => Ty::Chan(b(t)),
+            Ty::List(t) => Ty::List(b(t)),
+            Ty::Set(t) => Ty::Set(b(t)),
+            Ty::Optional(t) => Ty::Optional(b(t)),
+            Ty::Dict(k, v) => Ty::Dict(b(k), b(v)),
+            Ty::Result(t, e) => Ty::Result(b(t), b(e)),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| t.map_named(f)).collect()),
+            Ty::Func(ps, r) => Ty::Func(ps.iter().map(|t| t.map_named(f)).collect(), b(r)),
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char | Ty::Num(_) | Ty::Dyn | Ty::Var(_) => self.clone(),
+        }
+    }
+}
+
 /// Nome amigável de um tipo, para mensagens de erro limpas (sem Debug do Rust).
 pub fn display_ty(t: &Ty) -> String {
     match t {

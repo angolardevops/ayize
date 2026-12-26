@@ -77,7 +77,8 @@ pub(crate) enum Check {
     Struct(Arc<str>),
     /// Qualquer struct cujo tipo tenha TODOS os métodos do contrato (estrutural, como
     /// as interfaces de Go — um `impl Area for R` declarado também o garante).
-    Contract { name: Arc<str>, methods: Arc<Vec<String>> },
+    /// Cada método, e se o contrato o declara `@pure`.
+    Contract { name: Arc<str>, methods: Arc<Vec<(String, bool)>> },
     /// Valor de um `enum` declarado (pelo nome do enum).
     Enum(Arc<str>),
     /// `?T`: `nil` ou `T`.
@@ -194,7 +195,7 @@ impl Check {
             Check::Struct(q) => matches!(v, Value::Struct { type_name, .. } if type_name.as_str() == &**q),
             Check::Contract { methods, .. } => match v {
                 Value::Struct { type_name, .. } => match type_info(type_name) {
-                    Some(info) => methods.iter().all(|m| info.methods.contains(m)),
+                    Some(info) => methods.iter().all(|(m, pure)| info.methods.contains(m) && (!pure || info.pure.contains(m))),
                     None => false,
                 },
                 _ => false,
@@ -312,7 +313,9 @@ impl NameCtx {
                 c.name.clone(),
                 Check::Contract {
                     name: Arc::from(c.name.as_str()),
-                    methods: Arc::new(c.methods.iter().map(|m| m.name.clone()).collect()),
+                    methods: Arc::new(
+                        c.methods.iter().map(|m| (m.name.clone(), m.pure || prog.file_pure.is_some())).collect(),
+                    ),
                 },
             );
         }
@@ -457,6 +460,8 @@ pub(crate) struct TypeInfo {
     pub fields: Vec<(String, Check)>,
     /// Só os métodos normais (sem os getters/setters de propriedades).
     pub methods: HashSet<String>,
+    /// Os que prometem ser puros: um contrato pode exigi-lo (AEP-0058).
+    pub pure: HashSet<String>,
     /// Os nomes das propriedades (`@property`), pela ordem de declaração.
     pub properties: Vec<String>,
 }

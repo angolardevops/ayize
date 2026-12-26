@@ -144,6 +144,12 @@ pub struct TypeEnv {
     soft: Cell<bool>,
     /// `u8`, `int`…: os tipos que se chamam para converter, menos os que o programa redefine.
     conversions: Rc<HashSet<&'static str>>,
+    /// Contratos e parâmetros de tipo que têm métodos: vários tipos os satisfazem, por isso nunca entram em
+    /// conflito com nenhum. Só a verificação de pureza os define (AEP-0058).
+    open: Rc<HashSet<String>>,
+    /// Acreditar também nos tipos que o runtime não garante (`?T` conta como `T`, o interior de um tensor, o
+    /// resultado de qualquer lambda). Serve à pureza, onde não saber um tipo é que é o erro.
+    trusting: bool,
     soft_vars: HashMap<String, Ty>,
 }
 
@@ -160,6 +166,15 @@ pub struct FnSig {
 }
 
 impl FnSig {
+    pub(crate) fn map_types(&self, f: &dyn Fn(&Ty) -> Ty) -> FnSig {
+        FnSig {
+            params: self.params.iter().map(|t| t.as_ref().map(f)).collect(),
+            ret: self.ret.as_ref().map(f),
+            generics: self.generics.clone(),
+            ret_result: self.ret_result.as_ref().map(|(t, e)| (f(t), f(e))),
+        }
+    }
+
     /// O tipo da função como valor. O que não está anotado é `dyn`, e os parâmetros de tipo também.
     fn as_value(&self) -> Ty {
         let tps: Vec<String> = self.generics.iter().map(|(g, _)| g.clone()).collect();
@@ -176,6 +191,16 @@ pub struct StructInfo {
     pub props: HashMap<String, Ty>,
     /// Métodos normais, sem o `self`.
     pub methods: HashMap<String, FnSig>,
+}
+
+impl StructInfo {
+    pub(crate) fn map_types(&self, f: &dyn Fn(&Ty) -> Ty) -> StructInfo {
+        StructInfo {
+            fields: self.fields.iter().map(|(n, t)| (n.clone(), f(t))).collect(),
+            props: self.props.iter().map(|(n, t)| (n.clone(), f(t))).collect(),
+            methods: self.methods.iter().map(|(n, s)| (n.clone(), s.map_types(f))).collect(),
+        }
+    }
 }
 
 /// Troca os parâmetros de tipo `tps` por `Dyn` (o corpo de uma função genérica vê `T`
@@ -425,6 +450,25 @@ impl TypeEnv {
     pub fn define_struct(&mut self, name: &str, info: StructInfo) {
         Rc::make_mut(&mut self.structs).insert(name.into(), info);
     }
+    /// Regista um contrato, ou um parâmetro de tipo, com os métodos que garante.
+    pub(crate) fn define_open(&mut self, name: &str, info: StructInfo) {
+        self.define_nominal(name);
+        self.define_struct(name, info);
+        Rc::make_mut(&mut self.open).insert(name.into());
+    }
+    pub(crate) fn trust_all(&mut self) {
+        self.trusting = true;
+    }
+    /// `t`, ou o `T` de `?T` se se acredita em tudo.
+    pub(crate) fn peel<'t>(&self, t: &'t Ty) -> &'t Ty {
+        match t {
+            Ty::Optional(inner) if self.trusting => self.peel(inner),
+            t => t,
+        }
+    }
+    pub(crate) fn is_open(&self, name: &str) -> bool {
+        self.open.contains(name)
+    }
     /// A declaração de `t`, se for um struct deste módulo.
     pub fn struct_of(&self, t: &Ty) -> Option<(&str, &StructInfo)> {
         match t {
@@ -435,7 +479,7 @@ impl TypeEnv {
         }
     }
     /// O tipo de `Tipo.metodo` como valor, se `base` for o nome de um struct que tem esse método.
-    fn type_method(&self, base: &Expr, name: &str) -> Option<Ty> {
+    pub(crate) fn type_method(&self, base: &Expr, name: &str) -> Option<Ty> {
         let Expr::Ident(n, _) = base else { return None };
         if self.locals.contains(n.as_str()) || self.fn_sig(n).is_some() {
             return None;
@@ -618,7 +662,8 @@ impl TypeEnv {
 /// primitivo, um struct/enum declarado, ou um contentor (AEP-0043 F1). Tensores e
 /// opcionais ficam `Dyn` (um opcional precisa de estreitamento em `if x != nil`).
 pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
-    solid(t, env) && *t != Ty::Tuple(vec![])
+    let trusted = env.trusting && matches!(t, Ty::Tensor(..) | Ty::Chan(_) | Ty::Named(_));
+    (trusted || solid(t, env)) && *t != Ty::Tuple(vec![])
 }
 
 /// Um tipo que o runtime distingue de todos os outros tipos sólidos.
@@ -634,6 +679,7 @@ pub(crate) fn solid(t: &Ty, env: &TypeEnv) -> bool {
 /// O tipo `t` se for propagável; senão `Dyn`. Aplica-se ao que se lê de dentro de um valor
 /// (campo, elemento, retorno).
 pub(crate) fn reliable(t: &Ty, env: &TypeEnv) -> Ty {
+    let t = env.peel(t);
     if propagable(t, env) { t.clone() } else { Ty::Dyn }
 }
 
@@ -685,6 +731,7 @@ pub fn conflict(expected: &Ty, found: &Ty, env: &TypeEnv) -> bool {
         }
         (Ty::Result(a, b), Ty::Result(c, d)) => conflict(a, c, env) || conflict(b, d, env),
         (Ty::Float, Ty::Int) | (Ty::Char, Ty::Str) | (Ty::Str, Ty::Char) => false,
+        (Ty::Named(n), _) | (_, Ty::Named(n)) if env.is_open(n) => false,
         (e, f) => solid(e, env) && solid(f, env) && e != f,
     }
 }
@@ -777,6 +824,18 @@ impl Infer {
             }
             None => Ok(t_val),
         }
+    }
+
+    /// O tipo do lambda `e` já com os parâmetros que `expected` lhe dá, quando se acredita em tudo: é o que
+    /// diz o `U` de `xs.map(f)`.
+    pub(crate) fn lambda_as(&mut self, expected: &Ty, e: &Expr, env: &TypeEnv) -> Option<Ty> {
+        let (Ty::Func(ps, r), Expr::Lambda { params, types, body, def }, true) = (env.peel(expected), e, env.trusting) else {
+            return None;
+        };
+        let mark = self.lambdas.len();
+        let t = self.lambda(params, types.as_deref(), body, def.as_deref(), Some((ps, r)), env);
+        self.lambdas.truncate(mark);
+        Some(t)
     }
 
     /// Verifica que `value` serve onde se pede `expected`. Um literal de contentor é
@@ -987,7 +1046,7 @@ impl Infer {
                 // Só o tipo: os erros e os lambdas de dentro aparecem ao verificar o corpo.
                 let mut inf = Infer::new();
                 match inf.check_expr(e, &inner) {
-                    Ok(t) if inner.is_known_expr(e) => reliable(&inf.zonk(&t), &inner),
+                    Ok(t) if inner.trusting || inner.is_known_expr(e) => reliable(&inf.zonk(&t), &inner),
                     _ => Ty::Dyn,
                 }
             }
@@ -1762,7 +1821,7 @@ impl Infer {
         // Um retorno struct/enum declarado também é garantido pelo runtime (E0555).
         // `-> Result<T, E>`: o runtime garante que é um `Result` (E0555), mas não o
         // que está dentro — o `T`/`E` só existem em modo "soft".
-        Ok(match ret {
+        Ok(match ret.map(|t| env.peel(&t).clone()) {
             Some(t) if propagable(&t, env) => t,
             Some(t) if env.is_result(&t) => match (ret_result, env.is_soft()) {
                 (Some((ok, err)), true) => Ty::Result(Box::new(ok.clone()), Box::new(err.clone())),

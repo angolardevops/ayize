@@ -53,6 +53,8 @@ pub(crate) struct Assigns<'a> {
     /// Há algum `?` no corpo (também dentro de closures: conservador). Usado pela
     /// `table`: um `?` faz a função devolver um `Err`, por isso o retorno não é um primitivo.
     pub(crate) has_try: bool,
+    /// Há alguma `@pure fn` local.
+    pub(crate) has_pure: bool,
 }
 
 /// Contexto partilhado pelos blocos de uma verificação: o ambiente global (sem locais,
@@ -111,8 +113,9 @@ pub fn check_program_with_receivers(prog: &Program) -> (Vec<TypeDiag>, Vec<Span>
     (diags, marks.into_iter().filter_map(|d| d.span).collect())
 }
 
-fn check_all(prog: &Program) -> Vec<TypeDiag> {
-    // 1) ambiente permissivo: todo o nome conhecido → Dyn (nunca "desconhecido").
+/// O ambiente das funções de `prog`: tudo o que elas vêem de fora de si.
+pub(crate) fn global_env(prog: &Program) -> TypeEnv {
+    // Ambiente permissivo: todo o nome conhecido → Dyn (nunca "desconhecido").
     let mut names = HashSet::new();
     for f in &prog.functions {
         collect_names_fn(f, &mut names);
@@ -241,8 +244,12 @@ fn check_all(prog: &Program) -> Vec<TypeDiag> {
 
     define_structs(prog, &mut env);
     env.share_globals();
+    env
+}
 
-    // 2) percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
+fn check_all(prog: &Program) -> Vec<TypeDiag> {
+    let env = global_env(prog);
+    // Percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
     //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
     //    `a @ b` com formas anotadas incompatíveis falha em compile time.
     let mut out = Vec::new();
@@ -364,7 +371,7 @@ fn ret_of(t: Option<&ayize_parser::ast::Type>, tps: &[String]) -> Option<Ty> {
 }
 
 /// Os `T` e `E` de uma anotação `Result<T, E>` (com os parâmetros de tipo apagados).
-fn result_args(t: Option<&ayize_parser::ast::Type>, tps: &[String]) -> Option<(Ty, Ty)> {
+pub(crate) fn result_args(t: Option<&ayize_parser::ast::Type>, tps: &[String]) -> Option<(Ty, Ty)> {
     match t {
         Some(ayize_parser::ast::Type::Applied(n, args)) if n == "Result" && args.len() == 2 => {
             let ty = |a| crate::check::erase_generics(&crate::check::ty_of_annotation(a), tps);
@@ -1099,7 +1106,10 @@ pub(crate) fn collect_assigns<'a>(b: &'a Block, acc: &mut Assigns<'a>) {
 /// Desce às sub-expressões à procura de blocos (closures, `if`/`match` em expressão).
 fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
     match e {
-        Expr::Lambda { body, .. } => collect_assigns(body, acc),
+        Expr::Lambda { body, def, .. } => {
+            acc.has_pure |= def.as_ref().is_some_and(|d| d.pure);
+            collect_assigns(body, acc)
+        }
         Expr::If { cond, then_block, else_block } => {
             assigns_expr(cond, acc);
             collect_assigns(then_block, acc);

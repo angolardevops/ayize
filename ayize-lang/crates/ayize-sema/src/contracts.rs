@@ -12,7 +12,7 @@ use ayize_parser::ast::{Contract, Function, Program, TypeDecl};
 /// Estrutural: compara por nome + número de parâmetros.
 pub fn missing_methods(ty: &TypeDecl, contract: &Contract) -> Vec<String> {
     let ms: Vec<&Function> = ty.methods.iter().collect();
-    missing_in(&ms, contract)
+    missing_in(&ms, contract, false)
 }
 
 /// O `type` satisfaz o `contract` na totalidade?
@@ -37,15 +37,16 @@ pub fn methods_of<'a>(prog: &'a Program, name: &str) -> Vec<&'a Function> {
     out
 }
 
-/// Os métodos do `contract` sem correspondência (nome + aridade) em `methods`.
-fn missing_in(methods: &[&Function], contract: &Contract) -> Vec<String> {
+/// Os métodos do `contract` sem correspondência (nome + aridade) em `methods`. Um método que o contrato
+/// declara `@pure` só tem correspondência noutro `@pure`; em `all_pure` (`@file:pure`) são todos.
+fn missing_in(methods: &[&Function], contract: &Contract, all_pure: bool) -> Vec<String> {
     contract
         .methods
         .iter()
         .filter(|sig| {
             !methods
                 .iter()
-                .any(|m| m.name == sig.name && m.params.len() == sig.params.len())
+                .any(|m| m.name == sig.name && m.params.len() == sig.params.len() && (m.pure || !sig.pure || all_pure))
         })
         .map(|sig| sig.name.clone())
         .collect()
@@ -53,7 +54,7 @@ fn missing_in(methods: &[&Function], contract: &Contract) -> Vec<String> {
 
 /// O tipo `name` (união type+impl) satisfaz o `contract`?
 pub fn type_satisfies(prog: &Program, name: &str, contract: &Contract) -> bool {
-    missing_in(&methods_of(prog, name), contract).is_empty()
+    missing_in(&methods_of(prog, name), contract, prog.file_pure.is_some()).is_empty()
 }
 
 /// Verifica as conformâncias **declaradas** — `type T : C` E `impl C for T`: cada
@@ -90,13 +91,17 @@ pub fn check_contracts(prog: &Program) -> Vec<Diagnostic> {
                 }
             }
             Some(contract) => {
-                for missing in missing_in(&methods_of(prog, tname), contract) {
+                for missing in missing_in(&methods_of(prog, tname), contract, prog.file_pure.is_some()) {
                     if seen.insert((tname.into(), cname.into(), missing.clone())) {
+                        let why = match contract.methods.iter().any(|m| m.name == missing && m.pure)
+                            && methods_of(prog, tname).iter().any(|m| m.name == missing)
+                        {
+                            true => format!("method `{missing}` must be `@pure`, as the contract declares it"),
+                            false => format!("missing method `{missing}`"),
+                        };
                         diags.push(Diagnostic::error_span(
                             "E0560",
-                            format!(
-                                "type `{tname}` does not satisfy contract `{cname}`: missing method `{missing}`"
-                            ),
+                            format!("type `{tname}` does not satisfy contract `{cname}`: {why}"),
                             &span,
                         ));
                     }

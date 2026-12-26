@@ -82,7 +82,7 @@ fn bind(pat: &Ty, found: &Ty, generics: &[String], bound: &mut Bound) {
 }
 
 /// Os métodos de um valor de tipo `t`: o nome do tipo na biblioteca, e o que são os seus parâmetros.
-fn methods_of(t: &Ty, env: &TypeEnv) -> Option<(&'static str, &'static Group, Bound)> {
+pub(crate) fn methods_of(t: &Ty, env: &TypeEnv) -> Option<(&'static str, &'static Group, Bound)> {
     let (name, params) = match t {
         Ty::List(t) => ("list", vec![t]),
         Ty::Set(t) => ("set", vec![t]),
@@ -118,7 +118,7 @@ struct Call<'a> {
 
 impl Infer {
     /// O módulo da biblioteca que `e` nomeia: `fs`, `time.Duration`.
-    fn module_of(e: &Expr, env: &TypeEnv) -> Option<(&'static str, &'static Group)> {
+    pub(crate) fn module_of(e: &Expr, env: &TypeEnv) -> Option<(&'static str, &'static Group)> {
         let path = match e {
             Expr::Ident(n, _) => env.module(n)?.to_string(),
             Expr::Field { base, name } => format!("{}.{name}", Self::module_of(base, env)?.0),
@@ -299,7 +299,8 @@ impl Infer {
                         if self.lambdas.len() == mark {
                             self.lambdas.append(&mut untyped); // `function` não diz nada sobre eles
                         }
-                        bind(&pat, &found, &sig.generics, &mut bound);
+                        let seen = self.lambda_as(&instantiate(&pat, &generics, &bound, env), e, env);
+                        bind(&pat, seen.as_ref().unwrap_or(&found), &sig.generics, &mut bound);
                         true
                     }
                     Err(err) => {
@@ -393,7 +394,7 @@ fn shown(t: &Type, generics: &[&[String]], bound: &Bound, env: &TypeEnv) -> Stri
 
 /// O que se pode afirmar de um resultado.
 fn trusted(t: &Ty, env: &TypeEnv) -> Ty {
-    match t {
+    match env.peel(t) {
         Ty::Result(t, e) => Ty::Result(Box::new(trusted(t, env)), Box::new(trusted(e, env))),
         t if propagable(t, env) => t.clone(),
         _ => Ty::Dyn,

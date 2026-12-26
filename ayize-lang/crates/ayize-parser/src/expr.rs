@@ -240,6 +240,9 @@ impl Parser {
             {
                 break;
             }
+            if tok == Token::At && self.at_annotation() {
+                break;
+            }
             let (l_bp, r_bp) = match infix_bp(&tok) {
                 Some(bp) if bp.0 >= min_bp => bp,
                 _ => break,

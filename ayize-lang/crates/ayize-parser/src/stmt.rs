@@ -901,6 +901,26 @@ impl Parser {
         self.is_decl_at(self.pos)
     }
 
+    /// `true` se o `@` seguinte abre a anotação de uma declaração, e não um produto de matrizes. PORQUÊ:
+    /// uma função `=> expr` acaba sem `}`, e o `@pure` da que vem a seguir lia-se como `expr @ pure`.
+    pub(crate) fn at_annotation(&self) -> bool {
+        const NAMES: [&str; 6] = [PURE, "property", "setter", "model", "distributed", "checkpoint"];
+        let (Some((_, at)), Some((name, span))) = (self.toks.get(self.pos), self.toks.get(self.pos + 1)) else {
+            return false;
+        };
+        let known = match name {
+            Token::Ident(n) => NAMES.contains(&n.as_str()),
+            t => keyword_as_str(t).is_some_and(|n| NAMES.contains(&n)),
+        };
+        let next = self.toks.get(self.pos + 2).map(|(t, _)| t);
+        known
+            && at.end == span.start
+            && matches!(
+                next,
+                Some(Token::At | Token::Fn | Token::Struct | Token::Model | Token::Dataset | Token::DocComment(_))
+            )
+    }
+
     /// Colecta anotações `@nome` antes de uma declaração (zero ou mais). Quem chama decide quais
     /// aceita: aqui só se exige um nome a seguir ao `@`.
     fn collect_annotations(&mut self) -> Result<Vec<String>, ParseError> {
