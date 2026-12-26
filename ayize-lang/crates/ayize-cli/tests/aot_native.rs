@@ -151,6 +151,10 @@ fn native_binary_matches_interpreter() {
         "fn main() { let xs = [1, 2, 3, 4, 5, 6]  print(\"r = ${xs.filter(fn(x) => x % 2 == 0)}\") }\n",
         // `reduce` (callback de aridade 2) → escalar 10.
         "fn main() { let xs = [1, 2, 3, 4]  print(xs.reduce(fn(a, b) => a + b, 0)) }\n",
+        // combinadores (AEP-0060). O `map` de um `Result` não se pode confundir com o da lista.
+        "import opt\nfn main() {\n  let xs = [1, 2, 3]\n  print(xs.try_map(fn(x) => Ok(x * 2)))\n  print(\"8\".to_int().map(fn(x) => x + 1).unwrap_or(0))\n  print(\"z\".to_int().map_err(fn(e) => \"x: ${e}\"))\n  let (a, b) = xs.partition(fn(x) => x > 1)\n  print(\"r = ${a} ${b}\")\n  print(\"r = ${xs.group_by(fn(x) => x % 2)}\")\n  print(opt.unwrap_or(xs.find(fn(x) => x > 5), 0))\n}\n",
+        // lambda anotado com escalares (AEP-0054).
+        "fn main() { let f = fn(x: int, s: string) -> string => \"${s}${x}\"  print(f(1, \"a\"))  let g = fn(x: float) -> float => x  print(g(3)) }\n",
         // `retry.run` (callback de módulo, síncrono) → Ok(42).
         "import retry\nfn main() { print(retry.run(3, 0, fn() => Ok(42))) }\n",
         // `parallel.map` (callback em THREADS-WORKER, AEP-0022): o trampolim *snapshotável* atravessa
@@ -462,6 +466,41 @@ fn native_build_rejects_out_of_subset() {
         "expected the function and line that leave the subset, got: {stderr}"
     );
     let _ = std::fs::remove_file(&src_path);
+}
+
+/// Os padrões que o nativo ainda não baixa (AEP-0055) recusam-se; nunca dão outro resultado.
+#[test]
+fn native_build_rejects_the_new_patterns() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let dir = std::env::temp_dir();
+    let programs = [
+        "fn main() { match 3 { n if n > 2 => print(1), _ => print(2) } }",
+        "fn main() { match 3 { 1 | 3 => print(1), _ => print(2) } }",
+        "fn main() { match [1, 2] { [] => print(0), [x, ..r] => print(x, r) } }",
+        "fn f(x: ?int) -> int { return match x { nil => 0, n => n } }\nfn main() { print(f(nil)) }",
+        "struct P { x: int }\nfn main() { let P { x } = P { x: 4 }  print(x) }",
+        "fn main() { print([(1, 2)].map(fn((a, b)) => a + b)) }",
+    ];
+    for (i, src) in programs.iter().enumerate() {
+        let src_path = dir.join(format!("ayize_aot_pattern_{i}.az"));
+        let bin_path = dir.join(format!("ayize_aot_pattern_{i}.bin"));
+        let _ = std::fs::remove_file(&bin_path);
+        std::fs::write(&src_path, src).expect("write the program");
+        let out = Command::new(env!("CARGO_BIN_EXE_ayize"))
+            .args(["build", "--native"])
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .expect("failed to launch ayize build --native");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && !bin_path.exists(), "built: {src}");
+        assert!(stderr.contains("outside the compiled subset"), "{src}\n{stderr}");
+        let _ = std::fs::remove_file(&src_path);
+    }
 }
 
 /// AEP-0044, B5: um `http.serve` com um handler COM NOME tem build nativo (antes, a função usada

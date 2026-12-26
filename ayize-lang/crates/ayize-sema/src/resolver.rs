@@ -66,6 +66,13 @@ struct Sym {
     decl_span: Span,
 }
 
+/// Os campos de cada struct (e `type` de registo), por ordem de declaração.
+pub(crate) fn struct_fields(prog: &Program) -> HashMap<String, Vec<String>> {
+    let names = |fs: &[ayize_parser::ast::Field]| fs.iter().map(|f| f.name.to_string()).collect();
+    let structs = prog.structs.iter().map(|s| (s.name.clone(), names(&s.fields)));
+    structs.chain(prog.types.iter().map(|t| (t.name.clone(), names(&t.fields)))).collect()
+}
+
 #[derive(Default)]
 pub struct Resolver {
     scopes: Vec<HashMap<String, Sym>>,
@@ -76,6 +83,8 @@ pub struct Resolver {
     /// expressão). Identidade por endereço — só para comparação, nunca desreferenciado.
     /// Todos os outros `Stmt::Expr` descartam o valor (ver [`is_effect_free`], E0433).
     value_tails: HashSet<*const Spanned<Stmt>>,
+    /// Os campos de cada struct do programa, para os padrões.
+    structs: HashMap<String, Vec<String>>,
     pub diags: Vec<Diagnostic>,
 }
 
@@ -211,19 +220,76 @@ impl Resolver {
         }
     }
 
-    /// Declara as ligações de um padrão (incl. as dos campos de um construtor).
-    /// Os padrões ainda não carregam spans próprios — usa-se o span do statement
-    /// que os contém (melhor do que nenhum; afinar quando a AST os tiver).
+    /// Declara as ligações de um padrão e verifica a forma dele. Os padrões ainda não carregam spans
+    /// próprios: usa-se o do statement que os contém.
     fn declare_pattern(&mut self, pat: &Pattern, decl_span: &Span) {
+        self.check_pattern(pat, decl_span);
+        let mut seen = HashSet::new();
+        for n in pat.names() {
+            if !seen.insert(n) && !n.starts_with('_') {
+                self.pattern_error("E0625", format!("name `{n}` is bound more than once in the same pattern"), decl_span);
+            }
+            self.declare(&n, decl_span.clone());
+        }
+        // Um nome que falta numa alternativa já é E0625: que o uso dele não dê também E0425.
+        if let Pattern::Or(ps) = pat {
+            for n in ps.iter().flat_map(Pattern::names).filter(|n| !seen.contains(n)).collect::<HashSet<_>>() {
+                self.declare_kind(&n, SymKind::Global, decl_span.clone());
+            }
+        }
+    }
+
+    fn pattern_error(&mut self, code: &'static str, msg: String, span: &Span) {
+        self.diags.push(Diagnostic::error_span(code, msg, span));
+    }
+
+    /// As alternativas de `|` ligam os mesmos nomes (E0625); um struct tem os campos que o padrão pede, e
+    /// os que ele não menciona só se omitem com `..` (E0541).
+    fn check_pattern(&mut self, pat: &Pattern, span: &Span) {
         match pat {
-            Pattern::Binding(name) => self.declare(name, decl_span.clone()),
-            Pattern::Ctor(_, args) => {
-                for a in args {
-                    self.declare_pattern(a, decl_span);
+            Pattern::Ctor(_, ps) | Pattern::Tuple(ps) => ps.iter().for_each(|p| self.check_pattern(p, span)),
+            Pattern::List { before, after, .. } => before.iter().chain(after).for_each(|p| self.check_pattern(p, span)),
+            Pattern::Or(ps) => {
+                let sorted = |p: &Pattern| {
+                    let mut ns = p.names();
+                    ns.sort();
+                    ns
+                };
+                let first = ps.first().map(sorted).unwrap_or_default();
+                if let Some(p) = ps.iter().find(|p| sorted(p) != first) {
+                    let msg = format!("the alternatives of `{pat}` must bind the same names (`{}` and `{p}` do not)", ps[0]);
+                    self.pattern_error("E0625", msg, span);
+                }
+                ps.iter().for_each(|p| self.check_pattern(p, span));
+            }
+            Pattern::Struct { name, fields, rest } => {
+                fields.iter().for_each(|(_, p)| self.check_pattern(p, span));
+                let mut seen = HashSet::new();
+                if let Some((f, _)) = fields.iter().find(|(f, _)| !seen.insert(f)) {
+                    self.pattern_error("E0625", format!("field `{f}` appears more than once in the same pattern"), span);
+                }
+                let Some(known) = self.structs.get(name).cloned() else { return };
+                for (f, _) in fields.iter().filter(|(f, _)| !known.contains(f)) {
+                    let msg = format!("struct `{name}` has no field `{f}` (fields: {})", known.join(", "));
+                    self.pattern_error("E0541", msg, span);
+                }
+                let missing: Vec<&str> =
+                    known.iter().filter(|k| !fields.iter().any(|(f, _)| f == *k)).map(String::as_str).collect();
+                if !rest && !missing.is_empty() {
+                    let msg = format!("this `{name}` pattern does not mention: {} (add `..` to ignore the other fields)", missing.join(", "));
+                    self.pattern_error("E0541", msg, span);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Um padrão fora de um `match` tem de casar sempre (E0624).
+    fn declare_irrefutable(&mut self, pat: &Pattern, span: &Span) {
+        if !pat.irrefutable() {
+            self.pattern_error("E0624", format!("the pattern `{pat}` may not match; use `match`"), span);
+        }
+        self.declare_pattern(pat, span);
     }
 
     /// Marca um USO de `name` visto em `use_span`. Um nome fora de scope emite
@@ -282,6 +348,7 @@ impl Resolver {
     /// (para as chamadas entre funções resolverem) e depois resolve cada corpo —
     /// incluindo os corpos dos métodos de cada `type` (com `self` em escopo).
     pub fn resolve_program(&mut self, prog: &Program) {
+        self.structs = struct_fields(prog);
         self.begin(); // escopo global
         for &builtin in BUILTINS {
             self.declare_kind(builtin, SymKind::Global, 0..0); // funções nativas embutidas
@@ -388,13 +455,9 @@ impl Resolver {
                 self.resolve_expr(value); // o valor é resolvido ANTES de declarar (apanha `let y = y`)
                 self.declare_local_mut(name, *mutable, name_span.clone());
             }
-            Stmt::LetTuple { names, value } => {
+            Stmt::LetPat { pattern, value, .. } => {
                 self.resolve_expr(value); // resolve o valor antes de declarar os nomes
-                for n in names {
-                    // os nomes de destructuring não têm span próprio na AST —
-                    // usa-se o span do statement (afinar quando a AST os tiver).
-                    self.declare(n, span.clone());
-                }
+                self.declare_irrefutable(pattern, span);
             }
             Stmt::Assign { name, value } => {
                 self.resolve_expr(value);
@@ -473,6 +536,7 @@ impl Resolver {
                 for arm in arms {
                     self.begin();
                     self.declare_pattern(&arm.pattern, span);
+                    arm.guard.iter().for_each(|g| self.resolve_expr(g));
                     for s in &arm.body {
                         self.resolve_stmt(s);
                     }
@@ -606,7 +670,7 @@ impl Resolver {
                 }
             }
             // Lambda: novo escopo com os parâmetros; o corpo vê o exterior (captura).
-            Expr::Lambda { params, body } => {
+            Expr::Lambda { params, body, .. } => {
                 self.begin();
                 for p in params.iter() {
                     // params de lambda: aviso, não erro; a AST não guarda o span
@@ -629,10 +693,10 @@ impl Resolver {
             }
             // Comprehension: `iter` resolve-se no escopo exterior; depois um novo escopo
             // com `var` ligado, onde `cond` e `expr` se resolvem.
-            Expr::ListComp { expr, var, iter, cond } => {
+            Expr::ListComp { expr, pattern, iter, cond } => {
                 self.resolve_expr(iter);
                 self.begin();
-                self.declare(var, 0..0);
+                self.declare_irrefutable(pattern, &(0..0));
                 if let Some(c) = cond {
                     self.resolve_expr(c);
                 }
@@ -684,6 +748,7 @@ impl Resolver {
                     self.mark_value_tail(&arm.body);
                     self.begin();
                     self.declare_pattern(&arm.pattern, &(0..0));
+                    arm.guard.iter().for_each(|g| self.resolve_expr(g));
                     for s in &arm.body {
                         self.resolve_stmt(s);
                     }

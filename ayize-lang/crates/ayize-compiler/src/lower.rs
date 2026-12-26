@@ -144,11 +144,9 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
             free_in_expr(value, bound, out);
             bound.push(name.to_string());
         }
-        Stmt::LetTuple { names, value } => {
+        Stmt::LetPat { pattern, value, .. } => {
             free_in_expr(value, bound, out);
-            for n in names {
-                bound.push(n.to_string());
-            }
+            pattern_bindings(pattern, bound);
         }
         Stmt::Assign { name, value } => {
             // O alvo de uma atribuição a um nome NÃO-local é uma referência livre (lê+escreve a
@@ -213,6 +211,7 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
             for a in arms {
                 let mark = bound.len();
                 pattern_bindings(&a.pattern, bound);
+                a.guard.iter().for_each(|g| free_in_expr(g, bound, out));
                 free_in_block(&a.body, bound, out);
                 bound.truncate(mark);
             }
@@ -247,17 +246,9 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
     }
 }
 
-/// Acrescenta a `bound` os nomes que um padrão de `match` liga (variantes ligam os seus campos).
+/// Acrescenta a `bound` os nomes que um padrão liga.
 fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
-    match p {
-        Pattern::Binding(n) => bound.push(n.to_string()),
-        Pattern::Ctor(_, fields) => {
-            for f in fields {
-                pattern_bindings(f, bound);
-            }
-        }
-        Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) | Pattern::Wildcard => {}
-    }
+    bound.extend(p.names().iter().map(|n| n.to_string()));
 }
 
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
@@ -275,7 +266,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(a.expr(), bound, out);
             }
         }
-        Expr::Lambda { params, body } => {
+        Expr::Lambda { params, body, .. } => {
             // Lambda aninhada: os seus params são locais ao seu corpo; as suas variáveis livres
             // que não sejam locais a ESTA lambda também são livres aqui (capturas transitivas).
             let mark = bound.len();
@@ -294,10 +285,10 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
                 free_in_expr(e, bound, out);
             }
         }
-        Expr::ListComp { expr, var, iter, cond } => {
+        Expr::ListComp { expr, pattern, iter, cond } => {
             free_in_expr(iter, bound, out);
             let mark = bound.len();
-            bound.push(var.to_string());
+            pattern_bindings(pattern, bound);
             free_in_expr(expr, bound, out);
             if let Some(c) = cond {
                 free_in_expr(c, bound, out);
@@ -354,6 +345,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
             for a in arms {
                 let mark = bound.len();
                 pattern_bindings(&a.pattern, bound);
+                a.guard.iter().for_each(|g| free_in_expr(g, bound, out));
                 free_in_block(&a.body, bound, out);
                 bound.truncate(mark);
             }
@@ -416,7 +408,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
             assigned_names_in_expr(value, out);
         }
         Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
+        | Stmt::LetPat { value, .. }
         | Stmt::Return(Some(value))
         | Stmt::Defer(value)
         | Stmt::Spawn(value)
@@ -466,6 +458,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
         Stmt::Match { scrutinee, arms } => {
             assigned_names_in_expr(scrutinee, out);
             for a in arms {
+                a.guard.iter().for_each(|g| assigned_names_in_expr(g, out));
                 assigned_names_in_block(&a.body, out);
             }
         }
@@ -571,6 +564,7 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
         Expr::Match { scrutinee, arms } => {
             assigned_names_in_expr(scrutinee, out);
             for a in arms {
+                a.guard.iter().for_each(|g| assigned_names_in_expr(g, out));
                 assigned_names_in_block(&a.body, out);
             }
         }
@@ -847,7 +841,7 @@ fn stmt_returns_result(s: &Stmt) -> bool {
         Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
             expr_has_try(value)
         }
-        Stmt::LetTuple { value, .. } => expr_has_try(value),
+        Stmt::LetPat { value, .. } => expr_has_try(value),
         Stmt::SetField { value, .. } | Stmt::SetIndex { value, .. } => expr_has_try(value),
         Stmt::If {
             cond,
@@ -967,6 +961,34 @@ struct Ctx<'a> {
     span: (usize, usize),
     /// O span do primeiro statement (o mais interior) em que `poisoned` passou a `true`.
     first_poison: Option<(usize, usize)>,
+    /// O tipo que cada `return` de um lambda anotado tem de devolver.
+    ret_check: Option<Ty>,
+}
+
+/// As anotações de um lambda. O valor continua `Dynamic` (um `float` pode receber um `int`, e fica `int`):
+/// o `Unbox` só confere a etiqueta, e um tipo errado acende o erro.
+struct LambdaChecks {
+    params: Vec<Option<Ty>>,
+    ret: Option<Ty>,
+}
+
+/// O tipo que o nativo sabe conferir numa anotação. `Some(None)`: não há nada a conferir. `None`: há, e o
+/// nativo não sabe (elementos de uma lista, structs, funções…); o lambda fica no interpretador.
+fn checkable(ctx: &Ctx, t: Option<&ayize_parser::ast::Type>) -> Option<Option<Ty>> {
+    use ayize_parser::ast::Type;
+    match t {
+        None | Some(Type::Dyn) => Some(None),
+        Some(Type::Named(n)) if ctx.struct_idx.contains_key(n) => None,
+        Some(Type::Named(n)) => match n.as_str() {
+            "int" => Some(Some(Ty::I64)),
+            "float" => Some(Some(Ty::F64)),
+            "bool" => Some(Some(Ty::Bool)),
+            "string" | "str" => Some(Some(Ty::Str)),
+            "any" => Some(None),
+            _ => None,
+        },
+        Some(_) => None,
+    }
 }
 
 /// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
@@ -1111,6 +1133,13 @@ impl Ctx<'_> {
         }
     }
 
+    /// Confere o valor de um `return` contra a anotação do lambda.
+    fn check_ret(&mut self, v: MVal) {
+        if let Some(want) = self.ret_check.clone() {
+            self.b.emit(MInst::Unbox { value: v, to_ty: want.clone() }, want);
+        }
+    }
+
     /// Marca um `ValueId` como um mapa/conjunto conhecido (para o despacho específico).
     fn mark_kind(&mut self, v: MVal, k: DynKind) -> MVal {
         self.dyn_kind.insert(v.0, k);
@@ -1160,6 +1189,7 @@ fn lower_function(
         assigned,
         field_mutated,
         span: (0, 0),
+        ret_check: None,
         first_poison: None,
     };
 
@@ -1283,6 +1313,7 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 ctx.poisoned = true;
                 v
             };
+            ctx.check_ret(rv);
             ctx.b.terminate(Terminator::Ret(Some(rv)));
             true
         }
@@ -1328,12 +1359,18 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             ctx.define(name, l, vty);
             false
         }
-        Stmt::LetTuple { names, value } => {
+        Stmt::LetPat { pattern, ty, value } => {
+            // Só `let (a, _, c) = …` baixa; as outras formas ficam no interpretador (o AOT recusa-as).
+            let Some(names) = pattern.flat().filter(|n| n.len() > 1 && ty.is_none()) else {
+                ctx.poison();
+                return false;
+            };
             let v = lower_expr_mir(ctx, value);
             let vty = ctx.b.value_types[v.0 as usize].clone();
             match vty {
                 Ty::Tuple(elems) if elems.len() == names.len() => {
                     for (i, name) in names.iter().enumerate() {
+                        let Some(name) = name else { continue };
                         let elem_ty = elems[i].clone();
                         let ev = ctx.b.emit(
                             MInst::TupleExtract {
@@ -1352,9 +1389,10 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 // `let (stream, peer) = listener.accept()`). A aridade real só se conhece em runtime;
                 // extraímos por POSIÇÃO via `DynTupleGet` (cada elemento fica `Dynamic`). Aridade
                 // errada → `ayize_rt_tuple_get` acende o flag de erro → fallback/abort (a rede de
-                // segurança), nunca resultado errado — espelha o `Stmt::LetTuple` do interpretador.
+                // segurança), nunca resultado errado — espelha o `Stmt::LetPat` do interpretador.
                 Ty::Dynamic => {
                     for (i, name) in names.iter().enumerate() {
+                        let name = name.as_ref().map_or("_", |n| n.as_str());
                         let ev = ctx.b.emit(
                             MInst::DynTupleGet { base: v, index: i },
                             Ty::Dynamic,
@@ -2010,6 +2048,11 @@ fn lower_match_result(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast
 }
 
 fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::MatchArm]) -> bool {
+    // As guardas ficam no interpretador (o AOT recusa o programa).
+    if arms.iter().any(|a| a.guard.is_some()) {
+        ctx.poison();
+        return false;
+    }
     // `match r { Ok(x) => ..., Err(e) => ... }` sobre um Result (AEP-0019 Fase 4): se algum
     // braço é um construtor `Ok`/`Err`, este é um match de Result → caminho dedicado.
     if arms
@@ -2032,7 +2075,7 @@ fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::Match
         .iter()
         .any(|a| matches!(a.pattern, Pattern::Wildcard | Pattern::Binding(_)));
     let unsupported = arms.iter().any(|a| {
-        matches!(a.pattern, Pattern::Str(_) | Pattern::Ctor(_, _))
+        !matches!(a.pattern, Pattern::Int(_) | Pattern::Bool(_) | Pattern::Wildcard | Pattern::Binding(_))
     });
     if !has_catchall || unsupported {
         ctx.poison();
@@ -2074,7 +2117,7 @@ fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::Match
                 arm_plan.push((bb, &arm.body, Some(name)));
                 break;
             }
-            Pattern::Str(_) | Pattern::Ctor(_, _) => unreachable!("filtrado acima"),
+            _ => unreachable!("filtrado acima"),
         }
     }
 
@@ -2604,7 +2647,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                         .collect(),
                 };
                 let body = Block::new(vec![ayize_parser::ast::Spanned::no_span(0, Stmt::Return(Some(call)))], 0);
-                lower_lambda(ctx, &texts(&params), &body)
+                lower_lambda(ctx, &texts(&params), None, &body)
             }
             None => match ctx.variant_idx.get(name.as_str()).copied() {
                 Some((type_id, variant_id, 0)) => {
@@ -2956,7 +2999,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 Pattern::Ctor(n, _) => ctx.variant_idx.contains_key(n.as_str()),
                 _ => false,
             });
-            if is_enum {
+            if is_enum && arms.iter().all(|a| a.guard.is_none()) {
                 lower_match_enum_value(ctx, scrutinee, arms)
             } else {
                 ctx.poison()
@@ -2967,7 +3010,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
         Expr::Interp(parts) => lower_interp(ctx, parts),
         // closure `fn(x) => ...` → lambda içada + `ClosureNew` (AEP-0019 Fase 4).
-        Expr::Lambda { params, body } => lower_lambda(ctx, &texts(params), body),
+        Expr::Lambda { params, types, body } => lower_lambda(ctx, &texts(params), types.as_deref(), body),
         // listas, sets, maps, ranges soltos, if-expr, ?, etc. → fora desta fatia
         // (fallback ao interpretador).
         _ => ctx.poison(),
@@ -3947,6 +3990,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     // runtime verifica o tipo real. Mutantes (push/pop) continuam em fallback. (Pike)
                     (m, _)
                         if crate::stdlib_allow::is_list_hof(m)
+                            || crate::stdlib_allow::is_result_hof(m)
                             || crate::stdlib_allow::is_list_value_method(m) =>
                     {
                         return lower_dyn_bridge_method(ctx, bv, name, args);
@@ -4353,6 +4397,11 @@ fn lower_dyn_bridge_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr
         },
         Ty::Dynamic,
     );
+    // Sobre um `Dynamic`, `map` tanto pode ser o da lista como o do `Result` (AEP-0060): desboxar a
+    // lista fazia `"8".to_int().map(f)` falhar com E0510 no nativo. Fica `Dynamic`.
+    if method == "map" {
+        return result;
+    }
     // Receptor `Dynamic` → o tipo do elemento é desconhecido; os métodos dependentes do elemento
     // ficam `Dynamic` (fallback honesto se um tipo concreto for exigido).
     unbox_list_bridge_result(ctx, result, method, None)
@@ -4399,7 +4448,19 @@ fn lower_closure_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
 ///   3. **Lambda lifting:** o corpo vira uma função de topo `(env, params...) -> Dynamic`, com os
 ///      params e as capturas como locais `Dynamic` (as capturas inicializadas por `Inst::Capture`).
 ///   4. **Construção:** `ClosureNew` com os valores actuais das capturas (boxados para `AyValue`).
-fn lower_lambda(ctx: &mut Ctx, params: &[String], body: &Block) -> MVal {
+///
+/// As anotações são verificadas à entrada e no `return` ([`checkable`]).
+fn lower_lambda(ctx: &mut Ctx, params: &[String], types: Option<&ayize_parser::ast::LambdaTypes>, body: &Block) -> MVal {
+    let checks = match types {
+        None => LambdaChecks { params: Vec::new(), ret: None },
+        Some(t) => {
+            let params = t.params.iter().map(|t| checkable(ctx, t.as_ref())).collect::<Option<Vec<_>>>();
+            match (params, checkable(ctx, t.ret.as_ref())) {
+                (Some(params), Some(ret)) => LambdaChecks { params, ret },
+                _ => return ctx.poison(),
+            }
+        }
+    };
     // 1) variáveis livres → só as que resolvem para um LOCAL envolvente são capturas.
     let free = lambda_free_vars(params, body);
     let mut captures: Vec<(String, LocalId, Ty)> = Vec::new();
@@ -4446,6 +4507,7 @@ fn lower_lambda(ctx: &mut Ctx, params: &[String], body: &Block) -> MVal {
         ctx.variant_idx,
         lifted_idx,
         params,
+        checks,
         body,
         &captures.iter().map(|(n, _, _)| n.clone()).collect::<Vec<_>>(),
         &capture_tys,
@@ -4500,6 +4562,7 @@ fn lower_lifted_lambda(
     variant_idx: &HashMap<String, (u32, u32, usize)>,
     lifted_idx: u32,
     params: &[String],
+    checks: LambdaChecks,
     body: &Block,
     capture_names: &[String],
     _capture_tys: &[Ty],
@@ -4532,6 +4595,7 @@ fn lower_lifted_lambda(
         assigned,
         field_mutated,
         span: (0, 0),
+        ret_check: checks.ret,
         first_poison: None,
     };
 
@@ -4544,15 +4608,20 @@ fn lower_lifted_lambda(
         ctx.define(name, l, Ty::Dynamic);
     }
     // depois os PARÂMETROS da lambda (locais `Dynamic`, preenchidos pelo codegen a partir dos args).
-    for p in params {
+    for (i, p) in params.iter().enumerate() {
         let l = ctx.b.new_local(p, Ty::Dynamic);
         ctx.define(p, l, Ty::Dynamic);
+        if let Some(Some(want)) = checks.params.get(i) {
+            let v = ctx.b.emit(MInst::Load(l), Ty::Dynamic);
+            ctx.b.emit(MInst::Unbox { value: v, to_ty: want.clone() }, want.clone());
+        }
     }
 
     let terminated = lower_block(&mut ctx, body);
     // cair fora sem `return` → o interpretador devolve `nil`. Emitimos um `nil` dinâmico e retornamos.
     if !terminated && !ctx.b.is_terminated() {
         let nil = ctx.b.emit(MInst::BoxNil, Ty::Dynamic);
+        ctx.check_ret(nil);
         ctx.b.terminate(Terminator::Ret(Some(nil)));
     }
 

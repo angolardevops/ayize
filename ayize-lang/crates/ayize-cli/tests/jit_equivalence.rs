@@ -330,6 +330,34 @@ const CORPUS: &[Case] = &[
     c("fn main() { let xs = [1, 2, 3, 4]  print(xs.find(fn(x) => x > 2)) }\n"),
     // `sort_by(f)` → ordena por chave decrescente.
     c("fn main() { let xs = [3, 1, 2]  print(\"r = ${xs.sort_by(fn(x) => 0 - x)}\") }\n"),
+    // ── combinadores (AEP-0060): `try_map`, os métodos de `Result` e o módulo `opt` ──
+    c("fn main() { let xs = [1, 2, 3]  let r = xs.try_map(fn(x) => Ok(x * 2))  print(r)  print(r.map(fn(ys) => 7)) }\n"),
+    // ── lambdas anotados (AEP-0054): os escalares conferem-se no nativo; o resto recua ──
+    c("fn main() { let f = fn(x: int, s: string) -> string => \"${s}${x}\"  print(f(1, \"a\"))  let g = fn(x: float) -> float => x  print(g(3)) }\n"),
+    fb("fn d(x) { return x }\nfn main() { print(1)  let f = fn(x: int) => [x]  print(f(d(\"a\"))) }\n"),
+    fb("fn main() { print(1)  let f = fn(x) -> int => x  print(f(\"a\")) }\n"),
+    fb("fn main() { let f = fn(xs: [int]) => xs.len()  print(f([1, 2])) }\n"),
+    // ── padrões (AEP-0055): guardas e formas novas recuam, com a mesma saída ──
+    fb("fn main() { match 3 { n if n > 2 => print(\"g\"), _ => print(\"p\") } }\n"),
+    fb("enum E { A(int), B }\nfn f(e: E) -> int { return match e { A(n) if n > 1 => n, A(_) => 0, B => 9 } }\nfn main() { print(f(A(1)), f(A(5)), f(B)) }\n"),
+    fb("fn main() { match \"5\".to_int() { Ok(n) if n > 9 => print(\"a\"), Ok(n) => print(\"b\", n), Err(e) => print(e) } }\n"),
+    fb("fn main() { match 3 { 1 | 3 => print(\"s\"), _ => print(\"n\") } }\n"),
+    fb("fn f(x: ?int) -> int { return match x { nil => 0, n => n } }\nfn main() { print(f(nil), f(4)) }\n"),
+    fb("fn s(xs: [int]) -> int { return match xs { [] => 0, [x, ..r] => x + s(r) } }\nfn main() { print(s([1, 2, 3])) }\n"),
+    fb("struct P { x: int }\nfn main() { let P { x } = P { x: 4 }  print(x) }\n"),
+    fb("fn main() { let (a, (b, c)) = (1, (2, 3))  print(a + b + c) }\n"),
+    fb("fn f((a, b): (int, int)) -> int { return a * 10 + b }\nfn main() { print(f((1, 2)))  print([(1, 2)].map(fn((a, b)) => a + b)) }\n"),
+    fb("fn d(x) { return x }\nfn main() { let (a, b) = d((1, 2, 3))  print(a, b) }\n"),
+    fb("fn main() { for (a, (b, c)) in [(1, (2, 3))] { print(a + b + c) }  print([a + b for (a, b) in [(1, 2)]]) }\n"),
+    c("fn main() { let (_, b) = (1, 2)  print(b) }\n"),
+    c("fn main() { print([\"1\", \"x\", \"3\"].try_map(fn(s) => s.to_int())) }\n"),
+    c("fn main() { print(\"8\".to_int().map(fn(x) => x + 1).unwrap_or(0)) }\n"),
+    c("fn main() { print(\"8\".to_int().and_then(fn(x) => Ok(x + 1))) }\n"),
+    c("fn main() { print(\"z\".to_int().map_err(fn(e) => \"x: ${e}\")) }\n"),
+    c("import opt\nfn main() { let xs = [1, 2, 3]  print(opt.map(xs.find(fn(x) => x > 1), fn(x) => x * 2)) }\n"),
+    c("import opt\nfn main() { let xs = [1, 2, 3]  print(opt.unwrap_or(xs.find(fn(x) => x > 5), 0))  print(opt.ok_or(nil, \"nada\")) }\n"),
+    c("fn main() { print([1, 2, 3].partition(fn(x) => x > 1)) }\n"),
+    c("fn main() { print([1, 2, 3].group_by(fn(x) => x % 2)) }\n"),
     // `flat_map(f)` → map + flatten.
     c("fn main() { let xs = [1, 2, 3]  print(\"r = ${xs.flat_map(fn(x) => [x, x * 10])}\") }\n"),
     // `retry.run(attempts, base_ms, f)` — callback de MÓDULO (aridade 0), síncrono → Ok(42).

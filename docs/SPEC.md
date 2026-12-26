@@ -71,7 +71,7 @@ stmt        = let_stmt | assign_stmt | expr_stmt | return_stmt
             | if_stmt | while_stmt | loop_stmt | for_stmt | match_stmt
             | 'break' | 'continue' | 'defer' expr | spawn_stmt | select_stmt ;
 
-let_stmt    = 'let' [ 'mut' ] pattern [ ':' type ] '=' expr ;
+let_stmt    = 'let' ( [ 'mut' ] ident | pattern ) [ ':' type ] '=' expr ;   (* o padrão casa sempre: E0624 *)
 assign_stmt = lvalue ( '=' | '+=' | '-=' | '*=' ) expr ;
 return_stmt = 'return' [ expr ] ;
 for_stmt    = 'for' pattern 'in' expr block ;
@@ -79,9 +79,12 @@ while_stmt  = 'while' expr block ;
 loop_stmt   = 'loop' block ;
 if_stmt     = 'if' expr block [ 'else' ( if_stmt | block ) ] ;
 match_stmt  = 'match' expr '{' { match_arm } '}' ;
-match_arm   = pattern '=>' ( expr | block ) [ ',' ] ;
-pattern     = '_' | ident | literal | tuple_pat | ctor_pat ;
-tuple_pat   = '(' pattern { ',' pattern } ')' ;
+match_arm   = pattern [ 'if' expr ] '=>' ( expr | block ) [ ',' ] ;
+pattern     = simple_pat { '|' simple_pat } ;
+simple_pat  = '_' | ident | literal | 'nil' | tuple_pat | list_pat | struct_pat | ctor_pat ;
+tuple_pat   = '(' pattern ',' [ pattern { ',' pattern } ] ')' ;
+list_pat    = '[' [ ( pattern | '..' [ ident ] ) { ',' ( pattern | '..' [ ident ] ) } ] ']' ;   (* um só '..' *)
+struct_pat  = ident '{' [ ident [ ':' pattern ] { ',' ident [ ':' pattern ] } ] [ ',' '..' ] '}' ;
 ctor_pat    = ident [ '(' pattern { ',' pattern } ')' ] ;   (* Ok(x), Variante(a,b) *)
 ```
 
@@ -111,7 +114,7 @@ field       = '.' ident ;
 method      = '.' ident '(' [ args ] ')' ;
 primary     = literal | ident | '(' expr ')' | list_lit | map_lit | set_lit
             | tuple_lit | lambda | if_expr | match_expr | block ;
-lambda      = 'fn' '(' [ params ] ')' ( '=>' expr | block ) ;
+lambda      = 'fn' '(' [ params ] ')' [ '->' type ] ( '=>' expr | block ) ;
 list_lit    = '[' [ expr { ',' expr } ] ']'
             | '[' expr 'for' pattern 'in' expr [ 'if' expr ] ']' ; (* comprehension *)
 set_lit     = 'set' '{' [ expr { ',' expr } ] '}' ;

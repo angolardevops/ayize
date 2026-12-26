@@ -466,7 +466,7 @@ pub enum Inst {
     /// (`ayize_rt_tuple_get`), devolvendo o `AyValue` RETIDO (`Ty::Dynamic`, temporário-dono —
     /// libertado no fim do bloco). Não-tuplo / índice fora de alcance (aridade errada) → E0510 (o
     /// flag de erro) → o native cai no interpretador (JIT) / aborta limpo (AOT) — nunca resultado
-    /// errado. Espelha o `Stmt::LetTuple` do interpretador quando o tipo estático não é um tuplo
+    /// errado. Espelha o `Stmt::LetPat` do interpretador quando o tipo estático não é um tuplo
     /// conhecido (o caminho rápido tipado `TupleExtract` trata os tuplos escalares conhecidos).
     DynTupleGet { base: ValueId, index: usize },
     // ── Closures (funções anónimas com captura) + chamadas de ordem superior (AEP-0019 Fase 4) ──

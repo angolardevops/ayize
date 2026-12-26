@@ -145,7 +145,7 @@ pub(crate) enum I {
     Defers { to: i16 },
     EndDefers,
     /// Como `ForPrep` e `NextItem`, mas de uma comprehension: não cede a vez.
-    CompPrep { a: u16 },
+    CompPrep { a: u16, pairs: bool },
     CompNext { a: u16, to: i16 },
     /// Move `a` para o fim da lista `d`.
     Push { d: u16, a: u16 },
@@ -163,6 +163,8 @@ pub(crate) enum I {
     Stmt,
     Match { a: u16, k: u16, to: i16 },
     NoArm,
+    /// Desfaz `a` com o padrão `k`, que tem de casar: é o `Match` de fora de um `match`.
+    Fit { a: u16, k: u16 },
     CheckLet { a: u16, k: u16 },
     MakeChan { cap: bool, d: u16, a: u16 },
     Recv { d: u16, a: u16 },
@@ -257,6 +259,7 @@ struct Site {
     name: Rc<str>,
     params: std::sync::Arc<[Name]>,
     body: std::sync::Arc<ayize_parser::ast::Block>,
+    sig: Option<std::sync::Arc<crate::typing::Sig>>,
     code: Rc<Slot>,
 }
 
@@ -267,7 +270,7 @@ impl Site {
             params: self.params.clone(),
             body: self.body.clone(),
             env: env.clone(),
-            sig: None,
+            sig: self.sig.clone(),
             code: Slot { site: Some(self.code.clone()), ..Slot::default() },
         }))
     }
@@ -1383,13 +1386,28 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             }
             I::Match { a, k, to } => {
                 let (p, first) = &c.patterns[usize::from(k)];
-                match eval::pattern_match(p, &r!(a)) {
+                match eval::pattern_match(p, &r!(a), false) {
                     Some(binds) => {
-                        for (slot, (_, v)) in r[usize::from(*first)..].iter_mut().zip(binds) {
+                        for (slot, v) in r[usize::from(*first)..].iter_mut().zip(binds) {
                             *slot = v;
                         }
                     }
                     None => jump!(to),
+                }
+            }
+            I::Fit { a, k } => {
+                let (p, first) = &c.patterns[usize::from(k)];
+                let v = take(&mut r!(a));
+                match eval::pattern_match(p, &v, true) {
+                    Some(binds) => {
+                        for (slot, v) in r[usize::from(*first)..].iter_mut().zip(binds) {
+                            *slot = v;
+                        }
+                    }
+                    None => {
+                        place!();
+                        return Err(eval::no_fit(p, &v));
+                    }
                 }
             }
             I::NoArm => {
@@ -1455,8 +1473,12 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
         I::SpawnTask { n, d, a, k } => {
             (d, crate::conc::spawn_task(&c.texts[usize::from(k)], &args(n, a)).map_err(native_err)?)
         }
-        I::CompPrep { a } => {
-            let items = eval::comp_values(&take(&mut r[usize::from(a) + 1]))?;
+        I::CompPrep { a, pairs } => {
+            let from = take(&mut r[usize::from(a) + 1]);
+            let items = match from {
+                Value::Map(_) if pairs => eval::for_items(from, 2)?,
+                from => eval::comp_values(&from)?,
+            };
             r[usize::from(a)] = Value::Int(0);
             (a + 1, Value::List(Rc::new(RefCell::new(items))))
         }
