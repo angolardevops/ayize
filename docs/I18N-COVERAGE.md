@@ -7,5 +7,5 @@ A origem é o português. Uma tradução está atrasada quando a página origina
 ## en
 
 - Traduzidas: 126 de 126
-- Atrasadas: nenhuma
+- Atrasadas: `m-lista`
 - Por traduzir: nenhuma

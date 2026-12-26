@@ -34,11 +34,11 @@ fn main() {
     let df = data.from_cols({"x": xs})
 
     let f1 = prepara(1)
-    let _c = df.col("x").map(fn(x) => x * 2)
+    let _c = df["x"].map(fn(x) => x * 2)
     espreita(f1, "Column.map lambda")
 
     let f2 = prepara(2)
-    let _c2 = df.col("x").map(dobra)
+    let _c2 = df["x"].map(dobra)
     espreita(f2, "Column.map fn")
 
     let f3 = prepara(3)
@@ -54,7 +54,7 @@ fn main() {
     espreita(f5, "list.reduce")
 
     let f7 = prepara(7)
-    let _n = df.col("x").map(str)
+    let _n = df["x"].map(str)
     espreita(f7, "Column.map(str)")
 
     let f6 = prepara(6)

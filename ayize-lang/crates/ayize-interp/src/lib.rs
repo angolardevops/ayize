@@ -1883,11 +1883,11 @@ mod r7_data_tests {
     }
 
     #[test]
-    fn frame_sort_dropna_colcol() {
+    fn frame_sort_e_coluna() {
         let s = "import data \
             fn main() { \
               let df = data.from_csv(\"v\\n3\\n1\\n2\\n\") \
-              return df.sort(\"v\", false).col(\"v\").to_list() }";
+              return df.sort(\"v\", false)[\"v\"].to_list() }";
         match try_run(s).unwrap() {
             Value::List(xs) => assert_eq!(
                 *xs.borrow(),
@@ -1902,7 +1902,7 @@ mod r7_data_tests {
         let src = "import data \
             fn main() { \
               let df = data.from_csv(\"k,v\\na,10\\nb,20\\nc,30\\n\") \
-              let m = df.col(\"v\").gt(15) \
+              let m = df[\"v\"] > 15 \
               return df.filter(m).nrows() }";
         assert_eq!(try_run(src).unwrap(), Value::Int(2));
     }

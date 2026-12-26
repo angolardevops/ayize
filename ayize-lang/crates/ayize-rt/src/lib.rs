@@ -1473,14 +1473,28 @@ unsafe fn dyn_equal(a: AyValue, b: AyValue) -> bool {
 /// Os payloads de heap têm de ser válidos.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_dyn_eq(a: AyValue, b: AyValue) -> i8 {
+    if a.tag == TAG_OBJECT || b.tag == TAG_OBJECT {
+        return only_bool(object_binop(OBJ_EQ, a, b));
+    }
     i8::from(dyn_equal(a, b))
+}
+
+/// O resultado de uma comparação com um objecto. Uma `Column` dá uma coluna, que não cabe aqui: só chega
+/// a este caminho se o compilador não soube que o era. É E0510, e não um `false` calado.
+unsafe fn only_bool(r: AyValue) -> i8 {
+    if r.tag != TAG_BOOL {
+        ayize_rt_val_release(r);
+        set_dyn_error(ERR_TYPE);
+        return 0;
+    }
+    i8::from(r.as_bool())
 }
 /// `a != b` dinâmico → `i8`.
 /// # Safety
 /// Idem.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_dyn_ne(a: AyValue, b: AyValue) -> i8 {
-    i8::from(!dyn_equal(a, b))
+    i8::from(ayize_rt_dyn_eq(a, b) == 0)
 }
 
 /// Ordenação dinâmica (`< <= > >=`): só entre numéricos (com coerção) ou strings
@@ -1493,8 +1507,7 @@ unsafe fn dyn_order(which: i64, a: AyValue, b: AyValue) -> i8 {
         (TAG_INT, TAG_FLOAT) => (a.as_int() as f64).partial_cmp(&b.as_float()),
         (TAG_FLOAT, TAG_INT) => a.as_float().partial_cmp(&(b.as_int() as f64)),
         (TAG_OBJECT, _) | (_, TAG_OBJECT) => {
-            let r = object_binop(OBJ_ORDER + which, a, b);
-            return i8::from(r.tag == TAG_BOOL && r.as_bool());
+            return only_bool(object_binop(OBJ_ORDER + which, a, b));
         }
         _ => {
             set_dyn_error(ERR_TYPE);

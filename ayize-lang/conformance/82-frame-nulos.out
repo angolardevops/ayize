@@ -1,0 +1,17 @@
+[false, nil, true]
+[true, nil, false]
+[false, nil, true]
+[true, nil, false]
+[6, nil, 10]
+[C]
+[A]
+[B]
+[C]
+[3, 0, 5]
+{loja: string, qtd: float}
+[{loja: A, qtd: 3}, {loja: B, qtd: 0}, {loja: C, qtd: 5}]
+[5, 3, nil]
+[5, 3, nil]
+[1, nil]
+true
+true

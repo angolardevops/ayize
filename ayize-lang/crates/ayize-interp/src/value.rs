@@ -511,6 +511,14 @@ pub(crate) fn methods_of(v: &Value) -> Option<&str> {
     })
 }
 
+/// Como [`type_name`], com o nome do próprio objecto (`Column`, `Frame`) em vez de `object`.
+pub(crate) fn kind_name(v: &Value) -> &str {
+    match v {
+        Value::Object { type_name, .. } => type_name,
+        v => type_name(v),
+    }
+}
+
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
 /// (ex.: "operação `+` inválida entre inteiro e booleano").
 pub fn type_name(v: &Value) -> &'static str {
@@ -668,7 +676,10 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             None => "<Heap>".to_string(),
         },
         Value::Object { type_name, data } => {
-            crate::modules::table_summary(data).unwrap_or_else(|| format!("<{type_name}>"))
+            match crate::modules::timestamp(v) {
+                Some(t) => ayize_stdlib::datetime::rfc3339(t.0),
+                None => crate::modules::table_summary(data).unwrap_or_else(|| format!("<{type_name}>")),
+            }
         }
         Value::Channel(c) => format!("<channel {}>", c.id()),
         Value::Enum { variant, payload, .. } => {
@@ -762,6 +773,10 @@ impl PartialEq for Value {
                 let (a, b) = (a.borrow(), b.borrow());
                 a.len() == b.len() && a.iter().all(|x| b.contains(x))
             }),
+            (Object { .. }, Object { .. }) => {
+                let t = crate::modules::timestamp;
+                t(self).is_some() && t(self) == t(other)
+            }
             _ => false, // closures e nativas nunca são iguais
         }
     }

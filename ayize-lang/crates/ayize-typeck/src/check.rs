@@ -646,6 +646,43 @@ fn out_of_range(n: i128, k: NumKind) -> TypeError {
     TypeError::Coded { code: "E0521", msg: k.does_not_fit(n) }
 }
 
+fn is_column(t: &Ty, env: &TypeEnv) -> bool {
+    matches!(t, Ty::Named(n) if (n == "Column" || n == "LazyColumn") && env.is_native(n))
+}
+
+/// `a op b` com uma coluna de um dos lados (AEP-0072): dá uma coluna, e não um `bool`.
+fn column_op(op: &BinOp, l: &Ty, r: &Ty, env: &TypeEnv) -> Result<Ty, TypeError> {
+    use BinOp::*;
+    let invalid = |hint: &str| {
+        let msg = format!("invalid operation `{}` between {} and {}{hint}", op_symbol(op), display_ty(l), display_ty(r));
+        Err(TypeError::Annotated { msg })
+    };
+    match op {
+        And => return invalid("\n  hint: use `&` to combine columns, with each comparison in parentheses"),
+        Or => return invalid("\n  hint: use `|` to combine columns, with each comparison in parentheses"),
+        In => return Ok(Ty::Dyn),
+        Add | Sub | Mul | Div | Lt | Gt | Le | Ge | Eq | Ne | BitAnd | BitOr => {}
+        _ => return invalid(""),
+    }
+    if is_column(l, env) && is_column(r, env) {
+        return if l == r { Ok(l.clone()) } else { invalid("\n  hint: a Lazy only sees its own columns") };
+    }
+    let (column, other) = if is_column(l, env) { (l, r) } else { (r, l) };
+    let mask = matches!(op, BitAnd | BitOr);
+    // Um `?float` serve: é o que dão os agregados (`c - c.mean()`).
+    let inner = if let Ty::Optional(t) = other { t } else { other };
+    match inner {
+        t if !solid(t, env) => {}
+        Ty::Bool => {}
+        Ty::Int | Ty::Float | Ty::Str | Ty::Char if !mask => {}
+        Ty::Named(n) if n == "Timestamp" && !mask => {}
+        Ty::Result(..) => return invalid(": take the value out of the Result first, with `?`, `match` or `unwrap_or`"),
+        _ if mask => return invalid(&format!("\n  hint: put each comparison in parentheses: (a > 1) {} (b == 2)", op_symbol(op))),
+        _ => return invalid(""),
+    }
+    Ok(column.clone())
+}
+
 /// Um contentor ou função: sem operadores aritméticos nem de ordem no runtime.
 fn no_operators(t: &Ty) -> bool {
     matches!(t, Ty::List(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) | Ty::Func(..))
@@ -667,6 +704,11 @@ fn op_symbol(op: &BinOp) -> &'static str {
         BinOp::BitXor => "^",
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::MatMul => "@",
         _ => ">=",
     }
 }
@@ -863,8 +905,16 @@ impl Infer {
         if matches!(&b, Ty::Named(n) if n == "bytes") && matches!(i, Ty::List(_)) {
             return Ok(b);
         }
+        // `df["qtd"]` e `lz["qtd"]`.
+        let column = match &b {
+            Ty::Named(n) if !env.is_native(n) => None,
+            Ty::Named(n) if n == "Frame" => Some("Column"),
+            Ty::Named(n) if n == "Lazy" => Some("LazyColumn"),
+            _ => None,
+        };
         let want = match &b {
             Ty::Dict(..) => Ty::Str,
+            _ if column.is_some() => Ty::Str,
             Ty::List(_) | Ty::Tuple(_) | Ty::Str => Ty::Int,
             Ty::Named(n) if n == "bytes" => Ty::Int,
             _ => return Ok(Ty::Dyn),
@@ -879,6 +929,9 @@ impl Infer {
                     display_ty(&i)
                 ),
             });
+        }
+        if let Some(c) = column {
+            return Ok(Ty::Named(c.into()));
         }
         Ok(match (&b, index) {
             (Ty::List(t) | Ty::Dict(_, t), _) => reliable(t, env),
@@ -1092,12 +1145,16 @@ impl Infer {
                             Ty::Num(k) => Err(TypeError::Annotated {
                                 msg: format!("invalid operation: `-` on {}, which has no negative values", k.name()),
                             }),
+                            r if is_column(&r, env) => Ok(r),
                             other => Err(TypeError::Mismatch {
                                 expected: Ty::Float,
                                 found: other,
                             }),
                         }
                     }
+                    UnOp::Not if is_column(&self.resolve(&t), env) => Ok(self.resolve(&t)),
+                    // Um `dyn` pode ser uma `Column`, e então `!x` também o é.
+                    UnOp::Not if self.resolve(&t) == Ty::Dyn => Ok(Ty::Dyn),
                     UnOp::Not => {
                         self.unify(&t, &Ty::Bool)?;
                         Ok(Ty::Bool)
@@ -1129,7 +1186,10 @@ impl Infer {
                 // Um `char` é, em runtime, uma string.
                 let as_str = |t: Ty| if t == Ty::Char { Ty::Str } else { t };
                 let (lt, rt) = (as_str(self.resolve(&lt)), as_str(self.resolve(&rt)));
-                // `Tensor`, `Column` e os outros têm operadores próprios.
+                if is_column(&lt, env) || is_column(&rt, env) {
+                    return column_op(op, &self.zonk(&lt), &self.zonk(&rt), env);
+                }
+                // `Tensor` e os outros têm operadores próprios.
                 let own_operators = |t: &Ty| matches!(t, Ty::Named(n) if env.is_native(n));
                 if (own_operators(&lt) || own_operators(&rt)) && !matches!(op, BinOp::And | BinOp::Or | BinOp::In) {
                     return Ok(Ty::Dyn);
@@ -1264,6 +1324,9 @@ impl Infer {
                         if let (Ty::Tensor(le, _), Ty::Tensor(re, _)) = (&lt, &rt) {
                             self.unify(le, re)?;
                         }
+                        if lt == Ty::Dyn || rt == Ty::Dyn {
+                            return Ok(Ty::Dyn); // pode ser uma `Column`
+                        }
                         // Entre tipos diferentes o resultado é `false`, e não um erro
                         // (também `b"GET" == "GET"`, por especificação: AEP-0041).
                         Ok(Ty::Bool)
@@ -1275,6 +1338,9 @@ impl Infer {
                         }
                         if matches!(rr, Ty::Tensor(..)) {
                             return Err(TypeError::Mismatch { expected: Ty::Int, found: rr });
+                        }
+                        if lr == Ty::Dyn || rr == Ty::Dyn {
+                            return Ok(Ty::Dyn); // pode ser uma `Column`
                         }
                         if numeric_widen(&lr, &rr).is_some() {
                             return Ok(Ty::Bool);

@@ -894,7 +894,7 @@ mod tests {
 
     /// As linhas de vários frames, sem ordem.
     fn rows(frames: &[crate::frame::Frame]) -> Vec<String> {
-        let all = crate::frame::Frame::vconcat(frames).unwrap();
+        let all = crate::frame::Frame::concat(&frames.iter().collect::<Vec<_>>()).unwrap();
         let mut rows: Vec<String> =
             (0..all.nrows()).map(|r| all.cols.iter().map(|c| c[r].key() + "|").collect()).collect();
         rows.sort();

@@ -242,7 +242,7 @@ pub fn value_work(v: &Value) -> usize {
 /// Qualquer outro objecto nos argumentos de uma chamada nativa mantém-na no token.
 const PURE_DATA_OBJECTS: &[&str] = &[
     "Tensor", "Var", "Frame", "Column", "Matrix", "Regex", "Complex", "Image", "QTensor",
-    "Q4Tensor", "Duration", "Instant", "Error",
+    "Q4Tensor", "Duration", "Timestamp", "Instant", "Error",
 ];
 
 /// `true` se algum argumento (em profundidade: listas, mapas, conjuntos, tuplos, `Result`,

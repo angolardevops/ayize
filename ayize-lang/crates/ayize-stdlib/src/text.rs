@@ -197,6 +197,35 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// O nome de `names` mais parecido com `missing`, para um «did you mean»: o mesmo nome com outras
+/// maiúsculas, ou à distância de edição de `max(1, len/3)` (duas letras trocadas contam como uma
+/// edição). Em empate, o primeiro.
+pub fn closest<'a>(missing: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let sorted = |s: &str| {
+        let mut v: Vec<char> = s.chars().collect();
+        v.sort_unstable();
+        v
+    };
+    let low = missing.to_lowercase();
+    let limit = (low.chars().count() / 3).max(1);
+    let mut best: Option<(usize, &str)> = None;
+    for name in names {
+        let n = name.to_lowercase();
+        let d = match levenshtein(&low, &n) {
+            2 if sorted(&low) == sorted(&n) => 1,
+            d => d,
+        };
+        // Um nome de uma letra está à distância 1 de qualquer outra: não é uma sugestão.
+        if d > limit || (d > 0 && n.chars().count() < 2) {
+            continue;
+        }
+        if best.is_none_or(|(b, _)| d < b) {
+            best = Some((d, name));
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
 /// Quebra `s` em linhas com no máximo `width` *code points* cada, quebrando só em
 /// espaços (greedy word-wrap). As quebras de linha existentes (`\n`) são preservadas
 /// (cada parágrafo é quebrado em separado). Uma palavra maior que `width` fica sozinha

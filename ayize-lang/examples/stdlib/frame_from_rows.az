@@ -18,7 +18,7 @@ fn main() {
     print("shape  = ${df.shape()}")
 
     // filter (vetorizado por coluna) + group_by, como num pipeline de dados.
-    let grandes = df.filter(df.col("valor").ge(75))
+    let grandes = df.filter(df["valor"] >= 75)
     let por_regiao = grandes.group_by("regiao", {"valor": "sum"})
 
     // exporta sem Parquet: CSV e JSON.

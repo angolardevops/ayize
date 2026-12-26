@@ -82,6 +82,8 @@ fn tick(secs: float | Duration) -> chan<float>
 fn civil(unix: int) -> map<string, int>
 fn timestamp(year: int, month: int, day: int, hour?: int, minute?: int, second?: int) -> int
 fn iso8601(unix: int) -> string
+// `layout`: "rfc3339", "%s" (segundos desde 1970) ou um padrão `strftime`. Sem fuso, é UTC.
+fn parse(s: string, layout?: string) -> Result<Timestamp, string>
 
 module time.Duration
 fn from_secs(n: int) -> Duration
@@ -101,6 +103,14 @@ fn micros() -> int
 fn nanos() -> int
 fn secs_f64() -> float
 fn add(other: Duration) -> Duration
+
+// Um instante UTC, de 1677 a 2262. Compara-se com `<`, `==`, …
+type Timestamp
+fn format(layout?: string) -> string
+fn unix_nanos() -> int
+fn civil() -> map<string, int>
+fn add(d: Duration) -> Timestamp
+fn sub(earlier: Timestamp) -> Duration
 
 type Stopwatch
 fn elapsed() -> Duration

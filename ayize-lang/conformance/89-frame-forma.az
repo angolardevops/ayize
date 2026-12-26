@@ -1,0 +1,29 @@
+// Mudar a forma de uma tabela: concat, melt, drop e drop_duplicates. Nenhuma muda a tabela original.
+import data
+
+fn main() {
+    let jan = data.from_csv("loja,qtd\nA,3\nB,\nC,5\n")
+    let fev = data.from_csv("qtd,loja\n1.5,B\n4,A\n")
+    // As colunas casam pelo nome, e int com float dá float.
+    let tudo = data.concat([jan, fev])
+    print(tudo)
+    print(data.concat([tudo.shard(0, 2), tudo.shard(1, 2)]).to_rows() == tudo.to_rows())
+
+    // Fica a primeira linha; dois nulos são iguais, e 1 é 1.0.
+    print(tudo.drop_duplicates(["loja"]))
+    let rep = data.from_cols({"a": [1, 1.0, nil, nil], "b": ["x", "x", "y", "z"]})
+    print(rep.drop_duplicates().nrows(), rep.drop_duplicates(["a"])["b"].to_list())
+    print(tudo.drop(["qtd"]).columns(), tudo.columns())
+
+    // Larga para longa, e de volta. Os nulos ficam.
+    let larga = data.from_cols({"loja": ["A", "B"], "jan": [3, nil], "fev": [4, 1]})
+    let longa = larga.melt(["loja"], names: "mes", values: "qtd")
+    print(longa)
+    print(longa.pivot("loja", "mes", "qtd"))
+    print(larga.drop(["loja"]).melt([], names: "mes", values: "qtd").group_by("mes", {"qtd": "count"}))
+
+    // O mesmo código, adiado.
+    let lz = larga.lazy().melt(["loja"], names: "mes", values: "qtd").drop_null().drop_duplicates(["loja"])
+    print(lz.drop(["mes"]).collect())
+    print(larga.head(0).melt(["loja"], names: "mes", values: "qtd").schema())
+}
