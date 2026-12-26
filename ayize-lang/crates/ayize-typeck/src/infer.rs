@@ -27,6 +27,24 @@ pub struct Infer {
     /// Avisos `(código, mensagem)` encontrados durante a inferência (ex.: W0026, um
     /// campo de construtor com o tipo errado): não interrompem a verificação.
     pub warns: Vec<(&'static str, String)>,
+    /// Os lambdas encontrados, por verificar: os statements do corpo dão diagnósticos próprios, com a sua
+    /// posição, e quem chama é que os sabe verificar (`program::checked`).
+    pub(crate) lambdas: Vec<LambdaBody>,
+}
+
+/// O corpo de um lambda, com o que se sabe dele no sítio onde está escrito.
+pub(crate) struct LambdaBody {
+    pub body: std::sync::Arc<ayize_parser::ast::Block>,
+    /// Com os parâmetros já ligados.
+    pub env: crate::check::TypeEnv,
+    /// O que cada `return` tem de devolver: a anotação do lambda, ou o que se espera dele.
+    pub ret: Option<LambdaRet>,
+}
+
+pub(crate) enum LambdaRet {
+    /// O anotado, e os parâmetros de tipo da função.
+    Declared(ayize_parser::ast::Type, Vec<String>),
+    Expected(Ty),
 }
 
 impl Infer {

@@ -19,7 +19,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
     "data", "dataset", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
-    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
+    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "opt", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
@@ -171,6 +171,8 @@ pub fn load_module(name: &str) -> Option<Value> {
             "csv",
             &[("parse", csv_parse), ("parse_with_header", csv_parse_with_header), ("write", csv_write)],
         )),
+        // Escondido (não se importa): a ponte das fatias de listas e strings no nativo (AEP-0048 §3).
+        "__slice" => Some(module("__slice", &[("range", slice_range)])),
         "json" => Some(module(
             "json",
             &[
@@ -436,9 +438,18 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("count", crate::fp::iter_count),
                 ("range", crate::fp::iter_range),
                 ("repeat", crate::fp::iter_repeat),
+                ("iterate", crate::fp::iter_iterate),
             ],
         )),
         "func" => Some(module("func", &[("compose", crate::fp::func_compose), ("partial", crate::fp::func_partial)])),
+        "opt" => Some(module(
+            "opt",
+            &[
+                ("map", crate::fp::opt_map),
+                ("unwrap_or", crate::fp::opt_unwrap_or),
+                ("ok_or", crate::fp::opt_ok_or),
+            ],
+        )),
         "heap" => Some(module("heap", &[("min", crate::ds::heap_min), ("max", crate::ds::heap_max)])),
         // O módulo `sql` só existe quando o crate é compilado com a feature `sql`.
         // Sem ela, o `load_module` devolve `None` para `"sql"`, mas o interpretador
@@ -1208,9 +1219,9 @@ fn need_count(args: &[Value], what: &str) -> Result<usize, String> {
 fn crypto_rand_bytes(args: &[Value]) -> Result<Value, String> {
     let n = need_count(args, "rand_bytes")?;
     Ok(match ayize_stdlib::crypto::rand_bytes(n) {
-        Ok(bytes) => ok(Value::List(Rc::new(std::cell::RefCell::new(
+        Ok(bytes) => ok(Value::list(
             bytes.into_iter().map(|b| Value::Int(b as i64)).collect(),
-        )))),
+        )),
         Err(e) => err(format!("crypto.rand_bytes failed: {e}")),
     })
 }
@@ -1289,7 +1300,7 @@ fn hash_hmac_sha256(args: &[Value]) -> Result<Value, String> {
     Ok(byte_array_value(&ayize_stdlib::hash::hmac_sha256(&key, &msg)))
 }
 fn byte_array_value(b: &[u8]) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(b.iter().map(|x| Value::Int(*x as i64)).collect())))
+    Value::list(b.iter().map(|x| Value::Int(*x as i64)).collect())
 }
 
 // ── encoding (base64/hex/url) ────────────────────────────────────────────────
@@ -1564,7 +1575,7 @@ fn arg_complex_list(args: &[Value], what: &str) -> Result<Vec<Complex>, String> 
     }
 }
 fn complex_list_value(xs: Vec<Complex>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(xs.into_iter().map(|c| obj("Complex", c)).collect())))
+    Value::list(xs.into_iter().map(|c| obj("Complex", c)).collect())
 }
 fn complex_dft(args: &[Value]) -> Result<Value, String> {
     Ok(complex_list_value(ayize_stdlib::complex::dft(&arg_complex_list(args, "dft")?)))
@@ -1614,7 +1625,7 @@ use ayize_stdlib::sci::Matrix;
 
 /// Lista `Vec<f64>` → `Value::List` de floats.
 fn f64_list_value(xs: Vec<f64>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(xs.into_iter().map(Value::Float).collect())))
+    Value::list(xs.into_iter().map(Value::Float).collect())
 }
 /// `Result<Matrix>` → `Result` da Ayize (`ok`/`err`), para o `?` no `.az`.
 fn mat_result(r: Result<Matrix, String>) -> Value {
@@ -1681,7 +1692,7 @@ fn sci_method(m: &Matrix, method: &str, args: &[Value]) -> Result<Value, String>
             let rows: Vec<Value> = (0..m.rows)
                 .map(|i| f64_list_value((0..m.cols).map(|j| m.at(i, j)).collect()))
                 .collect();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+            Ok(Value::list(rows))
         }
         "matmul" => {
             let o = arg_matrix(args, 0, "matmul")?;
@@ -1774,9 +1785,9 @@ fn error_wrap(args: &[Value]) -> Result<Value, String> {
 fn error_method(e: &AzError, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "message" => Ok(Value::Str(Rc::new(e.msg.clone()))),
-        "chain" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "chain" => Ok(Value::list(
             e.chain().into_iter().map(|s| Value::Str(Rc::new(s.to_string()))).collect(),
-        )))),
+        )),
         "root" => Ok(obj("Error", e.root().clone())),
         "is" => Ok(Value::Bool(e.is(&arg_str(args, 0, "is")?))),
         "cause" => Ok(match &e.cause {
@@ -1839,7 +1850,7 @@ fn ctx_with_timeout(args: &[Value]) -> Result<Value, String> {
 /// ou uma lista delas. Outra coisa é um erro com o que se esperava.
 fn signal_names(args: &[Value], what: &str) -> Result<Vec<String>, String> {
     let items: Vec<Value> = match args {
-        [Value::List(l)] => l.borrow().clone(),
+        [Value::List(l)] => l.borrow().to_vec(),
         _ => args.to_vec(),
     };
     items
@@ -1876,7 +1887,7 @@ fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String>
 // NOTA de segurança: sockets crus NÃO passam pela guarda anti-SSRF do `http` —
 // é uma capacidade de sistemas deliberada (como em qualquer linguagem).
 fn bytes_list(b: Vec<u8>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
+    Value::list(b.into_iter().map(|x| Value::Int(x as i64)).collect())
 }
 /// Um argumento opcional `ctx`: `nil`/ausente → `None`; um `Context` → `Some`. Outra coisa é
 /// um erro (um número no lugar do contexto não pode ser ignorado em silêncio).
@@ -2098,9 +2109,9 @@ fn kvcache_method(
         "step" => {
             let x = as_f64_list(args.first(), "step")?;
             let out = kv.borrow_mut().step(&x)?;
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            Ok(Value::list(
                 out.into_iter().map(Value::Float).collect(),
-            ))))
+            ))
         }
         "cache_len" => Ok(Value::Int(kv.borrow().cache_len() as i64)),
         other => Err(crate::codes::err(Code::E0542, format!("KvAttention has no method `{other}` (try step/cache_len)"))),
@@ -2109,7 +2120,7 @@ fn kvcache_method(
 
 // ── image: canvas + I/O (PPM/PNG) (Parte 15) ─────────────────────────────────
 fn bytes_to_value(b: Vec<u8>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
+    Value::list(b.into_iter().map(|x| Value::Int(x as i64)).collect())
 }
 fn image_new(args: &[Value]) -> Result<Value, String> {
     let w = req_count(args, 0, "width")?;
@@ -2152,9 +2163,9 @@ fn image_method(
                 .try_crop(req_count(args, 0, "x")?, req_count(args, 1, "y")?, req_count(args, 2, "w")?, req_count(args, 3, "h")?)
                 ?,
         )),
-        "to_tensor" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "to_tensor" => Ok(Value::list(
             im.borrow().to_tensor().into_iter().map(|f| Value::Float(f as f64)).collect(),
-        )))),
+        )),
         "to_ppm" => Ok(bytes_to_value(im.borrow().to_ppm())),
         "to_png" => Ok(bytes_to_value(im.borrow().to_png())),
         other => Err(crate::codes::err(
@@ -2214,9 +2225,9 @@ fn regex_method(re: &ayize_stdlib::regex::Regex, method: &str, args: &[Value]) -
         // `captures(s)` → lista dos grupos (0 = match inteiro), `nil` se não casar;
         // um grupo opcional não-correspondido é `nil` dentro da lista.
         "captures" => Ok(match re.captures(&arg_str(args, 0, "captures")?)? {
-            Some(groups) => Value::List(Rc::new(std::cell::RefCell::new(
+            Some(groups) => Value::list(
                 groups.into_iter().map(|g| g.map(|s| Value::Str(Rc::new(s))).unwrap_or(Value::Nil)).collect(),
-            ))),
+            ),
             None => Value::Nil,
         }),
         "find_all" => Ok(str_list(
@@ -2291,12 +2302,12 @@ fn rows_to_value(rows: Vec<Vec<String>>) -> Value {
     let list: Vec<Value> = rows
         .into_iter()
         .map(|row| {
-            Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+            Value::list(
                 row.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
-            )))
+            )
         })
         .collect();
-    Value::List(Rc::new(std::cell::RefCell::new(list)))
+    Value::list(list)
 }
 
 /// Lista de listas de strings → `Vec<Vec<String>>` (para `csv.write`).
@@ -2346,7 +2357,7 @@ fn csv_parse_with_header(args: &[Value]) -> Result<Value, String> {
                     Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
                 })
                 .collect();
-            ok(Value::List(Rc::new(std::cell::RefCell::new(list))))
+            ok(Value::list(list))
         }
         Err(e) => err(e),
     })
@@ -2369,9 +2380,9 @@ pub(crate) fn json_to_value(j: Json) -> Value {
         Json::Int(n) => Value::Int(n), // inteiro exacto, sem adivinhar
         Json::Num(n) => Value::Float(n),
         Json::Str(s) => Value::Str(Rc::new(s)),
-        Json::Array(items) => Value::List(Rc::new(std::cell::RefCell::new(
+        Json::Array(items) => Value::list(
             items.into_iter().map(json_to_value).collect(),
-        ))),
+        ),
         Json::Object(pairs) => Value::Map(Rc::new(std::cell::RefCell::new(
             pairs.into_iter().map(|(k, v)| (k, json_to_value(v))).collect(),
         ))),
@@ -2580,8 +2591,18 @@ pub(crate) fn set_method(cell: &std::cell::RefCell<crate::value::OrderedSet>, me
         }
         // `len` é tratado pelo builtin partilhado (como List/Map), não aqui.
         "is_empty" => Ok(Value::Bool(cell.borrow().is_empty())),
-        "to_list" => Ok(Value::List(Rc::new(std::cell::RefCell::new(cell.borrow().to_vec())))),
+        "to_list" => Ok(Value::list(cell.borrow().to_vec())),
         // operações de conjunto (devolvem um NOVO conjunto):
+        "with" | "without" => {
+            let v = need(method)?;
+            let mut out = cell.borrow().clone();
+            if method == "with" {
+                out.insert(v);
+            } else if let Some(i) = out.position(&v) {
+                out.remove(i);
+            }
+            Ok(Value::Set(Rc::new(std::cell::RefCell::new(out))))
+        }
         "union" => {
             let mut out = cell.borrow().clone();
             for v in arg_set_elems(args, 0, "union")? {
@@ -2616,7 +2637,7 @@ fn gval_to_value(g: &ayize_stdlib::gguf::GVal) -> Value {
         GVal::Bool(b) => Value::Bool(*b),
         GVal::Str(s) => Value::Str(Rc::new(s.clone())),
         GVal::Arr(xs) => {
-            Value::List(Rc::new(std::cell::RefCell::new(xs.iter().map(gval_to_value).collect())))
+            Value::list(xs.iter().map(gval_to_value).collect())
         }
     }
 }
@@ -2642,7 +2663,7 @@ fn gguf_info(args: &[Value]) -> Result<Value, String> {
             let shape = t.shape.iter().map(|d| Value::Int(*d as i64)).collect::<Vec<_>>();
             let pairs = vec![
                 ("name".to_string(), Value::Str(Rc::new(t.name.clone()))),
-                ("shape".to_string(), Value::List(Rc::new(std::cell::RefCell::new(shape)))),
+                ("shape".to_string(), Value::list(shape)),
                 ("dtype".to_string(), Value::Str(Rc::new(ayize_stdlib::gguf::dtype_name(t.dtype)))),
             ];
             Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
@@ -2651,7 +2672,7 @@ fn gguf_info(args: &[Value]) -> Result<Value, String> {
     let out = vec![
         ("version".to_string(), Value::Int(h.version as i64)),
         ("metadata".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(meta.into())))),
-        ("tensors".to_string(), Value::List(Rc::new(std::cell::RefCell::new(tensors)))),
+        ("tensors".to_string(), Value::list(tensors)),
     ];
     Ok(Value::Map(Rc::new(std::cell::RefCell::new(out.into()))))
   })()))
@@ -2704,7 +2725,7 @@ fn zero_memory(args: &[Value]) -> Result<Value, String> {
 // ── vllm: KV-cache paginado + continuous batching (Parte 16) ─────────────────
 fn pair_ints(row: &Value) -> Result<(usize, usize), String> {
     let items: Vec<Value> = match row {
-        Value::List(xs) => xs.borrow().clone(),
+        Value::List(xs) => xs.borrow().to_vec(),
         Value::Tuple(xs) => (**xs).clone(),
         _ => return Err(crate::codes::err(Code::E0533, "each request must be [prompt_len, gen_len]")),
     };
@@ -2856,7 +2877,7 @@ fn str_v(s: &str) -> Value {
     Value::Str(Rc::new(s.to_string()))
 }
 fn list_v(xs: Vec<Value>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(xs)))
+    Value::list(xs)
 }
 fn map_v(pairs: Vec<(String, Value)>) -> Value {
     Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
@@ -3018,7 +3039,7 @@ fn opt_seed(v: Option<&Value>, what: &str) -> Result<Option<u64>, String> {
 fn ds_split(args: &[Value]) -> Result<Value, String> {
     at_most(args, 3, "dataset.split")?;
     let mut items: Vec<Value> = match args.first() {
-        Some(Value::List(xs)) => xs.borrow().clone(),
+        Some(Value::List(xs)) => xs.borrow().to_vec(),
         _ => return Err(crate::codes::err(Code::E0533, "split expects a list")),
     };
     let frac = as_float(args, 1, "split frac")?;
@@ -3034,7 +3055,7 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
     let cut = (items.len() as f64 * frac).round() as usize;
     let cut = cut.min(items.len());
     let (train, val) = items.split_at(cut);
-    let list = |s: &[Value]| Value::List(Rc::new(std::cell::RefCell::new(s.to_vec())));
+    let list = |s: &[Value]| Value::list(s.to_vec());
     Ok(Value::Tuple(Rc::new(vec![list(train), list(val)])))
 }
 
@@ -3044,7 +3065,7 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
 fn ds_shard(args: &[Value]) -> Result<Value, String> {
     at_most(args, 3, "dataset.shard")?;
     let items: Vec<Value> = match args.first() {
-        Some(Value::List(xs)) => xs.borrow().clone(),
+        Some(Value::List(xs)) => xs.borrow().to_vec(),
         _ => return Err(crate::codes::err(Code::E0533, "shard expects a list")),
     };
     let int = |i: usize, what: &str| {
@@ -3066,7 +3087,7 @@ fn ds_shard(args: &[Value]) -> Result<Value, String> {
     let world = (world as usize).min(items.len());
     let parts = ayize_stdlib::zero::partition(items.len(), world);
     let (start, len) = parts[rank];
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(items[start..start + len].to_vec()))))
+    Ok(Value::list(items[start..start + len].to_vec()))
 }
 
 fn json_to_string(args: &[Value]) -> Result<Value, String> {
@@ -3152,6 +3173,17 @@ fn yaml_write(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Nil)
 }
 
+/// `__slice.range(base, início, fim, modo)`: `base[início..fim]` para o nativo, pelas regras do
+/// interpretador. O `modo` diz em bits o que o programa escreveu: 1 = um início, 2 = um fim, 4 = `..=`.
+fn slice_range(args: &[Value]) -> Result<Value, String> {
+    let [b, Value::Int(lo), Value::Int(hi), Value::Int(mode)] = args else {
+        return Err(crate::codes::err(Code::E0533, "__slice.range expects (base, start, end, mode)"));
+    };
+    let lo = (mode & 1 != 0).then_some(*lo);
+    let hi = (mode & 2 != 0).then_some(*hi);
+    crate::eval::slice_of(b, lo, hi, mode & 4 != 0).map_err(|(code, m)| crate::codes::err(code, m))
+}
+
 fn json_repair(args: &[Value]) -> Result<Value, String> {
     let src = arg_str(args, 0, "repair")?;
     Ok(match ayize_stdlib::json::repair(&src) {
@@ -3174,7 +3206,7 @@ fn json_jq(args: &[Value]) -> Result<Value, String> {
 
 /// `Vec<String>` → lista de `Str` da Ayize.
 fn str_list(items: Vec<String>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(items.into_iter().map(|s| Value::Str(Rc::new(s))).collect())))
+    Value::list(items.into_iter().map(|s| Value::Str(Rc::new(s))).collect())
 }
 
 /// `std::io::Result<()>` → `Ok(nil)`/`Err(msg)` da Ayize.
@@ -3363,7 +3395,12 @@ pub fn report_measurements() -> bool {
     let mut ok = true;
     if let Some(profile) = crate::profile::finish() {
         match profile {
-            Ok(s) => eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display()),
+            Ok(s) => {
+                eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display());
+                for (f, line, n) in s.copies {
+                    eprintln!("copied: {n} bytes in {f}, line {line}");
+                }
+            }
             Err(e) => {
                 eprintln!("error writing the profile: {e}");
                 ok = false;
@@ -4166,7 +4203,7 @@ fn tensor_method_inner(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[V
     match method {
         "shape" => Ok(str_or_int_list(&t.shape)),
         "to_list" => {
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x)).collect()))))
+            Ok(Value::list(t.data.iter().map(|x| Value::Float(*x)).collect()))
         }
         // Matmuls grandes correm fora do token do escalonador (`conc::heavy`).
         "matmul" => {
@@ -4323,7 +4360,7 @@ fn value_to_cell(v: &Value) -> Cell {
 }
 
 fn cells_list(col: &[Cell]) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(col.iter().map(cell_to_value).collect())))
+    Value::list(col.iter().map(cell_to_value).collect())
 }
 
 /// Lê o modo CSV opcional (2º posicional string OU `mode:` kwarg): "strict" (default)
@@ -4927,15 +4964,15 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
 fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
     let frame_val = |fr: Frame| obj("Frame", fr);
     match method {
-        "shape" => Ok(Value::List(Rc::new(std::cell::RefCell::new(vec![
+        "shape" => Ok(Value::list(vec![
             Value::Int(f.nrows() as i64),
             Value::Int(f.ncols() as i64),
-        ])))),
+        ])),
         "nrows" => Ok(Value::Int(f.nrows() as i64)),
         "ncols" => Ok(Value::Int(f.ncols() as i64)),
-        "columns" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "columns" => Ok(Value::list(
             f.names.iter().map(|n| Value::Str(Rc::new(n.clone()))).collect(),
-        )))),
+        )),
         "schema" => {
             let pairs: Vec<(String, Value)> =
                 f.schema().into_iter().map(|(n, t)| (n, Value::Str(Rc::new(t)))).collect();
@@ -5054,7 +5091,7 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
                     .collect();
                 rows.push(Value::Map(Rc::new(std::cell::RefCell::new(pairs.into()))));
             }
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+            Ok(Value::list(rows))
         }
         "to_csv" => Ok(Value::Str(Rc::new(f.to_csv()))),
         "to_json" => Ok(Value::Str(Rc::new(f.to_json()))),
@@ -5107,7 +5144,7 @@ fn keys_from(v: Option<&Value>) -> Result<Vec<String>, String> {
 fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
     let pair = |t: &Value| -> Result<(String, String), String> {
         let items: Vec<Value> = match t {
-            Value::List(xs) => xs.borrow().clone(),
+            Value::List(xs) => xs.borrow().to_vec(),
             Value::Tuple(xs) => (**xs).clone(),
             _ => return Err(crate::codes::err(Code::E0531, "each agg must be a [col, op] pair")),
         };
@@ -5442,7 +5479,7 @@ fn column_method_inner(c: &[Cell], method: &str, args: &[Value]) -> Result<Value
 
 /// `Vec<usize>` → lista de `Int` (para `.shape`).
 fn str_or_int_list(dims: &[usize]) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(dims.iter().map(|d| Value::Int(*d as i64)).collect())))
+    Value::list(dims.iter().map(|d| Value::Int(*d as i64)).collect())
 }
 
 // ── tokenizer (texto ↔ ids — a porta para treinar sobre texto) ───────────────
@@ -5527,9 +5564,9 @@ fn arg_id_batch(args: &[Value], i: usize, method: &str) -> Result<Vec<Vec<usize>
 fn char_tok_method(t: &ayize_stdlib::tokenizer::CharTokenizer, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
-        "encode" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "encode" => Ok(Value::list(
             t.encode(&arg_str(args, 0, "encode")?).into_iter().map(|n| Value::Int(n as i64)).collect(),
-        )))),
+        )),
         "decode" => Ok(Value::Str(Rc::new(t.decode(&arg_ids(args, 0, "decode")?)))),
         _ => Err(format!("CharTokenizer has no method `{method}`")),
     }
@@ -5538,9 +5575,9 @@ fn char_tok_method(t: &ayize_stdlib::tokenizer::CharTokenizer, method: &str, arg
 fn bpe_method(t: &ayize_stdlib::tokenizer::Bpe, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
-        "encode" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "encode" => Ok(Value::list(
             t.encode(&arg_str(args, 0, "encode")?).into_iter().map(|n| Value::Int(n as i64)).collect(),
-        )))),
+        )),
         "decode" => {
             let ids: Vec<u32> = arg_ids(args, 0, "decode")?.into_iter().map(|n| n as u32).collect();
             Ok(Value::Str(Rc::new(t.decode(&ids))))
@@ -7220,7 +7257,7 @@ fn spm_method(t: &ayize_stdlib::spm::SpmTokenizer, method: &str, args: &[Value])
         "encode" => {
             let text = arg_str(args, 0, "encode")?;
             let ids = t.encode(&text);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+            Ok(Value::list(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))
         }
         "decode" => {
             let ids = arg_ids(args, 0, "decode")?;
@@ -7252,7 +7289,7 @@ fn hf_bpe_method(t: &ayize_stdlib::bpe::Bpe, method: &str, args: &[Value]) -> Re
             let text = arg_str(args, 0, method)?;
             let ids = if method == "encode" { t.encode(&text) } else { t.encode_ordinary(&text) }
                 .map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+            Ok(Value::list(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))
         }
         // .decode(ids) → string
         "decode" => {
@@ -7320,7 +7357,7 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
             let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
             let mut rng = ayize_stdlib::random::Rng::new(seed);
             let out = m.generate(&prompt, n_new, temp, &mut rng);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+            Ok(Value::list(out.into_iter().map(|n| Value::Int(n as i64)).collect()))
         }
         // .save(path) → grava os pesos em safetensors. Devolve nil.
         "save" => Ok(as_result((|| -> Result<Value, String> {
@@ -7396,9 +7433,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             }
             check_vocab(&ids, g.vocab, "features")?;
             let feats = g.features(&ids);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            Ok(Value::list(
                 feats.into_iter().map(Value::Float).collect(),
-            ))))
+            ))
         }
         // .train_distributed(batch, steps, lr, transport) → treino DATA-PARALLEL sobre o Transport
         // (AEP-21): cada rank treina o seu sub-lote e all-reduce(média) dos gradientes por passo.
@@ -7463,9 +7500,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 let mut rng = ayize_stdlib::random::Rng::new(seed);
                 let out = g.generate(&prompt, n_new, temp, &mut rng);
                 let len = out.len();
-                let tokens = Value::List(Rc::new(std::cell::RefCell::new(
+                let tokens = Value::list(
                     out.into_iter().map(|n| Value::Int(n as i64)).collect(),
-                )));
+                );
                 Ok(make_struct("GenerationResult", vec![
                     ("tokens", tokens),
                     ("length", Value::Int(len as i64)),
@@ -7481,7 +7518,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 let seed = as_int(pos.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
                 let mut rng = ayize_stdlib::random::Rng::new(seed);
                 let out = g.generate(&prompt, n_new, temp, &mut rng);
-                Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+                Ok(Value::list(out.into_iter().map(|n| Value::Int(n as i64)).collect()))
             }
         }
         // .save(path) → grava os pesos no formato safetensors (HF). Devolve nil.
@@ -7887,7 +7924,7 @@ fn extract_dataset_items(v: &Value) -> Result<Vec<Value>, String> {
                 .ok_or_else(|| crate::codes::err(Code::E0531, "bad Dataset"))?;
             Ok(d.items.borrow().clone())
         }
-        Value::List(xs) => Ok(xs.borrow().clone()),
+        Value::List(xs) => Ok(xs.borrow().to_vec()),
         _ => Err(crate::codes::err(Code::E0531, "expected a Dataset or a list")),
     }
 }
@@ -7920,7 +7957,7 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
     let items = d.items.borrow();
     match method {
         "len" => Ok(Value::Int(items.len() as i64)),
-        "items" => Ok(Value::List(Rc::new(std::cell::RefCell::new(items.clone())))),
+        "items" => Ok(Value::list(items.clone())),
         "first" => Ok(items.first().cloned().unwrap_or(Value::Nil)),
         // .take(n) → novo Dataset com os primeiros n itens.
         "take" => {
@@ -8144,9 +8181,9 @@ fn kb_method(kb: &AyizeKnowledgeBase, method: &str, args: &[Value]) -> Result<Va
                 None => 3,
             };
             let hits = kb_search(kb, &query, k);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            Ok(Value::list(
                 hits.into_iter().map(|d| Value::Str(Rc::new(d))).collect(),
-            ))))
+            ))
         }
         "len" => Ok(Value::Int(kb.docs.len() as i64)),
         other => Err(format!("{}: KnowledgeBase has no method `{other}` (try search/len)", Code::E0542.as_str())),
@@ -8167,9 +8204,9 @@ fn rag_search(args: &[Value]) -> Result<Value, String> {
         None => 3,
     };
     let hits = kb_search(kb, &query, k);
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(
+    Ok(Value::list(
         hits.into_iter().map(|d| Value::Str(Rc::new(d))).collect(),
-    ))))
+    ))
 }
 
 /// Um chat RAG: uma KnowledgeBase + um prompt de sistema.
@@ -8287,7 +8324,7 @@ fn agent_create(args: &[Value]) -> Result<Value, String> {
         _ => "You are a helpful agent.".to_string(),
     };
     let tools = match kw.get("tools").or_else(|| pos.get(1)) {
-        Some(Value::List(xs)) => xs.borrow().clone(),
+        Some(Value::List(xs)) => xs.borrow().to_vec(),
         _ => Vec::new(),
     };
     Ok(obj("Agent", AyizeAgent { system, tools }))
@@ -8313,7 +8350,7 @@ fn agent_method(a: &AyizeAgent, method: &str, args: &[Value]) -> Result<Value, S
             // Sem ferramenta correspondente: ecoa o prompt de sistema + input.
             Ok(Value::Str(Rc::new(format!("{}\n{}", a.system, input))))
         }
-        "tools" => Ok(Value::List(Rc::new(std::cell::RefCell::new(a.tools.clone())))),
+        "tools" => Ok(Value::list(a.tools.clone())),
         "system" => Ok(Value::Str(Rc::new(a.system.clone()))),
         other => Err(format!("{}: Agent has no method `{other}` (try run/tools/system)", Code::E0542.as_str())),
     }
@@ -8426,9 +8463,9 @@ fn metrics_confusion(args: &[Value]) -> Result<Value, String> {
     }
     let rows: Vec<Value> = m
         .into_iter()
-        .map(|row| Value::List(Rc::new(std::cell::RefCell::new(row.into_iter().map(Value::Int).collect()))))
+        .map(|row| Value::list(row.into_iter().map(Value::Int).collect()))
         .collect();
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+    Ok(Value::list(rows))
 }
 
 // ── Checkpoint ───────────────────────────────────────────────────────────────
@@ -8795,7 +8832,7 @@ fn gen_method(g: &AyizeGen, method: &str, args: &[Value]) -> Result<Value, Strin
                 let s = rng.next_u64();
                 call_gen(&gen, s).unwrap_or(Value::Nil)
             }).collect();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
+            Ok(Value::list(items))
         }
         "one_of" => {
             if g.choices.is_empty() { return Ok(Value::Nil); }
@@ -8853,7 +8890,7 @@ fn gen_list(args: &[Value]) -> Result<Value, String> {
 
 fn gen_one_of(args: &[Value]) -> Result<Value, String> {
     let choices = match args.first() { Some(Value::List(xs)) => xs.borrow().clone(), _ => return Err(crate::codes::err(Code::E0533, "fuzz.one_of: expects a list of values")) };
-    Ok(obj("Gen", AyizeGen { kind: "one_of", choices, ..Default::default() }))
+    Ok(obj("Gen", AyizeGen { kind: "one_of", choices: choices.into(), ..Default::default() }))
 }
 
 fn gen_tuple2(args: &[Value]) -> Result<Value, String> {
@@ -9492,13 +9529,13 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
         "shape" => {
             let t = v.value();
             let shape: Vec<Value> = t.shape.iter().map(|d| Value::Int(*d as i64)).collect();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(shape))))
+            Ok(Value::list(shape))
         }
         "to_list" => {
             let t = v.value();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            Ok(Value::list(
                 t.data.iter().map(|f| Value::Float(*f)).collect()
-            ))))
+            ))
         }
         other => Err(crate::codes::err(Code::E0542,
             format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel)"))),

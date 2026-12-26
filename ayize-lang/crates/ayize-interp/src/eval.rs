@@ -6,7 +6,8 @@ use crate::num;
 use crate::codes::Code;
 use crate::env::{lookup, Env};
 use crate::task_ctx;
-use crate::value::{type_name, Value};
+use crate::items::Items;
+use crate::value::{type_name, Closure, Value};
 use ayize_parser::name::Name;
 use ayize_parser::ast::{BinOp, Block, Expr, Pattern, Spanned, Stmt, UnOp};
 use std::cell::RefCell;
@@ -260,6 +261,13 @@ pub(crate) fn native_err(m: String) -> Control {
             return rt(c, rest);
         }
     }
+    // Um erro que já passou por `Control::into_message` (uma função do utilizador chamada por um
+    // iterador): `[E0502] causa`. Sem isto, o código verdadeiro ficava dentro de um E0531.
+    if let Some((code, rest)) = m.strip_prefix('[').and_then(|s| s.split_once("] ")) {
+        if let Some(c) = crate::codes::Code::from_code(code) {
+            return rt(c, rest);
+        }
+    }
     rt(crate::codes::Code::E0531, m)
 }
 
@@ -327,7 +335,7 @@ pub(crate) fn range_list(lo: i64, hi: i64, inclusive: bool) -> EvalResult<Value>
              iterate it with `for` (lazy) or use a smaller range"
         )));
     }
-    Ok(Value::List(Rc::new(RefCell::new((lo..hi).map(Value::Int).collect()))))
+    Ok(Value::list((lo..hi).map(Value::Int).collect()))
 }
 
 /// A chave de um literal de mapa.
@@ -335,6 +343,70 @@ pub(crate) fn map_key(k: &Value) -> EvalResult<String> {
     match k {
         Value::Str(s) => Ok((**s).clone()),
         other => Err(rt(Code::E0548, format!("map keys must be strings, got {}", type_name(other)))),
+    }
+}
+
+/// As posições de `[lo..hi]` (ou `[lo..=hi]`) sobre `len` elementos: `None` é o princípio ou o fim.
+/// O `Err` é a mensagem do E0502, que acaba em `unit` ("the list has 4 elements"). Os três motores
+/// passam por aqui, para darem o mesmo erro.
+pub fn slice_bounds(
+    len: usize,
+    lo: Option<i64>,
+    hi: Option<i64>,
+    inclusive: bool,
+    unit: &str,
+) -> Result<std::ops::Range<usize>, String> {
+    let start = lo.unwrap_or(0);
+    let end = match hi {
+        Some(h) if inclusive => h.checked_add(1),
+        Some(h) => Some(h),
+        None => i64::try_from(len).ok(),
+    };
+    match (usize::try_from(start), end.map(usize::try_from)) {
+        (Ok(a), Some(Ok(e))) if a <= e && e <= len => Ok(a..e),
+        _ => {
+            let show = |x: Option<i64>| x.map_or(String::new(), |n| n.to_string());
+            let dots = if inclusive { "..=" } else { ".." };
+            let backwards = matches!((usize::try_from(start), end.map(usize::try_from)), (Ok(a), Some(Ok(e))) if a > e && a <= len);
+            let why = if backwards { "starts after it ends" } else { "out of range" };
+            Err(format!("slice {}{dots}{} {why}: {unit}", show(lo), show(hi)))
+        }
+    }
+}
+
+/// `b[lo..hi]` ou `b[lo..=hi]` (AEP-0048 §3). Um limite `None` é o princípio ou o fim. Uma lista dá
+/// uma lista nova (cópia superficial), uma string corta em caracteres (como `s[i]`) e os `bytes` dão
+/// uma vista sem cópia. Um limite fora de `0..=len`, ou o início depois do fim, é E0502: não se corta
+/// em silêncio.
+#[inline(never)]
+pub(crate) fn slice_value(b: &Value, lo: Option<i64>, hi: Option<i64>, inclusive: bool) -> EvalResult<Value> {
+    slice_of(b, lo, hi, inclusive).map_err(|(code, m)| rt(code, m))
+}
+
+/// [`slice_value`] com o erro por código e mensagem: a ponte do nativo (`__slice.range`) também o usa.
+pub(crate) fn slice_of(b: &Value, lo: Option<i64>, hi: Option<i64>, inclusive: bool) -> Result<Value, (Code, String)> {
+    let bounds = |len: usize, unit: &str| slice_bounds(len, lo, hi, inclusive, unit).map_err(|m| (Code::E0502, m));
+    match b {
+        Value::List(xs) => {
+            let xs = xs.borrow();
+            let r = bounds(xs.len(), &format!("the list has {} elements", xs.len()))?;
+            crate::profile::copied::<Value>(r.len());
+            Ok(Value::list(xs[r].to_vec()))
+        }
+        Value::Str(s) => {
+            let n = if s.is_ascii() { s.len() } else { s.chars().count() };
+            let r = bounds(n, &format!("the string has {n} characters"))?;
+            let out = if s.is_ascii() { s[r].to_string() } else { s.chars().skip(r.start).take(r.len()).collect() };
+            Ok(Value::Str(Rc::new(out)))
+        }
+        Value::Bytes(bs) => {
+            let r = bounds(bs.len(), &format!("the bytes have {} elements", bs.len()))?;
+            bs.slice(r.start, r.end).map(Value::Bytes).ok_or((Code::E0502, "slice out of range".to_string()))
+        }
+        other => Err((
+            Code::E0503,
+            format!("a {} cannot be sliced: `[a..b]` is for list, string and bytes", type_name(other)),
+        )),
     }
 }
 
@@ -444,17 +516,59 @@ pub(crate) fn get_field(b: &Value, name: &str, env: &Env) -> EvalResult<Value> {
             }
             match find_method(tn, &format!("@get:{name}"), env) {
                 Some(getter) => call(getter, vec![b.clone()]),
-                None => Err(rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
+                None => match find_method(tn, name, env) {
+                    Some(Value::Closure(m)) => Ok(bind_method(b, &m)),
+                    _ => Err(rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
+                },
             }
         }
         Value::Module { name: mname, items } => items
             .get(name)
             .cloned()
             .ok_or_else(|| missing_member(mname, name)),
-        other => Err(rt(Code::E0540,
-            format!("cannot access field `{name}` on {}", type_name(other)),
-        )),
+        other => {
+            let note = if crate::arity::is_method(other, name) {
+                format!(" (a method of a built-in type is not a value: write `fn(x) => x.{name}(...)`)")
+            } else {
+                String::new()
+            };
+            Err(rt(Code::E0540, format!("cannot access field `{name}` on {}{note}", type_name(other))))
+        }
     }
+}
+
+/// `Tipo.metodo` (em `path`), sem parênteses: a função, com `self` como primeiro parâmetro. Se `b` não é
+/// esse tipo, é um campo de `b`.
+#[inline(never)]
+pub(crate) fn get_member(b: &Value, path: &str, env: &Env) -> EvalResult<Value> {
+    let (ty, name) = path.split_once('.').unwrap_or(("", path));
+    if let Value::Struct { type_name: tn, fields } = b {
+        let bare = tn.rsplit('.').next().unwrap_or(tn);
+        if bare == ty && fields.borrow().is_empty() {
+            return find_method(tn, name, env)
+                .ok_or_else(|| rt(Code::E0541, format!("type `{tn}` has no method `{name}`")));
+        }
+    }
+    get_field(b, name, env)
+}
+
+/// O método `m` com `self` já ligado a `recv`. O corpo é o mesmo, num escopo que tem `self`.
+fn bind_method(recv: &Value, m: &Rc<Closure>) -> Value {
+    let Some((me, rest)) = m.params.split_first() else { return Value::Closure(m.clone()) };
+    let env = crate::env::child(&m.env);
+    env.borrow_mut().define(me, recv.clone());
+    let sig = m.sig.as_ref().map(|s| match s.params.iter().any(|(n, _)| n == me) {
+        true => std::sync::Arc::new(s.without(*me)),
+        false => s.clone(),
+    });
+    Value::Closure(Rc::new(Closure {
+        name: m.name.clone(),
+        params: rest.into(),
+        body: m.body.clone(),
+        env,
+        sig,
+        code: crate::vm::Slot::of_bound(&m.code),
+    }))
 }
 
 /// O que `recv.name(args)` quer dizer.
@@ -712,8 +826,8 @@ pub(crate) fn for_items(iterable: Value, vars: usize) -> EvalResult<Vec<Value>> 
     Ok(match iterable {
         // Um temporário não precisa de cópia: ninguém mais o vê.
         Value::List(xs) => match Rc::try_unwrap(xs) {
-            Ok(xs) => xs.into_inner(),
-            Err(xs) => xs.borrow().clone(),
+            Ok(xs) => xs.into_inner().into(),
+            Err(xs) => xs.borrow().to_vec(),
         },
         Value::Map(m) => m
             .borrow()
@@ -909,10 +1023,7 @@ pub(crate) fn make_struct<'a>(
     if let Some(info) = crate::typing::type_info(&qual) {
         for fname in written {
             if !info.fields.iter().any(|(f, _)| f == fname) {
-                let known: Vec<&str> = info.fields.iter().map(|(f, _)| f.as_str()).collect();
-                return Err(rt(Code::E0556, format!(
-                    "struct `{qual}` has no field `{fname}` (fields: {})", known.join(", ")
-                )));
+                return Err(no_field(&qual, &info, fname));
             }
         }
         let missing: Vec<&str> = info
@@ -926,19 +1037,52 @@ pub(crate) fn make_struct<'a>(
                 "struct `{qual}` literal is missing field(s): {}", missing.join(", ")
             )));
         }
-        for (fname, check) in &info.fields {
+        for (fname, _) in &info.fields {
             if let Some(v) = map.get(fname) {
-                if !check.matches(v) {
-                    return Err(rt(Code::E0556, format!(
-                        "field `{qual}.{fname}` expects {}, got {}",
-                        check.describe(),
-                        crate::typing::explain_mismatch(check, v)
-                    )));
-                }
+                check_field(&qual, &info, fname, v)?;
             }
         }
     }
     Ok(Value::Struct { type_name: qual, fields: Rc::new(RefCell::new(map)) })
+}
+
+/// `P { ..base, campos }` (AEP-0057): um `P` com os campos de `base`, salvo os escritos. Só copia `base` se
+/// alguém mais a vir.
+pub(crate) fn struct_from(name: &str, base: Value, new: Vec<(String, Value)>, env: &Env) -> EvalResult<Value> {
+    let wrong = |got: &str| rt(Code::E0556, format!("`{name} {{ ..base }}` needs a `{name}` as base, got {got}"));
+    let Value::Struct { type_name: tn, fields } = base else { return Err(wrong(type_name(&base))) };
+    let qual = struct_name(name, env);
+    if qual != tn {
+        return Err(wrong(&format!("a `{tn}`")));
+    }
+    if let Some(info) = crate::typing::type_info(&qual) {
+        for (fname, v) in &new {
+            check_field(&qual, &info, fname, v)?;
+        }
+    }
+    let len = fields.borrow().len();
+    let fields = own::<_, (String, Value)>(fields, len);
+    fields.borrow_mut().extend(new);
+    Ok(Value::Struct { type_name: tn, fields })
+}
+
+/// O campo `fname` existe em `qual` e aceita `v` (E0556).
+fn check_field(qual: &str, info: &crate::typing::TypeInfo, fname: &str, v: &Value) -> EvalResult<()> {
+    let Some((_, check)) = info.fields.iter().find(|(f, _)| f == fname) else {
+        return Err(no_field(qual, info, fname));
+    };
+    if check.matches(v) {
+        return Ok(());
+    }
+    Err(rt(
+        Code::E0556,
+        format!("field `{qual}.{fname}` expects {}, got {}", check.describe(), crate::typing::explain_mismatch(check, v)),
+    ))
+}
+
+fn no_field(qual: &str, info: &crate::typing::TypeInfo, fname: &str) -> Control {
+    let known: Vec<&str> = info.fields.iter().map(|(f, _)| f.as_str()).collect();
+    rt(Code::E0556, format!("struct `{qual}` has no field `{fname}` (fields: {})", known.join(", ")))
 }
 
 /// Atribuição a um campo de um struct declarado: o valor tem de respeitar o tipo do
@@ -1114,23 +1258,106 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
         }
         return run();
     }
-    // Métodos de Result: a forma fluente (`r.unwrap_or(x)`, `r.is_ok()`), a ler da
-    // esquerda p/ a direita como o resto da linguagem (os builtins-livres mantêm-se).
     if let Value::Result(ok, inner) = recv {
-        match name {
-            "unwrap_or" => {
-                // O default é obrigatório (antes faltava em silêncio e virava `nil`).
-                let Some(default) = args.first().cloned() else {
-                    return Some(Err(rt(Code::E0533, "`unwrap_or` needs a default value: r.unwrap_or(d)")));
-                };
-                return Some(Ok(if *ok { (**inner).clone() } else { default }));
-            }
-            "is_ok" => return Some(Ok(Value::Bool(*ok))),
-            "is_err" => return Some(Ok(Value::Bool(!*ok))),
-            _ => {}
-        }
+        return result_method(*ok, inner, name, args);
     }
     None
+}
+
+/// Métodos de `Result`: a forma fluente (`r.unwrap_or(x)`, `r.map(f)`), a ler da esquerda para a
+/// direita como o resto da linguagem (as funções livres mantêm-se). `None` = não é um deles.
+fn result_method(ok: bool, inner: &Rc<Value>, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
+    // Verificada mesmo quando não vai ser chamada: `Err(e).map(3)` é um engano, não um `Err`.
+    let func = || crate::fp::callable(args.first(), name).map_err(native_err);
+    let same = || Value::Result(ok, inner.clone());
+    let apply = |f: Value| call(f, vec![(**inner).clone()]);
+    Some(match name {
+        "unwrap_or" => match args.first() {
+            // O default é obrigatório (antes faltava em silêncio e virava `nil`).
+            None => Err(rt(Code::E0533, "`unwrap_or` needs a default value: r.unwrap_or(d)")),
+            Some(default) => Ok(if ok { (**inner).clone() } else { default.clone() }),
+        },
+        "is_ok" => Ok(Value::Bool(ok)),
+        "is_err" => Ok(Value::Bool(!ok)),
+        // `map(f)` → `Ok(f(v))`; um `Err` passa.
+        "map" => func().and_then(|f| if ok { Ok(Value::Result(true, Rc::new(apply(f)?))) } else { Ok(same()) }),
+        // `map_err(f)` → `Err(f(e))`; um `Ok` passa.
+        "map_err" => func().and_then(|f| if ok { Ok(same()) } else { Ok(Value::Result(false, Rc::new(apply(f)?))) }),
+        // `and_then(f)` → o `Result` de `f(v)`; um `Err` passa.
+        "and_then" => func().and_then(|f| {
+            if !ok {
+                return Ok(same());
+            }
+            match apply(f)? {
+                r @ Value::Result(..) => Ok(r),
+                other => Err(rt(Code::E0533, format!(
+                    "`and_then` function must return a Result, got {} — to transform the value, use `map(f)`",
+                    type_name(&other)
+                ))),
+            }
+        }),
+        _ => return None,
+    })
+}
+
+/// O valor dentro do `Result` que a função de `try_map` devolveu: `Ok(v)`, ou `Err(e)` já embrulhado
+/// para sair tal como está.
+pub(crate) fn try_map_step(r: Value) -> Result<Result<Value, Value>, String> {
+    match r {
+        Value::Result(true, v) => Ok(Ok(Rc::try_unwrap(v).unwrap_or_else(|v| (*v).clone()))),
+        e @ Value::Result(false, _) => Ok(Err(e)),
+        other => Err(crate::codes::err(Code::E0533, format!(
+            "`try_map` function must return a Result, got {} — if it cannot fail, use `map(f)`",
+            type_name(&other)
+        ))),
+    }
+}
+
+/// Os grupos de `group_by`, pela ordem em que cada chave aparece. As chaves comparam-se com o `==` da
+/// linguagem; as `int`, `bool` e `string` têm um índice, para o custo ser linear.
+#[derive(Default)]
+struct Groups {
+    groups: Vec<(Value, Vec<Value>)>,
+    index: std::collections::HashMap<GroupKey, usize>,
+    /// Os grupos cuja chave não está no índice (`float`, tuplos, structs, …).
+    loose: Vec<usize>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum GroupKey {
+    Int(i64),
+    Bool(bool),
+    Str(Rc<String>),
+}
+
+impl Groups {
+    fn add(&mut self, key: Value, x: Value) {
+        let hashed = match &key {
+            Value::Int(n) => Some(GroupKey::Int(*n)),
+            Value::Bool(b) => Some(GroupKey::Bool(*b)),
+            Value::Str(s) => Some(GroupKey::Str(s.clone())),
+            _ => None,
+        };
+        // Uma chave indexada pode ser igual a uma que o não está (`1 == 1.0`), e vice-versa.
+        let at = match &hashed {
+            Some(h) => {
+                self.index.get(h).copied().or_else(|| self.loose.iter().copied().find(|&i| self.groups[i].0 == key))
+            }
+            None => self.groups.iter().position(|(k, _)| *k == key),
+        };
+        if let Some(i) = at {
+            self.groups[i].1.push(x);
+            return;
+        }
+        let i = self.groups.len();
+        match hashed {
+            Some(h) => {
+                self.index.insert(h, i);
+            }
+            None => self.loose.push(i),
+        }
+        self.groups.push((key, vec![x]));
+    }
 }
 
 /// Ordem total entre valores comparáveis (números entre si; strings entre si). `None` se
@@ -1179,7 +1406,7 @@ fn sortable<'a>(vals: impl Iterator<Item = &'a Value> + Clone) -> bool {
 /// desconhecido).
 /// Agregação numérica de uma lista (`min`/`max`/`mean`). Lista vazia → `nil`.
 /// `min`/`max` preservam `int` se a lista for toda de inteiros; `mean` é sempre float.
-fn list_aggregate(xs: &Rc<RefCell<Vec<Value>>>, op: &str) -> EvalResult<Value> {
+fn list_aggregate(xs: &Rc<RefCell<Items>>, op: &str) -> EvalResult<Value> {
     let b = xs.borrow();
     if let Some(Value::Num(k, _)) = b.first() {
         return num::aggregate(&b, *k, op);
@@ -1241,7 +1468,7 @@ fn passes(f: &Value, x: Value, method: &str) -> EvalResult<bool> {
     }
 }
 
-fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> EvalResult<Value> {
+fn list_method(xs: &Rc<RefCell<Items>>, name: &str, args: &[Value]) -> EvalResult<Value> {
     match name {
         "push" => {
             let v = args
@@ -1278,19 +1505,19 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         }
         // `reverse()` → nova lista invertida.
         "reverse" => {
-            let mut items: Vec<Value> = xs.borrow().clone();
+            let mut items: Vec<Value> = xs.borrow().to_vec();
             items.reverse();
-            Ok(Value::List(Rc::new(RefCell::new(items))))
+            Ok(Value::list(items))
         }
         // `sort()` → nova lista ordenada (lista toda de números, de strings ou de bytes);
         // `sort_desc()` → o mesmo, por ordem decrescente.
         "sort" | "sort_desc" => {
-            let mut items: Vec<Value> = xs.borrow().clone();
+            let mut items: Vec<Value> = xs.borrow().to_vec();
             if !sortable(items.iter()) {
                 return Err(rt(Code::E0546, format!("`{name}` needs a list of all-numbers, all-strings or all-bytes")));
             }
             items.sort_by(|a, b| sort_cmp(a, b, name == "sort_desc"));
-            Ok(Value::List(Rc::new(RefCell::new(items))))
+            Ok(Value::list(items))
         }
         // `index_of(v)` → índice da 1ª ocorrência, ou -1 se não existir.
         "index_of" => {
@@ -1357,12 +1584,12 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         // `map(f)` — aplica `f` a cada elemento → nova lista. `f` é uma função/closure.
         "map" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`map` needs a function"))?;
-            let items: Vec<Value> = xs.borrow().clone(); // snapshot (f não segura o borrow)
+            let items: Vec<Value> = xs.borrow().to_vec(); // snapshot (f não segura o borrow)
             let mut out = Vec::with_capacity(items.len());
             for x in items {
                 out.push(call(f.clone(), vec![x])?);
             }
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
         }
         // `reduce(f, init)` — a terceira perna do banco (a par de `map`/`filter`):
         // dobra a lista da esquerda p/ a direita, `acc = f(acc, x)`.
@@ -1371,7 +1598,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             let mut acc = args.get(1).cloned().ok_or_else(|| {
                 rt(Code::E0533, "`reduce` needs an initial value: reduce(f, init)")
             })?;
-            let items: Vec<Value> = xs.borrow().clone();
+            let items: Vec<Value> = xs.borrow().to_vec();
             for x in items {
                 acc = call(f.clone(), vec![acc, x])?;
             }
@@ -1392,7 +1619,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             if crate::fp::callable(Some(f), name).is_err() {
                 return Err(rt(Code::E0546, format!("`{name}` expects a function, got {}", type_name(f))));
             }
-            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let snap: Vec<Value> = xs.borrow().to_vec(); // snapshot (ver `find`)
             for x in snap {
                 if passes(f, x, name)? == want {
                     return Ok(Value::Bool(want));
@@ -1403,14 +1630,14 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         // `filter(f)` — mantém os elementos em que `f(x)` é `true`. `f` devolve um bool.
         "filter" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`filter` needs a function"))?;
-            let items: Vec<Value> = xs.borrow().clone();
+            let items: Vec<Value> = xs.borrow().to_vec();
             let mut out = Vec::new();
             for x in items {
                 if passes(&f, x.clone(), name)? {
                     out.push(x);
                 }
             }
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
         }
         // `find(f)` → 1.º elemento onde `f(x)` é true, ou nil. `position(f)` → índice ou -1.
         "find" => {
@@ -1418,7 +1645,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             // Snapshot ANTES de chamar código do utilizador: um `for x in xs.borrow().clone()`
             // mantém o `Ref` temporário vivo durante TODO o ciclo, e um callback que mutasse
             // a lista (`xs.push(..)`) rebentava num pânico de double-borrow (E0500).
-            let snap: Vec<Value> = xs.borrow().clone();
+            let snap: Vec<Value> = xs.borrow().to_vec();
             for x in snap {
                 if passes(&f, x.clone(), name)? {
                     return Ok(x);
@@ -1428,7 +1655,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         }
         "position" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`position` needs a function"))?;
-            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let snap: Vec<Value> = xs.borrow().to_vec(); // snapshot (ver `find`)
             for (i, x) in snap.into_iter().enumerate() {
                 if passes(&f, x, name)? {
                     return Ok(Value::Int(i as i64));
@@ -1446,7 +1673,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         "sort_by" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`sort_by` needs a key function"))?;
             let mut keyed: Vec<(Value, Value)> = Vec::new();
-            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let snap: Vec<Value> = xs.borrow().to_vec(); // snapshot (ver `find`)
             for x in snap {
                 let k = call(f.clone(), vec![x.clone()])?;
                 keyed.push((k, x));
@@ -1455,7 +1682,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 return Err(rt(Code::E0546, "`sort_by` needs a key function that returns all-numbers, all-strings or all-bytes"));
             }
             keyed.sort_by(|a, b| sort_cmp(&a.0, &b.0, false));
-            Ok(Value::List(Rc::new(RefCell::new(keyed.into_iter().map(|(_, x)| x).collect()))))
+            Ok(Value::list(keyed.into_iter().map(|(_, x)| x).collect()))
         }
         // `unique()` → remove duplicados preservando a ordem.
         "unique" => {
@@ -1465,7 +1692,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                     seen.push(x.clone());
                 }
             }
-            Ok(Value::List(Rc::new(RefCell::new(seen))))
+            Ok(Value::list(seen))
         }
         // `flatten()` → achata um nível; `flat_map(f)` → map + flatten.
         "flatten" => {
@@ -1476,19 +1703,55 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                     other => out.push(other.clone()),
                 }
             }
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
         }
         "flat_map" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`flat_map` needs a function"))?;
             let mut out = Vec::new();
-            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let snap: Vec<Value> = xs.borrow().to_vec(); // snapshot (ver `find`)
             for x in snap {
                 match call(f.clone(), vec![x])? {
                     Value::List(inner) => out.extend(inner.borrow().iter().cloned()),
                     other => out.push(other),
                 }
             }
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
+        }
+        // `try_map(f)` → `f` devolve um `Result`: `Ok` com todos os valores, ou o primeiro `Err`.
+        "try_map" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().to_vec(); // snapshot (ver `find`)
+            let mut out = Vec::with_capacity(snap.len());
+            for x in snap {
+                match try_map_step(call(f.clone(), vec![x])?).map_err(native_err)? {
+                    Ok(v) => out.push(v),
+                    Err(e) => return Ok(e),
+                }
+            }
+            Ok(Value::Result(true, Rc::new(Value::list(out))))
+        }
+        // `group_by(f)` → `[(chave, [elementos])]`, pela ordem em que cada chave aparece. São pares e
+        // não um mapa porque as chaves de um mapa têm de ser strings.
+        "group_by" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().to_vec(); // snapshot (ver `find`)
+            let mut groups = Groups::default();
+            for x in snap {
+                let key = call(f.clone(), vec![x.clone()])?;
+                groups.add(key, x);
+            }
+            let pairs = groups.groups.into_iter().map(|(k, xs)| Value::Tuple(Rc::new(vec![k, Value::list(xs)])));
+            Ok(Value::list(pairs.collect()))
+        }
+        // `partition(f)` → `(os que passam, os que não passam)`.
+        "partition" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().to_vec(); // snapshot (ver `find`)
+            let (mut yes, mut no) = (Vec::new(), Vec::new());
+            for x in snap {
+                if passes(&f, x.clone(), name)? { yes.push(x) } else { no.push(x) }
+            }
+            Ok(Value::Tuple(Rc::new(vec![Value::list(yes), Value::list(no)])))
         }
         // `zip(other)` → lista de tuplos `(a, b)` (até ao mais curto).
         "zip" => {
@@ -1502,7 +1765,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 .zip(other.iter())
                 .map(|(a, b)| Value::Tuple(Rc::new(vec![a.clone(), b.clone()])))
                 .collect();
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
         }
         // `enumerate()` → lista de tuplos `(índice, elemento)`.
         "enumerate" => {
@@ -1512,7 +1775,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 .enumerate()
                 .map(|(i, x)| Value::Tuple(Rc::new(vec![Value::Int(i as i64), x.clone()])))
                 .collect();
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
         }
         // `slice(a, b)` / `take(n)` / `drop(n)` → sublistas (índices saturados).
         "slice" => {
@@ -1527,7 +1790,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             if a > e {
                 return Err(rt(Code::E0546, format!("`slice` start ({a}) is after end ({e})")));
             }
-            Ok(Value::List(Rc::new(RefCell::new(b[a..e].to_vec()))))
+            Ok(Value::list(b[a..e].to_vec()))
         }
         "take" => {
             let n = match args.first() {
@@ -1535,7 +1798,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 _ => return Err(rt(Code::E0546, "`take` expects a non-negative integer")),
             };
             let b = xs.borrow();
-            Ok(Value::List(Rc::new(RefCell::new(b[..n.min(b.len())].to_vec()))))
+            Ok(Value::list(b[..n.min(b.len())].to_vec()))
         }
         "drop" => {
             let n = match args.first() {
@@ -1543,7 +1806,16 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 _ => return Err(rt(Code::E0546, "`drop` expects a non-negative integer")),
             };
             let b = xs.borrow();
-            Ok(Value::List(Rc::new(RefCell::new(b[n.min(b.len())..].to_vec()))))
+            Ok(Value::list(b[n.min(b.len())..].to_vec()))
+        }
+        // Cópias alteradas (AEP-0057). O índice é o de `xs[i]`.
+        "with" | "without" => {
+            let xs = Value::List(xs.clone());
+            if !updates(&xs, name, args) {
+                let want = if name == "with" { "(index, value), with an integer index" } else { "an integer index" };
+                return Err(rt(Code::E0546, format!("`{name}` expects {want}")));
+            }
+            update(xs, name, args)
         }
         // mutações: `insert(i, v)`, `remove_at(i)`, `extend(other)`, `clear()`.
         "insert" => {
@@ -1612,15 +1884,15 @@ fn map_method(
         }
     };
     match name {
-        "keys" => Ok(Value::List(Rc::new(RefCell::new(
+        "keys" => Ok(Value::list(
             m.borrow()
                 .iter()
                 .map(|(k, _)| Value::Str(Rc::new(k.clone())))
                 .collect(),
-        )))),
-        "values" => Ok(Value::List(Rc::new(RefCell::new(
+        )),
+        "values" => Ok(Value::list(
             m.borrow().iter().map(|(_, v)| v.clone()).collect(),
-        )))),
+        )),
         // `contains` — pertença de uma chave (também via `k in mapa`). Uma só grafia,
         // consistente com `set.contains`.
         "contains" => {
@@ -1656,13 +1928,25 @@ fn map_method(
             }
             Ok(Value::Nil)
         }
+        // Cópias alteradas (AEP-0057).
+        "with" | "without" | "with_all" => {
+            let m = Value::Map(m.clone());
+            if !updates(&m, name, args) {
+                if name == "with_all" {
+                    return Err(rt(Code::E0546, "`with_all` expects a map"));
+                }
+                key_arg(0)?;
+                return Err(rt(Code::E0546, "`with` expects (key, value)"));
+            }
+            update(m, name, args)
+        }
         // `entries()` → lista de tuplos `(chave, valor)`.
-        "entries" => Ok(Value::List(Rc::new(RefCell::new(
+        "entries" => Ok(Value::list(
             m.borrow()
                 .iter()
                 .map(|(k, v)| Value::Tuple(Rc::new(vec![Value::Str(Rc::new(k.clone())), v.clone()])))
                 .collect(),
-        )))),
+        )),
         "is_empty" => Ok(Value::Bool(m.borrow().is_empty())),
         _ => Err(rt(Code::E0542, format!("map has no method `{name}`"))),
     }
@@ -1687,9 +1971,9 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
     let s_val = |x: String| Ok(Value::Str(Rc::new(x)));
     match name {
         "to_bytes" => Ok(crate::bytes::value(s.as_bytes().to_vec())),
-        "bytes" => Ok(Value::List(Rc::new(RefCell::new(
+        "bytes" => Ok(Value::list(
             s.bytes().map(|b| Value::Int(b as i64)).collect(),
-        )))),
+        )),
         "upper" => s_val(s.to_uppercase()),
         "lower" => s_val(s.to_lowercase()),
         "trim" => s_val(s.trim().to_string()),
@@ -1712,12 +1996,12 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
                     .map(|p| Value::Str(Rc::new(p.to_string())))
                     .collect()
             };
-            Ok(Value::List(Rc::new(RefCell::new(parts))))
+            Ok(Value::list(parts))
         }
         // `chars()` → lista de strings de 1 carácter.
-        "chars" => Ok(Value::List(Rc::new(RefCell::new(
+        "chars" => Ok(Value::list(
             s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect(),
-        )))),
+        )),
         // `to_int()`/`to_float()` → Result (parse seguro; compõe com `?`). Espaços nas pontas
         // são ignorados.
         "to_int" => Ok(match s.trim().parse::<i64>() {
@@ -1773,9 +2057,9 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
         "is_empty" => Ok(Value::Bool(s.is_empty())),
         "reverse" => s_val(s.chars().rev().collect()),
         // `lines()` → lista de linhas (sem o `\n`).
-        "lines" => Ok(Value::List(Rc::new(RefCell::new(
+        "lines" => Ok(Value::list(
             s.lines().map(|l| Value::Str(Rc::new(l.to_string()))).collect(),
-        )))),
+        )),
         // `count(sub)` → número de ocorrências (não sobrepostas) de `sub`.
         "count" => {
             let sub = str_arg(args, 0, "count")?;
@@ -1995,7 +2279,7 @@ pub(crate) enum Unpack {
 pub(crate) fn unpack(item: Value, n: usize, who: Unpack) -> EvalResult<Vec<Value>> {
     let parts: Vec<Value> = match item {
         Value::Tuple(xs) => (*xs).clone(),
-        Value::List(xs) => xs.borrow().clone(),
+        Value::List(xs) => xs.borrow().to_vec(),
         other => {
             let t = type_name(&other);
             return Err(match who {
@@ -2015,6 +2299,96 @@ pub(crate) fn unpack(item: Value, n: usize, who: Unpack) -> EvalResult<Vec<Value
 }
 
 /// Normaliza um índice (suporta negativos: `-1` = último). `None` se ficar fora dos limites.
+/// `xs + ys`. Se `xs` for a única referência à lista, ela cresce em vez de se copiar.
+pub(crate) fn concat(xs: Value, ys: &Value) -> Value {
+    let (Value::List(a), Value::List(b)) = (&xs, ys) else { return xs };
+    if Rc::strong_count(a) > 1 {
+        let (a, b) = (a.borrow(), b.borrow());
+        let mut out = Vec::with_capacity(a.len() + b.len());
+        crate::profile::copied::<Value>(a.len());
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&b);
+        return Value::list(out);
+    }
+    a.borrow_mut().extend_from_slice(&b.borrow());
+    xs
+}
+
+/// `c`, ou uma cópia se alguém mais a vir. `len`: quantos `E` tem.
+fn own<T: Clone, E>(c: Rc<RefCell<T>>, len: usize) -> Rc<RefCell<T>> {
+    if Rc::strong_count(&c) == 1 {
+        return c;
+    }
+    crate::profile::copied::<E>(len);
+    let copy = c.borrow().clone();
+    Rc::new(RefCell::new(copy))
+}
+
+/// Se `recv.name(args)` é uma das cópias alteradas da linguagem (AEP-0057). Com os argumentos errados não
+/// é: o erro é o do caminho normal.
+pub(crate) fn updates(recv: &Value, name: &str, args: &[Value]) -> bool {
+    if args.iter().any(|a| matches!(a, Value::KwArgs(_))) {
+        return false;
+    }
+    matches!(
+        (recv, name, args),
+        (Value::List(_), "with", [Value::Int(_), _])
+            | (Value::List(_), "without", [Value::Int(_)])
+            | (Value::Map(_), "with", [Value::Str(_), _])
+            | (Value::Map(_), "without", [Value::Str(_)])
+            | (Value::Map(_), "with_all", [Value::Map(_)])
+            | (Value::Set(_), "with" | "without", [_])
+    )
+}
+
+/// Faz o que [`updates`] reconheceu. Só copia o contentor se alguém mais o vir.
+pub(crate) fn update(recv: Value, name: &str, args: &[Value]) -> EvalResult<Value> {
+    match (recv, args) {
+        (Value::List(xs), [Value::Int(n), rest @ ..]) => {
+            let len = xs.borrow().len();
+            let i = norm_index(*n, len)
+                .ok_or_else(|| rt(Code::E0502, format!("index {n} out of range: the list has {len} elements")))?;
+            let xs = own::<_, Value>(xs, len);
+            match rest {
+                [v] => xs.borrow_mut()[i] = v.clone(),
+                _ => drop(xs.borrow_mut().remove(i)),
+            }
+            Ok(Value::List(xs))
+        }
+        (Value::Map(m), args) => {
+            // `m.with_all(m)`: conta duas vezes, e por isso copia.
+            let len = m.borrow().len();
+            let m = own::<_, (String, Value)>(m, len);
+            match args {
+                [Value::Str(k), v] => drop(m.borrow_mut().insert(k.to_string(), v.clone())),
+                [Value::Str(k)] => drop(m.borrow_mut().remove_key(k)),
+                [Value::Map(o)] => {
+                    let mut m = m.borrow_mut();
+                    for (k, v) in o.borrow().iter() {
+                        m.insert(k.clone(), v.clone());
+                    }
+                }
+                _ => {}
+            }
+            Ok(Value::Map(m))
+        }
+        (Value::Set(s), [v]) => {
+            let len = s.borrow().len();
+            let s = own::<_, Value>(s, len);
+            if name == "with" {
+                s.borrow_mut().insert(v.clone());
+            } else {
+                let at = s.borrow().position(v);
+                if let Some(i) = at {
+                    s.borrow_mut().remove(i);
+                }
+            }
+            Ok(Value::Set(s))
+        }
+        (v, _) => Ok(v),
+    }
+}
+
 fn norm_index(idx: i64, len: usize) -> Option<usize> {
     let i = if idx < 0 { idx + len as i64 } else { idx };
     if i < 0 || i as usize >= len {
@@ -2024,55 +2398,157 @@ fn norm_index(idx: i64, len: usize) -> Option<usize> {
     }
 }
 
-/// Casa um padrão com um valor. `Some(binding)` = casa, com `binding = Some(nome)` para um
-/// padrão de ligação e `None` para os restantes; `None` (externo) = não casa.
-/// Casa um padrão com um valor. Devolve `None` se não casa, ou `Some(bindings)` com
-/// os pares `(nome, valor)` a ligar no corpo do braço (vários, para construtores).
-pub(crate) fn pattern_match(pat: &Pattern, v: &Value) -> Option<Vec<(Name, Value)>> {
-    match pat {
-        Pattern::Wildcard => Some(Vec::new()),
-        Pattern::Binding(name) => Some(vec![(*name, v.clone())]),
-        Pattern::Int(n) => match v {
-            Value::Int(m) if m == n => Some(Vec::new()),
-            Value::Num(..) if num::as_int(v) == Some((*n).into()) => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Bool(b) => match v {
-            Value::Bool(m) if m == b => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Str(s) => match v {
-            Value::Str(m) if m.as_str() == s => Some(Vec::new()),
-            _ => None,
-        },
-        Pattern::Ctor(name, args) => match_ctor(name, args, v),
+/// Casa um padrão com um valor. Devolve `None` se não casa, ou os valores a ligar, pela ordem de
+/// [`Pattern::names`]. `loose`: fora de um `match`, em que `(a, b)` também desfaz uma lista de dois, como
+/// sempre fez o `let`.
+pub(crate) fn pattern_match(pat: &Pattern, v: &Value, loose: bool) -> Option<Vec<Value>> {
+    let mut out = Vec::new();
+    matches(pat, v, loose, &mut out).then_some(out)
+}
+
+/// O [`pattern_match`] de um valor que não volta a ser lido, salvo se o padrão não casar: nesse caso fica
+/// como estava. O `..r` do fim de uma lista que ninguém mais vê fica com ela, em vez de a copiar
+/// (AEP-0057), também quando a lista está num tuplo que ninguém mais vê.
+pub(crate) fn pattern_take(pat: &Pattern, v: &mut Value, loose: bool) -> Option<Vec<Value>> {
+    if let Some(n) = own_rest(pat, v) {
+        let mut out = own_head(pat, v, loose)?;
+        out.push(cut(v, n));
+        return Some(out);
+    }
+    let (Pattern::Tuple(ps), Value::Tuple(vs)) = (pat, &mut *v) else { return pattern_match(pat, v, loose) };
+    if ps.len() != vs.len() || !ps.iter().zip(vs.iter()).any(|(p, v)| own_rest(p, v).is_some()) {
+        return pattern_match(pat, v, loose);
+    }
+    let Some(vs) = Rc::get_mut(vs) else { return pattern_match(pat, v, loose) };
+    // Primeiro confirma-se que tudo casa; só depois se mexe nas listas.
+    let mut out = Vec::new();
+    let mut cuts = Vec::new();
+    for (i, (p, v)) in ps.iter().zip(vs.iter()).enumerate() {
+        match own_rest(p, v) {
+            Some(n) => {
+                out.extend(own_head(p, v, loose)?);
+                cuts.push((out.len(), i, n));
+                out.push(Value::Nil);
+            }
+            None if matches(p, v, loose, &mut out) => {}
+            None => return None,
+        }
+    }
+    for (at, i, n) in cuts {
+        out[at] = cut(&mut vs[i], n);
+    }
+    Some(out)
+}
+
+/// Se `p` é `[.., ..r]` e `v` uma lista que só ele segura: quantos elementos vêm antes de `r`.
+fn own_rest(p: &Pattern, v: &Value) -> Option<usize> {
+    match (p, v) {
+        (Pattern::List { before, rest: Some(Some(_)), after }, Value::List(xs))
+            if after.is_empty() && Rc::strong_count(xs) == 1 && crate::vm::reuse() =>
+        {
+            Some(before.len())
+        }
+        _ => None,
     }
 }
 
-/// Casa um padrão de construtor: `Ok(p)`/`Err(p)` (o `Result` embutido) ou uma
-/// variante de `enum` (`Variant(p, ...)` / `Variant`).
-fn match_ctor(name: &str, args: &[Pattern], v: &Value) -> Option<Vec<(Name, Value)>> {
-    // Result embutido.
-    match (name, v) {
-        ("Ok", Value::Result(true, inner)) if args.len() == 1 => {
-            return pattern_match(&args[0], inner);
-        }
-        ("Err", Value::Result(false, inner)) if args.len() == 1 => {
-            return pattern_match(&args[0], inner);
-        }
-        _ => {}
+/// O que os elementos antes de `..r` ligam.
+fn own_head(p: &Pattern, v: &Value, loose: bool) -> Option<Vec<Value>> {
+    let (Pattern::List { before, .. }, Value::List(xs)) = (p, v) else { return None };
+    let xs = xs.borrow();
+    let mut out = Vec::with_capacity(before.len() + 1);
+    let fits = xs.len() >= before.len() && before.iter().zip(xs.iter()).all(|(p, v)| matches(p, v, loose, &mut out));
+    fits.then_some(out)
+}
+
+/// Tira a lista de `v`, sem os primeiros `n`.
+fn cut(v: &mut Value, n: usize) -> Value {
+    if let Value::List(xs) = &*v {
+        xs.borrow_mut().skip_front(n);
     }
-    // Variante de enum.
-    if let Value::Enum { variant, payload, .. } = v {
-        if variant.as_str() == name && payload.len() == args.len() {
-            let mut binds = Vec::new();
-            for (p, val) in args.iter().zip(payload.iter()) {
-                binds.extend(pattern_match(p, val)?);
+    std::mem::replace(v, Value::Nil)
+}
+
+fn matches(pat: &Pattern, v: &Value, loose: bool, out: &mut Vec<Value>) -> bool {
+    let all = |ps: &[Pattern], vs: &[Value], out: &mut Vec<Value>| {
+        ps.len() == vs.len() && ps.iter().zip(vs).all(|(p, v)| matches(p, v, loose, out))
+    };
+    match (pat, v) {
+        (Pattern::Wildcard, _) | (Pattern::Nil, Value::Nil) => true,
+        (Pattern::Binding(_), v) => {
+            out.push(v.clone());
+            true
+        }
+        (Pattern::Int(n), Value::Int(m)) => n == m,
+        (Pattern::Int(n), Value::Num(..)) => num::as_int(v) == Some((*n).into()),
+        (Pattern::Bool(b), Value::Bool(m)) => b == m,
+        (Pattern::Str(s), Value::Str(m)) => s == m.as_str(),
+        (Pattern::Ctor(name, ps), Value::Result(ok, inner)) => {
+            name == (if *ok { "Ok" } else { "Err" }) && all(ps, std::slice::from_ref(&**inner), out)
+        }
+        (Pattern::Ctor(name, ps), Value::Enum { variant, payload, .. }) => {
+            variant.as_str() == name && all(ps, payload, out)
+        }
+        (Pattern::Tuple(ps), Value::Tuple(vs)) => all(ps, vs, out),
+        (Pattern::Tuple(ps), Value::List(vs)) if loose => all(ps, &vs.borrow(), out),
+        (Pattern::List { before, rest, after }, Value::List(vs)) => {
+            let vs = vs.borrow();
+            let (b, a) = (before.len(), after.len());
+            if vs.len() < b + a || (rest.is_none() && vs.len() != b + a) {
+                return false;
             }
-            return Some(binds);
+            let end = vs.len() - a;
+            if !all(before, &vs[..b], out) {
+                return false;
+            }
+            if let Some(Some(_)) = rest {
+                crate::profile::copied::<Value>(end - b);
+                out.push(Value::list(vs[b..end].to_vec()));
+            }
+            all(after, &vs[end..], out)
+        }
+        (Pattern::Struct { name, fields, .. }, Value::Struct { type_name, fields: vs }) => {
+            let vs = vs.borrow();
+            type_name.as_str() == name
+                && fields.iter().all(|(f, p)| vs.get(f).is_some_and(|v| matches(p, v, loose, out)))
+        }
+        (Pattern::Or(ps), v) => {
+            let start = out.len();
+            for p in ps {
+                if matches(p, v, loose, out) {
+                    return in_order(p, &ps[0], &mut out[start..]);
+                }
+                out.truncate(start);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Põe os valores que `p` ligou na ordem em que `first` liga os mesmos nomes.
+fn in_order(p: &Pattern, first: &Pattern, vs: &mut [Value]) -> bool {
+    let (mut have, want) = (p.names(), first.names());
+    if have.len() != want.len() {
+        return false; // a análise recusa-o (E0625)
+    }
+    for (i, n) in want.iter().enumerate() {
+        match have[i..].iter().position(|h| h == n) {
+            Some(j) => {
+                have.swap(i, i + j);
+                vs.swap(i, i + j);
+            }
+            None => return false,
         }
     }
-    None
+    true
+}
+
+/// O erro de um valor que não tem a forma do padrão de um `let`, parâmetro, `for` ou compreensão.
+#[cold]
+#[inline(never)]
+pub(crate) fn no_fit(pat: &Pattern, v: &Value) -> Control {
+    rt(Code::E0551, format!("cannot destructure {} into `{pat}`: the value does not have that shape", type_name(v)))
 }
 
 /// `needle in container`.
@@ -2148,7 +2624,7 @@ pub(crate) const SPAWN_TARGET: &str = "spawn expects a call to a top-level funct
 /// Os elementos que uma comprehension tira de `it`, copiados antes da primeira volta.
 pub(crate) fn comp_values(it: &Value) -> EvalResult<Vec<Value>> {
     match it {
-        Value::List(xs) => Ok(xs.borrow().clone()),
+        Value::List(xs) => Ok(xs.borrow().to_vec()),
         Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect()),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect()),
         Value::Set(s) => Ok(s.borrow().to_vec()),
@@ -2204,6 +2680,9 @@ pub(crate) fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         (Num(..), Int(_) | Float(_) | Num(..)) | (Int(_) | Float(_), Num(..)) => num::binop(op, &l, &r),
         (Bool(a), Bool(b)) => bool_binop(op, *a, *b),
         (Str(a), Str(b)) => str_binop(op, a, b),
+        (List(a), List(b)) if matches!(op, BinOp::Add) => {
+            Ok(concat(List(a.clone()), &List(b.clone())))
+        }
         (Bytes(a), Bytes(b)) if matches!(op, BinOp::Add | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) => {
             Ok(match op {
                 BinOp::Add => crate::bytes::value([&a[..], &b[..]].concat()),

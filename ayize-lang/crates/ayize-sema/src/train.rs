@@ -104,9 +104,9 @@ impl Checker<'_> {
                 let known = self.annotated(ty.as_ref()).or_else(|| self.kind(value));
                 self.bind(name, known.filter(|_| !mutable));
             }
-            Stmt::LetTuple { names, value } => {
+            Stmt::LetPat { pattern, value, .. } => {
                 self.expr(value);
-                names.iter().for_each(|n| self.bind(n, None));
+                pattern.names().iter().for_each(|n| self.bind(n, None));
             }
             Stmt::Assign { value, .. } => self.expr(value),
             Stmt::CompoundAssign { target, value, .. } => self.all([target, value]),
@@ -157,8 +157,12 @@ impl Checker<'_> {
     fn match_arms(&mut self, scrutinee: &Expr, arms: &[MatchArm]) {
         self.expr(scrutinee);
         for arm in arms {
-            let mut names = Scope::new();
-            pattern_names(&arm.pattern, &mut names);
+            let names = pattern_names(&arm.pattern);
+            if let Some(g) = &arm.guard {
+                self.scopes.push(pattern_names(&arm.pattern));
+                self.expr(g);
+                self.scopes.pop();
+            }
             self.block_with(&arm.body, names);
         }
     }
@@ -177,10 +181,15 @@ impl Checker<'_> {
             Expr::Binary { left, right, .. } => self.all([&**left, &**right]),
             Expr::Range { start, end, .. } => self.all([&**start, &**end]),
             Expr::Index { base, index } => self.all([&**base, &**index]),
+            Expr::Slice { base, start, end, .. } => {
+                self.all(std::iter::once(&**base).chain([start, end].into_iter().flatten().map(|e| &**e)))
+            }
             Expr::Infer { model, input } | Expr::Embed { model, input } => self.all([&**model, &**input]),
             Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => self.all(xs),
             Expr::Map(pairs) => pairs.iter().for_each(|(k, v)| self.all([k, v])),
-            Expr::StructLit { fields, .. } => self.all(fields.iter().map(|(_, v)| v)),
+            Expr::StructLit { base, fields, .. } => {
+                self.all(base.iter().map(|b| &**b).chain(fields.iter().map(|(_, v)| v)))
+            }
             Expr::Interp(parts) => {
                 for p in parts {
                     if let InterpPart::Expr(e) = p {
@@ -203,12 +212,13 @@ impl Checker<'_> {
                     self.error("E0541", table::unknown_result_field(name), &at);
                 }
             }
-            Expr::Lambda { params, body } => {
-                self.block_with(body, unknown(params.iter().map(|p| p.to_string())));
+            Expr::Lambda { params, body, def, .. } => {
+                let names = params.iter().copied().chain(def.iter().map(|d| d.name));
+                self.block_with(body, unknown(names.map(|p| p.to_string())));
             }
-            Expr::ListComp { expr, var, iter, cond } => {
+            Expr::ListComp { expr, pattern, iter, cond, .. } => {
                 self.expr(iter);
-                self.scopes.push(unknown([var.to_string()]));
+                self.scopes.push(pattern_names(pattern));
                 self.expr(expr);
                 cond.iter().for_each(|c| self.expr(c));
                 self.scopes.pop();
@@ -336,14 +346,8 @@ fn unknown(names: impl IntoIterator<Item = String>) -> Scope {
     names.into_iter().map(|n| (n, None)).collect()
 }
 
-fn pattern_names(p: &Pattern, out: &mut Scope) {
-    match p {
-        Pattern::Binding(n) => {
-            out.insert(n.to_string(), None);
-        }
-        Pattern::Ctor(_, ps) => ps.iter().for_each(|p| pattern_names(p, out)),
-        Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) | Pattern::Wildcard => {}
-    }
+fn pattern_names(p: &Pattern) -> Scope {
+    unknown(p.names().iter().map(|n| n.to_string()))
 }
 
 /// O valor de um literal inteiro, com sinal.

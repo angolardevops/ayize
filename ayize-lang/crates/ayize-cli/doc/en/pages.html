@@ -179,7 +179,7 @@
 <p>Do <a href="#a-erros">lesson 9</a>, on errors, and <a href="#a-tarefas">lesson 10</a>, on tasks. They are where Ayize differs most from Python and JavaScript. Then the <a href="#vars">guide</a> covers each topic in depth.</p>
 </section>
 
-<section class="page" id="m-lista" data-src="9bc2ea925febda1e">
+<section class="page" id="m-lista" data-src="92648db0cbf5042b">
 <p class="eyebrow">Library · built-in types</p>
 <h1>List methods</h1>
 <p class="lead">A list is a contiguous block of values: reaching a position is immediate, making room in the middle means moving the rest.</p>
@@ -223,6 +223,9 @@
   <tr id="m-lista-filter"><td><code>filter(f)</code></td><td>list</td><td>O(n)</td><td>keeps those that give <code>true</code>; <code>f</code> must return a boolean</td></tr>
   <tr id="m-lista-reduce"><td><code>reduce(f, init)</code></td><td>value</td><td>O(n)</td><td>accumulates from left to right: <code>acc = f(acc, x)</code>; <code>init</code> is required</td></tr>
   <tr id="m-lista-flat_map"><td><code>flat_map(f)</code></td><td>list</td><td>O(n)</td><td><code>map</code> followed by <code>flatten</code></td></tr>
+  <tr id="m-lista-try_map"><td><code>try_map(f)</code></td><td><code>Result</code></td><td>O(n)</td><td><code>f</code> returns a <code>Result</code>: gives <code>Ok</code> with the whole list, or the first <code>Err</code>, and stops there</td></tr>
+  <tr id="m-lista-group_by"><td><code>group_by(f)</code></td><td>list of pairs</td><td>O(n)</td><td>pairs <code>(key, elements)</code>, in the order in which each key <code>f(x)</code> appears</td></tr>
+  <tr id="m-lista-partition"><td><code>partition(f)</code></td><td>pair of lists</td><td>O(n)</td><td>those that give <code>true</code> and those that give <code>false</code></td></tr>
   <tr id="m-lista-flatten"><td><code>flatten()</code></td><td>list</td><td>O(n)</td><td>undoes <strong>one</strong> level of lists</td></tr>
   <tr id="m-lista-zip"><td><code>zip(ys)</code></td><td>list of pairs</td><td>O(n)</td><td>joins by position and stops at the shorter one</td></tr>
   <tr id="m-lista-enumerate"><td><code>enumerate()</code></td><td>list of pairs</td><td>O(n)</td><td>pairs <code>(position, element)</code></td></tr>
@@ -231,6 +234,8 @@
   <tr id="m-lista-take"><td><code>take(n)</code></td><td>list</td><td>O(n)</td><td>the first <code>n</code>, or all if there are fewer</td></tr>
   <tr id="m-lista-drop"><td><code>drop(n)</code></td><td>list</td><td>O(n)</td><td>without the first <code>n</code></td></tr>
   <tr id="m-lista-slice"><td><code>slice(a, b)</code></td><td>list</td><td>O(b − a)</td><td>from <code>a</code> up to but not including <code>b</code>; anything past the end is cut; <code>a &gt; b</code> is an error</td></tr>
+  <tr id="m-lista-with"><td><code>with(i, v)</code></td><td>list</td><td>O(n)</td><td>the list with position <code>i</code> replaced; <code>-1</code> is the last one. <a href="#dados-custo">It does not always copy</a></td></tr>
+  <tr id="m-lista-without"><td><code>without(i)</code></td><td>list</td><td>O(n)</td><td>the list without position <code>i</code></td></tr>
   <tr id="m-lista-join"><td><code>join(sep)</code></td><td><code>string</code></td><td>O(n)</td><td>joins a list of strings; any other type is <code>E0546</code></td></tr>
 </table>
 <pre data-n="5"></pre>
@@ -311,7 +316,7 @@
 <ul><li>To join many pieces in a loop, keep them in a list and use <a href="#m-lista-join"><code>join</code></a> at the end: <code>+</code> copies the whole text on every pass.</li><li>For patterns ("a number followed by a hyphen"), use <a href="#regex"><code>regex</code></a>.</li><li>For data that is not text, use <a href="#bytes"><code>bytes</code></a>.</li></ul>
 </section>
 
-<section class="page" id="m-mapa" data-src="9d2023f36ae8716a">
+<section class="page" id="m-mapa" data-src="c2639938151dc9ea">
 <p class="eyebrow">Library · built-in types</p>
 <h1>Map methods</h1>
 <p class="lead">A map is a <em>hash table</em>: it finds the value by its key without walking through the others.</p>
@@ -329,6 +334,9 @@
   <tr id="m-mapa-entries"><td><code>entries()</code></td><td>list of pairs</td><td>O(n)</td><td>pairs <code>(key, value)</code></td></tr>
   <tr id="m-mapa-remove"><td><code>remove(key)</code></td><td>value or <code>nil</code></td><td>O(n)</td><td><strong>changes</strong> the map: takes out the key and returns its value</td></tr>
   <tr id="m-mapa-merge"><td><code>merge(other)</code></td><td><code>nil</code></td><td>O(m)</td><td><strong>changes</strong> the map: copies the <em>m</em> entries of <code>other</code>, which win over the existing ones</td></tr>
+  <tr id="m-mapa-with"><td><code>with(key, v)</code></td><td>map</td><td>O(n)</td><td>new: with <code>key</code> set to <code>v</code>. <a href="#dados-custo">It does not always copy</a></td></tr>
+  <tr id="m-mapa-without"><td><code>without(key)</code></td><td>map</td><td>O(n)</td><td>new: without the key <code>key</code></td></tr>
+  <tr id="m-mapa-with_all"><td><code>with_all(other)</code></td><td>map</td><td>O(n + m)</td><td>new: with the entries of <code>other</code>, which win</td></tr>
 </table>
 <h2 id="m-mapa-exemplo">Example</h2>
 <pre data-n="1"></pre>
@@ -341,7 +349,7 @@
 <ul><li>If the fields are always the same, a <a href="#structs">struct</a> catches a misspelt name; a map only tells you the key is missing.</li><li>If you only care whether a value exists, use a <a href="#m-conjunto">set</a>.</li><li>If the keys are 0, 1, 2…, use a <a href="#m-lista">list</a>.</li></ul>
 </section>
 
-<section class="page" id="m-conjunto" data-src="725578b1c844bd86">
+<section class="page" id="m-conjunto" data-src="d48f69f55b57788c">
 <p class="eyebrow">Library · built-in types</p>
 <h1>Set methods</h1>
 <p class="lead">A set keeps each value only once. It comes from set theory: membership, union, intersection and difference.</p>
@@ -359,6 +367,8 @@
   <tr id="m-conjunto-union"><td><code>union(t)</code></td><td>set</td><td>O(n + m)</td><td>new: those in either one</td></tr>
   <tr id="m-conjunto-inter"><td><code>inter(t)</code></td><td>set</td><td>O(n + m)</td><td>new: only those in both</td></tr>
   <tr id="m-conjunto-diff"><td><code>diff(t)</code></td><td>set</td><td>O(n + m)</td><td>new: those of <code>s</code> that are not in <code>t</code></td></tr>
+  <tr id="m-conjunto-with"><td><code>with(v)</code></td><td>set</td><td>O(n)</td><td>new: with <code>v</code>. <a href="#dados-custo">It does not always copy</a></td></tr>
+  <tr id="m-conjunto-without"><td><code>without(v)</code></td><td>set</td><td>O(n)</td><td>new: without <code>v</code></td></tr>
   <tr id="m-conjunto-to_list"><td><code>to_list()</code></td><td>list</td><td>O(n)</td><td>the elements, in insertion order</td></tr>
 </table>
 <h2 id="m-conjunto-exemplo">Example</h2>
@@ -543,7 +553,7 @@
 <p class="more"><strong>Find out more:</strong> <a href="#flow">Control flow</a></p>
 </section>
 
-<section class="page" id="a-funcoes" data-src="fe7d012dd2665174">
+<section class="page" id="a-funcoes" data-src="8aec866e028287c8">
 <p class="eyebrow">Learn · lesson 4</p>
 <h1>Functions</h1>
 <p class="lead">Give a name to a piece of program and use it wherever you need it.</p>
@@ -576,7 +586,7 @@
 <div class="box erro"><p class="box-t"><span>Common mistake</span>Forgetting the <code>return</code></p>
 <pre data-n="13"></pre>
 <pre data-n="14"></pre>
-<p>The sum was done and thrown away. A body between braces only returns what comes after <code>return</code>.</p>
+<p>The sum was done and thrown away. Write <code>return n * 2</code>, or say that the function returns a number: with <code>fn double(n) -&gt; int</code>, the last expression is the result.</p>
 </div>
 <div class="box prev"><p class="box-t"><span>Think first</span>What will appear?</p>
 <pre data-n="15"></pre>
@@ -1002,12 +1012,12 @@
 <p class="more"><strong>The concept behind it:</strong> <a href="#f-aprender">How a model learns</a></p>
 <p class="more"><strong>Find out more:</strong> <a href="#ai-native">train, infer and embed</a> · <a href="#gpt">gpt</a> · <a href="#metrics">metrics</a></p>
 </section>
-<section class="page" id="vars" data-src="623378938386173d">
+<section class="page" id="vars" data-src="2e05142a1b29cf99">
 <p class="eyebrow">Language</p>
 <h1>Variables</h1>
 <p class="lead"><code>let</code> declares, <code>let mut</code> allows reassignment. A name that is not declared, or never used, is an error.</p>
 <p class="see"><a href="#f-valores">The concept behind it</a> <a href="#a-valores">Learn step by step: lesson 1</a> <a href="#gramatica-instrucoes">Exact rule</a></p>
-<p><code>let</code> declares (immutable by default); <code>let mut</code> allows reassignment. Reassigning an undeclared name is an <strong>error</strong> (E0426), never a silent slip. A local variable that is never used is an error too (E0431): use the prefix <code>_</code> to mark it as intentional.</p>
+<p><code>let</code> declares a name that cannot be reassigned; <code>let mut</code> allows reassignment. The protection is on the binding, not on the value: a list, a map or a struct bound with <code>let</code> can still change inside. Reassigning an undeclared name is an <strong>error</strong> (E0426), never a silent slip. A local variable that is never used is an error too (E0431): use the prefix <code>_</code> to mark it as intentional.</p>
 <pre data-n="1"></pre>
 <p class="note"><strong>v0.4, a change in behaviour:</strong> compound assignment (<code>a[i] += 1</code>, <code>p.x += 1</code>) evaluates the <em>place</em> only once. Before, it was parser sugar (<code>a[i] = a[i] + 1</code>) that evaluated the index or receiver TWICE: in <code>xs[f()] += 1</code> the function <code>f()</code> ran twice. Now it runs exactly once. (<code>+=</code> and <code>in</code> became AST nodes of their own, also so that the formatter prints them as they were written.)</p>
 <p><strong>Reassigning without <code>mut</code> is an error (<code>E0434</code>):</strong> up to v0.4 it was only the warning <code>W0017</code>, and the program still ran; now <code>ayize run</code> refuses to run. The error points at the <em>declaration</em> (where the <code>mut</code> is missing), appears once per binding, and the LSP offers the fix "Declare <code>x</code> as <code>let mut x</code>". A closure that reassigns an outer variable also needs <code>let mut</code> in its declaration. You do <strong>not</strong> need <code>mut</code> to mutate <em>through</em> the binding (<code>xs.push(..)</code>, <code>xs[0] = ..</code>, <code>p.x = ..</code>: containers are shared by reference), nor to <code>let</code> again (shadowing is a new binding), nor for <code>for</code> variables or parameters. The opposite warning, <code>W0009</code>, catches an unnecessary <code>mut</code> (declared but never reassigned).</p>
@@ -1018,7 +1028,7 @@
 <pre data-n="3"></pre>
 </section>
 
-<section class="page" id="types" data-src="e20a5195c280eada">
+<section class="page" id="types" data-src="e2522c59202e774c">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1041,31 +1051,53 @@
 </table>
 <pre data-n="1"></pre>
 <p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a>.</p>
+<h2 id="types-fatias">Slices</h2>
+<p>A <strong>slice</strong> is a piece of a list, a string or <code>bytes</code>, with a range inside the
+<code>[]</code>. <code>xs[a..b]</code> goes from <code>a</code> up to before <code>b</code>; <code>xs[a..=b]</code>
+includes <code>b</code>. Without the start, it begins at the beginning; without the end, it goes to the end.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<ul>
+  <li>A list gives a <strong>new list</strong>, with the same elements (a shallow copy): a <code>push</code> on the
+    slice does not change the original, but an element that is a list is the same in both.</li>
+  <li>A string is cut in characters, like <code>s[i]</code>, not in bytes.</li>
+  <li><code>bytes</code> give a view <strong>without a copy</strong> of the same buffer (see <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>The bounds are <code>int</code>. A bound outside <code>0..=len</code>, negative included, or a start after the
+    end, is the error <code>E0502</code>: the slice is <strong>not cut down silently</strong>, unlike Python. To cut
+    to size, use <code>xs.slice(a, b)</code>.</li>
+  <li>The open forms (<code>a..</code>, <code>..b</code>, <code>..</code>) exist only inside <code>[]</code>: in a
+    <code>for</code>, a range has both bounds. <code>..=</code> always has an end.</li>
+  <li>A slice is a value, not a place: <code>xs[0..2] = ys</code> is a syntax error.</li>
+</ul>
+<div class="note"><p><strong>Limits today.</strong> A slice of a tuple, a map or a tensor is the error
+<code>E0503</code> (tensors belong to AEP-0047). Natively (<code>build --native</code>), slices of <code>bytes</code>
+are instructions of their own and those of strings and lists go through the library bridge, with the same rules; a
+<code>for</code> or an index over the slice of a list of numbers still sends the program to the interpreter.</p></div>
 <h2 id="types-tamanho-fixo">Fixed-size numbers</h2>
 <p>For most programs, <code>int</code> and <code>float</code> are enough. The others are for when size matters: a binary format, a colour, a counter that has to fit in 32 bits.</p>
 <p>A number written in the code takes the type of the place where it is. That can come from an annotation, a field, a parameter or the other side of the calculation:</p>
-<pre data-n="2"></pre>
-<pre data-n="3"></pre>
-<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
-<p>Two different types do not mix in a calculation. Convert one of them:</p>
 <pre data-n="4"></pre>
 <pre data-n="5"></pre>
+<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
+<p>Two different types do not mix in a calculation. Convert one of them:</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
 <table>
 <tr><th>Conversion</th><th>If the value does not fit</th></tr>
 <tr><td><code>u8(x)</code></td><td>error <code>E0521</code></td></tr>
 <tr><td><code>u8.try_from(x)</code></td><td>returns <code>Err</code>; if it fits, <code>Ok(value)</code></td></tr>
 <tr><td><code>u8.wrapping(x)</code></td><td>keeps the lowest 8 bits</td></tr>
 </table>
-<pre data-n="6"></pre>
+<pre data-n="8"></pre>
 <p>The same three forms exist on every integer type, <code>int</code> included. <code>float</code> and <code>f32</code> lack only <code>wrapping</code>. A decimal with a fractional part is not converted to an integer: round it first.</p>
 <p>A calculation that goes past the limit is the error <code>E0521</code>, at any size. If you want it to wrap around, as in a <em>hash</em>, use <code>wrapping_add</code>, <code>wrapping_sub</code> or <code>wrapping_mul</code>:</p>
-<pre data-n="7"></pre>
-<pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
 <p>The names from Rust and Go work too: <code>i64</code> and <code>isize</code> are <code>int</code>, <code>f64</code> is <code>float</code>, <code>byte</code> is <code>u8</code>, <code>uint</code> and <code>usize</code> are <code>u64</code>.</p>
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
-<section class="page" id="strings" data-src="0d3380fd0654fae6">
+<section class="page" id="strings" data-src="1806fe3f9eb97a8c">
 <p class="eyebrow">Language</p>
 <h1>Strings and interpolation</h1>
 <p class="lead">Strings support interpolation with <code>${expr}</code> (any expression) and a rich set of methods.</p>
@@ -1124,18 +1156,28 @@
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="fn" data-src="3de1d35c70c24fb4">
+<section class="page" id="fn" data-src="69fbf623e56a8c67">
 <p class="eyebrow">Language</p>
 <h1>Functions and closures</h1>
 <p class="lead">Functions are declared with <code>fn</code>. Type annotations are optional (gradual typing); if you declare the return type, every path has to return (E0317).</p>
 <p class="see"><a href="#f-funcoes">The concept behind it</a> <a href="#a-funcoes">Learn step by step: lesson 4</a> <a href="#gramatica-programa-e-declaracoes">Exact rule</a></p>
 <pre data-n="1"></pre>
 <p>Anonymous functions (<em>closures</em>) are first-class values: they capture their environment and can be passed, returned and stored. The short form is <code>fn(x) =&gt; expr</code>; the block form is <code>fn(x) { ... }</code>.</p>
-<p>A block body <strong>does not return its last expression</strong>: the value leaves through <code>return</code>. An expression whose value is lost (<code>fn(x) { x * 2 }</code>, which would return <code>nil</code>) is a compile error, <code>E0433</code>, as in Go. The exception is the branches of an <code>if</code>/<code>match</code> used as an expression, whose value is the last expression of each branch.</p>
+<h2 id="fn-valor">The value of a body</h2>
+<p>The value of a block is its last expression, <strong>when someone expects it</strong>. It is expected in the branches of an <code>if</code> or <code>match</code> used as an expression, in a function with <code>-&gt;</code> and in a lambda. A function without <code>-&gt;</code> does not return its last expression: if the value is lost, it is error <code>E0433</code>. <code>return</code> works at any point.</p>
 <pre data-n="2"></pre>
+<p>Before, a lambda that ended in a call returned <code>nil</code>. In a program written back then, <code>ayize fix --return-nil</code> adds <code>return nil</code> to the bodies where this makes a difference.</p>
+<h2 id="fn-local">Local functions</h2>
+<p>A named <code>fn</code> can be declared inside another. It captures what is around it, like a lambda, and it can call itself:</p>
 <pre data-n="3"></pre>
-<p>List methods (<code>map</code>, <code>filter</code>, <code>reduce</code>…) are <em>eager</em>: each one returns a new list. When the source is large or infinite, or you want to stop early, there are the <strong>lazy</strong> iterators of the <a href="#iter"><code>iter</code></a> module. To build functions out of others, there are <a href="#iter"><code>func.compose</code> and <code>func.partial</code></a>. <code>any(f)</code> and <code>all(f)</code> say whether some element, or all of them, pass <code>f</code>, and stop at the first one that decides the answer. Without a function, they work on lists of booleans: <code>[true, false].any()</code>.</p>
 <pre data-n="4"></pre>
+<p>It exists from its declaration to the end of the block. A <code>let f = fn(n) =&gt; … f(n - 1)</code> does not see itself (<code>E0425</code>): use <code>fn f(n)</code>. Two functions that call each other go at the top level of the file. <code>spawn f(…)</code> only accepts top-level functions.</p>
+<h2 id="fn-closures">Capturing and chaining</h2>
+<pre data-n="5"></pre>
+<p>List methods (<code>map</code>, <code>filter</code>, <code>reduce</code>…) are <em>eager</em>: each one returns a new list. When the source is large or infinite, or you want to stop early, there are the <strong>lazy</strong> iterators of the <a href="#iter"><code>iter</code></a> module. To build functions out of others, there are <a href="#iter"><code>func.compose</code> and <code>func.partial</code></a>. <code>any(f)</code> and <code>all(f)</code> say whether some element, or all of them, pass <code>f</code>, and stop at the first one that decides the answer. Without a function, they work on lists of booleans: <code>[true, false].any()</code>.</p>
+<p><code>group_by(f)</code> gathers the elements with the same key and returns pairs, in the order in which each key appears. <code>partition(f)</code> separates the ones that pass from the ones that do not. For an <code>f</code> that can fail there is <a href="#errors-combinadores"><code>try_map</code></a>.</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
 </section>
 
 <section class="page" id="structs" data-src="1ff407af04eb57ce">
@@ -1157,18 +1199,90 @@
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="enums" data-src="1d7ef53e47162c1b">
+<section class="page" id="dados" data-src="66cab918d07d16dd">
+<p class="eyebrow">Language</p>
+<h1>Data that does not change</h1>
+<p class="lead">Making a new value out of another one, without touching the original.</p>
+<p class="see"><a href="#gramatica-expressoes">Exact rule</a> <a href="#iter">iter, func and opt</a></p>
+<p>Methods such as <code>push</code> change the list itself, and everyone else who has it sees the change. These forms give a new value:</p>
+<pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<table>
+  <tr><th>Form</th><th>What it gives</th></tr>
+  <tr><td><code>P { ..p, x: 1 }</code></td><td>a <code>P</code> with the fields of <code>p</code>, except the ones you write. The base comes first and has to be a <code>P</code> (<code>E0556</code>)</td></tr>
+  <tr><td><code>xs + ys</code></td><td>the two lists, one after the other. <code>acc += ys</code> is <code>acc = acc + ys</code>: it does not change the old list</td></tr>
+  <tr><td><code>xs.with(i, v)</code> · <code>xs.without(i)</code></td><td>the list with position <code>i</code> replaced, or without it. <code>-1</code> is the last one</td></tr>
+  <tr><td><code>m.with(k, v)</code> · <code>m.without(k)</code></td><td>the map with the key <code>k</code>, or without it</td></tr>
+  <tr><td><code>m.with_all(other)</code></td><td>the map with the keys of <code>other</code>, which win</td></tr>
+  <tr><td><code>s.with(v)</code> · <code>s.without(v)</code></td><td>the set with <code>v</code>, or without it</td></tr>
+  <tr><td><code>xs[a..b]</code> · <code>xs[a..]</code> · <code>xs[..b]</code></td><td>a <a href="#types-fatias">slice</a>: a part of the list, of the string (in characters) or of the <code>bytes</code>. Out of bounds is <code>E0502</code></td></tr>
+  <tr><td><code>{k: v for x in xs if c}</code></td><td>a map out of a sequence. With repeated keys, the last value stays</td></tr>
+</table>
+<p>The copy is one level deep: a list inside <code>p</code> is the same one in <code>P { ..p }</code>. If you <code>push</code> to it, both see it.</p>
+<h2 id="dados-custo">What it costs</h2>
+<p>Copying a list every time an element is added would be slow. So Ayize only copies when it has to: if nobody else has the value, and the variable is not read again, the operation changes it in place. The result is always the same. This way, these two functions take a time proportional to the size of the list:</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<p>Keeping a second reference brings the copy back. <a href="#perfil"><code>ayize run --profile</code></a> says on which lines most was copied.</p>
+<ul>
+<li>A variable used inside a lambda is never changed in place, and a <code>match</code> arm with a guard always copies the <code>..r</code>.</li>
+<li>A list passed to a function in its last read leaves the variable right away. If it holds a file or a connection that nobody else keeps, those may close before the end of the block.</li>
+<li>With the debugger on, it always copies, so that the variables stay visible.</li>
+<li>In native code, lists are added with <code>+</code>, and <code>with</code> and <code>without</code> work on lists of <code>int</code> and <code>float</code>. Slices compile too, within <a href="#types-fatias">these limits</a>. With the other forms, <code>--jit</code> runs the program in the interpreter and <code>build --native</code> refuses it.</li>
+</ul>
+</section>
+<section class="page" id="enums" data-src="e475bcbc10807d62">
 <p class="eyebrow">Language</p>
 <h1>Enums and pattern matching</h1>
 <p class="lead">An <code>enum</code> is a type whose value is <strong>one of several variants</strong>, each with (or without) fields. Variants are built by name and taken apart with <code>match</code>.</p>
 <p class="see"><a href="#f-modelar">The concept behind it</a> <a href="#a-enums">Learn step by step: lesson 8</a> <a href="#gramatica-instrucoes">Exact rule</a></p>
 <pre data-n="1"></pre>
 <p>By convention, variants are <strong>PascalCase</strong>; a snake_case name in a pattern is a binding. If no arm matches (and there is no <code>_</code>), it is error E0547, never a silently wrong result.</p>
-<h2 id="match-exaustivo">Exhaustiveness checked before running</h2>
-<p>When the subject of the <code>match</code> has a known <code>enum</code> type (an annotated parameter <code>s: Shape</code>, a variable with a <a href="#tipos-locais">propagated type</a>, a constructor), <code>ayize check</code> checks the arms. An arm with a variant the enum does not have (<code>Circel(r)</code>), or with the wrong number of fields (<code>Rect(w)</code>), never matches: it is error <a href="#E0515"><code>E0515</code></a>, with the list of variants. Missing a variant, without <code>_</code> or a binding, is the warning <a href="#W0025"><code>W0025</code></a>, with the missing ones: the program runs as long as they do not reach the <code>match</code>, so it is not an error in this edition. An arm such as <code>Circle(0.0)</code> covers the variant only in part. With a <code>dyn</code> subject (a parameter without an annotation, like <code>area(s)</code> above), everything is left to run time, as before.</p>
+<h2 id="padroes">Patterns</h2>
+<p>A pattern describes the shape of a value and names its parts. It can have others inside.</p>
+<table>
+  <tr><th>Pattern</th><th>Matches</th></tr>
+  <tr><td><code>3</code> <code>"yes"</code> <code>true</code> <code>nil</code></td><td>that value</td></tr>
+  <tr><td><code>_</code>, <code>name</code></td><td>any value; the name holds it</td></tr>
+  <tr><td><code>Rect(w, h)</code>, <code>Ok(v)</code></td><td>that variant, with its fields matching</td></tr>
+  <tr><td><code>(p, q)</code></td><td>a tuple with that number of elements</td></tr>
+  <tr><td><code>[p, q]</code></td><td>a list with exactly that length</td></tr>
+  <tr><td><code>[p, ..r]</code>, <code>[..r, q]</code>, <code>[p, .., q]</code></td><td>a list with at least those elements; <code>r</code> is a new list with the rest</td></tr>
+  <tr><td><code>P { x, y: 0, .. }</code></td><td>a <code>P</code> with <code>y</code> at zero; <code>x</code> names the field</td></tr>
+  <tr><td><code>p | q</code></td><td>one of them, from left to right</td></tr>
+  <tr><td><code>p if condition</code></td><td>what matches <code>p</code>, if the condition is true</td></tr>
+</table>
 <pre data-n="2"></pre>
-<p>Without the <code>Empty</code> arm, <code>check</code> warns (and the program still runs):</p>
 <pre data-n="3"></pre>
+<ul>
+  <li>In a struct, fields that the pattern does not mention can only be left out with <code>..</code> (otherwise it is <code>E0541</code>). That way, a new field points out the places that ignored it.</li>
+  <li>The alternatives of <code>|</code> bind the same names, with the same type, and a name appears only once in each pattern: <a href="#E0625"><code>E0625</code></a>.</li>
+  <li>The comma between arms is optional, except before a pattern that starts with <code>(</code> or <code>[</code>: without it, <code>1 =&gt; f</code> followed by <code>(a, b) =&gt; …</code> would read as <code>f(a, b)</code>. Ayize says where it is missing.</li>
+  <li>Patterns have no ranges and no constants: use a guard, <code>n if n &gt; 3</code>.</li>
+</ul>
+<h3 id="padroes-fora-do-match">Outside <code>match</code></h3>
+<p>A pattern that always matches also works in a <code>let</code>, a parameter, a <code>for</code> and a comprehension. Walking a map with a tuple pattern gives <code>(key, value)</code> pairs.</p>
+<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p>A pattern that can fail in those places is <a href="#E0624"><code>E0624</code></a>. A list can always fail, because its length is not part of its type. If the value does not have the shape of the pattern, it is <code>E0551</code> or <code>E0552</code> at run time. There, <code>(a, b)</code> also unpacks a list of two elements; in a <code>match</code>, only a tuple.</p>
+<p>In native code only literals, names, simple variants and <code>let (a, b) = …</code> are compiled. With the other patterns, <code>--jit</code> runs the program in the interpreter and <code>build --native</code> refuses it.</p>
+<h2 id="match-exaustivo">Exhaustiveness checked before running</h2>
+<p>When the type of the subject of the <code>match</code> is known (an annotated parameter <code>s: Shape</code>, a variable with a <a href="#tipos-locais">propagated type</a>, a constructor), <code>ayize check</code> checks the arms. An arm that never matches that type, such as a variant the enum does not have (<code>Circel(r)</code>), is error <a href="#E0515"><code>E0515</code></a>. A case left uncovered is the warning <a href="#W0025"><code>W0025</code></a>, with examples of what is missing: the program runs as long as they do not reach the <code>match</code>, so it is not an error in this edition. An arm such as <code>Circle(0.0)</code> covers the variant only in part, and an arm with a guard does not count. With a <code>dyn</code> subject (a parameter without an annotation, like <code>area(s)</code> above), everything is left to run time.</p>
+<table>
+  <tr><th>Type</th><th>Covered when there is</th></tr>
+  <tr><td><code>bool</code></td><td><code>true</code> and <code>false</code></td></tr>
+  <tr><td>enum, <code>Result</code></td><td>all the variants, with their fields covered</td></tr>
+  <tr><td><code>?T</code></td><td><code>nil</code> and the cases of <code>T</code></td></tr>
+  <tr><td>tuple, struct</td><td>all the combinations of the parts</td></tr>
+  <tr><td>list</td><td>all the lengths: <code>[]</code> and <code>[_, ..]</code>, for example</td></tr>
+  <tr><td><code>int</code>, <code>float</code>, <code>string</code></td><td><code>_</code> or a name</td></tr>
+</table>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
+<p>It is the same with an enum:</p>
+<pre data-n="8"></pre>
+<p>Without the <code>Empty</code> arm, <code>check</code> warns (and the program still runs):</p>
+<pre data-n="9"></pre>
 </section>
 
 <section class="page" id="generics" data-src="ba2120929d309f43">
@@ -1182,7 +1296,7 @@
 <p><strong>Limits today.</strong> Type arguments in an annotation (<code>Box&lt;int&gt;</code>, <code>Result&lt;int, string&gt;</code>) are accepted and <code>ayize fmt</code> keeps them, but they are checked like the name alone: <code>Box&lt;int&gt;</code> accepts a <code>Box</code> with any value. The <code>T</code> in the variants of a generic <code>enum</code> is not checked either. There is no explicit instantiation (<code>id&lt;int&gt;(3)</code> reads as comparisons). A bound has to be a <code>contract</code> of the same module (otherwise <code>E0561</code>); a parameter cannot shadow a built-in type, and <code>impl Box&lt;T&gt;</code> has to repeat the names of the <code>struct</code> in the same order (<code>E0613</code>). A program with generic declarations does not compile to native: <code>--jit</code> falls back to the interpreter and <code>build --native</code> refuses it.</p>
 </section>
 
-<section class="page" id="typing" data-src="a8b35cefa683ef1d">
+<section class="page" id="typing" data-src="5384bbea415a6515">
 <p class="eyebrow">Language</p>
 <h1>Gradual typing</h1>
 <p class="lead">Annotate where you want guarantees. What you do not annotate stays dynamic.</p>
@@ -1209,26 +1323,31 @@
 </table>
 <p>The type flows through indices, fields, methods, comprehensions and <code>for</code>: after <code>let xs = [1, 2]</code>, <code>xs[0]</code> is <code>int</code>, and <code>xs.push("a")</code> is <code>E0510</code> in <code>ayize check</code>. Reading a field that the <code>struct</code> does not have is <code>E0541</code>. A list with elements of different types has <code>dyn</code> elements, and so do the values of a map without an annotation. A type name that does not exist is <code>E0617</code>.</p>
 <pre data-n="5"></pre>
-<h2 id="tipos-biblioteca">The types of the library</h2>
-<p>Each function and each method of the <a href="#stdlib">library</a> has a signature, and a call is checked against it before running: the type and number of the arguments, the names, and what is done with the result. So <code>"a,b".split(",")</code> is <code>list&lt;string&gt;</code>, and so is <code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code>.</p>
+<h3 id="tipos-de-funcao">The type of a function</h3>
+<p>An anonymous function checks its annotations on every call, like one with a name. Where <code>fn(int) -&gt; int</code> is asked for, parameters without an annotation get the type asked for: in <code>apply(fn(n) =&gt; n + "a", xs)</code>, <code>n</code> is <code>int</code> and the sum is <code>E0510</code> in <code>check</code>. The name of a function is also a value with a type.</p>
 <pre data-n="6"></pre>
 <pre data-n="7"></pre>
-<p>A library function accepts its arguments by name, like one written in Ayize. A name that it does not have is <code>E0581</code>.</p>
+<p>A function fits where another is asked for if it has the same number of parameters, accepts what will be passed to it and returns what is expected. If the type asked for does not say what it returns (<code>fn(int)</code>), it can return anything. A <code>let</code> without an annotation does not generalise: for a function that works on several types, write <code>fn id&lt;T&gt;(x: T) -&gt; T</code>.</p>
+<h2 id="tipos-biblioteca">The types of the library</h2>
+<p>Each function and each method of the <a href="#stdlib">library</a> has a signature, and a call is checked against it before running: the type and number of the arguments, the names, and what is done with the result. So <code>"a,b".split(",")</code> is <code>list&lt;string&gt;</code>, and so is <code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code>. The signature also tells the lambda what it receives: in <code>[1, 2].map(fn(x) =&gt; x + "a")</code>, <code>x</code> is <code>int</code> and the sum is <code>E0510</code>.</p>
 <pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<p>A library function accepts its arguments by name, like one written in Ayize. A name that it does not have is <code>E0581</code>.</p>
+<pre data-n="10"></pre>
 <p>Results that are only known at run time stay <code>dyn</code>: what comes from <code>json.parse</code>, what can be <code>nil</code> (<code>?T</code>), and what has one type or another (<code>A | B</code>). To see the signatures, hover over the name in the editor, open the parenthesis of the call, or run <code>ayize doc</code>.</p>
 <h2 id="tipos-limites">Limits</h2>
-<p>The body of a closure is not checked, and the types of its parameters are ignored; a type declared in an imported module cannot be named (use <code>dyn</code>). The language is moving to static typing (AEP-0043).</p>
+<p>The body of an <code>if</code> or <code>match</code> used as an expression is not checked; a type declared in an imported module cannot be named (use <code>dyn</code>). The language is moving to static typing (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Checked annotations</h2>
 <p>An annotation is a <strong>checked promise</strong>, not documentation. When the type is known during static analysis, the error comes before running (<code>E0510</code>, also in <code>ayize check</code>); when it is only known at run time, the call fails at the exact point: <code>E0554</code> (argument), <code>E0555</code> (returned value), <code>E0556</code> (a <code>struct</code> field, in the literal <em>and</em> in every assignment <code>p.x = …</code>) and <code>E0566</code> (<code>let x: T = …</code>, when the value comes from code without annotations). Code without annotations stays dynamic and pays nothing.</p>
 <p><strong>The check goes down to the elements.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> and <code>set&lt;T&gt;</code> check every element, nested ones too (<code>[[int]]</code>, <code>?[float]</code>), and the message points at the first wrong element. This costs O(n) per check (~0.5 ns per element); in a hot call that does not need it, annotate <code>list</code> or <code>[any]</code>, which is O(1). The stdlib types (<code>Tensor</code>, <code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) are checked by the type of the object; a <code>struct</code> with the same name declared in the module takes precedence. <code>tensor&lt;T&gt;[…]</code> accepts a <code>Tensor</code> or a <code>Var</code>, and the shape and dtype are still checked only by static analysis. A tuple is checked position by position, and a <code>map&lt;string, V&gt;</code> in all its values. Limits: <code>Result&lt;…&gt;</code> only checks the outer shape, a function only that it is a function, and <code>chan&lt;T&gt;</code> only that it is a channel.</p>
-<pre data-n="9"></pre>
-<pre data-n="10"></pre>
-<p>Without the <code>dyn</code>, <code>add_up([1, "two"])</code> does not even run: it is <code>E0510</code> in <code>check</code>.</p>
 <pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<p>Without the <code>dyn</code>, <code>add_up([1, "two"])</code> does not even run: it is <code>E0510</code> in <code>check</code>.</p>
+<pre data-n="13"></pre>
 <p class="note">Rules: <code>int</code> widens to <code>float</code>; <code>?T</code> accepts <code>nil</code>; a <code>contract</code> accepts any value that implements it. A type name that does not exist is <code>E0617</code>.</p>
 </section>
 
-<section class="page" id="errors" data-src="c5fc133faf6797ad">
+<section class="page" id="errors" data-src="272f44b24bdbd3b6">
 <p class="eyebrow">Language</p>
 <h1>Errors as values</h1>
 <p class="lead">There are no exceptions. A <code>Result</code> is <code>Ok(v)</code> or <code>Err(e)</code>. The suffix operator <code>?</code> unwraps an <code>Ok</code> or <strong>propagates</strong> the <code>Err</code> to the caller.</p>
@@ -1246,6 +1365,18 @@
 <li><code>nil</code> in a variable of a known non-optional type (<code>let mut a = 1</code> and then <code>a = nil</code>): warning <a href="#W0027"><code>W0027</code></a>. Only a <code>?T</code> (or a <code>dyn</code>) holds <code>nil</code>.</li>
 </ul>
 <pre data-n="2"></pre>
+<h2 id="errors-combinadores">Composing failures without <code>match</code></h2>
+<p>A <code>Result</code> has methods that work only on the side that matters and let the other one through:</p>
+<table>
+  <tr><th>Method</th><th>On an <code>Ok(v)</code></th><th>On an <code>Err(e)</code></th></tr>
+  <tr><td><code>r.map(f)</code></td><td><code>Ok(f(v))</code></td><td>unchanged</td></tr>
+  <tr><td><code>r.and_then(f)</code></td><td><code>f(v)</code>, which has to be a <code>Result</code></td><td>unchanged</td></tr>
+  <tr><td><code>r.map_err(f)</code></td><td>unchanged</td><td><code>Err(f(e))</code></td></tr>
+  <tr><td><code>r.unwrap_or(d)</code></td><td><code>v</code></td><td><code>d</code></td></tr>
+</table>
+<p>On a list, or on an <a href="#iter">iterator</a>, <code>xs.try_map(f)</code> applies a function that can fail: it gives <code>Ok</code> with all the values, or the first <code>Err</code>, and stops there.</p>
+<pre data-n="3"></pre>
+<p>An optional (<code>?T</code>) is the value itself or <code>nil</code>, with no wrapper, so it has no methods of its own: use the <a href="#opt"><code>opt</code></a> module.</p>
 </section>
 
 <section class="page" id="conc" data-src="53a3bd9d5e1af952">
@@ -2240,7 +2371,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
-<section class="page" id="v03" data-src="6efb870aaf93743f">
+<section class="page" id="v03" data-src="ccdb759bfeffd008">
 <p class="eyebrow">AI in the language</p>
 <h1>Declarations and annotations</h1>
 <p class="lead"><code>struct</code> and <code>impl</code>, <code>model</code>, the <code>@annotations</code>, and the forms that will leave the language.</p>
@@ -2248,21 +2379,32 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="struct-impl">struct + impl — plain data and a separate implementation</h2>
 <p><code>struct</code> defines data without inline methods. The methods come through <code>impl</code>.</p>
 <pre data-n="1"></pre>
+<h2 id="metodos-valores">Methods as values</h2>
+<p>Without parentheses, <code>p.method</code> is a function with <code>p</code> already bound, and <code>Type.method</code> is the function that receives <code>p</code> as its first argument. They work wherever a function is asked for:</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<ul>
+<li>The <code>p</code> is shared: if a field changes, the function sees the new value.</li>
+<li>A field with the same name wins over the method. A property (<code>@property</code>) is read; it does not become a function.</li>
+<li>Calling <code>Point.plus(…)</code> directly is something else: it is a call on the type, and <code>self</code> is <code>Point</code> itself. Only a method that is stored or passed to another function receives the <code>p</code>.</li>
+<li>The methods of the language's own types are not values (<code>E0540</code>): instead of <code>s.upper</code>, write <code>fn(s) =&gt; s.upper()</code>.</li>
+<li>Neither <code>ayize build --native</code> nor <code>--jit</code> compiles them: the first refuses the program, the second runs it in the interpreter.</li>
+</ul>
 <h2 id="model-decl">model — declarative AI configuration</h2>
 <p><code>model</code> creates a configuration struct that you reach by name (the fields are read with <code>Name.field</code>). <strong>Today that is all it does</strong>: it does not generate <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code>. To train and infer, use the AI-native API of the standard library (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). <code>model</code> is <em>not</em> deprecated.</p>
-<pre data-n="2"></pre>
+<pre data-n="4"></pre>
 <h2 id="graph-decl">graph — <span class="dep">deprecated</span> (v0.4 → removed in v0.5)</h2>
 <div class="note warn">
 <strong>Deprecated (<a href="#W0022"><code>W0022</code></a>):</strong> <code>graph</code> evaluates to an inert struct and <em>discards the arguments of the nodes</em>: it builds nothing real. Compose pipelines with the <code>|&gt;</code> operator, which does execute:
-<pre data-n="3"></pre>
+<pre data-n="5"></pre>
 </div>
 <h2 id="dataset-decl">dataset + checkpoint — <span class="dep">deprecated</span> (v0.4 → removed in v0.5)</h2>
 <div class="note warn">
 <strong>Deprecated (<a href="#W0022"><code>W0022</code></a>):</strong> the <code>dataset</code> and <code>checkpoint</code> constructs duplicate real functions of the standard library. Use those directly:
-<pre data-n="4"></pre>
+<pre data-n="6"></pre>
 </div>
 <h2 id="annotations">@annotations — metadata</h2>
-<pre data-n="5"></pre>
+<pre data-n="7"></pre>
 <p>Annotations are <strong>metadata</strong>: they are kept in the AST and available to tools, but they generate no code. Any automatic generation in the future (train/predict, data-parallel) will be proposed and tracked in an AEP of its own before it is promised here.</p>
 <p>Only <code>struct</code>, <code>model</code> and <code>dataset</code> accept annotations, and only <code>@model</code>, <code>@distributed</code> and <code>@checkpoint</code>. Any other one, or an annotation on a <code>fn</code>, is the error <a href="#E0618"><code>E0618</code></a>. The methods of an <code>impl</code> have their own: <code>@property</code> and <code>@setter</code>.</p>
 </section>
@@ -2277,7 +2419,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="c3051b411953ef79">
+<section class="page" id="cli" data-src="b1b1b9a34f74bc87">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2293,7 +2435,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize fmt [--check]</code></td><td>formats, without loss (keeps comments, order and <code>+=</code>/<code>in</code>), <a href="#cli-project">the whole project</a>, a folder or a file; <code>--check</code> does not write</td></tr>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
 <tr><td><code>ayize lint</code></td><td>the same as <code>check</code>, with one diagnostic per line: <code>file:line: [code] …</code></td></tr>
-<tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff</td></tr>
+<tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff. <code>--return-nil</code>: see <a href="#fn-valor">the value of a body</a></td></tr>
 <tr><td><code>ayize bench</code></td><td>runs the <code>bench_*</code> functions of a file</td></tr>
 <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">debugger</a>, started by the editor</td></tr>
 <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, remove, raise versions, copy into the project, see the graph</td></tr>
@@ -2385,13 +2527,14 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 </section>
 
-<section class="page" id="profile" data-src="f1d5ae3f39fea943">
+<section class="page" id="profile" data-src="3e3a4458eabcbeb1">
 <p class="eyebrow">Tools</p>
 <h1>Profile and trace</h1>
 <p class="lead">Where the program spends its time, and why a task is stopped.</p>
 <h2 id="perfil">Where the program spends its time</h2>
 <p><code>ayize run --profile</code> runs the program in the interpreter and, at the end, writes <code>perfil.folded</code>: one line per stack of <code>.az</code> functions, with the number of samples. It is the <em>folded stacks</em> format, which <code>flamegraph.pl</code>, <code>inferno-flamegraph</code> and <a href="https://www.speedscope.app">speedscope</a> can open.</p>
 <pre data-n="1"></pre>
+<p>On stderr there are also up to five lines such as <code>copied: 158400 bytes in join, line 12</code>: where the program copied most lists, maps, sets and structs when <a href="#dados-custo">making new values</a>. If nothing was copied, none appears.</p>
 <p>With <code>--profile-format=pprof</code>, it writes <code>perfil.pb</code>, which <code>go tool pprof</code> can read. It has the same functions and the same time, without line numbers:</p>
 <pre data-n="2"></pre>
 <p>Only the time in which a task <strong>runs</strong> counts: what it spends stopped on a channel, in a <code>sleep</code> or in I/O does not appear. A native call (<code>sort</code>, <code>@</code>) counts towards the function that makes it. <code>spawn</code> tasks of the same function are added up in the same stack, which starts with the name of that function, and the workers of <code>parallel.map</code> start at the function they run. The file is also written when the program ends with an error or with <code>os.exit</code>; a process killed by a signal does not write it. It cannot be combined with <code>--jit</code>: for compiled code use <code>perf</code> or Instruments.</p>
@@ -2430,7 +2573,7 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <p>The full model is in <code>docs/PACKAGES.md</code> and the syntax of the commands in <code>docs/CLI.md</code> (both in Portuguese).</p>
 </section>
-<section class="page" id="stdlib" data-src="a286dbe84a7592e6">
+<section class="page" id="stdlib" data-src="86248373e5d1628b">
 <p class="eyebrow">Library · models and training</p>
 <h1>The standard library</h1>
 <p class="lead">Every module is imported with <code>import name</code> and ships inside the binary.</p>
@@ -2492,7 +2635,7 @@ task B:             reads 10                writes 11</code></pre>
 <div class="cards">
   <a class="card" href="#collections"><b class="m">collections</b>Counts, groupings and other operations over lists and maps.</a>
   <a class="card" href="#deque"><b class="m">deque · heap</b>A queue with two ends and a priority queue.</a>
-  <a class="card" href="#iter"><b class="m">iter · func</b>iter gives lazy iterators.</a>
+  <a class="card" href="#iter"><b class="m">iter · func · opt</b>Lazy iterators, functions that build functions, and values that may be missing.</a>
   <a class="card" href="#text"><b class="m">text</b>Unicode normalization and edit distance (tokenization fidelity).</a>
   <a class="card" href="#regex"><b class="m">regex</b>Regular expressions in linear time over the text, safe with patterns you do not control.</a>
   <a class="card" href="#uuid"><b class="m">uuid</b>Unique identifiers.</a>
@@ -3015,7 +3158,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
-<section class="page" id="bytes" data-src="430c4006e030fe3f">
+<section class="page" id="bytes" data-src="a157f87dd81f2cbb">
 <p class="eyebrow">Library · data</p>
 <h1>bytes</h1>
 <p class="lead"><code>bytes</code> is a type of the language: an <strong>immutable</strong>, compact sequence (one byte takes one byte; in a list of integers it takes ≈ 54). The literal is <code>b"..."</code>, with only ASCII and the escapes <code>\n \t \r \0 \\ \" \' \xNN</code>, and without interpolation. It needs no <code>import</code>; the <code>bytes</code> module is for reading and building.</p>
@@ -3023,7 +3166,7 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Operation</th><th>Result</th></tr>
   <tr><td><code>b[i]</code></td><td>the byte, as an <code>int</code> (negatives count from the end)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>a slice <strong>without a copy</strong>; out of bounds is <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>a <a href="#types-fatias">slice</a> <strong>without a copy</strong>; out of bounds is <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>the same, but bounds that go too far are cut to the size</td></tr>
   <tr><td><code>b.copy()</code></td><td>a copy of its own (a slice keeps alive the buffer it came from)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenate, compare, search, iterate (integers)</td></tr>
@@ -3501,15 +3644,15 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="iter" data-src="72c9c87fbcea287c">
+<section class="page" id="iter" data-src="e04d084c4d1f2d9b">
 <p class="eyebrow">Library · collections and text</p>
-<h1>iter and func</h1>
+<h1>iter, func and opt</h1>
 <p class="lead"><code>iter</code> gives <strong>lazy</strong> iterators: <code>map</code>/<code>filter</code>/… run nothing, they only build the pipeline. Each element goes all the way through when a <em>terminal</em> asks for it, one at a time. That allows infinite sources, stopping early and not creating intermediate lists. The rules:</p>
 
 <ul>
   <li><strong>Single pass</strong>, as in Python and Rust: a consumed <code>Iter</code> is empty, and adapters pull from the iterator they come from (they consume it).</li>
   <li><code>iter.from(xs)</code> copies the elements at the moment of creation: mutating <code>xs</code> afterwards does not change what the iterator produces.</li>
-  <li><code>collect</code>/<code>reduce</code>/<code>count</code> over an iterator known to be infinite (<code>iter.count()</code> or <code>iter.repeat(x)</code> without <code>take</code>) give <code>E0546</code> instead of hanging the program. <code>take_while</code> counts as "may end". <code>first</code>, <code>find</code>, <code>any</code>, <code>all</code> and <code>for</code> with <code>break</code> work on infinite sources.</li>
+  <li><code>collect</code>/<code>reduce</code>/<code>count</code>/<code>try_map</code> over an iterator known to be infinite (<code>iter.count()</code>, <code>iter.iterate(f, x)</code> or <code>iter.repeat(x)</code> without <code>take</code>) give <code>E0546</code> instead of hanging the program. <code>take_while</code> counts as "may end". <code>first</code>, <code>find</code>, <code>any</code>, <code>all</code> and <code>for</code> with <code>break</code> work on infinite sources.</li>
   <li>A function of the pipeline that pulls from the very iterator that is calling it gives <code>E0546</code>. An <code>iter.count</code> that goes past <code>int</code> gives <code>E0521</code>.</li>
   <li>An <code>Iter</code> and the functions of <code>func</code> do not cross <code>spawn go</code>/<code>parallel</code>.</li>
 </ul>
@@ -3517,15 +3660,27 @@ task B:             reads 10                writes 11</code></pre>
   <tr><th>Function / method</th><th>Description</th></tr>
   <tr><td><code>iter.from(xs)</code></td><td>over a list, tuple, set, map (the keys), <code>str</code> (the characters), deque or another <code>Iter</code></td></tr>
   <tr><td><code>iter.count(start = 0, step = 1)</code> · <code>iter.repeat(x, n?)</code></td><td>integers without end · <code>x</code> repeated (without <code>n</code>: without end)</td></tr>
+  <tr><td><code>iter.iterate(f, x)</code></td><td><code>x</code>, <code>f(x)</code>, <code>f(f(x))</code>, … without end; each one is computed only when asked for</td></tr>
   <tr><td><code>iter.range(end)</code> · <code>iter.range(start, end, step = 1)</code></td><td>like <code>range</code>, without creating the list; <code>step</code> can be negative</td></tr>
   <tr><td><code>it.map(f)</code> · <code>it.filter(p)</code> · <code>it.take(n)</code> · <code>it.skip(n)</code> · <code>it.take_while(p)</code></td><td>adapters: they return a new <code>Iter</code>; predicates have to return a <code>bool</code></td></tr>
+  <tr><td><code>it.scan(f, initial)</code> · <code>it.flat_map(f)</code></td><td>the accumulator after each element, with <code>f(acc, x)</code> · the elements of each list or <code>Iter</code> that <code>f</code> returns</td></tr>
   <tr><td><code>it.enumerate()</code> · <code>it.zip(other)</code> · <code>it.chain(other)</code></td><td><code>(i, x)</code> · <code>(x, y)</code> until the shorter one ends · one after the other</td></tr>
   <tr><td><code>it.collect()</code> · <code>it.count()</code> · <code>it.reduce(f, init?)</code></td><td>terminals that consume everything; <code>reduce</code> without <code>init</code> uses the 1st element</td></tr>
+  <tr><td><code>it.try_map(f)</code></td><td><code>f</code> returns a <code>Result</code>: gives <code>Ok</code> with the whole list, or the first <code>Err</code>, and does not read the rest</td></tr>
   <tr><td><code>it.next()</code> · <code>it.first()</code> · <code>it.find(p)</code> · <code>it.any(p)</code> · <code>it.all(p)</code> · <code>for x in it</code></td><td>they stop early; <code>nil</code> when there is no element</td></tr>
   <tr><td><code>func.compose(f, g, …)</code></td><td><code>compose(f, g)(x) == f(g(x))</code>: the order of mathematics, the last one is applied first. From left to right you write it with <code>|&gt;</code></td></tr>
   <tr><td><code>func.partial(f, args…, name: v…)</code></td><td>fixes the first arguments (and named arguments); the named ones of the final call replace the fixed ones</td></tr>
 </table>
 <pre data-n="1"></pre>
+<h2 id="opt">opt: values that may be missing</h2>
+<p>A <code>?T</code> is the value itself or <code>nil</code>. As a method, <code>o.map(f)</code> on an optional list would be the <code>map</code> of the list; that is why these are functions, made for <code>|&gt;</code>.</p>
+<table>
+  <tr><th>Function</th><th>If there is a value</th><th>If it is <code>nil</code></th></tr>
+  <tr><td><code>opt.map(o, f)</code></td><td><code>f(o)</code></td><td><code>nil</code></td></tr>
+  <tr><td><code>opt.unwrap_or(o, d)</code></td><td><code>o</code></td><td><code>d</code></td></tr>
+  <tr><td><code>opt.ok_or(o, e)</code></td><td><code>Ok(o)</code></td><td><code>Err(e)</code></td></tr>
+</table>
+<pre data-n="2"></pre>
 </section>
 
 <section class="page" id="text" data-src="9b708a731855885e">
@@ -3666,7 +3821,7 @@ task B:             reads 10                writes 11</code></pre>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="9f6614ce166f0487">
+<section class="page" id="gramatica" data-src="75a48bf735531254">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>
@@ -3685,7 +3840,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="5"></pre>
 <h2 id="gramatica-instrucoes">Statements</h2>
 <pre data-n="6"></pre>
-<p>In a pattern, a name that starts with an upper-case letter is a variant. In lower case, it accepts any value and gives it that name.</p>
+<p>In a pattern, a name that starts with an upper-case letter is a variant. In lower case, it accepts any value and gives it that name. The comma between arms is required before <code>(</code> and <code>[</code>, unless the previous arm ends in a block.</p>
 <h2 id="gramatica-expressoes">Expressions</h2>
 <pre data-n="7"></pre>
 <p>In the condition of an <code>if</code>, <code>while</code>, <code>for</code> or <code>match</code>, <code>Name {</code> opens the block and not a struct. If you need a struct there, put it in parentheses.</p>
@@ -3704,7 +3859,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparison and membership</td><td>to the left</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>and</td><td>to the left</td></tr>
 <tr><td><code>||</code></td><td>or</td><td>to the left</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>range</td><td>to the left</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>range; inside <code>[]</code>, a <a href="#types-fatias">slice</a></td><td>to the left</td></tr>
 <tr><td><code>|&gt;</code></td><td>pass to a function</td><td>to the left</td></tr>
 </table>
 <div class="note warn"><p><strong>A sign in the middle of a calculation covers the products that follow it.</strong> <code>10 / -2 * 5</code> is read as <code>10 / -(2 * 5)</code>. Put the negative number in parentheses:</p></div>
@@ -3717,7 +3872,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="cace805912db7c83">
+<section class="page" id="gramatica-completa" data-src="b06f6a6a18fd5559">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>
@@ -3742,6 +3897,7 @@ task B:             reads 10                writes 11</code></pre>
 <ul>
 <li>an integer that does not fit in 64 bits (the largest is <code>18446744073709551615</code>, a <code>u64</code>; in a pattern, it is the maximum of <code>int</code>), or more than 256 levels of code inside one another;</li>
 <li><code>${…}</code> in a text used as a <code>match</code> pattern;</li>
+<li>a pattern that may not match in a <code>let</code>, parameter, <code>for</code> or comprehension (<code>E0624</code>), or two <code>..</code> in the same list;</li>
 <li>two type parameters with the same name, or an <code>@property</code> with the wrong parameters;</li>
 <li>a <code>///</code> in a place where there is nothing to document, such as inside a list;</li>
 <li>undefined names, unused variables and types that do not match: those are the checks that follow, with their own <a href="#error-codes">error codes</a>.</li>
@@ -3947,7 +4103,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="6e5fb4e528465b32">
+<section class="page" id="error-codes" data-src="567abf97fe5a1724">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -3962,16 +4118,18 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="E0426"><td><code>E0426</code></td><td>reassigning/using an undeclared name (or an unavailable module)</td></tr>
   <tr id="E0431"><td><code>E0431</code></td><td>local variable never used (use the <code>_</code> prefix)</td></tr>
   <tr id="E0432"><td><code>E0432</code></td><td><code>import</code> never used</td></tr>
-  <tr id="E0433"><td><code>E0433</code></td><td>the value of an expression is computed and never used (for example, <code>fn(x) { x * 2 }</code>, without <code>return</code>)</td></tr>
+  <tr id="E0433"><td><code>E0433</code></td><td>the value of an expression is computed and never used (for example, <code>fn f(x) { x * 2 }</code>, without <code>return</code> or <code>-&gt; int</code>)</td></tr>
   <tr id="E0434"><td><code>E0434</code></td><td>reassigning (<code>x = ..</code>, <code>x += ..</code>) a binding declared without <code>mut</code> (it used to be the warning <code>W0017</code>)</td></tr>
+  <tr id="E0502"><td><code>E0502</code></td><td>a position or slice out of the bounds of a list, string or <code>bytes</code></td></tr>
+  <tr id="E0503"><td><code>E0503</code></td><td>a position or slice bound of the wrong type, or a value that cannot be sliced</td></tr>
   <tr id="E0510"><td><code>E0510</code></td><td>conflict between concrete types (for example, <code>1 + "x"</code>, or <code>a + "x"</code> after <code>let a = 1</code>)</td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch in an <code>@</code> with annotated shapes</td></tr>
-  <tr id="E0515"><td><code>E0515</code></td><td>a <code>match</code> arm that never matches: a variant that the enum of the target does not have, or one with the wrong number of fields (only when the type of the target is known)</td></tr>
+  <tr id="E0515"><td><code>E0515</code></td><td>a <code>match</code> arm that never matches: a variant that the enum of the target does not have, the wrong number of fields, or a pattern of another type (only when the type of the target is known)</td></tr>
   <tr id="E0521"><td><code>E0521</code></td><td>a number that does not fit in its type: overflow in a calculation, <code>let x: u8 = 300</code>, a conversion, or a bit shift larger than the type</td></tr>
   <tr id="E0547"><td><code>E0547</code></td><td>a <code>match</code> without a matching arm (and without <code>_</code>)</td></tr>
   <tr id="E0554"><td><code>E0554</code></td><td>an argument does not match the annotated type of the parameter (runtime)</td></tr>
   <tr id="E0555"><td><code>E0555</code></td><td>the returned value does not match the annotated return type</td></tr>
-  <tr id="E0556"><td><code>E0556</code></td><td>a <code>struct</code> literal or a field assignment does not match the declaration</td></tr>
+  <tr id="E0556"><td><code>E0556</code></td><td>a <code>struct</code> literal or a field assignment does not match the declaration, or <code>P { ..base }</code> with a base that is not a <code>P</code></td></tr>
   <tr id="E0557"><td><code>E0557</code></td><td>a member of a module prefixed with <code>_</code> is private</td></tr>
   <tr id="E0558"><td><code>E0558</code></td><td><code>parallel.map</code>/<code>parallel.go</code> mutates a captured variable (the mutation would be lost in the worker's copy)</td></tr>
   <tr id="E0559"><td><code>E0559</code></td><td>allocation above the limit: <code>repeat</code> above 1 GiB, or a materialized range with more than 2<sup>25</sup> elements (<code>for i in 0..n</code> is still lazy and without a limit)</td></tr>
@@ -3999,11 +4157,13 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="E0619"><td><code>E0619</code></td><td>two <code>fn test_*</code> with the same name in the same file: only the last one ran</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>the process ended in the middle of a <a href="#test-isolado">test</a>: an <code>os.exit</code>, a signal or a native library that crashed</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>a test left <a href="#test-tarefas">tasks</a> blocked forever, or still running 5 seconds later</td></tr>
+  <tr id="E0624"><td><code>E0624</code></td><td>a pattern that may not match in a <code>let</code>, parameter, <code>for</code> or comprehension: use <code>match</code></td></tr>
+  <tr id="E0625"><td><code>E0625</code></td><td>the names of a pattern: repeated, or different (name or type) between the alternatives of <code>|</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>warning: <code>[workspace]</code> in <code>Ayize.toml</code> is ignored, because workspaces do not exist yet</td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>
-  <tr id="W0025"><td><code>W0025</code></td><td>warning: a <code>match</code> over a known enum without all the variants, and without <code>_</code> (it lists the missing ones)</td></tr>
+  <tr id="W0025"><td><code>W0025</code></td><td>warning: a <code>match</code> over a known type that does not cover every case, and has no <code>_</code> (it gives examples of what is missing)</td></tr>
   <tr id="W0026"><td><code>W0026</code></td><td>warning: a field of an enum constructor, or the <code>Ok</code>/<code>Err</code> of a function <code>-&gt; Result&lt;T, E&gt;</code>, with a known type different from the declared one; or a conflict that comes from the <code>T</code> of a <code>?</code> (the runtime does not check the inside)</td></tr>
   <tr id="W0027"><td><code>W0027</code></td><td>warning: <code>nil</code> assigned to a variable of a known non-optional type (use <code>?T</code>)</td></tr>
   <tr id="W0028"><td><code>W0028</code></td><td>warning: <code>s.bytes()</code> (with <code>s</code> provably a string), <code>bytes(s)</code> or <code>io.read_bytes(p)</code> return a list of integers; use <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
@@ -4014,7 +4174,7 @@ task B:             reads 10                writes 11</code></pre>
 <p class="note"><strong>Runtime</strong> errors share the same renderer: the traceback brings <code>line:column</code> and a caret under the exact statement (from the real span of each frame), and the hint is chosen by the <strong>code</strong> of the error, no longer by the old heuristic that underlined the first <code>.</code> of the line. The header names the inner function (<code>File "…", line 2, in inner</code>).</p>
 </section>
 
-<section class="page" id="palavras" data-src="a9591a696f70b120">
+<section class="page" id="palavras" data-src="b529f9dd7ecde56a">
 <p class="eyebrow">Reference</p>
 <h1>Glossary of reserved words</h1>
 <p class="lead">Each word of the language: what it is for, a complete program that you can copy and the words it usually goes with.</p>
@@ -4031,7 +4191,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="4"></pre>
 <p>Goes with <a href="#kw-let"><code>let</code></a>, <a href="#kw-for"><code>for</code></a> and <a href="#kw-while"><code>while</code></a>.</p>
 <h3 id="kw-fn"><code>fn</code></h3>
-<p>With a name, it declares a function. Without a name, it creates an anonymous function, to be stored or passed to another. <code>=&gt;</code> returns the expression directly.</p>
+<p>With a name, it declares a function. Without a name, it creates an anonymous function, to be stored or passed to another. <code>=&gt;</code> returns the expression directly. Inside another function, <code>fn name</code> is a <a href="#fn-local">local function</a>.</p>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
 <p>Goes with <a href="#kw-return"><code>return</code></a>, <a href="#kw-defer"><code>defer</code></a> and <a href="#kw-impl"><code>impl</code></a>.</p>
@@ -4299,7 +4459,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 
-<section class="page" id="erros-explicados" data-src="ad6e7815b4f2f30c">
+<section class="page" id="erros-explicados" data-src="717f7717e51a577a">
 <p class="eyebrow">Reference</p>
 <h1>Errors explained</h1>
 <p class="lead">The errors that beginners meet most often: what they mean, why they happen and how to solve them.</p>
@@ -4321,7 +4481,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="x-E0433">E0433: the value is lost</h2>
 <pre data-n="7"></pre>
 <pre data-n="8"></pre>
-<p>You did a calculation and neither stored it nor showed it. In the body of a function, the <code>return</code> is probably missing.</p>
+<p>You did a calculation and neither stored it nor showed it. In a function, the <code>return</code> or the type it returns (<code>-&gt; int</code>) is probably missing.</p>
 <h2 id="x-E0510">E0510: the types do not go together</h2>
 <pre data-n="9"></pre>
 <pre data-n="10"></pre>

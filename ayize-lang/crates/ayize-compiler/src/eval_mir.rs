@@ -1089,6 +1089,9 @@ fn dyn_binary(op: BinOp, a: MirValue, b: MirValue) -> Result<MirValue, String> {
         (Str(x), Str(y)) if matches!(op, BinOp::Add) => {
             Ok(Str(Rc::new(format!("{x}{y}"))))
         }
+        (List(x), List(y)) if matches!(op, BinOp::Add) => {
+            Ok(List(Rc::new(RefCell::new([&x.borrow()[..], &y.borrow()[..]].concat()))))
+        }
         (Object(_), _) | (_, Object(_)) => {
             use ayize_parser::ast::BinOp as Op;
             let op = match op {
@@ -1321,7 +1324,7 @@ fn mir_to_value(v: &MirValue) -> ayize_interp::Value {
         MirValue::Unit | MirValue::Nil => V::Nil,
         MirValue::Str(s) => V::Str(Rc::new((**s).clone())),
         MirValue::List(xs) => {
-            V::List(Rc::new(RefCell::new(xs.borrow().iter().map(mir_to_value).collect())))
+            V::list(xs.borrow().iter().map(mir_to_value).collect())
         }
         MirValue::Set(s) => {
             V::Set(Rc::new(RefCell::new(s.borrow().iter().map(mir_to_value).collect())))

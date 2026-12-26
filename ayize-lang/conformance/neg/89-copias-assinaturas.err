@@ -1,0 +1,5 @@
+[E0510] error: argument 1 of `list.with` expects int, found string
+[E0581] error: `list.without` expects 1 argument(s), got 2
+[E0510] error: argument 1 of `map.with` expects string, found int
+[E0510] error: type mismatch: expected list<string>, found list<int>
+[E0510] error: type mismatch: expected int, found string

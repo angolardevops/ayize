@@ -50,7 +50,11 @@ pub(crate) enum SendValue {
         name: String,
         params: Params,
         body: Box<Block>,
+        /// As anotações continuam a contar no worker.
+        sig: Option<std::sync::Arc<crate::typing::Sig>>,
         data: Vec<(String, SendValue)>,
+        /// Ver [`crate::vm::Slot::me`].
+        me: Option<ayize_parser::name::Name>,
         defs: Vec<(String, ClosureDef)>,
     },
     EnumCtor { enum_name: String, variant: String, arity: usize },
@@ -80,6 +84,8 @@ type Params = std::sync::Arc<[ayize_parser::name::Name]>;
 pub(crate) struct ClosureDef {
     params: Params,
     body: Box<Block>,
+    sig: Option<std::sync::Arc<crate::typing::Sig>>,
+    me: Option<ayize_parser::name::Name>,
 }
 
 /// Tags de `Object` que são sockets (um [`ayize_stdlib::net::Sock`] partilhado), logo
@@ -137,16 +143,16 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
                 let borrow = xs.borrow();
                 let mut out = Vec::with_capacity(borrow.len());
                 for el in borrow.iter() {
-                    out.push((nc.thunk)(std::slice::from_ref(el)).map_err(err)?);
+                    out.push((nc.thunk)(std::slice::from_ref(el)).map_err(coded_or_err)?);
                 }
-                return Ok(Value::List(Rc::new(std::cell::RefCell::new(out))));
+                return Ok(Value::list(out));
             }
             return Err(coded_or_err(e));
         }
     };
     let n = elems.len();
     if n == 0 {
-        return Ok(Value::List(Rc::new(std::cell::RefCell::new(Vec::new()))));
+        return Ok(Value::list(Vec::new()));
     }
 
     // Reparte por worker (≤ cores), cada um com o seu interpretador.
@@ -197,9 +203,9 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // Reconstrói os valores Ayize (na thread chamadora) pela ordem de entrada.
     let mut out = Vec::with_capacity(n);
     for r in results {
-        out.push(from_send(&r.map_err(err)?));
+        out.push(from_send(&r.map_err(coded_or_err)?));
     }
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(out))))
+    Ok(Value::list(out))
 }
 
 /// Corre `f` sobre uma fatia de elementos, num worker, com um interpretador próprio.
@@ -235,8 +241,13 @@ fn with_ctx(prefix: &str, e: String) -> String {
     }
 }
 
-/// Um erro que já traz código (`E0558: …`) segue intacto; senão leva o E0531.
+/// Um erro que já traz código (`E0558: …`, ou `[E0554] …` se veio da função chamada) segue intacto; senão
+/// leva o E0531.
 fn coded_or_err(e: String) -> String {
+    let inner = e.strip_prefix('[').and_then(|s| s.split_once("] "));
+    if inner.is_some_and(|(code, _)| crate::codes::Code::from_code(code).is_some()) {
+        return e;
+    }
     match e.split_once(": ") {
         Some((code, _)) if crate::codes::Code::from_code(code).is_some() => e,
         _ => err(e),
@@ -410,7 +421,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
         SendValue::Str(s) => Value::Str(Rc::new(s.clone())),
         SendValue::Bytes(b) => Value::Bytes(b.clone()),
         SendValue::Nil => Value::Nil,
-        SendValue::List(xs) => Value::List(rc_cell(xs.iter().map(from_send).collect())),
+        SendValue::List(xs) => Value::list(xs.iter().map(from_send).collect()),
         SendValue::Set(xs) => Value::Set(Rc::new(std::cell::RefCell::new(xs.iter().map(from_send).collect()))),
         SendValue::Tuple(xs) => Value::Tuple(Rc::new(xs.iter().map(from_send).collect())),
         SendValue::Map(m) => {
@@ -436,7 +447,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             variant: Rc::new(variant.clone()),
             payload: Rc::new(payload.iter().map(from_send).collect()),
         },
-        SendValue::Closure { name, params, body, data, defs } => {
+        SendValue::Closure { name, params, body, sig, me, data, defs } => {
             // Reconstrói um scope partilhado com os dados + TODAS as funções nomeadas
             // alcançáveis. Como as funções partilham este scope (que as contém por nome),
             // a recursão e a recursão mútua resolvem-se (tie-the-knot).
@@ -452,8 +463,8 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                     params: def.params.clone(),
                     body: std::sync::Arc::new((*def.body).clone()),
                     env: scope.clone(),
-                    sig: None,
-                    code: Default::default(),
+                    sig: def.sig.clone(),
+                    code: crate::vm::Slot::named(def.me),
                 }));
                 scope.borrow_mut().define(k, c);
             }
@@ -465,8 +476,8 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                 params: params.clone(),
                 body: std::sync::Arc::new((**body).clone()),
                 env: scope.clone(),
-                sig: None,
-                code: Default::default(),
+                sig: sig.clone(),
+                code: crate::vm::Slot::named(*me),
             }))
         }
         // Reconstrói um callback nativo NA WORKER: cada worker tem a SUA cópia das capturas; o
@@ -511,8 +522,10 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
     let mut data_seen: HashSet<String> = HashSet::new();
     let mut defs: Vec<(String, ClosureDef)> = Vec::new();
     let mut def_seen: HashSet<String> = HashSet::new();
-    // funções por processar (params, corpo, env onde resolver as suas variáveis livres).
-    let mut work: Vec<(Params, std::sync::Arc<Block>, crate::env::Env)> = vec![(f.params.clone(), f.body.clone(), f.env.clone())];
+    // Os nomes que não são de fora: os parâmetros e, numa `fn` local, o dela.
+    let own = |c: &crate::value::Closure| c.params.iter().copied().chain(c.code.me).collect::<Vec<_>>();
+    // funções por processar (nomes dela, corpo, env onde resolver as suas variáveis livres).
+    let mut work = vec![(own(f), f.body.clone(), f.env.clone())];
     while let Some((ps, bd, ev)) = work.pop() {
         let fa = free_analysis(&bd, &ps);
         // Mutação por método sobre um contentor capturado (copiado para o worker) → perdida.
@@ -544,8 +557,8 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
             match env::lookup(&ev, &nm) {
                 Some(Value::Closure(c)) => {
                     def_seen.insert(nm.clone());
-                    defs.push((nm, ClosureDef { params: c.params.clone(), body: Box::new((*c.body).clone()) }));
-                    work.push((c.params.clone(), c.body.clone(), c.env.clone()));
+                    defs.push((nm, ClosureDef { params: c.params.clone(), body: Box::new((*c.body).clone()), sig: c.sig.clone(), me: c.code.me }));
+                    work.push((own(&c), c.body.clone(), c.env.clone()));
                 }
                 Some(other) => {
                     data_seen.insert(nm.clone());
@@ -558,11 +571,7 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
             }
         }
     }
-    Ok(SendValue::Closure { name: f.name.to_string(), params: f.params.clone(), body: Box::new((*f.body).clone()), data, defs })
-}
-
-fn rc_cell(v: Vec<Value>) -> Rc<std::cell::RefCell<Vec<Value>>> {
-    Rc::new(std::cell::RefCell::new(v))
+    Ok(SendValue::Closure { name: f.name.to_string(), params: f.params.clone(), body: Box::new((*f.body).clone()), sig: f.sig.clone(), me: f.code.me, data, defs })
 }
 
 // ── go: tarefas paralelas M:N (estilo Go), isoladas ──────────────────────────
@@ -706,6 +715,11 @@ pub(crate) fn captured_names(body: &Block) -> HashSet<String> {
     fa.captured
 }
 
+/// Se `body`, de uma função com estes parâmetros, usa o nome `n` de fora.
+pub(crate) fn uses(body: &Block, params: &[ayize_parser::name::Name], n: ayize_parser::name::Name) -> bool {
+    free_analysis(body, params).free.contains(n.as_str())
+}
+
 fn free_analysis(body: &Block, params: &[ayize_parser::name::Name]) -> FreeAnalysis {
     let mut fa = FreeAnalysis::new();
     let bound: HashSet<String> = params.iter().map(|p| p.to_string()).collect();
@@ -735,17 +749,7 @@ fn root_ident(e: &Expr) -> Option<&str> {
 }
 
 fn bind_pattern(p: &Pattern, b: &mut HashSet<String>) {
-    match p {
-        Pattern::Binding(n) => {
-            b.insert(n.to_string());
-        }
-        Pattern::Ctor(_, subs) => {
-            for s in subs {
-                bind_pattern(s, b);
-            }
-        }
-        _ => {}
-    }
+    b.extend(p.names().iter().map(|n| n.to_string()));
 }
 
 fn walk_block(block: &Block, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
@@ -761,11 +765,9 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(value, bound, fa);
             bound.insert(name.to_string());
         }
-        Stmt::LetTuple { names, value } => {
+        Stmt::LetPat { pattern, value, .. } => {
             walk_expr(value, bound, fa);
-            for n in names {
-                bound.insert(n.to_string());
-            }
+            bind_pattern(pattern, bound);
         }
         Stmt::Assign { name, value } => {
             walk_expr(value, bound, fa);
@@ -840,6 +842,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
             for arm in arms {
                 let mut b = bound.clone();
                 bind_pattern(&arm.pattern, &mut b);
+                arm.guard.iter().for_each(|g| walk_expr(g, &b, fa));
                 walk_block(&arm.body, &b, fa);
             }
         }
@@ -903,22 +906,30 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
                 walk_expr(a.expr(), bound, fa);
             }
         }
-        Expr::Lambda { params, body } => {
-            fa.absorb(free_analysis(body, params), bound);
+        Expr::Lambda { params, body, def, .. } => {
+            let mut own = params.to_vec();
+            own.extend(def.iter().map(|d| d.name)); // uma `fn` local não se captura a si própria
+            fa.absorb(free_analysis(body, &own), bound);
         }
         Expr::Index { base, index } => {
             walk_expr(base, bound, fa);
             walk_expr(index, bound, fa);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            walk_expr(base, bound, fa);
+            for e in [start, end].into_iter().flatten() {
+                walk_expr(e, bound, fa);
+            }
         }
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => {
             for x in xs {
                 walk_expr(x, bound, fa);
             }
         }
-        Expr::ListComp { expr, var, iter, cond } => {
+        Expr::ListComp { expr, pattern, iter, cond, .. } => {
             walk_expr(iter, bound, fa);
             let mut b = bound.clone();
-            b.insert(var.to_string());
+            bind_pattern(pattern, &mut b);
             walk_expr(expr, &b, fa);
             if let Some(c) = cond {
                 walk_expr(c, &b, fa);
@@ -939,7 +950,8 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
         }
         Expr::Field { base, .. } => walk_expr(base, bound, fa),
         Expr::Try { expr } => walk_expr(expr, bound, fa),
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| walk_expr(b, bound, fa));
             for (_, fe) in fields {
                 walk_expr(fe, bound, fa);
             }
@@ -976,6 +988,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             for arm in arms {
                 let mut b = bound.clone();
                 bind_pattern(&arm.pattern, &mut b);
+                arm.guard.iter().for_each(|g| walk_expr(g, &b, fa));
                 walk_block(&arm.body, &b, fa);
             }
         }
@@ -987,7 +1000,7 @@ mod tests {
     use super::*;
 
     fn ilist(xs: &[i64]) -> Value {
-        Value::List(rc_cell(xs.iter().map(|&n| Value::Int(n)).collect()))
+        Value::list(xs.iter().map(|&n| Value::Int(n)).collect())
     }
     fn as_ints(v: &Value) -> Vec<i64> {
         match v {
@@ -1089,7 +1102,7 @@ mod tests {
         let v = Value::Tuple(Rc::new(vec![
             Value::Int(7),
             Value::Str(Rc::new("oi".into())),
-            Value::List(rc_cell(vec![Value::Float(1.5), Value::Bool(true), Value::Nil])),
+            Value::list(vec![Value::Float(1.5), Value::Bool(true), Value::Nil]),
         ]));
         let back = from_send(&to_send(&v).unwrap());
         assert_eq!(v, back);

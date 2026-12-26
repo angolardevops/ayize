@@ -1,0 +1,50 @@
+-- Result
+Ok(6) Err(e)
+Ok(3) Err(não é positivo: -3) Err(e)
+Ok(3) Err(x: e)
+16160
+Err(porta: não é positivo: -5)
+Ok(Circulo(2)) Ok(Ok(2))
+Ok([2, 4])
+Ok(nil)
+-- try_map
+Ok([1, 2]) Ok([])
+Ok(6) true
+  vi 1
+  vi 2
+  vi 3
+Err(parei em 3)
+Ok([1, 2]) Err(mau)
+  vi 1
+  vi 2
+  vi 3
+Err(parei em 3)
+  vi 1
+  vi 2
+  vi 3
+true [4]
+Ok([1, 2])
+-- group_by e partition
+[(1, [1, 3, 5]), (0, [2, 4])]
+[(3, [ovo, uva]), (2, [ar, pá])] []
+[(false, [1]), (true, [2, 3])] [((1, k), [1]), ((2, k), [2])]
+true
+  b [b1, b2]
+  a [a1]
+[2, 4] [1, 3] ([], [])
+-- iteradores
+[1, 2, 4, 8, 16] 1
+[1, 3, 6]
+[1, 2, 6, 24, 120, 720]
+[1, 2, 2, 3, 3, 3]
+[1, 10, 2, 20] [1, 2]
+[1] [0, 0, 1]
+0 0 1 1
+-- opcionais
+30
+0
+Err(não existe) Ok(1)
+2 nil
+-- mutar a lista a meio não a deixa presa
+[(1, [1]), (2, [2])] ([2, 2], [1, 1])
+Ok([1, 2, 1, 2, 1, 2, 1, 2]) 16

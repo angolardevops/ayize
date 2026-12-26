@@ -1,0 +1,18 @@
+[E0425] error: name `depois` is not in scope
+[E0425] error: name `fat` is not in scope
+[E0434] error: cannot assign to the function `troca`
+[E0431] error: function `ninguem` is never used (prefix with `_` if intentional)
+[E0433] error: expression value is computed but never used
+[W0001] warning: parameter `x` is never used (prefix with `_` if intentional)
+[E0317] error: function `local` may finish without returning a value
+[E0317] error: the lambda may finish without returning a value
+[E0317] error: function `sem_fim` may finish without returning a value
+[E0510] error: return type mismatch: the function is declared to return int, but this returns string
+[E0510] error: return type mismatch: the function is declared to return string, but this returns int
+[E0510] error: argument 1 of `dobra` expects int, found string
+[E0581] error: `dobra` expects 1 argument(s), got 2
+[E0510] error: argument 1 of `f` expects int, found string
+[E0581] error: `f` expects 1 argument(s), got 2
+[E0541] error: struct `Ponto` has no field `nada` (fields: x)
+[E0581] error: `g` expects 2 argument(s), got 1
+[E0510] error: argument 2 of `g` expects int, found string

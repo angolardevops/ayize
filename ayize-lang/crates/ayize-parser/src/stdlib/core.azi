@@ -35,6 +35,9 @@ fn get<U>(index: integer, default: U) -> T | U
 fn insert(index: int, value: T)
 fn remove_at(index: int) -> T
 fn extend(other: list<T>)
+// Cópias alteradas: a lista fica como estava. Um valor de outro tipo dá uma lista mista.
+fn with(index: int, value: dyn) -> list<dyn>
+fn without(index: int) -> list<T>
 fn clear()
 fn contains(value: T) -> bool
 fn index_of(value: T) -> int
@@ -59,6 +62,10 @@ fn all(f?: fn(T) -> bool) -> bool
 fn flatten() -> list<dyn>
 fn flat_map<U>(f: fn(T) -> list<U>) -> list<U>
 fn flat_map(f: fn(T) -> dyn) -> list<dyn>
+// Pára no primeiro `Err`.
+fn try_map<U, E>(f: fn(T) -> Result<U, E>) -> Result<list<U>, E>
+fn group_by<K>(key: fn(T) -> K) -> list<(K, list<T>)>
+fn partition(f: fn(T) -> bool) -> (list<T>, list<T>)
 fn zip<U>(other: list<U>) -> list<(T, U)>
 fn enumerate() -> list<(int, T)>
 fn join(separator: string) -> string
@@ -78,6 +85,8 @@ fn to_list() -> list<T>
 fn union(other: set<T>) -> set<T>
 fn inter(other: set<T>) -> set<T>
 fn diff(other: set<T>) -> set<T>
+fn with(value: dyn) -> set<dyn>
+fn without(value: dyn) -> set<T>
 
 type map<K, V>
 fn len() -> int
@@ -90,6 +99,9 @@ fn get(key: string) -> ?V
 fn get<U>(key: string, default: U) -> V | U
 fn remove(key: string) -> ?V
 fn merge(other: map<string, V>)
+fn with(key: string, value: dyn) -> map<string, dyn>
+fn without(key: string) -> map<string, V>
+fn with_all(other: map<string, dyn>) -> map<string, dyn>
 
 type string
 fn len() -> int
@@ -127,6 +139,10 @@ type Result<T, E>
 fn is_ok() -> bool
 fn is_err() -> bool
 fn unwrap_or<U>(default: U) -> T | U
+fn map<U>(f: fn(T) -> U) -> Result<U, E>
+fn map_err<F>(f: fn(E) -> F) -> Result<T, F>
+// O erro de `f` pode ser de outro tipo.
+fn and_then<U>(f: fn(T) -> Result<U, dyn>) -> Result<U, dyn>
 
 type bytes
 fn len() -> int
@@ -217,6 +233,7 @@ fn count(start?: int, step?: int) -> Iter<int>
 fn range(end: int) -> Iter<int>
 fn range(start: int, end: int, step?: int) -> Iter<int>
 fn repeat<T>(value: T, times?: int) -> Iter<T>
+fn iterate<T>(f: fn(T) -> T, start: T) -> Iter<T>
 
 type Iter<T>
 fn map<U>(f: fn(T) -> U) -> Iter<U>
@@ -224,6 +241,10 @@ fn filter(f: fn(T) -> bool) -> Iter<T>
 fn take(n: int) -> Iter<T>
 fn skip(n: int) -> Iter<T>
 fn take_while(f: fn(T) -> bool) -> Iter<T>
+fn scan<A>(f: fn(A, T) -> A, init: A) -> Iter<A>
+fn flat_map<U>(f: fn(T) -> list<U>) -> Iter<U>
+fn flat_map(f: fn(T) -> dyn) -> Iter<dyn>
+fn try_map<U, E>(f: fn(T) -> Result<U, E>) -> Result<list<U>, E>
 fn enumerate() -> Iter<(int, T)>
 fn zip(other: list<dyn> | tuple | set<dyn> | map<string, dyn> | string | bytes | Deque | Iter<dyn>) -> Iter<(T, dyn)>
 fn chain(other: list<dyn> | tuple | set<dyn> | map<string, dyn> | string | bytes | Deque | Iter<dyn>) -> Iter<dyn>
@@ -241,6 +262,11 @@ module func
 fn compose(*functions: function) -> function
 // O que se fixa pode ter nome: `func.partial(f, a, k: v)`.
 named fn partial(f: function, *args: dyn) -> function
+
+module opt
+fn map<T, U>(value: ?T, f: fn(T) -> U) -> ?U
+fn unwrap_or<T, U>(value: ?T, default: U) -> T | U
+fn ok_or<T, E>(value: ?T, error: E) -> Result<T, E>
 
 module error
 fn new(message: string) -> Error

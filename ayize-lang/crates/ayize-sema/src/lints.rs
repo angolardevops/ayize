@@ -282,9 +282,9 @@ fn lint_stmt(
             }
             declare(scopes, name);
         }
-        Stmt::LetTuple { names, value } => {
+        Stmt::LetPat { pattern, value, .. } => {
             check_self_compare(value, out);
-            for n in names {
+            for n in &pattern.names() {
                 if !n.starts_with('_') && is_shadowing(scopes, n) {
                     out.push(Diagnostic::warn_span(
                         "W0004",
@@ -363,7 +363,8 @@ fn lint_stmt(
             check_const_if_cond_at(cond, Some(span), out); // W0011
             // W0014 — `else` desnecessário: se o ramo `then` diverge sempre
             // (`return`/`break`/`continue`), o `else` pode sair do bloco.
-            if else_block.is_some() && block_diverges(then_block) {
+            // Um ramo que dá o valor de um corpo não leva `return` escrito: aí o `else` faz falta.
+            if else_block.is_some() && block_diverges(then_block) && !then_block.tail {
                 out.push(Diagnostic::warn_span(
                     "W0014",
                     "needless `else` after an `if` branch that always diverges (move it out of the `else`)",
@@ -425,6 +426,7 @@ fn lint_stmt(
             for arm in arms {
                 scopes.push(HashSet::new());
                 declare_pattern(scopes, &arm.pattern);
+                arm.guard.iter().for_each(|g| check_self_compare(g, out));
                 for s in &arm.body {
                     lint_stmt(s, scopes, result_fns, out);
                 }
@@ -478,15 +480,7 @@ fn declare(scopes: &mut [HashSet<String>], name: &str) {
 }
 
 fn declare_pattern(scopes: &mut [HashSet<String>], pat: &Pattern) {
-    match pat {
-        Pattern::Binding(name) => declare(scopes, name),
-        Pattern::Ctor(_, args) => {
-            for a in args {
-                declare_pattern(scopes, a);
-            }
-        }
-        _ => {}
-    }
+    pat.names().iter().for_each(|n| declare(scopes, n));
 }
 
 /// `true` se `name` já é visível (escopo actual — re-`let` — ou um exterior).
@@ -587,6 +581,7 @@ fn check_self_compare(e: &Expr, out: &mut Vec<Diagnostic>) {
             // W0007 também em `match` na posição de expressão (`let y = match ...`).
             check_unreachable_arms(arms, out);
             for arm in arms {
+                arm.guard.iter().for_each(|g| check_self_compare(g, out));
                 check_block_self_compare(&arm.body, out);
             }
         }
@@ -607,7 +602,7 @@ fn check_block_self_compare(block: &Block, out: &mut Vec<Diagnostic>) {
 /// para blocos embutidos em expressões, onde os outros lints não recorrem).
 fn stmt_self_compare(stmt: &Stmt, out: &mut Vec<Diagnostic>) {
     match stmt {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
+        Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => {
             check_self_compare(value, out)
         }
         Stmt::SetField { object, value, .. } => {
@@ -662,6 +657,7 @@ fn stmt_self_compare(stmt: &Stmt, out: &mut Vec<Diagnostic>) {
         Stmt::Match { scrutinee, arms } => {
             check_self_compare(scrutinee, out);
             for arm in arms {
+                arm.guard.iter().for_each(|g| check_self_compare(g, out));
                 check_block_self_compare(&arm.body, out);
             }
         }
@@ -810,31 +806,12 @@ fn op_str(op: &BinOp) -> &'static str {
 
 // --- W0007 unreachable match arm -----------------------------------------
 
+/// Um aviso por `match` basta (evita ruído). Sem tipos, só conta o que se vê nos padrões: `true`, `false`
+/// e depois `_` não dá aviso.
 fn check_unreachable_arms(arms: &[ayize_parser::ast::MatchArm], out: &mut Vec<Diagnostic>) {
-    let mut seen_catchall = false;
-    let mut seen_ints: HashSet<i64> = HashSet::new();
-    let mut seen_strs: HashSet<&str> = HashSet::new();
-    let mut seen_bools: HashSet<bool> = HashSet::new();
-    let mut reported = false;
-    for arm in arms {
-        let unreachable = seen_catchall
-            || match &arm.pattern {
-                Pattern::Int(i) => !seen_ints.insert(*i),
-                Pattern::Str(s) => !seen_strs.insert(s.as_str()),
-                Pattern::Bool(b) => !seen_bools.insert(*b),
-                _ => false,
-            };
-        if unreachable && !reported {
-            out.push(Diagnostic::warn(
-                "W0007",
-                "unreachable match arm (a previous arm always matches)",
-            ));
-            reported = true; // um aviso por `match` basta (evita ruído).
-        }
-        // um curinga ou uma ligação simples casa sempre tudo a partir daqui.
-        if matches!(arm.pattern, Pattern::Wildcard | Pattern::Binding(_)) {
-            seen_catchall = true;
-        }
+    let arms: Vec<(&Pattern, bool)> = arms.iter().map(|a| (&a.pattern, a.guard.is_some())).collect();
+    if !ayize_parser::cover::unreachable(&ayize_parser::cover::Untyped, &arms).is_empty() {
+        out.push(Diagnostic::warn("W0007", "unreachable match arm (a previous arm always matches)"));
     }
 }
 
@@ -1012,7 +989,7 @@ fn render(e: &Expr) -> String {
 }
 
 /// Aplica `f` a cada sub-expressão directa de `e` (para descer a árvore).
-pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn walk_subexprs<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
     match e {
         Expr::Unary { expr, .. } => f(expr),
         Expr::Binary { left, right, .. } => {
@@ -1032,6 +1009,12 @@ pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Index { base, index } => {
             f(base);
             f(index);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            f(base);
+            for e in [start, end].into_iter().flatten() {
+                f(e);
+            }
         }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
@@ -1072,7 +1055,8 @@ pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             f(input);
         }
         Expr::MakeChan(Some(c)) => f(c),
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit { base, fields, .. } => {
+            base.iter().for_each(|b| f(b));
             for (_, v) in fields {
                 f(v);
             }

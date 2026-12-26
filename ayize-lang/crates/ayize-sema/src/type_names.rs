@@ -4,7 +4,7 @@
 use crate::diag::Diagnostic;
 use crate::lints::walk_subexprs;
 use ayize_lexer::Span;
-use ayize_parser::ast::{Block, Expr, Function, Param, Program, Stmt, Type, TypeParam};
+use ayize_parser::ast::{Block, Expr, Function, MatchArm, Param, Pattern, Program, Stmt, Type, TypeParam};
 use ayize_parser::builtin_types::{DTYPES, PRIMITIVES, STDLIB_OBJECTS, STDLIB_STRUCTS};
 use std::collections::HashSet;
 
@@ -20,7 +20,7 @@ pub fn check_type_names(prog: &Program) -> Vec<Diagnostic> {
     known.extend(prog.graphs.iter().map(|t| t.name.as_str()));
     known.extend(prog.datasets.iter().map(|t| t.name.as_str()));
     known.extend(prog.checkpoints.iter().map(|t| t.name.as_str()));
-    let mut c = Checker { known, params: Vec::new(), diags: Vec::new() };
+    let mut c = Checker { known, params: Vec::new(), stmt: 0..0, diags: Vec::new() };
 
     for f in &prog.functions {
         c.function(f, &[]);
@@ -64,6 +64,8 @@ struct Checker<'a> {
     known: HashSet<&'a str>,
     /// Parâmetros de tipo em escopo.
     params: Vec<&'a str>,
+    /// O statement corrente: é onde se aponta a anotação de um lambda.
+    stmt: Span,
     diags: Vec<Diagnostic>,
 }
 
@@ -148,15 +150,21 @@ impl<'a> Checker<'a> {
         self.diags.push(Diagnostic::error_span("E0617", msg, at));
     }
 
-    fn block(&mut self, b: &Block) {
+    fn block(&mut self, b: &'a Block) {
+        let outer = self.stmt.clone();
         for s in b {
+            self.stmt = s.span.clone();
             match &s.node {
                 Stmt::Let { name_span, ty, value, .. } => {
                     self.check(ty.as_ref(), name_span);
                     self.expr(value);
                 }
-                Stmt::LetTuple { value: e, .. }
-                | Stmt::Assign { value: e, .. }
+                Stmt::LetPat { pattern, ty, value } => {
+                    self.pattern(pattern);
+                    self.check(ty.as_ref(), &s.span);
+                    self.expr(value);
+                }
+                Stmt::Assign { value: e, .. }
                 | Stmt::Return(Some(e))
                 | Stmt::Expr(e)
                 | Stmt::Defer(e)
@@ -189,17 +197,53 @@ impl<'a> Checker<'a> {
                 Stmt::Loop { body } => self.block(body),
                 Stmt::Match { scrutinee, arms } => {
                     self.expr(scrutinee);
-                    arms.iter().for_each(|a| self.block(&a.body));
+                    arms.iter().for_each(|a| self.arm(a));
                 }
                 Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
             }
         }
+        self.stmt = outer;
+    }
+
+    fn arm(&mut self, a: &'a MatchArm) {
+        self.pattern(&a.pattern);
+        a.guard.iter().for_each(|g| self.expr(g));
+        self.block(&a.body);
+    }
+
+    /// Os structs que um padrão nomeia têm de existir.
+    fn pattern(&mut self, p: &Pattern) {
+        match p {
+            Pattern::Ctor(_, ps) | Pattern::Tuple(ps) | Pattern::Or(ps) => ps.iter().for_each(|p| self.pattern(p)),
+            Pattern::List { before, after, .. } => before.iter().chain(after).for_each(|p| self.pattern(p)),
+            Pattern::Struct { name, fields, .. } => {
+                let at = self.stmt.clone();
+                self.name(name, &at);
+                fields.iter().for_each(|(_, p)| self.pattern(p));
+            }
+            _ => {}
+        }
     }
 
     /// Só interessam os blocos dentro de `e` (closures, `if`/`match` em expressão).
-    fn expr(&mut self, e: &Expr) {
+    fn expr(&mut self, e: &'a Expr) {
         match e {
-            Expr::Lambda { body, .. } => self.block(body),
+            Expr::Lambda { types, body, def, .. } => {
+                self.scoped(def.as_ref().map_or(&[], |d| &d.type_params), |c| {
+                    if let Some(t) = types {
+                        let at = c.stmt.clone();
+                        for (i, p) in t.params.iter().enumerate() {
+                            let own = def.as_ref().and_then(|d| d.params.get(i));
+                            c.check(p.as_ref(), own.unwrap_or(&at));
+                        }
+                        c.check(t.ret.as_ref(), &at);
+                    }
+                    for tp in def.iter().flat_map(|d| &d.type_params) {
+                        tp.bounds.iter().for_each(|b| c.name(b, &tp.span));
+                    }
+                    c.block(body)
+                })
+            }
             Expr::If { cond, then_block, else_block } => {
                 self.expr(cond);
                 self.block(then_block);
@@ -207,7 +251,11 @@ impl<'a> Checker<'a> {
             }
             Expr::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
-                arms.iter().for_each(|a| self.block(&a.body));
+                arms.iter().for_each(|a| self.arm(a));
+            }
+            Expr::ListComp { pattern, .. } => {
+                self.pattern(pattern);
+                walk_subexprs(e, &mut |s| self.expr(s));
             }
             _ => walk_subexprs(e, &mut |s| self.expr(s)),
         }

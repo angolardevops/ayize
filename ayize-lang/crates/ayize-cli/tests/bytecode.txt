@@ -558,24 +558,24 @@ nil
 exit 0
 
 === case ===
-let (a, b) = (1, 2, 3)
+let (a, b) = id((1, 2, 3))
 print(a, b)
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 34, in body
-    let (a, b) = (1, 2, 3)
-    ^^^^^^^^^^^^^^^^^^^^^^
+    let (a, b) = id((1, 2, 3))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^
 [E0552] destructuring mismatch: 2 names but the value has 3 element(s)
 exit 1
 
 === case ===
-let (a, b) = 7
+let (a, b) = id(7)
 print(a, b)
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 34, in body
-    let (a, b) = 7
-    ^^^^^^^^^^^^^^
+    let (a, b) = id(7)
+    ^^^^^^^^^^^^^^^^^^
 [E0551] cannot destructure a value of type integer (expected a tuple or list)
 exit 1
 
@@ -798,12 +798,12 @@ exit 1
 
 === case ===
 let mut b = b"abc"
-print(b["x"..2])
+print(b[id("x")..2])
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 35, in body
-    print(b["x"..2])
-    ^^^^^^^^^^^^^^^^
+    print(b[id("x")..2])
+    ^^^^^^^^^^^^^^^^^^^^
 [E0503] slice bounds must be integers, got string
 exit 1
 
@@ -811,12 +811,9 @@ exit 1
 let mut xs: dyn = [1, 2, 3]
 print(xs[0..2])
 --- output ---
-Traceback (most recent call last):
-  File "<case>", line 35, in body
-    print(xs[0..2])
-    ^^^^^^^^^^^^^^^
-[E0503] index must be an integer, but it is list
-exit 1
+[1, 2]
+nil
+exit 0
 
 === case ===
 print(0..4, 0..=4)

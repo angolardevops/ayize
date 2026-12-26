@@ -57,6 +57,7 @@
 //! referenciados pelas suas stacks e contam como externos: ficam vivos.
 
 use crate::env::Env;
+use crate::items::Items;
 use crate::value::{NativeClosure, OrderedMap, OrderedSet, Value};
 use std::any::Any;
 use std::cell::RefCell;
@@ -64,7 +65,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-type ListRc = Rc<RefCell<Vec<Value>>>;
+type ListRc = Rc<RefCell<Items>>;
 type SetRc = Rc<RefCell<OrderedSet>>;
 type MapRc = Rc<RefCell<OrderedMap<Value>>>;
 type FieldsRc = Rc<RefCell<HashMap<String, Value>>>;
@@ -182,7 +183,7 @@ enum Node {
 
 /// Um candidato no registo: só os contentores mutáveis (os alvos de mutações).
 enum WeakNode {
-    List(Weak<RefCell<Vec<Value>>>),
+    List(Weak<RefCell<Items>>),
     Set(Weak<RefCell<OrderedSet>>),
     Map(Weak<RefCell<OrderedMap<Value>>>),
     Fields(Weak<RefCell<HashMap<String, Value>>>),
@@ -859,7 +860,7 @@ mod tests {
     use super::*;
 
     fn list(items: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(items)))
+        Value::list(items)
     }
 
     #[test]

@@ -30,10 +30,12 @@
 use crate::env::Env;
 use crate::task_ctx;
 use crate::value::{type_name, Value};
-use ayize_parser::ast::{Block, CallArg, Expr, InterpPart, Program, SelectOp, Stmt, Type};
+use ayize_parser::ast::{Block, CallArg, Expr, InterpPart, LambdaTypes, Program, SelectOp, Stmt, Type};
+use ayize_parser::name::Name;
 use ayize_parser::num::NumKind;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// O que um valor tem de ser para satisfazer uma anotação (resolvida na definição).
 #[derive(Debug, Clone)]
@@ -62,25 +64,26 @@ pub(crate) enum Check {
     TupleOf(Vec<Check>),
     /// `map<string, V>` com `V` verificável (as chaves são sempre strings, E0548).
     MapOf(Box<Check>),
-    Fn,
+    /// Com `fn(A, B)`, o número de parâmetros. Os tipos são verificados pela própria função, ao ser chamada.
+    Fn(Option<usize>),
     Result,
     Chan,
     /// `tensor<T>[…]`: um `Tensor` ou um `Var` (a forma/dtype é verificada estaticamente
     /// pelo typeck; em runtime verifica-se o KIND do objecto).
     Tensor,
     /// Um objecto opaco da stdlib pelo seu kind (`Frame`, `Tensor`, `Regex`, …).
-    Object(Rc<str>),
+    Object(Arc<str>),
     /// Instância de um struct/type declarado: identidade QUALIFICADA (`P` ou `lib.P`).
-    Struct(Rc<str>),
+    Struct(Arc<str>),
     /// Qualquer struct cujo tipo tenha TODOS os métodos do contrato (estrutural, como
     /// as interfaces de Go — um `impl Area for R` declarado também o garante).
-    Contract { name: Rc<str>, methods: Rc<Vec<String>> },
+    Contract { name: Arc<str>, methods: Arc<Vec<String>> },
     /// Valor de um `enum` declarado (pelo nome do enum).
-    Enum(Rc<str>),
+    Enum(Arc<str>),
     /// `?T`: `nil` ou `T`.
     Optional(Box<Check>),
     /// Parâmetro de tipo com vários bounds (`T: A + B`): o valor casa TODOS.
-    AllOf(Rc<Vec<Check>>),
+    AllOf(Arc<Vec<Check>>),
 }
 
 impl Check {
@@ -105,7 +108,8 @@ impl Check {
                 format!("({})", cs.iter().map(Check::describe).collect::<Vec<_>>().join(", "))
             }
             Check::MapOf(c) => format!("map<string, {}>", c.describe()),
-            Check::Fn => "function".into(),
+            Check::Fn(None) => "function".into(),
+            Check::Fn(Some(n)) => format!("function of {n} parameter(s)"),
             Check::Result => "Result".into(),
             Check::Chan => "chan".into(),
             Check::Tensor => "tensor".into(),
@@ -168,7 +172,8 @@ impl Check {
                 Value::Map(m) => all_match(c, m.borrow().iter().map(|(_, x)| x)),
                 _ => false,
             },
-            Check::Fn => matches!(
+            Check::Fn(Some(n)) if matches!(v, Value::Closure(_) | Value::EnumCtor { .. }) => arity(v) == Some(*n),
+            Check::Fn(_) => matches!(
                 v,
                 Value::Closure { .. }
                     | Value::Native(_)
@@ -198,6 +203,15 @@ impl Check {
             Check::Optional(c) => matches!(v, Value::Nil) || c.matches(v),
             Check::AllOf(cs) => cs.iter().all(|c| c.matches(v)),
         }
+    }
+}
+
+/// O número de parâmetros de uma função escrita em Ayize, ou de campos de uma variante.
+fn arity(v: &Value) -> Option<usize> {
+    match v {
+        Value::Closure(c) => Some(c.params.len()),
+        Value::EnumCtor { arity, .. } => Some(*arity),
+        _ => None,
     }
 }
 
@@ -250,6 +264,9 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
             .find(|(_, (c, x))| !c.matches(x))
             .map(|(i, (c, x))| format!("tuple whose element [{i}] is {}", explain_mismatch(c, x)))
             .unwrap_or_else(|| describe_value(v)),
+        (Check::Fn(Some(_)), _) if arity(v).is_some() => {
+            format!("a function of {} parameter(s)", arity(v).unwrap_or_default())
+        }
         (Check::MapOf(c), Value::Map(m)) => m
             .borrow()
             .iter()
@@ -282,20 +299,20 @@ impl NameCtx {
     pub(crate) fn from_program(prog: &Program) -> NameCtx {
         let mut names = HashMap::new();
         for s in &prog.structs {
-            names.insert(s.name.clone(), Check::Struct(Rc::from(qualify(&s.name).as_str())));
+            names.insert(s.name.clone(), Check::Struct(Arc::from(qualify(&s.name).as_str())));
         }
         for t in &prog.types {
-            names.insert(t.name.clone(), Check::Struct(Rc::from(qualify(&t.name).as_str())));
+            names.insert(t.name.clone(), Check::Struct(Arc::from(qualify(&t.name).as_str())));
         }
         for e in &prog.enums {
-            names.insert(e.name.clone(), Check::Enum(Rc::from(e.name.as_str())));
+            names.insert(e.name.clone(), Check::Enum(Arc::from(e.name.as_str())));
         }
         for c in &prog.contracts {
             names.insert(
                 c.name.clone(),
                 Check::Contract {
-                    name: Rc::from(c.name.as_str()),
-                    methods: Rc::new(c.methods.iter().map(|m| m.name.clone()).collect()),
+                    name: Arc::from(c.name.as_str()),
+                    methods: Arc::new(c.methods.iter().map(|m| m.name.clone()).collect()),
                 },
             );
         }
@@ -305,13 +322,13 @@ impl NameCtx {
     /// A [`Shape`] de uma anotação (AEP-0050). Chama-se no módulo que declara o tipo,
     /// para os nomes saírem qualificados como os valores.
     pub(crate) fn shape(&self, t: &Type) -> Shape {
-        let unsupported = |t: &Type| Shape::Unsupported(Rc::from(format!("{t:?}").as_str()));
+        let unsupported = |t: &Type| Shape::Unsupported(Arc::from(format!("{t:?}").as_str()));
         match t {
             Type::Applied(n, args) => match (n.as_str(), args.as_slice()) {
                 ("list", [inner]) => Shape::List(Box::new(self.shape(inner))),
                 ("map" | "dict", [k, v]) => match self.shape(k) {
                     Shape::Str | Shape::Any => Shape::Map(Box::new(self.shape(v))),
-                    other => Shape::Unsupported(Rc::from(
+                    other => Shape::Unsupported(Arc::from(
                         format!("map<{}, …> (JSON keys are strings)", other.describe()).as_str(),
                     )),
                 },
@@ -332,8 +349,8 @@ impl NameCtx {
                 _ => match self.resolve(t) {
                     Check::Any => Shape::Any,
                     Check::Struct(q) => Shape::Struct(q),
-                    Check::Enum(n) => Shape::Enum(Rc::from(qualify(&n).as_str())),
-                    other => Shape::Unsupported(Rc::from(other.describe().as_str())),
+                    Check::Enum(n) => Shape::Enum(Arc::from(qualify(&n).as_str())),
+                    other => Shape::Unsupported(Arc::from(other.describe().as_str())),
                 },
             },
             Type::List(inner) => Shape::List(Box::new(self.shape(inner))),
@@ -359,8 +376,7 @@ impl NameCtx {
             }
             Type::Tuple(ts) if ts.is_empty() => Check::Nil,
             Type::Tuple(ts) => Check::TupleOf(ts.iter().map(|t| self.resolve(t)).collect()),
-            // Uma closure não guarda os seus tipos: a assinatura é verificada pelo typeck.
-            Type::Func(..) => Check::Fn,
+            Type::Func(ps, _) => Check::Fn(Some(ps.len())),
             // Genéricos apagados: `Caixa<int>` verifica-se como `Caixa`.
             Type::Applied(n, _) => self.resolve(&Type::Named(n.clone())),
             Type::Named(n) => match n.as_str() {
@@ -374,13 +390,13 @@ impl NameCtx {
                 "map" | "dict" => Check::Map,
                 "set" => Check::Set,
                 "tuple" => Check::Tuple,
-                "fn" | "function" => Check::Fn,
+                "fn" | "function" => Check::Fn(None),
                 "Result" => Check::Result,
                 other => match self.names.get(other) {
                     Some(c) => c.clone(),
                     None if other == "bytes" => Check::Bytes,
-                    None if STDLIB_OBJECTS.contains(&other) => Check::Object(Rc::from(other)),
-                    None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Rc::from(other)),
+                    None if STDLIB_OBJECTS.contains(&other) => Check::Object(Arc::from(other)),
+                    None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Arc::from(other)),
                     None => NumKind::from_name(other).map_or(Check::Any, Check::Num),
                 },
             },
@@ -430,7 +446,7 @@ impl NameCtx {
             let c = match bounds.len() {
                 0 => Check::Any,
                 1 => bounds.remove(0),
-                _ => Check::AllOf(Rc::new(bounds)),
+                _ => Check::AllOf(Arc::new(bounds)),
             };
             ctx.names.insert(tp.name.clone(), c);
         }
@@ -447,8 +463,7 @@ impl NameCtx {
     }
 
     /// Sem nomes declarados (só primitivos, contentores e tipos da stdlib) — para os
-    /// `let` anotados que não foram pré-resolvidos (corpos de lambda, que são clonados
-    /// em cada avaliação): aí os nomes de tipos do UTILIZADOR ficam graduais.
+    /// anotações que não foram pré-resolvidas (REPL, workers): aí os nomes de tipos do UTILIZADOR ficam graduais.
     pub(crate) fn empty() -> NameCtx {
         NameCtx { names: HashMap::new() }
     }
@@ -462,12 +477,21 @@ impl NameCtx {
     }
 }
 
-/// Assinatura verificável de uma função/método.
+/// Assinatura verificável de uma função, método ou lambda. É `Send`: atravessa com a função para um worker
+/// de `parallel`.
 pub(crate) struct Sig {
-    pub fn_name: Rc<str>,
+    pub fn_name: Arc<str>,
     /// `(nome do parâmetro, verificação)` — só os parâmetros com anotação verificável.
-    pub params: Vec<(ayize_parser::name::Name, Check)>,
+    pub params: Vec<(Name, Check)>,
     pub ret: Option<Check>,
+}
+
+impl Sig {
+    /// A mesma, sem o parâmetro `name`.
+    pub(crate) fn without(&self, name: Name) -> Sig {
+        let params = self.params.iter().filter(|(n, _)| *n != name).cloned().collect();
+        Sig { fn_name: self.fn_name.clone(), params, ret: self.ret.clone() }
+    }
 }
 
 /// Informação de um struct/type declarado.
@@ -515,11 +539,11 @@ pub(crate) enum Shape {
     Tuple(Option<Vec<Shape>>),
     Optional(Box<Shape>),
     /// Um struct/type declarado, pela identidade qualificada.
-    Struct(Rc<str>),
+    Struct(Arc<str>),
     /// Um enum declarado, pela identidade qualificada.
-    Enum(Rc<str>),
+    Enum(Arc<str>),
     /// Um tipo que não tem leitura a partir de JSON (tensor, canal, função, contrato, …).
-    Unsupported(Rc<str>),
+    Unsupported(Arc<str>),
 }
 
 impl Shape {
@@ -543,11 +567,14 @@ impl Shape {
 }
 
 /// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `TaskCtx::lets`).
-pub(crate) type LetEntry = (Rc<Check>, std::sync::Arc<Block>);
+pub(crate) type LetEntry = (Rc<Check>, Arc<Block>);
+
+/// A assinatura de um lambda anotado + as anotações (mantidas vivas: a chave é o endereço delas).
+pub(crate) type LambdaEntry = (Option<Arc<Sig>>, Arc<LambdaTypes>);
 
 // Os registos da tipagem são estado DA TAREFA e vivem no `TaskCtx` (AEP-0029 F1):
 // - `lets`: os `let x: T = …` anotados, pré-resolvidos por endereço do `Stmt` (dentro de
-//   um corpo registado, que o `std::sync::Arc<Block>` guardado mantém vivo: o endereço não é
+//   um corpo registado, que o `Arc<Block>` guardado mantém vivo: o endereço não é
 //   reutilizado);
 // - `types`: os tipos declarados;
 // - `module`: a pilha de módulos em carregamento (`import lib` → "lib"), que qualifica
@@ -586,52 +613,76 @@ pub(crate) fn sig_for<C: std::ops::Deref<Target = NameCtx>>(
     params: &[ayize_parser::ast::Param],
     ret: Option<&Type>,
     ctx: impl FnOnce() -> C,
-) -> Option<Rc<Sig>> {
+) -> Option<Arc<Sig>> {
     if ret.is_none() && params.iter().all(|p| p.ty.is_none()) {
         return None;
     }
     let ctx = ctx();
-    let checks: Vec<(ayize_parser::name::Name, Check)> = params
-        .iter()
-        .filter_map(|p| ctx.resolve_opt(p.ty.as_ref()).map(|c| (p.name, c)))
-        .collect();
+    sig_of(fn_name, params.iter().map(|p| (p.name, p.ty.as_ref())), ret, &ctx)
+}
+
+fn sig_of<'a>(
+    fn_name: &str,
+    params: impl Iterator<Item = (Name, Option<&'a Type>)>,
+    ret: Option<&Type>,
+    ctx: &NameCtx,
+) -> Option<Arc<Sig>> {
+    let checks: Vec<(Name, Check)> = params.filter_map(|(n, t)| Some((n, ctx.resolve_opt(t)?))).collect();
     let ret = ctx.resolve_opt(ret);
     if checks.is_empty() && ret.is_none() {
         return None;
     }
-    Some(Rc::new(Sig { fn_name: Rc::from(fn_name), params: checks, ret }))
+    Some(Arc::new(Sig { fn_name: Arc::from(fn_name), params: checks, ret }))
 }
 
-/// Pré-resolve as anotações dos `let` de um corpo de função/método (incl. blocos
-/// aninhados, `if`/`match` em expressão, `select`). Os corpos de lambda ficam de fora:
-/// resolvem-se no momento (ver [`let_check`]).
+/// O nome de um lambda nas mensagens.
+pub(crate) const LAMBDA: &str = "<lambda>";
+
+fn lambda_sig_in(name: &str, params: &[Name], types: &LambdaTypes, ctx: &NameCtx) -> Option<Arc<Sig>> {
+    let params = params.iter().copied().zip(types.params.iter().map(Option::as_ref));
+    sig_of(name, params, types.ret.as_ref(), ctx)
+}
+
+/// A assinatura de um lambda: a pré-resolvida com o corpo que o contém (ver [`register_body`]) ou, se não
+/// houver (REPL, corpo copiado para um worker), resolvida agora sem os nomes do módulo.
+pub(crate) fn lambda_sig(name: &str, params: &[Name], types: &Arc<LambdaTypes>) -> Option<Arc<Sig>> {
+    let key = Arc::as_ptr(types) as usize;
+    match task_ctx::with(|t| t.lambdas.borrow().get(&key).map(|(s, _)| s.clone())) {
+        Some(sig) => sig,
+        None => lambda_sig_in(name, params, types, &NameCtx::empty()),
+    }
+}
+
+/// Pré-resolve as anotações que estão dentro de um corpo de função/método: as dos `let` e as dos lambdas
+/// (incl. blocos aninhados, `if`/`match` em expressão, `select` e corpos de lambda).
 ///
-/// `ctx` como em [`sig_for`]: só se pede se o corpo tiver algum `let` anotado.
-pub(crate) fn register_lets<C: std::ops::Deref<Target = NameCtx>>(
-    body: &std::sync::Arc<Block>,
+/// `ctx` como em [`sig_for`]: só se pede se o corpo tiver alguma anotação.
+pub(crate) fn register_body<C: std::ops::Deref<Target = NameCtx>>(
+    body: &Arc<Block>,
     ctx: impl FnOnce() -> C,
 ) {
-    let mut annotated: Vec<(usize, &Type)> = Vec::new();
+    let mut annotated = Annotated::default();
     walk_block(body, &mut annotated);
-    if annotated.is_empty() {
+    if annotated.lets.is_empty() && annotated.lambdas.is_empty() {
         return;
     }
     let ctx = ctx();
-    let found: Vec<(usize, Check)> =
-        annotated.into_iter().filter_map(|(k, t)| ctx.resolve_opt(Some(t)).map(|c| (k, c))).collect();
-    if found.is_empty() {
-        return;
-    }
     task_ctx::with(|t| {
-        let mut l = t.lets.borrow_mut();
-        for (k, c) in found {
-            l.insert(k, (Rc::new(c), body.clone()));
+        let mut lets = t.lets.borrow_mut();
+        for (k, ty) in annotated.lets {
+            if let Some(c) = ctx.resolve_opt(Some(ty)) {
+                lets.insert(k, (Rc::new(c), body.clone()));
+            }
+        }
+        let mut lambdas = t.lambdas.borrow_mut();
+        for (name, params, types) in annotated.lambdas {
+            lambdas.insert(Arc::as_ptr(types) as usize, (lambda_sig_in(name, params, types, &ctx), types.clone()));
         }
     });
 }
 
 /// A verificação de um `let` anotado: a pré-resolvida (pelo endereço do statement) ou,
-/// se não houver (lambda), resolvida agora sem os nomes do módulo. `None` = nada a
+/// se não houver (REPL, corpo copiado para um worker), resolvida agora sem os nomes do módulo. `None` = nada a
 /// verificar (`any`, nome desconhecido).
 pub(crate) fn let_check(stmt: &Stmt, ty: &Type) -> Option<Rc<Check>> {
     let key = stmt as *const Stmt as usize;
@@ -649,21 +700,30 @@ pub(crate) fn let_check(stmt: &Stmt, ty: &Type) -> Option<Rc<Check>> {
     }
 }
 
-fn walk_block<'a>(b: &'a Block, out: &mut Vec<(usize, &'a Type)>) {
+/// As anotações dentro de um corpo.
+#[derive(Default)]
+struct Annotated<'a> {
+    /// O endereço do `Stmt::Let`, e o tipo.
+    lets: Vec<(usize, &'a Type)>,
+    /// O nome, os parâmetros e as anotações.
+    lambdas: Vec<(&'a str, &'a [Name], &'a Arc<LambdaTypes>)>,
+}
+
+fn walk_block<'a>(b: &'a Block, out: &mut Annotated<'a>) {
     for st in b.iter() {
         walk_stmt(&st.node, out);
     }
 }
 
-fn walk_stmt<'a>(st: &'a Stmt, out: &mut Vec<(usize, &'a Type)>) {
+fn walk_stmt<'a>(st: &'a Stmt, out: &mut Annotated<'a>) {
     match st {
-        Stmt::Let { ty, value, .. } => {
+        Stmt::Let { ty, value, .. } | Stmt::LetPat { ty, value, .. } => {
             if let Some(t) = ty {
-                out.push((st as *const Stmt as usize, t));
+                out.lets.push((st as *const Stmt as usize, t));
             }
             walk_expr(value, out);
         }
-        Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => walk_expr(value, out),
+        Stmt::Assign { value, .. } => walk_expr(value, out),
         Stmt::CompoundAssign { target, value, .. } => {
             walk_expr(target, out);
             walk_expr(value, out);
@@ -708,6 +768,7 @@ fn walk_stmt<'a>(st: &'a Stmt, out: &mut Vec<(usize, &'a Type)>) {
         Stmt::Match { scrutinee, arms } => {
             walk_expr(scrutinee, out);
             for a in arms {
+                a.guard.iter().for_each(|g| walk_expr(g, out));
                 walk_block(&a.body, out);
             }
         }
@@ -736,12 +797,16 @@ fn walk_stmt<'a>(st: &'a Stmt, out: &mut Vec<(usize, &'a Type)>) {
 }
 
 /// Só interessa chegar aos BLOCOS dentro de expressões (`if`/`match` em expressão).
-fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
+fn walk_expr<'a>(e: &'a Expr, out: &mut Annotated<'a>) {
     let mut w = |x: &'a Expr| walk_expr(x, out);
     match e {
         Expr::Int(_) | Expr::Big(_) | Expr::Spelled(..) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
-        // clonado em cada avaliação: resolvido no momento (ver `let_check`).
-        Expr::Lambda { .. } => {}
+        Expr::Lambda { params, types, body, def } => {
+            if let Some(types) = types {
+                out.lambdas.push((def.as_ref().map_or(LAMBDA, |d| d.name.as_str()), params, types));
+            }
+            walk_block(body, out);
+        }
         Expr::Range { start, end, .. } => {
             w(start);
             w(end);
@@ -762,6 +827,10 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
         Expr::Index { base, index } => {
             w(base);
             w(index);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            w(base);
+            [start, end].into_iter().flatten().for_each(|e| w(e));
         }
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().for_each(w),
         Expr::ListComp { expr, iter, cond, .. } => {
@@ -785,7 +854,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
             }
         }
         Expr::Field { base, .. } => w(base),
-        Expr::StructLit { fields, .. } => fields.iter().for_each(|(_, x)| w(x)),
+        Expr::StructLit { base, fields, .. } => base.iter().map(|b| &**b).chain(fields.iter().map(|(_, x)| x)).for_each(w),
         Expr::MakeChan(c) => {
             if let Some(c) = c {
                 w(c);
@@ -802,6 +871,7 @@ fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
         Expr::Match { scrutinee, arms } => {
             walk_expr(scrutinee, out);
             for a in arms {
+                a.guard.iter().for_each(|g| walk_expr(g, out));
                 walk_block(&a.body, out);
             }
         }
