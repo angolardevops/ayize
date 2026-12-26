@@ -1476,15 +1476,17 @@ pub unsafe extern "C" fn ayize_rt_dyn_ne(a: AyValue, b: AyValue) -> i8 {
     i8::from(!dyn_equal(a, b))
 }
 
-/// Ordenação dinâmica (`< <= > >=`): só entre numéricos (com coerção) ou strings
-/// (lexicográfica) — espelha o interpretador, que só define `<`/`>`… para int/float (e o
-/// `str_binop` NÃO define ordem → tipos não-ordenáveis dão E0510). `which`: 0=Lt,1=Le,2=Gt,3=Ge.
+/// Ordenação dinâmica (`< <= > >=`): entre numéricos (com coerção) ou entre strings (por
+/// ponto de código, a ordem dos bytes UTF-8), como o interpretador. O resto dá E0510. `which`: 0=Lt,1=Le,2=Gt,3=Ge.
 unsafe fn dyn_order(which: i64, a: AyValue, b: AyValue) -> i8 {
     let ord: Option<std::cmp::Ordering> = match (a.tag, b.tag) {
         (TAG_INT, TAG_INT) => Some(a.as_int().cmp(&b.as_int())),
         (TAG_FLOAT, TAG_FLOAT) => a.as_float().partial_cmp(&b.as_float()),
         (TAG_INT, TAG_FLOAT) => (a.as_int() as f64).partial_cmp(&b.as_float()),
         (TAG_FLOAT, TAG_INT) => a.as_float().partial_cmp(&(b.as_int() as f64)),
+        (TAG_STR, TAG_STR) => {
+            Some(ay_str_as_str(a.as_ptr() as *const AyStr).cmp(ay_str_as_str(b.as_ptr() as *const AyStr)))
+        }
         (TAG_OBJECT, _) | (_, TAG_OBJECT) => {
             let r = object_binop(OBJ_ORDER + which, a, b);
             return i8::from(r.tag == TAG_BOOL && r.as_bool());

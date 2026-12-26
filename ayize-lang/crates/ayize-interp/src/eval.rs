@@ -2344,6 +2344,11 @@ fn str_binop(op: &BinOp, a: &str, b: &str) -> EvalResult<Value> {
         Add => Str(Rc::new(format!("{a}{b}"))),
         Eq => Bool(a == b),
         Ne => Bool(a != b),
+        // Por ponto de código, que é a ordem dos bytes UTF-8 e a do `sort` (`cmp_values`).
+        Lt => Bool(a < b),
+        Gt => Bool(a > b),
+        Le => Bool(a <= b),
+        Ge => Bool(a >= b),
         _ => {
             return Err(rt(Code::E0510,
                 format!("invalid operation `{}` between strings", op_sym(op)),

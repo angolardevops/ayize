@@ -5,6 +5,11 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — ordem entre strings (AEP-0061)
+
+- **`<`, `<=`, `>` e `>=`** comparam duas strings por ponto de código, a mesma ordem do `sort()`. Antes davam
+  `E0510`, e o `ayize check` não avisava.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que
