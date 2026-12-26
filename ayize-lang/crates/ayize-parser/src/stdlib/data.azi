@@ -7,6 +7,9 @@ module csv
 
 module json
 @pure fn parse(text: string) -> Result<dyn, string>
+// Com um tipo (AEP-0050): `ty` é o nome de um struct ou enum declarado, e o `Ok` é um valor dele.
+@pure named fn parse(text: string, ty: dyn, *, strict?: bool) -> Result<dyn, string>
+@pure named fn parse_list(text: string, ty: dyn, *, strict?: bool) -> Result<list<dyn>, string>
 @pure fn to_string(value: dyn) -> string
 @pure fn jq(value: dyn, indent?: int) -> string
 @pure fn repair(text: string) -> Result<string, string>

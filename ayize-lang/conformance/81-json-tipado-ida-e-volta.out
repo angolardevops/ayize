@@ -1,0 +1,36 @@
+int: {"v":42} true
+int negativo: {"v":-7} true
+int grande: {"v":9007199254740993} true
+float: {"v":2.5} true
+float com expoente: {"v":0.0000000015} true
+bool: {"v":true} true
+string: {"v":"olá \"mundo\""} true
+char: {"v":"ç"} true
+?int com valor: {"v":3} true
+?int nil: {"v":null} true
+list<int>: {"v":[1,2,3]} true
+list<list<float>>: {"v":[[1.0,2.0],[3.5]]} true
+map<string, int>: {"v":{"a":1,"b":2}} true
+map<string, list<string>>: {"v":{"x":["p","q"]}} true
+tuple: {"v":[1,"a",true]} true
+tuple<int, string>: {"v":[7,"sete"]} true
+(int, string): {"v":[8,"oito"]} true
+struct dentro de struct: {"a":{"x":0,"y":0},"b":{"x":3,"y":4}} true
+list<struct>: {"pontos":[{"x":1,"y":2},{"x":3,"y":4}]} true
+?struct nil: {"p":null} true
+?struct com valor: {"p":{"x":5,"y":6}} true
+enum sem dados: {"cor":"Verde"} true
+list<enum>: {"formas":["Vazio",{"Circulo":1.5},{"Rect":[2.0,3.0]}]} true
+map<string, enum>: {"cores":{"fundo":"Azul","texto":"Vermelho"}} true
+enum com struct: {"eventos":[{"Clique":{"x":1,"y":1}},{"Tecla":["a",false]}]} true
+campo sem anotação: {"v":{"qualquer":[1,"coisa"]}} true
+lista e mapa vazios: {"l":[],"m":{}} true
+struct genérico: {"dono":"Ana","conteudo":[1.5,2.5]} true
+enum no topo, sem dados: "Azul" true
+enum no topo, um valor: {"Circulo":2.0} true
+enum no topo, dois valores: {"Rect":[1.0,2.0]} true
+parse_list: [Ponto { x: 1, y: 2 }, Ponto { x: 3, y: 4 }]
+Ok(Ponto { x: 1, y: 2 })
+Err($: unknown field `z` in Ponto (fields: x, y))
+Ok(Talvez { v: nil })
+Ok({x: 1})
