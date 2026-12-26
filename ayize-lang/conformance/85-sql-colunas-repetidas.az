@@ -1,0 +1,27 @@
+// Uma query com duas colunas do mesmo nome é Err: um mapa só guardaria uma delas.
+// `AS` dá um nome a cada uma, e `rows` lê por posição.
+import sql
+import fs
+
+fn main() {
+    let p = "/tmp/az_conf85_colunas_repetidas.db"
+    let _ = fs.remove_file(p)
+    print(sql.sqlite_exec(p, "CREATE TABLE a (id INTEGER PRIMARY KEY, nome TEXT)"))
+    print(sql.sqlite_exec(p, "CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER)"))
+    print(sql.sqlite_exec(p, "INSERT INTO a VALUES (1, 'Ana')"))
+    print(sql.sqlite_exec(p, "INSERT INTO b VALUES (7, 1)"))
+    let db = sql.sqlite(p)?
+
+    print(db.query("SELECT a.id, b.id FROM a JOIN b ON b.a_id = a.id"))
+    // o caso comum: `*` numa junção
+    print(db.query("SELECT * FROM a JOIN b ON b.a_id = a.id").is_err())
+    print(sql.sqlite_query(p, "SELECT id AS k, nome AS k FROM a").is_err())
+    // depende da query e não dos dados: sem linhas também é Err
+    print(db.query("SELECT id AS k, nome AS k FROM a WHERE id = ?", [99]).is_err())
+
+    print(db.query("SELECT a.id AS a_id, b.id AS b_id FROM a JOIN b ON b.a_id = a.id"))
+    print(db.rows("SELECT * FROM a JOIN b ON b.a_id = a.id"))
+    print(db.read_table("a"))
+    let _ = fs.remove_file(p)
+    let _ = fs.remove_file(p + "-ayize.lock")
+}

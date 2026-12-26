@@ -2277,7 +2277,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="624dcee39e6f5eac">
+<section class="page" id="cli" data-src="d21bcab92a80135f">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2289,10 +2289,10 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize repl</code></td><td>interactive REPL (read-eval-print)</td></tr>
 <tr><td><code>ayize new &lt;folder&gt;</code></td><td>creates a new project; <code>ayize new .</code> uses the current folder</td></tr>
 <tr><td><code>ayize clean</code></td><td>deletes <code>build/</code> and <code>ayize_modules/</code>, which <code>ayize</code> creates again</td></tr>
-<tr><td><code>ayize check</code></td><td>analyses without executing (errors, types)</td></tr>
-<tr><td><code>ayize fmt [--check]</code></td><td>formats the code without loss (keeps comments, order and <code>+=</code>/<code>in</code>)</td></tr>
+<tr><td><code>ayize check</code></td><td>analyses without executing (errors, types, <code>import</code>) <a href="#cli-project">the whole project</a>, a folder or a file</td></tr>
+<tr><td><code>ayize fmt [--check]</code></td><td>formats, without loss (keeps comments, order and <code>+=</code>/<code>in</code>), <a href="#cli-project">the whole project</a>, a folder or a file; <code>--check</code> does not write</td></tr>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
-<tr><td><code>ayize lint</code></td><td>warnings about unused variables and imports, dead code and shadowing</td></tr>
+<tr><td><code>ayize lint</code></td><td>the same as <code>check</code>, with one diagnostic per line: <code>file:line: [code] …</code></td></tr>
 <tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff</td></tr>
 <tr><td><code>ayize bench</code></td><td>measures the <code>bench_*</code> functions of a file (<a href="#bench">measuring time</a>)</td></tr>
 <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">debugger</a>, started by the editor</td></tr>
@@ -2307,9 +2307,14 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize completions &lt;shell&gt;</code></td><td>auto-completion for <code>bash</code>, <code>zsh</code> or <code>fish</code></td></tr>
 <tr><td><code>ayize serve doc [--port N]</code></td><td>opens this documentation in the browser (default port: 8099)</td></tr>
 </table>
+<h2 id="cli-project">The whole project</h2>
+<p>Without arguments, <code>ayize check</code>, <code>ayize lint</code> and <code>ayize fmt</code> look at every <code>.az</code> file in <code>src/</code> and <code>tests/</code>, including the ones no program imports. You can call them from any folder of the project. A file with errors does not stop the others, and the exit code is 1 if any has errors; warnings do not count.</p>
+<pre data-n="1"></pre>
+<p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
+<p><strong><code>ayize fmt</code> rewrites the files.</strong> One with syntax errors stays as it was. <code>ayize fmt --check</code> does not write: it says which ones are not formatted and exits with 1.</p>
 <h2 id="build-target">Building for another platform</h2>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
-<pre data-n="1"></pre>
+<pre data-n="2"></pre>
 <p><strong>No runtimes have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
 <p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
@@ -2320,11 +2325,11 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <h2 id="build-native">Native binary</h2>
 <p><code>ayize build --native</code> needs an <code>ayize</code> with the LLVM backend and the runtime static libraries, which the native installation (<code>tools/release/install-native.sh</code>) puts in <code>~/.ayize/lib/&lt;triple&gt;/</code>. LLVM is inside the binary, so the machine that compiles only needs a C linker (<code>cc</code>), and the one that runs the resulting binary needs nothing. If a piece is missing, <code>ayize doctor</code> says which one and how to fix it:</p>
-<pre data-n="2"></pre>
-<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="3"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="4"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="5"></pre>
 </section>
 
 <section class="page" id="testing" data-src="10b56789560b8c3d">
@@ -2578,7 +2583,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="054b945cac3d1b05">
+<section class="page" id="nn" data-src="29f3f0ac196ea567">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2597,15 +2602,26 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — rotary position (preserves the norm)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU with <code>nn.mul</code>)</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>optimizers</td></tr>
+  <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, row <code>i</code> is <code>table[ids[i]]</code>; repeated ids add up their gradients</td></tr>
+  <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normalizes each row; <code>gamma</code>/<code>beta</code> of shape <code>[d]</code> or <code>[1, d]</code></td></tr>
+  <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>; without <code>scale</code> it is <code>1/√d</code>; with <code>causal</code>, position <code>i</code> only sees <code>j ≤ i</code></td></tr>
+  <tr><td><code>nn.attention_masked</code></td><td><code>(q, k, v, key_mask: list[bool], causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td>the keys with <code>false</code> receive no attention (padding); a row without a visible key is <code>E0562</code></td></tr>
+  <tr><td><code>nn.dropout</code></td><td><code>(x: Var, p: float, rng: Rng, training: bool = true) -&gt; Var</code></td><td>the mask comes from the <code>random.Rng</code> you pass: the same <code>seed</code> gives the same mask</td></tr>
+  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatenates; for now only <code>axis: 1</code> (columns)</td></tr>
+  <tr><td><code>nn.slice</code></td><td><code>(x: Var, start: int, end: int, axis: int = 1) -&gt; Var</code></td><td>columns (or, with <code>axis: 0</code>, rows) <code>start..end</code>; the gradient goes back only to the slice</td></tr>
+  <tr><td><code>nn.scale</code></td><td><code>(x: Var, s: float) -&gt; Var</code></td><td><code>x · s</code></td></tr>
 </table>
+<p>An argument of the wrong shape, an id outside the table or a <code>p</code> outside <code>[0, 1)</code> is <code>E0562</code>, with the shapes in the message.</p>
 <p>The three pieces <code>rms_norm</code>+<code>rope</code>+<code>silu</code> are the basis of modern architectures (Llama/Mistral); the <a href="#llama"><code>llama</code></a> module already combines them (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
-<code>zero_grad()</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<code>zero_grad()</code>, <code>set_value(t: Tensor)</code> (same shape, otherwise <code>E0562</code>; it clears the gradient), <code>numel() -&gt; int</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<p>A transformer block is written with these pieces:</p>
 <pre data-n="1"></pre>
-<p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="2"></pre>
-<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="3"></pre>
+<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<pre data-n="4"></pre>
 </section>
 
 <section class="page" id="linalg" data-src="9ac63407f3912bbc">
@@ -2832,7 +2848,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="data" data-src="b112d8041b17c953">
+<section class="page" id="data" data-src="1b75c1bf6e75ed89">
 <p class="eyebrow">Library · data</p>
 <h1>data</h1>
 <p class="lead">A semantic layer for training (<code>dataset</code>/<code>example</code>) and a columnar mini-<em>DataFrame</em> (<code>Frame</code>) for tabular data.</p>
@@ -2868,6 +2884,15 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>len()</code> · <code>items()</code></td><td>size / list of examples</td></tr>
 </table>
 <p><strong>Ragged CSV:</strong> by default parsing is <em>strict</em>: a line whose number of fields differs from the header is an explicit <code>E0563</code> error that names the line (<code>row 3 has 1 fields, header has 2</code>). The documented opt-out is <code>read_csv(path, "lenient")</code> (or <code>mode: "lenient"</code>): missing fields are filled with <code>null</code> <em>and</em> extra fields are cut off.</p>
+<h3 id="data-ver">Looking at the data</h3>
+<p><code>print(df)</code> shows the table, and in the REPL writing <code>df</code> is enough. Under each name is the type; at the end, the dimensions and how many nulls there are in each column.</p>
+<pre data-n="3"></pre>
+<pre data-n="4"></pre>
+<ul>
+  <li>With more than 20 rows, the first 5 and the last 5 appear. Columns that do not fit in 100 characters are named at the end, under <code>not shown</code>.</li>
+  <li>Decimals are rounded to 6 places <strong>only on the screen</strong>, and texts longer than 32 characters are cut with <code>…</code>. <code>to_list()</code> and <code>to_rows()</code> give the whole values.</li>
+  <li>The output does not depend on the width of the terminal: the same program always writes the same. To store data use <code>to_csv()</code>; the table format is for reading, and may change.</li>
+</ul>
 <h3 id="data-metodos-de-frame">Methods of <code>Frame</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2882,7 +2907,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 <p><strong>Join and grouping keys:</strong> <code>join</code>, <code>group_by</code> and <code>pivot</code> unify numeric keys. <code>1</code> (int) and <code>1.0</code> (integral float) are the SAME key, so two CSVs that infer different types match again. <code>null</code> keys <em>never</em> match in a <code>join</code> (SQL semantics): in <code>inner</code> those rows are left out; in <code>left/right/outer</code> they are kept with <code>null</code> on the opposite side.</p>
 <p><strong><code>to_tensor()</code> is schema-first:</strong> without arguments it selects the columns by their <em>PERSISTED dtype</em> (int/float). The width of the tensor follows the <em>schema</em> fixed at construction and <strong>carried by the operations</strong> (<code>filter</code>/<code>head</code>/<code>shard</code>/<code>select</code>/<code>sort</code>/<code>join</code>/…), never the content. A filter that empties a <code>float</code> column, or a column that is all <code>null</code> but <code>float</code>, is still selected: the tensor is <code>[0, ncols]</code>, never <code>[0, 0]</code>, and a <code>null</code> that is present gives the actionable error <code>E0546</code> (do <code>dropna()</code>/ <code>fillna(v)</code> first, or leave the column out) instead of the column disappearing and silently narrowing the tensor.</p>
-<pre data-n="3"></pre>
+<pre data-n="5"></pre>
 <h3 id="data-metodos-de-column">Methods of <code>Column</code></h3>
 <table>
   <tr><th>Method</th><th>Description</th></tr>
@@ -2896,7 +2921,7 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>add/sub/mul/div(col|v)</code></td><td>arithmetic element by element or with a scalar</td></tr>
   <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>skip-null aggregations; without numeric cells → <code>nil</code>; <code>sample</code> is <code>true</code> by default (÷N-1)</td></tr>
 </table>
-<pre data-n="4"></pre>
+<pre data-n="6"></pre>
 <p>Complete null semantics: <code>eq(nil)</code> ≡ <code>isnull()</code>; a null cell PASSES an <code>ne(x)</code> filter (pandas style); <code>gt/lt/ge/le</code> give <code>false</code> for null; <em>join</em> keys follow SQL (null never matches). <code>strict:</code> and <code>sample:</code> have to be booleans: any other type is an error, never ignored.</p>
 </section>
 
@@ -2962,7 +2987,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="sql" data-src="e5f09c5db8d08d52">
+<section class="page" id="sql" data-src="2c0e320f81ac783b">
 <p class="eyebrow">Library · data</p>
 <h1>sql and sqlite</h1>
 <p class="lead">Databases <strong>without an external driver</strong>: SQLite (reading + writing + rich SELECT), PostgreSQL (wire protocol v3) and MySQL/MariaDB. The three clients share the same verbs.</p>
@@ -2970,15 +2995,20 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>opens an EXISTING SQLite file (use <code>sql.sqlite_exec</code> to create one). A database with a non-empty <code>-wal</code> next to it is refused (<code>E0536</code>): run <code>PRAGMA wal_checkpoint(TRUNCATE)</code> first</td></tr>
+  <tr><td><code>sql.sqlite_query(path, sql [, params]) -&gt; Result&lt;list[map]&gt;</code></td><td>a read in a single step: the same as <code>sql.sqlite(path)?.query(sql, params)</code></td></tr>
   <tr><td><code>sql.postgres(url) -&gt; Result&lt;PgConn&gt;</code></td><td>connects to postgres://...</td></tr>
   <tr><td><code>sql.mysql(url) -&gt; Result&lt;MyConn&gt;</code></td><td>connects to mysql://... (MySQL/MariaDB)</td></tr>
 </table>
 <p>Shared verbs (<code>SqliteDb</code>/<code>PgConn</code>/<code>MyConn</code>): <code>query(sql [, params]) -&gt; Result&lt;list[map]&gt;</code>, <code>rows(sql [, params]) -&gt; Result&lt;list[list]&gt;</code>, <code>exec(sql [, params]) -&gt; Result&lt;int&gt;</code> (writing; execute), <code>close()</code>. Parameters are bound <strong>safely</strong> (injection-proof).</p>
 <pre data-n="1"></pre>
-<p class="note"><strong>Writing SQLite: what is guaranteed and what is refused.</strong> Each write rewrites the whole file atomically (exclusive 0600 temporary file → <code>fsync</code> → <code>rename</code> → <code>fsync</code> of the directory), keeping the mode, the target of a symlink and the header (<code>user_version</code>, <code>application_id</code>). Concurrent Ayize writers are serialized by a lock in <code>&lt;db&gt;-ayize.lock</code> (it waits up to 30 s and then gives <code>Err("database is locked")</code>). That lock does <strong>not</strong> interoperate with the locks of <code>sqlite3</code>: do not write with another SQLite tool at the same time (an active <code>-wal</code> or <code>-journal</code> is detected and the write is refused). <code>PRIMARY KEY</code>, <code>UNIQUE</code>, <code>NOT NULL</code> and literal <code>DEFAULT</code> are enforced. What the writer cannot reproduce exactly returns <code>Err</code> and leaves the file intact: WAL mode, triggers, <code>DESC</code>/<code>COLLATE</code>/partial/expression indexes, <code>CHECK</code>, generated columns, <code>STRICT</code>, virtual tables and non-UTF-8 encodings. Each call to <code>sqlite_exec</code> rewrites the database (cost O(size of the database)); all the statements of one call, including <code>BEGIN</code>/<code>COMMIT</code>/<code>ROLLBACK</code>, count as a single rewrite. For bulk loads use <code>sql.sqlite_exec_many(path, sql, rows)</code> (also in the native binary of <code>ayize build --native</code>): it runs one statement over a list of parameters in a single rewrite, and an invalid row makes the whole batch fail without touching the file. For intense, concurrent writing use PostgreSQL. The <code>sql.sqlite</code> reader refuses a UTF-16 database with a clear message.</p>
+<p><strong>Columns with the same name.</strong> A row from <code>query</code> is a map, which keeps only one value per key. If the result has two columns with the same name, as in a <code>SELECT *</code> over a join, <code>query</code> returns <code>Err</code> (<code>E0534</code>), even with no rows. Name each one with <code>AS</code>, or use <code>rows</code>, which reads by position. It is the same in the three clients, in <code>sql.sqlite_query</code> and in MySQL's <code>query_cursor</code>. In PostgreSQL's <code>pipeline</code>, only that statement comes with <code>ok: false</code> and empty <code>rows</code>. The SQL has already run when the error appears: an <code>INSERT … RETURNING</code> with repeated columns has already written.</p>
 <pre data-n="2"></pre>
-<p>The same verbs (<code>query</code>/<code>rows</code>/<code>exec</code>/<code>close</code>) work in PostgreSQL and MySQL. Only the placeholder syntax changes with the backend (<code>?</code> in SQLite/MySQL, <code>$1</code> in Postgres):</p>
+<p class="note"><strong>Writing SQLite: what is guaranteed and what is refused.</strong> Each write rewrites the whole file atomically (exclusive 0600 temporary file → <code>fsync</code> → <code>rename</code> → <code>fsync</code> of the directory), keeping the mode, the target of a symlink and the header (<code>user_version</code>, <code>application_id</code>). Concurrent Ayize writers are serialized by a lock in <code>&lt;db&gt;-ayize.lock</code> (it waits up to 30 s and then gives <code>Err("database is locked")</code>). That lock does <strong>not</strong> interoperate with the locks of <code>sqlite3</code>: do not write with another SQLite tool at the same time (an active <code>-wal</code> or <code>-journal</code> is detected and the write is refused). <code>PRIMARY KEY</code>, <code>UNIQUE</code>, <code>NOT NULL</code> and literal <code>DEFAULT</code> are enforced. What the writer cannot reproduce exactly returns <code>Err</code> and leaves the file intact: WAL mode, triggers, <code>DESC</code>/<code>COLLATE</code>/partial/expression indexes, <code>CHECK</code>, generated columns, <code>STRICT</code>, virtual tables and non-UTF-8 encodings. Each call to <code>sqlite_exec</code> rewrites the database (cost O(size of the database)); all the statements of one call, including <code>BEGIN</code>/<code>COMMIT</code>/<code>ROLLBACK</code>, count as a single rewrite. For bulk loads use <code>sql.sqlite_exec_many(path, sql, rows)</code> (also in the native binary of <code>ayize build --native</code>): it runs one statement over a list of parameters in a single rewrite, and an invalid row makes the whole batch fail without touching the file. For intense, concurrent writing use PostgreSQL. The <code>sql.sqlite</code> reader refuses a UTF-16 database with a clear message.</p>
 <pre data-n="3"></pre>
+<p>The same verbs (<code>query</code>/<code>rows</code>/<code>exec</code>/<code>close</code>) work in PostgreSQL and MySQL. Only the placeholder syntax changes with the backend (<code>?</code> in SQLite/MySQL, <code>$1</code> in Postgres):</p>
+<pre data-n="4"></pre>
+<p>In MySQL/MariaDB, <code>UNSIGNED</code> integers are read without a sign, with and without parameters. A <code>BIGINT UNSIGNED</code> above <code>9223372036854775807</code> does not fit in an <code>int</code> and comes as a <code>string</code> with all its digits; the id that <code>insert</code> returns follows the same rule. In a <code>FLOAT</code> column read without parameters, the server only sends 6 digits (<code>16777215</code> comes as <code>16777200</code>); with parameters they all come. Use <code>DOUBLE</code> when precision matters.</p>
+<p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
 <section class="page" id="bytes" data-src="430c4006e030fe3f">

@@ -1,4 +1,5 @@
-//! Gerir um projecto (AEP-0068 §1 e §2): o manifesto estrito, `new`, `remove` e `clean`.
+//! Gerir um projecto (AEP-0068 §1, §2 e §4): o manifesto estrito, `new`, `remove`, `clean`, e o `check`, o
+//! `lint` e o `fmt` do projecto inteiro.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -206,4 +207,110 @@ fn clean_nao_segue_ligacoes_simbolicas() {
     d.ok("app", &["clean"]);
     assert!(!Path::new(&d.0.join("app/build")).is_symlink());
     assert_eq!(d.read("fora/precioso"), "fica");
+}
+
+/// Um projecto com um erro de sintaxe num ficheiro que ninguém importa, e um aviso noutro.
+fn com_erros(name: &str) -> Dir {
+    let d = Dir::new(name);
+    d.write("app/Ayize.toml", &app("", ""));
+    d.write("app/src/main.az", MAIN);
+    d.write("app/src/mau.az", "fn f( {\n");
+    d.write("app/src/sub/x.az", "fn f(a) {\n    let mut t = a\n    return t\n}\n");
+    d.write("app/tests/t.az", "fn test_a() { return naoexiste }\n");
+    d.write("app/vendor/v/src/v.az", "fn f( {\n");
+    d.write("app/build/b.az", "fn f( {\n");
+    d
+}
+
+#[test]
+fn check_e_lint_veem_o_projecto_inteiro_e_nao_param_no_primeiro_erro() {
+    let d = com_erros("check");
+    for cmd in ["check", "lint"] {
+        // de uma subpasta, e pela ordem do caminho.
+        let (ok, text) = d.ayize("app/src/sub", &[cmd]);
+        assert!(!ok, "{text}");
+        let at = |n: &str| text.find(n).unwrap_or_else(|| panic!("{cmd}: falta `{n}`:\n{text}"));
+        at("src/mau.az");
+        at("W0009");
+        at("E0425");
+        at("4 files: 2 error(s), 1 warning(s)");
+        assert!(!text.contains("vendor") && !text.contains("build"), "{text}");
+    }
+    let text = d.ayize("app", &["check"]).1;
+    let order = ["src/mau.az", "src/sub/x.az", "tests/t.az"].map(|f| text.find(f).expect(f));
+    assert!(order.is_sorted(), "{text}");
+    // o `run` só vê o que o programa alcança.
+    assert!(d.ok("app", &["run"]).contains("correu"));
+
+    // só avisos: não falha.
+    d.write("app/src/mau.az", MAIN);
+    d.write("app/tests/t.az", MAIN);
+    for cmd in ["check", "lint"] {
+        assert!(d.ok("app", &[cmd]).contains("4 files: 0 error(s), 1 warning(s)"));
+    }
+}
+
+#[test]
+fn check_lint_e_fmt_aceitam_uma_pasta_ou_um_ficheiro() {
+    let d = com_erros("pasta");
+    for cmd in ["check", "lint", "fmt"] {
+        d.fails("app", &[cmd, "src"], &["src/mau.az", "3 files"]);
+        d.ok("app", &[cmd, "src/sub"]);
+        d.ok("app", &[cmd, "src/sub/x.az"]);
+        // um caminho enganado nunca é «sem problemas».
+        d.write("app/vazia/nota.txt", "");
+        d.fails("app", &[cmd, "vazia"], &["no .az files in vazia"]);
+        d.fails("app", &[cmd, "naoha.az"], &["naoha.az"]);
+        d.fails("", &[cmd], &["no Ayize.toml here or above", &format!("ayize {cmd} src/")]);
+    }
+}
+
+#[test]
+fn o_lint_diz_o_ficheiro_e_a_linha() {
+    let d = com_erros("lint_linha");
+    assert!(d.ok("app", &["lint", "src/sub/x.az"]).contains("src/sub/x.az:2: [W0009] warning: "));
+}
+
+#[test]
+fn um_import_que_nao_existe_e_erro_no_check_e_no_lint() {
+    let d = Dir::new("imports");
+    d.lib("c", "", "");
+    d.write("app/Ayize.toml", &app("", "[dependencies]\nc = { path = \"../c\" }\n"));
+    d.write("app/src/util.az", "fn dobro(n) { return n * 2 }\n");
+    // stdlib, vizinho, dependência (com alias), e um teste que importa de `src/`: tudo existe, num clone limpo.
+    let main = "import math\nimport util\nimport c as k\nfn main() { print(math.floor(1.5), util.dobro(1), k.v()) }\n";
+    d.write("app/src/main.az", main);
+    d.write("app/tests/t.az", "import util\nfn test_a() { assert(util.dobro(1) == 2) }\n");
+    d.ok("app", &["check"]);
+    let _ = std::fs::remove_dir_all(d.0.join("app/ayize_modules"));
+    d.ok("app", &["lint", "src/main.az"]);
+
+    d.write("app/src/main.az", &format!("import math\nimport naoexiste\n{}", "fn main() { print(math.floor(1.5), naoexiste.f()) }\n"));
+    d.fails("app", &["check"], &["line 2", "import naoexiste", "[E0426] error: module `naoexiste`: not found"]);
+    d.fails("app", &["lint"], &["src/main.az:2: [E0426] error: module `naoexiste`: not found"]);
+    d.fails("app", &["run"], &["E0426"]);
+    d.write("app/src/main.az", "import serve\nfn main() { serve.x() }\n");
+    d.fails("app", &["check"], &["E0426", "`serve` was removed", "http.serve"]);
+}
+
+#[test]
+fn fmt_reescreve_o_projecto_e_deixa_intacto_o_que_nao_passa_no_parser() {
+    let d = com_erros("fmt");
+    let ugly = "fn   test_a( ){return 1}\n";
+    d.write("app/tests/t.az", ugly);
+    d.ok("app", &["fmt", "src/main.az"]);
+    // o `--check` nomeia todos e não escreve.
+    d.fails("app", &["fmt", "--check"], &["tests/t.az: not formatted", "src/mau.az", "4 files: 2 failed"]);
+    assert_eq!(d.read("app/tests/t.az"), ugly);
+
+    let (ok, text) = d.ayize("app/src", &["fmt"]);
+    assert!(!ok && text.contains("formatted: tests/t.az") && text.contains("src/mau.az\", line 1"), "{text}");
+    assert!(!text.contains("formatted: src/main.az"), "só nomeia o que mudou: {text}");
+    assert_eq!(d.read("app/src/mau.az"), "fn f( {\n");
+    assert_eq!(d.read("app/vendor/v/src/v.az"), "fn f( {\n");
+    assert_ne!(d.read("app/tests/t.az"), ugly);
+
+    d.write("app/src/mau.az", "");
+    d.ok("app", &["fmt"]);
+    assert!(d.ok("app", &["fmt", "--check"]).contains("✓ 4 files formatted"));
 }

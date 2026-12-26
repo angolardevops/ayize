@@ -15,7 +15,7 @@ mod testproc;
 
 use ayize_driver::{analyse, run_file_diag, DriverError};
 use ayize_interp::TestOutcomeV2;
-use ayize_sema::{Diagnostic, Severity};
+use ayize_sema::Diagnostic;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 
@@ -118,15 +118,22 @@ enum Cmd {
         #[command(flatten)]
         deps: DepFlags,
     },
-    /// Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr.
+    /// Analisa os `.az` (nomes, tipos, retornos e `import`) sem os correr. Sem argumento, todos os de `src/`
+    /// e `tests/` do projecto.
     Check {
-        ficheiro: Option<String>,
+        /// Um ficheiro `.az` ou uma pasta.
+        #[arg(value_name = "FICHEIRO|PASTA")]
+        alvo: Option<String>,
         #[command(flatten)]
         deps: DepFlags,
     },
-    /// Formata um ficheiro .az (canónico). Com --check, só verifica.
+    /// Reescreve os `.az` na forma canónica. Sem argumento, todos os de `src/` e `tests/` do projecto. Um
+    /// ficheiro com erros de sintaxe fica como estava.
     Fmt {
-        ficheiro: Option<String>,
+        /// Um ficheiro `.az` ou uma pasta.
+        #[arg(value_name = "FICHEIRO|PASTA")]
+        alvo: Option<String>,
+        /// Não escreve: falha se algum ficheiro não estiver formatado.
         #[arg(long)]
         check: bool,
     },
@@ -277,9 +284,12 @@ enum Cmd {
         #[command(flatten)]
         opts: Box<BenchArgs>,
     },
-    /// Linter estático: avisos de imports/variáveis não usados, código morto, shadowing.
+    /// Linter estático: avisos de imports/variáveis não usados, código morto, shadowing. Sem argumento, em
+    /// todos os `.az` de `src/` e `tests/` do projecto.
     Lint {
-        ficheiro: Option<String>,
+        /// Um ficheiro `.az` ou uma pasta.
+        #[arg(value_name = "FICHEIRO|PASTA")]
+        alvo: Option<String>,
         #[command(flatten)]
         deps: DepFlags,
     },
@@ -504,8 +514,8 @@ fn main() -> ExitCode {
             });
             with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref(), allow_ffi, deps)
         }
-        Cmd::Check { ficheiro, deps } => with_deps(false, deps, || with_entry(ficheiro, cmd_check)),
-        Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
+        Cmd::Check { alvo, deps } => with_deps(true, deps, || cmd_check(alvo.as_deref())),
+        Cmd::Fmt { alvo, check } => cmd_fmt(alvo.as_deref(), check),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
         Cmd::TestFile { dir } => testproc::worker(&dir),
         Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty, deps } => {
@@ -564,7 +574,7 @@ fn main() -> ExitCode {
         Cmd::Doctor => doctor::cmd_doctor(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
         Cmd::Bench { ficheiro, opts } => cmd_bench(ficheiro, *opts),
-        Cmd::Lint { ficheiro, deps } => with_deps(false, deps, || with_entry(ficheiro, cmd_lint)),
+        Cmd::Lint { alvo, deps } => with_deps(true, deps, || cmd_lint(alvo.as_deref())),
         Cmd::Doc { out } => cmd_doc(&out),
     }
 }
@@ -1396,42 +1406,111 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
     }
 }
 
-fn cmd_check(path: &str) -> ExitCode {
+/// Os ficheiros do `check`, do `lint` e do `fmt`: os do projecto, os de uma pasta, ou um só. Não haver
+/// nenhum é um erro: um caminho enganado não pode passar por «sem problemas».
+fn source_files(target: Option<&str>, cmd: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    use std::path::{Path, PathBuf};
+    let files = match target {
+        Some(t) if Path::new(t).is_dir() => {
+            let mut files = Vec::new();
+            collect_az(Path::new(t), &mut files)?;
+            files
+        }
+        Some(t) => vec![PathBuf::from(t)],
+        None => {
+            let root = pkg::find_project_root().ok_or_else(|| {
+                format!(
+                    "no file given and no Ayize.toml here or above\n  \
+                     → pass a file or a folder (e.g. `ayize {cmd} src/`) or run inside a project"
+                )
+            })?;
+            std::env::set_current_dir(&root).map_err(|e| format!("could not enter `{}`: {e}", root.display()))?;
+            project_sources(Path::new(""))?
+        }
+    };
+    if files.is_empty() {
+        return Err(format!("no .az files in {}", target.unwrap_or("this project")));
+    }
+    Ok(files)
+}
+
+/// O que um comando encontrou num ficheiro.
+#[derive(Default)]
+struct Found {
+    errors: usize,
+    warnings: usize,
+}
+
+/// Corre `each` em todos os ficheiros: um com erros não pára os outros. Com mais do que um, acaba com
+/// `summary(ficheiros, erros, avisos)`. Sai com 1 se algum tiver erros.
+fn for_each_source(
+    target: Option<&str>,
+    cmd: &str,
+    each: impl Fn(&str, bool) -> Found,
+    summary: impl Fn(usize, &Found),
+) -> ExitCode {
+    let files = match source_files(target, cmd) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let many = files.len() > 1;
+    let mut total = Found::default();
+    for f in &files {
+        let found = each(&f.to_string_lossy(), many);
+        total.errors += found.errors;
+        total.warnings += found.warnings;
+    }
+    if many {
+        summary(files.len(), &total);
+    }
+    if total.errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// Lê e analisa um ficheiro, com os `import`. O que impede a análise (leitura, sintaxe) sai já no stderr.
+fn analyse_source(path: &str) -> Option<(String, Vec<Diagnostic>)> {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error reading '{path}': {e}");
-            return ExitCode::FAILURE;
+            return None;
         }
     };
-    // Usa o mesmo formato Python-style que cmd_run — File/line/caret/[Exxxx] error/hint.
-    match analyse(&src) {
-        Ok(diags) if diags.is_empty() => {
-            eprintln!("✓ {path}: no problems");
-            ExitCode::SUCCESS
-        }
-        Ok(diags) => {
-            let mut n_errors = 0;
-            for (i, d) in diags.iter().enumerate() {
-                if i < MAX_SHOWN_DIAGS {
-                    eprintln!("{}", fmt_diag_python(path, &src, d));
-                }
-                if d.is_error() { n_errors += 1; }
-            }
-            note_hidden_diags(diags.len());
-            if n_errors > 0 {
-                eprintln!("\n{path}: {n_errors} error(s) — static analysis failed.");
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            }
-        }
+    match ayize_driver::analyse_file(path, &src) {
+        Ok(diags) => Some((src, diags)),
         Err(e) => {
-            // Erro de parse: o contexto de fonte já vem formatado em fmt_driver_error.
             eprintln!("{}", fmt_driver_error(path, e));
-            ExitCode::FAILURE
+            None
         }
     }
+}
+
+/// `ayize check [ficheiro|pasta]`
+fn cmd_check(target: Option<&str>) -> ExitCode {
+    for_each_source(target, "check", check_file, |files, t| {
+        if t.errors + t.warnings == 0 {
+            eprintln!("✓ {files} files: no problems");
+        } else {
+            eprintln!("\n{files} files: {} error(s), {} warning(s)", t.errors, t.warnings);
+        }
+    })
+}
+
+fn check_file(path: &str, many: bool) -> Found {
+    let Some((src, diags)) = analyse_source(path) else { return Found { errors: 1, warnings: 0 } };
+    for d in diags.iter().take(MAX_SHOWN_DIAGS) {
+        eprintln!("{}", fmt_diag_python(path, &src, d));
+    }
+    note_hidden_diags(diags.len());
+    let errors = diags.iter().filter(|d| d.is_error()).count();
+    if diags.is_empty() && !many {
+        eprintln!("✓ {path}: no problems");
+    } else if errors > 0 {
+        eprintln!("\n{path}: {errors} error(s) — static analysis failed.");
+    }
+    Found { errors, warnings: diags.len() - errors }
 }
 
 // ── Formatação de erros ao estilo Python ──────────────────────────────────────
@@ -1626,36 +1705,55 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
     }
 }
 
-fn cmd_fmt(path: &str, check: bool) -> ExitCode {
+/// `ayize fmt [ficheiro|pasta] [--check]`. Com vários ficheiros, só nomeia os que mudou.
+fn cmd_fmt(target: Option<&str>, check: bool) -> ExitCode {
+    for_each_source(target, "fmt", |path, many| fmt_file(path, check, many), |files, t| {
+        if t.errors > 0 {
+            // Os que falharam ficam como estavam, com ou sem `--check`.
+            eprintln!("\n{files} files: {} failed", t.errors);
+        } else {
+            println!("✓ {files} files formatted");
+        }
+    })
+}
+
+fn fmt_file(path: &str, check: bool, many: bool) -> Found {
+    let failed = Found { errors: 1, warnings: 0 };
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error reading '{path}': {e}");
-            return ExitCode::FAILURE;
+            return failed;
         }
     };
-    match fmt::format_program(&src) {
-        Ok(formatado) if check => {
-            if formatado == src {
-                ExitCode::SUCCESS
-            } else {
-                eprintln!("{path}: not formatted (run `ayize fmt {path}`)");
-                ExitCode::FAILURE
-            }
-        }
-        Ok(formatado) => {
-            if let Err(e) = std::fs::write(path, formatado) {
-                eprintln!("error writing '{path}': {e}");
-                return ExitCode::FAILURE;
-            }
-            println!("formatted: {path}");
-            ExitCode::SUCCESS
-        }
+    let formatted = match fmt::format_program(&src) {
+        Ok(f) => f,
         Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
+            // Um erro de sintaxe sai como no `check`, com o ficheiro e a linha.
+            match analyse(&src) {
+                Err(syntax) => eprintln!("{}", fmt_driver_error(path, syntax)),
+                Ok(_) => eprintln!("{path}: {e}"),
+            }
+            return failed;
+        }
+    };
+    if check {
+        if formatted != src {
+            eprintln!("{path}: not formatted (run `ayize fmt {path}`)");
+            return failed;
+        }
+        return Found::default();
+    }
+    if formatted != src {
+        if let Err(e) = std::fs::write(path, &formatted) {
+            eprintln!("error writing '{path}': {e}");
+            return failed;
         }
     }
+    if formatted != src || !many {
+        println!("formatted: {path}");
+    }
+    Found::default()
 }
 
 /// `ayize fix <ficheiro> [--check]` — migra `type` de registo (W0021) para
@@ -2617,44 +2715,39 @@ fn cmd_bench_train(
     ExitCode::SUCCESS
 }
 
-/// `ayize lint <ficheiro>` — análise estática + avisos extra (imports não usados).
-fn cmd_lint(path: &str) -> ExitCode {
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error reading '{path}': {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let diags = match analyse(&src) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("{e:?}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut warnings = 0;
-    let mut errors = 0;
-    // diagnósticos da sema (W0001 var não usada, W0002 código morto, erros).
-    for (i, d) in diags.iter().enumerate() {
-        let show = i < MAX_SHOWN_DIAGS;
-        if d.severity == Severity::Error {
-            errors += 1;
-            if show { println!("[{}] error: {}", d.code, d.msg); }
+/// `ayize lint [ficheiro|pasta]` — a mesma análise do `check`, com um diagnóstico por linha.
+fn cmd_lint(target: Option<&str>) -> ExitCode {
+    for_each_source(target, "lint", lint_file, |files, t| {
+        if t.errors + t.warnings == 0 {
+            println!("✓ {files} files: no lint findings");
         } else {
-            warnings += 1;
-            if show { println!("[{}] warning: {}", d.code, d.msg); }
+            println!("\n{files} files: {} error(s), {} warning(s)", t.errors, t.warnings);
         }
+    })
+}
+
+fn lint_file(path: &str, many: bool) -> Found {
+    let Some((src, diags)) = analyse_source(path) else { return Found { errors: 1, warnings: 0 } };
+    for d in diags.iter().take(MAX_SHOWN_DIAGS) {
+        // Sem posição real, não se inventa uma linha.
+        let line = match (d.span_start, d.span_end) {
+            (Some(start), Some(end)) if end > start => format!(":{}", ayize_lexer::line_col(&src, start).0),
+            _ => String::new(),
+        };
+        let kind = if d.is_error() { "error" } else { "warning" };
+        println!("{path}{line}: [{}] {kind}: {}", d.code, d.msg);
     }
     note_hidden_diags(diags.len());
-    // Nota: imports não usados são agora reportados via `analyse` como erros E0432
-    // (estilo Go), e já aparecem no laço acima — não há W0003 duplicado.
-    if warnings == 0 && errors == 0 {
-        println!("✓ {path}: no lint findings");
-    } else {
-        println!("\n{path}: {errors} error(s), {warnings} warning(s)");
+    let errors = diags.iter().filter(|d| d.is_error()).count();
+    let warnings = diags.len() - errors;
+    if !many {
+        if diags.is_empty() {
+            println!("✓ {path}: no lint findings");
+        } else {
+            println!("\n{path}: {errors} error(s), {warnings} warning(s)");
+        }
     }
-    if errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    Found { errors, warnings }
 }
 
 /// `ayize doc [--out dir]` — gera a referência da API (stdlib + pacote actual) em
