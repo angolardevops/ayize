@@ -22,6 +22,9 @@ fn hypot(x: float, y: float) -> float
 fn floor(x: float) -> int
 fn ceil(x: float) -> int
 fn round(x: float) -> int
+// Com casas decimais (0 a 22): um float; um int fica como está.
+fn round(x: int, digits: int) -> int
+fn round(x: float, digits: int) -> float
 // `abs` é a única que aceita os números de tamanho fixo.
 fn abs(x: int) -> int
 fn abs(x: float) -> float
@@ -205,6 +208,15 @@ fn reshape(x: Var, shape: list<int>) -> Var
 fn permute(x: Var, axes: list<int>) -> Var
 fn rms_norm(x: Var, gamma: Var, eps?: float) -> Var
 fn rope(x: Var, base?: float) -> Var
+// As camadas de um transformer (AEP-0045, F1). `scale` omisso ou `nil` é `1/√d`.
+fn embedding(table: Var, ids: list<int>) -> Var
+named fn layernorm(x: Var, gamma: Var, beta: Var, eps?: float) -> Var
+named fn attention(q: Var, k: Var, v: Var, causal?: bool, scale?: ?float) -> Var
+named fn attention_masked(q: Var, k: Var, v: Var, key_mask: list<bool>, causal?: bool, scale?: ?float) -> Var
+named fn dropout(x: Var, p: float, rng: Rng, training?: bool) -> Var
+named fn cat(parts: list<Var>, axis: int) -> Var
+named fn slice(x: Var, start: int, end: int, axis?: int) -> Var
+fn scale(x: Var, s: float) -> Var
 // O alvo é um `Tensor`, não um `Var`.
 fn mse(pred: Var, target: Tensor) -> Var
 fn cross_entropy(logits: Var, targets: list<int>) -> Var
@@ -220,6 +232,9 @@ fn grad() -> Tensor
 fn zero_grad()
 fn shape() -> list<int>
 fn to_list() -> list<float>
+// Troca o valor por outro da mesma forma, e apaga o gradiente.
+fn set_value(t: Tensor)
+fn numel() -> int
 
 type Sgd
 fn step()
