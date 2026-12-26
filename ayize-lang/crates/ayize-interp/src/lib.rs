@@ -23,6 +23,7 @@ pub(crate) mod http_serve;
 pub(crate) mod router;
 pub mod modules;
 pub mod parallel;
+mod params;
 mod pprof;
 pub mod profile;
 pub mod queue;

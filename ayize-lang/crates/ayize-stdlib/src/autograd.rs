@@ -114,6 +114,12 @@ struct Node {
 pub struct Var(Rc<RefCell<Node>>);
 
 impl Var {
+    /// A identidade deste nó: dois `Var` com o mesmo `id` são o mesmo parâmetro (pesos
+    /// partilhados), mesmo vindos de caminhos diferentes do modelo.
+    pub fn id(&self) -> usize {
+        Rc::as_ptr(&self.0) as *const () as usize
+    }
+
     /// Uma folha (parâmetro ou entrada): valor sem pais.
     pub fn new(value: Tensor) -> Self {
         let shape = value.shape.clone();
@@ -2357,6 +2363,38 @@ mod tests {
         let analytic = w.grad().data;
         let numeric = numeric_grad(&w0, &loss_of);
         assert!(close(&analytic, &numeric, 1e-2), "analytic {analytic:?} vs numeric {numeric:?}");
+    }
+
+    #[test]
+    fn gradcheck_backward_acumula_ate_ao_zero_grad() {
+        // AEP-0046 §3: o `backward` SOMA no gradiente das folhas até ao `zero_grad` seguinte.
+        // Por isso k backwards de loss_i/k dão o gradiente de um backward da média do lote, e o
+        // utilizador acumula lotes sem API nova. Com um zero_grad no meio, conta só o último.
+        let xs = [
+            Tensor::matrix(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+            Tensor::matrix(2, 2, vec![-1.0, 0.5, 2.0, -3.0]).unwrap(),
+            Tensor::matrix(2, 2, vec![0.25, -2.0, 1.5, 1.0]).unwrap(),
+        ];
+        let t = Tensor::matrix(2, 1, vec![1.0, -1.0]).unwrap();
+        let w = Var::new(Tensor::matrix(2, 1, vec![0.3, -0.7]).unwrap());
+        let loss_i = |x: &Tensor| mse(&matmul(&Var::new(x.clone()), &w), &t);
+        let k = xs.len() as f64;
+
+        let total = xs.iter().map(loss_i).reduce(|a, b| add(&a, &b)).unwrap();
+        backward(&scale(&total, 1.0 / k));
+        let inteiro = w.grad().data;
+
+        w.zero_grad();
+        for x in &xs {
+            backward(&scale(&loss_i(x), 1.0 / k));
+        }
+        let acumulado = w.grad().data;
+        assert!(close(&inteiro, &acumulado, 1e-12), "{inteiro:?} vs {acumulado:?}");
+
+        w.zero_grad();
+        backward(&scale(&loss_i(&xs[2]), 1.0 / k));
+        let so_o_ultimo = w.grad().data;
+        assert!(!close(&so_o_ultimo, &acumulado, 1e-6));
     }
 
     #[test]

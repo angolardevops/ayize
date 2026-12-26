@@ -2569,7 +2569,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="29f3f0ac196ea567">
+<section class="page" id="nn" data-src="a9ed4f3125f77006">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2583,10 +2583,14 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activations</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>mean squared error; the two shapes have to be equal</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>cross-entropy</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates (raises an error if the loss is not finite)</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates, and <strong>adds</strong> to the gradient of each parameter until the next <code>zero_grad</code> (see <a href="#nn-modelos">below</a>); a non-finite loss is <code>E0549</code></td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — rotary position (preserves the norm)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU with <code>nn.mul</code>)</td></tr>
+  <tr><td><code>nn.params</code></td><td><code>(model) -&gt; list[Var]</code></td><td>the <code>Var</code>s of a model written as a <code>struct</code>, in declaration order (see <a href="#nn-modelos">below</a>)</td></tr>
+  <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>the same, with the path of each one (<code>blocos.0.q</code>)</td></tr>
+  <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>a copy of the value of each parameter, by name</td></tr>
+  <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>puts the values into the model; a missing name, a different shape or (with <code>strict</code>) an extra name is <code>Err</code>, and nothing changes</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>optimizers</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, row <code>i</code> is <code>table[ids[i]]</code>; repeated ids add up their gradients</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normalizes each row; <code>gamma</code>/<code>beta</code> of shape <code>[d]</code> or <code>[1, d]</code></td></tr>
@@ -2606,8 +2610,29 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 <p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="3"></pre>
-<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<h3 id="nn-modelos">A model is a <code>struct</code>: <code>nn.params</code></h3>
+<p>There is no base class and no layer registry. A model is a <code>struct</code> with <code>Var</code> fields,
+lists and maps of <code>Var</code>, and other <code>struct</code>s. <code>nn.params(m)</code> walks it depth
+first and returns the <code>Var</code>s:</p>
+<ul>
+<li>fields come in the order they are declared, so the order is the same on every run;</li>
+<li>a list gives the names <code>field.0</code>, <code>field.1</code>, and a map gives <code>field.&lt;key&gt;</code>, in insertion order;</li>
+<li>the same <code>Var</code> reached by two paths (shared weights) appears once, with the first name, so the optimizer does not step it twice;</li>
+<li>a <code>Tensor</code> in a field is not a parameter: it is a fixed value, such as a mask or the RoPE table.</li>
+</ul>
 <pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p><code>nn.load_params(m, tensors)</code> checks everything before it writes. If a name is missing, a shape
+does not match or, with <code>strict: true</code> (the default), a name is left over, it returns an
+<code>Err</code> that lists the problems, and the model stays as it was. With <code>strict: false</code>,
+extra names are ignored.</p>
+<p><strong>The gradient accumulates.</strong> <code>nn.backward</code> adds to the gradient of each parameter,
+and only <code>zero_grad</code> clears it. So <code>k</code> backwards of <code>loss_i / k</code> give the same
+gradient as one backward of the batch mean. To train with a batch larger than fits in memory, run the
+<code>backward</code> of each part and a single <code>opt.step()</code> at the end. Forgetting the
+<code>zero_grad</code> adds in the gradients of the previous step.</p>
+<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<pre data-n="6"></pre>
 </section>
 
 <section class="page" id="linalg" data-src="9ac63407f3912bbc">
