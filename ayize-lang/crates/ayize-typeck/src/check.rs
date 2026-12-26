@@ -662,7 +662,7 @@ impl TypeEnv {
 /// primitivo, um struct/enum declarado, ou um contentor (AEP-0043 F1). Tensores e
 /// opcionais ficam `Dyn` (um opcional precisa de estreitamento em `if x != nil`).
 pub fn propagable(t: &Ty, env: &TypeEnv) -> bool {
-    let trusted = env.trusting && matches!(t, Ty::Tensor(..) | Ty::Chan(_) | Ty::Named(_));
+    let trusted = env.trusting && matches!(t, Ty::Tensor(..) | Ty::Chan(_) | Ty::Named(_)) && !env.is_result(t);
     (trusted || solid(t, env)) && *t != Ty::Tuple(vec![])
 }
 
@@ -1050,6 +1050,7 @@ impl Infer {
                     _ => Ty::Dyn,
                 }
             }
+            (None, stmts) if inner.trusting => Self::last_ty(stmts, &inner),
             _ => Ty::Dyn,
         };
         let ret_check = match (declared, expected) {
@@ -1060,6 +1061,35 @@ impl Infer {
         };
         self.lambdas.push(LambdaBody { body: body.clone(), env: inner, ret: ret_check });
         Ty::Func(ps, Box::new(ret))
+    }
+
+    /// O tipo da última expressão de um corpo só com `let` antes dela. Qualquer outro statement podia devolver
+    /// outra coisa mais cedo.
+    fn last_ty(stmts: &[Spanned<Stmt>], env: &TypeEnv) -> Ty {
+        let Some((last, lets)) = stmts.split_last() else { return Ty::Dyn };
+        let mut env = env.clone();
+        let of = |e: &Expr, env: &TypeEnv| {
+            let mut inf = Infer::new();
+            inf.check_expr(e, env).map_or(Ty::Dyn, |t| reliable(&inf.zonk(&t), env))
+        };
+        for s in lets {
+            match &s.node {
+                Stmt::Let { name, ty, value, .. } => {
+                    let t = ty.as_ref().map_or_else(|| of(value, &env), ty_of_annotation);
+                    env.bind_annotated(name, t);
+                }
+                Stmt::LetPat { pattern, ty, value } => {
+                    let t = ty.as_ref().map_or_else(|| of(value, &env), ty_of_annotation);
+                    let Ok(found) = crate::patterns::bindings(pattern, &t, &env) else { return Ty::Dyn };
+                    found.into_iter().for_each(|(n, t)| env.bind_annotated(&n, t));
+                }
+                _ => return Ty::Dyn,
+            }
+        }
+        match &last.node {
+            Stmt::Return(Some(e)) | Stmt::Expr(e) => of(e, &env),
+            _ => Ty::Dyn,
+        }
     }
 
     /// Verifica os argumentos de uma chamada cuja assinatura não se conhece.

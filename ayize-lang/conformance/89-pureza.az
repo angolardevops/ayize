@@ -1,0 +1,58 @@
+// AEP-0058: `@pure` em funções, métodos, contratos e funções locais. A marca não muda o resultado.
+import func
+import iter
+
+contract Shape {
+    @pure
+    fn area(self) -> float
+}
+
+struct Rect { w: float, h: float }
+
+impl Rect {
+    @pure
+    fn area(self) -> float => self.w * self.h
+
+    @pure
+    @property
+    fn wide(self) -> bool => self.w > self.h
+}
+
+@pure
+fn total<T: Shape>(shapes: [T]) -> float => shapes.map(fn(s) => s.area()).sum()
+
+@pure
+fn wide(rects: [Rect]) -> int => rects.filter(fn(r) => r.wide).len()
+
+// Religar uma variável da própria função não é um efeito.
+@pure
+fn evens(xs: [int]) -> [int] {
+    let mut out: [int] = []
+    for x in xs {
+        if x % 2 == 0 { out = out + [x] }
+    }
+    out
+}
+
+// Tão pura como a função que recebe.
+@pure
+fn twice(f: fn(int) -> int, x: int) -> int => f(f(x))
+
+@pure
+fn chained(xs: [int]) -> [int] => iter.from(xs).map(fn(x) => x + 1).take(2).collect()
+
+fn noisy(x: int) -> int {
+    print("noisy", x)
+    x + 1
+}
+
+fn main() {
+    let rects = [Rect { w: 2.0, h: 3.0 }, Rect { w: 4.0, h: 1.0 }]
+    print(total(rects), wide(rects))
+    print(evens([1, 2, 3, 4]), chained([1, 2, 3]))
+    print(twice(noisy, 1), twice(func.compose(fn(x) => x * 2, fn(x) => x + 1), 1))
+
+    @pure
+    fn clamp(x: int) -> int => if x > 10 { 10 } else { x }
+    print([5, 50].map(clamp))
+}

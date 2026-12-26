@@ -230,8 +230,8 @@ fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Re
         });
         diags.push(d);
     }
-    // Só com os tipos certos: um erro de tipo deixava aqui valores de tipo desconhecido, que são outro erro.
-    if !diags.iter().any(|d| d.is_error() && d.code.starts_with("E05")) {
+    // Só com os nomes e os tipos certos: um valor de tipo desconhecido é outro erro, e a causa era a mesma.
+    if !diags.iter().any(|d| d.is_error() && (d.code == "E0425" || d.code.starts_with("E05"))) {
         diags.extend(purity(prog, src, path));
     }
     Ok(diags)

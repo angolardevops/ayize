@@ -5,6 +5,14 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — funções puras (AEP-0058)
+
+- `@pure` antes de um `fn` promete que a função só calcula, e o `check` e o `run` confirmam-no antes de correr:
+  `E0623` diz a operação impura e o caminho de chamadas até ela. `@file:pure` marca um ficheiro inteiro.
+- Num `contract`, `@pure` exige um método puro a quem o cumpre.
+- `ayize doc` e o editor mostram as funções da biblioteca que uma função pura pode usar.
+- `examples/funcional/`: três programas com toda a lógica em funções puras.
+
 ### Language — chamadas em cauda (AEP-0059)
 
 - Uma chamada em posição de cauda não gasta pilha nem conta para o limite de recursão: à própria função, a

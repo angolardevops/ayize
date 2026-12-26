@@ -6,6 +6,6 @@ A origem é o português. Uma tradução está atrasada quando a página origina
 
 ## en
 
-- Traduzidas: 127 de 127
-- Atrasadas: `dados`, `gramatica`, `gramatica-completa`
+- Traduzidas: 128 de 128
+- Atrasadas: `dados`, `funcional`
 - Por traduzir: nenhuma
