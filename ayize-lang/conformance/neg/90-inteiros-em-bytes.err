@@ -1,0 +1,8 @@
+[E0510] error: `u16.from_be` expects bytes, found string
+[E0510] error: `u16.from_be` expects bytes, found list<int>
+[E0581] error: `u16.from_be` has no parameter `start` (parameters: b, at)
+[E0510] error: `u16.from_be`: `at` expects int, found string
+[E0581] error: `u16.from_le` expects 1 to 2 argument(s), got 0
+[E0581] error: `to_be` expects 0 argument(s), got 1
+[E0541] error: the type `f32` has no function `from_be`
+[E0510] error: type mismatch: expected u8, found u16

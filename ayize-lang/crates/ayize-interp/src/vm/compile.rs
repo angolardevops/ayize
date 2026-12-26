@@ -480,7 +480,7 @@ impl Gen {
             if name.starts_with("wrapping_") {
                 return self.ty(base);
             }
-            if name == "wrapping" {
+            if matches!(name.as_str(), "wrapping" | "from_be" | "from_le") {
                 return num::converts_to(&self.target(base)?.0);
             }
         }
