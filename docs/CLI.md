@@ -245,8 +245,9 @@ não pára os outros. Sai com 1 se algum tiver erros; os avisos não contam.
 Usage: ayize check [OPTIONS] [FICHEIRO|PASTA]
 
 Options:
-      --offline  Não usa a rede para as dependências
-      --locked   Falha em vez de alterar o `Ayize.lock`
+      --format <FORMATO>  `text` (omissão) ou `json`: um objecto por linha no stdout, com um resumo no fim
+      --offline           Não usa a rede para as dependências
+      --locked            Falha em vez de alterar o `Ayize.lock`
 ```
 
 ```console
@@ -277,6 +278,25 @@ $ echo $?
 - Ficam de fora `vendor/`, `ayize_modules/`, `build/`, as pastas escondidas e as ligações simbólicas.
 - Uma pasta sem nenhum `.az` é um erro, e não «sem problemas».
 - `ayize run` e `ayize build` continuam a analisar só o que o programa alcança.
+
+**`--format json`** (também no `lint`) é para editores e CI. O stdout tem um objecto por linha, e mais nada:
+
+```console
+$ ayize check --format json
+{"type":"diagnostic","file":"src/a.az","severity":"error","code":"E0425","message":"name `b` is not in scope","line":2,"column":11,"end_line":2,"end_column":12,"hint":null}
+{"type":"summary","schema":1,"command":"check","ok":false,"files":7,"errors":1,"warnings":0}
+```
+
+- `line` e `column` começam em 1, a coluna conta caracteres, e `end_line`/`end_column` são exclusivos. Os quatro
+  são `null` quando não há posição.
+- `severity` é `error` ou `warning`. `hint` é a sugestão, ou `null`.
+- Decide pelo `code`: o texto de `message` pode mudar. Um erro de sintaxe, ou um ficheiro que não se consegue
+  ler, tem `code` `null`, salvo os poucos erros de sintaxe com código (`E0618`, `E0619`).
+- Saem todos os diagnósticos; o formato de texto mostra no máximo 50 por ficheiro.
+- O resumo é sempre a última linha. Se faltar, o comando não chegou ao fim (por exemplo, as dependências não se
+  resolveram): a causa está no stderr.
+- Os códigos de saída são os do formato de texto.
+- `schema` só sobe quando um campo muda de sentido ou desaparece. Acrescentar um campo não o muda.
 
 ### `fmt`
 

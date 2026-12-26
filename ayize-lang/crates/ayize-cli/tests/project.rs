@@ -1,4 +1,4 @@
-//! Gerir um projecto (AEP-0068 §1, §2 e §4): o manifesto estrito, `new`, `remove`, `clean`, e o `check`, o
+//! Gerir um projecto (AEP-0068 §1, §2, §4 e §6): o manifesto estrito, `new`, `remove`, `clean`, e o `check`, o
 //! `lint` e o `fmt` do projecto inteiro.
 
 use std::path::{Path, PathBuf};
@@ -313,4 +313,55 @@ fn fmt_reescreve_o_projecto_e_deixa_intacto_o_que_nao_passa_no_parser() {
     d.write("app/src/mau.az", "");
     d.ok("app", &["fmt"]);
     assert!(d.ok("app", &["fmt", "--check"]).contains("✓ 4 files formatted"));
+}
+
+/// Só o stdout: `(sucesso, linhas)`.
+fn json_lines(d: &Dir, args: &[&str]) -> (bool, Vec<String>) {
+    let o = Command::new(env!("CARGO_BIN_EXE_ayize"))
+        .args(args)
+        .current_dir(d.0.join("app"))
+        .env("AYIZE_HOME", d.0.join(".home"))
+        .env_remove("AYIZE_LANG")
+        .output()
+        .expect("ayize");
+    (o.status.success(), String::from_utf8(o.stdout).expect("utf-8").lines().map(String::from).collect())
+}
+
+#[test]
+fn format_json_tem_um_objecto_por_linha_e_o_resumo_no_fim() {
+    let d = Dir::new("json");
+    d.write("app/Ayize.toml", &app("", ""));
+    d.write("app/src/main.az", MAIN);
+    // a coluna conta caracteres, e não bytes.
+    d.write("app/src/a.az", "fn f() {\n    print(\"é\", b)\n}\n");
+    d.write("app/src/fim.az", "fn f() {\n    print(1)\n");
+    d.write("app/src/nota.az", "@zz\nfn f() {}\n");
+    d.write("app/src/w.az", "fn f(a) {\n    let mut t = a\n    return t\n}\n");
+    std::fs::write(d.0.join("app/src/x.az"), [0xff]).unwrap();
+    for cmd in ["check", "lint"] {
+        let (ok, lines) = json_lines(&d, &[cmd, "--format", "json"]);
+        assert!(!ok);
+        assert_eq!(lines.len(), 6, "{lines:#?}");
+        assert_eq!(lines[0], r#"{"type":"diagnostic","file":"src/a.az","severity":"error","code":"E0425","message":"name `b` is not in scope","line":2,"column":16,"end_line":2,"end_column":17,"hint":null}"#);
+        // uma `}` em falta aponta para o fim do ficheiro; a sintaxe não tem código.
+        assert!(lines[1].contains(r#""code":null,"message":"missing `}`"#) && lines[1].contains(r#""line":2,"column":12"#), "{}", lines[1]);
+        assert!(lines[2].contains(r#""code":"E0618","message":"annotation"#), "{}", lines[2]);
+        assert!(lines[3].contains(r#""severity":"warning","code":"W0009""#), "{}", lines[3]);
+        assert!(lines[4].contains("src/x.az") && lines[4].contains(r#""line":null,"column":null,"end_line":null,"end_column":null"#), "{}", lines[4]);
+        assert_eq!(lines[5], format!(r#"{{"type":"summary","schema":1,"command":"{cmd}","ok":false,"files":6,"errors":4,"warnings":1}}"#));
+
+        // só avisos: sai com 0, como no texto.
+        let (ok, lines) = json_lines(&d, &[cmd, "src/w.az", "--format=json"]);
+        assert!(ok && lines.len() == 2 && lines[1].contains(r#""ok":true"#), "{lines:?}");
+        // um ficheiro que não existe é um diagnóstico; uma pasta sem `.az` não tem o que resumir.
+        assert_eq!(json_lines(&d, &[cmd, "naoha.az", "--format", "json"]).1.len(), 2);
+        d.write("app/vazia/n.txt", "");
+        assert_eq!(json_lines(&d, &[cmd, "vazia", "--format", "json"]), (false, vec![]));
+    }
+
+    // cada linha é aceite pelo `json.parse` da própria Ayize.
+    let (_, lines) = json_lines(&d, &["check", "--format", "json"]);
+    d.write("saida.txt", &lines.join("\n"));
+    d.write("ler.az", "import fs\nimport json\nfn main() {\n    for l in fs.read_lines(\"saida.txt\")? { print(json.parse(l)?[\"type\"]) }\n}\n");
+    assert_eq!(d.ok("", &["run", "ler.az"]).matches("diagnostic").count(), 5);
 }

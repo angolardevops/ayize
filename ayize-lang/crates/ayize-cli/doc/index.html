@@ -4383,6 +4383,20 @@ src/cart.az: 1 error(s) — static analysis failed.
 correr.</p>
 <p><strong>O <code>ayize fmt</code> reescreve os ficheiros.</strong> Um com erros de sintaxe fica como estava.
 <code>ayize fmt --check</code> não escreve: diz quais não estão formatados e sai com 1.</p>
+<h3 id="cli-json">Saída para ferramentas</h3>
+<p>Com <code>--format json</code>, o <code>check</code> e o <code>lint</code> escrevem no stdout um objecto por
+linha, e mais nada. O código de saída é o mesmo.</p>
+<pre><code class="shell">$ ayize check --format json
+{"type":"diagnostic","file":"src/a.az","severity":"error","code":"E0425","message":"name `b` is not in scope","line":2,"column":11,"end_line":2,"end_column":12,"hint":null}
+{"type":"summary","schema":1,"command":"check","ok":false,"files":7,"errors":1,"warnings":0}</code></pre>
+<ul>
+  <li><code>line</code> e <code>column</code> começam em 1, a coluna conta caracteres, e o fim é exclusivo. São
+  <code>null</code> quando não há posição.</li>
+  <li>Decide pelo <code>code</code>: o texto de <code>message</code> pode mudar. Um erro de sintaxe, ou um ficheiro
+  que não se consegue ler, tem quase sempre <code>code</code> <code>null</code>.</li>
+  <li>O resumo é sempre a última linha. Se faltar, o comando não chegou ao fim: a causa está no stderr.</li>
+  <li><code>schema</code> só sobe quando um campo muda de sentido ou desaparece. Podem aparecer campos novos.</li>
+</ul>
 <h2 id="build-target">Construir para outra plataforma</h2>
 <p>O <code>ayize build</code> junta o programa a um <em>runtime</em>: o próprio <code>ayize</code>. Com o runtime de
 outro alvo, o executável corre lá, sem instalar mais nada:</p>
