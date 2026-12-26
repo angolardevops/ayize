@@ -80,9 +80,15 @@ pub struct Scope {
     /// Só num env global preguiçoso: o programa cujos nomes ainda não foram todos
     /// construídos (ver [`global_lazy`]).
     lazy: Option<Rc<LazyGlobal>>,
+    /// Só num env global: os envs dos módulos `.az` que importa (ver [`Self::keep_module`]).
+    /// Numa `Box`, para não pesar no escopo de cada chamada.
+    modules: Option<Box<Modules>>,
     /// Muda sempre que uma variável do escopo muda de valor. Começa em 1 (ver [`Self::root_version`]).
     version: u64,
 }
+
+#[derive(Default)]
+struct Modules(Vec<Env>);
 
 /// O que um env global preguiçoso precisa para construir um nome no primeiro uso: o
 /// programa, e o contexto em que o teria construído logo (o módulo, que qualifica os
@@ -110,7 +116,7 @@ impl LazyGlobal {
 
 /// Cria o environment global (sem pai).
 pub fn global() -> Env {
-    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: None, version: 1 }))
+    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: None, modules: None, version: 1 }))
 }
 
 /// De quem é um env global preguiçoso (ver [`global_lazy`]).
@@ -146,7 +152,7 @@ pub(crate) fn global_lazy(prog: Arc<ayize_parser::ast::Program>, origin: Origin)
         checked: matches!(origin, Origin::Task),
         names: std::cell::OnceCell::new(),
     };
-    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: Some(Rc::new(lazy)), version: 1 }))
+    Rc::new(RefCell::new(Scope { vars: Vars::Map(VarMap::default()), parent: None, lazy: Some(Rc::new(lazy)), modules: None, version: 1 }))
 }
 
 /// Se `env` é um global preguiçoso (ver [`global_lazy`]).
@@ -229,6 +235,7 @@ pub fn child(parent: &Env) -> Env {
         vars: Vars::Local(SmallVec::new()),
         parent: Some(parent.clone()),
         lazy: None,
+        modules: None,
         version: 1,
     }))
 }
@@ -317,6 +324,20 @@ impl Scope {
             Vars::Local(v) => v.drain(..).map(|(_, v)| v).collect(),
             Vars::Map(m) => m.drain().map(|(_, v)| v).collect(),
         }
+    }
+
+    /// Segura o env de um módulo que este escopo importa, enquanto o escopo viver.
+    ///
+    /// PORQUÊ: o registo de tipos só tem o env por uma referência fraca (ver
+    /// `TaskCtx::lazy_types`). As funções exportadas também o seguram, mas um módulo pode só
+    /// ter tipos: sem isto, `json.parse(texto, lib.User)` já não encontrava `lib.User`.
+    pub(crate) fn keep_module(&mut self, module: Env) {
+        self.modules.get_or_insert_default().0.push(module);
+    }
+
+    /// Os envs dos módulos importados, que este escopo deixa de segurar.
+    pub(crate) fn take_modules(&mut self) -> Vec<Env> {
+        self.modules.take().map(|m| m.0).unwrap_or_default()
     }
 
     /// Para o colector de ciclos (`gc`): visita os valores (`f`) e o pai (`p`) deste escopo.
