@@ -4,6 +4,9 @@
 > os relatórios em [`evidence/`](evidence/). Referências: Rust Reference e Book (edição 2024,
 > rustc 1.100), Go spec e memory model (go1.27). As decisões são **propostas** para o Steering
 > Committee, não decisões tomadas.
+>
+> **Actualizado a 2026-12-25** (commit `5e3d94fc`), só em dois pontos: genéricos (R13, G23) e
+> desempenho do interpretador face ao CPython (§4.5). O resto continua a ser o retrato de 2026-12-21.
 
 ## 0. Como ler
 
@@ -46,7 +49,7 @@ não é o dela.
 | R10 | Pattern matching | Completo (tuplos, structs, guards, ranges, `@`) | `switch` | PARTIAL: literais, `_`, binding, construtor | `ast.rs:457-468` | Sem tuplos (prometidos na SPEC), structs, guards | **ADAPT:** tuplos + guards; sem `@`/ranges por agora | P2 |
 | R11 | Result/Option | Tipos no sistema | `(T, error)` | IMPLEMENTED (`Ok/Err`, `?`, `?T`), dinâmico; `nil` existe | `e3.az` | `nil` livre enfraquece "sem null" | **IMPROVE:** `nil` só em `?T` quando o tipo é conhecido (W→E gradual) | P2 |
 | R12 | Traits | Nominais, coerência | — | Os contratos são **estruturais** (estilo Go) e `impl` explícito é opcional | `ast.rs:535`, `sema/contracts.rs` | — | **REJECT** traits; manter contratos como mecanismo único (ver G09) | — |
-| R13 | Genéricos | Paramétricos + bounds | Paramétricos + constraints | MISSING (só `list<T>`, `set<T>`, `chan<T>` built-in); `Foo<int>` é aceite e ignorado | `ast.rs:708` | Total | **ADAPT:** paramétricos com bounds = contratos; ver [tipos](AYIZE_TYPE_SYSTEM_DESIGN.md) | P2 |
+| R13 | Genéricos | Paramétricos + bounds | Paramétricos + constraints | PARTIAL: `fn`, `struct`, `enum` e `impl` genéricos, com bounds por contrato, apagados em runtime (#503) | `conformance/59-generics.az` | Os argumentos de tipo não são verificados: `Caixa { v: "a" }` passa onde se pede `Caixa<int>` | **IMPROVE:** verificar os argumentos no typeck; ver [tipos](AYIZE_TYPE_SYSTEM_DESIGN.md) | P2 |
 | R14 | Monomorfização | Sim | GC-shape stenciling | MISSING | — | — | **DEFER:** só no AOT, depois de R13 | P3 |
 | R15 | Static dispatch | Por defeito | Funções concretas | AOT: chamadas directas. Interp: lookup por nome | `env.rs:10-24` | — | **IMPROVE:** resolução de slots no interpretador | P2 |
 | R16 | Dynamic dispatch | `dyn Trait` | Interfaces | IMPLEMENTED (contratos) | `type_satisfies` | — | **IMPROVE** (manter) | — |
@@ -89,7 +92,7 @@ não é o dela.
 | G20 | go test | cargo test | go test | IMPLEMENTED; **também corre `main()`** | `main.rs:528` | Efeito lateral inesperado | **IMPROVE** | P1 |
 | G21 | go vet | clippy | vet | IMPLEMENTED (`ayize lint`) | — | — | **IMPROVE** | P3 |
 | G22 | Go modules | — | MVS + sumdb | PARTIAL: git/path, MVS, lock com SHA e checksum ([AEP-0067](../aep/AEP-0067.md)); sem sumdb | `pkg/resolve.rs` | Sem base pública de checksums | **Feito:** MVS + hash de conteúdo no lock | P2 |
-| G23 | Genéricos | — | Sim (1.18+) | MISSING | = R13 | | = R13 | P2 |
+| G23 | Genéricos | — | Sim (1.18+) | PARTIAL | = R13 | | = R13 | P2 |
 | G24 | Workspaces | Cargo | `go.work` | BROKEN: `[workspace]` parseado e ignorado | `manifest.rs:118` | Promessa silenciosa | **IMPROVE ou remover** (P0: erro se usado) | P0 |
 | G25 | Promessa de compatibilidade | Editions | Go 1 compat | MISSING; `edition` parseado e ignorado | `manifest.rs:132` | Total | **ADAPT:** editions efectivas + política escrita | P1 |
 | G26 | Scavenging | (allocator) | Devolve ao SO | UNKNOWN: o RC liberta logo; a devolução ao SO depende do alocador do sistema | — | Não medido | **DEFER:** medir primeiro | P3 |
@@ -104,7 +107,7 @@ não é o dela.
 |---|---|---|---|---|---|
 | Memória | Ownership estático | GC tracing | RC, ciclos fogem | RC + colector de ciclos; RAII em handles ([memória](AYIZE_MEMORY_MODEL.md)) | P0 |
 | Concorrência | threads + `Send`/`Sync` + async | goroutines M:N + canais | CSP com isolamento por cópia, mas OS-thread por tarefa | Manter o CSP e o isolamento; substituir a execução por M:N; concorrência estruturada ([concorrência](AYIZE_CONCURRENCY_MODEL.md)) | P1 |
-| Tipos | Estáticos fortes | Estáticos simples | Gradual, na prática dinâmico | Tornar o typeck real para locais, exaustividade, genéricos simples ([tipos](AYIZE_TYPE_SYSTEM_DESIGN.md)) | P1 |
+| Tipos | Estáticos fortes | Estáticos simples | Gradual, na prática dinâmico | Tornar o typeck real para locais, exaustividade, argumentos de genéricos ([tipos](AYIZE_TYPE_SYSTEM_DESIGN.md)) | P1 |
 | Abstracção | Traits nominais | Interfaces estruturais | Contratos estruturais | Manter o modelo Go | — |
 | Erros | `Result` | `error` | `Result` + `?` dinâmico | Manter; tipar | P2 |
 | Compilação | LLVM, lenta | Própria, rápida | Interp + LLVM AOT (subset) não distribuível | Tornar o AOT distribuível antes de o alargar ([compilador](AYIZE_COMPILER_ARCHITECTURE.md)) | P1 |
@@ -147,8 +150,11 @@ Goroutines baratas e M:N (G02/G04), timers e contexto integrados (G03/G13), prof
 (G25).
 
 ### 4.5 Abaixo de ambos
-- Desempenho do interpretador: também abaixo do CPython (15× em `fib`).
-- Genéricos (R13/G23).
+- Desempenho do interpretador em chamadas: `fib(30)` demora 1,85× o tempo do CPython 3.15 (era 15× em
+  2026-12-21). No `loop` a Ayize já é mais rápida (0,24×). Tempo de CPU, mediana de 12 corridas, no
+  commit `5e3d94fc`, com a máquina em uso:
+  [dados](benchmarks/results/2026-12-25-m5pro-interp-cpython.json).
+- Verificação dos argumentos de tipo nos genéricos (R13/G23).
 - Recolha de ciclos (G05 vs R01: ambos evitam fugas, a Ayize não).
 - Fecho determinístico de recursos (R06 vs `defer`/finalizers).
 - WASM (R21).

@@ -99,7 +99,9 @@ Os extremos de um intervalo e quase toda a stdlib pedem `int` ou `float`: conver
 
 ## Variáveis
 
-`let` declara; por omissão é imutável. `let mut` permite reatribuir.
+`let` declara um nome que não se reatribui (`E0434`); `let mut` permite reatribuir. A
+protecção é da ligação, não do valor: com `let xs = [1]`, `xs.push(2)` é permitido, e com
+`let p = P { x: 0 }`, `p.x = 1` também.
 
 ```ayize
 let x = 10
