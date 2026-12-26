@@ -1,0 +1,77 @@
+// Combinadores (AEP-0060): os mesmos nomes em Result, listas, iteradores e opcionais.
+import iter
+import opt
+
+enum Forma { Circulo(int) }
+struct Pessoa { nome: string, idade: int }
+
+fn porta(s: string) -> Result<int, string> { return s.to_int() }
+fn positivo(n: int) -> Result<int, string> { return if n > 0 { Ok(n) } else { Err("não é positivo: ${n}") } }
+fn dobro(n: int) -> int { return n * 2 }
+
+// `print` conta quantas vezes a função correu.
+fn visto(n: int) -> Result<int, string> {
+    print("  vi", n)
+    return if n < 3 { Ok(n * 10) } else { Err("parei em ${n}") }
+}
+
+fn procura(ps: [Pessoa], nome: string) -> ?Pessoa { return ps.find(fn(p) => p.nome == nome) }
+
+fn soma_portas(cs: [string]) -> Result<int, string> {
+    let ps = cs.try_map(porta)?
+    return Ok(ps.sum())
+}
+
+fn main() {
+    print("-- Result")
+    print(Ok(3).map(dobro), Err("e").map(dobro))
+    print(Ok(3).and_then(positivo), Ok(-3).and_then(positivo), Err("e").and_then(positivo))
+    print(Ok(3).map_err(fn(e) => "x: ${e}"), Err("e").map_err(fn(e) => "x: ${e}"))
+    print("8080".to_int().and_then(positivo).map(dobro).unwrap_or(0))
+    print("-5".to_int().and_then(positivo).map(dobro).map_err(fn(e) => "porta: ${e}"))
+    print(Ok(2).map(Circulo), Ok(2).map(Ok))
+    print(Ok([1, 2]).map(fn(xs) => xs.map(dobro)))
+    print(Ok(1).map(fn(_x) => nil))
+
+    print("-- try_map")
+    print(["1", "2"].try_map(porta), [].try_map(porta))
+    print(soma_portas(["1", "2", "3"]), is_err(soma_portas(["1", "x"])))
+    print([1, 2, 3, 4].try_map(visto))                       // pára no 3
+    print([Ok(1), Ok(2)].try_map(fn(r) => r), [Ok(1), Err("mau"), Err("pior")].try_map(fn(r) => r))
+    print(iter.from([1, 2, 3, 4]).try_map(visto))
+    let resto = iter.from([1, 2, 3, 4])
+    print(is_err(resto.try_map(visto)), resto.collect())     // o 4 não foi lido
+    print(iter.count(1).take(2).try_map(positivo))
+
+    print("-- group_by e partition")
+    print([1, 2, 3, 4, 5].group_by(fn(n) => n % 2))
+    print(["ovo", "ar", "uva", "pá"].group_by(fn(s) => s.len()), [].group_by(dobro))
+    print([1, 2, 3].group_by(fn(n) => n > 1), [1, 2].group_by(fn(n) => (n, "k")))
+    print([1, 1.0, 2.0, 2].group_by(fn(n) => n).len() == [1, 1.0, 2.0, 2].unique().len())
+    for (chave, xs) in ["b1", "a1", "b2"].group_by(fn(s) => s.slice(0, 1)) { print(" ", chave, xs) }
+    let (pares, impares) = [1, 2, 3, 4].partition(fn(n) => n % 2 == 0)
+    print(pares, impares, [].partition(fn(_n) => true))
+
+    print("-- iteradores")
+    print(iter.iterate(fn(x) => x * 2, 1).take(5).collect(), iter.iterate(dobro, 1).first())
+    print(iter.from([1, 2, 3]).scan(fn(a, x) => a + x, 0).collect())
+    print(iter.count(1).scan(fn(a, x) => a * x, 1).take_while(fn(f) => f < 1000).collect())
+    print(iter.from([1, 2, 3]).flat_map(fn(n) => iter.repeat(n, n)).collect())
+    print(iter.from([1, 2]).flat_map(fn(n) => [n, n * 10]).collect(), iter.from([1, 2]).flat_map(fn(n) => n).collect())
+    print(iter.from([[], [1], []]).flat_map(fn(xs) => xs).collect(), iter.count().flat_map(fn(n) => [n, n]).take(3).collect())
+    let mut chamadas = 0
+    let it = iter.iterate(fn(x) { chamadas = chamadas + 1  return x + 1 }, 0)
+    print(it.next(), chamadas, it.next(), chamadas)          // só calcula quando se pede
+
+    print("-- opcionais")
+    let ps = [Pessoa { nome: "Ana", idade: 30 }]
+    print(procura(ps, "Ana") |> opt.map(fn(p) => p.idade) |> opt.unwrap_or(0))
+    print(procura(ps, "Rui") |> opt.map(fn(p) => p.idade) |> opt.unwrap_or(0))
+    print(opt.ok_or(procura(ps, "Rui"), "não existe"), opt.ok_or(1, "não existe"))
+    print(opt.map([1, 2], len), opt.map(nil, len))           // a lista inteira, não cada elemento
+
+    print("-- mutar a lista a meio não a deixa presa")
+    let xs = [1, 2]
+    print(xs.group_by(fn(n) { xs.push(n)  return n }), xs.partition(fn(n) { xs.push(n)  return n > 1 }))
+    print(xs.try_map(fn(n) { xs.push(n)  return Ok(n) }), xs.len())
+}

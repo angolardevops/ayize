@@ -174,7 +174,7 @@
 <details><summary>Colecções e texto</summary>
   <a href="#collections">collections</a>
   <a href="#deque">deque · heap</a>
-  <a href="#iter">iter · func</a>
+  <a href="#iter">iter · func · opt</a>
   <a href="#text">text</a>
   <a href="#regex">regex</a>
   <a href="#uuid">uuid</a>
@@ -2747,12 +2747,16 @@ fn main() {
 <p class="lead"><code>let</code> declara, <code>let mut</code> deixa reatribuir. Um nome não declarado ou nunca usado é um erro.</p>
 <p class="see"><a href="#f-valores">O conceito por trás</a> <a href="#a-valores">Aprender passo a passo: lição 1</a> <a href="#gramatica-instrucoes">Regra exacta</a></p>
 
-<p><code>let</code> declara (imutável por omissão); <code>let mut</code> permite reatribuir.
+<p><code>let</code> declara um nome que não se reatribui; <code>let mut</code> permite reatribuir.
+A protecção é da ligação, não do valor: uma lista, um mapa ou um struct ligados com <code>let</code> continuam
+a poder mudar por dentro.
 Reatribuir um nome não declarado é um <strong>erro</strong> (E0426), nunca um descuido silencioso.
 Uma variável local nunca usada também é erro (E0431) — usa o prefixo <code>_</code> para a marcar
 como intencional.</p>
-<pre><code>let x = 42                 // immutable
-let mut total = 0          // mutable
+<pre><code>let x = 42                 // cannot be reassigned
+let xs = [1, 2]
+xs.push(3)                 // allowed: changes the list, not the binding
+let mut total = 0          // can be reassigned
 total = total + x          // ok
 total += x * 2             // compound: += -= *= /= %=
 let _ignored = 1           // `_` = unused on purpose
@@ -3050,6 +3054,15 @@ devolve uma lista nova. Quando a fonte é grande ou infinita, ou se quer parar c
 há <a href="#iter"><code>func.compose</code> e <code>func.partial</code></a>. <code>any(f)</code> e <code>all(f)</code> dizem se
 algum elemento, ou todos, passam em <code>f</code>, e param no primeiro que decide a resposta. Sem função, servem
 para listas de booleanos: <code>[true, false].any()</code>.</p>
+<p><code>group_by(f)</code> junta os elementos com a mesma chave e devolve pares, pela ordem em que cada chave
+aparece. <code>partition(f)</code> separa os que passam dos que não passam. Para uma <code>f</code> que pode
+falhar há o <a href="#errors-combinadores"><code>try_map</code></a>.</p>
+<pre><code>let by_length = ["Ana", "Rui", "Zé"].group_by(fn(n) =&gt; n.len())
+print(by_length)                       // =&gt; [(3, [Ana, Rui]), (2, [Zé])]
+for (length, names) in by_length { print(length, names.len()) }
+
+let (even, odd) = [1, 2, 3, 4].partition(fn(n) =&gt; n % 2 == 0)
+print(even, odd)                       // =&gt; [2, 4] [1, 3]</code></pre>
 <pre><code>import iter
 import func
 
@@ -3508,6 +3521,31 @@ outra com o mesmo nome de uma de fora, o <code>defer</code> continua a ver a de 
 <code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> é estrito: se
 <code>r</code> não for um <code>Result</code> dá <code>E0531</code> (não devolve <code>d</code> em
 silêncio), e sem o valor por omissão dá <code>E0533</code>.</p>
+<h2 id="errors-combinadores">Compor falhas sem <code>match</code></h2>
+<p>Um <code>Result</code> tem métodos que trabalham só no lado que interessa e deixam passar o outro:</p>
+<table>
+  <tr><th>Método</th><th>Num <code>Ok(v)</code></th><th>Num <code>Err(e)</code></th></tr>
+  <tr><td><code>r.map(f)</code></td><td><code>Ok(f(v))</code></td><td>fica igual</td></tr>
+  <tr><td><code>r.and_then(f)</code></td><td><code>f(v)</code>, que tem de ser um <code>Result</code></td><td>fica igual</td></tr>
+  <tr><td><code>r.map_err(f)</code></td><td>fica igual</td><td><code>Err(f(e))</code></td></tr>
+  <tr><td><code>r.unwrap_or(d)</code></td><td><code>v</code></td><td><code>d</code></td></tr>
+</table>
+<p>Numa lista, ou num <a href="#iter">iterador</a>, <code>xs.try_map(f)</code> aplica uma função que pode
+falhar: dá <code>Ok</code> com todos os valores, ou o primeiro <code>Err</code>, e pára aí.</p>
+<pre><code>fn port(s) {
+    return s.to_int()
+        .and_then(fn(n) =&gt; if n &gt; 0 { Ok(n) } else { Err("must be positive") })
+        .map_err(fn(e) =&gt; "invalid port: ${e}")
+}
+
+fn main() {
+    print(port("8080").map(fn(n) =&gt; n + 1))       // =&gt; Ok(8081)
+    print(port("-1"))                            // =&gt; Err(invalid port: must be positive)
+    print(["80", "443"].try_map(port))           // =&gt; Ok([80, 443])
+    print(["80", "0", "-1"].try_map(port))       // =&gt; Err(invalid port: must be positive)
+}</code></pre>
+<p>Um opcional (<code>?T</code>) é o próprio valor ou <code>nil</code>, sem marca, por isso não tem métodos
+próprios: usa o módulo <a href="#opt"><code>opt</code></a>.</p>
 <h2 id="payloads-result">Payloads, <code>Result</code> e <code>nil</code> verificados antes de correr</h2>
 <p>O <code>ayize check</code> verifica o que está <em>dentro</em> dos enums e dos
 <code>Result</code> quando os tipos são conhecidos. O que falha sempre em runtime é erro; o que
@@ -4759,7 +4797,7 @@ fn main() {
 <div class="cards">
   <a class="card" href="#collections"><b class="m">collections</b>Contagens, agrupamentos e outras operações sobre listas e mapas.</a>
   <a class="card" href="#deque"><b class="m">deque · heap</b>Uma fila com dois lados e uma fila de prioridade.</a>
-  <a class="card" href="#iter"><b class="m">iter · func</b>iter dá iteradores preguiçosos.</a>
+  <a class="card" href="#iter"><b class="m">iter · func · opt</b>Iteradores preguiçosos, funções que fabricam funções e valores que podem faltar.</a>
   <a class="card" href="#text"><b class="m">text</b>Normalização Unicode e distância de edição (fidelidade de tokenização).</a>
   <a class="card" href="#regex"><b class="m">regex</b>Expressões regulares em tempo linear no texto, seguras com padrões que não controlas.</a>
   <a class="card" href="#uuid"><b class="m">uuid</b>Identificadores únicos.</a>
@@ -6880,6 +6918,9 @@ false true true</code></pre>
   <tr id="m-lista-filter"><td><code>filter(f)</code></td><td>lista</td><td>O(n)</td><td>fica com os que dão <code>true</code>; <code>f</code> tem de devolver um booleano</td></tr>
   <tr id="m-lista-reduce"><td><code>reduce(f, init)</code></td><td>valor</td><td>O(n)</td><td>acumula da esquerda para a direita: <code>acc = f(acc, x)</code>; <code>init</code> é obrigatório</td></tr>
   <tr id="m-lista-flat_map"><td><code>flat_map(f)</code></td><td>lista</td><td>O(n)</td><td><code>map</code> seguido de <code>flatten</code></td></tr>
+  <tr id="m-lista-try_map"><td><code>try_map(f)</code></td><td><code>Result</code></td><td>O(n)</td><td><code>f</code> devolve um <code>Result</code>: dá <code>Ok</code> com a lista toda, ou o primeiro <code>Err</code>, e pára aí</td></tr>
+  <tr id="m-lista-group_by"><td><code>group_by(f)</code></td><td>lista de pares</td><td>O(n)</td><td>pares <code>(chave, elementos)</code>, pela ordem em que cada chave <code>f(x)</code> aparece</td></tr>
+  <tr id="m-lista-partition"><td><code>partition(f)</code></td><td>par de listas</td><td>O(n)</td><td>os que dão <code>true</code> e os que dão <code>false</code></td></tr>
   <tr id="m-lista-flatten"><td><code>flatten()</code></td><td>lista</td><td>O(n)</td><td>desfaz <strong>um</strong> nível de listas</td></tr>
   <tr id="m-lista-zip"><td><code>zip(ys)</code></td><td>lista de pares</td><td>O(n)</td><td>junta por posição e pára na mais curta</td></tr>
   <tr id="m-lista-enumerate"><td><code>enumerate()</code></td><td>lista de pares</td><td>O(n)</td><td>pares <code>(posição, elemento)</code></td></tr>
@@ -7197,7 +7238,7 @@ fn main() {
 
 <section class="page" id="iter">
 <p class="eyebrow">Biblioteca · colecções e texto</p>
-<h1>iter e func</h1>
+<h1>iter, func e opt</h1>
 <p class="lead"><code>iter</code> dá iteradores <strong>preguiçosos</strong>: <code>map</code>/<code>filter</code>/… não correm nada,
 só montam o pipeline. Cada elemento atravessa-o inteiro quando um <em>terminal</em> o pede, um de cada vez.
 Isso permite fontes infinitas, parar cedo e não criar listas intermédias. As regras:</p>
@@ -7207,8 +7248,8 @@ Isso permite fontes infinitas, parar cedo e não criar listas intermédias. As r
     adaptadores puxam do iterador de onde vêm (consomem-no).</li>
   <li><code>iter.from(xs)</code> copia os elementos no momento da criação: mutar <code>xs</code> depois não muda
     o que o iterador produz.</li>
-  <li><code>collect</code>/<code>reduce</code>/<code>count</code> sobre um iterador que se sabe infinito
-    (<code>iter.count()</code> ou <code>iter.repeat(x)</code> sem <code>take</code>) dão <code>E0546</code> em vez de
+  <li><code>collect</code>/<code>reduce</code>/<code>count</code>/<code>try_map</code> sobre um iterador que se sabe infinito
+    (<code>iter.count()</code>, <code>iter.iterate(f, x)</code> ou <code>iter.repeat(x)</code> sem <code>take</code>) dão <code>E0546</code> em vez de
     pendurar o programa. <code>take_while</code> conta como "pode acabar". <code>first</code>, <code>find</code>,
     <code>any</code>, <code>all</code> e <code>for</code> com <code>break</code> funcionam em fontes infinitas.</li>
   <li>Uma função do pipeline que puxa do próprio iterador que a está a chamar dá <code>E0546</code>.
@@ -7219,10 +7260,13 @@ Isso permite fontes infinitas, parar cedo e não criar listas intermédias. As r
   <tr><th>Função / método</th><th>Descrição</th></tr>
   <tr><td><code>iter.from(xs)</code></td><td>sobre lista, tuplo, set, mapa (as chaves), <code>str</code> (os caracteres), deque ou outro <code>Iter</code></td></tr>
   <tr><td><code>iter.count(start = 0, step = 1)</code> · <code>iter.repeat(x, n?)</code></td><td>inteiros sem fim · <code>x</code> repetido (sem <code>n</code>: sem fim)</td></tr>
+  <tr><td><code>iter.iterate(f, x)</code></td><td><code>x</code>, <code>f(x)</code>, <code>f(f(x))</code>, … sem fim; cada um só se calcula quando é pedido</td></tr>
   <tr><td><code>iter.range(end)</code> · <code>iter.range(start, end, step = 1)</code></td><td>como <code>range</code>, sem criar a lista; <code>step</code> pode ser negativo</td></tr>
   <tr><td><code>it.map(f)</code> · <code>it.filter(p)</code> · <code>it.take(n)</code> · <code>it.skip(n)</code> · <code>it.take_while(p)</code></td><td>adaptadores: devolvem um <code>Iter</code> novo; os predicados têm de devolver <code>bool</code></td></tr>
+  <tr><td><code>it.scan(f, initial)</code> · <code>it.flat_map(f)</code></td><td>o acumulador depois de cada elemento, com <code>f(acc, x)</code> · os elementos de cada lista ou <code>Iter</code> que <code>f</code> devolve</td></tr>
   <tr><td><code>it.enumerate()</code> · <code>it.zip(other)</code> · <code>it.chain(other)</code></td><td><code>(i, x)</code> · <code>(x, y)</code> até o mais curto acabar · um depois do outro</td></tr>
   <tr><td><code>it.collect()</code> · <code>it.count()</code> · <code>it.reduce(f, init?)</code></td><td>terminais que consomem tudo; <code>reduce</code> sem <code>init</code> usa o 1.º elemento</td></tr>
+  <tr><td><code>it.try_map(f)</code></td><td><code>f</code> devolve um <code>Result</code>: dá <code>Ok</code> com a lista toda, ou o primeiro <code>Err</code>, e não lê o resto</td></tr>
   <tr><td><code>it.next()</code> · <code>it.first()</code> · <code>it.find(p)</code> · <code>it.any(p)</code> · <code>it.all(p)</code> · <code>for x in it</code></td><td>param cedo; <code>nil</code> quando não há elemento</td></tr>
   <tr><td><code>func.compose(f, g, …)</code></td><td><code>compose(f, g)(x) == f(g(x))</code>: a ordem da matemática, a última aplica-se primeiro. Da esquerda para a direita lê-se com <code>|&gt;</code></td></tr>
   <tr><td><code>func.partial(f, args…, name: v…)</code></td><td>fixa os primeiros argumentos (e argumentos nomeados); os nomeados da chamada final substituem os fixados</td></tr>
@@ -7253,7 +7297,27 @@ fn main() {
     let fmt = fn(value, unit) =&gt; "${value} ${unit}"
     let kg = func.partial(fmt, unit: "kg")
     print(kg(3))                                      // =&gt; 3 kg
+
+    print(iter.iterate(fn(x) =&gt; x * 2, 1).take(5).collect())             // =&gt; [1, 2, 4, 8, 16]
+    print(iter.from([3, 4, 5]).scan(fn(sum, x) =&gt; sum + x, 0).collect())    // =&gt; [3, 7, 12]
 }</code></pre>
+<h2 id="opt">opt: valores que podem faltar</h2>
+<p>Um <code>?T</code> é o próprio valor ou <code>nil</code>. Se fosse um método, <code>o.map(f)</code> sobre uma lista
+opcional seria o <code>map</code> da lista; por isso são funções, feitas para o <code>|&gt;</code>.</p>
+<table>
+  <tr><th>Função</th><th>Se há valor</th><th>Se é <code>nil</code></th></tr>
+  <tr><td><code>opt.map(o, f)</code></td><td><code>f(o)</code></td><td><code>nil</code></td></tr>
+  <tr><td><code>opt.unwrap_or(o, d)</code></td><td><code>o</code></td><td><code>d</code></td></tr>
+  <tr><td><code>opt.ok_or(o, e)</code></td><td><code>Ok(o)</code></td><td><code>Err(e)</code></td></tr>
+</table>
+<pre><code>import opt
+
+let prices = {"bread": 100, "milk": 450}
+let with_tax = fn(p) =&gt; p + p / 10
+
+print(prices.get("bread") |&gt; opt.map(with_tax) |&gt; opt.unwrap_or(0))  // =&gt; 110
+print(prices.get("egg") |&gt; opt.map(with_tax) |&gt; opt.unwrap_or(0))    // =&gt; 0
+print(opt.ok_or(prices.get("egg"), "not sold"))                     // =&gt; Err(not sold)</code></pre>
 </section>
 
 <section class="page" id="text">

@@ -1,0 +1,18 @@
+[E0533] `and_then` function must return a Result, got integer — to transform the value, use `map(f)`
+[E0533] `try_map` function must return a Result, got integer — if it cannot fail, use `map(f)`
+[E0533] `try_map` function must return a Result, got integer — if it cannot fail, use `map(f)`
+[E0531] map expects a function, got integer
+[E0531] map_err expects a function, got integer
+[E0531] group_by expects a function, got integer
+[E0531] opt.map expects a function, got integer
+[E0546] `partition` function must return a boolean, got integer
+[E0546] Iter.try_map: this iterator never ends (it comes from iter.count/iter.repeat/iter.iterate without a limit), so `try_map` would never return — add `.take(n)` or `.take_while(f)` first
+[E0546] Iter.collect: this iterator never ends (it comes from iter.count/iter.repeat/iter.iterate without a limit), so `collect` would never return — add `.take(n)` or `.take_while(f)` first
+[E0546] Iter.collect: this iterator never ends (it comes from iter.count/iter.repeat/iter.iterate without a limit), so `collect` would never return — add `.take(n)` or `.take_while(f)` first
+[E0533] `scan` needs an initial value: scan(f, init)
+[E0533] iter.iterate expects (f, start)
+[E0533] opt.ok_or expects (optional, error)
+[E0581] `map` takes at most 1 argument, got 2
+[E0542] list has no method `fold`
+[E0501] division by zero: 1 / 0
+[E0502] index 0 out of range: the list has 0 elements

@@ -260,6 +260,13 @@ pub(crate) fn native_err(m: String) -> Control {
             return rt(c, rest);
         }
     }
+    // Um erro que já passou por `Control::into_message` (uma função do utilizador chamada por um
+    // iterador): `[E0502] causa`. Sem isto, o código verdadeiro ficava dentro de um E0531.
+    if let Some((code, rest)) = m.strip_prefix('[').and_then(|s| s.split_once("] ")) {
+        if let Some(c) = crate::codes::Code::from_code(code) {
+            return rt(c, rest);
+        }
+    }
     rt(crate::codes::Code::E0531, m)
 }
 
@@ -1114,23 +1121,110 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
         }
         return run();
     }
-    // Métodos de Result: a forma fluente (`r.unwrap_or(x)`, `r.is_ok()`), a ler da
-    // esquerda p/ a direita como o resto da linguagem (os builtins-livres mantêm-se).
     if let Value::Result(ok, inner) = recv {
-        match name {
-            "unwrap_or" => {
-                // O default é obrigatório (antes faltava em silêncio e virava `nil`).
-                let Some(default) = args.first().cloned() else {
-                    return Some(Err(rt(Code::E0533, "`unwrap_or` needs a default value: r.unwrap_or(d)")));
-                };
-                return Some(Ok(if *ok { (**inner).clone() } else { default }));
-            }
-            "is_ok" => return Some(Ok(Value::Bool(*ok))),
-            "is_err" => return Some(Ok(Value::Bool(!*ok))),
-            _ => {}
-        }
+        return result_method(*ok, inner, name, args);
     }
     None
+}
+
+/// Métodos de `Result`: a forma fluente (`r.unwrap_or(x)`, `r.map(f)`), a ler da esquerda para a
+/// direita como o resto da linguagem (as funções livres mantêm-se). `None` = não é um deles.
+fn result_method(ok: bool, inner: &Rc<Value>, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
+    // Verificada mesmo quando não vai ser chamada: `Err(e).map(3)` é um engano, não um `Err`.
+    let func = || crate::fp::callable(args.first(), name).map_err(native_err);
+    let same = || Value::Result(ok, inner.clone());
+    let apply = |f: Value| call(f, vec![(**inner).clone()]);
+    Some(match name {
+        "unwrap_or" => match args.first() {
+            // O default é obrigatório (antes faltava em silêncio e virava `nil`).
+            None => Err(rt(Code::E0533, "`unwrap_or` needs a default value: r.unwrap_or(d)")),
+            Some(default) => Ok(if ok { (**inner).clone() } else { default.clone() }),
+        },
+        "is_ok" => Ok(Value::Bool(ok)),
+        "is_err" => Ok(Value::Bool(!ok)),
+        // `map(f)` → `Ok(f(v))`; um `Err` passa.
+        "map" => func().and_then(|f| if ok { Ok(Value::Result(true, Rc::new(apply(f)?))) } else { Ok(same()) }),
+        // `map_err(f)` → `Err(f(e))`; um `Ok` passa.
+        "map_err" => func().and_then(|f| if ok { Ok(same()) } else { Ok(Value::Result(false, Rc::new(apply(f)?))) }),
+        // `and_then(f)` → o `Result` de `f(v)`; um `Err` passa.
+        "and_then" => func().and_then(|f| {
+            if !ok {
+                return Ok(same());
+            }
+            match apply(f)? {
+                r @ Value::Result(..) => Ok(r),
+                other => Err(rt(Code::E0533, format!(
+                    "`and_then` function must return a Result, got {} — to transform the value, use `map(f)`",
+                    type_name(&other)
+                ))),
+            }
+        }),
+        _ => return None,
+    })
+}
+
+/// O valor dentro do `Result` que a função de `try_map` devolveu: `Ok(v)`, ou `Err(e)` já embrulhado
+/// para sair tal como está.
+pub(crate) fn try_map_step(r: Value) -> Result<Result<Value, Value>, String> {
+    match r {
+        Value::Result(true, v) => Ok(Ok(Rc::try_unwrap(v).unwrap_or_else(|v| (*v).clone()))),
+        e @ Value::Result(false, _) => Ok(Err(e)),
+        other => Err(crate::codes::err(Code::E0533, format!(
+            "`try_map` function must return a Result, got {} — if it cannot fail, use `map(f)`",
+            type_name(&other)
+        ))),
+    }
+}
+
+/// Os grupos de `group_by`, pela ordem em que cada chave aparece. As chaves comparam-se com o `==` da
+/// linguagem; as `int`, `bool` e `string` têm um índice, para o custo ser linear.
+#[derive(Default)]
+struct Groups {
+    groups: Vec<(Value, Vec<Value>)>,
+    index: std::collections::HashMap<GroupKey, usize>,
+    /// Os grupos cuja chave não está no índice (`float`, tuplos, structs, …).
+    loose: Vec<usize>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum GroupKey {
+    Int(i64),
+    Bool(bool),
+    Str(Rc<String>),
+}
+
+impl Groups {
+    fn add(&mut self, key: Value, x: Value) {
+        let hashed = match &key {
+            Value::Int(n) => Some(GroupKey::Int(*n)),
+            Value::Bool(b) => Some(GroupKey::Bool(*b)),
+            Value::Str(s) => Some(GroupKey::Str(s.clone())),
+            _ => None,
+        };
+        // Uma chave indexada pode ser igual a uma que o não está (`1 == 1.0`), e vice-versa.
+        let at = match &hashed {
+            Some(h) => {
+                self.index.get(h).copied().or_else(|| self.loose.iter().copied().find(|&i| self.groups[i].0 == key))
+            }
+            None => self.groups.iter().position(|(k, _)| *k == key),
+        };
+        if let Some(i) = at {
+            self.groups[i].1.push(x);
+            return;
+        }
+        let i = self.groups.len();
+        match hashed {
+            Some(h) => {
+                self.index.insert(h, i);
+            }
+            None => self.loose.push(i),
+        }
+        self.groups.push((key, vec![x]));
+    }
+}
+
+fn new_list(items: Vec<Value>) -> Value {
+    Value::List(Rc::new(RefCell::new(items)))
 }
 
 /// Ordem total entre valores comparáveis (números entre si; strings entre si). `None` se
@@ -1489,6 +1583,42 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 }
             }
             Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        // `try_map(f)` → `f` devolve um `Result`: `Ok` com todos os valores, ou o primeiro `Err`.
+        "try_map" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let mut out = Vec::with_capacity(snap.len());
+            for x in snap {
+                match try_map_step(call(f.clone(), vec![x])?).map_err(native_err)? {
+                    Ok(v) => out.push(v),
+                    Err(e) => return Ok(e),
+                }
+            }
+            Ok(Value::Result(true, Rc::new(new_list(out))))
+        }
+        // `group_by(f)` → `[(chave, [elementos])]`, pela ordem em que cada chave aparece. São pares e
+        // não um mapa porque as chaves de um mapa têm de ser strings.
+        "group_by" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let mut groups = Groups::default();
+            for x in snap {
+                let key = call(f.clone(), vec![x.clone()])?;
+                groups.add(key, x);
+            }
+            let pairs = groups.groups.into_iter().map(|(k, xs)| Value::Tuple(Rc::new(vec![k, new_list(xs)])));
+            Ok(new_list(pairs.collect()))
+        }
+        // `partition(f)` → `(os que passam, os que não passam)`.
+        "partition" => {
+            let f = crate::fp::callable(args.first(), name).map_err(native_err)?;
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            let (mut yes, mut no) = (Vec::new(), Vec::new());
+            for x in snap {
+                if passes(&f, x.clone(), name)? { yes.push(x) } else { no.push(x) }
+            }
+            Ok(Value::Tuple(Rc::new(vec![new_list(yes), new_list(no)])))
         }
         // `zip(other)` → lista de tuplos `(a, b)` (até ao mais curto).
         "zip" => {

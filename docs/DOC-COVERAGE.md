@@ -8,8 +8,8 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 355 | 307 | 163 | 162 |
-| Métodos dos tipos nativos | 138 | 133 | 92 | 92 |
+| Biblioteca padrão | 359 | 311 | 167 | 166 |
+| Métodos dos tipos nativos | 144 | 139 | 93 | 93 |
 | Códigos de erro | 140 | 140 | 30 | 30 |
 
 ## Biblioteca padrão
@@ -46,7 +46,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `http` | 2/9 | **sem exemplo executado:** `http.delete`, `http.get`, `http.post`, `http.put`, `http.request`, `http.serve`, `http.stream` |
 | `image` | 0/2 | **sem exemplo executado:** `image.from_ppm`, `image.new` |
 | `io` | 4/7 | **sem exemplo executado:** `io.read_bytes`, `io.read_line`, `io.write_bytes` |
-| `iter` | 2/4 | **sem exemplo executado:** `iter.range`, `iter.repeat` |
+| `iter` | 3/5 | **sem exemplo executado:** `iter.range`, `iter.repeat` |
 | `json` | 3/5 | **sem exemplo executado:** `json.jq`, `json.parse_list` |
 | `kvcache` | 1/1 |  |
 | `linalg` | 7/11 | **por documentar:** `linalg.arange`, `linalg.full`, `linalg.num_threads`<br>**sem exemplo executado:** `linalg.vector` |
@@ -58,6 +58,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `nn` | 12/32 | **por documentar:** `nn.add_bias`, `nn.dpo_loss`, `nn.permute`, `nn.reshape`, `nn.seq_logprob`, `nn.transpose`<br>**sem exemplo executado:** `nn.attention_masked`, `nn.cat`, `nn.div`, `nn.gelu`, `nn.mul`, `nn.relu`, `nn.rms_norm`, `nn.rope`, `nn.scale`, `nn.silu`, `nn.slice`, `nn.softmax_rows`, `nn.sub`, `nn.sum` |
 | `objstore` | 0/5 | **sem exemplo executado:** `objstore.download`, `objstore.get`, `objstore.list`, `objstore.put`, `objstore.upload` |
 | `onnx` | 0/3 | **sem exemplo executado:** `onnx.info`, `onnx.load`, `onnx.run` |
+| `opt` | 3/3 |  |
 | `os` | 5/8 | **por documentar:** `os.vars`<br>**sem exemplo executado:** `os.set_env`, `os.signal` |
 | `parallel` | 1/2 | **sem exemplo executado:** `parallel.go` |
 | `path` | 4/6 | **sem exemplo executado:** `path.basename`, `path.parent` |
@@ -90,8 +91,8 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Verificados | O que falta |
 |---|---:|---|
-| `iter` | 6/17 | **por documentar:** `iter.to_list()`<br>**sem exemplo executado:** `iter.all()`, `iter.any()`, `iter.chain()`, `iter.enumerate()`, `iter.first()`, `iter.next()`, `iter.reduce()`, `iter.skip()`, `iter.take_while()`, `iter.zip()` |
-| `list` | 37/38 | **sem exemplo executado:** `list.filter()` |
+| `iter` | 7/20 | **por documentar:** `iter.to_list()`<br>**sem exemplo executado:** `iter.all()`, `iter.any()`, `iter.chain()`, `iter.enumerate()`, `iter.first()`, `iter.flat_map()`, `iter.next()`, `iter.reduce()`, `iter.skip()`, `iter.take_while()`, `iter.try_map()`, `iter.zip()` |
+| `list` | 37/41 | **sem exemplo executado:** `list.filter()`, `list.group_by()`, `list.partition()`, `list.try_map()` |
 | `map` | 9/9 |  |
 | `set` | 10/10 |  |
 | `string` | 27/27 |  |
