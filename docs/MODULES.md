@@ -43,7 +43,7 @@ ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
 ## Núcleo & sistema
 
 ### `math`
-Funções numéricas escalares (aceitam `int` ou `float`).
+Funções numéricas escalares (aceitam `int` ou `float`). Um argumento a mais ou a menos é erro E0533.
 
 | Função | Descrição |
 |---|---|
@@ -54,7 +54,7 @@ Funções numéricas escalares (aceitam `int` ou `float`).
 | `math.sin/cos/tan(x: number) -> float` | trigonometria |
 | `math.floor(x: number) -> int` | arredonda para baixo |
 | `math.ceil(x: number) -> int` | arredonda para cima |
-| `math.round(x: number) -> int` | arredonda ao mais próximo |
+| `math.round(x: number) -> int` · `math.round(x: number, digits: int) -> float` | arredonda ao mais próximo, a metade para longe de zero (`2.5 → 3`); com `digits` (0 a 22), a essas casas decimais, sobre o valor exacto do `float` (`math.round(2.675, 2)` dá `2.67`, porque `2.675` é `2.67499…`) |
 | `math.abs(x: number) -> number` | valor absoluto (preserva int/float) |
 | `math.pow(x: number, y: number) -> float` | `x^y` |
 | `math.min(a, b)` / `math.max(a, b)` | menor / maior (tipo preservado) |
@@ -770,7 +770,8 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 > uma vez por processo. Uma ligação reutilizada volta a passar pela defesa SSRF; um pedido
 > idempotente repete-se uma vez se o servidor a tinha fechado, um `POST` não.
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
-| `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
+| `http.dispatch(handler: fn \| Router, request: map) -> any` | corre um *handler* (ou um `Router`) sobre um mapa de pedido, sem sockets |
+| `http.router() -> Router` | encaminha pelo método e pelo caminho: `r.get/post/put/patch/delete/options(padrao, h)`, `r.handle(metodo, padrao, h)`, `r.use(mw)` (`mw(req, next)`), `r.mount(prefixo, sub)`, `r.not_found(h)`, `r.routes()`. Padrões com literais, `:nome` e `*nome` (só no fim); precedência por especificidade (literal > `:param` > `*resto`), não pela ordem de registo; dois padrões que casam com os mesmos caminhos no mesmo método são E0562 no registo. O handler recebe `req["path_params"]` (descodificados) e `req["route"]`. Sem rota: 404 (ou o `not_found`); outro método: 405 com `Allow`; `HEAD` usa o `GET`. No `http.serve`, handlers e middleware têm de ser funções de topo; com `opts.workers` ou `opts.args` é E0534 |
 | `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms, raw}`, com `tls = {cert, key}` (PEM) para HTTPS; com `ctx`, quando o contexto termina deixa de aceitar, fecha as ligações paradas, deixa acabar os pedidos a meio (até `drain_ms`, 10 s) e devolve `Ok(nil)` |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
