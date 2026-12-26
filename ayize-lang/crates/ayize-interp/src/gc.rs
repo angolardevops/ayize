@@ -554,10 +554,16 @@ impl Registry {
 /// `runtime.stats()` tem de contar todas.
 static TOTAL_RUNS: AtomicU64 = AtomicU64::new(0);
 static TOTAL_FREED: AtomicU64 = AtomicU64::new(0);
+static TOTAL_NS: AtomicU64 = AtomicU64::new(0);
 
 /// `(recolhas, contentores libertados)` por todas as tarefas desde o arranque.
 pub(crate) fn totals() -> (u64, u64) {
     (TOTAL_RUNS.load(Ordering::Relaxed), TOTAL_FREED.load(Ordering::Relaxed))
+}
+
+/// O tempo de todas as recolhas do processo. Com várias threads soma as de cada uma, e pode passar o do relógio.
+pub(crate) fn total_time() -> std::time::Duration {
+    std::time::Duration::from_nanos(TOTAL_NS.load(Ordering::Relaxed))
 }
 
 /// Estatísticas acumuladas desta tarefa (para `runtime.gc_stats()` e para os testes).
@@ -821,6 +827,7 @@ fn collect_generation(full: bool) -> usize {
     TOTAL_RUNS.fetch_add(1, Ordering::Relaxed);
     TOTAL_FREED.fetch_add(freed as u64, Ordering::Relaxed);
     let ns = t0.elapsed().as_nanos() as u64;
+    TOTAL_NS.fetch_add(ns, Ordering::Relaxed);
     if crate::trace::on() {
         crate::trace::gc(crate::conc::scheduled_task(), ns, freed as u64);
     }

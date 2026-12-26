@@ -17,7 +17,7 @@ use std::time::Duration;
 
 const SCHEMA: &str = "ayize.bench/1";
 /// Acima disto, uma medição lê-se como ordem de grandeza (metodologia, §3).
-const UNSTABLE_CV_PCT: f64 = 10.0;
+pub(crate) const UNSTABLE_CV_PCT: f64 = 10.0;
 
 pub struct Opts {
     pub filter: Option<String>,
@@ -448,7 +448,7 @@ fn is_busy(load: f64, cores: f64) -> bool {
     load > cores / 2.0
 }
 
-fn cores() -> usize {
+pub(crate) fn cores() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 

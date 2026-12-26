@@ -392,6 +392,12 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   cada implementação, corre-as em ordem rotativa e mede também o programa vazio de cada uma, na mesma ronda.
   A função <code>category</code> decide que pares podem ter veredicto. <code>bench_init.rs</code> guarda o
   exemplo do <code>ayize bench init</code>.</li>
+  <li><strong><code>ayize bench cmd</code>:</strong> <code>ayize-cli/src/bench_cmd.rs</code> mede comandos
+  quaisquer com a mesma estatística. Partilha com o <code>compare</code> a função <code>run_measured</code>, que
+  espera pelo filho com <code>wait4</code> para ter o CPU e o pico de memória só dele.</li>
+  <li><strong><code>ayize run --time</code>:</strong> <code>ayize-interp/src/timing.rs</code> marca o início do
+  processo e a chamada a <code>main</code>; quem escreve o resumo é o <code>report_measurements</code>, como no
+  perfil e no traço, por isso sai também com <code>os.exit</code>.</li>
   <li><strong>Métricas:</strong> <code>ayize-interp/src/stats.rs</code> define cada métrica uma vez, para
   <code>runtime.stats()</code> e <code>runtime.prometheus()</code>. São do processo inteiro: as do colector
   somam-se em <code>gc::totals()</code> e as das tarefas vêm de <code>Scheduler::counts()</code>.</li>

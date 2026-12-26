@@ -208,26 +208,38 @@ fn warm_up(v: &Variant) -> Result<(), String> {
     Err(format!("{} ({}) failed: {}", v.src, v.imp, err.trim().lines().last().unwrap_or("no error message")))
 }
 
-/// Corre `argv` uma vez e mede o tempo de parede e o pico de RSS do filho.
+/// Corre `argv` uma vez e mede-o. O que ele escreve fica na amostra.
 fn run_once(argv: &[String]) -> Result<Sample, String> {
+    let mut stdout = Vec::new();
+    let (ms, exit) = run_measured(argv, &mut stdout)?;
+    Ok(Sample { ms, rss_kib: exit.rss_kib, code: exit.code, stdout: String::from_utf8_lossy(&stdout).trim().to_string() })
+}
+
+/// Corre `argv` uma vez, com o stdout para `sink`, e devolve o tempo de parede (ms) e o que o sistema contou.
+/// O stdout é um pipe, e não `/dev/null`, porque há programas que trabalham menos quando o reconhecem.
+pub(crate) fn run_measured(argv: &[String], sink: &mut dyn std::io::Write) -> Result<(f64, Exit), String> {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let t0 = Instant::now();
     let mut child = cmd.spawn().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
-    let mut stdout = String::new();
     if let Some(mut out) = child.stdout.take() {
-        use std::io::Read;
-        out.read_to_string(&mut stdout).ok();
+        std::io::copy(&mut out, sink).map_err(|e| format!("cannot read the output of {}: {e}", argv[0]))?;
     }
-    let (code, rss_kib) = wait_with_rss(&mut child)?;
-    let ms = t0.elapsed().as_secs_f64() * 1e3;
-    Ok(Sample { ms, rss_kib, code, stdout: stdout.trim().to_string() })
+    let exit = wait_with_usage(&mut child)?;
+    Ok((t0.elapsed().as_secs_f64() * 1e3, exit))
 }
 
-/// Espera pelo filho com `wait4`, para ter o pico de RSS DESTE processo (o `getrusage` dos
-/// filhos dá o máximo de todos os filhos até agora, que não serve).
+/// Como um processo acabou. `code` é `None` se um sinal o matou.
+pub(crate) struct Exit {
+    pub code: Option<i32>,
+    pub cpu_ms: Option<f64>,
+    pub rss_kib: Option<u64>,
+}
+
+/// Espera pelo filho com `wait4`, para ter o CPU e o pico de RSS DESTE processo (o `getrusage` dos
+/// filhos soma o CPU de todos e dá o máximo do RSS, que não serve).
 #[cfg(unix)]
-fn wait_with_rss(child: &mut std::process::Child) -> Result<(Option<i32>, Option<u64>), String> {
+fn wait_with_usage(child: &mut std::process::Child) -> Result<Exit, String> {
     #[repr(C)]
     struct Rusage {
         times: [i64; 4], // ru_utime + ru_stime (timeval de 16 bytes cada)
@@ -246,17 +258,21 @@ fn wait_with_rss(child: &mut std::process::Child) -> Result<(Option<i32>, Option
     if r != pid {
         return Err(format!("wait4 failed for pid {pid}"));
     }
-    // macOS reporta bytes; Linux reporta KiB.
-    let kib = if cfg!(target_os = "macos") { ru.maxrss as u64 / 1024 } else { ru.maxrss as u64 };
-    // WIFEXITED / WEXITSTATUS (iguais em Linux e macOS).
-    let code = if status & 0x7f == 0 { Some((status >> 8) & 0xff) } else { None };
-    Ok((code, Some(kib)))
+    // Em macOS os microssegundos são de 32 bits, e a outra metade da palavra é enchimento.
+    let ms = |sec: i64, usec: i64| sec as f64 * 1e3 + (usec & 0xffff_ffff) as f64 / 1e3;
+    Ok(Exit {
+        // WIFEXITED / WEXITSTATUS (iguais em Linux e macOS).
+        code: (status & 0x7f == 0).then_some((status >> 8) & 0xff),
+        cpu_ms: Some(ms(ru.times[0], ru.times[1]) + ms(ru.times[2], ru.times[3])),
+        // macOS reporta bytes; Linux reporta KiB.
+        rss_kib: Some(if cfg!(target_os = "macos") { ru.maxrss as u64 / 1024 } else { ru.maxrss as u64 }),
+    })
 }
 
 #[cfg(not(unix))]
-fn wait_with_rss(child: &mut std::process::Child) -> Result<(Option<i32>, Option<u64>), String> {
+fn wait_with_usage(child: &mut std::process::Child) -> Result<Exit, String> {
     let st = child.wait().map_err(|e| e.to_string())?;
-    Ok((st.code(), None))
+    Ok(Exit { code: st.code(), cpu_ms: None, rss_kib: None })
 }
 
 // ───────────────────────────── suite e build ─────────────────────────────
@@ -710,7 +726,7 @@ fn net_round(v: &Variant, loadgen: &str, mode: &str, conc: usize, secs: u64, log
         load(loadgen, &addr, mode, conc, secs)
     })();
     let _ = child.kill();
-    let (_, rss_kib) = wait_with_rss(&mut child)?;
+    let rss_kib = wait_with_usage(&mut child)?.rss_kib;
     let j = run?;
     Ok(NetSample {
         rps: jget(&j, "rps"),

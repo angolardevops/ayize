@@ -169,6 +169,7 @@ Options:
       --profile-hz <HZ>    Amostras por segundo do `--profile` (omissão: 100, de 1 a 1000)
       --trace[=<SAIDA>]    Regista o que cada tarefa fez ao longo do tempo, em JSON para o
                            Perfetto (omissão: traco.json)
+      --time               No fim, escreve o tempo, o CPU, a memória e o tempo do colector
       --allow-ffi=<BIBLIOTECA>  Autoriza uma biblioteca nativa para o `ffi.open`, além das do
                            `[ffi] allow` do Ayize.toml. Várias: `--allow-ffi=z,./libgeo.so`
   -h, --help  Print help
@@ -235,6 +236,23 @@ podem ligar-se ao mesmo tempo:
 $ ayize run --trace app.az
 trace: 1204 events → traco.json
 ```
+
+**`--time`** escreve um resumo em `stderr` quando o programa acaba, também depois de um erro ou de `os.exit`:
+
+```console
+$ ayize run --time app.az
+time:      140.2 ms = startup 3.1 ms + run 137.2 ms
+cpu:       31.1 ms (0.22 cores on average)
+memory:    11.8 MiB at the peak
+collector: 14.4 ms in 200 runs
+```
+
+- `startup` é o que vem antes da `main`: dependências, leitura, análise, compilação e imports. O tempo que o
+  sistema demora a carregar o `ayize` não conta, nem no `time` nem no `cpu`; o `bench cmd` mede-o.
+- `memory` é o pico residente do processo inteiro.
+- `collector` é o colector de ciclos, somado em todas as threads.
+- Um programa recusado pela análise estática, morto por um sinal, ou parado a meio de uma alocação pelo
+  `AYIZE_MEMLIMIT` não tem resumo. Não se combina com `--jit`.
 
 ### `check`
 
@@ -507,6 +525,37 @@ ficheiros já existir, é erro e nada muda. `--dir D` escolhe outra pasta.
 $ ayize bench init
 created bench/suite.toml and an example  (run: ayize bench compare)
 ```
+
+### `bench cmd`
+
+Compara comandos quaisquer: duas versões de um programa, ou dois programas diferentes.
+
+```
+Usage: ayize bench cmd "COMANDO" ["COMANDO" …] [--rounds N] [--out F]
+```
+
+```console
+$ ayize bench cmd "sleep 0.05" "sleep 0.1"
+2 commands, 10 rounds
+
+[1] sleep 0.05
+    time 56.4 ms  95% [54.1 – 57.3]  cv 3.3%  cpu 1.4 ms  rss 1.5 MiB
+
+[2] sleep 0.1
+    time 107.3 ms  95% [106.0 – 107.7]  cv 1.4%  cpu 1.3 ms  rss 1.5 MiB
+
+`better`/`worse` only when the 95% intervals do not overlap (ratio below 1 = [1] uses less)
+  [1] vs [2]  time better (0.53×)  cpu tie (1.03×)  rss tie (1.00×)
+```
+
+- Cada comando corre uma vez para aquecer e depois `--rounds` vezes (por omissão 10; mínimo 3), em ordem
+  rotativa. O tempo é o do processo inteiro, arranque incluído.
+- O primeiro compara-se com cada um dos outros. Com um só comando, mede-o sem veredicto.
+- Os comandos correm **sem shell**, para o tempo dela não se somar ao deles. As aspas funcionam; `|`, `>`, `$` e
+  `*` são um erro que sugere `sh -c '…'`. Para uma variável de ambiente: `env NOME=valor comando`.
+- Um comando que não saia com 0 é um erro. As saídas não se comparam: se os dois deviam dar o mesmo, confirma-o
+  antes.
+- `--out` grava o JSON com todas as amostras. CPU e memória não existem em Windows.
 
 ### `bench claims`
 

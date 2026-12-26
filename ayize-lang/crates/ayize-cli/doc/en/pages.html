@@ -2277,7 +2277,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="624dcee39e6f5eac">
+<section class="page" id="cli" data-src="4f6cc6a6ac07aeab">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2285,6 +2285,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>ayize run [file]</code></td><td>runs a program (or the project's entry point)</td></tr>
 <tr><td><code>ayize run --profile</code></td><td>runs and measures where the program spends its time (<a href="#profile">profile</a>)</td></tr>
+<tr><td><code>ayize run --time</code></td><td>runs and gives the startup and run time, the CPU and the memory (<a href="#tempo">time</a>)</td></tr>
 <tr><td><code>ayize run --trace</code></td><td>runs and records what each task did, and what it was waiting for (<a href="#trace">trace</a>)</td></tr>
 <tr><td><code>ayize repl</code></td><td>interactive REPL (read-eval-print)</td></tr>
 <tr><td><code>ayize new &lt;folder&gt;</code></td><td>creates a new project; <code>ayize new .</code> uses the current folder</td></tr>
@@ -2327,7 +2328,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="4"></pre>
 </section>
 
-<section class="page" id="testing" data-src="117fe8440cfdef13">
+<section class="page" id="testing" data-src="4f9bda0e70e04575">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2376,6 +2377,10 @@ task B:             reads 10                writes 11</code></pre>
 <h3>Comparing with other languages</h3>
 <pre data-n="14"></pre>
 <p><code>init</code> creates the <code>bench/</code> folder with an example in Ayize, Python, Rust and Go, and <code>compare</code> runs it. Replace the example with your own program: same algorithm and same output in every language. The report separates startup from run time, and only gives a verdict between pairs of the same kind: the interpreter with Python, and the native binary with Rust and Go.</p>
+
+<h3 id="bench-cmd">Comparing two commands</h3>
+<pre data-n="15"></pre>
+<p>It runs each command 10 times, in alternating order, and compares the first one with the others in time, CPU and memory. It says <code>better</code> or <code>worse</code> only when the intervals do not overlap. Commands run without a shell; to use a <code>|</code> or a <code>&gt;</code>, write <code>"sh -c 'a | b'"</code>. A command that fails is an error, not a time.</p>
 </section>
 
 <section class="page" id="debug" data-src="c4a0b7a902861740">
@@ -2398,19 +2403,29 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 </section>
 
-<section class="page" id="profile" data-src="f1d5ae3f39fea943">
+<section class="page" id="profile" data-src="1f5366c3ff8560f7">
 <p class="eyebrow">Tools</p>
 <h1>Profile and trace</h1>
 <p class="lead">Where the program spends its time, and why a task is stopped.</p>
+<h2 id="tempo">How much time and memory it uses</h2>
+<p><code>ayize run --time</code> runs the program and, at the end, writes a summary to <code>stderr</code>:</p>
+<pre data-n="1"></pre>
+<ul>
+<li><strong><code>startup</code></strong> is everything that comes before <code>main</code>: dependencies, reading, analysis and compilation. It does not count the time the system takes to load <code>ayize</code>.</li>
+<li><strong><code>cpu</code></strong> below one core means the program was waiting; above, that it worked in parallel.</li>
+<li><strong><code>memory</code></strong> is that of the whole process, <code>ayize</code> itself included.</li>
+<li><strong><code>collector</code></strong> is the cycle collector, added up over all threads.</li>
+</ul>
+<p>A single run is not enough to compare two versions: for that there is <a href="#bench-cmd"><code>ayize bench cmd</code></a>. The summary is also written after an error or <code>os.exit</code>, and it cannot be combined with <code>--jit</code>.</p>
 <h2 id="perfil">Where the program spends its time</h2>
 <p><code>ayize run --profile</code> runs the program in the interpreter and, at the end, writes <code>perfil.folded</code>: one line per stack of <code>.az</code> functions, with the number of samples. It is the <em>folded stacks</em> format, which <code>flamegraph.pl</code>, <code>inferno-flamegraph</code> and <a href="https://www.speedscope.app">speedscope</a> can open.</p>
-<pre data-n="1"></pre>
-<p>With <code>--profile-format=pprof</code>, it writes <code>perfil.pb</code>, which <code>go tool pprof</code> can read. It has the same functions and the same time, without line numbers:</p>
 <pre data-n="2"></pre>
+<p>With <code>--profile-format=pprof</code>, it writes <code>perfil.pb</code>, which <code>go tool pprof</code> can read. It has the same functions and the same time, without line numbers:</p>
+<pre data-n="3"></pre>
 <p>Only the time in which a task <strong>runs</strong> counts: what it spends stopped on a channel, in a <code>sleep</code> or in I/O does not appear. A native call (<code>sort</code>, <code>@</code>) counts towards the function that makes it. <code>spawn</code> tasks of the same function are added up in the same stack, which starts with the name of that function, and the workers of <code>parallel.map</code> start at the function they run. The file is also written when the program ends with an error or with <code>os.exit</code>; a process killed by a signal does not write it. It cannot be combined with <code>--jit</code>: for compiled code use <code>perf</code> or Instruments.</p>
 <h2 id="trace">Why a task is stopped</h2>
 <p>The profile shows where the CPU goes. To find out why a task does <strong>not</strong> run, <code>ayize run --trace</code> records every task switch and writes <code>traco.json</code>, in the <em>Chrome Trace Event</em> format, to open in <a href="https://ui.perfetto.dev">Perfetto</a> or in <code>chrome://tracing</code>:</p>
-<pre data-n="3"></pre>
+<pre data-n="4"></pre>
 <p>Each task has a line in time, with <code>run</code> slices (running) and waiting slices, which give the function and the line where it stopped:</p>
 <table>
 <tr><th>Slice</th><th>The task is…</th></tr>

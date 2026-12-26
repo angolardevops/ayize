@@ -4341,6 +4341,7 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><th>Comando</th><th>O que faz</th></tr>
   <tr><td><code>ayize run [file]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
   <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
+  <tr><td><code>ayize run --time</code></td><td>corre e diz o tempo de arranque e de execução, o CPU e a memória (<a href="#tempo">tempo</a>)</td></tr>
   <tr><td><code>ayize run --trace</code></td><td>corre e regista o que cada tarefa fez, e à espera de quê esteve (<a href="#trace">traço</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;folder&gt;</code></td><td>cria um projecto novo; <code>ayize new .</code> usa a pasta actual</td></tr>
@@ -4545,6 +4546,13 @@ $ ayize bench compare --against python</code></pre>
 <code>compare</code> corre-o. Troca o exemplo pelo teu programa: mesmo algoritmo e mesma saída em todas as
 linguagens. O relatório separa o arranque da execução e só dá veredicto entre pares do mesmo tipo: o
 interpretador com o Python, e o binário nativo com o Rust e o Go.</p>
+
+<h3 id="bench-cmd">Comparar dois comandos</h3>
+<pre><code class="shell">$ ayize bench cmd "ayize run antes.az" "ayize run depois.az"</code></pre>
+<p>Corre cada comando 10 vezes, em ordem alternada, e compara o primeiro com os outros em tempo, CPU e memória.
+Só diz <code>better</code> ou <code>worse</code> quando os intervalos não se sobrepõem. Os comandos correm sem
+shell; para usar um <code>|</code> ou um <code>&gt;</code>, escreve <code>"sh -c 'a | b'"</code>. Um comando que
+falhe é um erro, e não um tempo.</p>
 </section>
 
 <section class="page" id="debug">
@@ -4594,6 +4602,25 @@ na consola (código de saída 1).</p>
 <p class="eyebrow">Ferramentas</p>
 <h1>Perfil e traço</h1>
 <p class="lead">Onde o programa gasta o tempo, e porque é que uma tarefa está parada.</p>
+
+<h2 id="tempo">Quanto tempo e memória gasta</h2>
+<p><code>ayize run --time</code> corre o programa e, no fim, escreve um resumo em <code>stderr</code>:</p>
+<pre><code class="shell">ayize run --time app.az
+# time:      140.2 ms = startup 3.1 ms + run 137.2 ms
+# cpu:       31.1 ms (0.22 cores on average)
+# memory:    11.8 MiB at the peak
+# collector: 14.4 ms in 200 runs</code></pre>
+<ul>
+  <li><strong><code>startup</code></strong> é tudo o que vem antes da <code>main</code>: dependências, leitura,
+  análise e compilação. Não conta o que o sistema demora a carregar o <code>ayize</code>.</li>
+  <li><strong><code>cpu</code></strong> abaixo de um núcleo quer dizer que o programa esteve à espera; acima,
+  que trabalhou em paralelo.</li>
+  <li><strong><code>memory</code></strong> é a do processo inteiro, com o próprio <code>ayize</code>.</li>
+  <li><strong><code>collector</code></strong> é o colector de ciclos, somado em todas as threads.</li>
+</ul>
+<p>Uma corrida só não chega para comparar duas versões: para isso há o
+<a href="#bench-cmd"><code>ayize bench cmd</code></a>. O resumo sai também depois de um erro ou de
+<code>os.exit</code>, e não se junta ao <code>--jit</code>.</p>
 
 <h2 id="perfil">Onde o programa gasta o tempo</h2>
 <p><code>ayize run --profile</code> corre o programa no interpretador e, no fim, escreve
