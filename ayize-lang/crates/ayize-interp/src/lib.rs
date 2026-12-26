@@ -36,6 +36,7 @@ pub mod task_ctx;
 mod testrun;
 mod train;
 pub(crate) mod typing;
+pub(crate) mod typed_json;
 pub mod vm;
 pub mod value;
 pub mod debug;
@@ -504,6 +505,7 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         Decl::Struct(s) => (&s.name, &s.fields, &s.type_params, &[]),
     };
     let ctx = tctx.with_type_params(tps);
+    let shapes = fields.iter().map(|f| f.ty.as_ref().map(|t| ctx.shape(t)).unwrap_or(typing::Shape::Any)).collect();
     let fields = fields
         .iter()
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
@@ -512,7 +514,34 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
     for blk in impls.of(name) {
         methods.extend(blk.plain_methods().map(|m| m.name.clone()));
     }
-    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name) }
+    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name), shapes }
+}
+
+/// O registo de um `enum` declarado: a forma dos campos de cada variante (AEP-0050).
+fn enum_decl_info(e: &ayize_parser::ast::EnumDecl, tctx: &typing::NameCtx) -> typing::EnumInfo {
+    let ctx = tctx.with_type_params(&e.type_params);
+    typing::EnumInfo {
+        bare: e.name.clone(),
+        variants: e.variants.iter().map(|v| (v.name.clone(), v.fields.iter().map(|t| ctx.shape(t)).collect())).collect(),
+    }
+}
+
+/// Se o nome do `enum` `e` fica em escopo como valor (`json.parse(s, Forma)`, `reflect(Forma)`):
+/// não, quando uma variante ou um `struct`/`type` tem o mesmo nome, que ganham.
+fn enum_name_is_value(prog: &ayize_parser::ast::Program, e: &ayize_parser::ast::EnumDecl) -> bool {
+    !prog.enums.iter().any(|x| x.variants.iter().any(|v| v.name == e.name))
+        && !prog.structs.iter().any(|s| s.name == e.name)
+        && !prog.types.iter().any(|t| t.name == e.name)
+}
+
+/// O `enum` `qualified` do programa de `lz`, registado no primeiro pedido (ver `typing::enum_info`).
+pub(crate) fn lazy_enum_info(lz: &env::LazyGlobal, qualified: &str) -> Option<typing::EnumInfo> {
+    let bare = match &lz.module {
+        Some(m) => qualified.strip_prefix(m.as_str())?.strip_prefix('.')?,
+        None => qualified,
+    };
+    let e = lz.prog.enums.iter().rfind(|e| e.name == bare)?;
+    Some(with_lazy_ctx(lz, |lz| enum_decl_info(e, &lz.names())))
 }
 
 /// O tipo `qualified` (`P`, ou `lib.P` no módulo `lib`) do programa de `lz`, registado
@@ -543,7 +572,10 @@ fn type_proxy(name: &str) -> Value {
 /// O mesmo, construído no primeiro uso (ver [`env::defers_type`]).
 pub(crate) fn lazy_type_proxy(lz: &env::LazyGlobal, name: &str) -> Option<Value> {
     let prog = &lz.prog;
-    if !prog.structs.iter().any(|s| s.name == name) && !prog.types.iter().any(|t| t.name == name) {
+    if !prog.structs.iter().any(|s| s.name == name)
+        && !prog.types.iter().any(|t| t.name == name)
+        && !prog.enums.iter().any(|e| e.name == name && enum_name_is_value(prog, e))
+    {
         return None;
     }
     Some(with_lazy_ctx(lz, |_| type_proxy(name)))
@@ -656,6 +688,13 @@ pub(crate) fn define_program_into(
                 Value::EnumCtor { enum_name: ename.clone(), variant, arity: v.fields.len() }
             };
             env.borrow_mut().define(&v.name, val);
+        }
+        // O nome do enum é um valor, como o de um struct: o tipo que `json.parse(s, Forma)` lê.
+        if enum_name_is_value(prog, e) && !env::defers_type(env, &e.name, false) {
+            env.borrow_mut().define(&e.name, type_proxy(&e.name));
+        }
+        if lazy.is_none() {
+            typing::register_enum(typing::qualify(&e.name), enum_decl_info(e, tctx()));
         }
     }
 
@@ -966,6 +1005,22 @@ fn load_user_module(
     for fname in fn_names.into_iter().filter(|n| !n.starts_with('_')) {
         if let Some(v) = lookup(&menv, &fname) {
             items.insert(fname, v);
+        }
+    }
+    // Os nomes dos tipos também (AEP-0050): `json.parse(texto, lib.User)` precisa do valor
+    // do tipo, com a identidade qualificada (`lib.User`) que os valores do módulo têm.
+    let type_names = prog
+        .structs
+        .iter()
+        .map(|s| &s.name)
+        .chain(prog.types.iter().map(|t| &t.name))
+        .chain(prog.enums.iter().filter(|e| enum_name_is_value(&prog, e)).map(|e| &e.name));
+    for tname in type_names.filter(|n| !n.starts_with('_')) {
+        if items.contains_key(tname) {
+            continue; // uma função homónima já está exportada
+        }
+        if let Some(v @ Value::Struct { .. }) = lookup(&menv, tname) {
+            items.insert(tname.clone(), v);
         }
     }
     Ok(Value::Module {

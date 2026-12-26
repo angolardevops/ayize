@@ -3077,7 +3077,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="json" data-src="1f8ee6d89bbd2036">
+<section class="page" id="json" data-src="e7a2034fe0372ed1">
 <p class="eyebrow">Library · data</p>
 <h1>json</h1>
 <p class="lead">Reads, writes and repairs JSON.</p>
@@ -3085,12 +3085,30 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializes compactly; a value that contains itself, or with more than 256 levels, gives <code>E0535</code></td></tr>
+  <tr><td><code>json.parse(text, T, strict: bool = false) -&gt; Result&lt;T&gt;</code></td><td>reads a declared <code>struct</code> or <code>enum</code>, field by field (see below)</td></tr>
+  <tr><td><code>json.parse_list(text, T, strict: bool = false) -&gt; Result&lt;list[T]&gt;</code></td><td>a JSON array of <code>T</code></td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializes compactly, structs and enums included; a value that contains itself, or with more than 256 levels, gives <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repairs almost-valid JSON from an LLM</td></tr>
 </table>
 <p class="note"><code>json.parse</code> follows the number grammar of RFC 8259: <code>007</code>, <code>1.</code> and <code>1e999</code> are <code>Err</code>. With a repeated key <strong>the last one wins</strong>, as in Go's <code>encoding/json</code> and in serde_json (<code>{"role": "admin", "role": "user"}</code> gives <code>role = "user"</code>). <code>json.to_string</code> escapes every control character and U+2028/U+2029.</p>
 <pre data-n="1"></pre>
+<h2>Structs and enums</h2>
+<p><code>json.to_string</code> writes a <code>struct</code> as an object with the fields in declaration order, and an <code>enum</code> variant as <code>"Name"</code> (no data), <code>{"Name": v}</code> (one value) or <code>{"Name": [a, b]}</code> (several). <code>json.parse(text, T)</code> does the reverse: <code>T</code> is the name of the type, as in <code>reflect(T)</code>, and each field is read according to its annotation.</p>
+<table>
+  <tr><th>Field</th><th>Accepts</th><th>Rejects</th></tr>
+  <tr><td><code>int</code></td><td>a JSON integer that fits in 64 bits</td><td><code>1.5</code>, <code>2.0</code>, <code>"1"</code>, <code>1e30</code></td></tr>
+  <tr><td><code>float</code></td><td>any number</td><td><code>"1.0"</code></td></tr>
+  <tr><td><code>bool</code>, <code>string</code>, <code>char</code></td><td>the same JSON type (a <code>char</code> is a string of one character)</td><td>the others</td></tr>
+  <tr><td><code>?T</code></td><td><code>null</code>, or a missing field, which gives <code>nil</code></td><td>—</td></tr>
+  <tr><td><code>list&lt;T&gt;</code>, <code>map&lt;string, T&gt;</code>, <code>tuple&lt;A, B&gt;</code></td><td>array, object, array of the right length</td><td>—</td></tr>
+  <tr><td>another <code>struct</code> or <code>enum</code></td><td>recursively</td><td>—</td></tr>
+  <tr><td>without an annotation</td><td>any value (dynamic)</td><td>—</td></tr>
+</table>
+<p>Nothing is converted silently. A missing required field is <code>Err</code>; a field that the type does not have is ignored, except with <code>strict: true</code>. The <code>Err</code> gives the path, what was expected and what was received, and the first error stops the reading. A second argument that is not a type is <code>E0531</code>. The types of an imported <code>.az</code> module are used by their qualified name: <code>json.parse(text, lib.User)</code>.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p class="note"><code>yaml.to_string</code> and <code>toml.to_string</code> share this conversion, so they also write structs and enums (TOML still rejects <code>nil</code>). Typed reading in those two formats does not exist yet. Structs and enums in JSON belong to the interpreter (<code>ayize run</code>): <code>build --native</code> rejects a program with <code>json.parse(text, T)</code>, and a <code>json.to_string</code> of a compiled struct fails at run time with <code>E0539</code>.</p>
 </section>
 
 <section class="page" id="csv" data-src="9c20ddf42e0644af">
