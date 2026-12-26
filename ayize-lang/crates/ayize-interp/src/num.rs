@@ -470,7 +470,7 @@ impl To {
     }
 
     /// `u16.from_be(b, at: 2)`: o inteiro que começa no byte `at`. Fora dos limites é o E0502 de `b[i]`.
-    fn from_bytes(self, args: &[Value], big: bool) -> Result<Value, String> {
+    fn read_int(self, args: &[Value], big: bool) -> Result<Value, String> {
         let name = format!("{}.{}", self.name(), if big { "from_be" } else { "from_le" });
         let count = |n: usize| err(Code::E0581, format!("`{name}` expects 1 to 2 argument(s), got {n}"));
         let (b, at) = match args {
@@ -509,8 +509,8 @@ macro_rules! natives {
             |a| $to.convert(a),
             |a| $to.try_from(a),
             |a| $to.wrapping(a),
-            |a| $to.from_bytes(a, true),
-            |a| $to.from_bytes(a, false),
+            |a| $to.read_int(a, true),
+            |a| $to.read_int(a, false),
         ];
         ($to, f)
     }};
@@ -587,7 +587,7 @@ mod tests {
                     for (name, want, big) in [("to_be", n.to_be_bytes(), true), ("to_le", n.to_le_bytes(), false)] {
                         let b = method(&v, name, &[]).unwrap().unwrap();
                         assert_eq!(b, crate::bytes::value(want.to_vec()), "{n}.{name}");
-                        assert_eq!($to.from_bytes(&[b], big).unwrap(), v, "{n}.{name}");
+                        assert_eq!($to.read_int(&[b], big).unwrap(), v, "{n}.{name}");
                     }
                 }
             };
@@ -609,7 +609,7 @@ mod tests {
         let b = || crate::bytes::value(vec![1, 2, 3]);
         let named = |k: &str, v| Value::KwArgs(Rc::new(vec![(k.to_string(), v)]));
         let u16s = To::Num(NumKind::U16);
-        assert_eq!(u16s.from_bytes(&[b(), named("at", Value::Int(1))], true).unwrap(), int(NumKind::U16, 0x0203).unwrap());
+        assert_eq!(u16s.read_int(&[b(), named("at", Value::Int(1))], true).unwrap(), int(NumKind::U16, 0x0203).unwrap());
         for (args, code) in [
             (vec![b(), Value::Int(2)], "E0502"),
             (vec![b(), Value::Int(-1)], "E0502"),
@@ -621,7 +621,7 @@ mod tests {
             (vec![], "E0581"),
             (vec![b(), Value::Int(0), Value::Int(0)], "E0581"),
         ] {
-            let e = u16s.from_bytes(&args, true).unwrap_err();
+            let e = u16s.read_int(&args, true).unwrap_err();
             assert!(e.starts_with(code), "{code}: {e}");
         }
         assert!(method(&Value::Int(1), "to_be", &[Value::Int(1)]).unwrap().is_err());

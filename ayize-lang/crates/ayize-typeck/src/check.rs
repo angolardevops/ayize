@@ -804,7 +804,7 @@ impl Infer {
     }
 
     /// `u16.from_be(b, at: 2)` e `u16.from_le(b, at)`.
-    fn from_bytes(&mut self, to: &Ty, how: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
+    fn int_from_bytes(&mut self, to: &Ty, how: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
         let name = format!("{}.{how}", display_ty(to));
         let (b, at) = match args {
             [CallArg::Positional(b)] => (b, None),
@@ -835,7 +835,7 @@ impl Infer {
     /// `u8(x)`, `u8.try_from(x)` e `u8.wrapping(x)`.
     fn convert(&mut self, to: &Ty, how: &str, args: &[CallArg], env: &TypeEnv) -> Result<Ty, TypeError> {
         if matches!(how, "from_be" | "from_le") && is_integer(to) {
-            return self.from_bytes(to, how, args, env);
+            return self.int_from_bytes(to, how, args, env);
         }
         let name = if how.is_empty() { display_ty(to) } else { format!("{}.{how}", display_ty(to)) };
         if !matches!(how, "" | "try_from" | "wrapping") || how == "wrapping" && !is_integer(to) {
