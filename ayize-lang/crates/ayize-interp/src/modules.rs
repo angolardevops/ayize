@@ -8571,19 +8571,35 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
 // ── test.describe / test.it / test.expect ────────────────────────────────────
 
 fn test_describe(args: &[Value]) -> Result<Value, String> {
-    use crate::testrun::TestState;
+    let (args, tags) = test_tags(args, "test.describe")?;
     let name = arg_str(args, 0, "test.describe")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.describe: expects a function as second arg"))?;
-    TestState::push_suite(name);
-    let result = crate::call_test(cb, vec![]);
-    TestState::pop_suite();
-    result.map(|_| Value::Nil)
+    crate::testrun::TestState::in_suite(name, tags, || crate::call_test(cb, vec![])).map(|_| Value::Nil)
+}
+
+/// Separa o argumento `tags: [...]` de um teste ou de um `describe` (para o `ayize test --tag`).
+fn test_tags<'a>(args: &'a [Value], what: &str) -> Result<(&'a [Value], Vec<String>), String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["tags"], what)?;
+    Ok((pos, tags_of(&kw, what)?))
+}
+
+fn tags_of(kw: &std::collections::HashMap<String, Value>, what: &str) -> Result<Vec<String>, String> {
+    let bad = || crate::codes::err(Code::E0533, format!("{what}: `tags` must be a list of strings, e.g. `tags: [\"slow\"]`"));
+    match kw.get("tags") {
+        None => Ok(Vec::new()),
+        Some(Value::List(xs)) => {
+            xs.borrow().iter().map(|x| if let Value::Str(s) = x { Ok(s.to_string()) } else { Err(bad()) }).collect()
+        }
+        Some(_) => Err(bad()),
+    }
 }
 
 fn test_it(args: &[Value]) -> Result<Value, String> {
+    let (args, tags) = test_tags(args, "test.it")?;
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
-    crate::testrun::run_case(name, "unit", || (crate::call_test(cb, vec![]).map(|_| ()), None));
+    crate::testrun::run_case(name, "unit", tags, || (crate::call_test(cb, vec![]).map(|_| ()), None));
     Ok(Value::Nil)
 }
 
@@ -8624,7 +8640,8 @@ fn fuzz_run(args: &[Value]) -> Result<Value, String> {
     use ayize_stdlib::testkit::FuzzRng;
 
     let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["name", "runs", "seed"], "fuzz.run")?;
+    kw_check(&kw, &["name", "runs", "seed", "tags"], "fuzz.run")?;
+    let tags = tags_of(&kw, "fuzz.run")?;
     let gen_fn  = pos.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.run: missing generator"))?;
     let prop_fn = pos.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.run: missing property function"))?;
     let name    = kw.get("name").and_then(|v| if let Value::Str(s) = v { Some(s.as_ref().clone()) } else { None }).unwrap_or_else(|| "fuzz property".to_string());
@@ -8643,7 +8660,7 @@ fn fuzz_run(args: &[Value]) -> Result<Value, String> {
             _ => crate::eval::call(gen_fn.clone(), vec![seed_val]).map_err(|e| e.into_message()),
         }
     };
-    let passed = crate::testrun::run_case(name, "fuzz", || {
+    let passed = crate::testrun::run_case(name, "fuzz", tags, || {
         for i in 0..runs {
             let generated = match generate(rng.next_u64()) {
                 Ok(v) => v,
@@ -8855,9 +8872,10 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
 }
 
 fn e2e_it(args: &[Value]) -> Result<Value, String> {
+    let (args, tags) = test_tags(args, "e2e.it")?;
     let name = arg_str(args, 0, "e2e.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.it: expects a function"))?;
-    crate::testrun::run_case(name, "e2e", || (crate::call_test(cb, vec![]).map(|_| ()), None));
+    crate::testrun::run_case(name, "e2e", tags, || (crate::call_test(cb, vec![]).map(|_| ()), None));
     Ok(Value::Nil)
 }
 

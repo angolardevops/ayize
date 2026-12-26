@@ -807,6 +807,8 @@ pub struct Function {
     /// de cada tarefa copiar a árvore (AEP-0029).
     pub body: Arc<Block>,
     pub doc: Option<String>,
+    /// Só `@serial`, e só num teste (`fn test_*`).
+    pub annotations: Vec<String>,
 }
 
 /// O interior de um literal `b"..."` que dá estes bytes (o inverso do parser).

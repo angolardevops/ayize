@@ -1186,6 +1186,17 @@ pub struct TestOutcomeV2 {
     pub kind: String,
     /// Casos testados (apenas para fuzz).
     pub fuzz_cases: Option<u64>,
+    /// Passou, mas só ao repetir (`--retries`).
+    pub flaky: Option<Flaky>,
+}
+
+/// Um teste que falhou e passou ao repetir, sem nada mudar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flaky {
+    /// A tentativa que passou (a primeira é a 1).
+    pub attempt: u32,
+    /// O erro da primeira.
+    pub error: String,
 }
 
 /// Compatibilidade retroactiva com código que usa `(String, Result<(), String>)`.
@@ -1201,6 +1212,12 @@ pub struct TestRun {
     /// O ficheiro importa `test`/`e2e`/`fuzz` e tem instruções de topo ou `main()`: propõe-se registar
     /// testes, e não registar nenhum é um engano. Um módulo auxiliar, só com funções, não conta.
     pub is_suite: bool,
+    /// As instruções de topo correm: só ao corrê-las se sabe que testes registam.
+    pub top_level: bool,
+    /// As `fn test_*()`, pela ordem da fonte.
+    pub functions: Vec<String>,
+    /// Um dos testes é `@serial`: o ficheiro não corre ao lado de outros.
+    pub serial: bool,
 }
 
 /// Corre os testes de um ficheiro (AEP-0067 §2):
@@ -1224,8 +1241,6 @@ pub use ayize_stdlib::testkit::TestSession;
 struct TestPlan {
     program: ayize_parser::ast::Program,
     info: TestRun,
-    top_level: bool,
-    functions: Vec<String>,
 }
 
 impl TestPlan {
@@ -1236,16 +1251,19 @@ impl TestPlan {
         let functions = program.functions.iter().map(|f| f.name.clone()).filter(|n| n.starts_with("test_")).collect();
         let info = TestRun {
             outcomes: Vec::new(),
+            // As instruções de topo são o corpo de uma `main` sintética (modo script).
+            top_level: imports_test && program.synthetic_main,
+            functions,
+            serial: program.functions.iter().any(|f| f.annotations.iter().any(|a| a == "serial")),
             ignored_main: imports_test && has_main && !program.synthetic_main,
             is_suite: imports_test && has_main,
         };
-        // As instruções de topo são o corpo de uma `main` sintética (modo script).
-        Ok(TestPlan { info, top_level: imports_test && program.synthetic_main, functions, program })
+        Ok(TestPlan { info, program })
     }
 
     /// Sem nada para correr, nem se carrega: a descoberta passa por todos os ficheiros do projecto.
     fn is_empty(&self) -> bool {
-        !self.top_level && self.functions.is_empty()
+        !self.info.top_level && self.info.functions.is_empty()
     }
 }
 
@@ -1268,9 +1286,8 @@ pub fn try_run_tests_v2(path: &Path) -> Result<TestRun, String> {
 }
 
 /// Corre os testes de um ficheiro num processo só para ele, e escreve em `session` cada passo.
-pub fn run_tests_reporting(path: &Path, session: TestSession) {
+pub fn run_tests_reporting(path: &Path, session: std::sync::Arc<TestSession>) {
     use ayize_stdlib::testkit::TestEvent;
-    let session = std::sync::Arc::new(session);
     let end = match run_tests_in(path, session.clone()) {
         Ok(_) => TestEvent::End,
         Err(e) => TestEvent::Error(e),
@@ -1285,7 +1302,8 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
     if plan.is_empty() {
         return Ok(plan.info);
     }
-    let TestPlan { program, info, top_level, functions } = plan;
+    let TestPlan { program, info } = plan;
+    let (top_level, functions) = (info.top_level, info.functions.clone());
 
     // Uma sessão por corrida, partilhada pelas instruções de topo e pelas tarefas `spawn` (que herdam
     // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
@@ -1310,7 +1328,7 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
             // 1. As instruções de topo: registam as suites. Um erro nelas é uma falha visível,
             //    senão os testes que faltavam registar sumiam sem aviso.
             if top_level {
-                testrun::run_case(testrun::TOP_LEVEL.to_string(), "unit", || {
+                testrun::run_case(testrun::TOP_LEVEL.to_string(), "unit", Vec::new(), || {
                     let main = testrun::check_expects(|| {
                         repl_eval(&g, "main()", Some(base)).and_then(|v| fail_on_err(v.unwrap_or(Value::Nil)))
                     });
@@ -1320,7 +1338,7 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
 
             // 2. As funções `fn test_*()`.
             for name in functions {
-                testrun::run_case(name.clone(), "unit", || {
+                testrun::run_case(name.clone(), "unit", Vec::new(), || {
                     let r = match lookup(&g, &name) {
                         Some(f) => call_test(f, vec![]).map(|_| ()),
                         None => Err("test function vanished".to_string()),
@@ -1359,6 +1377,7 @@ impl From<ayize_stdlib::testkit::TestResult> for TestOutcomeV2 {
             duration_ms: r.duration_ms,
             kind: r.kind.to_string(),
             fuzz_cases: r.fuzz_cases,
+            flaky: None,
         }
     }
 }

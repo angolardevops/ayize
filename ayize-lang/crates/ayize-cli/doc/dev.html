@@ -549,6 +549,14 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   termina, as corrotinas suspensas são largadas numa thread à parte.
 </p>
 <p>
+  <strong>O executor dos testes</strong> (<code>ayize-cli/src/testproc.rs</code>). O <code>ayize test</code>
+  lança um processo por ficheiro, vários ao mesmo tempo, e cada processo escreve num ficheiro um
+  <code>testkit::TestEvent</code> por linha. A escolha dos testes (<code>testkit::Selection</code>) faz-se nesse
+  processo, quando cada teste se vai registar. O <code>--timeout</code> conta-se numa thread do mesmo processo
+  (<code>TestSession::watch</code>), que o termina: é a única forma de parar um ciclo sem fim. Quem o lançou lança
+  outro para os testes que faltam.
+</p>
+<p>
   <strong>Testes com tarefas</strong> (<code>ayize-interp/src/testrun.rs</code>). O
   <code>ayize test</code> corre o ficheiro dentro do escalonador
   (<code>conc::run_with_test_session</code>), como o <code>ayize run</code>. Os resultados vão para uma
