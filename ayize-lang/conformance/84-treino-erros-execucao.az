@@ -62,10 +62,10 @@ fn main() {
 
     // chaves e números que o `check` não vê num método ou numa variável
     let (zero, negativo) = (0, -1)
-    falha(fn() => g.train(data: ids, epohcs: 2))
+    falha(fn() => dinamico(g).train(data: ids, epohcs: 2))
     falha(fn() => g.train(data: ids))
     falha(fn() => g.train(data: ids, epochs: 1, steps: 1))
-    falha(fn() => g.train(ids, data: ids, steps: 1))
+    falha(fn() => dinamico(g).train(ids, data: ids, steps: 1))
     falha(fn() => train g { data: ids, epochs: zero })
     falha(fn() => train g { data: ids, steps: 1, seed: negativo })
     falha(fn() => train g { data: ids, steps: 1, lr: negativo })
@@ -73,3 +73,6 @@ fn main() {
     // nada disto treinou
     print(g.features(ids) == antes)
 }
+
+// Sem tipo conhecido, o erro só aparece ao correr: é esse que este caso mostra.
+fn dinamico(v: dyn) -> dyn { return v }

@@ -12,6 +12,7 @@ pub mod conc;
 pub(crate) mod ds;
 pub mod env;
 pub mod gc;
+pub mod items;
 pub mod mem;
 pub mod eval;
 mod green;
@@ -156,9 +157,9 @@ fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
 /// introspecção e é isto que entrega).
 fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>, properties: Vec<String>) -> Value {
     let list = |v: Vec<String>| {
-        Value::List(Rc::new(std::cell::RefCell::new(
+        Value::list(
             v.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
-        )))
+        )
     };
     let mut m = std::collections::HashMap::new();
     m.insert("name".to_string(), Value::Str(Rc::new(name.to_string())));
@@ -314,9 +315,9 @@ fn ayize_str(args: &[Value]) -> Result<Value, String> {
 /// `bytes(s)` — string → lista de bytes UTF-8 (para hash/crypto/net).
 fn ayize_bytes(args: &[Value]) -> Result<Value, String> {
     match args.first() {
-        Some(Value::Str(s)) => Ok(Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+        Some(Value::Str(s)) => Ok(Value::list(
             s.bytes().map(|b| Value::Int(b as i64)).collect(),
-        )))),
+        )),
         Some(other) => Err(format!("{}: bytes expects a string, got {}", Code::E0545.as_str(), value::type_name(other))),
         None => Err(err(Code::E0545, "bytes is missing an argument")),
     }
@@ -486,7 +487,7 @@ fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
     let body = f.body.clone();
     debug::register_body(&body);
     let sig = typing::sig_for(name, &f.params, f.ret.as_ref(), &ctx);
-    typing::register_lets(&body, &ctx);
+    typing::register_body(&body, &ctx);
     Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig, code: Default::default() }))
 }
 
@@ -780,7 +781,7 @@ pub(crate) fn define_program_into(
             fields: Rc::new(std::cell::RefCell::new({
                 let mut m = std::collections::HashMap::new();
                 m.insert("name".to_string(), Value::Str(Rc::new(g.name.clone())));
-                m.insert("nodes".to_string(), Value::List(Rc::new(std::cell::RefCell::new(nodes))));
+                m.insert("nodes".to_string(), Value::list(nodes));
                 m
             })),
         };
@@ -1891,7 +1892,7 @@ mod r7_data_tests {
         match try_run(s).unwrap() {
             Value::List(xs) => assert_eq!(
                 *xs.borrow(),
-                vec![Value::Int(1), Value::Int(2), Value::Int(3)]
+                vec![Value::Int(1), Value::Int(2), Value::Int(3)].into()
             ),
             other => panic!("esperava lista, veio {other:?}"),
         }
@@ -2028,10 +2029,9 @@ mod r1_safety_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     fn list(items: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(items)))
+        Value::list(items)
     }
 
     // Função nativa de teste: empurra um valor para uma lista (observa o `defer`).
@@ -2425,6 +2425,37 @@ mod tests {
     }
 
     // ─── Auditoria 2026-12, item aberto: verificação de tipos PROFUNDA ───
+
+    /// AEP-0057: os erros que só se vêem a correr.
+    #[test]
+    fn dados_sem_mutacao_erros_em_execucao() {
+        let cases = [
+            (r#"P { ..dyn_(1) }"#, "E0556", "`P { ..base }` needs a `P` as base, got integer"),
+            (r#"P { ..dyn_(Q { x: 1 }) }"#, "E0556", "`P { ..base }` needs a `P` as base, got a `Q`"),
+            (r#"P { ..p, x: dyn_("a") }"#, "E0556", "field `P.x` expects int, got string"),
+            (r#"[1][dyn_(2)..]"#, "E0502", "slice 2.. out of range: the list has 1 elements"),
+            (r#"[1][1..dyn_(0)]"#, "E0502", "slice 1..0 starts after it ends: the list has 1 elements"),
+            (r#"[1][-1..]"#, "E0502", "slice -1.. out of range"),
+            (r#""abc"[..=3]"#, "E0502", "slice ..=3 out of range: the string has 3 characters"),
+            (r#"b"abc"[..4]"#, "E0502", "slice ..4 out of range: the bytes have 3 elements"),
+            (r#"[1].with(dyn_(3), 1)"#, "E0502", "index 3 out of range: the list has 1 elements"),
+            (r#"[1].without(dyn_(1))"#, "E0502", "index 1 out of range"),
+            (r#"[1].with(dyn_("a"), 1)"#, "E0546", "`with` expects (index, value), with an integer index"),
+            (r#"{"a": 1}.with(dyn_(1), 1)"#, "E0546", "`with` expects a string key, got integer"),
+            (r#"{"a": 1}.with_all(dyn_(1))"#, "E0546", "`with_all` expects a map"),
+            (r#"{k: 1 for k in dyn_([1])}"#, "E0548", "map keys must be strings, got integer"),
+            (r#"dyn_([1]) + dyn_(1)"#, "E0510", "invalid operation `+` between list and integer"),
+            (r#"dyn_(5)[1..]"#, "E0503", "a integer cannot be sliced: `[a..b]` is for list, string and bytes"),
+        ];
+        for (e, code, text) in cases {
+            let src = format!(
+                "struct P {{ x: int }}\nstruct Q {{ x: int }}\nfn dyn_(x) {{ return x }}\n\
+                 fn main() {{ let p = P {{ x: 1 }}  return (p, {e}) }}"
+            );
+            let got = crate::try_run(&src).unwrap_err().to_string();
+            assert!(got.contains(code) && got.contains(text), "{e}: {got}");
+        }
+    }
 
     #[test]
     fn anotacao_de_lista_percorre_os_elementos() {

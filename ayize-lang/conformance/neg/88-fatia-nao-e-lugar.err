@@ -1,0 +1,1 @@
+SyntaxError: a slice is a new value, not a place: `xs[a..b] = …` does not assign; set the elements one by one, or build the list again

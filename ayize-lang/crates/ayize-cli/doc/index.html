@@ -96,6 +96,7 @@
   <a href="#flow">Controlo de fluxo</a>
   <a href="#fn">Funções e closures</a>
   <a href="#structs">Structs e métodos</a>
+  <a href="#dados">Dados que não mudam</a>
   <a href="#enums">Enums e match</a>
   <a href="#generics">Genéricos</a>
   <a href="#typing">Tipagem gradual</a>
@@ -174,7 +175,7 @@
 <details><summary>Colecções e texto</summary>
   <a href="#collections">collections</a>
   <a href="#deque">deque · heap</a>
-  <a href="#iter">iter · func</a>
+  <a href="#iter">iter · func · opt</a>
   <a href="#text">text</a>
   <a href="#regex">regex</a>
   <a href="#uuid">uuid</a>
@@ -912,13 +913,16 @@ example.az: 2 error(s) — cannot run the program (set AYIZE_LANG=pt for Portugu
 main                   ← à espera do resultado</code></pre>
 <p>É essa pilha que vês numa mensagem de erro, no <strong>traceback</strong>: a lista das funções que estavam à espera quando algo falhou.</p>
 <p>Uma função pode chamar-se a si própria. É a <strong>recursão</strong>, a forma natural de tratar coisas que contêm versões mais pequenas de si mesmas, como pastas dentro de pastas. Precisa sempre de um caso que não se chame a si próprio. Sem ele, a pilha cresce até acabar o espaço, e a Ayize pára às 10 000 chamadas:</p>
-<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn count(n) { return count(n + 1) }
+<pre data-doc="falha" data-nota="com um erro de propósito"><code>fn count(n) { return 1 + count(n + 1) }
 print(count(0))</code></pre>
 <pre class="out bad"><code class="text">Traceback (most recent call last):
   File "example.az", line 1, in count
-    fn count(n) { return count(n + 1) }
-                  ^^^^^^^^^^^^^^^^^^^
-[E0522] recursion limit exceeded (10000); possible infinite recursion</code></pre>
+    fn count(n) { return 1 + count(n + 1) }
+                  ^^^^^^^^^^^^^^^^^^^^^^^
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `count` is not a tail call: `+` still needs its result</code></pre>
+<p>A pilha só cresce se ficar alguma coisa por fazer depois da chamada, como a soma <code>1 + …</code>. Quando a
+chamada é a última coisa que a função faz, não gasta pilha: é uma <a href="#fn-cauda">chamada em cauda</a>.</p>
 <h2 id="f-funcoes-closures">Funções como valores</h2>
 <p>Em Ayize, uma função é um valor como outro qualquer: guarda-se, passa-se e devolve-se. É o que permite escrever <code>xs.map(double)</code>: <code>map</code> sabe percorrer a lista, e tu dizes o que fazer com cada elemento.</p>
 <p>Uma função criada dentro de outra pode usar as variáveis à sua volta, mesmo depois de a função de fora ter terminado. Leva consigo a ligação a essas variáveis. Chama-se <strong>closure</strong>:</p>
@@ -1728,10 +1732,10 @@ print(double(4))</code></pre>
         n * 2
         ^^^^^
 [E0433] error: expression value is computed but never used
-  hint: a `{ ... }` body does not return its last expression: write `return &lt;expr&gt;`, use the short form `fn(x) =&gt; &lt;expr&gt;`, or bind it with `let`
+  hint: write `return &lt;expr&gt;`, bind it with `let`, or declare the return type: a function with `-&gt; int` returns its last expression
 
 example.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
-<p>A conta foi feita e deitada fora. Um corpo entre chavetas só devolve o que está depois de <code>return</code>.</p>
+<p>A conta foi feita e deitada fora. Escreve <code>return n * 2</code>, ou diz que a função devolve um número: com <code>fn double(n) -&gt; int</code>, a última expressão é o resultado.</p>
 </div>
 <div class="box prev"><p class="box-t"><span>Pensa primeiro</span>O que vai aparecer?</p>
 <pre data-doc="corre"><code>fn final_price(price) {
@@ -2747,12 +2751,16 @@ fn main() {
 <p class="lead"><code>let</code> declara, <code>let mut</code> deixa reatribuir. Um nome não declarado ou nunca usado é um erro.</p>
 <p class="see"><a href="#f-valores">O conceito por trás</a> <a href="#a-valores">Aprender passo a passo: lição 1</a> <a href="#gramatica-instrucoes">Regra exacta</a></p>
 
-<p><code>let</code> declara (imutável por omissão); <code>let mut</code> permite reatribuir.
+<p><code>let</code> declara um nome que não se reatribui; <code>let mut</code> permite reatribuir.
+A protecção é da ligação, não do valor: uma lista, um mapa ou um struct ligados com <code>let</code> continuam
+a poder mudar por dentro.
 Reatribuir um nome não declarado é um <strong>erro</strong> (E0426), nunca um descuido silencioso.
 Uma variável local nunca usada também é erro (E0431) — usa o prefixo <code>_</code> para a marcar
 como intencional.</p>
-<pre><code>let x = 42                 // immutable
-let mut total = 0          // mutable
+<pre><code>let x = 42                 // cannot be reassigned
+let xs = [1, 2]
+xs.push(3)                 // allowed: changes the list, not the binding
+let mut total = 0          // can be reassigned
 total = total + x          // ok
 total += x * 2             // compound: += -= *= /= %=
 let _ignored = 1           // `_` = unused on purpose
@@ -2828,6 +2836,43 @@ let m   = { "a": 1, "b": 2 }   // map
 print(n, pi, ok, s, xs, pair, m)   // =&gt; 42 3.14159 true Ana [10, 20, 30] (1, one, true) {a: 1, b: 2}</code></pre>
 <p>O que cada tipo sabe fazer: <a href="#m-lista">lista</a> · <a href="#m-string">string</a> · <a href="#m-mapa">mapa</a> · <a href="#m-conjunto">conjunto</a>.</p>
 
+<h2 id="types-fatias">Fatias</h2>
+<p>Uma <strong>fatia</strong> é um pedaço de uma lista, de uma string ou de <code>bytes</code>, com um intervalo
+dentro dos <code>[]</code>. <code>xs[a..b]</code> vai de <code>a</code> até antes de <code>b</code>; <code>xs[a..=b]</code>
+inclui o <code>b</code>. Sem o início, começa no princípio; sem o fim, vai até ao fim.</p>
+<pre data-doc="corre"><code>let xs = [10, 20, 30, 40, 50]
+print(xs[1..3])
+print(xs[1..=3])
+print(xs[3..])
+print(xs[..2])
+print(xs[..])
+print("olá, mundo"[5..])
+print(b"abcdef"[..3])</code></pre>
+<pre class="out"><code class="text">[20, 30]
+[20, 30, 40]
+[40, 50]
+[10, 20]
+[10, 20, 30, 40, 50]
+mundo
+b"abc"</code></pre>
+<ul>
+  <li>Uma lista dá uma <strong>lista nova</strong>, com os mesmos elementos (uma cópia superficial): um
+    <code>push</code> na fatia não muda a original, mas um elemento que seja uma lista é o mesmo nas duas.</li>
+  <li>Uma string corta em caracteres, como <code>s[i]</code>, e não em bytes.</li>
+  <li>Os <code>bytes</code> dão uma vista <strong>sem cópia</strong> do mesmo buffer (ver <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>Os limites são <code>int</code>. Um limite fora de <code>0..=len</code>, negativo incluído, ou um início
+    depois do fim, é o erro <code>E0502</code>: a fatia <strong>não se corta em silêncio</strong>, ao contrário do
+    Python. Quem quer cortar ao tamanho usa <code>xs.slice(a, b)</code>.</li>
+  <li>As formas abertas (<code>a..</code>, <code>..b</code>, <code>..</code>) só existem dentro de <code>[]</code>:
+    num <code>for</code>, um intervalo tem os dois limites. <code>..=</code> tem sempre fim.</li>
+  <li>Uma fatia é um valor, não um lugar: <code>xs[0..2] = ys</code> é um erro de sintaxe.</li>
+</ul>
+<div class="note"><p><strong>Os limites de hoje.</strong> Uma fatia de um tuplo, de um mapa ou de um tensor é o
+erro <code>E0503</code> (os tensores são do AEP-0047). No nativo (<code>build --native</code>), as fatias de
+<code>bytes</code> são instruções próprias e as de strings e listas passam pela ponte da biblioteca, com as
+mesmas regras; um <code>for</code> ou um índice sobre a fatia de uma lista de números ainda põe o programa no
+interpretador.</p></div>
+
 <h2 id="types-tamanho-fixo">Números de tamanho fixo</h2>
 <p>Para a maioria dos programas bastam <code>int</code> e <code>float</code>. Os outros servem quando o tamanho importa: um formato binário, uma cor, um contador que tem de caber em 32 bits.</p>
 <p>Um número escrito no código toma o tipo do sítio onde está. Pode vir de uma anotação, de um campo, de um parâmetro ou do outro lado da conta:</p>
@@ -2898,6 +2943,7 @@ let s = "  Ayize  ".trim().upper()     // "AYIZE"
 print(s.contains("YI"))                // =&gt; true
 print("a,b,c".split(",").join("-"))    // =&gt; a-b-c
 print("ayize"[0])                      // =&gt; a  (index by character)
+print("ayize"[1..3])                   // =&gt; yi  (a slice, also by character)
 print(s)                               // =&gt; AYIZE
 let n = unwrap_or("42".to_int(), 0)    // to_int/to_float return a Result
 print(n)                               // =&gt; 42</code></pre>
@@ -3020,16 +3066,72 @@ print(add(2, 3), double(4))       // =&gt; 5 8</code></pre>
 <p>As funções anónimas (<em>closures</em>) são valores de primeira classe: capturam o ambiente,
 podem ser passadas, devolvidas e guardadas. Forma concisa <code>fn(x) =&gt; expr</code> ou com
 bloco <code>fn(x) { ... }</code>.</p>
-<p>Um corpo de bloco <strong>não devolve a sua última expressão</strong>: o valor sai com
-<code>return</code>. Uma expressão cujo valor se perde (<code>fn(x) { x * 2 }</code>, que devolveria
-<code>nil</code>) é um erro de compilação, <code>E0433</code>, à imagem do Go. A excepção são os ramos de
-um <code>if</code>/<code>match</code> usado como expressão, cujo valor é a última expressão de cada ramo.</p>
+<h2 id="fn-valor">O valor de um corpo</h2>
+<p>O valor de um bloco é a sua última expressão, <strong>quando alguém o espera</strong>. Espera-se nos ramos de
+um <code>if</code> ou <code>match</code> usado como expressão, numa função com <code>-&gt;</code> e num lambda. Uma função sem
+<code>-&gt;</code> não devolve a última expressão: se o valor se perde, é o erro <code>E0433</code>. <code>return</code>
+serve em qualquer ponto.</p>
 <pre><code>let double = fn(x) =&gt; x * 2             // short form: returns x * 2
-let triple = fn(x) { return x * 3 }     // block: explicit return
-let sign = fn(n) { return if n &lt; 0 { "neg" } else { "pos" } }   // branches = values
+let triple = fn(x) { x * 3 }            // block: the last expression
+fn sign(n: int) -&gt; string {             // with `-&gt;`, too
+    if n &lt; 0 { return "neg" }
+    if n == 0 { "zero" } else { "pos" }
+}
+fn add(a: int, b: int) -&gt; int =&gt; a + b  // short form, with a name
 print(double(2))                       // =&gt; 4
 print(triple(2))                       // =&gt; 6
-print(sign(-1))                        // =&gt; neg</code></pre>
+print(sign(-1), sign(0))               // =&gt; neg zero
+print(add(1, 2))                       // =&gt; 3</code></pre>
+<p>Antes, um lambda que acabasse numa chamada devolvia <code>nil</code>. Num programa escrito nessa altura,
+<code>ayize fix --return-nil</code> acrescenta <code>return nil</code> aos corpos em que isso muda.</p>
+<h2 id="fn-local">Funções locais</h2>
+<p>Uma <code>fn</code> com nome pode declarar-se dentro de outra. Captura o que está à volta, como um lambda, e
+pode chamar-se a si própria:</p>
+<pre data-doc="corre"><code>fn total(xs: [int]) -&gt; int {
+    fn step(ys: [int], acc: int) -&gt; int =&gt; match ys {
+        [] =&gt; acc,
+        [y, ..r] =&gt; step(r, acc + y),
+    }
+    step(xs, 0)
+}
+print(total([1, 2, 3, 4]))</code></pre>
+<pre class="out"><code class="text">10</code></pre>
+<p>Existe da declaração até ao fim do bloco. Um <code>let f = fn(n) =&gt; … f(n - 1)</code> não se vê a si próprio
+(<code>E0425</code>): usa <code>fn f(n)</code>. Duas funções que se chamam uma à outra ficam no topo do ficheiro.
+<code>spawn f(…)</code> só aceita funções do topo.</p>
+<h2 id="fn-cauda">Recursão em cauda</h2>
+<p>Uma chamada que é a última coisa que a função faz não gasta pilha: a função chamada toma o lugar da que a
+chamou. É uma garantia, e por isso uma função recursiva destas pode substituir um ciclo:</p>
+<pre data-doc="corre"><code>fn total(n: int, acc: int) -&gt; int {
+    if n == 0 { acc } else { total(n - 1, acc + n) }
+}
+fn even(n: int) -&gt; bool =&gt; if n == 0 { true } else { odd(n - 1) }
+fn odd(n: int) -&gt; bool =&gt; if n == 0 { false } else { even(n - 1) }
+
+print(total(1_000_000, 0))
+print(even(100_000))</code></pre>
+<pre class="out"><code class="text">500000500000
+true</code></pre>
+<p>Vale para a própria função, para outra, para métodos e para closures. A chamada está em posição de cauda quando
+o resultado dela é o da função, sem mais nada: num <code>return f(…)</code>, num corpo <code>=&gt; f(…)</code>, ou no fim de
+um ramo de <code>if</code> ou de <code>match</code> que dá o resultado. Não está em <code>n * f(n - 1)</code>, em
+<code>f(x)?</code>, em <code>a &amp;&amp; f(x)</code>, nem numa função com um <code>defer</code> por correr. Essas gastam pilha, e
+ao fim de 10 000 chamadas o erro diz o que falta fazer ao resultado:</p>
+<pre data-doc="falha"><code>fn fact(n: int) -&gt; int {
+    if n &lt; 2 { return 1 }
+    return n * fact(n - 1)
+}
+print(fact(20_000))</code></pre>
+<pre class="out"><code class="text">Traceback (most recent call last):
+  File "example.az", line 3, in fact
+        return n * fact(n - 1)
+        ^^^^^^^^^^^^^^^^^^^^^^
+[E0522] recursion limit exceeded (10000); possible infinite recursion
+  note: this call to `fact` is not a tail call: `*` still needs its result</code></pre>
+<p>Leva o que falta num acumulador, como em <code>total</code>, para a chamada passar para a cauda. Um erro mostra quantas
+funções já saíram da pilha (<code>… 41736 tail calls not shown</code>). Uma recursão em cauda sem caso base não dá erro:
+corre sem parar, como <code>while true</code>.</p>
+<h2 id="fn-closures">Capturar e encadear</h2>
 <pre><code>let base = 100
 let plus = fn(x) =&gt; x + base          // captures `base`
 print(plus(5))                         // =&gt; 105
@@ -3050,6 +3152,15 @@ devolve uma lista nova. Quando a fonte é grande ou infinita, ou se quer parar c
 há <a href="#iter"><code>func.compose</code> e <code>func.partial</code></a>. <code>any(f)</code> e <code>all(f)</code> dizem se
 algum elemento, ou todos, passam em <code>f</code>, e param no primeiro que decide a resposta. Sem função, servem
 para listas de booleanos: <code>[true, false].any()</code>.</p>
+<p><code>group_by(f)</code> junta os elementos com a mesma chave e devolve pares, pela ordem em que cada chave
+aparece. <code>partition(f)</code> separa os que passam dos que não passam. Para uma <code>f</code> que pode
+falhar há o <a href="#errors-combinadores"><code>try_map</code></a>.</p>
+<pre><code>let by_length = ["Ana", "Rui", "Zé"].group_by(fn(n) =&gt; n.len())
+print(by_length)                       // =&gt; [(3, [Ana, Rui]), (2, [Zé])]
+for (length, names) in by_length { print(length, names.len()) }
+
+let (even, odd) = [1, 2, 3, 4].partition(fn(n) =&gt; n % 2 == 0)
+print(even, odd)                       // =&gt; [2, 4] [1, 3]</code></pre>
 <pre><code>import iter
 import func
 
@@ -3156,6 +3267,83 @@ fn main() {
 }</code></pre>
 </section>
 
+<section class="page" id="dados">
+<p class="eyebrow">Linguagem</p>
+<h1>Dados que não mudam</h1>
+<p class="lead">Fazer um valor novo a partir de outro, sem mexer no original.</p>
+<p class="see"><a href="#gramatica-expressoes">Regra exacta</a> <a href="#iter">iter, func e opt</a></p>
+
+<p>Métodos como <code>push</code> mudam a própria lista, e quem mais a tiver vê a mudança. Estas formas dão um
+valor novo:</p>
+<pre data-doc="corre"><code>struct Account { owner: string, balance: int }
+
+fn main() {
+    let ana = Account { owner: "Ana", balance: 10 }
+    let later = Account { ..ana, balance: 25 }     // the other fields come from `ana`
+    print(ana.balance, later)
+
+    let xs = [1, 2, 3]
+    print(xs + [4], xs.with(0, 9), xs.without(1))
+    print(xs[1..], xs[..2], "Luanda"[..3])
+
+    let prices = {"bread": 100, "salt": 50}
+    print(prices.with("salt", 60), prices.without("bread"))
+    print({name: v * 2 for (name, v) in prices if v &gt; 60})
+    print(xs, prices)
+}</code></pre>
+<pre class="out"><code class="text">10 Account { balance: 25, owner: Ana }
+[1, 2, 3, 4] [9, 2, 3] [1, 3]
+[2, 3] [1, 2] Lua
+{bread: 100, salt: 60} {salt: 50}
+{bread: 200}
+[1, 2, 3] {bread: 100, salt: 50}</code></pre>
+
+<table>
+  <tr><th>Forma</th><th>O que dá</th></tr>
+  <tr><td><code>P { ..p, x: 1 }</code></td><td>um <code>P</code> com os campos de <code>p</code>, menos os que escreves. A base vem primeiro e tem de ser um <code>P</code> (<code>E0556</code>)</td></tr>
+  <tr><td><code>xs + ys</code></td><td>as duas listas seguidas. <code>acc += ys</code> é <code>acc = acc + ys</code>: não muda a lista antiga</td></tr>
+  <tr><td><code>xs.with(i, v)</code> · <code>xs.without(i)</code></td><td>a lista com a posição <code>i</code> trocada, ou sem ela. <code>-1</code> é a última</td></tr>
+  <tr><td><code>m.with(k, v)</code> · <code>m.without(k)</code></td><td>o mapa com a chave <code>k</code>, ou sem ela</td></tr>
+  <tr><td><code>m.with_all(other)</code></td><td>o mapa com as chaves de <code>other</code>, que ganham</td></tr>
+  <tr><td><code>s.with(v)</code> · <code>s.without(v)</code></td><td>o conjunto com <code>v</code>, ou sem ele</td></tr>
+  <tr><td><code>xs[a..b]</code> · <code>xs[a..]</code> · <code>xs[..b]</code></td><td>uma <a href="#types-fatias">fatia</a>: uma parte da lista, da string (em caracteres) ou dos <code>bytes</code>. Fora dos limites é <code>E0502</code></td></tr>
+  <tr><td><code>{k: v for x in xs if c}</code></td><td>um mapa a partir de uma sequência. Com chaves repetidas, fica o último valor</td></tr>
+</table>
+<p>A cópia tem um nível: uma lista dentro de <code>p</code> é a mesma em <code>P { ..p }</code>. Se lhe fizeres
+<code>push</code>, os dois vêem.</p>
+
+<h2 id="dados-custo">Quanto custa</h2>
+<p>Copiar uma lista de cada vez que se lhe junta um elemento seria lento. Por isso a Ayize só copia quando é
+preciso: se mais ninguém tem o valor, e a variável não volta a ser lida, a operação altera-o no sítio. O
+resultado é sempre o mesmo. Assim, estas duas funções demoram um tempo proporcional ao tamanho da lista:</p>
+<pre data-doc="corre"><code>fn squares(xs: [int]) -&gt; [int] {
+    let mut acc: [int] = []
+    for x in xs { acc = acc + [x * x] }
+    acc
+}
+
+fn total(xs: [int], acc: int) -&gt; int {
+    match xs {
+        [] =&gt; acc,
+        [x, ..r] =&gt; total(r, acc + x),
+    }
+}
+print(total(squares([1, 2, 3]), 0))</code></pre>
+<pre class="out"><code class="text">14</code></pre>
+<p>Guardar uma segunda referência traz a cópia de volta. O
+<a href="#perfil"><code>ayize run --profile</code></a> diz em que linhas se copiou mais.</p>
+<ul>
+<li>Uma variável usada dentro de um lambda nunca se altera no sítio, e um braço de <code>match</code> com guarda
+copia sempre o <code>..r</code>.</li>
+<li>Uma lista passada a uma função na sua última leitura deixa logo a variável. Se tiver dentro um ficheiro ou uma ligação que
+mais ninguém segure, eles podem fechar-se antes do fim do bloco.</li>
+<li>Com o depurador ligado copia-se sempre, para as variáveis continuarem visíveis.</li>
+<li>No código nativo, as listas somam-se com <code>+</code>, e <code>with</code> e <code>without</code> servem em listas de
+<code>int</code> e <code>float</code>. As fatias também compilam, com <a href="#types-fatias">estes limites</a>. Com as outras formas, <code>--jit</code> corre o programa no interpretador e
+<code>build --native</code> recusa-o.</li>
+</ul>
+</section>
+
 <section class="page" id="enums">
 <p class="eyebrow">Linguagem</p>
 <h1>Enums e pattern matching</h1>
@@ -3180,16 +3368,116 @@ fn area(s) {
 print(area(Rect(2.0, 3.0)))                // =&gt; 6.0</code></pre>
 <p>Convenção: variantes são <strong>PascalCase</strong>; um nome snake_case num padrão é uma ligação.
 Sem braço a casar (e sem <code>_</code>) é erro E0547 — nunca um resultado errado em silêncio.</p>
+<h2 id="padroes">Padrões</h2>
+<p>Um padrão descreve a forma de um valor e dá nome às partes. Pode ter outros dentro.</p>
+<table>
+  <tr><th>Padrão</th><th>Casa com</th></tr>
+  <tr><td><code>3</code> <code>"yes"</code> <code>true</code> <code>nil</code></td><td>esse valor</td></tr>
+  <tr><td><code>_</code>, <code>name</code></td><td>qualquer valor; o nome fica com ele</td></tr>
+  <tr><td><code>Rect(w, h)</code>, <code>Ok(v)</code></td><td>essa variante, com os campos a casar</td></tr>
+  <tr><td><code>(p, q)</code></td><td>um tuplo com esse número de elementos</td></tr>
+  <tr><td><code>[p, q]</code></td><td>uma lista com esse tamanho exacto</td></tr>
+  <tr><td><code>[p, ..r]</code>, <code>[..r, q]</code>, <code>[p, .., q]</code></td><td>uma lista com pelo menos esses elementos; <code>r</code> é uma lista nova com os restantes</td></tr>
+  <tr><td><code>P { x, y: 0, .. }</code></td><td>um <code>P</code> com <code>y</code> a zero; <code>x</code> dá nome ao campo</td></tr>
+  <tr><td><code>p | q</code></td><td>um deles, da esquerda para a direita</td></tr>
+  <tr><td><code>p if condition</code></td><td>o que casa com <code>p</code>, se a condição for verdadeira</td></tr>
+</table>
+<pre data-doc="corre"><code>struct Point { x: int, y: int }
+
+fn total(xs: [int]) -&gt; int {
+    return match xs {
+        [] =&gt; 0,
+        [x, ..rest] =&gt; x + total(rest),
+    }
+}
+
+fn place(p: Point) -&gt; string {
+    return match p {
+        Point { x: 0, y: 0 } =&gt; "origin",
+        Point { x: 0, .. } | Point { y: 0, .. } =&gt; "on an axis",
+        Point { x, y } if x == y =&gt; "on the diagonal, at ${x}",
+        Point { x, .. } =&gt; "at x=${x}",
+    }
+}
+
+fn label(id: ?string) -&gt; string {
+    return match id {
+        nil =&gt; "no name",
+        s =&gt; s.upper(),
+    }
+}
+
+fn main() {
+    print(total([1, 2, 3]))
+    print(place(Point { x: 0, y: 4 }), "/", place(Point { x: 2, y: 2 }))
+    print(label(nil), "/", label("ana"))
+}</code></pre>
+<pre class="out"><code class="text">6
+on an axis / on the diagonal, at 2
+no name / ANA</code></pre>
+<ul>
+  <li>Num struct, os campos que o padrão não menciona só se omitem com <code>..</code> (senão é
+    <code>E0541</code>). Assim, um campo novo assinala os sítios que o ignoravam.</li>
+  <li>As alternativas de <code>|</code> ligam os mesmos nomes, com o mesmo tipo, e um nome só aparece uma vez
+    em cada padrão: <a href="#E0625"><code>E0625</code></a>.</li>
+  <li>Entre braços a vírgula é opcional, menos antes de um padrão que comece por <code>(</code> ou
+    <code>[</code>: sem ela, <code>1 =&gt; f</code> seguido de <code>(a, b) =&gt; …</code> lia-se
+    <code>f(a, b)</code>. A Ayize diz onde falta.</li>
+  <li>Os padrões não têm intervalos nem constantes: usa uma guarda, <code>n if n &gt; 3</code>.</li>
+</ul>
+<h3 id="padroes-fora-do-match">Fora do <code>match</code></h3>
+<p>Um padrão que casa sempre serve também num <code>let</code>, num parâmetro, num <code>for</code> e numa
+compreensão. Percorrer um mapa com um padrão de tuplo dá pares <code>(chave, valor)</code>.</p>
+<pre data-doc="corre"><code>struct Point { x: int, y: int }
+
+fn main() {
+    let (name, (day, month)) = ("Ana", (3, 12))
+    let Point { x, .. } = Point { x: 7, y: 8 }
+    print(name, day, month, x)
+    print([("a", 1), ("b", 2)].map(fn((k, v)) =&gt; "${k}=${v}"))
+    print([k for (k, v) in { "bread": 3, "salt": 0 } if v &gt; 0])
+}</code></pre>
+<pre class="out"><code class="text">Ana 3 12 7
+[a=1, b=2]
+[bread]</code></pre>
+<p>Um padrão que pode falhar nesses sítios é <a href="#E0624"><code>E0624</code></a>. Uma lista pode sempre
+falhar, porque o tamanho não faz parte do tipo. Se o valor não tiver a forma do padrão, é
+<code>E0551</code> ou <code>E0552</code> em execução. Aí, <code>(a, b)</code> também desfaz uma lista de dois
+elementos; num <code>match</code>, só um tuplo.</p>
+<p>No código nativo só baixam os literais, os nomes, as variantes simples e <code>let (a, b) = …</code>. Com os
+outros padrões, <code>--jit</code> corre o programa no interpretador e <code>build --native</code> recusa-o.</p>
 <h2 id="match-exaustivo">Exaustividade verificada antes de correr</h2>
-<p>Quando o alvo do <code>match</code> tem um tipo <code>enum</code> conhecido (um parâmetro anotado
+<p>Quando se conhece o tipo do alvo do <code>match</code> (um parâmetro anotado
 <code>s: Shape</code>, uma variável com <a href="#tipos-locais">tipo propagado</a>, um construtor), o
-<code>ayize check</code> verifica os braços. Um braço com uma variante que o enum não tem
-(<code>Circel(r)</code>), ou com o número de campos errado (<code>Rect(w)</code>), nunca casa: é o
-erro <a href="#E0515"><code>E0515</code></a>, com a lista das variantes. Faltar uma variante sem
-<code>_</code> nem ligação é o aviso <a href="#W0025"><code>W0025</code></a>, com as que faltam: o
-programa corre enquanto elas não chegarem ao <code>match</code>, por isso não é erro nesta edição.
-Um braço como <code>Circle(0.0)</code> cobre a variante só em parte. Com o alvo <code>dyn</code>
-(parâmetro sem anotação, como o <code>area(s)</code> acima) fica tudo para o runtime, como antes.</p>
+<code>ayize check</code> verifica os braços. Um braço que nunca casa com esse tipo, como uma variante que o
+enum não tem (<code>Circel(r)</code>), é o erro <a href="#E0515"><code>E0515</code></a>. Um caso por cobrir é o aviso
+<a href="#W0025"><code>W0025</code></a>, com exemplos do que falta: o
+programa corre enquanto eles não chegarem ao <code>match</code>, por isso não é erro nesta edição.
+Um braço como <code>Circle(0.0)</code> cobre a variante só em parte, e um braço com guarda não conta. Com o alvo
+<code>dyn</code> (parâmetro sem anotação, como o <code>area(s)</code> acima) fica tudo para o runtime.</p>
+<table>
+  <tr><th>Tipo</th><th>Está coberto quando há</th></tr>
+  <tr><td><code>bool</code></td><td><code>true</code> e <code>false</code></td></tr>
+  <tr><td>enum, <code>Result</code></td><td>todas as variantes, com os campos cobertos</td></tr>
+  <tr><td><code>?T</code></td><td><code>nil</code> e os casos de <code>T</code></td></tr>
+  <tr><td>tuplo, struct</td><td>todas as combinações das partes</td></tr>
+  <tr><td>lista</td><td>todos os tamanhos: <code>[]</code> e <code>[_, ..]</code>, por exemplo</td></tr>
+  <tr><td><code>int</code>, <code>float</code>, <code>string</code></td><td><code>_</code> ou um nome</td></tr>
+</table>
+<pre data-file="join.az" data-doc="avisa" data-nota="dá um aviso"><code>fn join(a: [int], b: [int]) -&gt; string {
+    return match (a, b) {
+        ([], _) =&gt; "a is empty",
+        ([_, ..], [_, ..]) =&gt; "neither is empty",
+    }
+}
+
+print(join([1], [2]))</code></pre>
+<pre class="out"><code class="text">  File "join.az", line 2
+        return match (a, b) {
+        ^^^^^^^^^^^^^^^^^^^^^
+[W0025] warning: non-exhaustive match on (list&lt;int&gt;, list&lt;int&gt;): not covered: ([_], []), ([_, _, ..], []) (add the missing arms, or `_ =&gt;`; otherwise E0547 at runtime when one of them arrives)
+neither is empty</code></pre>
+<p>Com um enum é igual:</p>
 <pre><code>enum Shape {
     Circle(float),
     Rect(float, float),
@@ -3377,11 +3665,32 @@ fn main() {
     let grades: map&lt;string, [int]&gt; = {"ana": [15, 17]}
     print(grades["ana"][0] + 1)
 }</code></pre>
+<h3 id="tipos-de-funcao">O tipo de uma função</h3>
+<p>Uma função anónima verifica as suas anotações em cada chamada, como uma com nome. Onde se pede
+<code>fn(int) -&gt; int</code>, os parâmetros sem anotação recebem o tipo pedido: em
+<code>apply(fn(n) =&gt; n + "a", xs)</code>, <code>n</code> é <code>int</code> e a soma é
+<code>E0510</code> no <code>check</code>. O nome de uma função também é um valor com tipo.</p>
+<pre data-doc="corre"><code>fn double(x: int) -&gt; int { return x * 2 }
+fn apply(f: fn(int) -&gt; int, x: int) -&gt; int { return f(x) }
+
+fn main() {
+    let add = fn(a: int, b: int) -&gt; int =&gt; a + b
+    print(add(1, 2))
+    print(apply(double, 5), apply(fn(n) =&gt; n - 1, 5))
+}</code></pre>
+<pre class="out"><code class="text">3
+10 4</code></pre>
+<p>Uma função serve onde se pede outra se tiver o mesmo número de parâmetros, aceitar o que lhe vão passar e
+devolver o que se espera. Se o tipo pedido não diz o que ela devolve (<code>fn(int)</code>), pode devolver
+qualquer coisa. Um <code>let</code> sem anotação não generaliza: para uma função que serve vários tipos,
+escreve <code>fn id&lt;T&gt;(x: T) -&gt; T</code>.</p>
 <h2 id="tipos-biblioteca">Os tipos da biblioteca</h2>
 <p>Cada função e cada método da <a href="#stdlib">biblioteca</a> tem uma assinatura, e uma chamada é
 verificada contra ela antes de correr: o tipo e o número dos argumentos, os nomes, e o que se faz com o
 resultado. Assim <code>"a,b".split(",")</code> é <code>list&lt;string&gt;</code>, e
-<code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code> também.</p>
+<code>[1, 2].map(fn(x: int) -&gt; string =&gt; str(x))</code> também. A assinatura diz ainda ao lambda o
+que ele recebe: em <code>[1, 2].map(fn(x) =&gt; x + "a")</code>, <code>x</code> é <code>int</code> e a soma é
+<code>E0510</code>.</p>
 <pre data-doc="falha" data-nota="com erros de propósito"><code>import fs
 import math
 
@@ -3422,7 +3731,7 @@ o que pode ser <code>nil</code> (<code>?T</code>), e o que tem um tipo ou outro 
 ver as assinaturas, passa o rato por cima do nome no editor, abre o parêntesis da chamada, ou corre
 <code>ayize doc</code>.</p>
 <h2 id="tipos-limites">Limites</h2>
-<p>O corpo de uma closure não é verificado, e os tipos dos parâmetros dela são ignorados; um
+<p>O corpo de um <code>if</code> ou <code>match</code> usado como expressão não é verificado; um
 tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
 passar a estática (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Anotações verificadas</h2>
@@ -3508,6 +3817,31 @@ outra com o mesmo nome de uma de fora, o <code>defer</code> continua a ver a de 
 <code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> é estrito: se
 <code>r</code> não for um <code>Result</code> dá <code>E0531</code> (não devolve <code>d</code> em
 silêncio), e sem o valor por omissão dá <code>E0533</code>.</p>
+<h2 id="errors-combinadores">Compor falhas sem <code>match</code></h2>
+<p>Um <code>Result</code> tem métodos que trabalham só no lado que interessa e deixam passar o outro:</p>
+<table>
+  <tr><th>Método</th><th>Num <code>Ok(v)</code></th><th>Num <code>Err(e)</code></th></tr>
+  <tr><td><code>r.map(f)</code></td><td><code>Ok(f(v))</code></td><td>fica igual</td></tr>
+  <tr><td><code>r.and_then(f)</code></td><td><code>f(v)</code>, que tem de ser um <code>Result</code></td><td>fica igual</td></tr>
+  <tr><td><code>r.map_err(f)</code></td><td>fica igual</td><td><code>Err(f(e))</code></td></tr>
+  <tr><td><code>r.unwrap_or(d)</code></td><td><code>v</code></td><td><code>d</code></td></tr>
+</table>
+<p>Numa lista, ou num <a href="#iter">iterador</a>, <code>xs.try_map(f)</code> aplica uma função que pode
+falhar: dá <code>Ok</code> com todos os valores, ou o primeiro <code>Err</code>, e pára aí.</p>
+<pre><code>fn port(s) {
+    return s.to_int()
+        .and_then(fn(n) =&gt; if n &gt; 0 { Ok(n) } else { Err("must be positive") })
+        .map_err(fn(e) =&gt; "invalid port: ${e}")
+}
+
+fn main() {
+    print(port("8080").map(fn(n) =&gt; n + 1))       // =&gt; Ok(8081)
+    print(port("-1"))                            // =&gt; Err(invalid port: must be positive)
+    print(["80", "443"].try_map(port))           // =&gt; Ok([80, 443])
+    print(["80", "0", "-1"].try_map(port))       // =&gt; Err(invalid port: must be positive)
+}</code></pre>
+<p>Um opcional (<code>?T</code>) é o próprio valor ou <code>nil</code>, sem marca, por isso não tem métodos
+próprios: usa o módulo <a href="#opt"><code>opt</code></a>.</p>
 <h2 id="payloads-result">Payloads, <code>Result</code> e <code>nil</code> verificados antes de correr</h2>
 <p>O <code>ayize check</code> verifica o que está <em>dentro</em> dos enums e dos
 <code>Result</code> quando os tipos são conhecidos. O que falha sempre em runtime é erro; o que
@@ -4266,6 +4600,30 @@ fn main() {
     print(clf.predict([1, 2, 3]))     // =&gt; 1
 }</code></pre>
 
+<h2 id="metodos-valores">Métodos como valores</h2>
+<p>Sem parênteses, <code>p.method</code> é uma função com o <code>p</code> já ligado, e <code>Type.method</code> é a
+função que recebe o <code>p</code> como primeiro argumento. Servem onde se pede uma função:</p>
+<pre data-doc="corre"><code>struct Point { x: int, y: int }
+impl Point {
+    fn sum(self) -&gt; int =&gt; self.x + self.y
+    fn plus(self, n: int) -&gt; int =&gt; self.sum() + n
+}
+let p = Point { x: 1, y: 2 }
+print([10, 20].map(p.plus))
+print([p, Point { x: 5, y: 5 }].map(Point.sum))</code></pre>
+<pre class="out"><code class="text">[13, 23]
+[3, 10]</code></pre>
+<ul>
+<li>O <code>p</code> é partilhado: se um campo mudar, a função vê o valor novo.</li>
+<li>Um campo com o mesmo nome ganha ao método. Uma propriedade (<code>@property</code>) lê-se, não vira função.</li>
+<li>Chamar logo <code>Point.plus(…)</code> é outra coisa: é uma chamada ao tipo, e o <code>self</code> é o próprio
+<code>Point</code>. Só o método guardado ou passado a outra função recebe o <code>p</code>.</li>
+<li>Os métodos dos tipos da linguagem não são valores (<code>E0540</code>): em vez de <code>s.upper</code>, escreve
+<code>fn(s) =&gt; s.upper()</code>.</li>
+<li>Nem <code>ayize build --native</code> nem <code>--jit</code> os compilam: o primeiro recusa o programa, o segundo
+corre-o no interpretador.</li>
+</ul>
+
 <h2 id="model-decl">model — configuração AI declarativa</h2>
 <p><code>model</code> cria um struct de configuração acessível por nome (os campos lêem-se
 com <code>Name.field</code>). <strong>Hoje é só isso</strong>: não gera <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code> — para treinar e inferir usa a API AI-native da stdlib (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). O <code>model</code> <em>não</em> está deprecado.</p>
@@ -4349,7 +4707,7 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize fmt [--check]</code></td><td>formata, sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>), <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro; <code>--check</code> não escreve</td></tr>
   <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
   <tr><td><code>ayize lint</code></td><td>o mesmo que o <code>check</code>, com um diagnóstico por linha: <code>ficheiro:linha: [código] …</code></td></tr>
-  <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff</td></tr>
+  <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff. <code>--return-nil</code>: ver <a href="#fn-valor">o valor de um corpo</a></td></tr>
   <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, retirar, subir versões, copiar para o projecto, ver o grafo</td></tr>
@@ -4585,6 +4943,9 @@ cat perfil.folded
 # main;load 12
 # main;process;parse 219
 ayize run --profile=before.folded --profile-hz=500 app.az  # another name, more samples (1 to 1000 per second)</code></pre>
+<p>No stderr aparecem também até cinco linhas <code>copied: 158400 bytes in join, line 12</code>: onde o programa mais
+copiou listas, mapas, conjuntos e structs ao <a href="#dados-custo">fazer valores novos</a>. Se nada se copiou, não
+aparece nenhuma.</p>
 <p>Com <code>--profile-format=pprof</code>, escreve <code>perfil.pb</code>, que o <code>go tool pprof</code>
 lê. Tem as mesmas funções e o mesmo tempo, sem os números das linhas:</p>
 <pre><code class="shell">ayize run --profile --profile-format=pprof app.az
@@ -4759,7 +5120,7 @@ fn main() {
 <div class="cards">
   <a class="card" href="#collections"><b class="m">collections</b>Contagens, agrupamentos e outras operações sobre listas e mapas.</a>
   <a class="card" href="#deque"><b class="m">deque · heap</b>Uma fila com dois lados e uma fila de prioridade.</a>
-  <a class="card" href="#iter"><b class="m">iter · func</b>iter dá iteradores preguiçosos.</a>
+  <a class="card" href="#iter"><b class="m">iter · func · opt</b>Iteradores preguiçosos, funções que fabricam funções e valores que podem faltar.</a>
   <a class="card" href="#text"><b class="m">text</b>Normalização Unicode e distância de edição (fidelidade de tokenização).</a>
   <a class="card" href="#regex"><b class="m">regex</b>Expressões regulares em tempo linear no texto, seguras com padrões que não controlas.</a>
   <a class="card" href="#uuid"><b class="m">uuid</b>Identificadores únicos.</a>
@@ -5875,7 +6236,7 @@ um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>,
 <table>
   <tr><th>Operação</th><th>Resultado</th></tr>
   <tr><td><code>b[i]</code></td><td>o byte, como <code>int</code> (negativos contam do fim)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>uma fatia <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>uma <a href="#types-fatias">fatia</a> <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>o mesmo, mas os limites a mais são cortados ao tamanho</td></tr>
   <tr><td><code>b.copy()</code></td><td>uma cópia própria (uma fatia mantém vivo o buffer de onde veio)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenar, comparar, procurar, iterar (inteiros)</td></tr>
@@ -6880,6 +7241,9 @@ false true true</code></pre>
   <tr id="m-lista-filter"><td><code>filter(f)</code></td><td>lista</td><td>O(n)</td><td>fica com os que dão <code>true</code>; <code>f</code> tem de devolver um booleano</td></tr>
   <tr id="m-lista-reduce"><td><code>reduce(f, init)</code></td><td>valor</td><td>O(n)</td><td>acumula da esquerda para a direita: <code>acc = f(acc, x)</code>; <code>init</code> é obrigatório</td></tr>
   <tr id="m-lista-flat_map"><td><code>flat_map(f)</code></td><td>lista</td><td>O(n)</td><td><code>map</code> seguido de <code>flatten</code></td></tr>
+  <tr id="m-lista-try_map"><td><code>try_map(f)</code></td><td><code>Result</code></td><td>O(n)</td><td><code>f</code> devolve um <code>Result</code>: dá <code>Ok</code> com a lista toda, ou o primeiro <code>Err</code>, e pára aí</td></tr>
+  <tr id="m-lista-group_by"><td><code>group_by(f)</code></td><td>lista de pares</td><td>O(n)</td><td>pares <code>(chave, elementos)</code>, pela ordem em que cada chave <code>f(x)</code> aparece</td></tr>
+  <tr id="m-lista-partition"><td><code>partition(f)</code></td><td>par de listas</td><td>O(n)</td><td>os que dão <code>true</code> e os que dão <code>false</code></td></tr>
   <tr id="m-lista-flatten"><td><code>flatten()</code></td><td>lista</td><td>O(n)</td><td>desfaz <strong>um</strong> nível de listas</td></tr>
   <tr id="m-lista-zip"><td><code>zip(ys)</code></td><td>lista de pares</td><td>O(n)</td><td>junta por posição e pára na mais curta</td></tr>
   <tr id="m-lista-enumerate"><td><code>enumerate()</code></td><td>lista de pares</td><td>O(n)</td><td>pares <code>(posição, elemento)</code></td></tr>
@@ -6888,6 +7252,8 @@ false true true</code></pre>
   <tr id="m-lista-take"><td><code>take(n)</code></td><td>lista</td><td>O(n)</td><td>os primeiros <code>n</code>, ou todos se houver menos</td></tr>
   <tr id="m-lista-drop"><td><code>drop(n)</code></td><td>lista</td><td>O(n)</td><td>sem os primeiros <code>n</code></td></tr>
   <tr id="m-lista-slice"><td><code>slice(a, b)</code></td><td>lista</td><td>O(b − a)</td><td>de <code>a</code> até antes de <code>b</code>; o que passa do fim é cortado; <code>a &gt; b</code> é erro</td></tr>
+  <tr id="m-lista-with"><td><code>with(i, v)</code></td><td>lista</td><td>O(n)</td><td>a lista com a posição <code>i</code> trocada; <code>-1</code> é a última. <a href="#dados-custo">Nem sempre copia</a></td></tr>
+  <tr id="m-lista-without"><td><code>without(i)</code></td><td>lista</td><td>O(n)</td><td>a lista sem a posição <code>i</code></td></tr>
   <tr id="m-lista-join"><td><code>join(sep)</code></td><td><code>string</code></td><td>O(n)</td><td>junta uma lista de strings; outro tipo é <code>E0546</code></td></tr>
 </table>
 <pre data-doc="corre"><code>let orders = [["ana", 30], ["rui", 12]]
@@ -7036,6 +7402,9 @@ Err(cannot parse `4x` as int)
   <tr id="m-mapa-entries"><td><code>entries()</code></td><td>lista de pares</td><td>O(n)</td><td>pares <code>(chave, valor)</code></td></tr>
   <tr id="m-mapa-remove"><td><code>remove(key)</code></td><td>valor ou <code>nil</code></td><td>O(n)</td><td><strong>altera</strong> o mapa: retira a chave e devolve o valor</td></tr>
   <tr id="m-mapa-merge"><td><code>merge(other)</code></td><td><code>nil</code></td><td>O(m)</td><td><strong>altera</strong> o mapa: copia as <em>m</em> entradas de <code>other</code>, que ganham às que já lá estavam</td></tr>
+  <tr id="m-mapa-with"><td><code>with(key, v)</code></td><td>mapa</td><td>O(n)</td><td>novo: com <code>key</code> a valer <code>v</code>. <a href="#dados-custo">Nem sempre copia</a></td></tr>
+  <tr id="m-mapa-without"><td><code>without(key)</code></td><td>mapa</td><td>O(n)</td><td>novo: sem a chave <code>key</code></td></tr>
+  <tr id="m-mapa-with_all"><td><code>with_all(other)</code></td><td>mapa</td><td>O(n + m)</td><td>novo: com as entradas de <code>other</code>, que ganham</td></tr>
 </table>
 <h2 id="m-mapa-exemplo">Exemplo</h2>
 <pre data-doc="corre"><code>let config = { "host": "localhost", "port": 8080 }
@@ -7085,6 +7454,8 @@ print(settings, defaults)</code></pre>
   <tr id="m-conjunto-union"><td><code>union(t)</code></td><td>conjunto</td><td>O(n + m)</td><td>novo: os de um ou do outro</td></tr>
   <tr id="m-conjunto-inter"><td><code>inter(t)</code></td><td>conjunto</td><td>O(n + m)</td><td>novo: só os que estão nos dois</td></tr>
   <tr id="m-conjunto-diff"><td><code>diff(t)</code></td><td>conjunto</td><td>O(n + m)</td><td>novo: os de <code>s</code> que não estão em <code>t</code></td></tr>
+  <tr id="m-conjunto-with"><td><code>with(v)</code></td><td>conjunto</td><td>O(n)</td><td>novo: com <code>v</code>. <a href="#dados-custo">Nem sempre copia</a></td></tr>
+  <tr id="m-conjunto-without"><td><code>without(v)</code></td><td>conjunto</td><td>O(n)</td><td>novo: sem <code>v</code></td></tr>
   <tr id="m-conjunto-to_list"><td><code>to_list()</code></td><td>lista</td><td>O(n)</td><td>os elementos, por ordem de inserção</td></tr>
 </table>
 <h2 id="m-conjunto-exemplo">Exemplo</h2>
@@ -7197,7 +7568,7 @@ fn main() {
 
 <section class="page" id="iter">
 <p class="eyebrow">Biblioteca · colecções e texto</p>
-<h1>iter e func</h1>
+<h1>iter, func e opt</h1>
 <p class="lead"><code>iter</code> dá iteradores <strong>preguiçosos</strong>: <code>map</code>/<code>filter</code>/… não correm nada,
 só montam o pipeline. Cada elemento atravessa-o inteiro quando um <em>terminal</em> o pede, um de cada vez.
 Isso permite fontes infinitas, parar cedo e não criar listas intermédias. As regras:</p>
@@ -7207,8 +7578,8 @@ Isso permite fontes infinitas, parar cedo e não criar listas intermédias. As r
     adaptadores puxam do iterador de onde vêm (consomem-no).</li>
   <li><code>iter.from(xs)</code> copia os elementos no momento da criação: mutar <code>xs</code> depois não muda
     o que o iterador produz.</li>
-  <li><code>collect</code>/<code>reduce</code>/<code>count</code> sobre um iterador que se sabe infinito
-    (<code>iter.count()</code> ou <code>iter.repeat(x)</code> sem <code>take</code>) dão <code>E0546</code> em vez de
+  <li><code>collect</code>/<code>reduce</code>/<code>count</code>/<code>try_map</code> sobre um iterador que se sabe infinito
+    (<code>iter.count()</code>, <code>iter.iterate(f, x)</code> ou <code>iter.repeat(x)</code> sem <code>take</code>) dão <code>E0546</code> em vez de
     pendurar o programa. <code>take_while</code> conta como "pode acabar". <code>first</code>, <code>find</code>,
     <code>any</code>, <code>all</code> e <code>for</code> com <code>break</code> funcionam em fontes infinitas.</li>
   <li>Uma função do pipeline que puxa do próprio iterador que a está a chamar dá <code>E0546</code>.
@@ -7219,10 +7590,13 @@ Isso permite fontes infinitas, parar cedo e não criar listas intermédias. As r
   <tr><th>Função / método</th><th>Descrição</th></tr>
   <tr><td><code>iter.from(xs)</code></td><td>sobre lista, tuplo, set, mapa (as chaves), <code>str</code> (os caracteres), deque ou outro <code>Iter</code></td></tr>
   <tr><td><code>iter.count(start = 0, step = 1)</code> · <code>iter.repeat(x, n?)</code></td><td>inteiros sem fim · <code>x</code> repetido (sem <code>n</code>: sem fim)</td></tr>
+  <tr><td><code>iter.iterate(f, x)</code></td><td><code>x</code>, <code>f(x)</code>, <code>f(f(x))</code>, … sem fim; cada um só se calcula quando é pedido</td></tr>
   <tr><td><code>iter.range(end)</code> · <code>iter.range(start, end, step = 1)</code></td><td>como <code>range</code>, sem criar a lista; <code>step</code> pode ser negativo</td></tr>
   <tr><td><code>it.map(f)</code> · <code>it.filter(p)</code> · <code>it.take(n)</code> · <code>it.skip(n)</code> · <code>it.take_while(p)</code></td><td>adaptadores: devolvem um <code>Iter</code> novo; os predicados têm de devolver <code>bool</code></td></tr>
+  <tr><td><code>it.scan(f, initial)</code> · <code>it.flat_map(f)</code></td><td>o acumulador depois de cada elemento, com <code>f(acc, x)</code> · os elementos de cada lista ou <code>Iter</code> que <code>f</code> devolve</td></tr>
   <tr><td><code>it.enumerate()</code> · <code>it.zip(other)</code> · <code>it.chain(other)</code></td><td><code>(i, x)</code> · <code>(x, y)</code> até o mais curto acabar · um depois do outro</td></tr>
   <tr><td><code>it.collect()</code> · <code>it.count()</code> · <code>it.reduce(f, init?)</code></td><td>terminais que consomem tudo; <code>reduce</code> sem <code>init</code> usa o 1.º elemento</td></tr>
+  <tr><td><code>it.try_map(f)</code></td><td><code>f</code> devolve um <code>Result</code>: dá <code>Ok</code> com a lista toda, ou o primeiro <code>Err</code>, e não lê o resto</td></tr>
   <tr><td><code>it.next()</code> · <code>it.first()</code> · <code>it.find(p)</code> · <code>it.any(p)</code> · <code>it.all(p)</code> · <code>for x in it</code></td><td>param cedo; <code>nil</code> quando não há elemento</td></tr>
   <tr><td><code>func.compose(f, g, …)</code></td><td><code>compose(f, g)(x) == f(g(x))</code>: a ordem da matemática, a última aplica-se primeiro. Da esquerda para a direita lê-se com <code>|&gt;</code></td></tr>
   <tr><td><code>func.partial(f, args…, name: v…)</code></td><td>fixa os primeiros argumentos (e argumentos nomeados); os nomeados da chamada final substituem os fixados</td></tr>
@@ -7253,7 +7627,27 @@ fn main() {
     let fmt = fn(value, unit) =&gt; "${value} ${unit}"
     let kg = func.partial(fmt, unit: "kg")
     print(kg(3))                                      // =&gt; 3 kg
+
+    print(iter.iterate(fn(x) =&gt; x * 2, 1).take(5).collect())             // =&gt; [1, 2, 4, 8, 16]
+    print(iter.from([3, 4, 5]).scan(fn(sum, x) =&gt; sum + x, 0).collect())    // =&gt; [3, 7, 12]
 }</code></pre>
+<h2 id="opt">opt: valores que podem faltar</h2>
+<p>Um <code>?T</code> é o próprio valor ou <code>nil</code>. Se fosse um método, <code>o.map(f)</code> sobre uma lista
+opcional seria o <code>map</code> da lista; por isso são funções, feitas para o <code>|&gt;</code>.</p>
+<table>
+  <tr><th>Função</th><th>Se há valor</th><th>Se é <code>nil</code></th></tr>
+  <tr><td><code>opt.map(o, f)</code></td><td><code>f(o)</code></td><td><code>nil</code></td></tr>
+  <tr><td><code>opt.unwrap_or(o, d)</code></td><td><code>o</code></td><td><code>d</code></td></tr>
+  <tr><td><code>opt.ok_or(o, e)</code></td><td><code>Ok(o)</code></td><td><code>Err(e)</code></td></tr>
+</table>
+<pre><code>import opt
+
+let prices = {"bread": 100, "milk": 450}
+let with_tax = fn(p) =&gt; p + p / 10
+
+print(prices.get("bread") |&gt; opt.map(with_tax) |&gt; opt.unwrap_or(0))  // =&gt; 110
+print(prices.get("egg") |&gt; opt.map(with_tax) |&gt; opt.unwrap_or(0))    // =&gt; 0
+print(opt.ok_or(prices.get("egg"), "not sold"))                     // =&gt; Err(not sold)</code></pre>
 </section>
 
 <section class="page" id="text">
@@ -7526,9 +7920,9 @@ print(b)</code></pre>
 import      = "import" name { "." name } [ "as" name ] ;
 declaration = function | struct | impl | contract | enum | model ;
 
-function = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] block ;
+function = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] ( block | "=&gt;" expression ) ;
 params   = param { "," param } ;
-param    = name [ ":" type ] ;
+param    = ( unpack | name ) [ ":" type ] ;
 generics = "&lt;" name [ ":" name { "+" name } ] { "," … } "&gt;" ;
 
 struct   = "struct" name [ generics ] "{" { name [ ":" type ] [ "," ] } "}" ;
@@ -7543,48 +7937,59 @@ model    = "model" name "{" { name ":" expression [ "," ] } "}" ;</code></pre>
           | "[" type "]" | "list" "&lt;" type "&gt;"  (* list *)
           | "set" "&lt;" type "&gt;" | "chan" "&lt;" type "&gt;"
           | "?" type  (* may be nil *)
+          | "(" [ type { "," type } ] ")"  (* tuple; () is no value returned *)
+          | "fn" "(" [ type { "," type } ] ")" [ "-&gt;" type ]
           | "tensor" "&lt;" type "&gt;" [ "[" dimension { "," dimension } "]" ]
           | "dyn" ;  (* any value *)
 dimension = integer | name ;</code></pre>
 <h2 id="gramatica-instrucoes">Instruções</h2>
 <pre data-file="EBNF"><code class="ebnf">block     = "{" { statement [ ";" ] } "}" ;
 statement = "let" [ "mut" ] name [ ":" type ] "=" expression
-          | "let" "(" name "," name { "," name } ")" "=" expression
+          | "let" unpack [ ":" type ] "=" expression
           | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expression
           | "return" [ expression ] | "break" | "continue"
           | if | "match" expression "{" { arm } "}"
-          | "for" ( name | "(" name { "," name } ")" ) "in" expression block
+          | "for" ( name | unpack ) "in" expression block
           | "while" expression block | "loop" block
           | "defer" expression
           | expression "&lt;-" expression  (* send to a channel *)
           | "select" "{" { case } [ "default" ":" body ] "}"
+          | function  (* local: it can see itself *)
           | expression ;
 place     = name | expression "." name | expression "[" expression "]" ;
 if        = "if" ( expression | "let" name "=" expression ) block [ "else" ( if | block ) ] ;
 case      = "case" ( [ name "=" ] "&lt;-" expression | expression "&lt;-" expression ) ":" body ;
 body      = block | { statement } ;
 
-arm     = pattern "=&gt;" ( block | statement ) [ "," ] ;
-pattern = "_" | name | [ "-" ] integer | string | "true" | "false"
-        | Variant [ "(" pattern { "," pattern } ")" ] ;</code></pre>
-<p>Num padrão, um nome que comece por maiúscula é uma variante. Em minúsculas, aceita qualquer valor e dá-lhe esse nome.</p>
+arm     = pattern [ "if" expression ] "=&gt;" ( block | statement ) [ "," ] ;
+pattern = simple { "|" simple } ;
+simple  = "_" | name | [ "-" ] integer | string | "true" | "false" | "nil"
+        | Variant [ "(" pattern { "," pattern } ")" ]
+        | "[" [ element { "," element } ] "]"
+        | unpack ;
+element = pattern | ".." [ name ] ;  (* at most one ".." *)
+unpack  = "(" pattern "," [ pattern { "," pattern } ] ")"
+        | Struct "{" [ name [ ":" pattern ] { "," name [ ":" pattern ] } ] [ "," ".." ] "}" ;</code></pre>
+<p>Num padrão, um nome que comece por maiúscula é uma variante. Em minúsculas, aceita qualquer valor e dá-lhe esse nome. A vírgula entre ramos é obrigatória antes de <code>(</code> e <code>[</code>, se o ramo anterior não acabar em bloco.</p>
 <h2 id="gramatica-expressoes">Expressões</h2>
 <pre data-file="EBNF"><code class="ebnf">expression = operations, following the precedence table ;
 primary    = integer | decimal | character | string | bytes | "true" | "false" | "nil" | name
            | "(" expression ")"
            | "(" ")" | "(" expression "," [ expression { "," expression } ] ")"  (* tuple *)
            | "[" [ expression { "," expression } [ "," ] ] "]"  (* list *)
-           | "[" expression "for" name "in" expression [ "if" expression ] "]"
+           | "[" expression "for" ( name | unpack ) "in" expression [ "if" expression ] "]"
            | "{" [ expression ":" expression { "," … } ] "}"  (* map *)
+           | "{" expression ":" expression "for" ( name | unpack ) "in" expression [ "if" expression ] "}"
            | "set" "{" [ expression { "," expression } ] "}"
-           | name "{" [ name ":" expression { "," … } ] "}"  (* struct *)
+           | name "{" [ ".." expression "," ] [ name ":" expression { "," … } ] "}"  (* struct *)
            | "fn" "(" [ params ] ")" [ "-&gt;" type ] ( "=&gt;" expression | block )
            | "if" expression block [ "else" … ] | "match" expression "{" { arm } "}"
            | "chan" [ "(" [ expression ] ")" ]
            | "spawn" [ "go" ] expression
            | ( "train" | "finetune" ) expression "{" { name ":" expression [ "," ] } "}"
            | ( "infer" | "embed" ) expression "on" expression ;
-suffix     = "(" [ argument { "," argument } ] ")" | "[" expression "]" | "." name | "?" ;
+suffix     = "(" [ argument { "," argument } ] ")" | "[" ( expression | slice ) "]" | "." name | "?" ;
+slice      = [ expression ] ".." [ expression ] | [ expression ] "..=" expression ;
 argument   = [ name ":" ] expression ;</code></pre>
 <p>Na condição de um <code>if</code>, <code>while</code>, <code>for</code> ou <code>match</code>, <code>Name {</code> abre o bloco e não um struct. Se precisares de um struct aí, põe-no entre parênteses.</p>
 <h2 id="gramatica-precedencia">Precedência</h2>
@@ -7602,7 +8007,7 @@ argument   = [ name ":" ] expression ;</code></pre>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparação e pertença</td><td>à esquerda</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>e</td><td>à esquerda</td></tr>
 <tr><td><code>||</code></td><td>ou</td><td>à esquerda</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>intervalo</td><td>à esquerda</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>intervalo; dentro de <code>[]</code>, uma <a href="#types-fatias">fatia</a></td><td>à esquerda</td></tr>
 <tr><td><code>|&gt;</code></td><td>passar para uma função</td><td>à esquerda</td></tr>
 </table>
 <div class="note warn"><p><strong>Um sinal a meio de uma conta abrange os produtos que vêm a seguir.</strong> <code>10 / -2 * 5</code> lê-se <code>10 / -(2 * 5)</code>. Põe o número negativo entre parênteses:</p></div>
@@ -7647,16 +8052,16 @@ declaration_start = "import" | "fn" | "struct" | "impl" | "contract" | "enum" | 
 
 (* Declarations *)
 declaration = { "@" member } ( function | struct | impl | contract | enum | model | old_form ) ;
-function    = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] block ;
+function    = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] ( block | "=&gt;" expression ) ;
 params      = param { "," param } [ "," ] ;
-param       = name [ ":" type ] ;
+param       = ( unpack | name ) [ ":" type ] ;
 generics    = "&lt;" generic { "," generic } [ "," ] "&gt;" ;
 generic     = name [ ":" name { "+" name } ] ;
 struct      = "struct" name [ generics ] "{" { name [ ":" type ] [ "," ] } "}" ;
 impl        = "impl" name [ "for" name ] [ generics ] "{" { method } "}" ;
 method      = [ "@" ( "property" | "setter" ) ] function ;
 contract    = "contract" name "{" { signature } "}" ;
-signature   = "fn" name "(" [ params ] ")" [ "-&gt;" type ] ;
+signature   = "fn" name "(" [ name [ ":" type ] { "," name [ ":" type ] } [ "," ] ] ")" [ "-&gt;" type ] ;
 enum        = "enum" name [ generics ] "{" { variant [ "," ] } "}" ;
 variant     = name [ "(" [ type { "," type } [ "," ] ] ")" ] ;
 model       = "model" name "{" { field [ "," ] } "}" ;
@@ -7679,13 +8084,13 @@ dimension = INTEGER | NAME ;
 
 (* Statements *)
 block     = "{" { ";" | statement } "}" ;
-statement = if | match | select
-          | "for" ( "(" name { "," name } ")" | name ) "in" condition block
+statement = if | match | select | function
+          | "for" ( unpack | "(" name ")" | name ) "in" condition block
           | "while" condition block
           | "loop" block
           | "break" | "continue"
           | "return" ( &amp;"}" | &amp;END | expression )
-          | "let" "(" name "," name { "," name } [ "," ] ")" "=" expression
+          | "let" unpack [ ":" type ] "=" expression
           | "let" [ "mut" ] name [ ":" type ] "=" expression
           | "defer" expression
           | "spawn" !"go" expression
@@ -7697,9 +8102,15 @@ condition = expression ;  (* here, NAME "{" opens the block: it is not a struct_
 place     = atom { suffix &amp;( "(" | "[" | "." | "?" ) } ( "." member | "[" expression "]" )
           | variable ;
 
-match   = "match" condition "{" { pattern "=&gt;" ( block | !"{" statement ) [ "," ] } "}" ;
-pattern = [ "-" ] INTEGER | STRING | "true" | "false"
+match   = "match" condition "{" { pattern [ "if" expression ] "=&gt;" ( block | !"{" statement ) [ "," ] } "}" ;
+pattern = simple { "|" simple } ;
+simple  = [ "-" ] INTEGER | STRING | "true" | "false" | "nil"
+        | unpack
+        | "[" [ element { "," element } [ "," ] ] "]"
         | NAME [ "(" [ pattern { "," pattern } [ "," ] ] ")" ] ;
+element = ".." [ NAME ] | pattern ;  (* at most one ".." *)
+unpack  = "(" pattern "," [ pattern { "," pattern } [ "," ] ] ")"
+        | NAME "{" { name [ ":" pattern ] "," } [ ".." [ "," ] | name [ ":" pattern ] ] "}" ;
 
 select    = "select" "{" { "case" operation ":" body | "default" ":" body } "}" ;
 operation = "&lt;-" expression | variable "=" "&lt;-" expression | expression "&lt;-" expression ;
@@ -7722,7 +8133,8 @@ prefix     = ( "-" | "!" | "~" | "&lt;-" | "spawn" [ "go" ] ) product ;
 power      = unit [ "**" operand ] ;
 unit       = atom { suffix } !( "(" | "[" ) ;
 suffix     = "(" [ argument { "," argument } [ "," ] ] ")"
-           | "[" expression "]" | "." member | "?" ;
+           | "[" ( slice | expression ) "]" | "." member | "?" ;
+slice      = [ or ] ".." [ or ] &amp;"]" | [ or ] "..=" or &amp;"]" ;  (* only here may a bound be missing *)
 argument   = [ member ":" ] expression ;
 
 atom = INTEGER | DECIMAL | CHARACTER | STRING | BYTES | "true" | "false" | "nil"
@@ -7731,11 +8143,13 @@ atom = INTEGER | DECIMAL | CHARACTER | STRING | BYTES | "true" | "false" | "nil"
      | anonymous_function | "if" condition block [ else ] | match
      | training | ( "infer" | "embed" ) operand "on" expression ;
 
-struct_literal     = NAME "{" [ field { "," field } [ "," ] ] "}" ;
+struct_literal     = NAME "{" [ base ] [ field { "," field } [ "," ] ] "}" ;
+base               = ".." expression ( "," | &amp;"}" ) ;
 group              = "(" [ expression { "," expression } [ "," ] ] ")" ;  (* with a comma it is a tuple *)
-list               = "[" [ expression ( "for" name "in" expression [ "if" expression ]
+list               = "[" [ expression ( "for" ( unpack | name ) "in" expression [ "if" expression ]
                                      | { "," expression } [ "," ] ) ] "]" ;
-map                = "{" [ pair { "," pair } [ "," ] ] "}" ;
+map                = "{" [ pair ( "for" ( unpack | name ) "in" expression [ "if" expression ]
+                                | { "," pair } [ "," ] ) ] "}" ;
 pair               = expression ":" expression ;
 set                = "set" "{" [ expression { "," expression } [ "," ] ] "}" ;
 channel            = "chan" [ "(" [ expression ] ")" ] ;
@@ -7758,6 +8172,7 @@ reserved_word = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while" | 
 <ul>
 <li>um inteiro que não cabe em 64 bits (o maior é <code>18446744073709551615</code>, um <code>u64</code>; num padrão, é o máximo do <code>int</code>), ou mais de 256 níveis de código uns dentro dos outros;</li>
 <li><code>${…}</code> num texto usado como padrão de <code>match</code>;</li>
+<li>um padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão (<code>E0624</code>), ou dois <code>..</code> na mesma lista;</li>
 <li>dois parâmetros de tipo com o mesmo nome, ou um <code>@property</code> com os parâmetros errados;</li>
 <li>um <code>///</code> num sítio onde não há nada para documentar, como dentro de uma lista;</li>
 <li>nomes por definir, variáveis por usar e tipos que não batem certo: são as verificações seguintes, com os seus <a href="#error-codes">códigos de erro</a>.</li>
@@ -8032,7 +8447,7 @@ print(total)</code></pre>
 <pre class="out"><code class="text">850</code></pre>
 <p>Combina com <a href="#kw-let"><code>let</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-while"><code>while</code></a>.</p>
 <h3 id="kw-fn"><code>fn</code></h3>
-<p>Com nome, declara uma função. Sem nome, cria uma função anónima, que se guarda ou se passa a outra. <code>=&gt;</code> devolve logo a expressão.</p>
+<p>Com nome, declara uma função. Sem nome, cria uma função anónima, que se guarda ou se passa a outra. <code>=&gt;</code> devolve logo a expressão. Dentro de outra função, <code>fn nome</code> é uma <a href="#fn-local">função local</a>.</p>
 <pre data-doc="corre"><code>fn double(n: int) -&gt; int {
     return n * 2
 }
@@ -8663,16 +9078,18 @@ selecção dos mais comuns:</p>
   <tr id="E0426"><td><code>E0426</code></td><td>reatribuir/usar um nome não declarado (ou módulo indisponível)</td></tr>
   <tr id="E0431"><td><code>E0431</code></td><td>variável local nunca usada (usa o prefixo <code>_</code>)</td></tr>
   <tr id="E0432"><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
-  <tr id="E0433"><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
+  <tr id="E0433"><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn f(x) { x * 2 }</code>, sem <code>return</code> nem <code>-&gt; int</code>)</td></tr>
   <tr id="E0434"><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
+  <tr id="E0502"><td><code>E0502</code></td><td>posição ou fatia fora dos limites de uma lista, string ou <code>bytes</code></td></tr>
+  <tr id="E0503"><td><code>E0503</code></td><td>posição ou limite de uma fatia com o tipo errado, ou um valor que não se pode cortar</td></tr>
   <tr id="E0510"><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>, ou <code>a + "x"</code> depois de <code>let a = 1</code>)</td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
-  <tr id="E0515"><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, ou com o número de campos errado (só quando o tipo do alvo é conhecido)</td></tr>
+  <tr id="E0515"><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, número de campos errado, ou um padrão de outro tipo (só quando o tipo do alvo é conhecido)</td></tr>
   <tr id="E0521"><td><code>E0521</code></td><td>um número que não cabe no seu tipo: overflow numa conta, <code>let x: u8 = 300</code>, uma conversão, ou um deslocamento de bits maior do que o tipo</td></tr>
   <tr id="E0547"><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr id="E0554"><td><code>E0554</code></td><td>argumento não corresponde ao tipo anotado do parâmetro (runtime)</td></tr>
   <tr id="E0555"><td><code>E0555</code></td><td>valor devolvido não corresponde ao tipo de retorno anotado</td></tr>
-  <tr id="E0556"><td><code>E0556</code></td><td>literal de <code>struct</code> ou atribuição de campo não corresponde à declaração</td></tr>
+  <tr id="E0556"><td><code>E0556</code></td><td>literal de <code>struct</code> ou atribuição de campo não corresponde à declaração, ou <code>P { ..base }</code> com uma base que não é um <code>P</code></td></tr>
   <tr id="E0557"><td><code>E0557</code></td><td>membro <code>_</code>-prefixado de um módulo é privado</td></tr>
   <tr id="E0558"><td><code>E0558</code></td><td><code>parallel.map</code>/<code>parallel.go</code> muta uma variável capturada (a mutação perder-se-ia na cópia do worker)</td></tr>
   <tr id="E0559"><td><code>E0559</code></td><td>alocação acima do limite: <code>repeat</code> acima de 1 GiB, ou um range materializado com mais de 2<sup>25</sup> elementos (o <code>for i in 0..n</code> continua preguiçoso e sem limite)</td></tr>
@@ -8700,11 +9117,13 @@ selecção dos mais comuns:</p>
   <tr id="E0619"><td><code>E0619</code></td><td>duas <code>fn test_*</code> com o mesmo nome no mesmo ficheiro: só a última corria</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>o processo acabou a meio de um <a href="#test-isolado">teste</a>: um <code>os.exit</code>, um sinal ou uma biblioteca nativa que rebentou</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>um teste deixou <a href="#test-tarefas">tarefas</a> bloqueadas para sempre, ou ainda a correr 5 segundos depois</td></tr>
+  <tr id="E0624"><td><code>E0624</code></td><td>padrão que pode não casar num <code>let</code>, parâmetro, <code>for</code> ou compreensão: usa <code>match</code></td></tr>
+  <tr id="E0625"><td><code>E0625</code></td><td>nomes de um padrão: repetidos, ou diferentes (nome ou tipo) entre as alternativas de <code>|</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>aviso: um <code>let mut</code> com tipo conhecido é reatribuído com outro tipo conhecido (<code>let mut x = 0</code> e depois <code>x = "s"</code>); declara <code>let mut x: dyn</code> se for de propósito</td></tr>
-  <tr id="W0025"><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um enum conhecido sem todas as variantes, nem <code>_</code> (lista as que faltam)</td></tr>
+  <tr id="W0025"><td><code>W0025</code></td><td>aviso: <code>match</code> sobre um tipo conhecido sem cobrir todos os casos, nem <code>_</code> (dá exemplos do que falta)</td></tr>
   <tr id="W0026"><td><code>W0026</code></td><td>aviso: campo de um construtor de enum, ou <code>Ok</code>/<code>Err</code> de uma função <code>-&gt; Result&lt;T, E&gt;</code>, com um tipo conhecido diferente do declarado; ou um conflito que vem do <code>T</code> de um <code>?</code> (o runtime não verifica o interior)</td></tr>
   <tr id="W0027"><td><code>W0027</code></td><td>aviso: <code>nil</code> atribuído a uma variável de tipo conhecido não-opcional (usa <code>?T</code>)</td></tr>
   <tr id="W0028"><td><code>W0028</code></td><td>aviso: <code>s.bytes()</code> (com <code>s</code> comprovadamente string), <code>bytes(s)</code> ou <code>io.read_bytes(p)</code> devolvem uma lista de inteiros; usa <a href="#bytes"><code>bytes</code></a> (<code>ayize fix</code>)</td></tr>
@@ -8784,10 +9203,10 @@ print(xs)</code></pre>
     xs.len() + 1
     ^^^^^^^^^^^^
 [E0433] error: expression value is computed but never used
-  hint: a `{ ... }` body does not return its last expression: write `return &lt;expr&gt;`, use the short form `fn(x) =&gt; &lt;expr&gt;`, or bind it with `let`
+  hint: write `return &lt;expr&gt;`, bind it with `let`, or declare the return type: a function with `-&gt; int` returns its last expression
 
 example.az: 1 error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).</code></pre>
-<p>Fizeste uma conta e não a guardaste nem mostraste. Num corpo de função, falta provavelmente o <code>return</code>.</p>
+<p>Fizeste uma conta e não a guardaste nem mostraste. Numa função, falta provavelmente o <code>return</code> ou o tipo que ela devolve (<code>-&gt; int</code>).</p>
 <h2 id="x-E0510">E0510: os tipos não combinam</h2>
 <pre data-doc="falha" data-nota="com um erro de propósito"><code>let kilos = "3"
 print(kilos * 500)</code></pre>

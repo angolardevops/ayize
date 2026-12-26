@@ -1,0 +1,4 @@
+[E0503] error: (int, int, int) cannot be sliced: `[a..b]` is for list, string and bytes
+[E0503] error: map<string, dyn> cannot be sliced: `[a..b]` is for list, string and bytes
+[E0503] error: the bounds of a slice are int, got float
+[E0503] error: the bounds of a slice are int, got u8: convert it with `int(x)`

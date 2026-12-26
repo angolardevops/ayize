@@ -191,19 +191,20 @@ Estruturas de dados mutáveis (partilhadas por referência, como as listas; não
 Prioridades: `int`/`float`/`str` ou tuplos destes (lexicográfico), todas do mesmo tipo numa heap
 (`E0546` se misturadas); `NaN` → `E0534`.
 
-### `iter` / `func`
+### `iter` / `func` / `opt`
 Iteradores **preguiçosos** de passagem única (os métodos de lista continuam eager) e
-combinadores de funções. `iter.from` faz snapshot da fonte; `collect`/`reduce`/`count` num
+combinadores de funções. `iter.from` faz snapshot da fonte; `collect`/`reduce`/`count`/`try_map` num
 iterador que se sabe infinito dão `E0546`; uma função que puxa do próprio iterador dá `E0546`.
 
 | Função / método | Descrição |
 |---|---|
 | `iter.from(xs)` | lista, tuplo, set, mapa (chaves), str (caracteres), deque ou `Iter` |
-| `iter.count(start = 0, step = 1)` · `iter.repeat(x, n?)` · `iter.range(end)` · `iter.range(start, end, step = 1)` | fontes; `count`/`repeat` sem `n` não acabam |
-| `it.map(f)` · `filter(p)` · `take(n)` · `skip(n)` · `take_while(p)` · `enumerate()` · `zip(o)` · `chain(o)` | adaptadores (devolvem `Iter`) |
-| `it.collect()` · `count()` · `reduce(f, init?)` · `next()` · `first()` · `find(p)` · `any(p)` · `all(p)` · `for x in it` | terminais |
+| `iter.count(start = 0, step = 1)` · `iter.repeat(x, n?)` · `iter.range(end)` · `iter.range(start, end, step = 1)` · `iter.iterate(f, x)` | fontes; `count`, `iterate` e `repeat` sem `n` não acabam |
+| `it.map(f)` · `filter(p)` · `take(n)` · `skip(n)` · `take_while(p)` · `flat_map(f)` · `scan(f, init)` · `enumerate()` · `zip(o)` · `chain(o)` | adaptadores (devolvem `Iter`) |
+| `it.collect()` · `try_map(f) -> Result` · `count()` · `reduce(f, init?)` · `next()` · `first()` · `find(p)` · `any(p)` · `all(p)` · `for x in it` | terminais |
 | `func.compose(f, g, …)` | `f(g(x))`: a última aplica-se primeiro |
 | `func.partial(f, args…, nome: v…)` | fixa argumentos; os nomeados da chamada final substituem os fixados |
+| `opt.map(o, f)` · `opt.unwrap_or(o, d)` · `opt.ok_or(o, e) -> Result` | sobre um `?T`: aplica `f`, dá um valor por omissão, ou passa a `Result`; `nil` conta como ausente |
 
 ### `sql`
 Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQLite**,

@@ -44,5 +44,5 @@ Err([E0562] set_value: the new value has shape [4, 5], but the Var has shape [5,
     <lambda> (line 21))
 Err([E0531] attention: `causal` must be a bool, got integer
   traceback (most recent call last):
-    main (line 22)
-    <lambda> (line 22))
+    main (line 23)
+    <lambda> (line 23))

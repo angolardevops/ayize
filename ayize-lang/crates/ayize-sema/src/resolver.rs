@@ -8,7 +8,8 @@
 use crate::diag::Diagnostic;
 use ayize_lexer::Span;
 use ayize_parser::similar::damerau_levenshtein;
-use ayize_parser::ast::{Block, Expr, Function, Pattern, Program, SelectOp, Spanned, Stmt};
+use ayize_parser::ast::{Block, Expr, Function, LambdaTypes, LocalFn, Pattern, Program, SelectOp, Spanned, Stmt};
+use ayize_parser::name::Name;
 use std::collections::{HashMap, HashSet};
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
@@ -61,9 +62,18 @@ struct Sym {
     let_binding: bool,
     /// O E0434 desta ligação já foi emitido? (um erro por ligação, não por atribuição)
     immut_reported: bool,
+    /// É uma `fn` local.
+    function: bool,
     /// Span (bytes) do sítio da DECLARAÇÃO — o alvo dos diagnósticos E0431/W0001/
     /// W0009/E0434. `0..0` quando não há posição (builtins, AST sintética).
     decl_span: Span,
+}
+
+/// Os campos de cada struct (e `type` de registo), por ordem de declaração.
+pub(crate) fn struct_fields(prog: &Program) -> HashMap<String, Vec<String>> {
+    let names = |fs: &[ayize_parser::ast::Field]| fs.iter().map(|f| f.name.to_string()).collect();
+    let structs = prog.structs.iter().map(|s| (s.name.clone(), names(&s.fields)));
+    structs.chain(prog.types.iter().map(|t| (t.name.clone(), names(&t.fields)))).collect()
 }
 
 #[derive(Default)]
@@ -76,6 +86,12 @@ pub struct Resolver {
     /// expressão). Identidade por endereço — só para comparação, nunca desreferenciado.
     /// Todos os outros `Stmt::Expr` descartam o valor (ver [`is_effect_free`], E0433).
     value_tails: HashSet<*const Spanned<Stmt>>,
+    /// Os campos de cada struct do programa, para os padrões.
+    structs: HashMap<String, Vec<String>>,
+    /// O nome do `let` cujo valor, um lambda, se está a resolver.
+    defining: Option<String>,
+    /// O statement corrente.
+    at: Span,
     pub diags: Vec<Diagnostic>,
 }
 
@@ -119,7 +135,10 @@ impl Resolver {
             match sym.kind {
                 SymKind::Local => self.diags.push(Diagnostic::error_span(
                     "E0431",
-                    format!("variable `{name}` is never used (prefix with `_` if intentional)"),
+                    format!(
+                        "{} `{name}` is never used (prefix with `_` if intentional)",
+                        if sym.function { "function" } else { "variable" }
+                    ),
                     &sym.decl_span,
                 )),
                 // Parâmetro não usado → apenas aviso (Go permite-o; não bloqueia).
@@ -146,6 +165,7 @@ impl Resolver {
                 reassigned: false,
                 let_binding: false,
                 immut_reported: false,
+                function: false,
                 decl_span,
             },
         );
@@ -169,6 +189,7 @@ impl Resolver {
                 reassigned: false,
                 let_binding: true,
                 immut_reported: false,
+                function: false,
                 decl_span,
             },
         );
@@ -185,18 +206,22 @@ impl Resolver {
     /// nesses sítios. Mutação ATRAVÉS da ligação (`p.x = ..`, `xs[0] = ..`) é
     /// SetField/SetIndex e não passa aqui.
     fn mark_reassigned(&mut self, name: &str) {
-        let mut immutable_let: Option<Span> = None;
+        let mut immutable_let: Option<(Span, bool)> = None;
         for scope in self.scopes.iter_mut().rev() {
             if let Some(sym) = scope.get_mut(name) {
                 sym.reassigned = true;
                 if sym.kind == SymKind::Local && sym.let_binding && !sym.mutable && !sym.immut_reported {
                     sym.immut_reported = true;
-                    immutable_let = Some(sym.decl_span.clone());
+                    immutable_let = Some((sym.decl_span.clone(), sym.function));
                 }
                 break;
             }
         }
-        if let Some(decl_span) = immutable_let {
+        if let Some((decl_span, true)) = immutable_let {
+            let msg = format!("cannot assign to the function `{name}`");
+            let hint = format!("use `let mut {name} = fn(...) ...` for a function that changes");
+            self.diags.push(Diagnostic::error_span("E0434", msg, &decl_span).with_hint(hint));
+        } else if let Some((decl_span, false)) = immutable_let {
             self.diags.push(
                 Diagnostic::error_span(
                     "E0434",
@@ -211,19 +236,76 @@ impl Resolver {
         }
     }
 
-    /// Declara as ligações de um padrão (incl. as dos campos de um construtor).
-    /// Os padrões ainda não carregam spans próprios — usa-se o span do statement
-    /// que os contém (melhor do que nenhum; afinar quando a AST os tiver).
+    /// Declara as ligações de um padrão e verifica a forma dele. Os padrões ainda não carregam spans
+    /// próprios: usa-se o do statement que os contém.
     fn declare_pattern(&mut self, pat: &Pattern, decl_span: &Span) {
+        self.check_pattern(pat, decl_span);
+        let mut seen = HashSet::new();
+        for n in pat.names() {
+            if !seen.insert(n) && !n.starts_with('_') {
+                self.pattern_error("E0625", format!("name `{n}` is bound more than once in the same pattern"), decl_span);
+            }
+            self.declare(&n, decl_span.clone());
+        }
+        // Um nome que falta numa alternativa já é E0625: que o uso dele não dê também E0425.
+        if let Pattern::Or(ps) = pat {
+            for n in ps.iter().flat_map(Pattern::names).filter(|n| !seen.contains(n)).collect::<HashSet<_>>() {
+                self.declare_kind(&n, SymKind::Global, decl_span.clone());
+            }
+        }
+    }
+
+    fn pattern_error(&mut self, code: &'static str, msg: String, span: &Span) {
+        self.diags.push(Diagnostic::error_span(code, msg, span));
+    }
+
+    /// As alternativas de `|` ligam os mesmos nomes (E0625); um struct tem os campos que o padrão pede, e
+    /// os que ele não menciona só se omitem com `..` (E0541).
+    fn check_pattern(&mut self, pat: &Pattern, span: &Span) {
         match pat {
-            Pattern::Binding(name) => self.declare(name, decl_span.clone()),
-            Pattern::Ctor(_, args) => {
-                for a in args {
-                    self.declare_pattern(a, decl_span);
+            Pattern::Ctor(_, ps) | Pattern::Tuple(ps) => ps.iter().for_each(|p| self.check_pattern(p, span)),
+            Pattern::List { before, after, .. } => before.iter().chain(after).for_each(|p| self.check_pattern(p, span)),
+            Pattern::Or(ps) => {
+                let sorted = |p: &Pattern| {
+                    let mut ns = p.names();
+                    ns.sort();
+                    ns
+                };
+                let first = ps.first().map(sorted).unwrap_or_default();
+                if let Some(p) = ps.iter().find(|p| sorted(p) != first) {
+                    let msg = format!("the alternatives of `{pat}` must bind the same names (`{}` and `{p}` do not)", ps[0]);
+                    self.pattern_error("E0625", msg, span);
+                }
+                ps.iter().for_each(|p| self.check_pattern(p, span));
+            }
+            Pattern::Struct { name, fields, rest } => {
+                fields.iter().for_each(|(_, p)| self.check_pattern(p, span));
+                let mut seen = HashSet::new();
+                if let Some((f, _)) = fields.iter().find(|(f, _)| !seen.insert(f)) {
+                    self.pattern_error("E0625", format!("field `{f}` appears more than once in the same pattern"), span);
+                }
+                let Some(known) = self.structs.get(name).cloned() else { return };
+                for (f, _) in fields.iter().filter(|(f, _)| !known.contains(f)) {
+                    let msg = format!("struct `{name}` has no field `{f}` (fields: {})", known.join(", "));
+                    self.pattern_error("E0541", msg, span);
+                }
+                let missing: Vec<&str> =
+                    known.iter().filter(|k| !fields.iter().any(|(f, _)| f == *k)).map(String::as_str).collect();
+                if !rest && !missing.is_empty() {
+                    let msg = format!("this `{name}` pattern does not mention: {} (add `..` to ignore the other fields)", missing.join(", "));
+                    self.pattern_error("E0541", msg, span);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Um padrão fora de um `match` tem de casar sempre (E0624).
+    fn declare_irrefutable(&mut self, pat: &Pattern, span: &Span) {
+        if !pat.irrefutable() {
+            self.pattern_error("E0624", format!("the pattern `{pat}` may not match; use `match`"), span);
+        }
+        self.declare_pattern(pat, span);
     }
 
     /// Marca um USO de `name` visto em `use_span`. Um nome fora de scope emite
@@ -241,7 +323,9 @@ impl Resolver {
             format!("name `{name}` is not in scope"),
             use_span,
         );
-        if let Some(cand) = self.suggest_similar(name) {
+        if self.defining.as_deref() == Some(name) {
+            d = d.with_hint(format!("for a function that calls itself, write `fn {name}(...)` instead of `let`"));
+        } else if let Some(cand) = self.suggest_similar(name) {
             d = d.with_hint(format!("did you mean `{cand}`?"));
         }
         self.diags.push(d);
@@ -282,6 +366,7 @@ impl Resolver {
     /// (para as chamadas entre funções resolverem) e depois resolve cada corpo —
     /// incluindo os corpos dos métodos de cada `type` (com `self` em escopo).
     pub fn resolve_program(&mut self, prog: &Program) {
+        self.structs = struct_fields(prog);
         self.begin(); // escopo global
         for &builtin in BUILTINS {
             self.declare_kind(builtin, SymKind::Global, 0..0); // funções nativas embutidas
@@ -377,7 +462,15 @@ impl Resolver {
 
     fn resolve_stmt(&mut self, stmt: &Spanned<Stmt>) {
         let span = &stmt.span;
+        self.at = span.clone();
         match &stmt.node {
+            // Uma `fn` local vê-se a si própria; chamar-se não conta como uso.
+            Stmt::Let { name, name_span, value: Expr::Lambda { params, types, body, def: Some(def) }, .. } => {
+                self.declare_local_mut(name, false, name_span.clone());
+                self.function_sym(name, |s| s.function = true);
+                self.resolve_lambda(params, types.as_deref(), body, Some(def));
+                self.function_sym(name, |s| s.used = false);
+            }
             Stmt::Let {
                 name,
                 name_span,
@@ -385,16 +478,16 @@ impl Resolver {
                 mutable,
                 ..
             } => {
-                self.resolve_expr(value); // o valor é resolvido ANTES de declarar (apanha `let y = y`)
+                // o valor é resolvido ANTES de declarar (apanha `let y = y`)
+                let outer = std::mem::take(&mut self.defining);
+                self.defining = matches!(value, Expr::Lambda { .. }).then(|| name.to_string());
+                self.resolve_expr(value);
+                self.defining = outer;
                 self.declare_local_mut(name, *mutable, name_span.clone());
             }
-            Stmt::LetTuple { names, value } => {
+            Stmt::LetPat { pattern, value, .. } => {
                 self.resolve_expr(value); // resolve o valor antes de declarar os nomes
-                for n in names {
-                    // os nomes de destructuring não têm span próprio na AST —
-                    // usa-se o span do statement (afinar quando a AST os tiver).
-                    self.declare(n, span.clone());
-                }
+                self.declare_irrefutable(pattern, span);
             }
             Stmt::Assign { name, value } => {
                 self.resolve_expr(value);
@@ -473,6 +566,7 @@ impl Resolver {
                 for arm in arms {
                     self.begin();
                     self.declare_pattern(&arm.pattern, span);
+                    arm.guard.iter().for_each(|g| self.resolve_expr(g));
                     for s in &arm.body {
                         self.resolve_stmt(s);
                     }
@@ -539,10 +633,10 @@ impl Resolver {
             }
             Stmt::Expr(e) => {
                 // E0433 — valor calculado e descartado (estilo Go: `x * 2 is not used`).
-                // O caso que isto apanha: `fn(x) { x * 2 }` — o corpo de bloco NÃO devolve
-                // a última expressão (o `return` é explícito), e a função devolvia `nil`
-                // em silêncio. Só expressões SEM efeitos: uma chamada, `<-`, `|>`, `&&`/`||`
-                // ou `?` podem estar lá pelos efeitos e nunca disparam.
+                // O caso que isto apanha: `fn f(x) { x * 2 }`. Sem `->`, uma função não devolve a última
+                // expressão, e esta devolvia `nil` em silêncio. (Onde se espera um valor, o parser já fez dela
+                // um `return`: AEP-0056.) Só expressões SEM efeitos: uma chamada, `<-`, `|>`, `&&`/`||` ou `?`
+                // podem estar lá pelos efeitos e nunca disparam.
                 if is_effect_free(e) && !self.value_tails.contains(&(stmt as *const _)) {
                     self.diags.push(
                         Diagnostic::error_span(
@@ -551,9 +645,8 @@ impl Resolver {
                             span,
                         )
                         .with_hint(
-                            "a `{ ... }` body does not return its last expression: write \
-                             `return <expr>`, use the short form `fn(x) => <expr>`, or bind it \
-                             with `let`",
+                            "write `return <expr>`, bind it with `let`, or declare the return type: \
+                             a function with `-> int` returns its last expression",
                         ),
                     );
                 }
@@ -572,7 +665,7 @@ impl Resolver {
             Stmt::Expr(_) => {
                 self.value_tails.insert(last as *const _);
             }
-            Stmt::If { then_block, else_block, .. } => {
+            Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
                 self.mark_value_tail(then_block);
                 if let Some(eb) = else_block {
                     self.mark_value_tail(eb);
@@ -585,6 +678,31 @@ impl Resolver {
             }
             _ => {}
         }
+    }
+
+    /// Muda o símbolo da `fn` local acabada de declarar.
+    fn function_sym(&mut self, name: &str, f: impl FnOnce(&mut Sym)) {
+        if let Some(s) = self.scopes.last_mut().and_then(|s| s.get_mut(name)) {
+            f(s);
+        }
+    }
+
+    fn resolve_lambda(&mut self, params: &[Name], types: Option<&LambdaTypes>, body: &Block, def: Option<&LocalFn>) {
+        let at = self.at.clone();
+        if let Some(d) = crate::returns::check_lambda(types.and_then(|t| t.ret.as_ref()), body, def, &at) {
+            self.diags.push(d);
+        }
+        self.begin();
+        for (i, p) in params.iter().enumerate() {
+            // A AST só guarda o span dos parâmetros de uma `fn` local; os de um lambda ficam sem posição.
+            let span = def.and_then(|d| d.params.get(i).cloned()).unwrap_or(0..0);
+            self.declare_kind(p, SymKind::Param, span);
+        }
+        for s in body.iter() {
+            self.resolve_stmt(s);
+        }
+        self.end();
+        self.at = at;
     }
 
     fn resolve_expr(&mut self, e: &Expr) {
@@ -606,21 +724,18 @@ impl Resolver {
                 }
             }
             // Lambda: novo escopo com os parâmetros; o corpo vê o exterior (captura).
-            Expr::Lambda { params, body } => {
-                self.begin();
-                for p in params.iter() {
-                    // params de lambda: aviso, não erro; a AST não guarda o span
-                    // de cada parâmetro de lambda (Vec<String>) — sem posição.
-                    self.declare_kind(p, SymKind::Param, 0..0);
-                }
-                for s in body.iter() {
-                    self.resolve_stmt(s);
-                }
-                self.end();
+            Expr::Lambda { params, types, body, def } => {
+                self.resolve_lambda(params, types.as_deref(), body, def.as_deref())
             }
             Expr::Index { base, index } => {
                 self.resolve_expr(base);
                 self.resolve_expr(index);
+            }
+            Expr::Slice { base, start, end, .. } => {
+                self.resolve_expr(base);
+                for e in [start, end].into_iter().flatten() {
+                    self.resolve_expr(e);
+                }
             }
             Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
                 for it in items {
@@ -629,10 +744,10 @@ impl Resolver {
             }
             // Comprehension: `iter` resolve-se no escopo exterior; depois um novo escopo
             // com `var` ligado, onde `cond` e `expr` se resolvem.
-            Expr::ListComp { expr, var, iter, cond } => {
+            Expr::ListComp { expr, pattern, iter, cond, .. } => {
                 self.resolve_expr(iter);
                 self.begin();
-                self.declare(var, 0..0);
+                self.declare_irrefutable(pattern, &(0..0));
                 if let Some(c) = cond {
                     self.resolve_expr(c);
                 }
@@ -684,13 +799,15 @@ impl Resolver {
                     self.mark_value_tail(&arm.body);
                     self.begin();
                     self.declare_pattern(&arm.pattern, &(0..0));
+                    arm.guard.iter().for_each(|g| self.resolve_expr(g));
                     for s in &arm.body {
                         self.resolve_stmt(s);
                     }
                     self.end();
                 }
             }
-            Expr::StructLit { fields, .. } => {
+            Expr::StructLit { base, fields, .. } => {
+                base.iter().for_each(|b| self.resolve_expr(b));
                 // o nome do tipo não é um valor; só resolvemos os valores dos campos.
                 for (_, v) in fields {
                     self.resolve_expr(v);
@@ -721,6 +838,7 @@ fn is_effect_free(e: &Expr) -> bool {
         | Expr::Range { .. }
         | Expr::Lambda { .. }
         | Expr::Index { .. }
+        | Expr::Slice { .. }
         | Expr::Field { .. }
         | Expr::List(_)
         | Expr::SetLit(_)
@@ -873,22 +991,41 @@ mod tests {
     }
 
     #[test]
-    fn e0433_corpo_de_bloco_nao_devolve_a_ultima_expressao() {
-        // O bug: `fn(x) { x * 2 }` devolvia `nil` em silêncio — `[1,2].map(...)` dava
-        // `[nil, nil]`. O corpo de bloco não devolve a última expressão; é erro.
-        assert_eq!(e0433("fn dobro(x) { x * 2 }\nfn main() { print(dobro(1)) }"), 1);
-        assert_eq!(e0433("fn main() { let f = fn(x) { x * 2 }\nprint(f(1)) }"), 1);
-        assert_eq!(e0433("fn main() { print([1].map(fn(x) { x + 1 })) }"), 1);
-        let d = diags("fn main() { let f = fn(x) { x * 2 }\nprint(f(1)) }");
+    fn e0433_sem_tipo_de_retorno_a_ultima_expressao_perde_se() {
+        // Devolvia `nil` em silêncio. Um lambda e uma função com `->` devolvem-na (AEP-0056).
+        let d = diags("fn dobro(x) { x * 2 }\nfn main() { print(dobro(1)) }");
         let e = d.iter().find(|d| d.code == "E0433").expect("E0433");
         assert!(e.is_error());
-        assert!(e.hint.as_deref().is_some_and(|h| h.contains("return") && h.contains("=>")));
+        assert!(e.hint.as_deref().is_some_and(|h| h.contains("return") && h.contains("->")));
+        assert_eq!(e0433("fn main() { fn f(x) { x * 2 }\nprint(f(1)) }"), 1);
+        assert_eq!(e0433("fn f(x) -> int { x * 2 }\nfn main() { print(f(1), [1].map(fn(x) { x + 1 })) }"), 0);
+        // Só a última: o que fica pelo meio perde-se na mesma.
+        assert_eq!(e0433("fn main() { print([1].map(fn(x) { x + 1  x })) }"), 1);
     }
 
     #[test]
     fn e0433_if_statement_com_ramos_literais_descarta_os_dois() {
-        // `if` em posição de STATEMENT: os valores dos ramos perdem-se (a closure dá nil).
-        assert_eq!(e0433("fn main() { let h = fn(x) { if x > 0 { 1 } else { 2 } }\nprint(h(1)) }"), 2);
+        // `if` em posição de STATEMENT: os valores dos ramos perdem-se, salvo no fim de um corpo que dá valor.
+        assert_eq!(e0433("fn h(x) { if x > 0 { 1 } else { 2 } }\nfn main() { print(h(1)) }"), 2);
+        assert_eq!(e0433("fn main() { let h = fn(x) { if x > 0 { 1 } else { 2 } }\nprint(h(1)) }"), 0);
+    }
+
+    #[test]
+    fn e0317_num_lambda_e_numa_fn_local() {
+        let n = |src: &str| diags(src).iter().filter(|d| d.code == "E0317").count();
+        assert_eq!(n("fn main() { fn f(x) -> int { if x > 0 { x } }  print(f(1)) }"), 1);
+        assert_eq!(n("fn main() { print(fn(x) -> int { let _y = x }) }"), 1);
+        assert_eq!(n("fn main() { fn f(x) -> int { if x > 0 { x } else { 0 } }  print(f(1), fn() -> () { let _y = 1 }) }"), 0);
+    }
+
+    #[test]
+    fn uma_fn_local_ve_se_a_si_propria() {
+        let codes = |src: &str| diags(src).iter().map(|d| d.code).collect::<Vec<_>>();
+        assert!(codes("fn main() { fn f(n) => f(n)  print(f(1)) }").is_empty());
+        assert_eq!(codes("fn main() { fn f(n) => f(n) }"), ["E0431"], "chamar-se não é usar");
+        assert_eq!(codes("fn main() { print(f(1))  fn f(n) => n  print(f(1)) }"), ["E0425"]);
+        assert!(hint_of("fn main() { let f = fn(n) => f(n)  print(f(1)) }").is_some_and(|h| h.contains("`fn f(")));
+        assert_eq!(codes("fn main() { fn f(n) => n  f = nil  print(f) }"), ["E0434"]);
     }
 
     #[test]

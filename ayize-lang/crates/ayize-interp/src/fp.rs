@@ -56,6 +56,12 @@ enum Node {
     Enumerate { up: IterRef, i: i64 },
     Zip { a: IterRef, b: IterRef },
     Chain { a: IterRef, b: IterRef },
+    /// `acc = f(acc, x)`, a dar cada `acc`.
+    Scan { up: IterRef, f: Value, acc: Value },
+    /// Os elementos de cada `f(x)`; `cur` é o que está a ser percorrido.
+    FlatMap { up: IterRef, f: Value, cur: Option<IterRef> },
+    /// `cur`, `f(cur)`, `f(f(cur))`, …; `started` = o `cur` já foi dado.
+    Iterate { f: Value, cur: Value, started: bool },
     /// Uma fonte nativa (ex.: os lotes de `data.scan_*`): cada `next` chama `pull`.
     Source { pull: Box<dyn FnMut() -> Result<Option<Value>, String>> },
 }
@@ -96,7 +102,7 @@ impl IterObj {
                 Some(if empty { 0 } else { span.div_ceil(step_abs.max(1)) })
             }
             Node::Repeat { left, .. } => *left,
-            Node::Map { up, .. } | Node::Enumerate { up, .. } => up.remaining(),
+            Node::Map { up, .. } | Node::Enumerate { up, .. } | Node::Scan { up, .. } => up.remaining(),
             Node::Take { up, left } => match up.remaining() {
                 Some(n) => Some(n.min(*left)),
                 // de uma fonte finita de tamanho desconhecido, o `take` pode trazer menos.
@@ -110,7 +116,12 @@ impl IterObj {
                 _ => None,
             },
             Node::Chain { a, b } => a.remaining()?.checked_add(b.remaining()?),
-            Node::Count { .. } | Node::Filter { .. } | Node::TakeWhile { .. } | Node::Source { .. } => None,
+            Node::Count { .. }
+            | Node::Filter { .. }
+            | Node::TakeWhile { .. }
+            | Node::FlatMap { .. }
+            | Node::Iterate { .. }
+            | Node::Source { .. } => None,
         }
     }
 
@@ -223,6 +234,39 @@ impl IterObj {
                 Some(x) => Ok(Some(x)),
                 None => b.next(),
             },
+            Node::Scan { up, f, acc } => match up.next()? {
+                Some(x) => {
+                    *acc = call(f, vec![acc.clone(), x])?;
+                    Ok(Some(acc.clone()))
+                }
+                None => Ok(None),
+            },
+            Node::FlatMap { up, f, cur } => loop {
+                if let Some(inner) = cur {
+                    if let Some(x) = inner.next()? {
+                        return Ok(Some(x));
+                    }
+                    *cur = None;
+                }
+                crate::conc::maybe_yield()?;
+                let Some(x) = up.next()? else { return Ok(None) };
+                // Como o `flat_map` das listas: o que não é uma sequência conta como um elemento.
+                match call(f, vec![x])? {
+                    v @ Value::List(_) => *cur = Some(to_iter(&v, "flat_map")?),
+                    v => match as_iter(&v) {
+                        Some(it) => *cur = Some(it),
+                        None => return Ok(Some(v)),
+                    },
+                }
+            },
+            // Só calcula o seguinte quando alguém o pede.
+            Node::Iterate { f, cur, started } => {
+                if *started {
+                    *cur = call(f, vec![cur.clone()])?;
+                }
+                *started = true;
+                Ok(Some(cur.clone()))
+            }
             Node::Source { pull } => pull(),
         }
     }
@@ -251,7 +295,7 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
         return Ok(it);
     }
     let items: Vec<Value> = match v {
-        Value::List(xs) => xs.borrow().clone(),
+        Value::List(xs) => xs.borrow().to_vec(),
         Value::Tuple(xs) => xs.as_ref().clone(),
         Value::Set(s) => s.borrow().to_vec(),
         // Como o `for`: um mapa itera as chaves.
@@ -437,12 +481,72 @@ pub(crate) fn iter_repeat(args: &[Value]) -> Result<Value, String> {
     )))
 }
 
+/// `iter.iterate(f, x)` — `x`, `f(x)`, `f(f(x))`, … sem fim.
+pub(crate) fn iter_iterate(args: &[Value]) -> Result<Value, String> {
+    no_extra(args, 2, "iter.iterate")?;
+    let f = callable(args.first(), "iter.iterate")?;
+    let cur = args
+        .get(1)
+        .cloned()
+        .ok_or_else(|| err(Code::E0533, "iter.iterate expects (f, start)"))?;
+    Ok(wrap(IterObj::new(Node::Iterate { f, cur, started: false }, true)))
+}
+
+/// Recusa argumentos a mais numa função de módulo (E0581): um a mais nunca desaparece em silêncio.
+fn no_extra(args: &[Value], max: usize, what: &str) -> Result<(), String> {
+    if args.len() > max || matches!(args.last(), Some(Value::KwArgs(_))) {
+        return Err(err(
+            Code::E0581,
+            format!("{what} takes {max} positional arguments, got {}", args.len()),
+        ));
+    }
+    Ok(())
+}
+
+// ── opt ─────────────────────────────────────────────────────────────────────
+//
+// Um `?T` não tem marca em execução: é o próprio valor, ou `nil`. Um método `o.map(f)` sobre uma
+// `?[int]` seria o `map` da lista, por isso são funções de módulo, a usar com `|>`.
+
+fn opt_args<'a>(args: &'a [Value], what: &str, second: &str) -> Result<(&'a Value, &'a Value), String> {
+    no_extra(args, 2, what)?;
+    match args {
+        [o, x] => Ok((o, x)),
+        _ => Err(err(Code::E0533, format!("{what} expects (optional, {second})"))),
+    }
+}
+
+/// `opt.map(o, f)` — `f(o)`, ou `nil` se `o` for `nil`.
+pub(crate) fn opt_map(args: &[Value]) -> Result<Value, String> {
+    let (o, f) = opt_args(args, "opt.map", "function")?;
+    let f = callable(Some(f), "opt.map")?;
+    match o {
+        Value::Nil => Ok(Value::Nil),
+        v => call(&f, vec![v.clone()]),
+    }
+}
+
+/// `opt.unwrap_or(o, d)` — `o`, ou `d` se `o` for `nil`.
+pub(crate) fn opt_unwrap_or(args: &[Value]) -> Result<Value, String> {
+    let (o, d) = opt_args(args, "opt.unwrap_or", "default")?;
+    Ok(if matches!(o, Value::Nil) { d } else { o }.clone())
+}
+
+/// `opt.ok_or(o, e)` — `Ok(o)`, ou `Err(e)` se `o` for `nil`.
+pub(crate) fn opt_ok_or(args: &[Value]) -> Result<Value, String> {
+    let (o, e) = opt_args(args, "opt.ok_or", "error")?;
+    Ok(match o {
+        Value::Nil => Value::Result(false, Rc::new(e.clone())),
+        v => Value::Result(true, Rc::new(v.clone())),
+    })
+}
+
 fn refuse_infinite(it: &IterObj, method: &str) -> Result<(), String> {
     if it.infinite {
         return Err(err(
             Code::E0546,
             format!(
-                "Iter.{method}: this iterator never ends (it comes from iter.count/iter.repeat without \
+                "Iter.{method}: this iterator never ends (it comes from iter.count/iter.repeat/iter.iterate without \
                  a limit), so `{method}` would never return — add `.take(n)` or `.take_while(f)` first"
             ),
         ));
@@ -484,7 +588,31 @@ pub(crate) fn iter_method(
             let any = inf || other.infinite;
             new(Node::Chain { a: it.clone(), b: other }, any)
         }
+        // `scan(f, inicial)` → o acumulador depois de cada elemento (sem o inicial).
+        "scan" => {
+            let f = callable(args.first(), "scan")?;
+            let acc = args
+                .get(1)
+                .cloned()
+                .ok_or_else(|| err(Code::E0533, "`scan` needs an initial value: scan(f, init)"))?;
+            new(Node::Scan { up: it.clone(), f, acc }, inf)
+        }
+        "flat_map" => new(Node::FlatMap { up: it.clone(), f: callable(args.first(), "flat_map")?, cur: None }, inf),
         // ── terminais (consomem) ──
+        // `try_map(f)` → `Ok` com a lista toda, ou o primeiro `Err` (e pára aí de ler).
+        "try_map" => {
+            refuse_infinite(&it, method)?;
+            let f = callable(args.first(), "try_map")?;
+            let mut out = Vec::new();
+            while let Some(x) = it.next()? {
+                crate::conc::maybe_yield()?;
+                match crate::eval::try_map_step(call(&f, vec![x])?)? {
+                    Ok(v) => out.push(v),
+                    Err(e) => return Ok(e),
+                }
+            }
+            Ok(Value::Result(true, Rc::new(Value::list(out))))
+        }
         "next" => Ok(it.next()?.unwrap_or(Value::Nil)),
         "collect" | "to_list" => {
             refuse_infinite(&it, method)?;
@@ -500,7 +628,7 @@ pub(crate) fn iter_method(
                 crate::conc::maybe_yield()?;
                 out.push(x);
             }
-            Ok(Value::List(Rc::new(RefCell::new(out))))
+            Ok(Value::list(out))
         }
         "count" => {
             refuse_infinite(&it, method)?;
@@ -557,8 +685,8 @@ pub(crate) fn iter_method(
         other => Err(err(
             Code::E0542,
             format!(
-                "Iter has no method `{other}` (adapters: map/filter/take/skip/take_while/enumerate/zip/chain; \
-                 terminals: next/collect/count/reduce/first/find/any/all)"
+                "Iter has no method `{other}` (adapters: map/filter/flat_map/scan/take/skip/take_while/enumerate/zip/chain; \
+                 terminals: next/collect/try_map/count/reduce/first/find/any/all)"
             ),
         )),
     }
@@ -576,6 +704,22 @@ impl IterObj {
             Node::Map { up, f } | Node::Filter { up, f } | Node::TakeWhile { up, f, .. } => {
                 g(Edge::Holder(up.clone()));
                 g(Edge::Val(f));
+            }
+            Node::Scan { up, f, acc } => {
+                g(Edge::Holder(up.clone()));
+                g(Edge::Val(f));
+                g(Edge::Val(acc));
+            }
+            Node::FlatMap { up, f, cur } => {
+                g(Edge::Holder(up.clone()));
+                g(Edge::Val(f));
+                if let Some(inner) = cur {
+                    g(Edge::Holder(inner.clone()));
+                }
+            }
+            Node::Iterate { f, cur, .. } => {
+                g(Edge::Val(f));
+                g(Edge::Val(cur));
             }
             Node::Take { up, .. } | Node::Skip { up, .. } | Node::Enumerate { up, .. } => g(Edge::Holder(up.clone())),
             Node::Zip { a, b } | Node::Chain { a, b } => {

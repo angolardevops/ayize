@@ -70,7 +70,7 @@ impl Run {
 fn a_funcao_quente_fica_com_as_amostras() {
     let r = profile(
         "hot",
-        "fn hot() -> int { return busy(450) }\nfn cold() -> int { return busy(50) }\nfn main() { print(hot() > 0)  print(cold() > 0) }\n",
+        "fn hot() -> int { let r = busy(450)  return r }\nfn cold() -> int { let r = busy(50)  return r }\nfn main() { print(hot() > 0)  print(cold() > 0) }\n",
     );
     assert!(r.out.status.success(), "{}", r.stderr());
     assert_eq!(String::from_utf8_lossy(&r.out.stdout), "true\ntrue\n", "o perfil não muda o stdout");
@@ -78,6 +78,21 @@ fn a_funcao_quente_fica_com_as_amostras() {
     assert!(r.stacks.contains_key("main;hot;busy"), "{:?}", r.stacks);
     assert!(r.with("hot") * 100 > r.total() * 80, "{:?}", r.stacks);
     assert!(r.with("cold") > 0, "{:?}", r.stacks);
+}
+
+/// `acc + [i]` só copia quando alguém mais vê a lista (AEP-0057). A linha que copia aparece com os bytes.
+#[test]
+fn as_copias_contam_por_linha() {
+    let r = profile(
+        "copies",
+        "fn unica() -> int {\n let mut acc: [int] = []\n for i in 0..100 { acc = acc + [i] }\n return acc.len()\n}\n\
+         fn partilhada() -> int {\n let mut acc: [int] = []\n let mut antes: [int] = []\n for i in 0..100 {\n antes = acc\n acc = acc + [i]\n }\n return acc.len() + antes.len()\n}\n\
+         fn main() { print(unica() + partilhada()) }\n",
+    );
+    assert!(r.out.status.success(), "{}", r.stderr());
+    // 0 + 1 + … + 99 elementos de 32 bytes.
+    assert!(r.stderr().contains("copied: 158400 bytes in partilhada, line 19\n"), "{}", r.stderr());
+    assert!(!r.stderr().contains("in unica"), "{}", r.stderr());
 }
 
 #[test]

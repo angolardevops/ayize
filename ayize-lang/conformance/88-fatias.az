@@ -1,0 +1,61 @@
+// Fatias (AEP-0048 §3): `xs[a..b]`, `xs[a..=b]`, `xs[a..]`, `xs[..b]` e `xs[..]` em list, string e
+// bytes. Um limite fora de `0..=len`, ou o início depois do fim, é E0502: não se corta em silêncio.
+import task
+
+fn erro(f) {
+    return match task.guard(f) {
+        Ok(v) => "Ok(${v})"
+        Err(e) => str(e).split("\n")[0]
+    }
+}
+
+fn main() {
+    let xs = [10, 20, 30, 40, 50]
+    print(xs[1..3])
+    print(xs[1..=3])
+    print(xs[2..])
+    print(xs[..2])
+    print(xs[..=1])
+    print(xs[..])
+    // Os extremos: um intervalo vazio no fim e no princípio é uma lista vazia.
+    print(xs[5..])
+    print(xs[0..0])
+    print(xs[..0])
+    // Os limites são expressões; `..` liga mais fraco do que a aritmética.
+    let n = 2
+    print(xs[n - 1..n + 1])
+    print(xs[xs.len() - 2..])
+
+    // Uma lista dá uma lista nova (cópia superficial): mudar a fatia não muda a original.
+    let ys = xs[..]
+    ys.push(60)
+    print(xs.len(), ys.len())
+    let grelha = [[1, 2], [3, 4]]
+    let topo = grelha[..1]
+    topo[0].push(9)
+    print(grelha)
+
+    // Uma string corta em caracteres, como `s[i]`.
+    let s = "olá, mundo"
+    print(s[0..3])
+    print(s[5..])
+    print(s[..=2] == "olá")
+    print("ascii"[1..=2])
+
+    // Os bytes dão uma vista sem cópia.
+    let b = b"abcdef"
+    print(b[2..4])
+    print(b[..2])
+    print(b[3..])
+    print(b[..].len())
+
+    // Os erros: E0502, com o tamanho, nos três tipos.
+    print(erro(fn() => xs[3..9]))
+    print(erro(fn() => xs[..6]))
+    print(erro(fn() => xs[4..2]))
+    print(erro(fn() => xs[-1..2]))
+    print(erro(fn() => xs[1..=5]))
+    print(erro(fn() => s[8..20]))
+    print(erro(fn() => b[7..]))
+    print(erro(fn() => b[3..=1]))
+}

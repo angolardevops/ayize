@@ -3,8 +3,8 @@
 //! O que uma assinatura não garante fica `Dyn`: uma união de tipos diferentes, e um `?T`, que precisa de
 //! estreitamento em `if x != nil` para se usar como `T` (F4).
 
-use crate::check::{conflict, propagable, ty_of_annotation, TypeEnv};
-use crate::infer::{Infer, TypeError};
+use crate::check::{propagable, ty_of_annotation, TypeEnv};
+use crate::infer::{Infer, LambdaRet, TypeError};
 use crate::ty::{display_ty, Ty};
 use ayize_parser::ast::{CallArg, Expr, Type};
 use ayize_parser::stdlib::{place, stdlib, Group, Sig};
@@ -127,7 +127,7 @@ impl Infer {
         stdlib().modules.get_key_value(path.as_str()).map(|(k, g)| (k.as_str(), g))
     }
 
-    /// `base.name(args)`, se `base` é um módulo ou um valor da biblioteca. Os argumentos já foram verificados.
+    /// `base.name(args)`, se `base` é um módulo ou um valor da biblioteca. Verifica também os argumentos.
     pub(crate) fn native_method(
         &mut self,
         base: &Expr,
@@ -187,20 +187,42 @@ impl Infer {
     }
 
     fn native_call(&mut self, sigs: &[Sig], call: Call<'_>, env: &TypeEnv) -> Result<Ty, TypeError> {
-        let (mut rejects, mut rets) = (Vec::new(), Vec::new());
+        // Cada tentativa volta a encontrar os lambdas dos argumentos. Ficam os da forma que serviu, porque
+        // são os que sabem o tipo dos parâmetros.
+        let mark = self.lambdas.len();
+        let (mut rejects, mut rets, mut bodies) = (Vec::new(), Vec::new(), None);
         for sig in sigs {
-            match self.try_sig(sig, &call, env) {
-                Ok(t) => rets.push(t),
+            let r = self.try_sig(sig, &call, env);
+            let found = self.lambdas.split_off(mark);
+            match r {
+                Ok(t) => {
+                    rets.push(t);
+                    bodies.get_or_insert(found);
+                }
                 Err(r) => rejects.push(r),
             }
         }
+        let known = rets.len() < 2 || self.all_known(call.args, env)?;
+        self.lambdas.truncate(mark);
+        match bodies {
+            Some(mut found) => {
+                if rets.len() > 1 {
+                    // Outra forma pode aceitar o que o lambda devolve.
+                    found.iter_mut().for_each(|l| l.ret = l.ret.take().filter(|r| !matches!(r, LambdaRet::Expected(_))));
+                }
+                self.lambdas.append(&mut found);
+            }
+            // A chamada já é um erro; os corpos verificam-se na mesma.
+            None => _ = self.check_args(call.args, env),
+        }
         if let Some((first, rest)) = rets.split_first() {
             // Várias formas servem: a primeira é a mais precisa, mas só conta se os argumentos a escolhem.
-            if rest.iter().all(|t| t == first) || self.all_known(call.args, env)? {
+            if known || rest.iter().all(|t| t == first) {
                 return Ok(first.clone());
             }
             return Ok(Ty::Dyn);
         }
+        let recorded = self.lambdas.len();
         // De várias formas, conta o erro da que tem o número de argumentos certo, se for só uma.
         let shaped = rejects.iter().filter(|r| matches!(r, Reject::Type(_))).count();
         if shaped > 1 || shaped == 0 && sigs.len() > 1 {
@@ -210,6 +232,7 @@ impl Infer {
                 .iter()
                 .map(|a| self.check_expr(a.expr(), env).map(|t| display_ty(&self.zonk(&t))))
                 .collect::<Result<_, _>>()?;
+            self.lambdas.truncate(recorded);
             let msg = format!("`{}` does not accept ({}); it is: {}", call.label, found.join(", "), forms.join(" or "));
             return Err(TypeError::Annotated { msg });
         }
@@ -264,17 +287,23 @@ impl Infer {
         let generics = [call.outer, &sig.generics[..]];
         for (i, (arg, param)) in call.args.iter().zip(placed).enumerate() {
             let e = arg.expr();
+            let mark = self.lambdas.len();
             let found = self.check_expr(e, env).map_err(Reject::Type)?;
+            let mut untyped = self.lambdas.split_off(mark);
             let found = self.zonk(&found);
             let mut refused = None;
             let fits = param.types.iter().any(|t| {
                 let pat = lower(t);
                 match self.accepts(t, &pat, e, &found, call, &generics, &bound, env) {
                     Ok(()) => {
+                        if self.lambdas.len() == mark {
+                            self.lambdas.append(&mut untyped); // `function` não diz nada sobre eles
+                        }
                         bind(&pat, &found, &sig.generics, &mut bound);
                         true
                     }
                     Err(err) => {
+                        self.lambdas.truncate(mark);
                         refused.get_or_insert((instantiate(&pat, &generics, &bound, env), err));
                         false
                     }
@@ -338,14 +367,18 @@ impl Infer {
             _ => {}
         }
         let want = instantiate(pat, generics, bound, env);
+        let mark = self.lambdas.len();
         let r = self.fits(&want, e, env);
         // Uma lista cujo tipo foi inferido ainda recebe um `float` entre os `int`: o runtime mistura-os.
         let inferred = matches!(call.base, Some(Expr::Ident(n, _)) if env.is_propagated(n));
         if r.is_err() && inferred && call.bound.values().any(|t| *t == Ty::Int) {
             let wide = call.bound.iter().map(|(k, t)| (k.clone(), if *t == Ty::Int { Ty::Float } else { t.clone() })).collect();
-            if !conflict(&instantiate(pat, generics, &wide, env), found, env) {
+            let refused = self.lambdas.split_off(mark);
+            if self.fits(&instantiate(pat, generics, &wide, env), e, env).is_ok() {
                 return Ok(());
             }
+            self.lambdas.truncate(mark);
+            self.lambdas.extend(refused);
         }
         r
     }

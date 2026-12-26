@@ -837,7 +837,8 @@ A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT 
 **Limitação (subset compilável):** compila uma parte da linguagem: números, strings, `bytes`, listas, mapas,
 conjuntos, structs, closures, `Result`/`?` e grande parte da stdlib, incluindo o `ffi`. Ficam de fora, por
 exemplo, tarefas e canais, `assert`, `print` com vários argumentos, os números de tamanho fixo (`u8`,
-`i32`, `f32`, …) e os operadores de bits. O `main` pode devolver um número, um
+`i32`, `f32`, …), os operadores de bits, `P { ..p }`, as compreensões de mapa e `with`/`without` fora das
+listas de `int` ou `float`. O `main` pode devolver um número, um
 `bool`, um `Result` (um `Err` sai com `E0524` e código 1) ou nada. Um programa fora do subset dá um **erro
 claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback silencioso):
 
@@ -862,6 +863,7 @@ tratada como a closure que lhe passa os argumentos.
   omissão, menos 1 MiB de folga), por isso a profundidade máxima depende do tamanho das
   frames. Uma função escalar simples passa largamente os 10 000 níveis em que o interpretador
   pára. A verificação custa uma comparação por chamada e não tem custo mensurável no `fib`.
+  As chamadas em posição de cauda não gastam pilha, como no interpretador (AEP-0059).
 - **Erro interno do runtime** (um bug nosso): o binário sai com `[E0500]` e exit 1, em vez de
   abortar com SIGABRT.
 

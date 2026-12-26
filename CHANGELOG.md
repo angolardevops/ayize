@@ -5,6 +5,48 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — chamadas em cauda (AEP-0059)
+
+- Uma chamada em posição de cauda não gasta pilha nem conta para o limite de recursão: à própria função, a
+  outra, a um método ou a uma closure, no interpretador, no JIT e no AOT.
+- `ayize build --native` recusa, com a linha, um ciclo de chamadas em cauda que passe pelo `main`.
+- **Muda:** uma recursão em cauda sem caso base corre sem parar, em vez de dar `E0522`. Os tracebacks dizem
+  quantas funções saíram da pilha (`… 41736 tail calls not shown`).
+- O `E0522` de uma função que se chama a si própria diz porque é que a chamada não está em posição de cauda.
+
+### Language — dados sem mutação (AEP-0057)
+
+- `P { ..p, x: 1 }`, `xs + ys` em listas, `with`/`without` em listas, mapas e conjuntos, `with_all` em
+  mapas, e `{k: v for … in …}`.
+- Estas operações só copiam se alguém mais vir o valor: `acc = acc + [x]` e percorrer uma lista com
+  `[x, ..r]` são lineares. Uma lista (ou mapa, conjunto, struct, tuplo) larga-se na última leitura da
+  variável, que pode vir antes do fim do bloco. `AYIZE_REUSE=0` desliga a reutilização.
+- `ayize run --profile` mostra as linhas que mais bytes copiaram.
+
+### Language — fatias (AEP-0048, F3)
+
+- `xs[a..b]`, `xs[a..=b]`, `xs[a..]`, `xs[..b]` e `xs[..]` em listas, strings e `bytes`. Um limite fora do
+  comprimento é `E0502`: não se corta em silêncio.
+
+### Language — funções (AEP-0056)
+
+- **Quebra:** um lambda com chavetas, e uma função com `->`, devolvem a sua última expressão. Um lambda (ou
+  uma função com `-> ?T` ou `-> dyn`) que acabasse numa chamada devolvia `nil`. `ayize fix --return-nil`
+  acrescenta `return nil` onde isso muda. Sem `->`, uma função continua a não devolver nada.
+- `fn` dentro de outra função. Vê-se a si própria, sem ciclos de referências.
+- `fn f(x: int) -> int => x + 1`, também em métodos.
+- `p.metodo` e `Tipo.metodo` são valores: `ps.map(Ponto.norma)`. Ainda não no nativo.
+- `E0317` aplica-se também a lambdas com `->`.
+
+### Language — padrões (AEP-0055)
+
+- `match` aceita padrões de tuplo, struct, lista com resto (`[x, ..r]`), alternativa (`1 | 2`), `nil` e
+  guardas (`n if n > 3`).
+- Os padrões que casam sempre servem em `let`, parâmetros, `for` e compreensões: `fn((k, v)) => …`.
+- `W0025` cobre todos os tipos conhecidos, com exemplos do que falta. Novos erros: `E0624` e `E0625`.
+- Uma função cujo `match` devolve em todos os braços já não é `E0317`.
+- `ayize fmt` já não tira os parênteses de `(fn(x) => x)(1)`, que mudavam o programa.
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que

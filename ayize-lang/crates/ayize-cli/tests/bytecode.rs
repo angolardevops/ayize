@@ -81,7 +81,7 @@ fn typed(n: int, s: string) -> string { return "${s}${n}" }
 fn liar(n) -> int { return n }
 fn half(n: int) { if n % 2 == 0 { return Ok(n / 2) } return Err("odd ${n}") }
 fn quarter(n: int) { let mut h = half(n)? return Ok(half(h)?) }
-fn forever(n) { return forever(n + 1) }
+fn forever(n) { return 1 + forever(n + 1) }
 fn ping(n) { return [n].map(fn(x) => pong(x + 1)) }
 fn pong(n) { return ping(n + 1) }
 fn sender(c, n) {
@@ -156,8 +156,8 @@ for x in xs.iter().map(fn(x) => x * x) { print(x) }",
     "let mut x = 1\nif true { let mut x = 2\n x = 3\n print(x) }\nprint(x)",
     "let mut x = 1\nlet mut x = x + 1\nlet mut x = [x, x]\nprint(x)",
     "let (a, b) = (1, 2)\nlet (b, a) = (a, b)\nprint(a, b)",
-    "let (a, b) = (1, 2, 3)\nprint(a, b)",
-    "let (a, b) = 7\nprint(a, b)",
+    "let (a, b) = id((1, 2, 3))\nprint(a, b)",
+    "let (a, b) = id(7)\nprint(a, b)",
     "let mut x: int = id(\"s\")\nprint(x)",
     "let mut x: float = id(3)\nprint(x)",
     // listas, mapas e índices
@@ -179,7 +179,7 @@ for x in xs.iter().map(fn(x) => x * x) { print(x) }",
     "let mut k: dyn = 1\nprint({\"a\": say(1), k: say(2)})",
     "print({\"a\": 1, \"a\": 2, id(\"b\"): 3}, set{1, 1, 2}, (), [])",
     "let mut b = b\"abcdef\"\nprint(b[1..3], b[1..=3])\nprint(b[2..99])",
-    "let mut b = b\"abc\"\nprint(b[\"x\"..2])",
+    "let mut b = b\"abc\"\nprint(b[id(\"x\")..2])",
     "let mut xs: dyn = [1, 2, 3]\nprint(xs[0..2])",
     "print(0..4, 0..=4)\nlet mut z = \"q\"\nprint(z..3)",
     "print(2 in [1, 2], \"b\" in \"abc\", \"k\" in {\"k\": 1}, 5 in set{1})\nprint(1 in 2)",

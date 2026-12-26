@@ -149,15 +149,6 @@ fn shadow(env: &mut Env, names: impl IntoIterator<Item = String>) {
     }
 }
 
-fn pattern_names(p: &ayize_parser::ast::Pattern, out: &mut Vec<String>) {
-    use ayize_parser::ast::Pattern;
-    match p {
-        Pattern::Binding(n) => out.push(n.to_string()),
-        Pattern::Ctor(_, ps) => ps.iter().for_each(|p| pattern_names(p, out)),
-        _ => {}
-    }
-}
-
 /// Percorre um bloco, guardando o tipo certo de cada `let` e actualizando o ambiente.
 /// Os blocos interiores vêem uma cópia (o `let` é local ao bloco, como no runtime).
 fn lets(
@@ -178,7 +169,7 @@ fn lets(
                 }
                 env.insert(name.to_string(), t);
             }
-            Stmt::LetTuple { names, .. } => shadow(&mut env, names.iter().map(|n| n.to_string())),
+            Stmt::LetPat { pattern, .. } => shadow(&mut env, pattern.names().iter().map(|n| n.to_string())),
             Stmt::If {
                 then_block,
                 else_block,
@@ -213,9 +204,7 @@ fn lets(
             Stmt::Match { arms, .. } => {
                 for a in arms {
                     let mut inner = env.clone();
-                    let mut names = Vec::new();
-                    pattern_names(&a.pattern, &mut names);
-                    shadow(&mut inner, names);
+                    shadow(&mut inner, a.pattern.names().iter().map(|n| n.to_string()));
                     lets(&a.body, inner, acc, rets, out);
                 }
             }
@@ -243,7 +232,7 @@ fn returns(
                 let t = sure(value, &env, rets).filter(|_| !assigned(acc, name) && !adapts(ty));
                 env.insert(name.to_string(), t);
             }
-            Stmt::LetTuple { names, .. } => shadow(&mut env, names.iter().map(|n| n.to_string())),
+            Stmt::LetPat { pattern, .. } => shadow(&mut env, pattern.names().iter().map(|n| n.to_string())),
             Stmt::If {
                 then_block,
                 else_block,
@@ -276,9 +265,7 @@ fn returns(
             Stmt::Match { arms, .. } => {
                 for a in arms {
                     let mut inner = env.clone();
-                    let mut names = Vec::new();
-                    pattern_names(&a.pattern, &mut names);
-                    shadow(&mut inner, names);
+                    shadow(&mut inner, a.pattern.names().iter().map(|n| n.to_string()));
                     returns(&a.body, &inner, acc, rets, out);
                 }
             }

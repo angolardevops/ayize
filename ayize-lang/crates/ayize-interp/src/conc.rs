@@ -474,7 +474,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
         OwnedValue::Str(s) => Value::Str(Rc::new(s)),
         OwnedValue::Bytes(b) => Value::Bytes(b),
         OwnedValue::List(xs) => {
-            Value::List(Rc::new(RefCell::new(xs.into_iter().map(from_owned).collect())))
+            Value::list(xs.into_iter().map(from_owned).collect())
         }
         OwnedValue::Tuple(xs) => Value::Tuple(Rc::new(xs.into_iter().map(from_owned).collect())),
         OwnedValue::Map(m) => Value::Map(Rc::new(RefCell::new(
@@ -1811,7 +1811,7 @@ mod tests {
         // safe-code que violava a invariante #1. Agora o guard de ciclos devolve E0571.
         use std::cell::RefCell;
         use std::rc::Rc;
-        let xs = Rc::new(RefCell::new(vec![crate::Value::Int(1), crate::Value::Int(2)]));
+        let xs = Rc::new(RefCell::new(crate::items::Items::from(vec![crate::Value::Int(1), crate::Value::Int(2)])));
         xs.borrow_mut().push(crate::Value::List(xs.clone())); // o ciclo
         let err = super::to_owned(&crate::Value::List(xs.clone())).unwrap_err();
         assert!(err.contains("E0571"), "esperava E0571, veio: {err}");
@@ -2211,13 +2211,13 @@ mod tests {
         use crate::value::Value;
         use std::cell::RefCell;
         use std::rc::Rc;
-        let big = Value::List(Rc::new(RefCell::new(vec![Value::Int(1); super::HEAVY_MACS])));
+        let big = Value::list(vec![Value::Int(1); super::HEAVY_MACS]);
         assert_eq!(super::value_work(&big), super::HEAVY_MACS);
         assert!(!super::may_call_back(std::slice::from_ref(&big)));
-        let with_fn = Value::List(Rc::new(RefCell::new(vec![Value::Int(1), Value::NativeFn(|_| Ok(Value::Nil))])));
+        let with_fn = Value::list(vec![Value::Int(1), Value::NativeFn(|_| Ok(Value::Nil))]);
         assert!(super::may_call_back(&[Value::Tuple(Rc::new(vec![with_fn]))]));
         // ciclo: uma lista que se contém não pendura a verificação
-        let cyc = Rc::new(RefCell::new(Vec::new()));
+        let cyc = Rc::new(RefCell::new(crate::items::Items::default()));
         cyc.borrow_mut().push(Value::List(cyc.clone()));
         assert!(!super::may_call_back(&[Value::List(cyc.clone())]));
         cyc.borrow_mut().clear();

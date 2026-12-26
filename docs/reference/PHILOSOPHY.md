@@ -50,7 +50,7 @@ Antes de adicionar um módulo stdlib, verifica se `json.parse` + lógica em `.az
 
 - Erros são valores: `Result(bool, Rc<Value>)` em Rust; `?` em `.az`. **Nunca silêncio.**
 - O operador `?` desempacota `Ok` e propaga `Err` — nunca esconde.
-- Sem `null` solto: `nil` só via `if let` (opcional `?T`).
+- Sem `null` solto: `nil` só via `if let` ou um braço `nil` de `match` (opcional `?T`).
 - Determinismo: seeds explícitas, round-robin no scheduler, ordem de inserção nos mapas.
 - Sem `unsafe` sem justificação explícita. Sem `unwrap()` em código de produção.
 

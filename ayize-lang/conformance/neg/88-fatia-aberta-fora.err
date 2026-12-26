@@ -1,0 +1,1 @@
+SyntaxError: a range has both ends here, as in `0..n`: the open forms `a..`, `..b` and `..` exist only inside `[]`, as in `xs[a..]`
