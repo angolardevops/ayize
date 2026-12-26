@@ -218,12 +218,9 @@ fn bench(path: &str, o: &Opts) -> Result<bool, String> {
     let base = o.baseline.as_deref().map(load_baseline).transpose()?;
     let save = o.save_baseline.as_deref().map(baseline_path).transpose()?;
 
-    let load = load_average();
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let load = warn_if_busy();
+    let cores = cores();
     let busy = load.is_some_and(|l| is_busy(l, cores as f64));
-    if let (true, Some(l)) = (busy, load) {
-        eprintln!("warning: the machine is busy (load {l:.1} on {cores} cores); expect wide intervals");
-    }
 
     let tmp = std::env::temp_dir().join(format!("ayize-bench-{}.json", std::process::id()));
     let mut all: Vec<Bench> = Vec::new();
@@ -449,6 +446,19 @@ fn report_json(path: &str, o: &Opts, all: &[Bench], call_ns: f64, load: Option<f
 /// Metade dos núcleos ocupados já chega para a velocidade da máquina mudar entre duas corridas.
 fn is_busy(load: f64, cores: f64) -> bool {
     load > cores / 2.0
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+}
+
+/// Avisa se a máquina estiver ocupada, e devolve a carga.
+pub(crate) fn warn_if_busy() -> Option<f64> {
+    let (load, cores) = (load_average(), cores());
+    if let Some(l) = load.filter(|l| is_busy(*l, cores as f64)) {
+        eprintln!("warning: the machine is busy (load {l:.1} on {cores} cores); expect wide intervals");
+    }
+    load
 }
 
 /// A carga da máquina no último minuto; `None` onde o sistema não a dá.

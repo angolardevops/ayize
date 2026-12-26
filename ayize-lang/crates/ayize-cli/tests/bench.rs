@@ -202,13 +202,114 @@ fn pedidos_impossiveis_sao_erros() {
     assert!(!o.status.success() && stderr(&o).contains("--filter does not apply here"), "{}", stderr(&o));
 }
 
-/// `--against python` era ignorado: corria só a Ayize e saía com 0.
+/// Uma suite só com Ayize e Python, que não precisa de compilar nada.
+const PY_SUITE: &str = "[startup]\ninterp = \"empty.az\"\npython = \"empty.py\"\n\n\
+    [[workload]]\nname = \"w\"\ninterp = \"b.az\"\npython = \"b.py\"\n";
+
+fn py_suite(name: &str, suite: &str) -> Dir {
+    let d = Dir::new(name);
+    for (f, text) in [
+        ("suite.toml", suite),
+        ("empty.az", "print(1)"),
+        ("empty.py", "print(1)"),
+        ("b.az", "let mut s = 0\nfor i in 0..200000 { s += i }\nprint(s)"),
+        ("b.py", "print(sum(range(200000)))"),
+    ] {
+        std::fs::write(d.0.join(f), text).unwrap();
+    }
+    d
+}
+
+fn text(j: &Json, k: &str) -> String {
+    match j.get(k) {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("`{k}` is not a string: {other:?}"),
+    }
+}
+
+fn compare(d: &Dir, args: &[&str]) -> Output {
+    d.run(&[&["compare", "--dir", ".", "--rounds", "3"], args].concat())
+}
+
+/// Uma referência ignorada em silêncio dava um relatório sem ela e exit 0.
 #[test]
-fn referencia_desconhecida_no_compare_e_erro() {
-    let d = Dir::new("against");
-    std::fs::write(d.0.join("suite.toml"), "[[workload]]\nname = \"w\"\ninterp = \"b.az\"\n").unwrap();
-    d.write("print(1)");
-    let o = d.run(&["compare", "--dir", ".", "--against", "python", "--rounds", "3"]);
-    assert!(!o.status.success(), "{}", stdout(&o));
-    assert!(stderr(&o).contains("unknown reference `python`") && stderr(&o).contains("rust, go"), "{}", stderr(&o));
+fn referencia_que_nao_existe_ou_sem_programa_e_erro() {
+    let d = py_suite("against", PY_SUITE);
+    for (against, want) in [("ruby", "unknown reference `ruby`"), ("python,go", "no selected workload has a `go` program")] {
+        let o = compare(&d, &["--against", against]);
+        assert!(!o.status.success() && stderr(&o).contains(want), "{against}: {}", stderr(&o));
+    }
+    let o = compare(&d, &["--against", "python", "--python", "nao-existe-este-python"]);
+    assert!(!o.status.success() && stderr(&o).contains("does not run") && stderr(&o).contains("--python"), "{}", stderr(&o));
+}
+
+#[test]
+fn compara_com_python_e_separa_o_arranque() {
+    let d = py_suite("python", PY_SUITE);
+    let o = compare(&d, &["--against", "python", "--out", "r.json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("interpreter vs interpreter") && stderr(&o).contains("= startup"), "{}", stderr(&o));
+    let j = d.json("r.json");
+    assert!(text(j.get("meta").unwrap(), "python").contains("Python 3."), "a versão fica registada");
+    let r = &list(j.get("results"))[0];
+    let (total, start) = (list(r.get("samples_ms")), list(r.get("samples_startup_ms")));
+    assert_eq!((total.len(), start.len()), (3, 3), "um arranque por ronda");
+    let c = &list(j.get("comparisons"))[0];
+    assert_eq!((text(c, "category").as_str(), text(c, "impl").as_str(), text(c, "against").as_str()), ("interpreter", "ayize-interp", "python"));
+}
+
+/// A nota de um workload assimétrico só aparecia numa parte do JSON, longe do veredicto.
+#[test]
+fn a_nota_acompanha_o_veredicto_assimetrico() {
+    let d = py_suite("asym", &format!("{PY_SUITE}category = \"library\"\nasymmetric = [\"python\"]\nnote = \"porque sim\"\n"));
+    let o = compare(&d, &["--against", "python", "--out", "r.json"]);
+    let err = stderr(&o);
+    assert!(o.status.success() && err.contains("library vs library") && err.contains("ASYMMETRIC") && err.contains("note: porque sim"), "{err}");
+    let j = d.json("r.json");
+    let c = &list(j.get("comparisons"))[0];
+    assert_eq!((c.get("asymmetric"), text(c, "note").as_str()), (Some(&Json::Bool(true)), "porque sim"));
+}
+
+#[test]
+fn suite_com_erros_e_recusada_antes_de_medir() {
+    for (extra, want) in [
+        ("pyton = \"b.py\"\n", "unknown key `pyton`"),
+        ("asymmetric = [\"python\"]\n", "needs a `note`"),
+        ("category = \"outra\"\n", "must be `language` or `library`"),
+    ] {
+        let d = py_suite("invalid", &format!("{PY_SUITE}{extra}"));
+        let o = compare(&d, &["--against", "python"]);
+        assert!(!o.status.success() && stderr(&o).contains(want), "{extra}: {}", stderr(&o));
+    }
+}
+
+#[test]
+fn saidas_diferentes_ou_um_programa_avariado_nao_dao_veredicto() {
+    let d = py_suite("differ", PY_SUITE);
+    std::fs::write(d.0.join("b.py"), "print(0)").unwrap();
+    let o = compare(&d, &["--against", "python"]);
+    let err = stderr(&o);
+    assert!(!o.status.success() && err.contains("INVALID, no verdict") && err.contains("printed \"0\""), "{err}");
+    std::fs::write(d.0.join("b.py"), "raise ValueError('avaria')").unwrap();
+    let o = compare(&d, &["--against", "python"]);
+    assert!(!o.status.success() && stderr(&o).contains("b.py (python) failed: ValueError: avaria"), "{}", stderr(&o));
+}
+
+/// O que o `init` cria corre logo, sem `--dir`; uma segunda vez não toca em nada.
+#[test]
+fn init_cria_uma_suite_que_corre() {
+    let d = Dir::new("init");
+    let o = d.run(&["init"]);
+    assert!(o.status.success() && stdout(&o).contains("created bench/suite.toml"), "{}{}", stdout(&o), stderr(&o));
+    for f in ["bench/hello.az", "bench/primes.az"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_ayize")).args(["fmt", "--check", f]).current_dir(&d.0).output().unwrap();
+        assert!(o.status.success(), "{f}: {}", stderr(&o));
+    }
+    let o = d.run(&["compare", "--against", "python", "--rounds", "3", "--out", "r.json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(text(&list(d.json("r.json").get("results"))[0], "stdout"), "9592");
+    std::fs::write(d.0.join("bench/suite.toml"), "meu").unwrap();
+    let o = d.run(&["init"]);
+    assert!(!o.status.success() && stderr(&o).contains("already exists; nothing was changed"), "{}", stderr(&o));
+    assert_eq!(std::fs::read_to_string(d.0.join("bench/suite.toml")).unwrap(), "meu");
 }

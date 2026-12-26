@@ -2,8 +2,8 @@
 //!
 //! PORQUÊ existe: uma afirmação como "a Ayize gasta menos memória do que o Go" só vale se
 //! qualquer pessoa a puder reproduzir com um comando, e se deixar de ser publicada no dia em que
-//! deixar de ser verdade. `compare` compila as referências Rust e Go a partir das fontes do
-//! repositório, corre-as ao lado da Ayize com regras estatísticas fixas e escreve um JSON com as
+//! deixar de ser verdade. `compare` prepara as referências (Rust, Go, Python e numpy) a partir das
+//! fontes da suite, corre-as ao lado da Ayize com regras estatísticas fixas e escreve um JSON com as
 //! amostras brutas. `claims` lê o `docs/claims.toml` e verifica cada afirmação contra esses JSON;
 //! é o que a CI corre (a CI não mede: ver o ajuste aceite do LE-020).
 //!
@@ -14,8 +14,13 @@
 //! - mediana com intervalo de confiança de 95 % por bootstrap, com seed fixa (determinista);
 //! - "melhor" só quando os intervalos não se sobrepõem; o resto é "empate".
 //!
-//! O tempo é o do processo inteiro (inclui o arranque); o RSS é o pico do processo filho
+//! O tempo total é o do processo inteiro. Em cada ronda mede-se também o programa vazio de cada
+//! implementação (`[startup]`), e a execução é a diferença. O RSS é o pico do processo filho
 //! (`wait4`). As saídas têm de ser iguais entre implementações, senão a medição é inválida.
+//!
+//! Só há veredicto entre pares da mesma categoria ([`category`]): um interpretador perde sempre contra
+//! código nativo, e uma biblioteca ganha sempre a laços escritos à mão. Misturá-los não diz nada sobre
+//! a linguagem.
 
 use ayize_stdlib::json::{self, Json};
 use std::path::{Path, PathBuf};
@@ -26,27 +31,53 @@ use std::time::Instant;
 pub struct CompareOpts {
     pub dir: Option<String>,
     pub suites: Vec<String>,
+    /// Vazio: as [`DEFAULT_REFERENCES`].
     pub against: Vec<String>,
+    /// O interpretador das referências `python` e `numpy`.
+    pub python: String,
     pub workloads: Vec<String>,
     pub rounds: usize,
     pub out: Option<String>,
+}
+
+/// A fonte de cada implementação de um programa, relativa ao directório da suite.
+#[derive(Default)]
+struct Sources(Vec<(&'static str, String)>);
+
+impl Sources {
+    fn read(j: &Json) -> Sources {
+        Sources(IMPLS.iter().filter_map(|k| Some((*k, str_of(j, k)?))).collect())
+    }
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.iter().find(|(k, _)| *k == key).map(|(_, s)| s.as_str())
+    }
 }
 
 /// Um workload da `suite.toml`.
 struct Workload {
     name: String,
     suite: String,
-    rust: Option<String>,
-    go: Option<String>,
-    interp: Option<String>,
-    aot: Option<String>,
+    sources: Sources,
+    /// O que se mede é a biblioteca, e não a linguagem.
+    library: bool,
+    /// Referências que não fazem o mesmo tipo de trabalho.
+    asymmetric: Vec<String>,
     note: Option<String>,
+}
+
+/// A `suite.toml`, menos a parte de rede.
+struct Suite {
+    workloads: Vec<Workload>,
+    /// O programa vazio de cada implementação.
+    startup: Sources,
 }
 
 /// Uma implementação pronta a correr.
 struct Variant {
     imp: String,
     argv: Vec<String>,
+    /// A fonte, para reconhecer o próprio programa vazio.
+    src: String,
 }
 
 /// Uma amostra: tempo de parede, pico de RSS, código de saída e stdout.
@@ -66,8 +97,13 @@ pub struct Stat {
 }
 
 const DEFAULT_SUBDIR: &str = "docs/language-engineering/benchmarks";
-/// As linguagens de `--against`, e as que se usam quando não se diz nenhuma.
-pub const REFERENCES: [&str; 2] = ["rust", "go"];
+/// A suite de um projecto, a que o `ayize bench init` cria.
+pub const PROJECT_SUBDIR: &str = "bench";
+/// O que `--against` aceita. O numpy é uma biblioteca, por isso só entra a pedido.
+pub const REFERENCES: [&str; 4] = ["rust", "go", "python", "numpy"];
+pub const DEFAULT_REFERENCES: [&str; 3] = ["rust", "go", "python"];
+/// As chaves da `suite.toml` que dizem a fonte de uma implementação.
+const IMPLS: [&str; 6] = ["rust", "go", "python", "numpy", "interp", "aot"];
 const BOOTSTRAP_RESAMPLES: usize = 2000;
 
 // ───────────────────────────── estatística ─────────────────────────────
@@ -144,7 +180,33 @@ pub(crate) fn cv_pct(xs: &[f64]) -> f64 {
     }
 }
 
+/// A categoria em que se podem comparar uma variante da Ayize e uma referência, ou `None` se o par
+/// misturar categorias.
+fn category(library: bool, ayize: &str, reference: &str) -> Option<&'static str> {
+    match (ayize, reference) {
+        _ if library => Some("library"),
+        ("ayize-interp", "python") => Some("interpreter"),
+        ("ayize-aot", "rust" | "go") => Some("native"),
+        _ => None,
+    }
+}
+
 // ───────────────────────────── medição ─────────────────────────────
+
+/// A corrida de aquecimento (page cache, dyld), que se descarta. Se o programa falhar, diz porquê: as
+/// corridas medidas não guardam o stderr.
+fn warm_up(v: &Variant) -> Result<(), String> {
+    let out = Command::new(&v.argv[0])
+        .args(&v.argv[1..])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", v.argv[0]))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(format!("{} ({}) failed: {}", v.src, v.imp, err.trim().lines().last().unwrap_or("no error message")))
+}
 
 /// Corre `argv` uma vez e mede o tempo de parede e o pico de RSS do filho.
 fn run_once(argv: &[String]) -> Result<Sample, String> {
@@ -207,13 +269,16 @@ fn find_dir(opt: &Option<String>) -> Result<PathBuf, String> {
     }
     let mut cur = std::env::current_dir().map_err(|e| e.to_string())?;
     loop {
-        let cand = cur.join(DEFAULT_SUBDIR);
-        if cand.join("suite.toml").exists() {
-            return Ok(cand);
+        for sub in [PROJECT_SUBDIR, DEFAULT_SUBDIR] {
+            let cand = cur.join(sub);
+            if cand.join("suite.toml").exists() {
+                return Ok(cand);
+            }
         }
         if !cur.pop() {
             return Err(format!(
-                "could not find {DEFAULT_SUBDIR}/suite.toml above the current directory; pass --dir"
+                "no {PROJECT_SUBDIR}/suite.toml or {DEFAULT_SUBDIR}/suite.toml here or above; create one with \
+                 `ayize bench init`, or pass --dir"
             ));
         }
     }
@@ -226,27 +291,58 @@ pub(crate) fn str_of(j: &Json, k: &str) -> Option<String> {
     }
 }
 
-fn load_suite(dir: &Path) -> Result<Vec<Workload>, String> {
+/// Recusa chaves que o `compare` não conhece: um `pyton = …` desaparecia em silêncio.
+fn known_keys(j: &Json, what: &str, extra: &[&str]) -> Result<(), String> {
+    let Json::Object(kv) = j else { return Err(format!("{what} must be a table")) };
+    match kv.iter().find(|(k, _)| !IMPLS.contains(&k.as_str()) && !extra.contains(&k.as_str())) {
+        None => Ok(()),
+        Some((k, _)) => Err(format!("{what}: unknown key `{k}` (available: {}, {})", IMPLS.join(", "), extra.join(", "))),
+    }
+}
+
+fn read_workload(w: &Json) -> Result<Workload, String> {
+    let name = str_of(w, "name").ok_or("[[workload]] without `name`")?;
+    known_keys(w, &name, &["name", "suite", "category", "asymmetric", "note"])?;
+    let library = match str_of(w, "category").as_deref() {
+        None | Some("language") => false,
+        Some("library") => true,
+        Some(c) => return Err(format!("{name}: `category` is `{c}`, and must be `language` or `library`")),
+    };
+    let asymmetric = match w.get("asymmetric") {
+        None => Vec::new(),
+        Some(Json::Array(xs)) => xs
+            .iter()
+            .map(|x| match x {
+                Json::Str(s) if REFERENCES.contains(&s.as_str()) => Ok(s.clone()),
+                _ => Err(format!("{name}: `asymmetric` lists references ({})", REFERENCES.join(", "))),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(format!("{name}: `asymmetric` must be a list of references")),
+    };
+    let note = str_of(w, "note");
+    if !asymmetric.is_empty() && note.is_none() {
+        return Err(format!("{name}: an asymmetric workload needs a `note` that says why"));
+    }
+    let suite = str_of(w, "suite").unwrap_or_else(|| "cpu".into());
+    Ok(Workload { name, suite, sources: Sources::read(w), library, asymmetric, note })
+}
+
+fn load_suite(dir: &Path) -> Result<Suite, String> {
     let p = dir.join("suite.toml");
     let src = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let root = ayize_stdlib::toml::parse(&src).map_err(|e| format!("{}: {e}", p.display()))?;
+    let at = |e: String| format!("{}: {e}", p.display());
+    let root = ayize_stdlib::toml::parse(&src).map_err(|e| at(e.to_string()))?;
     let Some(Json::Array(items)) = root.get("workload") else {
-        return Err(format!("{}: no [[workload]] entries", p.display()));
+        return Err(at("no [[workload]] entries".into()));
     };
-    items
-        .iter()
-        .map(|w| {
-            Ok(Workload {
-                name: str_of(w, "name").ok_or("workload without `name`")?,
-                suite: str_of(w, "suite").unwrap_or_else(|| "cpu".into()),
-                rust: str_of(w, "rust"),
-                go: str_of(w, "go"),
-                interp: str_of(w, "interp"),
-                aot: str_of(w, "aot"),
-                note: str_of(w, "note"),
-            })
-        })
-        .collect()
+    let startup = match root.get("startup") {
+        None => Sources::default(),
+        Some(s) => {
+            known_keys(s, "[startup]", &[]).map_err(at)?;
+            Sources::read(s)
+        }
+    };
+    Ok(Suite { workloads: items.iter().map(read_workload).collect::<Result<_, _>>().map_err(at)?, startup })
 }
 
 /// Corre um comando de build; erro legível com o stderr se falhar.
@@ -290,62 +386,111 @@ fn build_go(dir: &Path, src: &str, out: &Path) -> Result<String, String> {
     Ok(out.to_string_lossy().into())
 }
 
-/// Compila as referências e devolve as implementações de cada workload. As que não se
-/// conseguem preparar ficam de fora, com o motivo em `skipped`.
-fn prepare(
-    dir: &Path,
-    bin: &Path,
-    ws: &[&Workload],
-    against: &[String],
-    skipped: &mut Vec<(String, String)>,
-) -> Result<Vec<Vec<Variant>>, String> {
-    let ayize = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().to_string();
-    let want = |x: &str| against.iter().any(|a| a == x);
-    // Uma referência ignorada em silêncio dava um relatório sem ela e exit 0.
-    if let Some(a) = against.iter().find(|a| !REFERENCES.contains(&a.as_str())) {
-        return Err(format!("unknown reference `{a}` in --against (available: {})", REFERENCES.join(", ")));
+/// O que é preciso para preparar as implementações de um programa.
+struct Builder<'a> {
+    dir: &'a Path,
+    bin: &'a Path,
+    ayize: String,
+    python: &'a str,
+    against: &'a [String],
+}
+
+impl Builder<'_> {
+    /// Falta alguma ferramenta para as referências pedidas que têm fonte em `sources`?
+    fn check_tools(&self, sources: &[&Sources]) -> Result<(), String> {
+        let needs = |x: &str| self.against.iter().any(|a| a == x) && sources.iter().any(|s| s.get(x).is_some());
+        if needs("rust") && tool_version("rustc", &["--version"]).is_none() {
+            return Err("`rustc` not found: install Rust (https://rustup.rs) or drop `rust` from --against".into());
+        }
+        if needs("go") && tool_version("go", &["version"]).is_none() {
+            return Err("`go` not found: install Go (https://go.dev/dl) or drop `go` from --against".into());
+        }
+        if (needs("python") || needs("numpy")) && python_version(self.python).is_none() {
+            return Err(format!(
+                "`{}` does not run: install Python 3 (https://python.org), pass --python, or drop `python` from --against",
+                self.python
+            ));
+        }
+        if needs("numpy") && numpy_version(self.python).is_none() {
+            return Err(format!(
+                "`{} -I` cannot import numpy: pass --python with an interpreter that has it (such as `venv/bin/python`), \
+                 or drop `numpy` from --against",
+                self.python
+            ));
+        }
+        Ok(())
     }
-    if want("rust") && tool_version("rustc", &["--version"]).is_none() {
-        return Err("`rustc` not found: install Rust (https://rustup.rs) or drop `rust` from --against".into());
+
+    /// Prepara uma implementação e devolve o comando que a corre.
+    fn prepare(&self, key: &str, name: &str, src: &str) -> Result<Vec<String>, String> {
+        let path = self.dir.join(src);
+        if !path.exists() {
+            return Err(format!("{}: no such file", path.display()));
+        }
+        let file = path.to_string_lossy().to_string();
+        let out = self.bin.join(format!("{key}_{name}"));
+        Ok(match key {
+            "rust" => vec![build_rust(self.dir, src, &out)?],
+            "go" => vec![build_go(self.dir, src, &out)?],
+            // `-I`: nem variáveis de ambiente, nem pacotes do utilizador, nem o directório actual.
+            "python" | "numpy" => vec![self.python.into(), "-I".into(), file],
+            "interp" => vec![self.ayize.clone(), "run".into(), file],
+            _ => {
+                build_step(
+                    &format!("ayize build --native {src}"),
+                    Command::new(&self.ayize).args(["build", "--native"]).arg(&path).arg("-o").arg(&out),
+                )?;
+                vec![out.to_string_lossy().into()]
+            }
+        })
     }
-    if want("go") && tool_version("go", &["version"]).is_none() {
-        return Err("`go` not found: install Go (https://go.dev/dl) or drop `go` from --against".into());
-    }
-    std::fs::create_dir_all(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let mut all = Vec::new();
-    for w in ws {
+
+    /// As implementações de um programa. As que faltam ou não se conseguem preparar ficam de fora, com
+    /// o motivo em `skipped`.
+    fn variants(&self, name: &str, sources: &Sources, skipped: &mut Vec<(String, String)>) -> Vec<Variant> {
         let mut vs = Vec::new();
-        if let (true, Some(src)) = (want("rust"), &w.rust) {
-            match build_rust(dir, src, &bin.join(format!("rs_{}", w.name))) {
-                Ok(exe) => vs.push(Variant { imp: "rust".into(), argv: vec![exe] }),
-                Err(e) => skipped.push((format!("{}/rust", w.name), e)),
+        for key in IMPLS {
+            let (imp, wanted) = match key {
+                "interp" => ("ayize-interp", true),
+                "aot" => ("ayize-aot", true),
+                _ => (key, self.against.iter().any(|a| a == key)),
+            };
+            if !wanted {
+                continue;
+            }
+            let Some(src) = sources.get(key) else {
+                // O numpy só faz sentido onde se mede uma biblioteca: a falta dele não é notícia.
+                if key != "numpy" {
+                    skipped.push((format!("{name}/{imp}"), format!("suite.toml has no `{key}` program")));
+                }
+                continue;
+            };
+            match self.prepare(key, name, src) {
+                Ok(argv) => vs.push(Variant { imp: imp.into(), argv, src: src.into() }),
+                Err(e) => skipped.push((format!("{name}/{imp}"), e)),
             }
         }
-        if let (true, Some(src)) = (want("go"), &w.go) {
-            match build_go(dir, src, &bin.join(format!("go_{}", w.name))) {
-                Ok(exe) => vs.push(Variant { imp: "go".into(), argv: vec![exe] }),
-                Err(e) => skipped.push((format!("{}/go", w.name), e)),
-            }
-        }
-        if let Some(src) = &w.interp {
-            vs.push(Variant {
-                imp: "ayize-interp".into(),
-                argv: vec![ayize.clone(), "run".into(), dir.join(src).to_string_lossy().into()],
-            });
-        }
-        if let Some(src) = &w.aot {
-            let out = bin.join(format!("aot_{}", w.name));
-            match build_step(
-                &format!("ayize build --native {src}"),
-                Command::new(&ayize).args(["build", "--native"]).arg(dir.join(src)).arg("-o").arg(&out),
-            ) {
-                Ok(()) => vs.push(Variant { imp: "ayize-aot".into(), argv: vec![out.to_string_lossy().into()] }),
-                Err(e) => skipped.push((format!("{}/ayize-aot", w.name), e)),
-            }
-        }
-        all.push(vs);
+        vs
     }
-    Ok(all)
+}
+
+/// A versão do Python e se o JIT está ligado, que muda o que se compara.
+fn python_version(python: &str) -> Option<String> {
+    let code = "import sys, platform\n\
+                jit = getattr(sys, '_jit', None)\n\
+                on = jit is not None and jit.is_enabled()\n\
+                print(platform.python_implementation(), platform.python_version(), 'with JIT' if on else 'without JIT')";
+    python_line(python, code)
+}
+
+fn numpy_version(python: &str) -> Option<String> {
+    python_line(python, "import numpy; print(numpy.__version__)")
+}
+
+/// O que `python -I -c code` escreve, ou `None` se falhar.
+fn python_line(python: &str, code: &str) -> Option<String> {
+    let out = Command::new(python).args(["-I", "-c", code]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 // ───────────────────────────── host ─────────────────────────────
@@ -403,9 +548,7 @@ pub(crate) fn jstat(s: Stat) -> Json {
 /// Um workload de rede da `suite.toml` (`[[net]]`).
 struct NetWorkload {
     name: String,
-    rust: Option<String>,
-    go: Option<String>,
-    interp: Option<String>,
+    sources: Sources,
     loadgen: String,
     /// `keepalive:<ligações>` ou `close:<ligações>`.
     modes: Vec<(String, usize)>,
@@ -439,6 +582,7 @@ fn load_net(dir: &Path) -> Result<Vec<NetWorkload>, String> {
         .iter()
         .map(|w| {
             let name = str_of(w, "name").ok_or("[[net]] without `name`")?;
+            known_keys(w, &name, &["name", "loadgen", "modes", "seconds", "note"])?;
             let modes = match w.get("modes") {
                 Some(Json::Array(ms)) => ms
                     .iter()
@@ -465,9 +609,7 @@ fn load_net(dir: &Path) -> Result<Vec<NetWorkload>, String> {
             };
             Ok(NetWorkload {
                 loadgen: str_of(w, "loadgen").ok_or(format!("{name}: [[net]] without `loadgen`"))?,
-                rust: str_of(w, "rust"),
-                go: str_of(w, "go"),
-                interp: str_of(w, "interp"),
+                sources: Sources::read(w),
                 note: str_of(w, "note"),
                 modes,
                 seconds,
@@ -584,46 +726,24 @@ fn net_round(v: &Variant, loadgen: &str, mode: &str, conc: usize, secs: u64, log
 /// rotativa. Uma medição é inválida se houver erros (ligação, timeout ou estado ≠ 200).
 /// Devolve o número de medições inválidas.
 fn run_net(
-    dir: &Path,
-    bin: &Path,
+    b: &Builder,
     nets: &[NetWorkload],
-    o: &CompareOpts,
+    rounds: usize,
     skipped: &mut Vec<(String, String)>,
     results: &mut Vec<Json>,
     comparisons: &mut Vec<Json>,
 ) -> Result<usize, String> {
-    let ayize = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().to_string();
-    let want = |x: &str| o.against.iter().any(|a| a == x);
-    std::fs::create_dir_all(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let log = bin.join("server-stderr.log");
+    let log = b.bin.join("server-stderr.log");
     let mut invalid = 0;
     for w in nets {
-        let loadgen = build_go(dir, &w.loadgen, &bin.join(format!("loadgen_{}", w.name)))
+        let loadgen = build_go(b.dir, &w.loadgen, &b.bin.join(format!("loadgen_{}", w.name)))
             .map_err(|e| format!("{}: the load generator does not build: {e}", w.name))?;
-        let mut vs = Vec::new();
-        if let (true, Some(src)) = (want("rust"), &w.rust) {
-            match build_rust(dir, src, &bin.join(format!("rs_{}", w.name))) {
-                Ok(exe) => vs.push(Variant { imp: "rust".into(), argv: vec![exe] }),
-                Err(e) => skipped.push((format!("{}/rust", w.name), e)),
-            }
-        }
-        if let (true, Some(src)) = (want("go"), &w.go) {
-            match build_go(dir, src, &bin.join(format!("go_{}", w.name))) {
-                Ok(exe) => vs.push(Variant { imp: "go".into(), argv: vec![exe] }),
-                Err(e) => skipped.push((format!("{}/go", w.name), e)),
-            }
-        }
-        if let Some(src) = &w.interp {
-            vs.push(Variant {
-                imp: "ayize-interp".into(),
-                argv: vec![ayize.clone(), "run".into(), dir.join(src).to_string_lossy().into()],
-            });
-        }
+        let vs = b.variants(&w.name, &w.sources, skipped);
         for (mode, conc) in &w.modes {
             let id = format!("{}@{mode}:{conc}", w.name);
-            eprintln!("{id} ({} rounds × {} servers × {} s) …", o.rounds, vs.len(), w.seconds);
+            eprintln!("{id} ({} rounds × {} servers × {} s) …", rounds, vs.len(), w.seconds);
             let mut samples: Vec<Vec<NetSample>> = vs.iter().map(|_| Vec::new()).collect();
-            for r in 0..o.rounds {
+            for r in 0..rounds {
                 for k in 0..vs.len() {
                     let i = (k + r) % vs.len();
                     samples[i].push(net_round(&vs[i], &loadgen, mode, *conc, w.seconds, &log)?);
@@ -684,8 +804,10 @@ fn run_net(
                     };
                     comparisons.push(Json::Object(vec![
                         ("workload".into(), jstr(&id)),
+                        ("category".into(), jstr("library")), // `http.serve` contra `net/http` e a std do Rust
                         ("impl".into(), jstr(a)),
                         ("against".into(), jstr(b)),
+                        ("note".into(), jopt(w.note.clone())),
                         ("valid".into(), Json::Bool(*oka && *okb)),
                         ("rps".into(), jstr(verdict(*rb, *ra))), // mais é melhor
                         ("rps_ratio".into(), jnum(ra.median / rb.median)),
@@ -712,10 +834,18 @@ pub fn cmd_compare(o: CompareOpts) -> ExitCode {
     }
 }
 
-fn compare(o: CompareOpts) -> Result<(), String> {
+fn compare(mut o: CompareOpts) -> Result<(), String> {
+    // Uma referência ignorada em silêncio dava um relatório sem ela e exit 0.
+    if let Some(a) = o.against.iter().find(|a| !REFERENCES.contains(&a.as_str())) {
+        return Err(format!("unknown reference `{a}` in --against (available: {})", REFERENCES.join(", ")));
+    }
+    if o.rounds < 3 {
+        return Err("--rounds must be at least 3 (LE-020 asks for 10)".into());
+    }
     let dir = find_dir(&o.dir)?;
     let suite = load_suite(&dir)?;
     let ws: Vec<&Workload> = suite
+        .workloads
         .iter()
         .filter(|w| o.suites.is_empty() || o.suites.iter().any(|s| s == &w.suite || s == "all"))
         .filter(|w| o.workloads.is_empty() || o.workloads.contains(&w.name))
@@ -732,99 +862,26 @@ fn compare(o: CompareOpts) -> Result<(), String> {
     if ws.is_empty() && nets.is_empty() {
         return Err("no workload matches --suite/--workloads".into());
     }
-    if o.rounds < 3 {
-        return Err("--rounds must be at least 3 (LE-020 asks for 10)".into());
+    let sources: Vec<&Sources> = ws.iter().map(|w| &w.sources).chain(nets.iter().map(|w| &w.sources)).collect();
+    if let Some(a) = o.against.iter().find(|a| sources.iter().all(|s| s.get(a).is_none())) {
+        return Err(format!("no selected workload has a `{a}` program in {}", dir.join("suite.toml").display()));
+    }
+    if o.against.is_empty() {
+        o.against = DEFAULT_REFERENCES.map(String::from).to_vec();
     }
     let bin = std::env::temp_dir().join(format!("ayize-bench-compare-{}", std::process::id()));
-    let mut skipped = Vec::new();
-    eprintln!("building references in {} …", bin.display());
-    let variants = prepare(&dir, &bin, &ws, &o.against, &mut skipped)?;
-    for (what, why) in &skipped {
-        eprintln!("skipped {what}: {why}");
-    }
-
-    let mut results = Vec::new();
-    let mut comparisons = Vec::new();
-    let mut invalid = 0usize;
-    for (w, vs) in ws.iter().zip(&variants) {
-        if vs.is_empty() {
-            continue;
-        }
-        eprintln!("{} ({} rounds × {} implementations) …", w.name, o.rounds, vs.len());
-        let mut samples: Vec<Vec<Sample>> = vs.iter().map(|_| Vec::new()).collect();
-        for v in vs {
-            run_once(&v.argv)?; // aquecimento: page cache, dyld; descartado
-        }
-        for r in 0..o.rounds {
-            for k in 0..vs.len() {
-                let i = (k + r) % vs.len(); // ordem rotativa
-                samples[i].push(run_once(&vs[i].argv)?);
-            }
-        }
-        let outputs: Vec<&str> = samples.iter().map(|s| s[0].stdout.as_str()).collect();
-        let stdout_match = outputs.windows(2).all(|p| p[0] == p[1]);
-        let mut stats = Vec::new();
-        for (v, ss) in vs.iter().zip(&samples) {
-            let ms: Vec<f64> = ss.iter().map(|s| s.ms).collect();
-            let rss: Vec<f64> = ss.iter().filter_map(|s| s.rss_kib.map(|k| k as f64)).collect();
-            let ok = ss.iter().all(|s| s.code == Some(0)) && stdout_match;
-            if !ok {
-                invalid += 1;
-            }
-            let t = stat(&ms);
-            let m = if rss.is_empty() { None } else { Some(stat(&rss)) };
-            eprintln!(
-                "  {:13} {:>10.1} ms [{:.1}–{:.1}]  cv {:4.1}%  rss {}{}",
-                v.imp,
-                t.median,
-                t.lo,
-                t.hi,
-                cv_pct(&ms),
-                m.map(|m| format!("{:.1} MiB", m.median / 1024.0)).unwrap_or_else(|| "n/a".into()),
-                if ok { "" } else { "  INVALID (exit≠0 or different stdout)" }
-            );
-            results.push(Json::Object(vec![
-                ("workload".into(), jstr(&w.name)),
-                ("suite".into(), jstr(&w.suite)),
-                ("impl".into(), jstr(&v.imp)),
-                ("ok".into(), Json::Bool(ok)),
-                ("stdout".into(), jstr(ss[0].stdout.chars().take(80).collect::<String>())),
-                ("time_ms".into(), jstat(t)),
-                ("cv_pct".into(), jnum(cv_pct(&ms))),
-                ("rss_kib".into(), m.map(jstat).unwrap_or(Json::Null)),
-                ("samples_ms".into(), Json::Array(ms.iter().map(|x| jnum(*x)).collect())),
-                ("samples_rss_kib".into(), Json::Array(rss.iter().map(|x| Json::Int(*x as i64)).collect())),
-                ("note".into(), jopt(w.note.clone())),
-            ]));
-            stats.push((v.imp.clone(), t, m, ok));
-        }
-        for (a, ta, ma, oka) in stats.iter().filter(|s| s.0.starts_with("ayize")) {
-            for (b, tb, mb, okb) in stats.iter().filter(|s| !s.0.starts_with("ayize")) {
-                let rss = match (ma, mb) {
-                    (Some(x), Some(y)) => jstr(verdict(*x, *y)),
-                    _ => Json::Null,
-                };
-                comparisons.push(Json::Object(vec![
-                    ("workload".into(), jstr(&w.name)),
-                    ("impl".into(), jstr(a)),
-                    ("against".into(), jstr(b)),
-                    ("valid".into(), Json::Bool(*oka && *okb)),
-                    ("time".into(), jstr(verdict(*ta, *tb))),
-                    ("time_ratio".into(), jnum(ta.median / tb.median)),
-                    ("rss".into(), rss),
-                ]));
-            }
-        }
-    }
-    if !nets.is_empty() {
-        invalid += run_net(&dir, &bin, &nets, &o, &mut skipped, &mut results, &mut comparisons)?;
-    }
+    let ayize = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    let b = Builder { dir: &dir, bin: &bin, ayize, python: &o.python, against: &o.against };
+    b.check_tools(&sources)?;
+    std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let done = measure(&b, &suite, &ws, &nets, o.rounds);
     let _ = std::fs::remove_dir_all(&bin);
+    let Measured { results, comparisons, skipped, invalid, load } = done?;
 
     let (commit, dirty) = git_commit(&dir);
     let meta = Json::Object(vec![
         ("tool".into(), jstr("ayize bench compare")),
-        ("schema".into(), Json::Int(1)),
+        ("schema".into(), Json::Int(2)),
         ("ayize_version".into(), jstr(env!("CARGO_PKG_VERSION"))),
         ("commit".into(), jopt(commit)),
         ("dirty".into(), Json::Bool(dirty)),
@@ -839,13 +896,16 @@ fn compare(o: CompareOpts) -> Result<(), String> {
         ),
         ("platform".into(), jstr(platform())),
         ("cpu".into(), jopt(cpu_model())),
+        ("load_before".into(), load.map(jnum).unwrap_or(Json::Null)),
         ("rustc".into(), jopt(tool_version("rustc", &["--version"]))),
         ("go".into(), jopt(tool_version("go", &["version"]))),
+        ("python".into(), jopt(python_version(&o.python))),
+        ("numpy".into(), jopt(numpy_version(&o.python))),
         ("rounds".into(), Json::Int(o.rounds as i64)),
         ("bootstrap_resamples".into(), Json::Int(BOOTSTRAP_RESAMPLES as i64)),
         (
             "rules".into(),
-            jstr("warm-up 1 run per impl (net: 1 s of load on each fresh server); rotating order per round; median + 95% bootstrap CI; better/worse only without CI overlap"),
+            jstr("warm-up 1 run per impl (net: 1 s of load on each fresh server); rotating order per round; median + 95% bootstrap CI; better/worse only without CI overlap; run = total - empty program, paired per round; verdicts only within a category (interpreter: ayize-interp vs python; native: ayize-aot vs rust, go; library)"),
         ),
         (
             "skipped".into(),
@@ -854,41 +914,12 @@ fn compare(o: CompareOpts) -> Result<(), String> {
     ]);
     let doc = Json::Object(vec![
         ("meta".into(), meta),
-        ("results".into(), Json::Array(results)),
+        ("results".into(), Json::Array(results.clone())),
         ("comparisons".into(), Json::Array(comparisons.clone())),
     ]);
     let text = json::jq(&doc, 1);
 
-    eprintln!("\nayize vs reference (time; rss) — better/worse only when the 95% CIs do not overlap:");
-    for c in &comparisons {
-        let g = |k: &str| match c.get(k) {
-            Some(Json::Str(s)) => s.clone(),
-            Some(Json::Num(x)) => format!("{x:.2}×"),
-            _ => "-".into(),
-        };
-        if c.get("rps").is_some() {
-            eprintln!(
-                "  {:24} {:13} vs {:5}  rps {:6} ({})  p99 {:6}  rss {}",
-                g("workload"),
-                g("impl"),
-                g("against"),
-                g("rps"),
-                g("rps_ratio"),
-                g("p99"),
-                g("rss")
-            );
-            continue;
-        }
-        eprintln!(
-            "  {:12} {:13} vs {:5}  time {:6} ({})  rss {}",
-            g("workload"),
-            g("impl"),
-            g("against"),
-            g("time"),
-            g("time_ratio"),
-            g("rss")
-        );
-    }
+    print_verdicts(&comparisons, &results);
     match &o.out {
         Some(p) => {
             std::fs::write(p, text + "\n").map_err(|e| format!("{p}: {e}"))?;
@@ -900,6 +931,205 @@ fn compare(o: CompareOpts) -> Result<(), String> {
         return Err(format!("{invalid} measurement(s) invalid (exit≠0 or outputs differ); see above"));
     }
     Ok(())
+}
+
+/// O que `measure` devolve.
+struct Measured {
+    results: Vec<Json>,
+    comparisons: Vec<Json>,
+    skipped: Vec<(String, String)>,
+    invalid: usize,
+    load: Option<f64>,
+}
+
+/// A estatística de uma implementação num workload.
+struct Summary {
+    imp: String,
+    ok: bool,
+    total: Stat,
+    startup: Option<Stat>,
+    run: Option<Stat>,
+    rss: Option<Stat>,
+}
+
+/// Prepara e mede tudo o que foi escolhido.
+fn measure(b: &Builder, suite: &Suite, ws: &[&Workload], nets: &[NetWorkload], rounds: usize) -> Result<Measured, String> {
+    eprintln!("building programs in {} …", b.bin.display());
+    let mut skipped = Vec::new();
+    let variants: Vec<Vec<Variant>> = ws.iter().map(|w| b.variants(&w.name, &w.sources, &mut skipped)).collect();
+    // Só os programas vazios das implementações que vão correr; o que lhes faltar não é um workload a menos.
+    let used = |imp: &str| variants.iter().flatten().any(|v| v.imp == imp);
+    let mut empty = Vec::new();
+    for v in b.variants("startup", &suite.startup, &mut Vec::new()).into_iter().filter(|v| used(&v.imp)) {
+        empty.push(v);
+    }
+    for (what, why) in &skipped {
+        eprintln!("skipped {what}: {}", why.lines().next().unwrap_or_default());
+    }
+    let load = crate::bench_run::warn_if_busy();
+    // Antes de medir seja o que for: um programa avariado não deita fora o que já se mediu.
+    for v in empty.iter().chain(variants.iter().flatten()) {
+        warm_up(v)?;
+    }
+    let mut m = Measured { results: Vec::new(), comparisons: Vec::new(), skipped, invalid: 0, load };
+    for (w, vs) in ws.iter().zip(&variants) {
+        if !vs.is_empty() {
+            measure_workload(w, vs, &empty, rounds, &mut m)?;
+        }
+    }
+    m.invalid += run_net(b, nets, rounds, &mut m.skipped, &mut m.results, &mut m.comparisons)?;
+    Ok(m)
+}
+
+/// Mede um workload em todas as implementações e junta os resultados a `m`.
+fn measure_workload(w: &Workload, vs: &[Variant], empty: &[Variant], rounds: usize, m: &mut Measured) -> Result<(), String> {
+    eprintln!("{} ({rounds} rounds × {} implementations) …", w.name, vs.len());
+    // O próprio programa vazio não tem execução para separar.
+    let empty_of = |v: &Variant| empty.iter().find(|e| e.imp == v.imp && e.src != v.src);
+    let mut samples: Vec<Vec<Sample>> = vs.iter().map(|_| Vec::new()).collect();
+    let mut startups: Vec<Vec<f64>> = vs.iter().map(|_| Vec::new()).collect();
+    for r in 0..rounds {
+        for k in 0..vs.len() {
+            let i = (k + r) % vs.len(); // ordem rotativa
+            if let Some(e) = empty_of(&vs[i]) {
+                startups[i].push(run_once(&e.argv)?.ms);
+            }
+            samples[i].push(run_once(&vs[i].argv)?);
+        }
+    }
+    let first = &samples[0][0].stdout;
+    let same = samples.iter().flatten().all(|s| s.stdout == *first);
+    if !same {
+        for (v, ss) in vs.iter().zip(&samples) {
+            eprintln!("  {:13} printed {:?}", v.imp, ss[0].stdout.chars().take(60).collect::<String>());
+        }
+    }
+    let mut sums = Vec::new();
+    for ((v, ss), st) in vs.iter().zip(&samples).zip(&startups) {
+        let ms: Vec<f64> = ss.iter().map(|s| s.ms).collect();
+        let rss: Vec<f64> = ss.iter().filter_map(|s| s.rss_kib.map(|k| k as f64)).collect();
+        let run: Vec<f64> = ms.iter().zip(st).map(|(t, s)| t - s).collect();
+        let some = |xs: &[f64]| (!xs.is_empty()).then(|| stat(xs));
+        let ok = ss.iter().all(|s| s.code == Some(0)) && same;
+        m.invalid += usize::from(!ok);
+        let s = Summary { imp: v.imp.clone(), ok, total: stat(&ms), startup: some(st), run: some(&run), rss: some(&rss) };
+        let split = match (s.startup, s.run) {
+            (Some(a), Some(r)) => format!("  = startup {:.1} + run {:.1} [{:.1}–{:.1}]", a.median, r.median, r.lo, r.hi),
+            _ => String::new(),
+        };
+        eprintln!(
+            "  {:13} {:>8.1} ms [{:.1}–{:.1}]{split}  cv {:.1}%  rss {}{}",
+            s.imp,
+            s.total.median,
+            s.total.lo,
+            s.total.hi,
+            cv_pct(&ms),
+            s.rss.map(|m| format!("{:.1} MiB", m.median / 1024.0)).unwrap_or_else(|| "n/a".into()),
+            if ok { "" } else { "  INVALID (exit≠0 or different stdout)" }
+        );
+        let nums = |xs: &[f64]| Json::Array(xs.iter().map(|x| jnum(*x)).collect());
+        m.results.push(Json::Object(vec![
+            ("workload".into(), jstr(&w.name)),
+            ("suite".into(), jstr(&w.suite)),
+            ("impl".into(), jstr(&s.imp)),
+            ("ok".into(), Json::Bool(ok)),
+            ("stdout".into(), jstr(ss[0].stdout.chars().take(80).collect::<String>())),
+            ("time_ms".into(), jstat(s.total)),
+            ("startup_ms".into(), s.startup.map(jstat).unwrap_or(Json::Null)),
+            ("run_ms".into(), s.run.map(jstat).unwrap_or(Json::Null)),
+            ("cv_pct".into(), jnum(cv_pct(&ms))),
+            ("rss_kib".into(), s.rss.map(jstat).unwrap_or(Json::Null)),
+            ("samples_ms".into(), nums(&ms)),
+            ("samples_startup_ms".into(), nums(st)),
+            ("samples_rss_kib".into(), Json::Array(rss.iter().map(|x| Json::Int(*x as i64)).collect())),
+            ("note".into(), jopt(w.note.clone())),
+        ]));
+        sums.push(s);
+    }
+    for a in sums.iter().filter(|s| s.imp.starts_with("ayize")) {
+        for b in sums.iter().filter(|s| !s.imp.starts_with("ayize")) {
+            if let Some(cat) = category(w.library, &a.imp, &b.imp) {
+                m.comparisons.push(compare_pair(w, cat, a, b));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// O veredicto de um par. `run` fica a null se a execução não se distinguir do arranque: um rácio de dois
+/// valores perto de zero não diz nada.
+fn compare_pair(w: &Workload, cat: &str, a: &Summary, b: &Summary) -> Json {
+    let pair = |x: Option<Stat>, y: Option<Stat>| match (x, y) {
+        (Some(x), Some(y)) if x.lo > 0.0 && y.lo > 0.0 => (jstr(verdict(x, y)), jnum(x.median / y.median)),
+        _ => (Json::Null, Json::Null),
+    };
+    let (run, run_ratio) = pair(a.run, b.run);
+    let (startup, startup_ratio) = pair(a.startup, b.startup);
+    let (time, time_ratio) = pair(Some(a.total), Some(b.total));
+    let (rss, rss_ratio) = pair(a.rss, b.rss);
+    Json::Object(vec![
+        ("workload".into(), jstr(&w.name)),
+        ("category".into(), jstr(cat)),
+        ("impl".into(), jstr(&a.imp)),
+        ("against".into(), jstr(&b.imp)),
+        ("valid".into(), Json::Bool(a.ok && b.ok)),
+        ("asymmetric".into(), Json::Bool(w.asymmetric.contains(&b.imp))),
+        ("run".into(), run),
+        ("run_ratio".into(), run_ratio),
+        ("startup".into(), startup),
+        ("startup_ratio".into(), startup_ratio),
+        ("time".into(), time),
+        ("time_ratio".into(), time_ratio),
+        ("rss".into(), rss),
+        ("rss_ratio".into(), rss_ratio),
+        ("note".into(), jopt(w.note.clone())),
+    ])
+}
+
+/// Os veredictos por categoria, com a nota de cada workload ao lado, e o que ficou por comparar.
+fn print_verdicts(comparisons: &[Json], results: &[Json]) {
+    let get = |c: &Json, k: &str| str_of(c, k).unwrap_or_default();
+    eprintln!("\nayize vs reference: `better`/`worse` only when the 95% intervals do not overlap (ratio below 1 = ayize uses less)");
+    for (cat, title) in [
+        ("interpreter", "interpreter vs interpreter"),
+        ("native", "native vs native"),
+        ("library", "library vs library"),
+    ] {
+        let of: Vec<&Json> = comparisons.iter().filter(|c| get(c, "category") == cat).collect();
+        if of.is_empty() {
+            continue;
+        }
+        eprintln!("\n{title}");
+        for (i, c) in of.iter().enumerate() {
+            // Uma medição inválida não tem veredicto.
+            let shown = matches!(c.get("valid"), Some(Json::Bool(true)));
+            let metric = |k: &str| {
+                let ratio = match c.get(&format!("{k}_ratio")) {
+                    Some(Json::Num(x)) if *x < 0.1 => format!(" ({x:.3}×)"),
+                    Some(Json::Num(x)) => format!(" ({x:.2}×)"),
+                    _ => String::new(),
+                };
+                str_of(c, k).map(|v| format!("  {k} {v}{ratio}")).unwrap_or_default()
+            };
+            let text = match (shown, c.get("rps").is_some()) {
+                (false, _) => "  INVALID, no verdict".into(),
+                (_, true) => ["rps", "p99", "rss"].map(metric).concat(),
+                _ => ["run", "startup", "time", "rss"].map(metric).concat().replace("  time ", "  total "),
+            };
+            let mark = if matches!(c.get("asymmetric"), Some(Json::Bool(true))) { "  ASYMMETRIC" } else { "" };
+            eprintln!("  {:12} {} vs {}{text}{mark}", get(c, "workload"), get(c, "impl"), get(c, "against"));
+            let last = of.get(i + 1).is_none_or(|n| get(n, "workload") != get(c, "workload"));
+            if let (true, Some(n)) = (last, str_of(c, "note")) {
+                eprintln!("  {:12} note: {n}", "");
+            }
+        }
+    }
+    let compared = |w: &str| comparisons.iter().any(|c| get(c, "workload") == w);
+    let mut alone: Vec<String> = results.iter().map(|r| get(r, "workload")).filter(|w| !compared(w)).collect();
+    alone.dedup();
+    if !alone.is_empty() {
+        eprintln!("\nno verdict (no two implementations in the same category): {}", alone.join(", "));
+    }
 }
 
 // ───────────────────────────── claims ─────────────────────────────
@@ -1121,6 +1351,34 @@ mod tests {
         assert!(check_claim(&claim("better", None), &r, "9.9.9").pass);
         assert!(check_claim(&claim("ratio_ge", Some(5.0)), &r, "9.9.9").pass);
         assert!(!check_claim(&claim("ratio_ge", Some(10.0)), &r, "9.9.9").pass);
+    }
+
+    #[test]
+    fn as_categorias_nao_se_misturam() {
+        assert_eq!(category(false, "ayize-interp", "python"), Some("interpreter"));
+        assert_eq!(category(false, "ayize-aot", "go"), Some("native"));
+        for (a, b) in [("ayize-interp", "rust"), ("ayize-interp", "go"), ("ayize-aot", "python"), ("ayize-interp", "numpy")] {
+            assert_eq!(category(false, a, b), None, "{a} vs {b}");
+        }
+        assert_eq!(category(true, "ayize-interp", "numpy"), Some("library"));
+    }
+
+    /// Uma execução que não se distingue do arranque não tem rácio.
+    #[test]
+    fn execucao_dentro_do_ruido_nao_tem_veredicto() {
+        let s = |m: f64, lo: f64, hi: f64| Stat { median: m, lo, hi };
+        let sum = |imp: &str, run: Stat| Summary {
+            imp: imp.into(),
+            ok: true,
+            total: s(10.0, 9.0, 11.0),
+            startup: Some(s(9.0, 8.0, 10.0)),
+            run: Some(run),
+            rss: None,
+        };
+        let w = read_workload(&json::parse(r#"{"name":"w"}"#).unwrap()).unwrap();
+        let c = compare_pair(&w, "native", &sum("ayize-aot", s(0.1, -0.2, 0.3)), &sum("go", s(1.0, 0.9, 1.1)));
+        assert_eq!((c.get("run"), c.get("run_ratio")), (Some(&Json::Null), Some(&Json::Null)));
+        assert_eq!(str_of(&c, "time").as_deref(), Some("tie"));
     }
 
     #[test]

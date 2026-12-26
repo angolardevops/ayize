@@ -2332,7 +2332,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="5"></pre>
 </section>
 
-<section class="page" id="testing" data-src="10b56789560b8c3d">
+<section class="page" id="testing" data-src="117fe8440cfdef13">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2377,6 +2377,10 @@ task B:             reads 10                writes 11</code></pre>
 <p>To find out whether a change made the code slower, save a measurement before it and compare afterwards:</p>
 <pre data-n="13"></pre>
 <p>The second command exits with 1 if a benchmark gets more than 5&nbsp;% worse (change it with <code>--threshold</code>) and the two intervals do not overlap. The baseline is stored in <code>.ayize/bench/</code> and is only valid on the machine where it was measured. Measure on an idle machine: there is a warning if it is busy, or if the measurement is unstable.</p>
+
+<h3>Comparing with other languages</h3>
+<pre data-n="14"></pre>
+<p><code>init</code> creates the <code>bench/</code> folder with an example in Ayize, Python, Rust and Go, and <code>compare</code> runs it. Replace the example with your own program: same algorithm and same output in every language. The report separates startup from run time, and only gives a verdict between pairs of the same kind: the interpreter with Python, and the native binary with Rust and Go.</p>
 </section>
 
 <section class="page" id="debug" data-src="c4a0b7a902861740">
@@ -4435,7 +4439,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 </section>
 
-<section class="page" id="roadmap" data-src="95e207a08a2df891">
+<section class="page" id="roadmap" data-src="9d951ee0a6066b83">
 <p class="eyebrow">Reference</p>
 <h1>Roadmap</h1>
 <p class="lead">What is done and tested, and what is still a plan.</p>
@@ -4450,7 +4454,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 <p>Each delivered item has a PR + tests. The correctness of the scale algorithms is what the tests guarantee (for example, data-parallel ≡ full-batch; ZeRO-1 ≡ the reference Adam). See the AEPs for details.</p>
 <p class="note"><strong>Performance and energy that are measured, not estimated.</strong> <code>ayize bench train</code> trains a reference GPT and returns a JSON with tokens/s, MFU, peak memory and <strong>joules per token</strong> (IOReport on macOS; RAPL and NVML on Linux; without a sensor, the field is <code>null</code> with the reason). Current baseline, <code>f64</code> CPU on an Apple M5 Pro: ~810 tokens/s and ~40–44 mJ/token for a GPT with 12 M parameters, the starting point against which improvements to the numeric core will be measured (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
-<p class="note"><strong>Reproducible comparisons with Rust and Go.</strong> <code>ayize bench compare</code> compiles the Rust and Go references from the sources in the repository and runs them next to Ayize (CPU, concurrency and an HTTP server with <code>http.serve</code>): 10 rounds in rotating order, the median with a 95% confidence interval, and "better" only when the intervals do not overlap. <code>ayize bench claims</code> checks each published performance claim (<code>docs/claims.toml</code>) against those results; the CI fails if one is no longer true (LE-020, <code>docs/CLI.md</code>).</p>
+<p class="note"><strong>Reproducible comparisons with Rust, Go and Python.</strong> <code>ayize bench compare</code> runs the same programs in each language, from the sources in the repository (CPU, concurrency and an HTTP server with <code>http.serve</code>): 10 rounds in rotating order, the median with a 95% confidence interval, startup separated from run time, and "better" only when the intervals do not overlap. The interpreter is compared with Python, and the native binary with Rust and Go. <code>ayize bench claims</code> checks each published performance claim (<code>docs/claims.toml</code>) against those results; the CI fails if one is no longer true (LE-020, <code>docs/CLI.md</code>).</p>
 </section>
 
 <section class="page" id="recursos" data-src="df0875db55a9c937">

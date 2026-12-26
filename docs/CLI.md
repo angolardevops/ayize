@@ -463,32 +463,50 @@ referência: [BENCHMARKS.md](BENCHMARKS.md).
 
 ### `bench compare`
 
-Corre a suite de [`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
-na Ayize e nas referências Rust e Go, compiladas a partir das fontes do repositório
-([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)). É a prova que qualquer
-pessoa reproduz na sua máquina.
+Corre os mesmos programas na Ayize, em Rust, em Go e em Python, e diz quais das diferenças são reais. No
+repositório da Ayize usa a suite
+[`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
+([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)); num projecto teu, a que o
+[`bench init`](#bench-init) cria.
 
 ```
-Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go] [--workloads a,b] [--rounds N] [--dir D] [--out F]
+Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go,python,numpy] [--python P] [--workloads a,b] [--rounds N] [--dir D] [--out F]
 ```
 
 | Flag | Efeito |
 |---|---|
 | `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn), `net` (servidor HTTP `hello`) ou `all`; por omissão todas |
-| `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas; outro nome é um erro |
+| `--against` | referências: `rust` (`rustc -C opt-level=3`), `go` (`go build`), `python` (`python3 -I`) e `numpy`; por omissão as três primeiras. É erro pedir uma que não existe, ou que nenhum workload escolhido tem |
+| `--python P` | o interpretador de `python` e `numpy` (por omissão `python3`); serve para usar um ambiente virtual com numpy |
 | `--workloads` | só estes workloads |
 | `--rounds N` | rondas por implementação (por omissão 10; mínimo 3) |
-| `--dir D` | directório da suite (por omissão encontra `docs/language-engineering/benchmarks` a subir a partir do directório actual) |
+| `--dir D` | directório da suite; sem ele, procura `bench/suite.toml` e depois `docs/language-engineering/benchmarks/suite.toml`, a subir a partir do directório actual |
 | `--out F` | grava o JSON em `F` (sem ele, o JSON vai para o stdout) |
 
-Regras: uma corrida de aquecimento por implementação; em cada ronda a ordem das implementações
-roda; o tempo é o do processo inteiro e o RSS é o pico do processo filho; mediana com intervalo de
-confiança de 95 % por bootstrap (seed fixa). Uma comparação só diz `better` ou `worse` quando os
-dois intervalos não se sobrepõem; o resto é `tie`. As saídas têm de ser iguais entre implementações:
-se não forem, ou se um programa sair com erro, a medição é marcada inválida e o comando falha.
+**Categorias.** Só há veredicto entre pares do mesmo tipo:
 
-A variante `ayize-aot` só existe num build com `--features jit`; sem ela, o relatório diz que a
-saltou e porquê. Falta `rustc` ou `go`: o comando diz o que instalar ou que referência retirar.
+| Categoria | Par |
+|---|---|
+| interpretador contra interpretador | `ayize run` e Python |
+| nativo contra nativo | `ayize build --native` e Rust ou Go |
+| biblioteca contra biblioteca | workloads com `category = "library"`, e a suite `net` |
+
+Os outros pares são medidos e ficam no JSON, sem veredicto. Uma referência listada em `asymmetric` não faz
+o mesmo tipo de trabalho: o resultado sai marcado `ASYMMETRIC`, com a nota que diz porquê.
+
+**Regras.**
+
+- Uma corrida de aquecimento por implementação. Em cada ronda a ordem das implementações roda.
+- O tempo total é o do processo inteiro. Em cada ronda corre também o programa vazio de cada linguagem
+  (`[startup]` na suite): o `startup` é o tempo dele, e o `run` é a diferença. Se o `run` não se distinguir
+  de zero, não tem veredicto.
+- O RSS é o pico do processo.
+- Mediana com intervalo de confiança de 95 % por bootstrap (seed fixa). `better` e `worse` só quando os dois
+  intervalos não se sobrepõem; o resto é `tie`.
+- As saídas têm de ser iguais. Se não forem, ou se um programa falhar, não há veredicto e o comando sai com 1.
+
+A variante `ayize-aot` só existe num build com `--features jit`. O relatório diz que programas saltou e
+porquê. As versões do Rust, do Go, do Python (e se o JIT dele está ligado) e do numpy ficam no JSON.
 
 **Suite `net`.** Em cada ronda, cada servidor arranca de novo numa porta livre e tem de responder
 `200 hello` antes de receber carga. Depois leva 1 s de aquecimento e os segundos definidos na
@@ -497,6 +515,16 @@ para todos: Go, só com a biblioteca padrão, na mesma máquina. Mede pedidos po
 melhor), p50 e p99 de latência e o pico de RSS do servidor. Uma ronda com erros (ligação, timeout
 ou estado ≠ 200) torna a medição inválida. A referência Rust é só a std, com uma thread por
 ligação, e não o tecto do Rust (tokio/hyper).
+
+### `bench init`
+
+Cria `bench/` com uma `suite.toml` e um exemplo pronto a correr em Ayize, Python, Rust e Go. Se algum dos
+ficheiros já existir, é erro e nada muda. `--dir D` escolhe outra pasta.
+
+```console
+$ ayize bench init
+created bench/suite.toml and an example  (run: ayize bench compare)
+```
 
 ### `bench claims`
 
