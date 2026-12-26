@@ -204,6 +204,7 @@ impl From<RuntimeError> for Control {
 /// segura um `Value` com `Rc`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunError {
+    /// `E0xxx`; vazio num erro de sintaxe, que não tem código.
     pub code: String,
     pub msg: String,
     /// `(início, fim)` em bytes do ponto do erro; `(0, 0)` = sem posição.
@@ -211,6 +212,22 @@ pub struct RunError {
     /// Traceback: `(função, linha, (span_início, span_fim))`, do mais externo ao
     /// mais interno.
     pub trace: Vec<(String, u32, (usize, usize))>,
+}
+
+impl RunError {
+    /// Um erro ao carregar o programa ou um módulo. O texto traz o código à cabeça
+    /// (`E0426: …`), ou não tem código (um erro de sintaxe, já com o seu contexto): nesse caso
+    /// `code` fica vazio e mostra-se só `msg`. Nunca é E0500, que é um bug do interpretador.
+    pub(crate) fn from_load(m: String) -> Self {
+        let coded = m.split_once(": ").filter(|(c, _)| {
+            c.len() == 5 && c.starts_with('E') && c[1..].bytes().all(|b| b.is_ascii_digit())
+        });
+        let (code, msg) = match coded {
+            Some((c, rest)) => (c.to_string(), rest.to_string()),
+            None => (String::new(), m),
+        };
+        RunError { code, msg, span: (0, 0), trace: Vec::new() }
+    }
 }
 
 impl From<String> for RunError {

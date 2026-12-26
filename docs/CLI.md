@@ -237,9 +237,9 @@ trace: 1204 events → traco.json
 
 ### `check`
 
-Análise estática (nomes, tipos, retornos e `import`) **sem correr**. Sem argumento, vê todos os `.az` de `src/`
-e `tests/` do projecto, pela ordem do caminho, também os que nenhum programa importa. Um ficheiro com erros
-não pára os outros. Sai com 1 se algum tiver erros; os avisos não contam.
+Análise estática (nomes, tipos, retornos, `import`, e a sintaxe dos módulos importados) **sem correr**. Sem
+argumento, vê todos os `.az` de `src/` e `tests/` do projecto, pela ordem do caminho, também os que nenhum
+programa importa. Um ficheiro com erros não pára os outros. Sai com 1 se algum tiver erros; os avisos não contam.
 
 ```
 Usage: ayize check [OPTIONS] [FICHEIRO|PASTA]

@@ -123,7 +123,8 @@ pub fn to_string(v: &Json) -> String {
     out
 }
 
-/// Representa um `Num` (float) em JSON: NaN/Inf não existem em JSON → `null`; um float
+/// Representa um `Num` (float) em JSON: NaN/Inf não existem em JSON → `null` (o
+/// `json.to_string` da linguagem recusa-os antes, com E0535); um float
 /// redondo mantém o ponto (`1.0`, não `1`) para não voltar a ler como inteiro (`Json::Int`).
 fn num_repr(n: f64) -> String {
     if !n.is_finite() {

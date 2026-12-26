@@ -851,7 +851,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                 Value::Str(t) => body = Some((t.as_bytes().to_vec(), "text/plain; charset=utf-8")),
                 Value::Bytes(b) => body = Some((b.to_vec(), "application/octet-stream")),
                 other => {
-                    let j = crate::modules::value_to_json(other)?;
+                    let j = crate::modules::value_to_json_text(other)?;
                     body = Some((ayize_stdlib::json::to_string(&j).into_bytes(), "application/json"));
                 }
             },
@@ -898,6 +898,14 @@ mod tests {
 
     fn nativo(_args: &[Value]) -> Result<Value, String> {
         Ok(map(vec![("status".into(), Value::Int(202)), ("body".into(), s("nativo"))]))
+    }
+
+    #[test]
+    fn corpo_json_com_infinito_e_erro_e_nao_null() {
+        let resposta = |x: f64| response_parts(&map(vec![("body".into(), map(vec![("x".into(), Value::Float(x))]))]));
+        let e = resposta(f64::INFINITY).err().unwrap();
+        assert!(e.starts_with("E0535: inf cannot be serialized to JSON"), "{e}");
+        assert_eq!(resposta(1.5).unwrap().2, br#"{"x":1.5}"#);
     }
 
     /// Handler NATIVO (o de um programa compilado) e fora do escalonador: o modo de uma

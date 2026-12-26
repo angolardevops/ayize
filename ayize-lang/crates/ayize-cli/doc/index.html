@@ -5651,7 +5651,7 @@ fn main() {
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
   <tr><td><code>json.parse(text, T, strict: bool = false) -&gt; Result&lt;T&gt;</code></td><td>lê um <code>struct</code> ou <code>enum</code> declarado, campo a campo (ver abaixo)</td></tr>
   <tr><td><code>json.parse_list(text, T, strict: bool = false) -&gt; Result&lt;list[T]&gt;</code></td><td>um array JSON de <code>T</code></td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto, structs e enums incluídos; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto, structs e enums incluídos; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code>, e um infinito ou <code>NaN</code> também</td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -5660,6 +5660,10 @@ fn main() {
 última</strong>, como no <code>encoding/json</code> do Go e no serde_json (<code>{"role": "admin",
 "role": "user"}</code> dá <code>role = "user"</code>). <code>json.to_string</code> escapa todos os
 caracteres de controlo e U+2028/U+2029.</p>
+<p class="note">O JSON não tem infinito nem <code>NaN</code>. <code>json.to_string</code>,
+<code>json.jq</code> e o <code>body</code> de uma resposta HTTP recusam-nos com <code>E0535</code>, em vez
+de escreverem <code>null</code>. Se é <code>null</code> que queres, põe <code>nil</code> no valor.
+<a href="#yaml">YAML e TOML</a> têm os dois e escrevem-nos.</p>
 <pre><code>import json
 fn main() {
     let d = json.parse("{\"n\": 1}")?
@@ -5743,7 +5747,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>yaml.parse(text) -&gt; Result&lt;any&gt;</code> · <code>yaml.to_string(v) -&gt; string</code></td><td>parse / serializa YAML</td></tr>
-  <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; string</code></td><td>parse / serializa TOML</td></tr>
+  <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; string</code></td><td>parse / serializa TOML; <code>nil</code>, que o TOML não tem, ou uma raiz que não é um mapa dá <code>E0563</code></td></tr>
   <tr><td><code>toml.read(path)</code> / <code>yaml.read(path)</code></td><td>lê um ficheiro de config</td></tr>
   <tr><td colspan="2">Uma chave repetida em YAML e uma tabela TOML definida duas vezes são <code>Err</code>
   (como no go-yaml e na especificação TOML). Um inteiro TOML fora de i64 é <code>Err</code>; os
@@ -8884,6 +8888,13 @@ Traceback (most recent call last):
     ^
 SyntaxError: missing `}` to close the block — check that every `{` has a matching `}`</code></pre>
 <p>A mensagem indica o que falta e onde abriu. Se a linha indicada parecer certa, olha para a anterior.</p>
+<p>O erro pode estar num módulo que o teu programa importa. A mensagem mostra então o ficheiro do módulo e,
+no fim, a linha do <code>import</code>. O <code>ayize check</code> também analisa os módulos importados:</p>
+<pre class="out bad"><code class="text">  File "loader.az", line 1
+    fn load( { return 1 }
+               ^^^^^^
+SyntaxError: expected `an identifier` here
+  imported from "main.az", line 1</code></pre>
 </section>
 <section class="page" id="glossario">
 <p class="eyebrow">Referência</p>
@@ -9005,6 +9016,11 @@ aceite, e <code>Accepted</code> que foi, mesmo que falte implementar uma parte. 
   <tr id="aep-58"><td>58</td><td>Pureza verificada: <code>@pure</code> e <code>@file:pure</code></td><td>Accepted</td></tr>
   <tr id="aep-59"><td>59</td><td>Chamadas em cauda garantidas</td><td>Accepted</td></tr>
   <tr id="aep-60"><td>60</td><td>Combinadores: <code>Result</code>, opcionais, listas e iteradores</td><td>Accepted</td></tr>
+  <tr id="aep-61"><td>61</td><td>Rede e criptografia, fase 0: <code>spawn</code> importado, fatias, ordem de strings e fecho do LE-010</td><td>Accepted</td></tr>
+  <tr id="aep-62"><td>62</td><td>Rede e criptografia, fase 1: inteiros em bytes e aritmética modular</td><td>Accepted</td></tr>
+  <tr id="aep-63"><td>63</td><td>Rede e criptografia, fase 2: criptografia por tarefas, com pós-quântica</td><td>Accepted</td></tr>
+  <tr id="aep-64"><td>64</td><td>Rede e criptografia, fase 3: TLS pós-quântico, opções de socket e codificações</td><td>Accepted</td></tr>
+  <tr id="aep-65"><td>65</td><td>Rede e criptografia, fase 4: módulo <code>packet</code>, sockets raw e TUN/TAP</td><td>Accepted</td></tr>
   <tr id="aep-67"><td>67</td><td>Correcções da toolchain: versões mínimas, <code>ayize test</code> sem <code>main()</code> e fim dos descritores <code>deploy</code>/<code>serve</code></td><td>Accepted</td></tr>
   <tr id="aep-68"><td>68</td><td>Gerir um projecto: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces e <code>ayize ci</code></td><td>Accepted</td></tr>
 </table>

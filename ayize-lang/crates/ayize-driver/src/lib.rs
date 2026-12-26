@@ -58,12 +58,31 @@ pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     on_big_stack("analysis", move || analyse_inner(&s, None))
 }
 
-/// Como [`analyse`], mais os `import` de módulos que não existem (E0426), procurados a partir de `path` como
-/// ao correr. As dependências do projecto têm de já estar resolvidas.
+/// Como [`analyse`], para correr ou compilar o ficheiro `path`: analisa também os módulos `.az` que ele
+/// importa. Um módulo com um erro de sintaxe é um erro do programa, que não pode correr. Um que não
+/// existe é o E0426 do carregamento.
+pub fn analyse_program(path: &std::path::Path, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    analyse_with_imports(path, src, None)
+}
+
+/// Como [`analyse_program`], mais os `import` de módulos que não existem (E0426), procurados a partir de
+/// `path` como ao correr. As dependências do projecto têm de já estar resolvidas.
 pub fn analyse_file(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
-    let s = src.to_string();
-    let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
-    on_big_stack("analysis", move || analyse_inner(&s, Some(&base)))
+    let path = std::path::Path::new(path);
+    analyse_with_imports(path, src, Some(path.parent().unwrap_or(std::path::Path::new("."))))
+}
+
+fn analyse_with_imports(
+    path: &std::path::Path,
+    src: &str,
+    base: Option<&std::path::Path>,
+) -> Result<Vec<Diagnostic>, DriverError> {
+    let (p, s, base) = (path.to_path_buf(), src.to_string(), base.map(std::path::Path::to_path_buf));
+    on_big_stack("analysis", move || {
+        let diags = analyse_inner(&s, base.as_deref())?;
+        ayize_interp::check_imports(&s, &p).map_err(DriverError::Parse)?;
+        Ok(diags)
+    })
 }
 
 fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagnostic>, DriverError> {

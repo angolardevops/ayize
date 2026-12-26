@@ -1,0 +1,28 @@
+// O JSON não tem infinito nem NaN: serializá-los é E0535, não um `null` calado (AEP-0061 §5).
+// O TOML e o YAML têm-nos, e escrevem-nos.
+import json
+import toml
+import yaml
+import task
+
+fn falha(f) {
+    match task.guard(f) {
+        Ok(v) => print("não falhou: ${v}"),
+        Err(e) => print(str(e).split("\n")[0]),
+    }
+}
+
+fn main() {
+    let inf = 1e308 * 10.0
+    let nan = inf - inf
+    falha(fn() => json.to_string(inf))
+    falha(fn() => json.to_string(-inf))
+    falha(fn() => json.to_string(nan))
+    falha(fn() => json.to_string({"loss": [1.5, {"x": nan}]}))
+    falha(fn() => json.jq({"a": inf}))
+
+    // Um `nil` continua a ser `null`: quem quer `null` escreve-o.
+    print(json.to_string({"a": nil, "b": 1.5}))
+    print(toml.to_string({"a": inf, "b": nan}).trim())
+    print(yaml.to_string({"a": -inf, "b": nan}).trim())
+}

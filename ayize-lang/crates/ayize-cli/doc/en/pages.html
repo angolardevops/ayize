@@ -2925,7 +2925,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="json" data-src="e7a2034fe0372ed1">
+<section class="page" id="json" data-src="fbfac48923616d29">
 <p class="eyebrow">Library · data</p>
 <h1>json</h1>
 <p class="lead">Reads, writes and repairs JSON.</p>
@@ -2935,11 +2935,12 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
   <tr><td><code>json.parse(text, T, strict: bool = false) -&gt; Result&lt;T&gt;</code></td><td>reads a declared <code>struct</code> or <code>enum</code>, field by field (see below)</td></tr>
   <tr><td><code>json.parse_list(text, T, strict: bool = false) -&gt; Result&lt;list[T]&gt;</code></td><td>a JSON array of <code>T</code></td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializes compactly, structs and enums included; a value that contains itself, or with more than 256 levels, gives <code>E0535</code></td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializes compactly, structs and enums included; a value that contains itself, or with more than 256 levels, gives <code>E0535</code>, and so does an infinity or a <code>NaN</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repairs almost-valid JSON from an LLM</td></tr>
 </table>
 <p class="note"><code>json.parse</code> follows the number grammar of RFC 8259: <code>007</code>, <code>1.</code> and <code>1e999</code> are <code>Err</code>. With a repeated key <strong>the last one wins</strong>, as in Go's <code>encoding/json</code> and in serde_json (<code>{"role": "admin", "role": "user"}</code> gives <code>role = "user"</code>). <code>json.to_string</code> escapes every control character and U+2028/U+2029.</p>
+<p class="note">JSON has no infinity and no <code>NaN</code>. <code>json.to_string</code>, <code>json.jq</code> and the <code>body</code> of an HTTP response refuse them with <code>E0535</code>, instead of writing <code>null</code>. If you want <code>null</code>, put <code>nil</code> in the value. <a href="#yaml">YAML and TOML</a> have both and write them.</p>
 <pre data-n="1"></pre>
 <h2>Structs and enums</h2>
 <p><code>json.to_string</code> writes a <code>struct</code> as an object with the fields in declaration order, and an <code>enum</code> variant as <code>"Name"</code> (no data), <code>{"Name": v}</code> (one value) or <code>{"Name": [a, b]}</code> (several). <code>json.parse(text, T)</code> does the reverse: <code>T</code> is the name of the type, as in <code>reflect(T)</code>, and each field is read according to its annotation.</p>
@@ -2974,7 +2975,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="yaml" data-src="13beb3436c602971">
+<section class="page" id="yaml" data-src="3b7bdc2556d164cb">
 <p class="eyebrow">Library · data</p>
 <h1>yaml and toml</h1>
 <p class="lead">Configuration over the same tree as JSON.</p>
@@ -2982,7 +2983,7 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Function</th><th>Description</th></tr>
   <tr><td><code>yaml.parse(text) -&gt; Result&lt;any&gt;</code> · <code>yaml.to_string(v) -&gt; string</code></td><td>parse / serialize YAML</td></tr>
-  <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; string</code></td><td>parse / serialize TOML</td></tr>
+  <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; string</code></td><td>parse / serialize TOML; <code>nil</code>, which TOML does not have, or a root that is not a map gives <code>E0563</code></td></tr>
   <tr><td><code>toml.read(path)</code> / <code>yaml.read(path)</code></td><td>reads a configuration file</td></tr>
   <tr><td colspan="2">A repeated key in YAML and a TOML table defined twice are <code>Err</code> (as in go-yaml and the TOML specification). A TOML integer outside i64 is <code>Err</code>; the <code>\u</code>/<code>\U</code> escapes work. <code>toml.write</code>, <code>yaml.write</code>, <code>io.write</code> and <code>checkpoint.save</code> write <strong>atomically</strong> (temporary file + rename): a failure halfway never leaves a truncated file.</td></tr>
   <tr><td colspan="2"><strong>YAML</strong> follows the 1.2 core schema: <code>0x</code>/<code>0o</code> are integers, <code>.inf</code>/<code>.nan</code> are floats (a plain <code>nan</code> is text). Unclosed quotes, unknown escapes and integers outside i64 are <code>Err</code> (go-yaml and serde_yaml turn them into floats and lose precision; put them in quotes). <strong>TOML</strong> accepts <code>0x</code>/<code>0o</code>/<code>0b</code> integers, dotted keys (<code>a.b = 1</code>) and inf/nan; <code>07</code>, <code>1__2</code>, invalid dates and redefining a table already created by dotted keys are <code>Err</code>. Valid dates stay as text. Writing <code>nil</code> in TOML is <code>Err</code>, because TOML has no null.</td></tr>
@@ -4299,7 +4300,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 
-<section class="page" id="erros-explicados" data-src="ad6e7815b4f2f30c">
+<section class="page" id="erros-explicados" data-src="fb0c3e795d0d434d">
 <p class="eyebrow">Reference</p>
 <h1>Errors explained</h1>
 <p class="lead">The errors that beginners meet most often: what they mean, why they happen and how to solve them.</p>
@@ -4360,6 +4361,8 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="27"></pre>
 <pre data-n="28"></pre>
 <p>The message says what is missing and where it was opened. If the line it gives looks right, look at the one before it.</p>
+<p>The error may be in a module that your program imports. The message then shows the file of the module and, at the end, the line of the <code>import</code>. <code>ayize check</code> also checks the imported modules:</p>
+<pre data-n="29"></pre>
 </section>
 
 <section class="page" id="glossario" data-src="5b532e3fb86154b5">
@@ -4410,7 +4413,7 @@ task B:             reads 10                writes 11</code></pre>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="97cbb204dc86409a">
+<section class="page" id="aeps" data-src="1642c5102c95d931">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
@@ -4479,6 +4482,11 @@ task B:             reads 10                writes 11</code></pre>
   <tr id="aep-58"><td>58</td><td>Checked purity: <code>@pure</code> and <code>@file:pure</code></td><td>Accepted</td></tr>
   <tr id="aep-59"><td>59</td><td>Guaranteed tail calls</td><td>Accepted</td></tr>
   <tr id="aep-60"><td>60</td><td>Combinators: <code>Result</code>, optionals, lists and iterators</td><td>Accepted</td></tr>
+  <tr id="aep-61"><td>61</td><td>Networking and cryptography, phase 0: imported <code>spawn</code>, slices, string ordering and closing LE-010</td><td>Accepted</td></tr>
+  <tr id="aep-62"><td>62</td><td>Networking and cryptography, phase 1: integers as bytes and modular arithmetic</td><td>Accepted</td></tr>
+  <tr id="aep-63"><td>63</td><td>Networking and cryptography, phase 2: task-based cryptography, with post-quantum</td><td>Accepted</td></tr>
+  <tr id="aep-64"><td>64</td><td>Networking and cryptography, phase 3: post-quantum TLS, socket options and encodings</td><td>Accepted</td></tr>
+  <tr id="aep-65"><td>65</td><td>Networking and cryptography, phase 4: <code>packet</code> module, raw sockets and TUN/TAP</td><td>Accepted</td></tr>
   <tr id="aep-67"><td>67</td><td>Toolchain fixes: minimal versions, <code>ayize test</code> without <code>main()</code> and the end of the <code>deploy</code>/<code>serve</code> descriptors</td><td>Accepted</td></tr>
   <tr id="aep-68"><td>68</td><td>Managing a project: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces and <code>ayize ci</code></td><td>Accepted</td></tr>
 </table>

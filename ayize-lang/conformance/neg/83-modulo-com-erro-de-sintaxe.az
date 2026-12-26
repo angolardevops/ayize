@@ -1,0 +1,4 @@
+// O `check` analisa os módulos importados, e o erro diz o ficheiro dele (AEP-0061 §4).
+import partido
+
+fn main() { print(partido.f()) }
