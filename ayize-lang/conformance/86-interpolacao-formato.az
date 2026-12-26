@@ -1,0 +1,102 @@
+// A especificação de formato na interpolação (AEP-0048, §1): `"${x:>8.3f}"`.
+// As primeiras 47 linhas foram geradas com o `format(v, spec)` do Python 3 e têm de dar o
+// mesmo texto, caracter a caracter (os `[` `]` mostram os espaços).
+import task
+
+fn f(x: int) -> int { return x + 1 }
+
+fn tabela_do_python() {
+    print("[${3.14159:>8.3f}]")
+    print("[${3.14159:.2f}]")
+    print("[${-3.5:08.2f}]")
+    print("[${2.675:.2f}]")
+    print("[${0.5:.0f}]")
+    print("[${1.5:.0f}]")
+    print("[${1234567.891:,.2f}]")
+    print("[${1234.5:,}]")
+    print("[${1234.5:.2e}]")
+    print("[${0.000123:.3e}]")
+    print("[${-10000000000.0:e}]")
+    print("[${0.256:.1%}]")
+    print("[${1.0:%}]")
+    print("[${-0.0:.2f}]")
+    print("[${3.0:+.1f}]")
+    print("[${3.0: .1f}]")
+    print("[${2.5:#.0f}]")
+    print("[${7.0:<8.2f}]")
+    print("[${7.0:^9.1f}]")
+    print("[${7.0:*>10.3f}]")
+    print("[${1234567:,}]")
+    print("[${1234:010,}]")
+    print("[${1234:08,}]")
+    print("[${255:x}]")
+    print("[${255:#x}]")
+    print("[${255:X}]")
+    print("[${255:#X}]")
+    print("[${8:o}]")
+    print("[${8:#o}]")
+    print("[${5:b}]")
+    print("[${5:#010b}]")
+    print("[${-255:#x}]")
+    print("[${42:+d}]")
+    print("[${42: d}]")
+    print("[${-42:06d}]")
+    print("[${42:<6}]")
+    print("[${42:^6}]")
+    print("[${42:_>6}]")
+    print("[${7:.2f}]")
+    print("[${3:.1e}]")
+    print("[${"ab":^7}]")
+    print("[${"ab":>5}]")
+    print("[${"ab":<5}]")
+    print("[${"ab":*^6}]")
+    print("[${"abcdef":.3}]")
+    print("[${"abcdef":8.3s}]")
+    print("[${"olá":^7}]")
+}
+
+// O `:` do formato é o primeiro fora de `()`, `[]`, `{}` e de strings.
+fn gramatica() {
+    let m = {"a:b": 7}
+    print("${f(x: 1)} ${m["a:b"]}")
+    // um formato com caracteres que não são tokens da linguagem
+    print("[${"ab":'^6}] [${7:?}] [${nil:>5}] [${true:<6}]")
+    // `${x:}` é o valor sem formato
+    print("${f(1):}")
+}
+
+// `?` é a forma de depuração: as strings vêm entre aspas, também dentro de contentores.
+fn depuracao() {
+    print("${"a\"b":?}")
+    print("${["a", 1, 2.5]:?} ${{"k": "v"}:?} ${("t", nil):?}")
+    // o tipo vem no fim: `?>6` seria preencher com `?`
+    print("[${"x":>6?}] [${"x":?>6}]")
+}
+
+// Os números de tamanho fixo formatam-se como os outros.
+fn tamanho_fixo() {
+    let b: u8 = 200
+    let g: f32 = 0.1
+    print("${b:#x} ${b:08b} ${g:.3f} ${g}")
+}
+
+// Um formato que não serve para o valor é erro com a causa, nunca se ignora: um `float` com
+// `d` não é truncado, e um `.2f` numa string não é um número.
+fn erros() {
+    let xs = ["texto", 2.5, true, 7]
+    print(task.guard(fn() => "${xs[0]:.2f}"))
+    print(task.guard(fn() => "${xs[1]:d}"))
+    print(task.guard(fn() => "${xs[1]:.2}"))
+    print(task.guard(fn() => "${xs[2]:+}"))
+    print(task.guard(fn() => "${xs[3]:.2}"))
+    print(task.guard(fn() => "${xs[3]:#}"))
+    print(task.guard(fn() => "${xs[0]:05}"))
+}
+
+fn main() {
+    tabela_do_python()
+    gramatica()
+    depuracao()
+    tamanho_fixo()
+    erros()
+}

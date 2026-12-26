@@ -227,7 +227,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                     collect_uses_expr(e, out);
                 }
             }

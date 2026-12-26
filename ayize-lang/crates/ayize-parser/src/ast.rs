@@ -295,8 +295,9 @@ pub enum Expr {
 pub enum InterpPart {
     /// Texto literal (já sem aspas exteriores).
     Text(String),
-    /// Uma sub-expressão `${...}`, avaliada e convertida para texto.
-    Expr(Expr),
+    /// Uma sub-expressão `${...}`, avaliada e convertida para texto, com o formato de
+    /// `${x:.2f}` se o houver (AEP-0048, §1).
+    Expr(Expr, Option<crate::fmtspec::FormatSpec>),
 }
 
 /// Operadores binários (precedência definida no parser, não aqui).

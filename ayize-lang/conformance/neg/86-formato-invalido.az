@@ -1,0 +1,6 @@
+// Um formato mal escrito é erro de análise, com o caracter errado assinalado (AEP-0048, §1).
+// Antes do AEP-0048, `"${x:.2f}"` imprimia `x` por inteiro (AEP-0044, B2): o `:` nunca se ignora.
+fn main() {
+    let x = 3.14159
+    print("${x:.2q}")
+}

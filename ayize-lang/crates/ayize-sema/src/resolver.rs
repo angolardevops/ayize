@@ -647,7 +647,7 @@ impl Resolver {
             }
             Expr::Interp(parts) => {
                 for p in parts {
-                    if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                    if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                         self.resolve_expr(e);
                     }
                 }

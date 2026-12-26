@@ -1065,7 +1065,7 @@
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
-<section class="page" id="strings" data-src="0d3380fd0654fae6">
+<section class="page" id="strings" data-src="87912651dcba79f1">
 <p class="eyebrow">Language</p>
 <h1>Strings and interpolation</h1>
 <p class="lead">Strings support interpolation with <code>${expr}</code> (any expression) and a rich set of methods.</p>
@@ -1073,9 +1073,46 @@
 <p>A string is a sequence of Unicode characters, stored as UTF-8. Positions and length count characters, not bytes: <code>"café".len()</code> is 4.</p>
 <p>A string is never altered once created. Methods that seem to change it, such as <code>upper</code> or <code>replace</code>, return another one. So it can be shared between names, lists and map keys without a change on one side appearing on the other. The price is that joining many pieces with <code>+</code> inside a loop copies the whole text on every pass: keep the pieces in a list and use <code>join</code> at the end.</p>
 <p>Interpolation avoids another problem. With <code>+</code>, you have to convert each value to text; inside <code>${…}</code>, any value is converted for you.</p>
-<p><code>${...}</code> takes <strong>one</strong> expression: <code>"${x y}"</code> is a syntax error. There are no format specifications yet, and <code>"${x:.2f}"</code> is an error instead of ignoring the <code>:.2f</code>; AEP-0048 proposes them.</p>
+<p><code>${...}</code> takes <strong>one</strong> expression: <code>"${x y}"</code> is a syntax error. A format can
+follow it, after a <code>:</code> (see <a href="#strings-formato">Format</a>).</p>
 <pre data-n="1"></pre>
 <p>All the methods, with cost and examples: <a href="#m-string">string methods</a>.</p>
+
+<h2 id="strings-formato">Format: <code>"${x:.2f}"</code></h2>
+<p>After the expression, a <code>:</code> opens the format. It is the mini-language of Python's <code>format</code> and
+Rust's <code>format!</code>: <code>[[fill]align][sign][#][0][width][,][.precision][type]</code>. The
+<code>:</code> is the first one outside <code>()</code>, <code>[]</code>, <code>{}</code> and strings, so
+<code>"${f(x: 1)}"</code> and <code>"${m["a:b"]}"</code> are still just expressions.</p>
+<table>
+  <tr><th>Part</th><th>Meaning</th></tr>
+  <tr><td><code>&lt;</code> <code>&gt;</code> <code>^</code></td><td>align left, right or centre within the width; the character before it is the fill (<code>*^9</code>). By default, numbers go right and everything else left</td></tr>
+  <tr><td><code>+</code> · space</td><td>a sign on positive numbers too, or a space in its place</td></tr>
+  <tr><td><code>#</code></td><td>the <code>0x</code>, <code>0o</code> or <code>0b</code> prefix; with <code>f</code>, <code>e</code> and <code>%</code>, the point even with no decimals</td></tr>
+  <tr><td><code>0</code></td><td>zeros between the sign and the digits, up to the width</td></tr>
+  <tr><td><code>,</code></td><td>thousands separator</td></tr>
+  <tr><td><code>.p</code></td><td>decimal places with <code>f</code>, <code>e</code> and <code>%</code>; on a string, how many characters are kept</td></tr>
+  <tr><td><code>d</code> · <code>x</code> <code>X</code> <code>o</code> <code>b</code></td><td>an <code>int</code> in base 10, 16, 8 or 2</td></tr>
+  <tr><td><code>f</code> · <code>e</code> · <code>%</code></td><td>fixed decimal, scientific notation, percentage (multiplies by 100); 6 places by default; an <code>int</code> is converted to <code>float</code></td></tr>
+  <tr><td><code>s</code></td><td>a string</td></tr>
+  <tr><td><code>?</code></td><td>the debug form: strings in quotes, also inside lists and maps</td></tr>
+</table>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>The text is the same Python gives for the same specification; the conformance suite compares them in 47 cases.
+Where Python guesses, Ayize gives an error:</p>
+<ul>
+  <li>A badly written format (<code>"${x:.2q}"</code>) is a parse error, with the character marked.</li>
+  <li>A format that does not fit the value is <code>E0531</code>: in <code>check</code>, when the type is known
+  (<code>.2f</code> on a string), and at run time when it is not.</li>
+  <li><code>d</code>, <code>x</code>, <code>o</code> and <code>b</code> on a <code>float</code> are errors, they do not truncate (use
+  <code>.0f</code>, or <code>int(x)</code>).</li>
+  <li><code>.2</code> on a <code>float</code> needs a type, <code>.2f</code> or <code>.2e</code> (in Python it would be
+  <code>g</code>), and on an <code>int</code> it does not exist.</li>
+  <li>The sign, <code>#</code>, <code>0</code> and <code>,</code> are for numbers only: on a string, a
+  <code>bool</code> or a list they are errors. For these values, the format only has fill, alignment,
+  width and <code>?</code>.</li>
+</ul>
+<p><code>build --native</code> and <code>--jit</code> format with the same function as the interpreter.</p>
 </section>
 
 <section class="page" id="ops" data-src="06af6317926cc28c">
@@ -3666,7 +3703,7 @@ task B:             reads 10                writes 11</code></pre>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="9f6614ce166f0487">
+<section class="page" id="gramatica" data-src="ce3236d9f8f274f3">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>

@@ -697,7 +697,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                     collect_names_expr(e, names);
                 }
             }
@@ -1133,7 +1133,7 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                     assigns_expr(e, acc);
                 }
             }

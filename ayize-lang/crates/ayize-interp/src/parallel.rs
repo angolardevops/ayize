@@ -932,7 +932,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
         }
         Expr::Interp(parts) => {
             for part in parts {
-                if let InterpPart::Expr(e) = part {
+                if let InterpPart::Expr(e, _) = part {
                     walk_expr(e, bound, fa);
                 }
             }

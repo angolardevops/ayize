@@ -554,7 +554,31 @@ pub fn display(v: &Value) -> String {
 
 /// A representação de um valor dentro de uma lista, de um mapa…: numa só linha.
 pub fn display_nested(v: &Value) -> String {
-    display_guarded(v, &mut Vec::new())
+    display_guarded(v, &mut Vec::new(), false)
+}
+
+/// A forma de depuração de `"${x:?}"`: como o [`display`], mas com as strings entre aspas,
+/// também dentro de listas, mapas e structs (`["a", "b"]` não se confunde com `[a, b]`).
+pub fn debug_display(v: &Value) -> String {
+    display_guarded(v, &mut Vec::new(), true)
+}
+
+/// `"${v:spec}"` (AEP-0048, §1). O erro é o de um formato que não serve para o valor.
+pub fn format_with(v: &Value, spec: &ayize_parser::fmtspec::FormatSpec) -> Result<String, String> {
+    use ayize_parser::fmtspec::Arg;
+    let arg = match v {
+        Value::Int(n) => Arg::Int(i128::from(*n)),
+        Value::Float(x) => Arg::Float(*x),
+        Value::Str(s) => Arg::Str(s),
+        Value::Num(..) => match (crate::num::as_int(v), crate::num::as_f64(v)) {
+            (Some(n), _) => Arg::Int(n),
+            // um `f32` formata-se pelo texto mais curto (`0.1`), como no `print`
+            (None, Some(x)) => Arg::Float(crate::num::shortest(x as f32)),
+            (None, None) => Arg::Other { display: display(v), debug: debug_display(v), kind: type_name(v) },
+        },
+        other => Arg::Other { display: display(other), debug: debug_display(other), kind: type_name(other) },
+    };
+    spec.apply(&arg)
 }
 
 /// Limite de profundidade de contentores no `display` — protege a stack de Rust contra
@@ -566,7 +590,7 @@ const MAX_DISPLAY_DEPTH: usize = 256;
 /// (list/set/map/struct) que já está a ser impresso nesta cadeia imprime `<cycle>` em
 /// vez de recursar sem fim — `xs.push(xs)` seguido de `print(xs)` abortava o processo
 /// inteiro por stack overflow (o guard de profundidade do `call` não cobre isto).
-fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
+fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, dbg: bool) -> String {
     // Entra no contentor só se ainda não estiver na cadeia atual; devolve None em ciclo.
     fn enter(seen: &mut Vec<*const ()>, ptr: *const ()) -> Option<()> {
         if seen.contains(&ptr) {
@@ -591,6 +615,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
         }
         Value::Num(k, bits) => crate::num::text(*k, *bits),
         Value::Bool(b) => b.to_string(),
+        Value::Str(s) if dbg => ayize_parser::fmtspec::quote(s),
         Value::Str(s) => s.to_string(),
         Value::Bytes(b) => b.to_string(),
         Value::Nil => "nil".to_string(),
@@ -598,12 +623,12 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             let Some(()) = enter(seen, Rc::as_ptr(xs) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = xs.borrow().iter().map(|x| display_guarded(x, seen)).collect();
+            let items: Vec<String> = xs.borrow().iter().map(|x| display_guarded(x, seen, dbg)).collect();
             seen.pop();
             format!("[{}]", items.join(", "))
         }
         Value::Tuple(xs) => {
-            let items: Vec<String> = xs.iter().map(|x| display_guarded(x, seen)).collect();
+            let items: Vec<String> = xs.iter().map(|x| display_guarded(x, seen, dbg)).collect();
             format!("({})", items.join(", "))
         }
         Value::Map(m) => {
@@ -613,7 +638,10 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             let items: Vec<String> = m
                 .borrow()
                 .iter()
-                .map(|(k, v)| format!("{k}: {}", display_guarded(v, seen)))
+                .map(|(k, v)| {
+                    let k = if dbg { ayize_parser::fmtspec::quote(&k.to_string()) } else { k.to_string() };
+                    format!("{k}: {}", display_guarded(v, seen, dbg))
+                })
                 .collect();
             seen.pop();
             format!("{{{}}}", items.join(", "))
@@ -629,14 +657,14 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             keys.sort();
             let parts: Vec<String> = keys
                 .iter()
-                .map(|k| format!("{k}: {}", display_guarded(&f[*k], seen)))
+                .map(|k| format!("{k}: {}", display_guarded(&f[*k], seen, dbg)))
                 .collect();
             drop(f);
             seen.pop();
             format!("{type_name} {{ {} }}", parts.join(", "))
         }
-        Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen)),
-        Value::Result(false, v) => format!("Err({})", display_guarded(v, seen)),
+        Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen, dbg)),
+        Value::Result(false, v) => format!("Err({})", display_guarded(v, seen, dbg)),
         Value::Closure(_) => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         // Um callback nativo (trampolim) imprime como uma função (`<fn>`) — espelha o
@@ -648,7 +676,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             let Some(()) = enter(seen, Rc::as_ptr(s) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = s.borrow().iter().map(|x| display_guarded(x, seen)).collect();
+            let items: Vec<String> = s.borrow().iter().map(|x| display_guarded(x, seen, dbg)).collect();
             seen.pop();
             format!("set{{{}}}", items.join(", "))
         }
@@ -659,7 +687,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             let Some(()) = enter(seen, Rc::as_ptr(data) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = crate::ds::deque_items(d).iter().map(|x| display_guarded(x, seen)).collect();
+            let items: Vec<String> = crate::ds::deque_items(d).iter().map(|x| display_guarded(x, seen, dbg)).collect();
             seen.pop();
             format!("deque([{}])", items.join(", "))
         }
@@ -675,7 +703,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             if payload.is_empty() {
                 variant.to_string()
             } else {
-                let parts: Vec<String> = payload.iter().map(|x| display_guarded(x, seen)).collect();
+                let parts: Vec<String> = payload.iter().map(|x| display_guarded(x, seen, dbg)).collect();
                 format!("{variant}({})", parts.join(", "))
             }
         }

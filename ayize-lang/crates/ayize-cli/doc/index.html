@@ -2887,8 +2887,8 @@ de métodos.</p>
 <p>Uma string é uma sequência de caracteres Unicode, guardada em UTF-8. As posições e o comprimento contam caracteres, e não bytes: <code>"ação".len()</code> é 4.</p>
 <p>Uma string não se altera depois de criada. Os métodos que parecem mudá-la, como <code>upper</code> ou <code>replace</code>, devolvem outra. Assim, pode ser partilhada entre nomes, listas e chaves de mapas sem que uma mudança num lado apareça no outro. O preço é que juntar muitos pedaços com <code>+</code> dentro de um ciclo copia o texto todo em cada volta: guarda os pedaços numa lista e usa <code>join</code> no fim.</p>
 <p>A interpolação evita outro problema. Com <code>+</code>, é preciso converter cada valor para texto; dentro de <code>${…}</code>, qualquer valor é convertido sozinho.</p>
-<p>O <code>${...}</code> leva <strong>uma</strong> expressão: <code>"${x y}"</code> é um erro de sintaxe. Ainda não há
-especificações de formato, e <code>"${x:.2f}"</code> é erro em vez de ignorar o <code>:.2f</code>; o AEP-0048 propõe-nas.</p>
+<p>O <code>${...}</code> leva <strong>uma</strong> expressão: <code>"${x y}"</code> é um erro de sintaxe. Depois dela pode
+vir um formato, a seguir a <code>:</code> (ver <a href="#strings-formato">Formato</a>).</p>
 
 <pre><code>let lang = "Ayize"
 print("hello, ${lang}!")               // =&gt; hello, Ayize!
@@ -2902,6 +2902,51 @@ print(s)                               // =&gt; AYIZE
 let n = unwrap_or("42".to_int(), 0)    // to_int/to_float return a Result
 print(n)                               // =&gt; 42</code></pre>
 <p>Todos os métodos, com custo e exemplos: <a href="#m-string">métodos de string</a>.</p>
+
+<h2 id="strings-formato">Formato: <code>"${x:.2f}"</code></h2>
+<p>Depois da expressão, um <code>:</code> abre o formato. É a mini-linguagem do <code>format</code> do Python e do
+<code>format!</code> do Rust: <code>[[preencher]alinhar][sinal][#][0][largura][,][.precisão][tipo]</code>. O
+<code>:</code> é o primeiro fora de <code>()</code>, <code>[]</code>, <code>{}</code> e de strings, por isso
+<code>"${f(x: 1)}"</code> e <code>"${m["a:b"]}"</code> continuam a ser só expressões.</p>
+<table>
+  <tr><th>Parte</th><th>Significado</th></tr>
+  <tr><td><code>&lt;</code> <code>&gt;</code> <code>^</code></td><td>alinha à esquerda, à direita ou ao centro, na largura; o caracter antes é o preenchimento (<code>*^9</code>). Por omissão, os números à direita e o resto à esquerda</td></tr>
+  <tr><td><code>+</code> · espaço</td><td>sinal também nos positivos, ou um espaço no lugar dele</td></tr>
+  <tr><td><code>#</code></td><td>o prefixo <code>0x</code>, <code>0o</code> ou <code>0b</code>; com <code>f</code>, <code>e</code> e <code>%</code>, o ponto mesmo sem decimais</td></tr>
+  <tr><td><code>0</code></td><td>zeros entre o sinal e os dígitos, até à largura</td></tr>
+  <tr><td><code>,</code></td><td>separador dos milhares</td></tr>
+  <tr><td><code>.p</code></td><td>casas decimais com <code>f</code>, <code>e</code> e <code>%</code>; numa string, quantos caracteres ficam</td></tr>
+  <tr><td><code>d</code> · <code>x</code> <code>X</code> <code>o</code> <code>b</code></td><td>um <code>int</code> em base 10, 16, 8 ou 2</td></tr>
+  <tr><td><code>f</code> · <code>e</code> · <code>%</code></td><td>decimal fixo, notação científica, percentagem (multiplica por 100); 6 casas por omissão; um <code>int</code> converte-se em <code>float</code></td></tr>
+  <tr><td><code>s</code></td><td>uma string</td></tr>
+  <tr><td><code>?</code></td><td>a forma de depuração: as strings entre aspas, também dentro de listas e mapas</td></tr>
+</table>
+<pre data-doc="corre"><code>fn main() {
+    let pi = 3.14159
+    print("[${pi:&gt;8.3f}] [${pi:.2f}] [${-3.5:08.2f}]")
+    print("${1234567:,} ${255:#x} ${5:08b} ${0.256:.1%} ${1234.5:.2e}")
+    print("[${"ab":^6}] [${"ab":*&lt;5}] [${"abcdef":.3}]")
+    print("${["a", 1]:?} ${"olá":?}")
+}</code></pre>
+<pre class="out"><code class="text">[   3.142] [3.14] [-0003.50]
+1,234,567 0xff 00000101 25.6% 1.23e+03
+[  ab  ] [ab***] [abc]
+["a", 1] "olá"</code></pre>
+<p>O texto é o mesmo que o Python dá para a mesma especificação; a conformance compara-os em 47 casos. Onde
+o Python adivinha, a Ayize dá erro:</p>
+<ul>
+  <li>Um formato mal escrito (<code>"${x:.2q}"</code>) é erro de análise, com o caracter assinalado.</li>
+  <li>Um formato que não serve para o valor é <code>E0531</code>: no <code>check</code>, quando o tipo é
+  conhecido (<code>.2f</code> numa string), e em execução quando não é.</li>
+  <li><code>d</code>, <code>x</code>, <code>o</code> e <code>b</code> num <code>float</code> são erro, não truncam (usa
+  <code>.0f</code>, ou <code>int(x)</code>).</li>
+  <li><code>.2</code> num <code>float</code> pede um tipo, <code>.2f</code> ou <code>.2e</code> (no Python seria o
+  <code>g</code>), e num <code>int</code> não existe.</li>
+  <li>O sinal, o <code>#</code>, o <code>0</code> e o <code>,</code> são só para números: numa string, num
+  <code>bool</code> ou numa lista são erro. Para estes valores, o formato só tem preenchimento, alinhamento,
+  largura e <code>?</code>.</li>
+</ul>
+<p>O <code>build --native</code> e o <code>--jit</code> formatam com a mesma função do interpretador.</p>
 </section>
 
 <section class="page" id="ops">
@@ -7506,7 +7551,11 @@ decimal   = digits "." digits [ exponent ] | digits exponent ;
 digits    = digit { digit | "_" } ;
 exponent  = ( "e" | "E" ) [ "+" | "-" ] digit { digit } ;
 character = "'" ( any character | escape ) "'" ;  (* 'a' is the same as "a" *)
-string    = '"' { letter, digit or sign | escape | "${" expression "}" } '"' ;
+string    = '"' { letter, digit or sign | escape | "${" expression [ ":" format ] "}" } '"' ;
+format    = [ [ fill ] align ] [ "+" | "-" | " " ] [ "#" ] [ "0" ] [ width ] [ "," ]
+            [ "." precision ] [ type ] ;
+align     = "&lt;" | "&gt;" | "^" ;
+type      = "d" | "f" | "e" | "%" | "x" | "X" | "o" | "b" | "s" | "?" ;
 bytes     = 'b"' { ascii | escape | "\x" hex hex } '"' ;
 escape    = "\n" | "\t" | "\r" | "\0" | "\\" | '\"' | "\'" ;</code></pre>
 <p>Espaços e mudanças de linha só separam elementos: não terminam instruções. O <code>;</code> é opcional. Por isso, uma linha que comece por <code>(</code>, <code>[</code> ou <code>-</code> continua a expressão anterior:</p>

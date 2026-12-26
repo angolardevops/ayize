@@ -53,6 +53,8 @@ fn native_binary_matches_interpreter() {
         "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n",
         "fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n",
         "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
+        // formato na interpolação (AEP-0048, §1): a mesma função do interpretador, pela ponte.
+        "fn main() { let pi = 3.14159  let n = 1234567  print(\"pi=[${pi:>8.3f}] ${n:,} ${255:#x} [${\"ab\":^6}] ${[1, 2]:?}\")\n  let mut i = 0\n  while i < 50 { print(\"${i:03d} ${i * 0.5:.1f}\")  i = i + 1 } }\n",
         // uma função de topo usada como VALOR (AEP-0044, B5): vira a lambda que lhe reencaminha os
         // argumentos — em `map`/`reduce`, num `let` e como argumento de outra função.
         "fn dobro(x) { return x * 2 }\nfn soma(a, b) { return a + b }\nfn aplica(f, x) { return f(x) }\nfn main() {\n  print([1, 2, 3].map(dobro)[2])\n  print(aplica(dobro, 21))\n  let g = soma\n  print(g(2, 3))\n  print([1, 2, 3].reduce(soma, 0))\n}\n",

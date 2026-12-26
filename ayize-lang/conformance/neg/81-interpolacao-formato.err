@@ -1,1 +1,0 @@
-SyntaxError: format specifiers are not supported in interpolation: `${x:.2f}` (AEP-0048 proposes them); interpolate the value alone, `${x}`
