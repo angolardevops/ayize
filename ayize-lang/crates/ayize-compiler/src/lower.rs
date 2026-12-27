@@ -289,6 +289,12 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
             free_in_expr(base, bound, out);
             free_in_expr(index, bound, out);
         }
+        Expr::Slice { base, start, end, .. } => {
+            free_in_expr(base, bound, out);
+            for e in [start, end].into_iter().flatten() {
+                free_in_expr(e, bound, out);
+            }
+        }
         Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
             for e in es {
                 free_in_expr(e, bound, out);
@@ -510,6 +516,12 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
         Expr::Index { base, index } => {
             assigned_names_in_expr(base, out);
             assigned_names_in_expr(index, out);
+        }
+        Expr::Slice { base, start, end, .. } => {
+            assigned_names_in_expr(base, out);
+            for e in [start, end].into_iter().flatten() {
+                assigned_names_in_expr(e, out);
+            }
         }
         Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
             for e in es {
@@ -886,6 +898,9 @@ fn expr_has_try(e: &Expr) -> bool {
         }
         Expr::Field { base, .. } => expr_has_try(base),
         Expr::Index { base, index } => expr_has_try(base) || expr_has_try(index),
+        Expr::Slice { base, start, end, .. } => {
+            expr_has_try(base) || [start, end].into_iter().flatten().any(|e| expr_has_try(e))
+        }
         _ => false,
     }
 }
@@ -965,6 +980,8 @@ struct Ctx<'a> {
     field_mutated: std::collections::HashSet<String>,
     /// O span (bytes) do statement a baixar: a chave da side-table de tipos.
     span: (usize, usize),
+    /// O span do primeiro statement (o mais interior) em que `poisoned` passou a `true`.
+    first_poison: Option<(usize, usize)>,
 }
 
 /// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
@@ -1158,6 +1175,7 @@ fn lower_function(
         assigned,
         field_mutated,
         span: (0, 0),
+        first_poison: None,
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1194,6 +1212,7 @@ fn lower_function(
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
         mf.ret = Ty::Unsupported;
+        mf.unsupported_at = Some(ctx.first_poison.unwrap_or((0, 0)));
     }
     mf
 }
@@ -1210,7 +1229,14 @@ fn lower_block(ctx: &mut Ctx, block: &Block) -> bool {
             break;
         }
         ctx.span = (sp.span.start, sp.span.end);
-        if lower_stmt(ctx, &sp.node) {
+        let was_poisoned = ctx.poisoned;
+        let ends = lower_stmt(ctx, &sp.node);
+        // o primeiro statement que envenena; os aninhados (corpo de `if`/`for`) registam-se
+        // antes do statement que os contém, por isso fica o mais interior.
+        if ctx.poisoned && !was_poisoned && ctx.first_poison.is_none() {
+            ctx.first_poison = Some((sp.span.start, sp.span.end));
+        }
+        if ends {
             terminated = true;
             break;
         }
@@ -2576,6 +2602,25 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             }
             // Uma variante NULÁRIA de enum (`Empty`) resolve directamente para o valor de enum
             // (como o interpretador, que define `Empty` no env como `Value::Enum{payload: []}`).
+            // Uma função de TOPO usada como valor (`http.serve(addr, h)`, `xs.map(dobro)`) é a
+            // lambda que lhe reencaminha os argumentos, `fn(a0, …) { return h(a0, …) }` — o
+            // caminho das closures já compila. Antes caía fora do subset, e um `http.serve` com
+            // um handler com nome não tinha build nativo (AEP-0044, B5).
+            None if ctx.prog.func_idx.contains_key(name.as_str()) => {
+                let idx = ctx.prog.func_idx[name.as_str()] as usize;
+                let arity = ctx.sigs.get(idx).map(|(p, _)| p.len()).unwrap_or(0);
+                let params: Vec<ayize_parser::name::Name> =
+                    (0..arity).map(|i| ayize_parser::name::Name::new(&format!("__fnref{i}"))).collect();
+                let call = Expr::Call {
+                    callee: Box::new(Expr::Ident(*name, 0..0)),
+                    args: params
+                        .iter()
+                        .map(|p| ayize_parser::ast::CallArg::Positional(Expr::Ident(*p, 0..0)))
+                        .collect(),
+                };
+                let body = Block::new(vec![ayize_parser::ast::Spanned::no_span(0, Stmt::Return(Some(call)))], 0);
+                lower_lambda(ctx, &texts(&params), &body)
+            }
             None => match ctx.variant_idx.get(name.as_str()).copied() {
                 Some((type_id, variant_id, 0)) => {
                     lower_enum_ctor(ctx, type_id, variant_id, 0, &[])
@@ -2882,17 +2927,8 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                         elem_ty,
                     )
                 }
-                // `b[i]` → o byte; `b[a..c]` → uma fatia. Os índices têm de ser I64.
+                // `b[i]` → o byte (a fatia `b[a..c]` é o `Expr::Slice`). O índice tem de ser I64.
                 Ty::Bytes => {
-                    if let Expr::Range { start, end, inclusive } = index.as_ref() {
-                        let start = lower_expr_mir(ctx, start);
-                        let end = lower_expr_mir(ctx, end);
-                        if ctx.ty_of(start) != Ty::I64 || ctx.ty_of(end) != Ty::I64 {
-                            return ctx.poison();
-                        }
-                        let inclusive = *inclusive;
-                        return ctx.b.emit(MInst::BytesSlice { bytes: bv, start, end, inclusive }, Ty::Bytes);
-                    }
                     let iv = lower_expr_mir(ctx, index);
                     if ctx.ty_of(iv) != Ty::I64 {
                         return ctx.poison();
@@ -2901,6 +2937,30 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 }
                 _ => ctx.poison(), // só listas/tuplos/bytes indexáveis no subset
             }
+        }
+        // `b[a..c]`, `b[a..]`, `b[..c]`, `b[..]` sobre `bytes` → `BytesSlice` (uma vista, sem cópia);
+        // sobre uma lista ou uma string, a ponte `__slice.range` (as regras do interpretador).
+        Expr::Slice { base, start, end, inclusive } => {
+            let bv = lower_expr_mir(ctx, base);
+            let bty = ctx.ty_of(bv);
+            if matches!(bty, Ty::Str | Ty::List(_)) {
+                return lower_slice_bridge(ctx, bv, &bty, [start.as_deref(), end.as_deref()], *inclusive);
+            }
+            if bty != Ty::Bytes {
+                return ctx.poison();
+            }
+            let start = match start {
+                Some(e) => lower_expr_mir(ctx, e),
+                None => ctx.b.emit(MInst::ConstInt(0), Ty::I64),
+            };
+            let (end, inclusive) = match end {
+                Some(e) => (lower_expr_mir(ctx, e), *inclusive),
+                None => (ctx.b.emit(MInst::BytesLen { bytes: bv }, Ty::I64), false),
+            };
+            if ctx.ty_of(start) != Ty::I64 || ctx.ty_of(end) != Ty::I64 {
+                return ctx.poison();
+            }
+            ctx.b.emit(MInst::BytesSlice { bytes: bv, start, end, inclusive }, Ty::Bytes)
         }
         // Literal de string → `StrConst` (uma `AyStr` refcontada no codegen).
         Expr::Str(s) => ctx
@@ -4040,6 +4100,44 @@ fn lower_len(ctx: &mut Ctx, arg: &Expr) -> MVal {
     }
 }
 
+/// `xs[a..b]` sobre uma lista ou uma string: a ponte `__slice.range(base, a, b, modo)`, que corta
+/// como o interpretador (E0502 incluído). O `modo` diz em bits que limites há (1 = início, 2 = fim)
+/// e se é `..=` (4); um limite omisso vai como 0. O resultado volta ao tipo da base, salvo o de
+/// uma lista escalar, que fica dinâmico.
+fn lower_slice_bridge(ctx: &mut Ctx, bv: MVal, bty: &Ty, bounds: [Option<&Expr>; 2], inclusive: bool) -> MVal {
+    let base = ctx.box_value_for_dyn_container(bv);
+    let mut args = vec![base];
+    let mut mode = if inclusive { 4 } else { 0 };
+    for (bit, bound) in [1, 2].into_iter().zip(bounds) {
+        let v = match bound {
+            Some(e) => {
+                mode |= bit;
+                lower_expr_mir(ctx, e)
+            }
+            None => ctx.b.emit(MInst::ConstInt(0), Ty::I64),
+        };
+        if ctx.ty_of(v) != Ty::I64 {
+            return ctx.poison();
+        }
+        args.push(ctx.box_to_dynamic(v));
+    }
+    let m = ctx.b.emit(MInst::ConstInt(mode), Ty::I64);
+    args.push(ctx.box_to_dynamic(m));
+    if ctx.poisoned {
+        return base;
+    }
+    let r = ctx.b.emit(
+        MInst::StdCall { module: "__slice".to_string(), func: "range".to_string(), args },
+        Ty::Dynamic,
+    );
+    match bty {
+        // Uma lista escalar foi para a ponte com uma etiqueta por elemento, e o `Unbox` não a tira:
+        // a fatia continua um valor dinâmico (como o resultado de um `map`).
+        Ty::List(e) if matches!(**e, Ty::I64 | Ty::F64) => r,
+        _ => ctx.unbox_from_dynamic(r, bty),
+    }
+}
+
 /// Baixa uma chamada à stdlib VALOR-PURA `module.func(args...)` para a ponte de marshalling
 /// (`Inst::StdCall`) — AEP-0022 Fase 1. Lowra cada argumento, boxa-o para `AyValue` (`Dynamic`)
 /// — convertendo uma lista ESCALAR numa dinâmica *tagged* primeiro (`ScalarListToDyn`), para a
@@ -4502,6 +4600,7 @@ fn lower_lifted_lambda(
         assigned,
         field_mutated,
         span: (0, 0),
+        first_poison: None,
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.
@@ -4528,6 +4627,7 @@ fn lower_lifted_lambda(
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
         mf.ret = Ty::Unsupported;
+        mf.unsupported_at = Some(ctx.first_poison.unwrap_or((0, 0)));
     }
     mf
 }

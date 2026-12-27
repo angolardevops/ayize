@@ -12,7 +12,7 @@
 //! Fase 1 (este ficheiro): ligação + `trust` + *simple query* (`Query`). As fases
 //! seguintes acrescentam autenticação com palavra-passe e *extended query*.
 
-use crate::sql_wire::{proto, FirstAddr};
+use crate::sql_wire::{f32_decimal, proto, FirstAddr};
 pub use crate::sql_wire::Cell; // tipo de célula partilhado; re-exportado como `postgres::Cell`
 use std::cell::{Cell as StdCell, RefCell};
 use std::io::{self, Read, Write};
@@ -126,6 +126,10 @@ pub struct QueryResult {
     pub rows: Vec<Vec<Cell>>,
     pub command_tag: String,
     pub affected: i64,
+    /// Quantos statements de um *simple query* devolveram linhas. Com mais de um, `rows`
+    /// mistura-os e `columns` só descreve o último: quem lê linhas tem de o recusar.
+    /// Só o *simple query* o conta; nos outros caminhos há um statement por resultado.
+    pub result_sets: usize,
 }
 
 /// Uma ligação PostgreSQL ativa. A I/O passa por `&TcpStream` (que implementa
@@ -348,7 +352,7 @@ fn decode_binary(type_oid: i32, raw: &[u8]) -> io::Result<Cell> {
         oid::INT8 => Ok(Cell::Int(be_i64(raw)?)),
         // oid é um u32 sem sinal; alarga para i64 sem perda.
         oid::OID => Ok(Cell::Int(be_i32(raw)? as u32 as i64)),
-        oid::FLOAT4 => Ok(Cell::Float(f32::from_bits(be_i32(raw)? as u32) as f64)),
+        oid::FLOAT4 => Ok(Cell::Float(f32_decimal(f32::from_bits(be_i32(raw)? as u32)))),
         oid::FLOAT8 => Ok(Cell::Float(f64::from_bits(be_i64(raw)? as u64))),
         oid::BYTEA => Ok(Cell::Bytes(raw.to_vec())),
         oid::NUMERIC => Ok(Cell::Text(decode_numeric_binary(raw)?)),
@@ -1152,6 +1156,7 @@ impl Conn {
                     // RowDescription (caminho texto / simple query).
                     let mut r = Reader::new(&body);
                     let n = r.i16()? as usize;
+                    res.result_sets += 1;
                     res.columns.clear();
                     col_oids.clear();
                     is_binary.clear();
@@ -2445,6 +2450,17 @@ mod tests {
             decode_binary(oid::FLOAT4, &(-1.5f32).to_be_bytes()).unwrap(),
             Cell::Float(-1.5)
         );
+        // float4 dá o mesmo que o texto do servidor: 0.1, e não 0.10000000149011612.
+        for s in ["0.1", "-0.3", "123.45678", "16777215", "3.4028235e+38", "1e-45", "Infinity", "-Infinity"] {
+            let x: f32 = s.parse().unwrap();
+            assert_eq!(
+                decode_binary(oid::FLOAT4, &x.to_be_bytes()).unwrap(),
+                decode_text(oid::FLOAT4, s.as_bytes()),
+                "{s}"
+            );
+        }
+        let nan = decode_binary(oid::FLOAT4, &f32::NAN.to_be_bytes()).unwrap();
+        assert!(matches!(nan, Cell::Float(f) if f.is_nan()));
         // bool true/false.
         assert_eq!(decode_binary(oid::BOOL, &[1]).unwrap(), Cell::Bool(true));
         assert_eq!(decode_binary(oid::BOOL, &[0]).unwrap(), Cell::Bool(false));
@@ -2964,6 +2980,15 @@ mod tests {
         assert_eq!(res.rows[0][3], Cell::Null);
         assert_eq!(res.rows[0][4], Cell::Text("hi".into()));
 
+        // vários statements com linhas: contam-se, mesmo quando um deles não traz nenhuma.
+        for (sql, esperado) in [
+            ("SELECT 1 AS a; SELECT 2 AS b", 2),
+            ("SELECT 1 AS a WHERE false; SELECT 2 AS b", 2),
+            ("SET search_path = public; SELECT 2 AS b", 1),
+        ] {
+            assert_eq!(conn.simple_query(sql).expect("multi").result_sets, esperado, "{sql}");
+        }
+
         // query parametrizada (extended protocol)
         let r2 = conn
             .query_params("SELECT $1::int + $2::int AS sum", &[Some("2".into()), Some("3".into())])
@@ -3232,7 +3257,9 @@ mod tests {
             '2021-03-14'::date AS j, \
             '2021-03-14 15:09:26.535'::timestamp AS k, \
             '2021-03-14 15:09:26.535+00'::timestamptz AS l, \
-            '{\"x\":1}'::json AS m, 'hi'::text AS n";
+            '{\"x\":1}'::json AS m, 'hi'::text AS n, \
+            0.1::float4 AS o, 123.45678::float4 AS p, 16777215::float4 AS q, \
+            '3.4028235e38'::float4 AS r, '1e-45'::float4 AS s, '-Infinity'::float4 AS t";
 
         // Fixa o fuso a UTC para o output text do timestamptz ser determinístico.
         conn.simple_query("SET TIME ZONE 'UTC'").expect("set timezone failed");
@@ -3259,6 +3286,8 @@ mod tests {
             }
             assert_eq!(t, b, "text != binary at column {idx} ({})", text.columns[idx]);
         }
+
+        assert_eq!(bin.rows[0][15], Cell::Float(0.1));
 
         // Sanidade extra: o numeric grande tem de manter todos os dígitos (sem perda).
         assert_eq!(

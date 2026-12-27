@@ -1,0 +1,157 @@
+// nn.params (AEP-0046 §2): os Var de um modelo escrito como struct, pela ordem da declaração,
+// em profundidade (listas `campo.0`, mapas `campo.<chave>`); um peso partilhado conta uma vez.
+// nn.state / nn.load_params: ida e volta, e um ficheiro que não serve não muda nada.
+// §3: k backwards de loss/k dão o mesmo gradiente que um backward do lote inteiro.
+import linalg
+import math
+import nn
+
+struct Bloco {
+    q: Var
+    o: Var
+}
+
+struct Mini {
+    emb: Var
+    blocos: list<Bloco>
+    cabeca: Var
+    rope: Tensor
+}
+
+impl Bloco {
+    fn forward(self, h: Var) -> Var {
+        return nn.add(h, nn.matmul(nn.relu(nn.matmul(h, self.q)), self.o))
+    }
+}
+
+impl Mini {
+    fn forward(self, ids: list<int>) -> Var {
+        let mut h = nn.embedding(self.emb, ids)
+        for b in self.blocos {
+            h = b.forward(h)
+        }
+        return nn.matmul(h, self.cabeca)
+    }
+    fn loss(self, x: list<int>, y: list<int>) -> Var {
+        return nn.cross_entropy(self.forward(x), y)
+    }
+}
+
+fn peso(r: int, c: int, s: int) -> Var {
+    return nn.param(linalg.randn(r, c, s) * 0.3)
+}
+
+fn mini(seed: int) -> Mini {
+    let w = fn(r, c, s) => peso(r, c, seed * 100 + s)
+    // `rope` é um Tensor, não um Var: fica fora do nn.params
+    return Mini { emb: w(6, 4, 1), blocos: [Bloco { q: w(4, 4, 2), o: w(4, 4, 3) }, Bloco { q: w(4, 4, 4), o: w(4, 4, 5) }], cabeca: w(4, 6, 6), rope: linalg.ones([2, 2]) }
+}
+
+struct Partilhado {
+    a: Var
+    camadas: list<Var>
+    extra: map<string, Var>
+}
+
+fn grads(ps: list<Var>) -> list<list<float>> {
+    return ps.map(fn(p) => p.grad().to_list())
+}
+
+fn max_diff(a: list<list<float>>, b: list<list<float>>) -> float {
+    let mut m = 0.0
+    for i in 0..a.len() {
+        for j in 0..a[i].len() {
+            let d = math.abs(a[i][j] - b[i][j])
+            if d > m {
+                m = d
+            }
+        }
+    }
+    return m
+}
+
+fn main() {
+    let m = mini(1)
+    for (nome, p) in nn.named_params(m) {
+        print(nome, p.shape())
+    }
+    print(nn.params(m).len())
+
+    // Pesos partilhados: o mesmo Var por três caminhos aparece uma vez, com o primeiro nome.
+    let w = nn.param(linalg.ones([2, 2]))
+    let b = nn.param(linalg.zeros([2]))
+    let s = Partilhado { a: w, camadas: [w, b], extra: {"tied": w, "bias2": nn.param(linalg.ones([2]))} }
+    print(nn.named_params(s).map(fn(t) => t[0]))
+
+    // O optimizador recebe a lista: um passo muda os parâmetros e a loss desce.
+    let opt = nn.adam(nn.params(m), 0.05)
+    let x = [0, 1, 2, 3, 4]
+    let y = [1, 2, 3, 4, 5]
+    let antes = m.loss(x, y).to_list()[0]
+    for _ in 0..30 {
+        opt.zero_grad()
+        nn.backward(m.loss(x, y))
+        opt.step()
+    }
+    print(m.loss(x, y).to_list()[0] < antes)
+
+    // nn.state → nn.load_params: outro modelo fica igual.
+    let st = nn.state(m)
+    print(st.keys())
+    let m2 = mini(2)
+    print(m2.forward(x).to_list() == m.forward(x).to_list())
+    print(nn.load_params(m2, st))
+    print(m2.forward(x).to_list() == m.forward(x).to_list())
+
+    // O estado é uma cópia: treinar m não muda st.
+    let emb_antes = st["emb"].to_list()
+    opt.zero_grad()
+    nn.backward(m.loss(x, y))
+    opt.step()
+    print(st["emb"].to_list() == emb_antes)
+
+    // Um ficheiro que não serve é Err, e não muda nada.
+    let m3 = mini(3)
+    let ref = m3.forward(x).to_list()
+    let falta = {}
+    for (k, v) in st {
+        if k != "blocos.1.o" {
+            falta[k] = v
+        }
+    }
+    print(nn.load_params(m3, falta))
+    let forma = {}
+    for (k, v) in st {
+        forma[k] = v
+    }
+    forma["cabeca"] = linalg.zeros([6, 4])
+    print(nn.load_params(m3, forma))
+    print(m3.forward(x).to_list() == ref)
+    let mais = {}
+    for (k, v) in st {
+        mais[k] = v
+    }
+    mais["optim.passo"] = linalg.zeros([1])
+    print(nn.load_params(m3, mais))
+    print(nn.load_params(m3, mais, strict: false))
+    print(m3.forward(x).to_list() == m2.forward(x).to_list())
+
+    // §3: o backward acumula. Dois backwards de loss/2 = um backward da média do lote.
+    let k = mini(4)
+    let ps = nn.params(k)
+    let x2 = [5, 4, 3, 2, 1]
+    let y2 = [4, 3, 2, 1, 0]
+    for p in ps {
+        p.zero_grad()
+    }
+    nn.backward(nn.scale(nn.add(k.loss(x, y), k.loss(x2, y2)), 0.5))
+    let inteiro = grads(ps)
+    for p in ps {
+        p.zero_grad()
+    }
+    nn.backward(nn.scale(k.loss(x, y), 0.5))
+    nn.backward(nn.scale(k.loss(x2, y2), 0.5))
+    let acumulado = grads(ps)
+    print(max_diff(inteiro, acumulado) < 1e-12)
+    print(max_diff(inteiro, grads(ps).map(fn(g) => g.map(fn(_) => 0.0))) > 0.0)
+}
