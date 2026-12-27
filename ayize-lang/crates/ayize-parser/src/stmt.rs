@@ -983,7 +983,7 @@ impl Parser {
                     return Err(self.error_at(
                         span,
                         &format!(
-                            "E0618: annotation `@{a}` has no effect on a function — remove it (a function takes only `@pure`, and a test also `@serial`, and a model case `@model`; `ayize test` runs the functions named `test_*`)"
+                            "E0618: annotation `@{a}` has no effect on a function — remove it (a function takes only `@pure`, a test also `@serial`, and a model case also `@model`; `ayize test` runs the functions named `test_*`)"
                         ),
                     ));
                 }
