@@ -186,6 +186,12 @@ fn detect_in_bytes(bytes: &[u8]) -> Option<(usize, usize)> {
 /// inteiro custava esse tempo e essa memória a cada `ayize run`, e bastava para passar um
 /// `AYIZE_MEMLIMIT` pequeno antes de o programa começar.
 pub fn detect_self() -> Result<Option<Payload>, String> {
+    #[cfg(target_family = "wasm")]
+    return match container::wasm::own_block() {
+        Some(block) => read_payload(&mut std::io::Cursor::new(block)),
+        None => Ok(None),
+    };
+    #[cfg(not(target_family = "wasm"))]
     match std::env::current_exe().and_then(std::fs::File::open) {
         Ok(mut exe) => read_payload(&mut exe),
         Err(_) => Ok(None),

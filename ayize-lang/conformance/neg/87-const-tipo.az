@@ -1,0 +1,3 @@
+// O valor tem de ser do tipo anotado.
+const N: int = "três"
+fn main() { }

@@ -1,0 +1,7 @@
+// `t[i, j]` é de um Tensor ou de um Var; uma lista de listas escreve-se `xs[i][j]` (AEP-0047 §1).
+fn main() {
+    let xs = [[1, 2], [3, 4]]
+    print(xs[0, 1])
+    let s = "abc"
+    print(s[0, ..1])
+}

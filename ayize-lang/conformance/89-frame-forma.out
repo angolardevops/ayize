@@ -1,0 +1,40 @@
+loja      qtd
+string  float
+A         3.0
+B        null
+C         5.0
+B         1.5
+A         4.0
+[5 rows × 2 columns]  nulls: qtd 1
+true
+loja      qtd
+string  float
+A         3.0
+B        null
+C         5.0
+[3 rows × 2 columns]  nulls: qtd 1
+3 [x, y]
+[loja] [loja, qtd]
+loja    mes      qtd
+string  string   int
+A       jan        3
+B       jan     null
+A       fev        4
+B       fev        1
+[4 rows × 3 columns]  nulls: qtd 1
+loja      jan    fev
+string  float  float
+A         3.0    4.0
+B        null    1.0
+[2 rows × 3 columns]  nulls: jan 1
+mes     count_qtd
+string        int
+jan             1
+fev             2
+[2 rows × 2 columns]
+loja    qtd
+string  int
+A         3
+B         1
+[2 rows × 2 columns]
+{loja: string, mes: string, qtd: int}

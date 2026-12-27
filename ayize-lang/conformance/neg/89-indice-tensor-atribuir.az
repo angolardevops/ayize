@@ -1,0 +1,7 @@
+// Atribuir a um índice de tensor fica fora do AEP-0047.
+import linalg
+fn main() {
+    let t = linalg.zeros([2, 2])
+    t[0, 1] = 1.0
+    print(t)
+}

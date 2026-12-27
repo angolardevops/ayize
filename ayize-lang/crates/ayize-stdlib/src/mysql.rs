@@ -509,6 +509,7 @@ impl Conn {
         read_timeout_ms: u64,
         sslmode: SslMode,
     ) -> io::Result<Conn> {
+        ayize_target::need(ayize_target::Feature::Network)?;
         let stream = if connect_timeout_ms > 0 {
             let addr = (host, port)
                 .to_socket_addrs_first()
@@ -1459,10 +1460,7 @@ fn tls_wrap(
     let _ = crate::tls::provider().install_default();
 
     let config = if verify {
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls_native_certs::load_native_certs().certs {
-            let _ = roots.add(cert);
-        }
+        let roots = crate::tls::system_roots();
         if verify_hostname {
             // verify_identity: cadeia + hostname (verificador WebPKI default).
             crate::tls::client_builder().map_err(io::Error::other)?.with_root_certificates(roots).with_no_client_auth()

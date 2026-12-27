@@ -36,7 +36,7 @@ Err([E0581] Prompt.fill takes the variables by name, e.g. fill(name: value)
 [{value: 1}, {value: 2}]
 [{a: 1, b: nil}, {a: 2, b: x}]
 [{input: 3, label: 0}]
-Err([E0531] to_frame: item 0, column `a`: expected a scalar cell value (int/float/string/bool/nil), got list
+Err([E0531] to_frame: item 0, column `a`: expected a scalar cell value (int/float/string/bool/Timestamp/nil), got list
   traceback (most recent call last):
     main (line 40)
     <lambda> (line 40))

@@ -17,12 +17,12 @@ pub const DTYPES: &[&str] = &[
 /// declarado no módulo tem precedência (é resolvido primeiro). O teste
 /// `stdlib_objects_cobre_os_kinds_da_ponte` garante que a lista não fica para trás.
 pub const STDLIB_OBJECTS: &[&str] = &[
-    "Adam", "AdamW", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "CharTokenizer", "ChatSession", "Classifier",
+    "Adam", "AdamW", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "BytesReader", "CharTokenizer", "ChatSession", "Classifier",
     "Column", "Complex", "Context", "Dataset", "Deque", "DlCapsule", "Duration", "Error", "Expectation",
-    "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KnowledgeBase", "KvAttention", "Lazy",
-    "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
+    "Frame", "Gen", "Gpt", "Heap", "HfBpe", "Image", "Instant", "Iter", "KnowledgeBase", "KvAttention", "Lazy", "LazyColumn",
+    "Llama", "Loader", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
     "QTensor", "Queue", "RagChat", "Regex", "Rng", "Scope", "Sgd", "Spm", "SqliteDb", "Stopwatch", "Task",
-    "TcpListener", "TcpStream", "TcpTransport", "Tensor", "TypeInfo", "UdpSocket", "Var",
+    "TcpListener", "TcpStream", "TcpTransport", "Tensor", "Timestamp", "TypeInfo", "UdpSocket", "Var",
 ];
 
 /// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.

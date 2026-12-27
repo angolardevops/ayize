@@ -7,6 +7,9 @@
 //! Os casos concorrentes (`spawn`, `http.serve`) correm DUAS vezes, uma por backend do escalonador
 //! (`AYIZE_SCHED=threads` e `green`, AEP-0029): os dois têm de dar o mesmo output.
 //!
+//! Cada caso corre também com `AYIZE_REUSE=0`: reaproveitar a memória de um valor que ninguém mais vê
+//! (AEP-0057) não pode mudar nenhum resultado.
+//!
 //! Cada edição da linguagem tem a sua suite (AEP-0038 F2, ver [`suite_dir`]), e corre sempre com o
 //! `--edition` dela. Sem isso, a suite seguia a edição mais recente (a omissão de um ficheiro solto), e
 //! a promessa às edições antigas deixava de ser testada no dia em que houvesse uma nova.
@@ -67,13 +70,13 @@ fn run_suite(edition: Edition) {
         }
         // `http.serve` cria uma tarefa por ligação por dentro, sem `spawn` no programa.
         let concurrent = src.contains("spawn") || src.contains("http.serve");
-        let backends: &[&str] = if concurrent {
-            &["threads", "green"]
+        let runs: &[(&str, &str)] = if concurrent {
+            &[("threads", "1"), ("green", "1"), ("threads", "0")]
         } else {
-            &["threads"]
+            &[("threads", "1"), ("threads", "0")]
         };
-        green_cases += usize::from(backends.len() == 2);
-        for backend in backends {
+        green_cases += usize::from(concurrent);
+        for (backend, reuse) in runs {
             let out = Command::new(bin)
                 .args(["run", "--edition", edition.as_str()])
                 .arg(az)
@@ -82,6 +85,7 @@ fn run_suite(edition: Edition) {
                 // Nem a saída de emergência do colector de ciclos: a suite testa a omissão.
                 .env_remove("AYIZE_GC")
                 .env("AYIZE_SCHED", backend)
+                .env("AYIZE_REUSE", reuse)
                 .env("AYIZE_SIGCHECK", &calls)
                 .output()
                 .unwrap_or_else(|e| panic!("failed to launch {}: {e}", az.display()));

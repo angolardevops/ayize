@@ -1,0 +1,18 @@
+// Padrões (AEP-0055) sobre números de tamanho fixo (AEP-0043, F2).
+struct P { x: u8, y: f32 }
+fn f(n: u8) -> string {
+    return match n { 0 => "zero", 1 | 2 => "um-dois", _ => "mais" }
+}
+fn g(p: P) -> u8 { return match p { P { x: 0, .. } => 0, P { x, .. } => x + 1 } }
+fn main() {
+    print(f(0), f(2), f(9))
+    print(g(P { x: 0, y: 1.0 }), g(P { x: 4, y: 1.0 }))
+    let (a, b): (u8, int) = (200, 1)
+    let (c, d) = (u8(250), 3)
+    print(a.wrapping_add(100), b, c.wrapping_add(10), d)
+    let (e, r): (u8, [u8]) = (1, [2, 3])
+    print(e, r)
+    let xs: [(u8, int)] = [(1, 2)]
+    print([x + 1 for (x, _) in xs])
+    print(match (u8(3), "k") { (3, k) => k, _ => "não" })
+}

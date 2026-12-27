@@ -21,7 +21,7 @@ Há **dois runtimes** que têm de ter a mesma semântica (AEP-5):
 | Pânicos | interpretador: convertidos em `[E0500]` por `thread::join`; AOT: o binário aborta com SIGABRT (B6) | flag de erro thread-local; não há unwind através de FFI |
 | Rastreio de recursos | sockets num registo global, sem fecho automático (B5) | contador `LIVE` para testes |
 | Telemetria / profiling | nada (só `bench train` mede energia e RSS) | nada |
-| Abstracção de plataforma | `cfg(target_os)` dispersos; `/dev/urandom` fixo | `native_link.rs` por SO |
+| Abstracção de plataforma | `cfg(target_os)` dispersos | `native_link.rs` por SO |
 | GPU | `ayize-hal`: CPU, wgpu, CUDA (fora do âmbito deste documento; ver ADR-0006) | — |
 
 ## 2. O que o runtime **tem** de ter (e o que não)
@@ -70,7 +70,7 @@ O pedido propõe seis perfis candidatos (Native, Managed, Systems, Embedded, Clo
 | Systems | **REJECT** | fora do âmbito (ADR-0001); exigiria `unsafe`/FFI de baixo nível na superfície |
 | Embedded | **REJECT** | a stdlib é o produto; não há `no_std` |
 | Cloud | **REJECT como perfil** | não é um modelo de execução. São capacidades da stdlib e do runtime (reactor, sinais, cgroups, `MEMLIMIT`, tracing) que servem os dois tiers |
-| WASM | **DEFER** | o interpretador para `wasm32-wasip1`, sem threads (`AYIZE_PROCS=1` forçado) |
+| WASM | Tier 3 | o interpretador para `wasm32-wasip1`, sem rede nem tarefas (AEP-0034, Fase 3) |
 
 **Princípio:** *uma semântica, dois tiers*. Um perfil que mudasse a semântica (outro modelo de
 memória, sem verificações) fragmentaria as bibliotecas, contra o pedido (§11) e contra o

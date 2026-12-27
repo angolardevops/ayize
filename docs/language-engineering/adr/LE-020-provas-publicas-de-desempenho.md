@@ -95,6 +95,8 @@ que é o que dá valor a uma afirmação verdadeira.
   [resultados §8](../AYIZE_BENCHMARK_RESULTS.md).
 - Suite `net` (servidor HTTP `hello`, keep-alive com c=32 e c=256) e 4 afirmações de rede:
   [resultados §8.1](../AYIZE_BENCHMARK_RESULTS.md).
+- Python e numpy como referências, arranque separado da execução e veredictos só dentro da mesma categoria
+  (interpretador, nativo, biblioteca).
 - Ainda falta:
   - a suite `io`;
   - mais workloads de rede (corpo grande, cliente lento, TLS);

@@ -89,7 +89,7 @@ fn main() {
     print(data.sink_parquet(iter.range(0, 10).map(parte), "a.parquet", row_group_rows: 2500))
     let lotes = data.scan_parquet("a.parquet", columns: ["v"], batch_rows: 3000)
     print(lotes.map(fn(df) => [df.columns(), df.nrows()]).collect())
-    print(data.scan_parquet("*.parquet").map(fn(df) => df.col("v").sum()).reduce(fn(a, b) => a + b))
+    print(data.scan_parquet("*.parquet").map(fn(df) => df["v"].sum()).reduce(fn(a, b) => a + b))
     print(data.sink_csv(data.scan_parquet("a.parquet"), "a.csv"))
 }
 "#,
@@ -119,7 +119,7 @@ fn main() {
     print(data.sink_parquet(iter.range(0, 10).map(parte), "a.parquet", row_group_rows: 1000))
     print(data.scan_parquet("a.parquet", where: {"id": [">=", 9000]}).map(fn(df) => df.nrows()).collect())
     print(data.scan_parquet("a.parquet", where: {"id": [[">", 2999.5], ["<", 5000]]}, batch_rows: 1000)
-        .map(fn(df) => df.col("id").min()).collect())
+        .map(fn(df) => df["id"].min()).collect())
     print(data.scan_parquet("a.parquet", where: {"id": ["<", 1000], "nome": ["==", "n7"]}).count())
     print(data.scan_parquet("a.parquet", where: {"id": ["<", 0]}).count())
 }

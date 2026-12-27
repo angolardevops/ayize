@@ -1,0 +1,4 @@
+// Uma string e um número não têm ordem entre si.
+fn main() {
+    print("10" < 9)
+}

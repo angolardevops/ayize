@@ -371,6 +371,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # --- Base against PR: same machine, alternating rounds (informational) ------
+  # Builds the base and the PR and runs the same benchmarks on both, one round
+  # each in turn, so a slow moment of the runner hits both sides. A slower
+  # benchmark does NOT fail the job: shared runners are never a performance gate
+  # (docs/language-engineering/AYIZE_BENCHMARK_METHODOLOGY.md, section 6). The job fails only if it cannot measure.
+  bench-pr:
+    name: bench base vs PR
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      # HEAD is the merge commit of the PR; its first parent is the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: base vs PR
+        run: tools/bench/base-vs-pr.sh HEAD^1
+      - name: summary
+        run: |
+          {
+            cat target/bench-pr/bench.md
+            echo ""
+            echo "Shared GitHub runner: a hint of where to look, not a benchmark result. Confirm on an idle machine."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: JSON in the log (source of truth if the artifact upload fails)
+        run: cat target/bench-pr/bench.json
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: bench-base-vs-pr
+          path: ayize-lang/target/bench-pr/
+          retention-days: 7
+
   # --- Supply-chain: cargo-deny (licenses + advisories + bans + sources) ------
   deny:
     name: cargo-deny

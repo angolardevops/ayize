@@ -27,6 +27,7 @@ pub(crate) fn keyword_text(t: &Token) -> Option<&'static str> {
         Token::Select => "select",
         Token::Contract => "contract",
         Token::Enum => "enum",
+        Token::Const => "const",
         Token::Type => "type",
         Token::Import => "import",
         Token::True => "true",
@@ -67,6 +68,8 @@ enum Bracket {
     Index(Box<Expr>),
     /// O início, o fim (omissos = princípio, fim) e se `..=`.
     Slice(Option<Box<Expr>>, Option<Box<Expr>>, bool),
+    /// Mais de um componente: `t[i, a..b]`.
+    Many(Vec<Subscript>),
 }
 
 /// Força de ligação dos operadores binários: `(esquerda, direita)`.
@@ -234,10 +237,18 @@ impl Parser {
                 h = self.wrap_height(h)?;
                 continue;
             }
-            // `xs[a..]`: um `..` logo antes de `]` é uma fatia aberta, que o `[` resolve.
+            // `xs[a..]`: um `..` logo antes de `]` é uma fatia aberta, que o `[` resolve; num índice
+            // de vários componentes (`t[a.., 0]`), também antes de `,`.
             if matches!(tok, Token::DotDot | Token::DotDotEq)
-                && matches!(self.toks.get(self.pos + 1), Some((Token::RBracket, _)))
+                && match self.toks.get(self.pos + 1) {
+                    Some((Token::RBracket, _)) => true,
+                    Some((Token::Comma, _)) => self.in_subscript,
+                    _ => false,
+                }
             {
+                break;
+            }
+            if tok == Token::At && self.at_annotation() {
                 break;
             }
             let (l_bp, r_bp) = match infix_bp(&tok) {
@@ -280,36 +291,58 @@ impl Parser {
         Ok(left)
     }
 
-    /// O que vem dentro de `base[…]`, depois do `[`: um índice, ou os limites de uma fatia
-    /// (AEP-0048 §3). Consome o `]`.
+    /// O que vem dentro de `base[…]`, depois do `[`: um índice, os limites de uma fatia (AEP-0048
+    /// §3) ou, com vírgulas, um componente por eixo (AEP-0047 §1). Consome o `]`.
     fn parse_index_or_slice(&mut self) -> Result<Bracket, ParseError> {
-        let open = |p: &Self| matches!(p.peek(), Some(Token::DotDot | Token::DotDotEq));
-        let r = if open(self) {
-            let inclusive = self.advance() == Some(Token::DotDotEq);
+        let saved = std::mem::replace(&mut self.in_subscript, true);
+        let r = self.parse_subscripts();
+        self.in_subscript = saved;
+        r
+    }
+
+    fn parse_subscripts(&mut self) -> Result<Bracket, ParseError> {
+        let mut items = vec![self.parse_subscript()?];
+        while self.eat(&Token::Comma) {
             if self.peek() == Some(&Token::RBracket) {
+                break; // vírgula final
+            }
+            items.push(self.parse_subscript()?);
+        }
+        self.expect(Token::RBracket)?;
+        let mut it = items.into_iter();
+        Ok(match (it.next(), it.next()) {
+            (Some(Subscript::At(e)), None) => Bracket::Index(Box::new(e)),
+            (Some(Subscript::Span { start, end, inclusive }), None) => Bracket::Slice(start, end, inclusive),
+            (first, second) => Bracket::Many(first.into_iter().chain(second).chain(it).collect()),
+        })
+    }
+
+    /// Um componente: `e`, `a..b`, `a..=b`, `a..`, `..b` ou `..`. Não consome o `,` nem o `]`.
+    fn parse_subscript(&mut self) -> Result<Subscript, ParseError> {
+        let open = |p: &Self| matches!(p.peek(), Some(Token::DotDot | Token::DotDotEq));
+        let closes = |p: &Self| matches!(p.peek(), Some(Token::RBracket | Token::Comma));
+        if open(self) {
+            let inclusive = self.advance() == Some(Token::DotDotEq);
+            if closes(self) {
                 if inclusive {
                     return Err(self.error("`..=` needs an end, as in `xs[..=b]`; for all of it, write `xs[..]`"));
                 }
-                Bracket::Slice(None, None, false)
-            } else {
-                // A força do lado direito de `..`: `xs[..n |> f]` é como `(..n) |> f`, um erro.
-                let end = self.parse_expr(RANGE_BP.1)?;
-                Bracket::Slice(None, Some(Box::new(end)), inclusive)
+                return Ok(Subscript::Span { start: None, end: None, inclusive: false });
             }
-        } else {
-            match self.parse_expr(0)? {
-                Expr::Range { start, end, inclusive } => Bracket::Slice(Some(start), Some(end), inclusive),
-                start if open(self) => {
-                    if self.advance() == Some(Token::DotDotEq) {
-                        return Err(self.error("`..=` needs an end, as in `xs[a..=b]`; to the end, write `xs[a..]`"));
-                    }
-                    Bracket::Slice(Some(Box::new(start)), None, false)
+            // A força do lado direito de `..`: `xs[..n |> f]` é como `(..n) |> f`, um erro.
+            let end = self.parse_expr(RANGE_BP.1)?;
+            return Ok(Subscript::Span { start: None, end: Some(Box::new(end)), inclusive });
+        }
+        Ok(match self.parse_expr(0)? {
+            Expr::Range { start, end, inclusive } => Subscript::Span { start: Some(start), end: Some(end), inclusive },
+            start if open(self) => {
+                if self.advance() == Some(Token::DotDotEq) {
+                    return Err(self.error("`..=` needs an end, as in `xs[a..=b]`; to the end, write `xs[a..]`"));
                 }
-                index => Bracket::Index(Box::new(index)),
+                Subscript::Span { start: Some(Box::new(start)), end: None, inclusive: false }
             }
-        };
-        self.expect(Token::RBracket)?;
-        Ok(r)
+            index => Subscript::At(index),
+        })
     }
 
     /// `>>`: dois `>` sem nada no meio.
@@ -329,35 +362,27 @@ impl Parser {
     }
 
     /// `fn(params) { ... }` ou `fn(params) => expr` — função anónima. O `fn` já foi
-    /// consumido. Tipos de parâmetro/retorno são opcionais e ignorados (a Ayize é gradual).
+    /// consumido. As anotações são opcionais e verificadas em cada chamada, como numa função com nome.
     fn parse_lambda(&mut self) -> Result<Expr, ParseError> {
         self.expect(Token::LParen)?;
-        let mut params = Vec::new();
+        let mut params: Vec<String> = Vec::new();
+        let mut types = Vec::new();
+        let mut opens = Vec::new();
         while self.peek() != Some(&Token::RParen) {
-            params.push(self.ident()?);
-            if self.eat(&Token::Colon) {
-                let _ = self.parse_type()?; // anotação ignorada
-            }
+            let name = self.parse_param_name(&|n| params.iter().any(|p| p == n), &mut opens)?;
+            params.push(name);
+            types.push(if self.eat(&Token::Colon) { Some(self.parse_type()?) } else { None });
             if !self.eat(&Token::Comma) {
                 break;
             }
         }
         self.expect(Token::RParen)?;
-        if self.eat(&Token::Arrow) {
-            let _ = self.parse_type()?; // tipo de retorno ignorado
-        }
-        let body = if self.eat(&Token::FatArrow) {
-            // `=> expr` ≡ `{ return expr }`
-            let line = self.cur_line();
-            let start = self.cur_span().start;
-            let e = self.parse_expr(0)?;
-            let span = start..self.prev_end();
-            // Forma concisa sem chavetas: `close_line = 0` (via `From<Vec>`).
-            vec![Spanned { line, span, node: Stmt::Return(Some(e)) }].into()
-        } else {
-            self.parse_block()?
-        };
-        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), body: std::sync::Arc::new(body) })
+        let ret = if self.eat(&Token::Arrow) { Some(self.parse_type()?) } else { None };
+        let gives = !ret.as_ref().is_some_and(crate::ast::Type::is_unit);
+        let types = (ret.is_some() || types.iter().any(Option::is_some))
+            .then(|| std::sync::Arc::new(crate::ast::LambdaTypes { params: types, ret }));
+        let body = std::sync::Arc::new(self.parse_fn_body(gives, opens)?);
+        Ok(Expr::Lambda { params: params.into_iter().map(Name::from).collect(), types, body, def: None })
     }
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
@@ -526,6 +551,13 @@ impl Parser {
                     let key = self.parse_expr(0)?;
                     self.expect(Token::Colon)?;
                     let value = self.parse_expr(0)?;
+                    if pairs.is_empty() && self.peek() == Some(&Token::For) {
+                        let pair = Expr::Tuple(vec![key, value]);
+                        let comp = self.parse_comprehension(pair, true)?;
+                        self.no_struct_literal = saved;
+                        self.expect(Token::RBrace)?;
+                        return Ok(comp);
+                    }
                     pairs.push((key, value));
                     if !self.eat(&Token::Comma) {
                         break;
@@ -549,23 +581,10 @@ impl Parser {
                 let first = self.parse_expr(0)?;
                 // Comprehension: `[expr for var in iter (if cond)?]`.
                 if self.peek() == Some(&Token::For) {
-                    self.advance();
-                    let var = self.ident()?;
-                    self.expect(Token::In)?;
-                    let iter = self.parse_expr(0)?;
-                    let cond = if self.eat(&Token::If) {
-                        Some(Box::new(self.parse_expr(0)?))
-                    } else {
-                        None
-                    };
+                    let comp = self.parse_comprehension(first, false)?;
                     self.no_struct_literal = saved;
                     self.expect(Token::RBracket)?;
-                    return Ok(Expr::ListComp {
-                        expr: Box::new(first),
-                        var: var.into(),
-                        iter: Box::new(iter),
-                        cond,
-                    });
+                    return Ok(comp);
                 }
                 // Literal de lista normal `[e1, e2, ...]` (vírgula final opcional).
                 let mut items = vec![first];
@@ -626,8 +645,22 @@ impl Parser {
             match part {
                 StrPart::Text(t) => parts.push(InterpPart::Text(unescape(&t))),
                 StrPart::Expr(code) => {
-                    let mut toks = ayize_lexer::tokenize(&code)
-                        .map_err(|e| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?;
+                    // Um formato pode ter caracteres que não são tokens (`${s:'^9}`, `${x:?}`): se a
+                    // interpolação não se lê inteira, lê-se até ao primeiro `:` que deixa uma
+                    // expressão inteira para trás, e o resto é o formato.
+                    let mut toks = match ayize_lexer::tokenize(&code) {
+                        Ok(t) => t,
+                        Err(e) => code
+                            .match_indices(':')
+                            .find_map(|(k, _)| {
+                                let mut t = ayize_lexer::tokenize(&code[..k]).ok()?;
+                                let mut probe = Parser::new(t.clone());
+                                probe.parse_expr(0).ok().filter(|_| probe.at_end())?;
+                                t.push((Token::Colon, k..k + 1));
+                                Some(t)
+                            })
+                            .ok_or_else(|| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?,
+                    };
                     // O trecho foi lexado à parte: os spans saem relativos ao `${`. Desloca-os
                     // para a posição REAL na fonte, para que um diagnóstico sobre um nome dentro
                     // de `"${...}"` aponte à linha/coluna certas (antes: linha 1, coluna 0) e o
@@ -643,25 +676,30 @@ impl Parser {
                     sub.depth = self.depth;
                     sub.spelling = self.spelling.clone();
                     let expr = sub.parse_expr(0)?;
-                    // O `${...}` tem de ser UMA expressão. Antes, o que viesse depois dela era
-                    // deitado fora: `"${x:.2f}"` imprimia `x` por inteiro (AEP-0044, B2).
+                    // O `${...}` é UMA expressão, e depois dela só pode vir o `:` do formato
+                    // (AEP-0048, §1). O `:` é o primeiro fora de `()`, `[]`, `{}` e de strings,
+                    // porque o sub-parser pára nele: `"${f(x: 1)}"` continua a ser só uma chamada.
+                    let mut spec = None;
                     if !sub.at_end() {
-                        let msg = if sub.peek() == Some(&Token::Colon) {
-                            // o valor é o código até ao `:` (o span do token, menos o deslocamento)
-                            let cut = sub.cur_span().start.saturating_sub(shift).min(code.len());
-                            format!(
-                                "format specifiers are not supported in interpolation: `${{{}}}` \
-                                 (AEP-0048 proposes them); interpolate the value alone, `${{{}}}`",
-                                code.trim(),
-                                code.get(..cut).unwrap_or(&code).trim()
-                            )
-                        } else {
-                            format!("interpolation `${{{}}}` must be a single expression", code.trim())
-                        };
-                        return Err(sub.error(&msg));
+                        if sub.peek() != Some(&Token::Colon) {
+                            let msg = format!("interpolation `${{{}}}` must be a single expression", code.trim());
+                            return Err(sub.error(&msg));
+                        }
+                        // o formato é o texto depois do `:`, tal como foi escrito
+                        let colon = sub.cur_span().start.saturating_sub(shift).min(code.len());
+                        let raw = code.get(colon + 1..).unwrap_or("");
+                        match crate::fmtspec::parse(raw) {
+                            Ok(f) => spec = Some(f),
+                            Err((at, why)) => {
+                                let col: usize = raw.chars().take(at).map(char::len_utf8).sum();
+                                let pos = shift + colon + 1 + col;
+                                let msg = format!("invalid format `{raw}` in `${{{}}}`: {why}", code.trim());
+                                return Err(self.error_at(&(pos..pos + 1), &msg));
+                            }
+                        }
                     }
                     self.height = self.height.max(sub.height);
-                    parts.push(InterpPart::Expr(expr));
+                    parts.push(InterpPart::Expr(expr, spec));
                 }
             }
         }
@@ -700,13 +738,28 @@ impl Parser {
         self.error_prev(&format!("E0581: `{name}` is given twice: keep only one"))
     }
 
-    /// `Nome { campo: valor, ... }` — o `Nome` já foi consumido.
+    /// `for padrão in iter [if cond]`, com o que está antes já lido.
+    fn parse_comprehension(&mut self, expr: Expr, map: bool) -> Result<Expr, ParseError> {
+        self.expect(Token::For)?;
+        let pattern = self.parse_comp_pattern()?;
+        self.expect(Token::In)?;
+        let iter = Box::new(self.parse_expr(0)?);
+        let cond = if self.eat(&Token::If) { Some(Box::new(self.parse_expr(0)?)) } else { None };
+        Ok(Expr::ListComp { map, expr: Box::new(expr), pattern, iter, cond })
+    }
+
+    /// `Nome { campo: valor, ... }` ou `Nome { ..base, campo: valor }` — o `Nome` já foi consumido.
     fn parse_struct_lit(&mut self, name: String) -> Result<Expr, ParseError> {
         self.expect(Token::LBrace)?;
         let saved = self.no_struct_literal;
         self.no_struct_literal = false; // valores dos campos permitem literais de struct
-        let mut fields = Vec::new();
-        while self.peek() != Some(&Token::RBrace) {
+        let mut fields: Vec<(String, Expr)> = Vec::new();
+        let base = if self.eat(&Token::DotDot) { Some(Box::new(self.parse_expr(0)?)) } else { None };
+        let more = base.is_none() || self.eat(&Token::Comma);
+        while more && self.peek() != Some(&Token::RBrace) {
+            if self.peek() == Some(&Token::DotDot) {
+                return Err(self.error("`..base` comes first: `P { ..p, x: 1 }`"));
+            }
             let fname = self.ident()?;
             self.expect(Token::Colon)?;
             let value = self.parse_expr(0)?;
@@ -717,7 +770,7 @@ impl Parser {
         }
         self.no_struct_literal = saved;
         self.expect(Token::RBrace)?;
-        Ok(Expr::StructLit { name, fields })
+        Ok(Expr::StructLit { name, base, fields })
     }
 
     /// Trata `()` `[]` `.` `?`. Devolve `true` se consumiu algo.
@@ -778,6 +831,7 @@ impl Parser {
                 *left = match self.parse_index_or_slice()? {
                     Bracket::Index(index) => Expr::Index { base, index },
                     Bracket::Slice(start, end, inclusive) => Expr::Slice { base, start, end, inclusive },
+                    Bracket::Many(items) => Expr::MultiIndex { base, items },
                 };
                 Ok(true)
             }

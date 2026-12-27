@@ -179,7 +179,7 @@ fn err_val(msg: String) -> Value {
 pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     const USAGE: &str = "http.serve expects (addr or TcpListener, handler, opts?)";
     let listener: Arc<TcpListener> = match args.first() {
-        Some(Value::Str(addr)) => match TcpListener::bind(addr.as_str()) {
+        Some(Value::Str(addr)) => match ayize_target::need(ayize_target::Feature::Network).and_then(|()| TcpListener::bind(addr.as_str())) {
             Ok(l) => Arc::new(l),
             Err(e) => return Ok(err_val(format!("http.serve: bind {addr} failed: {e}"))),
         },
@@ -851,7 +851,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                 Value::Str(t) => body = Some((t.as_bytes().to_vec(), "text/plain; charset=utf-8")),
                 Value::Bytes(b) => body = Some((b.to_vec(), "application/octet-stream")),
                 other => {
-                    let j = crate::modules::value_to_json(other)?;
+                    let j = crate::modules::value_to_json_text(other)?;
                     body = Some((ayize_stdlib::json::to_string(&j).into_bytes(), "application/json"));
                 }
             },
@@ -898,6 +898,14 @@ mod tests {
 
     fn nativo(_args: &[Value]) -> Result<Value, String> {
         Ok(map(vec![("status".into(), Value::Int(202)), ("body".into(), s("nativo"))]))
+    }
+
+    #[test]
+    fn corpo_json_com_infinito_e_erro_e_nao_null() {
+        let resposta = |x: f64| response_parts(&map(vec![("body".into(), map(vec![("x".into(), Value::Float(x))]))]));
+        let e = resposta(f64::INFINITY).err().unwrap();
+        assert!(e.starts_with("E0535: inf cannot be serialized to JSON"), "{e}");
+        assert_eq!(resposta(1.5).unwrap().2, br#"{"x":1.5}"#);
     }
 
     /// Handler NATIVO (o de um programa compilado) e fora do escalonador: o modo de uma
@@ -1078,7 +1086,7 @@ mod tests {
         let r = |pairs: Vec<(&str, Value)>| response_parts(&map(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
         assert!(r(vec![("stauts", Value::Int(200))]).unwrap_err().contains("unknown response key `stauts`"));
         assert!(r(vec![("status", Value::Int(99))]).is_err());
-        assert!(r(vec![("body", s("a")), ("bytes", Value::List(Rc::new(RefCell::new(vec![]))))]).is_err());
+        assert!(r(vec![("body", s("a")), ("bytes", Value::list(vec![]))]).is_err());
         let hdr = map(vec![("X-A".into(), s("1\r\nSet-Cookie: x"))]);
         assert!(r(vec![("headers", hdr)]).unwrap_err().contains("injection"));
         assert!(response_parts(&Value::Nil).unwrap_err().contains("nil"));

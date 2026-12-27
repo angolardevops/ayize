@@ -1,0 +1,121 @@
+// Um interpretador de expressões, só com funções puras: o texto passa a uma lista de símbolos, os símbolos
+// a uma árvore, e a árvore a um número. O único efeito é o `print` do `main`.
+//
+// CORRE: ayize run expressoes.az
+
+enum Expr {
+    Num(float)
+    Var(string)
+    Bin(string, Expr, Expr)
+}
+
+// O que se leu, e o que falta ler.
+struct Read {
+    expr: Expr
+    rest: [string]
+}
+
+@pure
+fn is_digit(c: string) -> bool => "0123456789.".contains(c)
+
+@pure
+fn is_letter(c: string) -> bool => "abcdefghijklmnopqrstuvwxyz_".contains(c)
+
+// Junta `c` ao último símbolo se os dois forem do mesmo tipo; senão, começa outro.
+@pure
+fn add_char(done: [string], c: string) -> [string] => match done {
+    [..before, last] if is_digit(c) && is_digit(last[0]) => before + [last + c],
+    [..before, last] if is_letter(c) && is_letter(last[0]) => before + [last + c],
+    _ => done + [c],
+}
+
+// `reduce` percorre as palavras separadas por espaços, para que `1 2` não seja `12`.
+@pure
+fn tokens(text: string) -> [string] {
+    text.split(" ").flat_map(fn(word: string) -> [string] {
+        let none: [string] = []
+        word.chars().reduce(add_char, none)
+    })
+}
+
+// Uma soma é um produto seguido de `+` ou `-` e outro produto, as vezes que forem.
+@pure
+fn sum(ts: [string]) -> Result<Read, string> {
+    let first = product(ts)?
+    more(first, ["+", "-"], product)
+}
+
+@pure
+fn product(ts: [string]) -> Result<Read, string> {
+    let first = atom(ts)?
+    more(first, ["*", "/"], atom)
+}
+
+// Acumula à esquerda: `8 - 2 - 1` é `(8 - 2) - 1`. A chamada está na cauda, por isso não gasta pilha.
+@pure
+fn more(left: Read, ops: [string], next: fn([string]) -> Result<Read, string>) -> Result<Read, string> => match left.rest {
+    [op, ..rest] if op in ops => {
+        let right: Read = next(rest)?
+        more(Read { expr: Bin(op, left.expr, right.expr), rest: right.rest }, ops, next)
+    },
+    _ => Ok(left),
+}
+
+@pure
+fn atom(ts: [string]) -> Result<Read, string> => match ts {
+    [] => Err("the expression ends too soon"),
+    ["(", ..rest] => {
+        let inner = sum(rest)?
+        match inner.rest {
+            [")", ..after] => Ok(Read { ..inner, rest: after }),
+            _ => Err("missing `)`"),
+        }
+    },
+    [t, ..rest] if is_digit(t[0]) => Ok(Read { expr: Num(t.to_float()?), rest: rest }),
+    [t, ..rest] if is_letter(t[0]) => Ok(Read { expr: Var(t), rest: rest }),
+    [t, .._] => Err("unexpected `${t}`"),
+}
+
+@pure
+fn parse(text: string) -> Result<Expr, string> {
+    let read = sum(tokens(text))?
+    match read.rest {
+        [] => Ok(read.expr),
+        [t, .._] => Err("unexpected `${t}`"),
+    }
+}
+
+@pure
+fn eval(e: Expr, env: map<string, float>) -> Result<float, string> => match e {
+    Num(n) => Ok(n),
+    Var(name) => match env.get(name) {
+        nil => Err("unknown variable `${name}`"),
+        value => Ok(value),
+    },
+    Bin(op, a, b) => apply(op, eval(a, env)?, eval(b, env)?),
+}
+
+@pure
+fn apply(op: string, a: float, b: float) -> Result<float, string> => match op {
+    "+" => Ok(a + b),
+    "-" => Ok(a - b),
+    "*" => Ok(a * b),
+    "/" if b == 0.0 => Err("division by zero"),
+    "/" => Ok(a / b),
+    _ => Err("unknown operator `${op}`"),
+}
+
+@pure
+fn calculate(text: string, env: map<string, float>) -> string => match parse(text).and_then(fn(e) => eval(e, env)) {
+    Ok(n) => "${text} = ${n}",
+    Err(why) => "${text}: ${why}",
+}
+
+@pure
+fn report(texts: [string], env: map<string, float>) -> string =>
+    texts.map(fn(t) => calculate(t, env)).join("\n")
+
+fn main() {
+    let env = {"x": 4.0, "rate": 0.5}
+    print(report(["1 + 2 * 3", "(1 + 2) * 3", "8 - 2 - 1", "x * rate / 2", "1 / (x - 4)", "2 * y", "(1 + 2", "3 4"], env))
+}
