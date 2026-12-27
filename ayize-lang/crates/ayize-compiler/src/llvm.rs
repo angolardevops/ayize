@@ -39,7 +39,7 @@ use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{
-    CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine,
+    CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetTriple,
 };
 use inkwell::types::{BasicType, BasicTypeEnum, StructType};
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
@@ -176,11 +176,11 @@ fn unsupported_report(mir: &crate::mir::MirProgram, src: &str) -> String {
 /// Pipeline: parse → MIR → (gating) → módulo LLVM (reutiliza o `Codegen` do JIT) → entrada
 /// C-ABI `int main()` que imprime o resultado de `main` pelas funções de `print` do runtime
 /// (o mesmo texto do `ayize run`) → ficheiro-objecto
-/// (`TargetMachine::write_to_file`) → linkagem com o `cc`/`clang`/`gcc` do sistema.
+/// (`TargetMachine::write_to_file`) → linkagem, com o `cc` do sistema ou, para Linux musl, com o `lld` embebido.
 ///
 /// `ffi_allow` são as bibliotecas nativas que o executável poderá carregar (AEP-0037): ficam gravadas
-/// nele, e nada em runtime as muda. `cpu` escolhe as instruções que o binário pode usar.
-pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[String], cpu: Cpu) -> Result<(), String> {
+/// nele, e nada em runtime as muda. `build` diz para onde se gera o código.
+pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[String], build: &NativeBuild) -> Result<(), String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lex error: {e:?}"))?;
     let prog = Parser::new(toks)
         .with_src(src)
@@ -226,39 +226,59 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path, ffi_allow: &[Str
     // AOT: aborta no ponto do erro (ver `Codegen::trap_on_error`).
     let cg = Codegen::new(&context, &mir, true)
         .ok_or_else(|| "native build: code generation failed".to_string())?;
-    cg.emit_native(out_path, main_ret, ffi_allow, cpu)
+    cg.emit_native(out_path, main_ret, ffi_allow, build)
 }
 
-/// O `TargetMachine` do AOT, para o sistema onde o compilador corre.
-///
-/// Por omissão, a CPU é a base do alvo e nada aqui pergunta pela desta máquina: com as instruções dela, um
-/// binário compilado num portátil novo morria com SIGILL num servidor mais antigo. O JIT usa sempre as
-/// da máquina ([`Codegen::jit_engine`]), porque o código não sai dali.
-fn aot_target_machine(cpu: Cpu) -> Result<TargetMachine, String> {
-    Target::initialize_native(&InitializationConfig::default())
-        .map_err(|e| format!("native build: target init failed: {e}"))?;
-    let triple = TargetMachine::get_default_triple();
-    let target =
-        Target::from_triple(&triple).map_err(|e| format!("native build: no target for {triple:?}: {e}"))?;
-    let (name, features) = match cpu {
-        Cpu::Native => (
-            TargetMachine::get_host_cpu_name().to_string(),
-            TargetMachine::get_host_cpu_features().to_string(),
-        ),
-        // Um host fora da tabela fica com a base que o LLVM der à arquitectura.
-        Cpu::Base => ayize_target::find(ayize_target::host_triple())
-            .map_or(("generic".into(), String::new()), |t| (t.cpu.into(), t.cpu_features.into())),
-    };
-    target
-        .create_target_machine(
-            &triple,
-            &name,
-            &features,
-            OptimizationLevel::Default,
-            RelocMode::PIC,
-            CodeModel::Default,
-        )
-        .ok_or_else(|| "native build: could not create the target machine".to_string())
+/// Para onde o AOT gera código, e de onde vêm as bibliotecas.
+pub enum NativeBuild<'a> {
+    /// Esta máquina, com as staticlibs instaladas ao lado do `ayize`.
+    Host(Cpu),
+    /// Um alvo do `--target`, sempre com a CPU base dele. A função escreve um ficheiro do pacote de
+    /// bibliotecas nativas desse alvo no caminho dado: quem chama é que o abre e verifica.
+    Target(&'static ayize_target::Target, &'a PackageFile<'a>),
+}
+
+/// Escreve o ficheiro do pacote com este nome neste caminho.
+pub type PackageFile<'a> = dyn Fn(&str, &std::path::Path) -> Result<(), String> + 'a;
+
+impl NativeBuild<'_> {
+    /// `None` se a máquina não estiver na tabela dos alvos.
+    fn target(&self) -> Option<&'static ayize_target::Target> {
+        match self {
+            NativeBuild::Host(_) => ayize_target::find(ayize_target::host_triple()),
+            NativeBuild::Target(t, _) => Some(t),
+        }
+    }
+
+    /// O `TargetMachine` do alvo.
+    ///
+    /// Por omissão, a CPU é a base do alvo e nada aqui pergunta pela desta máquina: com as instruções dela,
+    /// um binário compilado num portátil novo morria com SIGILL num servidor mais antigo. O JIT usa sempre
+    /// as da máquina ([`Codegen::jit_engine`]), porque o código não sai dali.
+    fn target_machine(&self) -> Result<TargetMachine, String> {
+        Target::initialize_x86(&InitializationConfig::default());
+        Target::initialize_aarch64(&InitializationConfig::default());
+        // Um host fora da tabela fica com o que o LLVM der à arquitectura.
+        let (triple, mut cpu, mut features) = match self.target() {
+            Some(t) => (TargetTriple::create(&t.llvm_triple()), t.cpu.to_string(), t.cpu_features.to_string()),
+            None => (TargetMachine::get_default_triple(), "generic".into(), String::new()),
+        };
+        if let NativeBuild::Host(Cpu::Native) = self {
+            cpu = TargetMachine::get_host_cpu_name().to_string();
+            features = TargetMachine::get_host_cpu_features().to_string();
+        }
+        Target::from_triple(&triple)
+            .map_err(|e| format!("native build: no target for {triple:?}: {e}"))?
+            .create_target_machine(
+                &triple,
+                &cpu,
+                &features,
+                OptimizationLevel::Default,
+                RelocMode::PIC,
+                CodeModel::Default,
+            )
+            .ok_or_else(|| "native build: could not create the target machine".to_string())
+    }
 }
 
 /// O tipo de retorno de `main` para a entrada C-ABI: escalar (formatado e impresso, como
@@ -3028,7 +3048,7 @@ impl<'ctx> Codegen<'ctx> {
 
     /// **AOT**: emite um ficheiro-objecto a partir do módulo (com uma entrada C-ABI
     /// `int main()`) e liga-o num binário nativo em `out_path` via o linker do sistema.
-    fn emit_native(self, out_path: &std::path::Path, main_ret: MainRet, ffi_allow: &[String], cpu: Cpu) -> Result<(), String> {
+    fn emit_native(self, out_path: &std::path::Path, main_ret: MainRet, ffi_allow: &[String], build: &NativeBuild) -> Result<(), String> {
         // A função `main` da Ayize colide com a entrada C `main`. Renomeia-a para
         // `ayize_main` (os locais de chamada referenciam o `FunctionValue`, não o nome,
         // por isso a renomeação é segura).
@@ -3042,8 +3062,8 @@ impl<'ctx> Codegen<'ctx> {
         self.build_c_entry(ayize_main, main_ret, ffi_allow)
             .ok_or_else(|| "native build: failed to emit the C entry point".to_string())?;
 
-        // TargetMachine para o host (objecto nativo; reloc PIC para um executável PIE).
-        let tm = aot_target_machine(cpu)?;
+        // TargetMachine do alvo (reloc PIC para um executável PIE).
+        let tm = build.target_machine()?;
         self.module.set_triple(&tm.get_triple());
         self.module
             .set_data_layout(&tm.get_target_data().get_data_layout());
@@ -3073,18 +3093,38 @@ impl<'ctx> Codegen<'ctx> {
         let uses_std = mir_uses_stdlib(self.mir);
         // A staticlib é fixada pelo CARIMBO de ABI (auditoria M2): só se liga uma que contenha o
         // carimbo do `ayize-rt` (e, para a ponte, o do `ayize-rt-std`) do MESMO build deste compilador.
-        let rt_lib = if uses_std {
-            crate::native_link::locate_staticlib(
-                "libayize_rt_std",
-                &[ayize_rt_std::ABI_STAMP.as_bytes(), ayize_rt::ABI_STAMP.as_bytes()],
-            )?
+        let (stem, stamps): (_, &[&[u8]]) = if uses_std {
+            ("libayize_rt_std", &[ayize_rt_std::ABI_STAMP.as_bytes(), ayize_rt::ABI_STAMP.as_bytes()])
         } else {
-            crate::native_link::locate_staticlib("libayize_rt", &[ayize_rt::ABI_STAMP.as_bytes()])?
+            ("libayize_rt", &[ayize_rt::ABI_STAMP.as_bytes()])
         };
-
-        // Liga com `$CC` (ou `cc`), com flags de hardening (auditoria M1).
         let exe = obj.exe_path();
-        crate::native_link::link_object(obj.path(), &exe, &rt_lib)?;
+        match build {
+            // Liga com `$CC` (ou `cc`), com flags de hardening (auditoria M1).
+            NativeBuild::Host(_) => {
+                let rt_lib = crate::native_link::locate_staticlib(stem, stamps)?;
+                crate::native_link::link_object(obj.path(), &exe, &rt_lib, build.target())?;
+            }
+            NativeBuild::Target(t, file) => {
+                let rt_lib = obj.dir().join(format!("{stem}.a"));
+                file(&format!("{stem}.a"), &rt_lib)?;
+                // A versão é a mesma (o pacote foi verificado); o carimbo apanha outro commit dela.
+                if !crate::native_link::file_contains_stamps(&rt_lib, stamps).map_err(|e| format!("native build: {e}"))? {
+                    return Err(format!(
+                        "native build: the native libraries installed for {} are from another build of ayize\n  fix: ayize toolchain add {} --native",
+                        t.name(), t.name()
+                    ));
+                }
+                if t.is_musl() {
+                    for f in crate::native_link::MUSL_FILES {
+                        file(f, &obj.dir().join(f))?;
+                    }
+                    crate::native_link::link_musl(obj.dir(), obj.path(), &rt_lib, &exe)?;
+                } else {
+                    crate::native_link::link_object(obj.path(), &exe, &rt_lib, Some(t))?;
+                }
+            }
+        }
         crate::native_link::install_exe(&exe, out_path)
     }
 
@@ -3843,11 +3883,17 @@ mod tests {
     /// AEP-0034, Fase 0: por omissão, a CPU do código gerado é a da tabela, seja qual for a máquina.
     #[test]
     fn a_cpu_do_aot_e_a_base_do_alvo_e_nao_a_da_maquina() {
-        let base = ayize_target::find(ayize_target::host_triple()).expect("a known host");
-        let tm = aot_target_machine(Cpu::Base).unwrap();
-        assert_eq!(tm.get_cpu().to_str().unwrap(), base.cpu);
-        assert_eq!(tm.get_feature_string().to_str().unwrap(), base.cpu_features);
-        let tm = aot_target_machine(Cpu::Native).unwrap();
+        let check = |build: NativeBuild, base: &ayize_target::Target| {
+            let tm = build.target_machine().unwrap();
+            assert_eq!(tm.get_cpu().to_str().unwrap(), base.cpu);
+            assert_eq!(tm.get_feature_string().to_str().unwrap(), base.cpu_features);
+            assert_eq!(tm.get_triple().as_str().to_str().unwrap(), base.llvm_triple());
+        };
+        check(NativeBuild::Host(Cpu::Base), ayize_target::find(ayize_target::host_triple()).expect("a known host"));
+        for t in ayize_target::build_targets() {
+            check(NativeBuild::Target(t, &|_, _| unreachable!()), t);
+        }
+        let tm = NativeBuild::Host(Cpu::Native).target_machine().unwrap();
         assert_eq!(tm.get_cpu().to_str().unwrap(), TargetMachine::get_host_cpu_name().to_str().unwrap());
     }
 
