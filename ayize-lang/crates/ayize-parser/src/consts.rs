@@ -137,9 +137,21 @@ impl Folder<'_> {
                 for p in parts {
                     match p {
                         InterpPart::Text(t) => out.push_str(t),
-                        InterpPart::Expr(e) => {
+                        InterpPart::Expr(e, None) => {
                             let l = self.eval(e)?;
                             out.push_str(&display(&l));
+                        }
+                        // `${N:03d}` numa constante dá o mesmo texto que daria ao correr (AEP-0048 §1).
+                        InterpPart::Expr(e, Some(spec)) => {
+                            let l = self.eval(e)?;
+                            let text = display(&l);
+                            let arg = match &l {
+                                Lit::Int(n) => crate::fmtspec::Arg::Int(i128::from(*n)),
+                                Lit::Float(x) => crate::fmtspec::Arg::Float(*x),
+                                Lit::Str(s) => crate::fmtspec::Arg::Str(s),
+                                Lit::Bool(_) => crate::fmtspec::Arg::Other { display: text.clone(), debug: text, kind: "bool" },
+                            };
+                            out.push_str(&spec.apply(&arg).map_err(|m| err("E0531", m))?);
                         }
                     }
                 }
@@ -528,13 +540,18 @@ impl Subst<'_> {
                 }
                 Ok(())
             }
-            Expr::Lambda { params, body } => {
+            Expr::Lambda { params, body, .. } => {
                 params.iter().try_for_each(|n| self.bind(n))?;
                 self.block(Arc::make_mut(body))
             }
             Expr::Index { base, index } => {
                 self.expr(base)?;
                 self.expr(index)
+            }
+            Expr::Slice { base, start, end, .. } => {
+                self.expr(base)?;
+                start.as_deref_mut().map_or(Ok(()), |e| self.expr(e))?;
+                end.as_deref_mut().map_or(Ok(()), |e| self.expr(e))
             }
             Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => self.exprs(xs),
             Expr::ListComp { expr, var, iter, cond } => {
@@ -552,7 +569,7 @@ impl Subst<'_> {
             }
             Expr::Interp(parts) => {
                 for p in parts {
-                    if let InterpPart::Expr(e) = p {
+                    if let InterpPart::Expr(e, _) = p {
                         self.expr(e)?;
                     }
                 }

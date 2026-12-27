@@ -10,6 +10,7 @@ mod consts;
 pub fn fold_consts(prog: &mut ast::Program) -> Result<(), ParseError> {
     consts::fold(prog)
 }
+pub mod fmtspec;
 pub mod name;
 pub mod num;
 pub mod stdlib;
@@ -980,7 +981,7 @@ mod tests {
                 }
                 Expr::Interp(parts) => {
                     for p in parts {
-                        if let InterpPart::Expr(x) = p {
+                        if let InterpPart::Expr(x, _) = p {
                             walk(x, out);
                         }
                     }
