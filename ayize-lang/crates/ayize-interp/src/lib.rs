@@ -2497,7 +2497,7 @@ mod tests {
             (r#"{"a": 1}.with_all(dyn_(1))"#, "E0546", "`with_all` expects a map"),
             (r#"{k: 1 for k in dyn_([1])}"#, "E0548", "map keys must be strings, got integer"),
             (r#"dyn_([1]) + dyn_(1)"#, "E0510", "invalid operation `+` between list and integer"),
-            (r#"dyn_(5)[1..]"#, "E0503", "a integer cannot be sliced: `[a..b]` is for list, string and bytes"),
+            (r#"dyn_(5)[1..]"#, "E0503", "a integer cannot be sliced: `[a..b]` is for list, string, bytes, Tensor and Var"),
         ];
         for (e, code, text) in cases {
             let src = format!(
