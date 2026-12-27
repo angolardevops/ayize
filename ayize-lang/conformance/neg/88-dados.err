@@ -5,5 +5,5 @@
 [E0510] error: invalid operation `+` between list<int> and int
 [E0503] error: the bounds of a slice are int, got string
 [E0503] error: the bounds of a slice are int, got float
-[E0503] error: int cannot be sliced: `[a..b]` is for list, string and bytes
+[E0503] error: int cannot be sliced: `[a..b]` is for list, string, bytes, Tensor and Var
 [E0548] error: map keys must be strings, got int

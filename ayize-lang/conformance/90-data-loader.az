@@ -53,8 +53,11 @@ fn main() {
     print(erro(fn() => data.loader([1, 2, 3], seq_len: 4)))
     print(erro(fn() => data.loader(ids, 4, batch_size: 0)))
     print(erro(fn() => data.loader(ids, 4, stride: 0)))
-    print(erro(fn() => data.loader(ids, 4, shuffle: 1)))
-    print(erro(fn() => data.loader([1, "a"], 1)))
+    // Por `dyn`, para o erro ser o de execução: com o tipo à vista, o `check` recusa-os antes de correr.
+    let um: dyn = 1
+    let mistura: dyn = [1, "a"]
+    print(erro(fn() => data.loader(ids, 4, shuffle: um)))
+    print(erro(fn() => data.loader(mistura, 1)))
     print(erro(fn() => dl.epoch(-1)))
 
     // gpt.train com o corpus inteiro: 400 tokens do ciclo 0..6 e nove 3s no fim.
