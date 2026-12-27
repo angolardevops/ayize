@@ -971,7 +971,9 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.seq_logprob(logits, targets) -> Var` | log-probabilidade da sequência |
 | `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Var` | perda DPO |
 | `nn.backward(loss: Var) -> nil` | retropropaga; uma perda que não é escalar (E0562) ou não é finita (E0549) é erro |
-| `nn.sgd(params: list[Var], lr: float) -> Sgd` · `nn.adam(params, lr) -> Adam` | optimizadores |
+| `nn.sgd(params: list[Var], lr: float, momentum: 0.0, weight_decay: 0.0) -> Sgd` | descida do gradiente; `weight_decay` acoplado (`g + λ·w`) |
+| `nn.adam(params, lr, betas: (0.9, 0.999), eps: 1e-8) -> Adam` · `nn.adamw(…, weight_decay: 0.01) -> AdamW` | Adam e AdamW (decay desacoplado); os três têm `step`, `zero_grad`, `lr`, `set_lr`, `steps`, `state` e `load_state` |
+| `nn.clip_grad_norm(params: list[Var], max_norm: float) -> Result[float, string]` | corta a norma L2 dos gradientes; `Err`, sem os tocar, se não for finita |
 
 Estas funções devolvem o valor, não um `Result`: `nn.adam([w], 0.1)?` dá E0523. Um argumento
 errado é um erro de execução com o código indicado, que pára o programa (ou a tarefa, dentro de um

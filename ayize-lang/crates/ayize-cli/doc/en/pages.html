@@ -2617,7 +2617,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="a9ed4f3125f77006">
+<section class="page" id="nn" data-src="65c765b8a4a95f20">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2639,7 +2639,10 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>the same, with the path of each one (<code>blocos.0.q</code>)</td></tr>
   <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>a copy of the value of each parameter, by name</td></tr>
   <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>puts the values into the model; a missing name, a different shape or (with <code>strict</code>) an extra name is <code>Err</code>, and nothing changes</td></tr>
-  <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>optimizers</td></tr>
+  <tr><td><code>nn.sgd</code></td><td><code>(params: list[Var], lr: float, momentum: float = 0.0, weight_decay: float = 0.0) -&gt; Sgd</code></td><td>gradient descent; <code>weight_decay</code> is the coupled one (<code>g + λ·w</code>). See <a href="#nn-optim">optimizers</a></td></tr>
+  <tr><td><code>nn.adam</code></td><td><code>(params: list[Var], lr: float, betas: (float, float) = (0.9, 0.999), eps: float = 1e-8) -&gt; Adam</code></td><td>Adam (Kingma and Ba)</td></tr>
+  <tr><td><code>nn.adamw</code></td><td><code>(params: list[Var], lr: float, betas = (0.9, 0.999), eps = 1e-8, weight_decay: float = 0.01) -&gt; AdamW</code></td><td>AdamW: decoupled weight decay (Loshchilov and Hutter), <code>w ← w − lr·(m̂/(√v̂+ε) + λ·w)</code>. It is the optimizer of transformers</td></tr>
+  <tr><td><code>nn.clip_grad_norm</code></td><td><code>(params: list[Var], max_norm: float) -&gt; Result[float, string]</code></td><td>clips the L2 norm of all gradients together to <code>max_norm</code>; <code>Ok</code> with the norm before, or <code>Err</code>, leaving the gradients alone, if it is not finite</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, row <code>i</code> is <code>table[ids[i]]</code>; repeated ids add up their gradients</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normalizes each row; <code>gamma</code>/<code>beta</code> of shape <code>[d]</code> or <code>[1, d]</code></td></tr>
   <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>; without <code>scale</code> it is <code>1/√d</code>; with <code>causal</code>, position <code>i</code> only sees <code>j ≤ i</code></td></tr>
@@ -2681,6 +2684,24 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <code>zero_grad</code> adds in the gradients of the previous step.</p>
 <p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
 <pre data-n="6"></pre>
+<h3 id="nn-optim">Optimizers: the rate, the state and clipping</h3>
+<p>The three optimizers have the same methods: <code>step()</code>, <code>zero_grad()</code>,
+<code>lr()</code>, <code>set_lr(x)</code> (for a schedule: it changes the rate between steps),
+<code>steps()</code> (how many steps it took), <code>state()</code> and <code>load_state(s)</code>.</p>
+<p><code>state()</code> is a <code>map&lt;string, Tensor&gt;</code> with everything the next step reads:
+<code>t</code> (the step count, in a <code>[1]</code> tensor), <code>m.&lt;i&gt;</code> and <code>v.&lt;i&gt;</code>
+in Adam and AdamW, <code>buf.&lt;i&gt;</code> in SGD with momentum, with <code>i</code> in the order of the
+parameters. Giving it to the <code>load_state</code> of a new optimizer, over parameters with the same
+values, carries on the training as if it had not stopped: the weights come out equal bit for bit. A
+missing key, a different shape or a key that does not belong to this optimizer is <code>E0562</code>,
+and the state stays as it was.</p>
+<p><code>nn.clip_grad_norm</code> runs between the <code>backward</code> and the <code>step</code>. A NaN or
+infinite gradient gives <code>Err</code> and touches nothing: you decide whether to skip the step,
+instead of the NaN reaching the weights.</p>
+<pre data-n="7"></pre>
+<p>A <code>lr</code> that is not greater than 0, a <code>beta</code> outside <code>[0, 1)</code>, an empty list
+or the same <code>Var</code> twice in the list are <code>E0562</code> in the constructor. Those mistakes do
+not fail on the first step; they spoil the training slowly.</p>
 </section>
 
 <section class="page" id="linalg" data-src="9ac63407f3912bbc">

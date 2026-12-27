@@ -1,0 +1,5 @@
+[E0581] error: `nn.adamw` has no parameter `wd` (parameters: params, lr, betas, eps, weight_decay)
+[E0581] error: `nn.adam` has no parameter `weight_decay` (parameters: params, lr, betas, eps)
+[E0510] error: argument 3 of `nn.adamw` expects (float, float), found float
+[E0510] error: argument 3 of `nn.sgd` expects float, found bool
+[E0510] error: argument 2 of `nn.clip_grad_norm` expects float, found string
