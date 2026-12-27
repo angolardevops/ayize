@@ -5,6 +5,14 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Tooling — `ayize test --model` (AEP-0069, 3/3)
+
+- Uma função `@model` que devolva um `ModelCase` descreve um modelo a verificar. O `ayize test` vê que contratos
+  ele cumpre e confere-os: a loss desce, a mesma `seed` dá o mesmo resultado bit a bit, gravar e ler não muda as
+  respostas, um ficheiro estragado dá `Err`. O que falhar é o erro `E0632`.
+- `ayize test --model` corre só esses casos, e falha se não houver nenhum.
+- Prova o contrato, e não a qualidade do modelo.
+
 ### Stdlib — os modelos cumprem o contrato, e gravam-se (AEP-0069, 2/3)
 
 - `Gpt`, `Llama` e `Classifier` têm as mesmas formas: `train(data, config)`, `generate(prompt, max_tokens, …)`,

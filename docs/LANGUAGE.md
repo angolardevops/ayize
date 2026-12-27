@@ -888,6 +888,9 @@ a mensagem do modelo.
 Os modelos da biblioteca cumprem os mesmos contratos. Um modelo teu grava os pesos com
 `checkpoint.save_tensors(path, nn.state(self))` e lê-os com `checkpoint.load_tensors(path)?`.
 
+Uma função `@model` que devolva um `ModelCase` põe o `ayize test` a verificar se o modelo cumpre os contratos
+([TESTING.md](TESTING.md#testar-um-modelo)).
+
 ### `TrainResult` — resultado tipado
 
 `train` devolve um struct `TrainResult`, sempre com os mesmos campos. O que não se aplica é `nil`:

@@ -1,5 +1,6 @@
 //! Funções e statements via recursive descent.
 
+use crate::model::CASE;
 use crate::ast::*;
 use crate::name::Name;
 use crate::{ParseError, Parser};
@@ -978,11 +979,11 @@ impl Parser {
                 }
             }
             Some(Token::Fn) => {
-                if let Some(a) = anns.iter().find(|a| *a != PURE && *a != "serial") {
+                if let Some(a) = anns.iter().find(|a| *a != PURE && *a != "serial" && *a != CASE) {
                     return Err(self.error_at(
                         span,
                         &format!(
-                            "E0618: annotation `@{a}` has no effect on a function — remove it (a function takes only `@pure`, and a test also `@serial`; `ayize test` runs the functions named `test_*`)"
+                            "E0618: annotation `@{a}` has no effect on a function — remove it (a function takes only `@pure`, and a test also `@serial`, and a model case `@model`; `ayize test` runs the functions named `test_*`)"
                         ),
                     ));
                 }
@@ -992,8 +993,16 @@ impl Parser {
                 // `@serial`: o ficheiro deste teste não corre ao lado de outros (`ayize test`).
                 let name = self.toks[self.pos..].iter().map(|(t, _)| t).skip_while(|t| !matches!(t, Token::Fn)).nth(1);
                 let test = matches!(name, Some(Token::Ident(n)) if n.starts_with("test_"));
-                if !test && anns.iter().any(|a| a == "serial") {
-                    return Err(self.error_at(span, "E0618: `@serial` only applies to a test (a `fn test_*()`) — remove it"));
+                let case = anns.iter().any(|a| a == CASE);
+                if case && test {
+                    return Err(self.error_at(span, "E0618: a function is a test (`test_*`) or a model case (`@model`), not both — rename it"));
+                }
+                let after = || self.toks[self.pos..].iter().map(|(t, _)| t).skip_while(|t| !matches!(t, Token::Fn));
+                if case && !matches!((after().nth(2), after().nth(3)), (Some(Token::LParen), Some(Token::RParen))) {
+                    return Err(self.error_at(span, "E0618: a `@model` function takes no parameters — it returns a `ModelCase`"));
+                }
+                if !test && !case && anns.iter().any(|a| a == "serial") {
+                    return Err(self.error_at(span, "E0618: `@serial` only applies to a test (a `fn test_*()` or a `@model fn`) — remove it"));
                 }
                 Ok(())
             }

@@ -39,7 +39,7 @@ impl TestState {
         let path = path_of(name);
         let tags = task_ctx::with(|t| t.test_tags.borrow().clone());
         if session.begin(&path, &tags, inside_a_test()) {
-            session.record(TestResult { path, passed: true, error: None, duration_ms: 0, kind, fuzz_cases: None });
+            session.record(TestResult { path, passed: true, error: None, duration_ms: 0, kind, fuzz_cases: None, note: None });
         }
     }
 }
@@ -48,6 +48,9 @@ impl TestState {
 #[derive(Default)]
 pub(crate) struct TestCase {
     path: Vec<String>,
+    kind: &'static str,
+    /// Ver [`note`].
+    note: Mutex<Option<String>>,
     /// O relógio do `--timeout` (ver `TestSession::clock_start`).
     clock: u64,
     /// As tarefas criadas durante o teste, também as criadas por outras: `(id, função)`.
@@ -125,6 +128,13 @@ pub(crate) fn current_case() -> Option<Arc<TestCase>> {
     task_ctx::with(|t| t.test_case.borrow().clone())
 }
 
+/// O que o relatório mostra ao lado do teste corrente, se ele passar.
+pub(crate) fn note(text: String) {
+    if let Some(case) = current_case() {
+        *locked(&case.note) = Some(text);
+    }
+}
+
 /// Numa tarefa: um pânico do interpretador reprova o teste que a criou.
 pub(crate) struct PanicWatch(pub(crate) Option<Arc<TestCase>>);
 
@@ -157,7 +167,7 @@ pub(crate) fn run_case(name: String, kind: &'static str, tags: Vec<String>, body
         return true; // o resultado já está dado, ou não foi escolhido
     }
     let clock = session.clock_start(current_case().map(|c| c.clock), path.clone(), kind);
-    let case = Arc::new(TestCase { path: path.clone(), clock, failures: Mutex::new(Some(Vec::new())), ..Default::default() });
+    let case = Arc::new(TestCase { path: path.clone(), kind, clock, failures: Mutex::new(Some(Vec::new())), ..Default::default() });
     let outer = task_ctx::with(|t| t.test_case.replace(Some(case.clone())));
     let start = std::time::Instant::now();
     let mut fuzz_cases = None;
@@ -176,8 +186,9 @@ pub(crate) fn run_case(name: String, kind: &'static str, tags: Vec<String>, body
     if top_level && passed {
         session.emit(&TestEvent::Passed(path));
     } else {
+        let note = locked(&case.note).take().filter(|_| passed);
         let duration_ms = start.elapsed().as_millis() as u64;
-        session.record(TestResult { path, passed, error: result.err(), duration_ms, kind, fuzz_cases });
+        session.record(TestResult { path, passed, error: result.err(), duration_ms, kind, fuzz_cases, note });
     }
     // Uma tarefa que não pára, ou um escalonador abortado por um deadlock, estragava os testes
     // seguintes: esses correm num processo novo. Com `--fail-fast`, quem lançou este decide se há seguintes.
@@ -197,7 +208,7 @@ pub(crate) fn exiting(code: i32) {
     match current_case() {
         Some(case) => {
             let path = case.path.clone();
-            session.record(TestResult { path, passed: false, error: Some(msg), duration_ms: 0, kind: "unit", fuzz_cases: None });
+            session.record(TestResult { path, passed: false, error: Some(msg), duration_ms: 0, kind: case.kind, fuzz_cases: None, note: None });
             session.emit(&TestEvent::Restart);
         }
         None => session.emit(&TestEvent::Error(msg)),

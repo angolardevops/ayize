@@ -1,0 +1,54 @@
+// O modelo do AEP-0069 §8: uma regressão linear, só em Ayize.
+import checkpoint
+import json
+import linalg
+import nn
+
+struct Linear {
+    inputs: int
+    w: Var
+    b: Var
+}
+
+fn new(inputs: int, seed: int) -> Result<Linear, string> {
+    return Ok(Linear { inputs: inputs, w: nn.param(linalg.randn(inputs, 1, seed)), b: nn.param(linalg.matrix(1, 1, [0.0])?) })
+}
+
+impl Linear {
+    fn forward(self, rows: list<list<float>>) -> Result<Var, string> {
+        let x = linalg.matrix(rows.len(), self.inputs, rows.flatten())?
+        return Ok(nn.add_bias(nn.matmul(nn.param(x), self.w), self.b))
+    }
+    fn predict(self, input: list<float>) -> Result<float, string> {
+        return Ok(self.forward([input])?.value().to_list()[0])
+    }
+    fn train(self, data: list<(list<float>, float)>, config: TrainConfig) -> Result<TrainResult, string> {
+        if data.is_empty() {
+            return Err("no training data")
+        }
+        // Every step uses all the data, so one epoch is one step.
+        let steps = if config.steps != nil { config.steps } else { config.epochs }
+        let rate = if config.lr != nil { config.lr } else { 0.1 }
+        let y = linalg.matrix(data.len(), 1, data.map(fn(d) => d[1]))?
+        let opt = nn.adam(nn.params(self), rate)
+        let losses = []
+        for _ in 0..steps {
+            opt.zero_grad()
+            let loss = nn.mse(self.forward(data.map(fn(d) => d[0]))?, y)
+            nn.backward(loss)
+            opt.step()
+            losses.push(loss.value().to_list()[0])
+        }
+        return Ok(TrainResult { loss: losses.last(), first_loss: losses[0], final_loss: losses.last(), steps: steps, epochs: steps })
+    }
+    fn config(self) -> map<string, dyn> {
+        return {"inputs": self.inputs}
+    }
+    fn save(self, path: string) -> Result<(), string> {
+        return checkpoint.save_tensors(path, nn.state(self), {"config": json.to_string(self.config())})
+    }
+    fn load(self, path: string) -> Result<(), string> {
+        let (tensors, _) = checkpoint.load_tensors(path)?
+        return nn.load_params(self, tensors)
+    }
+}

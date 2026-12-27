@@ -16,10 +16,12 @@ pub struct TestResult {
     pub passed: bool,
     pub error: Option<String>,
     pub duration_ms: u64,
-    /// Tipo: "unit" | "fuzz" | "e2e"
+    /// Tipo: "unit" | "fuzz" | "e2e" | "model"
     pub kind: &'static str,
     /// Para fuzz: número de casos corridos antes da falha (ou total se passou).
     pub fuzz_cases: Option<u64>,
+    /// O que um teste que passou mediu, para o relatório.
+    pub note: Option<String>,
 }
 
 /// O caminho de um teste no relatório, numa linha: é nisto que o `--filter` procura.
@@ -36,6 +38,8 @@ pub struct Selection {
     pub tags: Vec<String>,
     /// `(i, n)`: a parte `i` de `n`, a contar de 1.
     pub shard: Option<(u32, u32)>,
+    /// `--model`: só os casos `@model`.
+    pub models: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +170,7 @@ impl TestSession {
                 duration_ms: t.since.elapsed().as_millis() as u64,
                 kind: t.kind,
                 fuzz_cases: None,
+                note: None,
             }));
             self.emit(&TestEvent::Restart);
             std::process::exit(0);
@@ -192,6 +197,17 @@ impl TestSession {
         if let Some(p) = r.open.iter_mut().find(|t| Some(t.id) == parent) {
             p.since = Instant::now();
         }
+    }
+
+    /// Só correm os casos `@model`.
+    pub fn models_only(&self) -> bool {
+        self.plan.select.models
+    }
+
+    /// Que testes da suite `suite` já correram num processo anterior.
+    pub fn done_in(&self, suite: &str) -> Vec<&str> {
+        let in_suite = |p: &'_ Vec<String>| p.len() == 2 && p[0] == suite;
+        self.plan.done.keys().filter(|p| in_suite(p)).map(|p| p[1].as_str()).collect()
     }
 
     /// Este processo pára no primeiro teste que falhe.
@@ -303,7 +319,8 @@ impl TestEvent {
                     if r.passed { "ok" } else { "failed" }.into(),
                     r.duration_ms.to_string(),
                     r.fuzz_cases.map(|n| n.to_string()).unwrap_or_default(),
-                    r.error.clone().unwrap_or_default(),
+                    // Um teste que passou não tem erro: o lugar é da nota.
+                    r.error.as_ref().or(r.note.as_ref()).cloned().unwrap_or_default(),
                 ];
                 f.extend(r.path.iter().cloned());
                 f
@@ -323,11 +340,12 @@ impl TestEvent {
             "restart" => Some(TestEvent::Restart),
             "end" => Some(TestEvent::End),
             "result" if f.len() > 6 => {
-                let kind = ["unit", "fuzz", "e2e", "skip", "todo"].into_iter().find(|k| *k == f[1])?;
+                let kind = ["unit", "fuzz", "e2e", "model", "skip", "todo"].into_iter().find(|k| *k == f[1])?;
                 let passed = f[2] == "ok";
                 Some(TestEvent::Result(TestResult {
                     passed,
                     error: (!passed).then(|| f[5].clone()),
+                    note: (passed && !f[5].is_empty()).then(|| f[5].clone()),
                     duration_ms: f[3].parse().ok()?,
                     kind,
                     fuzz_cases: f[4].parse().ok(),
@@ -494,8 +512,8 @@ mod tests {
     #[test]
     fn os_eventos_voltam_iguais_com_qualquer_texto() {
         let path = vec!["a\tb".to_string(), "c\\n\nd".to_string(), String::new()];
-        let failed = TestResult { path: path.clone(), passed: false, error: Some("x\r\n\ty\\".into()), duration_ms: 7, kind: "fuzz", fuzz_cases: Some(3) };
-        let passed = TestResult { path: path.clone(), passed: true, error: None, duration_ms: 0, kind: "unit", fuzz_cases: None };
+        let failed = TestResult { path: path.clone(), passed: false, error: Some("x\r\n\ty\\".into()), duration_ms: 7, kind: "fuzz", fuzz_cases: Some(3), note: None };
+        let passed = TestResult { path: path.clone(), passed: true, error: None, duration_ms: 0, kind: "model", fuzz_cases: None, note: Some("a\tb".into()) };
         for e in [
             TestEvent::Start(path.clone()), TestEvent::Passed(path), TestEvent::Error("e\n".into()),
             TestEvent::NotSelected { other_shard: true }, TestEvent::NotSelected { other_shard: false },

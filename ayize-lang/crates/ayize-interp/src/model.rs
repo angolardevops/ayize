@@ -35,7 +35,7 @@ fn choose(
 
 /// Chama o método, e tira o valor de um `Ok`. Um `Err` pára o programa com o erro do modelo: quem o quer
 /// tratar usa o `task.guard`, ou chama o método.
-fn run(recv: &Value, verb: Verb, args: Vec<Value>) -> EvalResult<Value> {
+pub(crate) fn run(recv: &Value, verb: Verb, args: Vec<Value>) -> EvalResult<Value> {
     let out = match recv {
         Value::Object {
             type_name: tn,
@@ -105,7 +105,7 @@ pub(crate) fn train(recv: &Value, config: Value) -> EvalResult<Value> {
     }
 }
 
-fn model_name(recv: &Value) -> String {
+pub(crate) fn model_name(recv: &Value) -> String {
     match recv {
         Value::Struct { type_name, .. } | Value::Object { type_name, .. } => type_name.to_string(),
         other => type_name(other).to_string(),

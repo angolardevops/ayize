@@ -2387,7 +2387,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="16"></pre>
 <p>The same seed gives the same sequence. That is what lets you repeat an experiment and get the same result.</p>
 </section>
-<section class="page" id="ai-native" data-src="f832f021e949941e">
+<section class="page" id="ai-native" data-src="faba2034ba7918d8">
 <p class="eyebrow">AI in the language</p>
 <h1>AI-native expressions</h1>
 <p class="lead"><code>train</code>, <code>infer</code> and <code>embed</code> are part of the grammar.</p>
@@ -2483,6 +2483,7 @@ task B:             reads 10                writes 11</code></pre>
 <li><code>val</code>: the validation data, or <code>nil</code>.</li>
 </ul>
 <p>The model returns the value or a <code>Result</code>, as it prefers. Whoever uses <code>train</code>, <code>infer</code> or <code>embed</code> gets the value straight away, and an <code>Err</code> stops the program with the message of the model (<code>E0631</code>, if it carries no code). To handle it, call the method, or use <a href="#task-guard"><code>task.guard</code></a>. That is why swapping one model for another only changes the <code>import</code> and the constructor. <code>from:</code> and <code>method:</code> are only for the models of the library.</p>
+<p>To confirm that your model does what it promises, describe it in a <a href="#test-modelos"><code>@model</code></a> function and run <code>ayize test --model</code>.</p>
 
 <h2 id="ai-native-named-arguments-aep-0026">Named arguments (AEP-0026)</h2>
 <p>Any call to a function, method or constructor accepts <code>label: value</code> instead of a position, and reads like a declarative configuration. You can mix positional arguments (first) and named ones.</p>
@@ -2528,7 +2529,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
-<section class="page" id="v03" data-src="d7c7d17952f2c172">
+<section class="page" id="v03" data-src="7136894912c1d259">
 <p class="eyebrow">AI in the language</p>
 <h1>Declarations and annotations</h1>
 <p class="lead"><code>struct</code> and <code>impl</code>, <code>model</code>, the <code>@annotations</code>, and the forms that will leave the language.</p>
@@ -2563,7 +2564,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="annotations">@annotations — metadata</h2>
 <pre data-n="7"></pre>
 <p>Annotations are <strong>metadata</strong>: they are kept in the AST and available to tools, but they generate no code. Any automatic generation in the future (train/predict, data-parallel) will be proposed and tracked in an AEP of its own before it is promised here.</p>
-<p>A <code>struct</code>, a <code>model</code> and a <code>dataset</code> accept <code>@model</code>, <code>@distributed</code> and <code>@checkpoint</code>. An <code>fn</code> accepts <a href="#funcional"><code>@pure</code></a>, which is more than metadata: it is a promise that is checked. Any other one is the error <a href="#E0618"><code>E0618</code></a>. The methods of an <code>impl</code> also have <code>@property</code> and <code>@setter</code>. A <code>fn test_*</code> also accepts <a href="#test-paralelo"><code>@serial</code></a>.</p>
+<p>A <code>struct</code>, a <code>model</code> and a <code>dataset</code> accept <code>@model</code>, <code>@distributed</code> and <code>@checkpoint</code>. An <code>fn</code> accepts <a href="#funcional"><code>@pure</code></a>, which is more than metadata: it is a promise that is checked. Any other one is the error <a href="#E0618"><code>E0618</code></a>. The methods of an <code>impl</code> also have <code>@property</code> and <code>@setter</code>. A <code>fn test_*</code> also accepts <a href="#test-paralelo"><code>@serial</code></a>, and an <code>fn</code> with no parameters accepts <a href="#test-modelos"><code>@model</code></a>, which makes it a case for <code>ayize test</code>.</p>
 </section>
 
 <section class="page" id="gpu" data-src="8703810234b0d804">
@@ -2662,7 +2663,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="9"></pre>
 </section>
 
-<section class="page" id="testing" data-src="5e9d9d29068cd8ff">
+<section class="page" id="testing" data-src="39e68b54d703d085">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2685,6 +2686,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>--filter TEXT</code></td><td>the ones with this text in their full name, which includes each <code>describe</code> (<code>add › zeros</code>)</td></tr>
 <tr><td><code>--tag TAG</code></td><td>the ones with this tag</td></tr>
 <tr><td><code>--shard I/N</code></td><td>part <code>I</code> of <code>N</code>, to split the tests across several machines</td></tr>
+<tr><td><code>--model</code></td><td>only the checks of the <a href="#test-modelos"><code>@model</code></a> cases</td></tr>
 </table>
 <p>You give a tag with <code>tags:</code> in <code>test.it</code>, <code>e2e.it</code>, <code>fuzz.run</code> or <code>test.describe</code>, and tests inherit the ones of their <code>describe</code>:</p>
 <pre data-n="7"></pre>
@@ -2744,6 +2746,27 @@ task B:             reads 10                writes 11</code></pre>
 <p>With <code>--out r.json</code>, any of these measurements saves the numbers, the machine, the commit and the command that reproduces them. <code>report</code> turns the file into a report:</p>
 <pre data-n="20"></pre>
 <p>The format is <code>text</code>, <code>markdown</code> or <code>html</code>, a single page that opens without a network. Given two files, it compares them. If they were measured on different machines, that is an error: the difference would be the machines'. Before measuring, there is a warning if a laptop is running on battery or if the CPU frequency may vary.</p>
+<h2 id="test-modelos">Testing a model: <code>@model</code></h2>
+<p>A <code>@model</code> function describes a small case of a <a href="#ai-native-modelo-proprio">model of yours</a>, in a <code>ModelCase</code>. <code>ayize test</code> finds which contracts the model meets and runs the checks of each one:</p>
+<pre data-n="21"></pre>
+<pre data-n="22"></pre>
+<p><code>create</code> receives the <code>seed</code> and returns a new model, or a <code>Result</code>. <code>input</code> is a valid input. <code>data</code> and <code>config</code> are only needed if the model trains.</p>
+<table>
+<tr><th>Check</th><th>Contract</th><th>Passes when</th></tr>
+<tr><td><code>contract</code></td><td>all</td><td>the model meets at least one; it says which, and what is missing in the ones left halfway</td></tr>
+<tr><td><code>training result</code></td><td><code>Trainable</code></td><td>the losses are finite, and <code>steps</code> or <code>epochs</code> is the number asked for</td></tr>
+<tr><td><code>loss goes down</code></td><td><code>Trainable</code></td><td><code>final_loss</code> is lower than <code>first_loss</code></td></tr>
+<tr><td><code>same seed, same result</code></td><td><code>Trainable</code></td><td>two models with the same <code>seed</code> give the same losses and answers, bit by bit</td></tr>
+<tr><td><code>predict</code></td><td><code>Predictor</code></td><td>the same input always gives the same answer</td></tr>
+<tr><td><code>generate</code></td><td><code>Generator</code></td><td>the output starts with the prompt, only has integers and has at most <code>max_tokens</code> new ids</td></tr>
+<tr><td><code>embed</code></td><td><code>Embedder</code></td><td>it is a list of finite floats, always the same one</td></tr>
+<tr><td><code>save and load</code></td><td><code>Persistent</code></td><td>a model created with another <code>seed</code> gives the same answers after <code>load</code></td></tr>
+<tr><td><code>config</code></td><td><code>Persistent</code></td><td><code>config()</code> comes back equal after being written as JSON</td></tr>
+<tr><td><code>broken file</code></td><td><code>Persistent</code></td><td>a missing or truncated file gives <code>Err</code>, and the model answers as before</td></tr>
+<tr><td><code>bad input</code></td><td>all</td><td><code>nil</code>, <code>[]</code> and <code>true</code> do not break the interpreter or end the process; an ordinary error is fine</td></tr>
+</table>
+<p>A check that does not pass gives the error <a href="#E0632"><code>E0632</code></a>. They are tests like any other, and <code>--filter</code>, <code>--timeout</code> and <code>--shard</code> select and limit them too. <code>ayize test --model</code> runs only these cases, and fails if there are none.</p>
+<p>Passing proves the contract, not the quality: a model that passes can still give bad answers.</p>
 </section>
 
 <section class="page" id="debug" data-src="c4a0b7a902861740">
@@ -4569,7 +4592,7 @@ corpus and not only its end.</p>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="a1f37d9d44bffd22">
+<section class="page" id="error-codes" data-src="0c4af2e710a6b785">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4620,7 +4643,7 @@ corpus and not only its end.</p>
   <tr id="E0615"><td><code>E0615</code></td><td>a native library or function that does not exist or cannot be loaded, or an unsupported signature (more than 6 arguments)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>a function that is too large: more than 65,535 statements, constants or registers, or a call with more than 254 arguments. Split it into smaller functions</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>unknown type in an annotation (<code>x: Foo</code>), or a <code>map</code> whose key is not <code>string</code></td></tr>
-  <tr id="E0618"><td><code>E0618</code></td><td>an unknown <a href="#annotations">annotation</a>, or one on a declaration that does not accept them. A <code>fn</code> only accepts <a href="#funcional"><code>@pure</code></a>, and a <code>fn test_*</code> also <a href="#test-paralelo"><code>@serial</code></a></td></tr>
+  <tr id="E0618"><td><code>E0618</code></td><td>an unknown <a href="#annotations">annotation</a>, or one on a declaration that does not accept them. A <code>fn</code> only accepts <a href="#funcional"><code>@pure</code></a>, a <code>fn test_*</code> also <a href="#test-paralelo"><code>@serial</code></a>, and a <code>fn</code> with no parameters also <a href="#test-modelos"><code>@model</code></a></td></tr>
   <tr id="E0619"><td><code>E0619</code></td><td>two <code>fn test_*</code> with the same name in the same file: only the last one ran</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>the process ended in the middle of a <a href="#test-isolado">test</a>: an <code>os.exit</code>, a signal or a native library that crashed</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>a test left <a href="#test-tarefas">tasks</a> blocked forever, or still running 5 seconds later</td></tr>
@@ -4631,6 +4654,7 @@ corpus and not only its end.</p>
   <tr id="E0629"><td><code>E0629</code></td><td>invalid <code>const</code>: the value is not constant (a list, a call), the name is bound again in a <code>let</code>, parameter or <code>for</code>, it depends on itself, or it is a <code>float</code> in a <code>match</code> pattern (see <a href="#const">Constants</a>)</td></tr>
   <tr id="E0630"><td><code>E0630</code></td><td>an <code>infer</code> on a model that has both <code>predict</code> and <code>generate</code>: which one to call is not known. Call the method, or declare the type of the model: <code>m: Predictor</code> or <code>m: Generator</code></td></tr>
   <tr id="E0631"><td><code>E0631</code></td><td>the <code>train</code>, <code>predict</code>, <code>generate</code> or <code>embed</code> of a model returned an <code>Err</code> with no code. The message is the one of the model; to handle the error, call the method or use <code>task.guard</code></td></tr>
+  <tr id="E0632"><td><code>E0632</code></td><td>a model does not do what its contract promises, in a check of <a href="#test-modelos"><code>ayize test --model</code></a>. The message says what was expected and what came</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>

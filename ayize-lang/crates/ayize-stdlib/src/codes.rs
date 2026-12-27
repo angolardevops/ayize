@@ -115,6 +115,7 @@ define_codes! {
     (E0622, "a test took longer than the `--timeout` of `ayize test`"),
     (E0629, "invalid `const`: not a constant expression, a name reused, or a float as a match pattern"),
     (E0630, "`infer` on a model that has both `predict` and `generate`"),
+    (E0632, "a model does not do what its contract promises (`ayize test --model`)"),
     (E0631, "a model's `train`, `predict`, `generate` or `embed` returned an `Err`"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
