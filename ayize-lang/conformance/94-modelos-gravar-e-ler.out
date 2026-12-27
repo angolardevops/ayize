@@ -12,7 +12,7 @@ E0562: '/tmp/az_conf94.safetensors' is a Gpt with another architecture: `heads` 
 true
 E0562: '/tmp/az_conf94.safetensors' holds the weights of a Gpt, and this model is a Classifier
 E0562: '/tmp/az_conf94.safetensors' holds the weights of a Gpt, and this model is a Llama
-E0536: could not read '/tmp/az_conf94_missing.safetensors': No such file or directory (os error 2)
+E0536: could not read '/tmp/az_conf94_missing.safetensors
 [b, a] {z: 1, k: é} true
 f64 [0.1, 1.0, -2.5]
 f32 [0.10000000149011612, 1.0, -2.5]
