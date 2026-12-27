@@ -384,6 +384,7 @@ dependencies = [
  "ayize-lexer",
  "ayize-parser",
  "ayize-stdlib",
+ "ayize-target",
  "corosensei",
  "criterion",
  "libc",

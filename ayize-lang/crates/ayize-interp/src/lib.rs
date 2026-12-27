@@ -1,4 +1,6 @@
 //! Interpretador da Ayize: motor de bytecode (Parte 8).
+// Sem threads nem corrotinas (AEP-0034, Fase 3), o que só elas usam não tem quem o chame.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 use crate::codes::{err, Code};
 
 pub mod codes;
@@ -14,10 +16,12 @@ pub mod env;
 pub mod gc;
 pub mod mem;
 pub mod eval;
+#[cfg_attr(target_family = "wasm", path = "green_none.rs")]
 mod green;
 mod ffi;
 pub use ffi::type_constant as ffi_type_name;
 pub(crate) mod fp;
+#[cfg_attr(target_family = "wasm", path = "http_reactor_none.rs")]
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
 pub(crate) mod router;

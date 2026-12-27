@@ -4391,8 +4391,8 @@ ayize build --target linux-arm64         # → build/linux-arm64/&lt;nome&gt;
 ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
 <p><strong>Ainda não há pacotes publicados:</strong> até à primeira release que os traga, o
 <code>toolchain add</code> dá erro.</p>
-<p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> e
-<code>windows-x64</code>. O README mostra quais a CI gera e corre com sucesso.</p>
+<p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code>,
+<code>windows-x64</code> e <code>wasm</code>. O README mostra quais a CI gera e corre com sucesso.</p>
 <ul>
   <li>O runtime é <strong>assinado</strong>, e verifica-se ao instalar e em cada <code>build</code>. Tem de ser da
   mesma versão do <code>ayize</code>.</li>
@@ -4400,6 +4400,10 @@ ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
   <li>Um projecto com <code>[ffi]</code> é recusado para Linux e Windows: esses executáveis não carregam
   bibliotecas nativas.</li>
   <li>Em macOS, o executável corre, mas para o distribuir pela Internet tens de o assinar com o teu Developer ID.</li>
+  <li><code>wasm</code> gera um módulo WebAssembly, que corre num runtime WASI:
+  <code>wasmtime run --dir=. build/wasm/&lt;nome&gt;.wasm</code>. Só vê as pastas dadas com <code>--dir</code>. Não
+  tem rede, processos, sinais nem tarefas (<code>spawn</code>): usá-los dá um erro que o diz. Um callback que se
+  chama a si próprio através de um <code>map</code> tem um limite de 128 níveis, em vez de 10 000.</li>
 </ul>
 
 <h2 id="build-native">Binário nativo</h2>
@@ -4419,7 +4423,8 @@ arrancar numa CPU mais antiga.</p>
 <pre><code class="shell">ayize build --native fib.az --cpu=native</code></pre>
 <p>Também gera para outra plataforma, com as bibliotecas dela. Para Linux não é preciso nenhum linker: o
 <code>ayize</code> traz o seu. Para macOS é preciso um Mac, por causa do SDK da Apple. Para Windows ainda não
-gera código nativo: usa o <a href="#build-target"><code>build --target</code></a> sem <code>--native</code>.</p>
+gera código nativo: usa o <a href="#build-target"><code>build --target</code></a> sem <code>--native</code>, como em
+<code>wasm</code>.</p>
 <pre><code class="shell">ayize toolchain add linux-arm64 --native
 ayize build --native fib.az --target linux-arm64   # → build/linux-arm64/fib</code></pre>
 <p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em

@@ -224,10 +224,7 @@ fn client_config() -> Result<Arc<rustls::ClientConfig>, String> {
         .get_or_init(|| {
             // Garante um provider de cripto instalado (idempotente).
             let _ = crate::tls::provider().install_default();
-            let mut roots = rustls::RootCertStore::empty();
-            for cert in rustls_native_certs::load_native_certs().certs {
-                let _ = roots.add(cert);
-            }
+            let roots = crate::tls::system_roots();
             Ok(Arc::new(crate::tls::client_builder()?.with_root_certificates(roots).with_no_client_auth()))
         })
         .clone()
@@ -877,6 +874,7 @@ impl Server {
 
     /// Loop de produção: serve indefinidamente em `addr` (ex.: "0.0.0.0:8080").
     pub fn serve(&self, addr: &str) -> std::io::Result<()> {
+        ayize_target::need(ayize_target::Feature::Network)?;
         let listener = TcpListener::bind(addr)?;
         loop {
             let _ = self.serve_once(&listener);

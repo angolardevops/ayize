@@ -251,6 +251,7 @@ pub struct ShellResult {
 
 /// Executa um comando shell e aguarda a conclusão.
 pub fn run_shell(cmd: &str, timeout_ms: u64, env: Vec<(String, String)>) -> Result<ShellResult, String> {
+    ayize_target::host_supports(ayize_target::Feature::Processes)?;
     let start = Instant::now();
     #[cfg(unix)]
     {

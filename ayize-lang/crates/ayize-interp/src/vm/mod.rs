@@ -555,9 +555,46 @@ fn too_large(why: compile::Refused) -> Control {
     rt(Err_::E0616, format!("{why}: split it into smaller functions"))
 }
 
+/// As chamadas que passam por código nativo (o callback de um `map`) e voltam à VM, umas dentro das outras.
+///
+/// Uma chamada normal não gasta stack do sistema, mas estas gastam. Em WebAssembly a stack é a que o runtime
+/// WASI der, e esgotá-la pára o módulo sem um erro da linguagem: conta-se, para o E0522 chegar primeiro. Com os
+/// 512 KiB que o `wasmtime` dá por omissão, um `map` recursivo chegava aos 296 níveis.
+#[cfg(target_family = "wasm")]
+mod reentry {
+    use super::{rt, EvalResult};
+    use crate::codes::Code;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    const MAX: usize = 128;
+    static DEPTH: AtomicUsize = AtomicUsize::new(0); // há uma só thread
+
+    pub(super) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            DEPTH.fetch_sub(1, Relaxed);
+        }
+    }
+
+    pub(super) fn enter() -> EvalResult<Guard> {
+        let depth = DEPTH.fetch_add(1, Relaxed);
+        let guard = Guard;
+        if depth >= MAX {
+            return Err(rt(
+                Code::E0522,
+                format!("recursion limit exceeded ({MAX} callbacks inside one another, the limit in WebAssembly); possible infinite recursion"),
+            ));
+        }
+        Ok(guard)
+    }
+}
+
 /// Corre `f`, já com os argumentos nos primeiros registos. Quem chama já contou a chamada
 /// (`eval::enter_call`).
 pub(crate) fn run(f: Rc<Closure>, mut regs: Regs) -> EvalResult<Value> {
+    #[cfg(target_family = "wasm")]
+    let _reentry = reentry::enter()?;
     prepare(&f)?;
     let Some(c) = f.code.code.get() else {
         return Err(internal("running a function that was not compiled"));

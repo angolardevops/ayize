@@ -38,7 +38,6 @@ mpi = []
 [dependencies]
 # backend `ring` (puro, sem C/cmake) em vez do default aws-lc-rs.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-rustls-native-certs = "0.8"
 # O gerador aleatório do sistema (`crypto.rs`). É o provider do `rustls` acima: já vinha no binário.
 ring = "0.17"
 ayize-target = { path = "../ayize-target" }
@@ -48,3 +47,7 @@ arrow = { version = "60", optional = true, default-features = false, features = 
 parquet = { version = "60", optional = true, default-features = false, features = ["arrow", "snap"] }
 # O tipo de retorno de `ChunkReader::get_bytes` (já vem com o parquet).
 bytes = { version = "1", optional = true }
+
+# Em WASI não há rede nem trust store do sistema, e o crate não compila.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rustls-native-certs = "0.8"

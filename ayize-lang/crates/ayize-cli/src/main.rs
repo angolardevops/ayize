@@ -218,7 +218,7 @@ enum Cmd {
         #[arg(long, value_enum, default_value = "base", requires = "native")]
         cpu: CpuArg,
         /// Gera o executável para outro alvo, em `build/<alvo>/`: `linux-x64`, `linux-arm64`,
-        /// `macos-arm64`, `macos-x64`, `windows-x64` (ver `ayize toolchain`). Com `--native`, os de Linux
+        /// `macos-arm64`, `macos-x64`, `windows-x64`, `wasm` (ver `ayize toolchain`). Com `--native`, os de Linux
         /// geram-se em qualquer máquina, os de macOS só num Mac, e os de Windows ainda não.
         #[arg(long, value_name = "ALVO", conflicts_with = "all_targets")]
         target: Option<String>,
@@ -362,7 +362,14 @@ fn main() -> ExitCode {
     // interno (`crates/...:linha`) vaze para o utilizador. Os erros do programa
     // Ayize chegam sempre por `RuntimeError` com código; um panic é um bug NOSSO
     // e é reportado de forma limpa (ver `cmd_run`).
-    std::panic::set_hook(Box::new(|p| output_failure(p.payload().downcast_ref::<String>())));
+    std::panic::set_hook(Box::new(|p| {
+        output_failure(p.payload().downcast_ref::<String>());
+        // Em WebAssembly um pânico não se apanha: sem isto, o programa parava sem dizer porquê.
+        if cfg!(panic = "abort") {
+            eprintln!("[E0500] internal interpreter error (this is a bug; please report)");
+            std::process::exit(1);
+        }
+    }));
     // Auto-detecção de bundle (deno-compile style): se o binário em execução tem
     // um payload anexado, corre o programa embebido em vez de fazer parse da CLI.
     // Assim `./build/<name>` (e `~/.ayize/bin/<name>`) correm standalone.
@@ -644,8 +651,15 @@ fn print_ffi_requests(root: &std::path::Path, res: &pkg::Resolution) {
     println!("  it is not allowed yet. To allow it, set in Ayize.toml:\n      [ffi]\n      allow = {allow:?}");
 }
 
+#[cfg(target_family = "wasm")]
+fn cmd_repl() -> ExitCode {
+    eprintln!("ayize: this WebAssembly runtime has no program inside, and it has no REPL\n  fix: build one with `ayize build --target wasm`");
+    ExitCode::FAILURE
+}
+
 /// `ayize repl` — loop interativo read-eval-print com readline completo (rustyline).
 /// Arrow keys, histórico persistente (~/.ayize/repl_history), Ctrl-R, etc.
+#[cfg(not(target_family = "wasm"))]
 fn cmd_repl() -> ExitCode {
     use rustyline::{DefaultEditor, error::ReadlineError};
 
@@ -873,7 +887,7 @@ case ${words[2]} in
     new)         _arguments '--lib[criar biblioteca]' ;;
     add)         _arguments '--path[caminho local]:dir:_files -/' '--git[url git]:' '--tag[tag semver]:' '--rev[commit]:' '--offline[sem rede]' ;;
     run)         _arguments '--jit[backend JIT]' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
-    build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '--target[alvo]:alvo:(linux-x64 linux-arm64 macos-arm64 macos-x64 windows-x64)' '--all-targets[todos os alvos instalados]' '--cpu[CPU]:cpu:(base native)' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '--target[alvo]:alvo:(linux-x64 linux-arm64 macos-arm64 macos-x64 windows-x64 wasm)' '--all-targets[todos os alvos instalados]' '--cpu[CPU]:cpu:(base native)' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
     fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
     fix)         _arguments '--check[só mostra o diff]' '*:ficheiro:_files -g "*.az"' ;;
     install|vendor|tree) _arguments '--offline[sem rede]' '--locked[lock fixo]' ;;
@@ -920,7 +934,7 @@ complete -c ayize -n '__fish_seen_subcommand_from run test check lint build inst
 complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -l native -d 'binário nativo AOT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -s o -l output -d 'output' -r
-complete -c ayize -n '__fish_seen_subcommand_from build' -l target -d 'alvo' -xa 'linux-x64 linux-arm64 macos-arm64 macos-x64 windows-x64'
+complete -c ayize -n '__fish_seen_subcommand_from build' -l target -d 'alvo' -xa 'linux-x64 linux-arm64 macos-arm64 macos-x64 windows-x64 wasm'
 complete -c ayize -n '__fish_seen_subcommand_from build' -l all-targets -d 'todos os alvos instalados'
 complete -c ayize -n '__fish_seen_subcommand_from fmt' -l check -d 'so verifica'
 complete -c ayize -n '__fish_seen_subcommand_from fix' -l check -d 'só mostra o diff'
@@ -2175,7 +2189,7 @@ fn build(what: BuildFor, deps: DepFlags) -> Result<(), String> {
 enum ToolchainCmd {
     /// Instala o que um alvo precisa, da release desta versão ou de um ficheiro.
     Add {
-        /// O alvo: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, ou o triple.
+        /// O alvo: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, `wasm`, ou o triple.
         #[arg(required_unless_present = "file")]
         target: Option<String>,
         /// As bibliotecas do `ayize build --native --target`, em vez do runtime do `build --target`.

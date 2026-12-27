@@ -54,7 +54,7 @@ não é o dela.
 | R18 | Fronteiras unsafe | `unsafe` | `unsafe` pkg, cgo | A linguagem não tem `unsafe`. No Rust: 281 blocos, documentação desigual (hal ≈ 4/40 justificados) | [memória](evidence/audit-memory.md) §5 | Fronteira interna mal documentada | **ADAPT:** o FFI futuro como capacidade explícita; `clippy::undocumented_unsafe_blocks` | P1 (Rust), P2 (FFI) |
 | R19 | FFI | C ABI, `extern` | cgo | MISSING para o utilizador (`extern` removido). ABI C interna não estável | `ayize-rt/src/lib.rs` (133 `extern "C"`) | Total | **DEFER → ADAPT:** módulo `ffi` sobre C ABI com tipos limitados; ver [ADR-LE-012](adr/LE-012-interoperabilidade-e-abi.md) | P2 |
 | R20 | `no_std` | Sim | — | NOT_APPLICABLE | — | — | **REJECT:** fora do âmbito (ADR-0001) | — |
-| R21 | WebAssembly | Tier 2 | `GOOS=wasip1` | MISSING | — | — | **DEFER:** o interpretador para `wasm32-wasip1` é o caminho barato | P3 |
+| R21 | WebAssembly | Tier 2 | `GOOS=wasip1` | PARTIAL | — | — | o interpretador em `wasm32-wasip1`, sem rede nem tarefas (AEP-0034, Fase 3) | P3 |
 | R22 | Cargo | Manifesto, lock, registo, workspaces | — | PARTIAL: `Ayize.toml`/`Ayize.lock`, git/path, semver `^` | `pkg/` | Workspaces stub, sem checksums, sem `remove` | **IMPROVE** | P2 |
 | R23 | Macros | `macro_rules!`, proc | — (`go generate`) | MISSING | — | — | **REJECT** na v1 (contra legibilidade); reavaliar com `reflect` + `comptime` | — |
 | R24 | Imutável por defeito | `let` vs `let mut`, profundo | — | PARTIAL: reatribuir `let` = aviso W0017; conteúdo sempre mutável | `resolver.rs:182-196` | Promessa da doc mais forte do que o código (D6) | **ADAPT:** imutabilidade **da ligação** (W0017 → erro em v0.5, já anunciado); doc corrigida para "a ligação é imutável, o valor não" | P0 (doc), P1 (erro) |

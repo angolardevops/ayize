@@ -149,6 +149,15 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
         return Ok(Value::List(Rc::new(std::cell::RefCell::new(Vec::new()))));
     }
 
+    // Sem threads, os mesmos passos em sequência: a ordem e o resultado são iguais.
+    if crate::sched::no_tasks().is_err() {
+        let out: Result<Vec<Value>, _> = run_chunk(&sf, &elems).iter().map(|r| match r {
+            Ok(v) => Ok(from_send(v)),
+            Err(e) => Err(err(e.clone())),
+        }).collect();
+        return Ok(Value::List(Rc::new(std::cell::RefCell::new(out?))));
+    }
+
     // Reparte por worker (≤ cores), cada um com o seu interpretador.
     let threads = std::thread::available_parallelism().map(|t| t.get()).unwrap_or(1).min(n);
     let per = n.div_ceil(threads).max(1);
@@ -616,6 +625,7 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
         Value::Closure(c) => return Err(format!("go: the function must take 0 arguments, it takes {}", c.params.len())),
         other => return Err(format!("go: the argument must be a function, not {}", crate::value::type_name(other))),
     }
+    crate::sched::no_tasks()?;
     let sf = to_send(f).map_err(|e| with_ctx("go: the task ", e))?;
     crate::mem::going_parallel();
     let handle = std::thread::Builder::new()

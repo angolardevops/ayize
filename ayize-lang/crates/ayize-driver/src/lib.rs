@@ -2,6 +2,8 @@
 //!
 //! É o "runner" que o bootstrap (stage1) usa: lexer → parser → análise semântica
 //! → interpretador. Junta todos os crates reais das Partes 4–8 numa só porta.
+// Sem threads nem corrotinas (AEP-0034, Fase 3), o que só elas usam não tem quem o chame.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 pub mod list_forms;
 
@@ -32,6 +34,13 @@ where
     T: Send + 'static,
     E: Send + 'static + From<String>,
 {
+    // Só há uma thread, e a stack dela fixa-se ao ligar o módulo (`build-runtime.sh`).
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = label;
+        f()
+    }
+    #[cfg(not(target_family = "wasm"))]
     match std::thread::Builder::new()
         .stack_size(BIG_STACK)
         .spawn(f)

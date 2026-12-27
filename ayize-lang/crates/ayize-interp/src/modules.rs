@@ -8956,6 +8956,7 @@ fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
     let mut parts = cmd.split_whitespace();
     let prog = parts.next().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.spawn: empty command"))?;
     let args_v: Vec<&str> = parts.collect();
+    ayize_target::host_supports(ayize_target::Feature::Processes)?;
     let mut proc = std::process::Command::new(prog);
     proc.args(&args_v).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     for (k, v) in &env { proc.env(k, v); }

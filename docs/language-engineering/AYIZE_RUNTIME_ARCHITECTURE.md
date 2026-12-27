@@ -70,7 +70,7 @@ O pedido propõe seis perfis candidatos (Native, Managed, Systems, Embedded, Clo
 | Systems | **REJECT** | fora do âmbito (ADR-0001); exigiria `unsafe`/FFI de baixo nível na superfície |
 | Embedded | **REJECT** | a stdlib é o produto; não há `no_std` |
 | Cloud | **REJECT como perfil** | não é um modelo de execução. São capacidades da stdlib e do runtime (reactor, sinais, cgroups, `MEMLIMIT`, tracing) que servem os dois tiers |
-| WASM | **DEFER** | o interpretador para `wasm32-wasip1`, sem threads (`AYIZE_PROCS=1` forçado) |
+| WASM | Tier 3 | o interpretador para `wasm32-wasip1`, sem rede nem tarefas (AEP-0034, Fase 3) |
 
 **Princípio:** *uma semântica, dois tiers*. Um perfil que mudasse a semântica (outro modelo de
 memória, sem verificações) fragmentaria as bibliotecas, contra o pedido (§11) e contra o
