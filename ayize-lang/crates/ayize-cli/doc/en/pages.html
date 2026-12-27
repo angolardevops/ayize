@@ -112,7 +112,7 @@
 <p>Incomplete lines (with an open <code>{</code>, <code>(</code> or <code>[</code>) continue on the next line. <code>:help</code> shows the help; <code>:quit</code> (or <kbd>Ctrl-D</kbd>) leaves.</p>
 </section>
 
-<section class="page" id="script-mode" data-src="5739d09ce5ff8c9d">
+<section class="page" id="script-mode" data-src="afb535f9bdfbfb37">
 <p class="eyebrow">Getting started</p>
 <h1>Script mode</h1>
 <p class="lead">A file with loose statements runs as it is, without <code>fn main()</code>.</p>
@@ -128,7 +128,7 @@
 <p>Move them into <code>main</code>, or remove <code>fn main()</code> and the file runs as a script. You also do not need to call <code>main()</code> at the end, as in Python: it runs by itself.</p>
 <h2 id="script-mode-formatar-sem-perdas">Formatting without losses</h2>
 <p><code>ayize fmt</code> prints the code in canonical form <strong>without deleting anything</strong> (v0.4).</p>
-<ul><li><strong>Comments</strong> (<code>//</code>, <code>///</code> and <code>/* */</code>) are neither lost nor duplicated, and stay <strong>in their scope</strong>. A comment on the last line of a block stays <em>inside</em> the block, <code>} // ...</code> stays attached to that closing brace, and a comment between the arms of a <code>match</code> stays at the level of the arm.</li><li><strong>Blank lines</strong> between the statements of a block also stay. Several in a row collapse into one, and there is never one right after <code>{</code> or before <code>}</code>, as in <code>gofmt</code>.</li><li>The <strong>source order</strong> of top-level declarations is kept, and a script stays a script.</li><li>The operators <code>+=</code>, <code>-=</code>, <code>*=</code> and <code>in</code> are printed as they were written.</li></ul>
+<ul><li><strong>Comments</strong> (<code>//</code>, <code>///</code> and <code>/* */</code>) are neither lost nor duplicated, and stay <strong>in their scope</strong>. A comment on the last line of a block stays <em>inside</em> the block, <code>} // ...</code> stays attached to that closing brace, and a comment between the arms of a <code>match</code> stays at the level of the arm.</li><li><strong>Blank lines</strong> between the statements of a block also stay. Several in a row collapse into one, and there is never one right after <code>{</code> or before <code>}</code>, as in <code>gofmt</code>.</li><li>The <strong>source order</strong> of top-level declarations is kept, and a script stays a script.</li><li>The operators <code>+=</code>, <code>-=</code>, <code>*=</code> and <code>in</code> are printed as they were written.</li><li>A statement that <code>fmt</code> would join into one line (a literal, a call) but that has a comment inside it stays as it was, with its lines re-indented, so the comment does not move. The parameter and return annotations of a closure (<code>fn(x: int) -&gt; int =&gt; …</code>) also stay, even though they are not checked yet.</li></ul>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
 <p class="note">Three invariants guarantee it (property tests over the whole conformance corpus): <code>parse(fmt(x)) ≡ parse(x)</code>, <code>fmt(fmt(x)) == fmt(x)</code> (idempotence), and every comment of <code>x</code> appears in <code>fmt(x)</code> <strong>with the same scope</strong> (multiset equality by block depth, not only globally). The explicit form with <code>fn main()</code> is still valid; script mode is surface sugar.</p>
@@ -1426,7 +1426,7 @@ Where Python guesses, Ayize gives an error:</p>
 <p><strong>Limits today.</strong> Type arguments in an annotation (<code>Box&lt;int&gt;</code>, <code>Result&lt;int, string&gt;</code>) are accepted and <code>ayize fmt</code> keeps them, but they are checked like the name alone: <code>Box&lt;int&gt;</code> accepts a <code>Box</code> with any value. The <code>T</code> in the variants of a generic <code>enum</code> is not checked either. There is no explicit instantiation (<code>id&lt;int&gt;(3)</code> reads as comparisons). A bound has to be a <code>contract</code> of the same module (otherwise <code>E0561</code>); a parameter cannot shadow a built-in type, and <code>impl Box&lt;T&gt;</code> has to repeat the names of the <code>struct</code> in the same order (<code>E0613</code>). A program with generic declarations does not compile to native: <code>--jit</code> falls back to the interpreter and <code>build --native</code> refuses it.</p>
 </section>
 
-<section class="page" id="typing" data-src="5384bbea415a6515">
+<section class="page" id="typing" data-src="">
 <p class="eyebrow">Language</p>
 <h1>Gradual typing</h1>
 <p class="lead">Annotate where you want guarantees. What you do not annotate stays dynamic.</p>

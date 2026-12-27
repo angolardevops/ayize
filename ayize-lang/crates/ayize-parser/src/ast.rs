@@ -640,6 +640,7 @@ pub struct TypeParam {
     pub span: Span,
 }
 
+
 /// Um parâmetro de função (nome + tipo opcional).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {

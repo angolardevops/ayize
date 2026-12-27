@@ -473,7 +473,11 @@ bloco também ficam (várias seguidas colapsam numa, e nunca há uma logo a segu
 antes de <code>}</code>, como no <code>gofmt</code>). A <strong>ordem de fonte</strong> das declarações de topo é mantida (deixou de
 reagrupar por categoria); um script mantém-se script (não é envolvido num <code>fn main()</code> que a
 fonte não tinha); e os operadores <code>+=</code>/<code>-=</code>/<code>*=</code>
-e <code>in</code> são impressos tal como foram escritos (deixaram de ser desugarados no parser).</p>
+e <code>in</code> são impressos tal como foram escritos (deixaram de ser desugarados no parser).
+Uma instrução que o <code>fmt</code> juntaria numa linha (um literal, uma chamada) mas que tem um comentário
+por dentro fica como estava, com as linhas re-indentadas, para o comentário não sair do sítio. As
+anotações dos parâmetros e do retorno de uma closure (<code>fn(x: int) -&gt; int =&gt; …</code>)
+também ficam, mesmo não sendo ainda verificadas.</p>
 <pre><code class="shell">$ ayize fmt greeting.az</code></pre>
 <pre><code>let name = "Ayize"
 print("hello, ${name}!")    // =&gt; hello, Ayize!

@@ -34,6 +34,8 @@ struct CommentTriv {
     own_line: bool,
     /// Texto canónico já pronto a emitir (`// ...` ou `/* ... */`).
     text: String,
+    /// Offset (bytes) do início do comentário na fonte.
+    start: usize,
 }
 
 /// Estado de trivia durante uma reimpressão.
@@ -46,6 +48,9 @@ struct CommentSink {
     blank: Vec<bool>,
     /// [`line_starts`] da fonte.
     starts: Vec<usize>,
+    /// A fonte, para reemitir tal como está uma instrução com um comentário por dentro
+    /// ([`stmt_verbatim`]).
+    src: String,
 }
 
 thread_local! {
@@ -77,12 +82,12 @@ fn comments_init(src: &str, comments: Vec<(ayize_lexer::Span, String)>) {
             let line = line_of(&starts, span.start);
             let ls = starts[(line as usize).saturating_sub(1)];
             let own_line = src[ls..span.start].trim().is_empty();
-            CommentTriv { line, own_line, text }
+            CommentTriv { line, own_line, text, start: span.start }
         })
         .collect();
     let mut blank = vec![false];
     blank.extend(src.split('\n').map(|l| l.trim().is_empty()));
-    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0, blank, starts }));
+    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0, blank, starts, src: src.to_string() }));
 }
 
 /// Limpa o sink no fim (o `thread_local` não deve vazar entre chamadas).
@@ -123,6 +128,49 @@ fn reindent_comment(text: &str, indent: &str) -> String {
         out.push_str(&l[common..]);
     }
     out
+}
+
+/// Uma instrução que o formatador escreve numa linha (um literal, uma chamada) mas que na fonte
+/// ocupa várias e tem comentários lá dentro sai TAL COMO ESTÁ na fonte, re-indentada a `indent`; os
+/// comentários de dentro consomem-se. Sem isto, juntar as linhas empurrava esses comentários para
+/// depois da instrução, para um sítio que já não diz respeito ao que comentavam.
+/// `None` quando não é o caso (sem sink, sem posição, ou sem comentários por dentro).
+fn stmt_verbatim(s: &Spanned<Stmt>, indent: &str) -> Option<String> {
+    COMMENTS.with(|c| {
+        let mut guard = c.borrow_mut();
+        let sink = guard.as_mut()?;
+        let (start, end) = (s.span.start, s.span.end);
+        if end <= start || end > sink.src.len() {
+            return None;
+        }
+        let inside = |cm: &CommentTriv| cm.start >= start && cm.start < end;
+        if !sink.pending.get(sink.next).is_some_and(inside) {
+            return None;
+        }
+        let text = sink.src.get(start..end)?;
+        if !text.contains('\n') {
+            return None;
+        }
+        while sink.pending.get(sink.next).is_some_and(inside) {
+            sink.next += 1;
+        }
+        // A indentação da primeira linha na fonte é a referência: as continuações guardam o que
+        // tinham a mais do que ela.
+        let ls = sink.starts[(line_of(&sink.starts, start) as usize).saturating_sub(1)];
+        let base = &sink.src[ls..start];
+        let base = &base[..base.len() - base.trim_start().len()];
+        let mut lines = text.split('\n');
+        let mut out = lines.next().unwrap_or("").trim_end().to_string();
+        for l in lines {
+            out.push('\n');
+            if l.trim().is_empty() {
+                continue;
+            }
+            out.push_str(indent);
+            out.push_str(l.strip_prefix(base).unwrap_or(l.trim_start()).trim_end());
+        }
+        Some(out)
+    })
 }
 
 /// A última linha de um statement (a primeira, se ele não tiver posição na fonte).
@@ -659,10 +707,12 @@ fn fmt_block(b: &Block, depth: usize) -> String {
         }
         first = false;
         out.push_str(&indent);
-        out.push_str(&match &stmt.node {
+        let text = match &stmt.node {
             Stmt::Return(Some(e)) if b.tail && b.last().is_some_and(|l| std::ptr::eq(l, stmt)) => fmt_expr(e, 0),
             s => fmt_stmt(s, depth),
-        });
+        };
+        let verbatim = if text.contains('\n') { None } else { stmt_verbatim(stmt, &indent) };
+        out.push_str(verbatim.as_deref().unwrap_or(&text));
         // Comentário de fim-de-linha na mesma linha do statement. Em `fn f() { return 1 } // nota`
         // está depois do `}`: fica para quem o fecha.
         let last = last_line(stmt);
@@ -1586,6 +1636,30 @@ mod tests {
         assert!(out.contains(&"[".repeat(n)));
         let ifs = format!("{}print(1){}", "if true { ".repeat(n), " }".repeat(n));
         assert!(format_program(&ifs).is_ok());
+    }
+
+    #[test]
+    fn closures_guardam_as_anotacoes() {
+        // As anotações de uma closure são do autor: antes, o fmt apagava-as (o parser descartava-as).
+        let src = "fn main() {\n    let f = fn(x:int,y) -> int => x+y\n    print(f(1, 2))\n}\n";
+        let out = format_program(src).expect("formata");
+        assert!(out.contains("let f = fn(x: int, y) -> int => x + y\n"), "{out}");
+        assert_eq!(format_program(&out).expect("formata"), out, "idempotente");
+    }
+
+    #[test]
+    fn comentario_dentro_de_um_literal_fica_no_sitio() {
+        // Juntar o literal numa linha empurrava o comentário para depois da instrução.
+        let src = "struct P { a: int, b: int }\nfn main() {\n    let p = P {\n        a: 1,\n        // o segundo\n        b: 2,\n    }\n    print(p.b) // fim\n}\n";
+        let out = format_program(src).expect("formata");
+        assert!(
+            out.contains("    let p = P {\n        a: 1,\n        // o segundo\n        b: 2,\n    }\n    print(p.b)  // fim\n"),
+            "{out}"
+        );
+        assert_eq!(format_program(&out).expect("formata"), out, "idempotente");
+        // Sem comentário por dentro, o literal continua a juntar-se numa linha.
+        let sem = format_program("struct P { a: int }\nfn main() {\n    let p = P {\n        a: 1,\n    }\n    print(p.a)\n}\n").expect("formata");
+        assert!(sem.contains("    let p = P { a: 1 }\n"), "{sem}");
     }
 
     #[test]
