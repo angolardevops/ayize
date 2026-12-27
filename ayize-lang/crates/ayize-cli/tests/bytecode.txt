@@ -798,12 +798,12 @@ exit 1
 
 === case ===
 let mut b = b"abc"
-print(b["x"..2])
+print(b[id("x")..2])
 --- output ---
 Traceback (most recent call last):
   File "<case>", line 35, in body
-    print(b["x"..2])
-    ^^^^^^^^^^^^^^^^
+    print(b[id("x")..2])
+    ^^^^^^^^^^^^^^^^^^^^
 [E0503] slice bounds must be integers, got string
 exit 1
 
@@ -811,12 +811,9 @@ exit 1
 let mut xs: dyn = [1, 2, 3]
 print(xs[0..2])
 --- output ---
-Traceback (most recent call last):
-  File "<case>", line 35, in body
-    print(xs[0..2])
-    ^^^^^^^^^^^^^^^
-[E0503] index must be an integer, but it is list
-exit 1
+[1, 2]
+nil
+exit 0
 
 === case ===
 print(0..4, 0..=4)
