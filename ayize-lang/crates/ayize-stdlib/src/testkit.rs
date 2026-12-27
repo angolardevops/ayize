@@ -3,10 +3,10 @@
 //! Arquitectura: uma [`TestSession`] por corrida acumula os resultados de
 //! `describe`/`it` de todas as tarefas. No final, o driver lê-os e formata o output.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Um resultado de teste individual.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +20,75 @@ pub struct TestResult {
     pub kind: &'static str,
     /// Para fuzz: número de casos corridos antes da falha (ou total se passou).
     pub fuzz_cases: Option<u64>,
+}
+
+/// O caminho de um teste no relatório, numa linha: é nisto que o `--filter` procura.
+pub fn full_name(path: &[String]) -> String {
+    path.join(" › ")
+}
+
+/// Que testes correm: `--filter`, `--tag` e `--shard`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Selection {
+    /// Corre o teste cujo [`full_name`] tenha um destes textos. Vazio: todos.
+    pub filters: Vec<String>,
+    /// Corre o teste que tenha uma destas etiquetas. Vazio: todos.
+    pub tags: Vec<String>,
+    /// `(i, n)`: a parte `i` de `n`, a contar de 1.
+    pub shard: Option<(u32, u32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Run,
+    /// O `--filter` ou o `--tag` deixam-no de fora.
+    Filtered,
+    /// Corre noutra parte do `--shard`.
+    OtherShard,
+}
+
+impl Selection {
+    /// Se corre o teste `path` do ficheiro com o nome `file` (sem a pasta).
+    pub fn pick(&self, file: &str, path: &[String], tags: &[String]) -> Pick {
+        let name = full_name(path);
+        let filtered = !self.filters.is_empty() && !self.filters.iter().any(|f| name.contains(f.as_str()));
+        if filtered || (!self.tags.is_empty() && !self.tags.iter().any(|t| tags.contains(t))) {
+            return Pick::Filtered;
+        }
+        match self.shard {
+            Some((i, n)) if spread(file, &name) % u64::from(n.max(1)) != u64::from(i.saturating_sub(1)) => Pick::OtherShard,
+            _ => Pick::Run,
+        }
+    }
+}
+
+/// Um número que só depende do teste (FNV-1a, com os bits misturados no fim). PORQUÊ não a posição dele na
+/// lista: um teste novo mudava os outros de parte. E não a pasta, que muda de máquina para máquina.
+fn spread(file: &str, name: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in file.bytes().chain([0]).chain(name.bytes()) {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h = (h ^ (h >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^ (h >> 33)
+}
+
+/// Um teste e a sua vez entre os que têm o mesmo caminho no ficheiro (a contar de 0).
+pub type TestKey = (Vec<String>, usize);
+
+/// O que o processo de um ficheiro tem de fazer.
+#[derive(Debug, Clone, Default)]
+pub struct WorkerPlan {
+    /// O nome do ficheiro, sem a pasta (ver [`Selection::pick`]).
+    pub file: String,
+    pub select: Selection,
+    /// Numa repetição: só estes, sem olhar para o `select`.
+    pub only: Option<HashSet<TestKey>>,
+    /// Quantos testes de cada caminho já correram num processo anterior do mesmo ficheiro.
+    pub done: HashMap<Vec<String>, usize>,
+    /// Pára depois do primeiro teste que falhe.
+    pub fail_fast: bool,
+    pub timeout: Option<Duration>,
 }
 
 /// Os resultados de uma corrida de `ayize test`, partilhados por TODAS as tarefas dessa
@@ -37,14 +106,97 @@ pub struct TestSession {
     /// No processo de um ficheiro (`ayize test`): onde se escreve cada [`TestEvent`], no momento em que
     /// acontece. O processo pode acabar a meio, e quem o lançou tem de saber até onde chegou.
     report: Option<Mutex<std::fs::File>>,
-    /// Quantos testes de cada caminho já correram num processo anterior do mesmo ficheiro.
-    done: Mutex<HashMap<Vec<String>, usize>>,
+    plan: WorkerPlan,
+    /// Quantos testes de cada caminho já se encontraram neste processo.
+    seen: Mutex<HashMap<Vec<String>, usize>>,
+    running: Mutex<Running>,
+}
+
+/// O que está a correr, para o `--timeout`.
+#[derive(Default)]
+struct Running {
+    next: u64,
+    open: Vec<Timed>,
+}
+
+struct Timed {
+    id: u64,
+    /// O teste dentro do qual este começou.
+    parent: Option<u64>,
+    path: Vec<String>,
+    kind: &'static str,
+    /// Desde quando conta. Recomeça quando acaba um teste que corria dentro deste.
+    since: Instant,
 }
 
 impl TestSession {
-    /// A sessão do processo de um ficheiro: escreve em `report` e salta o que está em `done`.
-    pub fn reporting_to(report: std::fs::File, done: HashMap<Vec<String>, usize>) -> Self {
-        TestSession { report: Some(Mutex::new(report)), done: Mutex::new(done), ..Default::default() }
+    /// A sessão do processo de um ficheiro: escreve em `report` e segue o `plan`.
+    pub fn reporting_to(report: std::fs::File, plan: WorkerPlan) -> Arc<Self> {
+        let limit = plan.timeout;
+        let session = Arc::new(TestSession { report: Some(Mutex::new(report)), plan, ..Default::default() });
+        if let Some(limit) = limit {
+            let s = session.clone();
+            let watch = std::thread::Builder::new().name("ayize-test-timeout".into()).spawn(move || s.watch(limit));
+            if let Err(e) = watch {
+                // Sem quem conte o tempo, o limite pedido não se cumpria e ninguém sabia.
+                session.emit(&TestEvent::Error(format!("could not start the `--timeout` clock: {e}")));
+                std::process::exit(1);
+            }
+        }
+        session
+    }
+
+    /// Reprova o teste que passe de `limit`, e acaba o processo: é a única forma de parar um
+    /// `while true {}`, ou uma chamada nativa que não volta. Os que faltam correm noutro processo.
+    fn watch(&self, limit: Duration) {
+        let pause = (limit / 10).clamp(Duration::from_millis(1), Duration::from_millis(50));
+        loop {
+            std::thread::sleep(pause);
+            // Fica preso até ao `exit`: o teste não pode acabar entretanto e dar um segundo resultado.
+            let running = self.running();
+            let late = running.open.iter().find(|t| {
+                t.since.elapsed() > limit && !running.open.iter().any(|inner| inner.parent == Some(t.id))
+            });
+            let Some(t) = late else { continue };
+            let code = crate::codes::Code::E0622.as_str();
+            self.emit(&TestEvent::Result(TestResult {
+                path: t.path.clone(),
+                passed: false,
+                error: Some(format!("[{code}] the test took longer than {} (`--timeout`)", show_duration(limit))),
+                duration_ms: t.since.elapsed().as_millis() as u64,
+                kind: t.kind,
+                fuzz_cases: None,
+            }));
+            self.emit(&TestEvent::Restart);
+            std::process::exit(0);
+        }
+    }
+
+    fn running(&self) -> std::sync::MutexGuard<'_, Running> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Começa a contar o tempo de um teste, que corre dentro do teste `parent`.
+    pub fn clock_start(&self, parent: Option<u64>, path: Vec<String>, kind: &'static str) -> u64 {
+        let mut r = self.running();
+        r.next += 1;
+        let id = r.next;
+        r.open.push(Timed { id, parent, path, kind, since: Instant::now() });
+        id
+    }
+
+    pub fn clock_stop(&self, id: u64) {
+        let mut r = self.running();
+        let Some(i) = r.open.iter().position(|t| t.id == id) else { return };
+        let parent = r.open.swap_remove(i).parent;
+        if let Some(p) = r.open.iter_mut().find(|t| Some(t.id) == parent) {
+            p.since = Instant::now();
+        }
+    }
+
+    /// Este processo pára no primeiro teste que falhe.
+    pub fn stops_on_failure(&self) -> bool {
+        self.plan.fail_fast
     }
 
     /// `true` se este processo é só de um ficheiro, e quem o lançou pode lançar outro.
@@ -62,12 +214,32 @@ impl TestSession {
         }
     }
 
-    /// O teste `path` vai começar. `false` se já correu num processo anterior: não o repitas.
-    pub fn begin(&self, path: &[String]) -> bool {
-        if let Some(n) = self.done.lock().unwrap_or_else(|e| e.into_inner()).get_mut(path) {
-            if *n > 0 {
-                *n -= 1;
-                return false;
+    /// O teste `path` vai começar. `false` se não é para correr: já correu num processo anterior, ou não
+    /// foi escolhido. Com `always` (as instruções de topo, e o que está dentro de um teste que corre) a
+    /// escolha não conta.
+    pub fn begin(&self, path: &[String], tags: &[String], always: bool) -> bool {
+        let nth = {
+            let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+            let n = seen.entry(path.to_vec()).or_default();
+            *n += 1;
+            *n - 1
+        };
+        if self.plan.done.get(path).is_some_and(|n| nth < *n) {
+            return false;
+        }
+        if !always {
+            if let Some(only) = &self.plan.only {
+                if !only.contains(&(path.to_vec(), nth)) {
+                    return false;
+                }
+            } else {
+                match self.plan.select.pick(&self.plan.file, path, tags) {
+                    Pick::Run => {}
+                    out => {
+                        self.emit(&TestEvent::NotSelected { other_shard: out == Pick::OtherShard });
+                        return false;
+                    }
+                }
             }
         }
         self.emit(&TestEvent::Start(path.to_vec()));
@@ -102,6 +274,8 @@ pub enum TestEvent {
     Result(TestResult),
     /// As instruções de topo acabaram bem: não contam como teste, mas não se repetem.
     Passed(Vec<String>),
+    /// Um teste que o `--filter`, o `--tag` ou o `--shard` deixaram de fora.
+    NotSelected { other_shard: bool },
     /// O ficheiro não carregou.
     Error(String),
     /// O processo acaba de propósito, e o que falta corre noutro.
@@ -118,6 +292,7 @@ impl TestEvent {
         let fields = match self {
             TestEvent::Start(p) => path("start", p),
             TestEvent::Passed(p) => path("passed", p),
+            TestEvent::NotSelected { other_shard } => vec!["out".into(), if *other_shard { "shard" } else { "filter" }.into()],
             TestEvent::Error(e) => vec!["error".into(), e.clone()],
             TestEvent::Restart => vec!["restart".into()],
             TestEvent::End => vec!["end".into()],
@@ -143,6 +318,7 @@ impl TestEvent {
         match f.first()?.as_str() {
             "start" => Some(TestEvent::Start(f.split_off(1))),
             "passed" => Some(TestEvent::Passed(f.split_off(1))),
+            "out" => Some(TestEvent::NotSelected { other_shard: f.get(1)? == "shard" }),
             "error" => Some(TestEvent::Error(f.get(1)?.clone())),
             "restart" => Some(TestEvent::Restart),
             "end" => Some(TestEvent::End),
@@ -160,6 +336,32 @@ impl TestEvent {
             }
             _ => None,
         }
+    }
+}
+
+/// Lê uma duração: `500ms`, `30s` ou `2m`.
+pub fn parse_duration(s: &str) -> Result<Duration, String> {
+    let bad = || format!("invalid duration `{s}`: write a number and a unit, e.g. `500ms`, `30s` or `2m`");
+    let digits = s.find(|c: char| !c.is_ascii_digit()).ok_or_else(bad)?;
+    let n: u64 = s[..digits].parse().map_err(|_| bad())?;
+    let ms = match &s[digits..] {
+        "ms" => Some(n),
+        "s" => n.checked_mul(1000),
+        "m" => n.checked_mul(60_000),
+        _ => return Err(bad()),
+    };
+    match ms.ok_or_else(bad)? {
+        0 => Err("the duration must be greater than zero".to_string()),
+        ms => Ok(Duration::from_millis(ms)),
+    }
+}
+
+/// O inverso de [`parse_duration`].
+fn show_duration(d: Duration) -> String {
+    match d.as_millis() {
+        ms if ms % 60_000 == 0 => format!("{}m", ms / 60_000),
+        ms if ms % 1000 == 0 => format!("{}s", ms / 1000),
+        ms => format!("{ms}ms"),
     }
 }
 
@@ -295,6 +497,7 @@ mod tests {
         let passed = TestResult { path: path.clone(), passed: true, error: None, duration_ms: 0, kind: "unit", fuzz_cases: None };
         for e in [
             TestEvent::Start(path.clone()), TestEvent::Passed(path), TestEvent::Error("e\n".into()),
+            TestEvent::NotSelected { other_shard: true }, TestEvent::NotSelected { other_shard: false },
             TestEvent::Restart, TestEvent::End, TestEvent::Result(failed), TestEvent::Result(passed),
         ] {
             let line = e.to_line();
@@ -302,5 +505,50 @@ mod tests {
             assert_eq!(TestEvent::from_line(&line), Some(e));
         }
         assert_eq!(TestEvent::from_line("result\tunit\tok"), None);
+    }
+
+    #[test]
+    fn cada_teste_corre_numa_so_parte_e_as_partes_ficam_equilibradas() {
+        for n in [1u32, 2, 3, 4, 7] {
+            let mut per_shard = vec![0; n as usize];
+            for t in 0..1000 {
+                let path = vec!["suite".to_string(), format!("teste {t}")];
+                let runs = |i: &u32| Selection { shard: Some((*i, n)), ..Default::default() }.pick("a_test.az", &path, &[]) == Pick::Run;
+                let parts: Vec<u32> = (1..=n).filter(runs).collect();
+                assert_eq!(parts.len(), 1, "teste {t} em {n} partes: {parts:?}");
+                per_shard[parts[0] as usize - 1] += 1;
+            }
+            let fair = 1000 / n as usize;
+            assert!(per_shard.iter().all(|c| *c > fair / 2 && *c < fair * 2), "{n} partes: {per_shard:?}");
+        }
+    }
+
+    #[test]
+    fn o_filtro_procura_no_nome_completo_e_soma_se_a_etiqueta() {
+        let path = ["soma".to_string(), "zeros".to_string()];
+        let tags = ["lento".to_string()];
+        let s = |f: &[&str], t: &[&str]| Selection {
+            filters: f.iter().map(|x| x.to_string()).collect(),
+            tags: t.iter().map(|x| x.to_string()).collect(),
+            shard: None,
+        }.pick("a.az", &path, &tags);
+        for (f, t) in [(&["zer"][..], &[][..]), (&["soma › zeros"], &[]), (&["x", "soma"], &[]), (&[], &["y", "lento"]), (&["zeros"], &["lento"])] {
+            assert_eq!(s(f, t), Pick::Run, "{f:?} {t:?}");
+        }
+        for (f, t) in [(&["Zeros"][..], &[][..]), (&[], &["lent"]), (&["zeros"], &["rede"]), (&["x"], &["lento"])] {
+            assert_eq!(s(f, t), Pick::Filtered, "{f:?} {t:?}");
+        }
+    }
+
+    #[test]
+    fn duracoes() {
+        for (s, ms) in [("500ms", 500), ("30s", 30_000), ("2m", 120_000), ("1500ms", 1500)] {
+            assert_eq!(parse_duration(s), Ok(Duration::from_millis(ms)));
+        }
+        assert_eq!(show_duration(Duration::from_millis(1500)), "1500ms");
+        assert_eq!(show_duration(Duration::from_secs(90)), "90s");
+        for s in ["", "30", "s", "1h", "0s", "-1s", "1.5s", "99999999999999999999s", "18446744073709551615m"] {
+            assert!(parse_duration(s).is_err(), "{s}");
+        }
     }
 }
