@@ -606,10 +606,11 @@ fn fmt_block_inline(b: &Block) -> String {
 
 /// Uma função de topo: entre o `@pure` e ela pode haver um `///`.
 fn fmt_top_function(f: &Function, lay: &Layout) -> String {
-    if !f.pure {
+    if !f.pure && f.annotations.is_empty() {
         return fmt_function(f);
     }
-    format!("{}{}{}", pure_ann(true), comments_leading(lay.head, ""), fmt_function(f))
+    let others: String = f.annotations.iter().map(|a| format!("@{a}\n")).collect();
+    format!("{}{others}{}{}", pure_ann(f.pure), comments_leading(lay.head, ""), fmt_function(f))
 }
 
 fn fmt_function(f: &Function) -> String {

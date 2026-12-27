@@ -2502,7 +2502,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>Use <a href="#metrics"><code>metrics</code></a> to evaluate, <a href="#ai-native-ajuste-fino"><code>train</code> with <code>from:</code></a> to adapt and <a href="#checkpoint"><code>checkpoint</code></a>/<code>gpt.save</code> to persist. Modern architectures (RMSNorm + RoPE + SwiGLU) are in the <code>llama</code> module, with the same training and generation surface as <code>gpt</code> (AEP-0012).</p>
 </section>
 
-<section class="page" id="v03" data-src="3833b4acec60a143">
+<section class="page" id="v03" data-src="">
 <p class="eyebrow">AI in the language</p>
 <h1>Declarations and annotations</h1>
 <p class="lead"><code>struct</code> and <code>impl</code>, <code>model</code>, the <code>@annotations</code>, and the forms that will leave the language.</p>
@@ -2537,7 +2537,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="annotations">@annotations — metadata</h2>
 <pre data-n="7"></pre>
 <p>Annotations are <strong>metadata</strong>: they are kept in the AST and available to tools, but they generate no code. Any automatic generation in the future (train/predict, data-parallel) will be proposed and tracked in an AEP of its own before it is promised here.</p>
-<p>A <code>struct</code>, a <code>model</code> and a <code>dataset</code> accept <code>@model</code>, <code>@distributed</code> and <code>@checkpoint</code>. An <code>fn</code> accepts <a href="#funcional"><code>@pure</code></a>, which is more than metadata: it is a promise that is checked. Any other one is the error <a href="#E0618"><code>E0618</code></a>. The methods of an <code>impl</code> also have <code>@property</code> and <code>@setter</code>.</p>
+<p>A <code>struct</code>, a <code>model</code> and a <code>dataset</code> accept <code>@model</code>, <code>@distributed</code> and <code>@checkpoint</code>. An <code>fn</code> accepts <a href="#funcional"><code>@pure</code></a>, which is more than metadata: it is a promise that is checked. Any other one is the error <a href="#E0618"><code>E0618</code></a>. The methods of an <code>impl</code> also have <code>@property</code> and <code>@setter</code>. A <code>fn test_*</code> also accepts <a href="#test-paralelo"><code>@serial</code></a>.</p>
 </section>
 
 <section class="page" id="gpu" data-src="8703810234b0d804">
@@ -2565,7 +2565,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize clean</code></td><td>deletes <code>build/</code> and <code>ayize_modules/</code>, which <code>ayize</code> creates again</td></tr>
 <tr><td><code>ayize check</code></td><td>analyses without executing (errors, types, <code>import</code>) <a href="#cli-project">the whole project</a>, a folder or a file</td></tr>
 <tr><td><code>ayize fmt [--check]</code></td><td>formats, without loss (keeps comments, order and <code>+=</code>/<code>in</code>), <a href="#cli-project">the whole project</a>, a folder or a file; <code>--check</code> does not write</td></tr>
-<tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
+<tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of the files and folders you ask for; <a href="#test-escolher"><code>--filter</code>, <code>--tag</code> and <code>--shard</code></a> choose the tests; <a href="#test-paralelo"><code>--jobs</code></a> says how many files run at the same time; <a href="#test-limites"><code>--timeout</code>, <code>--fail-fast</code>, <code>--retries</code> and <code>--watch</code></a>; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
 <tr><td><code>ayize lint</code></td><td>the same as <code>check</code>, with one diagnostic per line: <code>file:line: [code] …</code></td></tr>
 <tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff. <code>--return-nil</code>: see <a href="#fn-valor">the value of a body</a></td></tr>
 <tr><td><code>ayize bench</code></td><td>measures the <code>bench_*</code> functions of a file (<a href="#bench">measuring time</a>)</td></tr>
@@ -2617,7 +2617,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="7"></pre>
 </section>
 
-<section class="page" id="testing" data-src="80b328e91946119a">
+<section class="page" id="testing" data-src="">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2634,24 +2634,48 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
 <p>Finding no tests at all is an error, with exit code 1. <code>ayize test --allow-empty</code> accepts it.</p>
-<h2 id="test-isolado">Each test is isolated</h2>
-<p>Each file runs in a process of its own. A test that calls <code>os.exit</code>, or during which the process dies, fails with <a href="#E0620"><code>E0620</code></a>, and the remaining ones run in a new process:</p>
+<h2 id="test-escolher">Choosing which tests run</h2>
+<table>
+<tr><th>Option</th><th>Which tests run</th></tr>
+<tr><td><code>--filter TEXT</code></td><td>the ones with this text in their full name, which includes each <code>describe</code> (<code>add › zeros</code>)</td></tr>
+<tr><td><code>--tag TAG</code></td><td>the ones with this tag</td></tr>
+<tr><td><code>--shard I/N</code></td><td>part <code>I</code> of <code>N</code>, to split the tests across several machines</td></tr>
+</table>
+<p>You give a tag with <code>tags:</code> in <code>test.it</code>, <code>e2e.it</code>, <code>fuzz.run</code> or <code>test.describe</code>, and tests inherit the ones of their <code>describe</code>:</p>
 <pre data-n="7"></pre>
 <pre data-n="8"></pre>
+<p>With <code>--tag slow</code> only the second one runs. <code>--filter</code> and <code>--tag</code> can be repeated, and matching one of the values is enough; with both, the test has to match both. If no test matches, it is an error. The parts of <code>--shard</code> do not overlap, and together they are all the tests.</p>
+<h2 id="test-paralelo">Several files at the same time</h2>
+<p>Files run in parallel, as many as there are cores, or <code>--jobs N</code>. Inside each one, tests run one by one, and the report always follows the order of the files. If a test uses something that another file also uses, such as a port, mark it with <code>@serial</code>: its file runs alone.</p>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
+<h2 id="test-limites">Limits, retries and <code>--watch</code></h2>
+<table>
+<tr><th>Option</th><th>What it does</th></tr>
+<tr><td><code>--timeout 30s</code></td><td>fails with <a href="#E0629"><code>E0629</code></a> a test that takes longer (<code>500ms</code>, <code>30s</code>, <code>2m</code>); without it, there is no limit</td></tr>
+<tr><td><code>--fail-fast</code></td><td>stops at the first test that fails</td></tr>
+<tr><td><code>--retries N</code></td><td>repeats each failing test up to <code>N</code> times; one that passes when repeated does not fail the run, but is shown as <em>flaky</em>, with its first failure</td></tr>
+<tr><td><code>--watch</code></td><td>runs the tests again when a file changes</td></tr>
+</table>
+<p>Top-level statements are not repeated: if they stopped halfway, some tests were never registered.</p>
+<h2 id="test-isolado">Each test is isolated</h2>
+<p>Each file runs in a process of its own. A test that calls <code>os.exit</code>, or during which the process dies, fails with <a href="#E0620"><code>E0620</code></a>, and the remaining ones run in a new process:</p>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
 <p>In the new process, the top-level statements that had not finished run again, but a <code>test.it</code> that already has a result is not repeated.</p>
 <h2 id="test-vazio">Tests that check nothing</h2>
 <p>A <code>test.expect(x)</code> without a comparison, such as <code>.to_equal(…)</code>, checks nothing: the test fails with <code>E0550</code>, also when it is in a task that the test created. Two <code>fn test_x()</code> with the same name are the error <a href="#E0619"><code>E0619</code></a>, because only the last one ran.</p>
 <h2 id="test-tarefas">Tests with tasks</h2>
 <p>Tests can use concurrency. A <code>test.it</code> inside a <code>spawn</code> task counts in the same report, under the <code>test.describe</code> of whoever created the task. The report is the same in both scheduler modes (<code>AYIZE_SCHED</code>).</p>
 <p>A test only ends when the tasks it created end. If one of them fails and nobody reads the error with <code>wait()</code>, the test fails with <code>E0583</code>. If one stays blocked forever, or is still running 5 seconds after the body of the test, it fails with <a href="#E0621"><code>E0621</code></a>. What goes wrong in the top-level statements appears in the report as <code>top level</code>.</p>
-<pre data-n="9"></pre>
-<pre data-n="10"></pre>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
 <h2 id="test-leaks">Memory leaks</h2>
 <p>With <code>ayize test --leaks</code>, a test that passes but leaves containers in reference cycles (unreachable; see <a href="#runtime"><code>runtime</code></a>) fails with <code>E0584</code>. A closure that uses the variable it is stored in also counts (<code>let mut f = nil</code> and then <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
 <h2 id="bench">Measuring time</h2>
 <p><code>ayize bench</code> measures the <code>bench_*</code> functions of a file. One that takes a parameter is measured at several sizes. If there is a <code>setup_*</code> with the same name, it prepares the value from the size, outside the measured time:</p>
-<pre data-n="11"></pre>
-<pre data-n="12"></pre>
+<pre data-n="15"></pre>
+<pre data-n="16"></pre>
 <p>Each benchmark shows the median per iteration, the 95&nbsp;% confidence interval, the spread (<code>cv</code>) and the allocations. The measurement is repeated in 10 new processes, because times inside a single process look more alike than they should. The number of iterations is chosen so that each process measures for about 100&nbsp;ms, in 20 batches, and the fastest one counts: interruptions by the machine can only add time.</p>
 <ul>
 <li><strong>The prepared value</strong> is the same in every iteration. A benchmark that changes it fails, because each iteration would measure something else. Work on a copy.</li>
@@ -2660,20 +2684,20 @@ task B:             reads 10                writes 11</code></pre>
 <li><strong>Tasks</strong> (<code>spawn</code> and channels) do not run in a benchmark yet (<code>E0570</code>).</li>
 </ul>
 <p>To find out whether a change made the code slower, save a measurement before it and compare afterwards:</p>
-<pre data-n="13"></pre>
+<pre data-n="17"></pre>
 <p>The second command exits with 1 if a benchmark gets more than 5&nbsp;% worse (change it with <code>--threshold</code>) and the two intervals do not overlap. The baseline is stored in <code>.ayize/bench/</code> and is only valid on the machine where it was measured. Measure on an idle machine: there is a warning if it is busy, or if the measurement is unstable.</p>
 
 <h3>Comparing with other languages</h3>
-<pre data-n="14"></pre>
+<pre data-n="18"></pre>
 <p><code>init</code> creates the <code>bench/</code> folder with an example in Ayize, Python, Rust and Go, and <code>compare</code> runs it. Replace the example with your own program: same algorithm and same output in every language. The report separates startup from run time, and only gives a verdict between pairs of the same kind: the interpreter with Python, and the native binary with Rust and Go.</p>
 
 <h3 id="bench-cmd">Comparing two commands</h3>
-<pre data-n="15"></pre>
+<pre data-n="19"></pre>
 <p>It runs each command 10 times, in alternating order, and compares the first one with the others in time, CPU and memory. It says <code>better</code> or <code>worse</code> only when the intervals do not overlap. Commands run without a shell; to use a <code>|</code> or a <code>&gt;</code>, write <code>"sh -c 'a | b'"</code>. A command that fails is an error, not a time.</p>
 
 <h3 id="bench-report">Showing a result</h3>
 <p>With <code>--out r.json</code>, any of these measurements saves the numbers, the machine, the commit and the command that reproduces them. <code>report</code> turns the file into a report:</p>
-<pre data-n="16"></pre>
+<pre data-n="20"></pre>
 <p>The format is <code>text</code>, <code>markdown</code> or <code>html</code>, a single page that opens without a network. Given two files, it compares them. If they were measured on different machines, that is an error: the difference would be the machines'. Before measuring, there is a warning if a laptop is running on battery or if the CPU frequency may vary.</p>
 </section>
 
@@ -4528,7 +4552,7 @@ corpus and not only its end.</p>
   <tr id="E0615"><td><code>E0615</code></td><td>a native library or function that does not exist or cannot be loaded, or an unsupported signature (more than 6 arguments)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>a function that is too large: more than 65,535 statements, constants or registers, or a call with more than 254 arguments. Split it into smaller functions</td></tr>
   <tr id="E0617"><td><code>E0617</code></td><td>unknown type in an annotation (<code>x: Foo</code>), or a <code>map</code> whose key is not <code>string</code></td></tr>
-  <tr id="E0618"><td><code>E0618</code></td><td>an unknown <a href="#annotations">annotation</a>, or one on a declaration that does not accept them. A <code>fn</code> only accepts <a href="#funcional"><code>@pure</code></a></td></tr>
+  <tr id="E0618"><td><code>E0618</code></td><td>an unknown <a href="#annotations">annotation</a>, or one on a declaration that does not accept them. A <code>fn</code> only accepts <a href="#funcional"><code>@pure</code></a>, and a <code>fn test_*</code> also <a href="#test-paralelo"><code>@serial</code></a></td></tr>
   <tr id="E0619"><td><code>E0619</code></td><td>two <code>fn test_*</code> with the same name in the same file: only the last one ran</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>the process ended in the middle of a <a href="#test-isolado">test</a>: an <code>os.exit</code>, a signal or a native library that crashed</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>a test left <a href="#test-tarefas">tasks</a> blocked forever, or still running 5 seconds later</td></tr>
@@ -4536,6 +4560,7 @@ corpus and not only its end.</p>
   <tr id="E0623"><td><code>E0623</code></td><td>a <a href="#funcional"><code>@pure</code></a> function that changes a value, has an effect, or uses something that is not pure or whose type is not known</td></tr>
   <tr id="E0624"><td><code>E0624</code></td><td>a pattern that may not match in a <code>let</code>, parameter, <code>for</code> or comprehension: use <code>match</code></td></tr>
   <tr id="E0625"><td><code>E0625</code></td><td>the names of a pattern: repeated, or different (name or type) between the alternatives of <code>|</code></td></tr>
+  <tr id="E0629"><td><code>E0629</code></td><td>a test took longer than the <a href="#test-limites"><code>--timeout</code></a> of <code>ayize test</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>

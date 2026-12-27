@@ -124,6 +124,7 @@ impl Parser {
             body: std::sync::Arc::new(body),
             doc,
             pure: false,
+            annotations: Vec::new(),
         })
     }
 
@@ -875,6 +876,7 @@ impl Parser {
                 body: std::sync::Arc::new(script_stmts.into()),
                 doc: None,
                 pure: false,
+                annotations: Vec::new(),
             });
             // Não entra em `item_order`: o formatter reimprime o seu corpo ao nível de
             // topo (sem o wrapper `fn main`), guiado por esta flag.
@@ -971,16 +973,26 @@ impl Parser {
                     )),
                 }
             }
-            Some(Token::Fn) => match anns {
-                [a] if a == PURE => Ok(()),
-                [a, ..] if a == PURE => Err(self.error_at(span, "E0618: a function takes a single annotation, `@pure`")),
-                _ => Err(self.error_at(
-                    span,
-                    &format!(
-                        "E0618: annotation `@{first}` has no effect on a function — remove it (a function takes only `@pure`; `ayize test` runs the functions named `test_*`)"
-                    ),
-                )),
-            },
+            Some(Token::Fn) => {
+                if let Some(a) = anns.iter().find(|a| *a != PURE && *a != "serial") {
+                    return Err(self.error_at(
+                        span,
+                        &format!(
+                            "E0618: annotation `@{a}` has no effect on a function — remove it (a function takes only `@pure`, and a test also `@serial`; `ayize test` runs the functions named `test_*`)"
+                        ),
+                    ));
+                }
+                if let Some(a) = anns.iter().enumerate().find_map(|(i, a)| anns[..i].contains(a).then_some(a)) {
+                    return Err(self.error_at(span, &format!("E0618: annotation `@{a}` is repeated — write it once")));
+                }
+                // `@serial`: o ficheiro deste teste não corre ao lado de outros (`ayize test`).
+                let name = self.toks[self.pos..].iter().map(|(t, _)| t).skip_while(|t| !matches!(t, Token::Fn)).nth(1);
+                let test = matches!(name, Some(Token::Ident(n)) if n.starts_with("test_"));
+                if !test && anns.iter().any(|a| a == "serial") {
+                    return Err(self.error_at(span, "E0618: `@serial` only applies to a test (a `fn test_*()`) — remove it"));
+                }
+                Ok(())
+            }
             _ => Err(self.error_at(
                 span,
                 &format!("E0618: annotation `@{first}` is not allowed here — only a `fn`, `struct`, `model` or `dataset` takes annotations"),
@@ -1099,7 +1111,8 @@ impl Parser {
             Some(Token::Checkpoint) => { prog.checkpoints.push(self.parse_checkpoint_decl(doc)?);       ItemRef::Checkpoint(prog.checkpoints.len() - 1) }
             _                       => {
                 let mut f = self.parse_function_with_doc(doc)?;
-                f.pure = !annotations.is_empty(); // `check_annotations` só deixa passar `@pure`
+                f.pure = annotations.iter().any(|a| a == PURE);
+                f.annotations = annotations.into_iter().filter(|a| a != PURE).collect();
                 self.check_duplicate_test(prog, &f)?;
                 prog.functions.push(f);
                 ItemRef::Function(prog.functions.len() - 1)

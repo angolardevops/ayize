@@ -961,6 +961,8 @@ pub struct Function {
     /// `@pure`, escrito nesta função. Num ficheiro `@file:pure` são todas puras sem o ter: usar
     /// [`Program::is_pure`].
     pub pure: bool,
+    /// As outras anotações: só `@serial`, e só num teste (`fn test_*`).
+    pub annotations: Vec<String>,
 }
 
 /// O interior de um literal `"..."` que dá este texto (o inverso do parser).
