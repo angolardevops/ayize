@@ -35,6 +35,7 @@ Contexto que motiva este conjunto: [avaliação de prontidão de 2026-12](../PRO
 | [0009](0009-escala-multi-no.md) | Escala multi-nó: NCCL, FSDP/ZeRO-3, sequência de paralelismos | Proposto | G6 | 21, 23 |
 | [0010](0010-energia-medida.md) | Energia e desempenho como métricas medidas | Proposto · em implementação ([linha de base](../BENCHMARKS.md)) | G0 | — |
 | [0011](0011-reducao-da-superficie.md) | Redução da superfície da linguagem | Proposto · fusão do `finetune` aceite (2026-12-25) | — | 27, 28, 53 |
+| [0012](0012-paradigma-funcional.md) | Paradigma funcional na Ayize | Aceite | — | 54 a 60 (+ 43, 48) |
 
 ## Ordem de execução
 

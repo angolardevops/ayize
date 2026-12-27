@@ -587,6 +587,10 @@ pub struct MirFunction {
     /// `params` (todos `Dynamic`), e o prólogo inicializa os locais das capturas via `Inst::Capture`.
     /// `None` para funções de topo/métodos normais. Não chamável por `Inst::Call` (só `ClosureCall`).
     pub lifted_captures: Option<u32>,
+    /// Onde esta função saiu do subset compilável, se saiu: o span (bytes) do statement mais
+    /// interior que a envenenou, ou `(0, 0)` se foi a assinatura. Só serve o diagnóstico do
+    /// `build --native` (AEP-0044, B5): dizer QUAL linha impede a compilação.
+    pub unsupported_at: Option<(usize, usize)>,
 }
 
 impl MirFunction {
@@ -812,6 +816,7 @@ impl FnBuilder {
             value_types: self.value_types,
             entry: BlockId(0),
             lifted_captures: self.lifted_captures,
+            unsupported_at: None,
         }
     }
 }
