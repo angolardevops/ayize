@@ -34,7 +34,7 @@ fn a_tabela_tem_as_versoes_do_cargo_lock() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // Os crates de que o `ayize-stdlib` depende para criptografia têm de estar na tabela.
     let manifest = read("crates/ayize-stdlib/Cargo.toml");
-    for name in ["rustls", "sha1", "sha2", "md-5", "hmac", "pbkdf2", "getrandom", "subtle", "zeroize"] {
+    for name in ["rustls", "sha1", "sha2", "md-5", "hmac", "pbkdf2", "getrandom", "chacha20poly1305", "hkdf", "subtle", "zeroize"] {
         assert!(manifest.contains(&format!("\n{name} = ")), "{name} já não é uma dependência");
         assert!(rows.iter().any(|(n, _)| *n == name), "{name} não está em docs/CRIPTOGRAFIA.md");
     }

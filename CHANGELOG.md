@@ -94,6 +94,8 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **`crypto.seal_key`** devolve uma `SealKey`: não se imprime, o `json` recusa-a e a memória é apagada no fim. Só
   `export_secret()` dá o conteúdo.
 - **`crypto.equal(a, b)`** compara em tempo constante. `==` entre duas chaves é `E0510`.
+- **`crypto.seal` e `crypto.open`** cifram com autenticação (XChaCha20-Poly1305), sempre com um nonce novo.
+- **`crypto.kdf`** deriva chaves por HKDF-SHA256, uma por `info`.
 
 ## [0.2.0] — 2026-06-26
 

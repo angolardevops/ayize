@@ -5,6 +5,7 @@
 
 use crate::codes::{err, Code};
 use crate::value::{type_name, Value};
+use ayize_stdlib::seal::KDF_MAX;
 use ayize_stdlib::secret::{self, Key, Secret};
 use std::rc::Rc;
 
@@ -32,6 +33,59 @@ pub(crate) fn seal_key(args: &[Value]) -> Result<Value, String> {
         _ => return Err(err(Code::E0581, format!("crypto.seal_key expects 0 or 1 arguments, got {}", args.len()))),
     };
     Ok(result(key.map(|k| value(Key::Seal(k)))))
+}
+
+/// Os argumentos de `seal` e `open`: `(chave, dados, aad)`.
+fn sealing<'a>(what: &str, args: &'a [Value]) -> Result<(&'a Secret<32>, &'a [u8], &'a [u8]), String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(err(Code::E0581, format!("crypto.{what} expects 2 or 3 arguments, got {}", args.len())));
+    }
+    let key = match &args[0] {
+        Value::Object { data, .. } => data.downcast_ref::<Key>(),
+        _ => None,
+    };
+    let Some(Key::Seal(key)) = key else {
+        return Err(err(Code::E0531, format!("crypto.{what} expects a SealKey first, got {}", named(&args[0]))));
+    };
+    Ok((key, bytes_arg(what, &args[1])?, optional_bytes(what, args.get(2))?))
+}
+
+fn bytes_arg<'a>(what: &str, v: &'a Value) -> Result<&'a [u8], String> {
+    match v {
+        Value::Bytes(b) => Ok(b),
+        v => Err(err(Code::E0531, format!("crypto.{what} expects bytes, got {}", named(v)))),
+    }
+}
+
+fn optional_bytes<'a>(what: &str, v: Option<&'a Value>) -> Result<&'a [u8], String> {
+    v.map_or(Ok(&[]), |v| bytes_arg(what, v))
+}
+
+pub(crate) fn seal(args: &[Value]) -> Result<Value, String> {
+    let (key, data, aad) = sealing("seal", args)?;
+    Ok(result(ayize_stdlib::seal::seal(key, data, aad).map(crate::bytes::value)))
+}
+
+pub(crate) fn open(args: &[Value]) -> Result<Value, String> {
+    let (key, sealed, aad) = sealing("open", args)?;
+    Ok(result(ayize_stdlib::seal::open(key, sealed, aad).map(crate::bytes::value)))
+}
+
+/// `crypto.kdf(secret, info, n, salt)`. Um `info` vazio ou um `n` impossível são erros do programa.
+pub(crate) fn kdf(args: &[Value]) -> Result<Value, String> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(err(Code::E0581, format!("crypto.kdf expects 3 or 4 arguments, got {}", args.len())));
+    }
+    let (Value::Str(info), Value::Int(n)) = (&args[1], &args[2]) else {
+        let (a, b) = (named(&args[1]), named(&args[2]));
+        return Err(err(Code::E0531, format!("crypto.kdf expects a string and an int after the secret, got {a} and {b}")));
+    };
+    // Um `n` negativo ou enorme também não serve: a mensagem é a do limite, com o que o programa pediu.
+    let size = usize::try_from(*n).ok().filter(|n| (1..=KDF_MAX).contains(n));
+    let size = size.ok_or_else(|| err(Code::E0562, format!("crypto.kdf: `n` must be from 1 to {KDF_MAX}, got {n}")))?;
+    ayize_stdlib::seal::kdf(bytes_arg("kdf", &args[0])?, info, size, optional_bytes("kdf", args.get(3))?)
+        .map(crate::bytes::value)
+        .map_err(|e| err(Code::E0562, format!("crypto.kdf: {e}")))
 }
 
 /// `crypto.equal(a, b)`: dois `bytes`, ou duas chaves do mesmo tipo, em tempo constante.

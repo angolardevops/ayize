@@ -92,6 +92,9 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("token_hex", crypto_token_hex),
                 ("seal_key", crate::crypto::seal_key),
                 ("equal", crate::crypto::equal),
+                ("seal", crate::crypto::seal),
+                ("open", crate::crypto::open),
+                ("kdf", crate::crypto::kdf),
             ],
         )),
         "hash" => Some(module(

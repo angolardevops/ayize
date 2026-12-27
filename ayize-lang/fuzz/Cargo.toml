@@ -108,3 +108,10 @@ path = "fuzz_targets/sqlite.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "seal"
+path = "fuzz_targets/seal.rs"
+test = false
+doc = false
+bench = false

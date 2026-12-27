@@ -19,6 +19,7 @@ Este crate é só de dev/CI: não é membro do workspace e o binário `ayize` n�
 | `spm` | SentencePiece `tokenizer.model` + encode/decode |
 | `bpe` | HuggingFace `tokenizer.json` (BPE byte-level) + encode/decode |
 | `sqlite` | leitor SQLite: `open`, `tables`, `columns`, `rows` |
+| `seal` | `crypto.seal_key(b)` e `crypto.open` com bytes de fora + ida e volta `seal`→`open`, com um byte trocado |
 
 ## Correr
 

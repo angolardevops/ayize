@@ -111,6 +111,9 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `crypto.seal_key(b?: bytes) -> Result<SealKey>` | chave secreta nova, ou a que 32 bytes guardam; não se imprime nem se serializa. **Experimental** |
 | `SealKey.export_secret() -> bytes` | o conteúdo da chave |
 | `crypto.equal(a, b) -> bool` | dois `bytes`, ou duas chaves do mesmo tipo, em tempo constante |
+| `crypto.seal(key, data, aad?) -> Result<bytes>` | XChaCha20-Poly1305: `nonce ‖ cifra ‖ etiqueta`, com um nonce novo de cada vez. **Experimental** |
+| `crypto.open(key, sealed, aad?) -> Result<bytes>` | o conteúdo, ou um só erro se a chave, os dados ou o `aad` não baterem certo |
+| `crypto.kdf(secret, info, n, salt?) -> bytes` | HKDF-SHA256; `info` não vazio, `n` de 1 a 8160 |
 
 ### `ffi`
 Chama funções de uma biblioteca C (macOS e Linux; interpretador, JIT e AOT). A biblioteca tem de estar autorizada em

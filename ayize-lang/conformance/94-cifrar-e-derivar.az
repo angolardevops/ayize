@@ -1,0 +1,33 @@
+// Cifrar com autenticação e derivar chaves (AEP-0063, §2 e §4).
+import bytes
+import crypto
+import encoding
+
+fn unhex(s: string) -> Result<bytes, string> {
+    return Ok(bytes.from(encoding.hex_decode(s)?))
+}
+
+fn main() {
+    let k = crypto.seal_key()?
+    let sealed = crypto.seal(k, b"attack at dawn", aad: b"message 1")?
+    print(sealed.len(), crypto.open(k, sealed, aad: b"message 1")?)
+
+    // O nonce é novo de cada vez.
+    print(crypto.seal(k, b"a")? == crypto.seal(k, b"a")?)
+    print(crypto.open(k, crypto.seal(k, b"")?)?)
+
+    // Tudo o que não bate certo dá a mesma mensagem.
+    print(crypto.open(k, sealed, aad: b"message 2"))
+    print(crypto.open(k, sealed))
+    print(crypto.open(k, sealed[0..20], aad: b"message 1"))
+    print(crypto.open(crypto.seal_key()?, sealed, aad: b"message 1"))
+
+    // Escrito pela libsodium 1.0.23 (tests/vectors/libsodium.txt).
+    let theirs = crypto.seal_key(unhex("53e8504d7546123bac85e046ed2fe9c6929e327fc3d13f5257452d152bae115a")?)?
+    print(crypto.open(theirs, unhex("2d57af28067c159a261d9839c77f0bc060d47283f805fdc82f2441b2e2424ddd284e29a3cb769b2ac139a11ccfb82263908c9da725c1c2cc4d80")?, aad: unhex("cfcaab6e4b7f3a5704f5576abc50")?)? == unhex("c8c31341ec7678546ba2efa3758ecb323b2e")?)
+
+    // Também da libsodium.
+    print(crypto.kdf(unhex("730587bd174dd7e181f4b2157eccfa7a6bef5277c94e976f71b7dc0a35e796fa")?, "ayize test 3", 40, salt: unhex("e5ea61a0e23031f1ab7b5aaf3f3e0609b0648a5a1598cba6517a7c6fdf889fa6cd0d04d858619e73682d86778baa0e36")?).hex() == "32d8f4f05cd49d923f296f2d265219fd08e7742727ce5623783cc64f6a010b24e8d18ee717f58055")
+    print(crypto.kdf(b"shared", "a to b", 32) == crypto.kdf(b"shared", "b to a", 32))
+    print(crypto.kdf(b"shared", "x", 5).len(), crypto.kdf(b"shared", "x", 8160).len())
+}

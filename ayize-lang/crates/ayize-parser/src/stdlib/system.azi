@@ -49,6 +49,11 @@ fn rand_below(max: int) -> Result<int, string>
 fn token_hex(n: int) -> Result<string, string>
 // Sem argumento, uma chave nova; com 32 bytes, a que eles guardam.
 fn seal_key(data?: bytes) -> Result<SealKey, string>
+// `aad`: dados que vão à vista, mas que têm de ser os mesmos ao abrir.
+fn seal(key: SealKey, data: bytes, aad?: bytes) -> Result<bytes, string>
+fn open(key: SealKey, sealed: bytes, aad?: bytes) -> Result<bytes, string>
+// HKDF-SHA256: `n` bytes, um valor diferente por `info`.
+fn kdf(secret: bytes, info: string, n: int, salt?: bytes) -> bytes
 fn equal(a: bytes | SealKey, b: bytes | SealKey) -> bool
 
 type SealKey
