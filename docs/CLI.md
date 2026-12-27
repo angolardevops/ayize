@@ -355,14 +355,27 @@ código ≠ 0 se um teste falhar ou um ficheiro não carregar. As regras estão 
 [TESTING.md](TESTING.md#que-ficheiros-correm).
 
 ```
-Usage: ayize test [OPTIONS] [FICHEIRO|PASTA]
+Usage: ayize test [OPTIONS] [FICHEIRO|PASTA]...
 
 Options:
-      --leaks        Falha um teste que deixe contentores vivos em ciclos (E0584)
-      --procs <N>    Corre até N tarefas `spawn` ao mesmo tempo
-      --allow-ffi=…  Autoriza uma biblioteca nativa, além das do `Ayize.toml`
-      --allow-empty  Não encontrar nenhum teste deixa de ser um erro
+      --filter <TEXTO>   Só os testes cujo nome, com os `describe`, tenha este texto (repetível)
+      --tag <ETIQUETA>   Só os testes com esta etiqueta (repetível)
+      --shard <I/N>      Só a parte I de N
+  -j, --jobs <N>         Ficheiros ao mesmo tempo; por omissão, tantos quantos os núcleos
+      --timeout <TEMPO>  Reprova um teste que demore mais (`500ms`, `30s`, `2m`); por omissão, não há limite
+      --fail-fast        Pára no primeiro teste que falhe
+      --retries <N>      Repete até N vezes um teste que falhe; se passar, conta como instável (flaky)
+      --watch            Volta a correr os testes quando um ficheiro muda
+      --leaks            Falha um teste que deixe contentores vivos em ciclos (E0584)
+      --procs <N>        Corre até N tarefas `spawn` ao mesmo tempo, dentro de cada ficheiro
+      --allow-ffi=…      Autoriza uma biblioteca nativa, além das do `Ayize.toml`
+      --allow-empty      Não encontrar nenhum teste deixa de ser um erro
+      --offline          Não usa a rede para as dependências
+      --locked           Falha se o `Ayize.lock` não corresponder ao `Ayize.toml`
 ```
+
+Os ficheiros correm em paralelo; o de um teste marcado com `@serial` corre sozinho. As opções estão explicadas
+em [TESTING.md](TESTING.md#escolher-que-testes-correm).
 
 Cada ficheiro corre num processo só para ele, e cada teste só acaba quando acabam as tarefas que criou
 (ver [TESTING.md](TESTING.md#cada-teste-é-isolado)).
@@ -378,7 +391,7 @@ $ ayize test calc.az
 2 test(s) in 0 ms: 2 passed
 ```
 
-Sem testes, escreve `no tests found` e sai com `1`, para que um caminho errado ou uma pasta apagada não
+Sem testes, ou se o `--filter` e o `--tag` não escolherem nenhum, diz porquê e sai com `1`, para que um caminho errado ou uma pasta apagada não
 passem por sucesso na CI. Com `--allow-empty`, sai com `0`.
 
 ### `bench`
