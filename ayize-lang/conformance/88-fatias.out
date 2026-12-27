@@ -1,0 +1,29 @@
+[20, 30]
+[20, 30, 40]
+[30, 40, 50]
+[10, 20]
+[10, 20]
+[10, 20, 30, 40, 50]
+[]
+[]
+[]
+[20, 30]
+[40, 50]
+5 6
+[[1, 2, 9], [3, 4]]
+olá
+mundo
+true
+sc
+b"cd"
+b"ab"
+b"def"
+6
+[E0502] slice 3..9 out of range: the list has 5 elements
+[E0502] slice ..6 out of range: the list has 5 elements
+[E0502] slice 4..2 starts after it ends: the list has 5 elements
+[E0502] slice -1..2 out of range: the list has 5 elements
+[E0502] slice 1..=5 out of range: the list has 5 elements
+[E0502] slice 8..20 out of range: the string has 10 characters
+[E0502] slice 7.. out of range: the bytes have 6 elements
+[E0502] slice 3..=1 starts after it ends: the bytes have 6 elements
