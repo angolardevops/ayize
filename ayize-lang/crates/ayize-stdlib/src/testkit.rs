@@ -550,6 +550,7 @@ mod tests {
             filters: f.iter().map(|x| x.to_string()).collect(),
             tags: t.iter().map(|x| x.to_string()).collect(),
             shard: None,
+            models: false,
         }.pick("a.az", &path, &tags);
         for (f, t) in [(&["zer"][..], &[][..]), (&["soma › zeros"], &[]), (&["x", "soma"], &[]), (&[], &["y", "lento"]), (&["zeros"], &["lento"])] {
             assert_eq!(s(f, t), Pick::Run, "{f:?} {t:?}");
