@@ -3238,7 +3238,7 @@ fn check_publishable(root: &std::path::Path, manifest: &pkg::Manifest, tag: &str
     for f in &files {
         let path = f.to_string_lossy();
         let src = std::fs::read_to_string(f).map_err(|e| format!("could not read `{path}`: {e}"))?;
-        match analyse_program(&path, &src) {
+        match analyse_program(path.as_ref().as_ref(), &src) {
             Ok(diags) => {
                 for d in diags.iter().filter(|d| d.is_error()) {
                     eprintln!("{}", fmt_diag_python(&path, &src, d));

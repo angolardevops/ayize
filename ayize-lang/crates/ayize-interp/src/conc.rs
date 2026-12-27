@@ -1016,7 +1016,6 @@ impl Target {
             if here {
                 found = Some(e.clone());
             }
-            if found.is_some() { Vec::new() } else { e.borrow().values() }
         });
         crate::lookup(&found?, &self.name)
     }
@@ -1344,7 +1343,7 @@ where
 /// sem isto, CADA `spawn` vazava o env inteiro do programa (60k `spawn` sequenciais
 /// = centenas de MB, proporcional ao nº de funções — auditoria 2026-12). O mesmo
 /// ciclo existe no env PRÓPRIO de cada módulo `.az` importado (as suas funções
-/// capturam-no): esses envs são alcançados pelas closures dos itens do módulo e
+/// capturam-no): esses envs são os que o importador segura (`Scope::keep_module`), e são
 /// esvaziados também ([`Scope::clear`](crate::env::Scope::clear)), recursivamente
 /// (imports de imports), cada um uma só vez. No fim recolhe os ciclos LOCAIS que a tarefa
 /// deixou (`let f = fn…`), que o colector só veria no limiar seguinte.
@@ -1353,14 +1352,19 @@ where
 /// cópias (`OwnedValue`) — nada fora dela partilha estes `Rc`.
 fn teardown_env(env: &Env, _program: &Program) {
     // Retira os valores com o borrow curto; larga-os fora dele.
-    walk_envs(env, |e| e.borrow_mut().clear());
+    walk_envs(env, |e| {
+        let gone = {
+            let mut scope = e.borrow_mut();
+            (scope.take_modules(), scope.clear())
+        };
+        drop(gone);
+    });
     // Só agora: o que os globais seguravam também já pode ser lixo.
     crate::gc::collect_at_task_end();
 }
 
-/// Visita uma só vez o env `env` e os dos módulos `.az` que se alcançam a partir dele. `visit` devolve
-/// os valores do env onde procurar os módulos seguintes.
-fn walk_envs(env: &Env, mut visit: impl FnMut(&Env) -> Vec<Value>) {
+/// Visita uma só vez o env `env` e os dos módulos `.az` que se alcançam a partir dele.
+fn walk_envs(env: &Env, mut visit: impl FnMut(&Env)) {
     let mut seen: Vec<*const std::cell::RefCell<crate::env::Scope>> = Vec::new();
     let mut work: Vec<Env> = vec![env.clone()];
     while let Some(e) = work.pop() {
@@ -1369,16 +1373,8 @@ fn walk_envs(env: &Env, mut visit: impl FnMut(&Env) -> Vec<Value>) {
             continue;
         }
         seen.push(p);
-        let vals = visit(&e);
-        for v in &vals {
-            if let Value::Module { items, .. } = v {
-                for it in items.values() {
-                    if let Value::Closure(c) = it {
-                        work.push(c.env.clone());
-                    }
-                }
-            }
-        }
+        work.extend(e.borrow().modules());
+        visit(&e);
     }
 }
 
@@ -1661,6 +1657,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(genv.upgrade().is_none(), "o env global da tarefa ficou vivo (ciclo Rc)");
         assert!(menv.upgrade().is_none(), "o env do módulo importado ficou vivo (ciclo Rc)");
+    }
+
+    #[test]
+    fn um_modulo_so_com_tipos_vive_enquanto_o_importador() {
+        // O ciclo aqui é dos métodos: env → closure de `ola` → env, sem função exportada.
+        let dir = std::env::temp_dir().join(format!("ayize-so-tipos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tipos.az"), "struct User { name: string }\nimpl User { fn ola(self) { return self.name } }\n").unwrap();
+        let prog = std::sync::Arc::new(crate::parse_src("import tipos\nfn main() { return 1 }").unwrap());
+        let env = super::build_env(&prog, Some(&dir), crate::env::Origin::Task).unwrap();
+        let info = crate::typing::type_info("tipos.User").expect("tipos.User não se encontra");
+        let menv = std::rc::Rc::downgrade(&info.env);
+        assert!(crate::lookup(&info.env, "User#ola").is_some(), "o método não se encontra");
+        drop(info);
+        super::teardown_env(&env, &prog);
+        drop(env);
+        crate::task_ctx::with(|t| t.types.borrow_mut().clear()); // o que o fim da tarefa faz
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(menv.upgrade().is_none(), "o env do módulo ficou vivo (ciclo Rc)");
     }
 
     #[test]
