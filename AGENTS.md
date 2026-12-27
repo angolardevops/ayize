@@ -65,6 +65,7 @@ ayize-lang/
 │           ├── doc.css, doc.js  estilo e navegação, comuns às duas ({{VERSION}} é preenchido ao servir)
 │           ├── search.js   pesquisa em texto integral, sem DOM (search.test.js corre com node --test)
 │           └── en/         inglês: ui.tsv (menus) e pages.html (texto das páginas; o código vem de index.html)
+├── tools/release/          runtimes do `build --target`: construir, assinar e provar em cada alvo (AEP-0034)
 ├── conformance/           *.az + *.out — fonte de verdade dos testes
 └── tools/vscode-extension/ extensão VSCode/Antigravity (VSIX)
 ```

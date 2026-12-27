@@ -11,7 +11,10 @@
 //! `context.with_signal("INT")` já cancelado deixa o segundo Ctrl-C matar o programa, como se
 //! espera de um servidor que ficou preso a drenar.
 //!
-//! Só Unix (Linux, macOS), sem crates: as poucas funções C (`signal`, `pipe`, `write`, `read`,
+//! Em Windows não há sinais, mas a consola avisa dos mesmos momentos: `INT` é o Ctrl-C (e o Ctrl-Break),
+//! `TERM` é o fecho da janela da consola (e, num serviço, o do sistema). `HUP` não tem equivalente e é recusado.
+//!
+//! Em Unix (Linux, macOS), sem crates: as poucas funções C (`signal`, `pipe`, `write`, `read`,
 //! `raise`) têm a mesma assinatura e os três sinais o mesmo número nas duas plataformas.
 
 use std::sync::{Mutex, OnceLock};
@@ -213,7 +216,62 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod imp {
+    use std::sync::OnceLock;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+
+    /// Corre numa thread que o Windows cria para o evento, por isso pode chamar o `dispatch` directamente.
+    /// Devolver 0 passa o evento ao comportamento por omissão, que termina o processo.
+    unsafe extern "system" fn on_event(event: u32) -> i32 {
+        let sig = match event {
+            0 | 1 => 2,      // CTRL_C, CTRL_BREAK
+            2 | 6 => 15,     // CTRL_CLOSE, CTRL_SHUTDOWN
+            // CTRL_LOGOFF só chega a serviços, e pode ser a saída de outro utilizador.
+            _ => return 0,
+        };
+        if !super::dispatch(sig) {
+            return 0;
+        }
+        if sig == 15 {
+            // O Windows termina o processo assim que o handler devolve (e de qualquer forma ao fim de uns
+            // segundos): esperar aqui dá ao programa esse tempo para acabar com limpeza.
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        1
+    }
+
+    pub fn start() -> Result<(), String> {
+        static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
+        STARTED
+            .get_or_init(|| {
+                // SAFETY: `on_event` tem a assinatura pedida e vive enquanto o processo viver.
+                if unsafe { SetConsoleCtrlHandler(Some(on_event), 1) } == 0 {
+                    return Err(format!("cannot handle console events: {}", std::io::Error::last_os_error()));
+                }
+                Ok(())
+            })
+            .clone()
+    }
+
+    pub fn install(sig: i32) -> Result<(), String> {
+        if sig == 1 {
+            return Err("SIGHUP does not exist on Windows (use INT or TERM)".into());
+        }
+        Ok(())
+    }
+
+    /// Nada a fazer: o `on_event` devolve 0, e o Windows termina o processo.
+    pub fn default_and_raise(_sig: i32) {}
+}
+
+#[cfg(not(any(unix, windows)))]
 mod imp {
     pub fn start() -> Result<(), String> {
         ayize_target::host_supports(ayize_target::Feature::Signals)

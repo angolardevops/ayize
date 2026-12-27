@@ -1,0 +1,10 @@
+// nn.load_params: os tensores são um mapa, e `strict` um bool; o `check` recusa o resto.
+import linalg
+import nn
+struct M { w: Var }
+fn main() {
+    let m = M { w: nn.param(linalg.ones([2, 2])) }
+    print(nn.load_params(m, [linalg.ones([2, 2])]))
+    print(nn.load_params(m, nn.state(m), strict: 1))
+    print(nn.load_params(m, nn.state(m), stric: false))
+}

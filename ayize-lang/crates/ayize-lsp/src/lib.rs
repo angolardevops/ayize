@@ -239,7 +239,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                     collect_uses_expr(e, out);
                 }
             }
@@ -668,7 +668,7 @@ fn json_quote(s: &str) -> String {
 /// Sugestões de autocomplete: palavras-chave + nomes de funções do documento.
 pub fn completions(src: &str) -> Vec<String> {
     let mut items: Vec<String> = [
-        "fn", "let", "mut", "if", "else", "for", "in", "while", "loop", "break",
+        "fn", "let", "mut", "const", "if", "else", "for", "in", "while", "loop", "break",
         "continue", "return", "match", "defer", "spawn", "select", "contract",
         "type", "import", "with", "true", "false", "tensor", "chan", "dyn",
         "list", "set",

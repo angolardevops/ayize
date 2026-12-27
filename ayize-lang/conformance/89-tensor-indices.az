@@ -52,6 +52,11 @@ fn main() {
     let z = nn.param(t)
     nn.backward(nn.sum(z.tril()))
     print(z.grad().to_list())
+    // nn.cat em qualquer eixo: o gradiente de cada parte é a soma dos pedaços que lhe tocam
+    let w = nn.param(t)
+    let juntos = nn.cat([w, w[1..], w], axis: 0)
+    nn.backward(nn.sum(juntos))
+    print(juntos.shape(), w.grad().to_list())
     print(x[1].shape(), x[1, 1].shape(), x.dtype())
 
     // Os erros: E0502 com o eixo e a forma, E0562 com componentes a mais.

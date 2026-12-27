@@ -25,4 +25,8 @@ fn main() {
         println!("cargo:rerun-if-changed={dir}/logs/HEAD");
     }
     println!("cargo:rerun-if-changed=build.rs");
+    // Espaço no cabeçalho para o segmento que o `ayize build` acrescenta (ver `pkg/container.rs`).
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-headerpad,0x1000");
+    }
 }

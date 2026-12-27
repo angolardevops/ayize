@@ -4,6 +4,13 @@
 
 pub mod ast;
 pub mod builtin_types;
+mod consts;
+
+/// Dobra as constantes de um programa lido sem passar pelo `parse_program` (o REPL lê item a item).
+pub fn fold_consts(prog: &mut ast::Program) -> Result<(), ParseError> {
+    consts::fold(prog)
+}
+pub mod fmtspec;
 pub mod name;
 pub mod num;
 pub mod stdlib;
@@ -977,7 +984,7 @@ mod tests {
                 }
                 Expr::Interp(parts) => {
                     for p in parts {
-                        if let InterpPart::Expr(x) = p {
+                        if let InterpPart::Expr(x, _) = p {
                             walk(x, out);
                         }
                     }

@@ -343,6 +343,7 @@ Funções nativas, I/O e formatos:
 | `E0619` | duas `fn test_*` com o mesmo nome no mesmo ficheiro: só a última corria | muda o nome de uma delas |
 | `E0620` | o processo acabou a meio de um teste: um `os.exit`, um sinal ou uma biblioteca nativa que rebentou | para testar um programa que sai, corre-o com `os.exec` |
 | `E0621` | um teste acabou e deixou tarefas `spawn` bloqueadas para sempre, ou ainda a correr 5 s depois | fecha o canal em que esperam, espera por elas com `wait()` ou cancela-as com `cancel()` |
+| `E0622` | `const` inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num `let`, parâmetro ou `for`, depende de si próprio, ou é um `float` num padrão de `match` | usa um literal ou uma conta de literais e outras `const`; dá outro nome à variável local; num `match` com `float`, compara com `==` |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 | `E0588` | regex: o orçamento de passos esgotou-se (um padrão que volta a percorrer o texto vezes sem conta) | simplifica o padrão, ou aplica-o a textos mais curtos |
@@ -366,7 +367,7 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | `E0565` | `close` chamado duas vezes no mesmo canal | fecha-o num só sítio: quem envia |
 | `E0573` | esperava-se um canal | passa um canal |
 | `E0574` | capacidade de canal inválida | usa uma capacidade ≥ 0 |
-| `E0575` | o `spawn` falhou: função desconhecida, ou o SO recusou a thread da tarefa (tecto de threads por processo; falta de memória virtual para a stack, também no modo `AYIZE_SCHED=green`; em Linux, o limite de mapeamentos `vm.max_map_count`) | confirma o nome da função; com muitas tarefas, corre com `AYIZE_SCHED=green` (sem tecto de threads) ou mantém menos vivas ao mesmo tempo (ex.: um pool fixo de workers a ler de um canal); se a mensagem nomear o `vm.max_map_count`, sobe-o com `sudo sysctl -w vm.max_map_count=262144` |
+| `E0575` | o `spawn` falhou: função desconhecida, ou o SO recusou a tarefa (falta de memória virtual para a stack; com `AYIZE_SCHED=threads`, o tecto de threads por processo; em Linux, o limite de mapeamentos `vm.max_map_count`) | confirma o nome da função; com muitas tarefas, corre sem `AYIZE_SCHED=threads` (sem tecto de threads) ou mantém menos vivas ao mesmo tempo (ex.: um pool fixo de workers a ler de um canal); se a mensagem nomear o `vm.max_map_count`, sobe-o com `sudo sysctl -w vm.max_map_count=262144` |
 | `E0576` | deadlock: todas as tarefas bloqueadas | revê quem fecha/envia |
 | `E0577` | `close` espera um canal | passa um canal a `close` |
 | `E0578` | um caso de envio do `select` não tem valor | dá um valor ao envio |
@@ -433,7 +434,7 @@ fn main() {
 
 ```console
 $ ayize lint shadow.az
-[W0004] warning: variable `x` shadows an earlier binding
+shadow.az:4: [W0004] warning: variable `x` shadows an earlier binding
 ```
 
 `W0005` — auto-atribuição:
@@ -448,7 +449,7 @@ fn main() {
 
 ```console
 $ ayize lint selfassign.az
-[W0005] warning: self-assignment of `x` has no effect
+selfassign.az:3: [W0005] warning: self-assignment of `x` has no effect
 ```
 
 `W0006` — comparação consigo próprio:
@@ -462,7 +463,7 @@ fn check(x) {
 
 ```console
 $ ayize lint selfcompare.az
-[W0006] warning: comparison `x == x` is true unless NaN is involved (to test for NaN use `math.is_nan`)
+selfcompare.az: [W0006] warning: comparison `x == x` is true unless NaN is involved (to test for NaN use `math.is_nan`)
 ```
 
 (Operandos com chamadas — `g() == g()` — são ignorados: podem ter efeitos.)
@@ -480,7 +481,7 @@ fn classify(x) {
 
 ```console
 $ ayize lint deadarm.az
-[W0007] warning: unreachable match arm (a previous arm always matches)
+deadarm.az: [W0007] warning: unreachable match arm (a previous arm always matches)
 ```
 
 `W0008` — `Result` ignorado (errcheck): só dispara em chamadas a funções **do
@@ -498,7 +499,7 @@ fn main() {
 
 ```console
 $ ayize lint errcheck.az
-[W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
+errcheck.az: [W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
 ```
 
 A escotilha de fuga é o descarte explícito: `let _ = save(1)` ou `_ = save(1)`
@@ -518,7 +519,7 @@ fn main() {
 
 ```console
 $ ayize lint mut.az
-[W0009] warning: variable `total` is declared `mut` but never reassigned (use `let`)
+mut.az:2: [W0009] warning: variable `total` is declared `mut` but never reassigned (use `let`)
 ```
 
 `W0010` — divisão/módulo por zero literal: apanha estaticamente o que de outra
@@ -533,7 +534,7 @@ fn main() {
 
 ```console
 $ ayize lint divzero.az
-[W0010] warning: division by zero (fails at runtime if the dividend is an integer)
+divzero.az: [W0010] warning: division by zero (fails at runtime if the dividend is an integer)
 ```
 
 `W0011` — condição constante: `if true`/`if false` (ramo redundante) e `while false`
@@ -548,7 +549,7 @@ fn main() {
 
 ```console
 $ ayize lint constcond.az
-[W0011] warning: condition is always false
+constcond.az:2: [W0011] warning: condition is always false
 ```
 
 `W0012` — comparação com um literal booleano: `x == true`/`x != false` é o próprio
@@ -563,7 +564,7 @@ fn check(x) {
 
 ```console
 $ ayize lint boolcmp.az
-[W0012] warning: comparison with a bool literal — simplify to `x`
+boolcmp.az: [W0012] warning: comparison with a bool literal — simplify to `x`
 ```
 
 `W0013` — alias de import redundante: `import x as x` é idêntico a `import x`.
@@ -577,7 +578,7 @@ fn main() { return math.floor(3.7) }
 
 ```console
 $ ayize lint alias.az
-[W0013] warning: redundant import alias — `import math as math` is the same as `import math`
+alias.az:1: [W0013] warning: redundant import alias — `import math as math` is the same as `import math`
 ```
 
 `W0017` foi **promovido a erro**: é agora o `E0434` (ver a tabela acima); o
