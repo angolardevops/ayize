@@ -58,7 +58,7 @@ ayize run examples/hello.az      # ou: echo 'fn main(){ print("olá") }' > /tmp/
 > ```
 >
 > Precisa do LLVM 18 só para **compilar** a toolchain: `brew install llvm@18` em macOS, ou
-> `apt-get install llvm-18-dev libpolly-18-dev libzstd-dev libxml2-dev zlib1g-dev
+> `apt-get install llvm-18-dev liblld-18-dev libpolly-18-dev libzstd-dev libxml2-dev zlib1g-dev
 > libncurses-dev` em Debian/Ubuntu. O LLVM e as dependências dele ficam ligados
 > estaticamente, por isso o `ayize` resultante copia-se para outra máquina da mesma
 > arquitectura sem o LLVM. Lá, o `ayize build --native` só precisa de um linker C (`cc`). Em

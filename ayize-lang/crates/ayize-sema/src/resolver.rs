@@ -307,6 +307,16 @@ impl Resolver {
         for ck in &prog.checkpoints { self.declare_kind(&ck.name, SymKind::Global, 0..0); }
         // Builtin de reflexão exposto pela linguagem
         self.declare_kind("__reflect__", SymKind::Global, 0..0);
+        // O nome de um `enum` é um valor (`json.parse(s, Forma)`), salvo se uma variante
+        // ou um struct tiver o mesmo nome (esses ganham; o runtime faz o mesmo).
+        for e in &prog.enums {
+            let shadowed = prog.enums.iter().any(|x| x.variants.iter().any(|v| v.name == e.name))
+                || prog.structs.iter().any(|s| s.name == e.name)
+                || prog.types.iter().any(|t| t.name == e.name);
+            if !shadowed {
+                self.declare_kind(&e.name, SymKind::Global, e.name_span.clone());
+            }
+        }
         // Variantes de `enum` (`Circle`, `Empty`) — construtores/valores globais.
         for e in &prog.enums {
             for v in &e.variants {
@@ -612,6 +622,12 @@ impl Resolver {
                 self.resolve_expr(base);
                 self.resolve_expr(index);
             }
+            Expr::Slice { base, start, end, .. } => {
+                self.resolve_expr(base);
+                for e in [start, end].into_iter().flatten() {
+                    self.resolve_expr(e);
+                }
+            }
             Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
                 for it in items {
                     self.resolve_expr(it);
@@ -711,6 +727,7 @@ fn is_effect_free(e: &Expr) -> bool {
         | Expr::Range { .. }
         | Expr::Lambda { .. }
         | Expr::Index { .. }
+        | Expr::Slice { .. }
         | Expr::Field { .. }
         | Expr::List(_)
         | Expr::SetLit(_)

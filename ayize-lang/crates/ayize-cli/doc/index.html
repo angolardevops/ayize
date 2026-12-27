@@ -2828,6 +2828,43 @@ let m   = { "a": 1, "b": 2 }   // map
 print(n, pi, ok, s, xs, pair, m)   // =&gt; 42 3.14159 true Ana [10, 20, 30] (1, one, true) {a: 1, b: 2}</code></pre>
 <p>O que cada tipo sabe fazer: <a href="#m-lista">lista</a> · <a href="#m-string">string</a> · <a href="#m-mapa">mapa</a> · <a href="#m-conjunto">conjunto</a>.</p>
 
+<h2 id="types-fatias">Fatias</h2>
+<p>Uma <strong>fatia</strong> é um pedaço de uma lista, de uma string ou de <code>bytes</code>, com um intervalo
+dentro dos <code>[]</code>. <code>xs[a..b]</code> vai de <code>a</code> até antes de <code>b</code>; <code>xs[a..=b]</code>
+inclui o <code>b</code>. Sem o início, começa no princípio; sem o fim, vai até ao fim.</p>
+<pre data-doc="corre"><code>let xs = [10, 20, 30, 40, 50]
+print(xs[1..3])
+print(xs[1..=3])
+print(xs[3..])
+print(xs[..2])
+print(xs[..])
+print("olá, mundo"[5..])
+print(b"abcdef"[..3])</code></pre>
+<pre class="out"><code class="text">[20, 30]
+[20, 30, 40]
+[40, 50]
+[10, 20]
+[10, 20, 30, 40, 50]
+mundo
+b"abc"</code></pre>
+<ul>
+  <li>Uma lista dá uma <strong>lista nova</strong>, com os mesmos elementos (uma cópia superficial): um
+    <code>push</code> na fatia não muda a original, mas um elemento que seja uma lista é o mesmo nas duas.</li>
+  <li>Uma string corta em caracteres, como <code>s[i]</code>, e não em bytes.</li>
+  <li>Os <code>bytes</code> dão uma vista <strong>sem cópia</strong> do mesmo buffer (ver <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>Os limites são <code>int</code>. Um limite fora de <code>0..=len</code>, negativo incluído, ou um início
+    depois do fim, é o erro <code>E0502</code>: a fatia <strong>não se corta em silêncio</strong>, ao contrário do
+    Python. Quem quer cortar ao tamanho usa <code>xs.slice(a, b)</code>.</li>
+  <li>As formas abertas (<code>a..</code>, <code>..b</code>, <code>..</code>) só existem dentro de <code>[]</code>:
+    num <code>for</code>, um intervalo tem os dois limites. <code>..=</code> tem sempre fim.</li>
+  <li>Uma fatia é um valor, não um lugar: <code>xs[0..2] = ys</code> é um erro de sintaxe.</li>
+</ul>
+<div class="note"><p><strong>Os limites de hoje.</strong> Uma fatia de um tuplo, de um mapa ou de um tensor é o
+erro <code>E0503</code> (os tensores são do AEP-0047). No nativo (<code>build --native</code>), as fatias de
+<code>bytes</code> são instruções próprias e as de strings e listas passam pela ponte da biblioteca, com as
+mesmas regras; um <code>for</code> ou um índice sobre a fatia de uma lista de números ainda põe o programa no
+interpretador.</p></div>
+
 <h2 id="types-tamanho-fixo">Números de tamanho fixo</h2>
 <p>Para a maioria dos programas bastam <code>int</code> e <code>float</code>. Os outros servem quando o tamanho importa: um formato binário, uma cor, um contador que tem de caber em 32 bits.</p>
 <p>Um número escrito no código toma o tipo do sítio onde está. Pode vir de uma anotação, de um campo, de um parâmetro ou do outro lado da conta:</p>
@@ -2898,6 +2935,7 @@ let s = "  Ayize  ".trim().upper()     // "AYIZE"
 print(s.contains("YI"))                // =&gt; true
 print("a,b,c".split(",").join("-"))    // =&gt; a-b-c
 print("ayize"[0])                      // =&gt; a  (index by character)
+print("ayize"[1..3])                   // =&gt; yi  (a slice, also by character)
 print(s)                               // =&gt; AYIZE
 let n = unwrap_or("42".to_int(), 0)    // to_int/to_float return a Result
 print(n)                               // =&gt; 42</code></pre>
@@ -4356,7 +4394,7 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --target linux-arm64</code></td><td>o mesmo executável, para outra plataforma, em <code>build/linux-arm64/</code>; <code>--all-targets</code> gera um por alvo instalado (<a href="#build-target">ver abaixo</a>)</td></tr>
-  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes desses alvos</td></tr>
+  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes e as bibliotecas nativas desses alvos</td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
@@ -4389,7 +4427,7 @@ outro alvo, o executável corre lá, sem instalar mais nada:</p>
 <pre><code class="shell">ayize toolchain add linux-arm64          # descarrega e verifica
 ayize build --target linux-arm64         # → build/linux-arm64/&lt;nome&gt;
 ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
-<p><strong>Ainda não há runtimes publicados:</strong> até à primeira release que os traga, o
+<p><strong>Ainda não há pacotes publicados:</strong> até à primeira release que os traga, o
 <code>toolchain add</code> dá erro.</p>
 <p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> e
 <code>windows-x64</code>. O README mostra quais a CI gera e corre com sucesso.</p>
@@ -4417,6 +4455,11 @@ ayize build --native fib.az -o fib &amp;&amp; ./fib</code></pre>
 usa as instruções da CPU onde é compilado: código numérico pode ficar mais rápido, mas o binário pode não
 arrancar numa CPU mais antiga.</p>
 <pre><code class="shell">ayize build --native fib.az --cpu=native</code></pre>
+<p>Também gera para outra plataforma, com as bibliotecas dela. Para Linux não é preciso nenhum linker: o
+<code>ayize</code> traz o seu. Para macOS é preciso um Mac, por causa do SDK da Apple. Para Windows ainda não
+gera código nativo: usa o <a href="#build-target"><code>build --target</code></a> sem <code>--native</code>.</p>
+<pre><code class="shell">ayize toolchain add linux-arm64 --native
+ayize build --native fib.az --target linux-arm64   # → build/linux-arm64/fib</code></pre>
 <p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
 macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
 <code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
@@ -4938,10 +4981,14 @@ fn main() {
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio; as duas formas têm de ser iguais</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>entropia cruzada</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga (erra/raise se a loss não for finita)</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga, e <strong>soma</strong> ao gradiente de cada parâmetro até ao <code>zero_grad</code> seguinte (ver <a href="#nn-modelos">abaixo</a>); uma loss não finita é <code>E0549</code></td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — posição rotativa (preserva a norma)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU com <code>nn.mul</code>)</td></tr>
+  <tr><td><code>nn.params</code></td><td><code>(model) -&gt; list[Var]</code></td><td>os <code>Var</code> de um modelo escrito como <code>struct</code>, pela ordem da declaração (ver <a href="#nn-modelos">abaixo</a>)</td></tr>
+  <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>o mesmo, com o caminho de cada um (<code>blocos.0.q</code>)</td></tr>
+  <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>uma cópia do valor de cada parâmetro, pelo nome</td></tr>
+  <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>põe os valores no modelo; um nome em falta, uma forma diferente ou (com <code>strict</code>) um nome a mais é <code>Err</code>, e nada muda</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>otimizadores</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, a linha <code>i</code> é <code>table[ids[i]]</code>; ids repetidos somam o gradiente</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normaliza cada linha; <code>gamma</code>/<code>beta</code> com forma <code>[d]</code> ou <code>[1, d]</code></td></tr>
@@ -5013,6 +5060,62 @@ fn main() {
     nn.backward(loss)
     print(loss.value().to_list())
 }</code></pre>
+<h3 id="nn-modelos">Um modelo é um <code>struct</code>: <code>nn.params</code></h3>
+<p>Não há classe base nem registo de camadas. Um modelo é um <code>struct</code> com campos
+<code>Var</code>, listas e mapas de <code>Var</code>, e outros <code>struct</code>s. <code>nn.params(m)</code>
+percorre-o em profundidade e devolve os <code>Var</code>:</p>
+<ul>
+<li>os campos vêm pela ordem em que estão declarados, por isso a ordem é a mesma em todas as execuções;</li>
+<li>uma lista dá os nomes <code>campo.0</code>, <code>campo.1</code>, e um mapa dá <code>campo.&lt;chave&gt;</code>, pela ordem de inserção;</li>
+<li>o mesmo <code>Var</code> alcançado por dois caminhos (pesos partilhados) aparece uma vez, com o primeiro nome, para o optimizador não lhe dar dois passos;</li>
+<li>um <code>Tensor</code> num campo não é parâmetro: é um valor fixo, como uma máscara ou a tabela do RoPE.</li>
+</ul>
+<pre data-doc="corre"><code>import linalg
+import nn
+
+struct Bloco { q: Var, o: Var }
+struct Mini { emb: Var, blocos: list&lt;Bloco&gt;, cabeca: Var }
+
+impl Mini {
+    fn forward(self, ids: list&lt;int&gt;) -&gt; Var {
+        let mut h = nn.embedding(self.emb, ids)
+        for b in self.blocos {
+            h = nn.add(h, nn.matmul(nn.relu(nn.matmul(h, b.q)), b.o))
+        }
+        return nn.matmul(h, self.cabeca)
+    }
+}
+
+fn main() {
+    let w = fn(r: int, c: int, s: int) =&gt; nn.param(linalg.randn(r, c, s) * 0.3)
+    let m = Mini {
+        emb: w(6, 4, 1),
+        blocos: [Bloco { q: w(4, 4, 2), o: w(4, 4, 3) }, Bloco { q: w(4, 4, 4), o: w(4, 4, 5) }],
+        cabeca: w(4, 6, 6),
+    }
+    print(nn.named_params(m).map(fn(t) =&gt; t[0]))
+    let opt = nn.adam(nn.params(m), 0.05)
+    for _ in 0..30 {
+        opt.zero_grad()
+        nn.backward(nn.cross_entropy(m.forward([0, 1, 2, 3, 4]), [1, 2, 3, 4, 5]))
+        opt.step()
+    }
+    let estado = nn.state(m)
+    print(estado.keys().len())
+    print(nn.load_params(m, estado))
+}</code></pre>
+<pre class="out"><code class="text">[emb, blocos.0.q, blocos.0.o, blocos.1.q, blocos.1.o, cabeca]
+6
+Ok(nil)</code></pre>
+<p><code>nn.load_params(m, tensores)</code> confere tudo antes de escrever. Se faltar um nome, se uma forma
+não bater certo ou, com <code>strict: true</code> (por omissão), se sobrar um nome, devolve um
+<code>Err</code> que lista os problemas, e o modelo fica como estava. Com <code>strict: false</code>, os
+nomes a mais são ignorados.</p>
+<p><strong>O gradiente acumula.</strong> <code>nn.backward</code> soma ao gradiente de cada parâmetro, e só
+o <code>zero_grad</code> o limpa. Por isso, <code>k</code> backwards de <code>loss_i / k</code> dão o mesmo
+gradiente que um backward da média do lote. Para treinar com um lote maior do que cabe na memória,
+faz o <code>backward</code> de cada parte e um único <code>opt.step()</code> no fim. Quem se esquece do
+<code>zero_grad</code> soma os gradientes do passo anterior.</p>
 <p class="note"><strong>Divergência é <em>loud</em> por omissão.</strong> Se a loss for não-finita
 (NaN/Inf), <code>nn.backward</code> levanta <code>E0549</code> em vez de corromper silenciosamente
 os gradientes do modelo — um erro codificado e propagado, não um pânico nem um silêncio. Para
@@ -5682,7 +5785,9 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
+  <tr><td><code>json.parse(text, T, strict: bool = false) -&gt; Result&lt;T&gt;</code></td><td>lê um <code>struct</code> ou <code>enum</code> declarado, campo a campo (ver abaixo)</td></tr>
+  <tr><td><code>json.parse_list(text, T, strict: bool = false) -&gt; Result&lt;list[T]&gt;</code></td><td>um array JSON de <code>T</code></td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto, structs e enums incluídos; um valor que se contém a si próprio, ou com mais de 256 níveis, dá <code>E0535</code></td></tr>
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
@@ -5699,6 +5804,49 @@ fn main() {
     let clean = json.repair("```json\n{\"ok\": true,}\n```")?
     print(json.parse(clean)?["ok"])     // =&gt; true
 }</code></pre>
+<h2>Structs e enums</h2>
+<p><code>json.to_string</code> escreve um <code>struct</code> como um objecto com os campos pela ordem
+da declaração, e uma variante de <code>enum</code> como <code>"Nome"</code> (sem dados),
+<code>{"Nome": v}</code> (um valor) ou <code>{"Nome": [a, b]}</code> (vários).
+<code>json.parse(text, T)</code> faz o caminho inverso: <code>T</code> é o nome do tipo, como no
+<code>reflect(T)</code>, e cada campo é lido com a sua anotação.</p>
+<table>
+  <tr><th>Campo</th><th>Aceita</th><th>Recusa</th></tr>
+  <tr><td><code>int</code></td><td>um inteiro JSON que caiba em 64 bits</td><td><code>1.5</code>, <code>2.0</code>, <code>"1"</code>, <code>1e30</code></td></tr>
+  <tr><td><code>float</code></td><td>qualquer número</td><td><code>"1.0"</code></td></tr>
+  <tr><td><code>bool</code>, <code>string</code>, <code>char</code></td><td>o mesmo tipo JSON (um <code>char</code> é uma string de um carácter)</td><td>os outros</td></tr>
+  <tr><td><code>?T</code></td><td><code>null</code>, ou o campo ausente, que dá <code>nil</code></td><td>—</td></tr>
+  <tr><td><code>list&lt;T&gt;</code>, <code>map&lt;string, T&gt;</code>, <code>tuple&lt;A, B&gt;</code></td><td>array, objecto, array com o comprimento certo</td><td>—</td></tr>
+  <tr><td>outro <code>struct</code> ou <code>enum</code></td><td>recursivamente</td><td>—</td></tr>
+  <tr><td>sem anotação</td><td>qualquer valor (dinâmico)</td><td>—</td></tr>
+</table>
+<p>Nada se converte em silêncio. Um campo obrigatório em falta é <code>Err</code>; um campo que o
+tipo não tem é ignorado, salvo com <code>strict: true</code>. O <code>Err</code> diz o caminho, o
+esperado e o recebido, e o primeiro erro pára a leitura. O segundo argumento ser outra coisa que não
+um tipo é <code>E0531</code>. Os tipos de um módulo <code>.az</code> importado usam-se pelo nome
+qualificado: <code>json.parse(text, lib.User)</code>.</p>
+<pre data-doc="corre"><code>import json
+
+enum Estado { Pendente, Pago(float) }
+struct Item { nome: string, preco: float }
+struct Pedido { id: int, items: list&lt;Item&gt;, estado: Estado, nota: ?string }
+
+fn main() {
+    let p = Pedido { id: 7, items: [Item { nome: "chá", preco: 2.5 }], estado: Pago(2.5), nota: nil }
+    let texto = json.to_string(p)
+    print(texto)
+    print(json.parse(texto, Pedido)? == p)
+    print(json.parse("{\"id\": 1, \"items\": [{\"nome\": \"x\", \"preco\": \"12\"}], \"estado\": \"Pendente\"}", Pedido))
+}</code></pre>
+<pre class="out"><code class="text">{"id":7,"items":[{"nome":"chá","preco":2.5}],"estado":{"Pago":2.5},"nota":null}
+true
+Err($.items[0].preco: expected float, got string "12")</code></pre>
+<p class="note"><code>yaml.to_string</code> e <code>toml.to_string</code> partilham esta conversão,
+por isso também escrevem structs e enums (o TOML continua a recusar <code>nil</code>). A leitura
+tipada nesses dois formatos ainda não existe. Structs e enums em JSON são do interpretador
+(<code>ayize run</code>): o <code>build --native</code> recusa um programa com
+<code>json.parse(text, T)</code>, e um <code>json.to_string</code> de um struct compilado falha em
+runtime com <code>E0539</code>.</p>
 </section>
 
 <section class="page" id="csv">
@@ -5863,7 +6011,7 @@ um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>,
 <table>
   <tr><th>Operação</th><th>Resultado</th></tr>
   <tr><td><code>b[i]</code></td><td>o byte, como <code>int</code> (negativos contam do fim)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>uma fatia <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>uma <a href="#types-fatias">fatia</a> <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>o mesmo, mas os limites a mais são cortados ao tamanho</td></tr>
   <tr><td><code>b.copy()</code></td><td>uma cópia própria (uma fatia mantém vivo o buffer de onde veio)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenar, comparar, procurar, iterar (inteiros)</td></tr>
@@ -6089,7 +6237,8 @@ servidor).</p>
   <tr><td><code>http.put(url, body, opts?)</code> · <code>http.delete(url, opts?)</code></td><td>como o <code>post</code> / o <code>get</code></td></tr>
   <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>método arbitrário; o corpo vem em <code>opts.body</code> ou <code>opts.bytes</code></td></tr>
   <tr><td><code>http.serve(addr | listener, handler, opts?) -&gt; Result&lt;nil&gt;</code></td><td>servidor HTTP/1.1 concorrente (ver abaixo)</td></tr>
-  <tr><td><code>http.dispatch(handler, req)</code></td><td>corre um handler sobre um mapa de pedido, sem sockets (testes)</td></tr>
+  <tr><td><code>http.dispatch(handler, req)</code></td><td>corre um handler (ou um <code>Router</code>) sobre um mapa de pedido, sem sockets (testes)</td></tr>
+  <tr><td><code>http.router() -&gt; Router</code></td><td>encaminha pelo método e pelo caminho (ver <a href="#http-router">abaixo</a>)</td></tr>
 </table>
 <p>Todos devolvem <code>{status, headers, body, bytes, ok}</code>. As <code>opts</code>:</p>
 <table>
@@ -6170,6 +6319,70 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>workers</code></td><td>—</td><td>1 a 256: o modo multi-núcleo, com o handler isolado em N interpretadores (ver abaixo)</td></tr>
   <tr><td><code>raw</code></td><td><code>false</code></td><td>entrega o corpo do pedido em <code>req["raw"]</code>, do tipo <code>bytes</code>. Usa-o para corpos binários grandes: a lista gasta ≈ 54 B por byte</td></tr>
 </table>
+<h3 id="http-router">Rotas: <code>http.router</code></h3>
+<p>Um <code>Router</code> é um handler: passa-se ao <code>http.serve</code> e ao <code>http.dispatch</code>
+como uma função. Escolhe o handler pelo método e pelo caminho.</p>
+<table>
+  <tr><th>Método</th><th>Descrição</th></tr>
+  <tr><td><code>r.get(padrao, h)</code> · <code>post</code> · <code>put</code> · <code>patch</code> · <code>delete</code> · <code>options</code></td><td>regista <code>h(req)</code> para esse método</td></tr>
+  <tr><td><code>r.handle(metodo, padrao, h)</code></td><td>o mesmo, para um método em maiúsculas (<code>"PURGE"</code>)</td></tr>
+  <tr><td><code>r.use(mw)</code></td><td>acrescenta um middleware <code>mw(req, next)</code></td></tr>
+  <tr><td><code>r.mount(prefixo, sub)</code></td><td>serve as rotas de <code>sub</code> debaixo de <code>prefixo</code> (<code>"/api"</code>)</td></tr>
+  <tr><td><code>r.not_found(h)</code></td><td>o handler quando nenhuma rota casa (por omissão, 404 <code>not found</code>)</td></tr>
+  <tr><td><code>r.routes() -&gt; list[string]</code></td><td>as rotas (<code>"GET /users/:id"</code>), já com os prefixos, pela ordem em que se escolhem</td></tr>
+</table>
+<ul>
+  <li><strong>Padrões:</strong> segmentos literais, <code>:nome</code> (um segmento não vazio) e <code>*nome</code>
+  (o resto do caminho, só no fim): <code>/users/:id</code>, <code>/files/*caminho</code>.</li>
+  <li><strong>Precedência por especificidade</strong>, segmento a segmento da esquerda para a direita: um literal
+  ganha a um <code>:param</code>, e um <code>:param</code> a um <code>*resto</code>. A ordem de registo não conta.</li>
+  <li>Dois padrões que casam com os mesmos caminhos no mesmo método (<code>/a/:x</code> e <code>/a/:y</code>) são
+  <code>E0562</code> no registo, com os dois na mensagem. Um padrão mal escrito também.</li>
+  <li>O handler recebe o pedido com mais duas chaves: <code>path_params</code> (os parâmetros, já
+  descodificados) e <code>route</code> (o padrão que casou, para métricas e logs com poucos valores
+  diferentes). O caminho descodifica-se depois de partido: <code>%2F</code> não abre um segmento novo, e
+  <code>+</code> fica <code>+</code>.</li>
+  <li>Sem rota para o caminho: 404 (ou o <code>not_found</code>). Rota para o caminho mas não para o método: 405
+  com o cabeçalho <code>Allow</code>. <code>HEAD</code> usa o <code>GET</code>. Um caminho com <code>/</code> final
+  é outro caminho. Um caminho com um <code>%</code> inválido é 400.</li>
+  <li><strong>Middleware:</strong> <code>r.use(a)</code> e depois <code>r.use(b)</code> dão
+  <code>a(req, fn(req) =&gt; b(req, h))</code>. Um middleware pode responder sem chamar <code>next</code>. Os do
+  router correm também no 404 e no 405 (com <code>route</code> a <code>nil</code>); os de um router montado só
+  nas rotas dele.</li>
+</ul>
+<pre data-doc="corre"><code>import http
+
+fn ver(req) { return {"body": {"id": req["path_params"]["id"], "rota": req["route"]}} }
+fn eu(_req) { return "eu" }
+fn so_com_token(req, next) {
+    if req["headers"].get("x-token") != "ok" { return {"status": 401, "body": "sem token"} }
+    return next(req)
+}
+
+fn main() {
+    let r = http.router()
+    r.use(so_com_token)
+    r.get("/users/:id", ver)
+    r.get("/users/me", eu)
+    let pedido = fn(m, p) =&gt; {"method": m, "path": p, "headers": {"x-token": "ok"}}
+    print(http.dispatch(r, pedido("GET", "/users/42")))
+    print(http.dispatch(r, pedido("GET", "/users/me")))
+    print(http.dispatch(r, pedido("POST", "/users/42")))
+    print(http.dispatch(r, {"method": "GET", "path": "/users/42", "headers": {}}))
+}</code></pre>
+<pre class="out"><code class="text">{body: {id: 42, rota: /users/:id}}
+eu
+{status: 405, headers: {Allow: GET, HEAD}, body: method not allowed}
+{status: 401, body: sem token}</code></pre>
+<p class="note">No <code>http.serve</code>, cada ligação corre na sua tarefa e encontra as funções pelo
+nome, por isso os handlers e os middleware de um router têm de ser funções de topo (uma lambda é
+<code>E0531</code> ao servir; no <code>http.dispatch</code> pode ser qualquer função). O router serve-se como
+está quando o <code>http.serve</code> arranca. Com <code>opts.workers</code> ou <code>opts.args</code> é
+<code>E0534</code>, por agora. Um conflito entre uma rota registada num router depois de ele ser montado e
+uma rota de quem o montou só se vê ao servir ou no <code>dispatch</code>. No <code>build --native</code>, o
+router compila, mas um handler que lê o pedido (<code>req["path"]</code>) ainda não, tal como um handler
+simples do <code>http.dispatch</code>.</p>
+
 <h3 id="http-shutdown">Paragem limpa: <code>opts.ctx</code></h3>
 <p>Quando o <code>opts.ctx</code> termina, o <code>http.serve</code> deixa de aceitar ligações; as ligações
 paradas entre pedidos fecham logo; um pedido a meio acaba, e a resposta leva <code>Connection: close</code>.
@@ -7277,7 +7490,8 @@ fn main() {
   <tr><td><code>math.sinh / cosh / tanh(x)</code> · <code>math.hypot(x, y)</code></td><td>hiperbólicas; <code>hypot</code> é a hipotenusa, <code>sqrt(x² + y²)</code></td></tr>
   <tr><td><code>math.is_nan / is_inf / is_finite(x) -&gt; bool</code></td><td>testes a valores especiais. <code>x == math.nan</code> é sempre <code>false</code>, por isso só <code>is_nan</code> serve</td></tr>
   <tr><td><code>math.signum(x)</code></td><td>o sinal do número</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos; o <code>round</code> leva a metade para longe de zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 a 22) casas decimais, com a mesma regra, sobre o valor exacto do <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude e limites</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>máximo divisor comum / mínimo múltiplo comum</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constantes (float)</td></tr>
@@ -7289,6 +7503,7 @@ fn main() {
     print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (or use the ** operator)
     print(math.clamp(15, 0, 10))        // =&gt; 10.0
     print(math.gcd(12, 18))             // =&gt; 6
+    print(math.round(3.14159, 2))       // =&gt; 3.14
 }</code></pre>
 <pre data-doc="corre"><code>import math
 print(math.hypot(3.0, 4.0), math.signum(-2.5))
@@ -7299,6 +7514,7 @@ print(math.sinh(0.0), math.cosh(0.0), math.tanh(0.0))</code></pre>
 false true
 true true
 0.0 1.0 0.0</code></pre>
+<p>Um argumento a mais ou a menos é erro <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> não ignora o <code>9</code>.</p>
 </section>
 
 <section class="page" id="random">
@@ -7525,7 +7741,7 @@ argument   = [ name ":" ] expression ;</code></pre>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparação e pertença</td><td>à esquerda</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>e</td><td>à esquerda</td></tr>
 <tr><td><code>||</code></td><td>ou</td><td>à esquerda</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>intervalo</td><td>à esquerda</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>intervalo; dentro de <code>[]</code>, uma <a href="#types-fatias">fatia</a></td><td>à esquerda</td></tr>
 <tr><td><code>|&gt;</code></td><td>passar para uma função</td><td>à esquerda</td></tr>
 </table>
 <div class="note warn"><p><strong>Um sinal a meio de uma conta abrange os produtos que vêm a seguir.</strong> <code>10 / -2 * 5</code> lê-se <code>10 / -(2 * 5)</code>. Põe o número negativo entre parênteses:</p></div>
@@ -7645,7 +7861,8 @@ prefix     = ( "-" | "!" | "~" | "&lt;-" | "spawn" [ "go" ] ) product ;
 power      = unit [ "**" operand ] ;
 unit       = atom { suffix } !( "(" | "[" ) ;
 suffix     = "(" [ argument { "," argument } [ "," ] ] ")"
-           | "[" expression "]" | "." member | "?" ;
+           | "[" ( slice | expression ) "]" | "." member | "?" ;
+slice      = [ or ] ".." [ or ] &amp;"]" | [ or ] "..=" or &amp;"]" ;  (* only here may a bound be missing *)
 argument   = [ member ":" ] expression ;
 
 atom = INTEGER | DECIMAL | CHARACTER | STRING | BYTES | "true" | "false" | "nil"
@@ -8862,6 +9079,10 @@ SyntaxError: missing `}` to close the block — check that every `{` has a match
 JEP (Java). <em>Standards Track</em> segue a regra <strong>spec-first</strong>: spec + implementação de
 referência + testes antes de passar a <code>Final</code>.</p>
 
+<p>O estado é o do documento, e não o do código: <code>Draft</code> quer dizer que o texto ainda não foi
+aceite, e <code>Accepted</code> que foi, mesmo que falte implementar uma parte. O que já funciona está no
+<a href="#roadmap">roadmap</a>.</p>
+
 <table>
   <tr><th>AEP</th><th>Título</th><th>Estado</th></tr>
   <tr id="aep-1"><td>1</td><td>O processo AEP e a governação</td><td>Active</td></tr>
@@ -8897,7 +9118,7 @@ referência + testes antes de passar a <code>Final</code>.</p>
   <tr id="aep-31"><td>31</td><td>Paralelismo de <code>spawn</code> (P &gt; 1)</td><td>Draft</td></tr>
   <tr id="aep-32"><td>32</td><td>Memória previsível</td><td>Draft</td></tr>
   <tr id="aep-33"><td>33</td><td>Observabilidade</td><td>Draft</td></tr>
-  <tr id="aep-34"><td>34</td><td>Toolchain nativa distribuível</td><td>Draft</td></tr>
+  <tr id="aep-34"><td>34</td><td>Toolchain distribuível e multiplataforma</td><td>Accepted</td></tr>
   <tr id="aep-35"><td>35</td><td>I/O de dados em escala</td><td>Draft</td></tr>
   <tr id="aep-36"><td>36</td><td>Shuffle do Frame distribuído</td><td>Draft</td></tr>
   <tr id="aep-37"><td>37</td><td>FFI para C</td><td>Accepted</td></tr>
@@ -8907,6 +9128,25 @@ referência + testes antes de passar a <code>Final</code>.</p>
   <tr id="aep-41"><td>41</td><td>O tipo <code>bytes</code>: buffers compactos com fatias sem cópia</td><td>Draft</td></tr>
   <tr id="aep-42"><td>42</td><td><code>task.guard</code>: conter um erro de execução sem perder a tarefa</td><td>Accepted</td></tr>
   <tr id="aep-43"><td>43</td><td>Tipagem estática com inferência e os tipos de Rust e Go</td><td>Accepted</td></tr>
+  <tr id="aep-44"><td>44</td><td>Roteiro: treino de LLMs e serviços <em>cloud native</em></td><td>Draft</td></tr>
+  <tr id="aep-45"><td>45</td><td><code>nn</code> completo: camadas, optimizadores, <em>schedules</em> e checkpoint de tensores</td><td>Draft</td></tr>
+  <tr id="aep-46"><td>46</td><td>O ciclo de treino escrito na linguagem</td><td>Draft</td></tr>
+  <tr id="aep-47"><td>47</td><td>Tensores do dia-a-dia: indexação, fatias, <code>einsum</code> e <code>no_grad</code></td><td>Draft</td></tr>
+  <tr id="aep-48"><td>48</td><td>Ergonomia da linguagem: formatação, <code>const</code>, fatias e parâmetros com omissão</td><td>Draft</td></tr>
+  <tr id="aep-49"><td>49</td><td>Stdlib de sistemas: datas e fusos, compressão, processos com pipes e <code>bigint</code></td><td>Draft</td></tr>
+  <tr id="aep-50"><td>50</td><td>Serviços HTTP: (de)serialização tipada de structs e <code>http.router</code></td><td>Draft</td></tr>
+  <tr id="aep-51"><td>51</td><td>Protocolos de rede: HTTP/2, protobuf, WebSocket, sockets Unix, DNS e mTLS</td><td>Draft</td></tr>
+  <tr id="aep-52"><td>52</td><td>Operação em cloud: logs JSON, OTLP, criptografia, credenciais e limites do contentor</td><td>Draft</td></tr>
+  <tr id="aep-53"><td>53</td><td>Ajuste fino no <code>train</code>, com <code>from:</code> e <code>method:</code></td><td>Accepted</td></tr>
+  <tr id="aep-54"><td>54</td><td>Tipos de função</td><td>Accepted</td></tr>
+  <tr id="aep-55"><td>55</td><td>Padrões: tuplo, struct, lista com resto, alternativa, <code>nil</code> e guardas</td><td>Accepted</td></tr>
+  <tr id="aep-56"><td>56</td><td>Funções: <code>fn</code> local, métodos como valores e o valor de um corpo</td><td>Accepted</td></tr>
+  <tr id="aep-57"><td>57</td><td>Dados sem mutação</td><td>Accepted</td></tr>
+  <tr id="aep-58"><td>58</td><td>Pureza verificada: <code>@pure</code> e <code>@file:pure</code></td><td>Accepted</td></tr>
+  <tr id="aep-59"><td>59</td><td>Chamadas em cauda garantidas</td><td>Accepted</td></tr>
+  <tr id="aep-60"><td>60</td><td>Combinadores: <code>Result</code>, opcionais, listas e iteradores</td><td>Accepted</td></tr>
+  <tr id="aep-67"><td>67</td><td>Correcções da toolchain: versões mínimas, <code>ayize test</code> sem <code>main()</code> e fim dos descritores <code>deploy</code>/<code>serve</code></td><td>Accepted</td></tr>
+  <tr id="aep-68"><td>68</td><td>Gerir um projecto: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces e <code>ayize ci</code></td><td>Accepted</td></tr>
 </table>
 </section>
 
@@ -8915,24 +9155,39 @@ referência + testes antes de passar a <code>Final</code>.</p>
 <h1>Roadmap</h1>
 <p class="lead">O que está feito e testado, e o que ainda é plano.</p>
 
-<p>Leitura honesta do estado actual — sem sobre-promessa. O <strong>algoritmo/subset</strong> está
-implementado e testado; o <em>runtime de produção</em> (binário nativo, kernels GPU de topo,
-transporte de rede) é o plano, especificado nos AEPs 19–25.</p>
+<p>A linguagem, o interpretador e a biblioteca existem e são testados. O compilador nativo, a GPU e o
+treino em várias máquinas também já funcionam, mas em parte: a segunda tabela diz o que falta a cada um.</p>
+
+<h2 id="roadmap-feito">O que está feito</h2>
 <table>
   <tr><th>Marco</th><th>O que traz</th><th>Estado</th></tr>
-  <tr><td><strong>v0.1</strong></td><td>Linguagem-núcleo (tipos, closures, structs, enums, Result/<code>?</code>, concorrência CSP), interpretador tree-walking, stdlib de IA (linalg, nn, autograd, gpt) validada por gradient-checking, JIT LLVM para o subset numérico, GPU CUDA + wgpu (matmul/attention fwd+bwd).</td><td>Feito</td></tr>
-  <tr><td><strong>v0.2</strong></td><td><strong>Modo Script</strong> (<code>fn main()</code> opcional), <strong>Argumentos nomeados</strong> (AEP-0026), <strong>Expressões AI-Native</strong> <code>train</code>/<code>finetune</code>/<code>infer</code>/<code>embed</code> com <code>TrainResult</code> tipado (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, cabeças de tarefa (classifier/generator/embedder).</td><td>Feito</td></tr>
+  <tr><td><strong>v0.1</strong></td><td>Linguagem-núcleo (tipos, closures, structs, enums, Result/<code>?</code>, concorrência CSP), interpretador, stdlib de IA (linalg, nn, autograd, gpt) validada por gradient-checking, JIT LLVM para o subset numérico, GPU CUDA + wgpu (matmul/attention fwd+bwd).</td><td>Feito</td></tr>
+  <tr><td><strong>v0.2</strong></td><td><strong>Modo Script</strong> (<code>fn main()</code> opcional), <strong>Argumentos nomeados</strong> (AEP-0026), <strong>Expressões AI-Native</strong> <code>train</code>/<code>infer</code>/<code>embed</code> com <code>TrainResult</code> tipado (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, cabeças de tarefa (classifier/generator/embedder).</td><td>Feito</td></tr>
   <tr><td><strong>v0.3</strong></td><td>Novos construtos AI declarativos: <code>struct</code>/<code>impl</code>/<code>model</code>/<code>graph</code>/<code>dataset</code>/<code>checkpoint</code>/<code>@annotations</code>; correcção crítica da arquitectura GPT (projecções Q/K/V separadas por bloco, <code>layers:</code> cria N blocos reais em vez de 1); <code>cross_entropy</code> com log-sum-exp numericamente estável; operador <code>@</code> diferenciável entre <code>Var</code> (autograd); dead keywords removidos (<code>extern</code>, <code>pipeline</code>, <code>with</code>, <code>is</code>); <code>data.parquet</code> com suporte Int32/Float32/Date; actualizações stdlib.</td><td>Feito</td></tr>
-  <tr><td><strong>v1.0</strong></td><td>Backend AOT nativo com cobertura total da stdlib (AEP-19/22/25), kernels GPU de produção — tiling auto-afinado, fusão, treino device-resident (AEP-20), transporte distribuído real MPI/NCCL multi-nó (AEP-21), Frame distribuído via Arrow IPC (AEP-23), generalidade n-d na GPU + precisão mista (AEP-24).</td><td>Em curso (AEPs 19–25 em Draft, entregas parciais já lançadas e testadas)</td></tr>
+</table>
+<p>O interpretador começou por percorrer a árvore do programa. Desde Dezembro de 2026, corre
+<a href="#f-execucao">bytecode</a>, e o motor antigo foi apagado.</p>
+
+<h2 id="roadmap-v1">A caminho da v1.0</h2>
+<table>
+  <tr><th>Área</th><th>Já funciona</th><th>Falta</th><th>AEPs</th></tr>
+  <tr><td><strong>Compilador nativo</strong></td><td><code>ayize build --native</code> gera um binário com o núcleo da linguagem e grande parte da biblioteca; <code>--jit</code> compila o que consegue e deixa o resto ao interpretador.</td><td>Números de tamanho fixo, operadores de bits, genéricos, <code>parallel.map</code> e <code>print</code> com vários argumentos. Hoje, <code>build --native</code> recusa estes programas com um erro.</td><td>19, 22, 25, 43</td></tr>
+  <tr><td><strong>Tipos estáticos</strong></td><td>Anotações compostas, números de tamanho fixo e assinaturas de toda a biblioteca.</td><td>Assinaturas obrigatórias, verificação do corpo das closures e listas de tamanho fixo.</td><td>43</td></tr>
+  <tr><td><strong>Tarefas</strong></td><td>Cada <code>spawn</code> é uma corrotina; <code>task.scope</code> e <code>task.guard</code>. <code>AYIZE_PROCS</code> liga vários núcleos.</td><td>Usar vários núcleos por omissão.</td><td>29, 30, 31, 42</td></tr>
+  <tr><td><strong>GPU</strong></td><td>Multiplicação de matrizes, atenção e o seu gradiente em wgpu e CUDA; <code>f16</code> e <code>bf16</code> em CUDA.</td><td>Blocos ajustados a cada GPU, <code>f16</code> em wgpu e máscara de padding na GPU.</td><td>20, 24</td></tr>
+  <tr><td><strong>Várias máquinas</strong></td><td>Operações colectivas por TCP, e por MPI num build com a feature <code>mpi</code>; <code>shuffle</code> e <code>gather</code> do Frame por TCP.</td><td>NCCL, para várias GPUs, e o Frame por MPI. Os testes usam vários processos na mesma máquina.</td><td>21, 23, 36</td></tr>
+  <tr><td><strong>Toolchain</strong></td><td>Builds nativos reprodutíveis sem instalar o LLVM, <code>ayize doctor</code>, versões mínimas, <code>--offline</code> e <code>--locked</code>. <code>ayize build --target</code> gera o executável de outra plataforma, com o interpretador lá dentro.</td><td>Publicar os runtimes que o <code>--target</code> usa, compilar código nativo para outras plataformas, workspaces e <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
+  <tr><td><strong>Treino e serviços</strong></td><td>O ajuste fino no <code>train</code>.</td><td>O resto dos AEPs 44 a 52, ainda em <code>Draft</code>.</td><td>44 a 53</td></tr>
 </table>
 <p>Cada item entregue tem PR + testes. A correção dos algoritmos de escala é o que os testes garantem
 (ex.: data-parallel ≡ full-batch; ZeRO-1 ≡ Adam de referência). Ver os AEPs para detalhe.</p>
 <p class="note"><strong>Desempenho e energia medidos, não estimados.</strong>
 <code>ayize bench train</code> treina um GPT de referência e devolve um JSON com tokens/s, MFU,
 pico de memória e <strong>joules por token</strong> (IOReport em macOS; RAPL e NVML em Linux; sem sensor,
-o campo é <code>null</code> com a razão). Linha de base actual, CPU <code>f64</code> num Apple
-M5 Pro: ~810 tokens/s e ~40–44 mJ/token para um GPT de 12 M parâmetros — o ponto de partida contra
-o qual as melhorias do núcleo numérico se vão medir (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
+o campo é <code>null</code> com a razão). A 20 de Dezembro de 2026, num Apple
+M5 Pro só com CPU <code>f64</code>, um GPT de 12 M parâmetros treinou a 808–814 tokens/s e gastou 40–44
+mJ/token, em três corridas. É o ponto de partida para medir as melhorias seguintes; a máquina, o commit e os
+dados estão em <a href="https://github.com/angolardevops/ayize/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>.</p>
 <p class="note"><strong>Comparações com Rust e Go reproduzíveis.</strong>
 <code>ayize bench compare</code> compila as referências Rust e Go a partir das fontes do repositório e
 corre-as ao lado da Ayize (CPU, concorrência e um servidor HTTP com <code>http.serve</code>):

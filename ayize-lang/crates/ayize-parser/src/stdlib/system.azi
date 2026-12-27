@@ -112,6 +112,21 @@ fn since(earlier: Instant) -> Duration
 module regex
 fn new(pattern: string) -> Result<Regex, string>
 
+// As rotas de um servidor (AEP-0050). Um padrão é `/users/:id` ou `/files/*rest`; o handler recebe
+// o pedido, com os parâmetros em `params`.
+type Router
+fn get(pattern: string, handler: function)
+fn post(pattern: string, handler: function)
+fn put(pattern: string, handler: function)
+fn patch(pattern: string, handler: function)
+fn delete(pattern: string, handler: function)
+fn options(pattern: string, handler: function)
+fn handle(method: string, pattern: string, handler: function)
+fn use(middleware: function)
+fn mount(prefix: string, router: Router)
+fn not_found(handler: function)
+fn routes() -> list<string>
+
 type Regex
 fn is_match(text: string) -> bool
 fn find(text: string) -> ?string
@@ -176,8 +191,12 @@ fn delete(url: string, opts?: ?map<string, dyn>) -> Result<map<string, dyn>, str
 // `callback` devolve `false` para parar.
 fn stream(url: string, opts: ?map<string, dyn>, callback: fn(string) -> dyn) -> Result<int, string>
 fn dispatch<R>(handler: fn(dyn) -> R, request: dyn) -> R
+// Com um router, o resultado é a resposta da rota que o pedido escolhe.
+fn dispatch(handler: Router, request: dyn) -> dyn
 // `handler` recebe o pedido e mais um argumento por cada valor de `opts.args`: o número não é fixo.
 fn serve(addr: string | TcpListener, handler: dyn, opts?: ?map<string, dyn>) -> Result<(), string>
+// Um router (AEP-0050): é o `handler` do `serve`, que escolhe a rota de cada pedido.
+fn router() -> Router
 
 module uuid
 fn v4() -> Result<string, string>
