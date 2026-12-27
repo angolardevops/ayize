@@ -344,6 +344,9 @@ impl TypeEnv {
             Expr::Binary { left, right, .. } | Expr::Index { base: left, index: right } => {
                 self.has_soft(left) || self.has_soft(right)
             }
+            Expr::Slice { base, start, end, .. } => {
+                self.has_soft(base) || [start, end].into_iter().flatten().any(|e| self.has_soft(e))
+            }
             Expr::Call { callee, args } => self.has_soft(callee) || args.iter().any(|a| self.has_soft(a.expr())),
             Expr::List(xs) | Expr::Tuple(xs) => xs.iter().any(|x| self.has_soft(x)),
             _ => false,
@@ -477,6 +480,7 @@ impl TypeEnv {
             | Expr::Range { .. }
             | Expr::Lambda { .. }
             | Expr::Index { .. }
+            | Expr::Slice { .. }
             | Expr::Field { .. } => true,
             Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Field { .. }) => true,
             Expr::Call { callee, args } => {
@@ -533,7 +537,9 @@ impl TypeEnv {
             | Expr::ListComp { .. }
             | Expr::Range { .. }
             | Expr::Lambda { .. } => true,
-            Expr::Index { base, .. } | Expr::Field { base, .. } => self.is_known_expr(base) || self.in_module(base),
+            Expr::Index { base, .. } | Expr::Slice { base, .. } | Expr::Field { base, .. } => {
+                self.is_known_expr(base) || self.in_module(base)
+            }
             Expr::Call { callee, args } => match callee.as_ref() {
                 Expr::Field { base, .. } => self.is_known_expr(base) || self.in_module(base),
                 Expr::Ident(n, _) => match self.fn_sig(n) {
@@ -859,10 +865,6 @@ impl Infer {
         let b = self.zonk(&b);
         let i = self.check_expr(index, env)?;
         let i = self.zonk(&i);
-        // `b[i..j]` é uma fatia de `bytes`; nos outros tipos, um intervalo não é um índice.
-        if matches!(&b, Ty::Named(n) if n == "bytes") && matches!(i, Ty::List(_)) {
-            return Ok(b);
-        }
         let want = match &b {
             Ty::Dict(..) => Ty::Str,
             Ty::List(_) | Ty::Tuple(_) | Ty::Str => Ty::Int,
@@ -896,6 +898,34 @@ impl Infer {
             (Ty::Named(_), _) => Ty::Int,
             _ => Ty::Dyn,
         })
+    }
+
+    /// `base[a..b]` (AEP-0048 §3): uma fatia tem o tipo da base, que é uma lista, uma string ou
+    /// `bytes`; os limites são `int`. Os limites fora do comprimento só se sabem a correr (E0502).
+    fn slice_ty(&mut self, base: &Expr, bounds: [&Option<Box<Expr>>; 2], env: &TypeEnv) -> Result<Ty, TypeError> {
+        let b = self.check_expr(base, env)?;
+        let b = self.zonk(&b);
+        for bound in bounds.into_iter().flatten() {
+            let t = self.check_expr(bound, env)?;
+            let t = self.zonk(&t);
+            let got = match &t {
+                Ty::Num(k) => format!("{}: convert it with `int(x)`", k.name()),
+                t if conflict(&Ty::Int, t, env) => display_ty(t),
+                _ => continue,
+            };
+            return Err(TypeError::Coded { code: "E0503", msg: format!("the bounds of a slice are int, got {got}") });
+        }
+        match &b {
+            Ty::List(_) | Ty::Str => Ok(b),
+            Ty::Named(n) if n == "bytes" => Ok(b),
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Char | Ty::Num(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Tuple(_) => {
+                Err(TypeError::Coded {
+                    code: "E0503",
+                    msg: format!("{} cannot be sliced: `[a..b]` is for list, string and bytes", display_ty(&b)),
+                })
+            }
+            _ => Ok(Ty::Dyn),
+        }
     }
 
     /// `base.metodo(args)`: os métodos declarados do struct, `push` e `len`.
@@ -1068,6 +1098,7 @@ impl Infer {
             // O corpo de uma closure ainda não é verificado; a aridade já conta.
             Expr::Lambda { params, .. } => Ok(Ty::Func(vec![Ty::Dyn; params.len()], Box::new(Ty::Dyn))),
             Expr::Index { base, index } => self.index_ty(base, index, env),
+            Expr::Slice { base, start, end, .. } => self.slice_ty(base, [start, end], env),
             Expr::Field { base, name } => {
                 let b = self.check_expr(base, env)?;
                 let b = self.zonk(&b);
