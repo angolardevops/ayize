@@ -119,6 +119,11 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   sinais nem tarefas: usá-los dá um erro que diz o que falta. O `parallel.map` corre em sequência.
 - Um pânico interno do módulo escreve um erro `E0500` e sai com 1.
 
+### Language — ordem entre strings (AEP-0061)
+
+- **`<`, `<=`, `>` e `>=`** comparam duas strings por ponto de código, a mesma ordem do `sort()`. Antes davam
+  `E0510`, e o `ayize check` não avisava.
+
 ### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
 
 - `ayize build --native --target <alvo>` e `--all-targets`. Os alvos de Linux geram-se em macOS e em Linux, sem

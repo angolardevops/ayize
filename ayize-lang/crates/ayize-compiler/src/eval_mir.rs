@@ -1194,7 +1194,15 @@ fn dyn_cmp(op: CmpOp, a: MirValue, b: MirValue) -> Result<bool, String> {
             _ => Err("E0510 the comparison does not give a boolean".into()),
         };
     }
-    // ordem: só numéricos (com coerção).
+    if let (Str(x), Str(y)) = (&a, &b) {
+        return Ok(match op {
+            CmpOp::Lt => x < y,
+            CmpOp::Le => x <= y,
+            CmpOp::Gt => x > y,
+            _ => x >= y,
+        });
+    }
+    // De resto, só há ordem entre numéricos (com coerção).
     let pair: Option<(f64, f64)> = match (&a, &b) {
         (Int(x), Int(y)) => Some((*x as f64, *y as f64)),
         (Float(x), Float(y)) => Some((*x, *y)),
