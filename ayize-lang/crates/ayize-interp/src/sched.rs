@@ -10,6 +10,7 @@
 //! "Share by communicating" (Pike): pelos canais só viajam **valores próprios**
 //! ([`OwnedValue`], que é `Send`), nunca `Rc` partilhado do interpretador.
 
+pub use crate::green::{join_drivers, keep_drivers};
 use crate::ready::{Claim, Entry, Ready, Role};
 use crate::turn::{Ids, Waiting};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

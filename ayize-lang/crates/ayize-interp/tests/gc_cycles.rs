@@ -87,18 +87,12 @@ fn program(body: &str, gc: bool, n: usize) -> String {
     )
 }
 
-/// Os bytes vivos, depois de as threads da corrida acabarem de libertar o que é delas: com
-/// `AYIZE_SCHED=green`, a `main` corre noutra thread, que ainda está a sair quando a corrida devolve.
+/// Os bytes vivos, depois de terminarem as threads da corrida. No modo `green`, a `main` corre noutra thread, que
+/// larga o escalonador já depois de a corrida devolver: sem esperar por ela, uns milhares de bytes já soltos
+/// contavam como vivos quando a máquina estava ocupada.
 fn live_when_settled() -> isize {
-    let mut last = LIVE.load(Ordering::Relaxed);
-    let mut same = 0;
-    while same < 5 {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        let now = LIVE.load(Ordering::Relaxed);
-        same = if now == last { same + 1 } else { 0 };
-        last = now;
-    }
-    last
+    ayize_interp::sched::join_drivers();
+    LIVE.load(Ordering::Relaxed)
 }
 
 /// Bytes que uma corrida de `src` deixa vivos (depois de uma corrida de aquecimento).
@@ -124,6 +118,7 @@ fn leaked_per_n(body: &str, gc: bool) -> isize {
 
 #[test]
 fn audit_cycles_leave_zero_live_bytes_after_gc() {
+    ayize_interp::sched::keep_drivers();
     let mut report = Vec::new();
     for (name, body) in CASES {
         ayize_interp::gc::set_enabled(false);

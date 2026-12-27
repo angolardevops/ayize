@@ -29,7 +29,7 @@ use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::mpsc::TryRecvError;
-use std::sync::{Arc, Condvar, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// A corrotina de uma tarefa: não recebe nem produz valores, só se suspende e termina.
 /// Devolve, ao terminar, a maior profundidade de chamadas que a tarefa atingiu.
@@ -352,13 +352,48 @@ pub(crate) fn ensure_driver(sched: &Arc<Scheduler>, g: &mut Sched) {
     }
 }
 
+/// Os drivers criados desde [`keep_drivers`]; `None` fora dos testes que medem memória.
+static KEPT: Mutex<Option<Vec<std::thread::JoinHandle<()>>>> = Mutex::new(None);
+
+fn kept_drivers() -> MutexGuard<'static, Option<Vec<std::thread::JoinHandle<()>>>> {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Para os testes que medem memória: a partir daqui, [`join_drivers`] sabe por quem esperar.
+///
+/// Um programa devolve o resultado sem esperar pelos seus drivers, porque um pode estar preso numa chamada
+/// bloqueante que nunca acaba. Mas é o último driver a sair que larga o escalonador, e quem medir antes disso conta
+/// memória que já ninguém usa.
+#[doc(hidden)]
+pub fn keep_drivers() {
+    kept_drivers().get_or_insert_with(Vec::new);
+}
+
+/// Espera que terminem as threads dos drivers criados desde [`keep_drivers`], ou desde a última espera.
+#[doc(hidden)]
+pub fn join_drivers() {
+    // Fora do mutex: um driver que ainda corra pode criar outro.
+    loop {
+        let handles = kept_drivers().as_mut().map(std::mem::take).unwrap_or_default();
+        if handles.is_empty() {
+            return;
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Cria um driver.
 fn start_driver(sched: &Arc<Scheduler>, g: &mut Sched) -> std::io::Result<()> {
     let s = sched.clone();
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name("ayize-green".into())
         .stack_size(DRIVER_STACK)
         .spawn(move || drive(s))?;
+    if let Some(kept) = kept_drivers().as_mut() {
+        kept.push(handle);
+    }
     // O driver novo espera pelo mutex, que é de quem chama: só vê as contagens já feitas.
     g.green.drivers += 1;
     if g.procs > 1 {
