@@ -5,15 +5,17 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
-### Language — inteiros em bytes (AEP-0062)
+### Toolchain — o executor do `ayize test`
 
-- **`x.to_be()`** e **`x.to_le()`** dão os `bytes` de um inteiro, e **`u16.from_be(b, at: 0)`** e **`from_le`**
-  lêem-no de volta. Existem em todos os tipos inteiros. Fora dos limites é `E0502`.
-- **`bytes.reader(b)`** lê os campos de dados que vêm de fora, um a um, e devolve um `Result`: um pacote cortado é
-  um `Err` com a posição, e não termina a tarefa.
-- **Aritmética modular e bits nos inteiros:** `add_mod`, `sub_mod`, `mul_mod` e `pow_mod` contam em 128 bits e
-  devolvem sempre um valor entre `0` e `m - 1`; `rotate_left`, `rotate_right`, `count_ones`, `leading_zeros` e
-  `trailing_zeros` seguem a largura do tipo. Não são de tempo constante: não servem para escrever criptografia.
+- **Quebra:** os ficheiros de testes correm em paralelo, tantos quantos os núcleos (`--jobs N`). O de um teste
+  marcado com `@serial` corre sozinho. O relatório sai pela ordem dos ficheiros. 200 ficheiros com 2 000 testes:
+  2,5 → 0,3 s, em 18 núcleos.
+- `--filter`, `--tag` e `--shard I/N` escolhem os testes, e o comando aceita vários ficheiros e pastas. Não
+  escolher nenhum teste é um erro. As etiquetas dão-se com `tags:` em `test.it`, `test.describe`, `e2e.it` e
+  `fuzz.run`.
+- `--timeout` reprova um teste preso (`E0622`), `--fail-fast` pára no primeiro que falhe, `--retries N` repete os
+  que falham e marca como instáveis os que passam, e `--watch` volta a correr tudo quando um ficheiro muda.
+- O tempo do sumário passa a ser o que o comando demorou, e não a soma dos testes.
 
 ### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
 
@@ -80,6 +82,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - `nn.mse` com formas diferentes, `metrics.confusion` com rótulos negativos, argumentos a mais em `path.*` e
   `fs.*`, e um item de `Dataset.to_frame` que não cabe numa célula são erros; antes davam um resultado errado.
 - `Prompt.fill` lê o modelo uma só vez: um valor com `{{outra}}` fica como está.
+
+### Language — inteiros em bytes (AEP-0062)
+
+- **`x.to_be()`** e **`x.to_le()`** dão os `bytes` de um inteiro, e **`u16.from_be(b, at: 0)`** e **`from_le`**
+  lêem-no de volta. Existem em todos os tipos inteiros. Fora dos limites é `E0502`.
+- **`bytes.reader(b)`** lê os campos de dados que vêm de fora, um a um, e devolve um `Result`: um pacote cortado é
+  um `Err` com a posição, e não termina a tarefa.
+- **Aritmética modular e bits nos inteiros:** `add_mod`, `sub_mod`, `mul_mod` e `pow_mod` contam em 128 bits e
+  devolvem sempre um valor entre `0` e `m - 1`; `rotate_left`, `rotate_right`, `count_ones`, `leading_zeros` e
+  `trailing_zeros` seguem a largura do tipo. Não são de tempo constante: não servem para escrever criptografia.
 
 ## [0.2.0] — 2026-06-26
 
