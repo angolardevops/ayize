@@ -79,7 +79,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [65](AEP-0065.md) | Rede e criptografia, fase 4: módulo `packet`, sockets raw e TUN/TAP | Standards Track | Accepted |
 | [68](AEP-0068.md) | Gerir um projecto: `remove`, `clean`, `--offline`, `--locked`, workspaces, `ayize ci`, JSON | Standards Track | Accepted |
 | [67](AEP-0067.md) | Correcções da toolchain: versões mínimas (MVS), `ayize test` sem `main()`, fim dos descritores `deploy`/`serve` | Standards Track | Accepted |
-| [69](AEP-0069.md) | Contrato de modelo: `Trainable`, `Predictor`, `Generator`, `Embedder`, `Persistent`, `ayize test --model` | Standards Track | Draft |
+| [69](AEP-0069.md) | Contrato de modelo: `Trainable`, `Predictor`, `Generator`, `Embedder`, `Persistent`, `ayize test --model` | Standards Track | Accepted |
 | [72](AEP-0072.md) | Operadores entre colunas, `df["coluna"]` e `Lazy` com o mesmo código | Standards Track | Accepted |
 | [73](AEP-0073.md) | Testes: anotações com argumentos (`@cases`, `@fails`, `@timeout`…), asserções que mostram os valores, snapshots | Standards Track | Accepted |
 
