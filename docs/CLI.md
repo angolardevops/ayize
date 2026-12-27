@@ -974,9 +974,9 @@ $ ayize build --target linux-arm64
 built app for linux-arm64 → /tmp/ayize-pkg-demo/app/build/linux-arm64/app
 ```
 
-- Alvos: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, ou o triple. O estado de cada um
+- Alvos: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, `wasm`, ou o triple. O estado de cada um
   está no [README](../README.md#construir-para-outras-plataformas).
-- O resultado fica em `build/<alvo>/<nome>`, com `.exe` em Windows.
+- O resultado fica em `build/<alvo>/<nome>`, com `.exe` em Windows e `.wasm` em WebAssembly.
 - `--all-targets` gera um por cada alvo instalado. Se um falhar, os outros geram-se na mesma, e o comando sai
   com erro e diz quais falharam.
 - O mesmo projecto dá os mesmos bytes, seja qual for a máquina que o constrói.
@@ -987,7 +987,33 @@ built app for linux-arm64 → /tmp/ayize-pkg-demo/app/build/linux-arm64/app
   até o assinares com o teu Developer ID (`codesign -f -s …`) e o notarizares.
 - **Windows:** o executável não vem assinado. O `signtool` pode assiná-lo depois. `[ffi]` também é recusado, e
   `os.signal` tem `INT` (Ctrl-C) e `TERM` (fecho da janela da consola).
+- **WebAssembly:** ver [`build --target wasm`](#build---target-wasm).
 - Com `--native`, gera código nativo: ver [`build --native --target`](#build---native---target).
+
+#### `build --target wasm`
+
+Gera um módulo WebAssembly (`wasm32-wasip1`), que corre num runtime WASI como o `wasmtime`:
+
+```console
+$ ayize toolchain add wasm
+$ ayize build --target wasm
+$ wasmtime run build/wasm/app.wasm
+$ wasmtime run --dir=. --env MODO=teste build/wasm/app.wasm um dois   # com a pasta actual, ambiente e argumentos
+```
+
+- **Ficheiros:** o programa só vê as pastas que lhe deres com `--dir`. O que escreve em ficheiros temporários usa
+  `$TMPDIR` ou `/tmp`, que também tens de dar.
+- **Não há** rede, processos, sinais, `[ffi]` nem tarefas (`spawn`, `parallel.go`, `time.after`). Usá-los dá um
+  erro que diz o que falta, p. ex. ``[E0575] … is not available on wasm32-wasip1``. O `parallel.map` funciona, em
+  sequência.
+- **Recursão:** as chamadas normais têm o limite de sempre (10 000). As que passam por um callback (um `map` cuja
+  função volta a chamar `map`) têm 128, porque gastam a stack do runtime WASI.
+- **SQLite:** o módulo não vê o lock de um `ayize` nativo. Não escrevas na mesma base de dados com os dois ao
+  mesmo tempo.
+- **Desempenho:** num Apple M5 Pro, com o `wasmtime` 52, um `fib(32)` levou 1,7 vezes o tempo do executável nativo
+  e um ciclo de escritas num mapa 1,2 vezes. A primeira corrida demora mais cerca de um segundo, a compilar o
+  módulo; as seguintes usam a cache do `wasmtime`.
+- O módulo tem cerca de 8 MB, porque leva o interpretador.
 
 #### `build --native` (AOT)
 
@@ -1109,6 +1135,7 @@ built native binary for linux-arm64 → build/linux-arm64/fib
 | `linux-x64`, `linux-arm64` | macOS e Linux | nenhum: o `lld` vem dentro do `ayize` |
 | `macos-arm64`, `macos-x64` | só num Mac, de qualquer dos dois tipos | o `cc` das Command Line Tools, com o SDK da Apple |
 | `windows-x64` | ainda não | |
+| `wasm` | não: só o interpretador, com `build --target wasm` | |
 
 - **Linux:** o executável é estático (musl) e corre em qualquer distribuição. Um projecto com `[ffi]` é recusado.
 - **macOS:** corre a partir do macOS 11.0 (Apple Silicon) ou 10.12 (Intel).

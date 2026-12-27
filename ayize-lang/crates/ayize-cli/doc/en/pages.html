@@ -2599,19 +2599,20 @@ task B:             reads 10                writes 11</code></pre>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
 <pre data-n="3"></pre>
 <p><strong>No packages have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
-<p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
+<p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code>, <code>windows-x64</code> and <code>wasm</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
 <li>The runtime is <strong>signed</strong>, and it is verified when it is installed and on every <code>build</code>. It has to be of the same version as <code>ayize</code>.</li>
 <li>On Linux the executable is static: it runs on any distribution, and even in an empty, read-only image.</li>
 <li>A project with <code>[ffi]</code> is refused for Linux and Windows: those executables do not load native libraries.</li>
 <li>On macOS the executable runs, but to distribute it over the Internet you have to sign it with your own Developer ID.</li>
+<li><code>wasm</code> makes a WebAssembly module, which runs in a WASI runtime: <code>wasmtime run --dir=. build/wasm/&lt;name&gt;.wasm</code>. It only sees the folders given with <code>--dir</code>. It has no network, processes, signals or tasks (<code>spawn</code>): using them is an error that says so. A callback that calls itself through a <code>map</code> has a limit of 128 levels, instead of 10,000.</li>
 </ul>
 <h2 id="build-native">Native binary</h2>
 <p><code>ayize build --native</code> needs an <code>ayize</code> with the LLVM backend and the runtime static libraries, which the native installation (<code>tools/release/install-native.sh</code>) puts in <code>~/.ayize/lib/&lt;triple&gt;/</code>. LLVM is inside the binary, so the machine that compiles only needs a C linker (<code>cc</code>), and the one that runs the resulting binary needs nothing. If a piece is missing, <code>ayize doctor</code> says which one and how to fix it:</p>
 <pre data-n="4"></pre>
 <p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="5"></pre>
-<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>.</p>
+<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>, as for <code>wasm</code>.</p>
 <pre data-n="6"></pre>
 <p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
 <pre data-n="7"></pre>

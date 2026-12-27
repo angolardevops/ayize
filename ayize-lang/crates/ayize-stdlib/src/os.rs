@@ -52,6 +52,7 @@ impl ExecOutput {
 /// Corre `cmd` com `args`, espera, e captura `code`/`stdout`/`stderr`.
 /// Devolve `Err` apenas se o comando não pôde sequer ser lançado (ex.: não existe).
 pub fn exec(cmd: &str, args: &[&str]) -> std::io::Result<ExecOutput> {
+    ayize_target::need(ayize_target::Feature::Processes)?;
     let out = Command::new(cmd).args(args).output()?;
     Ok(ExecOutput {
         code: out.status.code().unwrap_or(-1),
@@ -81,6 +82,7 @@ pub fn exec_timeout(cmd: &str, args: &[&str], timeout: f64) -> std::io::Result<E
             "exec timeout must be a finite number of seconds > 0",
         ));
     }
+    ayize_target::need(ayize_target::Feature::Processes)?;
     let deadline = Instant::now() + Duration::from_secs_f64(timeout);
     let mut child = Command::new(cmd)
         .args(args)

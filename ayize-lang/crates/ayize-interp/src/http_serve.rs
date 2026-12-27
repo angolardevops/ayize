@@ -179,7 +179,7 @@ fn err_val(msg: String) -> Value {
 pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
     const USAGE: &str = "http.serve expects (addr or TcpListener, handler, opts?)";
     let listener: Arc<TcpListener> = match args.first() {
-        Some(Value::Str(addr)) => match TcpListener::bind(addr.as_str()) {
+        Some(Value::Str(addr)) => match ayize_target::need(ayize_target::Feature::Network).and_then(|()| TcpListener::bind(addr.as_str())) {
             Ok(l) => Arc::new(l),
             Err(e) => return Ok(err_val(format!("http.serve: bind {addr} failed: {e}"))),
         },

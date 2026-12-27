@@ -4118,7 +4118,8 @@ mod tests {
             assert_eq!(tm.get_triple().as_str().to_str().unwrap(), base.llvm_triple());
         };
         check(NativeBuild::Host(Cpu::Base), ayize_target::find(ayize_target::host_triple()).expect("a known host"));
-        for t in ayize_target::build_targets() {
+        // O WebAssembly só tem o interpretador: não há código nativo para ele.
+        for t in ayize_target::build_targets().filter(|t| !t.is_wasm()) {
             check(NativeBuild::Target(t, &|_, _| unreachable!()), t);
         }
         let tm = NativeBuild::Host(Cpu::Native).target_machine().unwrap();

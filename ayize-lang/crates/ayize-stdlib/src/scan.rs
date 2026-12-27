@@ -360,7 +360,7 @@ impl TempTarget {
         }
         let dest = PathBuf::from(dest);
         let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let tmp = dest.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+        let tmp = dest.with_file_name(format!(".{name}.tmp-{}", ayize_target::process_id()));
         let f = File::create(&tmp)
             .map_err(|e| err(Code::E0536, format!("sink: could not create '{}': {e}", dest.display())))?;
         Ok((TempTarget { tmp, dest, remote: None, done: false }, f))
@@ -377,7 +377,7 @@ impl TempTarget {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = std::env::temp_dir().join(format!("ayize-sink-{}-{nanos}-{n}", std::process::id()));
+        let tmp = ayize_target::temp_dir().join(format!("ayize-sink-{}-{nanos}-{n}", ayize_target::process_id()));
         // O directório temporário é partilhado: `create_new` recusa um ficheiro (ou link) já lá posto,
         // e só o dono lê os dados.
         let mut o = std::fs::OpenOptions::new();

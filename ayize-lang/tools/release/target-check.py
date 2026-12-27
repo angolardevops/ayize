@@ -3,7 +3,8 @@
 
 Uso:
   target-check.py build <ayize> <alvo> <pasta> [--all]   em qualquer máquina, com o runtime do alvo já instalado
-  target-check.py run <alvo> <pasta> [--all] [prefixo…]  no alvo (o prefixo é, p. ex., um `docker run …`)
+  target-check.py run <alvo> <pasta> [--all] [prefixo…]  no alvo (o prefixo é, p. ex., um `docker run …`, ou
+                                                         `wasmtime run --dir=/tmp`)
 
 O `build` guarda em <pasta> o SHA-256 de cada executável (`hashes.json`) e alguns executáveis inteiros. Os
 hashes têm de ser iguais em todas as máquinas: assim, correr os que foram gerados numa delas prova os de
@@ -39,6 +40,37 @@ fn main() {
 }
 """
 
+# O que não existe em WebAssembly. Um caso que use isto tem de recusar, com o erro que diz porquê; todos os
+# outros têm de dar a saída da conformance.
+WASM_MISSING = re.compile(r"\bspawn\b|\bparallel\.go\(|\btask\.scope\(|\btime\.(after|tick)\(|\bnet\.listen\(|\bhttp\.serve\(")
+WASM_REFUSAL = "is not available on wasm32-wasip1"
+# Só em WebAssembly: (código, saída, código de saída, texto no stderr).
+WASM_CASES = {
+    "wasm-callbacks": (
+        "fn f(n) { if n == 0 { return 0 }  return 1 + [n - 1].map(fn(k) => f(k))[0] }\n"
+        "fn main() { print(f(100))\n print(f(5000)) }\n",
+        "100\n", 1, "[E0522] recursion limit exceeded (128 callbacks",
+    ),
+    "wasm-recursion": (
+        "fn f(n) { if n == 0 { return 0 }  return 1 + f(n - 1) }\nfn main() { print(f(9000))\n print(f(20000)) }\n",
+        "9000\n", 1, "[E0522] recursion limit exceeded (10000)",
+    ),
+    # Um programa maior do que uma página de memória, a alocar muito: o alocador não pode tocar no programa.
+    "wasm-large": (
+        "".join(f'fn f{i}() {{ return "{i:0100}" }}\n' for i in range(3000))
+        + "fn main() {\n let mut xs = []\n for i in 0..200000 { xs.push(\"linha ${i}\") }\n"
+        " print(xs.len(), xs[199999], f0() == f2999(), f2999().len())\n}\n",
+        "200000 linha 199999 false 100\n", 0, "",
+    ),
+    "wasm-process": (
+        'import os\nfn main() { print(os.exec("ls", []).is_err())\n os.exit(3) }\n', "true\n", 3, "",
+    ),
+    # Sem threads, em sequência: o resultado é o mesmo.
+    "wasm-parallel-map": (
+        "import parallel\nfn main() { print(parallel.map([3, 1, 2], fn(x) => x * x)) }\n", "[9, 1, 4]\n", 0, "",
+    ),
+}
+
 
 def expected_output(path: pathlib.Path) -> bytes:
     """O `.out` do caso. Só muda a dica do FFI: num executável já construído, a lista não se altera ao correr."""
@@ -66,12 +98,17 @@ def local_modules() -> list[str]:
     return sorted(p.name for p in (SUITE / "ayize_modules").iterdir() if (p / "src" / f"{p.name}.az").exists())
 
 
+def extras(target: str) -> dict[str, str]:
+    """Os programas que não são da conformance: nome → código."""
+    return {n: c[0] for n, c in WASM_CASES.items()} if target == "wasm" else {SIGNAL: SIGNAL_SOURCE}
+
+
 def build(ayize: str, target: str, out: pathlib.Path, keep_all: bool) -> None:
     ayize = str(pathlib.Path(ayize).resolve())
     out.mkdir(parents=True, exist_ok=True)
     hashes = {}
     programs = [(name, edition, path.read_bytes()) for name, edition, path in cases()]
-    programs.append((SIGNAL, "2026", SIGNAL_SOURCE.encode()))
+    programs += [(name, "2026", source.encode()) for name, source in extras(target).items()]
     for i, (name, edition, source) in enumerate(programs):
         with tempfile.TemporaryDirectory() as tmp:
             project = pathlib.Path(tmp)
@@ -95,7 +132,7 @@ def build(ayize: str, target: str, out: pathlib.Path, keep_all: bool) -> None:
                 sys.exit(f"{name}: build failed\n{r.stdout}{r.stderr}")
             (exe,) = [p for p in (project / "build" / target).iterdir()]
             hashes[exe.name] = hashlib.sha256(exe.read_bytes()).hexdigest()
-            if keep_all or i < SAMPLE or name == SIGNAL:
+            if keep_all or i < SAMPLE or name in extras(target):
                 shutil.move(exe, out / exe.name)
     (out / "hashes.json").write_text(json.dumps(hashes, indent=1, sort_keys=True), encoding="utf-8")
     print(f"built {len(hashes)} programs for {target}")
@@ -123,15 +160,29 @@ def run(target: str, folder: pathlib.Path, need_all: bool, prefix: list[str]) ->
     pathlib.Path("/tmp").mkdir(exist_ok=True)  # os casos escrevem em /tmp; em Windows é C:\tmp
     hashes = json.loads((folder / "hashes.json").read_text(encoding="utf-8"))
 
-    suffix = ".exe" if target.startswith("windows") else ""
+    wasm = target == "wasm"
+    suffix = ".exe" if target.startswith("windows") else ".wasm" if wasm else ""
     names = [name for name, _, _ in cases()]
-    expected_files = {f"{n}{suffix}" for n in [*(names if need_all else names[:SAMPLE]), SIGNAL]}
-    if set(hashes) != {f"{n}{suffix}" for n in [*names, SIGNAL]}:
+    expected_files = {f"{n}{suffix}" for n in [*(names if need_all else names[:SAMPLE]), *extras(target)]}
+    if set(hashes) != {f"{n}{suffix}" for n in [*names, *extras(target)]}:
         sys.exit("hashes.json does not list the whole conformance suite")
     if missing := sorted(f for f in expected_files if not (folder / f).exists()):
         sys.exit(f"missing programs: {', '.join(missing)}")
 
     skipped: list[str] = []
+
+    def run_wasm(name: str, want: tuple[str, int, str]) -> str | None:
+        """Corre um módulo; `want` é a saída, o código de saída e um texto do stderr."""
+        out, code, err = want
+        try:
+            r = subprocess.run([*prefix, str((folder / f"{name}.wasm").resolve())], capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            return f"{name}: timed out"
+        stdout, stderr = r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+        # Um programa recusado pode já ter escrito alguma coisa: aí só interessa o erro.
+        if (stdout == out or err == WASM_REFUSAL) and r.returncode == code and err in stderr:
+            return None
+        return f"{name}: exit {r.returncode}, expected {code}\n--- expected\n{out}--- got\n{stdout}--- stderr\n{stderr}"
 
     def run_case(case: tuple[str, str, pathlib.Path]) -> list[str | None]:
         """Um resultado por corrida: `None` se passou, ou a falha."""
@@ -146,6 +197,11 @@ def run(target: str, folder: pathlib.Path, need_all: bool, prefix: list[str]) ->
         if target.startswith("windows") and any(call in source for call in UNIX_ONLY):
             skipped.append(name)
             return []
+        if wasm:
+            if WASM_MISSING.search(re.sub(r"//.*", "", source)):
+                skipped.append(name)
+                return [run_wasm(name, ("", 1, WASM_REFUSAL))]
+            return [run_wasm(name, (expected.decode(), 0, ""))]
         results: list[str | None] = []
         for sched in ("green", "threads") if any(w in source for w in CONCURRENT) else ("green",):  # `green` é o de omissão
             env = {k: v for k, v in os.environ.items() if not k.startswith("AYIZE_")}
@@ -167,12 +223,15 @@ def run(target: str, folder: pathlib.Path, need_all: bool, prefix: list[str]) ->
             (folder / name).chmod(0o755)
     with ThreadPoolExecutor(4) as pool:
         results = [r for rs in pool.map(run_case, cases()) for r in rs]
-    if not prefix:  # através de um `docker run`, o sinal não chega ao programa da mesma maneira
+    if wasm:
+        results += [run_wasm(name, case[1:]) for name, case in WASM_CASES.items()]
+    elif not prefix:  # através de um `docker run`, o sinal não chega ao programa da mesma maneira
         results.append(check_signal((folder / f"{SIGNAL}{suffix}").resolve()))
     failures, ran = [r for r in results if r], len(results)
     print(f"{ran} runs, {len(failures)} failures")
     if skipped:
-        print(f"skipped, Unix only: {', '.join(sorted(skipped))}")
+        why = f"refused with the right error, {len(skipped)}" if wasm else "skipped, Unix only"
+        print(f"{why}: {', '.join(sorted(skipped))}")
     if failures or ran == 0:
         sys.exit("\n\n".join(failures) or "nothing ran")
 

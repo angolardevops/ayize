@@ -6,6 +6,8 @@
 //! - **ELF** (e o que não for conhecido): anexado ao fim. O kernel ignora o que vem depois dos segmentos.
 //! - **Mach-O**: numa secção, `__AYIZE,__payload`, e com a assinatura refeita. Anexado também corre, mas o
 //!   `codesign` rejeita o ficheiro e não o volta a assinar, e sem isso não há notarização.
+//! - **WebAssembly**: num segmento de dados, que o runtime WASI põe na memória (ver o módulo `wasm`). Um
+//!   programa WASI não sabe onde está o seu ficheiro.
 //! - **PE**: anexado, e procurado antes da tabela de certificados, que o `signtool` põe no fim.
 //!
 //! O bloco é sempre `payload | trailer`, e o trailer diz o tamanho e a versão (ver `payload.rs`).
@@ -17,6 +19,7 @@ use std::ops::Range;
 enum Kind {
     MachO,
     Pe,
+    Wasm,
     Other,
 }
 
@@ -24,6 +27,7 @@ fn kind(head: &[u8]) -> Kind {
     match head {
         [0xcf, 0xfa, 0xed, 0xfe, ..] => Kind::MachO,
         [b'M', b'Z', ..] => Kind::Pe,
+        [0, b'a', b's', b'm', ..] => Kind::Wasm,
         _ => Kind::Other,
     }
 }
@@ -32,6 +36,7 @@ fn kind(head: &[u8]) -> Kind {
 pub fn embed(mut runtime: Vec<u8>, block: &[u8], name: &str) -> Result<Vec<u8>, String> {
     match kind(&runtime) {
         Kind::MachO => macho::embed(&runtime, block, name),
+        Kind::Wasm => wasm::embed(&runtime, block),
         Kind::Pe => {
             // Num .exe já assinado, o bloco ficaria depois dos certificados, onde ninguém o procura.
             if certificates(&mut std::io::Cursor::new(&runtime)).is_some_and(|(at, size)| at != 0 && size != 0) {
@@ -66,7 +71,7 @@ pub fn block_zone(f: &mut (impl Read + Seek)) -> Option<Range<u64>> {
             let (at, size) = certificates(f)?;
             Some(0..if at != 0 && size != 0 && at <= len { at } else { len })
         }
-        Kind::Other => Some(0..len),
+        Kind::Wasm | Kind::Other => Some(0..len),
     }
 }
 
@@ -88,6 +93,303 @@ fn read_at(f: &mut (impl Read + Seek), at: u64, n: u64) -> Option<Vec<u8>> {
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+pub mod wasm {
+    //! Um módulo WebAssembly: o bloco é mais um segmento de dados, logo a seguir à memória inicial, que cresce
+    //! para o receber. Um segundo segmento escreve o endereço e o tamanho dele em `AYIZE_PAYLOAD`, uma variável
+    //! que o runtime exporta (ver `build.rs`).
+    //!
+    //! PORQUÊ depois da memória inicial: o alocador da libc conta só com a memória que o linker lhe deu
+    //! (`__heap_end`), e a que pede a mais vem a seguir ao que já existe. Ninguém escreve por cima do bloco.
+
+    const PAGE: u64 = 65536;
+    /// O nome da variável exportada.
+    const SLOT: &[u8] = b"AYIZE_PAYLOAD";
+    // Os números das secções que interessam.
+    const MEMORY: u8 = 5;
+    const GLOBAL: u8 = 6;
+    const EXPORT: u8 = 7;
+    const DATA: u8 = 11;
+    const DATA_COUNT: u8 = 12;
+
+    /// `[endereço, tamanho]` do bloco. Zeros num runtime sem programa.
+    #[cfg(target_family = "wasm")]
+    #[no_mangle]
+    #[used]
+    pub static AYIZE_PAYLOAD: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+
+    /// O bloco deste módulo, se tiver um.
+    #[cfg(target_family = "wasm")]
+    pub fn own_block() -> Option<&'static [u8]> {
+        let [at, len] = [0, 1].map(|i| AYIZE_PAYLOAD[i].load(std::sync::atomic::Ordering::Relaxed) as usize);
+        // SAFETY: só o `embed` escreve estes dois números, no segmento que o runtime WASI copia para a memória
+        // antes de o programa começar, e descrevem o outro segmento. Essa zona fica fora da memória que o
+        // alocador conhece (ver a nota do módulo), por isso ninguém a altera nem a liberta.
+        (at != 0).then(|| unsafe { std::slice::from_raw_parts(at as *const u8, len) })
+    }
+
+    fn bad(what: &str) -> String {
+        format!("corrupt WebAssembly runtime ({what})")
+    }
+
+    /// Lê de `b`, avançando.
+    struct Reader<'a>(&'a [u8]);
+
+    impl<'a> Reader<'a> {
+        fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+            let (head, rest) = self.0.split_at_checked(n)?;
+            self.0 = rest;
+            Some(head)
+        }
+
+        fn byte(&mut self) -> Option<u8> {
+            self.bytes(1).map(|b| b[0])
+        }
+
+        /// Um inteiro em LEB128, sem sinal, até 64 bits.
+        fn uint(&mut self) -> Option<u64> {
+            let mut v = 0u64;
+            for shift in (0..64).step_by(7) {
+                let b = self.byte()?;
+                v |= u64::from(b & 0x7f) << shift;
+                if b & 0x80 == 0 {
+                    return Some(v);
+                }
+            }
+            None
+        }
+
+        fn len(&mut self) -> Option<usize> {
+            self.uint().and_then(|n| usize::try_from(n).ok())
+        }
+
+        /// `i32.const N; end`, o valor inicial de uma variável. O número tem sinal; um endereço lê-se sem ele.
+        fn i32_const(&mut self) -> Option<u32> {
+            if self.byte()? != 0x41 {
+                return None;
+            }
+            let (mut v, mut shift) = (0i64, 0);
+            loop {
+                let b = self.byte()?;
+                v |= i64::from(b & 0x7f) << shift;
+                shift += 7;
+                if b & 0x80 == 0 {
+                    if b & 0x40 != 0 {
+                        v |= -1i64 << shift;
+                    }
+                    break;
+                }
+                if shift > 28 {
+                    return None;
+                }
+            }
+            (self.byte()? == 0x0b).then_some(v as u32)
+        }
+    }
+
+    fn put_uint(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push(v as u8 | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+
+    /// Um segmento activo na memória 0.
+    fn put_segment(out: &mut Vec<u8>, at: u32, data: &[u8]) {
+        out.extend([0x00, 0x41]);
+        let mut v = i64::from(at as i32); // o `i32.const` tem sinal
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0) {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+        out.push(0x0b);
+        put_uint(out, data.len() as u64);
+        out.extend_from_slice(data);
+    }
+
+    /// As secções do módulo, pela ordem em que estão.
+    fn sections(module: &[u8]) -> Option<Vec<(u8, &[u8])>> {
+        let mut r = Reader(module);
+        if r.bytes(8)? != b"\0asm\x01\0\0\0" {
+            return None;
+        }
+        let mut v = Vec::new();
+        while !r.0.is_empty() {
+            let id = r.byte()?;
+            let n = r.len()?;
+            v.push((id, r.bytes(n)?));
+        }
+        Some(v)
+    }
+
+    /// O endereço de [`SLOT`]: a exportação diz qual é a variável global, e o valor dela é o endereço.
+    fn slot_address(exports: &[u8], globals: &[u8]) -> Option<u32> {
+        let mut r = Reader(exports);
+        let mut index = None;
+        for _ in 0..r.uint()? {
+            let n = r.len()?;
+            let name = r.bytes(n)?;
+            let kind = r.byte()?;
+            let i = r.uint()?;
+            if name == SLOT && kind == 3 {
+                index = Some(i);
+            }
+        }
+        // Os índices contam primeiro as globais importadas, que um módulo WASI não tem.
+        let (index, mut r) = (index?, Reader(globals));
+        let count = r.uint()?;
+        for i in 0..count {
+            r.bytes(2)?; // tipo e mutabilidade
+            let value = r.i32_const()?;
+            if i == index {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    pub fn embed(module: &[u8], block: &[u8]) -> Result<Vec<u8>, String> {
+        let sections = sections(module).ok_or_else(|| bad("sections"))?;
+        let find = |id| sections.iter().find(|(i, _)| *i == id).map(|(_, b)| *b);
+        let slot = find(EXPORT)
+            .zip(find(GLOBAL))
+            .and_then(|(e, g)| slot_address(e, g))
+            .ok_or_else(|| bad("no place for the program"))?;
+
+        // Uma só memória, sem máximo: é o que o linker faz sem memória partilhada.
+        let memory = || {
+            let mut r = Reader(find(MEMORY)?);
+            (r.uint()? == 1 && r.byte()? == 0).then(|| r.uint()).flatten()
+        };
+        let pages = memory().ok_or_else(|| bad("memory"))?;
+        let at = pages.checked_mul(PAGE).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("memory"))?;
+        let len = u32::try_from(block.len()).map_err(|_| "the program is too large for WebAssembly".to_string())?;
+        let pages = pages + u64::from(len).div_ceil(PAGE);
+        if pages > PAGE {
+            return Err("the program is too large for WebAssembly".into());
+        }
+
+        let mut out = module[..8].to_vec();
+        for (id, body) in &sections {
+            let mut new = Vec::new();
+            match *id {
+                MEMORY => {
+                    new.extend([1, 0]);
+                    put_uint(&mut new, pages);
+                }
+                DATA_COUNT => {
+                    let n = Reader(body).uint().ok_or_else(|| bad("data count"))?;
+                    put_uint(&mut new, n + 2);
+                }
+                DATA => {
+                    let mut r = Reader(body);
+                    let n = r.uint().ok_or_else(|| bad("data"))?;
+                    new.reserve(body.len() + block.len() + 64);
+                    put_uint(&mut new, n + 2);
+                    new.extend_from_slice(r.0);
+                    put_segment(&mut new, at, block);
+                    put_segment(&mut new, slot, &[at.to_le_bytes(), len.to_le_bytes()].concat());
+                }
+                _ => new.extend_from_slice(body),
+            }
+            out.push(*id);
+            put_uint(&mut out, new.len() as u64);
+            out.extend(new);
+        }
+        if find(DATA).is_none() {
+            return Err(bad("data"));
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn section(id: u8, body: &[u8]) -> Vec<u8> {
+            let mut v = vec![id];
+            put_uint(&mut v, body.len() as u64);
+            v.extend(body);
+            v
+        }
+
+        /// Um módulo mínimo: 2 páginas, a variável no endereço 1024, e um segmento de dados.
+        fn module() -> Vec<u8> {
+            let mut export = vec![1, SLOT.len() as u8];
+            export.extend(SLOT);
+            export.extend([3, 1]); // global n.º 1
+            let mut m = b"\0asm\x01\0\0\0".to_vec();
+            m.extend(section(MEMORY, &[1, 0, 2]));
+            m.extend(section(GLOBAL, &[2, 0x7f, 1, 0x41, 0x10, 0x0b, 0x7f, 0, 0x41, 0x80, 0x08, 0x0b]));
+            m.extend(section(EXPORT, &export));
+            m.extend(section(DATA_COUNT, &[1]));
+            m.extend(section(DATA, &[1, 0, 0x41, 0x08, 0x0b, 2, 0xaa, 0xbb]));
+            m
+        }
+
+        /// A memória como um runtime a deixa: cada segmento copiado para o seu endereço.
+        fn memory(m: &[u8]) -> (u64, Vec<u8>) {
+            let s = sections(m).unwrap();
+            let body = |id| s.iter().find(|(i, _)| *i == id).unwrap().1;
+            let pages = Reader(&body(MEMORY)[2..]).uint().unwrap();
+            let mut mem = vec![0u8; (pages * PAGE) as usize];
+            let mut r = Reader(body(DATA));
+            let n = r.uint().unwrap();
+            assert_eq!(Reader(body(DATA_COUNT)).uint(), Some(n));
+            for _ in 0..n {
+                assert_eq!(r.byte(), Some(0));
+                let at = r.i32_const().unwrap() as usize;
+                let len = r.len().unwrap();
+                mem[at..at + len].copy_from_slice(r.bytes(len).unwrap());
+            }
+            assert!(r.0.is_empty());
+            (pages, mem)
+        }
+
+        #[test]
+        fn o_programa_fica_depois_da_memoria_inicial() {
+            for size in [1usize, 65536, 200_000] {
+                let block: Vec<u8> = (0..size).map(|i| i as u8).collect();
+                let out = embed(&module(), &block).unwrap();
+                assert_eq!(out, embed(&module(), &block).unwrap());
+                let (pages, mem) = memory(&out);
+                assert_eq!(pages, 2 + (size as u64).div_ceil(PAGE));
+                let word = |at: usize| u32::from_le_bytes(mem[at..at + 4].try_into().unwrap()) as usize;
+                let (at, len) = (word(1024), word(1028));
+                assert_eq!((at, len), (2 * 65536, size));
+                assert_eq!(&mem[at..at + len], &block[..]);
+                assert_eq!(&mem[8..10], &[0xaa, 0xbb]); // os dados do runtime continuam lá
+            }
+        }
+
+        /// Um runtime cortado ou estragado é um erro, não um pânico.
+        #[test]
+        fn um_runtime_estragado_e_recusado() {
+            let good = module();
+            for i in 0..good.len() {
+                assert!(embed(&good[..i], b"x").is_err(), "{i}");
+                let mut bad = good.clone();
+                bad[i] ^= 0xff;
+                let _ = embed(&bad, b"x");
+            }
+        }
+
+        #[test]
+        fn enderecos_acima_de_2_gib() {
+            for at in [0u32, 63, 64, 1024, 0x7fff_ffff, 0x8000_0000, 0xffff_0000] {
+                let mut out = Vec::new();
+                put_segment(&mut out, at, b"z");
+                assert_eq!(Reader(&out[1..]).i32_const(), Some(at));
+            }
+        }
+    }
 }
 
 mod macho {

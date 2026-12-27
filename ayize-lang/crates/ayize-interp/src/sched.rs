@@ -952,6 +952,8 @@ impl Backend {
     pub fn from_env() -> Backend {
         static CHOSEN: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
         *CHOSEN.get_or_init(|| match std::env::var("AYIZE_SCHED").as_deref() {
+            // Sem tarefas não há o que escolher: `main` corre na única thread que existe.
+            _ if cfg!(target_family = "wasm") => Backend::Threads,
             Ok("threads") => Backend::Threads,
             Ok("green") | Ok("") | Err(_) => Backend::Green,
             Ok(other) => {
@@ -1187,6 +1189,12 @@ impl Ctx {
     }
 }
 
+/// `Err` (E0575) nos alvos que só correm `main`.
+pub(crate) fn no_tasks() -> Result<(), String> {
+    ayize_target::host_supports(ayize_target::Feature::Tasks)
+        .map_err(|e| crate::codes::err(crate::codes::Code::E0575, e))
+}
+
 /// Explica porque é que o SO recusou criar uma OS-thread do avaliador (tarefa
 /// `spawn`, worker de `parallel.map`, `spawn go`), com a causa e o remédio.
 ///
@@ -1412,6 +1420,7 @@ impl Scheduler {
     /// [`Self::add_timer`] com o lock já na mão; devolve a chave do temporizador.
     fn insert_timer(self: &Arc<Self>, g: &mut Sched, after: std::time::Duration, timer: Timer) -> Result<(std::time::Instant, u64), String> {
         if !g.timer_thread {
+            no_tasks()?;
             let s = self.clone();
             std::thread::Builder::new()
                 .name("ayize-timers".into())
@@ -1605,6 +1614,7 @@ impl Scheduler {
     where
         F: FnOnce(Ctx) + Send + 'static,
     {
+        no_tasks()?;
         let id = {
             let mut g = sched.lock();
             let id = g.next_id;

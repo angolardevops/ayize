@@ -113,6 +113,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   que falham e marca como instáveis os que passam, e `--watch` volta a correr tudo quando um ficheiro muda.
 - O tempo do sumário passa a ser o que o comando demorou, e não a soma dos testes.
 
+### Toolchain — WebAssembly (AEP-0034, Fase 3)
+
+- `ayize build --target wasm` gera um módulo que corre num runtime WASI, como o `wasmtime`. Sem rede, processos,
+  sinais nem tarefas: usá-los dá um erro que diz o que falta. O `parallel.map` corre em sequência.
+- Um pânico interno do módulo escreve um erro `E0500` e sai com 1.
+
 ### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
 
 - `ayize build --native --target <alvo>` e `--all-targets`. Os alvos de Linux geram-se em macOS e em Linux, sem
