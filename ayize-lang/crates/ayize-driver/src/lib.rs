@@ -707,7 +707,7 @@ mod tests {
         let src = "import gpt\n\
             fn main() {\n\
               let m = gpt.new(3, 8, 6, 16, 2, 1)\n\
-              let r = m.train([0, 1, 2, 0, 1, 2], 30, 0.02)\n\
+              let r = train m { data: [0, 1, 2, 0, 1, 2], steps: 30, lr: 0.02 }\n\
               let out = m.generate([0, 1], 4, 0.0, 0)\n\
               return out.len()\n\
             }";
@@ -1068,7 +1068,7 @@ mod tests {
              fn main() {{ \
                  let seq = [0, 1, 2, 0, 1, 2, 0, 1, 2] \
                  let m = gpt.new(3, 16, 9, 32, 2, 5) \
-                 m.train(seq, 200, 0.02) \
+                 train m {{ data: seq, steps: 200, lr: 0.02 }} \
                  m.save(\"{p}\") \
                  let fresh = gpt.new(3, 16, 9, 32, 2, 999) \
                  fresh.load(\"{p}\") \
@@ -1088,11 +1088,11 @@ mod tests {
             fn main() { \
                 let clf = gpt.classifier(4, 16, 3, 32, 2, 2, 7) \
                 let exemplos = [([0, 2, 2], 0), ([0, 3, 2], 0), ([1, 2, 2], 1), ([1, 3, 2], 1)] \
-                let r = clf.finetune(exemplos, 400, 0.02) \
+                let r = train clf { data: exemplos, steps: 400, lr: 0.02 } \
                 let model = gpt.new(4, 16, 8, 32, 2, 5) \
                 let ri = model.finetune_instructions([([0, 1], [2, 3])], 500, 0.02) \
                 let resp = model.generate([0, 1], 2, 0.0, 0) \
-                return [r[\"accuracy\"], clf.predict([1, 2, 2]), resp[2], resp[3]] \
+                return [r.accuracy, clf.predict([1, 2, 2]), resp[2], resp[3]] \
             }";
         // exatidão 1.0, predict=1, e a geração reproduz a resposta [2, 3]
         assert_eq!(

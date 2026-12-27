@@ -11,8 +11,8 @@ fn main() {
     let ids = tok.encode(corpus)
 
     let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)
-    let r = m.train(ids, 200, 0.02)
-    print("treino: loss ${r["first"]} -> ${r["last"]}")
+    let r = train m { data: ids, steps: 200, lr: 0.02 }
+    print("treino: loss ${r.first_loss} -> ${r.final_loss}")
 
     let out = m.generate(tok.encode("ayize "), 16, 0.0, 0)
     print("gerado: ${tok.decode(out)}")

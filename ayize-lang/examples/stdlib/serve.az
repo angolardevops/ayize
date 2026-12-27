@@ -43,7 +43,7 @@ fn cliente(addr, fim) {
 fn main() {
     // Aprende a sequência 0, 1, 2, 0, 1, 2, …
     let modelo = gpt.new(3, 16, 12, 32, 2, 7)
-    let _r = modelo.train([0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], 150, 0.02)
+    let _r = train modelo { data: [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], steps: 150, lr: 0.02 }
 
     let listener = net.listen("127.0.0.1:0")?
     let pedidos = chan(16)

@@ -1,0 +1,144 @@
+// AEP-0069 §5 e §6: gravar e ler dá as mesmas respostas, nos modelos da biblioteca e num escrito em Ayize.
+import checkpoint
+import fs
+import gpt
+import json
+import linalg
+import llama
+import nn
+import task
+
+struct Linear { inputs: int, w: Var, b: Var }
+
+fn linear(inputs: int, seed: int) -> Result<Linear, string> {
+    return Ok(Linear {
+        inputs: inputs,
+        w: nn.param(linalg.randn(inputs, 1, seed)),
+        b: nn.param(linalg.matrix(1, 1, [0.0])?),
+    })
+}
+
+impl Persistent for Linear {
+    fn config(self) -> map<string, dyn> { return {"inputs": self.inputs} }
+    fn save(self, path: string) -> Result<(), string> {
+        return checkpoint.save_tensors(path, nn.state(self), {"config": json.to_string(self.config())})
+    }
+    fn load(self, path: string) -> Result<(), string> {
+        let (tensors, _) = checkpoint.load_tensors(path)?
+        return nn.load_params(self, tensors)
+    }
+}
+
+impl Predictor for Linear {
+    fn predict(self, input: list<float>) -> Result<float, string> {
+        let x = nn.param(linalg.matrix(1, self.inputs, input)?)
+        return Ok(nn.add_bias(nn.matmul(x, self.w), self.b).value().to_list()[0])
+    }
+}
+
+// Serve a qualquer modelo que se grave: `b` fica com os pesos de `a`.
+fn copy(a: Persistent, b: Persistent, path: string) -> Result<(), string> {
+    a.save(path)?
+    return b.load(path)
+}
+
+fn vector(m: Embedder) { return embed m on [1, 2, 3] }
+
+fn fails(f) {
+    match task.guard(f) {
+        Ok(Err(e)) => print("Err", e),
+        Ok(v) => print("ok", v),
+        Err(e) => print(e.lines()[0]),
+    }
+}
+
+fn main() {
+    let p = "/tmp/az_conf94.safetensors"
+    let ids = [1, 2, 3, 4, 1, 2, 3, 4]
+    let labels = [([1, 2], 0), ([3, 4], 1), ([5, 6], 2)]
+
+    // Gpt
+    let g = gpt.new(8, 8, 8, 16, 2, 2, 1)
+    train g { data: ids, steps: 20 }
+    let g2 = gpt.new(8, 8, 8, 16, 2, 2, 99)
+    print(vector(g) == vector(g2))
+    copy(g, g2, p)?
+    print(vector(g) == vector(g2), (infer g on [1]) == (infer g2 on [1]), g.config())
+
+    // Llama
+    let l = llama.new(8, 8, 8, 16, 2, 1, 2, 1)
+    train l { data: ids, steps: 20 }
+    let l2 = llama.new(8, 8, 8, 16, 2, 1, 2, 99)
+    copy(l, l2, p)?
+    print(vector(l) == vector(l2), vector(l).len(), (infer l on [1]) == (infer l2 on [1]), l.config())
+
+    // Classifier
+    let c = gpt.classifier(8, 8, 8, 16, 2, 3, 1)
+    train c { data: labels, epochs: 60 }
+    let c2 = gpt.classifier(8, 8, 8, 16, 2, 3, 99)
+    copy(c, c2, p)?
+    print(labels.map(fn(e) => infer c on e[0]), labels.map(fn(e) => infer c2 on e[0]), c.config())
+
+    // O classificador traz o LoRA do ficheiro, e perde-o se o ficheiro não o tiver.
+    let tuned = gpt.classifier(8, 8, 8, 16, 2, 3, 5)
+    train tuned { data: labels, epochs: 60, method: gpt.lora(rank: 2, alpha: 4) }
+    copy(tuned, c2, p)?
+    print(labels.map(fn(e) => infer tuned on e[0]) == labels.map(fn(e) => infer c2 on e[0]))
+    print(checkpoint.info(p)?.tensors > c.config().len(), checkpoint.load_tensors(p)?[1])
+    copy(c, c2, p)?
+    print(labels.map(fn(e) => infer c on e[0]) == labels.map(fn(e) => infer c2 on e[0]))
+
+    // Um modelo escrito em Ayize.
+    let m = linear(2, 1)?
+    let m2 = linear(2, 99)?
+    copy(m, m2, p)?
+    print((infer m on [0.1, 0.2]) == (infer m2 on [0.1, 0.2]), checkpoint.load_tensors(p)?[1])
+    print(checkpoint.load_tensors(p)?[0].keys())
+    fails(fn() => linear(3, 1)?.load(p))
+
+    // Um ficheiro de outra arquitectura é recusado, e o modelo não muda. O número de cabeças não se vê em
+    // nenhuma forma.
+    g.save(p)?
+    let four = gpt.new(8, 8, 8, 16, 4, 2, 7)
+    let before = vector(four)
+    fails(fn() => four.load(p))
+    print(vector(four) == before)
+    fails(fn() => c.load(p))
+    fails(fn() => l.load(p))
+    fails(fn() => g.load("/tmp/az_conf94_missing.safetensors"))
+
+    // `save_tensors`: um `Var` grava o valor; os formatos mais pequenos arredondam, e não transbordam.
+    let t = linalg.matrix(1, 3, [0.1, 1.0, -2.5])?
+    let half = linalg.matrix(1, 1, [70000.0])?
+    checkpoint.save_tensors(p, {"b": t, "a": nn.param(t)}, meta: {"z": "1", "k": "é"})?
+    let (tensors, meta) = checkpoint.load_tensors(p)?
+    print(tensors.keys(), meta, tensors["a"].to_list() == t.to_list())
+    for dtype in ["f64", "f32", "bf16", "f16"] {
+        checkpoint.save_tensors(p, {"t": t}, dtype: dtype)?
+        print(dtype, checkpoint.load_tensors(p)?[0]["t"].to_list())
+    }
+    fails(fn() => checkpoint.save_tensors(p, {"t": half}, dtype: "f16"))
+    fails(fn() => checkpoint.save_tensors(p, {"__metadata__": t}))
+    fails(fn() => checkpoint.save_tensors(p, {"t": t}, dtype: "i8"))
+    let wrong = {"t": [1.0]}
+    fails(fn() => checkpoint.save_tensors(p, wrong))
+    print(checkpoint.load_tensors(p)?[0]["t"].to_list())   // nenhuma recusa mexeu no ficheiro
+    fs.remove_file(p)?
+
+    // O treino do contrato: `(data, config)`. A forma `(ids, steps, lr)` saiu.
+    let one = gpt.new(8, 8, 8, 16, 2, 1)
+    let two = gpt.new(8, 8, 8, 16, 2, 1)
+    let r = one.train(ids, TrainConfig { steps: 5, lr: 0.02 })
+    let s = train two { data: ids, steps: 5, lr: 0.02 }
+    print(r == s, r.steps, vector(one) == vector(two))
+    let any = [one, ids]
+    fails(fn() => any[0].train(ids, 5, 0.02))
+    fails(fn() => any[0].train(ids, TrainConfig { steps: 5 }, seed: 1))
+
+    // `generate` devolve sempre os ids, com nomes ou sem eles.
+    print(one.generate([1], 2, 0.0, 0) == one.generate(prompt: [1], max_tokens: 2, temperature: 0.0))
+    print(l.generate([1], max_tokens: 0), l.generate([1], 3).len())
+    fails(fn() => l.generate([], 3))
+    fails(fn() => l.generate([1], 0 - 1))
+    fails(fn() => l.embed([]))
+}

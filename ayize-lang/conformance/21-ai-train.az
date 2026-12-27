@@ -19,10 +19,10 @@ fn main() {
     print(infer clf on [0, 2, 2])
     print(infer clf on [1, 3, 2])
 
-    // gerador: train posicional → {first, last}; a loss tem de DESCER
+    // gerador: os ids de um corpus; a loss tem de DESCER
     let gen = gpt.new(8, 8, 8, 16, 2, 7)
-    let tr = gen.train([1, 2, 3, 4, 1, 2, 3, 4], 40, 0.1)
-    print(tr["last"] < tr["first"])
+    let tr = train gen { data: [1, 2, 3, 4, 1, 2, 3, 4], steps: 40, lr: 0.1 }
+    print(tr.final_loss < tr.first_loss)
 
     // finetune com LoRA: só os adaptadores treinam; a loss também desce
     gen.lora(2)
