@@ -86,6 +86,8 @@ pub(crate) struct ClosureDef {
     body: Box<Block>,
     sig: Option<std::sync::Arc<crate::typing::Sig>>,
     me: Option<ayize_parser::name::Name>,
+    /// As etiquetas do módulo dela (`env::labels`), se não é o da função que se envia.
+    labels: Option<Vec<(String, String)>>,
 }
 
 /// Tags de `Object` que são sockets (um [`ayize_stdlib::net::Sock`] partilhado), logo
@@ -471,7 +473,14 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                     name: Rc::from(k.as_str()),
                     params: def.params.clone(),
                     body: std::sync::Arc::new((*def.body).clone()),
-                    env: scope.clone(),
+                    env: match &def.labels {
+                        None => scope.clone(),
+                        Some(ls) => {
+                            let own = env::child(&scope);
+                            ls.iter().for_each(|(k, l)| own.borrow_mut().define(k, Value::Str(Rc::new(l.clone()))));
+                            own
+                        }
+                    },
                     sig: def.sig.clone(),
                     code: crate::vm::Slot::named(def.me),
                 }));
@@ -527,6 +536,7 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
 /// uma variável capturada.
 fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
     use std::collections::HashSet;
+    let home = env::labels(&f.env);
     let mut data: Vec<(String, SendValue)> = Vec::new();
     let mut data_seen: HashSet<String> = HashSet::new();
     let mut defs: Vec<(String, ClosureDef)> = Vec::new();
@@ -566,7 +576,8 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
             match env::lookup(&ev, &nm) {
                 Some(Value::Closure(c)) => {
                     def_seen.insert(nm.clone());
-                    defs.push((nm, ClosureDef { params: c.params.clone(), body: Box::new((*c.body).clone()), sig: c.sig.clone(), me: c.code.me }));
+                    let labels = Some(env::labels(&c.env)).filter(|ls| *ls != home);
+                    defs.push((nm, ClosureDef { params: c.params.clone(), body: Box::new((*c.body).clone()), sig: c.sig.clone(), me: c.code.me, labels }));
                     work.push((own(&c), c.body.clone(), c.env.clone()));
                 }
                 Some(other) => {
@@ -580,6 +591,7 @@ fn snapshot_closure(f: &crate::value::Closure) -> Result<SendValue, String> {
             }
         }
     }
+    data.extend(home.into_iter().map(|(k, l)| (k, SendValue::Str(l))));
     Ok(SendValue::Closure { name: f.name.to_string(), params: f.params.clone(), body: Box::new((*f.body).clone()), sig: f.sig.clone(), me: f.code.me, data, defs })
 }
 

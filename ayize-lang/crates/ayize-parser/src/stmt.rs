@@ -62,7 +62,7 @@ impl Parser {
             let mut bounds = Vec::new();
             if self.eat(&Token::Colon) {
                 loop {
-                    bounds.push(self.ident()?);
+                    bounds.push(self.contract_name()?);
                     if !self.eat(&Token::Plus) {
                         break;
                     }
@@ -473,7 +473,7 @@ impl Parser {
     fn at_pattern(&self) -> bool {
         match self.peek() {
             Some(Token::LParen | Token::LBracket) => true,
-            Some(Token::Ident(_)) => matches!(self.toks.get(self.pos + 1), Some((Token::LBrace | Token::LParen, _))),
+            Some(Token::Ident(_)) => matches!(self.toks.get(self.pos + 1), Some((Token::LBrace | Token::LParen | Token::Dot, _))),
             _ => false,
         }
     }
@@ -556,6 +556,7 @@ impl Parser {
                 if name == "_" {
                     return Ok(Pattern::Wildcard);
                 }
+                let name = self.qualified(name)?;
                 // Construtor com campos: `Ok(x)`, `Rect(w, h)`.
                 if self.peek() == Some(&Token::LParen) {
                     self.advance();
@@ -572,8 +573,8 @@ impl Parser {
                 if self.eat(&Token::LBrace) {
                     return self.parse_struct_pattern(name);
                 }
-                // PascalCase sem `(` → construtor nulário (`Empty`); senão, binding.
-                if name.chars().next().is_some_and(char::is_uppercase) {
+                // PascalCase sem `(` → construtor nulário (`Empty`, `lib.Empty`); senão, binding.
+                if name.contains('.') || name.chars().next().is_some_and(char::is_uppercase) {
                     Ok(Pattern::Ctor(name, Vec::new()))
                 } else {
                     Ok(Pattern::Binding(name.into()))
@@ -1255,19 +1256,31 @@ impl Parser {
         Ok(StructDecl { name, name_span, type_params, fields, annotations, doc })
     }
 
+    /// Só o módulo que declara um tipo lhe dá métodos (AEP-0075, D4): dois pacotes podiam dar o mesmo.
+    fn own_type(&self, ty: &str) -> Result<(), ParseError> {
+        match ty.split_once('.') {
+            None => Ok(()),
+            Some((module, _)) => Err(self.error_prev(&format!(
+                "only the module `{module}` can give methods to `{ty}`: write a function that takes the value"
+            ))),
+        }
+    }
+
     /// `impl [Contrato for] Tipo { fn metodo(self, ...) { ... } }`.
     fn parse_impl_block(&mut self, doc: Option<String>) -> Result<ImplBlock, ParseError> {
         let span = self.cur_span(); // span da keyword `impl` (para o item_line do formatter)
         self.expect(Token::Impl)?;
         // Distinguir `impl Contrato for Tipo` de `impl Tipo { ... }`
         // Estratégia: parsear o primeiro ident; se o próximo for `for`, é um contrato.
-        let first = self.ident()?;
+        let first = self.contract_name()?;
         // `impl Caixa<T> { .. }` / `impl Show for Caixa<T> { .. }`: os `T` ficam em
         // escopo nos métodos (só nomes aqui; os bounds declaram-se no `struct`).
         let (contract, for_type, type_params) = if self.eat(&Token::For) {
-            let ty = self.ident()?;
+            let ty = self.contract_name()?;
+            self.own_type(&ty)?;
             (Some(first), ty, self.parse_type_params()?)
         } else {
+            self.own_type(&first)?;
             let tps = self.parse_type_params()?;
             (None, first, tps)
         };
@@ -1440,7 +1453,7 @@ impl Parser {
         let mut implements = Vec::new();
         if self.eat(&Token::Colon) {
             loop {
-                implements.push(self.ident()?);
+                implements.push(self.contract_name()?);
                 if !self.eat(&Token::Comma) {
                     break;
                 }

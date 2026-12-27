@@ -560,6 +560,7 @@ pub(crate) fn get_field(b: &Value, name: &str, env: &Env) -> EvalResult<Value> {
             // Caminho rápido: um campo. Só se não existir é que se procura uma
             // propriedade (`@property`), por isso structs sem propriedades não
             // pagam nada a mais.
+            check_private(tn, name, env)?;
             if let Some(v) = fields.borrow().get(name) {
                 return Ok(v.clone());
             }
@@ -694,6 +695,7 @@ pub(crate) fn set_field(obj: &Value, field: &str, v: Value, env: &Env) -> EvalRe
             type_name: tn,
             fields,
         } => {
+            check_private(tn, field, env)?;
             if !fields.borrow().contains_key(field) {
                 // Não é um campo: pode ser uma propriedade com `@setter`.
                 if find_method(tn, &format!("@get:{field}"), env).is_some() {
@@ -762,6 +764,7 @@ pub(crate) fn read_place(obj: &Value, field: &str, env: &Env) -> EvalResult<(Val
     let Value::Struct { type_name: tn, fields } = obj else {
         return Err(rt(Code::E0540, format!("cannot set field `{field}` on {}", type_name(obj))));
     };
+    check_private(tn, field, env)?;
     if let Some(v) = fields.borrow().get(field) {
         return Ok((v.clone(), None));
     }
@@ -1074,8 +1077,17 @@ fn property_setter(tn: &str, field: &str, env: &Env) -> EvalResult<Value> {
     })
 }
 
-/// O nome qualificado do tipo `name`, visto de `env`.
+/// O nome qualificado do tipo `name` (`P`, ou `lib.P`), visto de `env`.
 pub(crate) fn struct_name(name: &str, env: &Env) -> Rc<String> {
+    if let Some((binding, bare)) = name.split_once('.') {
+        return match crate::env::import_env(env, binding) {
+            Some(module) => struct_name(bare, &module),
+            None => Rc::new(match crate::env::import_label(env, binding) {
+                Some(label) => format!("{label}.{bare}"),
+                None => name.to_string(),
+            }),
+        };
+    }
     match lookup(env, name) {
         Some(Value::Struct { type_name, .. })
             if crate::typing::type_info(&type_name).is_some_and(|i| i.bare == name) =>
@@ -1086,7 +1098,8 @@ pub(crate) fn struct_name(name: &str, env: &Env) -> Rc<String> {
     }
 }
 
-/// `p` com os nomes de struct qualificados, como os vê `env`.
+/// `p` com os nomes de struct e das variantes qualificados, como os vê `env`. Uma variante `Tom` do módulo `lib`
+/// fica `lib.Tom` (ver [`is_variant`]).
 ///
 /// PORQUÊ: um valor construído no módulo `lib` tem o tipo `lib.P`, e o padrão escrito lá diz só `P`. Sem
 /// isto, o padrão nunca casava dentro de um módulo importado e o `match` caía no `_`, calado.
@@ -1098,7 +1111,21 @@ pub(crate) fn qualify_pattern(p: &Pattern, env: &Env) -> Pattern {
             fields: fields.iter().map(|(f, p)| (f.clone(), qualify_pattern(p, env))).collect(),
             rest: *rest,
         },
-        Pattern::Ctor(name, ps) => Pattern::Ctor(name.clone(), all(ps)),
+        Pattern::Ctor(name, ps) => {
+            let name = match name.split_once('.') {
+                // `Ok` e `Err` também são os do `Result`, que não é de nenhum módulo.
+                None if matches!(name.as_str(), "Ok" | "Err") => name.clone(),
+                None => match crate::env::home(env) {
+                    module if module.is_empty() => name.clone(),
+                    module => format!("{module}.{name}"),
+                },
+                Some((binding, bare)) => match crate::env::import_label(env, binding) {
+                    Some(module) => format!("{module}.{bare}"),
+                    None => name.clone(),
+                },
+            };
+            Pattern::Ctor(name, all(ps))
+        }
         Pattern::Tuple(ps) => Pattern::Tuple(all(ps)),
         Pattern::Or(ps) => Pattern::Or(all(ps)),
         Pattern::List { before, rest, after } => Pattern::List { before: all(before), rest: *rest, after: all(after) },
@@ -1115,7 +1142,19 @@ pub(crate) fn make_struct<'a>(
 ) -> EvalResult<Value> {
     // O nome do tipo resolve-se pelo proxy ligado no env do módulo (`P` → `lib.P`).
     let qual = struct_name(name, env);
-    if let Some(info) = crate::typing::type_info(&qual) {
+    let info = crate::typing::type_info(&qual);
+    if let (None, Some((binding, bare))) = (&info, name.split_once('.')) {
+        // Num worker não há declarações para ver; no REPL, é um nome que o módulo não tem.
+        if crate::env::import_env(env, binding).is_some() || crate::env::import_label(env, binding).is_none() {
+            return Err(missing_member(binding, bare));
+        }
+    }
+    if let Some(info) = info {
+        if name.contains('.') {
+            if let Some((f, _)) = info.fields.iter().find(|(f, _)| f.starts_with('_')) {
+                check_private(&qual, f, env)?;
+            }
+        }
         for fname in written {
             if !info.fields.iter().any(|(f, _)| f == fname) {
                 return Err(no_field(&qual, &info, fname));
@@ -1150,6 +1189,9 @@ pub(crate) fn struct_from(name: &str, base: Value, new: Vec<(String, Value)>, en
     if qual != tn {
         return Err(wrong(&format!("a `{tn}`")));
     }
+    for (fname, _) in &new {
+        check_private(&qual, fname, env)?;
+    }
     if let Some(info) = crate::typing::type_info(&qual) {
         for (fname, v) in &new {
             check_field(&qual, &info, fname, v)?;
@@ -1159,6 +1201,31 @@ pub(crate) fn struct_from(name: &str, base: Value, new: Vec<(String, Value)>, en
     let fields = own::<_, (String, Value)>(fields, len);
     fields.borrow_mut().extend(new);
     Ok(Value::Struct { type_name: tn, fields })
+}
+
+/// A etiqueta do módulo do tipo `tn`; vazia para um tipo do programa.
+pub(crate) fn module_of(tn: &str) -> &str {
+    tn.rsplit_once('.').map_or("", |(m, _)| m)
+}
+
+/// Um campo `_x` só se usa no ficheiro que declara o tipo (E0557; AEP-0075, D3).
+#[inline]
+fn check_private(tn: &str, field: &str, env: &Env) -> EvalResult<()> {
+    if field.starts_with('_') { check_home(tn, field, env) } else { Ok(()) }
+}
+
+#[inline(never)]
+fn check_home(tn: &str, field: &str, env: &Env) -> EvalResult<()> {
+    let module = module_of(tn);
+    if crate::env::is_home(env, module) {
+        return Ok(());
+    }
+    // Os structs da biblioteca, e o que não é um campo, seguem as regras de sempre.
+    if !crate::typing::type_info(tn).is_some_and(|i| i.fields.iter().any(|(f, _)| f == field)) {
+        return Ok(());
+    }
+    let owner = if module.is_empty() { "the file that declares it".to_string() } else { format!("module `{module}`") };
+    Err(rt(Code::E0557, format!("the field `{tn}.{field}` is private to {owner} (names starting with `_` are not exported)")))
 }
 
 /// O campo `fname` existe em `qual` e aceita `v` (E0556).
@@ -2565,6 +2632,17 @@ fn cut(v: &mut Value, n: usize) -> Value {
     std::mem::replace(v, Value::Nil)
 }
 
+/// Se o padrão `name` (`Tom`, ou `lib.Tom`: ver [`qualify_pattern`]) é a variante `variant` do enum `enum_name`:
+/// o mesmo nome, no mesmo módulo.
+fn is_variant(name: &str, enum_name: &str, variant: &str) -> bool {
+    let Some(module) = name.strip_suffix(variant) else { return false };
+    if module.is_empty() && matches!(name, "Ok" | "Err") {
+        return true;
+    }
+    // `lib.` + `Cor`: o que sobra do enum não tem outro prefixo.
+    (module.is_empty() || module.ends_with('.')) && enum_name.strip_prefix(module).is_some_and(|e| !e.contains('.'))
+}
+
 fn matches(pat: &Pattern, v: &Value, loose: bool, out: &mut Vec<Value>) -> bool {
     let all = |ps: &[Pattern], vs: &[Value], out: &mut Vec<Value>| {
         ps.len() == vs.len() && ps.iter().zip(vs).all(|(p, v)| matches(p, v, loose, out))
@@ -2582,8 +2660,8 @@ fn matches(pat: &Pattern, v: &Value, loose: bool, out: &mut Vec<Value>) -> bool 
         (Pattern::Ctor(name, ps), Value::Result(ok, inner)) => {
             name == (if *ok { "Ok" } else { "Err" }) && all(ps, std::slice::from_ref(&**inner), out)
         }
-        (Pattern::Ctor(name, ps), Value::Enum { variant, payload, .. }) => {
-            variant.as_str() == name && all(ps, payload, out)
+        (Pattern::Ctor(name, ps), Value::Enum { enum_name, variant, payload }) => {
+            is_variant(name, enum_name, variant) && all(ps, payload, out)
         }
         (Pattern::Tuple(ps), Value::Tuple(vs)) => all(ps, vs, out),
         (Pattern::Tuple(ps), Value::List(vs)) if loose => all(ps, &vs.borrow(), out),

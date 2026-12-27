@@ -58,7 +58,8 @@ method      = fn_decl ;
 enum_decl   = 'enum' ident '{' variant { ',' variant } '}' ;
 variant     = ident [ '(' type { ',' type } ')' ] ;
 
-type        = ident [ '<' type { ',' type } '>' ]   (* genéricos: parseados, graduais *)
+name        = [ ident '.' ] ident ;                    (* `lib.P`: o tipo, contrato ou variante de um módulo importado *)
+type        = name [ '<' type { ',' type } '>' ]   (* genéricos: parseados, graduais *)
             | '[' type ']'                            (* lista *)
             | '?' type                                (* opcional *)
             | '(' [ type { ',' type } ] ')'           (* tuplo; `(T)` só agrupa *)
@@ -85,8 +86,8 @@ pattern     = simple_pat { '|' simple_pat } ;
 simple_pat  = '_' | ident | literal | 'nil' | tuple_pat | list_pat | struct_pat | ctor_pat ;
 tuple_pat   = '(' pattern ',' [ pattern { ',' pattern } ] ')' ;
 list_pat    = '[' [ ( pattern | '..' [ ident ] ) { ',' ( pattern | '..' [ ident ] ) } ] ']' ;   (* um só '..' *)
-struct_pat  = ident '{' [ ident [ ':' pattern ] { ',' ident [ ':' pattern ] } ] [ ',' '..' ] '}' ;
-ctor_pat    = ident [ '(' pattern { ',' pattern } ')' ] ;   (* Ok(x), Variante(a,b) *)
+struct_pat  = name '{' [ ident [ ':' pattern ] { ',' ident [ ':' pattern ] } ] [ ',' '..' ] '}' ;
+ctor_pat    = name [ '(' pattern { ',' pattern } ')' ] ;   (* Ok(x), Variante(a,b) *)
 ```
 
 ### Expressões (precedência, da menor para a maior)

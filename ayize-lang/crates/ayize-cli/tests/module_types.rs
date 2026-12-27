@@ -83,3 +83,62 @@ fn um_ficheiro_importado_com_dois_nomes_tem_um_so_tipo() {
     let (code, out) = run_with("dois_nomes", &files, &[("AYIZE_MODULE_PATH", "pac=lib.az")]);
     assert_eq!((code, out.trim()), (0, "true 2 lib.P { x: 3 }"));
 }
+
+const LIB: &str = "struct P { x: int }\nstruct Conta { dono: string, _saldo: int }\nenum Cor { Verde, Tom(int) }\n\
+    enum Ok2 { Ok(int) }\nfn conta() => Conta { dono: \"Ana\", _saldo: 1 }\nfn p() => P { x: 1 }\n\
+    fn tom(n) => Tom(n)\nfn eh_tom(c) => match c { Tom(_) => true, _ => false }\n";
+
+fn with_lib(name: &str, decls: &str, body: &str) -> (i32, String) {
+    let main = format!("import lib\n{decls}\nfn main() {{\n    {body}\n}}\n");
+    run(name, &[("main.az", main.as_str()), ("lib.az", LIB)])
+}
+
+#[test]
+fn um_campo_privado_nao_se_usa_de_fora() {
+    for (i, body) in [
+        "print(lib.conta()._saldo)",
+        "let c = lib.conta()\n    c._saldo = 2",
+        "let c = lib.conta()\n    c._saldo += 2",
+        "print([lib.conta()].map(fn(c) => c._saldo))",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (code, out) = with_lib(&format!("privado_{i}"), "", body);
+        assert_ne!(code, 0, "{body}\n{out}");
+        assert!(out.contains("[E0557] the field `lib.Conta._saldo` is private to module `lib`"), "{body}\n{out}");
+    }
+}
+
+#[test]
+fn um_campo_privado_do_programa_usa_se_no_programa() {
+    let (code, out) = with_lib("privado_meu", "struct M { _a: int }", "let m = M { _a: 1 }\n    m._a += lib.p().x\n    print(m._a)");
+    assert_eq!((code, out.trim()), (0, "2"));
+}
+
+#[test]
+fn as_anotacoes_com_prefixo_verificam_se_ao_correr() {
+    let (code, out) = with_lib("anota", "fn f(c: lib.Cor) => 1", "print(f(lib.p()))");
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("[E0554] `f`: parameter `c` expects lib.Cor, got struct lib.P"), "{out}");
+    let (code, out) = with_lib("campo", "", "let x: dyn = \"a\"\n    print(lib.P { x: x })");
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("[E0556]"), "{out}");
+}
+
+/// O módulo não pode casar com a variante homónima de quem o usa.
+#[test]
+fn a_variante_sem_prefixo_num_modulo_e_a_do_modulo() {
+    let (code, out) = with_lib("variante", "enum Meu { Tom(int) }", "print(lib.eh_tom(Tom(1)), lib.eh_tom(lib.tom(1)), lib.eh_tom(lib.Tom(1)))");
+    assert_eq!((code, out.trim()), (0, "false true true"));
+}
+
+/// Nos workers os padrões resolvem-se com os nomes do módulo de cada função.
+#[test]
+fn nos_workers_os_nomes_querem_dizer_o_mesmo() {
+    let decls = "import parallel\nenum Meu { Tom(int) }\nfn minha(c) => match c { Tom(_) => 1, lib.Tom(_) => 2, _ => 3 }";
+    let body = "let xs = [Tom(1), lib.Tom(1), lib.Verde]\n    \
+        print(parallel.map(xs, minha), parallel.map(xs, lib.eh_tom), parallel.map(xs, fn(c) => minha(c) * 10))";
+    let (code, out) = with_lib("workers", decls, body);
+    assert_eq!((code, out.trim()), (0, "[1, 2, 3] [false, true, false] [10, 20, 30]"));
+}

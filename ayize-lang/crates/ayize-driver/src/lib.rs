@@ -124,9 +124,24 @@ fn with_modules(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::
     out
 }
 
+/// O que o ficheiro à cabeça de `sources` importa, para os nomes `lib.P` (AEP-0075).
+fn imports_of(sources: &[ayize_typeck::Source]) -> ayize_sema::Imports<'_> {
+    use ayize_sema::imports::Module;
+    let main = &sources[0];
+    let modules = main.prog.imports.iter().map(|imp| {
+        let unit = main.imports.iter().find(|(b, ..)| *b == imp.binding).and_then(|(.., unit)| *unit);
+        let module = match unit {
+            Some(i) => Module::File(&sources[i].prog),
+            None if ayize_interp::is_library_module(&imp.module) => Module::Library,
+            None => Module::Unread,
+        };
+        (imp.binding.as_str(), imp.module.as_str(), module)
+    });
+    ayize_sema::Imports { modules: modules.collect() }
+}
+
 /// O que não cumpre `@pure` (E0623). Um erro num módulo aponta para o `import` que o traz.
-fn purity(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::path::Path>) -> Vec<Diagnostic> {
-    let sources = with_modules(prog, src, path);
+fn purity(sources: &[ayize_typeck::Source]) -> Vec<Diagnostic> {
     // Por que `import` da `main` se chega a cada ficheiro.
     let mut via: Vec<Option<usize>> = vec![None; sources.len()];
     let mut next: Vec<(usize, usize)> = sources[0]
@@ -142,7 +157,7 @@ fn purity(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::path::
             next.extend(sources[unit].imports.iter().filter_map(|m| Some((i, m.2?))));
         }
     }
-    ayize_typeck::check_purity(&sources)
+    ayize_typeck::check_purity(sources)
         .into_iter()
         .map(|d| {
             let (span, msg) = match via[d.source] {
@@ -197,8 +212,12 @@ fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Re
         }
     })?;
 
+    let sources = with_modules(prog, src, path);
+    let prog = &sources[0].prog;
+    let imported = imports_of(&sources);
+
     let mut resolver = Resolver::new();
-    resolver.resolve_program(&prog);
+    resolver.resolve_program(prog);
     let mut diags = resolver.diags;
     if let Some(path) = path.filter(|_| imports) {
         let base = path.parent().unwrap_or(std::path::Path::new("."));
@@ -230,21 +249,21 @@ fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Re
     }
     // Lints estilo `go vet` (W0002, W0004–W0012): avisos ADVISORY — não bloqueiam
     // `run`, surgem em `check`/`lint`. Computados sobre a AST (sem inferência de tipos).
-    diags.extend(ayize_sema::run_lints(&prog));
+    diags.extend(ayize_sema::run_lints(prog));
     // O bloco `train` (AEP-0053): chaves, literais e, com o modelo conhecido, os dados. E o W0030.
-    diags.extend(ayize_sema::check_train(&prog));
+    diags.extend(ayize_sema::check_train(prog));
     // W0013 (alias de import redundante) precisa dos tokens, não dá só com a AST.
     diags.extend(ayize_sema::run_source_lints(src));
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
-    diags.extend(ayize_sema::check_contracts(&prog));
-    diags.extend(ayize_sema::check_generics(&prog));
-    diags.extend(ayize_sema::check_type_names(&prog));
+    diags.extend(ayize_sema::check_contracts(prog, &imported));
+    diags.extend(ayize_sema::check_generics(prog, &imported));
+    let names = ayize_sema::check_type_names(prog, &imported);
     // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
     // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
     // `error_span` degrada honestamente para "sem posição" se não houver span real.
     // Os `W…` do typeck (W0024, AEP-0039 F1) são avisos: não bloqueiam o `run`.
-    let (type_diags, strs) = ayize_typeck::check_program_with_receivers(&prog);
+    let (type_diags, strs) = ayize_typeck::check_program_with_receivers(prog);
     for td in type_diags {
         diags.push(match (&td.span, td.is_warning()) {
             (Some(sp), false) => Diagnostic::error_span(td.code, td.msg, sp),
@@ -253,8 +272,11 @@ fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Re
             (None, true) => Diagnostic::warn(td.code, td.msg),
         });
     }
+    // Um padrão que nunca casa: o verificador diz melhor porquê, quando conhece o tipo do valor.
+    let said: Vec<_> = diags.iter().filter(|d| d.code == "E0515").map(|d| d.span_start).collect();
+    diags.extend(names.into_iter().filter(|d| d.code != "E0515" || !said.contains(&d.span_start)));
     // W0028 (AEP-0041 F3): formas que devolvem uma lista de bytes e têm par em `bytes`.
-    for f in list_forms::find(&toks, &prog, &strs) {
+    for f in list_forms::find(&toks, prog, &strs) {
         let mut d = Diagnostic::warn_span(
             "W0028",
             format!(
@@ -272,7 +294,7 @@ fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Re
     }
     // Só com os nomes e os tipos certos: um valor de tipo desconhecido é outro erro, e a causa era a mesma.
     if !diags.iter().any(|d| d.is_error() && (d.code == "E0425" || d.code.starts_with("E05"))) {
-        diags.extend(purity(prog, src, path));
+        diags.extend(purity(&sources));
     }
     Ok(diags)
 }

@@ -661,7 +661,7 @@ pub(crate) fn define_program_into(
             let (m, menv) = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
             let mut scope = env.borrow_mut();
             scope.define(binding, m);
-            scope.keep_module(menv);
+            scope.keep_module(binding, menv);
         } else if let Some(why) = modules::removed_module(module) {
             return Err(format!("{}: module `{module}` was removed: {why}", Code::E0426.as_str()));
         } else {
@@ -678,7 +678,7 @@ pub(crate) fn define_program_into(
     let tctx = || -> &typing::NameCtx {
         tctx_cell.get_or_init(|| match &lazy {
             Some(lz) => lz.names(),
-            None => Rc::new(typing::NameCtx::from_program(prog)),
+            None => Rc::new(typing::NameCtx::from_program(prog, env.borrow().imported())),
         })
     };
     for f in &prog.functions {
@@ -1073,6 +1073,13 @@ fn load_user_module(
             items.insert(tname.clone(), v);
         }
     }
+    // As variantes (AEP-0075): `lib.Tom(3)`. As de um enum privado também são privadas.
+    let variants = prog.enums.iter().filter(|e| !e.name.starts_with('_')).flat_map(|e| &e.variants);
+    for v in variants.filter(|v| !v.name.starts_with('_')) {
+        if let (false, Some(val)) = (items.contains_key(&v.name), lookup(&menv, &v.name)) {
+            items.insert(v.name.clone(), val);
+        }
+    }
     Ok((Value::Module { name: Rc::new(name.to_string()), items: Rc::new(items) }, menv))
 }
 
@@ -1099,6 +1106,11 @@ pub fn import_error(name: &str, base: &Path) -> Option<String> {
         return None;
     }
     feature_gated_msg(name).or_else(|| resolve_module_file(name, base).is_none().then(|| missing_module_msg(name)))
+}
+
+/// Se `name` é um módulo da biblioteca.
+pub fn is_library_module(name: &str) -> bool {
+    modules::is_stdlib_module(name)
 }
 
 /// O ficheiro que o `import name` de um ficheiro da pasta `base` carrega, ou `None` se `name` é da biblioteca

@@ -795,7 +795,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         } => {
             let mut s = format!(
                 "if {} {{\n{}{}}}",
-                fmt_expr(cond, 0),
+                fmt_head(cond, 0),
                 fmt_block(then_block, depth + 1),
                 IND.repeat(depth)
             );
@@ -823,7 +823,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         } => {
             let mut s = format!(
                 "if let {name} = {} {{\n{}{}}}",
-                fmt_expr(expr, 0),
+                fmt_head(expr, 0),
                 fmt_block(then_block, depth + 1),
                 IND.repeat(depth)
             );
@@ -844,14 +844,14 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             };
             format!(
                 "for {pat} in {} {{\n{}{}}}",
-                fmt_expr(iter, 0),
+                fmt_head(iter, 0),
                 fmt_block(body, depth + 1),
                 IND.repeat(depth)
             )
         }
         Stmt::While { cond, body } => format!(
             "while {} {{\n{}{}}}",
-            fmt_expr(cond, 0),
+            fmt_head(cond, 0),
             fmt_block(body, depth + 1),
             IND.repeat(depth)
         ),
@@ -861,7 +861,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             IND.repeat(depth)
         ),
         Stmt::Match { scrutinee, arms } => {
-            let mut s = format!("match {} {{\n", fmt_expr(scrutinee, 0));
+            let mut s = format!("match {} {{\n", fmt_head(scrutinee, 0));
             let arm_indent = IND.repeat(depth + 1);
             for arm in arms {
                 // Comentários entre braços (ou antes do 1º) vivem ao NÍVEL do braço,
@@ -1017,6 +1017,41 @@ fn op_sym(op: &BinOp) -> &'static str {
     }
 }
 
+
+/// A expressão antes do `{` de um `if`, `while`, `for`, `match` ou `train`. Aí `P {` abre o bloco: um literal de
+/// struct que não esteja já dentro de `()`, `[]` ou `{}` precisa de parênteses.
+fn fmt_head(e: &Expr, min_bp: u8) -> String {
+    let mut e = e.clone();
+    guard_literals(&mut e);
+    fmt_expr(&e, min_bp)
+}
+
+fn guard_literals(e: &mut Expr) {
+    match e {
+        Expr::StructLit { .. } => {
+            let text = format!("({})", fmt_expr(e, 0));
+            *e = Expr::Spelled(text, Box::new(Expr::Nil));
+        }
+        Expr::Binary { left: a, right: b, .. }
+        | Expr::Range { start: a, end: b, .. }
+        | Expr::Infer { model: a, input: b }
+        | Expr::Embed { model: a, input: b } => {
+            guard_literals(a);
+            guard_literals(b);
+        }
+        Expr::Unary { expr: x, .. }
+        | Expr::Try { expr: x }
+        | Expr::Call { callee: x, .. }
+        | Expr::Index { base: x, .. }
+        | Expr::Slice { base: x, .. }
+        | Expr::MultiIndex { base: x, .. }
+        | Expr::Field { base: x, .. }
+        | Expr::Recv(x)
+        | Expr::Go(x)
+        | Expr::Spawn(x) => guard_literals(x),
+        _ => {}
+    }
+}
 
 fn fmt_expr(e: &Expr, min_bp: u8) -> String {
     match e {
@@ -1180,7 +1215,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let fields: Vec<String> = config.iter()
                 .map(|(k, v)| format!("    {}: {}", k.name, fmt_expr(v, 0)))
                 .collect();
-            format!("{kw} {} {{\n{}\n}}", fmt_expr(model, 18), fields.join(",\n"))
+            format!("{kw} {} {{\n{}\n}}", fmt_head(model, 18), fields.join(",\n"))
         }
         Expr::Infer { model, input } => {
             format!("infer {} on {}", fmt_expr(model, 18), fmt_expr(input, 0))
@@ -1193,7 +1228,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             None => "chan()".to_string(),
         },
         Expr::If { cond, then_block, else_block } => {
-            let mut s = format!("if {} {{ {} }}", fmt_expr(cond, 0), fmt_block_inline(then_block));
+            let mut s = format!("if {} {{ {} }}", fmt_head(cond, 0), fmt_block_inline(then_block));
             if let Some(eb) = else_block {
                 s.push_str(&format!(" else {{ {} }}", fmt_block_inline(eb)));
             }
@@ -1204,7 +1239,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 .iter()
                 .map(|a| format!("{} => {{ {} }}", fmt_arm_head(a), fmt_block_inline(&a.body)))
                 .collect();
-            format!("match {} {{ {} }}", fmt_expr(scrutinee, 0), parts.join(", "))
+            format!("match {} {{ {} }}", fmt_head(scrutinee, 0), parts.join(", "))
         }
         Expr::StructLit { name, base, fields } => {
             let base = base.iter().map(|b| format!("..{}", fmt_expr(b, 0)));
@@ -1739,6 +1774,17 @@ mod tests {
             ("if true { print(1) } // a\nprint(2)\n", "if true {\n    print(1)\n}  // a\nprint(2)\n"),
             // Com `fn main()` não correm, mas o `fmt` não apaga código.
             ("print(1)\nfn main() {\n    print(2)\n}\n", "print(1)\n\nfn main() {\n    print(2)\n}\n"),
+        ]);
+    }
+
+    /// Sem os parênteses, o `{` do literal abria o bloco: o `fmt` deixava um ficheiro que já não se lia.
+    #[test]
+    fn um_literal_de_struct_numa_condicao_mantem_os_parenteses() {
+        fica(&[
+            ("if p == (P { x: 1 }) { a() }\n", "if p == (P { x: 1 }) {\n    a()\n}\n"),
+            ("while !(lib.P { x: 1 }).fim() { a() }\n", "while !(lib.P { x: 1 }).fim() {\n    a()\n}\n"),
+            ("for x in f(P { x: 1 }) { a() }\n", "for x in f(P { x: 1 }) {\n    a()\n}\n"),
+            ("let y = match (P { x: 1 }) { P { x } => x }\n", "let y = match (P { x: 1 }) { P { x } => { x } }\n"),
         ]);
     }
 

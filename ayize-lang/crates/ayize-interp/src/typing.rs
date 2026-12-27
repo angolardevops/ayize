@@ -304,14 +304,22 @@ pub(crate) fn describe_value(v: &Value) -> String {
     }
 }
 
+/// A verificação do contrato `c`, declarado em `prog`.
+fn contract_check(prog: &Program, c: &ayize_parser::ast::Contract, name: &str) -> Check {
+    let methods = c.methods.iter().map(|m| (m.name.clone(), m.pure || prog.file_pure.is_some())).collect();
+    Check::Contract { name: Arc::from(name), methods: Arc::new(methods) }
+}
+
 /// Resolve nomes de tipo no contexto de UM módulo (os seus structs/types/contratos/enums).
 #[derive(Clone)]
 pub(crate) struct NameCtx {
     names: HashMap<String, Check>,
+    /// Os módulos importados: `lib.P` resolve-se quando alguém o escreve.
+    imported: Rc<crate::env::Imported>,
 }
 
 impl NameCtx {
-    pub(crate) fn from_program(prog: &Program) -> NameCtx {
+    pub(crate) fn from_program(prog: &Program, imported: crate::env::Imported) -> NameCtx {
         let mut names = HashMap::new();
         for s in &prog.structs {
             names.insert(s.name.clone(), Check::Struct(Arc::from(qualify(&s.name).as_str())));
@@ -323,17 +331,24 @@ impl NameCtx {
             names.insert(e.name.clone(), Check::Enum(Arc::from(qualify(&e.name).as_str())));
         }
         for c in &prog.contracts {
-            names.insert(
-                c.name.clone(),
-                Check::Contract {
-                    name: Arc::from(c.name.as_str()),
-                    methods: Arc::new(
-                        c.methods.iter().map(|m| (m.name.clone(), m.pure || prog.file_pure.is_some())).collect(),
-                    ),
-                },
-            );
+            names.insert(c.name.clone(), contract_check(prog, c, &c.name));
         }
-        NameCtx { names }
+        NameCtx { names, imported: Rc::new(imported) }
+    }
+
+    /// O que `name` declara: um tipo deste ficheiro (`P`), ou de um módulo que ele importa (`lib.P`).
+    fn declared(&self, name: &str) -> Option<Check> {
+        let Some((binding, bare)) = name.split_once('.') else { return self.names.get(name).cloned() };
+        let (_, lz) = self.imported.iter().rev().find(|(b, _)| b == binding)?;
+        let id = Arc::from(format!("{}.{bare}", lz.module.as_deref()?).as_str());
+        let p = &lz.prog;
+        if p.structs.iter().any(|s| s.name == bare) || p.types.iter().any(|t| t.name == bare) {
+            return Some(Check::Struct(id));
+        }
+        if p.enums.iter().any(|e| e.name == bare) {
+            return Some(Check::Enum(id));
+        }
+        p.contracts.iter().find(|c| c.name == bare).map(|c| contract_check(p, c, &id))
     }
 
     /// A [`Shape`] de uma anotação (AEP-0050). Chama-se no módulo que declara o tipo,
@@ -409,8 +424,8 @@ impl NameCtx {
                 "tuple" => Check::Tuple,
                 "fn" | "function" => Check::Fn(None),
                 "Result" => Check::Result,
-                other => match self.names.get(other) {
-                    Some(c) => c.clone(),
+                other => match self.declared(other) {
+                    Some(c) => c,
                     None if other == "bytes" => Check::Bytes,
                     None if STDLIB_OBJECTS.contains(&other) => Check::Object(Arc::from(other)),
                     None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Arc::from(other)),
@@ -455,8 +470,8 @@ impl NameCtx {
             let mut bounds: Vec<Check> = tp
                 .bounds
                 .iter()
-                .filter_map(|b| match self.names.get(b) {
-                    Some(c @ Check::Contract { .. }) => Some(c.clone()),
+                .filter_map(|b| match self.declared(b) {
+                    Some(c @ Check::Contract { .. }) => Some(c),
                     _ => None,
                 })
                 .collect();
@@ -482,7 +497,7 @@ impl NameCtx {
     /// Sem nomes declarados (só primitivos, contentores e tipos da stdlib) — para os
     /// anotações que não foram pré-resolvidas (REPL, workers): aí os nomes de tipos do UTILIZADOR ficam graduais.
     pub(crate) fn empty() -> NameCtx {
-        NameCtx { names: HashMap::new() }
+        NameCtx { names: HashMap::new(), imported: Rc::default() }
     }
 
     /// `None` se nada na anotação é verificável (evita registar assinaturas vazias).

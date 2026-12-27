@@ -978,6 +978,10 @@ impl Gen {
                 };
                 match last.filter(|n| n.starts_with(char::is_uppercase)) {
                     Some(n) => I::GetMember { d, a, k: self.text(&format!("{n}.{name}"))? },
+                    None if name.starts_with('_') => {
+                        self.c.home = crate::env::home(&self.env);
+                        I::GetPrivate { d, a, k: self.text(name)? }
+                    }
                     None => I::GetField { d, a, k: self.text(name)? },
                 }
             }

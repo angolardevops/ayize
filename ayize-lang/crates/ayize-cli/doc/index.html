@@ -2845,7 +2845,8 @@ grelha 4x4 16 cheia a meio</code></pre>
   <li>Num <code>match</code>, uma constante casa com o seu valor, como o literal. Um <code>float</code> não é um
   padrão.</li>
   <li>Quem importa o módulo vê-a como vê as funções (<code>cfg.LIMITE</code>); um nome começado por
-  <code>_</code> fica privado. Uma constante de outro módulo ainda não serve de padrão de <code>match</code>, e o
+  <code>_</code> fica privado. Uma constante de outro módulo não serve de padrão de <code>match</code>
+  (<code>E0629</code>): usa uma guarda, <code>x if x == cfg.LIMITE</code>. O
   <code>build --native</code> só a dobra quando é do próprio ficheiro.</li>
   <li>No REPL, uma constante pode usar as que vieram na mesma entrada, mas não as das entradas anteriores.</li>
 </ul>
@@ -4017,7 +4018,7 @@ ver as assinaturas, passa o rato por cima do nome no editor, abre o parêntesis 
 <code>ayize doc</code>.</p>
 <h2 id="tipos-limites">Limites</h2>
 <p>O corpo de um <code>if</code> ou <code>match</code> usado como expressão não é verificado; um
-tipo declarado num módulo importado não se consegue nomear (usa <code>dyn</code>). A linguagem está a
+valor de um tipo de outro módulo (<code>lib.P</code>) só é verificado ao correr: campos, métodos e argumentos. A linguagem está a
 passar a estática (AEP-0043).</p>
 <h2 id="typing-anotacoes-verificadas">Anotações verificadas</h2>
 <p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
@@ -4492,7 +4493,7 @@ homónimo no teu programa não o substitui. O tipo é o do <strong>ficheiro</str
 podem ter, cada um, o seu <code>util.az</code> com um <code>struct T</code>, e são tipos diferentes. Um
 <code>enum</code> segue a mesma regra. Quando um erro fala de dois tipos com o mesmo nome, diz o ficheiro de cada
 um. Nomes começados por <code>_</code> são
-<strong>privados</strong> ao módulo: usá-los de fora dá <code>E0557</code>.</p>
+<strong>privados</strong> ao módulo, os campos também: usá-los de fora dá <code>E0557</code>.</p>
 <pre data-file="ayize_modules/lib/src/lib.az" data-nota="módulo"><code>struct P { x: int }
 impl P { fn get(self) -&gt; int { return self.x } }
 fn mk(x: int) -&gt; P { return P { x: x } }
@@ -4506,6 +4507,50 @@ fn main() {
     print(p.get())                     // 7: the method of lib.P, not the local one
     print(p)                           // lib.P { x: 7 }
 }</code></pre>
+<h2 id="modules-nomear">Usar os tipos de um módulo</h2>
+<p>De fora, um tipo, um contrato ou uma variante de <code>enum</code> escreve-se com o nome do módulo:
+<code>lib.P</code>. Serve em anotações, literais, padrões, <code>impl</code> e limites de genéricos. O prefixo é o
+nome do <code>import</code>: com <code>import lib as l</code>, escreve-se <code>l.P</code>.</p>
+<pre data-file="ayize_modules/shapes/src/shapes.az" data-nota="módulo"><code>struct Point { x: int, y: int }
+struct Account { owner: string, _balance: int }
+enum Shape { Dot, Circle(int) }
+contract Speaks { fn speak(self) -&gt; string }
+
+fn open(owner: string) -&gt; Account =&gt; Account { owner: owner, _balance: 0 }
+fn balance(a: Account) -&gt; int =&gt; a._balance</code></pre>
+<pre data-file="src/main.az" data-nota="usa o módulo acima"><code>import shapes
+
+struct Cat { name: string }
+impl shapes.Speaks for Cat { fn speak(self) -&gt; string =&gt; "${self.name}: miau" }
+
+fn area(s: shapes.Shape) -&gt; int =&gt; match s {
+    shapes.Dot =&gt; 0,
+    shapes.Circle(r) =&gt; 3 * r * r
+}
+
+fn listen&lt;T: shapes.Speaks&gt;(x: T) -&gt; string =&gt; x.speak()
+
+fn main() {
+    let shapes.Point { x, .. } = shapes.Point { x: 1, y: 2 }
+    print(x, area(shapes.Circle(2)))   // 1 12
+    print(listen(Cat { name: "Tico" }))   // Tico: miau
+    let a = shapes.open("Ana")
+    print(a.owner, shapes.balance(a))  // Ana 0
+}</code></pre>
+<ul>
+<li><strong>Uma variante sem prefixo é deste ficheiro.</strong> <code>Circle(r)</code> não casa com a
+<code>Circle</code> de <code>shapes</code>: o <code>check</code> dá <code>E0515</code> e diz o nome a escrever.</li>
+<li><strong>Um campo <code>_x</code> é só do módulo.</strong> Ler, escrever ou desfazer <code>a._balance</code> cá
+fora é <code>E0557</code>, e um tipo com campos privados não se constrói de fora: o módulo dá uma função que o faz.
+Copiá-lo com <code>shapes.Account { ..a, owner: "Rui" }</code> pode-se. O <code>print</code>, o <code>reflect</code> e o
+<code>json.parse(texto, shapes.Account)</code> continuam a ver todos os campos.</li>
+<li><strong>Só o módulo dá métodos aos seus tipos.</strong> <code>impl shapes.Point { … }</code> é erro: escreve uma
+função que receba o valor.</li>
+<li><strong>Os tipos da biblioteca não têm prefixo:</strong> <code>Frame</code>, e não <code>data.Frame</code>.</li>
+<li>Numa condição, o literal leva parênteses, como os outros: <code>if p == (shapes.Point { x: 1, y: 2 }) { … }</code>.</li>
+</ul>
+<p>O <code>check</code> confirma que o nome existe no módulo (<code>E0617</code>) e que os campos do literal e do padrão
+são os do tipo. Os tipos dos valores são verificados ao correr.</p>
 </section>
 
 <section class="page" id="ai-native">
@@ -8864,10 +8909,11 @@ declaration = function | struct | impl | contract | enum | model | constant ;
 function = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] ( block | "=&gt;" expression ) ;
 params   = param { "," param } ;
 param    = ( unpack | name ) [ ":" type ] ;
-generics = "&lt;" name [ ":" name { "+" name } ] { "," … } "&gt;" ;
+generics = "&lt;" name [ ":" qualified { "+" qualified } ] { "," … } "&gt;" ;
+qualified = [ name "." ] name ;  (* Show, or lib.Show from an imported module *)
 
 struct   = "struct" name [ generics ] "{" { name [ ":" type ] [ "," ] } "}" ;
-impl     = "impl" [ name "for" ] name [ generics ] "{" { { "@pure" | "@property" | "@setter" } function } "}" ;
+impl     = "impl" [ qualified "for" ] name [ generics ] "{" { { "@pure" | "@property" | "@setter" } function } "}" ;
 contract = "contract" name "{" { [ "@pure" ] "fn" name "(" [ params ] ")" [ "-&gt;" type ] } "}" ;
 enum     = "enum" name [ generics ] "{" { variant [ "," ] } "}" ;
 constant = "const" name [ ":" type ] "=" expression ;  (* literals, constants and operators *)
@@ -8875,7 +8921,7 @@ variant  = name [ "(" type { "," type } ")" ] ;
 model    = "model" name "{" { name ":" expression [ "," ] } "}" ;</code></pre>
 <p>Se um ficheiro tiver uma <code>fn main()</code>, a execução começa nela. As formas antigas <code>type</code>, <code>graph</code>, <code>dataset</code> e <code>checkpoint</code> ainda são lidas, mas dão um <a href="#error-codes">aviso</a>.</p>
 <h2 id="gramatica-tipos">Tipos</h2>
-<pre data-file="EBNF"><code class="ebnf">type      = name [ "&lt;" type { "," type } "&gt;" ]  (* int, Account, Result&lt;int, string&gt; *)
+<pre data-file="EBNF"><code class="ebnf">type      = qualified [ "&lt;" type { "," type } "&gt;" ]  (* int, Account, lib.Account, Result&lt;int, string&gt; *)
           | "[" type "]" | "list" "&lt;" type "&gt;"  (* list *)
           | "set" "&lt;" type "&gt;" | "chan" "&lt;" type "&gt;"
           | "?" type  (* may be nil *)
@@ -8906,13 +8952,13 @@ body      = block | { statement } ;
 arm     = pattern [ "if" expression ] "=&gt;" ( block | statement ) [ "," ] ;
 pattern = simple { "|" simple } ;
 simple  = "_" | name | [ "-" ] integer | string | "true" | "false" | "nil"
-        | Variant [ "(" pattern { "," pattern } ")" ]
+        | [ name "." ] Variant [ "(" pattern { "," pattern } ")" ]
         | "[" [ element { "," element } ] "]"
         | unpack ;
 element = pattern | ".." [ name ] ;  (* at most one ".." *)
 unpack  = "(" pattern "," [ pattern { "," pattern } ] ")"
-        | Struct "{" [ name [ ":" pattern ] { "," name [ ":" pattern ] } ] [ "," ".." ] "}" ;</code></pre>
-<p>Num padrão, um nome que comece por maiúscula é uma variante. Em minúsculas, aceita qualquer valor e dá-lhe esse nome. A vírgula entre ramos é obrigatória antes de <code>(</code> e <code>[</code>, se o ramo anterior não acabar em bloco.</p>
+        | [ name "." ] Struct "{" [ name [ ":" pattern ] { "," name [ ":" pattern ] } ] [ "," ".." ] "}" ;</code></pre>
+<p>Num padrão, um nome que comece por maiúscula é uma variante, e um nome com prefixo (<code>lib.Tom</code>) é a variante desse módulo. Em minúsculas, aceita qualquer valor e dá-lhe esse nome. A vírgula entre ramos é obrigatória antes de <code>(</code> e <code>[</code>, se o ramo anterior não acabar em bloco.</p>
 <h2 id="gramatica-expressoes">Expressões</h2>
 <pre data-file="EBNF"><code class="ebnf">expression = operations, following the precedence table ;
 primary    = integer | decimal | character | string | bytes | "true" | "false" | "nil" | name
@@ -8923,7 +8969,7 @@ primary    = integer | decimal | character | string | bytes | "true" | "false" |
            | "{" [ expression ":" expression { "," … } ] "}"  (* map *)
            | "{" expression ":" expression "for" ( name | unpack ) "in" expression [ "if" expression ] "}"
            | "set" "{" [ expression { "," expression } ] "}"
-           | name "{" [ ".." expression "," ] [ name ":" expression { "," … } ] "}"  (* struct *)
+           | qualified "{" [ ".." expression "," ] [ name ":" expression { "," … } ] "}"  (* struct *)
            | "fn" "(" [ params ] ")" [ "-&gt;" type ] ( "=&gt;" expression | block )
            | "if" expression block [ "else" … ] | "match" expression "{" { arm } "}"
            | "chan" [ "(" [ expression ] ")" ]
@@ -8999,9 +9045,9 @@ function    = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] ( block
 params      = param { "," param } [ "," ] ;
 param       = ( unpack | name ) [ ":" type ] ;
 generics    = "&lt;" generic { "," generic } [ "," ] "&gt;" ;
-generic     = name [ ":" name { "+" name } ] ;
+generic     = name [ ":" outside { "+" outside } ] ;
 struct      = "struct" name [ generics ] "{" { name [ ":" type ] [ "," ] } "}" ;
-impl        = "impl" name [ "for" name ] [ generics ] "{" { method } "}" ;
+impl        = "impl" ( outside "for" name | name ) [ generics ] "{" { method } "}" ;
 method      = { "@" ( "pure" | "property" | "setter" ) } function ;
 contract    = "contract" name "{" { signature } "}" ;
 signature   = [ "@" "pure" ] "fn" name "(" [ name [ ":" type ] { "," name [ ":" type ] } [ "," ] ] ")" [ "-&gt;" type ] ;
@@ -9012,7 +9058,7 @@ model       = "model" name "{" { field [ "," ] } "}" ;
 field       = name ":" expression ;
 
 (* Old forms: still read, with a warning *)
-old_form = "type" name [ ":" name { "," name } ] "{" { function | name ":" type } "}"
+old_form = "type" name [ ":" outside { "," outside } ] "{" { function | name ":" type } "}"
          | "graph" name "{" { node "-&gt;" } [ node ] "}"
          | ( "dataset" | "checkpoint" ) name "{" { field [ "," ] } "}" ;
 node     = name [ "(" [ expression { "," expression } [ "," ] ] ")" ] ;
@@ -9023,7 +9069,7 @@ type      = "?" type | "[" type "]" | "dyn"
           | "fn" "(" [ type { "," type } [ "," ] ] ")" [ "-&gt;" type ]
           | ( "list" | "set" | "chan" ) "&lt;" type "&gt;"
           | "tensor" "&lt;" type "&gt;" [ "[" [ dimension { "," dimension } [ "," ] ] "]" ]
-          | NAME [ "&lt;" type { "," type } "&gt;" ] ;
+          | qualified [ "&lt;" type { "," type } "&gt;" ] ;
 dimension = INTEGER | NAME ;
 
 (* Statements *)
@@ -9051,10 +9097,10 @@ pattern = simple { "|" simple } ;
 simple  = [ "-" ] INTEGER | STRING | "true" | "false" | "nil"
         | unpack
         | "[" [ element { "," element } [ "," ] ] "]"
-        | NAME [ "(" [ pattern { "," pattern } [ "," ] ] ")" ] ;
+        | qualified [ "(" [ pattern { "," pattern } [ "," ] ] ")" ] ;
 element = ".." [ NAME ] | pattern ;  (* at most one ".." *)
 unpack  = "(" pattern "," [ pattern { "," pattern } [ "," ] ] ")"
-        | NAME "{" { name [ ":" pattern ] "," } [ ".." [ "," ] | name [ ":" pattern ] ] "}" ;
+        | qualified "{" { name [ ":" pattern ] "," } [ ".." [ "," ] | name [ ":" pattern ] ] "}" ;
 
 select    = "select" "{" { "case" operation ":" body | "default" ":" body } "}" ;
 operation = "&lt;-" expression | variable "=" "&lt;-" expression | expression "&lt;-" expression ;
@@ -9090,7 +9136,7 @@ atom = INTEGER | DECIMAL | CHARACTER | STRING | BYTES | "true" | "false" | "nil"
      | anonymous_function | "if" condition block [ else ] | match
      | training | ( "infer" | "embed" ) operand "on" expression ;
 
-struct_literal     = NAME "{" [ base ] [ field { "," field } [ "," ] ] "}" ;
+struct_literal     = NAME [ "." NAME ] "{" [ base ] [ field { "," field } [ "," ] ] "}" ;
 base               = ".." expression ( "," | &amp;"}" ) ;
 group              = "(" [ expression { "," expression } [ "," ] ] ")" ;  (* with a comma it is a tuple *)
 list               = "[" [ expression ( "for" ( unpack | name ) "in" expression [ "if" expression ]
@@ -9105,6 +9151,8 @@ training           = ( "train" | "finetune" ) target "{" [ field { "," field } [
 target             = operand ;  (* also without a struct_literal *)
 
 (* Names *)
+qualified     = NAME [ "." name !"." ] ;  (* P, or lib.P: the P of the imported module lib *)
+outside       = name [ "." name !"." ] ;  (* the same, for a contract *)
 variable      = NAME | "model" | "graph" | "dataset" | "checkpoint" | "struct" | "impl" ;
 name          = variable | "train" | "finetune" | "infer" | "embed" | "on" ;
 member        = NAME | reserved_word ;
@@ -10052,13 +10100,13 @@ selecção dos mais comuns:</p>
   <tr id="E0503"><td><code>E0503</code></td><td>posição ou limite de uma fatia com o tipo errado, ou um valor que não se pode cortar</td></tr>
   <tr id="E0510"><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>, ou <code>a + "x"</code> depois de <code>let a = 1</code>)</td></tr>
   <tr id="E0513"><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
-  <tr id="E0515"><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, número de campos errado, ou um padrão de outro tipo (só quando o tipo do alvo é conhecido)</td></tr>
+  <tr id="E0515"><td><code>E0515</code></td><td>braço de <code>match</code> que nunca casa: variante que o enum do alvo não tem, número de campos errado, ou um padrão de outro tipo (só quando o tipo do alvo é conhecido); ou uma variante sem prefixo que nenhum <code>enum</code> do ficheiro tem (<a href="#modules-nomear">a de um módulo</a> escreve-se <code>lib.Tom</code>)</td></tr>
   <tr id="E0521"><td><code>E0521</code></td><td>um número que não cabe no seu tipo: overflow numa conta, <code>let x: u8 = 300</code>, uma conversão, ou um deslocamento de bits maior do que o tipo</td></tr>
   <tr id="E0547"><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr id="E0554"><td><code>E0554</code></td><td>argumento não corresponde ao tipo anotado do parâmetro (runtime)</td></tr>
   <tr id="E0555"><td><code>E0555</code></td><td>valor devolvido não corresponde ao tipo de retorno anotado</td></tr>
   <tr id="E0556"><td><code>E0556</code></td><td>literal de <code>struct</code> ou atribuição de campo não corresponde à declaração, ou <code>P { ..base }</code> com uma base que não é um <code>P</code></td></tr>
-  <tr id="E0557"><td><code>E0557</code></td><td>membro <code>_</code>-prefixado de um módulo é privado</td></tr>
+  <tr id="E0557"><td><code>E0557</code></td><td>um nome ou um campo começado por <code>_</code> é privado ao <a href="#modules-nomear">módulo</a> que o declara</td></tr>
   <tr id="E0558"><td><code>E0558</code></td><td><code>parallel.map</code>/<code>parallel.go</code> muta uma variável capturada (a mutação perder-se-ia na cópia do worker)</td></tr>
   <tr id="E0559"><td><code>E0559</code></td><td>alocação acima do limite: <code>repeat</code> acima de 1 GiB, ou um range materializado com mais de 2<sup>25</sup> elementos (o <code>for i in 0..n</code> continua preguiçoso e sem limite)</td></tr>
   <tr id="E0560"><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
@@ -10080,7 +10128,7 @@ selecção dos mais comuns:</p>
   <tr id="E0614"><td><code>E0614</code></td><td><code>ffi.open</code> de uma biblioteca nativa que não foi <a href="#ffi-permissao">autorizada</a></td></tr>
   <tr id="E0615"><td><code>E0615</code></td><td>uma biblioteca ou função nativa que não existe ou não se consegue carregar, ou uma assinatura não suportada (mais de 6 argumentos)</td></tr>
   <tr id="E0616"><td><code>E0616</code></td><td>uma função grande de mais: mais de 65 535 statements, constantes ou registos, ou uma chamada com mais de 254 argumentos. Divide-a em funções mais pequenas</td></tr>
-  <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido numa anotação (<code>x: Foo</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
+  <tr id="E0617"><td><code>E0617</code></td><td>tipo desconhecido (<code>x: Foo</code>, <code>lib.Foo</code>, <code>impl Foo { … }</code>), ou um <code>map</code> cuja chave não é <code>string</code></td></tr>
   <tr id="E0618"><td><code>E0618</code></td><td>uma <a href="#annotations">anotação</a> desconhecida, ou numa declaração que não as aceita. Uma <code>fn</code> só aceita <a href="#funcional"><code>@pure</code></a>, e uma <code>fn test_*</code> também <a href="#test-paralelo"><code>@serial</code></a></td></tr>
   <tr id="E0619"><td><code>E0619</code></td><td>duas <code>fn test_*</code> com o mesmo nome no mesmo ficheiro: só a última corria</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>o processo acabou a meio de um <a href="#test-isolado">teste</a>: um <code>os.exit</code>, um sinal ou uma biblioteca nativa que rebentou</td></tr>

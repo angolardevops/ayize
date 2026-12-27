@@ -5,6 +5,19 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — tipos de outros módulos (AEP-0075, F2)
+
+- `lib.P` escreve-se em anotações, literais, padrões, `impl lib.Fala for Q` e limites de genéricos, e as variantes de
+  um enum em `lib.Tom(4)` e `lib.Verde`. O `check` confirma que o nome e os campos existem.
+- **Muda:** num `match`, `Tom(n)` é só a variante de um enum deste ficheiro. A de um módulo escreve-se
+  `lib.Tom(n)`; sem o prefixo, o `check` dá `E0515` e diz o nome certo.
+- **Muda:** um campo `_x` de um struct é privado ao módulo: usá-lo de fora dá `E0557`.
+- **Muda:** `impl X { … }` sobre um tipo que o ficheiro não declara é `E0617`. Os métodos perdiam-se sem aviso.
+
+### Fixed — `ayize fmt` e literais em condições
+
+- `if p == (P { x: 1 }) { … }` mantém os parênteses. O `fmt` tirava-os, e o ficheiro deixava de se conseguir ler.
+
 ### Language — identidade dos tipos entre módulos (AEP-0075, F1)
 
 - Um tipo é o do ficheiro que o declara. Dois pacotes com um `util.az` cada um já podem ser usados no mesmo

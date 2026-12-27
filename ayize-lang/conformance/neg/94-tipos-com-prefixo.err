@@ -1,0 +1,21 @@
+[E0560] error: type `Q` does not satisfy contract `pecas.Fala`: missing method `fala`
+[E0617] error: the module `pecas` does not declare `Nada`
+[E0561] error: unknown contract `pecas.P` in the bound of type parameter `T` of `o`
+[E0617] error: the module `pecas` does not declare `Cort`
+  hint: did you mean `pecas.Cor`?
+[E0617] error: unknown type `outro.P`: `outro` is not an imported module
+[E0617] error: unknown type `data.Frame`
+  hint: the library's types have no prefix: write `Frame`
+[E0617] error: `pecas.Tom` is a value, not a type
+[E0557] error: `pecas._Oculto` is private to module `pecas`
+[E0556] error: struct `pecas.P` has no field `y` (fields: x)
+[E0556] error: struct `p.P` literal is missing field(s): x
+[E0557] error: `pecas.Conta` has private fields: only the module `pecas` can build it
+[E0557] error: the field `pecas.Conta._saldo` is private to module `pecas`
+[E0515] error: `Tom` is not a variant of an enum of this file, so this pattern never matches
+  hint: write `pecas.Tom`
+[E0515] error: variant `pecas.Tom` has 1 field(s), but the pattern has 0, so this pattern never matches
+[E0629] error: the const `pecas.LIMITE` of another module is not a match pattern
+[E0557] error: the field `pecas.Conta._saldo` is private to module `pecas`
+[E0541] error: this `pecas.P` pattern does not mention: x (add `..` to ignore the other fields)
+[E0617] error: `impl Errado`: this file does not declare a type `Errado`
