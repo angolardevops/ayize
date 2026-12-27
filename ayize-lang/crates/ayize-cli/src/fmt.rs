@@ -1182,7 +1182,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 .collect();
             format!("{kw} {} {{\n{}\n}}", fmt_expr(model, 18), fields.join(",\n"))
         }
-        Expr::Infer { model, input } => {
+        Expr::Infer { model, input, .. } => {
             format!("infer {} on {}", fmt_expr(model, 18), fmt_expr(input, 0))
         }
         Expr::Embed { model, input } => {

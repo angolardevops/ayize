@@ -27,6 +27,7 @@ pub(crate) mod fp;
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
 pub(crate) mod router;
+mod model;
 pub mod modules;
 pub mod parallel;
 mod params;
@@ -526,7 +527,7 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
         .collect();
     let all = || inline.iter().chain(impls.of(name).iter().flat_map(|blk| blk.plain_methods()));
-    let methods = all().map(|m| m.name.clone()).collect();
+    let methods = all().map(|m| (m.name.clone(), m.params.len().saturating_sub(1))).collect();
     let pure = all().filter(|m| impls.prog.is_pure(m)).map(|m| m.name.clone()).collect();
     typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, pure, properties: property_names(impls, name), shapes }
 }
@@ -879,7 +880,7 @@ pub(crate) fn define_program_into(
             // Tipo de OUTRO módulo (`lib.P`): o registo de tipos sabe os seus campos/métodos.
             None => match typing::type_info(&name) {
                 Some(info) => {
-                    let mut methods: Vec<String> = info.methods.iter().cloned().collect();
+                    let mut methods: Vec<String> = info.methods.keys().cloned().collect();
                     methods.sort();
                     let fields = info.fields.iter().map(|(f, _)| f.clone()).collect();
                     Ok(type_info_value(&name, fields, methods, info.properties.clone()))

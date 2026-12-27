@@ -351,17 +351,19 @@ pub enum Expr {
     },
 
     /// `infer <model> on <input>` — corre inferência sobre um input.
-    /// O runtime despacha para `.predict()` (classificador), `.generate()` (gerador)
-    /// ou `.embed()` (embedder) consoante o tipo do modelo.
+    /// Chama `predict` num `Predictor` e `generate` num `Generator` (AEP-0069). Um tipo com os dois é
+    /// ambíguo (E0630), a não ser que o tipo declarado do modelo só prometa um.
     ///
     /// Exemplo:
     /// ```ayize
     /// let pred   = infer clf on [1, 2, 2]
-    /// let tokens = infer gen on "Explain LoRA"
+    /// let tokens = infer gen on [1, 2, 3]
     /// ```
     Infer {
         model: Box<Expr>,
         input: Box<Expr>,
+        /// O método que o tipo declarado de `model` manda chamar, se o houver.
+        by: Option<crate::model::Verb>,
     },
 
     /// `embed <model> on <input>` — extrai um vector de embedding.
@@ -771,8 +773,8 @@ impl ImplBlock {
     }
 }
 
-/// `model Nome { campo: valor, ... }` — tipo AI de primeira classe.
-/// O compilador gera automaticamente train/predict/generate/save/load/embed.
+/// `model Nome { campo: valor, ... }`: uma configuração com nome, e só isso. Não gera `train`, `predict`
+/// nem `save`; um modelo é um `struct` com os métodos dos contratos (AEP-0069).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelDecl {
     pub name: String,

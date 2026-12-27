@@ -5,6 +5,20 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — contrato de modelo (AEP-0069, 1/3)
+
+- `train`, `infer` e `embed` aceitam qualquer modelo, também um `struct` do programa ou de um pacote. Os
+  contratos `Trainable`, `Predictor`, `Generator`, `Embedder` e `Persistent` existem sem `import`, e o modelo
+  recebe as opções do `train` num `TrainConfig` já verificado.
+- `infer` escolhe o método pelo contrato. Com `predict` e `generate` no mesmo modelo dá `E0630`, a não ser que
+  o tipo declarado o resolva (`m: Predictor`).
+- Um `Err` devolvido pelo modelo pára o `train`, o `infer` ou o `embed`, com a mensagem dele (`E0631` se não
+  trouxer código).
+- Um tipo da biblioteca passa a cumprir um contrato, também os do programa (`fn f(m: Predictor)` com um
+  `Classifier`).
+- **Muda:** a correr, um contrato também confere o número de parâmetros de cada método. Um `TrainResult`
+  escrito num programa precisa de `loss`, `first_loss`, `final_loss`, `steps` e `epochs`.
+
 ### Language — funções puras (AEP-0058)
 
 - `@pure` antes de um `fn` promete que a função só calcula, e o `check` e o `run` confirmam-no antes de correr:
