@@ -213,10 +213,20 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     Ok(Value::list(out))
 }
 
-/// O `parallel.map` sem threads (wasm). Um erro sai igual ao das workers.
+/// O `parallel.map` sem threads (wasm). Um erro sai igual ao das workers: elas começam com a pilha de chamadas
+/// vazia, e quem chama acrescenta a sua. Aqui guarda-se a pilha à parte, para não aparecer duas vezes.
 fn in_sequence(sf: &SendValue, elems: &[SendValue]) -> Result<Value, String> {
+    struct Restore(Vec<crate::task_ctx::Frame>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::task_ctx::with(|t| t.frames.replace(std::mem::take(&mut self.0)));
+        }
+    }
+    let caller = Restore(crate::task_ctx::with(|t| t.frames.take()));
+    let results = run_chunk(sf, elems);
+    drop(caller);
     let out: Result<Vec<Value>, _> =
-        run_chunk(sf, elems).into_iter().map(|r| r.map(|v| from_send(&v)).map_err(coded_or_err)).collect();
+        results.into_iter().map(|r| r.map(|v| from_send(&v)).map_err(coded_or_err)).collect();
     Ok(Value::list(out?))
 }
 
@@ -1047,6 +1057,13 @@ mod tests {
         let threads = par_map(&[xs, f]).unwrap_err();
         assert!(threads.starts_with("[E0554]"), "veio: {threads}");
         assert_eq!(in_sequence(&sf, &elems).unwrap_err(), threads);
+        // Dentro de uma função, a pilha dela não entra no erro, e volta ao lugar.
+        let frames = || crate::task_ctx::with(|t| t.frames.borrow().len());
+        crate::task_ctx::with(|t| t.frames.borrow_mut().push(("main".into(), 3, 0..0, 0)));
+        let sequence = in_sequence(&sf, &elems).unwrap_err();
+        assert_eq!(frames(), 1);
+        crate::task_ctx::with(|t| t.frames.borrow_mut().pop());
+        assert_eq!(sequence, threads);
     }
 
     #[test]
