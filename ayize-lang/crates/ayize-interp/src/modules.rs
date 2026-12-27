@@ -577,8 +577,6 @@ pub fn feature_gated_module(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Despacha um método de instância de um objeto opaco da stdlib. `None` se o tipo
-/// não for reconhecido (o interpretador devolve então E0542).
 /// Objectos de dados cujos métodos seguem a regra GERAL ([`crate::conc::native`]): sobre
 /// argumentos grandes (p.ex. `re.find_all(texto)`, `bpe.encode(texto)`), e sem callbacks,
 /// correm fora do token do escalonador. Nenhum destes métodos chama código `.az`.
@@ -598,6 +596,8 @@ fn gc_note_object(track: bool, type_name: &str, data: &Rc<dyn std::any::Any>) {
     }
 }
 
+/// Despacha um método de instância de um objeto opaco da stdlib. `None` se o tipo
+/// não for reconhecido (o interpretador devolve então E0542).
 pub fn call_method(
     type_name: &str,
     method: &str,
@@ -7793,9 +7793,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             } else {
                 let prompt = arg_ids(pos, 0, "generate")?;
                 if prompt.is_empty() {
-                    return Ok(err(
-                        "E0534: generate: prompt must have at least one token id",
-                    ));
+                    return Ok(err("E0534: generate: prompt must have at least one token id"));
                 }
                 check_vocab(&prompt, g.vocab, "generate")?;
                 let n_new = req_count(pos, 1, "n_new")?;
