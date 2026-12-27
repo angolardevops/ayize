@@ -2550,7 +2550,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="6e068835d5fe4edb">
+<section class="page" id="cli" data-src="">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2558,6 +2558,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>ayize run [file]</code></td><td>runs a program (or the project's entry point)</td></tr>
 <tr><td><code>ayize run --profile</code></td><td>runs and measures where the program spends its time (<a href="#profile">profile</a>)</td></tr>
+<tr><td><code>ayize run --time</code></td><td>runs and gives the startup and run time, the CPU and the memory (<a href="#tempo">time</a>)</td></tr>
 <tr><td><code>ayize run --trace</code></td><td>runs and records what each task did, and what it was waiting for (<a href="#trace">trace</a>)</td></tr>
 <tr><td><code>ayize repl</code></td><td>interactive REPL (read-eval-print)</td></tr>
 <tr><td><code>ayize new &lt;folder&gt;</code></td><td>creates a new project; <code>ayize new .</code> uses the current folder</td></tr>
@@ -2567,7 +2568,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize test</code></td><td>runs the tests of <code>src/</code> and <code>tests/</code>, or of a file or folder; <code>--leaks</code> fails the ones that leave cycles (E0584); <code>--procs N</code> runs the tasks on <a href="#procs">several cores</a>; <code>--allow-empty</code> accepts having no tests</td></tr>
 <tr><td><code>ayize lint</code></td><td>the same as <code>check</code>, with one diagnostic per line: <code>file:line: [code] …</code></td></tr>
 <tr><td><code>ayize fix [--check]</code></td><td>migrates deprecated forms (record <code>type</code> → <code>struct</code> + <code>impl</code>); <code>--check</code> only shows the diff. <code>--return-nil</code>: see <a href="#fn-valor">the value of a body</a></td></tr>
-<tr><td><code>ayize bench</code></td><td>runs the <code>bench_*</code> functions of a file</td></tr>
+<tr><td><code>ayize bench</code></td><td>measures the <code>bench_*</code> functions of a file (<a href="#bench">measuring time</a>)</td></tr>
 <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">debugger</a>, started by the editor</td></tr>
 <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependencies</a>: add, remove, raise versions, copy into the project, see the graph</td></tr>
 <tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
@@ -2607,7 +2608,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="6"></pre>
 </section>
 
-<section class="page" id="testing" data-src="72c77b30b624a12a">
+<section class="page" id="testing" data-src="80b328e91946119a">
 <p class="eyebrow">Tools</p>
 <h1>Testing</h1>
 <p class="lead">A <code>test_*</code> function with an <code>assert</code> is already a test.</p>
@@ -2638,6 +2639,33 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="10"></pre>
 <h2 id="test-leaks">Memory leaks</h2>
 <p>With <code>ayize test --leaks</code>, a test that passes but leaves containers in reference cycles (unreachable; see <a href="#runtime"><code>runtime</code></a>) fails with <code>E0584</code>. A closure that uses the variable it is stored in also counts (<code>let mut f = nil</code> and then <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
+<h2 id="bench">Measuring time</h2>
+<p><code>ayize bench</code> measures the <code>bench_*</code> functions of a file. One that takes a parameter is measured at several sizes. If there is a <code>setup_*</code> with the same name, it prepares the value from the size, outside the measured time:</p>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
+<p>Each benchmark shows the median per iteration, the 95&nbsp;% confidence interval, the spread (<code>cv</code>) and the allocations. The measurement is repeated in 10 new processes, because times inside a single process look more alike than they should. The number of iterations is chosen so that each process measures for about 100&nbsp;ms, in 20 batches, and the fastest one counts: interruptions by the machine can only add time.</p>
+<ul>
+<li><strong>The prepared value</strong> is the same in every iteration. A benchmark that changes it fails, because each iteration would measure something else. Work on a copy.</li>
+<li><strong>What nobody uses</strong> is still computed: there is no need to store the result.</li>
+<li><strong>What the program prints</strong> does not appear during the measurement.</li>
+<li><strong>Tasks</strong> (<code>spawn</code> and channels) do not run in a benchmark yet (<code>E0570</code>).</li>
+</ul>
+<p>To find out whether a change made the code slower, save a measurement before it and compare afterwards:</p>
+<pre data-n="13"></pre>
+<p>The second command exits with 1 if a benchmark gets more than 5&nbsp;% worse (change it with <code>--threshold</code>) and the two intervals do not overlap. The baseline is stored in <code>.ayize/bench/</code> and is only valid on the machine where it was measured. Measure on an idle machine: there is a warning if it is busy, or if the measurement is unstable.</p>
+
+<h3>Comparing with other languages</h3>
+<pre data-n="14"></pre>
+<p><code>init</code> creates the <code>bench/</code> folder with an example in Ayize, Python, Rust and Go, and <code>compare</code> runs it. Replace the example with your own program: same algorithm and same output in every language. The report separates startup from run time, and only gives a verdict between pairs of the same kind: the interpreter with Python, and the native binary with Rust and Go.</p>
+
+<h3 id="bench-cmd">Comparing two commands</h3>
+<pre data-n="15"></pre>
+<p>It runs each command 10 times, in alternating order, and compares the first one with the others in time, CPU and memory. It says <code>better</code> or <code>worse</code> only when the intervals do not overlap. Commands run without a shell; to use a <code>|</code> or a <code>&gt;</code>, write <code>"sh -c 'a | b'"</code>. A command that fails is an error, not a time.</p>
+
+<h3 id="bench-report">Showing a result</h3>
+<p>With <code>--out r.json</code>, any of these measurements saves the numbers, the machine, the commit and the command that reproduces them. <code>report</code> turns the file into a report:</p>
+<pre data-n="16"></pre>
+<p>The format is <code>text</code>, <code>markdown</code> or <code>html</code>, a single page that opens without a network. Given two files, it compares them. If they were measured on different machines, that is an error: the difference would be the machines'. Before measuring, there is a warning if a laptop is running on battery or if the CPU frequency may vary.</p>
 </section>
 
 <section class="page" id="debug" data-src="c4a0b7a902861740">
@@ -2660,20 +2688,30 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 </section>
 
-<section class="page" id="profile" data-src="3e3a4458eabcbeb1">
+<section class="page" id="profile" data-src="">
 <p class="eyebrow">Tools</p>
 <h1>Profile and trace</h1>
 <p class="lead">Where the program spends its time, and why a task is stopped.</p>
+<h2 id="tempo">How much time and memory it uses</h2>
+<p><code>ayize run --time</code> runs the program and, at the end, writes a summary to <code>stderr</code>:</p>
+<pre data-n="1"></pre>
+<ul>
+<li><strong><code>startup</code></strong> is everything that comes before <code>main</code>: dependencies, reading, analysis and compilation. It does not count the time the system takes to load <code>ayize</code>.</li>
+<li><strong><code>cpu</code></strong> below one core means the program was waiting; above, that it worked in parallel.</li>
+<li><strong><code>memory</code></strong> is that of the whole process, <code>ayize</code> itself included.</li>
+<li><strong><code>collector</code></strong> is the cycle collector, added up over all threads.</li>
+</ul>
+<p>A single run is not enough to compare two versions: for that there is <a href="#bench-cmd"><code>ayize bench cmd</code></a>. The summary is also written after an error or <code>os.exit</code>, and it cannot be combined with <code>--jit</code>.</p>
 <h2 id="perfil">Where the program spends its time</h2>
 <p><code>ayize run --profile</code> runs the program in the interpreter and, at the end, writes <code>perfil.folded</code>: one line per stack of <code>.az</code> functions, with the number of samples. It is the <em>folded stacks</em> format, which <code>flamegraph.pl</code>, <code>inferno-flamegraph</code> and <a href="https://www.speedscope.app">speedscope</a> can open.</p>
-<pre data-n="1"></pre>
+<pre data-n="2"></pre>
 <p>On stderr there are also up to five lines such as <code>copied: 158400 bytes in join, line 12</code>: where the program copied most lists, maps, sets and structs when <a href="#dados-custo">making new values</a>. If nothing was copied, none appears.</p>
 <p>With <code>--profile-format=pprof</code>, it writes <code>perfil.pb</code>, which <code>go tool pprof</code> can read. It has the same functions and the same time, without line numbers:</p>
-<pre data-n="2"></pre>
+<pre data-n="3"></pre>
 <p>Only the time in which a task <strong>runs</strong> counts: what it spends stopped on a channel, in a <code>sleep</code> or in I/O does not appear. A native call (<code>sort</code>, <code>@</code>) counts towards the function that makes it. <code>spawn</code> tasks of the same function are added up in the same stack, which starts with the name of that function, and the workers of <code>parallel.map</code> start at the function they run. The file is also written when the program ends with an error or with <code>os.exit</code>; a process killed by a signal does not write it. It cannot be combined with <code>--jit</code>: for compiled code use <code>perf</code> or Instruments.</p>
 <h2 id="trace">Why a task is stopped</h2>
 <p>The profile shows where the CPU goes. To find out why a task does <strong>not</strong> run, <code>ayize run --trace</code> records every task switch and writes <code>traco.json</code>, in the <em>Chrome Trace Event</em> format, to open in <a href="https://ui.perfetto.dev">Perfetto</a> or in <code>chrome://tracing</code>:</p>
-<pre data-n="3"></pre>
+<pre data-n="4"></pre>
 <p>Each task has a line in time, with <code>run</code> slices (running) and waiting slices, which give the function and the line where it stopped:</p>
 <table>
 <tr><th>Slice</th><th>The task is…</th></tr>
@@ -4970,7 +5008,7 @@ corpus and not only its end.</p>
 </table>
 </section>
 
-<section class="page" id="roadmap" data-src="3a0ed0af4690a5d1">
+<section class="page" id="roadmap" data-src="ac42fae6d89b6543">
 <p class="eyebrow">Reference</p>
 <h1>Roadmap</h1>
 <p class="lead">What is done and tested, and what is still a plan.</p>
@@ -4999,7 +5037,7 @@ corpus and not only its end.</p>
 </table>
 <p>Each delivered item has a PR + tests. The correctness of the scale algorithms is what the tests guarantee (for example, data-parallel ≡ full-batch; ZeRO-1 ≡ the reference Adam). See the AEPs for details.</p>
 <p class="note"><strong>Performance and energy that are measured, not estimated.</strong> <code>ayize bench train</code> trains a reference GPT and returns a JSON with tokens/s, MFU, peak memory and <strong>joules per token</strong> (IOReport on macOS; RAPL and NVML on Linux; without a sensor, the field is <code>null</code> with the reason). On 20 December 2026, on an Apple M5 Pro using only the <code>f64</code> CPU, a GPT with 12 M parameters trained at 808–814 tokens/s and used 40–44 mJ/token, in three runs. It is the starting point for measuring later improvements; the machine, the commit and the data are in <a href="https://github.com/angolardevops/ayize/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>.</p>
-<p class="note"><strong>Reproducible comparisons with Rust and Go.</strong> <code>ayize bench compare</code> compiles the Rust and Go references from the sources in the repository and runs them next to Ayize (CPU, concurrency and an HTTP server with <code>http.serve</code>): 10 rounds in rotating order, the median with a 95% confidence interval, and "better" only when the intervals do not overlap. <code>ayize bench claims</code> checks each published performance claim (<code>docs/claims.toml</code>) against those results; the CI fails if one is no longer true (LE-020, <code>docs/CLI.md</code>).</p>
+<p class="note"><strong>Reproducible comparisons with Rust, Go and Python.</strong> <code>ayize bench compare</code> runs the same programs in each language, from the sources in the repository (CPU, concurrency and an HTTP server with <code>http.serve</code>): 10 rounds in rotating order, the median with a 95% confidence interval, startup separated from run time, and "better" only when the intervals do not overlap. The interpreter is compared with Python, and the native binary with Rust and Go. <code>ayize bench claims</code> checks each published performance claim (<code>docs/claims.toml</code>) against those results; the CI fails if one is no longer true (LE-020, <code>docs/CLI.md</code>).</p>
 </section>
 
 <section class="page" id="recursos" data-src="df0875db55a9c937">

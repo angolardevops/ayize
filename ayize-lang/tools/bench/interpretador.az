@@ -1,0 +1,46 @@
+// O que a CI compara entre a base e a PR: `tools/bench/base-vs-pr.sh`. Cada benchmark exercita uma parte
+// do interpretador, e é curto para as rondas alternarem depressa.
+
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn bench_chamadas() { return fib(15) }
+
+fn bench_inteiros() {
+    let mut s = 0
+    for i in 0..5000 { s = (s + i * i) % 1000003 }
+    return s
+}
+
+fn bench_floats() {
+    let mut x = 0.0
+    for _ in 0..5000 { x = x * 0.5 + 1.25 }
+    return x
+}
+
+fn bench_lista() {
+    let xs = []
+    for i in 0..2000 { xs.push((i * 7919) % 2000) }
+    return xs.sort()[0]
+}
+
+fn bench_mapa() {
+    let m = {}
+    for i in 0..1000 { m["k" + str(i)] = i }
+    let mut s = 0
+    for i in 0..1000 { s = s + m["k" + str(i)] }
+    return s
+}
+
+fn bench_strings() {
+    let parts = []
+    for i in 0..1000 { parts.push("ab" + str(i % 10)) }
+    return len(parts.join(",").split(","))
+}
+
+fn bench_closures() {
+    let k = 3
+    return (0..1000).map(fn(x) => x * k).filter(fn(x) => x % 2 == 0).len()
+}

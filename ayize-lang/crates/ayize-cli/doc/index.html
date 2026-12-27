@@ -4974,6 +4974,7 @@ metadados: é uma promessa verificada. Qualquer outra é o erro <a href="#E0618"
   <tr><th>Comando</th><th>O que faz</th></tr>
   <tr><td><code>ayize run [file]</code></td><td>corre um programa (ou o entry do projecto)</td></tr>
   <tr><td><code>ayize run --profile</code></td><td>corre e mede onde o programa gasta o tempo (<a href="#profile">perfil</a>)</td></tr>
+  <tr><td><code>ayize run --time</code></td><td>corre e diz o tempo de arranque e de execução, o CPU e a memória (<a href="#tempo">tempo</a>)</td></tr>
   <tr><td><code>ayize run --trace</code></td><td>corre e regista o que cada tarefa fez, e à espera de quê esteve (<a href="#trace">traço</a>)</td></tr>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;folder&gt;</code></td><td>cria um projecto novo; <code>ayize new .</code> usa a pasta actual</td></tr>
@@ -4983,7 +4984,7 @@ metadados: é uma promessa verificada. Qualquer outra é o erro <a href="#E0618"
   <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou de um ficheiro ou pasta; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
   <tr><td><code>ayize lint</code></td><td>o mesmo que o <code>check</code>, com um diagnóstico por linha: <code>ficheiro:linha: [código] …</code></td></tr>
   <tr><td><code>ayize fix [--check]</code></td><td>migra formas deprecadas (<code>type</code> de registo → <code>struct</code> + <code>impl</code>); <code>--check</code> só mostra o diff. <code>--return-nil</code>: ver <a href="#fn-valor">o valor de um corpo</a></td></tr>
-  <tr><td><code>ayize bench</code></td><td>corre as funções <code>bench_*</code> de um ficheiro</td></tr>
+  <tr><td><code>ayize bench</code></td><td>mede as funções <code>bench_*</code> de um ficheiro (<a href="#bench">medir o tempo</a>)</td></tr>
   <tr><td><code>ayize debug --dap</code></td><td><a href="#debug">depurador</a>, lançado pelo editor</td></tr>
   <tr><td><code>ayize add</code> · <code>remove</code> · <code>update</code> · <code>vendor</code> · <code>tree</code></td><td><a href="#pkgs">dependências</a>: adicionar, retirar, subir versões, copiar para o projecto, ver o grafo</td></tr>
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
@@ -5162,6 +5163,63 @@ test.describe("concurrency", fn() {
 referências (inalcançáveis; ver <a href="#runtime"><code>runtime</code></a>) falha com
 <code>E0584</code>. Conta também uma closure que usa a variável onde está
 guardada (<code>let mut f = nil</code> e depois <code>f = fn(n) =&gt; … f(n - 1)</code>).</p>
+
+<h2 id="bench">Medir o tempo</h2>
+<p>O <code>ayize bench</code> mede as funções <code>bench_*</code> de um ficheiro. Uma que receba um
+parâmetro é medida com vários tamanhos. Se existir uma <code>setup_*</code> com o mesmo nome, ela
+prepara o valor a partir do tamanho, fora do tempo medido:</p>
+<pre data-file="ordena.az" data-nota="corre com ayize bench"><code>fn setup_ordena(n) { return (0..n).map(fn(i) =&gt; (i * 7919) % n) }
+fn bench_ordena(xs) { return xs.sort() }
+
+fn bench_soma() {
+    let mut s = 0
+    for i in 0..1000 { s += i }
+}</code></pre>
+<pre><code class="shell">$ ayize bench ordena.az --sizes 100,1000,10000</code></pre>
+<p>Cada benchmark mostra a mediana por iteração, o intervalo de confiança de 95&nbsp;%, a dispersão
+(<code>cv</code>) e as alocações. A medição repete-se em 10 processos novos, porque dentro de um só
+processo os tempos saem parecidos de mais. O número de iterações é escolhido para cada processo medir
+cerca de 100&nbsp;ms, em 20 lotes, e conta o mais rápido: as interrupções da máquina só acrescentam
+tempo.</p>
+<ul>
+  <li><strong>O valor preparado</strong> é o mesmo em todas as iterações. Um benchmark que o altere
+  falha, porque cada iteração mediria outra coisa. Trabalha sobre uma cópia.</li>
+  <li><strong>O que ninguém usa</strong> é calculado na mesma: não é preciso guardar o resultado.</li>
+  <li><strong>O que o programa escreve</strong> no ecrã não aparece durante a medição.</li>
+  <li><strong>As tarefas</strong> (<code>spawn</code> e canais) ainda não correm num benchmark
+  (<code>E0570</code>).</li>
+</ul>
+<p>Para saber se uma mudança deixou o código mais lento, guarda uma medição antes e compara depois:</p>
+<pre><code class="shell">$ ayize bench ordena.az --save-baseline antes
+$ ayize bench ordena.az --baseline antes</code></pre>
+<p>O segundo comando sai com 1 se algum benchmark piorar mais de 5&nbsp;% (muda-se com
+<code>--threshold</code>) e os dois intervalos não se sobrepuserem. A baseline fica em
+<code>.ayize/bench/</code> e só vale na máquina onde foi medida. Mede com a máquina parada: há um aviso
+se ela tiver carga, ou se a medição for instável.</p>
+
+<h3>Comparar com outras linguagens</h3>
+<pre><code class="shell">$ ayize bench init
+$ ayize bench compare --against python</code></pre>
+<p>O <code>init</code> cria a pasta <code>bench/</code> com um exemplo em Ayize, Python, Rust e Go, e o
+<code>compare</code> corre-o. Troca o exemplo pelo teu programa: mesmo algoritmo e mesma saída em todas as
+linguagens. O relatório separa o arranque da execução e só dá veredicto entre pares do mesmo tipo: o
+interpretador com o Python, e o binário nativo com o Rust e o Go.</p>
+
+<h3 id="bench-cmd">Comparar dois comandos</h3>
+<pre><code class="shell">$ ayize bench cmd "ayize run antes.az" "ayize run depois.az"</code></pre>
+<p>Corre cada comando 10 vezes, em ordem alternada, e compara o primeiro com os outros em tempo, CPU e memória.
+Só diz <code>better</code> ou <code>worse</code> quando os intervalos não se sobrepõem. Os comandos correm sem
+shell; para usar um <code>|</code> ou um <code>&gt;</code>, escreve <code>"sh -c 'a | b'"</code>. Um comando que
+falhe é um erro, e não um tempo.</p>
+
+<h3 id="bench-report">Mostrar um resultado</h3>
+<p>Com <code>--out r.json</code>, qualquer destas medições grava os números, a máquina, o commit e o comando
+que as reproduz. O <code>report</code> transforma o ficheiro num relatório:</p>
+<pre><code class="shell">$ ayize bench report r.json --format html --out r.html
+$ ayize bench report antes.json depois.json --format markdown</code></pre>
+<p>O formato é <code>text</code>, <code>markdown</code> ou <code>html</code>, uma página só, que abre sem rede. Com dois
+ficheiros, compara-os. Se foram medidos em máquinas diferentes, é um erro: a diferença seria a das
+máquinas. Antes de medir, há um aviso se o portátil estiver a bateria ou se a frequência do CPU puder variar.</p>
 </section>
 
 <section class="page" id="debug">
@@ -5211,6 +5269,25 @@ na consola (código de saída 1).</p>
 <p class="eyebrow">Ferramentas</p>
 <h1>Perfil e traço</h1>
 <p class="lead">Onde o programa gasta o tempo, e porque é que uma tarefa está parada.</p>
+
+<h2 id="tempo">Quanto tempo e memória gasta</h2>
+<p><code>ayize run --time</code> corre o programa e, no fim, escreve um resumo em <code>stderr</code>:</p>
+<pre><code class="shell">ayize run --time app.az
+# time:      140.2 ms = startup 3.1 ms + run 137.2 ms
+# cpu:       31.1 ms (0.22 cores on average)
+# memory:    11.8 MiB at the peak
+# collector: 14.4 ms in 200 runs</code></pre>
+<ul>
+  <li><strong><code>startup</code></strong> é tudo o que vem antes da <code>main</code>: dependências, leitura,
+  análise e compilação. Não conta o que o sistema demora a carregar o <code>ayize</code>.</li>
+  <li><strong><code>cpu</code></strong> abaixo de um núcleo quer dizer que o programa esteve à espera; acima,
+  que trabalhou em paralelo.</li>
+  <li><strong><code>memory</code></strong> é a do processo inteiro, com o próprio <code>ayize</code>.</li>
+  <li><strong><code>collector</code></strong> é o colector de ciclos, somado em todas as threads.</li>
+</ul>
+<p>Uma corrida só não chega para comparar duas versões: para isso há o
+<a href="#bench-cmd"><code>ayize bench cmd</code></a>. O resumo sai também depois de um erro ou de
+<code>os.exit</code>, e não se junta ao <code>--jit</code>.</p>
 
 <h2 id="perfil">Onde o programa gasta o tempo</h2>
 <p><code>ayize run --profile</code> corre o programa no interpretador e, no fim, escreve
@@ -10248,11 +10325,12 @@ o campo é <code>null</code> com a razão). A 20 de Dezembro de 2026, num Apple
 M5 Pro só com CPU <code>f64</code>, um GPT de 12 M parâmetros treinou a 808–814 tokens/s e gastou 40–44
 mJ/token, em três corridas. É o ponto de partida para medir as melhorias seguintes; a máquina, o commit e os
 dados estão em <a href="https://github.com/angolardevops/ayize/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>.</p>
-<p class="note"><strong>Comparações com Rust e Go reproduzíveis.</strong>
-<code>ayize bench compare</code> compila as referências Rust e Go a partir das fontes do repositório e
-corre-as ao lado da Ayize (CPU, concorrência e um servidor HTTP com <code>http.serve</code>):
-10 rondas com ordem rotativa, mediana com intervalo de confiança de 95 %,
-e "melhor" só quando os intervalos não se sobrepõem. <code>ayize bench claims</code> verifica cada
+<p class="note"><strong>Comparações com Rust, Go e Python reproduzíveis.</strong>
+<code>ayize bench compare</code> corre os mesmos programas em cada linguagem, a partir das fontes do
+repositório (CPU, concorrência e um servidor HTTP com <code>http.serve</code>):
+10 rondas com ordem rotativa, mediana com intervalo de confiança de 95 %, arranque separado da execução,
+e "melhor" só quando os intervalos não se sobrepõem. O interpretador compara-se com o Python, e o binário
+nativo com o Rust e o Go. <code>ayize bench claims</code> verifica cada
 afirmação de desempenho publicada (<code>docs/claims.toml</code>) contra esses resultados; a CI falha
 se uma deixar de ser verdade (LE-020, <code>docs/CLI.md</code>).</p>
 </section>

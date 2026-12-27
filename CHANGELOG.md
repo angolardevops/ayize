@@ -65,6 +65,42 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   devolvem sempre um valor entre `0` e `m - 1`; `rotate_left`, `rotate_right`, `count_ones`, `leading_zeros` e
   `trailing_zeros` seguem a largura do tipo. Não são de tempo constante: não servem para escrever criptografia.
 
+### Toolchain — `ayize bench` mede com rigor
+
+- Mede em 10 processos e mostra mediana, intervalo de 95 %, dispersão e alocações por iteração. Antes eram
+  1000 iterações fixas num processo, e só a média.
+- **`fn bench_x(n)`** corre com vários tamanhos (`--sizes`) e estima o crescimento; `setup_x` prepara os
+  dados fora do tempo medido.
+- **`--save-baseline`** e **`--baseline`**: exit 1 se piorar acima de `--threshold`, fora do ruído.
+- **`--filter`**, **`--rounds`**, **`--target-ms`** e **`--out`**.
+- O formato do texto mudou: quem o lia deve passar a usar o JSON do `--out`.
+- `ayize bench compare --against` recusa uma linguagem que não conhece, em vez de a ignorar.
+
+### Toolchain — `ayize bench compare` contra Python
+
+- **`--against python`** (também por omissão) e **`--against numpy`**; `--python` escolhe o interpretador.
+- O relatório separa o arranque da execução e só dá veredicto entre pares do mesmo tipo: interpretador com
+  Python, nativo com Rust e Go, biblioteca com biblioteca. A nota de um par assimétrico sai junto dele.
+- **`ayize bench init`** cria uma suite no projecto, com um exemplo que corre logo.
+- **Quebra:** o JSON passa ao schema 2: `comparisons` deixa de ter o interpretador contra Rust e Go. Uma chave
+  desconhecida na `suite.toml` é um erro.
+
+### Toolchain — `ayize run --time` e `ayize bench cmd`
+
+- **`ayize run --time`** diz, no fim, o tempo de arranque e de execução, o CPU, o pico de memória e o tempo do
+  colector de ciclos.
+- **`ayize bench cmd "a" "b"`** compara comandos quaisquer em tempo, CPU e memória, com as regras do
+  `bench compare`.
+
+### Toolchain — relatórios do `ayize bench`
+
+- **`ayize bench report r.json`** mostra um resultado em texto, Markdown ou HTML (`--format`), com barras; com
+  dois ficheiros, compara-os. Resultados de máquinas diferentes são recusados.
+- **`--base-ayize`** alterna as rondas entre dois binários `ayize`. A CI usa-o para comparar cada PR com a base, sem
+  reprovar.
+- O JSON regista também o comando, o sistema, os núcleos, a alimentação e a frequência do CPU; há um aviso a
+  bateria ou com frequência variável.
+
 ### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
 
 - `ayize build --native --target <alvo>` e `--all-targets`. Os alvos de Linux geram-se em macOS e em Linux, sem

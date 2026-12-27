@@ -118,7 +118,7 @@ lib = "src/greet.az"
 ```
 
 Um binário fica com `entry = "src/main.az"` e corre com `ayize run`. Cada
-projecto leva também um `.gitignore` que ignora `build/` e `ayize_modules/`. Detalhes do
+projecto leva também um `.gitignore` que ignora `build/`, `ayize_modules/` e `.ayize/`. Detalhes do
 manifesto e do modelo de pacotes em [`PACKAGES.md`](PACKAGES.md).
 
 - `ayize new .` cria o projecto na pasta actual, com o nome dela.
@@ -136,7 +136,8 @@ ayize new: `meu-pacote` cannot be imported: a library name is an identifier
 ### `clean`
 
 Apaga `build/` e `ayize_modules/`, que o `ayize` volta a criar. A cache (`~/.ayize/cache`) é comum a todos os
-projectos e o `vendor/` pode ser a única cópia sem rede: nenhum dos dois é tocado.
+projectos e o `vendor/` pode ser a única cópia sem rede: nenhum dos dois é tocado. As baselines do `ayize bench`
+(`.ayize/`) também ficam.
 
 ```console
 $ ayize clean
@@ -168,6 +169,7 @@ Options:
       --profile-hz <HZ>    Amostras por segundo do `--profile` (omissão: 100, de 1 a 1000)
       --trace[=<SAIDA>]    Regista o que cada tarefa fez ao longo do tempo, em JSON para o
                            Perfetto (omissão: traco.json)
+      --time               No fim, escreve o tempo, o CPU, a memória e o tempo do colector
       --allow-ffi=<BIBLIOTECA>  Autoriza uma biblioteca nativa para o `ffi.open`, além das do
                            `[ffi] allow` do Ayize.toml. Várias: `--allow-ffi=z,./libgeo.so`
   -h, --help  Print help
@@ -234,6 +236,23 @@ podem ligar-se ao mesmo tempo:
 $ ayize run --trace app.az
 trace: 1204 events → traco.json
 ```
+
+**`--time`** escreve um resumo em `stderr` quando o programa acaba, também depois de um erro ou de `os.exit`:
+
+```console
+$ ayize run --time app.az
+time:      140.2 ms = startup 3.1 ms + run 137.2 ms
+cpu:       31.1 ms (0.22 cores on average)
+memory:    11.8 MiB at the peak
+collector: 14.4 ms in 200 runs
+```
+
+- `startup` é o que vem antes da `main`: dependências, leitura, análise, compilação e imports. O tempo que o
+  sistema demora a carregar o `ayize` não conta, nem no `time` nem no `cpu`; o `bench cmd` mede-o.
+- `memory` é o pico residente do processo inteiro.
+- `collector` é o colector de ciclos, somado em todas as threads.
+- Um programa recusado pela análise estática, morto por um sinal, ou parado a meio de uma alocação pelo
+  `AYIZE_MEMLIMIT` não tem resumo. Não se combina com `--jit`.
 
 ### `check`
 
@@ -383,17 +402,46 @@ passem por sucesso na CI. Com `--allow-empty`, sai com `0`.
 
 ### `bench`
 
-Corre as funções `fn bench_*()`, reportando o tempo **médio** por iteração
-(1000 iterações por benchmark).
+Mede as funções `fn bench_*` de um ficheiro. Guia com exemplos:
+[TESTING.md](TESTING.md#ayize-bench-medir-desempenho).
 
 ```
-Usage: ayize bench [FICHEIRO]
+Usage: ayize bench [FICHEIRO] [--filter TEXTO] [--sizes 100,1000,10000] [--rounds N] [--target-ms N]
+                   [--out F] [--save-baseline NOME] [--baseline NOME] [--base-ayize BINARIO] [--threshold PCT]
 ```
 
-```console
-$ ayize bench bn.az
-  bench_fib10  64611 ns/iter  (1000 iters)
-```
+| Flag | Efeito |
+|---|---|
+| `--filter TEXTO` | só os benchmarks cujo nome contém o texto; se nenhum contiver, é um erro |
+| `--sizes a,b,c` | tamanhos para os benchmarks que recebem um (por omissão `100,1000,10000`) |
+| `--rounds N` | processos por benchmark (por omissão 10; mínimo 3) |
+| `--target-ms N` | milissegundos medidos por benchmark em cada processo (por omissão 100) |
+| `--out F` | grava o JSON em `F`, com as amostras brutas (schema `ayize.bench/1`) |
+| `--save-baseline NOME` | guarda o resultado em `.ayize/bench/NOME.json`, a partir do directório actual |
+| `--baseline NOME` | compara com o resultado guardado; exit 1 se algum benchmark piorou |
+| `--base-ayize BINARIO` | corre os mesmos benchmarks noutro `ayize`, uma ronda de cada à vez, e compara; exit 1 se algum piorou. Não se combina com as duas de cima |
+| `--threshold PCT` | quanto pode piorar em relação à baseline ou ao outro `ayize` (por omissão 5 %) |
+
+**Medição.** Cada ronda é um processo novo, que aquece, escolhe as iterações para durar `--target-ms`,
+reparte-as por 20 lotes e contribui com o tempo do lote mais rápido: o resto da máquina só acrescenta
+tempo. Trabalho mais raro do que um lote, como algumas recolhas de ciclos, pode por isso não aparecer. A ordem dos benchmarks roda de ronda para ronda. O resultado é a
+mediana desses valores, com o intervalo de confiança de 95 % por bootstrap (seed fixa) e o coeficiente
+de variação. As alocações contam-se à parte, depois de medir o tempo.
+
+**Comparação.** Um benchmark piorou quando os dois intervalos não se sobrepõem **e** a mediana subiu
+mais do que o limite. Uma baseline de outra máquina (plataforma, CPU ou número de núcleos) é recusada. Uma corrida em que
+algo falhou ou piorou não substitui a baseline.
+
+**Avisos.** Máquina com carga acima de metade dos núcleos, nesta corrida ou na da baseline; portátil a bateria; frequência do CPU variável
+(em macOS, só o modo de pouca energia; em Linux, um governador que não seja `performance`); medição instável (cv acima de 10 %); corpo
+que custa menos do dobro da chamada a uma função vazia, medida no mesmo processo.
+
+**JSON.** O `meta` é igual em `bench`, `bench compare` e `bench cmd`: comando, versão do `ayize`, commit (e se havia
+alterações por guardar), data, sistema, CPU, núcleos, carga, alimentação e frequência. O que o sistema não diz
+fica a `null`.
+
+**Exit 1:** um benchmark falhou ou piorou, o ficheiro não carregou, ou uma opção não se aplica (as de
+`compare`, `train` e `claims` são recusadas aqui, e vice-versa).
 
 ### `bench train`
 
@@ -439,32 +487,50 @@ referência: [BENCHMARKS.md](BENCHMARKS.md).
 
 ### `bench compare`
 
-Corre a suite de [`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
-na Ayize e nas referências Rust e Go, compiladas a partir das fontes do repositório
-([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)). É a prova que qualquer
-pessoa reproduz na sua máquina.
+Corre os mesmos programas na Ayize, em Rust, em Go e em Python, e diz quais das diferenças são reais. No
+repositório da Ayize usa a suite
+[`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
+([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)); num projecto teu, a que o
+[`bench init`](#bench-init) cria.
 
 ```
-Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go] [--workloads a,b] [--rounds N] [--dir D] [--out F]
+Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go,python,numpy] [--python P] [--workloads a,b] [--rounds N] [--dir D] [--out F]
 ```
 
 | Flag | Efeito |
 |---|---|
 | `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn), `net` (servidor HTTP `hello`) ou `all`; por omissão todas |
-| `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas |
+| `--against` | referências: `rust` (`rustc -C opt-level=3`), `go` (`go build`), `python` (`python3 -I`) e `numpy`; por omissão as três primeiras. É erro pedir uma que não existe, ou que nenhum workload escolhido tem |
+| `--python P` | o interpretador de `python` e `numpy` (por omissão `python3`); serve para usar um ambiente virtual com numpy |
 | `--workloads` | só estes workloads |
 | `--rounds N` | rondas por implementação (por omissão 10; mínimo 3) |
-| `--dir D` | directório da suite (por omissão encontra `docs/language-engineering/benchmarks` a subir a partir do directório actual) |
+| `--dir D` | directório da suite; sem ele, procura `bench/suite.toml` e depois `docs/language-engineering/benchmarks/suite.toml`, a subir a partir do directório actual |
 | `--out F` | grava o JSON em `F` (sem ele, o JSON vai para o stdout) |
 
-Regras: uma corrida de aquecimento por implementação; em cada ronda a ordem das implementações
-roda; o tempo é o do processo inteiro e o RSS é o pico do processo filho; mediana com intervalo de
-confiança de 95 % por bootstrap (seed fixa). Uma comparação só diz `better` ou `worse` quando os
-dois intervalos não se sobrepõem; o resto é `tie`. As saídas têm de ser iguais entre implementações:
-se não forem, ou se um programa sair com erro, a medição é marcada inválida e o comando falha.
+**Categorias.** Só há veredicto entre pares do mesmo tipo:
 
-A variante `ayize-aot` só existe num build com `--features jit`; sem ela, o relatório diz que a
-saltou e porquê. Falta `rustc` ou `go`: o comando diz o que instalar ou que referência retirar.
+| Categoria | Par |
+|---|---|
+| interpretador contra interpretador | `ayize run` e Python |
+| nativo contra nativo | `ayize build --native` e Rust ou Go |
+| biblioteca contra biblioteca | workloads com `category = "library"`, e a suite `net` |
+
+Os outros pares são medidos e ficam no JSON, sem veredicto. Uma referência listada em `asymmetric` não faz
+o mesmo tipo de trabalho: o resultado sai marcado `ASYMMETRIC`, com a nota que diz porquê.
+
+**Regras.**
+
+- Uma corrida de aquecimento por implementação. Em cada ronda a ordem das implementações roda.
+- O tempo total é o do processo inteiro. Em cada ronda corre também o programa vazio de cada linguagem
+  (`[startup]` na suite): o `startup` é o tempo dele, e o `run` é a diferença. Se o `run` não se distinguir
+  de zero, não tem veredicto.
+- O RSS é o pico do processo.
+- Mediana com intervalo de confiança de 95 % por bootstrap (seed fixa). `better` e `worse` só quando os dois
+  intervalos não se sobrepõem; o resto é `tie`.
+- As saídas têm de ser iguais. Se não forem, ou se um programa falhar, não há veredicto e o comando sai com 1.
+
+A variante `ayize-aot` só existe num build com `--features jit`. O relatório diz que programas saltou e
+porquê. As versões do Rust, do Go, do Python (e se o JIT dele está ligado) e do numpy ficam no JSON.
 
 **Suite `net`.** Em cada ronda, cada servidor arranca de novo numa porta livre e tem de responder
 `200 hello` antes de receber carga. Depois leva 1 s de aquecimento e os segundos definidos na
@@ -473,6 +539,65 @@ para todos: Go, só com a biblioteca padrão, na mesma máquina. Mede pedidos po
 melhor), p50 e p99 de latência e o pico de RSS do servidor. Uma ronda com erros (ligação, timeout
 ou estado ≠ 200) torna a medição inválida. A referência Rust é só a std, com uma thread por
 ligação, e não o tecto do Rust (tokio/hyper).
+
+### `bench init`
+
+Cria `bench/` com uma `suite.toml` e um exemplo pronto a correr em Ayize, Python, Rust e Go. Se algum dos
+ficheiros já existir, é erro e nada muda. `--dir D` escolhe outra pasta.
+
+```console
+$ ayize bench init
+created bench/suite.toml and an example  (run: ayize bench compare)
+```
+
+### `bench cmd`
+
+Compara comandos quaisquer: duas versões de um programa, ou dois programas diferentes.
+
+```
+Usage: ayize bench cmd "COMANDO" ["COMANDO" …] [--rounds N] [--out F]
+```
+
+```console
+$ ayize bench cmd "sleep 0.05" "sleep 0.1"
+2 commands, 10 rounds
+
+                      time         95% interval    cv      cpu   memory
+  [1] sleep 0.05   57.2 ms    55.4 ms – 58.2 ms  2.7%  1.40 ms  1.5 MiB  ██████████▋
+  [2] sleep 0.1   107.4 ms  106.2 ms – 107.6 ms  1.0%  1.33 ms  1.5 MiB  ████████████████████
+
+`better`/`worse` only when the 95% intervals do not overlap (ratio below 1 = [1] uses less)
+  [1] vs [2]  time better (0.53×)  cpu tie (1.05×)  rss tie (1.00×)
+```
+
+- Cada comando corre uma vez para aquecer e depois `--rounds` vezes (por omissão 10; mínimo 3), em ordem
+  rotativa. O tempo é o do processo inteiro, arranque incluído.
+- O primeiro compara-se com cada um dos outros. Com um só comando, mede-o sem veredicto.
+- Os comandos correm **sem shell**, para o tempo dela não se somar ao deles. As aspas funcionam; `|`, `>`, `$` e
+  `*` são um erro que sugere `sh -c '…'`. Para uma variável de ambiente: `env NOME=valor comando`.
+- Um comando que não saia com 0 é um erro. As saídas não se comparam: se os dois deviam dar o mesmo, confirma-o
+  antes.
+- `--out` grava o JSON com todas as amostras. CPU e memória não existem em Windows.
+
+### `bench report`
+
+Mostra um JSON gravado com `--out`, de qualquer modo do `bench` excepto o `train`. Com dois, compara-os.
+
+```
+Usage: ayize bench report RESULTADO.json [MAIS-NOVO.json] [--format text|markdown|html] [--out F]
+```
+
+```console
+$ ayize bench report r.json --format html --out r.html
+report → r.html
+```
+
+- O relatório não mede nada: mostra o que está no ficheiro, com a máquina, o commit e o comando que o
+  reproduz. As derrotas, as falhas e as notas aparecem sempre.
+- As barras começam em zero e mostram a mediana. Só se comparam dentro da mesma tabela.
+- O HTML é um ficheiro só, sem scripts, e abre sem rede.
+- Dois ficheiros têm de vir do mesmo modo e da mesma máquina; senão, é um erro. `better` e `worse` só quando os
+  intervalos não se sobrepõem. Ao contrário do `--baseline`, não há limite de 5 % nem exit 1 se piorar.
 
 ### `bench claims`
 

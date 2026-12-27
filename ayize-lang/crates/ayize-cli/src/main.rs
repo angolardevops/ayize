@@ -4,7 +4,12 @@
 //! `completions`. Assenta no `ayize-driver`.
 
 mod doc_i18n;
+mod bench_cmd;
 mod bench_compare;
+mod bench_env;
+mod bench_init;
+mod bench_report;
+mod bench_run;
 mod dap;
 mod doctor;
 mod fix;
@@ -12,7 +17,7 @@ mod fmt;
 mod pkg;
 mod testproc;
 
-use ayize_driver::{analyse, analyse_program, run_benches, run_file_diag, DriverError};
+use ayize_driver::{analyse, analyse_program, run_file_diag, DriverError};
 use ayize_interp::TestOutcomeV2;
 use ayize_sema::Diagnostic;
 use clap::{Parser, Subcommand};
@@ -110,6 +115,10 @@ enum Cmd {
         #[arg(long, value_name = "SAIDA", num_args = 0..=1, require_equals = true,
               default_missing_value = "traco.json", conflicts_with = "jit")]
         trace: Option<std::path::PathBuf>,
+        /// No fim, escreve em stderr o tempo de arranque e de execução, o CPU, o pico de memória e o
+        /// tempo do colector de ciclos.
+        #[arg(long, conflicts_with = "jit")]
+        time: bool,
         /// Autoriza este programa a carregar uma biblioteca nativa com `ffi.open`, além das que o
         /// `[ffi] allow` do `Ayize.toml` já autoriza. Várias: `--allow-ffi=z,./libgeo.so`.
         #[arg(long, value_name = "BIBLIOTECA", require_equals = true, value_delimiter = ',')]
@@ -279,43 +288,18 @@ enum Cmd {
     },
     /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`; com
     /// `ayize bench train`, o benchmark de treino de referência (ADR-0010); com
-    /// `ayize bench compare`, a suite contra Rust e Go (LE-020); com `ayize bench claims`,
-    /// verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
+    /// `ayize bench compare`, a suite contra Rust, Go e Python (LE-020); com `ayize bench init`,
+    /// cria uma suite no projecto; com `ayize bench cmd "a" "b"`, compara comandos quaisquer; com
+    /// `ayize bench report r.json`, mostra um resultado; com `ayize bench claims`, verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
     Bench {
-        /// Ficheiro `.az`, ou `train`, `compare` ou `claims`.
+        /// Ficheiro `.az`, ou `train`, `compare`, `cmd`, `report`, `init` ou `claims`.
         ficheiro: Option<String>,
-        /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc`, `net` ou `all`.
-        #[arg(long, value_delimiter = ',')]
-        suite: Vec<String>,
-        /// [compare] referências: `rust`, `go` (por omissão as duas).
-        #[arg(long, value_delimiter = ',', default_value = "rust,go")]
-        against: Vec<String>,
-        /// [compare] só estes workloads (por nome).
-        #[arg(long, value_delimiter = ',')]
-        workloads: Vec<String>,
-        /// [compare] rondas por implementação (LE-020: pelo menos 10).
-        #[arg(long, default_value_t = 10)]
-        rounds: usize,
-        /// [compare] directório da suite (por omissão `docs/language-engineering/benchmarks`).
-        #[arg(long)]
-        dir: Option<String>,
-        /// [claims] ficheiro de afirmações (por omissão `docs/claims.toml`).
-        #[arg(long)]
-        file: Option<String>,
-        /// [train] preset da configuração: `tiny` (CI), `small` (~12 M parâmetros) ou `gpt2-124m`.
-        #[arg(long)]
-        preset: Option<String>,
-        /// [train] número de passos cronometrados (substitui o do preset).
-        #[arg(long)]
-        steps: Option<usize>,
-        /// [train] pico do device em TFLOP/s, para calcular o MFU (sem ele, `mfu` é null).
-        #[arg(long)]
-        peak_tflops: Option<f64>,
-        /// [train, compare] grava o JSON neste ficheiro.
-        #[arg(long)]
-        out: Option<String>,
+        /// [cmd] os comandos a comparar, cada um entre aspas; o primeiro compara-se com os outros.
+        /// [report] um JSON do `ayize bench`, ou dois para os comparar.
+        #[arg(value_name = "COMANDO|JSON")]
+        comandos: Vec<String>,
         #[command(flatten)]
-        deps: DepFlags,
+        opts: Box<BenchArgs>,
     },
     /// Linter estático: avisos de imports/variáveis não usados, código morto, shadowing. Sem argumento, em
     /// todos os `.az` de `src/` e `tests/` do projecto.
@@ -332,6 +316,162 @@ enum Cmd {
         #[arg(long, default_value = "doc")]
         out: String,
     },
+}
+
+/// As opções de `ayize bench`. Cada uma diz entre parênteses rectos a que modos se aplica; sem nada,
+/// é a de `ayize bench <ficheiro>`. Usá-la noutro modo é um erro ([`BenchArgs::reject_foreign`]).
+#[derive(clap::Args)]
+struct BenchArgs {
+    /// Só os benchmarks cujo nome contém este texto.
+    #[arg(long)]
+    filter: Option<String>,
+    /// Tamanhos para os benchmarks que recebem um, separados por vírgulas (por omissão 100,1000,10000).
+    #[arg(long, value_delimiter = ',')]
+    sizes: Vec<i64>,
+    /// Milissegundos medidos por benchmark, em cada processo (por omissão 100).
+    #[arg(long)]
+    target_ms: Option<u64>,
+    /// Guarda o resultado com este nome, em `.ayize/bench/<nome>.json`.
+    #[arg(long)]
+    save_baseline: Option<String>,
+    /// Compara com o resultado guardado com este nome; exit 1 se algum benchmark piorou.
+    #[arg(long)]
+    baseline: Option<String>,
+    /// Corre os mesmos benchmarks noutro binário `ayize`, em rondas alternadas, e compara; exit 1 se algum piorou.
+    #[arg(long, value_name = "BINARIO", conflicts_with_all = ["baseline", "save_baseline"])]
+    base_ayize: Option<String>,
+    /// [report] o formato (por omissão `text`).
+    #[arg(long, value_enum)]
+    format: Option<bench_report::Format>,
+    /// Quanto pode piorar em relação à baseline, em percentagem (por omissão 5).
+    #[arg(long)]
+    threshold: Option<f64>,
+    /// [ficheiro, compare, cmd] processos por benchmark, ou rondas por implementação ou comando (por omissão 10).
+    #[arg(long)]
+    rounds: Option<usize>,
+    /// [ficheiro, train, compare, cmd] grava o JSON neste ficheiro; [report] grava o relatório.
+    #[arg(long)]
+    out: Option<String>,
+    /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc`, `net` ou `all`.
+    #[arg(long, value_delimiter = ',')]
+    suite: Vec<String>,
+    /// [compare] referências: `rust`, `go`, `python` (por omissão as três) e `numpy`.
+    #[arg(long, value_delimiter = ',')]
+    against: Vec<String>,
+    /// [compare] o Python das referências `python` e `numpy` (por omissão `python3`).
+    #[arg(long)]
+    python: Option<String>,
+    /// [compare] só estes workloads (por nome).
+    #[arg(long, value_delimiter = ',')]
+    workloads: Vec<String>,
+    /// [compare, init] directório da suite (por omissão `bench`; no repositório da Ayize, o compare usa
+    /// `docs/language-engineering/benchmarks`).
+    #[arg(long)]
+    dir: Option<String>,
+    /// [claims] ficheiro de afirmações (por omissão `docs/claims.toml`).
+    #[arg(long)]
+    file: Option<String>,
+    /// [train] preset da configuração: `tiny` (CI), `small` (~12 M parâmetros) ou `gpt2-124m`.
+    #[arg(long)]
+    preset: Option<String>,
+    /// [train] número de passos cronometrados (substitui o do preset).
+    #[arg(long)]
+    steps: Option<usize>,
+    /// [train] pico do device em TFLOP/s, para calcular o MFU (sem ele, `mfu` é null).
+    #[arg(long)]
+    peak_tflops: Option<f64>,
+    /// Interno: mede uma ronda neste processo e escreve-a neste ficheiro.
+    #[arg(long, hide = true)]
+    worker: Option<String>,
+    /// Interno: o número da ronda do `--worker`.
+    #[arg(long, hide = true, default_value_t = 0)]
+    worker_round: usize,
+    #[command(flatten)]
+    deps: DepFlags,
+}
+
+impl BenchArgs {
+    /// Recusa as opções de outro modo: ignorá-las deixava quem as passou a julgar que valeram.
+    fn reject_foreign(&self, mode: &str) -> Result<(), String> {
+        const FILE: &str = "<file>";
+        let given: [(&str, bool, &[&str]); 19] = [
+            ("--filter", self.filter.is_some(), &[FILE]),
+            ("--sizes", !self.sizes.is_empty(), &[FILE]),
+            ("--target-ms", self.target_ms.is_some(), &[FILE]),
+            ("--save-baseline", self.save_baseline.is_some(), &[FILE]),
+            ("--baseline", self.baseline.is_some(), &[FILE]),
+            ("--base-ayize", self.base_ayize.is_some(), &[FILE]),
+            ("--format", self.format.is_some(), &["report"]),
+            ("--threshold", self.threshold.is_some(), &[FILE]),
+            ("--rounds", self.rounds.is_some(), &[FILE, "compare", "cmd"]),
+            ("--out", self.out.is_some(), &[FILE, "train", "compare", "cmd", "report"]),
+            ("--suite", !self.suite.is_empty(), &["compare"]),
+            ("--against", !self.against.is_empty(), &["compare"]),
+            ("--workloads", !self.workloads.is_empty(), &["compare"]),
+            ("--python", self.python.is_some(), &["compare"]),
+            ("--dir", self.dir.is_some(), &["compare", "init"]),
+            ("--file", self.file.is_some(), &["claims"]),
+            ("--preset", self.preset.is_some(), &["train"]),
+            ("--steps", self.steps.is_some(), &["train"]),
+            ("--peak-tflops", self.peak_tflops.is_some(), &["train"]),
+        ];
+        match given.iter().find(|(_, set, modes)| *set && !modes.contains(&mode)) {
+            None => Ok(()),
+            Some((flag, _, modes)) => {
+                let modes: Vec<String> = modes.iter().map(|m| format!("`ayize bench {m}`")).collect();
+                Err(format!("{flag} does not apply here: it can only apply to {}", modes.join(" and ")))
+            }
+        }
+    }
+}
+
+fn cmd_bench(ficheiro: Option<String>, comandos: Vec<String>, o: BenchArgs) -> ExitCode {
+    let mode = ficheiro.as_deref().filter(|m| matches!(*m, "compare" | "cmd" | "report" | "init" | "claims" | "train")).unwrap_or("<file>");
+    if let Err(e) = o.reject_foreign(mode) {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Some(extra) = comandos.first().filter(|_| !matches!(mode, "cmd" | "report")) {
+        eprintln!("error: unexpected argument `{extra}`; to compare commands: ayize bench cmd \"a\" \"b\"");
+        return ExitCode::FAILURE;
+    }
+    if o.deps.any() && mode != "<file>" {
+        eprintln!("error: --offline/--locked only apply to the benchmarks of a project");
+        return ExitCode::FAILURE;
+    }
+    match mode {
+        "compare" => bench_compare::cmd_compare(bench_compare::CompareOpts {
+            dir: o.dir,
+            suites: o.suite,
+            against: o.against,
+            python: o.python.unwrap_or_else(|| "python3".into()),
+            workloads: o.workloads,
+            rounds: o.rounds.unwrap_or(10),
+            out: o.out,
+        }),
+        "cmd" => bench_cmd::cmd_commands(&comandos, o.rounds.unwrap_or(10), o.out.as_deref()),
+        "report" => bench_report::cmd_report(&comandos, o.format.unwrap_or(bench_report::Format::Text), o.out.as_deref()),
+        "init" => bench_init::cmd_init(o.dir.as_deref()),
+        "claims" => bench_compare::cmd_claims(o.file.as_deref()),
+        "train" => cmd_bench_train(o.preset.as_deref(), o.steps, o.peak_tflops, o.out.as_deref()),
+        _ => with_deps(ficheiro.is_none(), o.deps, || with_entry(ficheiro, |path| {
+            let opts = bench_run::Opts {
+                filter: o.filter,
+                sizes: o.sizes,
+                target_ms: o.target_ms.unwrap_or(100),
+                rounds: o.rounds.unwrap_or(10),
+                out: o.out,
+                save_baseline: o.save_baseline,
+                baseline: o.baseline,
+                threshold_pct: o.threshold.unwrap_or(5.0),
+                base_ayize: o.base_ayize,
+            };
+            match o.worker {
+                Some(result) => bench_run::worker(path, &opts, o.worker_round, &result),
+                None => bench_run::cmd_bench(path, opts),
+            }
+        })),
+    }
 }
 
 /// Conta os bytes vivos do processo: `live_bytes`/`peak_bytes` de `runtime.stats()` (AEP-0032).
@@ -357,6 +497,7 @@ fn output_failure(panic: Option<&String>) {
 }
 
 fn main() -> ExitCode {
+    let process_start = ayize_interp::timing::Start::now();
     ayize_interp::mem::mark_installed();
     if let Err(e) = ayize_interp::mem::init_limit_from_env() {
         eprintln!("ayize: {e}");
@@ -399,7 +540,10 @@ fn main() -> ExitCode {
             pkg::git::set_offline(offline);
             cmd_add(&nome, spec, path, git, tag, rev)
         }
-        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, allow_ffi, deps } => {
+        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, time, allow_ffi, deps } => {
+            if time {
+                ayize_interp::timing::start(process_start);
+            }
             let profile = profile.map(|out| {
                 let (format, default) = match profile_format {
                     ProfileFormat::Folded => (ayize_interp::profile::Format::Folded, "perfil.folded"),
@@ -463,46 +607,7 @@ fn main() -> ExitCode {
         Cmd::Tree { deps } => cmd_tree(deps),
         Cmd::Doctor => doctor::cmd_doctor(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
-        Cmd::Bench {
-            ficheiro,
-            preset,
-            steps,
-            peak_tflops,
-            out,
-            suite,
-            against,
-            workloads,
-            rounds,
-            dir,
-            file,
-            deps,
-        } => {
-            if deps.any() && matches!(ficheiro.as_deref(), Some("train" | "compare" | "claims")) {
-                eprintln!("error: --offline/--locked only apply to the benchmarks of a project");
-                ExitCode::FAILURE
-            } else if ficheiro.as_deref() == Some("compare") {
-                bench_compare::cmd_compare(bench_compare::CompareOpts {
-                    dir,
-                    suites: suite,
-                    against,
-                    workloads,
-                    rounds,
-                    out,
-                })
-            } else if ficheiro.as_deref() == Some("claims") {
-                bench_compare::cmd_claims(file.as_deref())
-            } else if ficheiro.as_deref() == Some("train") {
-                cmd_bench_train(preset.as_deref(), steps, peak_tflops, out.as_deref())
-            } else if preset.is_some() || steps.is_some() || peak_tflops.is_some() || out.is_some()
-            {
-                eprintln!(
-                    "error: --preset/--steps/--peak-tflops/--out only apply to `ayize bench train`"
-                );
-                ExitCode::FAILURE
-            } else {
-                with_deps(ficheiro.is_none(), deps, || with_entry(ficheiro, cmd_bench))
-            }
-        }
+        Cmd::Bench { ficheiro, comandos, opts } => cmd_bench(ficheiro, comandos, *opts),
         Cmd::Lint { alvo, deps } => with_deps(true, deps, || cmd_lint(alvo.as_deref())),
         Cmd::Doc { out } => cmd_doc(&out),
     }
@@ -850,7 +955,7 @@ _ayize() {
     case "${COMP_WORDS[1]}" in
         new)         COMPREPLY=( $(compgen -W "--lib" -- "$cur") ) ;;
         add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev --offline" -- "$cur") ) ;;
-        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace --time --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         build)       COMPREPLY=( $(compgen -W "--native -o --output --target --all-targets --cpu --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fmt|fix)     COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         install|vendor|tree) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") ) ;;
@@ -1773,7 +1878,7 @@ fn cmd_fix(path: &str, check: bool, return_nil: bool) -> ExitCode {
 /// `ayize new <nome> [--lib]` — cria a estrutura de um projecto/pacote:
 ///   <nome>/Ayize.toml      (manifesto: [package] + [dependencies])
 ///   <nome>/src/main.az     (binário)  ou  <nome>/src/<nome>.az (biblioteca)
-///   <nome>/.gitignore      (ignora ayize_modules/)
+///   <nome>/.gitignore      (ignora build/, ayize_modules/ e as baselines do bench)
 /// Um binário tem `entry = "src/main.az"` e corre com `ayize run`. Uma biblioteca
 /// tem `lib = "src/<nome>.az"` e importa-se noutro projecto via `ayize add`.
 fn cmd_new(target: &str, lib: bool) -> Result<(), String> {
@@ -1820,7 +1925,7 @@ fn cmd_new(target: &str, lib: bool) -> Result<(), String> {
         let cd = if target == "." { String::new() } else { format!("cd {target} && ") };
         println!("project '{name}' created  (run: {cd}ayize run)");
     }
-    const IGNORE: [&str; 2] = ["/build/", "/ayize_modules/"];
+    const IGNORE: [&str; 3] = ["/build/", "/ayize_modules/", "/.ayize/"];
     match fs::read_to_string(dir.join(".gitignore")) {
         Err(_) => write(".gitignore", &(IGNORE.join("\n") + "\n"))?,
         Ok(text) => {
@@ -2647,33 +2752,6 @@ fn cmd_publish(tag: Option<String>, push: bool) -> ExitCode {
         println!("no git remote configured; add one and `git push --tags` to publish");
     }
     ExitCode::SUCCESS
-}
-
-/// `ayize bench <ficheiro>` — corre as `fn bench_*()`, reportando o tempo médio.
-fn cmd_bench(path: &str) -> ExitCode {
-    const ITERS: u32 = 1000;
-    let results = match run_benches(path, ITERS) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error loading benches from '{path}': {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    if results.is_empty() {
-        println!("no benchmarks found in {path} (name bench functions `fn bench_…()`)");
-        return ExitCode::SUCCESS;
-    }
-    let mut failed = 0;
-    for (name, outcome) in &results {
-        match outcome {
-            Ok(nanos) => println!("  {name}  {} ns/iter  ({ITERS} iters)", nanos),
-            Err(e) => {
-                failed += 1;
-                println!("  FAIL {name} — {e}");
-            }
-        }
-    }
-    if failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 /// `ayize bench train` — benchmark de treino de referência (ADR-0010). O JSON vai para o
