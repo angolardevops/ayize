@@ -134,6 +134,7 @@ pub fn dial(addr: &str) -> io::Result<usize> {
 /// Como [`dial`], com um contexto: não liga se já terminou, e o prazo dele limita a ligação.
 pub fn dial_ctx(addr: &str, ctx: Option<&Context>) -> io::Result<usize> {
     use std::net::ToSocketAddrs;
+    ayize_target::need(ayize_target::Feature::Network)?;
     if let Some(c) = ctx.filter(|c| c.is_done()) {
         return Err(ctx_error(c));
     }
@@ -156,6 +157,7 @@ pub fn dial_ctx(addr: &str, ctx: Option<&Context>) -> io::Result<usize> {
 
 /// Escuta ligações TCP num endereço (servidor) → handle do listener. `addr:0` = porta efémera.
 pub fn listen(addr: &str) -> io::Result<usize> {
+    ayize_target::need(ayize_target::Feature::Network)?;
     Ok(put(listeners(), Arc::new(TcpListener::bind(addr)?)))
 }
 
@@ -399,6 +401,7 @@ pub fn open_count() -> usize {
 
 /// Cria um socket UDP → handle. `addr:0` = porta efémera.
 pub fn udp_bind(addr: &str) -> io::Result<usize> {
+    ayize_target::need(ayize_target::Feature::Network)?;
     Ok(put(udps(), Arc::new(UdpSocket::bind(addr)?)))
 }
 

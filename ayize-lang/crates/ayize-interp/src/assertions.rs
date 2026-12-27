@@ -4,7 +4,7 @@
 //! condição. As outras são funções normais. Todas falham com E0550.
 
 use crate::codes::{err, Code};
-use crate::value::{display, display_quoted, type_name, Value};
+use crate::value::{display, debug_display, type_name, Value};
 use ayize_parser::ast::BinOp;
 use std::rc::Rc;
 
@@ -72,7 +72,7 @@ pub(crate) fn assert_err(args: &[Value]) -> Native {
     match &args[0] {
         Value::Result(false, e) => match part {
             Some(p) if !display(e).contains(p.as_str()) => {
-                Err(failure(None, &[format!("the error {} does not contain {}", shown(e), display_quoted(&args[1]))]))
+                Err(failure(None, &[format!("the error {} does not contain {}", shown(e), debug_display(&args[1]))]))
             }
             _ => Ok((**e).clone()),
         },
@@ -182,7 +182,7 @@ pub(crate) fn shown(v: &Value) -> String {
         Value::Object { data, .. } => crate::modules::table_text(data),
         _ => None,
     };
-    cut(table.unwrap_or_else(|| display_quoted(v)))
+    cut(table.unwrap_or_else(|| debug_display(v)))
 }
 
 fn show_both(a: &Value, b: &Value, sides: &Sides, equality: bool, lines: &mut Vec<String>) {
@@ -280,7 +280,7 @@ impl Diff<'_> {
             ) if ea == eb && va == vb => self.items(x, y, path, |i| format!(".{i}")),
             (Value::Map(x), Value::Map(y)) => {
                 let (x, y) = (x.borrow(), y.borrow());
-                let at = |k: &str| format!("{path}[{}]", ayize_parser::show::quoted(k));
+                let at = |k: &str| format!("{path}[{}]", ayize_parser::fmtspec::quote(k));
                 for (k, v) in x.iter() {
                     match y.get(k) {
                         Some(w) => self.walk(v, w, &at(k)),

@@ -443,7 +443,23 @@ const CORPUS: &[(&str, &str)] = &[
     (
         // no topo é uma tabela; dentro da lista, uma linha: o runtime nativo tem de distinguir os dois.
         "data: print de um Frame, de uma lista de Frames e de uma Column",
-        "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\"], \"v\": [1, 20]})  print(df)  print([df, df])  print(df.col(\"v\")) }\n",
+        "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\"], \"v\": [1, 20]})  print(df)  print([df, df])  print(df[\"v\"]) }\n",
+    ),
+    (
+        "data: indexação e operadores entre colunas, no Frame e no Lazy",
+        "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\", \"a\"], \"v\": [1, 20, 3]})  let v = df[\"v\"]  print((v * 2).to_list())  print((30 - v).to_list())  print((-v).to_list())  print(df.filter((v > 5) | (df[\"k\"] == \"a\")))  print(df.filter(!(v > 5)).nrows())  print(df[\"k\"].upper().contains(\"A\").to_list())  print(data.column([1, 2]) == 2)  let lz = df.lazy()  print(lz.with_column(\"w\", lz[\"v\"] + 1).filter(lz[\"w\"] >= 2).collect()) }\n",
+    ),
+    (
+        "data: colunas datetime",
+        "import data\nfn main() { let t = data.from_cols({\"dia\": [\"2024-01-05\", \"2024-01-20\", \"2024-02-03\"], \"v\": [1, 2, 20]})  let df = t.with_column(\"dia\", t[\"dia\"].cast(\"datetime\"))  print(df)  let d = df[\"dia\"]  print(d.month().to_list())  let m = df.with_column(\"mes\", d.trunc(\"month\"))  print(m.group_by(\"mes\", {\"v\": \"sum\"}))  print(m[\"mes\"].format(\"%Y-%m\").to_list())  print(d.max())  print(df.filter(d == d.max()))  let lz = m.lazy()  print(lz.filter(lz[\"mes\"].year() > 2000).collect()) }\n",
+    ),
+    (
+        "data: concat, melt, drop e drop_duplicates",
+        "import data\nfn main() { let a = data.from_cols({\"k\": [\"a\", \"b\"], \"v\": [1, 20]})  let b = data.from_cols({\"v\": [0.5, 2.0], \"k\": [\"a\", \"c\"]})  let t = data.concat([a, b])  print(t)  print(t.drop_duplicates([\"k\"]).drop([\"v\"]))  print(t.drop_duplicates().nrows())  let m = t.with_column(\"w\", t[\"v\"] * 2).melt([\"k\"], \"n\", \"x\")  print(m)  print(t.lazy().melt([\"k\"], \"n\", \"x\").drop([\"n\"]).drop_duplicates([\"k\"]).collect()) }\n",
+    ),
+    (
+        "data: describe, corr, value_counts, unique e sample",
+        "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\", \"a\"], \"v\": [1, 20, 3], \"w\": [1.5, 2.0, 0.5]})  print(df.describe())  print(df.corr())  let vc = df[\"k\"].value_counts()  print(vc.filter(vc[\"count\"] > 1)[\"value\"].to_list())  print(df[\"k\"].unique().upper().to_list())  print(df.sample(2, 7)) }\n",
     ),
     // AEP-0025 f2: pop() in-place numa lista DINÂMICA (remove+devolve o último, muta a célula).
     (
@@ -621,6 +637,57 @@ fn genericos_forcam_fallback_para_o_interpretador() {
     ];
     for src in progs {
         assert!(to_mir(src).has_unsupported(), "devia cair no interpretador:\n{src}");
+    }
+}
+
+/// Os números de tamanho fixo não têm representação na MIR (F5 do AEP-0043): escritos em qualquer
+/// anotação, o programa cai no interpretador. Tratá-los como `int`/`float` calava o E0521.
+#[test]
+fn numeros_de_tamanho_fixo_forcam_fallback() {
+    let mut srcs: Vec<String> = Vec::new();
+    for t in ["i8", "i16", "i32", "u8", "byte", "u16", "u32", "u64", "uint", "usize"] {
+        srcs.push(format!("fn main() {{ let b: {t} = 100\n print(b + b) }}"));
+    }
+    for main in [
+        "let a: f32 = 0.1\n print(a + a)",
+        "let xs: list<u8> = [200, 100]\n print(xs[0] + xs[1])",
+        "let xs: [f32] = [0.1]\n print(xs[0])",
+        "let t: (u8, int) = (200, 1)\n print(t[0] + 100)",
+        "let o: ?u8 = 200\n print(o)",
+        "let m: map<string, u8> = {\"a\": 200}\n print(m[\"a\"] + 100)",
+        "let s: set<u8> = set{200}\n for x in s { print(x + 100) }",
+        "let r: Result<u8, string> = Ok(200)\n print(r)",
+        "let f = fn() { let b: u8 = 200\n print(b + 100) }\n f()",
+        "let f = fn(x: u8) => x + 100\n print(f(200))",
+        "let f = fn(x) -> u8 => x\n print(f(200))",
+        "let (a, b): (u8, int) = (200, 1)\n print(a + b)",
+        "if true { let b: u8 = 200\n print(b + 100) }",
+        "print(u8(200))",
+        "print(18446744073709551615)",
+    ] {
+        srcs.push(format!("fn main() {{ {main} }}"));
+    }
+    for prog in [
+        "fn f(a: u8) { print(a) }\nfn main() { f(200) }",
+        "fn f() -> u8 { return 200 }\nfn main() { print(f()) }",
+        "fn f() -> Result<u8, string> { return Ok(200) }\nfn main() { print(f()) }",
+        "fn f(r: Result<f32, string>) { print(r) }\nfn main() { f(Ok(0.1)) }",
+        "struct P { r: u8 }\nfn main() { let p = P { r: 200 }\n print(p.r) }",
+        "struct P { r: list<f32> }\nfn main() { let p = P { r: [0.1] }\n print(p.r) }",
+        "struct P { n: int }\nimpl P { fn f(self, a: u8) -> int { return 1 } }\nfn main() { let p = P { n: 1 }\n print(p.f(2)) }",
+        "enum E { A(u8), B }\nfn main() { let e = A(200)\n match e { A(x) => print(x), B => print(0) } }",
+    ] {
+        srcs.push(prog.to_string());
+    }
+    for src in &srcs {
+        assert!(to_mir(src).has_unsupported(), "devia cair no interpretador:\n{src}");
+    }
+    // `i64` e `f64` são o `int` e o `float`: continuam a compilar.
+    for src in [
+        "fn main() { let a: i64 = 200\n let b: f64 = 0.5\n print(a + a)\n print(b) }",
+        "enum E { A(int), B }\nfn main() { let e = A(200)\n match e { A(x) => print(x), B => print(0) } }",
+    ] {
+        assert!(!to_mir(src).has_unsupported(), "devia compilar:\n{src}");
     }
 }
 

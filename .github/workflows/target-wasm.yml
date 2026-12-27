@@ -1,0 +1,30 @@
+# Tier 3 (LE-014): gerado só em Linux, e corrido no wasmtime. O que se prova está em target.yml.
+name: wasm
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  wasm:
+    uses: ./.github/workflows/target.yml
+    with:
+      target: wasm
+      triple: wasm32-wasip1
+      runner: ubuntu-24.04
+      host_count: 1
+      hosts: |
+        [
+          {"name": "linux-x64", "runner": "ubuntu-24.04", "triple": "x86_64-unknown-linux-musl"}
+        ]
+      # Só o interpretador: o AOT não gera WebAssembly.
+      native_hosts: '[]'

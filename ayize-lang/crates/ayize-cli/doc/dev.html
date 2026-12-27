@@ -329,6 +329,9 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   por lá. <code>Code::guards</code> diz, para cada instrução, que <code>defer</code> um erro tem de correr.</li>
   <li><strong>Uma operação, um só código.</strong> Indexar, ler um campo ou chamar um método são funções de
   <code>eval.rs</code>, que o runtime nativo também usa. Em <code>vm/ops.rs</code> só estão os caminhos rápidos.</li>
+  <li><strong>Chamadas em cauda</strong> (AEP-0059). As instruções <code>Tail…</code> põem os argumentos no início do
+  frame e trocam a função que lá corre. Se o retorno da que saiu ainda não foi verificado, a assinatura dela fica em
+  <code>Side::checks</code>, uma vez por função, e verifica-se quando a última devolver.</li>
   <li><strong>Quando compila.</strong> Na primeira chamada de cada função.</li>
   <li><strong>Depurador.</strong> Com ele ligado, todas as variáveis vivem em escopos, que é onde ele as lê, e cada
   statement começa por uma instrução que pergunta se é para parar.</li>
@@ -383,6 +386,27 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   (<code>mem::going_parallel()</code>): com um só, um <code>parallel.map</code> que aloca muito demorava
   tanto como em sequência. O teste <code>ayize-cli/tests/parallel_scaling.rs</code> guarda isso (só em
   release).</li>
+  <li><strong><code>ayize bench</code>:</strong> <code>ayize-interp/src/bench.rs</code> mede uma ronda num
+  processo (aquece, calibra, mede, e conta as alocações à parte com <code>mem::count_allocs</code>);
+  <code>ayize-cli/src/bench_run.rs</code> lança um processo por ronda (<code>--worker</code>, escondido),
+  junta os valores e faz a estatística. Contar alocações partilha o átomo (<code>MODE</code>) que o
+  alocador já lia, para não custar nada a um programa normal.</li>
+  <li><strong><code>ayize bench compare</code>:</strong> <code>ayize-cli/src/bench_compare.rs</code> prepara
+  cada implementação, corre-as em ordem rotativa e mede também o programa vazio de cada uma, na mesma ronda.
+  A função <code>category</code> decide que pares podem ter veredicto. <code>bench_init.rs</code> guarda o
+  exemplo do <code>ayize bench init</code>.</li>
+  <li><strong><code>ayize bench cmd</code>:</strong> <code>ayize-cli/src/bench_cmd.rs</code> mede comandos
+  quaisquer com a mesma estatística. Partilha com o <code>compare</code> a função <code>run_measured</code>, que
+  espera pelo filho com <code>wait4</code> para ter o CPU e o pico de memória só dele.</li>
+  <li><strong><code>ayize bench report</code>:</strong> <code>ayize-cli/src/bench_report.rs</code> lê o JSON de
+  qualquer modo para um só <code>Report</code> e escreve-o nos três formatos; a tabela que o <code>bench</code>
+  mostra ao medir é a mesma. <code>bench_env.rs</code> regista a máquina, avisa do ambiente e decide se duas
+  medições são da mesma máquina.</li>
+  <li><strong><code>--base-ayize</code>:</strong> o <code>bench_run.rs</code> alterna as rondas entre este binário e
+  o outro. <code>tools/bench/base-vs-pr.sh</code> usa-o para comparar uma PR com a base, na CI e localmente.</li>
+  <li><strong><code>ayize run --time</code>:</strong> <code>ayize-interp/src/timing.rs</code> marca o início do
+  processo e a chamada a <code>main</code>; quem escreve o resumo é o <code>report_measurements</code>, como no
+  perfil e no traço, por isso sai também com <code>os.exit</code>.</li>
   <li><strong>Métricas:</strong> <code>ayize-interp/src/stats.rs</code> define cada métrica uma vez, para
   <code>runtime.stats()</code> e <code>runtime.prometheus()</code>. São do processo inteiro: as do colector
   somam-se em <code>gc::totals()</code> e as das tarefas vêm de <code>Scheduler::counts()</code>.</li>
@@ -867,6 +891,18 @@ fn dobro(x: int) { // sem anotação de retorno, mas o typeck
     return x * 2   // prova `int` → MIR: -> I64 (AEP-0039 F4)
 }</code></pre>
   </div>
+</div>
+
+<div class="note">
+  <strong>Chamadas em cauda (AEP-0059):</strong> depois do lowering, <code>tail.rs</code> procura as chamadas em cauda que
+  podem voltar à função que as faz: só essas fazem a pilha crescer sem limite, e as outras ficam chamadas normais. Uma
+  função que se chama a si própria passa a saltar para o início (<code>Terminator::Again</code>). As que se chamam umas às
+  outras usam a convenção <code>tailcc</code> do LLVM com <code>musttail</code> (<code>TailCall</code>, <code>TailClosure</code>); as
+  closures ganham uma segunda entrada, com a convenção de C, para o runtime as chamar. O retorno anotado de um lambda que saiu pela
+  cauda confere-o quem devolver: as funções destes ciclos recebem, num argumento a mais, os tipos por conferir.
+  Um struct só com números
+  criado para uma destas chamadas vai para o heap, porque o frame onde vivia acaba. O que não se consegue garantir
+  fica em <code>MirProgram::tail_refused</code>: o JIT cai no interpretador e o AOT dá erro.
 </div>
 
 <div class="note">

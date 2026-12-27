@@ -112,7 +112,7 @@
         },
         {
           "name": "keyword.declaration.ayize",
-          "match": "\\b(fn|let|mut|enum|type|contract|extern|import)\\b"
+          "match": "\\b(fn|let|mut|const|enum|type|contract|extern|import)\\b"
         },
         {
           "name": "keyword.concurrency.ayize",

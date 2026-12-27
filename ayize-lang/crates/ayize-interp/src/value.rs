@@ -1,6 +1,7 @@
 //! Os valores de runtime do interpretador.
 
 use crate::env::Env;
+use crate::items::Items;
 use ayize_parser::num::NumKind;
 use ayize_parser::ast::Block;
 use std::cell::RefCell;
@@ -346,7 +347,7 @@ pub struct Closure {
     pub body: std::sync::Arc<Block>,
     pub env: Env,
     /// As anotações a verificar em cada chamada (`None` = nenhuma).
-    pub(crate) sig: Option<Rc<crate::typing::Sig>>,
+    pub(crate) sig: Option<std::sync::Arc<crate::typing::Sig>>,
     /// O bytecode dela, quando compensa compilá-la (`vm`).
     pub(crate) code: crate::vm::Slot,
 }
@@ -362,7 +363,7 @@ pub enum Value {
     /// Bytes imutáveis, com fatias sem cópia (LE-021). Literal `b"..."`.
     Bytes(crate::bytes::Bytes),
     Nil,
-    List(Rc<RefCell<Vec<Value>>>),
+    List(Rc<RefCell<Items>>),
     /// Conjunto de elementos únicos (por igualdade), ordem de inserção preservada.
     /// Literal `set{...}`; partilhado e mutável (interior mutability).
     Set(Rc<RefCell<OrderedSet>>),
@@ -496,6 +497,13 @@ pub fn call_native_dispatch(fn_ptr: usize, captures: &[Value], args: &[Value]) -
     }
 }
 
+impl Value {
+    /// Uma lista nova.
+    pub fn list(xs: Vec<Value>) -> Value {
+        Value::List(Rc::new(RefCell::new(xs.into())))
+    }
+}
+
 /// O tipo da biblioteca cujos métodos `v` tem, como `ayize_parser::stdlib` o nomeia.
 pub(crate) fn methods_of(v: &Value) -> Option<&str> {
     Some(match v {
@@ -509,6 +517,14 @@ pub(crate) fn methods_of(v: &Value) -> Option<&str> {
         Value::Object { type_name, .. } => type_name,
         _ => return None,
     })
+}
+
+/// Como [`type_name`], com o nome do próprio objecto (`Column`, `Frame`) em vez de `object`.
+pub(crate) fn kind_name(v: &Value) -> &str {
+    match v {
+        Value::Object { type_name, .. } => type_name,
+        v => type_name(v),
+    }
 }
 
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
@@ -557,10 +573,28 @@ pub fn display_nested(v: &Value) -> String {
     display_guarded(v, &mut Vec::new(), false)
 }
 
-/// Como [`display_nested`], com os textos entre aspas: `"1"` não se confunde com `1`. É como as asserções
-/// mostram um valor.
-pub(crate) fn display_quoted(v: &Value) -> String {
+/// A forma de depuração de `"${x:?}"`: como o [`display`], mas com as strings entre aspas,
+/// também dentro de listas, mapas e structs (`["a", "b"]` não se confunde com `[a, b]`).
+pub fn debug_display(v: &Value) -> String {
     display_guarded(v, &mut Vec::new(), true)
+}
+
+/// `"${v:spec}"` (AEP-0048, §1). O erro é o de um formato que não serve para o valor.
+pub fn format_with(v: &Value, spec: &ayize_parser::fmtspec::FormatSpec) -> Result<String, String> {
+    use ayize_parser::fmtspec::Arg;
+    let arg = match v {
+        Value::Int(n) => Arg::Int(i128::from(*n)),
+        Value::Float(x) => Arg::Float(*x),
+        Value::Str(s) => Arg::Str(s),
+        Value::Num(..) => match (crate::num::as_int(v), crate::num::as_f64(v)) {
+            (Some(n), _) => Arg::Int(n),
+            // um `f32` formata-se pelo texto mais curto (`0.1`), como no `print`
+            (None, Some(x)) => Arg::Float(crate::num::shortest(x as f32)),
+            (None, None) => Arg::Other { display: display(v), debug: debug_display(v), kind: type_name(v) },
+        },
+        other => Arg::Other { display: display(other), debug: debug_display(other), kind: type_name(other) },
+    };
+    spec.apply(&arg)
 }
 
 /// Limite de profundidade de contentores no `display` — protege a stack de Rust contra
@@ -572,7 +606,7 @@ const MAX_DISPLAY_DEPTH: usize = 256;
 /// (list/set/map/struct) que já está a ser impresso nesta cadeia imprime `<cycle>` em
 /// vez de recursar sem fim — `xs.push(xs)` seguido de `print(xs)` abortava o processo
 /// inteiro por stack overflow (o guard de profundidade do `call` não cobre isto).
-fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String {
+fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, dbg: bool) -> String {
     // Entra no contentor só se ainda não estiver na cadeia atual; devolve None em ciclo.
     fn enter(seen: &mut Vec<*const ()>, ptr: *const ()) -> Option<()> {
         if seen.contains(&ptr) {
@@ -597,7 +631,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String 
         }
         Value::Num(k, bits) => crate::num::text(*k, *bits),
         Value::Bool(b) => b.to_string(),
-        Value::Str(s) if quote => ayize_parser::show::quoted(s),
+        Value::Str(s) if dbg => ayize_parser::fmtspec::quote(s),
         Value::Str(s) => s.to_string(),
         Value::Bytes(b) => b.to_string(),
         Value::Nil => "nil".to_string(),
@@ -605,12 +639,12 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String 
             let Some(()) = enter(seen, Rc::as_ptr(xs) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = xs.borrow().iter().map(|x| display_guarded(x, seen, quote)).collect();
+            let items: Vec<String> = xs.borrow().iter().map(|x| display_guarded(x, seen, dbg)).collect();
             seen.pop();
             format!("[{}]", items.join(", "))
         }
         Value::Tuple(xs) => {
-            let items: Vec<String> = xs.iter().map(|x| display_guarded(x, seen, quote)).collect();
+            let items: Vec<String> = xs.iter().map(|x| display_guarded(x, seen, dbg)).collect();
             format!("({})", items.join(", "))
         }
         Value::Map(m) => {
@@ -621,8 +655,8 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String 
                 .borrow()
                 .iter()
                 .map(|(k, v)| {
-                    let k = if quote { ayize_parser::show::quoted(k) } else { k.clone() };
-                    format!("{k}: {}", display_guarded(v, seen, quote))
+                    let k = if dbg { ayize_parser::fmtspec::quote(&k.to_string()) } else { k.to_string() };
+                    format!("{k}: {}", display_guarded(v, seen, dbg))
                 })
                 .collect();
             seen.pop();
@@ -639,14 +673,14 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String 
             keys.sort();
             let parts: Vec<String> = keys
                 .iter()
-                .map(|k| format!("{k}: {}", display_guarded(&f[*k], seen, quote)))
+                .map(|k| format!("{k}: {}", display_guarded(&f[*k], seen, dbg)))
                 .collect();
             drop(f);
             seen.pop();
             format!("{type_name} {{ {} }}", parts.join(", "))
         }
-        Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen, quote)),
-        Value::Result(false, v) => format!("Err({})", display_guarded(v, seen, quote)),
+        Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen, dbg)),
+        Value::Result(false, v) => format!("Err({})", display_guarded(v, seen, dbg)),
         Value::Closure(_) => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         // Um callback nativo (trampolim) imprime como uma função (`<fn>`) — espelha o
@@ -658,7 +692,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String 
             let Some(()) = enter(seen, Rc::as_ptr(s) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = s.borrow().iter().map(|x| display_guarded(x, seen, quote)).collect();
+            let items: Vec<String> = s.borrow().iter().map(|x| display_guarded(x, seen, dbg)).collect();
             seen.pop();
             format!("set{{{}}}", items.join(", "))
         }
@@ -669,7 +703,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String 
             let Some(()) = enter(seen, Rc::as_ptr(data) as *const ()) else {
                 return "<cycle>".to_string();
             };
-            let items: Vec<String> = crate::ds::deque_items(d).iter().map(|x| display_guarded(x, seen, quote)).collect();
+            let items: Vec<String> = crate::ds::deque_items(d).iter().map(|x| display_guarded(x, seen, dbg)).collect();
             seen.pop();
             format!("deque([{}])", items.join(", "))
         }
@@ -678,14 +712,17 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>, quote: bool) -> String 
             None => "<Heap>".to_string(),
         },
         Value::Object { type_name, data } => {
-            crate::modules::table_summary(data).unwrap_or_else(|| format!("<{type_name}>"))
+            match crate::modules::timestamp(v) {
+                Some(t) => ayize_stdlib::datetime::rfc3339(t.0),
+                None => crate::modules::table_summary(data).unwrap_or_else(|| format!("<{type_name}>")),
+            }
         }
         Value::Channel(c) => format!("<channel {}>", c.id()),
         Value::Enum { variant, payload, .. } => {
             if payload.is_empty() {
                 variant.to_string()
             } else {
-                let parts: Vec<String> = payload.iter().map(|x| display_guarded(x, seen, quote)).collect();
+                let parts: Vec<String> = payload.iter().map(|x| display_guarded(x, seen, dbg)).collect();
                 format!("{variant}({})", parts.join(", "))
             }
         }
@@ -772,6 +809,10 @@ impl PartialEq for Value {
                 let (a, b) = (a.borrow(), b.borrow());
                 a.len() == b.len() && a.iter().all(|x| b.contains(x))
             }),
+            (Object { .. }, Object { .. }) => {
+                let t = crate::modules::timestamp;
+                t(self).is_some() && t(self) == t(other)
+            }
             _ => false, // closures e nativas nunca são iguais
         }
     }
@@ -832,7 +873,7 @@ mod cycle_tests {
     use super::*;
 
     fn lista(vals: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(vals)))
+        Value::list(vals)
     }
 
     #[test]
@@ -928,7 +969,7 @@ mod cycle_tests {
         assert!(!s.insert(Value::Float(0.0))); // -0.0 == 0.0
         assert!(s.insert(Value::Float(f64::NAN)));
         assert!(s.insert(Value::Float(f64::NAN))); // NaN != NaN (como antes)
-        let l = || Value::List(Rc::new(RefCell::new(vec![Value::Int(1)])));
+        let l = || Value::list(vec![Value::Int(1)]);
         assert!(s.insert(l()));
         assert!(!s.insert(l())); // listas por conteúdo (caminho linear)
         let t = Value::Tuple(Rc::new(vec![Value::Str(Rc::new("a".into())), Value::Int(2)]));

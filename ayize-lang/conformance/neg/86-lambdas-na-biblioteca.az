@@ -1,0 +1,22 @@
+// AEP-0054 com AEP-0043 (F3): a assinatura de um método diz ao lambda o tipo do que ele recebe.
+import iter
+
+fn main() {
+    let xs = [1, 2]
+    print(xs.map(fn(x) => x + "a"))
+    print(xs.filter(fn(x) {
+        let y: string = x
+        return y == "a"
+    }))
+    print(xs.flat_map(fn(x) => [x + "b"]))
+    print(xs.try_map(fn(x) => x + 1))
+    print(xs.partition(fn(x) => x))
+    print("3".to_int().map(fn(n) => n + "d"))
+    print(iter.iterate(fn(x) => x))
+    // Só conta uma vez, mesmo quando a própria chamada já é um erro.
+    print(xs.map(fn(x) {
+        let k: int = "t"
+        return k + x
+    }, 3))
+    print(xs.map(fn(x) => x + 1).filter(fn(x) => x > 1).len())
+}

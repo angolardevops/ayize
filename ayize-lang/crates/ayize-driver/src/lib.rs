@@ -2,6 +2,8 @@
 //!
 //! É o "runner" que o bootstrap (stage1) usa: lexer → parser → análise semântica
 //! → interpretador. Junta todos os crates reais das Partes 4–8 numa só porta.
+// Sem threads nem corrotinas (AEP-0034, Fase 3), o que só elas usam não tem quem o chame.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 pub mod list_forms;
 
@@ -32,6 +34,13 @@ where
     T: Send + 'static,
     E: Send + 'static + From<String>,
 {
+    // Só há uma thread, e a stack dela fixa-se ao ligar o módulo (`build-runtime.sh`).
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = label;
+        f()
+    }
+    #[cfg(not(target_family = "wasm"))]
     match std::thread::Builder::new()
         .stack_size(BIG_STACK)
         .spawn(f)
@@ -55,36 +64,174 @@ impl From<String> for DriverError {
 /// Devolve a lista de diagnósticos (vazia = programa limpo). Corre na stack grande.
 pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let s = src.to_string();
-    on_big_stack("analysis", move || analyse_inner(&s, None))
+    on_big_stack("analysis", move || analyse_inner(&s, None, false))
 }
 
-/// Como [`analyse`], mais os `import` de módulos que não existem (E0426), procurados a partir de `path` como
-/// ao correr. As dependências do projecto têm de já estar resolvidas.
+/// Como [`analyse`], para correr ou compilar o ficheiro `path`: analisa também os módulos `.az` que ele
+/// importa, e verifica o que prometem (`@pure`). Um módulo com um erro de sintaxe é um erro do programa,
+/// que não pode correr. Um que não existe é o E0426 do carregamento.
+pub fn analyse_program(path: &std::path::Path, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    analyse_with_imports(path, src, false)
+}
+
+/// Como [`analyse_program`], mais os `import` de módulos que não existem (E0426) ou que fecham um ciclo
+/// (E0427), procurados a partir de `path` como ao correr. As dependências do projecto têm de já estar resolvidas.
 pub fn analyse_file(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
-    let s = src.to_string();
-    let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
-    on_big_stack("analysis", move || analyse_inner(&s, Some(&base)))
+    analyse_with_imports(std::path::Path::new(path), src, true)
 }
 
-fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagnostic>, DriverError> {
-    let toks = ayize_lexer::tokenize(src).map_err(|e| {
-        // Erro de léxico: caractere não reconhecido
-        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-        DriverError::Lex(format!("{ctx}\nLexError: {}", e.message()))
+fn analyse_with_imports(path: &std::path::Path, src: &str, imports: bool) -> Result<Vec<Diagnostic>, DriverError> {
+    let (p, s) = (path.to_path_buf(), src.to_string());
+    on_big_stack("analysis", move || {
+        let diags = analyse_inner(&s, Some(&p), imports)?;
+        ayize_interp::check_imports(&s, &p).map_err(DriverError::Parse)?;
+        Ok(diags)
+    })
+}
+
+/// Os módulos do utilizador que `prog` importa, directa ou indirectamente, com ele à cabeça. Um que não se
+/// consiga ler fica de fora: o erro é de quem o carrega.
+fn with_modules(prog: ayize_parser::ast::Program, src: &str, path: Option<&std::path::Path>) -> Vec<ayize_typeck::Source> {
+    let mut files: Vec<Option<std::path::PathBuf>> = vec![path.map(|p| p.canonicalize().unwrap_or(p.to_path_buf()))];
+    let file = path.map(|p| p.display().to_string()).unwrap_or_default();
+    let mut out = vec![ayize_typeck::Source { file, src: src.to_string(), prog, imports: Vec::new() }];
+    let mut at = 0;
+    while at < out.len() {
+        let mut imports = Vec::new();
+        for imp in &out[at].prog.imports.clone() {
+            // O da `main` procura-se a partir do caminho que se escreveu, como ao correr.
+            let from = if at == 0 { path } else { files[at].as_deref() };
+            let Some(base) = from.map(|p| p.parent().unwrap_or(std::path::Path::new("."))) else { continue };
+            let Some(found) = ayize_interp::user_module_file(&imp.module, base) else { continue };
+            let known = files.iter().position(|f| f.as_ref() == Some(&found));
+            let unit = known.or_else(|| {
+                let src = ayize_interp::sources::read(&found).ok()?;
+                let toks = ayize_lexer::tokenize(&src).ok()?;
+                let prog = Parser::new(toks).with_src(&src).parse_script().ok()?;
+                out.push(ayize_typeck::Source { file: ayize_interp::shown_path(&found), src, prog, imports: Vec::new() });
+                files.push(Some(found));
+                Some(out.len() - 1)
+            });
+            imports.push((imp.binding.clone(), imp.module.clone(), unit));
+        }
+        out[at].imports = imports;
+        at += 1;
+    }
+    out
+}
+
+/// Os `import` da `main` (`sources[0]`) que não se conseguem carregar porque levam a um ciclo (E0427), com ela
+/// dentro ou não. Cada `import` dá um erro, no máximo, e um ciclo a que chegam dois só conta no primeiro.
+fn import_cycles(sources: &[ayize_typeck::Source]) -> Vec<Diagnostic> {
+    /// Segue os `import` do último ficheiro de `path`: o nome e os ficheiros do primeiro ciclo.
+    fn walk(sources: &[ayize_typeck::Source], path: &mut Vec<usize>, done: &mut [bool], found: &mut Option<String>) {
+        let Some(&at) = path.last() else { return };
+        for (_, name, unit) in &sources[at].imports {
+            let Some(unit) = *unit else { continue };
+            if let Some(i) = path.iter().position(|&u| u == unit) {
+                let cycle: Vec<String> = path[i..].iter().map(|&u| sources[u].file.clone()).collect();
+                found.get_or_insert_with(|| ayize_interp::circular_import_msg(name, &cycle));
+            } else if !done[unit] {
+                path.push(unit);
+                walk(sources, path, done, found);
+                path.pop();
+            }
+        }
+        done[at] = true;
+    }
+    let mut done = vec![false; sources.len()];
+    let mut diags = Vec::new();
+    for imp in &sources[0].prog.imports {
+        let Some((_, name, Some(unit))) = sources[0].imports.iter().find(|m| m.0 == imp.binding) else { continue };
+        let mut found = None;
+        if *unit == 0 {
+            found = Some(ayize_interp::circular_import_msg(name, std::slice::from_ref(&sources[0].file)));
+        } else if !done[*unit] {
+            walk(sources, &mut vec![0, *unit], &mut done, &mut found);
+        }
+        diags.extend(found.map(|msg| Diagnostic::error_span("E0427", msg, &imp.span)));
+    }
+    diags
+}
+
+/// O que não cumpre `@pure` (E0623). Um erro num módulo aponta para o `import` que o traz.
+fn purity(sources: &[ayize_typeck::Source]) -> Vec<Diagnostic> {
+    // Por que `import` da `main` se chega a cada ficheiro.
+    let mut via: Vec<Option<usize>> = vec![None; sources.len()];
+    let mut next: Vec<(usize, usize)> = sources[0]
+        .prog
+        .imports
+        .iter()
+        .enumerate()
+        .filter_map(|(i, imp)| Some((i, sources[0].imports.iter().find(|m| m.0 == imp.binding)?.2?)))
+        .collect();
+    while let Some((i, unit)) = next.pop() {
+        if unit != 0 && via[unit].is_none() {
+            via[unit] = Some(i);
+            next.extend(sources[unit].imports.iter().filter_map(|m| Some((i, m.2?))));
+        }
+    }
+    ayize_typeck::check_purity(sources)
+        .into_iter()
+        .map(|d| {
+            let (span, msg) = match via[d.source] {
+                None => (d.span, d.msg),
+                Some(i) => {
+                    let s = &sources[d.source];
+                    let (l, c) = ayize_lexer::line_col(&s.src, d.span.start);
+                    (sources[0].prog.imports[i].span.clone(), format!("{}:{l}:{c}: {}", s.file, d.msg))
+                }
+            };
+            Diagnostic::error_span("E0623", msg, &span).with_hint(d.hint)
+        })
+        .collect()
+}
+
+/// Um erro que impede a análise, com a posição por formatar.
+pub struct SyntaxError {
+    pub span: ayize_lexer::Span,
+    pub msg: String,
+    /// Do léxico (um caractere que não é da linguagem), e não da gramática.
+    pub lexical: bool,
+}
+
+type Parsed = (Vec<(ayize_lexer::Token, ayize_lexer::Span)>, ayize_parser::ast::Program);
+
+fn parse(src: &str) -> Result<Parsed, SyntaxError> {
+    let toks = ayize_lexer::tokenize(src)
+        .map_err(|e| SyntaxError { msg: e.message(), span: e.span, lexical: true })?;
+    let prog = Parser::new(toks.clone()).parse_script().map_err(|e| SyntaxError {
+        msg: ayize_lexer::improve_parse_msg(&e.msg),
+        // O parser dá `0..0` quando o ficheiro acaba antes do tempo: aponta-se o último token, e não a linha 1.
+        span: if e.span.is_empty() { toks.last().map_or(0..0, |(_, s)| s.clone()) } else { e.span },
+        lexical: false,
     })?;
-    let prog = Parser::new(toks.clone())
-        .parse_script()
-        .map_err(|e| {
-            // Erro de parse: token inesperado — mostra contexto + mensagem melhorada
-            let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
-            let msg = ayize_lexer::improve_parse_msg(&e.msg);
-            DriverError::Parse(format!("{ctx}\nSyntaxError: {msg}"))
-        })?;
+    Ok((toks, prog))
+}
+
+/// O erro de sintaxe de `src`, para quem precisa da posição e não do texto que o [`analyse`] devolve.
+pub fn syntax_error(src: &str) -> Option<SyntaxError> {
+    let s = src.to_string();
+    on_big_stack("analysis", move || Ok::<_, String>(parse(&s).err())).ok().flatten()
+}
+
+/// `path` é o ficheiro de `src`, para encontrar os módulos que importa. `imports`: um que não existe é E0426, e um
+/// que fecha um ciclo é E0427.
+fn analyse_inner(src: &str, path: Option<&std::path::Path>, imports: bool) -> Result<Vec<Diagnostic>, DriverError> {
+    let (toks, prog) = parse(src).map_err(|e| {
+        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+        if e.lexical {
+            DriverError::Lex(format!("{ctx}\nLexError: {}", e.msg))
+        } else {
+            DriverError::Parse(format!("{ctx}\nSyntaxError: {}", e.msg))
+        }
+    })?;
 
     let mut resolver = Resolver::new();
     resolver.resolve_program(&prog);
     let mut diags = resolver.diags;
-    if let Some(base) = base {
+    if let Some(path) = path.filter(|_| imports) {
+        let base = path.parent().unwrap_or(std::path::Path::new("."));
         for imp in &prog.imports {
             if let Some(msg) = ayize_interp::import_error(&imp.module, base) {
                 diags.push(Diagnostic::error_span("E0426", msg, &imp.span));
@@ -152,6 +299,14 @@ fn analyse_inner(src: &str, base: Option<&std::path::Path>) -> Result<Vec<Diagno
             "`ayize fix <file>` rewrites it".into()
         });
         diags.push(d);
+    }
+    let sources = with_modules(prog, src, path);
+    if imports {
+        diags.extend(import_cycles(&sources));
+    }
+    // Só com os nomes e os tipos certos: um valor de tipo desconhecido é outro erro, e a causa era a mesma.
+    if !diags.iter().any(|d| d.is_error() && (d.code == "E0425" || d.code.starts_with("E05"))) {
+        diags.extend(purity(&sources));
     }
     Ok(diags)
 }
@@ -298,11 +453,13 @@ pub fn run_tests_reporting(path: &str, session: std::sync::Arc<ayize_interp::Tes
     })
 }
 
-/// Corre as funções `fn bench_*()` de um ficheiro (na stack grande), `iters`
-/// iterações cada — a base do `ayize bench`.
-pub fn run_benches(path: &str, iters: u32) -> Result<Vec<ayize_interp::BenchOutcome>, String> {
+/// Uma ronda dos benchmarks de um ficheiro, neste processo e na stack grande (`ayize bench`).
+pub fn run_bench_round(
+    path: &str,
+    plan: ayize_interp::bench::Plan,
+) -> Result<ayize_interp::bench::Round, String> {
     let p = std::path::PathBuf::from(path);
-    on_big_stack("bench-runner", move || ayize_interp::try_run_benches(&p, iters))
+    on_big_stack("bench-runner", move || ayize_interp::bench::run_round(&p, &plan))
 }
 
 #[cfg(test)]
@@ -982,7 +1139,7 @@ mod tests {
     fn recursao_infinita_e_erro_limpo_nao_stack_overflow() {
         // Hardening H2: corre na stack grande; o limite de profundidade dispara
         // antes do overflow do SO → [E0522], em vez de abortar o processo.
-        let src = "fn r(n) { return r(n) } fn main() { return r(0) }";
+        let src = "fn r(n) { return 1 + r(n) } fn main() { return r(0) }";
         let err = run_str_display(src).unwrap_err();
         assert!(err.contains("E0522"), "veio: {err}");
         assert!(err.contains("recursion limit"));
@@ -994,11 +1151,11 @@ mod tests {
         // Um overflow do SO abortaria todo o binário de testes, por isso basta chegar
         // ao fim; no parallel o erro propaga-se e verifica-se o código.
         let _ = run_str_display(
-            "fn r(n) { return r(n) } fn w(c) { c <- r(0) } \
+            "fn r(n) { return 1 + r(n) } fn w(c) { c <- r(0) } \
              fn main() { let c = chan(1) spawn w(c) return <- c }",
         );
         let err = run_str_display(
-            "import parallel fn r(n) { return r(n) } \
+            "import parallel fn r(n) { return 1 + r(n) } \
              fn main() { return parallel.map([1, 2], r) }",
         )
         .unwrap_err();
@@ -1033,10 +1190,10 @@ fn divide(a, b) {
     return a / b
 }
 fn calcula(x) {
-    return divide(x, 0)
+    return divide(x, 0) + 1
 }
 fn main() {
-    return calcula(10)
+    return calcula(10) + 1
 }";
         let err = run_str_display(src).unwrap_err();
         assert!(err.contains("E0501"), "veio: {err}");

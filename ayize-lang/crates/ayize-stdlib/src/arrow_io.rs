@@ -12,9 +12,9 @@ use std::sync::Arc;
 use arrow::array::{
     Array, ArrayRef, BooleanArray, Float64Array, Int16Array, Int32Array, Int64Array,
     Float32Array, Int8Array, LargeStringArray, StringArray, TimestampMicrosecondArray,
-    TimestampMillisecondArray, TimestampSecondArray, Date32Array, Date64Array,
+    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, Date32Array, Date64Array,
 };
-use arrow::datatypes::{DataType, Field, Schema};
+use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use arrow::record_batch::RecordBatch;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ArrowWriter;
@@ -32,19 +32,22 @@ fn io_err(e: impl std::fmt::Display) -> String {
 /// perder dados: int+float → Float64 (a via float aceita ints); qualquer não-numérico
 /// (ou mistura com bool) → Utf8 (stringifica). Tudo-bool → Boolean; vazia/só-null → Utf8.
 fn arrow_type(col: &[Cell]) -> DataType {
-    let (mut has_int, mut has_float, mut has_bool, mut has_str) = (false, false, false, false);
+    let (mut has_int, mut has_float, mut has_bool, mut has_str, mut has_time) = (false, false, false, false, false);
     for c in col {
         match c {
             Cell::Int(_) => has_int = true,
             Cell::Float(_) => has_float = true,
             Cell::Bool(_) => has_bool = true,
             Cell::Str(_) => has_str = true,
+            Cell::Time(_) => has_time = true,
             Cell::Null => {}
         }
     }
     let numeric = has_int || has_float;
-    if has_str || (has_bool && numeric) {
+    if has_str || (has_bool && numeric) || (has_time && (has_bool || numeric)) {
         DataType::Utf8 // misto/heterogéneo → texto (sem perda)
+    } else if has_time {
+        DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
     } else if has_bool {
         DataType::Boolean
     } else if has_float {
@@ -83,6 +86,10 @@ fn to_array(col: &[Cell], ty: &DataType) -> ArrayRef {
                 .collect();
             Arc::new(BooleanArray::from(v))
         }
+        DataType::Timestamp(..) => {
+            let v: Vec<Option<i64>> = col.iter().map(|c| if let Cell::Time(t) = c { Some(*t) } else { None }).collect();
+            Arc::new(TimestampNanosecondArray::from(v).with_timezone("UTC"))
+        }
         _ => {
             let v: Vec<Option<String>> = col
                 .iter()
@@ -109,35 +116,23 @@ pub fn frame_to_batch(f: &Frame) -> Result<RecordBatch, String> {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).map_err(map_err)
 }
 
-/// Converte dias desde 1970-01-01 para "YYYY-MM-DD" sem dependências externas.
-fn days_to_iso_date(days: i64) -> String {
-    // Algoritmo de Richards para converter julian day number em data civil.
-    let jdn = days + 2_440_588; // offset para Julian Day Number
-    let a = jdn + 32044;
-    let b = (4 * a + 3) / 146097;
-    let c = a - (146097 * b) / 4;
-    let d = (4 * c + 3) / 1461;
-    let e = c - (1461 * d) / 4;
-    let m = (5 * e + 2) / 153;
-    let day   = e - (153 * m + 2) / 5 + 1;
-    let month = m + 3 - 12 * (m / 10);
-    let year  = 100 * b + d - 4800 + m / 10;
-    format!("{year:04}-{month:02}-{day:02}")
+/// Instantes do Arrow em nanossegundos. Sem fuso contam como UTC, a regra do `datetime`; com fuso, o
+/// Arrow já os guarda em UTC. Um que não caiba (antes de 1677, depois de 2262) é um erro.
+fn times(a: &ArrayRef, v: impl Fn(usize) -> i64, nanos_each: i64) -> Result<Vec<Cell>, String> {
+    (0..a.len())
+        .map(|i| {
+            if a.is_null(i) {
+                return Ok(Cell::Null);
+            }
+            v(i).checked_mul(nanos_each).map(Cell::Time).ok_or_else(|| {
+                err(Code::E0563, format!("parquet: row {i} has a date outside 1677-2262, which datetime cannot hold"))
+            })
+        })
+        .collect()
 }
 
-/// Converte microssegundos desde epoch UTC para "YYYY-MM-DDTHH:MM:SS".
-fn epoch_micros_to_iso(micros: i64) -> String {
-    let secs  = micros / 1_000_000;
-    let days  = secs.div_euclid(86_400);
-    let rem   = secs.rem_euclid(86_400) as u64;
-    let h = rem / 3600;
-    let m = (rem % 3600) / 60;
-    let s = rem % 60;
-    format!("{}T{h:02}:{m:02}:{s:02}", days_to_iso_date(days))
-}
-
-/// Extrai uma coluna de `Cell` de uma `ArrayRef` Arrow. Um tipo Arrow não mapeado (Date/Timestamp/
-/// Decimal/List/…) é um ERRO — antes virava uma coluna toda-`Null` em SILÊNCIO (o nº de linhas
+/// Extrai uma coluna de `Cell` de uma `ArrayRef` Arrow. Um tipo Arrow não mapeado (Decimal,
+/// List, …) é um ERRO — antes virava uma coluna toda-`Null` em SILÊNCIO (o nº de linhas
 /// sobrevivia, mas os dados desapareciam sem diagnóstico: corrupção silenciosa — painel McKinney).
 fn from_array(a: &ArrayRef) -> Result<Vec<Cell>, String> {
     let n = a.len();
@@ -164,31 +159,18 @@ fn from_array(a: &ArrayRef) -> Result<Vec<Cell>, String> {
     // LargeUtf8 → Str
     } else if let Some(arr) = a.as_any().downcast_ref::<LargeStringArray>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Str(arr.value(i).to_string()) }).collect()
-    // Date32 → "YYYY-MM-DD" (dias desde 1970-01-01)
     } else if let Some(arr) = a.as_any().downcast_ref::<Date32Array>() {
-        (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            let days = arr.value(i) as i64;
-            Cell::Str(days_to_iso_date(days))
-        }).collect()
-    // Date64 → "YYYY-MM-DD" (milissegundos desde epoch)
+        times(a, |i| arr.value(i).into(), 86_400_000_000_000)?
     } else if let Some(arr) = a.as_any().downcast_ref::<Date64Array>() {
-        (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            let days = arr.value(i) / 86_400_000;
-            Cell::Str(days_to_iso_date(days))
-        }).collect()
-    // Timestamp/micro → "YYYY-MM-DDTHH:MM:SS"
+        times(a, |i| arr.value(i), 1_000_000)?
+    } else if let Some(arr) = a.as_any().downcast_ref::<TimestampNanosecondArray>() {
+        times(a, |i| arr.value(i), 1)?
     } else if let Some(arr) = a.as_any().downcast_ref::<TimestampMicrosecondArray>() {
-        (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            Cell::Str(epoch_micros_to_iso(arr.value(i)))
-        }).collect()
+        times(a, |i| arr.value(i), 1_000)?
     } else if let Some(arr) = a.as_any().downcast_ref::<TimestampMillisecondArray>() {
-        (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            Cell::Str(epoch_micros_to_iso(arr.value(i) * 1_000))
-        }).collect()
+        times(a, |i| arr.value(i), 1_000_000)?
     } else if let Some(arr) = a.as_any().downcast_ref::<TimestampSecondArray>() {
-        (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            Cell::Str(epoch_micros_to_iso(arr.value(i) * 1_000_000))
-        }).collect()
+        times(a, |i| arr.value(i), 1_000_000_000)?
     } else {
         // Tipo realmente não suportado → retornar Err em vez de silêncio
         return Err(err(Code::E0563,
@@ -798,6 +780,36 @@ mod tests {
         let g = read_parquet(p).unwrap();
         assert_eq!(g.column("c").unwrap()[0], Cell::Float(1.0));
         assert_eq!(g.column("c").unwrap()[1], Cell::Float(2.5)); // preservado!
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn datas_do_arrow_sao_datetime() {
+        // 2024-01-05 10:30, na unidade de cada tipo; um nulo a seguir.
+        let s = 1_704_450_600i64;
+        let day = 19_727i32;
+        let want = |t: i64| vec![Cell::Time(t), Cell::Null];
+        let cases: Vec<(ArrayRef, i64)> = vec![
+            (Arc::new(TimestampSecondArray::from(vec![Some(s), None])), s * 1_000_000_000),
+            (Arc::new(TimestampMillisecondArray::from(vec![Some(s * 1000 + 5), None])), s * 1_000_000_000 + 5_000_000),
+            (Arc::new(TimestampMicrosecondArray::from(vec![Some(s * 1_000_000 + 5), None])), s * 1_000_000_000 + 5_000),
+            (Arc::new(TimestampNanosecondArray::from(vec![Some(-1), None]).with_timezone("Europe/Lisbon")), -1),
+            (Arc::new(Date32Array::from(vec![Some(day), None])), day as i64 * 86_400_000_000_000),
+            (Arc::new(Date64Array::from(vec![Some(day as i64 * 86_400_000), None])), day as i64 * 86_400_000_000_000),
+        ];
+        for (a, t) in cases {
+            assert_eq!(from_array(&a).unwrap(), want(t), "{:?}", a.data_type());
+        }
+        // O ano 9999, que muitas bases de dados usam como «sem fim», não cabe em nanossegundos.
+        let fim: ArrayRef = Arc::new(Date32Array::from(vec![2_932_896]));
+        assert!(from_array(&fim).unwrap_err().contains("1677-2262"));
+
+        let f = Frame::new(vec!["dia".into()], vec![want(s * 1_000_000_000 + 7)]);
+        let path = std::env::temp_dir().join(format!("ayize_datas_{}.parquet", std::process::id()));
+        let p = path.to_str().unwrap();
+        write_parquet(&f, p).unwrap();
+        let g = read_parquet(p).unwrap();
+        assert_eq!((g.schema(), &g.cols), (f.schema(), &f.cols));
         let _ = std::fs::remove_file(p);
     }
 

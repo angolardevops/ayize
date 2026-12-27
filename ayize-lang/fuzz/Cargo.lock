@@ -36,9 +36,15 @@ dependencies = [
 name = "ayize-stdlib"
 version = "0.43.0"
 dependencies = [
+ "ayize-target",
+ "ring",
  "rustls",
  "rustls-native-certs",
 ]
+
+[[package]]
+name = "ayize-target"
+version = "0.43.0"
 
 [[package]]
 name = "beef"

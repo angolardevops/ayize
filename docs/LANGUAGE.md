@@ -88,6 +88,10 @@ print(int(a) + 1000)        // 1200
 print(u8.try_from(300))     // Err(...): não cabe
 print(u8.wrapping(300))     // 44: fica com os 8 bits de baixo
 print(a.wrapping_add(100))  // 44
+print(u16(443).to_be())     // b"\x01\xbb": os bytes, com o de maior peso primeiro (`to_le` inverte)
+print(u16.from_be(b"\x01\xbb", at: 0))  // 443
+print(a.mul_mod(a, 251))    // 91: módulo 251, sem passar do limite (`add_mod`, `sub_mod`, `pow_mod`)
+print(a.rotate_left(1), a.count_ones(), a.leading_zeros(), a.trailing_zeros())  // 145 3 0 3
 ```
 
 `u8(300)` e `a + 100` são o erro `E0521`. Aliases: `i64`/`isize` = `int`, `f64` = `float`,
@@ -99,7 +103,9 @@ Os extremos de um intervalo e quase toda a stdlib pedem `int` ou `float`: conver
 
 ## Variáveis
 
-`let` declara; por omissão é imutável. `let mut` permite reatribuir.
+`let` declara um nome que não se reatribui (`E0434`); `let mut` permite reatribuir. A
+protecção é da ligação, não do valor: com `let xs = [1]`, `xs.push(2)` é permitido, e com
+`let p = P { x: 0 }`, `p.x = 1` também.
 
 ```ayize
 let x = 10
@@ -125,16 +131,25 @@ let _y = 1    // ok: prefixo `_` = intencionalmente não usado
 Do mesmo modo, um `import` nunca usado é um erro (`E0432`) — ver Módulos/Erros.
 
 E uma **expressão cujo valor se perde** é um erro (`E0433`), como `x * 2 is not used`
-em Go. Um corpo `{ ... }` não devolve a sua última expressão (o `return` é explícito),
-por isso `fn(x) { x * 2 }` devolveria `nil` em silêncio. Só disparam expressões sem
+em Go. A última expressão de um corpo é o seu valor num lambda, numa função com `->` e nos
+ramos de um `if`/`match` usado como expressão. Numa função sem `->` perde-se. Só disparam expressões sem
 efeitos (literais, nomes, aritmética, comparações, campos, índices, literais de
-lista/mapa/struct); chamadas, `|>`, `&&`/`||`, `<-` e `?` nunca disparam. Os ramos de
-um `if`/`match` usado como **expressão** são valores e também não disparam.
+lista/mapa/struct); chamadas, `|>`, `&&`/`||`, `<-` e `?` nunca disparam.
 
 ```ayize
-let f = fn(x) { x * 2 }        // erro E0433: o valor de `x * 2` nunca é usado
-let g = fn(x) => x * 2         // ok: a forma concisa devolve a expressão
-let h = fn(x) { return x * 2 } // ok
+fn f(x) { x * 2 }              // erro E0433: o valor de `x * 2` nunca é usado
+fn g(x: int) -> int { x * 2 }  // ok: devolve a última expressão
+fn h(x) => x * 2               // ok: a forma concisa
+let k = fn(x) { x * 2 }        // ok: um lambda devolve-a sempre
+```
+
+Uma chamada em **posição de cauda** (o resultado dela é, sem mais nada, o da função) não gasta pilha, seja à
+própria função, a outra, a um método ou a uma closure. É uma garantia nos três motores (AEP-0059):
+
+```ayize
+fn soma(n: int, acc: int) -> int {
+    if n == 0 { acc } else { soma(n - 1, acc + n) }   // um milhão de passos, pilha constante
+}
 ```
 
 ## Operadores
@@ -148,6 +163,9 @@ pipe          |>          (encadeia: x |> f |> g)
 tensor        @           (multiplicação de matrizes — ver Tensores)
 propagação    ?           (sufixo, em Result — ver Erros)
 ```
+
+Duas strings comparam-se com `<`, `<=`, `>` e `>=` por ponto de código, a mesma ordem do `sort`: `"Z" < "a"` e
+`"z" < "é"` são verdade. Não depende da língua.
 
 `&&` e `||` **curto-circuitam**, como em qualquer linguagem mainstream: o lado
 direito só é avaliado quando o esquerdo não decide o resultado.
@@ -251,7 +269,8 @@ let ultimo = xs.pop()               // 4   (remove e devolve; nil se vazia)
 
 Mais métodos de lista (os transformadores devolvem uma **nova** lista — encadeáveis):
 `map(f)`, `filter(f)`, `reduce(f, init)`, `find(f)`, `position(f)`, `sort()`, `sort_by(f)`,
-`sort_desc()`, `reverse()`, `unique()`, `flatten()`, `flat_map(f)`, `zip(other)`,
+`sort_desc()`, `reverse()`, `unique()`, `flatten()`, `flat_map(f)`, `try_map(f)` (`f` devolve
+`Result`; pára no primeiro `Err`), `group_by(f)` (pares `(chave, elementos)`), `partition(f)`, `zip(other)`,
 `enumerate()`, `slice(a, b)`/`take(n)`/`drop(n)`, `index_of(v)`/`count(v)`, `contains(v)`,
 `is_empty()`, `sum()`/`min()`/`max()`/`mean()`, `join(sep)`. Mutam: `push`/`pop`/`insert(i, v)`/
 `remove_at(i)`/`extend(other)`/`clear()`.
@@ -266,6 +285,11 @@ let pessoas = [{"n": "Bo", "idade": 20}, {"n": "Ana", "idade": 30}]
 let mais_novo = pessoas.sort_by(fn(p) => p["idade"]).first()    // {n: Bo, …}
 for (i, x) in ["a", "b"].enumerate() { print("${i}: ${x}") }    // 0: a / 1: b
 ```
+
+**Sem mudar o original:** `xs + ys`, `xs.with(i, v)`, `xs.without(i)`, `xs[a..b]`, `m.with(k, v)`,
+`m.without(k)`, `m.with_all(outro)`, `s.with(v)`, `s.without(v)`, `P { ..p, x: 1 }` e
+`{k: v for (k, v) in m}` dão um valor novo. Só se copia se mais alguém vir o valor antigo, por isso
+`acc = acc + [x]` num ciclo é linear. `ayize run --profile` mostra as linhas que mais copiam.
 
 Mapas: `keys()`, `values()`, `entries()` (lista de tuplos), `get(k)`, `contains(k)`,
 `remove(k)`, `merge(other)`, `is_empty()`.
@@ -334,8 +358,13 @@ Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
 
 ### Funções anónimas (closures)
 
-`fn(params) => expr` (forma concisa) ou `fn(params) { ... }` (bloco, com `return`) é um
+`fn(params) => expr` (forma concisa) ou `fn(params) { ... }` (bloco; o valor é a última expressão) é um
 **valor**: captura o ambiente onde é criada e pode ser passada, devolvida ou guardada.
+Pode ter anotações, `fn(x: int) -> int => x + 1`, verificadas em cada chamada como as de uma
+função com nome. O seu tipo escreve-se `fn(int) -> int`.
+
+Uma `fn nome(...)` declarada dentro de outra função é também uma closure, e pode chamar-se a si
+própria. Um método sem parênteses é um valor: `p.norma` tem o `p` ligado, `Ponto.norma` recebe-o.
 
 ```ayize
 let base = 100
@@ -348,6 +377,21 @@ let r = [1, 2, 3, 4, 5]
     .map(fn(x) => x * x)
 print("${r}")                          // [4, 16]
 ```
+
+### Funções puras (`@pure`)
+
+`@pure` antes de um `fn` promete que a função só calcula: o resultado depende só dos argumentos, e chamá-la não
+muda mais nada. A promessa é verificada antes de correr, no `check` e no `run`; se não se cumprir, o erro é o
+`E0623`, com o caminho até à operação impura.
+
+```ayize
+@pure
+fn total(precos: [float]) -> float => precos.sum()
+```
+
+Uma função pura não escreve, não lê ficheiros, relógio ou canais, não sorteia números e não altera uma lista, um
+mapa ou um campo. Pode religar uma `let mut` sua. Uma função que recebe outra é tão pura como a que recebe.
+`@file:pure`, no topo, vale para todas as funções do ficheiro. A marca é opcional.
 
 ## Structs e métodos
 
@@ -425,6 +469,21 @@ Convenção: variantes/construtores são **PascalCase** (`Circle`, `Empty`); um 
 **snake_case** num padrão é uma ligação. Se nenhum braço casar (e não houver `_`),
 é erro (`E0547`) — nunca um resultado errado em silêncio.
 
+Há também padrões de tuplo, lista com resto, struct, `nil`, alternativa (`|`) e guardas (`if`):
+
+```ayize
+match (a, b) {
+    ([], ys) => ys,
+    ([x, ..], [y, ..]) if x == y => [x],
+    (_, [_, ..resto]) => resto,
+    _ => [],
+}
+let Ponto { x, .. } = p                     // também em parâmetros, `for` e compreensões
+pares.map(fn((k, v)) => "${k}=${v}")
+```
+
+Com o tipo do alvo conhecido, `ayize check` avisa do que falta cobrir (`W0025`).
+
 ## Erros como valores
 
 Não há exceções. Um `Result` é `Ok(v)` ou `Err(e)`. O operador sufixo `?`
@@ -446,7 +505,8 @@ fn main() {
 }
 ```
 
-Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`, `assert_eq`, `assert_ne`, `assert_err`, `assert_close`.
+Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`, `assert_eq`, `assert_ne`,
+`assert_err`, `assert_close`. Métodos de `Result`: `map(f)`, `and_then(f)`, `map_err(f)`, `is_ok()`, `is_err()`, `unwrap_or(d)`.
 
 ## Concorrência
 
@@ -456,7 +516,8 @@ reprodutível. Pelos canais viajam **dados** (não memória partilhada) — *"sh
 communicating"*.
 
 - `chan()` / `chan(n)` — cria um canal (opcionalmente com buffer `n`).
-- `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente.
+- `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente. `spawn m.f(args)` corre a de um
+  módulo `.az` importado.
 - `c <- v` — envia `v` para o canal `c` (bloqueia se cheio).
 - `<- c` — recebe do canal `c` (bloqueia até haver valor; `nil` se fechado).
 - `close(c)` — fecha o canal.

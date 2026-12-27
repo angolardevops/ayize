@@ -15,7 +15,8 @@ fn main() {
     print(math.round(0.1 + 0.2, 1))
     print(math.round(7, 2))
     print(task.guard(fn() => math.round(1.0, 23)))
-    // nenhuma função do `math` ignora um argumento a mais
-    print(task.guard(fn() => math.sqrt(4.0, 9)))
-    print(task.guard(fn() => math.round(1.5, 1, 2)))
+    // nenhuma função do `math` ignora um argumento a mais; pelo `dyn` só se sabe ao correr
+    let m: dyn = math
+    print(task.guard(fn() => m.sqrt(4.0, 9)))
+    print(task.guard(fn() => m.round(1.5, 1, 2)))
 }

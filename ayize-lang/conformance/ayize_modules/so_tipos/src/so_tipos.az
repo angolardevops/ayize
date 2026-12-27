@@ -1,0 +1,7 @@
+// Só tipos: nenhuma função exportada segura o ambiente deste módulo.
+struct User { name: string }
+impl User {
+    fn ola(self) -> string { return "ola ${self.name}" }
+}
+struct Par { a: int, dono: ?User }
+enum Forma { Quad(int), Vazio, De(User) }

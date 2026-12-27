@@ -1,0 +1,22 @@
+// O `ayize fmt` não perde nada do que o autor escreveu: as anotações de uma closure ficam, e um
+// comentário dentro de um literal fica onde estava. As propriedades do formatador correm sobre
+// este ficheiro; a saída prova que o programa é o mesmo.
+struct Ponto {
+    x: int
+    y: int
+}
+
+fn main() {
+    let soma = fn(a: int, b: int) -> int => a + b
+    let p = Ponto {
+        x: soma(1, 2),
+        // o y é o dobro do x
+        y: soma(3, 3),
+    }
+    let xs = [
+        1,
+        // um comentário entre elementos
+        2,
+    ]
+    print(p.x, p.y, xs)
+}

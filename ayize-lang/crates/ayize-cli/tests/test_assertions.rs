@@ -285,3 +285,18 @@ fn o_task_guard_recebe_a_mesma_mensagem() {
     let (code, text) = ayize_test("guard", src, "green");
     assert_eq!(code, Some(0), "{text}");
 }
+
+/// A mensagem pode ser a última a ler uma variável da comparação, e o motor tira-lhe então o valor (AEP-0057).
+#[test]
+fn a_mensagem_nao_leva_os_valores_da_comparacao() {
+    reprova("let xs = [1, 2]\nassert(xs == [3], str(xs + [9]))", &["failed: [1, 2, 9]\n", "left:  [1, 2]\n", "right: [3]\n"]);
+    reprova("let xs = [1, 2]\nassert([3] == xs, str(xs.with(0, 7)))", &["failed: [7, 2]\n", "left:  [3]\n", "right: [1, 2]\n"]);
+    reprova("let xs = [1, 2]\nassert(xs == xs + [3])", &["left:  [1, 2]\n", "right: [1, 2, 3]\n"]);
+}
+
+/// Em posição de cauda, a asserção mostra os valores na mesma.
+#[test]
+fn uma_assercao_no_fim_de_um_lambda() {
+    reprova("let g = fn(x) => assert(x == 2)\ng(1)", &["x == 2\n", "left:  1\n"]);
+    reprova("let g = fn(x) { assert_eq(x, 2) }\ng(1)", &["actual:   1\n", "expected: 2\n"]);
+}

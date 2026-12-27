@@ -100,6 +100,28 @@ pub fn rewrite_finetune(src: &str) -> Result<(String, usize), String> {
     Ok((apply(src, edits)?, n))
 }
 
+/// Acrescenta `return nil` a cada corpo que devolvia `nil` e passou a devolver o valor da chamada em que
+/// acaba (AEP-0056). O programa fica a fazer o que fazia antes. Só a pedido (`--return-nil`): num programa
+/// já escrito com a regra nova, tirava o valor a quem o quer.
+pub fn return_nil(src: &str) -> Result<(String, usize), String> {
+    let toks = tokenize(src).map_err(|e| format!("a fonte não lexa: {e:?}"))?;
+    let mut parser = ayize_parser::Parser::new(toks);
+    parser.parse_script().map_err(|e| format!("a fonte não parseia: {}", e.msg))?;
+    let ends = parser.implied_values();
+    let n = ends.len();
+    if n == 0 {
+        return Ok((src.to_string(), 0));
+    }
+    let edits = ends.into_iter().map(|s| {
+        let line = src[..s.start].rfind('\n').map_or(0, |i| i + 1);
+        let indent = &src[line..s.start];
+        // Um passo sozinho na linha dá outra linha; um corpo escrito numa só continua numa só.
+        let text = if indent.trim().is_empty() { format!("\n{indent}return nil") } else { "  return nil".into() };
+        Edit { start: s.end, end: s.end, text }
+    });
+    Ok((apply(src, edits.collect())?, n))
+}
+
 /// Aplica os edits (disjuntos) e exige que o resultado volte a parsear.
 fn apply(src: &str, mut edits: Vec<Edit>) -> Result<String, String> {
     // Da direita para a esquerda, para não invalidar offsets.
@@ -278,6 +300,19 @@ pub fn diff_lines(old: &str, new: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_nil_guarda_o_que_a_funcao_devolvia() {
+        let src = "fn f(g) -> ?int {\n    g()\n}\nfn h(g) -> int { g() }\nfn s(g) { g() }\nfn main() {\n    \
+                   let a = fn(x) { h(x) }\n    let b = fn(x) { print(x) }\n    let c = fn(x) => h(x)\n    \
+                   let d = fn(x) {\n        if x { h(x) } else { s(x) }  // fim\n    }\n}\n";
+        let (out, n) = return_nil(src).unwrap();
+        assert_eq!(n, 3);
+        assert!(out.contains("    g()\n    return nil\n}"), "{out}");
+        assert!(out.contains("fn(x) { h(x)  return nil }"), "{out}");
+        assert!(out.contains("else { s(x) }\n        return nil  // fim\n"), "{out}");
+        assert_eq!(return_nil(&out).unwrap(), (out.clone(), 0));
+    }
 
     fn runs_and_parses(src: &str) {
         let toks = tokenize(src).expect("lexa");

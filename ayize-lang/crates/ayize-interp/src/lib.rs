@@ -1,4 +1,6 @@
 //! Interpretador da Ayize: motor de bytecode (Parte 8).
+// Sem threads nem corrotinas (AEP-0034, Fase 3), o que só elas usam não tem quem o chame.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 use crate::codes::{err, Code};
 
 pub mod codes;
@@ -13,12 +15,16 @@ pub mod conc;
 pub(crate) mod ds;
 pub mod env;
 pub mod gc;
+pub mod bench;
+pub mod items;
 pub mod mem;
 pub mod eval;
+#[cfg_attr(target_family = "wasm", path = "green_none.rs")]
 mod green;
 mod ffi;
 pub use ffi::type_constant as ffi_type_name;
 pub(crate) mod fp;
+#[cfg_attr(target_family = "wasm", path = "http_reactor_none.rs")]
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
 pub(crate) mod router;
@@ -36,9 +42,11 @@ mod turn;
 pub mod trace;
 pub mod task_ctx;
 mod testrun;
+pub mod timing;
 mod train;
 pub(crate) mod typing;
 pub(crate) mod typed_json;
+mod tensor_index;
 pub mod vm;
 pub mod value;
 pub mod debug;
@@ -177,9 +185,9 @@ fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
 /// introspecção e é isto que entrega).
 fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>, properties: Vec<String>) -> Value {
     let list = |v: Vec<String>| {
-        Value::List(Rc::new(std::cell::RefCell::new(
+        Value::list(
             v.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
-        )))
+        )
     };
     let mut m = std::collections::HashMap::new();
     m.insert("name".to_string(), Value::Str(Rc::new(name.to_string())));
@@ -200,13 +208,14 @@ fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>, proper
 /// tipos, e corria em cada `spawn` (cada tarefa constrói o seu env): com 50 `struct` e os
 /// seus `impl`, ~2500 comparações de nomes por tarefa.
 struct ImplIndex<'a> {
+    prog: &'a ayize_parser::ast::Program,
     order: Vec<&'a str>,
     by_type: std::collections::HashMap<&'a str, Vec<&'a ayize_parser::ast::ImplBlock>>,
 }
 
 impl<'a> ImplIndex<'a> {
     fn new(prog: &'a ayize_parser::ast::Program) -> Self {
-        let mut idx = ImplIndex { order: Vec::new(), by_type: std::collections::HashMap::new() };
+        let mut idx = ImplIndex { prog, order: Vec::new(), by_type: std::collections::HashMap::new() };
         for b in &prog.impl_blocks {
             let blocks = idx.by_type.entry(b.for_type.as_str()).or_default();
             if blocks.is_empty() {
@@ -335,9 +344,9 @@ fn ayize_str(args: &[Value]) -> Result<Value, String> {
 /// `bytes(s)` — string → lista de bytes UTF-8 (para hash/crypto/net).
 fn ayize_bytes(args: &[Value]) -> Result<Value, String> {
     match args.first() {
-        Some(Value::Str(s)) => Ok(Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+        Some(Value::Str(s)) => Ok(Value::list(
             s.bytes().map(|b| Value::Int(b as i64)).collect(),
-        )))),
+        )),
         Some(other) => Err(format!("{}: bytes expects a string, got {}", Code::E0545.as_str(), value::type_name(other))),
         None => Err(err(Code::E0545, "bytes is missing an argument")),
     }
@@ -389,15 +398,20 @@ use std::path::{Path, PathBuf};
 /// são automaticamente envolvidos num `fn main() { ... }` sintético, exactamente
 /// como o Python. Um ficheiro com `fn main()` explícito funciona como antes.
 pub(crate) fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String> {
+    parse_named(src, "<source>")
+}
+
+/// Como [`parse_src`], com o nome do ficheiro que aparece no erro.
+fn parse_named(src: &str, file: &str) -> Result<ayize_parser::ast::Program, String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
-        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, file);
         format!("{ctx}\nLexError: {}", e.message())
     })?;
     Parser::new(toks)
         .with_src(src)
         .parse_script()
         .map_err(|e| {
-            let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+            let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, file);
             let msg = ayize_lexer::improve_parse_msg(&e.msg);
             format!("{ctx}\nSyntaxError: {msg}")
         })
@@ -405,7 +419,8 @@ pub(crate) fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String>
 
 /// Define os `import`s, funções e métodos de um `prog` num environment. `base`, se
 /// presente, é a directoria para resolver imports de **ficheiros `.az` do utilizador**
-/// (não-stdlib); `visited` deteta importações circulares.
+/// (não-stdlib); `visited` são os módulos que se estão a carregar, do primeiro ao actual, e
+/// deteta importações circulares.
 /// Corre `f` no contexto em que o programa de `lz` foi carregado (o módulo e o ficheiro):
 /// o que construir um nome no primeiro uso precisa para dar o mesmo que a construção
 /// imediata. Os nomes de tipo (`lz.names()`) só se calculam dentro deste contexto.
@@ -489,7 +504,7 @@ fn fn_closure_named<C: std::ops::Deref<Target = typing::NameCtx>>(
     let body = f.body.clone();
     debug::register_body(&body);
     let sig = typing::sig_for(name, &f.params, f.ret.as_ref(), &ctx);
-    typing::register_lets(&body, &ctx);
+    typing::register_body(&body, &ctx);
     Value::Closure(Rc::new(value::Closure { name: Rc::from(name), params, body, env: env.clone(), sig, code: Default::default() }))
 }
 
@@ -513,11 +528,10 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         .iter()
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
         .collect();
-    let mut methods: std::collections::HashSet<String> = inline.iter().map(|m| m.name.clone()).collect();
-    for blk in impls.of(name) {
-        methods.extend(blk.plain_methods().map(|m| m.name.clone()));
-    }
-    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name), shapes }
+    let all = || inline.iter().chain(impls.of(name).iter().flat_map(|blk| blk.plain_methods()));
+    let methods = all().map(|m| m.name.clone()).collect();
+    let pure = all().filter(|m| impls.prog.is_pure(m)).map(|m| m.name.clone()).collect();
+    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, pure, properties: property_names(impls, name), shapes }
 }
 
 /// O registo de um `enum` declarado: a forma dos campos de cada variante (AEP-0050).
@@ -616,8 +630,21 @@ pub(crate) fn define_program_into(
     prog: &ayize_parser::ast::Program,
     env: &Env,
     base: Option<&Path>,
-    visited: &mut HashSet<PathBuf>,
+    visited: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
+    // As constantes já são literais em todos os usos; no REPL, cada entrada é lida à parte,
+    // e é por este nome que as linhas seguintes as encontram.
+    for c in &prog.consts {
+        use ayize_parser::ast::Expr;
+        let v = match &c.value {
+            Expr::Int(n) => Value::Int(*n),
+            Expr::Float(x) => Value::Float(*x),
+            Expr::Bool(b) => Value::Bool(*b),
+            Expr::Str(s) => Value::Str(Rc::new(s.clone())),
+            _ => continue,
+        };
+        env.borrow_mut().define(&c.name, v);
+    }
     // Num env preguiçoso, os tipos registam-se no primeiro pedido. O registo faz-se antes
     // dos imports: o do programa principal recomeça o registo da thread, e os dos seus
     // módulos vêm depois.
@@ -634,8 +661,10 @@ pub(crate) fn define_program_into(
         } else if let Some(why) = feature_gated_msg(module) {
             return Err(format!("{}: {why}", Code::E0426.as_str()));
         } else if let Some(base) = base {
-            let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
-            env.borrow_mut().define(binding, m);
+            let (m, menv) = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
+            let mut scope = env.borrow_mut();
+            scope.define(binding, m);
+            scope.keep_module(menv);
         } else if let Some(why) = modules::removed_module(module) {
             return Err(format!("{}: module `{module}` was removed: {why}", Code::E0426.as_str()));
         } else {
@@ -783,7 +812,7 @@ pub(crate) fn define_program_into(
             fields: Rc::new(std::cell::RefCell::new({
                 let mut m = std::collections::HashMap::new();
                 m.insert("name".to_string(), Value::Str(Rc::new(g.name.clone())));
-                m.insert("nodes".to_string(), Value::List(Rc::new(std::cell::RefCell::new(nodes))));
+                m.insert("nodes".to_string(), Value::list(nodes));
                 m
             })),
         };
@@ -963,20 +992,19 @@ fn resolve_from_module_path_env(name: &str) -> Option<PathBuf> {
 /// Carrega um ficheiro `.az` do utilizador (`<base>/<name>.az` ou um pacote
 /// instalado em `ayize_modules/`) como um `Module`: as suas funções de topo
 /// ficam acessíveis por `name.funcao(...)`. Tem o seu próprio environment
-/// (builtins + as suas funções/imports), isolado do importador.
+/// (builtins + as suas funções/imports), isolado do importador, que o recebe também:
+/// é ele que o segura (ver `Scope::keep_module`).
 fn load_user_module(
     name: &str,
     base: &Path,
-    visited: &mut HashSet<PathBuf>,
-) -> Result<Value, String> {
+    visited: &mut Vec<PathBuf>,
+) -> Result<(Value, Env), String> {
     // Já lido nesta corrida (a `main`, ou outra tarefa): nem se procura nem se lê o ficheiro.
     let cache = conc::module_cache();
     let cached = cache.as_ref().and_then(|c| c.get(base, name));
     let (canon, prog) = match cached {
         Some((canon, prog)) => {
-            if !visited.insert(canon.clone()) {
-                return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
-            }
+            enter_module(name, &canon, visited)?;
             (canon, prog)
         }
         None => {
@@ -998,7 +1026,7 @@ fn load_user_module(
     debug::with_loading_file(&canon, || {
         typing::with_module(name, || define_program_into(&prog, &menv, mod_base.as_deref(), visited))
     })?;
-    visited.remove(&canon); // permite diamantes (mesmo módulo via dois caminhos)
+    visited.pop(); // permite diamantes (mesmo módulo via dois caminhos)
 
     // expõe as funções de topo como itens do módulo.
     use std::collections::HashMap;
@@ -1009,6 +1037,18 @@ fn load_user_module(
         if let Some(v) = lookup(&menv, &fname) {
             items.insert(fname, v);
         }
+    }
+    // As constantes (AEP-0048, §2): o parser já as dobrou num literal.
+    use ayize_parser::ast::Expr;
+    for c in prog.consts.iter().filter(|c| !c.name.starts_with('_')) {
+        let v = match &c.value {
+            Expr::Int(n) => Value::Int(*n),
+            Expr::Float(x) => Value::Float(*x),
+            Expr::Bool(b) => Value::Bool(*b),
+            Expr::Str(s) => Value::Str(Rc::new(s.clone())),
+            _ => continue,
+        };
+        items.insert(c.name.clone(), v);
     }
     // Os nomes dos tipos também (AEP-0050): `json.parse(texto, lib.User)` precisa do valor
     // do tipo, com a identidade qualificada (`lib.User`) que os valores do módulo têm.
@@ -1026,10 +1066,7 @@ fn load_user_module(
             items.insert(tname.clone(), v);
         }
     }
-    Ok(Value::Module {
-        name: Rc::new(name.to_string()),
-        items: Rc::new(items),
-    })
+    Ok((Value::Module { name: Rc::new(name.to_string()), items: Rc::new(items) }, menv))
 }
 
 /// Um módulo da stdlib que existe, mas ficou fora deste binário por uma feature desligada.
@@ -1057,11 +1094,48 @@ pub fn import_error(name: &str, base: &Path) -> Option<String> {
     feature_gated_msg(name).or_else(|| resolve_module_file(name, base).is_none().then(|| missing_module_msg(name)))
 }
 
+/// O ficheiro que o `import name` de um ficheiro da pasta `base` carrega, ou `None` se `name` é da biblioteca
+/// (mesmo que este binário não a traga) ou não existe.
+pub fn user_module_file(name: &str, base: &Path) -> Option<PathBuf> {
+    if modules::is_stdlib_module(name) || modules::feature_gated_module(name).is_some() {
+        return None;
+    }
+    resolve_module_file(name, base).and_then(|p| sources::canonicalize(&p).ok())
+}
+
+/// Um ficheiro como se escreve numa mensagem: a partir da pasta actual, se estiver lá dentro.
+pub fn shown_path(p: &Path) -> String {
+    let here = std::env::current_dir().and_then(|d| d.canonicalize()).ok();
+    here.and_then(|d| p.strip_prefix(d).ok()).unwrap_or(p).display().to_string()
+}
+
+/// A mensagem do E0427, a mesma a correr e no `ayize check`. `cycle` são os ficheiros do ciclo, por ordem:
+/// o último importa `name`, que é o primeiro.
+pub fn circular_import_msg(name: &str, cycle: &[String]) -> String {
+    match cycle {
+        [own] => format!("circular import of module `{name}`: `{own}` imports itself"),
+        _ => {
+            let path: Vec<&str> = cycle.iter().chain(cycle.first()).map(String::as_str).collect();
+            format!("circular import of module `{name}`: {}", path.join(" -> "))
+        }
+    }
+}
+
+/// Começa a carregar o módulo `name`, do ficheiro `canon`. Se já se estava a carregá-lo, é um ciclo.
+fn enter_module(name: &str, canon: &Path, visited: &mut Vec<PathBuf>) -> Result<(), String> {
+    if let Some(at) = visited.iter().position(|p| p == canon) {
+        let cycle: Vec<String> = visited[at..].iter().map(|p| shown_path(p)).collect();
+        return Err(format!("{}: {}", Code::E0427.as_str(), circular_import_msg(name, &cycle)));
+    }
+    visited.push(canon.to_path_buf());
+    Ok(())
+}
+
 /// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
 fn read_user_module(
     name: &str,
     base: &Path,
-    visited: &mut HashSet<PathBuf>,
+    visited: &mut Vec<PathBuf>,
 ) -> Result<(PathBuf, ayize_parser::ast::Program), String> {
     let path = resolve_module_file(name, base)
         .ok_or_else(|| format!("{}: {}", Code::E0426.as_str(), missing_module_msg(name)))?;
@@ -1070,13 +1144,42 @@ fn read_user_module(
             path.display()
         )
     })?;
-    if !visited.insert(canon.clone()) {
-        return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
-    }
+    enter_module(name, &canon, visited)?;
     let src = sources::read(&canon)
         .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
-    let prog = parse_src(&src)?;
+    let prog = parse_named(&src, &path.display().to_string())?;
     Ok((canon, prog))
+}
+
+/// Analisa os módulos `.az` que `src` (o ficheiro `path`) importa, directa e indirectamente,
+/// sem os correr. O primeiro erro de sintaxe volta com o ficheiro do módulo e a linha do
+/// `import` que o pediu (AEP-0061 §4).
+///
+/// Só vê a sintaxe: um módulo que não existe (E0426) ou um ciclo (E0427) são erros do
+/// carregamento, com o seu código, e aqui passam à frente.
+pub fn check_imports(src: &str, path: &Path) -> Result<(), String> {
+    let mut seen: HashSet<PathBuf> = path.canonicalize().into_iter().collect();
+    let mut pending = vec![(path.to_path_buf(), src.to_string(), parse_named(src, &path.display().to_string())?)];
+    while let Some((file, src, prog)) = pending.pop() {
+        let base = file.parent().unwrap_or_else(|| Path::new("."));
+        for imp in &prog.imports {
+            if modules::is_stdlib_module(&imp.module) || modules::feature_gated_module(&imp.module).is_some() {
+                continue;
+            }
+            let Some(found) = resolve_module_file(&imp.module, base) else { continue };
+            let Ok(canon) = found.canonicalize() else { continue };
+            if !seen.insert(canon) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&found).map_err(|e| format!("could not read `{}`: {e}", found.display()))?;
+            let module = parse_named(&text, &found.display().to_string()).map_err(|e| {
+                let line = ayize_lexer::line_col(&src, imp.span.start).0;
+                format!("{e}\n  imported from \"{}\", line {line}", file.display())
+            })?;
+            pending.push((found, text, module));
+        }
+    }
+    Ok(())
 }
 
 /// Carrega um programa num environment global (com nativos + imports). `base`, se
@@ -1084,7 +1187,7 @@ fn read_user_module(
 fn try_load_base(src: &str, base: Option<&Path>) -> Result<Env, String> {
     let prog = parse_src(src)?;
     let g = global();
-    let mut visited = HashSet::new();
+    let mut visited = Vec::new();
     define_program_into(&prog, &g, base, &mut visited)?;
     Ok(g)
 }
@@ -1108,6 +1211,7 @@ pub(crate) fn run_loaded_diag(g: Env) -> Result<Value, RunError> {
         span: (0, 0),
         trace: Vec::new(),
     })?;
+    timing::main_starts();
     call(main, vec![]).map_err(RunError::from)
 }
 
@@ -1188,13 +1292,14 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
         format!("{ctx}\nLexError: {}", e.message())
     })?;
     let mut p = Parser::new(toks).with_src(input);
-    let mut visited = HashSet::new();
+    let mut visited = Vec::new();
     let mut last = None;
     while !p.at_end() {
         if p.at_decl() {
             // Uma declaração de topo: parse + regista (e limpa o eco anterior).
             let mut prog = Program::default();
             p.parse_item_into(&mut prog).map_err(|e| fmt_parse_err(&e))?;
+            ayize_parser::fold_consts(&mut prog).map_err(|e| fmt_parse_err(&e))?;
             define_program_into(&prog, g, base, &mut visited)?;
             last = None;
             continue;
@@ -1358,6 +1463,7 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
     let src = read_source(path)?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let plan = TestPlan::of(&src)?;
+    check_imports(&src, path)?;
     if plan.is_empty() {
         return Ok(plan.info);
     }
@@ -1466,54 +1572,6 @@ pub(crate) fn with_leak_check(run: impl FnOnce() -> Result<(), String>) -> Resul
         (Ok(()), n) if n > 0 => Err(gc::leak_message(n)),
         (r, _) => r,
     }
-}
-
-/// O resultado de um benchmark: `(nome, Ok(nanos_por_iteração) | Err(mensagem))`.
-pub type BenchOutcome = (String, Result<u128, String>);
-
-/// Corre as funções de benchmark de um ficheiro (`fn bench_*()`), cada uma um número
-/// determinístico de iterações, e devolve o tempo médio por iteração (nanos). Espelha
-/// `try_run_tests`. Mede `iters` execuções e reporta `total / iters`.
-pub fn try_run_benches(path: &Path, iters: u32) -> Result<Vec<BenchOutcome>, String> {
-    let src = std::fs::read_to_string(path)
-        .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let prog = parse_src(&src)?;
-    let names: Vec<String> = prog
-        .functions
-        .iter()
-        .map(|f| f.name.clone())
-        .filter(|n| n.starts_with("bench_"))
-        .collect();
-    let g = try_load_base(&src, Some(base))?;
-    let mut out = Vec::new();
-    for name in names {
-        let result = match lookup(&g, &name) {
-            Some(f) => {
-                // aquecimento (1 chamada), depois `iters` chamadas medidas.
-                match call_test(f.clone(), vec![]) {
-                    Ok(_) => {
-                        let start = std::time::Instant::now();
-                        let mut err = None;
-                        for _ in 0..iters {
-                            if let Err(e) = call_test(f.clone(), vec![]) {
-                                err = Some(e);
-                                break;
-                            }
-                        }
-                        match err {
-                            Some(e) => Err(e),
-                            None => Ok(start.elapsed().as_nanos() / iters.max(1) as u128),
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-            None => Err("bench function vanished".to_string()),
-        };
-        out.push((name, result));
-    }
-    Ok(out)
 }
 
 /// Carrega um programa (versão de conveniência que entra em pânico em erro — testes).
@@ -1906,15 +1964,15 @@ mod r7_data_tests {
     }
 
     #[test]
-    fn frame_sort_dropna_colcol() {
+    fn frame_sort_e_coluna() {
         let s = "import data \
             fn main() { \
               let df = data.from_csv(\"v\\n3\\n1\\n2\\n\") \
-              return df.sort(\"v\", false).col(\"v\").to_list() }";
+              return df.sort(\"v\", false)[\"v\"].to_list() }";
         match try_run(s).unwrap() {
             Value::List(xs) => assert_eq!(
                 *xs.borrow(),
-                vec![Value::Int(1), Value::Int(2), Value::Int(3)]
+                vec![Value::Int(1), Value::Int(2), Value::Int(3)].into()
             ),
             other => panic!("esperava lista, veio {other:?}"),
         }
@@ -1925,7 +1983,7 @@ mod r7_data_tests {
         let src = "import data \
             fn main() { \
               let df = data.from_csv(\"k,v\\na,10\\nb,20\\nc,30\\n\") \
-              let m = df.col(\"v\").gt(15) \
+              let m = df[\"v\"] > 15 \
               return df.filter(m).nrows() }";
         assert_eq!(try_run(src).unwrap(), Value::Int(2));
     }
@@ -2051,10 +2109,9 @@ mod r1_safety_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     fn list(items: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(items)))
+        Value::list(items)
     }
 
     // Função nativa de teste: empurra um valor para uma lista (observa o `defer`).
@@ -2448,6 +2505,37 @@ mod tests {
     }
 
     // ─── Auditoria 2026-12, item aberto: verificação de tipos PROFUNDA ───
+
+    /// AEP-0057: os erros que só se vêem a correr.
+    #[test]
+    fn dados_sem_mutacao_erros_em_execucao() {
+        let cases = [
+            (r#"P { ..dyn_(1) }"#, "E0556", "`P { ..base }` needs a `P` as base, got integer"),
+            (r#"P { ..dyn_(Q { x: 1 }) }"#, "E0556", "`P { ..base }` needs a `P` as base, got a `Q`"),
+            (r#"P { ..p, x: dyn_("a") }"#, "E0556", "field `P.x` expects int, got string"),
+            (r#"[1][dyn_(2)..]"#, "E0502", "slice 2.. out of range: the list has 1 elements"),
+            (r#"[1][1..dyn_(0)]"#, "E0502", "slice 1..0 starts after it ends: the list has 1 elements"),
+            (r#"[1][-1..]"#, "E0502", "slice -1.. out of range"),
+            (r#""abc"[..=3]"#, "E0502", "slice ..=3 out of range: the string has 3 characters"),
+            (r#"b"abc"[..4]"#, "E0502", "slice ..4 out of range: the bytes have 3 elements"),
+            (r#"[1].with(dyn_(3), 1)"#, "E0502", "index 3 out of range: the list has 1 elements"),
+            (r#"[1].without(dyn_(1))"#, "E0502", "index 1 out of range"),
+            (r#"[1].with(dyn_("a"), 1)"#, "E0546", "`with` expects (index, value), with an integer index"),
+            (r#"{"a": 1}.with(dyn_(1), 1)"#, "E0546", "`with` expects a string key, got integer"),
+            (r#"{"a": 1}.with_all(dyn_(1))"#, "E0546", "`with_all` expects a map"),
+            (r#"{k: 1 for k in dyn_([1])}"#, "E0548", "map keys must be strings, got integer"),
+            (r#"dyn_([1]) + dyn_(1)"#, "E0510", "invalid operation `+` between list and integer"),
+            (r#"dyn_(5)[1..]"#, "E0503", "a integer cannot be sliced: `[a..b]` is for list, string, bytes, Tensor and Var"),
+        ];
+        for (e, code, text) in cases {
+            let src = format!(
+                "struct P {{ x: int }}\nstruct Q {{ x: int }}\nfn dyn_(x) {{ return x }}\n\
+                 fn main() {{ let p = P {{ x: 1 }}  return (p, {e}) }}"
+            );
+            let got = crate::try_run(&src).unwrap_err().to_string();
+            assert!(got.contains(code) && got.contains(text), "{e}: {got}");
+        }
+    }
 
     #[test]
     fn anotacao_de_lista_percorre_os_elementos() {
@@ -3009,7 +3097,7 @@ mod tests {
             ("struct C { r: int }\nimpl C { @property\nfn a(self, x) { return x } }\nfn main() { }", "takes only `self`"),
             ("struct C { r: int }\nimpl C { @property\nfn a(self) { return 1 }\n@setter\nfn a(self) { } }\nfn main() { }", "new value"),
             ("struct C { r: int }\nimpl C { @cached\nfn a(self) { return 1 } }\nfn main() { }", "unknown annotation"),
-            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "at most one"),
+            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "not both"),
         ] {
             let e = err_of(src);
             assert!(e.contains("E0611") && e.contains(frag), "{src}\nveio: {e}");

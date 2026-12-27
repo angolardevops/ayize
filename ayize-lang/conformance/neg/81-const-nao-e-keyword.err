@@ -1,1 +1,0 @@
-SyntaxError: `const` is not a keyword yet (AEP-0048 proposes it): declare the name with `let N = ...`

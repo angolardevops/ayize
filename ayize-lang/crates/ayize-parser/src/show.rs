@@ -3,7 +3,8 @@
 //! PORQUÊ não o do formatter: esse escreve código que se volta a ler, com as linhas todas. Aqui é uma linha,
 //! e um bloco (`fn`, `if`, `match`) fica `{ … }`.
 
-use crate::ast::{BinOp, CallArg, Expr, InterpPart, UnOp};
+use crate::ast::{BinOp, CallArg, Expr, InterpPart, Pattern, Subscript, UnOp};
+use crate::fmtspec::quote;
 
 pub fn expr(e: &Expr) -> String {
     at(e, 0)
@@ -44,30 +45,6 @@ fn power(op: &BinOp) -> (&'static str, u8) {
     }
 }
 
-/// Um texto entre aspas, com os caracteres que não se vêem escritos (`\n`): `"1"` não se confunde com `1`.
-pub fn quoted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    escaped(s, &mut out);
-    out.push('"');
-    out
-}
-
-fn escaped(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
-            c if c.is_control() => out.push_str(&c.escape_unicode().to_string()),
-            c => out.push(c),
-        }
-    }
-}
-
 /// `e`, com parêntesis se ligar com menos força do que `min`.
 fn at(e: &Expr, min: u8) -> String {
     let wrap = |s: String, own: u8| if own < min { format!("({s})") } else { s };
@@ -77,14 +54,18 @@ fn at(e: &Expr, min: u8) -> String {
         Expr::Big(n) => n.to_string(),
         Expr::Spelled(text, _) => text.clone(),
         Expr::Float(x) => format!("{x:?}"),
-        Expr::Str(s) => quoted(s),
+        Expr::Str(s) => quote(s),
         Expr::Bytes(b) => format!("b\"{}\"", crate::ast::escape_bytes(b)),
         Expr::Interp(parts) => {
             let mut out = String::from("\"");
             for p in parts {
                 match p {
-                    InterpPart::Text(t) => escaped(t, &mut out),
-                    InterpPart::Expr(e) => out.push_str(&format!("${{{}}}", expr(e))),
+                    InterpPart::Text(t) => {
+                        let t = quote(t);
+                        out.push_str(&t[1..t.len() - 1]);
+                    }
+                    InterpPart::Expr(e, None) => out.push_str(&format!("${{{}}}", expr(e))),
+                    InterpPart::Expr(e, Some(f)) => out.push_str(&format!("${{{}:{}}}", expr(e), f.raw)),
                 }
             }
             out + "\""
@@ -117,26 +98,37 @@ fn at(e: &Expr, min: u8) -> String {
                 .collect();
             format!("{}({})", at(callee, POSTFIX), args.join(", "))
         }
-        Expr::Lambda { params, body } => {
+        Expr::Lambda { params, body, .. } => {
             let params: Vec<&str> = params.iter().map(|p| p.as_str()).collect();
             let body = match body.first().map(|s| &s.node) {
-                Some(crate::ast::Stmt::Return(Some(e))) if body.len() == 1 => format!("=> {}", expr(e)),
+                Some(crate::ast::Stmt::Return(Some(e))) if body.len() == 1 && !body.tail => format!("=> {}", expr(e)),
                 _ => "{ … }".into(),
             };
             wrap(format!("fn({}) {body}", params.join(", ")), 0)
         }
         Expr::Index { base, index } => format!("{}[{}]", at(base, POSTFIX), expr(index)),
-        Expr::Slice { base, start, end, inclusive } => {
-            let side = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| at(e, 4));
-            format!("{}[{}{}{}]", at(base, POSTFIX), side(start), if *inclusive { "..=" } else { ".." }, side(end))
+        Expr::Slice { base, start, end, inclusive } => format!("{}[{}]", at(base, POSTFIX), span(start, end, *inclusive)),
+        Expr::MultiIndex { base, items } => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|i| match i {
+                    Subscript::At(e) => expr(e),
+                    Subscript::Span { start, end, inclusive } => span(start, end, *inclusive),
+                })
+                .collect();
+            format!("{}[{}]", at(base, POSTFIX), items.join(", "))
         }
         Expr::List(xs) => format!("[{}]", list(xs)),
         Expr::SetLit(xs) => format!("set{{{}}}", list(xs)),
         Expr::Tuple(xs) if xs.len() == 1 => format!("({},)", list(xs)),
         Expr::Tuple(xs) => format!("({})", list(xs)),
-        Expr::ListComp { expr: item, var, iter, cond } => {
+        Expr::ListComp { map, expr: item, pattern: p, iter, cond } => {
             let cond = cond.as_ref().map_or(String::new(), |c| format!(" if {}", expr(c)));
-            format!("[{} for {var} in {}{cond}]", expr(item), expr(iter))
+            let tail = format!("for {} in {}{cond}", pattern(p), expr(iter));
+            match item.as_ref() {
+                Expr::Tuple(kv) if *map && kv.len() == 2 => format!("{{{}: {} {tail}}}", expr(&kv[0]), expr(&kv[1])),
+                item => format!("[{} {tail}]", expr(item)),
+            }
         }
         Expr::Map(pairs) => {
             let pairs: Vec<String> = pairs.iter().map(|(k, v)| format!("{}: {}", expr(k), expr(v))).collect();
@@ -144,8 +136,9 @@ fn at(e: &Expr, min: u8) -> String {
         }
         Expr::Field { base, name } => format!("{}.{name}", at(base, POSTFIX)),
         Expr::Try { expr } => format!("{}?", at(expr, POSTFIX)),
-        Expr::StructLit { name, fields } => {
-            let fields: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {}", expr(v))).collect();
+        Expr::StructLit { name, base, fields } => {
+            let base = base.iter().map(|b| format!("..{}", expr(b)));
+            let fields: Vec<String> = base.chain(fields.iter().map(|(k, v)| format!("{k}: {}", expr(v)))).collect();
             format!("{name} {{ {} }}", fields.join(", "))
         }
         Expr::MakeChan(cap) => format!("chan({})", cap.as_ref().map_or(String::new(), |c| expr(c))),
@@ -157,6 +150,22 @@ fn at(e: &Expr, min: u8) -> String {
         Expr::Train { model, .. } => format!("train {} {{ … }}", at(model, 18)),
         Expr::Infer { model, input } => wrap(format!("infer {} on {}", at(model, 18), expr(input)), 0),
         Expr::Embed { model, input } => wrap(format!("embed {} on {}", at(model, 18), expr(input)), 0),
+    }
+}
+
+/// `a..b`, com qualquer dos lados em falta.
+fn span(start: &Option<Box<Expr>>, end: &Option<Box<Expr>>, inclusive: bool) -> String {
+    let side = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| at(e, 4));
+    format!("{}{}{}", side(start), if inclusive { "..=" } else { ".." }, side(end))
+}
+
+/// O padrão de uma compreensão. Os que não são nomes nem tuplos ficam abreviados.
+fn pattern(p: &Pattern) -> String {
+    match p {
+        Pattern::Wildcard => "_".into(),
+        Pattern::Binding(n) => n.to_string(),
+        Pattern::Tuple(ps) => format!("({})", ps.iter().map(pattern).collect::<Vec<_>>().join(", ")),
+        _ => "…".into(),
     }
 }
 
@@ -179,6 +188,9 @@ mod tests {
             "xs.map(fn(x) => x + 1).len() == 3",
             "[x * 2 for x in xs if x > 1] == ys",
             "a in set{1, 2}",
+            "{k: v + 1 for (k, v) in m} == t[1, ..2]",
+            "\"${x:.2f}\" == \"\\$1\"",
+            "T { ..p, a: 1 } == p",
             "T { a: 1, b: g()? } == t",
             "(1,) == t",
         ] {

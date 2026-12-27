@@ -9,6 +9,8 @@ use crate::codes::Code;
 use crate::value::Value;
 use std::collections::HashMap;
 use std::rc::Rc;
+use ayize_parser::ast::{BinOp, UnOp};
+use ayize_stdlib::column;
 
 /// Uma função nativa de módulo: recebe os args avaliados, devolve um valor ou erro.
 type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
@@ -19,7 +21,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
     "data", "dataset", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
-    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
+    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "opt", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
@@ -69,6 +71,9 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("gc", runtime_gc), ("prometheus", runtime_prometheus), ("stats", runtime_stats)],
         )),
         "trace" => Some(module("trace", &[("span", trace_span)])),
+        // O formato de `"${x:.2f}"` no executável nativo (a ponte chama-o pelo nome; não é
+        // para importar).
+        "__fmt" => Some(module("__fmt", &[("format", fmt_format)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "task" => Some(module("task", &[("guard", task_guard), ("scope", task_scope)])),
         "context" => Some(module(
@@ -254,6 +259,10 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("device", la_device),
                 ("gpu_threshold", la_gpu_threshold),
                 ("set_gpu_threshold", la_set_gpu_threshold),
+                ("cat", la_cat),
+                ("stack", la_stack),
+                ("tril", la_tril),
+                ("triu", la_triu),
             ],
         )),
         "data" => Some(module(
@@ -263,6 +272,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("from_csv", data_from_csv),
                 ("from_rows", data_from_rows),
                 ("from_cols", data_from_cols),
+                ("concat", data_concat),
                 ("frame", data_frame),
                 ("column", data_column),
                 ("read_parquet", data_read_parquet),
@@ -277,6 +287,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("stream",     data_stream_jsonl),
                 ("from_jsonl", data_stream_jsonl),
                 ("dataset",    data_dataset),
+                ("loader",     data_loader),
                 ("example",    data_example),
             ],
         )),
@@ -424,7 +435,12 @@ pub fn load_module(name: &str) -> Option<Value> {
         "queue" => Some(module("queue", &[("new", queue_new)])),
         "bytes" => Some(module(
             "bytes",
-            &[("from", crate::bytes::bytes_from), ("read", crate::bytes::bytes_read), ("builder", crate::bytes::bytes_builder)],
+            &[
+                ("from", crate::bytes::bytes_from),
+                ("read", crate::bytes::bytes_read),
+                ("builder", crate::bytes::bytes_builder),
+                ("reader", crate::bytes::bytes_reader),
+            ],
         )),
         "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
         "objstore" => Some(module(
@@ -438,9 +454,18 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("count", crate::fp::iter_count),
                 ("range", crate::fp::iter_range),
                 ("repeat", crate::fp::iter_repeat),
+                ("iterate", crate::fp::iter_iterate),
             ],
         )),
         "func" => Some(module("func", &[("compose", crate::fp::func_compose), ("partial", crate::fp::func_partial)])),
+        "opt" => Some(module(
+            "opt",
+            &[
+                ("map", crate::fp::opt_map),
+                ("unwrap_or", crate::fp::opt_unwrap_or),
+                ("ok_or", crate::fp::opt_ok_or),
+            ],
+        )),
         "heap" => Some(module("heap", &[("min", crate::ds::heap_min), ("max", crate::ds::heap_max)])),
         // O módulo `sql` só existe quando o crate é compilado com a feature `sql`.
         // Sem ela, o `load_module` devolve `None` para `"sql"`, mas o interpretador
@@ -496,6 +521,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "nn",
             &[
                 ("param", nn_param),
+                ("stack", nn_stack),
                 ("sum", heavy_nn::nn_sum),
                 ("matmul", nn_matmul),
                 ("add", heavy_nn::nn_add),
@@ -597,6 +623,9 @@ pub fn call_method(
     data: &Rc<dyn std::any::Any>,
     args: &[Value],
 ) -> Option<Result<Value, String>> {
+    if let Some(r) = operator_method(type_name, method, data, args) {
+        return Some(r);
+    }
     if NATIVE_DATA_TYPES.contains(&type_name) {
         let inputs: Vec<&Value> = args.iter().collect();
         return crate::conc::native(&inputs, || call_method_inner(type_name, method, data, args));
@@ -619,6 +648,7 @@ fn call_method_inner(
     use ayize_stdlib::time::{Duration, Instant, Stopwatch};
     match type_name {
         "Duration" => data.downcast_ref::<Duration>().map(|d| duration_method(d, method, args)),
+        "Timestamp" => data.downcast_ref::<Timestamp>().map(|t| timestamp_method(*t, method, args)),
         "Stopwatch" => data.downcast_ref::<Stopwatch>().map(|s| stopwatch_method(s, method, args)),
         "Instant" => data.downcast_ref::<Instant>().map(|i| instant_method(i, method, args)),
         crate::ffi::LIB => data.downcast_ref::<ayize_ffi::Lib>().map(|l| crate::ffi::lib_method(l, method, args)),
@@ -688,7 +718,8 @@ fn call_method_inner(
         "Frame" => {
             data.downcast_ref::<ayize_stdlib::frame::Frame>().map(|f| frame_method(f, method, args))
         }
-        "Column" => column_cells(data).map(|c| column_method(c, method, args)),
+        "Column" => column_cells(data).map(|c| column_method(data, c, method, args)),
+        "LazyColumn" => data.downcast_ref::<column::Expr>().map(|e| lazy_column_method(e, method, args)),
         "Lazy" => {
             data.downcast_ref::<ayize_stdlib::frame::Lazy>().map(|l| lazy_method(l, method, args))
         }
@@ -699,7 +730,11 @@ fn call_method_inner(
         "BytesBuilder" => {
             data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
         }
+        "BytesReader" => {
+            data.downcast_ref::<crate::bytes::Reader>().map(|r| crate::bytes::reader_method(r, method, args))
+        }
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
+        "Loader" => data.clone().downcast::<ayize_stdlib::loader::Loader>().ok().map(|l| loader_method(&l, method, args)),
         "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {
             let track = (method.starts_with("push") || method.starts_with("extend"))
                 && args.iter().any(|a| crate::gc::tracks_in(data, a));
@@ -1191,6 +1226,16 @@ fn emit(level: ayize_stdlib::log::Level, args: &[Value]) -> Result<Value, String
     Ok(Value::Nil)
 }
 
+/// `__fmt.format(v, spec)`: o `"${v:spec}"` compilado (AEP-0048, §1).
+fn fmt_format(args: &[Value]) -> Result<Value, String> {
+    let [v, Value::Str(raw)] = args else {
+        return Err(crate::codes::err(Code::E0533, "__fmt.format(value, spec)"));
+    };
+    let spec = ayize_parser::fmtspec::parse(raw)
+        .map_err(|(_, why)| crate::codes::err(Code::E0562, format!("invalid format `{raw}`: {why}")))?;
+    crate::value::format_with(v, &spec).map(|s| Value::Str(Rc::new(s))).map_err(|m| crate::codes::err(Code::E0531, m))
+}
+
 fn log_info(args: &[Value]) -> Result<Value, String> {
     emit(ayize_stdlib::log::Level::Info, args)
 }
@@ -1214,9 +1259,9 @@ fn need_count(args: &[Value], what: &str) -> Result<usize, String> {
 fn crypto_rand_bytes(args: &[Value]) -> Result<Value, String> {
     let n = need_count(args, "rand_bytes")?;
     Ok(match ayize_stdlib::crypto::rand_bytes(n) {
-        Ok(bytes) => ok(Value::List(Rc::new(std::cell::RefCell::new(
+        Ok(bytes) => ok(Value::list(
             bytes.into_iter().map(|b| Value::Int(b as i64)).collect(),
-        )))),
+        )),
         Err(e) => err(format!("crypto.rand_bytes failed: {e}")),
     })
 }
@@ -1295,7 +1340,7 @@ fn hash_hmac_sha256(args: &[Value]) -> Result<Value, String> {
     Ok(byte_array_value(&ayize_stdlib::hash::hmac_sha256(&key, &msg)))
 }
 fn byte_array_value(b: &[u8]) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(b.iter().map(|x| Value::Int(*x as i64)).collect())))
+    Value::list(b.iter().map(|x| Value::Int(*x as i64)).collect())
 }
 
 // ── encoding (base64/hex/url) ────────────────────────────────────────────────
@@ -1389,6 +1434,7 @@ fn time_module() -> Value {
     items.insert("civil".to_string(), Value::NativeFn(time_civil));
     items.insert("timestamp".to_string(), Value::NativeFn(time_timestamp));
     items.insert("iso8601".to_string(), Value::NativeFn(time_iso8601));
+    items.insert("parse".to_string(), Value::NativeFn(time_parse));
     items.insert(
         "Duration".to_string(),
         module(
@@ -1477,6 +1523,65 @@ fn time_timestamp(args: &[Value]) -> Result<Value, String> {
 fn time_iso8601(args: &[Value]) -> Result<Value, String> {
     let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "iso8601 expects a unix timestamp"))?, "iso8601")?;
     Ok(Value::Str(Rc::new(ayize_stdlib::time::iso8601(unix))))
+}
+
+/// `time.parse(s, layout?)`: um texto que não é uma data é um `Err`; um formato inválido é um erro.
+fn time_parse(args: &[Value]) -> Result<Value, String> {
+    let s = arg_str(args, 0, "parse")?;
+    let r = time_layout(args, 1, "parse")?.parse(&s);
+    let r = r.map(|t| obj("Timestamp", Timestamp(t))).map_err(|why| {
+        let hint = if args.len() < 2 && why.contains("expected") { "\n  hint: say how it is written: time.parse(s, \"%d/%m/%Y\")" } else { "" };
+        Value::Str(Rc::new(crate::codes::err(Code::E0563, format!("time.parse: `{s}` is not a date in this format: {why}{hint}"))))
+    });
+    Ok(match r {
+        Ok(v) => Value::Result(true, Rc::new(v)),
+        Err(e) => Value::Result(false, Rc::new(e)),
+    })
+}
+
+/// O formato opcional no argumento `i`.
+fn time_layout(args: &[Value], i: usize, what: &str) -> Result<Layout, String> {
+    if args.len() <= i {
+        return Ok(Layout::Rfc3339);
+    }
+    Layout::new(&arg_str(args, i, what)?)
+}
+
+/// O `Timestamp` de um valor, se o for.
+pub(crate) fn timestamp(v: &Value) -> Option<Timestamp> {
+    match v {
+        Value::Object { data, .. } => data.downcast_ref::<Timestamp>().copied(),
+        _ => None,
+    }
+}
+
+fn timestamp_method(t: Timestamp, method: &str, args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::time::Duration;
+    match method {
+        "format" => Ok(Value::Str(Rc::new(time_layout(args, 0, "format")?.format(t.0)))),
+        "unix_nanos" => Ok(Value::Int(t.0)),
+        "civil" => {
+            let Value::Map(m) = time_civil(&[Value::Int(t.0.div_euclid(1_000_000_000))])? else {
+                return Err(crate::codes::err(Code::E0531, "civil: expected a map"));
+            };
+            m.borrow_mut().push(("nanos".to_string(), Value::Int(t.0.rem_euclid(1_000_000_000))));
+            Ok(Value::Map(m))
+        }
+        "add" => {
+            let sum = i64::try_from(arg_duration(args, 0, "add")?.nanos()).ok().and_then(|d| t.0.checked_add(d));
+            let sum = sum.ok_or_else(|| crate::codes::err(Code::E0534, "add: the result is after 2262-04-11, the last date a Timestamp holds"))?;
+            Ok(obj("Timestamp", Timestamp(sum)))
+        }
+        // Um `Duration` não tem sinal.
+        "sub" => {
+            let o = args.first().and_then(timestamp).ok_or_else(|| crate::codes::err(Code::E0531, "`sub` expects a Timestamp"))?;
+            let d = u64::try_from(t.0 as i128 - o.0 as i128).map_err(|_| {
+                crate::codes::err(Code::E0534, "sub: the other Timestamp is later, and a Duration cannot be negative\n  hint: swap them, or subtract their .unix_nanos()")
+            })?;
+            Ok(obj("Duration", Duration::from_nanos(d)))
+        }
+        _ => Err(crate::codes::err(Code::E0542, format!("Timestamp has no method `{method}`"))),
+    }
 }
 
 fn dur_from_secs(args: &[Value]) -> Result<Value, String> {
@@ -1570,7 +1675,7 @@ fn arg_complex_list(args: &[Value], what: &str) -> Result<Vec<Complex>, String> 
     }
 }
 fn complex_list_value(xs: Vec<Complex>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(xs.into_iter().map(|c| obj("Complex", c)).collect())))
+    Value::list(xs.into_iter().map(|c| obj("Complex", c)).collect())
 }
 fn complex_dft(args: &[Value]) -> Result<Value, String> {
     Ok(complex_list_value(ayize_stdlib::complex::dft(&arg_complex_list(args, "dft")?)))
@@ -1620,7 +1725,7 @@ use ayize_stdlib::sci::Matrix;
 
 /// Lista `Vec<f64>` → `Value::List` de floats.
 fn f64_list_value(xs: Vec<f64>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(xs.into_iter().map(Value::Float).collect())))
+    Value::list(xs.into_iter().map(Value::Float).collect())
 }
 /// `Result<Matrix>` → `Result` da Ayize (`ok`/`err`), para o `?` no `.az`.
 fn mat_result(r: Result<Matrix, String>) -> Value {
@@ -1687,7 +1792,7 @@ fn sci_method(m: &Matrix, method: &str, args: &[Value]) -> Result<Value, String>
             let rows: Vec<Value> = (0..m.rows)
                 .map(|i| f64_list_value((0..m.cols).map(|j| m.at(i, j)).collect()))
                 .collect();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+            Ok(Value::list(rows))
         }
         "matmul" => {
             let o = arg_matrix(args, 0, "matmul")?;
@@ -1780,9 +1885,9 @@ fn error_wrap(args: &[Value]) -> Result<Value, String> {
 fn error_method(e: &AzError, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "message" => Ok(Value::Str(Rc::new(e.msg.clone()))),
-        "chain" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "chain" => Ok(Value::list(
             e.chain().into_iter().map(|s| Value::Str(Rc::new(s.to_string()))).collect(),
-        )))),
+        )),
         "root" => Ok(obj("Error", e.root().clone())),
         "is" => Ok(Value::Bool(e.is(&arg_str(args, 0, "is")?))),
         "cause" => Ok(match &e.cause {
@@ -1845,7 +1950,7 @@ fn ctx_with_timeout(args: &[Value]) -> Result<Value, String> {
 /// ou uma lista delas. Outra coisa é um erro com o que se esperava.
 fn signal_names(args: &[Value], what: &str) -> Result<Vec<String>, String> {
     let items: Vec<Value> = match args {
-        [Value::List(l)] => l.borrow().clone(),
+        [Value::List(l)] => l.borrow().to_vec(),
         _ => args.to_vec(),
     };
     items
@@ -1882,7 +1987,7 @@ fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String>
 // NOTA de segurança: sockets crus NÃO passam pela guarda anti-SSRF do `http` —
 // é uma capacidade de sistemas deliberada (como em qualquer linguagem).
 fn bytes_list(b: Vec<u8>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
+    Value::list(b.into_iter().map(|x| Value::Int(x as i64)).collect())
 }
 /// Um argumento opcional `ctx`: `nil`/ausente → `None`; um `Context` → `Some`. Outra coisa é
 /// um erro (um número no lugar do contexto não pode ser ignorado em silêncio).
@@ -2104,9 +2209,9 @@ fn kvcache_method(
         "step" => {
             let x = as_f64_list(args.first(), "step")?;
             let out = kv.borrow_mut().step(&x)?;
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            Ok(Value::list(
                 out.into_iter().map(Value::Float).collect(),
-            ))))
+            ))
         }
         "cache_len" => Ok(Value::Int(kv.borrow().cache_len() as i64)),
         other => Err(crate::codes::err(Code::E0542, format!("KvAttention has no method `{other}` (try step/cache_len)"))),
@@ -2115,7 +2220,7 @@ fn kvcache_method(
 
 // ── image: canvas + I/O (PPM/PNG) (Parte 15) ─────────────────────────────────
 fn bytes_to_value(b: Vec<u8>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
+    Value::list(b.into_iter().map(|x| Value::Int(x as i64)).collect())
 }
 fn image_new(args: &[Value]) -> Result<Value, String> {
     let w = req_count(args, 0, "width")?;
@@ -2158,9 +2263,9 @@ fn image_method(
                 .try_crop(req_count(args, 0, "x")?, req_count(args, 1, "y")?, req_count(args, 2, "w")?, req_count(args, 3, "h")?)
                 ?,
         )),
-        "to_tensor" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "to_tensor" => Ok(Value::list(
             im.borrow().to_tensor().into_iter().map(|f| Value::Float(f as f64)).collect(),
-        )))),
+        )),
         "to_ppm" => Ok(bytes_to_value(im.borrow().to_ppm())),
         "to_png" => Ok(bytes_to_value(im.borrow().to_png())),
         other => Err(crate::codes::err(
@@ -2220,9 +2325,9 @@ fn regex_method(re: &ayize_stdlib::regex::Regex, method: &str, args: &[Value]) -
         // `captures(s)` → lista dos grupos (0 = match inteiro), `nil` se não casar;
         // um grupo opcional não-correspondido é `nil` dentro da lista.
         "captures" => Ok(match re.captures(&arg_str(args, 0, "captures")?)? {
-            Some(groups) => Value::List(Rc::new(std::cell::RefCell::new(
+            Some(groups) => Value::list(
                 groups.into_iter().map(|g| g.map(|s| Value::Str(Rc::new(s))).unwrap_or(Value::Nil)).collect(),
-            ))),
+            ),
             None => Value::Nil,
         }),
         "find_all" => Ok(str_list(
@@ -2297,12 +2402,12 @@ fn rows_to_value(rows: Vec<Vec<String>>) -> Value {
     let list: Vec<Value> = rows
         .into_iter()
         .map(|row| {
-            Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+            Value::list(
                 row.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
-            )))
+            )
         })
         .collect();
-    Value::List(Rc::new(std::cell::RefCell::new(list)))
+    Value::list(list)
 }
 
 /// Lista de listas de strings → `Vec<Vec<String>>` (para `csv.write`).
@@ -2352,7 +2457,7 @@ fn csv_parse_with_header(args: &[Value]) -> Result<Value, String> {
                     Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
                 })
                 .collect();
-            ok(Value::List(Rc::new(std::cell::RefCell::new(list))))
+            ok(Value::list(list))
         }
         Err(e) => err(e),
     })
@@ -2375,9 +2480,9 @@ pub(crate) fn json_to_value(j: Json) -> Value {
         Json::Int(n) => Value::Int(n), // inteiro exacto, sem adivinhar
         Json::Num(n) => Value::Float(n),
         Json::Str(s) => Value::Str(Rc::new(s)),
-        Json::Array(items) => Value::List(Rc::new(std::cell::RefCell::new(
+        Json::Array(items) => Value::list(
             items.into_iter().map(json_to_value).collect(),
-        ))),
+        ),
         Json::Object(pairs) => Value::Map(Rc::new(std::cell::RefCell::new(
             pairs.into_iter().map(|(k, v)| (k, json_to_value(v))).collect(),
         ))),
@@ -2389,6 +2494,26 @@ pub(crate) fn json_to_value(j: Json) -> Value {
 /// do que o `json.parse` lê de volta. Sem os dois últimos, a recursão esgotava a stack e o processo morria.
 pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
     value_to_json_guarded(v, &mut Vec::new())
+}
+
+/// Como [`value_to_json`], para escrever texto JSON: o JSON não tem infinito nem NaN, e um
+/// `null` no lugar deles perdia o valor sem ninguém dar por isso. O TOML e o YAML, que partem
+/// da mesma árvore, têm-nos.
+pub(crate) fn value_to_json_text(v: &Value) -> Result<Json, String> {
+    fn check(j: &Json) -> Result<(), String> {
+        match j {
+            Json::Num(n) if !n.is_finite() => Err(crate::codes::err(
+                Code::E0535,
+                format!("{} cannot be serialized to JSON, which has no infinity or NaN", crate::value::display(&Value::Float(*n))),
+            )),
+            Json::Array(xs) => xs.iter().try_for_each(check),
+            Json::Object(kv) => kv.iter().try_for_each(|(_, x)| check(x)),
+            _ => Ok(()),
+        }
+    }
+    let j = value_to_json(v)?;
+    check(&j)?;
+    Ok(j)
 }
 
 /// `seen`: os contentores que estão a ser convertidos, de fora para dentro.
@@ -2423,6 +2548,7 @@ fn value_to_json_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<Json, S
                 "bytes cannot be serialized to JSON (convert them first: b.base64(), b.hex() or b.to_str()?)",
             ))
         }
+        Value::Object { .. } if timestamp(v).is_some() => return Ok(Json::Str(crate::value::display(v))),
         other => return Err(format!("{}: {} cannot be serialized to JSON", Code::E0535.as_str(), crate::value::type_name(other))),
     };
     if seen.contains(&container) {
@@ -2586,8 +2712,18 @@ pub(crate) fn set_method(cell: &std::cell::RefCell<crate::value::OrderedSet>, me
         }
         // `len` é tratado pelo builtin partilhado (como List/Map), não aqui.
         "is_empty" => Ok(Value::Bool(cell.borrow().is_empty())),
-        "to_list" => Ok(Value::List(Rc::new(std::cell::RefCell::new(cell.borrow().to_vec())))),
+        "to_list" => Ok(Value::list(cell.borrow().to_vec())),
         // operações de conjunto (devolvem um NOVO conjunto):
+        "with" | "without" => {
+            let v = need(method)?;
+            let mut out = cell.borrow().clone();
+            if method == "with" {
+                out.insert(v);
+            } else if let Some(i) = out.position(&v) {
+                out.remove(i);
+            }
+            Ok(Value::Set(Rc::new(std::cell::RefCell::new(out))))
+        }
         "union" => {
             let mut out = cell.borrow().clone();
             for v in arg_set_elems(args, 0, "union")? {
@@ -2622,7 +2758,7 @@ fn gval_to_value(g: &ayize_stdlib::gguf::GVal) -> Value {
         GVal::Bool(b) => Value::Bool(*b),
         GVal::Str(s) => Value::Str(Rc::new(s.clone())),
         GVal::Arr(xs) => {
-            Value::List(Rc::new(std::cell::RefCell::new(xs.iter().map(gval_to_value).collect())))
+            Value::list(xs.iter().map(gval_to_value).collect())
         }
     }
 }
@@ -2648,7 +2784,7 @@ fn gguf_info(args: &[Value]) -> Result<Value, String> {
             let shape = t.shape.iter().map(|d| Value::Int(*d as i64)).collect::<Vec<_>>();
             let pairs = vec![
                 ("name".to_string(), Value::Str(Rc::new(t.name.clone()))),
-                ("shape".to_string(), Value::List(Rc::new(std::cell::RefCell::new(shape)))),
+                ("shape".to_string(), Value::list(shape)),
                 ("dtype".to_string(), Value::Str(Rc::new(ayize_stdlib::gguf::dtype_name(t.dtype)))),
             ];
             Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
@@ -2657,7 +2793,7 @@ fn gguf_info(args: &[Value]) -> Result<Value, String> {
     let out = vec![
         ("version".to_string(), Value::Int(h.version as i64)),
         ("metadata".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(meta.into())))),
-        ("tensors".to_string(), Value::List(Rc::new(std::cell::RefCell::new(tensors)))),
+        ("tensors".to_string(), Value::list(tensors)),
     ];
     Ok(Value::Map(Rc::new(std::cell::RefCell::new(out.into()))))
   })()))
@@ -2710,7 +2846,7 @@ fn zero_memory(args: &[Value]) -> Result<Value, String> {
 // ── vllm: KV-cache paginado + continuous batching (Parte 16) ─────────────────
 fn pair_ints(row: &Value) -> Result<(usize, usize), String> {
     let items: Vec<Value> = match row {
-        Value::List(xs) => xs.borrow().clone(),
+        Value::List(xs) => xs.borrow().to_vec(),
         Value::Tuple(xs) => (**xs).clone(),
         _ => return Err(crate::codes::err(Code::E0533, "each request must be [prompt_len, gen_len]")),
     };
@@ -2862,7 +2998,7 @@ fn str_v(s: &str) -> Value {
     Value::Str(Rc::new(s.to_string()))
 }
 fn list_v(xs: Vec<Value>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(xs)))
+    Value::list(xs)
 }
 fn map_v(pairs: Vec<(String, Value)>) -> Value {
     Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
@@ -3024,7 +3160,7 @@ fn opt_seed(v: Option<&Value>, what: &str) -> Result<Option<u64>, String> {
 fn ds_split(args: &[Value]) -> Result<Value, String> {
     at_most(args, 3, "dataset.split")?;
     let mut items: Vec<Value> = match args.first() {
-        Some(Value::List(xs)) => xs.borrow().clone(),
+        Some(Value::List(xs)) => xs.borrow().to_vec(),
         _ => return Err(crate::codes::err(Code::E0533, "split expects a list")),
     };
     let frac = as_float(args, 1, "split frac")?;
@@ -3040,7 +3176,7 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
     let cut = (items.len() as f64 * frac).round() as usize;
     let cut = cut.min(items.len());
     let (train, val) = items.split_at(cut);
-    let list = |s: &[Value]| Value::List(Rc::new(std::cell::RefCell::new(s.to_vec())));
+    let list = |s: &[Value]| Value::list(s.to_vec());
     Ok(Value::Tuple(Rc::new(vec![list(train), list(val)])))
 }
 
@@ -3050,7 +3186,7 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
 fn ds_shard(args: &[Value]) -> Result<Value, String> {
     at_most(args, 3, "dataset.shard")?;
     let items: Vec<Value> = match args.first() {
-        Some(Value::List(xs)) => xs.borrow().clone(),
+        Some(Value::List(xs)) => xs.borrow().to_vec(),
         _ => return Err(crate::codes::err(Code::E0533, "shard expects a list")),
     };
     let int = |i: usize, what: &str| {
@@ -3072,11 +3208,11 @@ fn ds_shard(args: &[Value]) -> Result<Value, String> {
     let world = (world as usize).min(items.len());
     let parts = ayize_stdlib::zero::partition(items.len(), world);
     let (start, len) = parts[rank];
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(items[start..start + len].to_vec()))))
+    Ok(Value::list(items[start..start + len].to_vec()))
 }
 
 fn json_to_string(args: &[Value]) -> Result<Value, String> {
-    let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a value"))?)?;
+    let j = value_to_json_text(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a value"))?)?;
     Ok(Value::Str(Rc::new(ayize_stdlib::json::to_string(&j))))
 }
 
@@ -3178,7 +3314,7 @@ fn json_repair(args: &[Value]) -> Result<Value, String> {
 }
 
 fn json_jq(args: &[Value]) -> Result<Value, String> {
-    let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "jq expects a value"))?)?;
+    let j = value_to_json_text(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "jq expects a value"))?)?;
     let indent = match args.get(1) {
         Some(Value::Int(n)) if *n >= 0 => *n as usize,
         None => 2,
@@ -3191,7 +3327,7 @@ fn json_jq(args: &[Value]) -> Result<Value, String> {
 
 /// `Vec<String>` → lista de `Str` da Ayize.
 fn str_list(items: Vec<String>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(items.into_iter().map(|s| Value::Str(Rc::new(s))).collect())))
+    Value::list(items.into_iter().map(|s| Value::Str(Rc::new(s))).collect())
 }
 
 /// `std::io::Result<()>` → `Ok(nil)`/`Err(msg)` da Ayize.
@@ -3378,9 +3514,18 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
 /// Escreve o perfil e o traço, se estiverem ligados, e diz onde ficaram. `false` se uma escrita falhou.
 pub fn report_measurements() -> bool {
     let mut ok = true;
+    // Primeiro: escrever o perfil e o traço não é tempo do programa.
+    if let Some(report) = crate::timing::finish() {
+        eprintln!("{report}");
+    }
     if let Some(profile) = crate::profile::finish() {
         match profile {
-            Ok(s) => eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display()),
+            Ok(s) => {
+                eprintln!("profile: {} samples at {} Hz → {}", s.samples, s.hz, s.path.display());
+                for (f, line, n) in s.copies {
+                    eprintln!("copied: {n} bytes in {f}, line {line}");
+                }
+            }
             Err(e) => {
                 eprintln!("error writing the profile: {e}");
                 ok = false;
@@ -4235,7 +4380,7 @@ fn tensor_method_inner(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[V
     match method {
         "shape" => Ok(str_or_int_list(&t.shape)),
         "to_list" => {
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x)).collect()))))
+            Ok(Value::list(t.data.iter().map(|x| Value::Float(*x)).collect()))
         }
         // Matmuls grandes correm fora do token do escalonador (`conc::heavy`).
         "matmul" => {
@@ -4321,6 +4466,10 @@ fn tensor_method_inner(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[V
         "softmax" => Ok(obj("Tensor", linalg::softmax(t))),
         "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
         "is_finite" => Ok(Value::Bool(t.data.iter().all(|x| x.is_finite()))),
+        // AEP-0047: o triângulo de um tensor 2-D, e o tipo dos elementos (hoje, sempre f64).
+        "tril" => tensor(linalg::tri_keep(t, tri_k(args, "tril")?, true)),
+        "triu" => tensor(linalg::tri_keep(t, tri_k(args, "triu")?, false)),
+        "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         _ => Err(format!("Tensor has no method `{method}`")),
     }
 }
@@ -4349,6 +4498,7 @@ fn reduce_method(
 
 // ── Frame colunar (R7) — mini-DataFrame ─────────────────────────────────────
 
+use ayize_stdlib::datetime::{Field, Layout, Timestamp, Unit};
 use ayize_stdlib::frame::{self, Cell, Frame};
 
 fn cell_to_value(c: &Cell) -> Value {
@@ -4358,6 +4508,7 @@ fn cell_to_value(c: &Cell) -> Value {
         Cell::Float(f) => Value::Float(*f),
         Cell::Str(s) => Value::Str(Rc::new(s.clone())),
         Cell::Bool(b) => Value::Bool(*b),
+        Cell::Time(t) => obj("Timestamp", Timestamp(*t)),
     }
 }
 
@@ -4371,28 +4522,20 @@ fn value_to_cell_strict(v: &Value, what: &str) -> Result<Cell, String> {
         Value::Float(f) => Ok(Cell::Float(*f)),
         Value::Str(s) => Ok(Cell::Str((**s).clone())),
         Value::Bool(b) => Ok(Cell::Bool(*b)),
+        Value::Object { .. } if timestamp(v).is_some() => Ok(timestamp(v).map_or(Cell::Null, |t| Cell::Time(t.0))),
         other => Err(crate::codes::err(Code::E0531,
-            format!("{what}: expected a scalar cell value (int/float/string/bool/nil), got {}",
+            format!("{what}: expected a scalar cell value (int/float/string/bool/Timestamp/nil), got {}",
                 crate::value::type_name(other)))),
     }
 }
 
-/// Variante leniente (não-escalar → Null) — SÓ para contextos onde o chamador já
-/// garantiu escalar ou onde Null é o contrato documentado. Novos usos devem preferir
-/// `value_to_cell_strict`.
-fn value_to_cell(v: &Value) -> Cell {
-    match v {
-        Value::Nil => Cell::Null,
-        Value::Int(i) => Cell::Int(*i),
-        Value::Float(f) => Cell::Float(*f),
-        Value::Str(s) => Cell::Str((**s).clone()),
-        Value::Bool(b) => Cell::Bool(*b),
-        _ => Cell::Null,
-    }
+/// As células de uma lista de valores. Um valor não-escalar é erro, com o índice.
+fn list_to_cells(xs: &[Value], what: &str) -> Result<Vec<Cell>, String> {
+    xs.iter().enumerate().map(|(i, v)| value_to_cell_strict(v, &format!("{what}[{i}]"))).collect()
 }
 
 fn cells_list(col: &[Cell]) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(col.iter().map(cell_to_value).collect())))
+    Value::list(col.iter().map(cell_to_value).collect())
 }
 
 /// Lê o modo CSV opcional (2º posicional string OU `mode:` kwarg): "strict" (default)
@@ -4424,7 +4567,7 @@ fn csv_mode(args: &[Value], what: &str) -> Result<bool, String> {
 }
 
 /// Opções CSV→Frame: `mode:` (ver `csv_mode`), `infer: false` (todas as colunas
-/// string), `dtype: {"col": "int"|"float"|"string"|"bool"}` (tipo explícito por coluna)
+/// string), `dtype: {"col": "int"|"float"|"string"|"bool"|"datetime"}` (tipo explícito por coluna)
 /// e `na: ["NA", …]` (tokens extra de "em falta"; por omissão só o campo vazio).
 fn csv_opts(args: &[Value], what: &str) -> Result<ayize_stdlib::frame::CsvOptions, String> {
     let lenient = csv_mode(args, what)?;
@@ -4444,7 +4587,7 @@ fn csv_opts(args: &[Value], what: &str) -> Result<ayize_stdlib::frame::CsvOption
                     _ => {
                         return Err(crate::codes::err(
                             Code::E0531,
-                            format!("{what}: dtype for column `{k}` must be a string (int/float/string/bool)"),
+                            format!("{what}: dtype for column `{k}` must be a string (int/float/string/bool/datetime)"),
                         ))
                     }
                 }
@@ -4499,12 +4642,13 @@ fn data_from_rows(args: &[Value]) -> Result<Value, String> {
         Some(Value::List(xs)) => xs
             .borrow()
             .iter()
-            .map(|row| match row {
-                Value::Map(m) => Ok(m
+            .enumerate()
+            .map(|(r, row)| match row {
+                Value::Map(m) => m
                     .borrow()
                     .iter()
-                    .map(|(k, v)| (k.clone(), value_to_cell(v)))
-                    .collect::<Vec<_>>()),
+                    .map(|(k, v)| Ok((k.clone(), value_to_cell_strict(v, &format!("from_rows: row {r}, column `{k}`"))?)))
+                    .collect::<Result<Vec<_>, String>>(),
                 _ => Err(crate::codes::err(Code::E0531, "from_rows expects a list of maps (one map per row)")),
             })
             .collect::<Result<Vec<_>, String>>()?,
@@ -4522,7 +4666,7 @@ fn data_from_cols(args: &[Value]) -> Result<Value, String> {
             .iter()
             .map(|(name, v)| match v {
                 Value::List(xs) => {
-                    Ok((name.clone(), xs.borrow().iter().map(value_to_cell).collect::<Vec<_>>()))
+                    Ok((name.clone(), list_to_cells(&xs.borrow(), &format!("from_cols: {name}"))?))
                 }
                 _ => Err(crate::codes::err(Code::E0531, "from_cols expects a map of name -> list")),
             })
@@ -4532,17 +4676,28 @@ fn data_from_cols(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Frame", Frame::from_cols(cols)?))
 }
 
+/// `data.concat([a, b])` → as linhas de todos os `Frame`s, por ordem.
+fn data_concat(args: &[Value]) -> Result<Value, String> {
+    let Some(Value::List(xs)) = args.first() else {
+        return Err(crate::codes::err(Code::E0533, "concat expects a list of Frames, like data.concat([a, b])"));
+    };
+    let held: Vec<_> =
+        xs.borrow().iter().enumerate().map(|(i, v)| sink_frame(v, "concat", i + 1)).collect::<Result<_, _>>()?;
+    let frames: Vec<&Frame> = held.iter().filter_map(|d| d.downcast_ref()).collect();
+    crate::conc::heavy(frames.iter().map(|f| frame_cells(f)).sum(), || Frame::concat(&frames)).map(|f| obj("Frame", f))
+}
+
 /// `data.frame()` → Frame vazio (zero colunas, zero linhas).
 fn data_frame(_args: &[Value]) -> Result<Value, String> {
     Ok(obj("Frame", Frame::empty()))
 }
 
 /// `data.column(list)` → uma Column (série tipada) a partir de uma lista de valores.
-/// É o mesmo tipo `Column` que `frame.col(...)` devolve.
+/// É o mesmo tipo `Column` que `df["coluna"]` devolve.
 fn data_column(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::List(xs)) => {
-            let col: Vec<Cell> = frame::coerce_column(xs.borrow().iter().map(value_to_cell).collect());
+            let col: Vec<Cell> = frame::coerce_column(list_to_cells(&xs.borrow(), "column: values")?);
             Ok(column_obj(col, None))
         }
         _ => Err(crate::codes::err(Code::E0533, "column expects a list of values")),
@@ -4719,14 +4874,17 @@ fn data_scan_csv(args: &[Value]) -> Result<Value, String> {
     })
 }
 
-/// O `Frame` de um elemento de um iterador a escrever, ou um erro que diz o que veio.
+/// O `Frame` de um elemento de uma lista ou de um iterador, ou um erro que diz o que veio.
 fn sink_frame(v: &Value, what: &str, n: usize) -> Result<Rc<dyn std::any::Any>, String> {
     match v {
         Value::Object { type_name, data } if type_name.as_str() == "Frame" => Ok(data.clone()),
-        other => Err(crate::codes::err(
-            Code::E0531,
-            format!("{what}: element {n} is {}, expected a Frame", crate::value::type_name(other)),
-        )),
+        other => {
+            let got = match other {
+                Value::Object { type_name, .. } => type_name.as_str(),
+                _ => crate::value::type_name(other),
+            };
+            Err(crate::codes::err(Code::E0531, format!("{what}: element {n} is {got}, expected a Frame")))
+        }
     }
 }
 
@@ -4996,21 +5154,33 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
 fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
     let frame_val = |fr: Frame| obj("Frame", fr);
     match method {
-        "shape" => Ok(Value::List(Rc::new(std::cell::RefCell::new(vec![
+        "shape" => Ok(Value::list(vec![
             Value::Int(f.nrows() as i64),
             Value::Int(f.ncols() as i64),
-        ])))),
+        ])),
         "nrows" => Ok(Value::Int(f.nrows() as i64)),
         "ncols" => Ok(Value::Int(f.ncols() as i64)),
-        "columns" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "columns" => Ok(Value::list(
             f.names.iter().map(|n| Value::Str(Rc::new(n.clone()))).collect(),
-        )))),
+        )),
         "schema" => {
             let pairs: Vec<(String, Value)> =
                 f.schema().into_iter().map(|(n, t)| (n, Value::Str(Rc::new(t)))).collect();
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs.into()))))
         }
         "head" => Ok(frame_val(f.head(head_count(args)?))),
+        "describe" => Ok(frame_val(f.describe())),
+        "corr" => f.corr().map(frame_val),
+        "sample" => {
+            let n = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(crate::codes::err(Code::E0534, "sample expects a non-negative count")),
+            };
+            let seed = opt_seed(args.get(1), "sample")?.ok_or_else(|| {
+                crate::codes::err(Code::E0533, "sample: missing `seed`\n  hint: a fixed seed, as in .sample(100, seed: 42), makes the result repeatable")
+            })?;
+            f.sample(n, seed).map(frame_val)
+        }
         // `df.shard(rank, world)` — partição por linhas para data-parallel (AEP-0023).
         "shard" => {
             let nat = |i: usize| match args.get(i) {
@@ -5020,10 +5190,6 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             f.shard(nat(0)?, nat(1)?).map(frame_val)
         }
         "select" => f.select(&arg_str_list(args, 0, "select")?).map(frame_val),
-        "col" => {
-            let name = arg_str(args, 0, "col")?;
-            Ok(column_obj(f.column(&name)?.clone(), f.dtype_of(&name)))
-        }
         "to_tensor" => {
             // df.to_tensor()  → todas as colunas numéricas; df.to_tensor([cols]) → as escolhidas.
             let cols = match args.first() {
@@ -5056,12 +5222,11 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             f.join(other, &on, &how).map(frame_val)
         }
         "sort" => {
-            let by = arg_str(args, 0, "sort")?;
-            let desc = matches!(args.get(1), Some(Value::Bool(true)));
+            let (by, desc) = sort_args(args)?;
             f.sort(&by, desc).map(frame_val)
         }
-        "fillna" => Ok(frame_val(f.fillna(value_to_cell(args.first().unwrap_or(&Value::Nil))))),
-        "dropna" => Ok(frame_val(f.dropna())),
+        "fill_null" => f.fill_null(&fill_cell(args)?).map(frame_val),
+        "drop_null" => Ok(frame_val(f.drop_null())),
         "write_parquet" => {
             let path = arg_str(args, 0, "write_parquet")?;
             // `return` é preciso: sem a feature, a cauda é o bloco `not(parquet)` a seguir.
@@ -5085,9 +5250,10 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             let (col, dtype_hint) = match args.get(1) {
                 Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => (
                     column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?.clone(),
-                    column_dtype(data), // preserva a intenção do cast/frame.col
+                    column_dtype(data), // preserva a intenção do cast/df["x"]
                 ),
-                Some(Value::List(xs)) => (xs.borrow().iter().map(value_to_cell).collect(), None),
+                Some(Value::List(xs)) => (list_to_cells(&xs.borrow(), &format!("with_column: {name}"))?, None),
+                Some(v) if is_lazy_column(v) => return Err(crate::codes::err(Code::E0531, LAZY_IN_FRAME)),
                 _ => return Err(crate::codes::err(Code::E0533, "with_column expects (name, Column|list)")),
             };
             f.with_column_typed(&name, col, dtype_hint).map(frame_val)
@@ -5106,6 +5272,12 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
             };
             f.pivot(&index, &columns, &values, &agg).map(frame_val)
         }
+        "melt" => {
+            let (keep, names, values) = melt_args(args)?;
+            f.melt(&keep, &names, &values).map(frame_val)
+        }
+        "drop" => f.drop(&arg_str_list(args, 0, "drop")?).map(frame_val),
+        "drop_duplicates" => f.drop_duplicates(dup_args(args)?.as_deref()).map(frame_val),
         "sum" | "mean" | "min" | "max" | "count" | "median" | "std" | "var" => {
             let col = f.column(&arg_str(args, 0, method)?)?;
             Ok(cell_to_value(&frame::agg_column(col, method)?))
@@ -5123,7 +5295,7 @@ fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, 
                     .collect();
                 rows.push(Value::Map(Rc::new(std::cell::RefCell::new(pairs.into()))));
             }
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+            Ok(Value::list(rows))
         }
         "to_csv" => Ok(Value::Str(Rc::new(f.to_csv()))),
         "to_json" => Ok(Value::Str(Rc::new(f.to_json()))),
@@ -5146,11 +5318,10 @@ fn mask_from(v: Option<&Value>) -> Result<Vec<bool>, String> {
     match v {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
             let col = column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
-            Ok(col.iter().map(|c| matches!(c, Cell::Bool(true))).collect())
+            frame::col_mask(col)
         }
-        Some(Value::List(xs)) => {
-            Ok(xs.borrow().iter().map(|v| matches!(v, Value::Bool(true))).collect())
-        }
+        Some(Value::List(xs)) => frame::col_mask(&list_to_cells(&xs.borrow(), "filter: mask")?),
+        Some(v) if is_lazy_column(v) => Err(crate::codes::err(Code::E0531, LAZY_IN_FRAME)),
         _ => Err(crate::codes::err(Code::E0533, "filter expects a boolean Column or list")),
     }
 }
@@ -5171,32 +5342,29 @@ fn keys_from(v: Option<&Value>) -> Result<Vec<String>, String> {
     }
 }
 
-/// Agregações: um `Map` `{coluna: operação}` (conciso) OU uma lista de pares
-/// `[[coluna, operação], …]` (permite várias agregações sobre a MESMA coluna).
+/// Agregações: `{coluna: operação}` ou `{coluna: [operação, …]}`, pela ordem escrita.
 fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
-    let pair = |t: &Value| -> Result<(String, String), String> {
-        let items: Vec<Value> = match t {
-            Value::List(xs) => xs.borrow().clone(),
-            Value::Tuple(xs) => (**xs).clone(),
-            _ => return Err(crate::codes::err(Code::E0531, "each agg must be a [col, op] pair")),
+    const EXPECTS: &str = "group_by expects {column: op} or {column: [op, …]}, with ops from sum/mean/min/max/count/median/std/var";
+    let bad = || crate::codes::err(Code::E0531, EXPECTS);
+    let Some(Value::Map(m)) = v else { return Err(crate::codes::err(Code::E0533, EXPECTS)) };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (col, ops) in m.borrow().iter() {
+        let ops = match ops {
+            Value::Str(op) => vec![(**op).clone()],
+            Value::List(xs) if !xs.borrow().is_empty() => {
+                xs.borrow().iter().map(|x| if let Value::Str(op) = x { Ok((**op).clone()) } else { Err(bad()) }).collect::<Result<_, _>>()?
+            }
+            _ => return Err(bad()),
         };
-        match (items.first(), items.get(1)) {
-            (Some(Value::Str(c)), Some(Value::Str(op))) => Ok(((**c).clone(), (**op).clone())),
-            _ => Err(crate::codes::err(Code::E0531, "each agg must be [col, op] with string entries")),
+        for op in ops {
+            let agg = (col.clone(), op);
+            if out.contains(&agg) {
+                return Err(crate::codes::err(Code::E0534, format!("group_by: `{}` of `{col}` appears twice", agg.1)));
+            }
+            out.push(agg);
         }
-    };
-    match v {
-        Some(Value::Map(m)) => m
-            .borrow()
-            .iter()
-            .map(|(k, v)| match v {
-                Value::Str(op) => Ok((k.clone(), (**op).clone())),
-                _ => Err(crate::codes::err(Code::E0531, "agg op must be a string (sum/mean/min/max/count/median/std/var)")),
-            })
-            .collect(),
-        Some(Value::List(rows)) => rows.borrow().iter().map(pair).collect(),
-        _ => Err(crate::codes::err(Code::E0533, "group_by expects {col: op} or [[col, op], …]")),
     }
+    Ok(out)
 }
 
 /// Métodos de um `Lazy`: cada transformação acrescenta uma operação adiada e devolve
@@ -5212,43 +5380,74 @@ fn lazy_method(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, S
 }
 
 fn lazy_method_inner(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, String> {
-    use frame::{LazyOp, WcArg};
+    use frame::LazyOp;
     let lz = |op: LazyOp| obj("Lazy", l.with(op));
     match method {
         "select" => Ok(lz(LazyOp::Select(arg_str_list(args, 0, "select")?))),
-        // Predicado DIFERIDO por nome: `filter(coluna, op, valor)`, avaliado contra o
-        // frame intermédio em collect() — correto após sort/head/group_by.
-        "filter" => Ok(lz(LazyOp::Filter {
-            col: arg_str(args, 0, "filter")?,
-            op: arg_str(args, 1, "filter")?,
-            val: value_to_cell(args.get(2).unwrap_or(&Value::Nil)),
-        })),
+        // `lz.filter(lz["qtd"] > 5)`: a expressão avalia-se no `collect()`, contra o frame desse passo.
+        "filter" => Ok(lz(LazyOp::Filter(arg_expr(args, 0, "filter")?))),
         "group_by" => Ok(lz(LazyOp::GroupBy(keys_from(args.first())?, aggs_from(args.get(1))?))),
-        "sort" => Ok(lz(LazyOp::Sort(
-            arg_str(args, 0, "sort")?,
-            matches!(args.get(1), Some(Value::Bool(true))),
-        ))),
+        "sort" => {
+            let (by, desc) = sort_args(args)?;
+            Ok(lz(LazyOp::Sort(by, desc)))
+        }
         "head" => Ok(lz(LazyOp::Head(head_count(args)?))),
-        "dropna" => Ok(lz(LazyOp::Dropna)),
-        "fillna" => Ok(lz(LazyOp::Fillna(value_to_cell(args.first().unwrap_or(&Value::Nil))))),
+        "drop_null" => Ok(lz(LazyOp::DropNull)),
+        "fill_null" => Ok(lz(LazyOp::FillNull(fill_cell(args)?))),
         "rename" => {
             Ok(lz(LazyOp::Rename(arg_str(args, 0, "rename")?, arg_str(args, 1, "rename")?)))
         }
-        // Coluna derivada DIFERIDA: `with_column(nome, esquerda, op, direita)`.
-        // `direita` string → nome de coluna; senão → escalar.
         "with_column" => {
-            let name = arg_str(args, 0, "with_column")?;
-            let left = arg_str(args, 1, "with_column")?;
-            let op = arg_str(args, 2, "with_column")?;
-            let right = match args.get(3) {
-                Some(Value::Str(s)) => WcArg::Col((**s).clone()),
-                other => WcArg::Scalar(value_to_cell(other.unwrap_or(&Value::Nil))),
-            };
-            Ok(lz(LazyOp::WithColumn { name, left, op, right }))
+            Ok(lz(LazyOp::WithColumn(arg_str(args, 0, "with_column")?, arg_expr(args, 1, "with_column")?)))
         }
+        "melt" => {
+            let (keep, names, values) = melt_args(args)?;
+            Ok(lz(LazyOp::Melt { keep, names, values }))
+        }
+        "drop" => Ok(lz(LazyOp::Drop(arg_str_list(args, 0, "drop")?))),
+        "drop_duplicates" => Ok(lz(LazyOp::DropDuplicates(dup_args(args)?))),
         "collect" => Ok(obj("Frame", l.collect()?)),
         _ => Err(crate::codes::err(Code::E0542, format!("Lazy has no method `{method}`"))),
     }
+}
+
+/// `melt(keep, names, values)`.
+fn melt_args(args: &[Value]) -> Result<(Vec<String>, String, String), String> {
+    Ok((arg_str_list(args, 0, "melt")?, arg_str(args, 1, "melt")?, arg_str(args, 2, "melt")?))
+}
+
+/// As colunas de `drop_duplicates(columns?)`; `None` compara a linha inteira.
+fn dup_args(args: &[Value]) -> Result<Option<Vec<String>>, String> {
+    if args.is_empty() { Ok(None) } else { arg_str_list(args, 0, "drop_duplicates").map(Some) }
+}
+
+/// O argumento `i` como célula. Em falta é E0533: contava como `nil`.
+fn arg_cell(args: &[Value], i: usize, what: &str) -> Result<Cell, String> {
+    let v = args.get(i).ok_or_else(|| crate::codes::err(Code::E0533, format!("{what}: missing argument {}", i + 1)))?;
+    value_to_cell_strict(v, what)
+}
+
+/// O valor de um `fill_null`. `nil` não preenche nada.
+fn fill_cell(args: &[Value]) -> Result<Cell, String> {
+    match arg_cell(args, 0, "fill_null")? {
+        Cell::Null => Err(crate::codes::err(Code::E0531, "fill_null: the fill value cannot be nil")),
+        c => Ok(c),
+    }
+}
+
+/// `sort(by, desc?)`, com `desc` por posição ou por nome. Partilhado por `Frame` e `Lazy`.
+fn sort_args(args: &[Value]) -> Result<(String, bool), String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["desc"], "sort")?;
+    let desc = match kw.get("desc").or_else(|| pos.get(1)) {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(v) => {
+            return Err(crate::codes::err(Code::E0531,
+                format!("sort: `desc` must be a bool, got {}", crate::value::type_name(v))))
+        }
+    };
+    Ok((arg_str(pos, 0, "sort")?, desc))
 }
 
 /// Conta para `head` (sem argumento → 5). Partilhado por `frame_method`/`lazy_method`.
@@ -5278,7 +5477,7 @@ pub(crate) fn table_summary(data: &std::rc::Rc<dyn std::any::Any>) -> Option<Str
 
 type ColumnPayload = (Vec<ayize_stdlib::frame::Cell>, Option<ayize_stdlib::frame::ColDtype>);
 
-/// Constrói um valor `Column` com um dtype OPCIONAL carregado (de `cast`/`frame.col`;
+/// Constrói um valor `Column` com um dtype OPCIONAL carregado (de `cast`/`df["x"]`;
 /// `None` = a inferir do conteúdo quando consumido por `with_column`).
 fn column_obj(cells: Vec<ayize_stdlib::frame::Cell>, dtype: Option<ayize_stdlib::frame::ColDtype>) -> Value {
     obj("Column", (cells, dtype))
@@ -5297,171 +5496,242 @@ fn column_dtype(data: &std::rc::Rc<dyn std::any::Any>) -> Option<ayize_stdlib::f
 
 /// Métodos de `Column` numa coluna grande correm fora do token (ver [`frame_method`]), EXCEPTO
 /// `map`, que chama uma closure `.az` por célula — o interpretador nunca corre fora do token.
-fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
+fn column_method(data: &std::rc::Rc<dyn std::any::Any>, c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
+    let dtype = column_dtype(data);
     if method == "map" {
-        return column_method_inner(c, method, args);
+        return column_method_inner(c, dtype, method, args);
     }
-    let other = args
-        .iter()
-        .filter_map(|a| match a {
-            Value::Object { data, .. } => column_cells(data).map(|v| v.len()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    crate::conc::heavy(c.len().max(other), || column_method_inner(c, method, args))
+    crate::conc::heavy(c.len(), || column_method_inner(c, dtype, method, args))
 }
 
-fn column_method_inner(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
-    let column = |v: Vec<Cell>| column_obj(v, None);
-    // Ordenação de um par de células: numérico via as_f64, Str lexicográfico.
-    fn cell_ord(a: &Cell, b: &Cell) -> Option<std::cmp::Ordering> {
-        match (a.as_f64(), b.as_f64()) {
-            (Some(x), Some(y)) => x.partial_cmp(&y),
-            _ => match (a, b) {
-                (Cell::Str(x), Cell::Str(y)) => Some(x.cmp(y)),
-                _ => None,
-            },
-        }
+const LAZY_IN_FRAME: &str =
+    "a LazyColumn (from a Lazy) has no data yet\n  hint: use it with the Lazy it came from, or call .collect() and index the Frame";
+
+/// Uma `Column` ou uma `LazyColumn`.
+pub(crate) fn is_column(v: &Value) -> bool {
+    matches!(v, Value::Object { data, .. } if data.is::<ColumnPayload>() || data.is::<column::Expr>())
+}
+
+fn is_lazy_column(v: &Value) -> bool {
+    lazy_column(v).is_some()
+}
+
+/// A expressão de uma `LazyColumn`.
+fn lazy_column(v: &Value) -> Option<&column::Expr> {
+    match v {
+        Value::Object { data, .. } => data.downcast_ref::<column::Expr>(),
+        _ => None,
     }
-    // comparação a um ESCALAR ou, elemento-a-elemento, a OUTRA Column → Column de
-    // Bool. (Antes, uma Column como argumento era coagida a Null em silêncio —
-    // `col("a").gt(col("b"))` devolvia um filtro vazio sem nenhum erro.)
-    let cmp = |f: fn(std::cmp::Ordering) -> bool| -> Result<Value, String> {
-        if let Some(Value::Object { type_name, data }) = args.first() {
-            if type_name.as_str() == "Column" {
-                let other = column_cells(data)
-                    .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
-                if other.len() != c.len() {
-                    return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
-                        c.len(), other.len()));
-                }
-                let out = c.iter().zip(other.iter())
-                    .map(|(a, b)| Cell::Bool(cell_ord(a, b).map(f).unwrap_or(false)))
-                    .collect();
-                return Ok(column(out));
-            }
+}
+
+/// O argumento `i` de um método do `Lazy`: uma expressão feita com `lz["coluna"]`.
+fn arg_expr(args: &[Value], i: usize, what: &str) -> Result<column::Expr, String> {
+    args.get(i).and_then(lazy_column).cloned().ok_or_else(|| {
+        crate::codes::err(Code::E0533, format!("{what} on a Lazy expects an expression built from its columns, like lz[\"qty\"] > 5"))
+    })
+}
+
+/// `df["qtd"]` e `lz["qtd"]`. `None`: `b` não é uma tabela nem uma coluna.
+pub(crate) fn table_index(b: &Value, i: &Value) -> Option<Result<Value, String>> {
+    let Value::Object { data, .. } = b else { return None };
+    let bad = |m: String| Some(Err(crate::codes::err(Code::E0503, m)));
+    let frame = data.downcast_ref::<Frame>();
+    if frame.is_none() && !data.is::<frame::Lazy>() {
+        if column_cells(data).is_some() || is_lazy_column(b) {
+            return bad("a Column cannot be indexed\n  hint: use .to_list() to reach one value, or .filter(…) on the Frame to choose rows".into());
         }
-        let s = value_to_cell_strict(args.first().unwrap_or(&Value::Nil), "comparison")?;
-        let out = c
-            .iter()
-            .map(|cell| Cell::Bool(cell_ord(cell, &s).map(f).unwrap_or(false)))
-            .collect();
-        Ok(column(out))
+        return None;
+    }
+    let Value::Str(name) = i else {
+        let hint = match i {
+            Value::List(_) => "use .select([…]) for several columns",
+            Value::Object { .. } => "use .filter(…) to choose rows",
+            _ => "use .head(n) for the first rows, or .to_rows() to reach one row",
+        };
+        return bad(format!("a table is indexed by a column name, but the index is {}\n  hint: {hint}", crate::value::type_name(i)));
     };
-    // Aritmética: aceita outra `Column` (elemento-a-elemento) OU um escalar.
-    let arith = |f: fn(f64, f64) -> f64| -> Result<Value, String> {
-        match args.first() {
-            Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
-                let other = column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
-                if other.len() != c.len() {
-                    return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
-                        c.len(),
-                        other.len()
-                    ));
-                }
-                Ok(column(frame::col_ewise(c, other, f)))
-            }
-            other => {
-                let s = value_to_cell(other.unwrap_or(&Value::Nil)).as_f64();
-                let out = c
-                    .iter()
-                    .map(|cell| match (cell.as_f64(), s) {
-                        (Some(a), Some(b)) => Cell::Float(f(a, b)),
-                        _ => Cell::Null,
-                    })
-                    .collect();
-                Ok(column(out))
-            }
-        }
+    Some(match frame {
+        Some(f) => f.column(name).map(|c| column_obj(c.clone(), f.dtype_of(name))),
+        None => Ok(obj("LazyColumn", column::Expr::col(name))),
+    })
+}
+
+/// Um operador com uma coluna ([`is_column`]) de pelo menos um dos lados (AEP-0072).
+pub(crate) fn column_binop(op: &BinOp, l: &Value, r: &Value) -> Result<Value, String> {
+    let cells = |v: &Value| match v {
+        Value::Object { data, .. } => column_cells(data).map(|c| c.len()),
+        _ => None,
     };
-    // Extrai a outra Column de um argumento (para and/or — máscaras compostas).
-    let arg_column = |what: &str| -> Result<Vec<Cell>, String> {
-        match args.first() {
-            Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => Ok(column_cells(data)
-                .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?
-                .clone()),
-            _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a boolean Column"))),
-        }
+    let sym = crate::eval::op_sym(op);
+    let invalid = |hint: &str| {
+        let (a, b) = (crate::value::kind_name(l), crate::value::kind_name(r));
+        crate::codes::err(Code::E0510, format!("invalid operation `{sym}` between {a} and {b}{hint}"))
     };
-    match method {
-        "to_list" => Ok(cells_list(c)),
-        "len" => Ok(Value::Int(c.len() as i64)),
-        "gt" => cmp(|o| o == std::cmp::Ordering::Greater),
-        "lt" => cmp(|o| o == std::cmp::Ordering::Less),
-        "ge" => cmp(|o| o != std::cmp::Ordering::Less),
-        "le" => cmp(|o| o != std::cmp::Ordering::Greater),
-        // eq/ne unificam pares numéricos via as_f64 (Int(20) == Float(20.0)) — a MESMA
-        // regra do `pred` lazy, para eager e lazy concordarem sempre.
-        "eq" | "ne" => {
-            let neg = method == "ne";
-            if let Some(Value::Object { type_name, data }) = args.first() {
-                if type_name.as_str() == "Column" {
-                    let other = column_cells(data)
-                        .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
-                    if other.len() != c.len() {
-                        return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
-                            c.len(), other.len()));
-                    }
-                    return Ok(column(c.iter().zip(other.iter())
-                        .map(|(a, b)| Cell::Bool(frame::cell_eq(a, b) != neg))
-                        .collect()));
-                }
+    let Some(op) = column_op(op) else {
+        return Err(invalid(match op {
+            BinOp::And => "\n  hint: use `&` to combine columns, with each comparison in parentheses",
+            BinOp::Or => "\n  hint: use `|` to combine columns, with each comparison in parentheses",
+            _ => "",
+        }));
+    };
+    // Um operando que não é uma coluna tem de ser um valor que caiba numa célula.
+    let scalar = |v: &Value| value_to_cell_strict(v, sym).map_err(|_| invalid(""));
+    if is_lazy_column(l) || is_lazy_column(r) {
+        let side = |v: &Value| match lazy_column(v) {
+            Some(e) => Ok(column::Arg::Expr(e.clone())),
+            None if cells(v).is_some() => Err(invalid("\n  hint: a Lazy only sees its own columns: add this one with .with_column(…) before .lazy()")),
+            None => scalar(v).map(column::Arg::Scalar),
+        };
+        return column::Expr::bin(op, side(l)?, side(r)?).map(|e| obj("LazyColumn", e));
+    }
+    let own = |v: &Value| if cells(v).is_some() { Ok(Cell::Null) } else { scalar(v) };
+    let (a, b) = (own(l)?, own(r)?);
+    fn side<'a>(v: &'a Value, scalar: &'a Cell) -> column::Side<'a> {
+        if let Value::Object { data, .. } = v {
+            if let Some(c) = column_cells(data) {
+                return column::Side::Col(c, column_dtype(data));
             }
-            let s = value_to_cell_strict(args.first().unwrap_or(&Value::Nil), method)?;
-            Ok(column(c.iter().map(|cell| Cell::Bool(frame::cell_eq(cell, &s) != neg)).collect()))
         }
-        // Lógica booleana de KLEENE (3 valores) para compor máscaras: Null é
-        // "desconhecido" (Null∧false=false, Null∧true=Null; Null∨true=true, …).
-        "and" => Ok(column(frame::col_and(c, &arg_column("and")?)?)),
-        "or" => Ok(column(frame::col_or(c, &arg_column("or")?)?)),
-        "not" => Ok(column(frame::col_not(c))),
-        // Máscaras de nulidade TOTAIS (cada célula dá um Bool, nunca Null).
-        "isnull" => Ok(column(frame::col_isnull(c))),
-        "notnull" => Ok(column(frame::col_notnull(c))),
-        // `cast(dtype)` leniente (inconvertível → Null) ou `cast(dtype, strict: true)`.
+        column::Side::Scalar(scalar)
+    }
+    let run = || column::binop(op, side(l, &a), side(r, &b)).map(|(c, dt)| column_obj(c, dt));
+    crate::conc::heavy(cells(l).max(cells(r)).unwrap_or(0), run)
+}
+
+fn column_op(op: &BinOp) -> Option<column::Op> {
+    use column::Op;
+    Some(match op {
+        BinOp::Add => Op::Add,
+        BinOp::Sub => Op::Sub,
+        BinOp::Mul => Op::Mul,
+        BinOp::Div => Op::Div,
+        BinOp::Gt => Op::Gt,
+        BinOp::Lt => Op::Lt,
+        BinOp::Ge => Op::Ge,
+        BinOp::Le => Op::Le,
+        BinOp::Eq => Op::Eq,
+        BinOp::Ne => Op::Ne,
+        BinOp::BitAnd => Op::And,
+        BinOp::BitOr => Op::Or,
+        _ => return None,
+    })
+}
+
+/// Um operador vindo do backend nativo como um método que nenhum programa pode escrever: `[]`, `!`,
+/// `-x`, `>`, ou `>r` quando a coluna está à direita (`5 > c`). `None`: `method` não é um deles.
+fn operator_method(type_name: &str, method: &str, data: &Rc<dyn std::any::Any>, args: &[Value]) -> Option<Result<Value, String>> {
+    if method.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let recv = Value::Object { type_name: Rc::new(type_name.to_string()), data: data.clone() };
+    let done = |r: Result<Value, crate::eval::Control>| r.map_err(crate::eval::Control::into_message);
+    let unary = match method {
+        "!" => Some(UnOp::Not),
+        "-x" => Some(UnOp::Neg),
+        _ => None,
+    };
+    if let Some(op) = unary {
+        return Some(done(crate::eval::apply_unop(&op, recv)));
+    }
+    let other = args.first()?.clone();
+    if method == "[]" {
+        return Some(done(crate::eval::index_value(&recv, &other)));
+    }
+    let (sym, right) = method.strip_suffix('r').map_or((method, false), |m| (m, true));
+    let op = COLUMN_OPS.iter().find(|op| crate::eval::op_sym(op) == sym)?;
+    Some(done(if right { crate::eval::apply_binop(op, other, recv) } else { crate::eval::apply_binop(op, recv, other) }))
+}
+
+const COLUMN_OPS: [BinOp; 12] = [
+    BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Gt, BinOp::Lt, BinOp::Ge, BinOp::Le, BinOp::Eq, BinOp::Ne,
+    BinOp::BitAnd, BinOp::BitOr,
+];
+
+/// `!v` (se `not`) ou `-v`, com `v` uma coluna ([`is_column`]).
+pub(crate) fn column_unop(not: bool, v: &Value) -> Result<Value, String> {
+    if let Some(e) = lazy_column(v) {
+        return if not { e.negated() } else { e.minus() }.map(|e| obj("LazyColumn", e));
+    }
+    let Value::Object { data, .. } = v else { return Err(crate::codes::err(Code::E0531, "expected a Column")) };
+    let c = column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "expected a Column"))?;
+    let run = || if not { column::not(c) } else { column::neg(c, column_dtype(data)) };
+    crate::conc::heavy(c.len(), run).map(|(c, dt)| column_obj(c, dt))
+}
+
+/// Os métodos que `Column` e `LazyColumn` têm em comum. `None`: não é um deles.
+fn column_func(method: &str, args: &[Value]) -> Result<Option<column::Func>, String> {
+    use column::Func;
+    Ok(Some(match method {
+        "is_null" => Func::IsNull,
+        "fill_null" => Func::FillNull(fill_cell(args)?),
+        // `cast(dtype)` estrito, ou `cast(dtype, strict: false)`: o que não se converte passa a nulo.
         "cast" => {
             let (pos, kw) = extract_kwargs(args);
-            kw_check(&kw, &["strict"], "cast")?;
-            let dtype = arg_str(pos, 0, "cast")?;
-            // `strict` presente mas não-Bool era tratado como LENIENTE em silêncio
-            // (`cast("int", "strict")` devolvia Nulls a quem pediu fail-fast).
+            kw_check(&kw, &["strict", "format"], "cast")?;
             let strict = match kw.get("strict").or_else(|| pos.get(1)) {
-                None => false,
+                None => true,
                 Some(Value::Bool(b)) => *b,
                 Some(other) => {
                     return Err(crate::codes::err(Code::E0531,
                         format!("cast: `strict` must be a bool, got {}", crate::value::type_name(other))))
                 }
             };
-            // Carimba o dtype-alvo do cast: uma coluna toda-Null vinda de
-            // `cast("float")` fica Float (não desaparece do to_tensor).
-            Ok(column_obj(frame::col_cast(c, &dtype, strict)?, frame::ColDtype::from_name(&dtype)))
-        }
-        // Operações de string vetorizadas (Null/não-Str → Null).
-        "str_contains" => Ok(column(frame::col_str_contains(c, &arg_str(args, 0, "str_contains")?))),
-        "str_lower" => Ok(column(frame::col_str_lower(c))),
-        "str_upper" => Ok(column(frame::col_str_upper(c))),
-        "str_strip" => Ok(column(frame::col_str_strip(c))),
-        "str_replace" => Ok(column(frame::col_str_replace(
-            c,
-            &arg_str(args, 0, "str_replace")?,
-            &arg_str(args, 1, "str_replace")?,
-        ))),
-        "str_split_get" => {
-            let sep = arg_str(args, 0, "str_split_get")?;
-            let i = match args.get(1) {
-                Some(Value::Int(n)) if *n >= 0 => usize::try_from(*n).map_err(|_| {
-                    crate::codes::err(Code::E0534, "str_split_get: index does not fit in usize")
-                })?,
-                _ => {
-                    return Err(crate::codes::err(
-                        Code::E0534,
-                        "str_split_get expects (separator, non-negative index)",
-                    ))
-                }
+            let format = match kw.get("format") {
+                None if pos.len() > 2 => Some(arg_str(pos, 2, "cast")?),
+                None => None,
+                Some(v) => Some(arg_str(std::slice::from_ref(v), 0, "cast: `format`")?),
             };
-            Ok(column(frame::col_str_split_get(c, &sep, i)?))
+            Func::Cast { dtype: arg_str(pos, 0, "cast")?, strict, format }
+        }
+        // Texto, com os nomes dos métodos de `string` (o nulo propaga; outro tipo é erro).
+        "contains" => Func::Contains(arg_str(args, 0, "contains")?),
+        "lower" => Func::Lower,
+        "upper" => Func::Upper,
+        "trim" => Func::Trim,
+        "replace" => Func::Replace(arg_str(args, 0, "replace")?, arg_str(args, 1, "replace")?),
+        "split_get" => {
+            let i = match args.get(1) {
+                Some(Value::Int(n)) => usize::try_from(*n).ok(),
+                _ => None,
+            };
+            let i = i.ok_or_else(|| crate::codes::err(Code::E0534, "split_get expects (separator, non-negative index)"))?;
+            Func::SplitGet(arg_str(args, 0, "split_get")?, i)
+        }
+        "year" | "month" | "day" | "hour" | "minute" | "second" | "weekday" => match Field::from_name(method) {
+            Some(f) => Func::TimeField(f),
+            None => return Ok(None),
+        },
+        "trunc" => Func::Trunc(Unit::new(&arg_str(args, 0, "trunc")?)?),
+        "format" => Func::Format(time_layout(args, 0, "format")?),
+        "unix_nanos" => Func::UnixNanos,
+        _ => return Ok(None),
+    }))
+}
+
+fn lazy_column_method(e: &column::Expr, method: &str, args: &[Value]) -> Result<Value, String> {
+    match column_func(method, args)? {
+        Some(f) => e.with(f).map(|e| obj("LazyColumn", e)),
+        None => Err(crate::codes::err(Code::E0542,
+            format!("LazyColumn has no method `{method}`\n  hint: call .collect() on the Lazy, and use the column of the Frame"))),
+    }
+}
+
+fn column_method_inner(
+    c: &[Cell],
+    dtype: Option<frame::ColDtype>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    if let Some(f) = column_func(method, args)? {
+        return f.apply(c, dtype).map(|(c, dt)| column_obj(c, dt));
+    }
+    match method {
+        "to_list" => Ok(cells_list(c)),
+        "len" => Ok(Value::Int(c.len() as i64)),
+        "unique" => Ok(column_obj(ayize_stdlib::explore::unique(c), dtype)),
+        "value_counts" => {
+            let dtype = dtype.unwrap_or_else(|| frame::ColDtype::from_cells(c));
+            Ok(obj("Frame", ayize_stdlib::explore::value_counts(c, dtype)))
         }
         // `map(fn)` — aplica uma closure célula-a-célula; a coluna resultante é
         // re-coagida (int+float → float; mistura → string). Erro da closure → Err
@@ -5476,15 +5746,14 @@ fn column_method_inner(c: &[Cell], method: &str, args: &[Value]) -> Result<Value
                     .map_err(|e| format!("map: row {r}: {e}"))?;
                 out.push(value_to_cell_strict(&v, &format!("map: row {r}"))?);
             }
-            Ok(column(frame::coerce_column(out)))
+            Ok(column_obj(frame::coerce_column(out), None))
         }
-        "add" => arith(|a, b| a + b),
-        "sub" => arith(|a, b| a - b),
-        "mul" => arith(|a, b| a * b),
-        "div" => arith(|a, b| a / b),
         "sum" | "mean" | "min" | "max" | "count" => Ok(cell_to_value(&frame::agg_column(c, method)?)),
         // Estatísticas skip-Null (kernels de `stats`); zero células numéricas → nil.
-        "median" => Ok(frame::col_median(c).map(Value::Float).unwrap_or(Value::Nil)),
+        "median" => {
+            frame::check_numeric(c, "median")?;
+            Ok(frame::col_median(c).map(Value::Float).unwrap_or(Value::Nil))
+        }
         "std" | "var" => {
             let (pos, kw) = extract_kwargs(args);
             kw_check(&kw, &["sample"], method)?;
@@ -5498,6 +5767,7 @@ fn column_method_inner(c: &[Cell], method: &str, args: &[Value]) -> Result<Value
                     ))
                 }
             };
+            frame::check_numeric(c, method)?;
             let r = if method == "std" { frame::col_std(c, sample) } else { frame::col_var(c, sample) };
             Ok(r.map(Value::Float).unwrap_or(Value::Nil))
         }
@@ -5511,7 +5781,7 @@ fn column_method_inner(c: &[Cell], method: &str, args: &[Value]) -> Result<Value
 
 /// `Vec<usize>` → lista de `Int` (para `.shape`).
 fn str_or_int_list(dims: &[usize]) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(dims.iter().map(|d| Value::Int(*d as i64)).collect())))
+    Value::list(dims.iter().map(|d| Value::Int(*d as i64)).collect())
 }
 
 // ── tokenizer (texto ↔ ids — a porta para treinar sobre texto) ───────────────
@@ -5596,9 +5866,9 @@ fn arg_id_batch(args: &[Value], i: usize, method: &str) -> Result<Vec<Vec<usize>
 fn char_tok_method(t: &ayize_stdlib::tokenizer::CharTokenizer, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
-        "encode" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "encode" => Ok(Value::list(
             t.encode(&arg_str(args, 0, "encode")?).into_iter().map(|n| Value::Int(n as i64)).collect(),
-        )))),
+        )),
         "decode" => Ok(Value::Str(Rc::new(t.decode(&arg_ids(args, 0, "decode")?)))),
         _ => Err(format!("CharTokenizer has no method `{method}`")),
     }
@@ -5607,9 +5877,9 @@ fn char_tok_method(t: &ayize_stdlib::tokenizer::CharTokenizer, method: &str, arg
 fn bpe_method(t: &ayize_stdlib::tokenizer::Bpe, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
-        "encode" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        "encode" => Ok(Value::list(
             t.encode(&arg_str(args, 0, "encode")?).into_iter().map(|n| Value::Int(n as i64)).collect(),
-        )))),
+        )),
         "decode" => {
             let ids: Vec<u32> = arg_ids(args, 0, "decode")?.into_iter().map(|n| n as u32).collect();
             Ok(Value::Str(Rc::new(t.decode(&ids))))
@@ -7289,7 +7559,7 @@ fn spm_method(t: &ayize_stdlib::spm::SpmTokenizer, method: &str, args: &[Value])
         "encode" => {
             let text = arg_str(args, 0, "encode")?;
             let ids = t.encode(&text);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+            Ok(Value::list(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))
         }
         "decode" => {
             let ids = arg_ids(args, 0, "decode")?;
@@ -7321,7 +7591,7 @@ fn hf_bpe_method(t: &ayize_stdlib::bpe::Bpe, method: &str, args: &[Value]) -> Re
             let text = arg_str(args, 0, method)?;
             let ids = if method == "encode" { t.encode(&text) } else { t.encode_ordinary(&text) }
                 .map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+            Ok(Value::list(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))
         }
         // .decode(ids) → string
         "decode" => {
@@ -7389,7 +7659,7 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
             let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
             let mut rng = ayize_stdlib::random::Rng::new(seed);
             let out = m.generate(&prompt, n_new, temp, &mut rng);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+            Ok(Value::list(out.into_iter().map(|n| Value::Int(n as i64)).collect()))
         }
         // .save(path) → grava os pesos em safetensors. Devolve nil.
         "save" => Ok(as_result((|| -> Result<Value, String> {
@@ -7465,9 +7735,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             }
             check_vocab(&ids, g.vocab, "features")?;
             let feats = g.features(&ids);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            Ok(Value::list(
                 feats.into_iter().map(Value::Float).collect(),
-            ))))
+            ))
         }
         // .train_distributed(batch, steps, lr, transport) → treino DATA-PARALLEL sobre o Transport
         // (AEP-21): cada rank treina o seu sub-lote e all-reduce(média) dos gradientes por passo.
@@ -7532,9 +7802,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 let mut rng = ayize_stdlib::random::Rng::new(seed);
                 let out = g.generate(&prompt, n_new, temp, &mut rng);
                 let len = out.len();
-                let tokens = Value::List(Rc::new(std::cell::RefCell::new(
+                let tokens = Value::list(
                     out.into_iter().map(|n| Value::Int(n as i64)).collect(),
-                )));
+                );
                 Ok(make_struct("GenerationResult", vec![
                     ("tokens", tokens),
                     ("length", Value::Int(len as i64)),
@@ -7550,7 +7820,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 let seed = as_int(pos.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
                 let mut rng = ayize_stdlib::random::Rng::new(seed);
                 let out = g.generate(&prompt, n_new, temp, &mut rng);
-                Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+                Ok(Value::list(out.into_iter().map(|n| Value::Int(n as i64)).collect()))
             }
         }
         // .save(path) → grava os pesos no formato safetensors (HF). Devolve nil.
@@ -7956,7 +8226,7 @@ fn extract_dataset_items(v: &Value) -> Result<Vec<Value>, String> {
                 .ok_or_else(|| crate::codes::err(Code::E0531, "bad Dataset"))?;
             Ok(d.items.borrow().clone())
         }
-        Value::List(xs) => Ok(xs.borrow().clone()),
+        Value::List(xs) => Ok(xs.borrow().to_vec()),
         _ => Err(crate::codes::err(Code::E0531, "expected a Dataset or a list")),
     }
 }
@@ -7989,7 +8259,7 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
     let items = d.items.borrow();
     match method {
         "len" => Ok(Value::Int(items.len() as i64)),
-        "items" => Ok(Value::List(Rc::new(std::cell::RefCell::new(items.clone())))),
+        "items" => Ok(Value::list(items.clone())),
         "first" => Ok(items.first().cloned().unwrap_or(Value::Nil)),
         // .take(n) → novo Dataset com os primeiros n itens.
         "take" => {
@@ -8083,6 +8353,162 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             Ok(dataset_from_values(batches))
         }
         other => Err(format!("{}: Dataset has no method `{other}` (try map/filter/shuffle/split/batch/take/len/items/first)", Code::E0542.as_str())),
+    }
+}
+
+
+/// `data.loader(fonte, seq_len, batch_size:, stride:, shuffle:, seed:, drop_last:)` (AEP-0046 §1).
+/// A fonte é uma `list<int>` (um corpus) ou os documentos, numa lista ou num `Iter` de `list<int>`.
+fn data_loader(args: &[Value]) -> Result<Value, String> {
+    use crate::value::type_name;
+    const WHAT: &str = "data.loader";
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["seq_len", "batch_size", "stride", "shuffle", "seed", "drop_last"], WHAT)?;
+    if pos.len() > 2 {
+        return Err(crate::codes::err(
+            Code::E0533,
+            format!("{WHAT} takes the source and seq_len by position, and the rest by name, as in {WHAT}(ids, 64, batch_size: 8)"),
+        ));
+    }
+    let source = pos.first().ok_or_else(|| {
+        crate::codes::err(Code::E0533, format!("{WHAT} expects a source and a seq_len, as in {WHAT}(ids, seq_len: 64)"))
+    })?;
+    let int_of = |name: &str, v: &Value| match v {
+        Value::Int(n) => Ok(*n),
+        other => Err(crate::codes::err(Code::E0531, format!("{WHAT}: `{name}` is an int, got {}", type_name(other)))),
+    };
+    let bool_of = |name: &str| match kw.get(name) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(crate::codes::err(Code::E0531, format!("{WHAT}: `{name}` is a bool, got {}", type_name(other)))),
+    };
+    let seq_len = match (pos.get(1), kw.get("seq_len")) {
+        (Some(_), Some(_)) => return Err(crate::codes::err(Code::E0533, format!("{WHAT}: `seq_len` is given twice"))),
+        (Some(v), None) | (None, Some(v)) => int_of("seq_len", v)?,
+        (None, None) => {
+            return Err(crate::codes::err(Code::E0533, format!("{WHAT} needs a seq_len, as in {WHAT}(ids, seq_len: 64)")))
+        }
+    };
+    let batch_size = kw.get("batch_size").map(|v| int_of("batch_size", v)).transpose()?.unwrap_or(1);
+    let stride = match kw.get("stride") {
+        None | Some(Value::Nil) => None,
+        Some(v) => Some(int_of("stride", v)?),
+    };
+    let seed = kw.get("seed").map(|v| int_of("seed", v)).transpose()?.unwrap_or(0);
+    let ids = |v: &Value, at: &str| -> Result<Vec<i64>, String> {
+        let Value::List(xs) = v else {
+            return Err(crate::codes::err(Code::E0531, format!("{WHAT}: {at} is a list<int>, got {}", type_name(v))));
+        };
+        xs.borrow()
+            .iter()
+            .map(|x| match x {
+                Value::Int(n) => Ok(*n),
+                other => Err(crate::codes::err(
+                    Code::E0531,
+                    format!("{WHAT}: {at} holds token ids (int), got {}", type_name(other)),
+                )),
+            })
+            .collect()
+    };
+    let docs: Vec<Vec<i64>> = match source {
+        // Um corpus: uma lista de ids, ou de documentos (listas de ids).
+        Value::List(xs) if xs.borrow().first().is_some_and(|x| matches!(x, Value::List(_))) => {
+            let xs = xs.borrow().clone();
+            xs.iter().enumerate().map(|(i, d)| ids(d, &format!("document {i}"))).collect::<Result<_, _>>()?
+        }
+        Value::List(_) => vec![ids(source, "the source")?],
+        Value::Object { type_name: t, .. } if t.as_str() == "Iter" => {
+            let mut docs = Vec::new();
+            crate::fp::drain(source, WHAT, |d| {
+                let at = format!("document {}", docs.len());
+                docs.push(ids(&d, &at)?);
+                Ok(())
+            })?;
+            docs
+        }
+        other => {
+            return Err(crate::codes::err(
+                Code::E0531,
+                format!("{WHAT}: the source is a list<int>, or documents in a list or an Iter, got {}", type_name(other)),
+            ))
+        }
+    };
+    let l = ayize_stdlib::loader::Loader::new(
+        docs,
+        seq_len,
+        batch_size,
+        stride,
+        bool_of("shuffle")?,
+        seed,
+        bool_of("drop_last")?,
+    )?;
+    Ok(obj("Loader", l))
+}
+
+/// Um lote: a lista dos pares `(x, y)`.
+fn loader_batch(l: &ayize_stdlib::loader::Loader, order: &[usize], b: usize) -> Value {
+    let ints = |xs: Vec<i64>| Value::list(xs.into_iter().map(Value::Int).collect::<Vec<_>>());
+    let pairs: Vec<Value> =
+        l.batch(order, b).into_iter().map(|(x, y)| Value::Tuple(Rc::new(vec![ints(x), ints(y)]))).collect();
+    Value::list(pairs)
+}
+
+/// Os lotes de uma época, pela ordem dessa época.
+pub(crate) fn loader_epoch_batches(l: &ayize_stdlib::loader::Loader, epoch: i64) -> Vec<Value> {
+    let order = l.order(epoch);
+    (0..l.len()).map(|b| loader_batch(l, &order, b)).collect()
+}
+
+/// `l.epoch(e)`, `l.len()`, `l.examples()`, e os campos de configuração.
+fn loader_method(l: &Rc<ayize_stdlib::loader::Loader>, method: &str, args: &[Value]) -> Result<Value, String> {
+    let none = |m: &str| {
+        if args.is_empty() {
+            Ok(())
+        } else {
+            Err(crate::codes::err(Code::E0533, format!("Loader.{m}() takes no arguments, got {}", args.len())))
+        }
+    };
+    let int = |n: usize| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    match method {
+        "epoch" => {
+            let e = match args {
+                [Value::Int(e)] if *e >= 0 => *e,
+                [Value::Int(e)] => {
+                    return Err(crate::codes::err(Code::E0562, format!("Loader.epoch: the epoch is >= 0, got {e}")))
+                }
+                [other] => {
+                    return Err(crate::codes::err(
+                        Code::E0531,
+                        format!("Loader.epoch: the epoch is an int, got {}", crate::value::type_name(other)),
+                    ))
+                }
+                _ => {
+                    return Err(crate::codes::err(
+                        Code::E0533,
+                        format!("Loader.epoch takes 1 argument (the epoch), got {}", args.len()),
+                    ))
+                }
+            };
+            // Os lotes copiam-se só quando o ciclo os pede.
+            let l = l.clone();
+            let order = l.order(e);
+            let mut b = 0;
+            Ok(crate::fp::iter_source(move || {
+                if b >= l.len() {
+                    return Ok(None);
+                }
+                b += 1;
+                Ok(Some(loader_batch(&l, &order, b - 1)))
+            }))
+        }
+        "len" => none("len").map(|_| int(l.len())),
+        "examples" => none("examples").map(|_| int(l.examples())),
+        "seq_len" => none("seq_len").map(|_| int(l.seq_len)),
+        "batch_size" => none("batch_size").map(|_| int(l.batch_size)),
+        other => Err(crate::codes::err(
+            Code::E0542,
+            format!("Loader has no method `{other}` (try epoch/len/examples/seq_len/batch_size)"),
+        )),
     }
 }
 
@@ -8213,9 +8639,9 @@ fn kb_method(kb: &AyizeKnowledgeBase, method: &str, args: &[Value]) -> Result<Va
                 None => 3,
             };
             let hits = kb_search(kb, &query, k);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            Ok(Value::list(
                 hits.into_iter().map(|d| Value::Str(Rc::new(d))).collect(),
-            ))))
+            ))
         }
         "len" => Ok(Value::Int(kb.docs.len() as i64)),
         other => Err(format!("{}: KnowledgeBase has no method `{other}` (try search/len)", Code::E0542.as_str())),
@@ -8236,9 +8662,9 @@ fn rag_search(args: &[Value]) -> Result<Value, String> {
         None => 3,
     };
     let hits = kb_search(kb, &query, k);
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(
+    Ok(Value::list(
         hits.into_iter().map(|d| Value::Str(Rc::new(d))).collect(),
-    ))))
+    ))
 }
 
 /// Um chat RAG: uma KnowledgeBase + um prompt de sistema.
@@ -8356,7 +8782,7 @@ fn agent_create(args: &[Value]) -> Result<Value, String> {
         _ => "You are a helpful agent.".to_string(),
     };
     let tools = match kw.get("tools").or_else(|| pos.get(1)) {
-        Some(Value::List(xs)) => xs.borrow().clone(),
+        Some(Value::List(xs)) => xs.borrow().to_vec(),
         _ => Vec::new(),
     };
     Ok(obj("Agent", AyizeAgent { system, tools }))
@@ -8382,7 +8808,7 @@ fn agent_method(a: &AyizeAgent, method: &str, args: &[Value]) -> Result<Value, S
             // Sem ferramenta correspondente: ecoa o prompt de sistema + input.
             Ok(Value::Str(Rc::new(format!("{}\n{}", a.system, input))))
         }
-        "tools" => Ok(Value::List(Rc::new(std::cell::RefCell::new(a.tools.clone())))),
+        "tools" => Ok(Value::list(a.tools.clone())),
         "system" => Ok(Value::Str(Rc::new(a.system.clone()))),
         other => Err(format!("{}: Agent has no method `{other}` (try run/tools/system)", Code::E0542.as_str())),
     }
@@ -8495,9 +8921,9 @@ fn metrics_confusion(args: &[Value]) -> Result<Value, String> {
     }
     let rows: Vec<Value> = m
         .into_iter()
-        .map(|row| Value::List(Rc::new(std::cell::RefCell::new(row.into_iter().map(Value::Int).collect()))))
+        .map(|row| Value::list(row.into_iter().map(Value::Int).collect()))
         .collect();
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+    Ok(Value::list(rows))
 }
 
 // ── Checkpoint ───────────────────────────────────────────────────────────────
@@ -8906,7 +9332,7 @@ fn gen_method(g: &AyizeGen, method: &str, args: &[Value]) -> Result<Value, Strin
                 let s = rng.next_u64();
                 call_gen(&gen, s).unwrap_or(Value::Nil)
             }).collect();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
+            Ok(Value::list(items))
         }
         "one_of" => {
             if g.choices.is_empty() { return Ok(Value::Nil); }
@@ -8964,7 +9390,7 @@ fn gen_list(args: &[Value]) -> Result<Value, String> {
 
 fn gen_one_of(args: &[Value]) -> Result<Value, String> {
     let choices = match args.first() { Some(Value::List(xs)) => xs.borrow().clone(), _ => return Err(crate::codes::err(Code::E0533, "fuzz.one_of: expects a list of values")) };
-    Ok(obj("Gen", AyizeGen { kind: "one_of", choices, ..Default::default() }))
+    Ok(obj("Gen", AyizeGen { kind: "one_of", choices: choices.into(), ..Default::default() }))
 }
 
 fn gen_tuple2(args: &[Value]) -> Result<Value, String> {
@@ -9015,6 +9441,7 @@ fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
     let mut parts = cmd.split_whitespace();
     let prog = parts.next().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.spawn: empty command"))?;
     let args_v: Vec<&str> = parts.collect();
+    ayize_target::host_supports(ayize_target::Feature::Processes)?;
     let mut proc = std::process::Command::new(prog);
     proc.args(&args_v).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     for (k, v) in &env { proc.env(k, v); }
@@ -9440,45 +9867,13 @@ fn nn_dropout(args: &[Value]) -> Result<Value, String> {
 
 /// `nn.cat(partes, axis)` — nesta fase só `axis: 1` (colunas); o AEP-0047 generaliza.
 fn nn_cat(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["axis"], "nn.cat")?;
-    let parts: Vec<Var> = match pos.first() {
-        Some(Value::List(xs)) => {
-            let mut out = Vec::new();
-            for x in xs.borrow().iter() {
-                match x {
-                    Value::Object { data, .. } => match data.downcast_ref::<Var>() {
-                        Some(v) => out.push(v.clone()),
-                        None => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-                    },
-                    _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-                }
-            }
-            out
-        }
-        _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-    };
-    let axis = kw_index(&kw, "axis", pos, 1, None, "nn.cat")?;
-    if axis != 1 {
-        return Err(crate::codes::err(
-            Code::E0562,
-            format!("cat: only axis: 1 (columns) is supported for now, got axis: {axis} (AEP-0047 adds the others)"),
-        ));
+    // Qualquer eixo (AEP-0047): as outras dimensões têm de ser iguais, senão E0562 com as formas.
+    let (items, axis) = list_and_axis(args, "nn.cat")?;
+    let vs: Vec<Var> = objects_of::<Var>(&items, "Var", "nn.cat")?.into_iter().cloned().collect();
+    if vs.is_empty() {
+        return Err(crate::codes::err(Code::E0562, "nn.cat: the list of Vars is empty"));
     }
-    if parts.is_empty() {
-        return Err(crate::codes::err(Code::E0562, "cat: the list of parts must not be empty"));
-    }
-    let (rows, _) = var_2d(&parts[0], "cat: part 0")?;
-    for (i, p) in parts.iter().enumerate() {
-        let (r, _) = var_2d(p, &format!("cat: part {i}"))?;
-        if r != rows {
-            return Err(crate::codes::err(
-                Code::E0562,
-                format!("cat on axis 1: every part needs {rows} rows, but part {i} has shape {:?}", p.shape()),
-            ));
-        }
-    }
-    Ok(obj("Var", ag::concat_cols(&parts)))
+    ag::cat_axis(&vs, axis).map(|v| obj("Var", v))
 }
 
 /// `nn.slice(x, start, end, axis = 1)` — colunas (ou, com `axis: 0`, linhas) `start..end`.
@@ -9581,6 +9976,98 @@ fn nn_adam(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Adam", std::cell::RefCell::new(ayize_stdlib::optim::Adam::new(params, lr))))
 }
 
+/// O `k` de `tril`/`triu` (a diagonal; omisso, 0).
+fn tri_k(args: &[Value], what: &str) -> Result<i64, String> {
+    match args {
+        [] => Ok(0),
+        [Value::Int(k)] => Ok(*k),
+        [other] => Err(crate::codes::err(Code::E0531, format!("{what}: the diagonal `k` is an int, got {}", crate::value::type_name(other)))),
+        _ => Err(crate::codes::err(Code::E0533, format!("{what} takes at most 1 argument (k), got {}", args.len()))),
+    }
+}
+
+/// Os argumentos de `cat`/`stack`: a lista e o eixo, por posição ou `axis:`, obrigatório e >= 0.
+fn list_and_axis(args: &[Value], what: &str) -> Result<(Vec<Value>, usize), String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["axis"], what)?;
+    let items = match pos.first() {
+        Some(Value::List(xs)) => xs.borrow().to_vec(),
+        Some(other) => return Err(crate::codes::err(Code::E0531, format!("{what} expects a list, got {}", crate::value::type_name(other)))),
+        None => return Err(crate::codes::err(Code::E0533, format!("{what} expects a list and an axis, as in {what}([a, b], axis: 0)"))),
+    };
+    let axis = match (pos.get(1), kw.get("axis")) {
+        (Some(_), Some(_)) => return Err(crate::codes::err(Code::E0533, format!("{what}: the axis is given twice"))),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => return Err(crate::codes::err(Code::E0533, format!("{what} needs an axis, as in {what}([a, b], axis: 0)"))),
+    };
+    let axis = match axis {
+        Value::Int(n) => usize::try_from(*n).map_err(|_| crate::codes::err(Code::E0562, format!("{what}: the axis is >= 0, got {n} (there are no negative axes)")))?,
+        other => return Err(crate::codes::err(Code::E0531, format!("{what}: the axis is an int, got {}", crate::value::type_name(other)))),
+    };
+    if pos.len() > 2 {
+        return Err(crate::codes::err(Code::E0533, format!("{what} takes a list and an axis, got {} arguments", pos.len())));
+    }
+    Ok((items, axis))
+}
+
+/// Os objectos `T` de uma lista (`Tensor` ou `Var`), ou E0531 com a posição do que não é.
+fn objects_of<'a, T: 'static>(items: &'a [Value], ty: &str, what: &str) -> Result<Vec<&'a T>, String> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| match v {
+            Value::Object { data, .. } => data.downcast_ref::<T>(),
+            _ => None,
+        }
+        .ok_or_else(|| crate::codes::err(Code::E0531, format!("{what}: item {i} is a {}, not a {ty}", crate::value::type_name(&items[i])))))
+        .collect()
+}
+
+/// `linalg.cat(ts, axis)`: junta tensores num eixo que existe (AEP-0047).
+fn la_cat(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "linalg.cat")?;
+    let ts = objects_of::<ayize_stdlib::linalg::Tensor>(&items, "Tensor", "linalg.cat")?;
+    ayize_stdlib::linalg::cat(&ts, axis).map(|t| obj("Tensor", t))
+}
+
+/// `linalg.stack(ts, axis)`: empilha tensores da mesma forma num eixo novo.
+fn la_stack(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "linalg.stack")?;
+    let ts = objects_of::<ayize_stdlib::linalg::Tensor>(&items, "Tensor", "linalg.stack")?;
+    ayize_stdlib::linalg::stack(&ts, axis).map(|t| obj("Tensor", t))
+}
+
+/// `nn.stack(vs, axis)`: o `stack` diferenciável.
+fn nn_stack(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "nn.stack")?;
+    let vs: Vec<Var> = objects_of::<Var>(&items, "Var", "nn.stack")?.into_iter().cloned().collect();
+    ag::stack_axis(&vs, axis).map(|v| obj("Var", v))
+}
+
+/// `linalg.tril(n, k)` / `linalg.triu(n, k)`: a máscara `n × n` (a causal é `linalg.tril(T)`).
+fn la_tri(args: &[Value], lower: bool) -> Result<Value, String> {
+    let what = if lower { "linalg.tril" } else { "linalg.triu" };
+    let n = match args.first() {
+        Some(Value::Int(n)) if *n >= 0 => *n as usize,
+        Some(Value::Int(n)) => return Err(crate::codes::err(Code::E0562, format!("{what}: the size is >= 0, got {n}"))),
+        Some(other) => return Err(crate::codes::err(Code::E0531, format!("{what}: the size is an int, got {}", crate::value::type_name(other)))),
+        None => return Err(crate::codes::err(Code::E0533, format!("{what} expects a size, as in {what}(4)"))),
+    };
+    if n > 46_340 {
+        return Err(crate::codes::err(Code::E0534, format!("{what}({n}) would have {} elements", n as u128 * n as u128)));
+    }
+    let k = tri_k(&args[1..], what)?;
+    Ok(obj("Tensor", ayize_stdlib::linalg::tri_mask(n, k, lower)))
+}
+
+fn la_tril(args: &[Value]) -> Result<Value, String> {
+    la_tri(args, true)
+}
+
+fn la_triu(args: &[Value]) -> Result<Value, String> {
+    la_tri(args, false)
+}
+
 fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         "value" => { let t = v.value(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
@@ -9604,16 +10091,19 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
         "shape" => {
             let t = v.value();
             let shape: Vec<Value> = t.shape.iter().map(|d| Value::Int(*d as i64)).collect();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(shape))))
+            Ok(Value::list(shape))
         }
         "to_list" => {
             let t = v.value();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            Ok(Value::list(
                 t.data.iter().map(|f| Value::Float(*f)).collect()
-            ))))
+            ))
         }
+        "tril" => Ok(obj("Var", ag::tri_keep(v, tri_k(_args, "tril")?, true)?)),
+        "triu" => Ok(obj("Var", ag::tri_keep(v, tri_k(_args, "triu")?, false)?)),
+        "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         other => Err(crate::codes::err(Code::E0542,
-            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel)"))),
+            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel/tril/triu/dtype)"))),
     }
 }
 

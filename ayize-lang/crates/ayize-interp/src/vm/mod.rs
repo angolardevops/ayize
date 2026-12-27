@@ -9,17 +9,28 @@
 //! traceback e verifica-se o `AYIZE_MEMLIMIT`.
 
 mod compile;
+mod kept;
+mod last_use;
+pub(crate) use compile::reuse;
 pub(crate) mod ops;
 
 use crate::codes::Code as Err_;
 use crate::env::Env;
 use crate::eval::{self, native_err, rt, Callee, Control, EvalResult, Unpack};
 use crate::task_ctx;
+use crate::typing::Sig;
 use crate::value::{display, Closure, Value};
 use ayize_lexer::Span;
 use ayize_parser::ast::{BinOp, Pattern, UnOp};
 use ayize_parser::name::Name;
 use ops::*;
+
+/// Um pedaço de uma string interpolada: texto, ou o valor seguinte (com o formato de
+/// `${x:.2f}`, se o tiver).
+pub(crate) enum Piece {
+    Text(String),
+    Val(Option<ayize_parser::fmtspec::FormatSpec>),
+}
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -53,9 +64,13 @@ pub(crate) enum I {
     Move { d: u16, a: u16 },
     /// Tira o valor de um temporário.
     Take { d: u16, a: u16 },
+    /// A última leitura de uma variável: um contentor sai dela, o resto copia-se.
+    Last { d: u16, a: u16 },
     Clear { a: u16, n: u16 },
     GetName { d: u16, k: u16 },
     SetName { a: u16, k: u16 },
+    /// Uma soma em que `a` não volta a ser lido: uma lista só dele cresce no sítio.
+    AddOwn { d: u16, a: u16, b: u16 },
     Add { d: u16, a: u16, b: u16 }, AddK { d: u16, a: u16, k: u16 },
     Sub { d: u16, a: u16, b: u16 }, SubK { d: u16, a: u16, k: u16 },
     Mul { d: u16, a: u16, b: u16 }, MulK { d: u16, a: u16, k: u16 },
@@ -84,6 +99,8 @@ pub(crate) enum I {
     CheckInt { a: u16, role: u16 },
     PastEnd { a: u16 },
     RangeList { inclusive: bool, d: u16, a: u16 },
+    /// `a[…]` com os componentes de `subscripts[k]` nos registos a seguir a `a` (AEP-0047 §1).
+    IndexN { d: u16, a: u16, k: u16 },
     /// `a[a+1 .. a+2]`; um limite `nil` é omisso (`xs[..b]`, `xs[a..]`).
     Slice { inclusive: bool, d: u16, a: u16 },
     /// O contador está em `a`, o limite em `a + 1` e a variável em `a + 2`.
@@ -109,6 +126,10 @@ pub(crate) enum I {
     /// `n` pares chave, valor.
     Map { d: u16, a: u16, n: u16 },
     Struct { d: u16, a: u16, k: u16 },
+    /// `P { ..base, campos }`: a base em `a`, os campos a seguir.
+    StructFrom { d: u16, a: u16, k: u16 },
+    /// `d[a] = a+1`, num mapa que se está a construir.
+    Put { d: u16, a: u16 },
     Interp { d: u16, a: u16, k: u16 },
     Contains { d: u16, a: u16, b: u16 },
     KwArgs { a: u16, k: u16 },
@@ -117,6 +138,13 @@ pub(crate) enum I {
     Call { n: u8, d: u16, a: u16, f: u16 },
     /// `assert(cond, …)`: como `CallName`, mas a falha da função embutida mostra a condição `k`.
     Assert { n: u8, d: u16, a: u16, k: u16 },
+    /// As mesmas chamadas em posição de cauda (AEP-0059): a função chamada toma o lugar desta. Se for nativa,
+    /// o resultado fica em `d`, e segue-se o `Ret` de sempre.
+    TailName { n: u8, d: u16, a: u16, k: u16 },
+    TailCall { n: u8, d: u16, a: u16, f: u16 },
+    TailMethod { n: u8, d: u16, a: u16, k: u16 },
+    /// O `Method` a seguir, se for `with`, `without` ou `with_all` de um contentor. Se o fez, salta-o.
+    Update { n: u8, d: u16, a: u16, k: u16 },
     /// Chama o método `k` do valor em `a`, com `n` argumentos a seguir.
     Method { n: u8, d: u16, a: u16, k: u16 },
     /// `?`: o valor de um `Ok`, ou sai da função com o `Err`.
@@ -134,18 +162,25 @@ pub(crate) enum I {
     GetOwn { d: u16, s: u16, k: u16 },
     SetOwn { a: u16, s: u16, k: u16 },
     Lambda { d: u16, k: u16 },
+    /// A função que está a correr.
+    Me { d: u16 },
+    /// `Tipo.metodo`, ou um campo: o texto é `Tipo.nome`.
+    GetMember { d: u16, a: u16, k: u16 },
     /// `spawn go`: lança a closure do sítio `k`.
     Go { d: u16, k: u16 },
     /// Lança a função de topo `k` com `n` argumentos.
     Spawn { n: u8, a: u16, k: u16 },
     SpawnTask { n: u8, d: u16, a: u16, k: u16 },
+    /// O mesmo para `spawn m.f(args)`: o módulo está em `a`, e os `n` argumentos a seguir.
+    SpawnIn { n: u8, a: u16, k: u16 },
+    SpawnTaskIn { n: u8, d: u16, a: u16, k: u16 },
     /// Os canais e os valores estão a partir de `a`; o que se recebeu fica em `v`.
     Select { a: u16, v: u16, k: u16 },
     /// Corre os `defer` em `to`, e volta.
     Defers { to: i16 },
     EndDefers,
     /// Como `ForPrep` e `NextItem`, mas de uma comprehension: não cede a vez.
-    CompPrep { a: u16 },
+    CompPrep { a: u16, pairs: bool },
     CompNext { a: u16, to: i16 },
     /// Move `a` para o fim da lista `d`.
     Push { d: u16, a: u16 },
@@ -163,6 +198,8 @@ pub(crate) enum I {
     Stmt,
     Match { a: u16, k: u16, to: i16 },
     NoArm,
+    /// Desfaz `a` com o padrão `k`, que tem de casar: é o `Match` de fora de um `match`.
+    Fit { a: u16, k: u16 },
     CheckLet { a: u16, k: u16 },
     MakeChan { cap: bool, d: u16, a: u16 },
     Recv { d: u16, a: u16 },
@@ -195,11 +232,15 @@ pub(crate) struct Code {
     names: Vec<Global>,
     texts: Vec<Rc<str>>,
     /// O texto de cada parte de uma string interpolada (`None` = o registo seguinte).
-    interps: Vec<Vec<Option<String>>>,
+    interps: Vec<Vec<Piece>>,
+    /// Os componentes de cada `t[i, a..b]`: `None` = uma posição (um registo), `Some(inclusive)`
+    /// = uma fatia (dois registos, `nil` no limite omisso).
+    pub(crate) subscripts: Vec<Vec<Option<bool>>>,
     kwargs: Vec<Vec<String>>,
     structs: Vec<(String, Vec<String>)>,
-    /// O padrão e o primeiro registo das ligações dele.
-    patterns: Vec<(Pattern, u16)>,
+    /// O padrão, o primeiro registo das ligações dele, e se casar é a última leitura do valor (um braço com
+    /// guarda ainda pode passar o valor ao seguinte).
+    patterns: Vec<(Pattern, u16, bool)>,
     lets: Vec<(Name, Rc<crate::typing::Check>)>,
     /// Os parâmetros anotados: `(registo, índice em `Sig::params`)`.
     checks: Vec<(u16, u16)>,
@@ -267,6 +308,9 @@ struct Site {
     name: Rc<str>,
     params: std::sync::Arc<[Name]>,
     body: std::sync::Arc<ayize_parser::ast::Block>,
+    sig: Option<std::sync::Arc<crate::typing::Sig>>,
+    /// Ver [`Slot::me`].
+    me: Option<Name>,
     code: Rc<Slot>,
 }
 
@@ -277,8 +321,8 @@ impl Site {
             params: self.params.clone(),
             body: self.body.clone(),
             env: env.clone(),
-            sig: None,
-            code: Slot { site: Some(self.code.clone()), ..Slot::default() },
+            sig: self.sig.clone(),
+            code: Slot { site: Some(self.code.clone()), me: self.me, ..Slot::default() },
         }))
     }
 }
@@ -368,6 +412,22 @@ pub(crate) struct Slot {
     /// PORQUÊ: uma lambda dentro de um ciclo é outra closure em cada volta, e cada uma pagava a compilação.
     /// Pode partilhar-se porque o código não depende do escopo dela.
     site: Option<Rc<Slot>>,
+    /// O nome com que uma `fn` local se chama a si própria. Lê-se do frame, e não do ambiente capturado:
+    /// senão cada `fn` local era um ciclo de referências.
+    pub(crate) me: Option<Name>,
+    /// Num método: o código dele quando `self` já está ligado ([`eval::bind_method`]).
+    bound: OnceCell<Rc<Slot>>,
+}
+
+impl Slot {
+    pub(crate) fn named(me: Option<Name>) -> Slot {
+        Slot { me, ..Slot::default() }
+    }
+
+    /// O de um método com `self` já ligado, que partilha o código com os outros.
+    pub(crate) fn of_bound(method: &Slot) -> Slot {
+        Slot { site: Some(method.bound.get_or_init(Rc::default).clone()), ..Slot::default() }
+    }
 }
 
 /// Compila `c`, se ainda não o foi.
@@ -470,6 +530,10 @@ struct Side {
     spare: Option<Env>,
     /// Os `defer` que estão a correr.
     defers: Vec<Running>,
+    /// Os retornos por verificar das funções que saíram pela cauda, da mais antiga para a mais recente: o
+    /// resultado de quem lhes tomou o lugar também tem de lhes servir (AEP-0059). Com cada uma, quantos frames
+    /// há por baixo do dela: assim uma chamada normal não tem nada para guardar nem repor.
+    owed: Vec<(usize, std::sync::Arc<Sig>)>,
 }
 
 /// Os `defer` de um bloco, enquanto correm.
@@ -484,6 +548,43 @@ struct Running {
 }
 
 impl Side {
+    /// `f` dá o lugar a `g`: o que se verificava no retorno dela fica por verificar, se `g` não o verificar já.
+    fn owe(&mut self, depth: usize, f: &Closure, g: &Closure) {
+        let Some((sig, ret)) = f.sig.as_ref().and_then(|s| Some((s, s.ret.as_ref()?))) else { return };
+        if g.sig.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, sig) || s.ret.as_ref() == Some(ret)) {
+            return;
+        }
+        // Uma só por função, e a ordem é a da última vez que cada uma correu: a memória não cresce com a cadeia.
+        let same = |s: &std::sync::Arc<Sig>| std::sync::Arc::ptr_eq(s, sig) || s.fn_name == sig.fn_name && s.ret == sig.ret;
+        let own = self.owed.partition_point(|(d, _)| *d < depth);
+        match self.owed[own..].iter().position(|(_, s)| same(s)) {
+            Some(i) => self.owed[own + i..].rotate_left(1),
+            None => self.owed.push((depth, sig.clone())),
+        }
+    }
+
+    /// Confere o valor que `f` devolve com os retornos que o frame dela deve, do mais recente para o mais antigo.
+    #[cold]
+    #[inline(never)]
+    fn settle(&mut self, depth: usize, f: &Closure, pc: usize, next: Next) -> EvalResult<Next> {
+        let Next::Return(v) = &next else { return Ok(next) };
+        for (_, sig) in self.owed.iter().rev().take_while(|(d, _)| *d == depth) {
+            if let Some(check) = sig.ret.as_ref().filter(|check| !check.accepts(v)) {
+                if let Some(c) = f.code.code.get() {
+                    set_place(c, pc);
+                }
+                return Err(eval::bad_ret(sig, check, v));
+            }
+        }
+        self.forget(depth);
+        Ok(next)
+    }
+
+    /// O frame com `depth` por baixo acabou.
+    fn forget(&mut self, depth: usize) {
+        self.owed.truncate(self.owed.partition_point(|(d, _)| *d < depth));
+    }
+
     /// Fica só com `n` escopos, do de dentro para o de fora.
     #[inline]
     fn keep(&mut self, n: usize) {
@@ -511,6 +612,8 @@ impl Drop for Side {
 enum Next {
     /// Chamar uma função compilada, com os argumentos a partir do registo `a`.
     Call { f: Rc<Closure>, a: usize, d: u16 },
+    /// Como `Call`, mas `f`, com `n` argumentos, toma o lugar da função actual.
+    Tail { f: Rc<Closure>, a: usize, n: usize },
     Return(Value),
     /// Continuar neste frame, noutra instrução.
     Goto,
@@ -565,9 +668,46 @@ fn too_large(why: compile::Refused) -> Control {
     rt(Err_::E0616, format!("{why}: split it into smaller functions"))
 }
 
+/// As chamadas que passam por código nativo (o callback de um `map`) e voltam à VM, umas dentro das outras.
+///
+/// Uma chamada normal não gasta stack do sistema, mas estas gastam. Em WebAssembly a stack é a que o runtime
+/// WASI der, e esgotá-la pára o módulo sem um erro da linguagem: conta-se, para o E0522 chegar primeiro. Com os
+/// 512 KiB que o `wasmtime` dá por omissão, um `map` recursivo chegava aos 296 níveis.
+#[cfg(target_family = "wasm")]
+mod reentry {
+    use super::{rt, EvalResult};
+    use crate::codes::Code;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    const MAX: usize = 128;
+    static DEPTH: AtomicUsize = AtomicUsize::new(0); // há uma só thread
+
+    pub(super) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            DEPTH.fetch_sub(1, Relaxed);
+        }
+    }
+
+    pub(super) fn enter() -> EvalResult<Guard> {
+        let depth = DEPTH.fetch_add(1, Relaxed);
+        let guard = Guard;
+        if depth >= MAX {
+            return Err(rt(
+                Code::E0522,
+                format!("recursion limit exceeded ({MAX} callbacks inside one another, the limit in WebAssembly); possible infinite recursion"),
+            ));
+        }
+        Ok(guard)
+    }
+}
+
 /// Corre `f`, já com os argumentos nos primeiros registos. Quem chama já contou a chamada
 /// (`eval::enter_call`).
 pub(crate) fn run(f: Rc<Closure>, mut regs: Regs) -> EvalResult<Value> {
+    #[cfg(target_family = "wasm")]
+    let _reentry = reentry::enter()?;
     prepare(&f)?;
     let Some(c) = f.code.code.get() else {
         return Err(internal("running a function that was not compiled"));
@@ -579,7 +719,7 @@ pub(crate) fn run(f: Rc<Closure>, mut regs: Regs) -> EvalResult<Value> {
         crate::profile::tick(t);
         let mut frames = t.frames.borrow_mut();
         let u = Unwind { frames: frames.len(), depth: t.call_depth.get(), debug };
-        frames.push((f.name.clone(), 0, 0..0));
+        frames.push((f.name.clone(), 0, 0..0, 0));
         u
     });
     exec(f, &mut regs)
@@ -675,7 +815,7 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> E
         let ok = depth <= eval::MAX_CALL_DEPTH;
         let due = ok && crate::conc::count_tick(t);
         if ok && !due && bad.is_none() {
-            frames.push((f.name.clone(), 0, 0..0));
+            frames.push((f.name.clone(), 0, 0..0, 0));
         }
         (depth, due)
     });
@@ -685,7 +825,7 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> E
         e
     };
     if depth > eval::MAX_CALL_DEPTH {
-        return Err(refused(eval::too_deep()));
+        return Err(refused(too_deep_in(f)));
     }
     if due {
         crate::conc::yield_now().map_err(|e| refused(native_err(e)))?;
@@ -694,7 +834,7 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> E
         return Err(refused(e()));
     }
     if due {
-        task_ctx::with(|t| t.frames.borrow_mut().push((f.name.clone(), 0, 0..0)));
+        task_ctx::with(|t| t.frames.borrow_mut().push((f.name.clone(), 0, 0..0, 0)));
     }
     if crate::debug::enabled() {
         crate::debug::push_frame(&f.name, &f.body);
@@ -704,6 +844,46 @@ fn enter(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> E
         pop_call();
         e
     })
+}
+
+/// O E0522 numa chamada a `f`. Se foi `f` a chamar-se a si própria, diz porque é que a pilha cresceu.
+#[cold]
+fn too_deep_in(f: &Closure) -> Control {
+    let e = eval::too_deep();
+    let direct = task_ctx::with(|t| t.frames.borrow().last().is_some_and(|top| top.0 == f.name));
+    match kept::why(&f.name, &f.body).filter(|_| direct && !f.name.is_empty()) {
+        Some(why) => e.with_context(&format!("this call to `{}` is not a tail call: {why}", f.name)),
+        None => e,
+    }
+}
+
+/// `f` toma o lugar da função que está a correr. Como [`enter`], mas a pilha não cresce, e por isso não há
+/// limite de profundidade: conta como uma volta de um ciclo.
+#[inline(never)]
+fn enter_tail(c: &Code, pc: usize, f: &Closure, args: &mut [Value], recv: usize) -> EvalResult<()> {
+    // Um argumento errado é um erro de quem chama, que ainda está na pilha.
+    if f.code.code.get().is_some_and(|code| bad_param(f, code, args).is_some()) {
+        adapt_args(c, pc, f, args, recv)?;
+    }
+    if let Some(e) = f.code.code.get().and_then(|code| bad_param(f, code, args)) {
+        set_place(c, pc);
+        return Err(e());
+    }
+    tick(c, pc)?;
+    task_ctx::with(|t| {
+        if let Some(top) = t.frames.borrow_mut().last_mut() {
+            if !Rc::ptr_eq(&top.0, &f.name) {
+                top.0 = f.name.clone();
+            }
+            (top.1, top.2) = (0, 0..0);
+            top.3 = top.3.saturating_add(1);
+        }
+    });
+    if crate::debug::enabled() && crate::conc::in_scheduler() {
+        crate::debug::pop_frame();
+        crate::debug::push_frame(&f.name, &f.body);
+    }
+    Ok(())
 }
 
 /// Guarda `v` em `slot`. Um número não tem nada para largar, e perguntá-lo ao `Drop` geral era um quinto
@@ -729,25 +909,61 @@ fn take_all(r: &mut [Value]) -> Vec<Value> {
     r.iter_mut().map(take).collect()
 }
 
+/// A função que está a correr, e onde vai.
+struct At {
+    f: Rc<Closure>,
+    pc: usize,
+    base: usize,
+    scopes: usize,
+}
+
+/// Um erro acaba com as funções da pilha, uma a uma, até a uma que tenha o que fazer com ele. À parte do
+/// ciclo de [`exec`], que com isto lá dentro fica mais lento em cada chamada.
+#[cold]
+#[inline(never)]
+fn unwind(mut e: Control, at: &mut At, frames: &mut Vec<Frame>, regs: &mut Regs, side: &mut Side) -> EvalResult<Next> {
+    let mut end = regs.0.len();
+    loop {
+        let next = match recover(e, &at.f, &mut regs.0[at.base..], &mut at.pc, side, at.scopes) {
+            Ok(next) => side.settle(frames.len(), &at.f, at.pc, next),
+            Err(e) => Err(e),
+        };
+        e = match next {
+            Ok(next) => return Ok(next),
+            Err(same) => same,
+        };
+        // Esta função acabou: os `defer` de quem a chamou ainda podem ter de correr.
+        let Some(fr) = frames.pop() else { return Err(e) };
+        side.keep(at.scopes);
+        side.forget(frames.len() + 1);
+        // O que está por cima já foi limpo: limpá-lo em cada nível era quadrático.
+        clear(&mut regs.0[at.base..end]);
+        end = at.base;
+        pop_call();
+        *at = At { f: fr.f, pc: fr.pc, base: fr.base, scopes: fr.scopes };
+    }
+}
+
 fn exec(mut cur: Rc<Closure>, regs: &mut Regs) -> EvalResult<Value> {
     let mut frames: Vec<Frame> = Vec::new();
     let mut side = Side::default();
     let (mut base, mut pc, mut scopes) = (0usize, 0usize, 0usize);
+    macro_rules! unwind {
+        ($e:expr) => {{
+            let mut at = At { f: cur, pc, base, scopes };
+            let next = unwind($e, &mut at, &mut frames, regs, &mut side)?;
+            (cur, pc, base, scopes) = (at.f, at.pc, at.base, at.scopes);
+            next
+        }};
+    }
     loop {
         let next = match run_frame(&cur, regs, base, &mut pc, &mut side, scopes) {
-            Ok(next) => next,
-            Err(mut e) => loop {
-                match recover(e, &cur, &mut regs.0[base..], &mut pc, &mut side, scopes) {
-                    Ok(next) => break next,
-                    Err(same) => e = same,
-                }
-                // Esta função acabou: os `defer` de quem a chamou ainda podem ter de correr.
-                let Some(fr) = frames.pop() else { return Err(e) };
-                side.keep(scopes);
-                clear(&mut regs.0[base..]);
-                pop_call();
-                (cur, base, pc, scopes) = (fr.f, fr.base, fr.pc, fr.scopes);
+            Ok(next) if side.owed.is_empty() => next,
+            Ok(next) => match side.settle(frames.len(), &cur, pc, next) {
+                Ok(next) => next,
+                Err(e) => unwind!(e),
             },
+            Err(e) => unwind!(e),
         };
         match next {
             Next::Goto => {}
@@ -756,6 +972,20 @@ fn exec(mut cur: Rc<Closure>, regs: &mut Regs) -> EvalResult<Value> {
                 base += a;
                 pc = 0;
                 scopes = side.scopes.len();
+            }
+            Next::Tail { f, a, n } => {
+                side.owe(frames.len(), &cur, &f);
+                side.keep(scopes);
+                // Os argumentos vão para o início do frame, que nunca está depois deles.
+                let r = &mut regs.0[base..];
+                for i in 0..n {
+                    let v = take(&mut r[a + i]);
+                    put(&mut r[i], v);
+                }
+                let used = cur.code.code.get().map_or(n, |c| usize::from(c.regs));
+                clear(&mut r[n..used.max(n)]);
+                cur = f;
+                pc = 0;
             }
             Next::Return(v) => {
                 side.keep(scopes);
@@ -906,6 +1136,25 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
         }};
     }
 
+    /// Como `call!`, em posição de cauda.
+    macro_rules! tail {
+        ($f:expr, $a:expr, $n:expr, $d:expr, $recv:expr) => {{
+            let (f, a, n): (Value, usize, usize) = ($f, $a, $n);
+            match f {
+                Value::Closure(g) if n == g.params.len() && !matches!(r[a..a + n].last(), Some(Value::KwArgs(_))) => {
+                    *at = pc;
+                    if g.code.code.get().is_none() {
+                        place!();
+                        prepare(&g)?;
+                    }
+                    enter_tail(c, pc, &g, &mut r[a..a + n], $recv)?;
+                    return Ok(Next::Tail { f: g, a, n });
+                }
+                f => call!(f, a, n, $d, $recv),
+            }
+        }};
+    }
+
     loop {
         let i = code[pc];
         pc += 1;
@@ -913,6 +1162,13 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Const { d, k } => put(&mut r!(d), copy(&c.consts[usize::from(k)])),
             I::Move { d, a } => {
                 let v = copy(&r!(a));
+                put(&mut r!(d), v);
+            }
+            I::Last { d, a } => {
+                let v = match &r!(a) {
+                    Value::List(_) | Value::Map(_) | Value::Set(_) | Value::Struct { .. } | Value::Tuple(_) => take(&mut r!(a)),
+                    v => copy(v),
+                };
                 put(&mut r!(d), v);
             }
             I::Take { d, a } => {
@@ -947,6 +1203,23 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 }
             }
             I::Add { d, a, b } => bin!(OpAdd, d, a, &r!(b)),
+            I::AddOwn { d, a, b } => {
+                let v = match OpAdd::fast(&r!(a), &r!(b)) {
+                    Some(v) => v,
+                    None if a != b && matches!((&r!(a), &r!(b)), (Value::List(_), Value::List(_))) => {
+                        if crate::profile::on() {
+                            place!();
+                        }
+                        let xs = take(&mut r!(a));
+                        eval::concat(xs, &r!(b))
+                    }
+                    None => {
+                        place!();
+                        slow(c, pc, &OpAdd::OP, &r!(a), &r!(b))?
+                    }
+                };
+                put(&mut r!(d), v);
+            }
             I::AddK { d, a, k } => bin!(OpAdd, d, a, &c.consts[usize::from(k)]),
             I::Sub { d, a, b } => bin!(OpSub, d, a, &r!(b)),
             I::SubK { d, a, k } => bin!(OpSub, d, a, &c.consts[usize::from(k)]),
@@ -1026,6 +1299,32 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let (Value::Int(lo), Value::Int(hi)) = (&r!(a), &r!(a + 1)) else { return Err(broken()) };
                 r!(d) = eval::range_list(*lo, *hi, inclusive)?;
             }
+            I::IndexN { d, a, k } => {
+                leave!();
+                let base = take(&mut r!(a));
+                let mut at = usize::from(a) + 1;
+                let mut subs = Vec::new();
+                for kind in &c.subscripts[usize::from(k)] {
+                    let bound = |v: &Value| match v {
+                        Value::Nil => Ok(None),
+                        v => crate::tensor_index::sub_int(v).map(Some),
+                    };
+                    match kind {
+                        None => {
+                            subs.push(ayize_stdlib::linalg::Sub::At(crate::tensor_index::sub_int(&r[at])?));
+                            at += 1;
+                        }
+                        Some(inclusive) => {
+                            subs.push(ayize_stdlib::linalg::Sub::Range(bound(&r[at])?, bound(&r[at + 1])?, *inclusive));
+                            at += 2;
+                        }
+                    }
+                }
+                if !crate::tensor_index::is_indexable_tensor(&base) {
+                    return Err(crate::tensor_index::not_a_tensor(&base, subs.len()));
+                }
+                r!(d) = crate::tensor_index::subscript(&base, &subs)?;
+            }
             I::Slice { inclusive, d, a } => {
                 leave!();
                 let b = take(&mut r!(a));
@@ -1057,7 +1356,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 r[a + 1] = if streams(&it) {
                     it
                 } else {
-                    Value::List(Rc::new(RefCell::new(eval::for_items(it, usize::from(vars))?)))
+                    Value::list(eval::for_items(it, usize::from(vars))?)
                 };
                 r[a] = Value::Int(0);
             }
@@ -1178,7 +1477,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             }
             I::List { d, a, n } => {
                 let a = usize::from(a);
-                r!(d) = Value::List(Rc::new(RefCell::new(take_all(&mut r[a..a + usize::from(n)]))));
+                r!(d) = Value::list(take_all(&mut r[a..a + usize::from(n)]));
             }
             I::Set { d, a, n } => {
                 leave!();
@@ -1221,10 +1520,14 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let mut vals = r[usize::from(a)..].iter_mut();
                 for part in &c.interps[usize::from(k)] {
                     match part {
-                        Some(t) => out.push_str(t),
-                        None => {
+                        Piece::Text(t) => out.push_str(t),
+                        Piece::Val(spec) => {
                             if let Some(v) = vals.next() {
-                                out.push_str(&display(&take(v)));
+                                let v = take(v);
+                                match spec {
+                                    None => out.push_str(&display(&v)),
+                                    Some(f) => out.push_str(&crate::value::format_with(&v, f).map_err(|m| rt(Err_::E0531, m))?),
+                                }
                             }
                         }
                     }
@@ -1277,13 +1580,44 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let f = r!(f).clone();
                 call!(f, usize::from(a), usize::from(n), d);
             }
-            I::Method { n, d, a, k } => {
+            I::TailName { n, d, a, k } => {
+                let g = &c.names[usize::from(k)];
+                let Some(f) = g.get(env) else {
+                    place!();
+                    return Err(eval::ident_not_defined(&g.name));
+                };
+                tail!(f, usize::from(a), usize::from(n), d, 0);
+            }
+            I::TailCall { n, d, a, f } => {
+                let f = r!(f).clone();
+                tail!(f, usize::from(a), usize::from(n), d, 0);
+            }
+            // `with` e companhia: se não for uma cópia alterada, segue-se o `Method` de sempre.
+            I::Update { n, d, a, k } => {
+                let (a, n) = (usize::from(a), usize::from(n));
+                if eval::updates(&r[a], &c.texts[usize::from(k)], &r[a + 1..=a + n]) {
+                    leave!();
+                    let v = take(&mut r[a]);
+                    let v = eval::update(v, &c.texts[usize::from(k)], &r[a + 1..=a + n])?;
+                    clear(&mut r[a..=a + n]);
+                    r!(d) = v;
+                    pc += 1;
+                }
+            }
+            I::Method { n, d, a, k } | I::TailMethod { n, d, a, k } => {
+                let last = matches!(i, I::TailMethod { .. });
                 leave!();
                 let (a, n) = (usize::from(a), usize::from(n));
-                if n == 1 && matches!(r[a], Value::Num(..)) && c.literal_args(pc) == 1 {
-                    // `x.wrapping_add(1)`
-                    if let Some(v) = crate::num::adapt(&r[a + 1], &crate::num::check_of(&r[a])) {
-                        r[a + 1] = v?;
+                if n > 0 && matches!(r[a], Value::Num(..)) {
+                    // `x.wrapping_add(1)`: o literal toma o tipo de `x`.
+                    let params = ayize_parser::num::int_method(&c.texts[usize::from(k)]).unwrap_or(&[]);
+                    let literals = if params.is_empty() { 0 } else { c.literal_args(pc) };
+                    for (i, p) in params.iter().enumerate().take(n) {
+                        if literals >> i & 1 == 1 && *p == ayize_parser::num::IntArg::T {
+                            if let Some(v) = crate::num::adapt(&r[a + 1 + i], &crate::num::check_of(&r[a])) {
+                                r[a + 1 + i] = v?;
+                            }
+                        }
                     }
                 }
                 let (recv, args) = match r[a..=a + n].split_first() {
@@ -1295,12 +1629,17 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                         clear(&mut r[a..=a + n]);
                         r!(d) = v;
                     }
+                    Callee::Method(m) if last => tail!(m, a, n + 1, d, 1),
                     Callee::Method(m) => call!(m, a, n + 1, d, 1),
                     Callee::Member(f) => {
                         // O módulo sai da frente dos argumentos.
                         r[a] = Value::Nil;
                         r[a..=a + n].rotate_left(1);
-                        call!(f, a, n, d)
+                        if last {
+                            tail!(f, a, n, d, 0)
+                        } else {
+                            call!(f, a, n, d)
+                        }
                     }
                 }
             }
@@ -1308,6 +1647,7 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 Value::Result(true, v) => r!(d) = Rc::try_unwrap(v).unwrap_or_else(|v| (*v).clone()),
                 e @ Value::Result(false, _) => {
                     let v = finish(f, c, pc, r, e)?;
+                    *at = pc;
                     return Ok(Next::Return(v));
                 }
                 v => {
@@ -1357,7 +1697,13 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 leave!();
                 crate::debug::on_stmt(c.places[usize::from(c.at[pc - 1])].0, scope!());
             }
-            I::Lambda { .. } | I::Go { .. } | I::Spawn { .. } | I::SpawnTask { .. } | I::CompPrep { .. } | I::CopyList { .. }
+            I::Me { d } => r!(d) = Value::Closure(f.clone()),
+            I::GetMember { d, a, k } => {
+                leave!();
+                r!(d) = eval::get_member(&r!(a), &c.texts[usize::from(k)], env)?;
+            }
+            I::Lambda { .. } | I::Go { .. } | I::Spawn { .. } | I::SpawnTask { .. } | I::SpawnIn { .. }
+            | I::SpawnTaskIn { .. } | I::CompPrep { .. } | I::CopyList { .. }
             | I::Pack { .. } | I::Ai { .. } | I::Fail { .. } => {
                 leave!();
                 create(i, c, scope!(), r)?;
@@ -1401,6 +1747,18 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     None => jump!(to),
                 }
             }
+            I::StructFrom { d, a, k } => {
+                leave!();
+                let (name, fields) = &c.structs[usize::from(k)];
+                let base = take(&mut r!(a));
+                let new = fields.iter().cloned().zip(r[usize::from(a) + 1..].iter_mut().map(take)).collect();
+                r!(d) = eval::struct_from(name, base, new, env)?;
+            }
+            I::Put { d, a } => {
+                let (k, v) = (eval::map_key(&take(&mut r!(a)))?, take(&mut r!(a + 1)));
+                let Value::Map(m) = &r!(d) else { return Err(broken()) };
+                m.borrow_mut().insert(k, v);
+            }
             I::Push { d, a } => {
                 let v = take(&mut r!(a));
                 let Value::List(xs) = &r!(d) else { return Err(broken()) };
@@ -1412,14 +1770,33 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 }
             }
             I::Match { a, k, to } => {
-                let (p, first) = &c.patterns[usize::from(k)];
-                match eval::pattern_match(p, &r!(a)) {
+                let (p, first, last) = &c.patterns[usize::from(k)];
+                if crate::profile::on() {
+                    place!();
+                }
+                let binds = if *last { eval::pattern_take(p, &mut r!(a), false) } else { eval::pattern_match(p, &r!(a), false) };
+                match binds {
                     Some(binds) => {
-                        for (slot, (_, v)) in r[usize::from(*first)..].iter_mut().zip(binds) {
+                        for (slot, v) in r[usize::from(*first)..].iter_mut().zip(binds) {
                             *slot = v;
                         }
                     }
                     None => jump!(to),
+                }
+            }
+            I::Fit { a, k } => {
+                let (p, first, _) = &c.patterns[usize::from(k)];
+                let mut v = take(&mut r!(a));
+                match eval::pattern_take(p, &mut v, true) {
+                    Some(binds) => {
+                        for (slot, v) in r[usize::from(*first)..].iter_mut().zip(binds) {
+                            *slot = v;
+                        }
+                    }
+                    None => {
+                        place!();
+                        return Err(eval::no_fit(p, &v));
+                    }
                 }
             }
             I::NoArm => {
@@ -1448,10 +1825,12 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
             I::Ret { a } => {
                 let v = take(&mut r!(a));
                 let v = finish(f, c, pc, r, v)?;
+                *at = pc;
                 return Ok(Next::Return(v));
             }
             I::RetNil => {
                 let v = finish(f, c, pc, r, Value::Nil)?;
+                *at = pc;
                 return Ok(Next::Return(v));
             }
         }
@@ -1480,23 +1859,39 @@ fn create(i: I, c: &Code, scope: &Env, r: &mut [Value]) -> EvalResult<()> {
         I::Lambda { d, k } => (d, c.sites[usize::from(k)].closure(scope)),
         I::Go { d, k } => (d, eval::launch_go(&c.sites[usize::from(k)].closure(scope))?),
         I::Spawn { n, a, k } => {
-            return crate::conc::spawn(&c.texts[usize::from(k)], &args(n, a)).map_err(native_err).map(drop);
+            let f = crate::conc::Target::named(&c.texts[usize::from(k)], scope).map_err(native_err)?;
+            return crate::conc::spawn(f, &args(n, a)).map_err(native_err);
         }
         I::SpawnTask { n, d, a, k } => {
-            (d, crate::conc::spawn_task(&c.texts[usize::from(k)], &args(n, a)).map_err(native_err)?)
+            let f = crate::conc::Target::named(&c.texts[usize::from(k)], scope).map_err(native_err)?;
+            (d, crate::conc::spawn_task(f, &args(n, a)).map_err(native_err)?)
         }
-        I::CompPrep { a } => {
-            let items = eval::comp_values(&take(&mut r[usize::from(a) + 1]))?;
+        I::SpawnIn { n, a, k } => {
+            let mut xs = args(n + 1, a);
+            let f = eval::spawn_member(&xs.remove(0), &c.texts[usize::from(k)])?;
+            return crate::conc::spawn(f, &xs).map_err(native_err);
+        }
+        I::SpawnTaskIn { n, d, a, k } => {
+            let mut xs = args(n + 1, a);
+            let f = eval::spawn_member(&xs.remove(0), &c.texts[usize::from(k)])?;
+            (d, crate::conc::spawn_task(f, &xs).map_err(native_err)?)
+        }
+        I::CompPrep { a, pairs } => {
+            let from = take(&mut r[usize::from(a) + 1]);
+            let items = match from {
+                Value::Map(_) if pairs => eval::for_items(from, 2)?,
+                from => eval::comp_values(&from)?,
+            };
             r[usize::from(a)] = Value::Int(0);
-            (a + 1, Value::List(Rc::new(RefCell::new(items))))
+            (a + 1, Value::list(items))
         }
         I::CopyList { d, k } => match &c.consts[usize::from(k)] {
-            Value::List(xs) => (d, Value::List(Rc::new(RefCell::new(xs.borrow().clone())))),
+            Value::List(xs) => (d, Value::list(xs.borrow().to_vec())),
             _ => return Err(broken()),
         },
         I::Pack { what, d, a } => {
             let Value::List(xs) = take(&mut r[usize::from(a)]) else { return Err(broken()) };
-            (d, pack(what, xs.take())?)
+            (d, pack(what, xs.take().into())?)
         }
         I::Ai { what, d, a } => {
             let mut args = args(2, a).into_iter();

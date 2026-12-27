@@ -1,0 +1,4 @@
+// Uma divisão por zero também.
+const PASSOS = 10
+const POR_PASSO = 100 / (PASSOS - 10)
+fn main() { }

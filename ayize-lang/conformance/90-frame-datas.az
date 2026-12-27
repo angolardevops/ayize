@@ -1,0 +1,73 @@
+// Datas numa tabela: ler, separar em campos, agrupar por mês e comparar.
+import data
+import time
+
+fn main() {
+  // ── ler ──
+  let df = data.from_csv("dia,loja,valor\n2024-01-05,A,10\n2024-01-20,B,20\n,A,5\n2024-02-03,A,30\n2023-12-31,B,7\n", dtype: {"dia": "datetime"})
+  print(df)
+  print(df.schema())
+
+  // ── texto com outro formato ──
+  let pt = data.from_csv("dia\n05/01/2024\n3/2/2024\n")
+  let dia = pt["dia"].cast("datetime", format: "%d/%m/%Y")
+  print(dia)
+  print(pt["dia"].cast("datetime", strict: false).to_list())
+  print(data.column([20240105, nil]).cast("datetime", format: "%Y%m%d").to_list())
+  print(data.column([1704450600, 1704450600.25]).cast("datetime", format: "%s"))
+
+  // ── campos ──
+  let d = df["dia"]
+  print(d.year().to_list(), d.month().to_list(), d.day().to_list())
+  print(d.weekday().to_list())
+  let h = data.column(["2024-01-05T10:30:15Z"]).cast("datetime")
+  print(h.hour().to_list(), h.minute().to_list(), h.second().to_list())
+  print(d.format("%d %b %Y").to_list())
+  print(h.cast("string").to_list(), h.unix_nanos().to_list())
+
+  // ── por mês ──
+  let mensal = df.with_column("mes", d.trunc("month")).group_by("mes", {"valor": "sum", "dia": ["min", "max", "count"]})
+  print(mensal.sort("mes"))
+  print(mensal.schema())
+  print(d.trunc("week").to_list())
+  print(df.with_column("mes", d.trunc("month")).drop_null().pivot("loja", "mes", "valor", "sum"))
+
+  // ── comparar: o nulo não passa no filtro ──
+  let corte = time.parse("2024-01-01").unwrap_or(nil)
+  print(df.filter(df["dia"] >= corte))
+  print((d.trunc("month") == corte).to_list())
+  let lz = df.lazy()
+  print(lz.filter((lz["dia"] >= corte) & (lz["dia"].month() == 1)).with_column("mes", lz["dia"].format("%Y-%m")).collect())
+
+  // ── agregados, nulos e valores distintos ──
+  print(d.min(), d.max(), d.count())
+  print(d.fill_null(corte).to_list())
+  print(d.trunc("year").value_counts())
+  print(df.sort("dia", desc: true)["dia"].to_list())
+  print(df.describe().select(["column", "type", "count", "nulls", "min"]))
+
+  // ── dias entre duas datas ──
+  let dias = (d.unix_nanos() - corte.unix_nanos()) / 86400000000000
+  print(dias.to_list())
+
+  // ── ida e volta ──
+  print(df.to_csv())
+  print(df.head(1).to_json())
+  let volta = data.from_csv(df.to_csv(), dtype: {"dia": "datetime"})
+  print(volta.to_rows() == df.to_rows())
+  print(data.concat([df, volta]).drop_duplicates().nrows())
+  print(data.from_rows(df.to_rows()).schema())
+  print(df.join(mensal.rename("mes", "dia").select(["dia", "count_dia"]), "dia", "left").shape())
+
+  // ── um valor solto ──
+  match time.parse("2024-02-29T23:59:59.5+01:00") {
+    Ok(t) => {
+      print(t, t.format("%d/%m/%Y %H:%M"), t.unix_nanos(), t.civil())
+      let depois = t.add(time.Duration.from_secs(3600))
+      print(depois > t, depois == t, depois.sub(t).secs_f64(), [depois, t].sort())
+    },
+    Err(e) => print(e),
+  }
+  print(time.parse("2023-02-29"))
+  print(time.parse("31-12-2024", "%d/%m/%Y"))
+}
