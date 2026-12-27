@@ -82,7 +82,7 @@
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="first" data-src="06d134d7fe80e083">
+<section class="page" id="first" data-src="4d335b631312fcc6">
 <p class="eyebrow">Getting started</p>
 <h1>First program</h1>
 <p class="lead">Write a file, run it with one command, and create a project when it grows.</p>
@@ -100,7 +100,7 @@
 <pre data-n="7"></pre>
 <p>The <code>edition</code> field chooses the language rules for the project. A breaking change only arrives in a new edition, so a project keeps the behaviour it had until you change this field (<code>docs/COMPATIBILITY.md</code>). Without the field, the oldest supported edition applies; for a loose file, the newest; with <code>--edition</code> you choose by hand (<code>ayize run --edition 2026 main.az</code>). An unknown edition is an error. Today only <code>2026</code> exists.</p>
 <p>The field <code>ayize = "0.55.0"</code> gives the minimum toolchain version that the project needs: with an older one, the commands refuse and say why. A misspelled key in <code>Ayize.toml</code> is an error, which shows the similar key. Settings for external tools go in <code>[tool.&lt;name&gt;]</code>.</p>
-<p><strong>Workspaces do not exist yet.</strong> A <code>[workspace]</code> section in <code>Ayize.toml</code> gives the warning <a href="#W0023"><code>W0023</code></a> and does nothing (it used to be ignored silently). In the next release it becomes an error, until the feature exists.</p>
+<p>When a project grows into several packages, join them in a <a href="#pkgs-workspaces">workspace</a>.</p>
 </section>
 
 <section class="page" id="repl" data-src="5fdccb94e545dfa3">
@@ -2582,13 +2582,22 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize serve doc [--port N]</code></td><td>opens this documentation in the browser (default port: 8099)</td></tr>
 </table>
 <h2 id="cli-project">The whole project</h2>
-<p>Without arguments, <code>ayize check</code>, <code>ayize lint</code> and <code>ayize fmt</code> look at every <code>.az</code> file in <code>src/</code> and <code>tests/</code>, including the ones no program imports. You can call them from any folder of the project. A file with errors does not stop the others, and the exit code is 1 if any has errors; warnings do not count.</p>
+<p>Without arguments, <code>ayize check</code>, <code>ayize lint</code> and <code>ayize fmt</code> look at every <code>.az</code> file in <code>src/</code> and <code>tests/</code>, including the ones no program imports. You can call them from any folder of the project. At the root of a <a href="#pkgs-workspaces">workspace</a>, they look at those of all the members. A file with errors does not stop the others, and the exit code is 1 if any has errors; warnings do not count.</p>
 <pre data-n="1"></pre>
 <p>Each <code>import</code> is looked up as in <code>run</code>: a module that does not exist is <a href="#E0426"><code>E0426</code></a>. For this, <code>check</code> and <code>lint</code> first resolve the <a href="#pkgs">dependencies</a> of the project. A name that the module does not have (<code>math.nothing()</code>) is only an error at run time.</p>
 <p><strong><code>ayize fmt</code> rewrites the files.</strong> One with syntax errors stays as it was. <code>ayize fmt --check</code> does not write: it says which ones are not formatted and exits with 1.</p>
+<h3 id="cli-json">Output for tools</h3>
+<p>With <code>--format json</code>, <code>check</code> and <code>lint</code> write one object per line to stdout, and nothing else. The exit code is the same.</p>
+<pre data-n="2"></pre>
+<ul>
+<li><code>line</code> and <code>column</code> start at 1, the column counts characters, and the end is exclusive. They are <code>null</code> when there is no position.</li>
+<li>Decide by the <code>code</code>: the text of <code>message</code> may change. A syntax error, or a file that cannot be read, almost always has a <code>null</code> <code>code</code>.</li>
+<li>The summary is always the last line. If it is missing, the command did not reach the end: the cause is on stderr.</li>
+<li><code>schema</code> only goes up when a field changes its meaning or disappears. New fields may appear.</li>
+</ul>
 <h2 id="build-target">Building for another platform</h2>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
-<pre data-n="2"></pre>
+<pre data-n="3"></pre>
 <p><strong>No packages have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
 <p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
@@ -2599,13 +2608,13 @@ task B:             reads 10                writes 11</code></pre>
 </ul>
 <h2 id="build-native">Native binary</h2>
 <p><code>ayize build --native</code> needs an <code>ayize</code> with the LLVM backend and the runtime static libraries, which the native installation (<code>tools/release/install-native.sh</code>) puts in <code>~/.ayize/lib/&lt;triple&gt;/</code>. LLVM is inside the binary, so the machine that compiles only needs a C linker (<code>cc</code>), and the one that runs the resulting binary needs nothing. If a piece is missing, <code>ayize doctor</code> says which one and how to fix it:</p>
-<pre data-n="3"></pre>
-<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="4"></pre>
-<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>.</p>
+<p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="5"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>.</p>
 <pre data-n="6"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="7"></pre>
 </section>
 
 <section class="page" id="testing" data-src="80b328e91946119a">
@@ -2724,7 +2733,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>The instants <code>task.spawn</code> and <code>task.end</code> mark the start and the end of tasks, with the error of the ones that failed. To mark parts of your own program, use <a href="#trace-mod"><code>trace.span</code></a>. The trace keeps the first 524,288 events and says how many were left out. It cannot be combined with <code>--jit</code>. A <code>task.guard</code> marks an error that it contained.</p>
 </section>
 
-<section class="page" id="pkgs" data-src="232c857891b24cce">
+<section class="page" id="pkgs" data-src="e42200a7546ec253">
 <p class="eyebrow">Tools</p>
 <h1>Packages</h1>
 <p class="lead">A dependency is a git repository, pinned by the commit and by the hash of its content.</p>
@@ -2736,7 +2745,22 @@ task B:             reads 10                writes 11</code></pre>
 <p>Two flags turn this into a requirement, in <code>run</code>, <code>test</code>, <code>check</code>, <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> and <code>bench</code>. With <code>--offline</code>, ayize does not use the network for dependencies, and fails if a commit is missing from both <code>vendor/</code> and the cache. With <code>--locked</code>, it fails if <code>Ayize.lock</code> does not exist or does not match <code>Ayize.toml</code>, instead of updating it. In CI, use <code>--locked</code>:</p>
 <pre data-n="3"></pre>
 <p>Neither of them stops your program from using the network.</p>
-<p><strong>Limits today.</strong></p>
+<h2 id="pkgs-workspaces">Workspaces</h2>
+<p>A workspace joins several packages in the same folder: for example, a program and the libraries that only it uses. The <code>Ayize.toml</code> of the root says which folders they are:</p>
+<pre data-n="4"></pre>
+<p>Each member is a normal package, and uses another one by its path:</p>
+<pre data-n="5"></pre>
+<p>There is a single <code>Ayize.lock</code> and a single <code>vendor/</code>, at the root, and each dependency has the same version in all the members. If two of them ask for incompatible versions, it is an error, with the name of who asks for each one.</p>
+<pre data-n="6"></pre>
+<ul>
+<li>At the root, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code> and <code>update</code> work on all the members, and <code>run</code> and <code>build</code> on the only one that is a program. With several programs, choose one with <code>-p</code>.</li>
+<li>In the folder of a member, each command works on that member. <code>add</code> and <code>remove</code> change its <code>Ayize.toml</code>, or that of the <code>-p</code> one.</li>
+<li>A member only imports the dependencies that it declares, and the <code>[ffi] allow</code> of one does not authorise the others.</li>
+<li>The program runs with the folder of the member as the current folder, also when you call it from the root.</li>
+<li>A package that <code>members</code> does not list is independent, with a lock of its own.</li>
+</ul>
+<p>A member cannot be published on its own yet: a tag is of the whole repository.</p>
+<h2 id="pkgs-limites">Limits today</h2>
 <ul>
 <li>ayize does not ship with an embedded git: resolving (<code>add</code>, <code>update</code>, or a lock on a machine with neither a cache nor <code>vendor/</code>) needs the <code>git</code> command on the <code>PATH</code>.</li>
 <li>The checksum proves that the content is what it was when the lock was written, not that it can be trusted; there is no central checksum server.</li>
@@ -4514,7 +4538,6 @@ corpus and not only its end.</p>
   <tr id="E0625"><td><code>E0625</code></td><td>the names of a pattern: repeated, or different (name or type) between the alternatives of <code>|</code></td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
-  <tr id="W0023"><td><code>W0023</code></td><td>warning: <code>[workspace]</code> in <code>Ayize.toml</code> is ignored, because workspaces do not exist yet</td></tr>
   <tr id="W0024"><td><code>W0024</code></td><td>warning: a <code>let mut</code> with a known type is reassigned with another known type (<code>let mut x = 0</code> and then <code>x = "s"</code>); declare <code>let mut x: dyn</code> if it is on purpose</td></tr>
   <tr id="W0025"><td><code>W0025</code></td><td>warning: a <code>match</code> over a known type that does not cover every case, and has no <code>_</code> (it gives examples of what is missing)</td></tr>
   <tr id="W0026"><td><code>W0026</code></td><td>warning: a field of an enum constructor, or the <code>Ok</code>/<code>Err</code> of a function <code>-&gt; Result&lt;T, E&gt;</code>, with a known type different from the declared one; or a conflict that comes from the <code>T</code> of a <code>?</code> (the runtime does not check the inside)</td></tr>
@@ -4822,7 +4845,7 @@ corpus and not only its end.</p>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 
-<section class="page" id="erros-explicados" data-src="717f7717e51a577a">
+<section class="page" id="erros-explicados" data-src="">
 <p class="eyebrow">Reference</p>
 <h1>Errors explained</h1>
 <p class="lead">The errors that beginners meet most often: what they mean, why they happen and how to solve them.</p>
@@ -4882,7 +4905,7 @@ corpus and not only its end.</p>
 <h2 id="x-sintaxe">SyntaxError: a symbol is missing</h2>
 <pre data-n="27"></pre>
 <pre data-n="28"></pre>
-<p>The message says what is missing and where it was opened. If the line it gives looks right, look at the one before it.</p>
+<p>The message says what is missing. If the file ended too early, as here, it points to the end: the <code>{</code> that is not closed is further up. In the other cases, if the line shown looks right, look at the previous one.</p>
 </section>
 
 <section class="page" id="glossario" data-src="5b532e3fb86154b5">
@@ -5008,7 +5031,7 @@ corpus and not only its end.</p>
 </table>
 </section>
 
-<section class="page" id="roadmap" data-src="ac42fae6d89b6543">
+<section class="page" id="roadmap" data-src="">
 <p class="eyebrow">Reference</p>
 <h1>Roadmap</h1>
 <p class="lead">What is done and tested, and what is still a plan.</p>
@@ -5032,7 +5055,7 @@ corpus and not only its end.</p>
   <tr><td><strong>Tasks</strong></td><td>Each <code>spawn</code> is a coroutine; <code>task.scope</code> and <code>task.guard</code>. <code>AYIZE_PROCS</code> turns on several cores.</td><td>Using several cores by default.</td><td>29, 30, 31, 42</td></tr>
   <tr><td><strong>GPU</strong></td><td>Matrix multiplication, attention and its gradient on wgpu and CUDA; <code>f16</code> and <code>bf16</code> on CUDA.</td><td>Blocks tuned to each GPU, <code>f16</code> on wgpu and a padding mask on the GPU.</td><td>20, 24</td></tr>
   <tr><td><strong>Several machines</strong></td><td>Collective operations over TCP, and over MPI in a build with the <code>mpi</code> feature; <code>shuffle</code> and <code>gather</code> of the Frame over TCP.</td><td>NCCL, for several GPUs, and the Frame over MPI. The tests use several processes on the same machine.</td><td>21, 23, 36</td></tr>
-  <tr><td><strong>Toolchain</strong></td><td>Reproducible native builds without installing LLVM, <code>ayize doctor</code>, minimal versions, <code>--offline</code> and <code>--locked</code>. <code>ayize build --target</code> makes the executable for another platform, with the interpreter inside.</td><td>Publishing the runtimes that <code>--target</code> uses, compiling native code for other platforms, workspaces and <code>ayize ci</code>.</td><td>34, 67, 68</td></tr>
+  <tr><td><strong>Toolchain</strong></td><td>Reproducible native builds without installing LLVM, <code>ayize doctor</code>, minimal versions, <code>--offline</code> and <code>--locked</code>, workspaces. <code>ayize build --target</code> makes the executable for another platform, with the interpreter inside.</td><td>Publishing the runtimes that <code>--target</code> uses, compiling native code for other platforms, <code>ayize ci</code> and publishing a member of a workspace.</td><td>34, 67, 68</td></tr>
   <tr><td><strong>Training and services</strong></td><td>Fine-tuning in <code>train</code>.</td><td>The rest of AEPs 44 to 52, still in <code>Draft</code>.</td><td>44 to 53</td></tr>
 </table>
 <p>Each delivered item has a PR + tests. The correctness of the scale algorithms is what the tests guarantee (for example, data-parallel ≡ full-batch; ZeRO-1 ≡ the reference Adam). See the AEPs for details.</p>

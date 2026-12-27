@@ -21,6 +21,7 @@ use ayize_driver::{analyse, analyse_program, run_file_diag, DriverError};
 use ayize_interp::TestOutcomeV2;
 use ayize_sema::Diagnostic;
 use clap::{Parser, Subcommand};
+use pkg::Project;
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -43,6 +44,14 @@ struct DepFlags {
     /// Não muda o `Ayize.lock`: falha se ele não existir ou não corresponder ao `Ayize.toml`.
     #[arg(long)]
     locked: bool,
+}
+
+/// `-p`: o membro de um workspace em que o comando trabalha (AEP-0068 §7).
+#[derive(clap::Args, Clone, Default)]
+struct PkgFlag {
+    /// O membro do workspace, pelo nome do pacote. Funciona a partir de qualquer pasta do workspace.
+    #[arg(short = 'p', long = "package", value_name = "MEMBRO")]
+    package: Option<String>,
 }
 
 impl DepFlags {
@@ -84,10 +93,14 @@ enum Cmd {
         /// Não usa a rede: a versão pedida tem de já estar na cache.
         #[arg(long)]
         offline: bool,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// Tira uma dependência do `Ayize.toml` e volta a resolver. Avisa se algum ficheiro ainda a importa.
     Remove {
         nome: String,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayize.toml.
     Run {
@@ -125,6 +138,8 @@ enum Cmd {
         allow_ffi: Vec<String>,
         #[command(flatten)]
         deps: DepFlags,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// Analisa os `.az` (nomes, tipos, retornos e `import`) sem os correr. Sem argumento, todos os de `src/`
     /// e `tests/` do projecto.
@@ -132,8 +147,13 @@ enum Cmd {
         /// Um ficheiro `.az` ou uma pasta.
         #[arg(value_name = "FICHEIRO|PASTA")]
         alvo: Option<String>,
+        /// `json` escreve um objecto por linha no stdout, com um resumo no fim.
+        #[arg(long, value_enum, value_name = "FORMATO", default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         #[command(flatten)]
         deps: DepFlags,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// Reescreve os `.az` na forma canónica. Sem argumento, todos os de `src/` e `tests/` do projecto. Um
     /// ficheiro com erros de sintaxe fica como estava.
@@ -144,6 +164,8 @@ enum Cmd {
         /// Não escreve: falha se algum ficheiro não estiver formatado.
         #[arg(long)]
         check: bool,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// Migra `type` de registo (deprecado, W0021) para `struct` + `impl`, preservando
     /// os spans (reescrita textual, não reimpressão), e as formas que devolvem listas de
@@ -182,6 +204,8 @@ enum Cmd {
         allow_empty: bool,
         #[command(flatten)]
         deps: DepFlags,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// O processo de um ficheiro do `ayize test` (ver `testproc`).
     #[command(name = testproc::WORKER, hide = true)]
@@ -240,6 +264,8 @@ enum Cmd {
         all_targets: bool,
         #[command(flatten)]
         deps: DepFlags,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// Instala, lista e remove o que o `ayize build --target` usa: runtimes e bibliotecas nativas.
     Toolchain {
@@ -259,6 +285,8 @@ enum Cmd {
         // aceite só para o erro dizer porquê.
         #[arg(long, hide = true)]
         offline: bool,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// Apaga `build/` e `ayize_modules/` do projecto. Não toca na cache nem em `vendor/`.
     Clean,
@@ -307,8 +335,13 @@ enum Cmd {
         /// Um ficheiro `.az` ou uma pasta.
         #[arg(value_name = "FICHEIRO|PASTA")]
         alvo: Option<String>,
+        /// `json` escreve um objecto por linha no stdout, com um resumo no fim.
+        #[arg(long, value_enum, value_name = "FORMATO", default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         #[command(flatten)]
         deps: DepFlags,
+        #[command(flatten)]
+        pkg: PkgFlag,
     },
     /// Gera a referência da API (stdlib + pacote actual) em markdown e HTML.
     Doc {
@@ -454,7 +487,7 @@ fn cmd_bench(ficheiro: Option<String>, comandos: Vec<String>, o: BenchArgs) -> E
         "init" => bench_init::cmd_init(o.dir.as_deref()),
         "claims" => bench_compare::cmd_claims(o.file.as_deref()),
         "train" => cmd_bench_train(o.preset.as_deref(), o.steps, o.peak_tflops, o.out.as_deref()),
-        _ => with_deps(ficheiro.is_none(), o.deps, || with_entry(ficheiro, |path| {
+        _ => with_deps(ficheiro.is_none(), o.deps, |_| with_entry(ficheiro, |path| {
             let opts = bench_run::Opts {
                 filter: o.filter,
                 sizes: o.sizes,
@@ -524,7 +557,13 @@ fn main() -> ExitCode {
     if std::env::args().len() == 1 {
         return cmd_repl();
     }
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // Antes de tudo o que depende da pasta: a edição, o `[ffi]` e o ficheiro de entrada são os do membro.
+    if let Err(e) = enter_member(&mut cli.cmd) {
+        eprintln!("ayize: {e}");
+        return ExitCode::FAILURE;
+    }
+    EDITION_FLAG.store(cli.edition.is_some(), std::sync::atomic::Ordering::Relaxed);
     match resolve_edition(cli.edition.as_deref()) {
         Ok(e) => ayize_sema::edition::set_current(e),
         Err(e) => {
@@ -534,30 +573,37 @@ fn main() -> ExitCode {
     }
     match cli.cmd {
         Cmd::New { nome, lib } => report("new", cmd_new(&nome, lib)),
-        Cmd::Remove { nome } => report("remove", cmd_remove(&nome)),
+        Cmd::Remove { nome, .. } => report("remove", cmd_remove(&nome)),
         Cmd::Clean => report("clean", cmd_clean()),
-        Cmd::Add { nome, spec, path, git, tag, rev, offline } => {
+        Cmd::Add { nome, spec, path, git, tag, rev, offline, .. } => {
             pkg::git::set_offline(offline);
             cmd_add(&nome, spec, path, git, tag, rev)
         }
-        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, time, allow_ffi, deps } => {
+        Cmd::Run { ficheiro, jit, profile, profile_format, profile_hz, trace, time, allow_ffi, deps, .. } => {
             if time {
                 ayize_interp::timing::start(process_start);
             }
             let profile = profile.map(|out| {
-                let (format, default) = match profile_format {
-                    ProfileFormat::Folded => (ayize_interp::profile::Format::Folded, "perfil.folded"),
-                    ProfileFormat::Pprof => (ayize_interp::profile::Format::Pprof, "perfil.pb"),
+                let format = match profile_format {
+                    ProfileFormat::Folded => ayize_interp::profile::Format::Folded,
+                    ProfileFormat::Pprof => ayize_interp::profile::Format::Pprof,
                 };
-                Profile { out: out.unwrap_or_else(|| default.into()), hz: profile_hz, format }
+                Profile { out: out.unwrap_or_else(|| profile_format.default_file().into()), hz: profile_hz, format }
             });
             with_project_run(ficheiro, jit, profile.as_ref(), trace.as_deref(), allow_ffi, deps)
         }
-        Cmd::Check { alvo, deps } => with_deps(true, deps, || cmd_check(alvo.as_deref())),
-        Cmd::Fmt { alvo, check } => cmd_fmt(alvo.as_deref(), check),
+        Cmd::Check { alvo, format, deps, .. } => with_deps(true, deps, |d| cmd_check(alvo.as_deref(), format, d)),
+        Cmd::Fmt { alvo, check, .. } => cmd_fmt(alvo.as_deref(), check),
         Cmd::Fix { ficheiro, return_nil, check } => with_entry(ficheiro, |p| cmd_fix(p, check, return_nil)),
         Cmd::TestFile { dir } => testproc::worker(&dir),
-        Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty, deps } => {
+        Cmd::Test { alvo, leaks, procs, allow_ffi, allow_empty, deps, .. } => {
+            if alvo.is_none() {
+                match workspace_here() {
+                    Ok(Some(ws)) => return report("test", test_members(&ws, allow_empty)),
+                    Ok(None) => {}
+                    Err(e) => return report("test", Err(e)),
+                }
+            }
             // As dependências vêm do lock, como no `run`: um clone limpo também testa.
             let deps = match resolve_deps(deps) {
                 Ok(d) => d,
@@ -589,26 +635,26 @@ fn main() -> ExitCode {
             }
         }
         Cmd::Toolchain { cmd } => cmd_toolchain(cmd),
-        Cmd::Build { native, ficheiro, output, cpu, target, all_targets, deps } => {
+        Cmd::Build { native, ficheiro, output, cpu, target, all_targets, deps, .. } => {
             let what = match target {
                 Some(t) => BuildFor::Target(t),
                 None if all_targets => BuildFor::AllTargets,
                 None => BuildFor::Host,
             };
             if native {
-                with_deps(false, deps, || cmd_build_native(ficheiro, output, cpu.into(), what))
+                with_deps(false, deps, |_| cmd_build_native(ficheiro, output, cpu.into(), what))
             } else {
                 cmd_build(what, deps)
             }
         }
         Cmd::Install { path, deps } => cmd_install(path, deps),
-        Cmd::Update { offline } => cmd_update(offline),
+        Cmd::Update { offline, .. } => cmd_update(offline),
         Cmd::Vendor { deps } => cmd_vendor(deps),
         Cmd::Tree { deps } => cmd_tree(deps),
         Cmd::Doctor => doctor::cmd_doctor(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
         Cmd::Bench { ficheiro, comandos, opts } => cmd_bench(ficheiro, comandos, *opts),
-        Cmd::Lint { alvo, deps } => with_deps(true, deps, || cmd_lint(alvo.as_deref())),
+        Cmd::Lint { alvo, format, deps, .. } => with_deps(true, deps, |d| cmd_lint(alvo.as_deref(), format, d)),
         Cmd::Doc { out } => cmd_doc(&out),
     }
 }
@@ -654,6 +700,22 @@ enum ProfileFormat {
     Pprof,
 }
 
+impl ProfileFormat {
+    fn default_file(self) -> &'static str {
+        match self {
+            ProfileFormat::Folded => "perfil.folded",
+            ProfileFormat::Pprof => "perfil.pb",
+        }
+    }
+}
+
+/// Os valores do `--format` do `check` e do `lint`.
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
 /// O que o `ayize run --profile` pediu.
 struct Profile {
     out: std::path::PathBuf,
@@ -687,30 +749,98 @@ fn with_project_run(
     with_entry(ficheiro, |p| cmd_run(p, jit, profile, trace))
 }
 
+/// O `--edition` foi dado: vale para todos os membros.
+static EDITION_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Passa para a pasta do membro que o comando escolhe: o do `-p` ou, na raiz de um workspace, o único
+/// programa para o `run` e o `build`. Os caminhos já escritos nas flags continuam a contar a partir de onde
+/// se chamou.
+fn enter_member(cmd: &mut Cmd) -> Result<(), String> {
+    use std::path::PathBuf;
+    let (flag, target, program) = match &*cmd {
+        Cmd::Run { pkg, ficheiro, .. } | Cmd::Build { pkg, ficheiro, .. } => (pkg, ficheiro.as_ref(), true),
+        Cmd::Check { pkg, alvo, .. } | Cmd::Lint { pkg, alvo, .. } | Cmd::Fmt { pkg, alvo, .. } | Cmd::Test { pkg, alvo, .. } => {
+            (pkg, alvo.as_ref(), false)
+        }
+        Cmd::Add { pkg, .. } | Cmd::Remove { pkg, .. } | Cmd::Update { pkg, .. } => (pkg, None, false),
+        _ => return Ok(()),
+    };
+    if let (Some(p), Some(t)) = (&flag.package, target) {
+        return Err(format!("choose a member (`-p {p}`) or a path (`{t}`), not both"));
+    }
+    if target.is_some() || (flag.package.is_none() && !program) {
+        return Ok(());
+    }
+    let project = match pkg::find_project_root() {
+        Some(root) => Project::open(&root)?,
+        None if flag.package.is_some() => return Err("not inside a project (no Ayize.toml)".to_string()),
+        None => return Ok(()),
+    };
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    match &flag.package {
+        Some(name) => project.enter(name)?,
+        None if project.all() => project.enter(project.only_program()?)?,
+        None => return Ok(()),
+    }
+    let from_here = |p: &mut PathBuf| *p = here.join(&p);
+    match cmd {
+        Cmd::Run { profile, profile_format, trace, .. } => {
+            if let Some(out) = profile {
+                from_here(out.get_or_insert_with(|| profile_format.default_file().into()));
+            }
+            trace.iter_mut().for_each(from_here);
+        }
+        Cmd::Build { output: Some(o), .. } => *o = here.join(&*o).to_string_lossy().into_owned(),
+        // No `Ayize.toml`, o caminho conta a partir da pasta do membro.
+        Cmd::Add { path: Some(p), .. } if std::path::Path::new(&*p).is_relative() => {
+            let member = std::env::current_dir().and_then(|d| d.canonicalize()).map_err(|e| e.to_string())?;
+            let dir = here.join(&*p).canonicalize().map_err(|_| format!("there is no folder `{p}`"))?;
+            *p = pkg::workspace::relative(&member, &dir);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// O workspace, se se está na raiz dele e o comando é para todos os membros.
+fn workspace_here() -> Result<Option<Project>, String> {
+    let Some(root) = pkg::find_project_root() else { return Ok(None) };
+    Ok(Some(Project::open(&root)?).filter(Project::all))
+}
+
 /// Resolve as dependências do projecto onde se está e diz ao interpretador onde estão
-/// (`AYIZE_MODULE_PATH`). `None` fora de um projecto, ou se ele não tiver dependências.
+/// (`AYIZE_MODULE_PATH`). `None` fora de um projecto, ou se ele não tiver dependências. Na raiz de um
+/// workspace, as de todos os membros.
 fn resolve_deps(flags: DepFlags) -> Result<Option<pkg::Resolution>, String> {
     let Some(root) = pkg::find_project_root() else { return Ok(None) };
-    let manifest = pkg::Manifest::load_project(&root.join("Ayize.toml"))?;
-    if !pkg::has_deps(&root, &manifest) {
+    let project = Project::open(&root)?;
+    if !project.has_deps() {
         return Ok(None);
     }
     pkg::git::set_offline(flags.offline);
-    let res = pkg::resolve_and_lock(&root, flags.locked).map_err(|e| format!("dependency resolution failed: {e}"))?;
+    let res = pkg::resolve_and_lock(&project, flags.locked).map_err(|e| format!("dependency resolution failed: {e}"))?;
+    let res = match project.current() {
+        Some(m) if !project.all() => res.scope(&m.manifest.name),
+        _ => res,
+    };
     std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res));
     Ok(Some(res))
 }
 
 /// Corre um comando que não precisa sempre das dependências: resolve-as antes se `needed`, ou se uma das
 /// flags pedir uma garantia sobre elas (que assim vale também com um ficheiro explícito).
-fn with_deps(needed: bool, flags: DepFlags, run: impl FnOnce() -> ExitCode) -> ExitCode {
+fn with_deps(needed: bool, flags: DepFlags, run: impl FnOnce(Option<&pkg::Resolution>) -> ExitCode) -> ExitCode {
+    let mut deps = None;
     if needed || flags.any() {
-        if let Err(e) = resolve_deps(flags) {
-            eprintln!("ayize: {e}");
-            return ExitCode::FAILURE;
-        }
+        deps = match resolve_deps(flags) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("ayize: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
     }
-    run()
+    run(deps.as_ref())
 }
 
 /// Fixa que bibliotecas nativas o programa pode carregar (AEP-0037): as do `[ffi] allow` do projecto
@@ -954,12 +1084,16 @@ _ayize() {
     fi
     case "${COMP_WORDS[1]}" in
         new)         COMPREPLY=( $(compgen -W "--lib" -- "$cur") ) ;;
-        add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev --offline" -- "$cur") ) ;;
-        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace --time --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
-        build)       COMPREPLY=( $(compgen -W "--native -o --output --target --all-targets --cpu --offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
-        fmt|fix)     COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev --offline -p" -- "$cur") ) ;;
+        run)         COMPREPLY=( $(compgen -W "--jit --profile --profile-format --profile-hz --trace --time --offline --locked -p" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        build)       COMPREPLY=( $(compgen -W "--native -o --output --target --all-targets --cpu --offline --locked -p" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        remove|update) COMPREPLY=( $(compgen -W "-p" -- "$cur") ) ;;
+        fmt)         COMPREPLY=( $(compgen -W "--check -p" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        fix)         COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         install|vendor|tree) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") ) ;;
-        check|test|bench|lint) COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        check|lint)  COMPREPLY=( $(compgen -W "--format --offline --locked -p" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        test)        COMPREPLY=( $(compgen -W "--offline --locked -p" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        bench)       COMPREPLY=( $(compgen -W "--offline --locked" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         publish)     COMPREPLY=( $(compgen -W "--tag --push" -- "$cur") ) ;;
         doc)         COMPREPLY=( $(compgen -W "--out" -- "$cur") ) ;;
         serve)       COMPREPLY=( $(compgen -W "doc --port" -- "$cur") ) ;;
@@ -980,13 +1114,16 @@ if (( CURRENT == 2 )); then
 fi
 case ${words[2]} in
     new)         _arguments '--lib[criar biblioteca]' ;;
-    add)         _arguments '--path[caminho local]:dir:_files -/' '--git[url git]:' '--tag[tag semver]:' '--rev[commit]:' '--offline[sem rede]' ;;
-    run)         _arguments '--jit[backend JIT]' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
-    build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '--target[alvo]:alvo:(linux-x64 linux-arm64 macos-arm64 macos-x64 windows-x64)' '--all-targets[todos os alvos instalados]' '--cpu[CPU]:cpu:(base native)' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
-    fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
+    add)         _arguments '-p[membro do workspace]:membro:' '--path[caminho local]:dir:_files -/' '--git[url git]:' '--tag[tag semver]:' '--rev[commit]:' '--offline[sem rede]' ;;
+    run)         _arguments '-p[membro do workspace]:membro:' '--jit[backend JIT]' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    build)       _arguments '-p[membro do workspace]:membro:' '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '--target[alvo]:alvo:(linux-x64 linux-arm64 macos-arm64 macos-x64 windows-x64)' '--all-targets[todos os alvos instalados]' '--cpu[CPU]:cpu:(base native)' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    fmt)         _arguments '-p[membro do workspace]:membro:' '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
+    remove|update) _arguments '-p[membro do workspace]:membro:' ;;
     fix)         _arguments '--check[só mostra o diff]' '*:ficheiro:_files -g "*.az"' ;;
     install|vendor|tree) _arguments '--offline[sem rede]' '--locked[lock fixo]' ;;
-    check|test|bench|lint) _arguments '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    check|lint)  _arguments '-p[membro do workspace]:membro:' '--format[formato]:formato:(text json)' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    test)        _arguments '-p[membro do workspace]:membro:' '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
+    bench)       _arguments '--offline[sem rede]' '--locked[lock fixo]' '*:ficheiro:_files -g "*.az"' ;;
     publish)     _arguments '--tag[tag]:' '--push[empurra]' ;;
     doc)         _arguments '--out[diretório]:dir:_files -/' ;;
     serve)       _arguments '1:alvo:(doc)' '--port[porta]:porta:' ;;
@@ -1026,6 +1163,8 @@ complete -c ayize -n '__fish_seen_subcommand_from add' -l tag    -d 'tag semver'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l rev    -d 'commit'
 complete -c ayize -n '__fish_seen_subcommand_from add run test check lint build install vendor tree bench' -l offline -d 'sem rede'
 complete -c ayize -n '__fish_seen_subcommand_from run test check lint build install vendor tree bench' -l locked -d 'não muda o Ayize.lock'
+complete -c ayize -n '__fish_seen_subcommand_from add remove update run build check lint fmt test' -s p -l package -d 'membro do workspace' -x
+complete -c ayize -n '__fish_seen_subcommand_from check lint' -l format -d 'text ou json' -xa 'text json'
 complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -l native -d 'binário nativo AOT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -s o -l output -d 'output' -r
@@ -1080,6 +1219,38 @@ struct TestOptions {
     procs: Option<u16>,
     /// Não encontrar testes é sucesso.
     allow_empty: bool,
+}
+
+/// `ayize test` na raiz de um workspace: um `ayize test -p` por membro, com as mesmas opções. Num processo só
+/// dele, cada um tem a sua pasta, as suas dependências e o seu `[ffi] allow`, como se se lá estivesse.
+fn test_members(ws: &Project, allow_empty: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("could not find the ayize executable: {e}"))?;
+    let (mut ran, mut failed) = (0, Vec::new());
+    for m in &ws.members {
+        let name = m.manifest.name.as_str();
+        // Um ficheiro que não se lê conta: é o processo do membro que diz porquê.
+        let has_tests = project_sources(&m.dir)?
+            .iter()
+            .any(|f| ayize_driver::scan_tests(&f.to_string_lossy()).map_or(true, |(run, has)| has || run.is_suite || run.ignored_main));
+        if !has_tests {
+            eprintln!("{name}: no tests");
+            continue;
+        }
+        eprintln!("{name}:");
+        let status = std::process::Command::new(&exe)
+            .args(std::env::args_os().skip(1))
+            .args(["-p", name])
+            .status()
+            .map_err(|e| format!("could not start `{}`: {e}", exe.display()))?;
+        ran += 1;
+        if !status.success() {
+            failed.push(name);
+        }
+    }
+    if ran == 0 && !allow_empty {
+        return Err("no tests found in this workspace\n  hint: write `fn test_*()`; `--allow-empty` accepts a run without tests".to_string());
+    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("failed in: {}", failed.join(", "))) }
 }
 
 fn cmd_test(target: Option<&str>, opts: TestOptions) -> ExitCode {
@@ -1442,17 +1613,49 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
     }
 }
 
-/// Os ficheiros do `check`, do `lint` e do `fmt`: os do projecto, os de uma pasta, ou um só. Não haver
-/// nenhum é um erro: um caminho enganado não pode passar por «sem problemas».
-fn source_files(target: Option<&str>, cmd: &str) -> Result<Vec<std::path::PathBuf>, String> {
-    use std::path::{Path, PathBuf};
-    let files = match target {
-        Some(t) if Path::new(t).is_dir() => {
-            let mut files = Vec::new();
-            collect_az(Path::new(t), &mut files)?;
-            files
+/// Ficheiros que se analisam com as mesmas dependências e a mesma edição.
+struct Sources {
+    /// `None`: as que já estão em vigor.
+    member: Option<pkg::workspace::Member>,
+    files: Vec<std::path::PathBuf>,
+}
+
+impl Sources {
+    /// Põe em vigor as dependências e a edição do membro. Só vê as que ele declara: o que passa na raiz do
+    /// workspace também passa na pasta dele.
+    fn enter(&self, deps: Option<&pkg::Resolution>) {
+        let Some(m) = &self.member else { return };
+        if let Some(res) = deps {
+            std::env::set_var(pkg::MODULE_PATH_ENV, pkg::module_path_env(&res.scope(&m.manifest.name)));
         }
-        Some(t) => vec![PathBuf::from(t)],
+        if !EDITION_FLAG.load(std::sync::atomic::Ordering::Relaxed) {
+            // um nome desconhecido já foi recusado ao ler o manifesto.
+            let edition = m.manifest.edition.as_deref().and_then(|e| ayize_sema::edition::Edition::parse(e).ok());
+            ayize_sema::edition::set_current(edition.unwrap_or(ayize_sema::edition::Edition::OLDEST));
+        }
+    }
+}
+
+/// Os ficheiros do `check`, do `lint` e do `fmt`: os do projecto (na raiz de um workspace, os de cada
+/// membro), os de uma pasta, ou um só. Não haver nenhum é um erro: um caminho enganado não pode passar por
+/// «sem problemas».
+fn source_files(target: Option<&str>, cmd: &str) -> Result<Vec<Sources>, String> {
+    use std::path::{Path, PathBuf};
+    let enter = |root: &Path| std::env::set_current_dir(root).map_err(|e| format!("could not enter `{}`: {e}", root.display()));
+    let one = |files| vec![Sources { member: None, files }];
+    let groups = match target {
+        Some(t) => {
+            let mut files = Vec::new();
+            if Path::new(t).is_dir() {
+                collect_az(Path::new(t), &mut files)?;
+            } else {
+                files.push(PathBuf::from(t));
+            }
+            match workspace_here()? {
+                None => one(files),
+                Some(ws) => by_member(&ws, files),
+            }
+        }
         None => {
             let root = pkg::find_project_root().ok_or_else(|| {
                 format!(
@@ -1460,14 +1663,40 @@ fn source_files(target: Option<&str>, cmd: &str) -> Result<Vec<std::path::PathBu
                      → pass a file or a folder (e.g. `ayize {cmd} src/`) or run inside a project"
                 )
             })?;
-            std::env::set_current_dir(&root).map_err(|e| format!("could not enter `{}`: {e}", root.display()))?;
-            project_sources(Path::new(""))?
+            enter(&root)?;
+            match workspace_here()? {
+                None => one(project_sources(Path::new(""))?),
+                Some(ws) => {
+                    let mut groups = Vec::new();
+                    for m in ws.members {
+                        let files = project_sources(m.dir.strip_prefix(&ws.root).unwrap_or(&m.dir))?;
+                        groups.push(Sources { member: Some(m), files });
+                    }
+                    groups
+                }
+            }
         }
     };
-    if files.is_empty() {
+    if groups.iter().all(|g| g.files.is_empty()) {
         return Err(format!("no .az files in {}", target.unwrap_or("this project")));
     }
-    Ok(files)
+    Ok(groups)
+}
+
+/// Separa ficheiros dados na raiz de um workspace pelo membro a que pertencem.
+fn by_member(ws: &Project, files: Vec<std::path::PathBuf>) -> Vec<Sources> {
+    let mut groups: Vec<Sources> = Vec::new();
+    for f in files {
+        let full = f.canonicalize().unwrap_or_else(|_| f.clone());
+        // o mais fundo: a raiz também pode ser um pacote.
+        let member = ws.members.iter().filter(|m| full.starts_with(&m.dir)).max_by_key(|m| m.dir.components().count());
+        let same = |g: &&mut Sources| g.member.as_ref().map(|m| &m.dir) == member.map(|m| &m.dir);
+        match groups.iter_mut().find(same) {
+            Some(g) => g.files.push(f),
+            None => groups.push(Sources { member: member.cloned(), files: vec![f] }),
+        }
+    }
+    groups
 }
 
 /// O que um comando encontrou num ficheiro.
@@ -1482,25 +1711,29 @@ struct Found {
 fn for_each_source(
     target: Option<&str>,
     cmd: &str,
+    deps: Option<&pkg::Resolution>,
     each: impl Fn(&str, bool) -> Found,
     summary: impl Fn(usize, &Found),
 ) -> ExitCode {
-    let files = match source_files(target, cmd) {
-        Ok(f) => f,
+    let groups = match source_files(target, cmd) {
+        Ok(g) => g,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
         }
     };
-    let many = files.len() > 1;
+    let count: usize = groups.iter().map(|g| g.files.len()).sum();
     let mut total = Found::default();
-    for f in &files {
-        let found = each(&f.to_string_lossy(), many);
-        total.errors += found.errors;
-        total.warnings += found.warnings;
+    for g in &groups {
+        g.enter(deps);
+        for f in &g.files {
+            let found = each(&f.to_string_lossy(), count > 1);
+            total.errors += found.errors;
+            total.warnings += found.warnings;
+        }
     }
-    if many {
-        summary(files.len(), &total);
+    if count > 1 {
+        summary(count, &total);
     }
     if total.errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
@@ -1523,9 +1756,114 @@ fn analyse_source(path: &str) -> Option<(String, Vec<Diagnostic>)> {
     }
 }
 
+/// `--format json` (AEP-0068 §6): um objecto por linha no stdout, e o resumo no fim. Tudo o resto vai para
+/// o stderr. `schema` só sobe quando um campo muda de sentido ou desaparece.
+fn report_json(target: Option<&str>, cmd: &str, deps: Option<&pkg::Resolution>) -> ExitCode {
+    use ayize_stdlib::json::{to_string, Json};
+    let line = |kind: &str, fields: Vec<(&str, Json)>| {
+        let mut all = vec![("type".to_string(), Json::Str(kind.into()))];
+        all.extend(fields.into_iter().map(|(k, v)| (k.to_string(), v)));
+        println!("{}", to_string(&Json::Object(all)));
+    };
+    let count = |n: usize| Json::Int(n as i64);
+    let groups = match source_files(target, cmd) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (mut errors, mut warnings) = (0, 0);
+    for g in &groups {
+        g.enter(deps);
+        for f in &g.files {
+            let path = f.to_string_lossy();
+            let (src, diags) = json_diagnostics(&path);
+            for d in diags {
+                // Sem posição real, os quatro campos são `null`.
+                let [l, c, el, ec] = match d.span {
+                    Some(s) => {
+                        let (a, b) = (ayize_lexer::line_col(&src, s.start), ayize_lexer::line_col(&src, s.end));
+                        [a.0, a.1, b.0, b.1].map(count)
+                    }
+                    None => [Json::Null, Json::Null, Json::Null, Json::Null],
+                };
+                let text = |s: Option<String>| s.map_or(Json::Null, Json::Str);
+                line("diagnostic", vec![
+                    ("file", Json::Str(path.to_string())),
+                    ("severity", Json::Str(if d.error { "error" } else { "warning" }.into())),
+                    ("code", text(d.code)),
+                    ("message", Json::Str(d.message)),
+                    ("line", l),
+                    ("column", c),
+                    ("end_line", el),
+                    ("end_column", ec),
+                    ("hint", text(d.hint)),
+                ]);
+                if d.error { errors += 1 } else { warnings += 1 }
+            }
+        }
+    }
+    line("summary", vec![
+        ("schema", Json::Int(1)),
+        ("command", Json::Str(cmd.into())),
+        ("ok", Json::Bool(errors == 0)),
+        ("files", count(groups.iter().map(|g| g.files.len()).sum())),
+        ("errors", count(errors)),
+        ("warnings", count(warnings)),
+    ]);
+    if errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+struct JsonDiagnostic {
+    error: bool,
+    code: Option<String>,
+    message: String,
+    span: Option<std::ops::Range<usize>>,
+    hint: Option<String>,
+}
+
+/// A fonte e os diagnósticos de um ficheiro. O que impede a análise (leitura, sintaxe) também é um
+/// diagnóstico: quem só lê o stdout não o pode perder.
+fn json_diagnostics(path: &str) -> (String, Vec<JsonDiagnostic>) {
+    let fatal = |message: &str, span| {
+        // Alguns erros do parser trazem o código no texto (`E0618: …`), e os internos entre parênteses.
+        let bare = message.trim_start_matches('[');
+        let (code, rest) = bare.split_at_checked(5).unwrap_or(("", bare));
+        let coded = code.starts_with('E') && code[1..].bytes().all(|b| b.is_ascii_digit());
+        let (code, message) =
+            if coded { (Some(code.to_string()), rest.trim_start_matches([']', ':', ' '])) } else { (None, message) };
+        vec![JsonDiagnostic { error: true, code, message: message.to_string(), span, hint: None }]
+    };
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => return (String::new(), fatal(&format!("cannot read the file: {e}"), None)),
+    };
+    let diags = match ayize_driver::analyse_file(path, &src) {
+        Ok(diags) => diags
+            .iter()
+            .map(|d| JsonDiagnostic {
+                error: d.is_error(),
+                code: Some(d.code.to_string()),
+                message: d.msg.clone(),
+                span: d.span_start.zip(d.span_end).filter(|(a, b)| b > a).map(|(a, b)| a..b),
+                hint: diag_hint(d),
+            })
+            .collect(),
+        Err(e) => match ayize_driver::syntax_error(&src) {
+            Some(s) => fatal(&s.msg, Some(s.span).filter(|s| !s.is_empty())),
+            None => fatal(&fmt_driver_error(path, e), None),
+        },
+    };
+    (src, diags)
+}
+
 /// `ayize check [ficheiro|pasta]`
-fn cmd_check(target: Option<&str>) -> ExitCode {
-    for_each_source(target, "check", check_file, |files, t| {
+fn cmd_check(target: Option<&str>, format: OutputFormat, deps: Option<&pkg::Resolution>) -> ExitCode {
+    if format == OutputFormat::Json {
+        return report_json(target, "check", deps);
+    }
+    for_each_source(target, "check", deps, check_file, |files, t| {
         if t.errors + t.warnings == 0 {
             eprintln!("✓ {files} files: no problems");
         } else {
@@ -1608,10 +1946,7 @@ fn fmt_diag_python(file: &str, src: &str, d: &Diagnostic) -> String {
     };
     // A sugestão ESTRUTURADA da análise (ex.: did-you-mean do E0425) tem
     // precedência sobre as dicas estáticas por código.
-    let hint = match &d.hint {
-        Some(h) => format!("\n  hint: {h}"),
-        None => hint_for_diag(d),
-    };
+    let hint = diag_hint(d).map(|h| format!("\n  hint: {h}")).unwrap_or_default();
     format!("{context}[{}] {sev_label}: {}{hint}", d.code, d.msg)
 }
 
@@ -1621,30 +1956,35 @@ fn use_pt() -> bool {
     std::env::var("AYIZE_LANG").map(|v| v == "pt").unwrap_or(false)
 }
 
-fn hint_for_diag(d: &Diagnostic) -> String {
+/// A sugestão de um diagnóstico: a da análise, ou a dica estática do código.
+fn diag_hint(d: &Diagnostic) -> Option<String> {
+    d.hint.clone().or_else(|| hint_for_diag(d).map(str::to_string))
+}
+
+fn hint_for_diag(d: &Diagnostic) -> Option<&'static str> {
     let msg = &d.msg;
     if use_pt() {
         if msg.contains("is never used") && d.code == "E0431" {
-            return "\n  hint: usa o valor, ou muda o nome para `_nome` para suprimir este aviso".into();
+            return Some("usa o valor, ou muda o nome para `_nome` para suprimir este aviso");
         }
         if msg.contains("is never used") && d.code == "E0432" {
-            return "\n  hint: remove a linha `import ...` ou usa o módulo no código".into();
+            return Some("remove a linha `import ...` ou usa o módulo no código");
         }
         if d.code == "W0021" {
-            return "\n  hint: `ayize fix <ficheiro>` reescreve `type` de registo em `struct` + `impl` automaticamente".into();
+            return Some("`ayize fix <ficheiro>` reescreve `type` de registo em `struct` + `impl` automaticamente");
         }
     } else {
         if msg.contains("is never used") && d.code == "E0431" {
-            return "\n  hint: use the value, or prefix the name with `_` to suppress this warning".into();
+            return Some("use the value, or prefix the name with `_` to suppress this warning");
         }
         if msg.contains("is never used") && d.code == "E0432" {
-            return "\n  hint: remove the `import ...` line or use the module in the code".into();
+            return Some("remove the `import ...` line or use the module in the code");
         }
         if d.code == "W0021" {
-            return "\n  hint: `ayize fix <file>` rewrites record `type` into `struct` + `impl` automatically".into();
+            return Some("`ayize fix <file>` rewrites record `type` into `struct` + `impl` automatically");
         }
     }
-    String::new()
+    None
 }
 
 /// Formata um DriverError (parse/lex) com contexto Python-style.
@@ -1763,7 +2103,7 @@ fn method_receiver(msg: &str) -> Option<&str> {
 
 /// `ayize fmt [ficheiro|pasta] [--check]`. Com vários ficheiros, só nomeia os que mudou.
 fn cmd_fmt(target: Option<&str>, check: bool) -> ExitCode {
-    for_each_source(target, "fmt", |path, many| fmt_file(path, check, many), |files, t| {
+    for_each_source(target, "fmt", None, |path, many| fmt_file(path, check, many), |files, t| {
         if t.errors > 0 {
             // Os que falharam ficam como estavam, com ou sem `--check`.
             eprintln!("\n{files} files: {} failed", t.errors);
@@ -1925,6 +2265,9 @@ fn cmd_new(target: &str, lib: bool) -> Result<(), String> {
         let cd = if target == "." { String::new() } else { format!("cd {target} && ") };
         println!("project '{name}' created  (run: {cd}ayize run)");
     }
+    if let Some((root, member)) = workspace_above(dir) {
+        println!("  to make it part of the workspace, add \"{member}\" to `members` in {}", root.join("Ayize.toml").display());
+    }
     const IGNORE: [&str; 3] = ["/build/", "/ayize_modules/", "/.ayize/"];
     match fs::read_to_string(dir.join(".gitignore")) {
         Err(_) => write(".gitignore", &(IGNORE.join("\n") + "\n"))?,
@@ -1939,6 +2282,17 @@ fn cmd_new(target: &str, lib: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// A raiz de workspace acima de `dir` que ainda não o lista, se houver, e o caminho de `dir` a partir dela.
+fn workspace_above(dir: &std::path::Path) -> Option<(std::path::PathBuf, String)> {
+    let dir = dir.canonicalize().ok()?;
+    let (root, listed) = dir.ancestors().skip(1).find_map(|d| {
+        let content = std::fs::read_to_string(d.join("Ayize.toml")).ok()?;
+        Some((d, pkg::manifest::workspace_members(&content).ok()??))
+    })?;
+    let there = listed.iter().any(|m| root.join(m).canonicalize().is_ok_and(|m| m == dir));
+    (!there).then(|| (root.to_path_buf(), pkg::workspace::relative(root, &dir)))
+}
+
 /// Escreve o erro de um comando, com o nome dele, e devolve o código de saída.
 fn report(cmd: &str, r: Result<(), String>) -> ExitCode {
     match r {
@@ -1950,23 +2304,33 @@ fn report(cmd: &str, r: Result<(), String>) -> ExitCode {
     }
 }
 
+/// O membro cujo `Ayize.toml` o `add` e o `remove` alteram: o da pasta onde se está.
+fn editable(project: &Project) -> Result<usize, String> {
+    let here = project.current().map(|m| &m.dir);
+    project.members.iter().position(|m| Some(&m.dir) == here).ok_or_else(|| {
+        let names: Vec<&str> = project.members.iter().map(|m| m.manifest.name.as_str()).collect();
+        format!("this is the root of a workspace, and it has no [package]\n  hint: choose a member with `-p`: {}", names.join(", "))
+    })
+}
+
 /// `ayize remove <nome>`: tira a dependência do manifesto e volta a resolver. Como o `add`, só escreve
 /// depois de a resolução passar.
 fn cmd_remove(name: &str) -> Result<(), String> {
     let root = pkg::find_project_root().ok_or("not inside a project (no Ayize.toml)")?;
-    let path = root.join("Ayize.toml");
-    let content = std::fs::read_to_string(&path).map_err(|e| format!("could not read Ayize.toml: {e}"))?;
-    let manifest = pkg::Manifest::parse_project(&content)?;
-    if !manifest.dependencies.iter().any(|d| d.name == name) {
-        let via = pkg::resolve::resolve_project(&root, &manifest, pkg::Mode::Normal).ok().and_then(|res| {
-            res.deps.iter().find(|(_, d)| d.children.iter().any(|c| c == name)).map(|(n, _)| n.clone())
+    let project = Project::open(&root)?;
+    let member = editable(&project)?;
+    let content = pkg::manifest::read(&root.join("Ayize.toml"))?;
+    let me = &project.members[member].manifest;
+    if !me.dependencies.iter().any(|d| d.name == name) {
+        let via = pkg::resolve::resolve_project(&project, pkg::Mode::Normal).ok().and_then(|res| {
+            res.scope(&me.name).deps.iter().find(|(_, d)| d.children.iter().any(|c| c == name)).map(|(n, _)| n.clone())
         });
         return Err(match via {
             Some(v) => format!("`{name}` is not in Ayize.toml: it is a dependency of `{v}`"),
             None => format!("`{name}` is not a dependency of this project"),
         });
     }
-    let (_, changes) = pkg::apply_manifest(&root, &pkg::remove_dep(&content, name)?, pkg::Mode::Normal)?;
+    let (_, changes) = pkg::apply_manifests(&project, &[(member, pkg::remove_dep(&content, name)?)], pkg::Mode::Normal)?;
     println!("removed `{name}`");
     for (_, line) in changes.iter().filter(|(n, _)| n != name) {
         println!("  {line}");
@@ -1997,16 +2361,24 @@ fn cmd_clean() -> Result<(), String> {
         }
     }
     let root = pkg::find_project_root().ok_or("not inside a project (no Ayize.toml)")?;
+    // na raiz de um workspace, também o de cada membro.
+    let mut places = vec![(root.clone(), String::new())];
+    if let Some(ws) = workspace_here()? {
+        let members = ws.members.into_iter().filter(|m| m.dir != ws.root);
+        places.extend(members.map(|m| (m.dir.clone(), format!("{}/", pkg::workspace::relative(&ws.root, &m.dir)))));
+    }
     let mut removed = Vec::new();
     let mut bytes = 0;
-    for name in ["build", "ayize_modules"] {
-        let p = root.join(name);
-        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
-        bytes += size(&p);
-        // o `remove_dir_all` não segue as ligações que encontra lá dentro.
-        let done = if meta.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-        done.map_err(|e| format!("could not remove {name}: {e}"))?;
-        removed.push(name);
+    for (dir, prefix) in &places {
+        for name in ["build", "ayize_modules"] {
+            let p = dir.join(name);
+            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+            bytes += size(&p);
+            // o `remove_dir_all` não segue as ligações que encontra lá dentro.
+            let done = if meta.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+            done.map_err(|e| format!("could not remove {prefix}{name}: {e}"))?;
+            removed.push(format!("{prefix}{name}"));
+        }
     }
     if removed.is_empty() {
         println!("nothing to clean");
@@ -2031,7 +2403,6 @@ fn cmd_add(
     tag: Option<String>,
     rev: Option<String>,
 ) -> ExitCode {
-    use std::fs;
     use std::path::Path;
 
     let manifest = Path::new("Ayize.toml");
@@ -2092,9 +2463,12 @@ fn cmd_add(
     };
 
     // Resolve primeiro e só depois escreve: uma versão que não existe não estraga o manifesto.
-    let result = fs::read_to_string(manifest)
-        .map_err(|e| format!("could not read Ayize.toml: {e}"))
-        .and_then(|content| pkg::apply_manifest(Path::new("."), &manifest_add_dep(&content, nome, &dep_line), pkg::Mode::Normal));
+    let result = Project::open(Path::new(".")).and_then(|project| {
+        let member = editable(&project)?;
+        let content = manifest_add_dep(&pkg::manifest::read(manifest)?, nome, &dep_line);
+        let (res, changes) = pkg::apply_manifests(&project, &[(member, content)], pkg::Mode::Normal)?;
+        Ok((res.scope(&project.members[member].manifest.name), changes))
+    });
     match result {
         Ok((res, changes)) => {
             println!("added '{nome}'  ({kind_msg})  →  import {nome}");
@@ -2175,13 +2549,14 @@ fn collect_dir(
 /// as transitivas, resolvidas pelo lock+cache), cada pacote na sua pasta, e o manifesto.
 fn collect_payload(root: &std::path::Path, flags: DepFlags) -> Result<(String, pkg::payload::Payload), String> {
     let manifest_path = root.join("Ayize.toml");
+    let project = Project::open(root)?;
     let manifest = pkg::Manifest::load_project(&manifest_path)?;
     let mut files = Vec::new();
     let entry = collect_dir(&root.join(manifest.entry_file()), "app", &mut files)?;
     let mut deps = Vec::new();
-    if pkg::has_deps(root, &manifest) {
+    if project.has_deps() {
         pkg::git::set_offline(flags.offline);
-        let res = pkg::resolve_and_lock(root, flags.locked)?;
+        let res = pkg::resolve_and_lock(&project, flags.locked)?.scope(&manifest.name);
         for (i, (name, path)) in res.module_paths().into_iter().enumerate() {
             let path = collect_dir(&path, &format!("deps/{i}"), &mut files).map_err(|e| format!("module `{name}`: {e}"))?;
             deps.push((name, path));
@@ -2541,36 +2916,46 @@ fn cmd_update(offline: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = std::fs::read_to_string(root.join("Ayize.toml"))
-        .map_err(|e| format!("could not read Ayize.toml: {e}"))
-        .and_then(|content| pkg::upgrades(&content))
-        .and_then(|(content, list)| Ok((list, pkg::apply_manifest(&root, &content, pkg::Mode::Refresh)?)));
-    match result {
-        Ok((list, (res, changes))) => {
-            for u in &list {
-                let newer = u.incompatible.as_ref().map(|v| format!("{v} exists, not compatible"));
-                match (&u.to, newer) {
-                    (Some(to), None) => println!("{}  {} → {to}", u.name, u.from),
-                    (Some(to), Some(n)) => println!("{}  {} → {to}  ({n})", u.name, u.from),
-                    (None, None) => println!("{}  {} (up to date)", u.name, u.from),
-                    (None, Some(n)) => println!("{}  {} (up to date; {n})", u.name, u.from),
-                }
-            }
-            // as transitivas que mudaram por arrasto.
-            for (_, line) in changes.iter().filter(|(name, _)| !list.iter().any(|u| u.name == *name)) {
-                println!("{line}");
-            }
-            if list.is_empty() {
-                println!("no dependencies with a `tag` in Ayize.toml");
-            }
-            print_ffi_requests(&root, &res);
-            ExitCode::SUCCESS
+    report("update", update(&root))
+}
+
+fn update(root: &std::path::Path) -> Result<(), String> {
+    let project = Project::open(root)?;
+    let chosen: Vec<usize> = if project.all() { (0..project.members.len()).collect() } else { vec![editable(&project)?] };
+    let (mut edited, mut lists) = (Vec::new(), Vec::new());
+    for i in chosen {
+        let (content, list) = pkg::upgrades(&pkg::manifest::read(&project.members[i].dir.join("Ayize.toml"))?)?;
+        edited.push((i, content));
+        lists.push((i, list));
+    }
+    let (res, changes) = pkg::apply_manifests(&project, &edited, pkg::Mode::Refresh)?;
+    let indent = if project.all() { "  " } else { "" };
+    for (i, list) in lists.iter().filter(|(_, l)| !l.is_empty()) {
+        if project.all() {
+            println!("{}", project.members[*i].manifest.name);
         }
-        Err(e) => {
-            eprintln!("ayize update: {e}");
-            ExitCode::FAILURE
+        for u in list {
+            let newer = u.incompatible.as_ref().map(|v| format!("{v} exists, not compatible"));
+            match (&u.to, newer) {
+                (Some(to), None) => println!("{indent}{}  {} → {to}", u.name, u.from),
+                (Some(to), Some(n)) => println!("{indent}{}  {} → {to}  ({n})", u.name, u.from),
+                (None, None) => println!("{indent}{}  {} (up to date)", u.name, u.from),
+                (None, Some(n)) => println!("{indent}{}  {} (up to date; {n})", u.name, u.from),
+            }
         }
     }
+    // as transitivas que mudaram por arrasto.
+    for (_, line) in changes.iter().filter(|(name, _)| !lists.iter().flat_map(|(_, l)| l).any(|u| u.name == *name)) {
+        println!("{line}");
+    }
+    if lists.iter().all(|(_, l)| l.is_empty()) {
+        println!("no dependencies with a `tag` in Ayize.toml");
+    }
+    for (i, _) in &edited {
+        let m = &project.members[*i];
+        print_ffi_requests(&m.dir, &res.scope(&m.manifest.name));
+    }
+    Ok(())
 }
 
 /// `ayize vendor` — copia as deps git para `vendor/` (ver `pkg::vendor`).
@@ -2580,7 +2965,7 @@ fn cmd_vendor(flags: DepFlags) -> ExitCode {
         return ExitCode::FAILURE;
     };
     pkg::git::set_offline(flags.offline);
-    match pkg::vendor(&root, flags.locked) {
+    match Project::open(&root).and_then(|p| pkg::vendor(&p, flags.locked)) {
         Ok((n, skipped)) => {
             println!("vendored {n} git dependency(ies) into vendor/ (content hashes verified)");
             if !skipped.is_empty() {
@@ -2605,19 +2990,20 @@ fn cmd_tree(flags: DepFlags) -> ExitCode {
         }
     };
     pkg::git::set_offline(flags.offline);
-    let res = match pkg::resolve_and_lock(&root, flags.locked) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("ayize tree: {e}");
-            return ExitCode::FAILURE;
+    let tree = || {
+        let project = Project::open(&root)?;
+        let res = pkg::resolve_and_lock(&project, flags.locked)?;
+        for m in project.members.iter().filter(|m| project.all() || Some(&m.dir) == project.current().map(|c| &c.dir)) {
+            let res = res.scope(&m.manifest.name);
+            println!("{}", m.manifest.name);
+            let mut seen = std::collections::HashSet::new();
+            for name in res.direct.iter().flat_map(|(_, d)| d) {
+                print_tree_node(&res, name, 1, &mut seen);
+            }
         }
+        Ok(())
     };
-    println!("{}", res.root_name);
-    let mut seen = std::collections::HashSet::new();
-    for name in &res.direct {
-        print_tree_node(&res, name, 1, &mut seen);
-    }
-    ExitCode::SUCCESS
+    report("tree", tree())
 }
 
 fn print_tree_node(
@@ -2709,7 +3095,17 @@ fn cmd_publish(tag: Option<String>, push: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let manifest = match pkg::Manifest::load_project(&root.join("Ayize.toml")) {
+    let manifest = Project::open(&root).and_then(|p| match p.current() {
+        Some(m) if m.dir != p.root => Err(format!(
+            "`{}` is a member of a workspace, and cannot be published on its own yet: a version tag is of the whole \
+             repository, and a git dependency reads the Ayize.toml at its root\n  hint: to publish it, give it a \
+             repository of its own",
+            m.manifest.name
+        )),
+        Some(m) => Ok(m.manifest.clone()),
+        None => Err("this is the root of a workspace with no [package]: there is nothing to publish".to_string()),
+    });
+    let manifest = match manifest {
         Ok(m) => m,
         Err(e) => {
             eprintln!("ayize publish: {e}");
@@ -2822,8 +3218,11 @@ fn cmd_bench_train(
 }
 
 /// `ayize lint [ficheiro|pasta]` — a mesma análise do `check`, com um diagnóstico por linha.
-fn cmd_lint(target: Option<&str>) -> ExitCode {
-    for_each_source(target, "lint", lint_file, |files, t| {
+fn cmd_lint(target: Option<&str>, format: OutputFormat, deps: Option<&pkg::Resolution>) -> ExitCode {
+    if format == OutputFormat::Json {
+        return report_json(target, "lint", deps);
+    }
+    for_each_source(target, "lint", deps, lint_file, |files, t| {
         if t.errors + t.warnings == 0 {
             println!("✓ {files} files: no lint findings");
         } else {

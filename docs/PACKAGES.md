@@ -65,7 +65,7 @@ entry = "src/main.az"
 | `[ffi] allow` | as bibliotecas C que o programa pode carregar com `ffi.open`, por nome (`"z"`) ou caminho (`"./native/libgeo.so"`). Só conta no projecto que se corre: numa dependência é ignorado ([AEP-0037](aep/AEP-0037.md)) |
 | `[ffi] needs` | as bibliotecas C que este pacote precisa. É um pedido: o `ayize add` e o `ayize update` mostram-no a quem o usa, e não autoriza nada |
 | `[tool.<nome>]` | livre, para ferramentas externas: o `ayize` não a lê |
-| `[workspace]` | **ainda não implementado** — a secção dá o aviso [`W0023`](ERRORS.md) e não faz nada; passa a erro na release seguinte |
+| `[workspace] members` | as pastas dos pacotes de um workspace (ver [§6](#6-workspaces)). Com ela, `[package]` é opcional |
 
 Uma chave que não está nesta tabela (nem é `license`, `description` ou `authors`, os metadados de `[package]`)
 é erro no teu projecto, com a chave parecida. No manifesto de uma dependência é ignorada, para que um pacote
@@ -359,7 +359,65 @@ added 'saudacoes'  (path = "../saudacoes")  →  import saudacoes
 Escreve no manifesto `saudacoes = { path = "../saudacoes" }` e materializa
 `ayize_modules/saudacoes` (no `.gitignore`).
 
-## 6. Como a resolução de `import` funciona
+## 6. Workspaces
+
+Um workspace é uma pasta com vários pacotes que se desenvolvem juntos e partilham as versões das dependências
+([AEP-0068 §7](aep/AEP-0068.md)). Na raiz:
+
+```toml
+[workspace]
+members = ["core", "app", "tools/gen"]
+```
+
+Cada membro tem o seu `Ayize.toml`, e usa outro com uma dependência `path`:
+
+```console
+$ ayize add core --path core -p app
+added 'core'  (path = "../core")  →  import core
+$ ayize run
+3.6
+$ ayize tree
+core
+app
+  core (path core)
+gen
+```
+
+**Um lock.** O `Ayize.lock` e o `vendor/` estão na raiz. A regra das versões (§2.1) aplica-se aos pedidos de
+todos os membros, e o resultado não depende da ordem de `members`. Um conflito entre membros é erro:
+
+```console
+$ ayize check
+ayize: dependency resolution failed: incompatible versions of `greet` (file:///tmp/greet):
+  v1.2.0  required by app
+  v2.0.0  required by core
+  1.x and 2.x are not compatible, and a workspace uses one version of each package
+  hint: choose versions of the packages above that agree on one of them
+```
+
+**Em que membro trabalha cada comando.**
+
+| Onde | `check` `lint` `fmt` `test` `update` `tree` `clean` | `run` `build` | `add` `remove` |
+|---|---|---|---|
+| na raiz | todos, pela ordem de `members` | o único que é um programa; com vários, erro a pedir `-p` | o pacote da raiz; sem ele, erro a pedir `-p` |
+| na pasta de um membro | esse | esse | esse |
+| com `-p <nome>` | esse (o `tree` e o `clean` não têm `-p`) | esse | esse |
+
+- O `-p` funciona a partir de qualquer pasta do workspace, e recebe o nome do pacote, não o da pasta.
+- O programa e os testes correm na pasta do membro. Os caminhos das flags (`--path`, `-o`, `--profile`, `--trace`)
+  contam a partir de onde se chama.
+- Um membro só importa as dependências que declara, mesmo que outro tenha mais. O `[ffi] allow` de um não vale nos
+  outros.
+
+**O que é um membro.** Uma pasta dentro da raiz, com `Ayize.toml` e um nome que nenhum outro usa. Não há padrões
+(`*`) nem workspaces dentro de workspaces. Se a raiz tiver `[package]`, esse pacote também faz parte, sem se
+escrever em `members`. Uma pasta que `members` não lista é um projecto independente, com o seu lock. Um
+`Ayize.lock` na pasta de um membro é erro: apaga-o.
+
+**Limite.** Um membro ainda não se publica: a tag `vX.Y.Z` é do repositório inteiro, e uma dependência git lê o
+`Ayize.toml` da raiz dele.
+
+## 7. Como a resolução de `import` funciona
 
 Para `import foo`, o interpretador procura, por ordem:
 
@@ -373,7 +431,7 @@ Para `import foo`, o interpretador procura, por ordem:
 Imports circulares são detectados (erro `E0427`); o mesmo módulo importado por
 dois caminhos (diamante) é permitido.
 
-## 7. Resumo dos comandos
+## 8. Resumo dos comandos
 
 | Comando | O que faz |
 |---|---|
@@ -388,6 +446,7 @@ dois caminhos (diamante) é permitido.
 | `ayize tree` | imprime o grafo de dependências resolvidas |
 | `… --offline` | não usa a rede; falha se faltar um commit (§3.2) |
 | `… --locked` | não muda o `Ayize.lock`; falha se estiver desactualizado (§3.2) |
+| `… -p <membro>` | trabalha num membro do workspace (§6) |
 | `ayize run` | corre o `entry` do `Ayize.toml` (resolve deps via lock+cache) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |
 | `ayize install [path]` | constrói e instala em `~/.ayize/bin/<nome>` |
