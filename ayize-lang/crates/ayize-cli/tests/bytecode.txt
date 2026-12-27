@@ -671,7 +671,7 @@ Traceback (most recent call last):
   File "<case>", line 35, in body
     print(x[0])
     ^^^^^^^^^^^
-[E0503] only a list, tuple, map, string or bytes can be indexed, but this is integer
+[E0503] only a list, tuple, map, string, bytes or table can be indexed, but this is integer
 exit 1
 
 === case ===

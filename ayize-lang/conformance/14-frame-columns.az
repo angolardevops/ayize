@@ -11,32 +11,32 @@ fn main() {
     print(raw.schema())
 
     // Limpeza encadeada: "$1,234" → 1234.0 ("n/a" → null, sem derrubar o pipeline).
-    let price = raw.col("price").str_replace("$", "").str_replace(",", "").cast("float")
+    let price = raw["price"].replace("$", "").replace(",", "").cast("float", strict: false)
     let df = raw.with_column("price", price)
-    print(df.col("price").to_list())
+    print(df["price"].to_list())
 
     // Máscaras de nulidade TOTAIS (contagem via cast para int → sum).
-    print(df.col("price").isnull().cast("int").sum())
-    print(df.col("price").notnull().cast("int").sum())
+    print(df["price"].is_null().cast("int").sum())
+    print((!df["price"].is_null()).cast("int").sum())
 
     // Máscaras compostas (lógica de Kleene): activos com price > 1000.
-    let caros = df.filter(df.col("active").eq("yes").and(df.col("price").gt(1000)))
+    let caros = df.filter((df["active"] == "yes") & (df["price"] > 1000))
     print(caros.nrows())
-    print(caros.col("name").to_list())
+    print(caros["name"].to_list())
     // or() e not()
-    print(df.filter(df.col("active").eq("yes").or(df.col("price").gt(200))).nrows())
-    print(df.filter(df.col("active").eq("yes").not()).col("name").to_list())
+    print(df.filter((df["active"] == "yes") | (df["price"] > 200)).nrows())
+    print(df.filter(!(df["active"] == "yes"))["name"].to_list())
 
     // Estatísticas skip-null (salary tem um null): median/std/quantile.
-    print(df.col("salary").median())
-    print(df.col("salary").std())
-    print(df.col("salary").quantile(0.5))
+    print(df["salary"].median())
+    print(df["salary"].std())
+    print(df["salary"].quantile(0.5))
 
     // group_by com a nova agregação median (o null de ops é saltado no grupo).
     print(df.group_by("dept", {"salary": "median"}).to_csv())
 
     // map(fn): departamento em maiúsculas (re-coagido para coluna de strings).
-    print(df.col("dept").map(fn(d) => d.upper()).to_list())
+    print(df["dept"].map(fn(d) => d.upper()).to_list())
 
     // Regressão join: chaves int (esquerda) unificam com float integral (direita)
     // → exatamente 1 linha casa (1 == 1.0; 2 e 3.0 ficam de fora no inner).
@@ -56,7 +56,7 @@ fn main() {
     // conteúdo. Um filtro que esvazia o frame MANTÉM as 2 colunas numéricas (a, b) — o tensor
     // é [0, 2], nunca [0, 0]; a coluna string (c) fica de fora pelo dtype, não por conteúdo.
     let num = data.from_cols({"a": [1, 2, 3], "b": [1.5, 2.5, 3.5], "c": ["x", "y", "z"]})
-    let vazio = num.filter(num.col("a").gt(100))
+    let vazio = num.filter(num["a"] > 100)
     print(vazio.schema())              // {a: int, b: float, c: string} — esquema preservado
     print(vazio.to_tensor().shape())   // [0, 2] — largura estável mesmo com 0 linhas
     print(num.to_tensor().shape())     // [3, 2]
@@ -68,8 +68,8 @@ fn main() {
 // Column era coagido a Null em silêncio e o filtro vinha VAZIO.
 fn col_vs_col() {
     let f = data.from_csv("a,b\n3,1\n1,3\n2,2\n")
-    print(f.filter(f.col("a").gt(f.col("b"))).nrows())   // 1
-    print(f.filter(f.col("a").eq(f.col("b"))).nrows())   // 1
+    print(f.filter(f["a"] > f["b"]).nrows())   // 1
+    print(f.filter(f["a"] == f["b"]).nrows())   // 1
 }
 
 // Narrowing derivado (ronda 4): cast("float") de coluna toda-Null e re-attach
@@ -77,7 +77,7 @@ fn col_vs_col() {
 // da mesma coluna preserva a largura do tensor.
 fn dtype_derivado_estavel() {
     let num = data.from_csv("a,b\n1,1.5\n2,2.5\n")
-    let vazio = num.filter(num.col("a").gt(100))
-    print(vazio.with_column("b", vazio.col("b")).to_tensor().shape())   // [0, 2]
+    let vazio = num.filter(num["a"] > 100)
+    print(vazio.with_column("b", vazio["b"]).to_tensor().shape())   // [0, 2]
 }
 

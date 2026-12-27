@@ -82,6 +82,8 @@ module time
 @pure fn civil(unix: int) -> map<string, int>
 @pure fn timestamp(year: int, month: int, day: int, hour?: int, minute?: int, second?: int) -> int
 @pure fn iso8601(unix: int) -> string
+// `layout`: "rfc3339", "%s" (segundos desde 1970) ou um padrão `strftime`. Sem fuso, é UTC.
+@pure fn parse(s: string, layout?: string) -> Result<Timestamp, string>
 
 module time.Duration
 @pure fn from_secs(n: int) -> Duration
@@ -101,6 +103,14 @@ type Duration
 @pure fn nanos() -> int
 @pure fn secs_f64() -> float
 @pure fn add(other: Duration) -> Duration
+
+// Um instante UTC, de 1677 a 2262. Compara-se com `<`, `==`, …
+type Timestamp
+@pure fn format(layout?: string) -> string
+@pure fn unix_nanos() -> int
+@pure fn civil() -> map<string, int>
+@pure fn add(d: Duration) -> Timestamp
+@pure fn sub(earlier: Timestamp) -> Duration
 
 @impure type Stopwatch
 fn elapsed() -> Duration

@@ -164,7 +164,7 @@ fn main() {
         falta. A ingestão de CSV <strong>infere o tipo</strong> de cada coluna (e <code>""</code>/<code>NA</code> viram
         <code>null</code>). Daí em diante tens <code>select</code>, <code>filter</code> (por máscara booleana),
         <code>group_by</code> (multi-chave), <code>join</code> (inner/left/right/outer), <code>sort</code>,
-        <code>fillna</code>/<code>dropna</code>, <code>pivot</code>, <code>with_column</code> e agregações.</p>
+        <code>fill_null</code>/<code>drop_null</code>, <code>pivot</code>, <code>with_column</code> e agregações.</p>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">dataframe.az — saída real</span></div>
 <pre><code class="language-python">import data
@@ -188,9 +188,10 @@ fn main() {
 
 fn main() {
     let df = data.from_csv("regiao,valor\nnorte,100\nsul,200\nnorte,50\n")
-    let out = df.lazy()
-        .filter("valor", "gt", 80)
-        .sort("valor", true)
+    let lz = df.lazy()
+    let out = lz
+        .filter(lz["valor"] &gt; 80)
+        .sort("valor", desc: true)
         .collect()
     print(out.to_rows())   // [{regiao: sul, valor: 200}, {regiao: norte, valor: 100}]
 }</code></pre>

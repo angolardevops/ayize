@@ -24,7 +24,7 @@ fn main() {
 
     // um glob no nome do ficheiro lê os ficheiros por ordem alfabética.
     let total = data.scan_csv("/tmp/ayize_conf_64_?.csv")
-        .map(fn(df) => df.col("id").sum())
+        .map(fn(df) => df["id"].sum())
         .reduce(fn(a, b) => a + b)
     print(total)
 
