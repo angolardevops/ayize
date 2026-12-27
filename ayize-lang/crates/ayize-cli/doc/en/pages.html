@@ -1021,7 +1021,7 @@
 <pre data-n="3"></pre>
 </section>
 
-<section class="page" id="types" data-src="e20a5195c280eada">
+<section class="page" id="types" data-src="e2522c59202e774c">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1044,31 +1044,53 @@
 </table>
 <pre data-n="1"></pre>
 <p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a>.</p>
+<h2 id="types-fatias">Slices</h2>
+<p>A <strong>slice</strong> is a piece of a list, a string or <code>bytes</code>, with a range inside the
+<code>[]</code>. <code>xs[a..b]</code> goes from <code>a</code> up to before <code>b</code>; <code>xs[a..=b]</code>
+includes <code>b</code>. Without the start, it begins at the beginning; without the end, it goes to the end.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<ul>
+  <li>A list gives a <strong>new list</strong>, with the same elements (a shallow copy): a <code>push</code> on the
+    slice does not change the original, but an element that is a list is the same in both.</li>
+  <li>A string is cut in characters, like <code>s[i]</code>, not in bytes.</li>
+  <li><code>bytes</code> give a view <strong>without a copy</strong> of the same buffer (see <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>The bounds are <code>int</code>. A bound outside <code>0..=len</code>, negative included, or a start after the
+    end, is the error <code>E0502</code>: the slice is <strong>not cut down silently</strong>, unlike Python. To cut
+    to size, use <code>xs.slice(a, b)</code>.</li>
+  <li>The open forms (<code>a..</code>, <code>..b</code>, <code>..</code>) exist only inside <code>[]</code>: in a
+    <code>for</code>, a range has both bounds. <code>..=</code> always has an end.</li>
+  <li>A slice is a value, not a place: <code>xs[0..2] = ys</code> is a syntax error.</li>
+</ul>
+<div class="note"><p><strong>Limits today.</strong> A slice of a tuple, a map or a tensor is the error
+<code>E0503</code> (tensors belong to AEP-0047). Natively (<code>build --native</code>), slices of <code>bytes</code>
+are instructions of their own and those of strings and lists go through the library bridge, with the same rules; a
+<code>for</code> or an index over the slice of a list of numbers still sends the program to the interpreter.</p></div>
 <h2 id="types-tamanho-fixo">Fixed-size numbers</h2>
 <p>For most programs, <code>int</code> and <code>float</code> are enough. The others are for when size matters: a binary format, a colour, a counter that has to fit in 32 bits.</p>
 <p>A number written in the code takes the type of the place where it is. That can come from an annotation, a field, a parameter or the other side of the calculation:</p>
-<pre data-n="2"></pre>
-<pre data-n="3"></pre>
-<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
-<p>Two different types do not mix in a calculation. Convert one of them:</p>
 <pre data-n="4"></pre>
 <pre data-n="5"></pre>
+<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
+<p>Two different types do not mix in a calculation. Convert one of them:</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
 <table>
 <tr><th>Conversion</th><th>If the value does not fit</th></tr>
 <tr><td><code>u8(x)</code></td><td>error <code>E0521</code></td></tr>
 <tr><td><code>u8.try_from(x)</code></td><td>returns <code>Err</code>; if it fits, <code>Ok(value)</code></td></tr>
 <tr><td><code>u8.wrapping(x)</code></td><td>keeps the lowest 8 bits</td></tr>
 </table>
-<pre data-n="6"></pre>
+<pre data-n="8"></pre>
 <p>The same three forms exist on every integer type, <code>int</code> included. <code>float</code> and <code>f32</code> lack only <code>wrapping</code>. A decimal with a fractional part is not converted to an integer: round it first.</p>
 <p>A calculation that goes past the limit is the error <code>E0521</code>, at any size. If you want it to wrap around, as in a <em>hash</em>, use <code>wrapping_add</code>, <code>wrapping_sub</code> or <code>wrapping_mul</code>:</p>
-<pre data-n="7"></pre>
-<pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
 <p>The names from Rust and Go work too: <code>i64</code> and <code>isize</code> are <code>int</code>, <code>f64</code> is <code>float</code>, <code>byte</code> is <code>u8</code>, <code>uint</code> and <code>usize</code> are <code>u64</code>.</p>
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
-<section class="page" id="strings" data-src="0d3380fd0654fae6">
+<section class="page" id="strings" data-src="1806fe3f9eb97a8c">
 <p class="eyebrow">Language</p>
 <h1>Strings and interpolation</h1>
 <p class="lead">Strings support interpolation with <code>${expr}</code> (any expression) and a rich set of methods.</p>
@@ -2339,7 +2361,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="c3051b411953ef79">
+<section class="page" id="cli" data-src="4605a9670e29a94d">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2362,7 +2384,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
 <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>an executable with the program and its dependencies inside / installs it in <code>~/.ayize/bin</code></td></tr>
 <tr><td><code>ayize build --target linux-arm64</code></td><td>the same executable, for another platform, in <code>build/linux-arm64/</code>; <code>--all-targets</code> makes one for each installed target (<a href="#build-target">see below</a>)</td></tr>
-<tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>installs, lists and removes the runtimes of those targets</td></tr>
+<tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>installs, lists and removes the runtimes and the native libraries of those targets</td></tr>
 <tr><td><code>ayize build --native</code></td><td>compiles to a native binary (AOT, through LLVM)</td></tr>
 <tr><td><code>ayize doctor</code></td><td>checks the installation (native backend, runtime static libraries, C linker, git) and gives the command that fixes what is missing</td></tr>
 <tr><td><code>ayize doc</code></td><td>generates the API reference in markdown and HTML, with the signature of each function and method</td></tr>
@@ -2377,7 +2399,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="build-target">Building for another platform</h2>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
 <pre data-n="2"></pre>
-<p><strong>No runtimes have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
+<p><strong>No packages have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
 <p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
 <li>The runtime is <strong>signed</strong>, and it is verified when it is installed and on every <code>build</code>. It has to be of the same version as <code>ayize</code>.</li>
@@ -2390,8 +2412,10 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="3"></pre>
 <p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="4"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>.</p>
 <pre data-n="5"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="6"></pre>
 </section>
 
 <section class="page" id="testing" data-src="72c77b30b624a12a">
@@ -2631,7 +2655,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="29f3f0ac196ea567">
+<section class="page" id="nn" data-src="a9ed4f3125f77006">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2645,10 +2669,14 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activations</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>mean squared error; the two shapes have to be equal</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>cross-entropy</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates (raises an error if the loss is not finite)</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates, and <strong>adds</strong> to the gradient of each parameter until the next <code>zero_grad</code> (see <a href="#nn-modelos">below</a>); a non-finite loss is <code>E0549</code></td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — rotary position (preserves the norm)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU with <code>nn.mul</code>)</td></tr>
+  <tr><td><code>nn.params</code></td><td><code>(model) -&gt; list[Var]</code></td><td>the <code>Var</code>s of a model written as a <code>struct</code>, in declaration order (see <a href="#nn-modelos">below</a>)</td></tr>
+  <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>the same, with the path of each one (<code>blocos.0.q</code>)</td></tr>
+  <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>a copy of the value of each parameter, by name</td></tr>
+  <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>puts the values into the model; a missing name, a different shape or (with <code>strict</code>) an extra name is <code>Err</code>, and nothing changes</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>optimizers</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, row <code>i</code> is <code>table[ids[i]]</code>; repeated ids add up their gradients</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normalizes each row; <code>gamma</code>/<code>beta</code> of shape <code>[d]</code> or <code>[1, d]</code></td></tr>
@@ -2668,8 +2696,29 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 <p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="3"></pre>
-<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<h3 id="nn-modelos">A model is a <code>struct</code>: <code>nn.params</code></h3>
+<p>There is no base class and no layer registry. A model is a <code>struct</code> with <code>Var</code> fields,
+lists and maps of <code>Var</code>, and other <code>struct</code>s. <code>nn.params(m)</code> walks it depth
+first and returns the <code>Var</code>s:</p>
+<ul>
+<li>fields come in the order they are declared, so the order is the same on every run;</li>
+<li>a list gives the names <code>field.0</code>, <code>field.1</code>, and a map gives <code>field.&lt;key&gt;</code>, in insertion order;</li>
+<li>the same <code>Var</code> reached by two paths (shared weights) appears once, with the first name, so the optimizer does not step it twice;</li>
+<li>a <code>Tensor</code> in a field is not a parameter: it is a fixed value, such as a mask or the RoPE table.</li>
+</ul>
 <pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p><code>nn.load_params(m, tensors)</code> checks everything before it writes. If a name is missing, a shape
+does not match or, with <code>strict: true</code> (the default), a name is left over, it returns an
+<code>Err</code> that lists the problems, and the model stays as it was. With <code>strict: false</code>,
+extra names are ignored.</p>
+<p><strong>The gradient accumulates.</strong> <code>nn.backward</code> adds to the gradient of each parameter,
+and only <code>zero_grad</code> clears it. So <code>k</code> backwards of <code>loss_i / k</code> give the same
+gradient as one backward of the batch mean. To train with a batch larger than fits in memory, run the
+<code>backward</code> of each part and a single <code>opt.step()</code> at the end. Forgetting the
+<code>zero_grad</code> adds in the gradients of the previous step.</p>
+<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<pre data-n="6"></pre>
 </section>
 
 <section class="page" id="linalg" data-src="9ac63407f3912bbc">
@@ -3077,7 +3126,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
-<section class="page" id="bytes" data-src="430c4006e030fe3f">
+<section class="page" id="bytes" data-src="a157f87dd81f2cbb">
 <p class="eyebrow">Library · data</p>
 <h1>bytes</h1>
 <p class="lead"><code>bytes</code> is a type of the language: an <strong>immutable</strong>, compact sequence (one byte takes one byte; in a list of integers it takes ≈ 54). The literal is <code>b"..."</code>, with only ASCII and the escapes <code>\n \t \r \0 \\ \" \' \xNN</code>, and without interpolation. It needs no <code>import</code>; the <code>bytes</code> module is for reading and building.</p>
@@ -3085,7 +3134,7 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Operation</th><th>Result</th></tr>
   <tr><td><code>b[i]</code></td><td>the byte, as an <code>int</code> (negatives count from the end)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>a slice <strong>without a copy</strong>; out of bounds is <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>a <a href="#types-fatias">slice</a> <strong>without a copy</strong>; out of bounds is <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>the same, but bounds that go too far are cut to the size</td></tr>
   <tr><td><code>b.copy()</code></td><td>a copy of its own (a slice keeps alive the buffer it came from)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenate, compare, search, iterate (integers)</td></tr>
@@ -3647,7 +3696,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="math" data-src="cecf9a8956c304b2">
+<section class="page" id="math" data-src="a4cc793868c338b3">
 <p class="eyebrow">Library · mathematics</p>
 <h1>math</h1>
 <p class="lead">Scalar numeric functions (they accept <code>int</code> or <code>float</code>).</p>
@@ -3659,7 +3708,8 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>math.sinh / cosh / tanh(x)</code> · <code>math.hypot(x, y)</code></td><td>hyperbolic; <code>hypot</code> is the hypotenuse, <code>sqrt(x² + y²)</code></td></tr>
   <tr><td><code>math.is_nan / is_inf / is_finite(x) -&gt; bool</code></td><td>tests for special values. <code>x == math.nan</code> is always <code>false</code>, so only <code>is_nan</code> will do</td></tr>
   <tr><td><code>math.signum(x)</code></td><td>the sign of the number</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>rounding</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>rounding; <code>round</code> takes the half away from zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 to 22) decimal places, with the same rule, on the exact value of the <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude and limits</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>greatest common divisor / least common multiple</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constants (float)</td></tr>
@@ -3667,6 +3717,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
+<p>An argument too many or too few is the error <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> does not ignore the <code>9</code>.</p>
 </section>
 
 <section class="page" id="random" data-src="87bbdf3022dc6df0">
@@ -3740,7 +3791,7 @@ task B:             reads 10                writes 11</code></pre>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="cd75eb944ef90043">
+<section class="page" id="gramatica" data-src="">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>
@@ -3778,7 +3829,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparison and membership</td><td>to the left</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>and</td><td>to the left</td></tr>
 <tr><td><code>||</code></td><td>or</td><td>to the left</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>range</td><td>to the left</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>range; inside <code>[]</code>, a <a href="#types-fatias">slice</a></td><td>to the left</td></tr>
 <tr><td><code>|&gt;</code></td><td>pass to a function</td><td>to the left</td></tr>
 </table>
 <div class="note warn"><p><strong>A sign in the middle of a calculation covers the products that follow it.</strong> <code>10 / -2 * 5</code> is read as <code>10 / -(2 * 5)</code>. Put the negative number in parentheses:</p></div>
@@ -3791,7 +3842,7 @@ task B:             reads 10                writes 11</code></pre>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="781179671f27ff82">
+<section class="page" id="gramatica-completa" data-src="">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>

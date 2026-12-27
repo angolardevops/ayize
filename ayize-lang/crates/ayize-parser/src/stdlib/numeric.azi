@@ -22,6 +22,9 @@ fn hypot(x: float, y: float) -> float
 fn floor(x: float) -> int
 fn ceil(x: float) -> int
 fn round(x: float) -> int
+// Com casas decimais (0 a 22): um float; um int fica como está.
+fn round(x: int, digits: int) -> int
+fn round(x: float, digits: int) -> float
 // `abs` é a única que aceita os números de tamanho fixo.
 fn abs(x: int) -> int
 fn abs(x: float) -> float
@@ -222,6 +225,11 @@ fn dpo_loss(policy_chosen: Var, policy_rejected: Var, ref_chosen: float, ref_rej
 fn backward(loss: Var)
 fn sgd(params: list<Var>, lr: float) -> Sgd
 fn adam(params: list<Var>, lr: float) -> Adam
+// AEP-0046 §2: os Var de um modelo escrito como struct, pela ordem da declaração dos campos.
+fn params(model: dyn) -> list<Var>
+fn named_params(model: dyn) -> list<(string, Var)>
+fn state(model: dyn) -> map<string, Tensor>
+named fn load_params(model: dyn, tensors: map<string, Tensor>, *, strict?: bool) -> Result<(), string>
 
 type Var
 fn value() -> Tensor
