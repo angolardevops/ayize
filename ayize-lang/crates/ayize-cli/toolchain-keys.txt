@@ -1,0 +1,2 @@
+# As chaves públicas Ed25519 que assinam os runtimes do `ayize toolchain`, em hex, uma por linha.
+# Cria-se com tools/release/new-signing-key.sh. Durante uma troca ficam as duas: a que sai e a que entra.

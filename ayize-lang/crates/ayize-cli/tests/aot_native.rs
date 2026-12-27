@@ -53,6 +53,9 @@ fn native_binary_matches_interpreter() {
         "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n",
         "fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n",
         "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
+        // uma função de topo usada como VALOR (AEP-0044, B5): vira a lambda que lhe reencaminha os
+        // argumentos — em `map`/`reduce`, num `let` e como argumento de outra função.
+        "fn dobro(x) { return x * 2 }\nfn soma(a, b) { return a + b }\nfn aplica(f, x) { return f(x) }\nfn main() {\n  print([1, 2, 3].map(dobro)[2])\n  print(aplica(dobro, 21))\n  let g = soma\n  print(g(2, 3))\n  print([1, 2, 3].reduce(soma, 0))\n}\n",
         // interpolação num laço (smoke test de refcount — sem double-free, memória limitada).
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    print(\"i = ${i}, double = ${i * 2}\")\n    i = i + 1\n  }\n}\n",
         // ── listas escalares (AEP-0019 Fase 4): índice, len, for, float, passar/retornar ──
@@ -187,6 +190,11 @@ fn native_binary_matches_interpreter() {
         // temporários vivos através dos blocos abertos a meio de uma expressão (ver o `.az`).
         include_str!("../../../conformance/68-temporarios-entre-blocos.az"),
         "fn main() { let b = b\"ab\\xff\"  print(b)  print(b[1..3] == b\"b\\xff\") }\n",
+        // As fatias abertas de `bytes` (AEP-0048 §3): o fim omisso é o comprimento, sem cópia.
+        "fn main() {\n  let b = b\"abcdef\"\n  print(b[2..])\n  print(b[..2])\n  print(b[..].len())\n  print(b[1..=2])\n  let n = 3\n  print(b[n..] == b\"def\")\n}\n",
+        // As fatias de listas e de strings vão pela ponte `__slice.range`, com as regras do interpretador.
+        // (as listas vão numa interpolação: o comparador descarta as linhas que começam por `[`.)
+        "fn main() {\n  let xs = [1, 2, 3, 4]\n  print(\"xs=${xs[..=1]}\")\n  print(xs[1..].len())\n  let fs = [1.5, 2.5]\n  print(\"fs=${fs[1..]}\")\n  let s = \"olá mundo\"\n  print(s[4..])\n  print(s[..3] + \"!\")\n  let ws = [\"a\", \"b\", \"c\"]\n  print(\"ws=${ws[1..]}\")\n}\n",
     ];
 
     // sql (SQLite, auto-contido) só liga ao nativo com a feature `sql` (drivers de fio). Com ela:
@@ -202,6 +210,11 @@ fn native_binary_matches_interpreter() {
         // em native e interp, independentemente do estado anterior do ficheiro).
         v.push(
             "import sql\nfn run() {\n  let p = \"/tmp/ayz_aot_sql_conn_eq.db\"\n  let _c = sql.sqlite_exec(p, \"CREATE TABLE IF NOT EXISTS t (id INTEGER, name TEXT)\")\n  let _x = sql.sqlite_exec(p, \"DELETE FROM t\")\n  let _d = sql.sqlite_exec(p, \"INSERT INTO t (id, name) VALUES (1, 'alice')\")\n  let db = sql.sqlite(p)?\n  print(db.query(\"SELECT id, name FROM t ORDER BY id\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+        );
+        // `http.router` (AEP-0050): o router é um Object e encaminha pelo `http.dispatch`; o 405
+        // traz o `Allow`, e o middleware envolve o handler, como no interpretador.
+        v.push(
+            "import http\nfn main() {\n  let r = http.router()\n  r.use(fn(req, next) => next(req))\n  r.get(\"/u/:id\", fn(req) => \"ok\")\n  print(http.dispatch(r, {\"method\": \"GET\", \"path\": \"/u/42\", \"headers\": {}}))\n  print(http.dispatch(r, {\"method\": \"POST\", \"path\": \"/u/42\", \"headers\": {}}))\n  print(http.dispatch(r, {\"method\": \"GET\", \"path\": \"/nada\", \"headers\": {}}))\n}\n",
         );
         v
     };
@@ -450,7 +463,43 @@ fn native_build_rejects_out_of_subset() {
         stderr.contains("outside the compiled subset"),
         "expected a clean out-of-subset error, got: {stderr}"
     );
+    // a mensagem diz QUE função e que linha (AEP-0044, B5), não uma lista fixa do que compila
+    assert!(
+        stderr.contains("`main`, line 1: fn main() -> int { let xs = []  return xs.len() }"),
+        "expected the function and line that leave the subset, got: {stderr}"
+    );
     let _ = std::fs::remove_file(&src_path);
+}
+
+/// AEP-0044, B5: um `http.serve` com um handler COM NOME tem build nativo (antes, a função usada
+/// como valor caía fora do subset, e a mensagem afirmava que o `http serve` compilava).
+#[test]
+fn native_build_http_serve_with_named_handler() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_http_named.az");
+    let bin_path = dir.join("ayize_aot_http_named.bin");
+    let _ = std::fs::remove_file(&bin_path);
+    std::fs::write(
+        &src_path,
+        "import http\nfn h(req) { return {\"body\": \"ok\"} }\nfn main() -> int { http.serve(\"127.0.0.1:0\", h)  return 0 }\n",
+    )
+    .unwrap();
+    let out = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(bin_path.exists());
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
 }
 
 /// AEP-0022 Fase 5 (gestão de tamanho): o binário nativo é *stripped* + `--gc-sections` por
@@ -655,6 +704,16 @@ fn native_stops_at_the_error_point() {
         (
             "bytes_fatia",
             "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b[1..3]\n  while k == k { }\n}\n",
+            "E0502",
+        ),
+        (
+            "bytes_fatia_aberta",
+            "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b[3..]\n  while k == k { }\n}\n",
+            "E0502",
+        ),
+        (
+            "str_fatia",
+            "fn main() {\n  let s = \"abc\"\n  print(\"antes\")\n  let k = s[1..9]\n  while k == k { }\n}\n",
             "E0502",
         ),
         (

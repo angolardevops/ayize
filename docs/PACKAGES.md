@@ -184,6 +184,17 @@ sem `git`, sem rede e sem a cache. Uma cópia editada é recusada como a cache.
 - Para mudar de versão: `ayize update` (precisa de `git`, ignora o `vendor/`) e
   depois `ayize vendor` outra vez.
 
+### 3.2 `--offline` e `--locked` — exigir em vez de esperar
+
+Com o lock em dia e os commits em `vendor/` ou na cache, o ayize já não usa a rede nem muda o lock. Estas
+flags tornam isso uma garantia: se não puder ser assim, o comando falha em vez de o fazer na mesma.
+
+- `--offline`: falha se faltar um commit, sem tentar nenhuma ligação.
+- `--locked`: falha se o `Ayize.lock` não existir ou não corresponder ao `Ayize.toml`, e mostra o que mudaria.
+
+Numa CI, `ayize test --locked` apanha um `Ayize.toml` editado sem o lock correspondente. Os comandos que as
+aceitam e as mensagens estão no [`CLI.md`](CLI.md#--offline-e---locked).
+
 ## 4. Exemplo completo — executado de ponta a ponta
 
 O que se segue são transcrições **reais** (`ayize` 0.1.112). Usamos URLs
@@ -375,6 +386,8 @@ dois caminhos (diamante) é permitido.
 | `ayize update` | sobe os mínimos do `Ayize.toml` para as versões compatíveis mais altas; actualiza o lock |
 | `ayize vendor` | copia as deps git para `vendor/` (verificadas); depois resolve sem `git` |
 | `ayize tree` | imprime o grafo de dependências resolvidas |
+| `… --offline` | não usa a rede; falha se faltar um commit (§3.2) |
+| `… --locked` | não muda o `Ayize.lock`; falha se estiver desactualizado (§3.2) |
 | `ayize run` | corre o `entry` do `Ayize.toml` (resolve deps via lock+cache) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |
 | `ayize install [path]` | constrói e instala em `~/.ayize/bin/<nome>` |

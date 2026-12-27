@@ -95,6 +95,14 @@ impl MirValue {
     /// teste de equivalência comparar saídas).
     pub fn display(&self) -> String {
         match self {
+            MirValue::Object(v) => ayize_interp::value::display(v),
+            _ => self.display_nested(),
+        }
+    }
+
+    /// Como [`display`](Self::display), dentro de outro valor.
+    fn display_nested(&self) -> String {
+        match self {
             MirValue::Int(n) => n.to_string(),
             MirValue::Float(x) => {
                 if x.is_finite() && x.fract() == 0.0 {
@@ -107,26 +115,26 @@ impl MirValue {
             MirValue::Unit | MirValue::Nil => "nil".to_string(),
             MirValue::Str(s) => (**s).clone(),
             MirValue::Tuple(xs) => {
-                let parts: Vec<String> = xs.iter().map(MirValue::display).collect();
+                let parts: Vec<String> = xs.iter().map(MirValue::display_nested).collect();
                 format!("({})", parts.join(", "))
             }
             MirValue::List(xs) => {
-                let parts: Vec<String> = xs.borrow().iter().map(MirValue::display).collect();
+                let parts: Vec<String> = xs.borrow().iter().map(MirValue::display_nested).collect();
                 format!("[{}]", parts.join(", "))
             }
             MirValue::Struct(_, fs) => {
-                let parts: Vec<String> = fs.borrow().iter().map(MirValue::display).collect();
+                let parts: Vec<String> = fs.borrow().iter().map(MirValue::display_nested).collect();
                 format!("{{{}}}", parts.join(", "))
             }
-            MirValue::Result(true, v) => format!("Ok({})", v.display()),
-            MirValue::Result(false, v) => format!("Err({})", v.display()),
+            MirValue::Result(true, v) => format!("Ok({})", v.display_nested()),
+            MirValue::Result(false, v) => format!("Err({})", v.display_nested()),
             MirValue::Map(m) => {
                 let parts: Vec<String> =
-                    m.borrow().iter().map(|(k, v)| format!("{k}: {}", v.display())).collect();
+                    m.borrow().iter().map(|(k, v)| format!("{k}: {}", v.display_nested())).collect();
                 format!("{{{}}}", parts.join(", "))
             }
             MirValue::Set(s) => {
-                let parts: Vec<String> = s.borrow().iter().map(MirValue::display).collect();
+                let parts: Vec<String> = s.borrow().iter().map(MirValue::display_nested).collect();
                 format!("set{{{}}}", parts.join(", "))
             }
             // `Variant` (nulária) / `Variant(c1, c2, ...)`, idêntico a `value::display`.
@@ -134,14 +142,14 @@ impl MirValue {
                 if payload.is_empty() {
                     (**variant).clone()
                 } else {
-                    let parts: Vec<String> = payload.iter().map(MirValue::display).collect();
+                    let parts: Vec<String> = payload.iter().map(MirValue::display_nested).collect();
                     format!("{variant}({})", parts.join(", "))
                 }
             }
             // `<fn>`, igual a `value::display` do interpretador para uma `Closure`.
             MirValue::Closure { .. } => "<fn>".to_string(),
             // handle opaco: `<Tensor>`/`<Frame>`/… — delega ao `value::display` do interpretador.
-            MirValue::Object(v) => ayize_interp::value::display(v),
+            MirValue::Object(v) => ayize_interp::value::display_nested(v),
         }
     }
 }

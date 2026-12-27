@@ -26,7 +26,7 @@ ayize-stdlib = { path = "../ayize-stdlib" }
 ayize-ffi = { path = "../ayize-ffi" }
 # Event loop do reactor do `http.serve` (AEP-0040). Compilado no binário.
 mio = { version = "1.2.6", features = ["os-poll", "net"] }
-# Troca de stack das green threads (AEP-0029 F2, `AYIZE_SCHED=green`): corrotinas com
+# Troca de stack das green threads (AEP-0029): corrotinas com
 # stack própria (mmap + página de guarda) e propagação de pânicos. Compilada no binário:
 # o utilizador final não instala nada (invariante 7).
 corosensei = "0.3"
@@ -49,3 +49,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 [[bench]]
 name = "interp_criterion"
 harness = false
+
+# O alocador da musl é lento em programas que alocam muito (medido no AEP-0034): só esses alvos o trocam.
+# Compila-se com a opção de .cargo/config.toml.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }

@@ -1,6 +1,5 @@
 //! Green threads para `spawn` (AEP-0029, F2): cada tarefa é uma corrotina com stack
-//! própria, e não uma OS-thread. Activam-se com `AYIZE_SCHED=green`; o backend por
-//! omissão continua a ser `threads`.
+//! própria, e não uma OS-thread. É o backend por omissão; `AYIZE_SCHED=threads` escolhe o outro.
 //!
 //! **O que não muda.** O [`Sched`](crate::sched) continua a ser a única fonte de verdade:
 //! quem tem o token (`current`), o round-robin (`pick_next`) e o detector de deadlock.

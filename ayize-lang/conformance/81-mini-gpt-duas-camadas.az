@@ -1,0 +1,109 @@
+// AEP-0045 F1: um GPT de duas camadas escrito em `.az` com as camadas do `nn`
+// (embedding, layernorm, atenção causal, dropout com um `random.Rng`), treinado
+// com Adam, e um gradcheck feito em `.az`: diferenças finitas com `set_value`
+// contra o gradiente do `nn.backward`.
+import nn
+import linalg
+import random
+import math
+
+// dimensão 8, vocabulário 6, contexto 6 (sem `const` ainda: AEP-0048)
+
+fn camada(semente) {
+    return {
+        "g1": nn.param(linalg.ones([1, 8])), "b1": nn.param(linalg.zeros([1, 8])),
+        "wq": nn.param(linalg.randn(8, 8, semente)), "wk": nn.param(linalg.randn(8, 8, semente + 1)),
+        "wv": nn.param(linalg.randn(8, 8, semente + 2)), "wo": nn.param(linalg.randn(8, 8, semente + 3)),
+        "g2": nn.param(linalg.ones([1, 8])), "b2": nn.param(linalg.zeros([1, 8])),
+        "w1": nn.param(linalg.randn(8, 16, semente + 4)), "w2": nn.param(linalg.randn(16, 8, semente + 5)),
+    }
+}
+
+fn bloco(x, p, rng, treino) {
+    let h = nn.layernorm(x, p["g1"], p["b1"])
+    let a = nn.attention(nn.matmul(h, p["wq"]), nn.matmul(h, p["wk"]), nn.matmul(h, p["wv"]))
+    let x2 = nn.add(x, nn.matmul(a, p["wo"]))
+    let h2 = nn.layernorm(x2, p["g2"], p["b2"])
+    let f = nn.matmul(nn.gelu(nn.matmul(h2, p["w1"])), p["w2"])
+    return nn.add(x2, nn.dropout(f, 0.1, rng, training: treino))
+}
+
+fn perda(m, ids, alvos, rng, treino) {
+    let posicoes = []
+    for i in 0..ids.len() { posicoes.push(i) }
+    let mut x = nn.add(nn.embedding(m["emb"], ids), nn.embedding(m["pos"], posicoes))
+    for p in m["camadas"] { x = bloco(x, p, rng, treino) }
+    return nn.cross_entropy(nn.matmul(x, m["saida"]), alvos)
+}
+
+fn parametros(m) {
+    let ps = [m["emb"], m["pos"], m["saida"]]
+    for p in m["camadas"] { for k in p.keys() { ps.push(p[k]) } }
+    return ps
+}
+
+// Diferença central de `perda` no elemento `i` de `w`, sem dropout.
+fn derivada_numerica(m, w, i, ids, alvos) {
+    let h = 0.000001
+    let base = w.value().to_list()
+    let forma = w.shape()
+    let mais = [x for x in base]
+    mais[i] = base[i] + h
+    w.set_value(linalg.matrix(forma[0], forma[1], mais)?)
+    let lmais = perda(m, ids, alvos, random.Rng(0), false).value().to_list()[0]
+    let menos = [x for x in base]
+    menos[i] = base[i] - h
+    w.set_value(linalg.matrix(forma[0], forma[1], menos)?)
+    let lmenos = perda(m, ids, alvos, random.Rng(0), false).value().to_list()[0]
+    w.set_value(linalg.matrix(forma[0], forma[1], base)?)
+    return (lmais - lmenos) / (2.0 * h)
+}
+
+fn main() {
+    let m = {
+        "emb": nn.param(linalg.randn(6, 8, 1)), "pos": nn.param(linalg.randn(6, 8, 2)),
+        "saida": nn.param(linalg.randn(8, 6, 3)), "camadas": [camada(10), camada(20)],
+    }
+    let ids = [0, 1, 2, 3, 4, 5]
+    let alvos = [1, 2, 3, 4, 5, 0]
+    let ps = parametros(m)
+    let mut n = 0
+    for p in ps { n = n + p.numel() }
+    print("parâmetros: ${n}")
+
+    // gradcheck pelo caminho `.az`: o gradiente do backward contra diferenças finitas
+    let alvo_gc = [m["emb"], m["camadas"][0]["wq"], m["camadas"][1]["g2"], m["saida"]]
+    for p in ps { p.zero_grad() }
+    nn.backward(perda(m, ids, alvos, random.Rng(0), false))
+    let mut pior = 0.0
+    for w in alvo_gc {
+        let g = w.grad().to_list()
+        for i in [0, 3, 7] {
+            let num = derivada_numerica(m, w, i, ids, alvos)
+            let erro = math.abs(num - g[i]) / math.max(1.0, math.abs(num))
+            if erro > pior { pior = erro }
+        }
+    }
+    print("gradcheck: ${pior < 0.00001}")
+
+    // treino: a perda desce
+    let opt = nn.adam(ps, 0.01)
+    let rng = random.Rng(42)
+    let mut primeira = 0.0
+    let mut ultima = 0.0
+    for passo in 0..80 {
+        opt.zero_grad()
+        let l = perda(m, ids, alvos, rng, true)
+        nn.backward(l)
+        opt.step()
+        ultima = l.value().to_list()[0]
+        if passo == 0 { primeira = ultima }
+    }
+    print("a perda desce: ${ultima < primeira / 4.0}")
+
+    // o mesmo `seed` dá a mesma máscara de dropout
+    let x = nn.param(linalg.ones([4, 4]))
+    let a = nn.dropout(x, 0.5, random.Rng(9)).value().to_list()
+    let b = nn.dropout(x, 0.5, random.Rng(9)).value().to_list()
+    print("dropout reprodutível: ${a == b}")
+}

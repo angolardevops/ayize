@@ -62,7 +62,7 @@ Modelo descentralizado ao estilo Go (git/path), lockfile com SHA de commit, semv
 | Resolução de versões | **Feito** ([AEP-0067](../aep/AEP-0067.md)): MVS | **ADAPT:** Minimal Version Selection. É determinista, simples e não precisa de SAT, alinhada com o invariante 2 | P2 |
 | Semver | `^` apenas (`semver.rs:60`) | **Feito** ([AEP-0067](../aep/AEP-0067.md)): só versões mínimas, sem operadores | — |
 | Verificação de conteúdo | Lock só com SHA de commit | **ADOPT:** hash do conteúdo da árvore no `Ayize.lock` (análogo ao `go.sum`); erro se não bater | P2 |
-| Offline | Reutiliza SHAs em cache, sem flag | **ADOPT:** `--offline` falha com um erro claro em vez de tentar a rede | P3 |
+| Offline | Feito: `--offline` e `--locked` (AEP-0068 §3) | **ADOPT:** `--offline` falha com um erro claro em vez de tentar a rede | P3 |
 | Workspaces | **BROKEN:** `[workspace] members` parseado e ignorado (`manifest.rs:118`) | **P0:** dar erro se a secção for usada ("não suportado"). Implementação real (≈ `go.work`) em P2 | P0 / P2 |
 | `edition` | Parseado, nunca lido (`manifest.rs:132`) | Ligar à política de compatibilidade da [LE-015](adr/LE-015-compatibilidade-retroactiva.md) | P1 |
 | Dependência de `git` no sistema | `require_git` (`git.rs:44`) | Manter (o `go get` também precisa de git), mas reportado no `doctor` | — |

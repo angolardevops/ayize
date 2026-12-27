@@ -338,6 +338,69 @@ pub(crate) fn map_key(k: &Value) -> EvalResult<String> {
     }
 }
 
+/// As posições de `[lo..hi]` (ou `[lo..=hi]`) sobre `len` elementos: `None` é o princípio ou o fim.
+/// O `Err` é a mensagem do E0502, que acaba em `unit` ("the list has 4 elements"). Os três motores
+/// passam por aqui, para darem o mesmo erro.
+pub fn slice_bounds(
+    len: usize,
+    lo: Option<i64>,
+    hi: Option<i64>,
+    inclusive: bool,
+    unit: &str,
+) -> Result<std::ops::Range<usize>, String> {
+    let start = lo.unwrap_or(0);
+    let end = match hi {
+        Some(h) if inclusive => h.checked_add(1),
+        Some(h) => Some(h),
+        None => i64::try_from(len).ok(),
+    };
+    match (usize::try_from(start), end.map(usize::try_from)) {
+        (Ok(a), Some(Ok(e))) if a <= e && e <= len => Ok(a..e),
+        _ => {
+            let show = |x: Option<i64>| x.map_or(String::new(), |n| n.to_string());
+            let dots = if inclusive { "..=" } else { ".." };
+            let backwards = matches!((usize::try_from(start), end.map(usize::try_from)), (Ok(a), Some(Ok(e))) if a > e && a <= len);
+            let why = if backwards { "starts after it ends" } else { "out of range" };
+            Err(format!("slice {}{dots}{} {why}: {unit}", show(lo), show(hi)))
+        }
+    }
+}
+
+/// `b[lo..hi]` ou `b[lo..=hi]` (AEP-0048 §3). Um limite `None` é o princípio ou o fim. Uma lista dá
+/// uma lista nova (cópia superficial), uma string corta em caracteres (como `s[i]`) e os `bytes` dão
+/// uma vista sem cópia. Um limite fora de `0..=len`, ou o início depois do fim, é E0502: não se corta
+/// em silêncio.
+#[inline(never)]
+pub(crate) fn slice_value(b: &Value, lo: Option<i64>, hi: Option<i64>, inclusive: bool) -> EvalResult<Value> {
+    slice_of(b, lo, hi, inclusive).map_err(|(code, m)| rt(code, m))
+}
+
+/// [`slice_value`] com o erro por código e mensagem: a ponte do nativo (`__slice.range`) também o usa.
+pub(crate) fn slice_of(b: &Value, lo: Option<i64>, hi: Option<i64>, inclusive: bool) -> Result<Value, (Code, String)> {
+    let bounds = |len: usize, unit: &str| slice_bounds(len, lo, hi, inclusive, unit).map_err(|m| (Code::E0502, m));
+    match b {
+        Value::List(xs) => {
+            let xs = xs.borrow();
+            let r = bounds(xs.len(), &format!("the list has {} elements", xs.len()))?;
+            Ok(Value::List(Rc::new(RefCell::new(xs[r].to_vec()))))
+        }
+        Value::Str(s) => {
+            let n = if s.is_ascii() { s.len() } else { s.chars().count() };
+            let r = bounds(n, &format!("the string has {n} characters"))?;
+            let out = if s.is_ascii() { s[r].to_string() } else { s.chars().skip(r.start).take(r.len()).collect() };
+            Ok(Value::Str(Rc::new(out)))
+        }
+        Value::Bytes(bs) => {
+            let r = bounds(bs.len(), &format!("the bytes have {} elements", bs.len()))?;
+            bs.slice(r.start, r.end).map(Value::Bytes).ok_or((Code::E0502, "slice out of range".to_string()))
+        }
+        other => Err((
+            Code::E0503,
+            format!("a {} cannot be sliced: `[a..b]` is for list, string and bytes", type_name(other)),
+        )),
+    }
+}
+
 /// `b[i]`.
 #[inline(never)]
 pub(crate) fn index_value(b: &Value, i: &Value) -> EvalResult<Value> {
