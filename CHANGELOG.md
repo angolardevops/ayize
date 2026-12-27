@@ -171,6 +171,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **`http.serve`** recusa com `400` um cabeçalho com CR, LF ou NUL solto no valor.
 - Os pedidos e as respostas HTTP passam a ter alvos de fuzzing, todas as noites na CI.
 
+### Stdlib — criptografia por crates mantidos (LE-010)
+
+- **`hash`** usa os crates RustCrypto em vez de código escrito à mão. A API e os resultados são os mesmos, e o
+  SHA-256 fica cerca de 9 vezes mais rápido em Apple Silicon.
+- **`crypto`** pede os bytes aleatórios ao sistema pelo `getrandom`, em vez de abrir `/dev/urandom`.
+
 ### Runtime — `green` por omissão (AEP-0029, F3)
 
 - As tarefas `spawn` passam a ser corrotinas, e não threads do sistema. A ordem, o output e os erros são os

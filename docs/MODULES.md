@@ -2,8 +2,9 @@
 
 Referência completa de **todos os módulos da biblioteca padrão** e de **todas as
 suas funções e métodos**. Tudo o que está aqui é importado com `import <módulo>` e
-está implementado de raiz, sem dependências externas, em `crates/ayize-stdlib/` e
-ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
+está em `crates/ayize-stdlib/`, sem nada a instalar, e quase tudo é escrito de raiz. A criptografia não: o
+TLS é do `rustls`, os resumos são do RustCrypto e a aleatoriedade segura vem do sistema. A ligação ao
+interpretador está em `crates/ayize-interp/src/modules.rs`.
 
 ## Convenções
 
