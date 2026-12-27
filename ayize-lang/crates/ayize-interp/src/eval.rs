@@ -274,7 +274,7 @@ impl From<Control> for RunError {
 pub(crate) fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
     Control::Error(Box::new(RuntimeError {
         code: code.as_str().to_string(),
-        msg: msg.into(),
+        msg: crate::typing::present(msg.into()),
         span: current_span(), // fallback: o span do statement corrente
         trace: snapshot_trace(),
     }))

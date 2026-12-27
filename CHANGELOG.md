@@ -5,6 +5,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Language — identidade dos tipos entre módulos (AEP-0075, F1)
+
+- Um tipo é o do ficheiro que o declara. Dois pacotes com um `util.az` cada um já podem ser usados no mesmo
+  programa: o `util.T` de um respondia pelo do outro, e um programa correcto falhava com `E0556`.
+- **Muda:** o mesmo vale para os enums. O `Cor` de `lib` deixa de passar por `Cor` do programa: dá `E0554`, e não
+  é igual em `==`.
+- Um erro que fale de dois tipos com o mesmo nome diz o ficheiro de cada um.
+- **Muda:** `reflect(v).name` de um enum dá o nome dele (`Cor`, `lib.Cor`), e não `enum`. `reflect(lib.P)` já não
+  devolve os campos de um `P` homónimo do programa.
+
 ### Language — funções puras (AEP-0058)
 
 - `@pure` antes de um `fn` promete que a função só calcula, e o `check` e o `run` confirmam-no antes de correr:

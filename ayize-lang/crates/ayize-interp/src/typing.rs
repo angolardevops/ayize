@@ -320,7 +320,7 @@ impl NameCtx {
             names.insert(t.name.clone(), Check::Struct(Arc::from(qualify(&t.name).as_str())));
         }
         for e in &prog.enums {
-            names.insert(e.name.clone(), Check::Enum(Arc::from(e.name.as_str())));
+            names.insert(e.name.clone(), Check::Enum(Arc::from(qualify(&e.name).as_str())));
         }
         for c in &prog.contracts {
             names.insert(
@@ -366,7 +366,7 @@ impl NameCtx {
                 _ => match self.resolve(t) {
                     Check::Any => Shape::Any,
                     Check::Struct(q) => Shape::Struct(q),
-                    Check::Enum(n) => Shape::Enum(Arc::from(qualify(&n).as_str())),
+                    Check::Enum(q) => Shape::Enum(q),
                     other => Shape::Unsupported(Arc::from(other.describe().as_str())),
                 },
             },
@@ -533,8 +533,6 @@ pub(crate) struct TypeInfo {
 
 /// Um `enum` declarado: as variantes, pela ordem, com a forma de cada campo (AEP-0050).
 pub(crate) struct EnumInfo {
-    /// O nome como declarado: o `enum_name` dos valores (`Value::Enum`).
-    pub bare: String,
     pub variants: Vec<(String, Vec<Shape>)>,
 }
 
@@ -599,13 +597,103 @@ pub(crate) type LambdaEntry = (Option<Arc<Sig>>, Arc<LambdaTypes>);
 // - `module`: a pilha de módulos em carregamento (`import lib` → "lib"), que qualifica
 //   os tipos.
 
-/// Nome qualificado de um tipo declarado no módulo em carregamento: `P` no programa
-/// principal, `lib.P` dentro do módulo `lib`.
+/// A identidade de um tipo declarado no módulo em carregamento: `P` no programa principal,
+/// `lib.P` dentro do módulo `lib` (com a etiqueta do ficheiro: ver [`module_label`]).
 pub(crate) fn qualify(bare: &str) -> String {
     task_ctx::with(|t| match t.module.borrow().last() {
         Some(module) => format!("{module}.{bare}"),
         None => bare.to_string(),
     })
+}
+
+/// Separa, numa etiqueta de módulo, o nome do número de ordem (ver [`module_label`]).
+const HOMONYM: char = '\u{1}';
+
+/// A etiqueta do módulo do ficheiro `file`, importado como `name`: é o prefixo da identidade dos seus tipos
+/// (AEP-0075 §3), e por isso é uma só por ficheiro.
+///
+/// É o próprio nome (`util`), que é o que o programa mostra. Só quando OUTRO ficheiro já o tem é que leva um
+/// número (`util` + [`HOMONYM`] + `2`), que [`shown`] e [`present`] tiram do que o utilizador vê. Um ficheiro
+/// importado com dois nomes fica com o primeiro.
+///
+/// PORQUÊ: dois pacotes podem ter, cada um, o seu `util.az`. Com a identidade pelo nome, o `util.T` de um
+/// respondia pelo do outro, e um programa correcto falhava com E0556.
+///
+/// A resposta depende da ordem de carga (`lazy_types`), que é a dos `import` do programa, igual em todas as
+/// tarefas: um valor que muda de tarefa mantém o tipo.
+pub(crate) fn module_label(name: &str, file: &std::path::Path) -> String {
+    task_ctx::with(|t| {
+        let loaded = t.lazy_types.borrow();
+        let mut taken: Vec<&str> = Vec::new();
+        for (lz, _) in loaded.iter() {
+            let (Some(label), Some(f)) = (lz.module.as_deref(), lz.file.as_deref()) else { continue };
+            if f == file {
+                return label.to_string();
+            }
+            if shown(label) == name && !taken.contains(&label) {
+                taken.push(label);
+            }
+        }
+        match taken.len() {
+            0 => name.to_string(),
+            n => format!("{name}{HOMONYM}{}", n + 1),
+        }
+    })
+}
+
+/// A identidade `id` de um tipo (ou uma etiqueta de módulo) como se mostra: `util.T`, sem o número de ordem.
+pub(crate) fn shown(id: &str) -> std::borrow::Cow<'_, str> {
+    match id.split_once(HOMONYM) {
+        None => id.into(),
+        Some((module, rest)) => format!("{module}{}", rest.trim_start_matches(|c: char| c.is_ascii_digit())).into(),
+    }
+}
+
+/// O texto de um erro, sem os números de ordem dos módulos homónimos. Se falar de dois tipos com o mesmo nome,
+/// cada um leva o ficheiro que o declara: `util.T (a/util.az)`.
+pub(crate) fn present(msg: String) -> String {
+    if !msg.contains(HOMONYM) {
+        return msg;
+    }
+    let is_name = |c: char| c.is_alphanumeric() || c == '_' || c == HOMONYM;
+    // Os `modulo.Tipo` do texto, pela ordem: (início, fim).
+    let mut ids: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while let Some(dot) = msg[at..].find('.').map(|i| at + i) {
+        at = dot + 1;
+        let start = msg[..dot].char_indices().rev().take_while(|&(_, c)| is_name(c)).last().map_or(dot, |(i, _)| i);
+        let end = msg[at..].find(|c| !is_name(c)).map_or(msg.len(), |i| at + i);
+        if start < dot && at < end {
+            ids.push((start, end));
+            at = end;
+        }
+    }
+    let clash = |id: &str| ids.iter().any(|&(s, e)| msg[s..e] != *id && shown(&msg[s..e]) == shown(id));
+    let mut out = String::with_capacity(msg.len());
+    let mut done = 0;
+    for &(start, end) in &ids {
+        let id = &msg[start..end];
+        out.push_str(&msg[done..start]);
+        out.push_str(&shown(id));
+        if clash(id) {
+            if let Some(file) = id.split_once('.').and_then(|(label, _)| module_file(label)) {
+                out.push_str(&format!(" ({file})"));
+            }
+        }
+        done = end;
+    }
+    out.push_str(&msg[done..]);
+    out
+}
+
+/// O ficheiro do módulo com esta etiqueta, relativo à pasta actual quando está dentro dela.
+fn module_file(label: &str) -> Option<String> {
+    let file = task_ctx::with(|t| {
+        t.lazy_types.borrow().iter().find(|(lz, _)| lz.module.as_deref() == Some(label)).and_then(|(lz, _)| lz.file.clone())
+    })?;
+    let here = std::env::current_dir().and_then(|d| d.canonicalize()).ok();
+    let short = here.as_deref().and_then(|d| file.strip_prefix(d).ok()).unwrap_or(&file);
+    Some(short.display().to_string())
 }
 
 /// Corre `f` com `module` como módulo corrente (para a qualificação dos tipos).

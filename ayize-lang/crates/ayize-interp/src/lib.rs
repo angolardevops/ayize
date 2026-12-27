@@ -153,6 +153,7 @@ fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
     let type_name = match args.first() {
         Some(Value::Str(s)) => s.as_ref().clone(),
         Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
+        Some(Value::Enum { enum_name, .. }) => enum_name.as_ref().clone(),
         Some(other) => crate::value::type_name(other).to_string(),
         None => return Err(crate::codes::err(crate::codes::Code::E0533,
             "reflect: expects a type or value")),
@@ -535,7 +536,6 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
 fn enum_decl_info(e: &ayize_parser::ast::EnumDecl, tctx: &typing::NameCtx) -> typing::EnumInfo {
     let ctx = tctx.with_type_params(&e.type_params);
     typing::EnumInfo {
-        bare: e.name.clone(),
         variants: e.variants.iter().map(|v| (v.name.clone(), v.fields.iter().map(|t| ctx.shape(t)).collect())).collect(),
     }
 }
@@ -708,7 +708,7 @@ pub(crate) fn define_program_into(
     // Variantes de cada `enum`: nulárias → o valor directamente; com campos → um
     // construtor chamável. Ficam no env pelo nome da variante (`Circle`, `Empty`).
     for e in &prog.enums {
-        let ename = Rc::new(e.name.clone());
+        let ename = Rc::new(typing::qualify(&e.name));
         for v in &e.variants {
             let variant = Rc::new(v.name.clone());
             let val = if v.fields.is_empty() {
@@ -862,19 +862,26 @@ pub(crate) fn define_program_into(
             Some(lz) => reflect_registry(&lz.prog, &ImplIndex::new(&lz.prog)),
             None => ReflectRegistry::new(),
         });
-        let name = match args.first() {
-            Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
-            Some(Value::Str(s)) => s.as_ref().clone(),
-            Some(other) => crate::value::type_name(other).to_string(),
+        // (a identidade, se é o nome de um tipo escrito numa string)
+        let (name, written) = match args.first() {
+            Some(Value::Struct { type_name, .. }) => (type_name.as_ref().clone(), false),
+            Some(Value::Enum { enum_name, .. }) => (enum_name.as_ref().clone(), false),
+            Some(Value::Str(s)) => (s.as_ref().clone(), true),
+            Some(other) => (crate::value::type_name(other).to_string(), true),
             None => return Err(crate::codes::err(crate::codes::Code::E0533,
                 "reflect: expects a type or value")),
         };
-        // Um tipo de módulo tem identidade qualificada (`lib.P`); o registo deste
-        // programa usa o nome declarado.
-        let bare = name.rsplit('.').next().unwrap_or(&name).to_string();
-        match reg.get(&name).or_else(|| reg.get(&bare)) {
+        // O registo deste programa usa o nome declarado, e só responde pelos SEUS tipos: o `P` de
+        // outro módulo não é o `P` daqui (AEP-0075 §3).
+        let own = lazy.as_ref().and_then(|lz| lz.module.as_deref());
+        let declared = match name.rsplit_once('.') {
+            Some((module, bare)) => (own == Some(module)).then_some(bare),
+            None => (written || own.is_none()).then_some(name.as_str()),
+        };
+        let shown = typing::shown(&name);
+        match declared.and_then(|bare| reg.get(bare)) {
             Some((fields, methods, props)) => {
-                Ok(type_info_value(&name, fields.clone(), methods.clone(), props.clone()))
+                Ok(type_info_value(&shown, fields.clone(), methods.clone(), props.clone()))
             }
             // Tipo de OUTRO módulo (`lib.P`): o registo de tipos sabe os seus campos/métodos.
             None => match typing::type_info(&name) {
@@ -882,9 +889,9 @@ pub(crate) fn define_program_into(
                     let mut methods: Vec<String> = info.methods.iter().cloned().collect();
                     methods.sort();
                     let fields = info.fields.iter().map(|(f, _)| f.clone()).collect();
-                    Ok(type_info_value(&name, fields, methods, info.properties.clone()))
+                    Ok(type_info_value(&shown, fields, methods, info.properties.clone()))
                 }
-                None => Ok(type_info_value(&name, Vec::new(), Vec::new(), Vec::new())),
+                None => Ok(type_info_value(&shown, Vec::new(), Vec::new(), Vec::new())),
             },
         }
     };
@@ -1019,11 +1026,12 @@ fn load_user_module(
 
     // environment próprio do módulo (builtins + as suas funções/imports); os imports da
     // stdlib do módulo também só se constroem no primeiro uso (ver `env::global_lazy`).
-    let menv = env::global_lazy(prog.clone(), env::Origin::Module(name, &canon));
+    let label = typing::module_label(name, &canon);
+    let menv = env::global_lazy(prog.clone(), env::Origin::Module(&label, &canon));
     let mod_base = canon.parent().map(|p| p.to_path_buf());
-    // Os tipos declarados no módulo ficam com identidade qualificada (`name.P`).
+    // Os tipos declarados no módulo ficam com a identidade do ficheiro (`name.P`).
     debug::with_loading_file(&canon, || {
-        typing::with_module(name, || define_program_into(&prog, &menv, mod_base.as_deref(), visited))
+        typing::with_module(&label, || define_program_into(&prog, &menv, mod_base.as_deref(), visited))
     })?;
     visited.remove(&canon); // permite diamantes (mesmo módulo via dois caminhos)
 

@@ -1,0 +1,13 @@
+import util
+
+fn cria(s: string) => util.novo(s)
+
+fn tom(s: string) => util.tom(s)
+
+fn lisa() => util.lisa()
+
+fn tipo() => util.T
+
+fn envia(c, s: string) {
+    c <- util.novo(s).mostra()
+}

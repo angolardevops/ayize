@@ -81,6 +81,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [67](AEP-0067.md) | Correcções da toolchain: versões mínimas (MVS), `ayize test` sem `main()`, fim dos descritores `deploy`/`serve` | Standards Track | Accepted |
 | [72](AEP-0072.md) | Operadores entre colunas, `df["coluna"]` e `Lazy` com o mesmo código | Standards Track | Accepted |
 | [73](AEP-0073.md) | Testes: anotações com argumentos (`@cases`, `@fails`, `@timeout`…), asserções que mostram os valores, snapshots | Standards Track | Accepted |
+| [75](AEP-0075.md) | Tipos entre módulos: `modulo.Tipo` em anotações, literais e padrões, identidade por ficheiro, `check` para lá do `import` | Standards Track | Accepted |
 
 > Os AEPs 54–60 são os blocos do [ADR-0012](../adr/0012-paradigma-funcional.md) (paradigma funcional).
 

@@ -1589,14 +1589,14 @@ Where Python guesses, Ayize gives an error:</p>
 <p class="note"><code>chan</code> is cooperative and, by default, deterministic (one task at a time, reproducible); the <code>queue</code> of <code>spawn go</code> is real M:N parallelism. Only data (not closures or structs) crosses a channel; anything else is error E0571. A <code>spawn go</code> task runs on a copy of the values it uses: a <code>chan</code>, a <code>Task</code> or a <code>struct</code> does not cross into it, and error <code>E0531</code> says which one (e.g. <code>go: the task uses &#96;c&#96;, which is a channel</code>) and points at the alternative: <code>queue</code> to communicate, <code>t.wait()</code> to pass on the result of another task.</p>
 </section>
 
-<section class="page" id="modules" data-src="991202a4c2447f37">
+<section class="page" id="modules" data-src="5e4ddc6d4b3a51b3">
 <p class="eyebrow">Language</p>
 <h1>Modules and privacy</h1>
 <p class="lead">Each module owns its types, and whatever starts with <code>_</code> does not leave it.</p>
 <p class="see"><a href="#f-modelar">The concept behind it</a></p>
 <p>A module serves two purposes. The first is to give a <strong>namespace</strong>: <code>csv.parse</code> and <code>json.parse</code> live side by side because each one says where it comes from. That is why an <code>import</code> brings in the module and not the loose names inside it. Whoever reads a call knows where to look for it.</p>
 <p>The second is to <strong>hide</strong>. What a module shows is a promise to those who use it; what it hides can be rewritten tomorrow. Show as little as possible.</p>
-<p>A type declared in an imported module has a <strong>qualified</strong> identity (<code>lib.P</code>), and its methods are resolved in the module that defines it: a <code>struct P</code> of the same name in your program does not replace it. Names that start with <code>_</code> are <strong>private</strong> to the module: using them from outside gives <code>E0557</code>.</p>
+<p>A type declared in an imported module has a <strong>qualified</strong> identity (<code>lib.P</code>), and its methods are resolved in the module that defines it: a <code>struct P</code> of the same name in your program does not replace it. A type belongs to the <strong>file</strong> that declares it: two packages can each have their own <code>util.az</code> with a <code>struct T</code>, and those are different types. An <code>enum</code> follows the same rule. When an error mentions two types with the same name, it gives the file of each one. Names that start with <code>_</code> are <strong>private</strong> to the module: using them from outside gives <code>E0557</code>.</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 </section>
@@ -4363,7 +4363,7 @@ corpus and not only its end.</p>
 <p>By default, only one <code>spawn</code> task runs at a time, and the order is always the same for the same program. The program ends when <code>main</code> ends, even with tasks left to finish. The details are in <a href="#conc">Concurrency</a>.</p>
 </section>
 
-<section class="page" id="keywords" data-src="66d194f89f25bffb">
+<section class="page" id="keywords" data-src="677e22f8a0d5d58e">
 <p class="eyebrow">Reference</p>
 <h1>Reserved words, operators and builtins</h1>
 <p class="lead">Everything that the language reserves and everything that is always available without <code>import</code>.</p>
@@ -4483,7 +4483,7 @@ corpus and not only its end.</p>
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
   <tr><td><code>assert(cond, msg?)</code></td><td>fails if <code>cond</code> is false</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concurrency</td></tr>
-  <tr><td><code>reflect(T)</code></td><td>returns the <code>TypeInfo { name, fields, methods, properties }</code> of the type or value; the methods include the union of the <code>impl</code> blocks, and the properties (<code>@property</code>) come separately</td></tr>
+  <tr><td><code>reflect(T)</code></td><td>returns the <code>TypeInfo { name, fields, methods, properties }</code> of the type or value; the methods include the union of the <code>impl</code> blocks, and the properties (<code>@property</code>) come separately. <code>name</code> includes the module that declares the type (<code>lib.P</code>), for an <code>enum</code> too</td></tr>
 </table>
 <h2 id="keywords-removed">Keywords removed in v0.3</h2>
 <p>The following words, which were reserved, were <strong>removed from the lexicon</strong> and are now ordinary identifiers. Code that used them as method names (<code>x.with(y)</code>, <code>x.pipeline</code>) still works:</p>
@@ -4990,7 +4990,7 @@ corpus and not only its end.</p>
 </table>
 </section>
 
-<section class="page" id="aeps" data-src="acf0e758ea7b7ecb">
+<section class="page" id="aeps" data-src="74eb491b8b470352">
 <p class="eyebrow">Reference</p>
 <h1>AEPs: evolution proposals</h1>
 <p class="lead">The <strong>AEPs</strong> are the design documents of Ayize, the equivalent of the PEP (Python) or the JEP (Java). They are written in Portuguese; the titles are translated here. <em>Standards Track</em> follows the <strong>spec-first</strong> rule: spec + reference implementation + tests before moving to <code>Final</code>.</p>
@@ -5068,6 +5068,7 @@ corpus and not only its end.</p>
   <tr id="aep-68"><td>68</td><td>Managing a project: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces and <code>ayize ci</code></td><td>Accepted</td></tr>
   <tr id="aep-72"><td>72</td><td>Operators between columns, <code>df["column"]</code> and <code>Lazy</code> with the same code</td><td>Accepted</td></tr>
   <tr id="aep-73"><td>73</td><td>Tests: annotations with arguments, assertions that show the values, and snapshots</td><td>Accepted</td></tr>
+  <tr id="aep-75"><td>75</td><td>Types across modules: <code>lib.P</code>, identity by file, and a <code>check</code> that sees past the <code>import</code></td><td>Accepted</td></tr>
 </table>
 </section>
 

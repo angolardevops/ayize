@@ -1,0 +1,15 @@
+import util
+
+fn cria(n: int) => util.novo(n)
+
+fn le(t) => util.le(t)
+
+fn tom(n: int) => util.tom(n)
+
+fn nivel(c) => util.nivel(c)
+
+fn tipo() => util.T
+
+fn envia(c, n: int) {
+    c <- util.novo(n).mostra()
+}

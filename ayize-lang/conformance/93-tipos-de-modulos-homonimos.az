@@ -1,0 +1,45 @@
+// AEP-0075 §3: um tipo é o do ficheiro que o declara. Os pacotes `homonimos_a` e `homonimos_b` têm, cada um, um
+// `util.az` com um `struct T` e um `enum Cor`, e são tipos diferentes.
+import json
+import parallel
+import homonimos_a
+import homonimos_b
+
+struct T {
+    z: int
+}
+
+enum Cor {
+    Lisa
+}
+
+fn main() {
+    let a = homonimos_a.cria(1)
+    let b = homonimos_b.cria("x")
+    print(a, b, a.mostra(), b.mostra())
+    print(a == b, a == homonimos_a.cria(1), T { z: 1 })
+
+    // Os enums também: a mesma variante, em três ficheiros.
+    print(homonimos_b.lisa() == Lisa, homonimos_a.tom(1) == homonimos_b.tom("1"))
+    print(len(set{Lisa, homonimos_b.lisa(), homonimos_b.lisa()}))
+    print(homonimos_a.nivel(homonimos_a.tom(7)))
+
+    // O nome que se mostra é o do módulo, e os campos são os do ficheiro certo.
+    print(reflect(a).name, reflect(a).fields, reflect(a).methods)
+    print(reflect(b).name, reflect(b).fields, reflect(b).methods)
+    print(reflect(T).name, reflect(T).fields)
+    print(reflect(homonimos_b.lisa()).name, reflect(Lisa).name)
+
+    // A leitura tipada de JSON escolhe o tipo certo.
+    print(json.parse("{\"a\": 2}", homonimos_a.tipo())?, json.parse("{\"b\": \"y\"}", homonimos_b.tipo())?)
+    print(json.parse("{\"a\": 2}", homonimos_b.tipo()))
+
+    // Noutra tarefa, e nos workers do `parallel.map`, os tipos são os mesmos.
+    let c = chan(1)
+    spawn homonimos_b.envia(c, "x")
+    print(<- c)
+    spawn homonimos_a.envia(c, 1)
+    print(<- c)
+    let tons = parallel.map([homonimos_a.tom(1), homonimos_b.tom("1")], fn(t) => t)
+    print(tons[0] == homonimos_a.tom(1), tons[1] == homonimos_b.tom("1"), tons[0] == tons[1])
+}

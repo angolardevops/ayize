@@ -4488,7 +4488,10 @@ de outra tarefa.</p>
 
 <p>Um tipo declarado num módulo importado tem identidade <strong>qualificada</strong>
 (<code>lib.P</code>) e os seus métodos resolvem-se no módulo que o define — um <code>struct P</code>
-homónimo no teu programa não o substitui. Nomes começados por <code>_</code> são
+homónimo no teu programa não o substitui. O tipo é o do <strong>ficheiro</strong> que o declara: dois pacotes
+podem ter, cada um, o seu <code>util.az</code> com um <code>struct T</code>, e são tipos diferentes. Um
+<code>enum</code> segue a mesma regra. Quando um erro fala de dois tipos com o mesmo nome, diz o ficheiro de cada
+um. Nomes começados por <code>_</code> são
 <strong>privados</strong> ao módulo: usá-los de fora dá <code>E0557</code>.</p>
 <pre data-file="ayize_modules/lib/src/lib.az" data-nota="módulo"><code>struct P { x: int }
 impl P { fn get(self) -&gt; int { return self.x } }
@@ -9337,7 +9340,7 @@ SyntaxError: expected `an identifier` here</code></pre>
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
   <tr><td><code>assert(cond, msg?)</code></td><td>falha se <code>cond</code> for falso</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concorrência</td></tr>
-  <tr><td><code>reflect(T)</code></td><td>devolve <code>TypeInfo { name, fields, methods, properties }</code> do tipo/valor — os métodos incluem a união dos blocos <code>impl</code>; as propriedades (<code>@property</code>) vêm à parte</td></tr>
+  <tr><td><code>reflect(T)</code></td><td>devolve <code>TypeInfo { name, fields, methods, properties }</code> do tipo/valor — os métodos incluem a união dos blocos <code>impl</code>; as propriedades (<code>@property</code>) vêm à parte. <code>name</code> traz o módulo que declara o tipo (<code>lib.P</code>), também num <code>enum</code></td></tr>
 </table>
 <h2 id="keywords-removed">Keywords removidas em v0.3</h2>
 <p>As seguintes palavras que estavam reservadas foram <strong>removidas do léxico</strong> — passam a
@@ -10406,6 +10409,7 @@ aceite, e <code>Accepted</code> que foi, mesmo que falte implementar uma parte. 
   <tr id="aep-68"><td>68</td><td>Gerir um projecto: <code>remove</code>, <code>clean</code>, <code>--offline</code>, <code>--locked</code>, workspaces e <code>ayize ci</code></td><td>Accepted</td></tr>
   <tr id="aep-72"><td>72</td><td>Operadores entre colunas, <code>df["coluna"]</code> e <code>Lazy</code> com o mesmo código</td><td>Accepted</td></tr>
   <tr id="aep-73"><td>73</td><td>Testes: anotações com argumentos, asserções que mostram os valores e snapshots</td><td>Accepted</td></tr>
+  <tr id="aep-75"><td>75</td><td>Tipos entre módulos: <code>lib.P</code>, identidade por ficheiro e <code>check</code> para lá do <code>import</code></td><td>Accepted</td></tr>
 </table>
 </section>
 

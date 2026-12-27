@@ -95,7 +95,7 @@ struct Modules(Vec<Env>);
 /// tipos das anotações, e o ficheiro, para o depurador).
 pub(crate) struct LazyGlobal {
     pub(crate) prog: Arc<ayize_parser::ast::Program>,
-    /// O módulo `.az` que o programa é (`lib`), ou `None` no programa principal.
+    /// A etiqueta do módulo `.az` que o programa é (`lib`: ver `typing::module_label`), ou `None` no programa principal.
     pub(crate) module: Option<String>,
     /// O ficheiro do módulo, ou `None` no programa principal.
     pub(crate) file: Option<std::path::PathBuf>,
@@ -126,7 +126,7 @@ pub(crate) enum Origin<'a> {
     Main,
     /// O programa principal, numa tarefa `spawn` (a `main` já o carregou e validou).
     Task,
-    /// Um módulo `.az`: o nome com que é importado e o ficheiro.
+    /// Um módulo `.az`: a etiqueta (ver `typing::module_label`) e o ficheiro.
     Module(&'a str, &'a std::path::Path),
 }
 

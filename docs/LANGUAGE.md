@@ -657,6 +657,9 @@ fn main() {
 }
 ```
 
+Um tipo é o do ficheiro que o declara (`utils.P`, num módulo): dois módulos podem declarar um `P` cada um, e são
+tipos diferentes. Vale para `struct`, `type` e `enum`.
+
 Módulos da stdlib (catálogo completo, com cada função e método, em
 [`MODULES.md`](MODULES.md) — a referência canónica). Por domínio:
 
