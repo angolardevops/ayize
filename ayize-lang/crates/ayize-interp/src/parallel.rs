@@ -910,6 +910,12 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(base, bound, fa);
             walk_expr(index, bound, fa);
         }
+        Expr::Slice { base, start, end, .. } => {
+            walk_expr(base, bound, fa);
+            for e in [start, end].into_iter().flatten() {
+                walk_expr(e, bound, fa);
+            }
+        }
         Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => {
             for x in xs {
                 walk_expr(x, bound, fa);

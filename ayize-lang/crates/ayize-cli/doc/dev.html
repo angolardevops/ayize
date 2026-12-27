@@ -1422,8 +1422,8 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
   <tr><td>21</td><td>Transporte distribuído (TCP/MPI)</td><td><code>ayize-stdlib/src/transport.rs</code>, <code>mpi_transport.rs</code></td></tr>
   <tr><td>22</td><td>Stdlib no backend nativo (NativeClosure, ABI C)</td><td><code>ayize-rt-std/src/lib.rs</code>, <code>value.rs::NativeClosure</code></td></tr>
   <tr><td>25</td><td>Completude AOT (closures, mutação, desboxagem)</td><td><code>ayize-compiler/src/lower.rs</code></td></tr>
-  <tr><td>26</td><td>Named arguments</td><td><code>ayize-parser/src/expr.rs</code>, <code>ayize-interp/src/eval.rs</code></td></tr>
-  <tr><td>27</td><td>Expressões AI-Native (<code>train</code>/<code>infer</code>)</td><td><code>ayize-interp/src/eval.rs</code> (casos <code>Train</code>/<code>Infer</code>)</td></tr>
+  <tr><td>26</td><td>Named arguments</td><td><code>ayize-parser/src/expr.rs</code>, <code>ayize-interp/src/named.rs</code></td></tr>
+  <tr><td>27</td><td>Expressões AI-Native (<code>train</code>/<code>infer</code>)</td><td><code>ayize-interp/src/train.rs</code>, <code>vm/compile.rs</code> (casos <code>Train</code>/<code>Infer</code>)</td></tr>
 </table>
 </section>
 <footer>Ayize {{VERSION}} · internals em Rust · servida por <code>ayize serve dev</code>. O botão <code>.az</code>, no topo, mostra o código Ayize ao lado do Rust.</footer>
