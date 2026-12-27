@@ -5,7 +5,7 @@
 #
 # Escreve bench.json, bench.md e bench.html na pasta (por omissão, target/bench-pr). Sai com 0 mesmo que
 # um benchmark tenha piorado: num runner partilhado o resultado informa, não reprova (metodologia, §6). Sai
-# com erro se não conseguir medir.
+# com erro se não conseguir medir, salvo se a base for anterior a este benchmark: aí não há o que comparar.
 set -euo pipefail
 
 [ $# -ge 1 ] || { sed -n '4p' "$0" | cut -c5- >&2; exit 2; }
@@ -15,6 +15,15 @@ out=${2:-target/bench-pr}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 bench=tools/bench/interpretador.az
+
+# O `--base-ayize` pede à base o mesmo protocolo do `ayize bench`, que chegou com este ficheiro. Uma base
+# mais antiga não se consegue medir: diz-se, em vez de reprovar a PR por causa da base.
+if ! git cat-file -e "$base:./$bench" 2>/dev/null; then
+  note="No comparison: the base \`$base\` predates \`ayize bench\` with \`--base-ayize\` (it has no \`$bench\`)."
+  echo "$note" | tee "$out/bench.md"
+  echo null > "$out/bench.json"
+  exit 0
+fi
 
 tmp=$(mktemp -d)
 trap 'git worktree remove --force "$tmp/base" 2>/dev/null || true; rm -rf "$tmp"' EXIT
