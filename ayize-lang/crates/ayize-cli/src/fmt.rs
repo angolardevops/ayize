@@ -1026,6 +1026,11 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             }
         }
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 19), fmt_expr(index, 0)),
+        Expr::Slice { base, start, end, inclusive } => {
+            let op = if *inclusive { "..=" } else { ".." };
+            let side = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| fmt_expr(e, 4));
+            format!("{}[{}{op}{}]", fmt_expr(base, 19), side(start), side(end))
+        }
         Expr::List(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("[{}]", parts.join(", "))

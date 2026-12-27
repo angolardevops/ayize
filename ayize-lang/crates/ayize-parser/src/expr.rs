@@ -55,13 +55,27 @@ pub(crate) fn keyword_text(t: &Token) -> Option<&'static str> {
     })
 }
 
+/// Um intervalo sem um dos limites fora de `[]` (AEP-0048 §3).
+const OPEN_RANGE: &str = "a range has both ends here, as in `0..n`: the open forms `a..`, `..b` and `..` \
+     exist only inside `[]`, as in `xs[a..]`";
+
+/// A força de ligação de `..`/`..=`.
+const RANGE_BP: (u8, u8) = (3, 4);
+
+/// O conteúdo de `base[…]`.
+enum Bracket {
+    Index(Box<Expr>),
+    /// O início, o fim (omissos = princípio, fim) e se `..=`.
+    Slice(Option<Box<Expr>>, Option<Box<Expr>>, bool),
+}
+
 /// Força de ligação dos operadores binários: `(esquerda, direita)`.
 /// `esquerda < direita` ⇒ associativo à esquerda; `esquerda > direita` ⇒ à direita.
 fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
     use Token::*;
     Some(match tok {
         PipeOp => (1, 2),                          // |>  — o mais fraco
-        DotDot | DotDotEq => (3, 4),               // `..`/`..=` (range) — bem fraco
+        DotDot | DotDotEq => RANGE_BP,             // `..`/`..=` (range) — bem fraco
         OrOr => (5, 6),
         AndAnd => (7, 8),
         EqEq | NotEq | Lt | Gt | Le | Ge | In => (9, 10), // `in` = pertença (membership)
@@ -220,12 +234,23 @@ impl Parser {
                 h = self.wrap_height(h)?;
                 continue;
             }
+            // `xs[a..]`: um `..` logo antes de `]` é uma fatia aberta, que o `[` resolve.
+            if matches!(tok, Token::DotDot | Token::DotDotEq)
+                && matches!(self.toks.get(self.pos + 1), Some((Token::RBracket, _)))
+            {
+                break;
+            }
             let (l_bp, r_bp) = match infix_bp(&tok) {
                 Some(bp) if bp.0 >= min_bp => bp,
                 _ => break,
             };
             let _ = l_bp;
             self.advance(); // consome o operador
+            if matches!(tok, Token::DotDot | Token::DotDotEq)
+                && matches!(self.peek(), None | Some(Token::LBrace | Token::RParen | Token::Comma))
+            {
+                return Err(self.error(OPEN_RANGE));
+            }
             let right = self.parse_expr(r_bp)?;
             left = if matches!(tok, Token::In) {
                 // `a in b` — pertença. NÃO desugarada aqui (era `b.contains(a)`): fica um
@@ -253,6 +278,38 @@ impl Parser {
         }
         self.height = h;
         Ok(left)
+    }
+
+    /// O que vem dentro de `base[…]`, depois do `[`: um índice, ou os limites de uma fatia
+    /// (AEP-0048 §3). Consome o `]`.
+    fn parse_index_or_slice(&mut self) -> Result<Bracket, ParseError> {
+        let open = |p: &Self| matches!(p.peek(), Some(Token::DotDot | Token::DotDotEq));
+        let r = if open(self) {
+            let inclusive = self.advance() == Some(Token::DotDotEq);
+            if self.peek() == Some(&Token::RBracket) {
+                if inclusive {
+                    return Err(self.error("`..=` needs an end, as in `xs[..=b]`; for all of it, write `xs[..]`"));
+                }
+                Bracket::Slice(None, None, false)
+            } else {
+                // A força do lado direito de `..`: `xs[..n |> f]` é como `(..n) |> f`, um erro.
+                let end = self.parse_expr(RANGE_BP.1)?;
+                Bracket::Slice(None, Some(Box::new(end)), inclusive)
+            }
+        } else {
+            match self.parse_expr(0)? {
+                Expr::Range { start, end, inclusive } => Bracket::Slice(Some(start), Some(end), inclusive),
+                start if open(self) => {
+                    if self.advance() == Some(Token::DotDotEq) {
+                        return Err(self.error("`..=` needs an end, as in `xs[a..=b]`; to the end, write `xs[a..]`"));
+                    }
+                    Bracket::Slice(Some(Box::new(start)), None, false)
+                }
+                index => Bracket::Index(Box::new(index)),
+            }
+        };
+        self.expect(Token::RBracket)?;
+        Ok(r)
     }
 
     /// `>>`: dois `>` sem nada no meio.
@@ -305,6 +362,7 @@ impl Parser {
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
         match self.advance() {
+            Some(Token::DotDot | Token::DotDotEq) => Err(self.error(OPEN_RANGE)),
             Some(Token::Int(i64::MIN)) => Ok(self.spelled(Expr::Big(i64::MIN.unsigned_abs()))),
             Some(Token::Int(n)) => Ok(self.spelled(Expr::Int(n))),
             Some(Token::Big(n)) => Ok(self.spelled(Expr::Big(n))),
@@ -716,11 +774,10 @@ impl Parser {
             }
             Token::LBracket => {
                 self.advance();
-                let index = self.parse_expr(0)?;
-                self.expect(Token::RBracket)?;
-                *left = Expr::Index {
-                    base: Box::new(std::mem::replace(left, Expr::Nil)),
-                    index: Box::new(index),
+                let base = Box::new(std::mem::replace(left, Expr::Nil));
+                *left = match self.parse_index_or_slice()? {
+                    Bracket::Index(index) => Expr::Index { base, index },
+                    Bracket::Slice(start, end, inclusive) => Expr::Slice { base, start, end, inclusive },
                 };
                 Ok(true)
             }
