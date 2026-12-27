@@ -1,0 +1,6 @@
+// As formas abertas só existem dentro de `[]`: num `for`, um intervalo tem os dois limites.
+fn main() {
+    for i in 0.. {
+        print(i)
+    }
+}

@@ -77,7 +77,15 @@ $ ayize toolchain add linux-arm64
 $ ayize build --target linux-arm64     # → build/linux-arm64/<nome>
 ```
 
-> **Ainda não há runtimes publicados:** até à primeira release que os traga, o `toolchain add` dá erro.
+Com `--native`, gera código nativo em vez de juntar o interpretador. Os alvos de Linux geram-se em macOS e em
+Linux, sem linker instalado; os de macOS, só num Mac; os de Windows, ainda não:
+
+```console
+$ ayize toolchain add linux-arm64 --native
+$ ayize build --native fib.az --target linux-arm64
+```
+
+> **Ainda não há pacotes publicados:** até à primeira release que os traga, o `toolchain add` dá erro.
 
 | Alvo | Plataforma | Tier | A CI gera e corre |
 |---|---|---|---|
@@ -88,7 +96,7 @@ $ ayize build --target linux-arm64     # → build/linux-arm64/<nome>
 | `windows-x64` | Windows x86-64 | 2 | [![windows-x64](https://github.com/angolardevops/ayize/actions/workflows/target-windows-x64.yml/badge.svg?branch=main)](https://github.com/angolardevops/ayize/actions/workflows/target-windows-x64.yml) |
 
 O distintivo é a prova: só fica verde se a CI gerar a conformance para esse alvo e a **correr nele**, com o
-mesmo stdout. Tier 1 gera-se em cada um dos três hosts Tier 1; Tier 2, só em Linux. Se não estiver verde, conta com esse alvo como não suportado. Detalhes em [docs/CLI.md](docs/CLI.md#build).
+mesmo stdout. Nos alvos com código nativo, prova também o `--native`. Tier 1 gera-se em cada um dos três hosts Tier 1; Tier 2, só em Linux. Se não estiver verde, conta com esse alvo como não suportado. Detalhes em [docs/CLI.md](docs/CLI.md#build).
 
 ## Primeiro projecto
 
@@ -119,7 +127,7 @@ como o `cargo` usa o `Cargo.toml`.
 | `ayize bench [ficheiro]` | corre as funções `fn bench_*()` e mede `ns/iter` |
 | `ayize bench train` | benchmark de treino de referência: tokens/s, MFU, memória e J/token em JSON; presets `tiny`, `small` e `gpt2-124m` ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>`; com `--target <alvo>`, para outra plataforma |
-| `ayize toolchain` | instala, lista e remove os runtimes que o `build --target` usa |
+| `ayize toolchain` | instala, lista e remove os runtimes e as bibliotecas nativas que o `build --target` usa |
 | `ayize install` | constrói e instala em `~/.ayize/bin/<nome>` (estilo `go install`) |
 | `ayize add <nome> …` | adiciona uma dependência local (`--path`) ou git (`--git …@<tag>`) |
 | `ayize update` · `ayize tree` · `ayize publish` | re-resolve deps · grafo de deps · publica (tag git) |
