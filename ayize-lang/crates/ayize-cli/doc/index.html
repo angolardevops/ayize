@@ -4991,6 +4991,7 @@ metadados: é uma promessa verificada. Uma <code>fn test_*</code> aceita também
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;folder&gt;</code></td><td>cria um projecto novo; <code>ayize new .</code> usa a pasta actual</td></tr>
   <tr><td><code>ayize clean</code></td><td>apaga <code>build/</code> e <code>ayize_modules/</code>, que o <code>ayize</code> volta a criar</td></tr>
+  <tr><td><code>ayize ci</code></td><td>corre <code>fmt --check</code>, <code>lint</code> e <code>test</code>, com o lock fixo, e mostra o que falhou (<a href="#cli-ci">verificar tudo</a>)</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos, <code>import</code>) <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata, sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>), <a href="#cli-project">o projecto inteiro</a>, uma pasta ou um ficheiro; <code>--check</code> não escreve</td></tr>
   <tr><td><code>ayize test</code></td><td>corre os testes de <code>src/</code> e <code>tests/</code>, ou dos ficheiros e pastas pedidos; <a href="#test-escolher"><code>--filter</code>, <code>--tag</code> e <code>--shard</code></a> escolhem os testes; <a href="#test-paralelo"><code>--jobs</code></a> diz quantos ficheiros correm ao mesmo tempo; <a href="#test-limites"><code>--timeout</code>, <code>--fail-fast</code>, <code>--retries</code> e <code>--watch</code></a>; <code>--leaks</code> falha os que deixam ciclos (E0584); <code>--procs N</code> corre as tarefas em <a href="#procs">vários núcleos</a>; <code>--allow-empty</code> aceita não haver testes</td></tr>
@@ -5043,6 +5044,52 @@ linha, e mais nada. O código de saída é o mesmo.</p>
   que não se consegue ler, tem quase sempre <code>code</code> <code>null</code>.</li>
   <li>O resumo é sempre a última linha. Se faltar, o comando não chegou ao fim: a causa está no stderr.</li>
   <li><code>schema</code> só sobe quando um campo muda de sentido ou desaparece. Podem aparecer campos novos.</li>
+</ul>
+<h2 id="cli-ci">Verificar tudo: ayize ci</h2>
+<p><code>ayize ci</code> corre <code>ayize fmt --check</code>, <code>ayize lint</code> e <code>ayize test</code>. É o
+único comando de que uma CI precisa, e serve também antes de um commit:</p>
+<pre><code class="shell">$ ayize ci
+fmt    ok
+lint   ok
+test   FAILED
+
+── test ──
+tests/dobro.az
+✗      test_dobro
+
+── Failures ──────────────────────────────────────────
+
+  FAIL test_dobro
+    [E0550] assertion failed: dobro(3)
+      traceback (most recent call last):
+        test_dobro (line 4)
+
+1 test(s) in 10 ms: 0 passed, 1 failed
+
+ayize ci: 1 of 3 steps failed</code></pre>
+<ul>
+  <li>Os três passos correm sempre, mesmo que um falhe. Só se mostra o detalhe dos que falharam, e a saída é 1.</li>
+  <li>Os avisos do <code>lint</code> não fazem falhar, e não aparecem: para os ver, chama <code>ayize lint</code>.</li>
+  <li>Um projecto sem testes falha, como no <code>ayize test</code>.</li>
+  <li>Usa sempre <code>--locked</code>: falha se o <code>Ayize.lock</code> não corresponder ao
+  <code>Ayize.toml</code>. Aceita <code>--offline</code> e, num <a href="#pkgs-workspaces">workspace</a>,
+  <code>-p</code>.</li>
+</ul>
+<h2 id="cli-extensions">Comandos teus</h2>
+<p>Se <code>foo</code> não é um comando do <code>ayize</code>, <code>ayize foo a b</code> corre o executável
+<code>ayize-foo</code> do <code>PATH</code> com os argumentos <code>a b</code>. Pode ser escrito em qualquer
+linguagem:</p>
+<pre><code class="shell">$ cat ~/bin/ayize-ola
+#!/bin/sh
+echo "olá, $1"
+$ ayize ola Ana
+olá, Ana</code></pre>
+<ul>
+  <li>A saída e o código de saída são os da extensão. A variável <code>AYIZE</code> traz o caminho do
+  <code>ayize</code> que a chamou.</li>
+  <li>Os comandos do <code>ayize</code> ganham sempre.</li>
+  <li>Só contam as pastas do <code>PATH</code> com caminho absoluto. Descarregar um projecto ou uma dependência não
+  acrescenta comandos.</li>
 </ul>
 <h2 id="build-target">Construir para outra plataforma</h2>
 <p>O <code>ayize build</code> junta o programa a um <em>runtime</em>: o próprio <code>ayize</code>. Com o runtime de
@@ -5438,7 +5485,7 @@ sem chamar o <code>git</code>.</p>
 <code>lint</code>, <code>build</code>, <code>install</code>, <code>vendor</code>, <code>tree</code> e
 <code>bench</code>. Com <code>--offline</code>, o ayize não usa a rede para as dependências, e falha se faltar um
 commit em <code>vendor/</code> e na cache. Com <code>--locked</code>, falha se o <code>Ayize.lock</code> não existir
-ou não corresponder ao <code>Ayize.toml</code>, em vez de o actualizar. Numa CI, usa <code>--locked</code>:</p>
+ou não corresponder ao <code>Ayize.toml</code>, em vez de o actualizar. Numa CI, usa <code>--locked</code>, ou <a href="#cli-ci"><code>ayize ci</code></a>, que já o faz:</p>
 <pre><code class="shell">$ ayize test --locked
 ayize: dependency resolution failed: Ayize.lock is out of date, and --locked does not change it:
   greet  v1.2.0 → v1.5.0
@@ -5464,7 +5511,7 @@ $ ayize run            # the only member that is a program
 3.6
 $ ayize test -p core   # one member, from any folder of the workspace</code></pre>
 <ul>
-  <li>Na raiz, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code> e <code>update</code> são de
+  <li>Na raiz, <code>check</code>, <code>lint</code>, <code>fmt</code>, <code>test</code>, <code>ci</code> e <code>update</code> são de
   todos os membros, e <code>run</code> e <code>build</code> do único que é um programa. Com vários programas, escolhe
   um com <code>-p</code>.</li>
   <li>No <code>test</code> da raiz, o <code>--filter</code> e o <code>--tag</code> só falham se não escolherem nenhum
