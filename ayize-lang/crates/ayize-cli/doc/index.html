@@ -6667,7 +6667,7 @@ fn main() {
 
 <h2 id="crypto-chaves">Chaves secretas</h2>
 <p class="note"><strong>Experimental.</strong> Esta parte do <code>crypto</code> ainda não teve uma revisão externa, e pode
-mudar entre versões, incluindo o formato dos dados cifrados. As funções para assinar ainda não existem.</p>
+mudar entre versões, incluindo o formato dos dados cifrados.</p>
 <p>Uma chave guardada em <code>bytes</code> vai parar a um log com um <code>print</code> esquecido. Uma
 <code>SealKey</code> mostra-se só pelo nome do tipo: no <code>print</code>, nas mensagens de erro, no
 <code>--trace</code> e no depurador. O <code>json</code>, o <code>yaml</code> e o <code>toml</code> recusam-na com
@@ -6782,7 +6782,8 @@ fn main() {
 quântico mais tarde quebra o primeiro, mas não o segundo. O X-Wing ainda é um rascunho do IETF, e a implementação
 do ML-KEM não teve uma auditoria independente.</p>
 <p class="note"><strong>Não diz quem está do outro lado.</strong> Quem estiver a meio da ligação pode trocar a chave
-pública pela sua. Confirma o <code>fingerprint</code> por outro meio, como uma chamada.</p>
+pública pela sua. Confirma o <code>fingerprint</code> por outro meio, como uma chamada, ou
+<a href="#crypto-assinar">assina</a> a chave.</p>
 <p>Uma cápsula alterada, com o tamanho certo, <strong>não é um erro</strong>: dá outro segredo, e nota-se no primeiro
 <code>open</code>. Uma cápsula de outro tamanho é <code>Err</code>.</p>
 <p>O <code>transcript</code> são os bytes que os dois lados viram, como a chave pública e a cápsula. Se alguém os
@@ -6791,8 +6792,50 @@ alterou, as chaves saem diferentes. A chave é o HKDF-SHA256 do segredo, com o S
 <p>Uma <code>KemSecret</code> e um <code>SharedSecret</code> seguem as regras da <code>SealKey</code>: não se mostram,
 não se serializam e comparam-se com <code>crypto.equal</code>. Duas <code>KemPublic</code> comparam-se com
 <code>==</code>.</p>
-<p>As funções de chaves, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code> e as desta secção correm
-no interpretador.</p>
+
+<h2 id="crypto-assinar">Assinar</h2>
+<p>Uma assinatura prova quem escreveu uma mensagem, e que ninguém a alterou. Só a chave secreta a faz; qualquer
+pessoa com a pública a confere.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>crypto.sign_keypair(alg?: string) -&gt; Result&lt;(VerifyKey, SignSecret)&gt;</code></td><td>um par novo; <code>"hybrid"</code> por omissão</td></tr>
+  <tr><td><code>secret.sign(msg: bytes, context?: string) -&gt; Result&lt;bytes&gt;</code></td><td>a assinatura</td></tr>
+  <tr><td><code>public.verify(msg: bytes, sig: bytes, context?: string) -&gt; bool</code></td><td><code>false</code> para tudo o que não confere, sem dizer porquê</td></tr>
+  <tr><td><code>public.to_bytes()</code> · <code>crypto.verify_key(b, alg?) -&gt; Result&lt;VerifyKey&gt;</code></td><td>a pública em bytes, para a enviar, e de volta</td></tr>
+  <tr><td><code>secret.export_secret()</code> · <code>crypto.sign_secret(b, alg?) -&gt; Result&lt;SignSecret&gt;</code></td><td>a secreta em bytes, para a guardar, e de volta</td></tr>
+  <tr><td><code>public.fingerprint() -&gt; string</code></td><td>o SHA-256 em hexadecimal</td></tr>
+</table>
+<pre><code>import crypto
+
+fn main() {
+    let (public, secret) = crypto.sign_keypair()?
+    let order = b"pay 10 to bob"
+    let sig = secret.sign(order, context: "orders v1")?
+
+    print(public.verify(order, sig, context: "orders v1"))               // =&gt; true
+    print(public.verify(b"pay 99 to bob", sig, context: "orders v1"))    // =&gt; false
+    print(public.verify(order, sig, context: "login v1"))                // =&gt; false
+}</code></pre>
+<table>
+  <tr><th><code>alg</code></th><th>Norma</th><th>Pública</th><th>Secreta</th><th>Assinatura</th></tr>
+  <tr><td><code>"hybrid"</code></td><td>ML-DSA-65 e Ed25519 juntos (RFC 10073)</td><td>1984 bytes</td><td>64 bytes</td><td>3373 bytes</td></tr>
+  <tr><td><code>"mldsa65"</code></td><td>ML-DSA-65 (FIPS 204)</td><td>1952 bytes</td><td>32 bytes</td><td>3309 bytes</td></tr>
+  <tr><td><code>"ed25519"</code></td><td>Ed25519 (RFC 8032)</td><td>32 bytes</td><td>32 bytes</td><td>64 bytes</td></tr>
+</table>
+<p>Um computador quântico falsifica uma assinatura Ed25519. A híbrida só confere se as <strong>duas</strong> partes
+conferirem, por isso aguenta enquanto uma delas aguentar. Usa <code>"ed25519"</code> quando o outro lado só conhece
+esse, ou quando o tamanho pesa mais.</p>
+<p>O algoritmo fica na chave, e <code>verify</code> não o lê da mensagem. Ao ler uma chave que chegou em bytes, dizes o
+que esperas: uma de outro tamanho é <code>Err</code>, e ninguém troca a híbrida por uma mais fraca.</p>
+<p>O <code>context</code> separa os usos da mesma chave: uma assinatura feita para um não serve para outro. Tem no
+máximo 255 bytes. O <code>"ed25519"</code> não o tem. Um <code>context</code> que a chave não aceita é o erro
+<code>E0562</code>.</p>
+<p class="note"><strong>Não protege de repetições.</strong> Quem guardar uma mensagem assinada pode enviá-la outra vez,
+e ela confere. Põe um número ou uma data dentro da mensagem.</p>
+<p>Uma <code>SignSecret</code> segue as regras da <code>SealKey</code>: não se mostra, não se serializa e compara-se
+com <code>crypto.equal</code>. Duas <code>VerifyKey</code> comparam-se com <code>==</code>.</p>
+<p>As funções das chaves, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code>, <code>derive</code> e
+as de assinar correm no interpretador.</p>
 </section>
 
 <section class="page" id="hash">

@@ -1,6 +1,7 @@
 /* Escreve libsodium.txt, com a libsodium 1.0.23. Só serve para refazer o ficheiro: os testes não a usam.
  *   cc libsodium.c -lsodium -o gen && ./gen > libsodium.txt
  *   ./gen kem > libsodium-kem.txt
+ *   ./gen sign > libsodium-sign.txt
  *   ./gen open CHAVE SELADO AAD    (em hexadecimal) abre o que a Ayize selou
  *   ./gen enc PUBLICA              combina um segredo com uma chave da Ayize */
 #include <sodium.h>
@@ -47,6 +48,20 @@ int main(int argc, char **argv) {
             if (crypto_kem_xwing_enc_deterministic(ct, ss, pk, pool + 100) != 0) return 3;
             for (int j = 0; j < 32; j++) printf("%02x", sk[j]);
             hex(pool + 100, 64), hex(pk, sizeof pk), hex(ct, sizeof ct), hex(ss, sizeof ss);
+            putchar('\n');
+        }
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "sign") == 0) {
+        static unsigned char pk[32], sk[64], sig[64];
+        printf("# libsodium %s\n# semente publica mensagem assinatura\n", sodium_version_string());
+        for (int i = 0; i < 30; i++) {
+            seed[30] = 1, seed[31] = (unsigned char)i;
+            randombytes_buf_deterministic(pool, sizeof pool, seed);
+            crypto_sign_seed_keypair(pk, sk, pool);
+            crypto_sign_detached(sig, NULL, pool + 100, 1 + (size_t)i * 11, sk);
+            for (int j = 0; j < 32; j++) printf("%02x", pool[j]);
+            hex(pk, 32), hex(pool + 100, 1 + (size_t)i * 11), hex(sig, 64);
             putchar('\n');
         }
         return 0;

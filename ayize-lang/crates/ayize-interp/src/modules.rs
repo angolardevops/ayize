@@ -99,6 +99,9 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("kem_keypair", crate::crypto::kem_keypair),
                 ("kem_public", crate::crypto::kem_public),
                 ("kem_secret", crate::crypto::kem_secret),
+                ("sign_keypair", crate::crypto::sign_keypair),
+                ("verify_key", crate::crypto::verify_key),
+                ("sign_secret", crate::crypto::sign_secret),
             ],
         )),
         "hash" => Some(module(
@@ -705,7 +708,7 @@ fn call_method_inner(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
-        "SealKey" | "SharedSecret" | "KemSecret" | "KemPublic" => data.downcast_ref::<ayize_stdlib::secret::Key>().map(|k| crate::crypto::key_method(k, method, args)),
+        "SealKey" | "SharedSecret" | "KemSecret" | "KemPublic" | "SignSecret" | "VerifyKey" => data.downcast_ref::<ayize_stdlib::secret::Key>().map(|k| crate::crypto::key_method(k, method, args)),
         "BytesBuilder" => {
             data.downcast_ref::<crate::bytes::BuilderCell>().map(|b| crate::bytes::builder_method(b, method, args))
         }

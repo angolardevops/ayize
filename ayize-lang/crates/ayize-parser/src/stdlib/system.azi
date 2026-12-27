@@ -54,12 +54,16 @@ fn seal(key: SealKey, data: bytes, aad?: bytes) -> Result<bytes, string>
 fn open(key: SealKey, sealed: bytes, aad?: bytes) -> Result<bytes, string>
 // HKDF-SHA256: `n` bytes, um valor diferente por `info`.
 fn kdf(secret: bytes, info: string, n: int, salt?: bytes) -> bytes
-fn equal(a: bytes | SealKey | KemSecret | SharedSecret, b: bytes | SealKey | KemSecret | SharedSecret) -> bool
+fn equal(a: bytes | SealKey | KemSecret | SharedSecret | SignSecret, b: bytes | SealKey | KemSecret | SharedSecret | SignSecret) -> bool
 // X-Wing (X25519 e ML-KEM-768): um segredo combinado com quem tem a `KemSecret`.
 fn kem_keypair() -> Result<(KemPublic, KemSecret), string>
 fn kem_public(data: bytes) -> Result<KemPublic, string>
 fn kem_secret(data: bytes) -> Result<KemSecret, string>
 fn derive(shared: SharedSecret, info: string, transcript?: bytes) -> SealKey
+// Assinaturas. `alg`: "hybrid" (ML-DSA-65 e Ed25519, por omissão), "mldsa65" ou "ed25519".
+fn sign_keypair(alg?: string) -> Result<(VerifyKey, SignSecret), string>
+fn verify_key(data: bytes, alg?: string) -> Result<VerifyKey, string>
+fn sign_secret(data: bytes, alg?: string) -> Result<SignSecret, string>
 
 type SealKey
 fn export_secret() -> bytes
@@ -74,6 +78,15 @@ fn decapsulate(capsule: bytes) -> Result<SharedSecret, string>
 fn export_secret() -> bytes
 
 type SharedSecret
+fn export_secret() -> bytes
+
+type VerifyKey
+fn verify(msg: bytes, sig: bytes, context?: string) -> bool
+fn to_bytes() -> bytes
+fn fingerprint() -> string
+
+type SignSecret
+fn sign(msg: bytes, context?: string) -> Result<bytes, string>
 fn export_secret() -> bytes
 
 module hash

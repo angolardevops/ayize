@@ -63,6 +63,7 @@ pub mod sci;
 pub mod kem;
 pub mod seal;
 pub mod secret;
+pub mod sign;
 #[cfg(feature = "sql")]
 pub mod sql_wire;
 #[cfg(feature = "sql")]

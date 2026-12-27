@@ -120,6 +120,11 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `KemPublic.to_bytes()` · `KemPublic.fingerprint()` | os bytes, e o SHA-256 deles em hexadecimal |
 | `KemSecret.decapsulate(capsule) -> Result<SharedSecret>` | o mesmo segredo; uma cápsula alterada dá outro, não um erro |
 | `crypto.derive(shared, info, transcript?) -> SealKey` | HKDF-SHA256, com `salt = SHA-256(transcript)` |
+| `crypto.sign_keypair(alg?) -> Result<(VerifyKey, SignSecret)>` | `"hybrid"` (ML-DSA-65 e Ed25519, RFC 10073, por omissão), `"mldsa65"` ou `"ed25519"`. **Experimental** |
+| `crypto.verify_key(b, alg?)` · `crypto.sign_secret(b, alg?)` | as chaves a partir de bytes; o tamanho tem de ser o do algoritmo pedido |
+| `SignSecret.sign(msg, context?) -> Result<bytes>` | a assinatura |
+| `VerifyKey.verify(msg, sig, context?) -> bool` | `false` para tudo o que não confere |
+| `VerifyKey.to_bytes()` · `VerifyKey.fingerprint()` | os bytes, e o SHA-256 deles em hexadecimal |
 
 ### `ffi`
 Chama funções de uma biblioteca C (macOS e Linux; interpretador, JIT e AOT). A biblioteca tem de estar autorizada em

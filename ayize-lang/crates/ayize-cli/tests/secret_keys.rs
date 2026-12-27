@@ -31,16 +31,22 @@ fn assert_hidden(what: &str, seen: &str) {
 
 /// As outras chaves secretas seguem a mesma regra: nenhuma se mostra, e nenhuma se serializa ou compara com `==`.
 #[test]
-fn as_chaves_do_kem_tambem_nao_se_mostram() {
+fn as_outras_chaves_tambem_nao_se_mostram() {
     let d = folder("kem");
     let made = "let s = crypto.kem_secret(\"Zq7!\".repeat(8).to_bytes())?\n    let (p, _) = crypto.kem_keypair()?\n    \
-                let (_, shared) = p.encapsulate()?\n    print(crypto.equal(s, s), crypto.equal(shared, shared))\n    ";
+                let (_, shared) = p.encapsulate()?\n    \
+                let signer = crypto.sign_secret(\"Zq7!\".repeat(16).to_bytes())?\n    \
+                print(crypto.equal(s, s), crypto.equal(shared, shared), crypto.equal(signer, signer))\n    ";
     let cases = [
         ("print(s, shared, \"${s} ${shared}\", [s])", "<KemSecret> <SharedSecret> <KemSecret> <SharedSecret> [<KemSecret>]"),
         ("print(json.to_string({ \"k\": s }))", "E0535"),
         ("print(json.to_string({ \"k\": shared }))", "E0535"),
         ("let a: dyn = s\n    let b: dyn = s\n    print(a == b)", "E0510"),
         ("let a: dyn = shared\n    let b: dyn = shared\n    print(a != b)", "E0510"),
+        ("print(signer, \"${signer}\", { \"k\": signer })", "<SignSecret> <SignSecret> {k: <SignSecret>}"),
+        ("print(json.to_string({ \"k\": signer }))", "E0535"),
+        ("let a: dyn = signer\n    let b: dyn = signer\n    print(a == b)", "E0510"),
+        ("print(signer.sign(b\"x\", context: \"a\".repeat(256)))", "E0562"),
         ("let a: dyn = s\n    print(a.nada())", "E0542"),
         ("let a: dyn = s\n    print(crypto.derive(a, \"x\"))", "E0531"),
     ];

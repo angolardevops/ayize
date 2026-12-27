@@ -21,6 +21,7 @@ Este crate é só de dev/CI: não é membro do workspace e o binário `ayize` n�
 | `sqlite` | leitor SQLite: `open`, `tables`, `columns`, `rows` |
 | `seal` | `crypto.seal_key(b)` e `crypto.open` com bytes de fora + ida e volta `seal`→`open`, com um byte trocado |
 | `kem` | `crypto.kem_public(b)`, `crypto.kem_secret(b)` e `decapsulate` com bytes de fora |
+| `sign` | `crypto.verify_key(b)`, `crypto.sign_secret(b)` e `verify` com bytes de fora, nos três algoritmos |
 
 ## Correr
 

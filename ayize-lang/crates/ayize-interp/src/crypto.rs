@@ -8,6 +8,7 @@ use crate::value::{type_name, Value};
 use ayize_stdlib::kem::{self, KemPublic};
 use ayize_stdlib::seal::KDF_MAX;
 use ayize_stdlib::secret::{self, Key, Secret};
+use ayize_stdlib::sign::{Alg, SignSecret, VerifyKey};
 use std::rc::Rc;
 
 pub(crate) fn value(k: Key) -> Value {
@@ -101,9 +102,7 @@ pub(crate) fn equal(args: &[Value]) -> Result<Value, String> {
         (Value::Bytes(a), Value::Bytes(b)) => Some(secret::equal(a, b)),
         (Value::Object { data: a, .. }, Value::Object { data: b, .. }) => {
             match (a.downcast_ref::<Key>(), b.downcast_ref::<Key>()) {
-                (Some(a), Some(b)) if a.type_name() == b.type_name() => {
-                    a.secret().zip(b.secret()).map(|(a, b)| secret::equal(a.expose(), b.expose()))
-                }
+                (Some(a), Some(b)) => a.equal(b),
                 _ => None,
             }
         }
@@ -172,11 +171,61 @@ pub(crate) fn derive(args: &[Value]) -> Result<Value, String> {
         .map_err(|e| err(Code::E0562, format!("crypto.derive: {e}")))
 }
 
+/// O algoritmo pedido, ou a híbrida. Um nome desconhecido é um erro do programa.
+fn alg(what: &str, v: Option<&Value>) -> Result<Alg, String> {
+    match v {
+        None => Ok(Alg::Hybrid),
+        Some(Value::Str(s)) => Alg::parse(s).map_err(|e| err(Code::E0562, format!("crypto.{what}: {e}"))),
+        Some(v) => Err(err(Code::E0531, format!("crypto.{what} expects the algorithm as a string, got {}", named(v)))),
+    }
+}
+
+/// `crypto.sign_keypair(alg)`: `(pública, secreta)`.
+pub(crate) fn sign_keypair(args: &[Value]) -> Result<Value, String> {
+    if args.len() > 1 {
+        return Err(err(Code::E0581, format!("crypto.sign_keypair expects 0 or 1 arguments, got {}", args.len())));
+    }
+    let secret = SignSecret::random(alg("sign_keypair", args.first())?);
+    let made = secret.and_then(|s| Ok(pair(value(Key::Verify(s.verify_key()?)), value(Key::Sign(s)))));
+    Ok(result(made))
+}
+
+/// `(bytes, algoritmo)` de `verify_key` e `sign_secret`.
+fn key_and_alg<'a>(what: &str, args: &'a [Value]) -> Result<(&'a [u8], Alg), String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(err(Code::E0581, format!("crypto.{what} expects 1 or 2 arguments, got {}", args.len())));
+    }
+    Ok((bytes_arg(what, &args[0])?, alg(what, args.get(1))?))
+}
+
+pub(crate) fn verify_key(args: &[Value]) -> Result<Value, String> {
+    let (b, alg) = key_and_alg("verify_key", args)?;
+    Ok(result(VerifyKey::from_slice(alg, b).map(|k| value(Key::Verify(k)))))
+}
+
+pub(crate) fn sign_secret(args: &[Value]) -> Result<Value, String> {
+    let (b, alg) = key_and_alg("sign_secret", args)?;
+    Ok(result(SignSecret::from_slice(alg, b).map(|k| value(Key::Sign(k)))))
+}
+
+/// O contexto de `sign` e `verify`. Um que o algoritmo não leva é um erro do programa.
+fn context<'a>(what: &str, alg: Alg, v: Option<&'a Value>) -> Result<&'a [u8], String> {
+    let context = match v {
+        None => &[],
+        Some(Value::Str(s)) => s.as_bytes(),
+        Some(v) => return Err(err(Code::E0531, format!("`{what}` expects the context as a string, got {}", named(v)))),
+    };
+    alg.check_context(context).map_err(|e| err(Code::E0562, format!("`{what}`: {e}")))?;
+    Ok(context)
+}
+
 pub(crate) fn key_method(k: &Key, name: &str, args: &[Value]) -> Result<Value, String> {
     match k {
         Key::Seal(s) | Key::Shared(s) => secret_method(k.type_name(), s, name, args),
         Key::KemSecret(s) => kem_secret_method(s, name, args),
         Key::KemPublic(p) => kem_public_method(p, name, args),
+        Key::Sign(s) => sign_secret_method(s, name, args),
+        Key::Verify(k) => verify_key_method(k, name, args),
     }
 }
 
@@ -211,5 +260,37 @@ fn kem_public_method(k: &KemPublic, name: &str, args: &[Value]) -> Result<Value,
             Ok(Value::Str(Rc::new(ayize_stdlib::hash::sha256_hex(&k.to_bytes()))))
         }
         _ => no_method("KemPublic", name, "encapsulate/to_bytes/fingerprint"),
+    }
+}
+
+fn sign_secret_method(k: &SignSecret, name: &str, args: &[Value]) -> Result<Value, String> {
+    match name {
+        "sign" => {
+            if !(1..=2).contains(&args.len()) {
+                return Err(err(Code::E0581, format!("`sign` expects 1 or 2 arguments, got {}", args.len())));
+            }
+            let (msg, context) = (bytes_arg(name, &args[0])?, context(name, k.alg(), args.get(1))?);
+            Ok(result(k.sign(msg, context).map(crate::bytes::value)))
+        }
+        "export_secret" => no_args(name, args).map(|()| crate::bytes::value(k.expose().to_vec())),
+        _ => no_method("SignSecret", name, "sign/export_secret"),
+    }
+}
+
+fn verify_key_method(k: &VerifyKey, name: &str, args: &[Value]) -> Result<Value, String> {
+    match name {
+        "verify" => {
+            if !(2..=3).contains(&args.len()) {
+                return Err(err(Code::E0581, format!("`verify` expects 2 or 3 arguments, got {}", args.len())));
+            }
+            let (msg, sig) = (bytes_arg(name, &args[0])?, bytes_arg(name, &args[1])?);
+            Ok(Value::Bool(k.verify(msg, sig, context(name, k.alg(), args.get(2))?)))
+        }
+        "to_bytes" => no_args(name, args).map(|()| crate::bytes::value(k.as_bytes().to_vec())),
+        "fingerprint" => {
+            no_args(name, args)?;
+            Ok(Value::Str(Rc::new(ayize_stdlib::hash::sha256_hex(k.as_bytes()))))
+        }
+        _ => no_method("VerifyKey", name, "verify/to_bytes/fingerprint"),
     }
 }

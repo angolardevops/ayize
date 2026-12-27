@@ -22,6 +22,8 @@ da base [RustSec](https://rustsec.org/advisories/) e as notas da versão nova.
 | `curve25519-dalek` | 5.1.1 | a curva do anterior | BSD-3-Clause |
 | `sha3` | 0.12.0 | SHA3-256, dentro do `x-wing` | MIT ou Apache-2.0 |
 | `shake` | 0.1.0 | SHAKE256, dentro do `x-wing` | MIT ou Apache-2.0 |
+| `aws-lc-rs` | 1.20.0 | assinaturas (`VerifyKey`, `SignSecret`) | ISC e Apache-2.0 |
+| `aws-lc-sys` | 0.48.0 | a AWS-LC, em C e assembly, do anterior | ISC, Apache-2.0, MIT e BSD-3-Clause |
 | `pbkdf2` | 0.13.0 | autenticação SCRAM do PostgreSQL | MIT ou Apache-2.0 |
 | `sha1` | 0.11.0 | só compatibilidade | MIT ou Apache-2.0 |
 | `md-5` | 0.11.0 | só compatibilidade | MIT ou Apache-2.0 |
@@ -42,6 +44,18 @@ continua protegido pelo X25519. Isso não cobre um erro de memória ou uma fuga 
 
 O rascunho não diz o que fazer com um ponto X25519 de ordem baixa, que só aparece numa cápsula feita de propósito.
 A Ayize aceita-o e segue, e a libsodium 1.0.23 recusa-o.
+
+## As assinaturas
+
+O Ed25519 e o ML-DSA-65 são da AWS-LC. A híbrida junta-os como diz o RFC 10073 (`id-MLDSA65-Ed25519-SHA512`): a
+montagem está em `ayize-lang/crates/ayize-stdlib/src/sign.rs`, e os vectores do RFC prendem-na.
+
+O `context` do ML-DSA está atrás da feature `unstable` do `aws-lc-rs`, e por isso a versão é fixa.
+
+A AWS-LC aceita uma pública Ed25519 de ordem baixa, com a qual uma assinatura serve para mais do que uma mensagem.
+Só acontece com uma chave feita de propósito pelo próprio dono, e a híbrida não tem o problema.
+
+O TLS ainda usa o `ring`. Passar a usar só a AWS-LC é do AEP-0064.
 
 ## Os testes
 

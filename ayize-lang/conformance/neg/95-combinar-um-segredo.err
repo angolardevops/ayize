@@ -4,4 +4,4 @@
 [E0510] error: argument 1 of `crypto.derive` expects SharedSecret, found KemSecret
 [E0510] error: argument 1 of `crypto.derive` expects SharedSecret, found bytes
 [E0510] error: argument 1 of `crypto.seal` expects SealKey, found KemPublic
-[E0510] error: argument 1 of `crypto.equal` expects bytes or SealKey or KemSecret or SharedSecret, found KemPublic
+[E0510] error: argument 1 of `crypto.equal` expects bytes or SealKey or KemSecret or SharedSecret or SignSecret, found KemPublic

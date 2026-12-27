@@ -98,6 +98,7 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **`crypto.kdf`** deriva chaves por HKDF-SHA256, uma por `info`.
 - **`crypto.kem_keypair`** combina um segredo entre duas pessoas com o X-Wing (X25519 e ML-KEM-768), e
   **`crypto.derive`** tira dele uma `SealKey`.
+- **`crypto.sign_keypair`** assina e confere com ML-DSA-65 e Ed25519 juntos (RFC 10073), ou só com um deles.
 
 ## [0.2.0] — 2026-06-26
 

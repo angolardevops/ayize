@@ -1,16 +1,15 @@
 //! Ponto ÚNICO de configuração do TLS (`rustls`), partilhado por `http`, `postgres` e `mysql`.
 //!
-//! O provider é o `ring` de propósito: não exige toolchain C/CMake extra (ao contrário do
-//! `aws-lc-rs`), o que mantém o binário self-contained. O rustls ≥0.23.48 marca-o como
-//! *deprecated* só por não ter troca de chaves pós-quântica; a excepção ao lint vive AQUI, e
-//! mudar de provider é mudar esta função.
+//! O provider ainda é o `ring`. O rustls ≥0.23.48 marca-o como *deprecated* só por não ter troca de
+//! chaves pós-quântica. O `aws-lc-rs`, que a tem, já cá está pelas assinaturas (`sign.rs`); passar o TLS
+//! para ele é do AEP-0064. A excepção ao lint vive AQUI, e mudar de provider é mudar esta função.
 
 use rustls::crypto::CryptoProvider;
 use rustls::{ClientConfig, ConfigBuilder, WantsVerifier};
 use std::sync::Arc;
 
 /// O provider de cripto da Ayize.
-#[allow(deprecated)] // ver a nota do módulo: `ring` sem pós-quântico é uma escolha consciente.
+#[allow(deprecated)] // ver a nota do módulo.
 pub(crate) fn provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }

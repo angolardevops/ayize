@@ -168,6 +168,8 @@ mod tests {
         ("SharedSecret", "crypto.rs", "secret_method"),
         ("KemSecret", "crypto.rs", "kem_secret_method"),
         ("KemPublic", "crypto.rs", "kem_public_method"),
+        ("SignSecret", "crypto.rs", "sign_secret_method"),
+        ("VerifyKey", "crypto.rs", "verify_key_method"),
         ("Heap", "ds.rs", "heap_method"),
         ("Iter", "fp.rs", "iter_method"),
         ("FfiBuffer", "ffi.rs", "buffer_method"),

@@ -8,6 +8,7 @@
 //! nem um *core dump*.
 
 use crate::kem::KemPublic;
+use crate::sign::{SignSecret, VerifyKey};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
@@ -81,13 +82,19 @@ pub enum Key {
     KemSecret(Secret<32>),
     Shared(Secret<32>),
     KemPublic(KemPublic),
+    Sign(SignSecret),
+    Verify(VerifyKey),
 }
 
 /// Duas públicas são iguais se tiverem o mesmo conteúdo. Duas secretas nunca são: comparam-se com [`equal`], e
 /// aqui o tempo diria onde diferem.
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
-        matches!((self, other), (Key::KemPublic(a), Key::KemPublic(b)) if a == b)
+        match (self, other) {
+            (Key::KemPublic(a), Key::KemPublic(b)) => a == b,
+            (Key::Verify(a), Key::Verify(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
@@ -99,14 +106,19 @@ impl Key {
             Key::KemSecret(_) => "KemSecret",
             Key::Shared(_) => "SharedSecret",
             Key::KemPublic(_) => "KemPublic",
+            Key::Sign(_) => "SignSecret",
+            Key::Verify(_) => "VerifyKey",
         }
     }
 
-    /// O conteúdo, se for secreta.
-    pub fn secret(&self) -> Option<&Secret<32>> {
-        match self {
-            Key::Seal(k) | Key::KemSecret(k) | Key::Shared(k) => Some(k),
-            Key::KemPublic(_) => None,
+    /// Compara duas secretas do mesmo tipo, em tempo constante. `None` se não o forem.
+    pub fn equal(&self, other: &Key) -> Option<bool> {
+        match (self, other) {
+            (Key::Seal(a), Key::Seal(b))
+            | (Key::KemSecret(a), Key::KemSecret(b))
+            | (Key::Shared(a), Key::Shared(b)) => Some(equal(a.expose(), b.expose())),
+            (Key::Sign(a), Key::Sign(b)) => Some(a.alg() == b.alg() && equal(a.expose(), b.expose())),
+            _ => None,
         }
     }
 }
