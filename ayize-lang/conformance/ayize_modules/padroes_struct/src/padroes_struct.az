@@ -1,0 +1,27 @@
+// Um módulo que casa os seus próprios structs: ver `93-padrao-struct-em-modulo.az`.
+struct Ponto {
+    x: int
+    y: int
+}
+
+struct Linha {
+    a: Ponto
+    b: Ponto
+}
+
+fn ponto(x: int, y: int) -> Ponto {
+    return Ponto { x: x, y: y }
+}
+
+fn linha(a: Ponto, b: Ponto) -> Linha {
+    return Linha { a: a, b: b }
+}
+
+fn nome(v: dyn) -> string {
+    return match v { Ponto { x: 0, y: 0 } => { "origem" }, Ponto { x, .. } => { "ponto em ${x}" }, Linha { a: Ponto { x, .. }, .. } => { "linha desde ${x}" }, (Ponto { y, .. }, _) => { "tuplo com ${y}" }, [Ponto { x, .. }, ..] => { "lista desde ${x}" }, Ok(Ponto { x, .. }) => { "ok ${x}" }, _ => { "outra coisa" } }
+}
+
+fn soma(p: Ponto) -> int {
+    let Ponto { x, y } = p
+    return x + y
+}

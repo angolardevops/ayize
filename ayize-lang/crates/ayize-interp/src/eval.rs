@@ -1086,6 +1086,26 @@ pub(crate) fn struct_name(name: &str, env: &Env) -> Rc<String> {
     }
 }
 
+/// `p` com os nomes de struct qualificados, como os vê `env`.
+///
+/// PORQUÊ: um valor construído no módulo `lib` tem o tipo `lib.P`, e o padrão escrito lá diz só `P`. Sem
+/// isto, o padrão nunca casava dentro de um módulo importado e o `match` caía no `_`, calado.
+pub(crate) fn qualify_pattern(p: &Pattern, env: &Env) -> Pattern {
+    let all = |ps: &[Pattern]| ps.iter().map(|p| qualify_pattern(p, env)).collect();
+    match p {
+        Pattern::Struct { name, fields, rest } => Pattern::Struct {
+            name: struct_name(name, env).as_ref().clone(),
+            fields: fields.iter().map(|(f, p)| (f.clone(), qualify_pattern(p, env))).collect(),
+            rest: *rest,
+        },
+        Pattern::Ctor(name, ps) => Pattern::Ctor(name.clone(), all(ps)),
+        Pattern::Tuple(ps) => Pattern::Tuple(all(ps)),
+        Pattern::Or(ps) => Pattern::Or(all(ps)),
+        Pattern::List { before, rest, after } => Pattern::List { before: all(before), rest: *rest, after: all(after) },
+        Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) | Pattern::Wildcard | Pattern::Binding(_) | Pattern::Nil => p.clone(),
+    }
+}
+
 /// O [`eval_struct_lit`] com os campos já avaliados. `written` são os nomes pela ordem da fonte.
 pub(crate) fn make_struct<'a>(
     name: &str,

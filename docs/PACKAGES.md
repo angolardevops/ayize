@@ -77,6 +77,15 @@ ayize: invalid Ayize.toml: unknown key `dependecies`
   hint: did you mean `dependencies`?
 ```
 
+Para juntar uma dependência git basta o endereço, como no `go get`:
+
+```console
+$ ayize add github.com/u/greet@v1.2.0
+```
+
+O nome vem do `[package] name` do pacote, não do repositório: `github.com/u/ayize-greet` pode dar
+`import greet`. Sem `@`, escreve a versão estável mais alta. Sem esquema, o endereço é `https://`.
+
 As três formas de uma dependência em `[dependencies]`:
 
 ```toml
@@ -437,6 +446,7 @@ dois caminhos (diamante) é permitido.
 |---|---|
 | `ayize new <nome>` | cria um projecto binário (`src/main.az`) |
 | `ayize new <nome> --lib` | cria uma biblioteca (`src/<nome>.az`) |
+| `ayize add github.com/u/axum[@vX.Y.Z]` | dependência git, com o nome que o pacote declara; sem versão, escreve a estável mais alta |
 | `ayize add <nome> --path <dir>` | dependência local (symlink) |
 | `ayize add <nome> --git <url> [--tag vX.Y.Z\|--rev <sha>]` | dependência git; sem versão, escreve a estável mais alta |
 | `ayize add <nome> <url>@<tag>` | dependência git (forma curta) |
