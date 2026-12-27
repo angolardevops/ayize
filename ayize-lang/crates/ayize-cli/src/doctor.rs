@@ -251,12 +251,16 @@ fn short(p: &Path) -> String {
 /// `doctor`: não impede nada nesta máquina.
 fn check_targets() -> Vec<Check> {
     let mut v = Vec::new();
+    use crate::pkg::toolchain::{installed, Kind};
     for t in ayize_target::build_targets() {
-        match crate::pkg::toolchain::installed(t) {
-            None => {}
-            Some(Ok(version)) => v.push(Check::ok(format!("target {}: runtime for ayize {version}, verified", t.name()))),
-            Some(Err(e)) => {
-                v.push(Check::warn(format!("target {}: {e}", t.name()), format!("ayize toolchain add {}", t.name())));
+        for (kind, what, flag) in [(Kind::Runtime, "runtime", ""), (Kind::Native, "native libraries", " --native")] {
+            let name = t.name();
+            match installed(t, kind) {
+                None => {}
+                Some(Ok(version)) => v.push(Check::ok(format!("target {name}: {what} for ayize {version}, verified"))),
+                Some(Err(e)) => {
+                    v.push(Check::warn(format!("target {name}: {what}: {e}"), format!("ayize toolchain add {name}{flag}")));
+                }
             }
         }
     }
