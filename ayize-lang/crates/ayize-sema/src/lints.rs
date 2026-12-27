@@ -1010,6 +1010,12 @@ pub(crate) fn walk_subexprs<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
             f(base);
             f(index);
         }
+        Expr::Slice { base, start, end, .. } => {
+            f(base);
+            for e in [start, end].into_iter().flatten() {
+                f(e);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 f(it);

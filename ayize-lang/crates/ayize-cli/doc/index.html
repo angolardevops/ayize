@@ -2832,6 +2832,43 @@ let m   = { "a": 1, "b": 2 }   // map
 print(n, pi, ok, s, xs, pair, m)   // =&gt; 42 3.14159 true Ana [10, 20, 30] (1, one, true) {a: 1, b: 2}</code></pre>
 <p>O que cada tipo sabe fazer: <a href="#m-lista">lista</a> · <a href="#m-string">string</a> · <a href="#m-mapa">mapa</a> · <a href="#m-conjunto">conjunto</a>.</p>
 
+<h2 id="types-fatias">Fatias</h2>
+<p>Uma <strong>fatia</strong> é um pedaço de uma lista, de uma string ou de <code>bytes</code>, com um intervalo
+dentro dos <code>[]</code>. <code>xs[a..b]</code> vai de <code>a</code> até antes de <code>b</code>; <code>xs[a..=b]</code>
+inclui o <code>b</code>. Sem o início, começa no princípio; sem o fim, vai até ao fim.</p>
+<pre data-doc="corre"><code>let xs = [10, 20, 30, 40, 50]
+print(xs[1..3])
+print(xs[1..=3])
+print(xs[3..])
+print(xs[..2])
+print(xs[..])
+print("olá, mundo"[5..])
+print(b"abcdef"[..3])</code></pre>
+<pre class="out"><code class="text">[20, 30]
+[20, 30, 40]
+[40, 50]
+[10, 20]
+[10, 20, 30, 40, 50]
+mundo
+b"abc"</code></pre>
+<ul>
+  <li>Uma lista dá uma <strong>lista nova</strong>, com os mesmos elementos (uma cópia superficial): um
+    <code>push</code> na fatia não muda a original, mas um elemento que seja uma lista é o mesmo nas duas.</li>
+  <li>Uma string corta em caracteres, como <code>s[i]</code>, e não em bytes.</li>
+  <li>Os <code>bytes</code> dão uma vista <strong>sem cópia</strong> do mesmo buffer (ver <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>Os limites são <code>int</code>. Um limite fora de <code>0..=len</code>, negativo incluído, ou um início
+    depois do fim, é o erro <code>E0502</code>: a fatia <strong>não se corta em silêncio</strong>, ao contrário do
+    Python. Quem quer cortar ao tamanho usa <code>xs.slice(a, b)</code>.</li>
+  <li>As formas abertas (<code>a..</code>, <code>..b</code>, <code>..</code>) só existem dentro de <code>[]</code>:
+    num <code>for</code>, um intervalo tem os dois limites. <code>..=</code> tem sempre fim.</li>
+  <li>Uma fatia é um valor, não um lugar: <code>xs[0..2] = ys</code> é um erro de sintaxe.</li>
+</ul>
+<div class="note"><p><strong>Os limites de hoje.</strong> Uma fatia de um tuplo, de um mapa ou de um tensor é o
+erro <code>E0503</code> (os tensores são do AEP-0047). No nativo (<code>build --native</code>), as fatias de
+<code>bytes</code> são instruções próprias e as de strings e listas passam pela ponte da biblioteca, com as
+mesmas regras; um <code>for</code> ou um índice sobre a fatia de uma lista de números ainda põe o programa no
+interpretador.</p></div>
+
 <h2 id="types-tamanho-fixo">Números de tamanho fixo</h2>
 <p>Para a maioria dos programas bastam <code>int</code> e <code>float</code>. Os outros servem quando o tamanho importa: um formato binário, uma cor, um contador que tem de caber em 32 bits.</p>
 <p>Um número escrito no código toma o tipo do sítio onde está. Pode vir de uma anotação, de um campo, de um parâmetro ou do outro lado da conta:</p>
@@ -2902,6 +2939,7 @@ let s = "  Ayize  ".trim().upper()     // "AYIZE"
 print(s.contains("YI"))                // =&gt; true
 print("a,b,c".split(",").join("-"))    // =&gt; a-b-c
 print("ayize"[0])                      // =&gt; a  (index by character)
+print("ayize"[1..3])                   // =&gt; yi  (a slice, also by character)
 print(s)                               // =&gt; AYIZE
 let n = unwrap_or("42".to_int(), 0)    // to_int/to_float return a Result
 print(n)                               // =&gt; 42</code></pre>
@@ -4563,7 +4601,7 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --target linux-arm64</code></td><td>o mesmo executável, para outra plataforma, em <code>build/linux-arm64/</code>; <code>--all-targets</code> gera um por alvo instalado (<a href="#build-target">ver abaixo</a>)</td></tr>
-  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes desses alvos</td></tr>
+  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes e as bibliotecas nativas desses alvos</td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
@@ -4596,7 +4634,7 @@ outro alvo, o executável corre lá, sem instalar mais nada:</p>
 <pre><code class="shell">ayize toolchain add linux-arm64          # descarrega e verifica
 ayize build --target linux-arm64         # → build/linux-arm64/&lt;nome&gt;
 ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
-<p><strong>Ainda não há runtimes publicados:</strong> até à primeira release que os traga, o
+<p><strong>Ainda não há pacotes publicados:</strong> até à primeira release que os traga, o
 <code>toolchain add</code> dá erro.</p>
 <p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> e
 <code>windows-x64</code>. O README mostra quais a CI gera e corre com sucesso.</p>
@@ -4624,6 +4662,11 @@ ayize build --native fib.az -o fib &amp;&amp; ./fib</code></pre>
 usa as instruções da CPU onde é compilado: código numérico pode ficar mais rápido, mas o binário pode não
 arrancar numa CPU mais antiga.</p>
 <pre><code class="shell">ayize build --native fib.az --cpu=native</code></pre>
+<p>Também gera para outra plataforma, com as bibliotecas dela. Para Linux não é preciso nenhum linker: o
+<code>ayize</code> traz o seu. Para macOS é preciso um Mac, por causa do SDK da Apple. Para Windows ainda não
+gera código nativo: usa o <a href="#build-target"><code>build --target</code></a> sem <code>--native</code>.</p>
+<pre><code class="shell">ayize toolchain add linux-arm64 --native
+ayize build --native fib.az --target linux-arm64   # → build/linux-arm64/fib</code></pre>
 <p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
 macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
 <code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
@@ -5112,10 +5155,14 @@ fn main() {
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio; as duas formas têm de ser iguais</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>entropia cruzada</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga (erra/raise se a loss não for finita)</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga, e <strong>soma</strong> ao gradiente de cada parâmetro até ao <code>zero_grad</code> seguinte (ver <a href="#nn-modelos">abaixo</a>); uma loss não finita é <code>E0549</code></td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — posição rotativa (preserva a norma)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU com <code>nn.mul</code>)</td></tr>
+  <tr><td><code>nn.params</code></td><td><code>(model) -&gt; list[Var]</code></td><td>os <code>Var</code> de um modelo escrito como <code>struct</code>, pela ordem da declaração (ver <a href="#nn-modelos">abaixo</a>)</td></tr>
+  <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>o mesmo, com o caminho de cada um (<code>blocos.0.q</code>)</td></tr>
+  <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>uma cópia do valor de cada parâmetro, pelo nome</td></tr>
+  <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>põe os valores no modelo; um nome em falta, uma forma diferente ou (com <code>strict</code>) um nome a mais é <code>Err</code>, e nada muda</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>otimizadores</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, a linha <code>i</code> é <code>table[ids[i]]</code>; ids repetidos somam o gradiente</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normaliza cada linha; <code>gamma</code>/<code>beta</code> com forma <code>[d]</code> ou <code>[1, d]</code></td></tr>
@@ -5187,6 +5234,62 @@ fn main() {
     nn.backward(loss)
     print(loss.value().to_list())
 }</code></pre>
+<h3 id="nn-modelos">Um modelo é um <code>struct</code>: <code>nn.params</code></h3>
+<p>Não há classe base nem registo de camadas. Um modelo é um <code>struct</code> com campos
+<code>Var</code>, listas e mapas de <code>Var</code>, e outros <code>struct</code>s. <code>nn.params(m)</code>
+percorre-o em profundidade e devolve os <code>Var</code>:</p>
+<ul>
+<li>os campos vêm pela ordem em que estão declarados, por isso a ordem é a mesma em todas as execuções;</li>
+<li>uma lista dá os nomes <code>campo.0</code>, <code>campo.1</code>, e um mapa dá <code>campo.&lt;chave&gt;</code>, pela ordem de inserção;</li>
+<li>o mesmo <code>Var</code> alcançado por dois caminhos (pesos partilhados) aparece uma vez, com o primeiro nome, para o optimizador não lhe dar dois passos;</li>
+<li>um <code>Tensor</code> num campo não é parâmetro: é um valor fixo, como uma máscara ou a tabela do RoPE.</li>
+</ul>
+<pre data-doc="corre"><code>import linalg
+import nn
+
+struct Bloco { q: Var, o: Var }
+struct Mini { emb: Var, blocos: list&lt;Bloco&gt;, cabeca: Var }
+
+impl Mini {
+    fn forward(self, ids: list&lt;int&gt;) -&gt; Var {
+        let mut h = nn.embedding(self.emb, ids)
+        for b in self.blocos {
+            h = nn.add(h, nn.matmul(nn.relu(nn.matmul(h, b.q)), b.o))
+        }
+        return nn.matmul(h, self.cabeca)
+    }
+}
+
+fn main() {
+    let w = fn(r: int, c: int, s: int) =&gt; nn.param(linalg.randn(r, c, s) * 0.3)
+    let m = Mini {
+        emb: w(6, 4, 1),
+        blocos: [Bloco { q: w(4, 4, 2), o: w(4, 4, 3) }, Bloco { q: w(4, 4, 4), o: w(4, 4, 5) }],
+        cabeca: w(4, 6, 6),
+    }
+    print(nn.named_params(m).map(fn(t) =&gt; t[0]))
+    let opt = nn.adam(nn.params(m), 0.05)
+    for _ in 0..30 {
+        opt.zero_grad()
+        nn.backward(nn.cross_entropy(m.forward([0, 1, 2, 3, 4]), [1, 2, 3, 4, 5]))
+        opt.step()
+    }
+    let estado = nn.state(m)
+    print(estado.keys().len())
+    print(nn.load_params(m, estado))
+}</code></pre>
+<pre class="out"><code class="text">[emb, blocos.0.q, blocos.0.o, blocos.1.q, blocos.1.o, cabeca]
+6
+Ok(nil)</code></pre>
+<p><code>nn.load_params(m, tensores)</code> confere tudo antes de escrever. Se faltar um nome, se uma forma
+não bater certo ou, com <code>strict: true</code> (por omissão), se sobrar um nome, devolve um
+<code>Err</code> que lista os problemas, e o modelo fica como estava. Com <code>strict: false</code>, os
+nomes a mais são ignorados.</p>
+<p><strong>O gradiente acumula.</strong> <code>nn.backward</code> soma ao gradiente de cada parâmetro, e só
+o <code>zero_grad</code> o limpa. Por isso, <code>k</code> backwards de <code>loss_i / k</code> dão o mesmo
+gradiente que um backward da média do lote. Para treinar com um lote maior do que cabe na memória,
+faz o <code>backward</code> de cada parte e um único <code>opt.step()</code> no fim. Quem se esquece do
+<code>zero_grad</code> soma os gradientes do passo anterior.</p>
 <p class="note"><strong>Divergência é <em>loud</em> por omissão.</strong> Se a loss for não-finita
 (NaN/Inf), <code>nn.backward</code> levanta <code>E0549</code> em vez de corromper silenciosamente
 os gradientes do modelo — um erro codificado e propagado, não um pânico nem um silêncio. Para
@@ -6082,7 +6185,7 @@ um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>,
 <table>
   <tr><th>Operação</th><th>Resultado</th></tr>
   <tr><td><code>b[i]</code></td><td>o byte, como <code>int</code> (negativos contam do fim)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>uma fatia <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>uma <a href="#types-fatias">fatia</a> <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>o mesmo, mas os limites a mais são cortados ao tamanho</td></tr>
   <tr><td><code>b.copy()</code></td><td>uma cópia própria (uma fatia mantém vivo o buffer de onde veio)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenar, comparar, procurar, iterar (inteiros)</td></tr>
@@ -7587,7 +7690,8 @@ fn main() {
   <tr><td><code>math.sinh / cosh / tanh(x)</code> · <code>math.hypot(x, y)</code></td><td>hiperbólicas; <code>hypot</code> é a hipotenusa, <code>sqrt(x² + y²)</code></td></tr>
   <tr><td><code>math.is_nan / is_inf / is_finite(x) -&gt; bool</code></td><td>testes a valores especiais. <code>x == math.nan</code> é sempre <code>false</code>, por isso só <code>is_nan</code> serve</td></tr>
   <tr><td><code>math.signum(x)</code></td><td>o sinal do número</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos; o <code>round</code> leva a metade para longe de zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 a 22) casas decimais, com a mesma regra, sobre o valor exacto do <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude e limites</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>máximo divisor comum / mínimo múltiplo comum</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constantes (float)</td></tr>
@@ -7599,6 +7703,7 @@ fn main() {
     print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (or use the ** operator)
     print(math.clamp(15, 0, 10))        // =&gt; 10.0
     print(math.gcd(12, 18))             // =&gt; 6
+    print(math.round(3.14159, 2))       // =&gt; 3.14
 }</code></pre>
 <pre data-doc="corre"><code>import math
 print(math.hypot(3.0, 4.0), math.signum(-2.5))
@@ -7609,6 +7714,7 @@ print(math.sinh(0.0), math.cosh(0.0), math.tanh(0.0))</code></pre>
 false true
 true true
 0.0 1.0 0.0</code></pre>
+<p>Um argumento a mais ou a menos é erro <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> não ignora o <code>9</code>.</p>
 </section>
 
 <section class="page" id="random">
@@ -7844,7 +7950,7 @@ argument   = [ name ":" ] expression ;</code></pre>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparação e pertença</td><td>à esquerda</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>e</td><td>à esquerda</td></tr>
 <tr><td><code>||</code></td><td>ou</td><td>à esquerda</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>intervalo</td><td>à esquerda</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>intervalo; dentro de <code>[]</code>, uma <a href="#types-fatias">fatia</a></td><td>à esquerda</td></tr>
 <tr><td><code>|&gt;</code></td><td>passar para uma função</td><td>à esquerda</td></tr>
 </table>
 <div class="note warn"><p><strong>Um sinal a meio de uma conta abrange os produtos que vêm a seguir.</strong> <code>10 / -2 * 5</code> lê-se <code>10 / -(2 * 5)</code>. Põe o número negativo entre parênteses:</p></div>
@@ -7970,7 +8076,8 @@ prefix     = ( "-" | "!" | "~" | "&lt;-" | "spawn" [ "go" ] ) product ;
 power      = unit [ "**" operand ] ;
 unit       = atom { suffix } !( "(" | "[" ) ;
 suffix     = "(" [ argument { "," argument } [ "," ] ] ")"
-           | "[" expression "]" | "." member | "?" ;
+           | "[" ( slice | expression ) "]" | "." member | "?" ;
+slice      = [ or ] ".." [ or ] &amp;"]" | [ or ] "..=" or &amp;"]" ;  (* only here may a bound be missing *)
 argument   = [ member ":" ] expression ;
 
 atom = INTEGER | DECIMAL | CHARACTER | STRING | BYTES | "true" | "false" | "nil"
