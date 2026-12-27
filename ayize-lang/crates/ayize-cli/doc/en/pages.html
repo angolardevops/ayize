@@ -1207,7 +1207,7 @@ are instructions of their own and those of strings and lists go through the libr
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="dados" data-src="66cab918d07d16dd">
+<section class="page" id="dados" data-src="81e0fc4d4ee17c38">
 <p class="eyebrow">Language</p>
 <h1>Data that does not change</h1>
 <p class="lead">Making a new value out of another one, without touching the original.</p>
@@ -2474,7 +2474,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="b1b1b9a34f74bc87">
+<section class="page" id="cli" data-src="6e068835d5fe4edb">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2497,7 +2497,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
 <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>an executable with the program and its dependencies inside / installs it in <code>~/.ayize/bin</code></td></tr>
 <tr><td><code>ayize build --target linux-arm64</code></td><td>the same executable, for another platform, in <code>build/linux-arm64/</code>; <code>--all-targets</code> makes one for each installed target (<a href="#build-target">see below</a>)</td></tr>
-<tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>installs, lists and removes the runtimes of those targets</td></tr>
+<tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>installs, lists and removes the runtimes and the native libraries of those targets</td></tr>
 <tr><td><code>ayize build --native</code></td><td>compiles to a native binary (AOT, through LLVM)</td></tr>
 <tr><td><code>ayize doctor</code></td><td>checks the installation (native backend, runtime static libraries, C linker, git) and gives the command that fixes what is missing</td></tr>
 <tr><td><code>ayize doc</code></td><td>generates the API reference in markdown and HTML, with the signature of each function and method</td></tr>
@@ -2512,7 +2512,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="build-target">Building for another platform</h2>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
 <pre data-n="2"></pre>
-<p><strong>No runtimes have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
+<p><strong>No packages have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
 <p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
 <li>The runtime is <strong>signed</strong>, and it is verified when it is installed and on every <code>build</code>. It has to be of the same version as <code>ayize</code>.</li>
@@ -2525,8 +2525,10 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="3"></pre>
 <p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="4"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>.</p>
 <pre data-n="5"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="6"></pre>
 </section>
 
 <section class="page" id="testing" data-src="72c77b30b624a12a">
@@ -2767,7 +2769,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="29f3f0ac196ea567">
+<section class="page" id="nn" data-src="a9ed4f3125f77006">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2781,10 +2783,14 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activations</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>mean squared error; the two shapes have to be equal</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>cross-entropy</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates (raises an error if the loss is not finite)</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates, and <strong>adds</strong> to the gradient of each parameter until the next <code>zero_grad</code> (see <a href="#nn-modelos">below</a>); a non-finite loss is <code>E0549</code></td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — rotary position (preserves the norm)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU with <code>nn.mul</code>)</td></tr>
+  <tr><td><code>nn.params</code></td><td><code>(model) -&gt; list[Var]</code></td><td>the <code>Var</code>s of a model written as a <code>struct</code>, in declaration order (see <a href="#nn-modelos">below</a>)</td></tr>
+  <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>the same, with the path of each one (<code>blocos.0.q</code>)</td></tr>
+  <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>a copy of the value of each parameter, by name</td></tr>
+  <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>puts the values into the model; a missing name, a different shape or (with <code>strict</code>) an extra name is <code>Err</code>, and nothing changes</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>optimizers</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, row <code>i</code> is <code>table[ids[i]]</code>; repeated ids add up their gradients</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normalizes each row; <code>gamma</code>/<code>beta</code> of shape <code>[d]</code> or <code>[1, d]</code></td></tr>
@@ -2804,8 +2810,29 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 <p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="3"></pre>
-<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<h3 id="nn-modelos">A model is a <code>struct</code>: <code>nn.params</code></h3>
+<p>There is no base class and no layer registry. A model is a <code>struct</code> with <code>Var</code> fields,
+lists and maps of <code>Var</code>, and other <code>struct</code>s. <code>nn.params(m)</code> walks it depth
+first and returns the <code>Var</code>s:</p>
+<ul>
+<li>fields come in the order they are declared, so the order is the same on every run;</li>
+<li>a list gives the names <code>field.0</code>, <code>field.1</code>, and a map gives <code>field.&lt;key&gt;</code>, in insertion order;</li>
+<li>the same <code>Var</code> reached by two paths (shared weights) appears once, with the first name, so the optimizer does not step it twice;</li>
+<li>a <code>Tensor</code> in a field is not a parameter: it is a fixed value, such as a mask or the RoPE table.</li>
+</ul>
 <pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p><code>nn.load_params(m, tensors)</code> checks everything before it writes. If a name is missing, a shape
+does not match or, with <code>strict: true</code> (the default), a name is left over, it returns an
+<code>Err</code> that lists the problems, and the model stays as it was. With <code>strict: false</code>,
+extra names are ignored.</p>
+<p><strong>The gradient accumulates.</strong> <code>nn.backward</code> adds to the gradient of each parameter,
+and only <code>zero_grad</code> clears it. So <code>k</code> backwards of <code>loss_i / k</code> give the same
+gradient as one backward of the batch mean. To train with a batch larger than fits in memory, run the
+<code>backward</code> of each part and a single <code>opt.step()</code> at the end. Forgetting the
+<code>zero_grad</code> adds in the gradients of the previous step.</p>
+<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<pre data-n="6"></pre>
 </section>
 
 <section class="page" id="linalg" data-src="9ac63407f3912bbc">
@@ -3783,7 +3810,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="math" data-src="cecf9a8956c304b2">
+<section class="page" id="math" data-src="a4cc793868c338b3">
 <p class="eyebrow">Library · mathematics</p>
 <h1>math</h1>
 <p class="lead">Scalar numeric functions (they accept <code>int</code> or <code>float</code>).</p>
@@ -3795,7 +3822,8 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>math.sinh / cosh / tanh(x)</code> · <code>math.hypot(x, y)</code></td><td>hyperbolic; <code>hypot</code> is the hypotenuse, <code>sqrt(x² + y²)</code></td></tr>
   <tr><td><code>math.is_nan / is_inf / is_finite(x) -&gt; bool</code></td><td>tests for special values. <code>x == math.nan</code> is always <code>false</code>, so only <code>is_nan</code> will do</td></tr>
   <tr><td><code>math.signum(x)</code></td><td>the sign of the number</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>rounding</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>rounding; <code>round</code> takes the half away from zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 to 22) decimal places, with the same rule, on the exact value of the <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude and limits</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>greatest common divisor / least common multiple</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constants (float)</td></tr>
@@ -3803,6 +3831,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
+<p>An argument too many or too few is the error <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> does not ignore the <code>9</code>.</p>
 </section>
 
 <section class="page" id="random" data-src="87bbdf3022dc6df0">

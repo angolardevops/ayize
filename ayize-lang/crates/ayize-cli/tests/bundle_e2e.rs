@@ -238,7 +238,7 @@ fn o_executavel_de_macos_pode_ser_assinado() {
     }
 }
 
-/// O `--target` diz o que falta: o alvo não existe, ou não está instalado, ou ainda não se junta ao AOT.
+/// O `--target` diz o que falta: o alvo não existe, ou não está instalado, ou não se gera daqui.
 #[test]
 fn erros_do_target() {
     let work = std::env::temp_dir().join(format!("ayize-target-e2e-{}", std::process::id()));
@@ -254,8 +254,20 @@ fn erros_do_target() {
     fails(&["build", "--target", "amiga"], "unknown target `amiga` (supported: linux-x64,");
     fails(&["build", "--target", "linux-arm64"], "fix: ayize toolchain add linux-arm64");
     fails(&["build", "--all-targets"], "no targets are installed");
-    fails(&["build", "--native", "--target", "linux-x64"], "`--native` only builds for this machine");
-    fails(&["toolchain", "add", "--file", "fake.aytc"], "not an ayize runtime package");
+    let native = |args: &[&str], want| fails(&[&["build", "--native"], args].concat(), want);
+    native(&["--target", "amiga"], "unknown target `amiga`");
+    native(&["--target", "windows-x64"], "native code for Windows is not supported yet");
+    native(&["--all-targets"], "fix: ayize toolchain add <target> --native");
+    native(&["--all-targets", "-o", "x"], "`-o` names one file");
+    native(&["--target", "linux-x64", "--cpu=native"], "can't be used with `--target`");
+    if !cfg!(target_os = "macos") {
+        native(&["--target", "macos-arm64"], "it needs Apple's SDK");
+    }
+    if cfg!(feature = "jit") {
+        native(&["--target", "linux-x64"], "fix: ayize toolchain add linux-x64 --native");
+    }
+    fails(&["toolchain", "add", "windows-x64", "--native"], "not supported yet");
+    fails(&["toolchain", "add", "--file", "fake.aytc"], "not an ayize package");
     fails(&["toolchain", "remove", "linux-x64"], "linux-x64 is not installed");
     assert!(!work.join("home").exists(), "uma recusa não deixa nada");
     let _ = std::fs::remove_dir_all(&work);

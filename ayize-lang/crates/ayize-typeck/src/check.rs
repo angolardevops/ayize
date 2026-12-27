@@ -1505,11 +1505,11 @@ impl Infer {
                 Ok(self.lambda(params, types.as_deref(), body, def.as_deref(), None, env))
             }
             Expr::Index { base, index } => self.index_ty(base, index, env),
+            Expr::Slice { base, start, end, .. } => self.slice_ty(base, [start, end], env),
             // `Ponto.norma`: o método, com `self` como primeiro parâmetro.
             Expr::Field { base, name } if env.type_method(base, name).is_some() => {
                 Ok(env.type_method(base, name).unwrap_or(Ty::Dyn))
             }
-            Expr::Slice { base, start, end, .. } => self.slice_ty(base, [start, end], env),
             Expr::Field { base, name } => {
                 let b = self.check_expr(base, env)?;
                 let b = self.zonk(&b);
