@@ -358,6 +358,18 @@ const CORPUS: &[Case] = &[
     c("import linalg\nfn main() { let a = linalg.ones([2])  print(a + a)  print(a == a) }\n"),
     // um método do programa com o nome de um de `bytes`: o receptor pode ser o struct.
     fb("struct P { n: string }\nimpl P { fn hex(self) -> string { return \"p\" } }\nfn f(x) { print(x.hex()) }\nfn main() { f(P { n: \"a\" }) }\n"),
+    // ── as chaves do `crypto` (AEP-0063): os mesmos programas do `aot_native` ──
+    c(include_str!("native/crypto-seal.az")),
+    c(include_str!("native/crypto-kem.az")),
+    c(include_str!("native/crypto-sign.az")),
+    c(include_str!("native/crypto-password.az")),
+    // o interpretador confere o tipo de um parâmetro ou retorno `SealKey`: sem o saber, não se compila.
+    fb("fn f(k: SealKey) { print(k) }\nfn main() { let x: dyn = 3  f(x) }\n"),
+    fb("fn f() -> SealKey { let x: dyn = 3  return x }\nfn main() { print(f()) }\n"),
+    fb("import crypto\nfn f() -> SealKey { return crypto.seal_key(b\"curta\")? }\nfn main() { print(f()) }\n"),
+    // um erro a meio pára no mesmo sítio.
+    fb("import crypto\nfn main() { let k: dyn = crypto.seal_key()?  print(\"antes\")  print(k == k)  print(\"depois\") }\n"),
+    fb("import crypto\nfn main() { let k = crypto.sign_secret(b\"0123456789abcdef0123456789abcdef\", \"ed25519\")?  print(\"antes\")  print(k.sign(b\"x\", context: \"a\"))  print(\"depois\") }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

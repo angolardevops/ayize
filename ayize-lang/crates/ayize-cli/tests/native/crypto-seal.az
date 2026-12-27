@@ -1,0 +1,25 @@
+import crypto
+
+fn seal_for(key: SealKey, text: string) -> Result<bytes, string> {
+    return Ok(crypto.seal(key, text.to_bytes(), aad: b"v1")?)
+}
+
+fn session(shared: SharedSecret) -> SealKey {
+    return crypto.derive(shared, "chat v1")
+}
+
+fn main() {
+    let key = crypto.seal_key(b"0123456789abcdef0123456789abcdef")?
+    print(key)
+    print("${key}")
+    print(crypto.equal(key, key))
+    let box = seal_for(key, "hello")?
+    print(box.len())
+    print(crypto.open(key, box, aad: b"v1")? == b"hello")
+    match crypto.open(key, box) {
+        Ok(m) => { print(m.len()) },
+        Err(e) => { print(e) },
+    }
+    print(crypto.kdf(b"secret", "a", 8).hex())
+    print(key.export_secret().len())
+}

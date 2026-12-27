@@ -34,6 +34,11 @@ fn native_binary_matches_interpreter() {
 
     // Um programa por tipo escalar de retorno de `main` (int/float/bool).
     let cases: &[&str] = &[
+        // as chaves do `crypto` (AEP-0063).
+        include_str!("native/crypto-seal.az"),
+        include_str!("native/crypto-kem.az"),
+        include_str!("native/crypto-sign.az"),
+        include_str!("native/crypto-password.az"),
         "fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n",
         "fn area(r: float) -> float { return 3.0 * r * r }\nfn main() -> float { return area(2.0) / 2.0 }\n",
         "fn main() -> bool { let a = 3 > 1 && 2 < 5  return a }\n",

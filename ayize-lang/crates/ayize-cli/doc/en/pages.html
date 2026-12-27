@@ -3364,7 +3364,7 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="crypto" data-src="3b1d0fd3bfd74edf">
+<section class="page" id="crypto" data-src="6a54d5bca8dd1356">
 <p class="eyebrow">Library · system and network</p>
 <h1>crypto and encoding</h1>
 <p class="lead">Secure random bytes from the system, Base64, hexadecimal and percent-encoding.</p>
@@ -3470,10 +3470,11 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <p><code>password_verify</code> returns <code>Err</code> if <code>stored</code> is not a valid Argon2id text, or if it asks for more than 256 MiB or 16 passes. Handle that case separately: the problem is in the data, not in the password.</p>
 <p class="note"><strong>Limit the attempts.</strong> Each check spends the memory that the text asks for, and those of several tasks add up. On a server, limit the login requests per user and how many you run at the same time.</p>
 
-<p>The key functions, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code>, <code>derive</code>, the signing ones and the password ones run in the interpreter.</p>
+<h2 id="crypto-nativo">In native code</h2>
+<p>The functions on this page also run with <code>ayize run --jit</code> and in the executables of <a href="#ffi-nativo"><code>ayize build --native</code></a>. A <code>dyn</code> value passed to a <code>SealKey</code> parameter, or to another key type, is left to the interpreter, and <code>build --native</code> refuses it.</p>
 </section>
 
-<section class="page" id="hash" data-src="81810139df75f22f">
+<section class="page" id="hash" data-src="2b0ab9bc345d4506">
 <p class="eyebrow">Library · system and network</p>
 <h1>hash</h1>
 <p class="lead">Digests and MACs over <a href="#bytes"><code>bytes</code></a> or lists of integers (use <code>s.to_bytes()</code> to convert a string).</p>
@@ -3489,7 +3490,6 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 </table>
 <pre data-n="1"></pre>
 <p>For passwords use <a href="#crypto-passwords"><code>crypto.password_hash</code></a>: these digests are too fast.</p>
-<p><code>sha3_256</code>, <code>sha3_512</code> and <code>blake3</code> run in the interpreter.</p>
 </section>
 
 <section class="page" id="ffi" data-src="c548b93b5dca31c9">

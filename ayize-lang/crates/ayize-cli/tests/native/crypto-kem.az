@@ -1,0 +1,21 @@
+import crypto
+
+fn session(shared: SharedSecret) -> SealKey {
+    return crypto.derive(shared, "chat v1")
+}
+
+fn main() {
+    let (public, secret) = crypto.kem_keypair()?
+    let theirs = crypto.kem_public(public.to_bytes())?
+    let (ct, mine) = theirs.encapsulate()?
+    let shared = secret.decapsulate(ct)?
+    print(ct.len())
+    print(crypto.equal(mine, shared))
+    print(theirs == public)
+    print(public.fingerprint().len())
+    let k = session(mine)
+    print(crypto.open(session(shared), crypto.seal(k, b"ola")?)?)
+    print(crypto.equal(crypto.kem_secret(secret.export_secret())?, secret))
+    print(secret)
+    print(theirs)
+}

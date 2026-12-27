@@ -1,0 +1,25 @@
+import crypto
+
+fn check(key: VerifyKey, msg: bytes, sig: bytes) -> bool {
+    return key.verify(msg, sig, context: "orders")
+}
+
+fn main() {
+    let (public, secret) = crypto.sign_keypair()?
+    let sig = secret.sign(b"pay 10", context: "orders")?
+    print(sig.len())
+    print(check(public, b"pay 10", sig))
+    print(check(public, b"pay 99", sig))
+    print(public.verify(b"pay 10", sig))
+    let ed = crypto.sign_secret(b"0123456789abcdef0123456789abcdef", alg: "ed25519")?
+    print(ed.sign(b"msg")?.hex())
+    if public.verify(b"x", secret.sign(b"x")?) { print("ok") }
+    print(crypto.verify_key(b"curta"))
+    let mut i = 0
+    while i < 3 {
+        let (p, s) = crypto.sign_keypair("ed25519")?
+        print(p.verify(b"m", s.sign(b"m")?))
+        print(p == public)
+        i = i + 1
+    }
+}

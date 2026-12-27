@@ -48,9 +48,12 @@ pub fn is_value_pure_fn(module: &str, func: &str) -> bool {
             "url_decode",
         ],
         "hash" => &[
-            "sha256_hex", "sha256", "sha512_hex", "sha512", "hmac_sha256_hex", "hmac_sha256",
+            "sha256_hex", "sha256", "sha512_hex", "sha512", "sha3_256_hex", "sha3_256", "sha3_512_hex",
+            "sha3_512", "blake3_hex", "blake3", "hmac_sha256_hex", "hmac_sha256",
         ],
-        "crypto" => &["rand_bytes", "rand_u64", "rand_below", "token_hex"],
+        "crypto" => &[
+            "rand_bytes", "rand_u64", "rand_below", "token_hex", "password_hash", "password_verify",
+        ],
         "text" => &["nfc", "nfd", "nfkc", "nfkd", "levenshtein", "similarity", "wrap"],
         "uuid" => &["v4", "v7", "nil", "parse", "is_valid", "version"],
         "vec" => &["dot", "norm", "normalize", "cosine", "top_k"],
@@ -414,4 +417,131 @@ pub fn list_bridge_ret(method: &str) -> Option<&'static str> {
         // sum/min/max/mean/first/last/get/reverse/sort/sort_desc/unique/flatten → Dynamic
         _ => return None,
     })
+}
+
+/// Um tipo de chave do `crypto` (AEP-0063). Ao contrário dos outros handles, o lowering sabe QUAL é: um
+/// parâmetro ou um retorno `SealKey` confere-se ao compilar, onde o interpretador o confere ao correr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyTy {
+    Seal,
+    KemPublic,
+    KemSecret,
+    Shared,
+    Sign,
+    Verify,
+}
+
+impl KeyTy {
+    pub fn parse(name: &str) -> Option<KeyTy> {
+        Some(match name {
+            "SealKey" => KeyTy::Seal,
+            "KemPublic" => KeyTy::KemPublic,
+            "KemSecret" => KeyTy::KemSecret,
+            "SharedSecret" => KeyTy::Shared,
+            "SignSecret" => KeyTy::Sign,
+            "VerifyKey" => KeyTy::Verify,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyTy::Seal => "SealKey",
+            KeyTy::KemPublic => "KemPublic",
+            KeyTy::KemSecret => "KemSecret",
+            KeyTy::Shared => "SharedSecret",
+            KeyTy::Sign => "SignSecret",
+            KeyTy::Verify => "VerifyKey",
+        }
+    }
+}
+
+/// O que uma função do `crypto` com chaves, ou um método de uma chave, devolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOut {
+    Bool,
+    Str,
+    Bytes,
+    Key(KeyTy),
+    ResultBytes,
+    ResultKey(KeyTy),
+    ResultPair(KeyPart, KeyPart),
+}
+
+/// Um elemento de um par devolvido pelo `crypto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPart {
+    Bytes,
+    Key(KeyTy),
+}
+
+/// As funções do `crypto` com chaves ou `bytes` (AEP-0063). As que só têm texto estão em
+/// [`is_value_pure_fn`].
+pub fn crypto_fn(func: &str) -> Option<KeyOut> {
+    use KeyPart::Key as Part;
+    Some(match func {
+        "seal_key" => KeyOut::ResultKey(KeyTy::Seal),
+        "seal" | "open" => KeyOut::ResultBytes,
+        "kdf" => KeyOut::Bytes,
+        "equal" => KeyOut::Bool,
+        "kem_keypair" => KeyOut::ResultPair(Part(KeyTy::KemPublic), Part(KeyTy::KemSecret)),
+        "kem_public" => KeyOut::ResultKey(KeyTy::KemPublic),
+        "kem_secret" => KeyOut::ResultKey(KeyTy::KemSecret),
+        "derive" => KeyOut::Key(KeyTy::Seal),
+        "sign_keypair" => KeyOut::ResultPair(Part(KeyTy::Verify), Part(KeyTy::Sign)),
+        "verify_key" => KeyOut::ResultKey(KeyTy::Verify),
+        "sign_secret" => KeyOut::ResultKey(KeyTy::Sign),
+        _ => return None,
+    })
+}
+
+/// Os métodos de cada chave. `None`: não existe, e o interpretador dá o E0542.
+pub fn key_method(key: KeyTy, method: &str) -> Option<KeyOut> {
+    Some(match (key, method) {
+        (KeyTy::Seal | KeyTy::KemSecret | KeyTy::Shared | KeyTy::Sign, "export_secret") => KeyOut::Bytes,
+        (KeyTy::KemPublic | KeyTy::Verify, "to_bytes") => KeyOut::Bytes,
+        (KeyTy::KemPublic | KeyTy::Verify, "fingerprint") => KeyOut::Str,
+        (KeyTy::KemPublic, "encapsulate") => KeyOut::ResultPair(KeyPart::Bytes, KeyPart::Key(KeyTy::Shared)),
+        (KeyTy::KemSecret, "decapsulate") => KeyOut::ResultKey(KeyTy::Shared),
+        (KeyTy::Sign, "sign") => KeyOut::ResultBytes,
+        (KeyTy::Verify, "verify") => KeyOut::Bool,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As tabelas das chaves dizem o mesmo que as assinaturas da stdlib: um tipo errado aqui era código errado.
+    #[test]
+    fn as_chaves_batem_com_as_assinaturas() {
+        let ret = |s: &ayize_parser::stdlib::Sig| s.text.rsplit("-> ").next().unwrap().to_string();
+        let part = |p| match p {
+            KeyPart::Bytes => "bytes",
+            KeyPart::Key(k) => k.name(),
+        };
+        let written = |out| match out {
+            KeyOut::Bool => "bool".to_string(),
+            KeyOut::Str => "string".into(),
+            KeyOut::Bytes => "bytes".into(),
+            KeyOut::Key(k) => k.name().into(),
+            KeyOut::ResultBytes => "Result<bytes, string>".into(),
+            KeyOut::ResultKey(k) => format!("Result<{}, string>", k.name()),
+            KeyOut::ResultPair(a, b) => format!("Result<({}, {}), string>", part(a), part(b)),
+        };
+        let lib = ayize_parser::stdlib::stdlib();
+        for (name, sigs) in &lib.modules["crypto"].fns {
+            match crypto_fn(name) {
+                Some(out) => assert_eq!(ret(&sigs[0]), written(out), "crypto.{name}"),
+                None => assert!(is_value_pure_fn("crypto", name), "crypto.{name} não corre no nativo"),
+            }
+        }
+        for key in ["SealKey", "KemPublic", "KemSecret", "SharedSecret", "SignSecret", "VerifyKey"] {
+            for (name, sigs) in &lib.types[key].fns {
+                let out = key_method(KeyTy::parse(key).unwrap(), name).unwrap_or_else(|| panic!("{key}.{name}"));
+                assert_eq!(ret(&sigs[0]), written(out), "{key}.{name}");
+            }
+        }
+    }
 }

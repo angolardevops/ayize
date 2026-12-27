@@ -6859,8 +6859,10 @@ mais de 256 MiB ou de 16 passagens. Trata esse caso à parte: o problema está n
 <p class="note"><strong>Limita as tentativas.</strong> Cada conferência gasta a memória que o texto pede, e as de várias
 tarefas somam-se. Num servidor, limita os pedidos de entrada por utilizador e quantos corres ao mesmo tempo.</p>
 
-<p>As funções das chaves, <code>equal</code>, <code>seal</code>, <code>open</code>, <code>kdf</code>, <code>derive</code>, as
-de assinar e as de passwords correm no interpretador.</p>
+<h2 id="crypto-nativo">No código nativo</h2>
+<p>As funções desta página correm também com <code>ayize run --jit</code> e nos executáveis do
+<a href="#ffi-nativo"><code>ayize build --native</code></a>. Um valor <code>dyn</code> passado a um parâmetro
+<code>SealKey</code>, ou a outro tipo de chave, fica para o interpretador, e o <code>build --native</code> recusa-o.</p>
 </section>
 
 <section class="page" id="hash">
@@ -6883,7 +6885,6 @@ fn main() {
     print(hash.hmac_sha256_hex(b"key", b"msg"))                 // authenticated MAC
 }</code></pre>
 <p>Para passwords usa <a href="#crypto-passwords"><code>crypto.password_hash</code></a>: estes resumos são rápidos de mais.</p>
-<p>O <code>sha3_256</code>, o <code>sha3_512</code> e o <code>blake3</code> correm no interpretador.</p>
 </section>
 
 <section class="page" id="ffi">
