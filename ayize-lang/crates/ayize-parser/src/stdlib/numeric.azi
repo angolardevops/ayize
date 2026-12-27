@@ -279,7 +279,7 @@ fn steps() -> int
 fn state() -> map<string, Tensor>
 fn load_state(state: map<string, Tensor>)
 
-type AdamW
+@impure type AdamW
 fn step()
 fn zero_grad()
 fn lr() -> float
