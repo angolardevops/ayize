@@ -1706,7 +1706,7 @@ fn cmd_run(path: &str, jit: bool, profile: Option<&Profile>, trace: Option<&std:
         }
     };
     // Análise estática primeiro: recusa correr se houver ERROS (avisos não bloqueiam).
-    match analyse_program(path, &src) {
+    match analyse_program(path.as_ref(), &src) {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
@@ -2176,6 +2176,10 @@ fn fmt_driver_error(file: &str, e: DriverError) -> String {
 ///
 /// Transforma em Python-style com a linha do código extraída do source.
 fn fmt_runtime_error(file: &str, src: &str, e: &ayize_interp::RunError) -> String {
+    // Um erro de sintaxe ao carregar não tem código nem traceback: o texto já traz o contexto.
+    if e.code.is_empty() {
+        return e.msg.replace("<source>", file);
+    }
     let mut out = String::from("Traceback (most recent call last):\n");
 
     // O frame mais interno com posição conhecida dá o nome da função (para o cabeçalho
@@ -2246,6 +2250,8 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
                      else   { "Result methods: map, and_then, map_err, is_ok, is_err, unwrap_or; to reach the value use `match` or `?`" }),
             _ => None,
         },
+        // Um módulo que não existe: a mensagem já diz onde se procurou.
+        "E0426" if msg.starts_with("module `") => None,
         // Nome desconhecido em runtime.
         "E0420" | "E0425" | "E0426" =>
             Some(if pt { "verifica se a variável foi declarada com `let nome = valor` antes de ser usada" }
@@ -2989,7 +2995,11 @@ fn build_native(ficheiro: Option<String>, output: Option<String>, cpu: ayize_tar
     let path = std::path::PathBuf::from(resolve_entry(ficheiro)?);
     let src = std::fs::read_to_string(&path).map_err(|e| format!("error reading '{}': {e}", path.display()))?;
     // análise estática primeiro: recusa compilar se houver ERROS (avisos não bloqueiam).
-    let diags = analyse_program(&path.to_string_lossy(), &src).map_err(|e| format!("{e:?}"))?;
+    let diags = analyse_program(&path, &src).map_err(|e| {
+        // O trecho do código vai numa mensagem à parte: o prefixo do comando desalinhava-o.
+        eprintln!("{}", fmt_driver_error(&path.display().to_string(), e));
+        format!("{}: will not build", path.display())
+    })?;
     let errors: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
     if !errors.is_empty() {
         for d in &errors {

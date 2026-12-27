@@ -67,18 +67,26 @@ pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     on_big_stack("analysis", move || analyse_inner(&s, None, false))
 }
 
-/// Como [`analyse`], para um programa que vai correr a partir de `path`: verifica também o que os módulos
-/// importados prometem (`@pure`). Um `import` que não existe fica para quem o carrega.
-pub fn analyse_program(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
-    let (s, p) = (src.to_string(), std::path::PathBuf::from(path));
-    on_big_stack("analysis", move || analyse_inner(&s, Some(&p), false))
+/// Como [`analyse`], para correr ou compilar o ficheiro `path`: analisa também os módulos `.az` que ele
+/// importa, e verifica o que prometem (`@pure`). Um módulo com um erro de sintaxe é um erro do programa,
+/// que não pode correr. Um que não existe é o E0426 do carregamento.
+pub fn analyse_program(path: &std::path::Path, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    analyse_with_imports(path, src, false)
 }
 
-/// Como [`analyse`], mais os `import` de módulos que não existem (E0426), procurados a partir de `path` como
-/// ao correr. As dependências do projecto têm de já estar resolvidas.
+/// Como [`analyse_program`], mais os `import` de módulos que não existem (E0426), procurados a partir de
+/// `path` como ao correr. As dependências do projecto têm de já estar resolvidas.
 pub fn analyse_file(path: &str, src: &str) -> Result<Vec<Diagnostic>, DriverError> {
-    let (s, p) = (src.to_string(), std::path::PathBuf::from(path));
-    on_big_stack("analysis", move || analyse_inner(&s, Some(&p), true))
+    analyse_with_imports(std::path::Path::new(path), src, true)
+}
+
+fn analyse_with_imports(path: &std::path::Path, src: &str, imports: bool) -> Result<Vec<Diagnostic>, DriverError> {
+    let (p, s) = (path.to_path_buf(), src.to_string());
+    on_big_stack("analysis", move || {
+        let diags = analyse_inner(&s, Some(&p), imports)?;
+        ayize_interp::check_imports(&s, &p).map_err(DriverError::Parse)?;
+        Ok(diags)
+    })
 }
 
 /// Os módulos do utilizador que `prog` importa, directa ou indirectamente, com ele à cabeça. Um que não se

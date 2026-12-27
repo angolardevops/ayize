@@ -9,7 +9,7 @@
 //! expressões cujo resultado ninguém usa (`tests/bench.rs` guarda-o): o corpo é sempre executado.
 
 use crate::value::{self, Value};
-use crate::{call_test, gc, lookup, mem, parse_src, try_load, try_load_base};
+use crate::{call_test, check_imports, gc, lookup, mem, parse_src, try_load, try_load_base};
 use std::hint::black_box;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -81,6 +81,7 @@ enum Input {
 pub fn run_round(path: &Path, plan: &Plan) -> Result<Round, String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let prog = parse_src(&src)?;
+    check_imports(&src, path)?;
     let arity = |name: &str| prog.functions.iter().find(|f| f.name == name).map(|f| f.params.len());
 
     let mut found = 0;
