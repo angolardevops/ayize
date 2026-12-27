@@ -5,6 +5,17 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
+
+- `ayize build --native --target <alvo>` e `--all-targets`. Os alvos de Linux geram-se em macOS e em Linux, sem
+  linker instalado (o `lld` vem no `ayize`), e dão um executável estático. Os de macOS geram-se só num Mac; os de
+  Windows, ainda não.
+- `ayize toolchain add <alvo> --native` instala as bibliotecas nativas do alvo, assinadas como os runtimes.
+- Um binário nativo de macOS corre a partir do macOS 11.0 (Apple Silicon) ou 10.12 (Intel). Antes pedia a versão
+  da máquina que o compilou.
+- Compilar o `ayize` com a feature `jit` passa a precisar das bibliotecas do `lld` 18 (`liblld-18-dev` em
+  Debian e Ubuntu; o `llvm@18` do Homebrew já as traz).
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que
