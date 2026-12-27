@@ -102,6 +102,7 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **`crypto.password_hash` e `crypto.password_verify`** guardam e conferem passwords com Argon2id.
 - **`hash.sha3_256`, `hash.sha3_512` e `hash.blake3`**, e as formas `_hex`.
 - Tudo isto corre também no `run --jit` e no `build --native`.
+- Exemplo novo, `examples/chat-pq`: um chat cifrado sem FFI, com seis testes de ataque.
 
 ## [0.2.0] — 2026-06-26
 

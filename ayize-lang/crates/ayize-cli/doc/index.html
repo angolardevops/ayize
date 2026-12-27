@@ -6859,6 +6859,10 @@ mais de 256 MiB ou de 16 passagens. Trata esse caso à parte: o problema está n
 <p class="note"><strong>Limita as tentativas.</strong> Cada conferência gasta a memória que o texto pede, e as de várias
 tarefas somam-se. Num servidor, limita os pedidos de entrada por utilizador e quantos corres ao mesmo tempo.</p>
 
+<h2 id="crypto-exemplo">Um exemplo completo</h2>
+<p>O <code>examples/chat-pq</code>, no repositório da Ayize, é um chat cifrado entre duas pessoas que junta tudo isto:
+identidades, troca de chave, mensagens e contador. Traz seis testes de ataque, cada um corrido com e sem a defesa.</p>
+
 <h2 id="crypto-nativo">No código nativo</h2>
 <p>As funções desta página correm também com <code>ayize run --jit</code> e nos executáveis do
 <a href="#ffi-nativo"><code>ayize build --native</code></a>. Um valor <code>dyn</code> passado a um parâmetro

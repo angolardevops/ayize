@@ -1,0 +1,140 @@
+// O relay: reencaminha linhas já cifradas, sem as conseguir ler.
+// PARALELO     duas tarefas por ligação (ler e escrever)
+// DISTRIBUÍDO  relays ligam-se entre si; o que chega de um cliente segue para os outros relays
+// O estado (quem está ligado) vive só na tarefa `hub`; as outras falam com ela por um canal.
+import net
+import os
+import json
+import time
+import linhas
+
+fn hub(eventos) {
+    let ligados = {}
+    for e in eventos {
+        let (tipo, id, valor, nome) = e
+        if tipo == "sai" {
+            ligados.remove(id)
+        } else if tipo == "linha" {
+            let origem = ligados.get(id)
+            if origem != nil {
+                for k in ligados.keys() {
+                    let (especie, saida, dono) = ligados[k]
+                    // Segue para o destinatário; e, se veio de um cliente, para os outros
+                    // relays. O que vem de um relay não volta a sair para relays: sem ciclos.
+                    let segue = if especie == "C" { dono == nome } else { origem[0] == "C" }
+                    if k != id && segue {
+                        select {
+                            case saida <- valor: {
+                            }
+                            default: {
+                                print("relay: fila de ${k} cheia, mensagem descartada")
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            ligados[id] = (tipo, valor, nome)
+        }
+    }
+}
+
+fn escreve(conn, saida) {
+    for l in saida {
+        match conn.send((l + "\n").to_bytes()) {
+            Ok(_) => {
+            }
+            Err(_) => {
+                return
+            }
+        }
+    }
+}
+
+// O destinatário vem em claro no envelope; o resto é opaco para o relay.
+fn destino(l: string) -> string {
+    if !l.starts_with("{") {
+        return ""
+    }
+    return match json.parse(l) { Ok(q) => { str(q.get("para")) }, Err(_) => { "" } }
+}
+
+fn atende(conn, id: string, eventos, tipo_fixo) {
+    let saida = chan(4096)
+    spawn escreve(conn, saida)
+    let mut registado = false
+    if tipo_fixo != nil {
+        eventos <- (tipo_fixo, id, saida, "")
+        registado = true
+    }
+    let r = linhas.le_todas(conn, fn(l) {
+    if registado {
+        eventos <- ("linha", id, l, destino(l))
+    } else if l == "R" {
+        eventos <- ("R", id, saida, "")
+        registado = true
+    } else if l.starts_with("C ") {
+        // "C <nome>": o nome só serve para encaminhar. Quem prova quem é são as assinaturas.
+        eventos <- ("C", id, saida, l.slice(2, l.len()))
+        registado = true
+    }
+})
+    match r {
+        Ok(_) => {
+        }
+        Err(e) => {
+            print("relay: ${id} fechou: ${e}")
+        }
+    }
+    eventos <- ("sai", id, nil, "")
+    close(saida)
+    conn.close()
+}
+
+fn liga_a(par: string, eventos) {
+    loop {
+        match net.dial(par) {
+            Ok(c) => {
+                print("relay: federado com ${par}")
+                match c.send("R\n".to_bytes()) {
+                    Ok(_) => {
+                        atende(c, "relay ${par}", eventos, "R")
+                    }
+                    Err(_) => {
+                    }
+                }
+            }
+            Err(_) => {
+            }
+        }
+        time.sleep(0.5)
+    }
+}
+
+fn corre(porta: string, pares) {
+    let l = net.listen(porta)?
+    let eventos = chan(1024)
+    spawn hub(eventos)
+    for p in pares {
+        spawn liga_a(p, eventos)
+    }
+    print("relay: à escuta em ${porta}")
+    loop {
+        let (conn, de) = l.accept()?
+        spawn atende(conn, de, eventos, nil)
+    }
+}
+
+// ESCUTA=endereço  PARES=outros relays, separados por vírgulas
+fn main() {
+    let escuta = os.env("ESCUTA")
+    let pares = os.env("PARES")
+    match corre(if escuta == nil { "127.0.0.1:7001" } else { escuta }, if pares == nil { [] } else { pares.split(",") }) {
+        Ok(_) => {
+        }
+        Err(e) => {
+            print("erro: ${e}")
+            os.exit(1)
+        }
+    }
+}

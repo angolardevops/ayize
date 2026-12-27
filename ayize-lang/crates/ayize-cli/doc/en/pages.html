@@ -3364,7 +3364,7 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="crypto" data-src="6a54d5bca8dd1356">
+<section class="page" id="crypto" data-src="8cb9542d0391a0cb">
 <p class="eyebrow">Library · system and network</p>
 <h1>crypto and encoding</h1>
 <p class="lead">Secure random bytes from the system, Base64, hexadecimal and percent-encoding.</p>
@@ -3469,6 +3469,9 @@ gradient as one backward of the batch mean. To train with a batch larger than fi
 <p>The text already carries the algorithm, the costs and a new salt: just store it in a column. Two people with the same password get different texts.</p>
 <p><code>password_verify</code> returns <code>Err</code> if <code>stored</code> is not a valid Argon2id text, or if it asks for more than 256 MiB or 16 passes. Handle that case separately: the problem is in the data, not in the password.</p>
 <p class="note"><strong>Limit the attempts.</strong> Each check spends the memory that the text asks for, and those of several tasks add up. On a server, limit the login requests per user and how many you run at the same time.</p>
+
+<h2 id="crypto-exemplo">A complete example</h2>
+<p><code>examples/chat-pq</code>, in the Ayize repository, is an encrypted chat between two people that brings all of this together: identities, key exchange, messages and counter. It comes with six attack tests, each run with and without the defence.</p>
 
 <h2 id="crypto-nativo">In native code</h2>
 <p>The functions on this page also run with <code>ayize run --jit</code> and in the executables of <a href="#ffi-nativo"><code>ayize build --native</code></a>. A <code>dyn</code> value passed to a <code>SealKey</code> parameter, or to another key type, is left to the interpreter, and <code>build --native</code> refuses it.</p>

@@ -1,0 +1,51 @@
+// A cifra de ponta a ponta, toda com o módulo `crypto`. Nada aqui é criptografia feita à mão:
+// identidade      ML-DSA-65 e Ed25519 juntos (híbrida pós-quântica)
+// troca de chave  X-Wing (X25519 e ML-KEM-768 juntos, híbrida pós-quântica)
+// mensagens       XChaCha20-Poly1305 (`crypto.seal`)
+import crypto
+import bytes
+import encoding
+
+// O contexto separa os usos da chave: a assinatura de um passo, ou de uma direcção, não serve para outro.
+fn _contexto(passo: string, de: string, para: string) -> string {
+    return "chat-pq/2|${passo}|${de}|${para}"
+}
+
+fn assina(eu: SignSecret, passo: string, de: string, para: string, dados: bytes) {
+    return eu.sign(dados, context: _contexto(passo, de, para))
+}
+
+fn verifica(dele: VerifyKey, passo: string, de: string, para: string, dados: bytes, sig: bytes) -> bool {
+    return dele.verify(dados, sig, context: _contexto(passo, de, para))
+}
+
+// Uma chave por direcção, ligada a tudo o que foi trocado.
+fn deriva(segredo: SharedSecret, de: string, para: string, transcricao: bytes) -> SealKey {
+    return crypto.derive(segredo, "chat-pq/2 ${de}>${para}", transcript: transcricao)
+}
+
+// O número vai dentro da cifra: ninguém o muda, e uma repetição conhece-se por ele.
+fn cifra(chave: SealKey, n: int, texto: string) {
+    return crypto.seal(chave, "${n} ${texto}".to_bytes())
+}
+
+fn decifra(chave: SealKey, dados: bytes) {
+    let claro = crypto.open(chave, dados)?.to_str()?
+    let i = claro.index_of(" ")
+    if i < 1 {
+        return Err("mensagem sem número")
+    }
+    return Ok((claro.slice(0, i).to_int()?, claro.slice(i + 1, claro.len())))
+}
+
+fn acaso() {
+    return Ok(bytes.from(crypto.rand_bytes(32)?))
+}
+
+fn b64(b: bytes) -> string {
+    return encoding.base64_encode(b)
+}
+
+fn de_b64(t: string) {
+    return Ok(bytes.from(encoding.base64_decode(t)?))
+}
