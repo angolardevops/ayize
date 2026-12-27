@@ -20,12 +20,15 @@ pub use ffi::type_constant as ffi_type_name;
 pub(crate) mod fp;
 pub(crate) mod http_reactor;
 pub(crate) mod http_serve;
+pub(crate) mod router;
 pub mod modules;
 pub mod parallel;
+mod params;
 mod pprof;
 pub mod profile;
 pub mod queue;
 mod ready;
+pub mod sources;
 pub mod sched;
 pub(crate) mod stats;
 mod turn;
@@ -34,6 +37,7 @@ pub mod task_ctx;
 mod testrun;
 mod train;
 pub(crate) mod typing;
+pub(crate) mod typed_json;
 pub mod vm;
 pub mod value;
 pub mod debug;
@@ -502,6 +506,7 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
         Decl::Struct(s) => (&s.name, &s.fields, &s.type_params, &[]),
     };
     let ctx = tctx.with_type_params(tps);
+    let shapes = fields.iter().map(|f| f.ty.as_ref().map(|t| ctx.shape(t)).unwrap_or(typing::Shape::Any)).collect();
     let fields = fields
         .iter()
         .map(|f| (f.name.clone(), f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any)))
@@ -510,7 +515,34 @@ fn decl_type_info(d: Decl, impls: &ImplIndex, tctx: &typing::NameCtx, env: &Env)
     for blk in impls.of(name) {
         methods.extend(blk.plain_methods().map(|m| m.name.clone()));
     }
-    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name) }
+    typing::TypeInfo { bare: name.to_string(), env: env.clone(), fields, methods, properties: property_names(impls, name), shapes }
+}
+
+/// O registo de um `enum` declarado: a forma dos campos de cada variante (AEP-0050).
+fn enum_decl_info(e: &ayize_parser::ast::EnumDecl, tctx: &typing::NameCtx) -> typing::EnumInfo {
+    let ctx = tctx.with_type_params(&e.type_params);
+    typing::EnumInfo {
+        bare: e.name.clone(),
+        variants: e.variants.iter().map(|v| (v.name.clone(), v.fields.iter().map(|t| ctx.shape(t)).collect())).collect(),
+    }
+}
+
+/// Se o nome do `enum` `e` fica em escopo como valor (`json.parse(s, Forma)`, `reflect(Forma)`):
+/// não, quando uma variante ou um `struct`/`type` tem o mesmo nome, que ganham.
+fn enum_name_is_value(prog: &ayize_parser::ast::Program, e: &ayize_parser::ast::EnumDecl) -> bool {
+    !prog.enums.iter().any(|x| x.variants.iter().any(|v| v.name == e.name))
+        && !prog.structs.iter().any(|s| s.name == e.name)
+        && !prog.types.iter().any(|t| t.name == e.name)
+}
+
+/// O `enum` `qualified` do programa de `lz`, registado no primeiro pedido (ver `typing::enum_info`).
+pub(crate) fn lazy_enum_info(lz: &env::LazyGlobal, qualified: &str) -> Option<typing::EnumInfo> {
+    let bare = match &lz.module {
+        Some(m) => qualified.strip_prefix(m.as_str())?.strip_prefix('.')?,
+        None => qualified,
+    };
+    let e = lz.prog.enums.iter().rfind(|e| e.name == bare)?;
+    Some(with_lazy_ctx(lz, |lz| enum_decl_info(e, &lz.names())))
 }
 
 /// O tipo `qualified` (`P`, ou `lib.P` no módulo `lib`) do programa de `lz`, registado
@@ -541,7 +573,10 @@ fn type_proxy(name: &str) -> Value {
 /// O mesmo, construído no primeiro uso (ver [`env::defers_type`]).
 pub(crate) fn lazy_type_proxy(lz: &env::LazyGlobal, name: &str) -> Option<Value> {
     let prog = &lz.prog;
-    if !prog.structs.iter().any(|s| s.name == name) && !prog.types.iter().any(|t| t.name == name) {
+    if !prog.structs.iter().any(|s| s.name == name)
+        && !prog.types.iter().any(|t| t.name == name)
+        && !prog.enums.iter().any(|e| e.name == name && enum_name_is_value(prog, e))
+    {
         return None;
     }
     Some(with_lazy_ctx(lz, |_| type_proxy(name)))
@@ -594,13 +629,8 @@ pub(crate) fn define_program_into(
         }
         if let Some(m) = modules::load_module(module) {
             env.borrow_mut().define(binding, m); // módulo da stdlib (ligado a `binding`)
-        } else if let Some(feature) = modules::feature_gated_module(module) {
-            // Módulo da stdlib que existe, mas foi compilado para fora deste binário
-            // por uma feature desligada. Erro dedicado (não "unknown module").
-            return Err(format!(
-                "{}: module `{module}` not available: built without the '{feature}' feature",
-                Code::E0426.as_str()
-            ));
+        } else if let Some(why) = feature_gated_msg(module) {
+            return Err(format!("{}: {why}", Code::E0426.as_str()));
         } else if let Some(base) = base {
             let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
             env.borrow_mut().define(binding, m);
@@ -659,6 +689,13 @@ pub(crate) fn define_program_into(
                 Value::EnumCtor { enum_name: ename.clone(), variant, arity: v.fields.len() }
             };
             env.borrow_mut().define(&v.name, val);
+        }
+        // O nome do enum é um valor, como o de um struct: o tipo que `json.parse(s, Forma)` lê.
+        if enum_name_is_value(prog, e) && !env::defers_type(env, &e.name, false) {
+            env.borrow_mut().define(&e.name, type_proxy(&e.name));
+        }
+        if lazy.is_none() {
+            typing::register_enum(typing::qualify(&e.name), enum_decl_info(e, tctx()));
         }
     }
 
@@ -845,8 +882,13 @@ pub(crate) fn define_program_into(
 /// o pacote em `ayize_modules/`.
 fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
     let sibling = base.join(format!("{name}.az"));
-    if sibling.is_file() {
+    if sources::is_file(&sibling) {
         return Some(sibling);
+    }
+    // Um executável do `ayize build` só importa o que traz: nem o ambiente nem a pasta actual de quem o
+    // corre lhe mudam os módulos.
+    if sources::mounted() {
+        return sources::dependency(name);
     }
     // Um teste do projecto (`tests/`) importa os módulos de `src/` como se lá estivesse.
     if let Some(p) = source_dir_for_test(base).map(|d| d.join(format!("{name}.az"))).filter(|p| p.is_file()) {
@@ -966,10 +1008,51 @@ fn load_user_module(
             items.insert(fname, v);
         }
     }
+    // Os nomes dos tipos também (AEP-0050): `json.parse(texto, lib.User)` precisa do valor
+    // do tipo, com a identidade qualificada (`lib.User`) que os valores do módulo têm.
+    let type_names = prog
+        .structs
+        .iter()
+        .map(|s| &s.name)
+        .chain(prog.types.iter().map(|t| &t.name))
+        .chain(prog.enums.iter().filter(|e| enum_name_is_value(&prog, e)).map(|e| &e.name));
+    for tname in type_names.filter(|n| !n.starts_with('_')) {
+        if items.contains_key(tname) {
+            continue; // uma função homónima já está exportada
+        }
+        if let Some(v @ Value::Struct { .. }) = lookup(&menv, tname) {
+            items.insert(tname.clone(), v);
+        }
+    }
     Ok(Value::Module {
         name: Rc::new(name.to_string()),
         items: Rc::new(items),
     })
+}
+
+/// Um módulo da stdlib que existe, mas ficou fora deste binário por uma feature desligada.
+fn feature_gated_msg(name: &str) -> Option<String> {
+    modules::feature_gated_module(name)
+        .map(|feature| format!("module `{name}` not available: built without the '{feature}' feature"))
+}
+
+fn missing_module_msg(name: &str) -> String {
+    match modules::removed_module(name) {
+        Some(why) => format!("module `{name}` was removed: {why}"),
+        None => format!(
+            "module `{name}`: not found (looked for `{name}.az` next to the file \
+             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)"
+        ),
+    }
+}
+
+/// A mensagem do E0426 que o `import name` de um ficheiro da pasta `base` daria a correr, ou `None` se o
+/// módulo existe. É o que o `ayize check` usa: não lê nem carrega o módulo.
+pub fn import_error(name: &str, base: &Path) -> Option<String> {
+    if modules::is_stdlib_module(name) {
+        return None;
+    }
+    feature_gated_msg(name).or_else(|| resolve_module_file(name, base).is_none().then(|| missing_module_msg(name)))
 }
 
 /// Procura, lê e analisa o módulo `.az` `name` (visto de `base`), e marca-o em `visited`.
@@ -978,17 +1061,9 @@ fn read_user_module(
     base: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(PathBuf, ayize_parser::ast::Program), String> {
-    let path = resolve_module_file(name, base).ok_or_else(|| {
-        if let Some(why) = modules::removed_module(name) {
-            return format!("{}: module `{name}` was removed: {why}", Code::E0426.as_str());
-        }
-        format!(
-            "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
-             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
-            Code::E0426.as_str()
-        )
-    })?;
-    let canon = path.canonicalize().map_err(|_| {
+    let path = resolve_module_file(name, base)
+        .ok_or_else(|| format!("{}: {}", Code::E0426.as_str(), missing_module_msg(name)))?;
+    let canon = sources::canonicalize(&path).map_err(|_| {
         format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
             path.display()
         )
@@ -996,7 +1071,7 @@ fn read_user_module(
     if !visited.insert(canon.clone()) {
         return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
     }
-    let src = std::fs::read_to_string(&canon)
+    let src = sources::read(&canon)
         .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
     let prog = parse_src(&src)?;
     Ok((canon, prog))
@@ -1057,7 +1132,7 @@ pub fn try_run_diag(src: &str) -> Result<Value, RunError> {
 
 /// Como `try_run_file`, mas com o erro ESTRUTURADO (`RunError`).
 pub fn try_run_file_diag(path: &Path) -> Result<Value, RunError> {
-    let src = std::fs::read_to_string(path).map_err(|e| RunError {
+    let src = sources::read(path).map_err(|e| RunError {
         code: "E0536".to_string(),
         msg: format!("could not read '{}': {e}", path.display()),
         span: (0, 0),
@@ -1168,6 +1243,17 @@ pub struct TestOutcomeV2 {
     pub kind: String,
     /// Casos testados (apenas para fuzz).
     pub fuzz_cases: Option<u64>,
+    /// Passou, mas só ao repetir (`--retries`).
+    pub flaky: Option<Flaky>,
+}
+
+/// Um teste que falhou e passou ao repetir, sem nada mudar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flaky {
+    /// A tentativa que passou (a primeira é a 1).
+    pub attempt: u32,
+    /// O erro da primeira.
+    pub error: String,
 }
 
 /// Compatibilidade retroactiva com código que usa `(String, Result<(), String>)`.
@@ -1183,6 +1269,12 @@ pub struct TestRun {
     /// O ficheiro importa `test`/`e2e`/`fuzz` e tem instruções de topo ou `main()`: propõe-se registar
     /// testes, e não registar nenhum é um engano. Um módulo auxiliar, só com funções, não conta.
     pub is_suite: bool,
+    /// As instruções de topo correm: só ao corrê-las se sabe que testes registam.
+    pub top_level: bool,
+    /// As `fn test_*()`, pela ordem da fonte.
+    pub functions: Vec<String>,
+    /// Um dos testes é `@serial`: o ficheiro não corre ao lado de outros.
+    pub serial: bool,
 }
 
 /// Corre os testes de um ficheiro (AEP-0067 §2):
@@ -1206,8 +1298,6 @@ pub use ayize_stdlib::testkit::TestSession;
 struct TestPlan {
     program: ayize_parser::ast::Program,
     info: TestRun,
-    top_level: bool,
-    functions: Vec<String>,
 }
 
 impl TestPlan {
@@ -1218,16 +1308,19 @@ impl TestPlan {
         let functions = program.functions.iter().map(|f| f.name.clone()).filter(|n| n.starts_with("test_")).collect();
         let info = TestRun {
             outcomes: Vec::new(),
+            // As instruções de topo são o corpo de uma `main` sintética (modo script).
+            top_level: imports_test && program.synthetic_main,
+            functions,
+            serial: program.functions.iter().any(|f| f.annotations.iter().any(|a| a == "serial")),
             ignored_main: imports_test && has_main && !program.synthetic_main,
             is_suite: imports_test && has_main,
         };
-        // As instruções de topo são o corpo de uma `main` sintética (modo script).
-        Ok(TestPlan { info, top_level: imports_test && program.synthetic_main, functions, program })
+        Ok(TestPlan { info, program })
     }
 
     /// Sem nada para correr, nem se carrega: a descoberta passa por todos os ficheiros do projecto.
     fn is_empty(&self) -> bool {
-        !self.top_level && self.functions.is_empty()
+        !self.info.top_level && self.info.functions.is_empty()
     }
 }
 
@@ -1250,9 +1343,8 @@ pub fn try_run_tests_v2(path: &Path) -> Result<TestRun, String> {
 }
 
 /// Corre os testes de um ficheiro num processo só para ele, e escreve em `session` cada passo.
-pub fn run_tests_reporting(path: &Path, session: TestSession) {
+pub fn run_tests_reporting(path: &Path, session: std::sync::Arc<TestSession>) {
     use ayize_stdlib::testkit::TestEvent;
-    let session = std::sync::Arc::new(session);
     let end = match run_tests_in(path, session.clone()) {
         Ok(_) => TestEvent::End,
         Err(e) => TestEvent::Error(e),
@@ -1267,7 +1359,8 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
     if plan.is_empty() {
         return Ok(plan.info);
     }
-    let TestPlan { program, info, top_level, functions } = plan;
+    let TestPlan { program, info } = plan;
+    let (top_level, functions) = (info.top_level, info.functions.clone());
 
     // Uma sessão por corrida, partilhada pelas instruções de topo e pelas tarefas `spawn` (que herdam
     // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
@@ -1292,7 +1385,7 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
             // 1. As instruções de topo: registam as suites. Um erro nelas é uma falha visível,
             //    senão os testes que faltavam registar sumiam sem aviso.
             if top_level {
-                testrun::run_case(testrun::TOP_LEVEL.to_string(), "unit", || {
+                testrun::run_case(testrun::TOP_LEVEL.to_string(), "unit", Vec::new(), || {
                     let main = testrun::check_expects(|| {
                         repl_eval(&g, "main()", Some(base)).and_then(|v| fail_on_err(v.unwrap_or(Value::Nil)))
                     });
@@ -1302,7 +1395,7 @@ fn run_tests_in(path: &Path, session: std::sync::Arc<ayize_stdlib::testkit::Test
 
             // 2. As funções `fn test_*()`.
             for name in functions {
-                testrun::run_case(name.clone(), "unit", || {
+                testrun::run_case(name.clone(), "unit", Vec::new(), || {
                     let r = match lookup(&g, &name) {
                         Some(f) => call_test(f, vec![]).map(|_| ()),
                         None => Err("test function vanished".to_string()),
@@ -1341,6 +1434,7 @@ impl From<ayize_stdlib::testkit::TestResult> for TestOutcomeV2 {
             duration_ms: r.duration_ms,
             kind: r.kind.to_string(),
             fuzz_cases: r.fuzz_cases,
+            flaky: None,
         }
     }
 }

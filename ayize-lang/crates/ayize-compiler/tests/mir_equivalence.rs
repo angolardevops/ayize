@@ -440,6 +440,11 @@ const CORPUS: &[(&str, &str)] = &[
         "data: pipeline from_cols→group_by→nrows (Frame nativo encadeado)",
         "import data\nfn main() { let df = data.from_cols({\"k\": [1, 1, 2], \"v\": [10, 20, 30]})  print(df.group_by(\"k\", {\"v\": \"sum\"}).nrows()) }\n",
     ),
+    (
+        // no topo é uma tabela; dentro da lista, uma linha: o runtime nativo tem de distinguir os dois.
+        "data: print de um Frame, de uma lista de Frames e de uma Column",
+        "import data\nfn main() { let df = data.from_cols({\"k\": [\"a\", \"b\"], \"v\": [1, 20]})  print(df)  print([df, df])  print(df.col(\"v\")) }\n",
+    ),
     // AEP-0025 f2: pop() in-place numa lista DINÂMICA (remove+devolve o último, muta a célula).
     (
         "lista dinâmica: pop() remove+devolve o último, muta in-place",

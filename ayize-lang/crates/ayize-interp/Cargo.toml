@@ -49,3 +49,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 [[bench]]
 name = "interp_criterion"
 harness = false
+
+# O alocador da musl é lento em programas que alocam muito (medido no AEP-0034): só esses alvos o trocam.
+# Compila-se com a opção de .cargo/config.toml.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }

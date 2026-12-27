@@ -1227,37 +1227,49 @@ where
     F: FnOnce(Value) + Send + 'static,
 {
     let name = fn_name.to_string();
+    let known = with_ctx(|e| e.program.functions.iter().any(|f| f.name == name))?;
+    if !known {
+        return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
+    }
+    let n = name.clone();
+    spawn_native_env(fn_name, move |env| match crate::lookup(env, &n) {
+        Some(f) => body(f),
+        None => {
+            let _ = with_ctx(|e| task_failed(&e.ctx.sched, None, &n, "function not found at run"));
+        }
+    })
+}
+
+/// O [`spawn_native`] para quem resolve sozinho o que precisa no env da tarefa (o
+/// `http.serve` de um router, que procura várias funções). `label` é o nome no trace.
+pub fn spawn_native_env<F>(label: &str, body: F) -> Result<(), String>
+where
+    F: FnOnce(&Env) + Send + 'static,
+{
+    let label_s = label.to_string();
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
         let inherited = InheritedTest::of(e);
         let modules = e.modules.clone();
-        if !program.functions.iter().any(|f| f.name == name) {
-            return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
-        }
         let child = Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test: inherited.session.clone(), modules });
             let _case = inherited.install();
             match build_env(&program, base.as_deref(), crate::env::Origin::Task) {
                 Ok(env) => {
-                    match crate::lookup(&env, &name) {
-                        Some(f) => body(f),
-                        None => {
-                            task_failed(&sched, None, &name, "function not found at run");
-                        }
-                    }
+                    body(&env);
                     teardown_env(&env, &program);
                 }
                 Err(e) => {
-                    task_failed(&sched, None, &name, &format!("could not build env: {e}"));
+                    task_failed(&sched, None, &label_s, &format!("could not build env: {e}"));
                 }
             }
             clear_exec();
         })?;
-        crate::trace::spawned(e.ctx.id, child, fn_name);
+        crate::trace::spawned(e.ctx.id, child, label);
         if let Some(case) = crate::testrun::current_case() {
-            case.adopt(child, fn_name);
+            case.adopt(child, label);
         }
         e.ctx.sched.publish(child);
         Ok(())
@@ -1413,6 +1425,7 @@ fn task_failed(sched: &Scheduler, case: Option<&Arc<crate::testrun::TestCase>>, 
 struct InheritedTest {
     session: Option<Arc<ayize_stdlib::testkit::TestSession>>,
     path: Vec<String>,
+    tags: Vec<String>,
     case: Option<Arc<crate::testrun::TestCase>>,
 }
 
@@ -1422,9 +1435,10 @@ impl InheritedTest {
             Some(s) => InheritedTest {
                 session: Some(s.clone()),
                 path: task_ctx::with(|t| t.test_path.borrow().clone()),
+                tags: task_ctx::with(|t| t.test_tags.borrow().clone()),
                 case: crate::testrun::current_case(),
             },
-            None => InheritedTest { session: None, path: Vec::new(), case: None },
+            None => InheritedTest { session: None, path: Vec::new(), tags: Vec::new(), case: None },
         }
     }
 
@@ -1432,6 +1446,7 @@ impl InheritedTest {
     fn install(self) -> crate::testrun::PanicWatch {
         task_ctx::with(|t| {
             *t.test_path.borrow_mut() = self.path;
+            *t.test_tags.borrow_mut() = self.tags;
             *t.test_case.borrow_mut() = self.case.clone();
         });
         crate::testrun::PanicWatch(self.case)
@@ -1490,7 +1505,10 @@ pub fn run_with_test_session<R>(
 ) -> Result<(R, usize), String> {
     Scheduler::run_checked(move |ctx| {
         set_exec(ExecCtx { ctx, program, base, test: Some(test), modules: Arc::default() });
-        task_ctx::with(|t| t.test_path.borrow_mut().clear());
+        task_ctx::with(|t| {
+            t.test_path.borrow_mut().clear();
+            t.test_tags.borrow_mut().clear();
+        });
         let r = body();
         clear_exec();
         r

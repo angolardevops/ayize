@@ -22,7 +22,7 @@
 
 use crate::conc::ExecCtx;
 use crate::eval::StrIndex;
-use crate::typing::{LetEntry, TypeInfo};
+use crate::typing::{EnumInfo, LetEntry, TypeInfo};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, DefaultHasher};
@@ -72,6 +72,8 @@ pub(crate) struct TaskCtx {
     pub(crate) lets: RefCell<FixedMap<usize, LetEntry>>,
     /// `None` = procurado e não declarado (não volta a procurar-se: ver `lazy_types`).
     pub(crate) types: RefCell<FixedMap<String, Option<Rc<TypeInfo>>>>,
+    /// Os `enum` declarados, como `types` (AEP-0050: a leitura tipada de JSON).
+    pub(crate) enums: RefCell<FixedMap<String, Option<Rc<EnumInfo>>>>,
     /// Os programas carregados num env preguiçoso, cujos tipos só se registam quando
     /// alguém os pede (ver `typing::type_info`). O env é fraco: o registo não pode
     /// segurar o env de uma tarefa (ou da `main` de uma corrida) depois do `teardown`.
@@ -81,6 +83,8 @@ pub(crate) struct TaskCtx {
     /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
     /// `spawn` começa com o caminho de quem a criou.
     pub(crate) test_path: RefCell<Vec<String>>,
+    /// As etiquetas desses `test.describe`, todas juntas.
+    pub(crate) test_tags: RefCell<Vec<String>>,
     /// Os `test.expect(x)` desta tarefa que ainda não compararam nada: `(id, linha)`. Os que
     /// sobram no fim de um teste fazem-no falhar (ver `testrun::check_expects`).
     pub(crate) open_expects: RefCell<Vec<(u64, u32)>>,
@@ -116,9 +120,11 @@ impl TaskCtx {
             str_index: RefCell::new(None),
             lets: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
+            enums: RefCell::new(fixed_map()),
             lazy_types: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
+            test_tags: RefCell::new(Vec::new()),
             open_expects: RefCell::new(Vec::new()),
             test_case: RefCell::new(None),
             yielder: Cell::new(0),

@@ -1,0 +1,23 @@
+// `print` de um Frame ou de uma Column mostra a tabela: nomes, tipos, valores, nulos e dimensões.
+import data
+import iter
+
+fn main() {
+    let df = data.from_csv("dia,loja,qtd,preco\n2026-01-02,A,3,1.5\n2026-01-03,Benfica,,20.25\n2026-01-04,A,5,\n")
+    print(df)
+    print(df.col("qtd"))
+    print(df.col("qtd").isnull())
+
+    // Muitas linhas: as primeiras e as últimas, com a contagem no fim.
+    print(data.from_cols({"n": iter.range(0, 1000).collect()}))
+
+    // Dentro de outro valor, uma linha.
+    print([df, df.col("qtd")])
+    print({"vendas": df})
+    print(Ok(df))
+
+    // Uma quebra de linha nos dados não parte a tabela.
+    print(data.from_cols({"nota": ["a\nb", "日本", ""]}))
+    print(data.frame())
+    print("${df.head(1)}")
+}

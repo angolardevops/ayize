@@ -5,6 +5,29 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Toolchain — o executor do `ayize test`
+
+- **Quebra:** os ficheiros de testes correm em paralelo, tantos quantos os núcleos (`--jobs N`). O de um teste
+  marcado com `@serial` corre sozinho. O relatório sai pela ordem dos ficheiros. 200 ficheiros com 2 000 testes:
+  2,5 → 0,3 s, em 18 núcleos.
+- `--filter`, `--tag` e `--shard I/N` escolhem os testes, e o comando aceita vários ficheiros e pastas. Não
+  escolher nenhum teste é um erro. As etiquetas dão-se com `tags:` em `test.it`, `test.describe`, `e2e.it` e
+  `fuzz.run`.
+- `--timeout` reprova um teste preso (`E0622`), `--fail-fast` pára no primeiro que falhe, `--retries N` repete os
+  que falham e marca como instáveis os que passam, e `--watch` volta a correr tudo quando um ficheiro muda.
+- O tempo do sumário passa a ser o que o comando demorou, e não a soma dos testes.
+
+### Toolchain — código nativo para outras plataformas (AEP-0034, Fase 2)
+
+- `ayize build --native --target <alvo>` e `--all-targets`. Os alvos de Linux geram-se em macOS e em Linux, sem
+  linker instalado (o `lld` vem no `ayize`), e dão um executável estático. Os de macOS geram-se só num Mac; os de
+  Windows, ainda não.
+- `ayize toolchain add <alvo> --native` instala as bibliotecas nativas do alvo, assinadas como os runtimes.
+- Um binário nativo de macOS corre a partir do macOS 11.0 (Apple Silicon) ou 10.12 (Intel). Antes pedia a versão
+  da máquina que o compilou.
+- Compilar o `ayize` com a feature `jit` passa a precisar das bibliotecas do `lld` 18 (`liblld-18-dev` em
+  Debian e Ubuntu; o `llvm@18` do Homebrew já as traz).
+
 ### Toolchain — `ayize test` sem falsos verdes
 
 - Cada ficheiro de testes corre num processo próprio: `os.exit` ou a morte do processo reprovam o teste que

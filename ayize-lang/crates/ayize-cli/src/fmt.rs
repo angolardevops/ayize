@@ -385,7 +385,11 @@ fn format_program_inner(src: &str) -> Result<String, String> {
         };
         let (body, is_import) = match item {
             ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), true),
-            ItemRef::Function(i)   => (fmt_function(&prog.functions[*i]), false),
+            ItemRef::Function(i)   => {
+                let f = &prog.functions[*i];
+                let anns: String = f.annotations.iter().map(|a| format!("@{a}\n")).collect();
+                (format!("{anns}{}{}", comments_leading(lay.head, ""), fmt_function(f)), false)
+            }
             ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i], &lay), false),
             ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i], &lay), false),
             ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i], &lay), false),
@@ -1026,6 +1030,11 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             }
         }
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 19), fmt_expr(index, 0)),
+        Expr::Slice { base, start, end, inclusive } => {
+            let op = if *inclusive { "..=" } else { ".." };
+            let side = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| fmt_expr(e, 4));
+            format!("{}[{}{op}{}]", fmt_expr(base, 19), side(start), side(end))
+        }
         Expr::List(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("[{}]", parts.join(", "))

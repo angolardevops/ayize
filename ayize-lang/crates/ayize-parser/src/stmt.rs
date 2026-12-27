@@ -113,6 +113,7 @@ impl Parser {
             ret,
             body: std::sync::Arc::new(body),
             doc,
+            annotations: Vec::new(),
         })
     }
 
@@ -479,6 +480,10 @@ impl Parser {
                             index: *index,
                             value,
                         }),
+                        Expr::Slice { .. } => Err(self.error(
+                            "a slice is a new value, not a place: `xs[a..b] = …` does not assign; \
+                             set the elements one by one, or build the list again",
+                        )),
                         _ => Err(self
                             .error("the left-hand side of '=' must be a name, a field, or an index")),
                     }
@@ -605,6 +610,7 @@ impl Parser {
                 // comentários finais são despejados ao nível de topo pelo flush final.
                 body: std::sync::Arc::new(script_stmts.into()),
                 doc: None,
+                annotations: Vec::new(),
             });
             // Não entra em `item_order`: o formatter reimprime o seu corpo ao nível de
             // topo (sem o wrapper `fn main`), guiado por esta flag.
@@ -680,10 +686,16 @@ impl Parser {
                     )),
                 }
             }
+            // `@serial`: o ficheiro deste teste não corre ao lado de outros (`ayize test`).
+            Some(Token::Fn) if anns.iter().all(|a| a == "serial") => match self.toks[self.pos..].iter().map(|(t, _)| t).skip_while(|t| !matches!(t, Token::Fn)).nth(1) {
+                Some(Token::Ident(name)) if name.starts_with("test_") => Ok(()),
+                _ => Err(self.error_at(span, "E0618: `@serial` only applies to a test (a `fn test_*()`) — remove it")),
+            },
             Some(Token::Fn) => Err(self.error_at(
                 span,
                 &format!(
-                    "E0618: annotation `@{first}` has no effect on a function — remove it (`ayize test` runs the functions named `test_*`)"
+                    "E0618: annotation `@{}` has no effect on a function — remove it (`ayize test` runs the functions named `test_*`)",
+                    anns.iter().find(|a| *a != "serial").unwrap_or(first)
                 ),
             )),
             _ => Err(self.error_at(
@@ -762,7 +774,8 @@ impl Parser {
             Some(Token::Dataset)    => { prog.datasets.push(self.parse_dataset_decl(doc, annotations)?); ItemRef::Dataset(prog.datasets.len() - 1) }
             Some(Token::Checkpoint) => { prog.checkpoints.push(self.parse_checkpoint_decl(doc)?);       ItemRef::Checkpoint(prog.checkpoints.len() - 1) }
             _                       => {
-                let f = self.parse_function_with_doc(doc)?;
+                let mut f = self.parse_function_with_doc(doc)?;
+                f.annotations = annotations;
                 self.check_duplicate_test(prog, &f)?;
                 prog.functions.push(f);
                 ItemRef::Function(prog.functions.len() - 1)
