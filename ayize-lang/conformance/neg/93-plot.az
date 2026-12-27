@@ -1,0 +1,12 @@
+// As opções do `plot` vão pelo nome, e o `check` conhece-as.
+import data
+import plot
+
+fn main() {
+  let df = data.from_csv("x,y\n1,2\n")
+  let _a = plot.line(df, x: "x")
+  let _b = plot.bar(df, x: "x", y: "y", titulo: "t")
+  let _c = plot.hist(df, x: "x", bins: "dez")
+  let _d = plot.heatmap([1, 2])
+  let _e = plot.box(df, y: "y").show()
+}

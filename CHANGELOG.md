@@ -5,6 +5,12 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 
 ## [Por lançar]
 
+### Stdlib — gráficos (AEP-0076)
+
+- Módulo novo `plot`: `line`, `bar`, `scatter`, `hist`, `box` e `heatmap` desenham um `Frame`. `save` grava em SVG ou
+  numa página HTML que abre sem rede, com o valor de cada ponto, os dados em tabela e modo escuro.
+- Uma nota no gráfico diz quantos nulos ficaram de fora, e um `x` repetido é um erro que sugere `group_by`.
+
 ### Tooling — `ayize ci` e extensões (AEP-0068)
 
 - `ayize ci` corre `fmt --check`, `lint` e `test` com `--locked`, sempre os três, e mostra o detalhe do que falhou.

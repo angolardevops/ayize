@@ -1,0 +1,20 @@
+Plot[line: vendas by mes, 2 values of cidade, 7 points]
+[Plot[line: vendas by mes, 2 values of cidade, 7 points]]
+Vendas &amp; &lt;cidades&gt; true
+>vendas (t)< true
+not shown: 1 null true
+>Luanda< true
+>Huambo< true
+pontos isolados: 1
+true true
+Plot[line: vendas by mes, 2 values of cidade, 7 points] 33f148ea4a90
+Plot[bar: sum_vendas by cidade, 2 bars] 3baef81cf49f
+Plot[bar: vendas by mes, 2 values of cidade, 7 bars] 3e06ec1d9792
+Plot[scatter: vendas by mes, 7 points] 9229c6707479
+Plot[hist: vendas, 7 values in 4 bins] 811c6683ba95
+Plot[hist: vendas, 7 values in 4 bins] 811c6683ba95
+Plot[box: vendas by cidade, 2 boxes] 2e280140e8c9
+Plot[box: vendas, 1 box] 394f45337976
+Plot[heatmap: 2 rows × 2 columns] fd0a241c2dca
+Plot[heatmap: 2 rows × 4 columns] 1c0e2ba65efa
+true true

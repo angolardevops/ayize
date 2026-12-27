@@ -55,6 +55,7 @@ pub mod nn;
 pub mod optim;
 pub mod os;
 pub mod path;
+pub mod plot;
 #[cfg(feature = "sql")]
 pub mod postgres;
 pub mod quant;

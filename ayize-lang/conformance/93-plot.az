@@ -1,0 +1,33 @@
+// AEP-0076: gráficos de um Frame. O desenho é o mesmo em qualquer sistema, byte a byte.
+import data
+import hash
+import plot
+
+fn tamanho(g: Plot) -> string {
+    return hash.sha256_hex(g.to_svg().bytes()).slice(0, 12)
+}
+
+fn main() {
+    let v = data.from_csv("mes,cidade,vendas\n1,Luanda,120\n2,Luanda,135\n3,Luanda,\n4,Luanda,160\n1,Huambo,80\n2,Huambo,78\n3,Huambo,95\n4,Huambo,90\n")
+    let linha = plot.line(v, x: "mes", y: "vendas", by: "cidade", title: "Vendas & <cidades>", y_unit: "t")
+    print(linha)
+    print([linha])
+    let svg = linha.to_svg()
+    for t in ["Vendas &amp; &lt;cidades&gt;", ">vendas (t)<", "not shown: 1 null", ">Luanda<", ">Huambo<"] {
+        print(t, svg.contains(t))
+    }
+    // O ponto sozinho depois do nulo tem uma marca, porque não tem com quem fazer uma linha.
+    print("pontos isolados:", svg.split("r=\"4\"").len() - 1)
+    print(linha.to_svg() == svg, linha.to_html().starts_with("<!DOCTYPE html>"))
+
+    // As seis formas.
+    let total = v.group_by("cidade", {"vendas": "sum"})
+    for g in [linha, plot.bar(total, x: "cidade", y: "sum_vendas"), plot.bar(v, x: "mes", y: "vendas", by: "cidade"), plot.scatter(v, x: "mes", y: "vendas"), plot.hist(v, x: "vendas", bins: 4), plot.hist(v, x: "vendas"), plot.box(v, y: "vendas", x: "cidade"), plot.box(v, y: "vendas"), plot.heatmap(v.corr()), plot.heatmap(v.pivot("cidade", "mes", "vendas", "sum"), x_label: "Mês")] {
+        print(g, tamanho(g))
+    }
+
+    // Datas no eixo, sem ordem na tabela.
+    let d = data.from_csv("dia,v\n2026-03-01,3\n2026-01-01,1\n2026-02-01,2\n", dtype: {"dia": "datetime"})
+    let datas = plot.line(d, x: "dia", y: "v").to_svg()
+    print(datas.contains(">2026-02-02<"), datas.contains("dia: 2026-03-01"))
+}

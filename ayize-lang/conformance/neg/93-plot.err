@@ -1,0 +1,5 @@
+[E0581] error: `plot.line` is missing the argument `y`: line(table: Frame, *, x: string, y: string, by?: string, title?: string, x_label?: string, y_label?: string, x_unit?: string, y_unit?: string) -> Plot
+[E0581] error: `plot.bar` has no parameter `titulo` (parameters: table, x, y, by, title, x_label, y_label, x_unit, y_unit)
+[E0510] error: argument 3 of `plot.hist` expects int, found string
+[E0510] error: argument 1 of `plot.heatmap` expects Frame, found list<int>
+[E0542] error: Plot has no method `show`

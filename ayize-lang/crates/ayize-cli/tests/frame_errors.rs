@@ -12,14 +12,16 @@ fn dyn_if(c) { if c { return 1 }  return 0 }
 fn dyn_at(t, i) { return t[i] }
 fn dyn_set(t) { t[\"x\"] = 1  return t }
 fn dyn_filter(t, m) { return t.filter(m) }
-fn dyn_concat(ts) { return data.concat(ts) }";
+fn dyn_concat(ts) { return data.concat(ts) }
+fn dyn_plot(v) { return plot.heatmap(v) }
+fn dyn_save(p, path) { return p.save(path) }";
 
 /// Corre `expr` sobre uma tabela com texto, inteiros e um nulo, e devolve a saída de erro. O `df` chega
 /// por um parâmetro sem anotação: sabendo o tipo, o `check` recusava vários destes casos antes de correr.
 fn error_of(name: &str, expr: &str) -> String {
     let path = std::env::temp_dir().join(format!("ayize_frame_{}_{name}.az", std::process::id()));
     let src = format!(
-        "import data\n{DYN}\nfn main() {{\n  let df = data.from_csv(\"loja,qtd\\nA,3\\nB,\\n\")\n  print(probe(df))\n}}\nfn probe(df) {{\n  return {expr}\n}}\n"
+        "import data\nimport plot\n{DYN}\nfn main() {{\n  let df = data.from_csv(\"loja,qtd\\nA,3\\nB,\\n\")\n  print(probe(df))\n}}\nfn probe(df) {{\n  return {expr}\n}}\n"
     );
     std::fs::write(&path, src).expect("write");
     let out = Command::new(env!("CARGO_BIN_EXE_ayize")).arg("run").arg(&path).output().expect("run");
@@ -53,6 +55,16 @@ fn operacoes_que_falhavam_em_silencio_sao_erros() {
         ("df.lazy().filter(df.lazy()[\"qtdd\"] > 1).collect()", "[E0553] no column `qtdd` in frame\n  hint: did you mean `qtd`?"),
         ("df[\"qtd\"] * 9223372036854775807", "[E0521] integer overflow in row 0"),
         ("df.group_by(\"loja\", {\"qtd\": [\"sum\", \"sum\"]})", "[E0534] group_by: `sum` of `qtd` appears twice"),
+        ("plot.bar(df, x: \"loja\", y: \"qtdd\")", "[E0553] no column `qtdd` in frame\n  hint: did you mean `qtd`?"),
+        ("plot.bar(df, x: \"qtd\", y: \"loja\")", "[E0531] plot.bar: `y` needs a column of numbers, but `loja` is string\n  hint: convert it"),
+        ("plot.line(data.concat([df, df]), x: \"loja\", y: \"qtd\")", "[E0534] plot.line: loja `A` appears more than once\n  hint: say how to join the values, as in `df.group_by(\"loja\", {\"qtd\": \"sum\"})`"),
+        ("plot.scatter(df, x: \"loja\", y: \"qtd\")", "[E0531] plot.scatter: `x` needs numbers or dates, but `loja` is string\n  hint: `plot.box`"),
+        ("plot.hist(df, x: \"qtd\", bins: 0)", "[E0534] plot.hist: `bins` goes from 1 to 1000, got 0"),
+        ("plot.hist(df.filter(df[\"qtd\"] > 9), x: \"qtd\")", "[E0534] plot.hist: there are no values to draw"),
+        ("plot.heatmap(df.select([\"qtd\"]))", "[E0534] plot.heatmap needs a column of names"),
+        ("dyn_plot(df.lazy())", "[E0531] plot.heatmap needs the data, but this is a Lazy\n  hint: run it first, with `collect()`"),
+        ("dyn_save(plot.hist(df, x: \"qtd\"), \"a.png\")", "[E0534] Plot.save writes `.svg` or `.html`, got `.png`"),
+        ("dyn_save(plot.hist(df, x: \"qtd\"), \"/nao/existe/a.svg\")", "[E0536] could not write '/nao/existe/a.svg'"),
         // Através de `dyn`, o `check` não vê o erro: diz-o a execução, com a mesma sugestão.
         ("dyn_and(df[\"qtd\"] > 1, df[\"qtd\"] < 9)", "[E0510] invalid operation `&&` between Column and Column\n  hint: use `&`"),
         ("dyn_if(df[\"qtd\"] == 1)", "[E0505] condition must be a boolean, but it is Column\n  hint: a column has one value per row"),

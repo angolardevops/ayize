@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use ayize_parser::ast::{BinOp, UnOp};
 use ayize_stdlib::column;
+use ayize_stdlib::plot::Plot;
 
 /// Uma função nativa de módulo: recebe os args avaliados, devolve um valor ou erro.
 type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
@@ -21,7 +22,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "bpe", "bytes", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
     "data", "dataset", "deque", "dist", "dlpack", "encoding", "error", "ffi", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
-    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "opt", "os", "parallel", "path", "quant",
+    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "opt", "os", "parallel", "path", "plot", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "trace", "uuid", "vec", "vllm", "yaml", "zero",
     "agent", "task",
@@ -166,6 +167,17 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("dequantize_q4", quant_dequantize_q4),
                 ("qmatmul", quant_qmatmul),
                 ("q4matmul", quant_q4matmul),
+            ],
+        )),
+        "plot" => Some(module(
+            "plot",
+            &[
+                ("line", plot_line),
+                ("bar", plot_bar),
+                ("scatter", plot_scatter),
+                ("hist", plot_hist),
+                ("box", plot_box),
+                ("heatmap", plot_heatmap),
             ],
         )),
         "image" => Some(module("image", &[("new", image_new), ("from_ppm", image_from_ppm)])),
@@ -734,6 +746,7 @@ fn call_method_inner(
             data.downcast_ref::<crate::bytes::Reader>().map(|r| crate::bytes::reader_method(r, method, args))
         }
         "Iter" => Some(crate::fp::iter_method(data, method, args)),
+        "Plot" => data.downcast_ref::<Plot>().map(|p| plot_method(p, method, args)),
         "Loader" => data.clone().downcast::<ayize_stdlib::loader::Loader>().ok().map(|l| loader_method(&l, method, args)),
         "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| {
             let track = (method.starts_with("push") || method.starts_with("extend"))
@@ -4687,6 +4700,126 @@ fn data_concat(args: &[Value]) -> Result<Value, String> {
     crate::conc::heavy(frames.iter().map(|f| frame_cells(f)).sum(), || Frame::concat(&frames)).map(|f| obj("Frame", f))
 }
 
+// ── plot (AEP-0076): gráficos de um Frame ──────────────────────────────────────────────────────
+
+/// Os argumentos de uma função do `plot`: a tabela, e o resto pelo nome.
+struct PlotArgs<'a> {
+    what: &'a str,
+    data: Rc<dyn std::any::Any>,
+    kw: HashMap<String, Value>,
+}
+
+impl<'a> PlotArgs<'a> {
+    /// `own` são os nomes desta função; os do título e dos eixos valem em todas.
+    fn new(args: &[Value], what: &'a str, own: &[&str]) -> Result<PlotArgs<'a>, String> {
+        let (pos, kw) = extract_kwargs(args);
+        let allowed: Vec<&str> = own.iter().copied().chain(["title", "x_label", "y_label", "x_unit", "y_unit"]).collect();
+        kw_check(&kw, &allowed, what)?;
+        match pos {
+            [Value::Object { type_name, data }] if type_name.as_str() == "Frame" => Ok(PlotArgs { what, data: data.clone(), kw }),
+            [Value::Object { type_name, .. }] if type_name.as_str() == "Lazy" => {
+                Err(crate::codes::err(Code::E0531, format!("{what} needs the data, but this is a Lazy\n  hint: run it first, with `collect()`")))
+            }
+            [other] => Err(crate::codes::err(Code::E0531, format!("{what} expects a Frame, got {}", crate::value::type_name(other)))),
+            [] => Err(crate::codes::err(Code::E0533, format!("{what} is missing the Frame"))),
+            _ => Err(crate::codes::err(Code::E0533, format!("{what} takes the Frame by position, and the rest by name, as in `title: \"Sales\"`"))),
+        }
+    }
+
+    fn text(&self, name: &str) -> Result<Option<String>, String> {
+        match self.kw.get(name) {
+            None => Ok(None),
+            Some(Value::Str(s)) => Ok(Some(s.to_string())),
+            Some(v) => Err(crate::codes::err(
+                Code::E0531,
+                format!("{}: `{name}` is a string, got {}", self.what, crate::value::type_name(v)),
+            )),
+        }
+    }
+
+    fn column(&self, name: &str) -> Result<String, String> {
+        self.text(name)?.ok_or_else(|| {
+            crate::codes::err(Code::E0533, format!("{} needs the column of `{name}`, as in `{name}: \"price\"`", self.what))
+        })
+    }
+
+    /// Desenha com a tabela e as opções comuns.
+    fn draw(&self, f: impl FnOnce(&Frame, &ayize_stdlib::plot::Options) -> Result<Plot, String>) -> Result<Value, String> {
+        let opts = ayize_stdlib::plot::Options {
+            title: self.text("title")?,
+            x_label: self.text("x_label")?,
+            y_label: self.text("y_label")?,
+            x_unit: self.text("x_unit")?,
+            y_unit: self.text("y_unit")?,
+        };
+        let frame = self.data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
+        crate::conc::heavy(frame_cells(frame), || f(frame, &opts)).map(|p| obj("Plot", p))
+    }
+}
+
+type PairPlot = fn(&Frame, &str, &str, Option<&str>, &ayize_stdlib::plot::Options) -> Result<Plot, String>;
+
+/// `line`, `bar` e `scatter` recebem o mesmo.
+fn plot_pairs(args: &[Value], what: &str, f: PairPlot) -> Result<Value, String> {
+    let a = PlotArgs::new(args, what, &["x", "y", "by"])?;
+    let (x, y, by) = (a.column("x")?, a.column("y")?, a.text("by")?);
+    a.draw(|t, o| f(t, &x, &y, by.as_deref(), o))
+}
+
+fn plot_line(args: &[Value]) -> Result<Value, String> {
+    plot_pairs(args, "plot.line", ayize_stdlib::plot::line)
+}
+
+fn plot_bar(args: &[Value]) -> Result<Value, String> {
+    plot_pairs(args, "plot.bar", ayize_stdlib::plot::bar)
+}
+
+fn plot_scatter(args: &[Value]) -> Result<Value, String> {
+    plot_pairs(args, "plot.scatter", ayize_stdlib::plot::scatter)
+}
+
+fn plot_hist(args: &[Value]) -> Result<Value, String> {
+    let a = PlotArgs::new(args, "plot.hist", &["x", "bins"])?;
+    let x = a.column("x")?;
+    let bins = match a.kw.get("bins") {
+        None => None,
+        Some(Value::Int(n)) => Some(*n),
+        Some(v) => {
+            return Err(crate::codes::err(Code::E0531, format!("plot.hist: `bins` is an int, got {}", crate::value::type_name(v))))
+        }
+    };
+    a.draw(|t, o| ayize_stdlib::plot::hist(t, &x, bins, o))
+}
+
+fn plot_box(args: &[Value]) -> Result<Value, String> {
+    let a = PlotArgs::new(args, "plot.box", &["y", "x"])?;
+    let (y, x) = (a.column("y")?, a.text("x")?);
+    a.draw(|t, o| ayize_stdlib::plot::boxes(t, &y, x.as_deref(), o))
+}
+
+fn plot_heatmap(args: &[Value]) -> Result<Value, String> {
+    PlotArgs::new(args, "plot.heatmap", &[])?.draw(ayize_stdlib::plot::heatmap)
+}
+
+fn plot_method(p: &Plot, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "save" => {
+            at_most(args, 1, "Plot.save")?;
+            let path = arg_str(args, 0, "Plot.save")?;
+            crate::conc::blocking(|| p.save(&path)).map(|()| Value::Nil)
+        }
+        "to_svg" => {
+            at_most(args, 0, "Plot.to_svg")?;
+            Ok(Value::Str(Rc::new(p.to_svg())))
+        }
+        "to_html" => {
+            at_most(args, 0, "Plot.to_html")?;
+            Ok(Value::Str(Rc::new(p.to_html())))
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("Plot has no method `{other}` (try save/to_svg/to_html)"))),
+    }
+}
+
 /// `data.frame()` → Frame vazio (zero colunas, zero linhas).
 fn data_frame(_args: &[Value]) -> Result<Value, String> {
     Ok(obj("Frame", Frame::empty()))
@@ -5471,6 +5604,9 @@ pub(crate) fn table_text(data: &std::rc::Rc<dyn std::any::Any>) -> Option<String
 pub(crate) fn table_summary(data: &std::rc::Rc<dyn std::any::Any>) -> Option<String> {
     if let Some(f) = data.downcast_ref::<Frame>() {
         return Some(format!("Frame[{} × {}]", f.nrows(), f.ncols()));
+    }
+    if let Some(p) = data.downcast_ref::<Plot>() {
+        return Some(p.summary().to_string());
     }
     column_cells(data).map(|c| format!("Column[{}]", c.len()))
 }

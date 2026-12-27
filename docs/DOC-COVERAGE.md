@@ -8,9 +8,9 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 
 | Componente | Implementado | Documentado | Executado | Verificado |
 |---|---:|---:|---:|---:|
-| Biblioteca padrão | 372 | 324 | 177 | 176 |
+| Biblioteca padrão | 378 | 330 | 183 | 182 |
 | Métodos dos tipos nativos | 154 | 149 | 93 | 93 |
-| Códigos de erro | 144 | 144 | 32 | 32 |
+| Códigos de erro | 144 | 144 | 33 | 33 |
 
 ## Biblioteca padrão
 
@@ -62,6 +62,7 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 | `os` | 5/8 | **por documentar:** `os.vars`<br>**sem exemplo executado:** `os.set_env`, `os.signal` |
 | `parallel` | 1/2 | **sem exemplo executado:** `parallel.go` |
 | `path` | 4/6 | **sem exemplo executado:** `path.basename`, `path.parent` |
+| `plot` | 6/6 |  |
 | `quant` | 3/6 | **sem exemplo executado:** `quant.dequantize_q4`, `quant.q4matmul`, `quant.qmatmul` |
 | `queue` | 1/1 |  |
 | `rag` | 3/3 |  |
@@ -104,6 +105,6 @@ que a explicação é boa, nem que todos os casos limite estão cobertos.
 |---|---:|---|
 | `E03xx` | 0/1 | **sem exemplo executado:** `E0317` |
 | `E04xx` | 4/11 | **sem exemplo executado:** `E0410`, `E0411`, `E0420`, `E0426`, `E0427`, `E0432`, `E0451` |
-| `E05xx` | 19/83 | **sem exemplo executado:** `E0500`, `E0501`, `E0503`, `E0504`, `E0511`, `E0512`, `E0513`, `E0514`, `E0515`, `E0523`, `E0526`, `E0533`, `E0534`, `E0535`, `E0536`, `E0537`, `E0538`, `E0539`, `E0541`, `E0543`, `E0545`, `E0548`, `E0549`, `E0550`, `E0551`, `E0552`, `E0555`, `E0557`, `E0558`, `E0559`, `E0560`, `E0561`, `E0562`, `E0564`, `E0565`, `E0566`, `E0570`, `E0571`, `E0572`, `E0573`, `E0574`, `E0575`, `E0577`, `E0578`, `E0579`, `E0580`, `E0582`, `E0583`, `E0584`, `E0585`, `E0586`, `E0587`, `E0588`, `E0589`, `E0590`, `E0591`, `E0592`, `E0593`, `E0594`, `E0595`, `E0596`, `E0597`, `E0598`, `E0599` |
+| `E05xx` | 20/83 | **sem exemplo executado:** `E0500`, `E0501`, `E0503`, `E0504`, `E0511`, `E0512`, `E0513`, `E0514`, `E0515`, `E0523`, `E0526`, `E0533`, `E0535`, `E0536`, `E0537`, `E0538`, `E0539`, `E0541`, `E0543`, `E0545`, `E0548`, `E0549`, `E0550`, `E0551`, `E0552`, `E0555`, `E0557`, `E0558`, `E0559`, `E0560`, `E0561`, `E0562`, `E0564`, `E0565`, `E0566`, `E0570`, `E0571`, `E0572`, `E0573`, `E0574`, `E0575`, `E0577`, `E0578`, `E0579`, `E0580`, `E0582`, `E0583`, `E0584`, `E0585`, `E0586`, `E0587`, `E0588`, `E0589`, `E0590`, `E0591`, `E0592`, `E0593`, `E0594`, `E0595`, `E0596`, `E0597`, `E0598`, `E0599` |
 | `E06xx` | 2/24 | **sem exemplo executado:** `E0600`, `E0601`, `E0602`, `E0603`, `E0604`, `E0605`, `E0606`, `E0610`, `E0611`, `E0612`, `E0613`, `E0614`, `E0615`, `E0616`, `E0617`, `E0618`, `E0619`, `E0621`, `E0622`, `E0624`, `E0625`, `E0629` |
 | `W0xxx` | 7/25 | **sem exemplo executado:** `W0001`, `W0002`, `W0005`, `W0006`, `W0008`, `W0009`, `W0010`, `W0011`, `W0012`, `W0013`, `W0014`, `W0015`, `W0016`, `W0017`, `W0024`, `W0026`, `W0027`, `W0028` |
