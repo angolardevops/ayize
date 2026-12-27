@@ -34,6 +34,10 @@ const fn fb(src: &'static str) -> Case {
 }
 
 const CORPUS: &[Case] = &[
+    // ── números de tamanho fixo num `let`: só no interpretador, até à F5 do AEP-0043 ──
+    fb("fn main() { let b: u8 = 200\n let c: u8 = 100\n print(b + c) }\n"),
+    fb("fn main() { let a: f32 = 0.1\n let b: f32 = 0.2\n print(a + b) }\n"),
+    fb("fn main() { let xs: list<u8> = [200, 100]\n print(xs[0] + xs[1]) }\n"),
     // ── get com omissão: pode ter outro tipo que o elemento, por isso interpreta-se ──
     fb("fn main() { let xs = [1, 2]  print(xs.get(9, \"nada\"))  print(xs.get(0, \"nada\")) }\n"),
     fb("fn main() { let m = { \"a\": 1 }  print(m.get(\"b\", 0))  print(m.get(\"a\", 0)) }\n"),

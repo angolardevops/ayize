@@ -469,6 +469,33 @@ fn native_build_rejects_out_of_subset() {
     let _ = std::fs::remove_file(&src_path);
 }
 
+/// Um `u8` local compilava como `int`: o binário escrevia 300 onde o `run` dá E0521. Até à F5 do
+/// AEP-0043, o build recusa e aponta a linha.
+#[test]
+fn native_build_rejects_fixed_size_numbers() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let dir = std::env::temp_dir();
+    let src_path = dir.join(format!("ayize_aot_u8_{}.az", std::process::id()));
+    let bin_path = src_path.with_extension("bin");
+    std::fs::write(&src_path, "fn main() {\n    let b: u8 = 200\n    let c: u8 = 100\n    print(b + c)\n}\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ayize"))
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let built = bin_path.exists();
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
+    assert!(!out.status.success() && !built, "a u8 must not compile as an int");
+    assert!(stderr.contains("`main`, line 2: let b: u8 = 200"), "expected the line of the `u8`, got: {stderr}");
+}
+
 /// AEP-0044, B5: um `http.serve` com um handler COM NOME tem build nativo (antes, a função usada
 /// como valor caía fora do subset, e a mensagem afirmava que o `http serve` compilava).
 #[test]

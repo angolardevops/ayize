@@ -57,14 +57,15 @@ pub fn lower_expr(e: &Expr, f: &mut IrFunction) -> Option<ValueId> {
 fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty> {
     match t {
         None => None,
+        // Os números de tamanho fixo só correm no interpretador, até à F5 do AEP-0043. Antes do
+        // `Applied`, que só olha para o nome: `Result<u8, string>` também fala de um `u8`.
+        Some(t) if ayize_parser::num::in_type(t) => Some(Ty::Unsupported),
         // `Result<int, string>` / `Caixa<int>`: como o nome sozinho (o `Result` é sempre
         // `Dynamic`; um struct genérico já tem os campos envenenados).
         Some(Type::Applied(n, _)) => resolve_ty(struct_idx, Some(&Type::Named(n.clone()))),
         Some(Type::Named(n)) if n == "float" => Some(Ty::F64),
         Some(Type::Named(n)) if n == "int" => Some(Ty::I64),
         Some(Type::Named(n)) if n == "bool" => Some(Ty::Bool),
-        // Os números de tamanho fixo só correm no interpretador, até à F5 do AEP-0043.
-        Some(t @ Type::Named(_)) if ayize_parser::num::in_type(t) => Some(Ty::Unsupported),
         // Strings nativas: `string`/`str` → `Ty::Str` (refcontada no runtime).
         Some(Type::Named(n)) if n == "string" || n == "str" => Some(Ty::Str),
         // `Result` (com ou sem parâmetro de tipo) → o `AyValue` dinâmico de primeira classe
@@ -645,6 +646,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     //      `Empty` no escopo de topo) — um nome duplicado entre enums seria ambíguo (raro; o
     //      interpretador também sobrescreveria); ficamos com o ÚLTIMO, sem envenenar.
     let mut variant_idx: HashMap<String, (u32, u32, usize)> = HashMap::new();
+    let mut sized_variants: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
     for e in &prog.enums {
         let type_id = out.enums.len() as u32;
         let variants: Vec<(String, usize)> = e
@@ -652,6 +654,9 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
             .iter()
             .enumerate()
             .map(|(vi, v)| {
+                if v.fields.iter().any(ayize_parser::num::in_type) {
+                    sized_variants.insert((type_id, vi as u32));
+                }
                 variant_idx.insert(v.name.clone(), (type_id, vi as u32, v.fields.len()));
                 (v.name.clone(), v.fields.len())
             })
@@ -739,7 +744,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     for (name, m, _) in &methods {
         params.insert(name.clone(), m.params.iter().map(|p| p.name.to_string()).collect());
     }
-    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params, table, divergences: Vec::new() });
+    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports, params, table, sized_variants, divergences: Vec::new() });
     for f in &prog.functions {
         let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
@@ -925,6 +930,9 @@ struct LiftAccum {
     params: HashMap<String, Vec<String>>,
     /// A side-table de tipos do typeck (AEP-0039 F4). Só-lida.
     table: ayize_typeck::TypeTable,
+    /// As variantes `(type_id, variant_id)` com um campo de tamanho fixo (`A(u8)`): construí-las
+    /// envenena, porque os campos fluem como `Dynamic` e o tipo perdia-se.
+    sized_variants: std::collections::HashSet<(u32, u32)>,
     /// Os `let` em que o tipo do lowering contradiz o da tabela (ver `Stmt::Let`).
     divergences: Vec<String>,
 }
@@ -1312,10 +1320,13 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             }
             true
         }
-        Stmt::Let { name, value, .. } => {
-            // O interpretador NÃO coage o valor à anotação de tipo (`let x: float = 7`
-            // guarda Int(7); só a aritmética int×float promove). Por isso o tipo do
-            // local é o tipo INFERIDO do valor, não a anotação.
+        Stmt::Let { name, ty, value, .. } => {
+            // O tipo do local é o INFERIDO do valor, não a anotação. A excepção são os números de
+            // tamanho fixo: aí a anotação muda o valor (`let b: u8 = 200` não é um `int`), e a
+            // MIR ainda não os tem (F5 do AEP-0043).
+            if ty.as_ref().is_some_and(ayize_parser::num::in_type) {
+                ctx.poison();
+            }
             let span = ctx.span;
             let v = lower_expr_mir(ctx, value);
             let vty = ctx.b.value_types[v.0 as usize].clone();
@@ -3757,6 +3768,9 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         // Construção de uma variante de enum com campos: `Circle(2.0)`, `Rect(3.0, 4.0)`.
         // (As nulárias `Empty` são `Expr::Ident` — tratadas no lowering de `Ident`.)
         if let Some(&(type_id, variant_id, arity)) = ctx.variant_idx.get(n.as_str()) {
+            if ctx.lifted.borrow().sized_variants.contains(&(type_id, variant_id)) {
+                return ctx.poison();
+            }
             return lower_enum_ctor(ctx, type_id, variant_id, arity, args);
         }
         // Chamada de ordem superior por VARIÁVEL: `g(args)` onde `g` é um LOCAL `Dynamic` (uma
