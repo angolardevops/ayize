@@ -157,9 +157,14 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
 
     // Sem threads, os mesmos passos em sequência: a ordem e o resultado são iguais.
     if crate::sched::no_tasks().is_err() {
-        let out: Result<Vec<Value>, _> = run_chunk(&sf, &elems).iter().map(|r| match r {
+        // Uma worker começa com a pilha vazia. Aqui a de quem chamou saía duas vezes no traceback de um erro.
+        // O `call_depth` fica: a stack é a mesma, e o limite de recursão conta-a toda.
+        let caller = crate::task_ctx::with(|t| t.frames.take());
+        let results = run_chunk(&sf, &elems);
+        crate::task_ctx::with(|t| t.frames.replace(caller));
+        let out: Result<Vec<Value>, _> = results.iter().map(|r| match r {
             Ok(v) => Ok(from_send(v)),
-            Err(e) => Err(err(e.clone())),
+            Err(e) => Err(coded_or_err(e.clone())),
         }).collect();
         return Ok(Value::list(out?));
     }
