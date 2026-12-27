@@ -207,6 +207,18 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
             collect_uses_expr(base, out);
             collect_uses_expr(index, out);
         }
+        Expr::Slice { base, start, end, .. } => {
+            collect_uses_expr(base, out);
+            for e in [start, end].into_iter().flatten() {
+                collect_uses_expr(e, out);
+            }
+        }
+        Expr::MultiIndex { base, items } => {
+            collect_uses_expr(base, out);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                collect_uses_expr(e, out);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 collect_uses_expr(it, out);
@@ -227,7 +239,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                     collect_uses_expr(e, out);
                 }
             }
@@ -656,7 +668,7 @@ fn json_quote(s: &str) -> String {
 /// Sugestões de autocomplete: palavras-chave + nomes de funções do documento.
 pub fn completions(src: &str) -> Vec<String> {
     let mut items: Vec<String> = [
-        "fn", "let", "mut", "if", "else", "for", "in", "while", "loop", "break",
+        "fn", "let", "mut", "const", "if", "else", "for", "in", "while", "loop", "break",
         "continue", "return", "match", "defer", "spawn", "select", "contract",
         "type", "import", "with", "true", "false", "tensor", "chan", "dyn",
         "list", "set",

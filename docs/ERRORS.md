@@ -343,6 +343,7 @@ Funções nativas, I/O e formatos:
 | `E0619` | duas `fn test_*` com o mesmo nome no mesmo ficheiro: só a última corria | muda o nome de uma delas |
 | `E0620` | o processo acabou a meio de um teste: um `os.exit`, um sinal ou uma biblioteca nativa que rebentou | para testar um programa que sai, corre-o com `os.exec` |
 | `E0621` | um teste acabou e deixou tarefas `spawn` bloqueadas para sempre, ou ainda a correr 5 s depois | fecha o canal em que esperam, espera por elas com `wait()` ou cancela-as com `cancel()` |
+| `E0622` | `const` inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num `let`, parâmetro ou `for`, depende de si próprio, ou é um `float` num padrão de `match` | usa um literal ou uma conta de literais e outras `const`; dá outro nome à variável local; num `match` com `float`, compara com `==` |
 | `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
 | `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
 | `E0588` | regex: o orçamento de passos esgotou-se (um padrão que volta a percorrer o texto vezes sem conta) | simplifica o padrão, ou aplica-o a textos mais curtos |

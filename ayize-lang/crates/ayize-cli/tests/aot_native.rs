@@ -53,6 +53,10 @@ fn native_binary_matches_interpreter() {
         "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n",
         "fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n",
         "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
+        // `const` (AEP-0048, §2): o parser dobra-as em literais, por isso compilam como eles.
+        "const N = 4\nconst NOME = \"lado ${N}\"\nfn main() -> int {\n  let mut s = 0\n  for i in 0..N { s = s + i }\n  if s == N + 2 { print(NOME) }\n  return s * N\n}\n",
+        // formato na interpolação (AEP-0048, §1): a mesma função do interpretador, pela ponte.
+        "fn main() { let pi = 3.14159  let n = 1234567  print(\"pi=[${pi:>8.3f}] ${n:,} ${255:#x} [${\"ab\":^6}] ${[1, 2]:?}\")\n  let mut i = 0\n  while i < 50 { print(\"${i:03d} ${i * 0.5:.1f}\")  i = i + 1 } }\n",
         // uma função de topo usada como VALOR (AEP-0044, B5): vira a lambda que lhe reencaminha os
         // argumentos — em `map`/`reduce`, num `let` e como argumento de outra função.
         "fn dobro(x) { return x * 2 }\nfn soma(a, b) { return a + b }\nfn aplica(f, x) { return f(x) }\nfn main() {\n  print([1, 2, 3].map(dobro)[2])\n  print(aplica(dobro, 21))\n  let g = soma\n  print(g(2, 3))\n  print([1, 2, 3].reduce(soma, 0))\n}\n",
@@ -188,6 +192,11 @@ fn native_binary_matches_interpreter() {
         // temporários vivos através dos blocos abertos a meio de uma expressão (ver o `.az`).
         include_str!("../../../conformance/68-temporarios-entre-blocos.az"),
         "fn main() { let b = b\"ab\\xff\"  print(b)  print(b[1..3] == b\"b\\xff\") }\n",
+        // As fatias abertas de `bytes` (AEP-0048 §3): o fim omisso é o comprimento, sem cópia.
+        "fn main() {\n  let b = b\"abcdef\"\n  print(b[2..])\n  print(b[..2])\n  print(b[..].len())\n  print(b[1..=2])\n  let n = 3\n  print(b[n..] == b\"def\")\n}\n",
+        // As fatias de listas e de strings vão pela ponte `__slice.range`, com as regras do interpretador.
+        // (as listas vão numa interpolação: o comparador descarta as linhas que começam por `[`.)
+        "fn main() {\n  let xs = [1, 2, 3, 4]\n  print(\"xs=${xs[..=1]}\")\n  print(xs[1..].len())\n  let fs = [1.5, 2.5]\n  print(\"fs=${fs[1..]}\")\n  let s = \"olá mundo\"\n  print(s[4..])\n  print(s[..3] + \"!\")\n  let ws = [\"a\", \"b\", \"c\"]\n  print(\"ws=${ws[1..]}\")\n}\n",
     ];
 
     // sql (SQLite, auto-contido) só liga ao nativo com a feature `sql` (drivers de fio). Com ela:
@@ -697,6 +706,16 @@ fn native_stops_at_the_error_point() {
         (
             "bytes_fatia",
             "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b[1..3]\n  while k == k { }\n}\n",
+            "E0502",
+        ),
+        (
+            "bytes_fatia_aberta",
+            "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b[3..]\n  while k == k { }\n}\n",
+            "E0502",
+        ),
+        (
+            "str_fatia",
+            "fn main() {\n  let s = \"abc\"\n  print(\"antes\")\n  let k = s[1..9]\n  while k == k { }\n}\n",
             "E0502",
         ),
         (

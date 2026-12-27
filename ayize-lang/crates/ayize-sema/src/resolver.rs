@@ -622,6 +622,18 @@ impl Resolver {
                 self.resolve_expr(base);
                 self.resolve_expr(index);
             }
+            Expr::Slice { base, start, end, .. } => {
+                self.resolve_expr(base);
+                for e in [start, end].into_iter().flatten() {
+                    self.resolve_expr(e);
+                }
+            }
+            Expr::MultiIndex { base, items } => {
+                self.resolve_expr(base);
+                for e in items.iter().flat_map(|s| s.exprs()) {
+                    self.resolve_expr(e);
+                }
+            }
             Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
                 for it in items {
                     self.resolve_expr(it);
@@ -647,7 +659,7 @@ impl Resolver {
             }
             Expr::Interp(parts) => {
                 for p in parts {
-                    if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                    if let ayize_parser::ast::InterpPart::Expr(e, _) = p {
                         self.resolve_expr(e);
                     }
                 }
@@ -721,6 +733,8 @@ fn is_effect_free(e: &Expr) -> bool {
         | Expr::Range { .. }
         | Expr::Lambda { .. }
         | Expr::Index { .. }
+        | Expr::Slice { .. }
+        | Expr::MultiIndex { .. }
         | Expr::Field { .. }
         | Expr::List(_)
         | Expr::SetLit(_)

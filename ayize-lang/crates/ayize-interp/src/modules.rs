@@ -69,6 +69,9 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("gc", runtime_gc), ("prometheus", runtime_prometheus), ("stats", runtime_stats)],
         )),
         "trace" => Some(module("trace", &[("span", trace_span)])),
+        // O formato de `"${x:.2f}"` no executável nativo (a ponte chama-o pelo nome; não é
+        // para importar).
+        "__fmt" => Some(module("__fmt", &[("format", fmt_format)])),
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "task" => Some(module("task", &[("guard", task_guard), ("scope", task_scope)])),
         "context" => Some(module(
@@ -171,6 +174,8 @@ pub fn load_module(name: &str) -> Option<Value> {
             "csv",
             &[("parse", csv_parse), ("parse_with_header", csv_parse_with_header), ("write", csv_write)],
         )),
+        // Escondido (não se importa): a ponte das fatias de listas e strings no nativo (AEP-0048 §3).
+        "__slice" => Some(module("__slice", &[("range", slice_range)])),
         "json" => Some(module(
             "json",
             &[
@@ -252,6 +257,10 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("device", la_device),
                 ("gpu_threshold", la_gpu_threshold),
                 ("set_gpu_threshold", la_set_gpu_threshold),
+                ("cat", la_cat),
+                ("stack", la_stack),
+                ("tril", la_tril),
+                ("triu", la_triu),
             ],
         )),
         "data" => Some(module(
@@ -495,6 +504,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "nn",
             &[
                 ("param", nn_param),
+                ("stack", nn_stack),
                 ("sum", heavy_nn::nn_sum),
                 ("matmul", nn_matmul),
                 ("add", heavy_nn::nn_add),
@@ -526,6 +536,10 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("dropout", nn_dropout),
                 ("cat", heavy_nn::nn_cat),
                 ("slice", nn_slice),
+                ("params", crate::params::nn_params),
+                ("named_params", crate::params::nn_named_params),
+                ("state", crate::params::nn_state),
+                ("load_params", crate::params::nn_load_params),
                 ("scale", nn_scale),
             ],
         )),
@@ -1185,6 +1199,16 @@ fn emit(level: ayize_stdlib::log::Level, args: &[Value]) -> Result<Value, String
     let refs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     ayize_stdlib::log::log(level, msg, &refs);
     Ok(Value::Nil)
+}
+
+/// `__fmt.format(v, spec)`: o `"${v:spec}"` compilado (AEP-0048, §1).
+fn fmt_format(args: &[Value]) -> Result<Value, String> {
+    let [v, Value::Str(raw)] = args else {
+        return Err(crate::codes::err(Code::E0533, "__fmt.format(value, spec)"));
+    };
+    let spec = ayize_parser::fmtspec::parse(raw)
+        .map_err(|(_, why)| crate::codes::err(Code::E0562, format!("invalid format `{raw}`: {why}")))?;
+    crate::value::format_with(v, &spec).map(|s| Value::Str(Rc::new(s))).map_err(|m| crate::codes::err(Code::E0531, m))
 }
 
 fn log_info(args: &[Value]) -> Result<Value, String> {
@@ -3154,6 +3178,17 @@ fn yaml_write(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Nil)
 }
 
+/// `__slice.range(base, início, fim, modo)`: `base[início..fim]` para o nativo, pelas regras do
+/// interpretador. O `modo` diz em bits o que o programa escreveu: 1 = um início, 2 = um fim, 4 = `..=`.
+fn slice_range(args: &[Value]) -> Result<Value, String> {
+    let [b, Value::Int(lo), Value::Int(hi), Value::Int(mode)] = args else {
+        return Err(crate::codes::err(Code::E0533, "__slice.range expects (base, start, end, mode)"));
+    };
+    let lo = (mode & 1 != 0).then_some(*lo);
+    let hi = (mode & 2 != 0).then_some(*hi);
+    crate::eval::slice_of(b, lo, hi, mode & 4 != 0).map_err(|(code, m)| crate::codes::err(code, m))
+}
+
 fn json_repair(args: &[Value]) -> Result<Value, String> {
     let src = arg_str(args, 0, "repair")?;
     Ok(match ayize_stdlib::json::repair(&src) {
@@ -3854,41 +3889,81 @@ fn la_set_gpu_threshold(args: &[Value]) -> Result<Value, String> {
 
 // ── math: funções numéricas (aceitam int ou float; devolvem float, exceto floor/ceil/
 // round/abs que preservam inteiros úteis para indexar) ──────────────────────────────────
-fn math_sqrt(a: &[Value]) -> Result<Value, String> {
+fn math_sqrt(a: &[Value]) -> Result<Value, String> { math_arity(a, "sqrt", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "sqrt")?.sqrt()))
 }
-fn math_exp(a: &[Value]) -> Result<Value, String> {
+fn math_exp(a: &[Value]) -> Result<Value, String> { math_arity(a, "exp", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "exp")?.exp()))
 }
-fn math_ln(a: &[Value]) -> Result<Value, String> {
+fn math_ln(a: &[Value]) -> Result<Value, String> { math_arity(a, "ln", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "ln")?.ln()))
 }
-fn math_log10(a: &[Value]) -> Result<Value, String> {
+fn math_log10(a: &[Value]) -> Result<Value, String> { math_arity(a, "log10", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "log10")?.log10()))
 }
-fn math_sin(a: &[Value]) -> Result<Value, String> {
+fn math_sin(a: &[Value]) -> Result<Value, String> { math_arity(a, "sin", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "sin")?.sin()))
 }
-fn math_cos(a: &[Value]) -> Result<Value, String> {
+fn math_cos(a: &[Value]) -> Result<Value, String> { math_arity(a, "cos", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "cos")?.cos()))
 }
-fn math_tan(a: &[Value]) -> Result<Value, String> {
+fn math_tan(a: &[Value]) -> Result<Value, String> { math_arity(a, "tan", 1, 1)?;
     Ok(Value::Float(as_float(a, 0, "tan")?.tan()))
 }
-fn math_floor(a: &[Value]) -> Result<Value, String> {
+fn math_floor(a: &[Value]) -> Result<Value, String> { math_arity(a, "floor", 1, 1)?;
     Ok(Value::Int(as_float(a, 0, "floor")?.floor() as i64))
 }
-fn math_ceil(a: &[Value]) -> Result<Value, String> {
+fn math_ceil(a: &[Value]) -> Result<Value, String> { math_arity(a, "ceil", 1, 1)?;
     Ok(Value::Int(as_float(a, 0, "ceil")?.ceil() as i64))
 }
-fn math_round(a: &[Value]) -> Result<Value, String> {
-    Ok(Value::Int(as_float(a, 0, "round")?.round() as i64))
+/// `math.round(x)` → `int`, a metade para longe de zero (`2.5 → 3`). `math.round(x, casas)` →
+/// `float` com `casas` (0 a 22) casas decimais, com a MESMA regra sobre o valor exacto do `double`
+/// (`0.125 → 0.13`; `2.675`, que é `2.67499999…`, dá `2.67`). Antes, o segundo argumento era
+/// ignorado em silêncio e `math.round(3.14159, 2)` dava `3`. Um `int` com casas fica igual.
+fn math_round(a: &[Value]) -> Result<Value, String> { math_arity(a, "round", 1, 2)?;
+    let Some(d) = a.get(1) else {
+        return Ok(Value::Int(as_float(a, 0, "round")?.round() as i64));
+    };
+    let d = as_int(d, "round digits")?;
+    if !(0..=22).contains(&d) {
+        return Err(crate::codes::err(Code::E0534, format!("round: digits must be between 0 and 22, got {d}")));
+    }
+    if let Some(Value::Int(n)) = a.first() {
+        return Ok(Value::Int(*n));
+    }
+    Ok(Value::Float(round_digits(as_float(a, 0, "round")?, d as u32)))
 }
-fn math_pow(a: &[Value]) -> Result<Value, String> {
+
+/// Arredonda `x` a `d` casas decimais (`d <= 22`), a metade para longe de zero, sobre o valor
+/// EXACTO de `x` (`m·2^e`): `x·10^d = m·10^d / 2^s` em inteiros (`m < 2^53`, `10^22 < 2^74`, cabe
+/// em `u128`), e o resultado lê-se de `"{q}e-{d}"`, que o `parse` arredonda correctamente.
+fn round_digits(x: f64, d: u32) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    let bits = x.abs().to_bits();
+    let (exp, frac) = (((bits >> 52) & 0x7ff) as i32, bits & ((1u64 << 52) - 1));
+    // subnormal: expoente efectivo 1, sem o 1 implícito
+    let (m, e) = if exp == 0 { (frac, 1 - 1075) } else { (frac | (1u64 << 52), exp - 1075) };
+    if e >= 0 {
+        return x; // já é inteiro
+    }
+    let s = (-e) as u32;
+    let n = (m as u128) * 10u128.pow(d);
+    let q = if s >= 128 {
+        0 // |x·10^d| < 2^127 / 2^128 < 0.5
+    } else {
+        let (q, r) = (n >> s, n & ((1u128 << s) - 1));
+        if r >= (1u128 << (s - 1)) { q + 1 } else { q }
+    };
+    let v: f64 = format!("{q}e-{d}").parse().unwrap_or(0.0);
+    v.copysign(x)
+}
+fn math_pow(a: &[Value]) -> Result<Value, String> { math_arity(a, "pow", 2, 2)?;
     Ok(Value::Float(as_float(a, 0, "pow")?.powf(as_float(a, 1, "pow")?)))
 }
 /// `abs` preserva o tipo: int → int, float → float.
-fn math_abs(a: &[Value]) -> Result<Value, String> {
+fn math_abs(a: &[Value]) -> Result<Value, String> { math_arity(a, "abs", 1, 1)?;
     match a.first() {
         Some(Value::Int(n)) => n.checked_abs().map(Value::Int).ok_or_else(|| int_overflow(&format!("abs({n})"))),
         Some(Value::Float(x)) => Ok(Value::Float(x.abs())),
@@ -3901,41 +3976,41 @@ fn math_abs(a: &[Value]) -> Result<Value, String> {
     }
 }
 /// `min`/`max` comparam numericamente e devolvem o valor vencedor (tipo preservado).
-fn math_min(a: &[Value]) -> Result<Value, String> {
+fn math_min(a: &[Value]) -> Result<Value, String> { math_arity(a, "min", 2, 2)?;
     let (x, y) = (as_float(a, 0, "min")?, as_float(a, 1, "min")?);
     Ok(if x <= y { a[0].clone() } else { a[1].clone() })
 }
-fn math_max(a: &[Value]) -> Result<Value, String> {
+fn math_max(a: &[Value]) -> Result<Value, String> { math_arity(a, "max", 2, 2)?;
     let (x, y) = (as_float(a, 0, "max")?, as_float(a, 1, "max")?);
     Ok(if x >= y { a[0].clone() } else { a[1].clone() })
 }
 
 // novas funções escalares (trig inversa/hiperbólica, logs, utilitários, testes IEEE)
-fn math_asin(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "asin")?.asin())) }
-fn math_acos(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "acos")?.acos())) }
-fn math_atan(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "atan")?.atan())) }
-fn math_atan2(a: &[Value]) -> Result<Value, String> {
+fn math_asin(a: &[Value]) -> Result<Value, String> { math_arity(a, "asin", 1, 1)?; Ok(Value::Float(as_float(a, 0, "asin")?.asin())) }
+fn math_acos(a: &[Value]) -> Result<Value, String> { math_arity(a, "acos", 1, 1)?; Ok(Value::Float(as_float(a, 0, "acos")?.acos())) }
+fn math_atan(a: &[Value]) -> Result<Value, String> { math_arity(a, "atan", 1, 1)?; Ok(Value::Float(as_float(a, 0, "atan")?.atan())) }
+fn math_atan2(a: &[Value]) -> Result<Value, String> { math_arity(a, "atan2", 2, 2)?;
     Ok(Value::Float(as_float(a, 0, "atan2")?.atan2(as_float(a, 1, "atan2")?)))
 }
-fn math_sinh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "sinh")?.sinh())) }
-fn math_cosh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "cosh")?.cosh())) }
-fn math_tanh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "tanh")?.tanh())) }
-fn math_log2(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "log2")?.log2())) }
-fn math_log(a: &[Value]) -> Result<Value, String> {
+fn math_sinh(a: &[Value]) -> Result<Value, String> { math_arity(a, "sinh", 1, 1)?; Ok(Value::Float(as_float(a, 0, "sinh")?.sinh())) }
+fn math_cosh(a: &[Value]) -> Result<Value, String> { math_arity(a, "cosh", 1, 1)?; Ok(Value::Float(as_float(a, 0, "cosh")?.cosh())) }
+fn math_tanh(a: &[Value]) -> Result<Value, String> { math_arity(a, "tanh", 1, 1)?; Ok(Value::Float(as_float(a, 0, "tanh")?.tanh())) }
+fn math_log2(a: &[Value]) -> Result<Value, String> { math_arity(a, "log2", 1, 1)?; Ok(Value::Float(as_float(a, 0, "log2")?.log2())) }
+fn math_log(a: &[Value]) -> Result<Value, String> { math_arity(a, "log", 2, 2)?;
     Ok(Value::Float(as_float(a, 0, "log")?.log(as_float(a, 1, "log")?)))
 }
-fn math_hypot(a: &[Value]) -> Result<Value, String> {
+fn math_hypot(a: &[Value]) -> Result<Value, String> { math_arity(a, "hypot", 2, 2)?;
     Ok(Value::Float(as_float(a, 0, "hypot")?.hypot(as_float(a, 1, "hypot")?)))
 }
-fn math_cbrt(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "cbrt")?.cbrt())) }
-fn math_signum(a: &[Value]) -> Result<Value, String> {
+fn math_cbrt(a: &[Value]) -> Result<Value, String> { math_arity(a, "cbrt", 1, 1)?; Ok(Value::Float(as_float(a, 0, "cbrt")?.cbrt())) }
+fn math_signum(a: &[Value]) -> Result<Value, String> { math_arity(a, "signum", 1, 1)?;
     // preserva int/float (signum de int → int)
     Ok(match a.first() {
         Some(Value::Int(n)) => Value::Int(n.signum()),
         _ => Value::Float(as_float(a, 0, "signum")?.signum()),
     })
 }
-fn math_clamp(a: &[Value]) -> Result<Value, String> {
+fn math_clamp(a: &[Value]) -> Result<Value, String> { math_arity(a, "clamp", 3, 3)?;
     let (x, lo, hi) = (as_float(a, 0, "clamp")?, as_float(a, 1, "clamp")?, as_float(a, 2, "clamp")?);
     if lo > hi {
         return Err(crate::codes::err(Code::E0534, "clamp: lo must be <= hi"));
@@ -3950,6 +4025,7 @@ fn int_overflow(what: &str) -> String {
 /// Os dois inteiros de `gcd`/`lcm` e o seu maior divisor comum. Sem sinal, porque `|int mínimo|` não
 /// cabe em `i64`.
 fn two_ints_gcd(a: &[Value], what: &str) -> Result<(i64, i64, u64), String> {
+    math_arity(a, what, 2, 2)?;
     let int = |i: usize| {
         as_int(a.get(i).ok_or_else(|| crate::codes::err(Code::E0533, format!("{what} needs two integers")))?, what)
     };
@@ -3975,9 +4051,20 @@ fn math_lcm(a: &[Value]) -> Result<Value, String> {
         .map(Value::Int)
         .ok_or_else(|| int_overflow(&format!("lcm({x}, {y})")))
 }
-fn math_is_nan(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_nan")?.is_nan())) }
-fn math_is_inf(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_inf")?.is_infinite())) }
-fn math_is_finite(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_finite")?.is_finite())) }
+fn math_is_nan(a: &[Value]) -> Result<Value, String> { math_arity(a, "is_nan", 1, 1)?; Ok(Value::Bool(as_float(a, 0, "is_nan")?.is_nan())) }
+fn math_is_inf(a: &[Value]) -> Result<Value, String> { math_arity(a, "is_inf", 1, 1)?; Ok(Value::Bool(as_float(a, 0, "is_inf")?.is_infinite())) }
+fn math_is_finite(a: &[Value]) -> Result<Value, String> { math_arity(a, "is_finite", 1, 1)?; Ok(Value::Bool(as_float(a, 0, "is_finite")?.is_finite())) }
+
+/// Quantos argumentos uma função do `math` aceita. Sem isto, um argumento a mais era ignorado em
+/// silêncio (`math.sqrt(4.0, 9)` dava `2.0`, `math.round(x, 2)` dava um inteiro).
+fn math_arity(a: &[Value], name: &str, min: usize, max: usize) -> Result<(), String> {
+    if a.len() > max || a.len() < min {
+        let want = if min == max { format!("{min}") } else { format!("{min} or {max}") };
+        let s = if max == 1 { "" } else { "s" };
+        return Err(crate::codes::err(Code::E0533, format!("math.{name} takes {want} argument{s}, got {}", a.len())));
+    }
+    Ok(())
+}
 
 /// O módulo `math`: funções escalares + constantes (`pi`/`e`/`tau`/`inf`/`nan`).
 fn math_module() -> Value {
@@ -4254,6 +4341,10 @@ fn tensor_method_inner(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[V
         "softmax" => Ok(obj("Tensor", linalg::softmax(t))),
         "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
         "is_finite" => Ok(Value::Bool(t.data.iter().all(|x| x.is_finite()))),
+        // AEP-0047: o triângulo de um tensor 2-D, e o tipo dos elementos (hoje, sempre f64).
+        "tril" => tensor(linalg::tri_keep(t, tri_k(args, "tril")?, true)),
+        "triu" => tensor(linalg::tri_keep(t, tri_k(args, "triu")?, false)),
+        "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         _ => Err(format!("Tensor has no method `{method}`")),
     }
 }
@@ -9486,45 +9577,13 @@ fn nn_dropout(args: &[Value]) -> Result<Value, String> {
 
 /// `nn.cat(partes, axis)` — nesta fase só `axis: 1` (colunas); o AEP-0047 generaliza.
 fn nn_cat(args: &[Value]) -> Result<Value, String> {
-    let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["axis"], "nn.cat")?;
-    let parts: Vec<Var> = match pos.first() {
-        Some(Value::List(xs)) => {
-            let mut out = Vec::new();
-            for x in xs.borrow().iter() {
-                match x {
-                    Value::Object { data, .. } => match data.downcast_ref::<Var>() {
-                        Some(v) => out.push(v.clone()),
-                        None => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-                    },
-                    _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-                }
-            }
-            out
-        }
-        _ => return Err(crate::codes::err(Code::E0531, "cat expects a list of Var")),
-    };
-    let axis = kw_index(&kw, "axis", pos, 1, None, "nn.cat")?;
-    if axis != 1 {
-        return Err(crate::codes::err(
-            Code::E0562,
-            format!("cat: only axis: 1 (columns) is supported for now, got axis: {axis} (AEP-0047 adds the others)"),
-        ));
+    // Qualquer eixo (AEP-0047): as outras dimensões têm de ser iguais, senão E0562 com as formas.
+    let (items, axis) = list_and_axis(args, "nn.cat")?;
+    let vs: Vec<Var> = objects_of::<Var>(&items, "Var", "nn.cat")?.into_iter().cloned().collect();
+    if vs.is_empty() {
+        return Err(crate::codes::err(Code::E0562, "nn.cat: the list of Vars is empty"));
     }
-    if parts.is_empty() {
-        return Err(crate::codes::err(Code::E0562, "cat: the list of parts must not be empty"));
-    }
-    let (rows, _) = var_2d(&parts[0], "cat: part 0")?;
-    for (i, p) in parts.iter().enumerate() {
-        let (r, _) = var_2d(p, &format!("cat: part {i}"))?;
-        if r != rows {
-            return Err(crate::codes::err(
-                Code::E0562,
-                format!("cat on axis 1: every part needs {rows} rows, but part {i} has shape {:?}", p.shape()),
-            ));
-        }
-    }
-    Ok(obj("Var", ag::concat_cols(&parts)))
+    ag::cat_axis(&vs, axis).map(|v| obj("Var", v))
 }
 
 /// `nn.slice(x, start, end, axis = 1)` — colunas (ou, com `axis: 0`, linhas) `start..end`.
@@ -9627,6 +9686,98 @@ fn nn_adam(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Adam", std::cell::RefCell::new(ayize_stdlib::optim::Adam::new(params, lr))))
 }
 
+/// O `k` de `tril`/`triu` (a diagonal; omisso, 0).
+fn tri_k(args: &[Value], what: &str) -> Result<i64, String> {
+    match args {
+        [] => Ok(0),
+        [Value::Int(k)] => Ok(*k),
+        [other] => Err(crate::codes::err(Code::E0531, format!("{what}: the diagonal `k` is an int, got {}", crate::value::type_name(other)))),
+        _ => Err(crate::codes::err(Code::E0533, format!("{what} takes at most 1 argument (k), got {}", args.len()))),
+    }
+}
+
+/// Os argumentos de `cat`/`stack`: a lista e o eixo, por posição ou `axis:`, obrigatório e >= 0.
+fn list_and_axis(args: &[Value], what: &str) -> Result<(Vec<Value>, usize), String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["axis"], what)?;
+    let items = match pos.first() {
+        Some(Value::List(xs)) => xs.borrow().clone(),
+        Some(other) => return Err(crate::codes::err(Code::E0531, format!("{what} expects a list, got {}", crate::value::type_name(other)))),
+        None => return Err(crate::codes::err(Code::E0533, format!("{what} expects a list and an axis, as in {what}([a, b], axis: 0)"))),
+    };
+    let axis = match (pos.get(1), kw.get("axis")) {
+        (Some(_), Some(_)) => return Err(crate::codes::err(Code::E0533, format!("{what}: the axis is given twice"))),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => return Err(crate::codes::err(Code::E0533, format!("{what} needs an axis, as in {what}([a, b], axis: 0)"))),
+    };
+    let axis = match axis {
+        Value::Int(n) => usize::try_from(*n).map_err(|_| crate::codes::err(Code::E0562, format!("{what}: the axis is >= 0, got {n} (there are no negative axes)")))?,
+        other => return Err(crate::codes::err(Code::E0531, format!("{what}: the axis is an int, got {}", crate::value::type_name(other)))),
+    };
+    if pos.len() > 2 {
+        return Err(crate::codes::err(Code::E0533, format!("{what} takes a list and an axis, got {} arguments", pos.len())));
+    }
+    Ok((items, axis))
+}
+
+/// Os objectos `T` de uma lista (`Tensor` ou `Var`), ou E0531 com a posição do que não é.
+fn objects_of<'a, T: 'static>(items: &'a [Value], ty: &str, what: &str) -> Result<Vec<&'a T>, String> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| match v {
+            Value::Object { data, .. } => data.downcast_ref::<T>(),
+            _ => None,
+        }
+        .ok_or_else(|| crate::codes::err(Code::E0531, format!("{what}: item {i} is a {}, not a {ty}", crate::value::type_name(&items[i])))))
+        .collect()
+}
+
+/// `linalg.cat(ts, axis)`: junta tensores num eixo que existe (AEP-0047).
+fn la_cat(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "linalg.cat")?;
+    let ts = objects_of::<ayize_stdlib::linalg::Tensor>(&items, "Tensor", "linalg.cat")?;
+    ayize_stdlib::linalg::cat(&ts, axis).map(|t| obj("Tensor", t))
+}
+
+/// `linalg.stack(ts, axis)`: empilha tensores da mesma forma num eixo novo.
+fn la_stack(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "linalg.stack")?;
+    let ts = objects_of::<ayize_stdlib::linalg::Tensor>(&items, "Tensor", "linalg.stack")?;
+    ayize_stdlib::linalg::stack(&ts, axis).map(|t| obj("Tensor", t))
+}
+
+/// `nn.stack(vs, axis)`: o `stack` diferenciável.
+fn nn_stack(args: &[Value]) -> Result<Value, String> {
+    let (items, axis) = list_and_axis(args, "nn.stack")?;
+    let vs: Vec<Var> = objects_of::<Var>(&items, "Var", "nn.stack")?.into_iter().cloned().collect();
+    ag::stack_axis(&vs, axis).map(|v| obj("Var", v))
+}
+
+/// `linalg.tril(n, k)` / `linalg.triu(n, k)`: a máscara `n × n` (a causal é `linalg.tril(T)`).
+fn la_tri(args: &[Value], lower: bool) -> Result<Value, String> {
+    let what = if lower { "linalg.tril" } else { "linalg.triu" };
+    let n = match args.first() {
+        Some(Value::Int(n)) if *n >= 0 => *n as usize,
+        Some(Value::Int(n)) => return Err(crate::codes::err(Code::E0562, format!("{what}: the size is >= 0, got {n}"))),
+        Some(other) => return Err(crate::codes::err(Code::E0531, format!("{what}: the size is an int, got {}", crate::value::type_name(other)))),
+        None => return Err(crate::codes::err(Code::E0533, format!("{what} expects a size, as in {what}(4)"))),
+    };
+    if n > 46_340 {
+        return Err(crate::codes::err(Code::E0534, format!("{what}({n}) would have {} elements", n as u128 * n as u128)));
+    }
+    let k = tri_k(&args[1..], what)?;
+    Ok(obj("Tensor", ayize_stdlib::linalg::tri_mask(n, k, lower)))
+}
+
+fn la_tril(args: &[Value]) -> Result<Value, String> {
+    la_tri(args, true)
+}
+
+fn la_triu(args: &[Value]) -> Result<Value, String> {
+    la_tri(args, false)
+}
+
 fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         "value" => { let t = v.value(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
@@ -9658,8 +9809,11 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
                 t.data.iter().map(|f| Value::Float(*f)).collect()
             ))))
         }
+        "tril" => Ok(obj("Var", ag::tri_keep(v, tri_k(_args, "tril")?, true)?)),
+        "triu" => Ok(obj("Var", ag::tri_keep(v, tri_k(_args, "triu")?, false)?)),
+        "dtype" => Ok(Value::Str(Rc::new("f64".to_string()))),
         other => Err(crate::codes::err(Code::E0542,
-            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel)"))),
+            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad/set_value/numel/tril/triu/dtype)"))),
     }
 }
 

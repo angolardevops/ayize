@@ -1033,6 +1033,18 @@ pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             f(base);
             f(index);
         }
+        Expr::Slice { base, start, end, .. } => {
+            f(base);
+            for e in [start, end].into_iter().flatten() {
+                f(e);
+            }
+        }
+        Expr::MultiIndex { base, items } => {
+            f(base);
+            for e in items.iter().flat_map(|s| s.exprs()) {
+                f(e);
+            }
+        }
         Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
             for it in items {
                 f(it);
@@ -1055,7 +1067,7 @@ pub(crate) fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         Expr::Interp(parts) => {
             for p in parts {
-                if let ayize_parser::ast::InterpPart::Expr(sub) = p {
+                if let ayize_parser::ast::InterpPart::Expr(sub, _) = p {
                     f(sub);
                 }
             }

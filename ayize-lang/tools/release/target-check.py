@@ -61,6 +61,11 @@ def cases() -> list[tuple[str, str, pathlib.Path]]:
     return found
 
 
+def local_modules() -> list[str]:
+    """Os módulos de utilizador da suite, em `conformance/ayize_modules/`."""
+    return sorted(p.name for p in (SUITE / "ayize_modules").iterdir() if (p / "src" / f"{p.name}.az").exists())
+
+
 def build(ayize: str, target: str, out: pathlib.Path, keep_all: bool) -> None:
     ayize = str(pathlib.Path(ayize).resolve())
     out.mkdir(parents=True, exist_ok=True)
@@ -73,12 +78,17 @@ def build(ayize: str, target: str, out: pathlib.Path, keep_all: bool) -> None:
             (project / "src").mkdir()
             (project / "src/main.az").write_bytes(source)
             manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "{edition}"\nentry = "src/main.az"\n'
-            if b"import conformod" in source:  # o módulo de utilizador da suite
-                shutil.copytree(SUITE / "ayize_modules/conformod", project / "conformod")
-                (project / "conformod/Ayize.toml").write_text(
-                    '[package]\nname = "conformod"\nversion = "0.1.0"\nlib = "src/conformod.az"\n', encoding="utf-8"
+            # Os módulos de utilizador da suite (`conformance/ayize_modules/<nome>`) que o programa importa vão
+            # com ele, como dependências de caminho.
+            deps = [m for m in local_modules() if re.search(rb"^import %s\b" % m.encode(), source, re.M)]
+            if deps:
+                manifest += "\n[dependencies]\n"
+            for m in deps:
+                shutil.copytree(SUITE / "ayize_modules" / m, project / m)
+                (project / m / "Ayize.toml").write_text(
+                    f'[package]\nname = "{m}"\nversion = "0.1.0"\nlib = "src/{m}.az"\n', encoding="utf-8"
                 )
-                manifest += '\n[dependencies]\nconformod = { path = "conformod" }\n'
+                manifest += f'{m} = {{ path = "{m}" }}\n'
             (project / "Ayize.toml").write_text(manifest, encoding="utf-8", newline="\n")
             r = subprocess.run([ayize, "build", "--target", target], cwd=project, capture_output=True, text=True)
             if r.returncode != 0:

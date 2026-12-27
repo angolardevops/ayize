@@ -66,9 +66,9 @@ fn iter(method: &str) -> Option<usize> {
 fn tensor(method: &str) -> Option<usize> {
     Some(match method {
         "shape" | "to_list" | "exp" | "log" | "sqrt" | "abs" | "sin" | "cos" | "neg" | "var" | "std" | "ndim"
-        | "transpose" | "relu" | "softmax" | "argmax" | "is_finite" => 0,
+        | "transpose" | "relu" | "softmax" | "argmax" | "is_finite" | "dtype" => 0,
         "matmul" | "matmul_f16" | "matmul_bf16" | "to_frame" | "add" | "sub" | "mul" | "div" | "scale" | "pow"
-        | "sum" | "mean" | "max" | "min" | "reshape" | "permute" | "bmm" | "dot" => 1,
+        | "sum" | "mean" | "max" | "min" | "reshape" | "permute" | "bmm" | "dot" | "tril" | "triu" => 1,
         "matmul_parallel" => 2,
         "slice" => 3,
         _ => return None,

@@ -2794,6 +2794,50 @@ fn main() {
     print(lo, hi, a, b, c)                       // =&gt; 1 4 10 20 30
     for (k, v) in { "a": 1, "b": 2 } { print("${k}=${v}") }
 }</code></pre>
+
+<h2 id="const">Constantes: <code>const</code></h2>
+<p><code>const NOME = valor</code>, só ao nível de topo de um módulo, dá um nome a um valor que se conhece antes de o
+programa correr. O valor é um literal (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>), outra
+constante, ou uma combinação delas com operadores aritméticos, de comparação, lógicos e interpolação. A anotação é
+opcional (<code>const TAXA: float = 1</code> guarda <code>1.0</code>).</p>
+<pre data-doc="corre"><code>const LADO = 4
+const AREA = LADO * LADO
+const NOME = "grelha ${LADO}x${LADO}"
+
+fn descreve(n: int) -> string {
+    let r = match n {
+        AREA => "cheia",
+        0 => "vazia",
+        _ => "a meio",
+    }
+    return r
+}
+
+fn main() {
+    for i in 0..LADO { print(i) }
+    print(NOME, AREA, descreve(16), descreve(3))
+}</code></pre>
+<pre class="out"><code class="text">0
+1
+2
+3
+grelha 4x4 16 cheia a meio</code></pre>
+<ul>
+  <li>O valor calcula-se no <code>check</code>: um overflow ou uma divisão por zero são o <code>E0521</code> e o
+  <code>E0501</code> antes de o programa correr. A aritmética é a mesma do programa a correr (<code>7 / 2</code> é
+  <code>3</code>).</li>
+  <li>Uma lista, um mapa ou uma chamada de função não são constantes (seriam mutáveis ou teriam efeitos): para
+  isso, usa uma função. É o <code>E0622</code>, tal como uma constante que dependa de si própria.</li>
+  <li>É imutável: atribuir-lhe é <code>E0434</code>. O nome também não se volta a ligar num <code>let</code>, num
+  parâmetro ou num <code>for</code> (<code>E0622</code>): <code>LADO</code> quer dizer uma coisa só no módulo
+  todo.</li>
+  <li>Num <code>match</code>, uma constante casa com o seu valor, como o literal. Um <code>float</code> não é um
+  padrão.</li>
+  <li>Quem importa o módulo vê-a como vê as funções (<code>cfg.LIMITE</code>); um nome começado por
+  <code>_</code> fica privado. Uma constante de outro módulo ainda não serve de padrão de <code>match</code>, e o
+  <code>build --native</code> só a dobra quando é do próprio ficheiro.</li>
+  <li>No REPL, uma constante pode usar as que vieram na mesma entrada, mas não as das entradas anteriores.</li>
+</ul>
 </section>
 
 <section class="page" id="types">
@@ -2827,6 +2871,44 @@ let pair = (1, "one", true)    // tuple
 let m   = { "a": 1, "b": 2 }   // map
 print(n, pi, ok, s, xs, pair, m)   // =&gt; 42 3.14159 true Ana [10, 20, 30] (1, one, true) {a: 1, b: 2}</code></pre>
 <p>O que cada tipo sabe fazer: <a href="#m-lista">lista</a> · <a href="#m-string">string</a> · <a href="#m-mapa">mapa</a> · <a href="#m-conjunto">conjunto</a>.</p>
+
+<h2 id="types-fatias">Fatias</h2>
+<p>Uma <strong>fatia</strong> é um pedaço de uma lista, de uma string ou de <code>bytes</code>, com um intervalo
+dentro dos <code>[]</code>. <code>xs[a..b]</code> vai de <code>a</code> até antes de <code>b</code>; <code>xs[a..=b]</code>
+inclui o <code>b</code>. Sem o início, começa no princípio; sem o fim, vai até ao fim.</p>
+<pre data-doc="corre"><code>let xs = [10, 20, 30, 40, 50]
+print(xs[1..3])
+print(xs[1..=3])
+print(xs[3..])
+print(xs[..2])
+print(xs[..])
+print("olá, mundo"[5..])
+print(b"abcdef"[..3])</code></pre>
+<pre class="out"><code class="text">[20, 30]
+[20, 30, 40]
+[40, 50]
+[10, 20]
+[10, 20, 30, 40, 50]
+mundo
+b"abc"</code></pre>
+<ul>
+  <li>Uma lista dá uma <strong>lista nova</strong>, com os mesmos elementos (uma cópia superficial): um
+    <code>push</code> na fatia não muda a original, mas um elemento que seja uma lista é o mesmo nas duas.</li>
+  <li>Uma string corta em caracteres, como <code>s[i]</code>, e não em bytes.</li>
+  <li>Os <code>bytes</code> dão uma vista <strong>sem cópia</strong> do mesmo buffer (ver <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>Os limites são <code>int</code>. Um limite fora de <code>0..=len</code>, negativo incluído, ou um início
+    depois do fim, é o erro <code>E0502</code>: a fatia <strong>não se corta em silêncio</strong>, ao contrário do
+    Python. Quem quer cortar ao tamanho usa <code>xs.slice(a, b)</code>.</li>
+  <li>As formas abertas (<code>a..</code>, <code>..b</code>, <code>..</code>) só existem dentro de <code>[]</code>:
+    num <code>for</code>, um intervalo tem os dois limites. <code>..=</code> tem sempre fim.</li>
+  <li>Uma fatia é um valor, não um lugar: <code>xs[0..2] = ys</code> é um erro de sintaxe.</li>
+</ul>
+<div class="note"><p><strong>Os limites de hoje.</strong> Uma fatia de um tuplo ou de um mapa é o
+erro <code>E0503</code>; num tensor, a fatia é do eixo 0 e tem uma forma com vírgulas, em
+<a href="#linalg-indices">índices e fatias de tensores</a>. No nativo (<code>build --native</code>), as fatias de
+<code>bytes</code> são instruções próprias e as de strings e listas passam pela ponte da biblioteca, com as
+mesmas regras; um <code>for</code> ou um índice sobre a fatia de uma lista de números ainda põe o programa no
+interpretador.</p></div>
 
 <h2 id="types-tamanho-fixo">Números de tamanho fixo</h2>
 <p>Para a maioria dos programas bastam <code>int</code> e <code>float</code>. Os outros servem quando o tamanho importa: um formato binário, uma cor, um contador que tem de caber em 32 bits.</p>
@@ -2887,8 +2969,8 @@ de métodos.</p>
 <p>Uma string é uma sequência de caracteres Unicode, guardada em UTF-8. As posições e o comprimento contam caracteres, e não bytes: <code>"ação".len()</code> é 4.</p>
 <p>Uma string não se altera depois de criada. Os métodos que parecem mudá-la, como <code>upper</code> ou <code>replace</code>, devolvem outra. Assim, pode ser partilhada entre nomes, listas e chaves de mapas sem que uma mudança num lado apareça no outro. O preço é que juntar muitos pedaços com <code>+</code> dentro de um ciclo copia o texto todo em cada volta: guarda os pedaços numa lista e usa <code>join</code> no fim.</p>
 <p>A interpolação evita outro problema. Com <code>+</code>, é preciso converter cada valor para texto; dentro de <code>${…}</code>, qualquer valor é convertido sozinho.</p>
-<p>O <code>${...}</code> leva <strong>uma</strong> expressão: <code>"${x y}"</code> é um erro de sintaxe. Ainda não há
-especificações de formato, e <code>"${x:.2f}"</code> é erro em vez de ignorar o <code>:.2f</code>; o AEP-0048 propõe-nas.</p>
+<p>O <code>${...}</code> leva <strong>uma</strong> expressão: <code>"${x y}"</code> é um erro de sintaxe. Depois dela pode
+vir um formato, a seguir a <code>:</code> (ver <a href="#strings-formato">Formato</a>).</p>
 
 <pre><code>let lang = "Ayize"
 print("hello, ${lang}!")               // =&gt; hello, Ayize!
@@ -2898,10 +2980,56 @@ let s = "  Ayize  ".trim().upper()     // "AYIZE"
 print(s.contains("YI"))                // =&gt; true
 print("a,b,c".split(",").join("-"))    // =&gt; a-b-c
 print("ayize"[0])                      // =&gt; a  (index by character)
+print("ayize"[1..3])                   // =&gt; yi  (a slice, also by character)
 print(s)                               // =&gt; AYIZE
 let n = unwrap_or("42".to_int(), 0)    // to_int/to_float return a Result
 print(n)                               // =&gt; 42</code></pre>
 <p>Todos os métodos, com custo e exemplos: <a href="#m-string">métodos de string</a>.</p>
+
+<h2 id="strings-formato">Formato: <code>"${x:.2f}"</code></h2>
+<p>Depois da expressão, um <code>:</code> abre o formato. É a mini-linguagem do <code>format</code> do Python e do
+<code>format!</code> do Rust: <code>[[preencher]alinhar][sinal][#][0][largura][,][.precisão][tipo]</code>. O
+<code>:</code> é o primeiro fora de <code>()</code>, <code>[]</code>, <code>{}</code> e de strings, por isso
+<code>"${f(x: 1)}"</code> e <code>"${m["a:b"]}"</code> continuam a ser só expressões.</p>
+<table>
+  <tr><th>Parte</th><th>Significado</th></tr>
+  <tr><td><code>&lt;</code> <code>&gt;</code> <code>^</code></td><td>alinha à esquerda, à direita ou ao centro, na largura; o caracter antes é o preenchimento (<code>*^9</code>). Por omissão, os números à direita e o resto à esquerda</td></tr>
+  <tr><td><code>+</code> · espaço</td><td>sinal também nos positivos, ou um espaço no lugar dele</td></tr>
+  <tr><td><code>#</code></td><td>o prefixo <code>0x</code>, <code>0o</code> ou <code>0b</code>; com <code>f</code>, <code>e</code> e <code>%</code>, o ponto mesmo sem decimais</td></tr>
+  <tr><td><code>0</code></td><td>zeros entre o sinal e os dígitos, até à largura</td></tr>
+  <tr><td><code>,</code></td><td>separador dos milhares</td></tr>
+  <tr><td><code>.p</code></td><td>casas decimais com <code>f</code>, <code>e</code> e <code>%</code>; numa string, quantos caracteres ficam</td></tr>
+  <tr><td><code>d</code> · <code>x</code> <code>X</code> <code>o</code> <code>b</code></td><td>um <code>int</code> em base 10, 16, 8 ou 2</td></tr>
+  <tr><td><code>f</code> · <code>e</code> · <code>%</code></td><td>decimal fixo, notação científica, percentagem (multiplica por 100); 6 casas por omissão; um <code>int</code> converte-se em <code>float</code></td></tr>
+  <tr><td><code>s</code></td><td>uma string</td></tr>
+  <tr><td><code>?</code></td><td>a forma de depuração: as strings entre aspas, também dentro de listas e mapas</td></tr>
+</table>
+<pre data-doc="corre"><code>fn main() {
+    let pi = 3.14159
+    print("[${pi:&gt;8.3f}] [${pi:.2f}] [${-3.5:08.2f}]")
+    print("${1234567:,} ${255:#x} ${5:08b} ${0.256:.1%} ${1234.5:.2e}")
+    print("[${"ab":^6}] [${"ab":*&lt;5}] [${"abcdef":.3}]")
+    print("${["a", 1]:?} ${"olá":?}")
+}</code></pre>
+<pre class="out"><code class="text">[   3.142] [3.14] [-0003.50]
+1,234,567 0xff 00000101 25.6% 1.23e+03
+[  ab  ] [ab***] [abc]
+["a", 1] "olá"</code></pre>
+<p>O texto é o mesmo que o Python dá para a mesma especificação; a conformance compara-os em 47 casos. Onde
+o Python adivinha, a Ayize dá erro:</p>
+<ul>
+  <li>Um formato mal escrito (<code>"${x:.2q}"</code>) é erro de análise, com o caracter assinalado.</li>
+  <li>Um formato que não serve para o valor é <code>E0531</code>: no <code>check</code>, quando o tipo é
+  conhecido (<code>.2f</code> numa string), e em execução quando não é.</li>
+  <li><code>d</code>, <code>x</code>, <code>o</code> e <code>b</code> num <code>float</code> são erro, não truncam (usa
+  <code>.0f</code>, ou <code>int(x)</code>).</li>
+  <li><code>.2</code> num <code>float</code> pede um tipo, <code>.2f</code> ou <code>.2e</code> (no Python seria o
+  <code>g</code>), e num <code>int</code> não existe.</li>
+  <li>O sinal, o <code>#</code>, o <code>0</code> e o <code>,</code> são só para números: numa string, num
+  <code>bool</code> ou numa lista são erro. Para estes valores, o formato só tem preenchimento, alinhamento,
+  largura e <code>?</code>.</li>
+</ul>
+<p>O <code>build --native</code> e o <code>--jit</code> formatam com a mesma função do interpretador.</p>
 </section>
 
 <section class="page" id="ops">
@@ -4356,7 +4484,7 @@ anotação numa <code>fn</code>, é o erro <a href="#E0618"><code>E0618</code></
   <tr><td><code>ayize publish [--push]</code></td><td>recusa erros, testes a falhar e alterações por submeter; depois cria a tag git</td></tr>
   <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>executável com o programa e as dependências dentro / instala-o em <code>~/.ayize/bin</code></td></tr>
   <tr><td><code>ayize build --target linux-arm64</code></td><td>o mesmo executável, para outra plataforma, em <code>build/linux-arm64/</code>; <code>--all-targets</code> gera um por alvo instalado (<a href="#build-target">ver abaixo</a>)</td></tr>
-  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes desses alvos</td></tr>
+  <tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>instala, lista e remove os runtimes e as bibliotecas nativas desses alvos</td></tr>
   <tr><td><code>ayize build --native</code></td><td>compila para um binário nativo (AOT, via LLVM)</td></tr>
   <tr><td><code>ayize doctor</code></td><td>verifica a instalação (backend nativo, staticlibs do runtime, linker C, git) e diz o comando para resolver o que falta</td></tr>
   <tr><td><code>ayize doc</code></td><td>gera a referência da API em markdown e HTML, com a assinatura de cada função e método</td></tr>
@@ -4389,7 +4517,7 @@ outro alvo, o executável corre lá, sem instalar mais nada:</p>
 <pre><code class="shell">ayize toolchain add linux-arm64          # descarrega e verifica
 ayize build --target linux-arm64         # → build/linux-arm64/&lt;nome&gt;
 ayize toolchain add --file pacote.aytc   # sem rede</code></pre>
-<p><strong>Ainda não há runtimes publicados:</strong> até à primeira release que os traga, o
+<p><strong>Ainda não há pacotes publicados:</strong> até à primeira release que os traga, o
 <code>toolchain add</code> dá erro.</p>
 <p>Os alvos são <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> e
 <code>windows-x64</code>. O README mostra quais a CI gera e corre com sucesso.</p>
@@ -4417,6 +4545,11 @@ ayize build --native fib.az -o fib &amp;&amp; ./fib</code></pre>
 usa as instruções da CPU onde é compilado: código numérico pode ficar mais rápido, mas o binário pode não
 arrancar numa CPU mais antiga.</p>
 <pre><code class="shell">ayize build --native fib.az --cpu=native</code></pre>
+<p>Também gera para outra plataforma, com as bibliotecas dela. Para Linux não é preciso nenhum linker: o
+<code>ayize</code> traz o seu. Para macOS é preciso um Mac, por causa do SDK da Apple. Para Windows ainda não
+gera código nativo: usa o <a href="#build-target"><code>build --target</code></a> sem <code>--native</code>.</p>
+<pre><code class="shell">ayize toolchain add linux-arm64 --native
+ayize build --native fib.az --target linux-arm64   # → build/linux-arm64/fib</code></pre>
 <p>O build nativo é <strong>reprodutível</strong>: com o mesmo <code>ayize</code>, o mesmo linker e (em
 macOS) o mesmo SDK, o mesmo código dá o mesmo ficheiro, byte a byte, seja qual for a pasta e o nome em
 <code>-o</code>. Assim, quem recebe um binário pode voltar a compilá-lo e comparar o hash:</p>
@@ -4899,23 +5032,28 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>nn.param</code></td><td><code>(t: Tensor) -&gt; Var</code></td><td>folha treinável</td></tr>
+  <tr><td><code>nn.stack</code></td><td><code>(vs: list[Var], axis: int) -&gt; Var</code></td><td>empilha num eixo novo, diferenciável (o <code>linalg.stack</code> dos <code>Var</code>)</td></tr>
   <tr><td><code>nn.matmul</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>produto matricial diferenciável</td></tr>
   <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>elemento-a-elemento (broadcasting NumPy) — ou os operadores <code>+ - * /</code></td></tr>
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>redução a escalar (a loss de <code>nn.backward</code>, que exige escalar)</td></tr>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio; as duas formas têm de ser iguais</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>entropia cruzada</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga (erra/raise se a loss não for finita)</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga, e <strong>soma</strong> ao gradiente de cada parâmetro até ao <code>zero_grad</code> seguinte (ver <a href="#nn-modelos">abaixo</a>); uma loss não finita é <code>E0549</code></td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — posição rotativa (preserva a norma)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU com <code>nn.mul</code>)</td></tr>
+  <tr><td><code>nn.params</code></td><td><code>(model) -&gt; list[Var]</code></td><td>os <code>Var</code> de um modelo escrito como <code>struct</code>, pela ordem da declaração (ver <a href="#nn-modelos">abaixo</a>)</td></tr>
+  <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>o mesmo, com o caminho de cada um (<code>blocos.0.q</code>)</td></tr>
+  <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>uma cópia do valor de cada parâmetro, pelo nome</td></tr>
+  <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>põe os valores no modelo; um nome em falta, uma forma diferente ou (com <code>strict</code>) um nome a mais é <code>Err</code>, e nada muda</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>otimizadores</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, a linha <code>i</code> é <code>table[ids[i]]</code>; ids repetidos somam o gradiente</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normaliza cada linha; <code>gamma</code>/<code>beta</code> com forma <code>[d]</code> ou <code>[1, d]</code></td></tr>
   <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>, <code>scale</code> omisso é <code>1/√d</code>; com <code>causal</code>, a posição <code>i</code> só vê <code>j ≤ i</code></td></tr>
   <tr><td><code>nn.attention_masked</code></td><td><code>(q, k, v, key_mask: list[bool], causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td>as chaves com <code>false</code> não recebem atenção (padding); uma linha sem chave visível é <code>E0562</code></td></tr>
   <tr><td><code>nn.dropout</code></td><td><code>(x: Var, p: float, rng: Rng, training: bool = true) -&gt; Var</code></td><td>a máscara sai do <code>random.Rng</code> que passas: o mesmo <code>seed</code> dá a mesma máscara</td></tr>
-  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatena; por agora só <code>axis: 1</code> (colunas)</td></tr>
+  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatena em qualquer eixo; as outras dimensões têm de ser iguais (<code>E0562</code>, com as formas). Diferenciável, como o <code>nn.stack</code></td></tr>
   <tr><td><code>nn.slice</code></td><td><code>(x: Var, start: int, end: int, axis: int = 1) -&gt; Var</code></td><td>colunas (ou, com <code>axis: 0</code>, linhas) <code>start..end</code>; o gradiente volta só à fatia</td></tr>
   <tr><td><code>nn.scale</code></td><td><code>(x: Var, s: float) -&gt; Var</code></td><td><code>x · s</code></td></tr>
 </table>
@@ -4925,7 +5063,8 @@ fn main() {
 modernas (Llama/Mistral); o módulo <a href="#llama"><code>llama</code></a> já as combina (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
 <code>zero_grad()</code>, <code>set_value(t: Tensor)</code> (mesma forma, senão <code>E0562</code>; apaga o
-gradiente), <code>numel() -&gt; int</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>,
+gradiente), <code>numel() -&gt; int</code>, <code>tril(k?)</code>/<code>triu(k?)</code>, <code>dtype()</code>, e os
+<a href="#linalg-indices">índices e fatias</a> dos tensores, diferenciáveis. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>,
 <code>zero_grad()</code>.</p>
 <p>Um bloco de transformer escreve-se com estas peças:</p>
 <pre><code>import nn
@@ -4980,6 +5119,62 @@ fn main() {
     nn.backward(loss)
     print(loss.value().to_list())
 }</code></pre>
+<h3 id="nn-modelos">Um modelo é um <code>struct</code>: <code>nn.params</code></h3>
+<p>Não há classe base nem registo de camadas. Um modelo é um <code>struct</code> com campos
+<code>Var</code>, listas e mapas de <code>Var</code>, e outros <code>struct</code>s. <code>nn.params(m)</code>
+percorre-o em profundidade e devolve os <code>Var</code>:</p>
+<ul>
+<li>os campos vêm pela ordem em que estão declarados, por isso a ordem é a mesma em todas as execuções;</li>
+<li>uma lista dá os nomes <code>campo.0</code>, <code>campo.1</code>, e um mapa dá <code>campo.&lt;chave&gt;</code>, pela ordem de inserção;</li>
+<li>o mesmo <code>Var</code> alcançado por dois caminhos (pesos partilhados) aparece uma vez, com o primeiro nome, para o optimizador não lhe dar dois passos;</li>
+<li>um <code>Tensor</code> num campo não é parâmetro: é um valor fixo, como uma máscara ou a tabela do RoPE.</li>
+</ul>
+<pre data-doc="corre"><code>import linalg
+import nn
+
+struct Bloco { q: Var, o: Var }
+struct Mini { emb: Var, blocos: list&lt;Bloco&gt;, cabeca: Var }
+
+impl Mini {
+    fn forward(self, ids: list&lt;int&gt;) -&gt; Var {
+        let mut h = nn.embedding(self.emb, ids)
+        for b in self.blocos {
+            h = nn.add(h, nn.matmul(nn.relu(nn.matmul(h, b.q)), b.o))
+        }
+        return nn.matmul(h, self.cabeca)
+    }
+}
+
+fn main() {
+    let w = fn(r: int, c: int, s: int) =&gt; nn.param(linalg.randn(r, c, s) * 0.3)
+    let m = Mini {
+        emb: w(6, 4, 1),
+        blocos: [Bloco { q: w(4, 4, 2), o: w(4, 4, 3) }, Bloco { q: w(4, 4, 4), o: w(4, 4, 5) }],
+        cabeca: w(4, 6, 6),
+    }
+    print(nn.named_params(m).map(fn(t) =&gt; t[0]))
+    let opt = nn.adam(nn.params(m), 0.05)
+    for _ in 0..30 {
+        opt.zero_grad()
+        nn.backward(nn.cross_entropy(m.forward([0, 1, 2, 3, 4]), [1, 2, 3, 4, 5]))
+        opt.step()
+    }
+    let estado = nn.state(m)
+    print(estado.keys().len())
+    print(nn.load_params(m, estado))
+}</code></pre>
+<pre class="out"><code class="text">[emb, blocos.0.q, blocos.0.o, blocos.1.q, blocos.1.o, cabeca]
+6
+Ok(nil)</code></pre>
+<p><code>nn.load_params(m, tensores)</code> confere tudo antes de escrever. Se faltar um nome, se uma forma
+não bater certo ou, com <code>strict: true</code> (por omissão), se sobrar um nome, devolve um
+<code>Err</code> que lista os problemas, e o modelo fica como estava. Com <code>strict: false</code>, os
+nomes a mais são ignorados.</p>
+<p><strong>O gradiente acumula.</strong> <code>nn.backward</code> soma ao gradiente de cada parâmetro, e só
+o <code>zero_grad</code> o limpa. Por isso, <code>k</code> backwards de <code>loss_i / k</code> dão o mesmo
+gradiente que um backward da média do lote. Para treinar com um lote maior do que cabe na memória,
+faz o <code>backward</code> de cada parte e um único <code>opt.step()</code> no fim. Quem se esquece do
+<code>zero_grad</code> soma os gradientes do passo anterior.</p>
 <p class="note"><strong>Divergência é <em>loud</em> por omissão.</strong> Se a loss for não-finita
 (NaN/Inf), <code>nn.backward</code> levanta <code>E0549</code> em vez de corromper silenciosamente
 os gradientes do modelo — um erro codificado e propagado, não um pânico nem um silêncio. Para
@@ -5015,13 +5210,55 @@ controlo de fluxo); a divisão <em>escalar</em> de ints continua a ser o erro E0
   <tr><td><code>linalg.device</code></td><td><code>() -&gt; str</code></td><td>device activo das operações grandes: <code>"gpu-wgpu(…)"</code>, <code>"gpu-cuda(…)"</code> ou <code>"cpu"</code></td></tr>
   <tr><td><code>linalg.gpu_threshold</code></td><td><code>() -&gt; int</code></td><td>limiar activo (em <code>m·n·k</code>) a partir do qual <code>matmul</code>/<code>bmm</code>/<code>linear</code>/<code>attention</code> vão para a GPU</td></tr>
   <tr><td><code>linalg.set_gpu_threshold</code></td><td><code>(n: int) -&gt; int</code></td><td>fixa o limiar e devolve o anterior; <code>n &lt; 0</code> → <code>E0534</code></td></tr>
+  <tr><td><code>linalg.cat</code></td><td><code>(ts: list[Tensor], axis: int) -&gt; Tensor</code></td><td>junta num eixo que existe; as outras dimensões são iguais (senão <code>E0562</code>)</td></tr>
+  <tr><td><code>linalg.stack</code></td><td><code>(ts: list[Tensor], axis: int) -&gt; Tensor</code></td><td>empilha tensores da mesma forma num eixo novo</td></tr>
+  <tr><td><code>linalg.tril</code> / <code>triu</code></td><td><code>(n: int, k?: int) -&gt; Tensor</code></td><td>máscara <code>n × n</code> com 1 no triângulo de baixo / de cima da diagonal <code>k</code> (a causal é <code>linalg.tril(T)</code>)</td></tr>
 </table>
 <p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>,
 <code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>,
 <code>relu()</code>, <code>softmax()</code>, <code>argmax() → int</code>,
 <code>sum/mean/max/min</code> (aceitam <code>axis</code>), <code>var/std</code>.
 Ufuncs n-d: <code>exp/log/sqrt/abs/sin/cos/neg/pow</code>; e <code>slice(axis,start,end)</code>,
-<code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>.</p>
+<code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>,
+<code>tril(k?)</code>/<code>triu(k?)</code> (2-D: zeros fora do triângulo) e <code>dtype()</code>, que hoje é sempre
+<code>"f64"</code>.</p>
+<h2 id="linalg-indices">Índices e fatias</h2>
+<p>Um tensor indexa-se com um componente por eixo, separados por vírgulas; os eixos que faltam ficam
+inteiros. Um <code>int</code> escolhe uma posição e tira o eixo; uma fatia <code>a..b</code> (ou
+<code>a..</code>, <code>..b</code>, <code>..</code>, <code>a..=b</code>) guarda-o. Indexar todos os eixos dá
+um <code>float</code>.</p>
+<pre data-doc="corre"><code>import linalg
+
+fn main() {
+    let t = linalg.matrix(3, 4, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0])?
+    print(t[1].to_list())
+    print(t[1, 2])
+    print(t[0..2].shape())
+    print(t[.., 1..3].to_list())
+    print(t[1.., 3].to_list())
+    return Ok(0)
+}</code></pre>
+<pre class="out"><code class="text">[4.0, 5.0, 6.0, 7.0]
+6.0
+[2, 4]
+[1.0, 2.0, 5.0, 6.0, 9.0, 10.0]
+[7.0, 11.0]
+Ok(0)</code></pre>
+<ul>
+  <li>O resultado é uma <strong>cópia</strong>: mudar o tensor de onde veio não o muda, e
+    <code>t[i, j] = x</code> é um erro de sintaxe.</li>
+  <li>Um índice ou uma fatia fora do eixo é o erro <code>E0502</code>, que diz o eixo e a forma; uma fatia
+    não se corta ao tamanho. Não há índices negativos: a última linha é <code>t[t.shape()[0] - 1]</code>.</li>
+  <li>Mais componentes do que eixos é o erro <code>E0562</code>; um componente que não é <code>int</code> é o
+    <code>E0503</code> (um <code>u8</code> converte-se com <code>int(x)</code>).</li>
+  <li>Num <code>Var</code>, a mesma sintaxe é diferenciável: o gradiente volta só às posições escolhidas.
+    Indexar todos os eixos de um <code>Var</code> dá um <code>Var</code> de forma <code>[1]</code>, não um
+    <code>float</code>, para o gradiente continuar.</li>
+  <li><code>xs[i, j]</code> numa lista, string ou bytes é o erro <code>E0503</code>: uma lista de listas
+    escreve-se <code>xs[i][j]</code>.</li>
+  <li>No nativo (<code>build --native</code>), um programa com índices de tensor ainda corre no
+    interpretador.</li>
+</ul>
 <p class="note"><strong>v0.3:</strong> o operador <code>@</code> funciona agora também
 entre <code>Var</code> (autograd): <code>var_a @ var_b</code> → <code>ag::matmul</code>
 diferenciável. Os <code>Var</code> têm também <code>.shape()</code> e <code>.to_list()</code>.</p>
@@ -5921,7 +6158,7 @@ um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>,
 <table>
   <tr><th>Operação</th><th>Resultado</th></tr>
   <tr><td><code>b[i]</code></td><td>o byte, como <code>int</code> (negativos contam do fim)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>uma fatia <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>uma <a href="#types-fatias">fatia</a> <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>o mesmo, mas os limites a mais são cortados ao tamanho</td></tr>
   <tr><td><code>b.copy()</code></td><td>uma cópia própria (uma fatia mantém vivo o buffer de onde veio)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenar, comparar, procurar, iterar (inteiros)</td></tr>
@@ -7400,7 +7637,8 @@ fn main() {
   <tr><td><code>math.sinh / cosh / tanh(x)</code> · <code>math.hypot(x, y)</code></td><td>hiperbólicas; <code>hypot</code> é a hipotenusa, <code>sqrt(x² + y²)</code></td></tr>
   <tr><td><code>math.is_nan / is_inf / is_finite(x) -&gt; bool</code></td><td>testes a valores especiais. <code>x == math.nan</code> é sempre <code>false</code>, por isso só <code>is_nan</code> serve</td></tr>
   <tr><td><code>math.signum(x)</code></td><td>o sinal do número</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos; o <code>round</code> leva a metade para longe de zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 a 22) casas decimais, com a mesma regra, sobre o valor exacto do <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude e limites</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>máximo divisor comum / mínimo múltiplo comum</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constantes (float)</td></tr>
@@ -7412,6 +7650,7 @@ fn main() {
     print(math.pow(2.0, 10.0))          // =&gt; 1024.0  (or use the ** operator)
     print(math.clamp(15, 0, 10))        // =&gt; 10.0
     print(math.gcd(12, 18))             // =&gt; 6
+    print(math.round(3.14159, 2))       // =&gt; 3.14
 }</code></pre>
 <pre data-doc="corre"><code>import math
 print(math.hypot(3.0, 4.0), math.signum(-2.5))
@@ -7422,6 +7661,7 @@ print(math.sinh(0.0), math.cosh(0.0), math.tanh(0.0))</code></pre>
 false true
 true true
 0.0 1.0 0.0</code></pre>
+<p>Um argumento a mais ou a menos é erro <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> não ignora o <code>9</code>.</p>
 </section>
 
 <section class="page" id="random">
@@ -7552,7 +7792,11 @@ decimal   = digits "." digits [ exponent ] | digits exponent ;
 digits    = digit { digit | "_" } ;
 exponent  = ( "e" | "E" ) [ "+" | "-" ] digit { digit } ;
 character = "'" ( any character | escape ) "'" ;  (* 'a' is the same as "a" *)
-string    = '"' { letter, digit or sign | escape | "${" expression "}" } '"' ;
+string    = '"' { letter, digit or sign | escape | "${" expression [ ":" format ] "}" } '"' ;
+format    = [ [ fill ] align ] [ "+" | "-" | " " ] [ "#" ] [ "0" ] [ width ] [ "," ]
+            [ "." precision ] [ type ] ;
+align     = "&lt;" | "&gt;" | "^" ;
+type      = "d" | "f" | "e" | "%" | "x" | "X" | "o" | "b" | "s" | "?" ;
 bytes     = 'b"' { ascii | escape | "\x" hex hex } '"' ;
 escape    = "\n" | "\t" | "\r" | "\0" | "\\" | '\"' | "\'" ;</code></pre>
 <p>Espaços e mudanças de linha só separam elementos: não terminam instruções. O <code>;</code> é opcional. Por isso, uma linha que comece por <code>(</code>, <code>[</code> ou <code>-</code> continua a expressão anterior:</p>
@@ -7570,7 +7814,7 @@ print(b)</code></pre>
 <h2 id="gramatica-programa-e-declaracoes">Programa e declarações</h2>
 <pre data-file="EBNF"><code class="ebnf">program     = { import | declaration | statement } ;  (* loose statements: script mode *)
 import      = "import" name { "." name } [ "as" name ] ;
-declaration = function | struct | impl | contract | enum | model ;
+declaration = function | struct | impl | contract | enum | model | constant ;
 
 function = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] block ;
 params   = param { "," param } ;
@@ -7581,6 +7825,7 @@ struct   = "struct" name [ generics ] "{" { name [ ":" type ] [ "," ] } "}" ;
 impl     = "impl" [ name "for" ] name [ generics ] "{" { [ "@property" | "@setter" ] function } "}" ;
 contract = "contract" name "{" { "fn" name "(" [ params ] ")" [ "-&gt;" type ] } "}" ;
 enum     = "enum" name [ generics ] "{" { variant [ "," ] } "}" ;
+constant = "const" name [ ":" type ] "=" expression ;  (* literals, constants and operators *)
 variant  = name [ "(" type { "," type } ")" ] ;
 model    = "model" name "{" { name ":" expression [ "," ] } "}" ;</code></pre>
 <p>Se um ficheiro tiver uma <code>fn main()</code>, a execução começa nela. As formas antigas <code>type</code>, <code>graph</code>, <code>dataset</code> e <code>checkpoint</code> ainda são lidas, mas dão um <a href="#error-codes">aviso</a>.</p>
@@ -7630,7 +7875,8 @@ primary    = integer | decimal | character | string | bytes | "true" | "false" |
            | "spawn" [ "go" ] expression
            | ( "train" | "finetune" ) expression "{" { name ":" expression [ "," ] } "}"
            | ( "infer" | "embed" ) expression "on" expression ;
-suffix     = "(" [ argument { "," argument } ] ")" | "[" expression "]" | "." name | "?" ;
+suffix     = "(" [ argument { "," argument } ] ")" | "[" component { "," component } "]" | "." name | "?" ;
+component  = expression | [ expression ] ( ".." | "..=" ) [ expression ] ;  (* several: only on a Tensor or Var *)
 argument   = [ name ":" ] expression ;</code></pre>
 <p>Na condição de um <code>if</code>, <code>while</code>, <code>for</code> ou <code>match</code>, <code>Name {</code> abre o bloco e não um struct. Se precisares de um struct aí, põe-no entre parênteses.</p>
 <h2 id="gramatica-precedencia">Precedência</h2>
@@ -7648,7 +7894,7 @@ argument   = [ name ":" ] expression ;</code></pre>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparação e pertença</td><td>à esquerda</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>e</td><td>à esquerda</td></tr>
 <tr><td><code>||</code></td><td>ou</td><td>à esquerda</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>intervalo</td><td>à esquerda</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>intervalo; dentro de <code>[]</code>, uma <a href="#types-fatias">fatia</a></td><td>à esquerda</td></tr>
 <tr><td><code>|&gt;</code></td><td>passar para uma função</td><td>à esquerda</td></tr>
 </table>
 <div class="note warn"><p><strong>Um sinal a meio de uma conta abrange os produtos que vêm a seguir.</strong> <code>10 / -2 * 5</code> lê-se <code>10 / -(2 * 5)</code>. Põe o número negativo entre parênteses:</p></div>
@@ -7688,11 +7934,11 @@ true</code></pre>
 <pre data-file="ayize.ebnf"><code class="ebnf">(* File *)
 program           = { ";" | import | declaration | !declaration_start statement } END ;
 import            = "import" name { "." name } [ "as" name ] ;
-declaration_start = "import" | "fn" | "struct" | "impl" | "contract" | "enum" | "type" | "@"
+declaration_start = "import" | "fn" | "struct" | "impl" | "contract" | "enum" | "const" | "type" | "@"
                   | ( "model" | "graph" | "dataset" | "checkpoint" ) name ;
 
 (* Declarations *)
-declaration = { "@" member } ( function | struct | impl | contract | enum | model | old_form ) ;
+declaration = { "@" member } ( function | struct | impl | contract | enum | model | constant | old_form ) ;
 function    = "fn" name [ generics ] "(" [ params ] ")" [ "-&gt;" type ] block ;
 params      = param { "," param } [ "," ] ;
 param       = name [ ":" type ] ;
@@ -7705,6 +7951,7 @@ contract    = "contract" name "{" { signature } "}" ;
 signature   = "fn" name "(" [ params ] ")" [ "-&gt;" type ] ;
 enum        = "enum" name [ generics ] "{" { variant [ "," ] } "}" ;
 variant     = name [ "(" [ type { "," type } [ "," ] ] ")" ] ;
+constant    = "const" name [ ":" type ] "=" expression ;
 model       = "model" name "{" { field [ "," ] } "}" ;
 field       = name ":" expression ;
 
@@ -7768,7 +8015,9 @@ prefix     = ( "-" | "!" | "~" | "&lt;-" | "spawn" [ "go" ] ) product ;
 power      = unit [ "**" operand ] ;
 unit       = atom { suffix } !( "(" | "[" ) ;
 suffix     = "(" [ argument { "," argument } [ "," ] ] ")"
-           | "[" expression "]" | "." member | "?" ;
+           | "[" component { "," component } [ "," ] "]" | "." member | "?" ;
+component  = slice | expression ;  (* more than one component: only on a Tensor or a Var *)
+slice      = [ or ] ".." [ or ] &amp;( "]" | "," ) | [ or ] "..=" or &amp;( "]" | "," ) ;  (* only here may a bound be missing *)
 argument   = [ member ":" ] expression ;
 
 atom = INTEGER | DECIMAL | CHARACTER | STRING | BYTES | "true" | "false" | "nil"
@@ -7795,7 +8044,7 @@ name          = variable | "train" | "finetune" | "infer" | "embed" | "on" ;
 member        = NAME | reserved_word ;
 reserved_word = "fn" | "let" | "mut" | "if" | "else" | "for" | "in" | "while" | "loop"
               | "break" | "continue" | "return" | "match" | "defer" | "spawn" | "select"
-              | "contract" | "enum" | "type" | "import" | "struct" | "impl" | "model"
+              | "contract" | "enum" | "const" | "type" | "import" | "struct" | "impl" | "model"
               | "graph" | "dataset" | "checkpoint" | "train" | "finetune" | "infer"
               | "embed" | "on" | "true" | "false" | "nil" | "tensor" | "chan" | "dyn"
               | "list" | "set" ;</code></pre>
@@ -7907,12 +8156,13 @@ print(n)</code></pre>
 <p class="lead">Tudo o que a linguagem reserva e tudo o que está sempre disponível sem <code>import</code>.</p>
 
 <h2 id="keywords-palavras-chave">Palavras reservadas</h2>
-<p>São 39 palavras. Cada uma leva ao <a href="#palavras">glossário</a>, onde tem um exemplo completo.</p>
+<p>São 40 palavras. Cada uma leva ao <a href="#palavras">glossário</a>, onde tem um exemplo completo.</p>
 <h3 id="keywords-criar-nomes-funcoes-e-tipos">Criar nomes, funções e tipos</h3>
 <table>
   <tr><th>Palavra</th><th>Para que serve</th></tr>
   <tr><td><a href="#kw-let"><code>let</code></a></td><td>cria uma variável</td></tr>
   <tr><td><a href="#kw-mut"><code>mut</code></a></td><td>deixa a variável mudar</td></tr>
+  <tr><td><a href="#kw-const"><code>const</code></a></td><td>dá nome a um valor que se conhece antes de correr</td></tr>
   <tr><td><a href="#kw-fn"><code>fn</code></a></td><td>cria uma função</td></tr>
   <tr><td><a href="#kw-return"><code>return</code></a></td><td>sai da função com um valor</td></tr>
   <tr><td><a href="#kw-import"><code>import</code></a></td><td>traz um módulo</td></tr>
@@ -8077,6 +8327,18 @@ for price in [500, 250, 100] {
 print(total)</code></pre>
 <pre class="out"><code class="text">850</code></pre>
 <p>Combina com <a href="#kw-let"><code>let</code></a>, <a href="#kw-for"><code>for</code></a> e <a href="#kw-while"><code>while</code></a>.</p>
+<h3 id="kw-const"><code>const</code></h3>
+<p>Só ao nível de topo de um módulo. O valor calcula-se antes de o programa correr, e um <code>match</code> casa com ele como com o literal (ver <a href="#const">Constantes</a>).</p>
+<pre data-doc="corre"><code>const SEMANA = 7
+const ANO = 52 * SEMANA
+
+fn main() {
+    print(ANO)
+    print(match 7 { SEMANA =&gt; "uma semana", _ =&gt; "outro" })
+}</code></pre>
+<pre class="out"><code class="text">364
+uma semana</code></pre>
+<p>Combina com <a href="#kw-let"><code>let</code></a>, <a href="#kw-match"><code>match</code></a> e <a href="#kw-import"><code>import</code></a>.</p>
 <h3 id="kw-fn"><code>fn</code></h3>
 <p>Com nome, declara uma função. Sem nome, cria uma função anónima, que se guarda ou se passa a outra. <code>=&gt;</code> devolve logo a expressão.</p>
 <pre data-doc="corre"><code>fn double(n: int) -&gt; int {
@@ -8746,6 +9008,7 @@ selecção dos mais comuns:</p>
   <tr id="E0619"><td><code>E0619</code></td><td>duas <code>fn test_*</code> com o mesmo nome no mesmo ficheiro: só a última corria</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>o processo acabou a meio de um <a href="#test-isolado">teste</a>: um <code>os.exit</code>, um sinal ou uma biblioteca nativa que rebentou</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>um teste deixou <a href="#test-tarefas">tarefas</a> bloqueadas para sempre, ou ainda a correr 5 segundos depois</td></tr>
+  <tr id="E0622"><td><code>E0622</code></td><td><code>const</code> inválido: o valor não é constante (uma lista, uma chamada), o nome volta a ligar-se num <code>let</code>, parâmetro ou <code>for</code>, depende de si próprio, ou é um <code>float</code> num padrão de <code>match</code> (ver <a href="#const">Constantes</a>)</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>aviso: <code>type</code> de registo deprecado; <code>ayize fix</code> reescreve-o em <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>aviso: <code>graph</code>, <code>dataset</code> ou <code>checkpoint</code>, <a href="#keywords-deprecated">deprecados</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>aviso: <code>[workspace]</code> no <code>Ayize.toml</code> é ignorado, porque os workspaces ainda não existem</td></tr>

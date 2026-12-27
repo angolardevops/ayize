@@ -1,0 +1,7 @@
+// Os componentes de um índice de tensor são `int`.
+import linalg
+fn main() {
+    let t = linalg.zeros([2, 2])
+    print(t[0, 1.5])
+    print(t[.., 0..2.0])
+}

@@ -20,6 +20,13 @@ use ayize_lexer::Span;
 use ayize_parser::ast::{BinOp, Pattern, UnOp};
 use ayize_parser::name::Name;
 use ops::*;
+
+/// Um pedaço de uma string interpolada: texto, ou o valor seguinte (com o formato de
+/// `${x:.2f}`, se o tiver).
+pub(crate) enum Piece {
+    Text(String),
+    Val(Option<ayize_parser::fmtspec::FormatSpec>),
+}
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -82,11 +89,11 @@ pub(crate) enum I {
     Tick,
     /// `role` é o de `eval::int_or`.
     CheckInt { a: u16, role: u16 },
-    /// Um limite de `base[a..b]`: a mensagem depende de `base` ser `bytes`.
-    CheckBound { base: u16, a: u16 },
     PastEnd { a: u16 },
     RangeList { inclusive: bool, d: u16, a: u16 },
-    /// `a[a+1 .. a+2]`.
+    /// `a[…]` com os componentes de `subscripts[k]` nos registos a seguir a `a` (AEP-0047 §1).
+    IndexN { d: u16, a: u16, k: u16 },
+    /// `a[a+1 .. a+2]`; um limite `nil` é omisso (`xs[..b]`, `xs[a..]`).
     Slice { inclusive: bool, d: u16, a: u16 },
     /// O contador está em `a`, o limite em `a + 1` e a variável em `a + 2`.
     NextInt { a: u16, to: i16 },
@@ -195,7 +202,10 @@ pub(crate) struct Code {
     names: Vec<Global>,
     texts: Vec<Rc<str>>,
     /// O texto de cada parte de uma string interpolada (`None` = o registo seguinte).
-    interps: Vec<Vec<Option<String>>>,
+    interps: Vec<Vec<Piece>>,
+    /// Os componentes de cada `t[i, a..b]`: `None` = uma posição (um registo), `Some(inclusive)`
+    /// = uma fatia (dois registos, `nil` no limite omisso).
+    pub(crate) subscripts: Vec<Vec<Option<bool>>>,
     kwargs: Vec<Vec<String>>,
     structs: Vec<(String, Vec<String>)>,
     /// O padrão e o primeiro registo das ligações dele.
@@ -1005,13 +1015,6 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                     eval::int_or(take(&mut r!(a)), role)?;
                 }
             }
-            I::CheckBound { base, a } => {
-                if !matches!(r!(a), Value::Int(_)) {
-                    place!();
-                    let role = if matches!(r!(base), Value::Bytes(_)) { eval::SLICE_BOUNDS } else { eval::RANGE_BOUNDS };
-                    eval::int_or(take(&mut r!(a)), role)?;
-                }
-            }
             I::PastEnd { a } => {
                 if let Value::Int(n) = r!(a) {
                     place!();
@@ -1023,14 +1026,42 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let (Value::Int(lo), Value::Int(hi)) = (&r!(a), &r!(a + 1)) else { return Err(broken()) };
                 r!(d) = eval::range_list(*lo, *hi, inclusive)?;
             }
+            I::IndexN { d, a, k } => {
+                leave!();
+                let base = take(&mut r!(a));
+                let mut at = usize::from(a) + 1;
+                let mut subs = Vec::new();
+                for kind in &c.subscripts[usize::from(k)] {
+                    let bound = |v: &Value| match v {
+                        Value::Nil => Ok(None),
+                        v => crate::tensor_index::sub_int(v).map(Some),
+                    };
+                    match kind {
+                        None => {
+                            subs.push(ayize_stdlib::linalg::Sub::At(crate::tensor_index::sub_int(&r[at])?));
+                            at += 1;
+                        }
+                        Some(inclusive) => {
+                            subs.push(ayize_stdlib::linalg::Sub::Range(bound(&r[at])?, bound(&r[at + 1])?, *inclusive));
+                            at += 2;
+                        }
+                    }
+                }
+                if !crate::tensor_index::is_indexable_tensor(&base) {
+                    return Err(crate::tensor_index::not_a_tensor(&base, subs.len()));
+                }
+                r!(d) = crate::tensor_index::subscript(&base, &subs)?;
+            }
             I::Slice { inclusive, d, a } => {
                 leave!();
                 let b = take(&mut r!(a));
-                let (Value::Int(lo), Value::Int(hi)) = (&r!(a + 1), &r!(a + 2)) else { return Err(broken()) };
-                r!(d) = match &b {
-                    Value::Bytes(bs) => crate::bytes::index_range(bs, *lo, *hi, inclusive).map_err(native_err)?,
-                    b => eval::index_value(b, &eval::range_list(*lo, *hi, inclusive)?)?,
+                let bound = |v: &Value| match v {
+                    Value::Int(n) => Ok(Some(*n)),
+                    Value::Nil => Ok(None),
+                    _ => Err(broken()),
                 };
+                let (lo, hi) = (bound(&r!(a + 1))?, bound(&r!(a + 2))?);
+                r!(d) = eval::slice_value(&b, lo, hi, inclusive)?;
             }
             I::NextInt { a, to } => {
                 let a = usize::from(a);
@@ -1216,10 +1247,14 @@ fn run_frame(f: &Rc<Closure>, regs: &mut Regs, base: usize, at: &mut usize, side
                 let mut vals = r[usize::from(a)..].iter_mut();
                 for part in &c.interps[usize::from(k)] {
                     match part {
-                        Some(t) => out.push_str(t),
-                        None => {
+                        Piece::Text(t) => out.push_str(t),
+                        Piece::Val(spec) => {
                             if let Some(v) = vals.next() {
-                                out.push_str(&display(&take(v)));
+                                let v = take(v);
+                                match spec {
+                                    None => out.push_str(&display(&v)),
+                                    Some(f) => out.push_str(&crate::value::format_with(&v, f).map_err(|m| rt(Err_::E0531, m))?),
+                                }
                             }
                         }
                     }

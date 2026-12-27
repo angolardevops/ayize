@@ -1002,7 +1002,7 @@
 <p class="more"><strong>The concept behind it:</strong> <a href="#f-aprender">How a model learns</a></p>
 <p class="more"><strong>Find out more:</strong> <a href="#ai-native">train, infer and embed</a> · <a href="#gpt">gpt</a> · <a href="#metrics">metrics</a></p>
 </section>
-<section class="page" id="vars" data-src="623378938386173d">
+<section class="page" id="vars" data-src="22831762c41e5f22">
 <p class="eyebrow">Language</p>
 <h1>Variables</h1>
 <p class="lead"><code>let</code> declares, <code>let mut</code> allows reassignment. A name that is not declared, or never used, is an error.</p>
@@ -1016,9 +1016,33 @@
 <h2 id="extras">Destructuring</h2>
 <p>Unpacks a tuple or list into several names (the number of names has to match, otherwise E0552):</p>
 <pre data-n="3"></pre>
+
+<h2 id="const">Constants: <code>const</code></h2>
+<p><code>const NAME = value</code>, only at the top level of a module, names a value that is known before the
+program runs. The value is a literal (<code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>), another
+constant, or a combination of them with arithmetic, comparison and logical operators and interpolation. The annotation is
+optional (<code>const RATE: float = 1</code> stores <code>1.0</code>).</p>
+<pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<ul>
+  <li>The value is computed in <code>check</code>: an overflow or a division by zero are <code>E0521</code> and
+  <code>E0501</code> before the program runs. The arithmetic is the same as in the running program (<code>7 / 2</code> is
+  <code>3</code>).</li>
+  <li>A list, a map or a function call are not constants (they would be mutable or have effects): for that, use a
+  function. It is <code>E0622</code>, as is a constant that depends on itself.</li>
+  <li>It is immutable: assigning to it is <code>E0434</code>. The name cannot be bound again in a <code>let</code>, a
+  parameter or a <code>for</code> either (<code>E0622</code>): <code>LADO</code> means one thing only in the whole
+  module.</li>
+  <li>In a <code>match</code>, a constant matches its value, like the literal. A <code>float</code> is not a
+  pattern.</li>
+  <li>Whoever imports the module sees it as it sees the functions (<code>cfg.LIMIT</code>); a name starting with
+  <code>_</code> stays private. A constant from another module cannot be a <code>match</code> pattern yet, and
+  <code>build --native</code> only folds it when it is from the same file.</li>
+  <li>In the REPL, a constant can use the ones that came in the same entry, but not those from earlier entries.</li>
+</ul>
 </section>
 
-<section class="page" id="types" data-src="e20a5195c280eada">
+<section class="page" id="types" data-src="3210dfbdbcaf38d1">
 <p class="eyebrow">Language</p>
 <h1>Types</h1>
 <p class="lead">Ayize has a small set of types; everything else is built from these.</p>
@@ -1041,31 +1065,54 @@
 </table>
 <pre data-n="1"></pre>
 <p>What each type can do: <a href="#m-lista">list</a> · <a href="#m-string">string</a> · <a href="#m-mapa">map</a> · <a href="#m-conjunto">set</a>.</p>
+<h2 id="types-fatias">Slices</h2>
+<p>A <strong>slice</strong> is a piece of a list, a string or <code>bytes</code>, with a range inside the
+<code>[]</code>. <code>xs[a..b]</code> goes from <code>a</code> up to before <code>b</code>; <code>xs[a..=b]</code>
+includes <code>b</code>. Without the start, it begins at the beginning; without the end, it goes to the end.</p>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<ul>
+  <li>A list gives a <strong>new list</strong>, with the same elements (a shallow copy): a <code>push</code> on the
+    slice does not change the original, but an element that is a list is the same in both.</li>
+  <li>A string is cut in characters, like <code>s[i]</code>, not in bytes.</li>
+  <li><code>bytes</code> give a view <strong>without a copy</strong> of the same buffer (see <a href="#bytes"><code>bytes</code></a>).</li>
+  <li>The bounds are <code>int</code>. A bound outside <code>0..=len</code>, negative included, or a start after the
+    end, is the error <code>E0502</code>: the slice is <strong>not cut down silently</strong>, unlike Python. To cut
+    to size, use <code>xs.slice(a, b)</code>.</li>
+  <li>The open forms (<code>a..</code>, <code>..b</code>, <code>..</code>) exist only inside <code>[]</code>: in a
+    <code>for</code>, a range has both bounds. <code>..=</code> always has an end.</li>
+  <li>A slice is a value, not a place: <code>xs[0..2] = ys</code> is a syntax error.</li>
+</ul>
+<div class="note"><p><strong>Limits today.</strong> A slice of a tuple or a map is the error
+<code>E0503</code>; on a tensor, the slice is on axis 0 and has a form with commas, in
+<a href="#linalg-indices">tensor indices and slices</a>. Natively (<code>build --native</code>), slices of <code>bytes</code>
+are instructions of their own and those of strings and lists go through the library bridge, with the same rules; a
+<code>for</code> or an index over the slice of a list of numbers still sends the program to the interpreter.</p></div>
 <h2 id="types-tamanho-fixo">Fixed-size numbers</h2>
 <p>For most programs, <code>int</code> and <code>float</code> are enough. The others are for when size matters: a binary format, a colour, a counter that has to fit in 32 bits.</p>
 <p>A number written in the code takes the type of the place where it is. That can come from an annotation, a field, a parameter or the other side of the calculation:</p>
-<pre data-n="2"></pre>
-<pre data-n="3"></pre>
-<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
-<p>Two different types do not mix in a calculation. Convert one of them:</p>
 <pre data-n="4"></pre>
 <pre data-n="5"></pre>
+<p>Without a context, an integer is <code>int</code> and a decimal is <code>float</code>. An integer above the maximum of <code>int</code> is a <code>u64</code>. An integer never becomes <code>f32</code> by itself: write <code>5.0</code>.</p>
+<p>Two different types do not mix in a calculation. Convert one of them:</p>
+<pre data-n="6"></pre>
+<pre data-n="7"></pre>
 <table>
 <tr><th>Conversion</th><th>If the value does not fit</th></tr>
 <tr><td><code>u8(x)</code></td><td>error <code>E0521</code></td></tr>
 <tr><td><code>u8.try_from(x)</code></td><td>returns <code>Err</code>; if it fits, <code>Ok(value)</code></td></tr>
 <tr><td><code>u8.wrapping(x)</code></td><td>keeps the lowest 8 bits</td></tr>
 </table>
-<pre data-n="6"></pre>
+<pre data-n="8"></pre>
 <p>The same three forms exist on every integer type, <code>int</code> included. <code>float</code> and <code>f32</code> lack only <code>wrapping</code>. A decimal with a fractional part is not converted to an integer: round it first.</p>
 <p>A calculation that goes past the limit is the error <code>E0521</code>, at any size. If you want it to wrap around, as in a <em>hash</em>, use <code>wrapping_add</code>, <code>wrapping_sub</code> or <code>wrapping_mul</code>:</p>
-<pre data-n="7"></pre>
-<pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
 <p>The names from Rust and Go work too: <code>i64</code> and <code>isize</code> are <code>int</code>, <code>f64</code> is <code>float</code>, <code>byte</code> is <code>u8</code>, <code>uint</code> and <code>usize</code> are <code>u64</code>.</p>
 <div class="note"><p><strong>Limits today.</strong> An index can be of any integer type, but the ends of a range (<code>0..n</code>) and almost all the functions of the library ask for <code>int</code> or <code>float</code>: pass them <code>int(n)</code> or <code>float(x)</code>. A program with these types does not compile with <code>build --native</code> yet, and <code>--jit</code> runs it in the interpreter.</p></div>
 </section>
 
-<section class="page" id="strings" data-src="0d3380fd0654fae6">
+<section class="page" id="strings" data-src="0bda48c21780a681">
 <p class="eyebrow">Language</p>
 <h1>Strings and interpolation</h1>
 <p class="lead">Strings support interpolation with <code>${expr}</code> (any expression) and a rich set of methods.</p>
@@ -1073,9 +1120,46 @@
 <p>A string is a sequence of Unicode characters, stored as UTF-8. Positions and length count characters, not bytes: <code>"café".len()</code> is 4.</p>
 <p>A string is never altered once created. Methods that seem to change it, such as <code>upper</code> or <code>replace</code>, return another one. So it can be shared between names, lists and map keys without a change on one side appearing on the other. The price is that joining many pieces with <code>+</code> inside a loop copies the whole text on every pass: keep the pieces in a list and use <code>join</code> at the end.</p>
 <p>Interpolation avoids another problem. With <code>+</code>, you have to convert each value to text; inside <code>${…}</code>, any value is converted for you.</p>
-<p><code>${...}</code> takes <strong>one</strong> expression: <code>"${x y}"</code> is a syntax error. There are no format specifications yet, and <code>"${x:.2f}"</code> is an error instead of ignoring the <code>:.2f</code>; AEP-0048 proposes them.</p>
+<p><code>${...}</code> takes <strong>one</strong> expression: <code>"${x y}"</code> is a syntax error. A format can
+follow it, after a <code>:</code> (see <a href="#strings-formato">Format</a>).</p>
 <pre data-n="1"></pre>
 <p>All the methods, with cost and examples: <a href="#m-string">string methods</a>.</p>
+
+<h2 id="strings-formato">Format: <code>"${x:.2f}"</code></h2>
+<p>After the expression, a <code>:</code> opens the format. It is the mini-language of Python's <code>format</code> and
+Rust's <code>format!</code>: <code>[[fill]align][sign][#][0][width][,][.precision][type]</code>. The
+<code>:</code> is the first one outside <code>()</code>, <code>[]</code>, <code>{}</code> and strings, so
+<code>"${f(x: 1)}"</code> and <code>"${m["a:b"]}"</code> are still just expressions.</p>
+<table>
+  <tr><th>Part</th><th>Meaning</th></tr>
+  <tr><td><code>&lt;</code> <code>&gt;</code> <code>^</code></td><td>align left, right or centre within the width; the character before it is the fill (<code>*^9</code>). By default, numbers go right and everything else left</td></tr>
+  <tr><td><code>+</code> · space</td><td>a sign on positive numbers too, or a space in its place</td></tr>
+  <tr><td><code>#</code></td><td>the <code>0x</code>, <code>0o</code> or <code>0b</code> prefix; with <code>f</code>, <code>e</code> and <code>%</code>, the point even with no decimals</td></tr>
+  <tr><td><code>0</code></td><td>zeros between the sign and the digits, up to the width</td></tr>
+  <tr><td><code>,</code></td><td>thousands separator</td></tr>
+  <tr><td><code>.p</code></td><td>decimal places with <code>f</code>, <code>e</code> and <code>%</code>; on a string, how many characters are kept</td></tr>
+  <tr><td><code>d</code> · <code>x</code> <code>X</code> <code>o</code> <code>b</code></td><td>an <code>int</code> in base 10, 16, 8 or 2</td></tr>
+  <tr><td><code>f</code> · <code>e</code> · <code>%</code></td><td>fixed decimal, scientific notation, percentage (multiplies by 100); 6 places by default; an <code>int</code> is converted to <code>float</code></td></tr>
+  <tr><td><code>s</code></td><td>a string</td></tr>
+  <tr><td><code>?</code></td><td>the debug form: strings in quotes, also inside lists and maps</td></tr>
+</table>
+<pre data-n="2"></pre>
+<pre data-n="3"></pre>
+<p>The text is the same Python gives for the same specification; the conformance suite compares them in 47 cases.
+Where Python guesses, Ayize gives an error:</p>
+<ul>
+  <li>A badly written format (<code>"${x:.2q}"</code>) is a parse error, with the character marked.</li>
+  <li>A format that does not fit the value is <code>E0531</code>: in <code>check</code>, when the type is known
+  (<code>.2f</code> on a string), and at run time when it is not.</li>
+  <li><code>d</code>, <code>x</code>, <code>o</code> and <code>b</code> on a <code>float</code> are errors, they do not truncate (use
+  <code>.0f</code>, or <code>int(x)</code>).</li>
+  <li><code>.2</code> on a <code>float</code> needs a type, <code>.2f</code> or <code>.2e</code> (in Python it would be
+  <code>g</code>), and on an <code>int</code> it does not exist.</li>
+  <li>The sign, <code>#</code>, <code>0</code> and <code>,</code> are for numbers only: on a string, a
+  <code>bool</code> or a list they are errors. For these values, the format only has fill, alignment,
+  width and <code>?</code>.</li>
+</ul>
+<p><code>build --native</code> and <code>--jit</code> format with the same function as the interpreter.</p>
 </section>
 
 <section class="page" id="ops" data-src="06af6317926cc28c">
@@ -2277,7 +2361,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="2"></pre>
 </section>
 
-<section class="page" id="cli" data-src="c3051b411953ef79">
+<section class="page" id="cli" data-src="4605a9670e29a94d">
 <p class="eyebrow">Tools</p>
 <h1>The ayize command</h1>
 <p class="lead">The whole toolchain is the <code>ayize</code> command.</p>
@@ -2300,7 +2384,7 @@ task B:             reads 10                writes 11</code></pre>
 <tr><td><code>ayize publish [--push]</code></td><td>refuses errors, failing tests and uncommitted changes; then creates the git tag</td></tr>
 <tr><td><code>ayize build</code> · <code>ayize install</code></td><td>an executable with the program and its dependencies inside / installs it in <code>~/.ayize/bin</code></td></tr>
 <tr><td><code>ayize build --target linux-arm64</code></td><td>the same executable, for another platform, in <code>build/linux-arm64/</code>; <code>--all-targets</code> makes one for each installed target (<a href="#build-target">see below</a>)</td></tr>
-<tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>installs, lists and removes the runtimes of those targets</td></tr>
+<tr><td><code>ayize toolchain add</code> · <code>list</code> · <code>remove</code></td><td>installs, lists and removes the runtimes and the native libraries of those targets</td></tr>
 <tr><td><code>ayize build --native</code></td><td>compiles to a native binary (AOT, through LLVM)</td></tr>
 <tr><td><code>ayize doctor</code></td><td>checks the installation (native backend, runtime static libraries, C linker, git) and gives the command that fixes what is missing</td></tr>
 <tr><td><code>ayize doc</code></td><td>generates the API reference in markdown and HTML, with the signature of each function and method</td></tr>
@@ -2315,7 +2399,7 @@ task B:             reads 10                writes 11</code></pre>
 <h2 id="build-target">Building for another platform</h2>
 <p><code>ayize build</code> joins the program to a <em>runtime</em>: <code>ayize</code> itself. With the runtime of another target, the executable runs there, with nothing else to install:</p>
 <pre data-n="2"></pre>
-<p><strong>No runtimes have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
+<p><strong>No packages have been published yet:</strong> until the first release that brings them, <code>toolchain add</code> gives an error.</p>
 <p>The targets are <code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x64</code> and <code>windows-x64</code>. The README shows which ones the CI builds and runs successfully.</p>
 <ul>
 <li>The runtime is <strong>signed</strong>, and it is verified when it is installed and on every <code>build</code>. It has to be of the same version as <code>ayize</code>.</li>
@@ -2328,8 +2412,10 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="3"></pre>
 <p>By default, the binary runs on any machine with the same architecture. With <code>--cpu=native</code> it uses the instructions of the CPU where it is compiled: numeric code may get faster, but the binary may not start on an older CPU.</p>
 <pre data-n="4"></pre>
-<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<p>It also builds for another platform, with that platform's libraries. For Linux no linker is needed: <code>ayize</code> brings its own. For macOS you need a Mac, because of Apple's SDK. For Windows it does not generate native code yet: use <a href="#build-target"><code>build --target</code></a> without <code>--native</code>.</p>
 <pre data-n="5"></pre>
+<p>The native build is <strong>reproducible</strong>: with the same <code>ayize</code>, the same linker and (on macOS) the same SDK, the same code gives the same file, byte for byte, whatever the folder and the name in <code>-o</code>. So whoever receives a binary can compile it again and compare the hash:</p>
+<pre data-n="6"></pre>
 </section>
 
 <section class="page" id="testing" data-src="72c77b30b624a12a">
@@ -2569,7 +2655,7 @@ task B:             reads 10                writes 11</code></pre>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="nn" data-src="29f3f0ac196ea567">
+<section class="page" id="nn" data-src="ef82beeff9231b1a">
 <p class="eyebrow">Library · models and training</p>
 <h1>nn</h1>
 <p class="lead"><em>Autograd</em> primitives (reverse mode, <em>gradient-checked</em>) and optimizers.</p>
@@ -2577,40 +2663,67 @@ task B:             reads 10                writes 11</code></pre>
 <table>
   <tr><th>Function</th><th>Signature</th><th>Description</th></tr>
   <tr><td><code>nn.param</code></td><td><code>(t: Tensor) -&gt; Var</code></td><td>trainable leaf</td></tr>
+  <tr><td><code>nn.stack</code></td><td><code>(vs: list[Var], axis: int) -&gt; Var</code></td><td>stacks along a new axis, differentiable (the <code>linalg.stack</code> of <code>Var</code>s)</td></tr>
   <tr><td><code>nn.matmul</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>differentiable matrix product</td></tr>
   <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>element by element (NumPy broadcasting), or the operators <code>+ - * /</code></td></tr>
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>reduction to a scalar (the loss of <code>nn.backward</code>, which requires a scalar)</td></tr>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activations</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>mean squared error; the two shapes have to be equal</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>cross-entropy</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates (raises an error if the loss is not finite)</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>backpropagates, and <strong>adds</strong> to the gradient of each parameter until the next <code>zero_grad</code> (see <a href="#nn-modelos">below</a>); a non-finite loss is <code>E0549</code></td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — rotary position (preserves the norm)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU with <code>nn.mul</code>)</td></tr>
+  <tr><td><code>nn.params</code></td><td><code>(model) -&gt; list[Var]</code></td><td>the <code>Var</code>s of a model written as a <code>struct</code>, in declaration order (see <a href="#nn-modelos">below</a>)</td></tr>
+  <tr><td><code>nn.named_params</code></td><td><code>(model) -&gt; list[(string, Var)]</code></td><td>the same, with the path of each one (<code>blocos.0.q</code>)</td></tr>
+  <tr><td><code>nn.state</code></td><td><code>(model) -&gt; map[string, Tensor]</code></td><td>a copy of the value of each parameter, by name</td></tr>
+  <tr><td><code>nn.load_params</code></td><td><code>(model, tensors: map[string, Tensor], strict: bool = true) -&gt; Result[nil, string]</code></td><td>puts the values into the model; a missing name, a different shape or (with <code>strict</code>) an extra name is <code>Err</code>, and nothing changes</td></tr>
   <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>optimizers</td></tr>
   <tr><td><code>nn.embedding</code></td><td><code>(table: Var, ids: list[int]) -&gt; Var</code></td><td><code>[len(ids), d]</code>, row <code>i</code> is <code>table[ids[i]]</code>; repeated ids add up their gradients</td></tr>
   <tr><td><code>nn.layernorm</code></td><td><code>(x: Var, gamma: Var, beta: Var, eps: float = 1e-5) -&gt; Var</code></td><td>normalizes each row; <code>gamma</code>/<code>beta</code> of shape <code>[d]</code> or <code>[1, d]</code></td></tr>
   <tr><td><code>nn.attention</code></td><td><code>(q, k, v: Var, causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td><code>softmax(q kᵀ · scale) v</code>; without <code>scale</code> it is <code>1/√d</code>; with <code>causal</code>, position <code>i</code> only sees <code>j ≤ i</code></td></tr>
   <tr><td><code>nn.attention_masked</code></td><td><code>(q, k, v, key_mask: list[bool], causal: bool = true, scale: float? = nil) -&gt; Var</code></td><td>the keys with <code>false</code> receive no attention (padding); a row without a visible key is <code>E0562</code></td></tr>
   <tr><td><code>nn.dropout</code></td><td><code>(x: Var, p: float, rng: Rng, training: bool = true) -&gt; Var</code></td><td>the mask comes from the <code>random.Rng</code> you pass: the same <code>seed</code> gives the same mask</td></tr>
-  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatenates; for now only <code>axis: 1</code> (columns)</td></tr>
+  <tr><td><code>nn.cat</code></td><td><code>(parts: list[Var], axis: int) -&gt; Var</code></td><td>concatenates on any axis; the other dimensions must be equal (<code>E0562</code>, with the shapes). Differentiable, like <code>nn.stack</code></td></tr>
   <tr><td><code>nn.slice</code></td><td><code>(x: Var, start: int, end: int, axis: int = 1) -&gt; Var</code></td><td>columns (or, with <code>axis: 0</code>, rows) <code>start..end</code>; the gradient goes back only to the slice</td></tr>
   <tr><td><code>nn.scale</code></td><td><code>(x: Var, s: float) -&gt; Var</code></td><td><code>x · s</code></td></tr>
 </table>
 <p>An argument of the wrong shape, an id outside the table or a <code>p</code> outside <code>[0, 1)</code> is <code>E0562</code>, with the shapes in the message.</p>
 <p>The three pieces <code>rms_norm</code>+<code>rope</code>+<code>silu</code> are the basis of modern architectures (Llama/Mistral); the <a href="#llama"><code>llama</code></a> module already combines them (AEP-0012).</p>
 <p><code>Var</code>: <code>value() -&gt; Tensor</code>, <code>grad() -&gt; Tensor</code>,
-<code>zero_grad()</code>, <code>set_value(t: Tensor)</code> (same shape, otherwise <code>E0562</code>; it clears the gradient), <code>numel() -&gt; int</code>. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
+<code>zero_grad()</code>, <code>set_value(t: Tensor)</code> (same shape, otherwise <code>E0562</code>; it clears the gradient), <code>numel() -&gt; int</code>, <code>tril(k?)</code>/<code>triu(k?)</code>, <code>dtype()</code>, and the
+<a href="#linalg-indices">indices and slices</a> of tensors, differentiable. <code>Sgd</code>/<code>Adam</code>: <code>step()</code>, <code>zero_grad()</code>.</p>
 <p>A transformer block is written with these pieces:</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 <p>For classification, the loss is the cross-entropy over <em>logits</em> and integer targets:</p>
 <pre data-n="3"></pre>
-<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<h3 id="nn-modelos">A model is a <code>struct</code>: <code>nn.params</code></h3>
+<p>There is no base class and no layer registry. A model is a <code>struct</code> with <code>Var</code> fields,
+lists and maps of <code>Var</code>, and other <code>struct</code>s. <code>nn.params(m)</code> walks it depth
+first and returns the <code>Var</code>s:</p>
+<ul>
+<li>fields come in the order they are declared, so the order is the same on every run;</li>
+<li>a list gives the names <code>field.0</code>, <code>field.1</code>, and a map gives <code>field.&lt;key&gt;</code>, in insertion order;</li>
+<li>the same <code>Var</code> reached by two paths (shared weights) appears once, with the first name, so the optimizer does not step it twice;</li>
+<li>a <code>Tensor</code> in a field is not a parameter: it is a fixed value, such as a mask or the RoPE table.</li>
+</ul>
 <pre data-n="4"></pre>
+<pre data-n="5"></pre>
+<p><code>nn.load_params(m, tensors)</code> checks everything before it writes. If a name is missing, a shape
+does not match or, with <code>strict: true</code> (the default), a name is left over, it returns an
+<code>Err</code> that lists the problems, and the model stays as it was. With <code>strict: false</code>,
+extra names are ignored.</p>
+<p><strong>The gradient accumulates.</strong> <code>nn.backward</code> adds to the gradient of each parameter,
+and only <code>zero_grad</code> clears it. So <code>k</code> backwards of <code>loss_i / k</code> give the same
+gradient as one backward of the batch mean. To train with a batch larger than fits in memory, run the
+<code>backward</code> of each part and a single <code>opt.step()</code> at the end. Forgetting the
+<code>zero_grad</code> adds in the gradients of the previous step.</p>
+<p class="note"><strong>Divergence is <em>loud</em> by default.</strong> If the loss is not finite (NaN/Inf), <code>nn.backward</code> raises <code>E0549</code> instead of silently corrupting the gradients of the model: a coded, propagated error, neither a panic nor a silence. To <em>recover</em> explicitly (lower the <code>lr</code>, restore a checkpoint), check <code>loss.value().is_finite()</code> <strong>before</strong> <code>backward</code>:</p>
+<pre data-n="6"></pre>
 </section>
 
-<section class="page" id="linalg" data-src="9ac63407f3912bbc">
+<section class="page" id="linalg" data-src="7a7e51c7a8afe2ea">
 <p class="eyebrow">Library · models and training</p>
 <h1>linalg</h1>
 <p class="lead">N-dimensional tensors, with <code>@</code>, broadcasting and the GPU when it pays off.</p>
@@ -2625,10 +2738,33 @@ task B:             reads 10                writes 11</code></pre>
   <tr><td><code>linalg.device</code></td><td><code>() -&gt; str</code></td><td>active device for large operations: <code>"gpu-wgpu(…)"</code>, <code>"gpu-cuda(…)"</code> or <code>"cpu"</code></td></tr>
   <tr><td><code>linalg.gpu_threshold</code></td><td><code>() -&gt; int</code></td><td>active threshold (in <code>m·n·k</code>) from which <code>matmul</code>/<code>bmm</code>/<code>linear</code>/<code>attention</code> go to the GPU</td></tr>
   <tr><td><code>linalg.set_gpu_threshold</code></td><td><code>(n: int) -&gt; int</code></td><td>sets the threshold and returns the previous one; <code>n &lt; 0</code> → <code>E0534</code></td></tr>
+  <tr><td><code>linalg.cat</code></td><td><code>(ts: list[Tensor], axis: int) -&gt; Tensor</code></td><td>joins along an axis that exists; the other dimensions are equal (otherwise <code>E0562</code>)</td></tr>
+  <tr><td><code>linalg.stack</code></td><td><code>(ts: list[Tensor], axis: int) -&gt; Tensor</code></td><td>stacks tensors of the same shape along a new axis</td></tr>
+  <tr><td><code>linalg.tril</code> / <code>triu</code></td><td><code>(n: int, k?: int) -&gt; Tensor</code></td><td><code>n × n</code> mask with 1 in the triangle below / above diagonal <code>k</code> (the causal one is <code>linalg.tril(T)</code>)</td></tr>
 </table>
-<p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>, <code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>, <code>relu()</code>, <code>softmax()</code>, <code>argmax() → int</code>, <code>sum/mean/max/min</code> (accept <code>axis</code>), <code>var/std</code>. N-d ufuncs: <code>exp/log/sqrt/abs/sin/cos/neg/pow</code>; and <code>slice(axis,start,end)</code>, <code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>.</p>
-<p class="note"><strong>v0.3:</strong> the <code>@</code> operator now also works between <code>Var</code> (autograd): <code>var_a @ var_b</code> → a differentiable <code>ag::matmul</code>. <code>Var</code> also has <code>.shape()</code> and <code>.to_list()</code>.</p>
+<p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>, <code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>, <code>relu()</code>, <code>softmax()</code>, <code>argmax() → int</code>, <code>sum/mean/max/min</code> (accept <code>axis</code>), <code>var/std</code>. N-d ufuncs: <code>exp/log/sqrt/abs/sin/cos/neg/pow</code>; and <code>slice(axis,start,end)</code>, <code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>, <code>tril(k?)</code>/<code>triu(k?)</code> (2-D: zeros outside the triangle) and <code>dtype()</code>, which today is always <code>"f64"</code>.</p>
+<h2 id="linalg-indices">Indices and slices</h2>
+<p>A tensor is indexed with one component per axis, separated by commas; the axes left out stay whole. An
+<code>int</code> picks a position and removes the axis; a slice <code>a..b</code> (or <code>a..</code>,
+<code>..b</code>, <code>..</code>, <code>a..=b</code>) keeps it. Indexing every axis gives a <code>float</code>.</p>
 <pre data-n="1"></pre>
+<pre data-n="2"></pre>
+<ul>
+  <li>The result is a <strong>copy</strong>: changing the tensor it came from does not change it, and
+    <code>t[i, j] = x</code> is a syntax error.</li>
+  <li>An index or a slice outside the axis is the error <code>E0502</code>, which names the axis and the shape; a
+    slice is not cut to size. There are no negative indices: the last row is <code>t[t.shape()[0] - 1]</code>.</li>
+  <li>More components than axes is the error <code>E0562</code>; a component that is not an <code>int</code> is
+    <code>E0503</code> (a <code>u8</code> is converted with <code>int(x)</code>).</li>
+  <li>On a <code>Var</code>, the same syntax is differentiable: the gradient flows back only to the chosen
+    positions. Indexing every axis of a <code>Var</code> gives a <code>Var</code> of shape <code>[1]</code>, not a
+    <code>float</code>, so that the gradient carries on.</li>
+  <li><code>xs[i, j]</code> on a list, string or bytes is the error <code>E0503</code>: a list of lists is written
+    <code>xs[i][j]</code>.</li>
+  <li>Natively (<code>build --native</code>), a program with tensor indices still runs in the interpreter.</li>
+</ul>
+<p class="note"><strong>v0.3:</strong> the <code>@</code> operator now also works between <code>Var</code> (autograd): <code>var_a @ var_b</code> → a differentiable <code>ag::matmul</code>. <code>Var</code> also has <code>.shape()</code> and <code>.to_list()</code>.</p>
+<pre data-n="3"></pre>
 </section>
 
 <section class="page" id="tokenizer" data-src="dfe0334a33547d95">
@@ -3047,7 +3183,7 @@ corpus and not only its end.</p>
 <p>In PostgreSQL, a single <code>query</code> or <code>rows</code> without parameters accepts several statements, but only one may return a result. <code>SELECT …; SELECT …</code> is <code>Err</code> (<code>E0534</code>), and the server has already run them: make one call for each, or use <code>pipeline</code>. A <code>float4</code> is read with the same digits with and without parameters.</p>
 </section>
 
-<section class="page" id="bytes" data-src="430c4006e030fe3f">
+<section class="page" id="bytes" data-src="a157f87dd81f2cbb">
 <p class="eyebrow">Library · data</p>
 <h1>bytes</h1>
 <p class="lead"><code>bytes</code> is a type of the language: an <strong>immutable</strong>, compact sequence (one byte takes one byte; in a list of integers it takes ≈ 54). The literal is <code>b"..."</code>, with only ASCII and the escapes <code>\n \t \r \0 \\ \" \' \xNN</code>, and without interpolation. It needs no <code>import</code>; the <code>bytes</code> module is for reading and building.</p>
@@ -3055,7 +3191,7 @@ corpus and not only its end.</p>
 <table>
   <tr><th>Operation</th><th>Result</th></tr>
   <tr><td><code>b[i]</code></td><td>the byte, as an <code>int</code> (negatives count from the end)</td></tr>
-  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>a slice <strong>without a copy</strong>; out of bounds is <code>E0502</code></td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code> · <code>b[a..]</code> · <code>b[..c]</code></td><td>a <a href="#types-fatias">slice</a> <strong>without a copy</strong>; out of bounds is <code>E0502</code></td></tr>
   <tr><td><code>b.slice(a, c)</code></td><td>the same, but bounds that go too far are cut to the size</td></tr>
   <tr><td><code>b.copy()</code></td><td>a copy of its own (a slice keeps alive the buffer it came from)</td></tr>
   <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenate, compare, search, iterate (integers)</td></tr>
@@ -3605,7 +3741,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 </section>
 
-<section class="page" id="math" data-src="cecf9a8956c304b2">
+<section class="page" id="math" data-src="a4cc793868c338b3">
 <p class="eyebrow">Library · mathematics</p>
 <h1>math</h1>
 <p class="lead">Scalar numeric functions (they accept <code>int</code> or <code>float</code>).</p>
@@ -3617,7 +3753,8 @@ corpus and not only its end.</p>
   <tr><td><code>math.sinh / cosh / tanh(x)</code> · <code>math.hypot(x, y)</code></td><td>hyperbolic; <code>hypot</code> is the hypotenuse, <code>sqrt(x² + y²)</code></td></tr>
   <tr><td><code>math.is_nan / is_inf / is_finite(x) -&gt; bool</code></td><td>tests for special values. <code>x == math.nan</code> is always <code>false</code>, so only <code>is_nan</code> will do</td></tr>
   <tr><td><code>math.signum(x)</code></td><td>the sign of the number</td></tr>
-  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>rounding</td></tr>
+  <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>rounding; <code>round</code> takes the half away from zero (<code>2.5 → 3</code>)</td></tr>
+  <tr><td><code>math.round(x, digits) -&gt; float</code></td><td><code>digits</code> (0 to 22) decimal places, with the same rule, on the exact value of the <code>float</code></td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude and limits</td></tr>
   <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>greatest common divisor / least common multiple</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constants (float)</td></tr>
@@ -3625,6 +3762,7 @@ corpus and not only its end.</p>
 <pre data-n="1"></pre>
 <pre data-n="2"></pre>
 <pre data-n="3"></pre>
+<p>An argument too many or too few is the error <code>E0533</code>: <code>math.sqrt(4.0, 9)</code> does not ignore the <code>9</code>.</p>
 </section>
 
 <section class="page" id="random" data-src="87bbdf3022dc6df0">
@@ -3698,7 +3836,7 @@ corpus and not only its end.</p>
 <code>add/sub/mul/div(o)</code>, <code>exp()</code>, <code>conj()</code>.</p>
 <pre data-n="1"></pre>
 </section>
-<section class="page" id="gramatica" data-src="9f6614ce166f0487">
+<section class="page" id="gramatica" data-src="f07cb23dbf4b6aca">
 <p class="eyebrow">Reference</p>
 <h1>Grammar</h1>
 <p class="lead">The syntax that the parser accepts, in EBNF notation.</p>
@@ -3736,7 +3874,7 @@ corpus and not only its end.</p>
 <tr><td><code>==</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>in</code></td><td>comparison and membership</td><td>to the left</td></tr>
 <tr><td><code>&amp;&amp;</code></td><td>and</td><td>to the left</td></tr>
 <tr><td><code>||</code></td><td>or</td><td>to the left</td></tr>
-<tr><td><code>..</code> <code>..=</code></td><td>range</td><td>to the left</td></tr>
+<tr><td><code>..</code> <code>..=</code></td><td>range; inside <code>[]</code>, a <a href="#types-fatias">slice</a></td><td>to the left</td></tr>
 <tr><td><code>|&gt;</code></td><td>pass to a function</td><td>to the left</td></tr>
 </table>
 <div class="note warn"><p><strong>A sign in the middle of a calculation covers the products that follow it.</strong> <code>10 / -2 * 5</code> is read as <code>10 / -(2 * 5)</code>. Put the negative number in parentheses:</p></div>
@@ -3749,7 +3887,7 @@ corpus and not only its end.</p>
 <p>In <code>infer m on x</code> and <code>embed m on x</code>, everything after <code>on</code> belongs to the input. To use the result in a calculation, store it in a variable first or put the expression in parentheses.</p>
 </section>
 
-<section class="page" id="gramatica-completa" data-src="cace805912db7c83">
+<section class="page" id="gramatica-completa" data-src="9ddf7542e1fbd982">
 <p class="eyebrow">Reference</p>
 <h1>Full grammar</h1>
 <p class="lead">All the syntax rules of Ayize, in a single block. This is the grammar that the tests check the parser against.</p>
@@ -3835,18 +3973,19 @@ corpus and not only its end.</p>
 <p>By default, only one <code>spawn</code> task runs at a time, and the order is always the same for the same program. The program ends when <code>main</code> ends, even with tasks left to finish. The details are in <a href="#conc">Concurrency</a>.</p>
 </section>
 
-<section class="page" id="keywords" data-src="cd86b7c3eec4d6a4">
+<section class="page" id="keywords" data-src="adacf87523ee4350">
 <p class="eyebrow">Reference</p>
 <h1>Reserved words, operators and builtins</h1>
 <p class="lead">Everything that the language reserves and everything that is always available without <code>import</code>.</p>
 
 <h2 id="keywords-palavras-chave">Reserved words</h2>
-<p>There are 39 words. Each one links to the <a href="#palavras">glossary</a>, where it has a complete example.</p>
+<p>There are 40 words. Each one links to the <a href="#palavras">glossary</a>, where it has a complete example.</p>
 <h3 id="keywords-criar-nomes-funcoes-e-tipos">Creating names, functions and types</h3>
 <table>
   <tr><th>Word</th><th>What it is for</th></tr>
   <tr><td><a href="#kw-let"><code>let</code></a></td><td>creates a variable</td></tr>
   <tr><td><a href="#kw-mut"><code>mut</code></a></td><td>lets the variable change</td></tr>
+  <tr><td><a href="#kw-const"><code>const</code></a></td><td>names a value that is known before the program runs</td></tr>
   <tr><td><a href="#kw-fn"><code>fn</code></a></td><td>creates a function</td></tr>
   <tr><td><a href="#kw-return"><code>return</code></a></td><td>leaves the function with a value</td></tr>
   <tr><td><a href="#kw-import"><code>import</code></a></td><td>brings in a module</td></tr>
@@ -3979,7 +4118,7 @@ corpus and not only its end.</p>
 <p class="note">Note: <code>model</code> is <strong>not</strong> deprecated. It stays as a configuration struct that you reach by name (the way to give it real AI semantics is left for later).</p>
 </section>
 
-<section class="page" id="error-codes" data-src="6e5fb4e528465b32">
+<section class="page" id="error-codes" data-src="b78e15557d4caa30">
 <p class="eyebrow">Reference</p>
 <h1>Error codes</h1>
 <p class="lead">Each error has a code, and the message points at the cause. This is a selection of the most common ones.</p>
@@ -4031,6 +4170,7 @@ corpus and not only its end.</p>
   <tr id="E0619"><td><code>E0619</code></td><td>two <code>fn test_*</code> with the same name in the same file: only the last one ran</td></tr>
   <tr id="E0620"><td><code>E0620</code></td><td>the process ended in the middle of a <a href="#test-isolado">test</a>: an <code>os.exit</code>, a signal or a native library that crashed</td></tr>
   <tr id="E0621"><td><code>E0621</code></td><td>a test left <a href="#test-tarefas">tasks</a> blocked forever, or still running 5 seconds later</td></tr>
+  <tr id="E0622"><td><code>E0622</code></td><td>invalid <code>const</code>: the value is not constant (a list, a call), the name is bound again in a <code>let</code>, parameter or <code>for</code>, it depends on itself, or it is a <code>float</code> in a <code>match</code> pattern (see <a href="#const">Constants</a>)</td></tr>
   <tr id="W0021"><td><code>W0021</code></td><td>warning: record <code>type</code> is deprecated; <code>ayize fix</code> rewrites it into <code>struct</code> + <code>impl</code></td></tr>
   <tr id="W0022"><td><code>W0022</code></td><td>warning: <code>graph</code>, <code>dataset</code> or <code>checkpoint</code>, <a href="#keywords-deprecated">deprecated</a></td></tr>
   <tr id="W0023"><td><code>W0023</code></td><td>warning: <code>[workspace]</code> in <code>Ayize.toml</code> is ignored, because workspaces do not exist yet</td></tr>
@@ -4046,7 +4186,7 @@ corpus and not only its end.</p>
 <p class="note"><strong>Runtime</strong> errors share the same renderer: the traceback brings <code>line:column</code> and a caret under the exact statement (from the real span of each frame), and the hint is chosen by the <strong>code</strong> of the error, no longer by the old heuristic that underlined the first <code>.</code> of the line. The header names the inner function (<code>File "…", line 2, in inner</code>).</p>
 </section>
 
-<section class="page" id="palavras" data-src="a9591a696f70b120">
+<section class="page" id="palavras" data-src="8da208906429c101">
 <p class="eyebrow">Reference</p>
 <h1>Glossary of reserved words</h1>
 <p class="lead">Each word of the language: what it is for, a complete program that you can copy and the words it usually goes with.</p>
@@ -4062,272 +4202,277 @@ corpus and not only its end.</p>
 <pre data-n="3"></pre>
 <pre data-n="4"></pre>
 <p>Goes with <a href="#kw-let"><code>let</code></a>, <a href="#kw-for"><code>for</code></a> and <a href="#kw-while"><code>while</code></a>.</p>
-<h3 id="kw-fn"><code>fn</code></h3>
-<p>With a name, it declares a function. Without a name, it creates an anonymous function, to be stored or passed to another. <code>=&gt;</code> returns the expression directly.</p>
+<h3 id="kw-const"><code>const</code></h3>
+<p>Only at the top level of a module. The value is computed before the program runs, and a <code>match</code> matches it as it matches the literal (see <a href="#const">Constants</a>).</p>
 <pre data-n="5"></pre>
 <pre data-n="6"></pre>
+<p>Goes with <a href="#kw-let"><code>let</code></a>, <a href="#kw-match"><code>match</code></a> and <a href="#kw-import"><code>import</code></a>.</p>
+<h3 id="kw-fn"><code>fn</code></h3>
+<p>With a name, it declares a function. Without a name, it creates an anonymous function, to be stored or passed to another. <code>=&gt;</code> returns the expression directly.</p>
+<pre data-n="7"></pre>
+<pre data-n="8"></pre>
 <p>Goes with <a href="#kw-return"><code>return</code></a>, <a href="#kw-defer"><code>defer</code></a> and <a href="#kw-impl"><code>impl</code></a>.</p>
 <h3 id="kw-return"><code>return</code></h3>
 <p>Ends the function at that point. Without a value, it returns <code>nil</code>.</p>
-<pre data-n="7"></pre>
-<pre data-n="8"></pre>
+<pre data-n="9"></pre>
+<pre data-n="10"></pre>
 <p>Goes with <a href="#kw-fn"><code>fn</code></a>, <a href="#kw-if"><code>if</code></a> and <a href="#kw-match"><code>match</code></a>.</p>
 <h3 id="kw-import"><code>import</code></h3>
 <p>Gives access to a module of the library or of the project. What it contains is used with the name of the module and a dot. An <code>import</code> that is not used is an error.</p>
-<pre data-n="9"></pre>
-<pre data-n="10"></pre>
+<pre data-n="11"></pre>
+<pre data-n="12"></pre>
 <p>Goes with <a href="#kw-as"><code>as</code></a>.</p>
 <h3 id="kw-struct"><code>struct</code></h3>
 <p>Joins data that always goes together, each piece with its own name.</p>
-<pre data-n="11"></pre>
-<pre data-n="12"></pre>
+<pre data-n="13"></pre>
+<pre data-n="14"></pre>
 <p>Goes with <a href="#kw-impl"><code>impl</code></a>, <a href="#kw-contract"><code>contract</code></a> and <a href="#kw-fn"><code>fn</code></a>.</p>
 <h3 id="kw-impl"><code>impl</code></h3>
 <p>The functions inside it are called with a dot. <code>self</code> is the value before the dot. With <code>for</code>, it says that the type fulfils a contract.</p>
-<pre data-n="13"></pre>
-<pre data-n="14"></pre>
+<pre data-n="15"></pre>
+<pre data-n="16"></pre>
 <p>Goes with <a href="#kw-struct"><code>struct</code></a>, <a href="#kw-contract"><code>contract</code></a>, <a href="#kw-for"><code>for</code></a> and <a href="#kw-self"><code>self</code></a>.</p>
 <h3 id="kw-contract"><code>contract</code></h3>
 <p>It has only signatures, without a body. A function can ask for "anything that has these methods".</p>
-<pre data-n="15"></pre>
-<pre data-n="16"></pre>
+<pre data-n="17"></pre>
+<pre data-n="18"></pre>
 <p>Goes with <a href="#kw-impl"><code>impl</code></a>, <a href="#kw-for"><code>for</code></a> and <a href="#kw-struct"><code>struct</code></a>.</p>
 <h3 id="kw-enum"><code>enum</code></h3>
 <p>A value is always one, and only one, of the variants. Each variant can bring data.</p>
-<pre data-n="17"></pre>
-<pre data-n="18"></pre>
+<pre data-n="19"></pre>
+<pre data-n="20"></pre>
 <p>Goes with <a href="#kw-match"><code>match</code></a> and <a href="#kw-fn"><code>fn</code></a>.</p>
 <h3 id="kw-model"><code>model</code></h3>
 <p>Declares a set of named values, to be read with a dot. It neither creates nor trains anything: that is done with <code>gpt</code> and <code>train</code>.</p>
-<pre data-n="19"></pre>
-<pre data-n="20"></pre>
+<pre data-n="21"></pre>
+<pre data-n="22"></pre>
 <p>Goes with <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
 <h2 id="palavras-if">Deciding and repeating</h2>
 <h3 id="kw-if"><code>if</code></h3>
 <p>The condition has to be a boolean. It also gives a value, so it can be on the right of an <code>=</code>.</p>
-<pre data-n="21"></pre>
-<pre data-n="22"></pre>
+<pre data-n="23"></pre>
+<pre data-n="24"></pre>
 <p>Goes with <a href="#kw-else"><code>else</code></a>, <a href="#kw-let"><code>let</code></a> and <a href="#kw-in"><code>in</code></a>.</p>
 <h3 id="kw-else"><code>else</code></h3>
 <p>Comes after the block of an <code>if</code>. <code>else if</code> chains conditions.</p>
-<pre data-n="23"></pre>
-<pre data-n="24"></pre>
+<pre data-n="25"></pre>
+<pre data-n="26"></pre>
 <p>Goes with <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-match"><code>match</code></h3>
 <p>Compares with each pattern, from top to bottom, and runs the first one that fits. <code>_</code> accepts everything.</p>
-<pre data-n="25"></pre>
-<pre data-n="26"></pre>
+<pre data-n="27"></pre>
+<pre data-n="28"></pre>
 <p>Goes with <a href="#kw-enum"><code>enum</code></a> and <a href="#kw-return"><code>return</code></a>.</p>
 <h3 id="kw-for"><code>for</code></h3>
 <p>Goes through a list, a range, a map, a channel or any iterator. It is also used in list comprehensions and in <code>impl … for …</code>.</p>
-<pre data-n="27"></pre>
-<pre data-n="28"></pre>
+<pre data-n="29"></pre>
+<pre data-n="30"></pre>
 <p>Goes with <a href="#kw-in"><code>in</code></a>, <a href="#kw-break"><code>break</code></a> and <a href="#kw-continue"><code>continue</code></a>.</p>
 <h3 id="kw-in"><code>in</code></h3>
 <p>In a <code>for</code>, it comes before what is gone through. In an expression, it says whether a value belongs to a list, set, map (keys) or text.</p>
-<pre data-n="29"></pre>
-<pre data-n="30"></pre>
+<pre data-n="31"></pre>
+<pre data-n="32"></pre>
 <p>Goes with <a href="#kw-for"><code>for</code></a> and <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-while"><code>while</code></h3>
 <p>The condition is evaluated before each iteration.</p>
-<pre data-n="31"></pre>
-<pre data-n="32"></pre>
+<pre data-n="33"></pre>
+<pre data-n="34"></pre>
 <p>Goes with <a href="#kw-mut"><code>mut</code></a>, <a href="#kw-break"><code>break</code></a> and <a href="#kw-continue"><code>continue</code></a>.</p>
 <h3 id="kw-loop"><code>loop</code></h3>
 <p>A loop without a condition. You leave it with <code>break</code> or <code>return</code>.</p>
-<pre data-n="33"></pre>
-<pre data-n="34"></pre>
+<pre data-n="35"></pre>
+<pre data-n="36"></pre>
 <p>Goes with <a href="#kw-break"><code>break</code></a> and <a href="#kw-return"><code>return</code></a>.</p>
 <h3 id="kw-break"><code>break</code></h3>
 <p>Ends the nearest <code>for</code>, <code>while</code> or <code>loop</code>.</p>
-<pre data-n="35"></pre>
-<pre data-n="36"></pre>
-<p>Goes with <a href="#kw-for"><code>for</code></a>, <a href="#kw-while"><code>while</code></a>, <a href="#kw-loop"><code>loop</code></a> and <a href="#kw-if"><code>if</code></a>.</p>
-<h3 id="kw-continue"><code>continue</code></h3>
-<p>The rest of the block does not run in this iteration.</p>
 <pre data-n="37"></pre>
 <pre data-n="38"></pre>
 <p>Goes with <a href="#kw-for"><code>for</code></a>, <a href="#kw-while"><code>while</code></a>, <a href="#kw-loop"><code>loop</code></a> and <a href="#kw-if"><code>if</code></a>.</p>
-<h3 id="kw-defer"><code>defer</code></h3>
-<p>Runs when the function ends, however it ends. It is for closing what was opened.</p>
+<h3 id="kw-continue"><code>continue</code></h3>
+<p>The rest of the block does not run in this iteration.</p>
 <pre data-n="39"></pre>
 <pre data-n="40"></pre>
+<p>Goes with <a href="#kw-for"><code>for</code></a>, <a href="#kw-while"><code>while</code></a>, <a href="#kw-loop"><code>loop</code></a> and <a href="#kw-if"><code>if</code></a>.</p>
+<h3 id="kw-defer"><code>defer</code></h3>
+<p>Runs when the function ends, however it ends. It is for closing what was opened.</p>
+<pre data-n="41"></pre>
+<pre data-n="42"></pre>
 <p>Goes with <a href="#kw-fn"><code>fn</code></a> and <a href="#kw-spawn"><code>spawn</code></a>.</p>
 <h2 id="palavras-spawn">Doing several things at once</h2>
 <h3 id="kw-spawn"><code>spawn</code></h3>
 <p>The call runs alongside the rest. <code>.wait()</code> waits for the result, which is a <code>Result</code>. <code>spawn go</code> runs in parallel, on another thread.</p>
-<pre data-n="41"></pre>
-<pre data-n="42"></pre>
+<pre data-n="43"></pre>
+<pre data-n="44"></pre>
 <p>Goes with <a href="#kw-chan"><code>chan</code></a>, <a href="#kw-select"><code>select</code></a> and <a href="#kw-go"><code>go</code></a>.</p>
 <h3 id="kw-chan"><code>chan</code></h3>
 <p><code>chan(n)</code> holds up to <code>n</code> waiting values. <code>c &lt;- v</code> sends and <code>&lt;- c</code> receives. It is also a type: <code>chan&lt;int&gt;</code>.</p>
-<pre data-n="43"></pre>
-<pre data-n="44"></pre>
+<pre data-n="45"></pre>
+<pre data-n="46"></pre>
 <p>Goes with <a href="#kw-spawn"><code>spawn</code></a>, <a href="#kw-select"><code>select</code></a> and <a href="#kw-for"><code>for</code></a>.</p>
 <h3 id="kw-select"><code>select</code></h3>
 <p>Each <code>case</code> is a send or a receive. The <code>default</code> runs if none is ready.</p>
-<pre data-n="45"></pre>
-<pre data-n="46"></pre>
+<pre data-n="47"></pre>
+<pre data-n="48"></pre>
 <p>Goes with <a href="#kw-chan"><code>chan</code></a>, <a href="#kw-case"><code>case</code></a>, <a href="#kw-default"><code>default</code></a> and <a href="#kw-loop"><code>loop</code></a>.</p>
 <h2 id="palavras-train">Artificial intelligence</h2>
 <h3 id="kw-train"><code>train</code></h3>
 <p>Takes the model and a block with the data and the options. Returns a <code>TrainResult</code>.</p>
-<pre data-n="47"></pre>
-<pre data-n="48"></pre>
+<pre data-n="49"></pre>
+<pre data-n="50"></pre>
 <p>Goes with <a href="#kw-infer"><code class="t-ai">infer</code></a>, <a href="#kw-on"><code class="t-ai">on</code></a> and <a href="#kw-let"><code>let</code></a>.</p>
 <h3 id="kw-finetune"><code>finetune</code></h3>
 <p>The old spelling of <a href="#kw-train"><code class="t-ai">train</code></a>: it accepts the same keys and does the same training. It gives the warning <a href="#W0030"><code>W0030</code></a>, and <code>ayize fix</code> replaces the word. It leaves the language in the next edition.</p>
-<pre data-n="49"></pre>
-<pre data-n="50"></pre>
+<pre data-n="51"></pre>
+<pre data-n="52"></pre>
 <p>To adjust a model, see <a href="#ai-native-ajuste-fino">Fine-tuning</a>.</p>
 <h3 id="kw-infer"><code>infer</code></h3>
 <p><code>infer model on input</code>. A classifier returns the class; a generator returns the generated tokens.</p>
-<pre data-n="51"></pre>
-<pre data-n="52"></pre>
+<pre data-n="53"></pre>
+<pre data-n="54"></pre>
 <p>Goes with <a href="#kw-on"><code class="t-ai">on</code></a> and <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
 <h3 id="kw-embed"><code>embed</code></h3>
 <p><code>embed model on input</code> returns a list of numbers that represents the input. It is used to compare texts.</p>
-<pre data-n="53"></pre>
-<pre data-n="54"></pre>
+<pre data-n="55"></pre>
+<pre data-n="56"></pre>
 <p>Goes with <a href="#kw-on"><code class="t-ai">on</code></a> and <a href="#kw-infer"><code class="t-ai">infer</code></a>.</p>
 <h3 id="kw-on"><code>on</code></h3>
 <p>Only exists inside <code>infer</code> and <code>embed</code>. Everything that comes after it is the input.</p>
-<pre data-n="55"></pre>
-<pre data-n="56"></pre>
+<pre data-n="57"></pre>
+<pre data-n="58"></pre>
 <p>Goes with <a href="#kw-infer"><code class="t-ai">infer</code></a> and <a href="#kw-embed"><code class="t-ai">embed</code></a>.</p>
 <h2 id="palavras-true">Values</h2>
 <h3 id="kw-true"><code>true</code></h3>
 <p>A comparison always gives <code>true</code> or <code>false</code>.</p>
-<pre data-n="57"></pre>
-<pre data-n="58"></pre>
+<pre data-n="59"></pre>
+<pre data-n="60"></pre>
 <p>Goes with <a href="#kw-false"><code>false</code></a>, <a href="#kw-if"><code>if</code></a> and <a href="#kw-while"><code>while</code></a>.</p>
 <h3 id="kw-false"><code>false</code></h3>
 <p><code>!</code> swaps one boolean for the other.</p>
-<pre data-n="59"></pre>
-<pre data-n="60"></pre>
+<pre data-n="61"></pre>
+<pre data-n="62"></pre>
 <p>Goes with <a href="#kw-true"><code>true</code></a> and <a href="#kw-if"><code>if</code></a>.</p>
 <h3 id="kw-nil"><code>nil</code></h3>
 <p>A type with <code>?</code> in front accepts <code>nil</code>. <code>if let</code> only goes in if there is a value.</p>
-<pre data-n="61"></pre>
-<pre data-n="62"></pre>
+<pre data-n="63"></pre>
+<pre data-n="64"></pre>
 <p>Goes with <a href="#kw-if"><code>if</code></a>, <a href="#kw-let"><code>let</code></a> and <a href="#kw-return"><code>return</code></a>.</p>
 <h2 id="palavras-list">Types</h2>
 <h3 id="kw-list"><code>list</code></h3>
 <p><code>list&lt;int&gt;</code> is a list of integers; <code>[int]</code> means the same. The value is written with square brackets.</p>
-<pre data-n="63"></pre>
-<pre data-n="64"></pre>
+<pre data-n="65"></pre>
+<pre data-n="66"></pre>
 <p>Goes with <a href="#kw-fn"><code>fn</code></a>, <a href="#kw-for"><code>for</code></a> and <a href="#kw-in"><code>in</code></a>.</p>
 <h3 id="kw-set"><code>set</code></h3>
 <p><code>set{…}</code> creates the value and <code>set&lt;int&gt;</code> is the type.</p>
-<pre data-n="65"></pre>
-<pre data-n="66"></pre>
+<pre data-n="67"></pre>
+<pre data-n="68"></pre>
 <p>Goes with <a href="#kw-in"><code>in</code></a> and <a href="#kw-for"><code>for</code></a>.</p>
 <h3 id="kw-tensor"><code>tensor</code></h3>
 <p>Appears only in types: <code>tensor&lt;f32&gt;[2, 3]</code>. The shape in square brackets is optional.</p>
-<pre data-n="67"></pre>
-<pre data-n="68"></pre>
+<pre data-n="69"></pre>
+<pre data-n="70"></pre>
 <p>Goes with <a href="#kw-fn"><code>fn</code></a>.</p>
 <h3 id="kw-dyn"><code>dyn</code></h3>
 <p>Turns off type checking in that place.</p>
-<pre data-n="69"></pre>
-<pre data-n="70"></pre>
+<pre data-n="71"></pre>
+<pre data-n="72"></pre>
 <p>Goes with <a href="#kw-fn"><code>fn</code></a> and <a href="#kw-let"><code>let</code></a>.</p>
 <h2 id="palavras-type">Old forms</h2>
 <p>They still work, but give a warning and will leave the language. Do not use them in new code.</p>
 <h3 id="kw-type"><code>type</code></h3>
 <p>Joins fields and methods in a single declaration. Use <code>struct</code> and <code>impl</code>; <code>ayize fix</code> makes the change.</p>
-<pre data-n="71"></pre>
-<pre data-n="72"></pre>
+<pre data-n="73"></pre>
+<pre data-n="74"></pre>
 <p>Goes with <a href="#kw-struct"><code>struct</code></a> and <a href="#kw-impl"><code>impl</code></a>.</p>
 <h3 id="kw-graph"><code>graph</code></h3>
 <p>Executes nothing. Use <code>|&gt;</code>.</p>
-<pre data-n="73"></pre>
-<pre data-n="74"></pre>
+<pre data-n="75"></pre>
+<pre data-n="76"></pre>
 <p>Goes with <a href="#kw-model"><code>model</code></a>.</p>
 <h3 id="kw-dataset"><code>dataset</code></h3>
 <p>Only holds values. Use <code>data.dataset(...)</code>.</p>
-<pre data-n="75"></pre>
-<pre data-n="76"></pre>
+<pre data-n="77"></pre>
+<pre data-n="78"></pre>
 <p>Goes with <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
 <h3 id="kw-checkpoint"><code>checkpoint</code></h3>
 <p>Only holds values. Use <code>checkpoint.save</code> and <code>checkpoint.load</code>, from the module of the same name.</p>
-<pre data-n="77"></pre>
-<pre data-n="78"></pre>
+<pre data-n="79"></pre>
+<pre data-n="80"></pre>
 <p>Goes with <a href="#kw-train"><code class="t-ai">train</code></a>.</p>
 <h2 id="palavras-so-num-sitio">Words with a meaning in one place only</h2>
 <p>Outside the place indicated, they are names like any other.</p>
 <h3 id="kw-as"><code>as</code></h3>
 <p>Only after an <code>import</code>.</p>
-<pre data-n="79"></pre>
-<pre data-n="80"></pre>
+<pre data-n="81"></pre>
+<pre data-n="82"></pre>
 <p>Goes with <a href="#kw-import"><code>import</code></a>.</p>
 <h3 id="kw-case"><code>case</code></h3>
 <p>Only inside <code>select</code>: a send or a receive, a colon and what to do.</p>
-<pre data-n="81"></pre>
-<pre data-n="82"></pre>
+<pre data-n="83"></pre>
+<pre data-n="84"></pre>
 <p>Goes with <a href="#kw-select"><code>select</code></a> and <a href="#kw-chan"><code>chan</code></a>.</p>
 <h3 id="kw-default"><code>default</code></h3>
 <p>Only inside <code>select</code>. With it, the <code>select</code> never waits.</p>
-<pre data-n="83"></pre>
-<pre data-n="84"></pre>
+<pre data-n="85"></pre>
+<pre data-n="86"></pre>
 <p>Goes with <a href="#kw-select"><code>select</code></a>.</p>
 <h3 id="kw-go"><code>go</code></h3>
 <p>Only after <code>spawn</code>. The task works with a copy of the data. Here <code>.wait()</code> gives the value directly, and a failure in the task stops whoever is waiting for it.</p>
-<pre data-n="85"></pre>
-<pre data-n="86"></pre>
+<pre data-n="87"></pre>
+<pre data-n="88"></pre>
 <p>Goes with <a href="#kw-spawn"><code>spawn</code></a>.</p>
 <h3 id="kw-self"><code>self</code></h3>
 <p>The first parameter of a method. In <code>ana.greet()</code>, <code>self</code> is <code>ana</code>.</p>
-<pre data-n="87"></pre>
-<pre data-n="88"></pre>
+<pre data-n="89"></pre>
+<pre data-n="90"></pre>
 <p>Goes with <a href="#kw-impl"><code>impl</code></a> and <a href="#kw-contract"><code>contract</code></a>.</p>
 <h3 id="kw-resto"><code>_</code></h3>
 <p>In a <code>match</code>, it means "the rest". In front of a name, as in <code>_i</code>, it says that you are not going to use it.</p>
-<pre data-n="89"></pre>
-<pre data-n="90"></pre>
+<pre data-n="91"></pre>
+<pre data-n="92"></pre>
 <p>Goes with <a href="#kw-match"><code>match</code></a> and <a href="#kw-for"><code>for</code></a>.</p>
 <h3 id="kw-property"><code>@property</code></h3>
 <p>Before an <code>fn</code> inside an <code>impl</code>. It is read without parentheses.</p>
-<pre data-n="91"></pre>
-<pre data-n="92"></pre>
+<pre data-n="93"></pre>
+<pre data-n="94"></pre>
 <p>Goes with <a href="#kw-impl"><code>impl</code></a> and <a href="#kw-fn"><code>fn</code></a>.</p>
 <h3 id="kw-setter"><code>@setter</code></h3>
 <p>Pairs with an <code>@property</code> of the same name.</p>
-<pre data-n="93"></pre>
-<pre data-n="94"></pre>
+<pre data-n="95"></pre>
+<pre data-n="96"></pre>
 <p>Goes with <a href="#kw-impl"><code>impl</code></a> and <a href="#kw-fn"><code>fn</code></a>.</p>
 <h2 id="palavras-combinar">How to combine them</h2>
 <p>The words gain strength together. These programs show the most common combinations.</p>
 <h3 id="comb-ciclo">Filtering while repeating</h3>
 <p><a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-continue"><code>continue</code></a> <a href="#kw-break"><code>break</code></a></p>
 <p>Adds up the valid sales and stops when the till is full.</p>
-<pre data-n="95"></pre>
-<pre data-n="96"></pre>
+<pre data-n="97"></pre>
+<pre data-n="98"></pre>
 <h3 id="comb-enum">Handling each case</h3>
 <p><a href="#kw-enum"><code>enum</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-fn"><code>fn</code></a> <a href="#kw-match"><code>match</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>The <code>enum</code> says which cases exist and the <code>match</code> makes you think about all of them.</p>
-<pre data-n="97"></pre>
-<pre data-n="98"></pre>
+<pre data-n="99"></pre>
+<pre data-n="100"></pre>
 <h3 id="comb-contrato">Handling different types in the same way</h3>
 <p><a href="#kw-contract"><code>contract</code></a> <a href="#kw-struct"><code>struct</code></a> <a href="#kw-impl"><code>impl</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-self"><code>self</code></a></p>
 <p>The loop does not know which vehicle it gets. It is enough that it fulfils the contract.</p>
-<pre data-n="99"></pre>
-<pre data-n="100"></pre>
+<pre data-n="101"></pre>
+<pre data-n="102"></pre>
 <h3 id="comb-nil">Dealing with what may be missing</h3>
 <p><a href="#kw-let"><code>let</code></a> <a href="#kw-if"><code>if</code></a> <a href="#kw-else"><code>else</code></a> <a href="#kw-nil"><code>nil</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p><code>if let</code> joins the question "does it exist?" and the name for using the value.</p>
-<pre data-n="101"></pre>
-<pre data-n="102"></pre>
+<pre data-n="103"></pre>
+<pre data-n="104"></pre>
 <h3 id="comb-tarefas">Producing and consuming in tasks</h3>
 <p><a href="#kw-spawn"><code>spawn</code></a> <a href="#kw-chan"><code>chan</code></a> <a href="#kw-loop"><code>loop</code></a> <a href="#kw-select"><code>select</code></a> <a href="#kw-defer"><code>defer</code></a> <a href="#kw-case"><code>case</code></a> <a href="#kw-return"><code>return</code></a></p>
 <p>One task sends orders. The program receives them until it hears the end signal. The <code>defer</code> guarantees that the signal is sent.</p>
-<pre data-n="103"></pre>
-<pre data-n="104"></pre>
+<pre data-n="105"></pre>
+<pre data-n="106"></pre>
 <h3 id="comb-ia">Training and asking</h3>
 <p><a href="#kw-import"><code>import</code></a> <a href="#kw-let"><code>let</code></a> <a href="#kw-train"><code class="t-ai">train</code></a> <a href="#kw-infer"><code class="t-ai">infer</code></a> <a href="#kw-on"><code class="t-ai">on</code></a> <a href="#kw-for"><code>for</code></a> <a href="#kw-in"><code>in</code></a></p>
 <p><code>train</code> adjusts the model and <code>infer … on …</code> uses it afterwards.</p>
-<pre data-n="105"></pre>
-<pre data-n="106"></pre>
+<pre data-n="107"></pre>
+<pre data-n="108"></pre>
 <p>For the exact rule of each construct, see the <a href="#gramatica-completa">full grammar</a>.</p>
 </section>
 
