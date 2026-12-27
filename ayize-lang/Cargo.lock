@@ -342,7 +342,9 @@ dependencies = [
  "ayize-rt-std",
  "ayize-target",
  "ayize-typeck",
+ "cc",
  "inkwell",
+ "llvm-sys",
 ]
 
 [[package]]
@@ -419,6 +421,9 @@ dependencies = [
 [[package]]
 name = "ayize-rt"
 version = "0.43.0"
+dependencies = [
+ "mimalloc",
+]
 
 [[package]]
 name = "ayize-rt-std"
