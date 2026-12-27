@@ -16,6 +16,8 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
   trouxer código).
 - Um tipo da biblioteca passa a cumprir um contrato, também os do programa (`fn f(m: Predictor)` com um
   `Classifier`).
+- `ayize fmt` mantém os parênteses de `(infer m on x) == y`. Tirava-os, e o programa passava a fazer outra
+  conta.
 - **Muda:** a correr, um contrato também confere o número de parâmetros de cada método. Um `TrainResult`
   escrito num programa precisa de `loss`, `first_loss`, `final_loss`, `steps` e `epochs`.
 
