@@ -518,3 +518,54 @@ fn os_membros_de_um_workspace_partilham_uma_versao_por_qualquer_ordem() {
     }
     assert_eq!(locks[0], locks[1]);
 }
+
+#[test]
+fn add_so_com_o_endereco_le_o_nome_do_pacote() {
+    let Some(w) = World::new("endereco") else { return };
+    // o repositório chama-se `ayize-c`, e o pacote chama-se `c`.
+    std::fs::rename(w.base.join("c"), w.base.join("ayize-c")).unwrap();
+    let url = w.url("ayize-c");
+    let app = w.app("app", "");
+    let at = format!("{url}@v1.0.0");
+    let o = w.ayize(&app, &["add", &at]);
+    assert!(o.status.success() && text(&o).contains("import c"), "{}", text(&o));
+    assert!(read(&app, "Ayize.toml").contains(&format!("c = {{ git = \"{url}\", tag = \"v1.0.0\" }}")));
+    w.runs_with(&app, "1.0.0");
+    // sem versão, a estável mais alta; `--rev` também serve.
+    assert!(w.ayize(&app, &["add", &url]).status.success());
+    w.runs_with(&app, "2.0.0");
+    let sha = w.git("ayize-c", &["rev-parse", "v1.2.0"]);
+    assert!(w.ayize(&app, &["add", &url, "--rev", &sha]).status.success());
+    w.runs_with(&app, "1.2.0");
+
+    let before = read(&app, "Ayize.toml");
+    w.fails(&app, &["add", &format!("{url}@v9.9.9")], &["has no tag `v9.9.9`", "available:"]);
+    w.fails(&app, &["add", &at, "--tag", "v1.2.0"], &["written twice"]);
+    w.fails(&app, &["add", &at, "--rev", &sha], &["not both"]);
+    w.fails(&app, &["add", &at, "--git", &url], &["already says where"]);
+    w.fails(&app, &["add", "u/c"], &["ayize add github.com/u/c"]);
+    w.fails(&app, &["add", "../c"], &["--path ../c"]);
+    w.fails(&app, &["add", "c"], &["say where `c` comes from"]);
+    assert_eq!(read(&app, "Ayize.toml"), before, "um erro não muda o manifesto");
+}
+
+#[test]
+fn add_so_com_o_endereco_recusa_o_que_nao_se_importa() {
+    let Some(w) = World::new("naolib") else { return };
+    let app = w.app("app", "");
+    for (repo, toml, why) in [
+        ("prog", "[package]\nname = \"prog\"\nversion = \"1.0.0\"\nentry = \"src/main.az\"\n", "is a program, not a library"),
+        ("nada", "", "is not an Ayize package"),
+    ] {
+        std::fs::create_dir_all(w.base.join(repo)).unwrap();
+        std::fs::write(w.base.join(repo).join("LEIAME"), "x").unwrap();
+        if !toml.is_empty() {
+            std::fs::write(w.base.join(repo).join("Ayize.toml"), toml).unwrap();
+        }
+        w.git(repo, &["init", "-q"]);
+        w.git(repo, &["add", "."]);
+        w.git(repo, &["commit", "-q", "-m", "1"]);
+        w.git(repo, &["tag", "v1.0.0"]);
+        w.fails(&app, &["add", &w.url(repo)], &[why]);
+    }
+}

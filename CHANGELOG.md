@@ -15,6 +15,16 @@ versionamento [SemVer](https://semver.org). Prosa em português; código e mensa
 - **Muda:** `reflect(v).name` de um enum dá o nome dele (`Cor`, `lib.Cor`), e não `enum`. `reflect(lib.P)` já não
   devolve os campos de um `P` homónimo do programa.
 
+### Toolchain — `ayize add` só com o endereço
+
+- `ayize add github.com/u/axum@v1.2.0` junta uma dependência com o nome que o pacote declara no seu `Ayize.toml`.
+  Sem `@`, escreve a versão estável mais alta. Um repositório que não é uma biblioteca é erro.
+
+### Fixed — padrões de struct em módulos
+
+- Dentro de um módulo importado, um padrão `P { .. }` casa com o struct `P` desse módulo. Antes nunca casava, e o
+  `match` caía no `_` sem aviso.
+
 ### Language — funções puras (AEP-0058)
 
 - `@pure` antes de um `fn` promete que a função só calcula, e o `check` e o `run` confirmam-no antes de correr:

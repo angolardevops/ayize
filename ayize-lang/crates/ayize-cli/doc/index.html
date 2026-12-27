@@ -5423,7 +5423,8 @@ O traço guarda os primeiros 524 288 acontecimentos e diz quantos ficaram de for
 "publicar" é empurrar uma tag. <code>ayize add</code> fixa cada dependência git no
 <code>Ayize.lock</code> pelo commit (<code>rev</code>) e pelo hash do conteúdo
 (<code>checksum = "sha256:…"</code>):</p>
-<pre><code class="shell">ayize add greet --git https://github.com/u/greet --tag v1.0.0
+<pre><code class="shell">ayize add github.com/u/greet@v1.0.0   # the name comes from the package; without @, the newest version
+ayize add greet --git https://github.com/u/greet --tag v1.0.0   # the same, spelled out
 ayize run       # import greet — resolves through the lock and checks the checksum
 ayize remove greet   # removes it from Ayize.toml and the lock
 ayize vendor    # copies the git deps to vendor/ (checked)</code></pre>

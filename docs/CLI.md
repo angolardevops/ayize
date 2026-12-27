@@ -772,14 +772,15 @@ ayize: dependency resolution failed: Ayize.lock is out of date, and --locked doe
 ### `add`
 
 Adiciona uma dependência ao `Ayize.toml` e resolve o grafo, escrevendo o
-`Ayize.lock` e materializando `ayize_modules/`. Três formas: local (`--path`),
+`Ayize.lock` e materializando `ayize_modules/`. Quatro formas: só o endereço
+(`github.com/u/axum[@v1.2.0]`, e o nome vem do `Ayize.toml` do pacote), local (`--path`),
 git por *flags* (`--git` + `--tag`|`--rev`) e git por *spec* curto (`<url>@<tag>`).
 
 ```
 Usage: ayize add [OPTIONS] <NOME> [SPEC]
 
 Arguments:
-  <NOME>
+  <NOME>  O nome da dependência, ou o endereço do repositório (`github.com/u/axum[@v1.2.0]`)
   [SPEC]  `<url>@<tag>` (forma curta para uma dependência git), em alternativa às flags
 
 Options:
@@ -803,6 +804,7 @@ dependências não mudam de versão. Um `--git` sem `--tag` nem `--rev` escreve 
 As formas equivalentes:
 
 ```console
+$ ayize add file:///tmp/ayize-pkg-demo/greet@v0.1.0
 $ ayize add greet --git file:///tmp/ayize-pkg-demo/greet --tag v0.1.0
 $ ayize add utils --path ../utils
 ```
