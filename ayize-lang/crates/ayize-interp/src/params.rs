@@ -104,7 +104,7 @@ fn tensor_of(v: &Value) -> Option<&Tensor> {
 }
 
 fn list(items: Vec<Value>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(items)))
+    Value::list(items)
 }
 
 fn one_arg<'a>(args: &'a [Value], what: &str) -> Result<&'a Value, String> {

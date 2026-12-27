@@ -1342,7 +1342,6 @@ impl Infer {
             Expr::Field { base, name } if env.type_method(base, name).is_some() => {
                 Ok(env.type_method(base, name).unwrap_or(Ty::Dyn))
             }
-            Expr::Slice { base, start, end, .. } => self.slice_ty(base, [start, end], env),
             Expr::Field { base, name } => {
                 let b = self.check_expr(base, env)?;
                 let b = self.zonk(&b);
