@@ -1,0 +1,44 @@
+// AEP-0050 F2: um `Router` servido sobre TCP real. Cada ligação corre na sua tarefa, que
+// recebe a tabela do router com os nomes das funções e as resolve no seu env.
+import net
+import http
+
+fn ver(req) { return {"body": {"id": req["path_params"]["id"], "rota": req["route"]}} }
+fn ola(_req) { return {"body": "olá"} }
+fn criar(req) { return {"status": 201, "body": "criado: ${req["body"]}"} }
+fn marca(req, next) {
+    // acrescenta um cabeçalho à resposta do handler (ou do 404/405 do router)
+    let r = next(req)
+    let mut h = {}
+    if r.get("headers") != nil { h = r["headers"] }
+    h["X-Via"] = "router"
+    r["headers"] = h
+    return r
+}
+
+fn servidor(l) {
+    let r = http.router()
+    r.use(marca)
+    r.get("/users/:id", ver)
+    r.post("/users", criar)
+    r.get("/", ola)
+    http.serve(l, r)?
+}
+
+fn mostra(nome, res) {
+    let r = res?
+    print("${nome}: ${r["status"]} ${r["headers"].get("X-Via")} ${r["headers"].get("Allow")} ${r["body"]}")
+}
+
+fn main() {
+    let l = net.listen("127.0.0.1:0")?
+    let addr = l.local_addr()?
+    spawn servidor(l)
+    let base = "http://${addr}"
+    let deixa = {"allow_hosts": ["127.0.0.1"]}
+    mostra("GET /users/42", http.get("${base}/users/42", deixa))
+    mostra("POST /users", http.post("${base}/users", "ana", deixa))
+    mostra("DELETE /users", http.request("DELETE", "${base}/users", deixa))
+    mostra("GET /", http.get("${base}/", deixa))
+    mostra("GET /nada", http.get("${base}/nada", deixa))
+}

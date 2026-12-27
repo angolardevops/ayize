@@ -1,0 +1,116 @@
+// AEP-0050 F2: `http.router()`. A precedência é por especificidade, por isso registar as
+// mesmas rotas por qualquer ordem dá o mesmo encaminhamento: o teste regista-as pelas 120
+// ordens possíveis e compara. Depois: 404, 405 com `Allow`, `HEAD`, middleware, `mount`,
+// `path_params` descodificados, `route` e os conflitos no registo.
+import http
+import task
+
+fn lista(_req) { return "lista" }
+fn eu(_req) { return "eu" }
+fn ver(req) { return "ver ${req["path_params"]["id"]}" }
+fn ficheiro(req) { return "ficheiro ${req["path_params"]["p"]}" }
+fn criar(_req) { return {"status": 201, "body": "criado"} }
+fn rota(req) { return "${req["route"]}" }
+
+fn a(req, next) { return "a(${next(req)})" }
+fn b(req, next) { return "b(${next(req)})" }
+fn so_com_token(req, next) {
+    if req["headers"].get("x-token") != "ok" {
+        return {"status": 401, "body": "sem token"}
+    }
+    return next(req)
+}
+
+fn pedido(m, p) {
+    return {"method": m, "path": p, "headers": {"x-token": "ok"}}
+}
+
+fn permutacoes(xs) {
+    if xs.len() <= 1 { return [xs] }
+    let out = []
+    for i in 0..xs.len() {
+        let resto = [xs[j] for j in 0..xs.len() if j != i]
+        for p in permutacoes(resto) {
+            let uma = [xs[i]]
+            for x in p { uma.push(x) }
+            out.push(uma)
+        }
+    }
+    return out
+}
+
+fn regista(r, rotas) {
+    for x in rotas {
+        r.handle(x[0], x[1], x[2])
+    }
+}
+
+fn main() {
+    let rotas = [
+        ("GET", "/users/:id", ver),
+        ("GET", "/users/me", eu),
+        ("GET", "/users", lista),
+        ("GET", "/files/*p", ficheiro),
+        ("GET", "/:qualquer/me", rota),
+    ]
+    let caminhos = ["/users/42", "/users/me", "/users", "/files/a/b", "/outro/me", "/users/42/x"]
+    let ordens = permutacoes(rotas)
+    let mut iguais = 0
+    let mut primeiro = []
+    for ordem in ordens {
+        let r = http.router()
+        regista(r, ordem)
+        let saidas = [http.dispatch(r, pedido("GET", p)) for p in caminhos]
+        if primeiro.len() == 0 { primeiro = saidas }
+        if saidas == primeiro { iguais = iguais + 1 }
+    }
+    print("${ordens.len()} ordens, ${iguais} com o mesmo encaminhamento")
+    for i in 0..caminhos.len() { print("  ${caminhos[i]} -> ${primeiro[i]}") }
+
+    let r = http.router()
+    r.use(a)
+    r.use(b)
+    regista(r, rotas)
+    r.post("/users", criar)
+    let api = http.router()
+    api.use(so_com_token)
+    api.get("/items/:id", ver)
+    api.get("/", rota)
+    r.mount("/api", api)
+    print(r.routes())
+
+    // middleware: `a` envolve `b`, que envolve o handler; os do montado ficam por dentro
+    print(http.dispatch(r, pedido("GET", "/users/7")))
+    print(http.dispatch(r, pedido("GET", "/api/items/7")))
+    print(http.dispatch(r, pedido("GET", "/api")))
+    print(http.dispatch(r, {"method": "GET", "path": "/api/items/7", "headers": {}}))
+    // o caminho descodifica-se depois de partido: `%2F` não abre um segmento novo
+    print(http.dispatch(r, pedido("GET", "/users/caf%C3%A9")))
+    print(http.dispatch(r, pedido("GET", "/files/um%2Fdois")))
+    print(http.dispatch(r, pedido("GET", "/users/a+b")))
+    // 404, `/` final, 405 com `Allow`, `HEAD` pelo `GET`, 400 num caminho mal codificado
+    print(http.dispatch(r, pedido("GET", "/nada")))
+    print(http.dispatch(r, pedido("GET", "/users/")))
+    print(http.dispatch(r, pedido("POST", "/users")))
+    print(http.dispatch(r, pedido("DELETE", "/users")))
+    print(http.dispatch(r, pedido("HEAD", "/users")))
+    print(http.dispatch(r, pedido("GET", "/users/%zz")))
+    r.not_found(fn(req) => {"status": 404, "body": "não há ${req["path"]}"})
+    print(http.dispatch(r, pedido("GET", "/nada")))
+
+    // conflitos e padrões inválidos: erros no registo
+    print(task.guard(fn() => r.get("/users/:nome", lista)))
+    print(task.guard(fn() => r.get("/files/*resto", lista)))
+    print(task.guard(fn() => r.get("users", lista)))
+    print(task.guard(fn() => r.get("/f/*p/x", lista)))
+    print(task.guard(fn() => r.get("/f/:x/:x", lista)))
+    print(task.guard(fn() => r.mount("/x", r)))
+    print(task.guard(fn() => r.mount("/api/", api)))
+    print(task.guard(fn() => r.handle("get", "/x", lista)))
+    print(task.guard(fn() => r.get("/x", 3)))
+    // um conflito entre o router e um montado também
+    let outro = http.router()
+    outro.get("/:id", ver)
+    print(task.guard(fn() => r.mount("/users", outro)))
+    print(r.routes().len())
+}

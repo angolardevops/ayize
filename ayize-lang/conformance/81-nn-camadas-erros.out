@@ -1,0 +1,48 @@
+Err([E0562] embedding: id 5 is out of range for a table of 5 rows
+  traceback (most recent call last):
+    main (line 11)
+    <lambda> (line 11))
+Err([E0562] layernorm: gamma must have shape [4] or [1, 4] for x of shape [3, 4], got [1, 3]
+  traceback (most recent call last):
+    main (line 12)
+    <lambda> (line 12))
+Err([E0562] attention: q, k and v must have the same shape, got q [3, 4] and k [3, 2]
+  traceback (most recent call last):
+    main (line 13)
+    <lambda> (line 13))
+Err([E0562] attention_masked: query 0 has no visible key (every key it may see is masked)
+  traceback (most recent call last):
+    main (line 14)
+    <lambda> (line 14))
+Err([E0562] attention_masked: key_mask has 2 entries, but there are 3 keys
+  traceback (most recent call last):
+    main (line 15)
+    <lambda> (line 15))
+Err([E0562] dropout: p must be in [0, 1), got 1
+  traceback (most recent call last):
+    main (line 16)
+    <lambda> (line 16))
+Err([E0562] cat: only axis: 1 (columns) is supported for now, got axis: 0 (AEP-0047 adds the others)
+  traceback (most recent call last):
+    main (line 17)
+    <lambda> (line 17))
+Err([E0562] cat on axis 1: every part needs 3 rows, but part 1 has shape [5, 4]
+  traceback (most recent call last):
+    main (line 18)
+    <lambda> (line 18))
+Err([E0562] slice: 2..2 is not a non-empty range inside 0..4 (axis 1 of shape [3, 4])
+  traceback (most recent call last):
+    main (line 19)
+    <lambda> (line 19))
+Err([E0562] slice: 0..9 is not a non-empty range inside 0..3 (axis 0 of shape [3, 4])
+  traceback (most recent call last):
+    main (line 20)
+    <lambda> (line 20))
+Err([E0562] set_value: the new value has shape [4, 5], but the Var has shape [5, 4]
+  traceback (most recent call last):
+    main (line 21)
+    <lambda> (line 21))
+Err([E0531] attention: `causal` must be a bool, got integer
+  traceback (most recent call last):
+    main (line 22)
+    <lambda> (line 22))
